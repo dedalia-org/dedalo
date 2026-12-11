@@ -11,7 +11,11 @@
  * or (b) streams past the ceiling.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Glob } from 'bun';
+import { AnthropicProvider } from '../../src/ai/agent/anthropic_provider.ts';
 import { judgeTurnRequest, questionEntry } from '../../src/ai/agent/egress_door.ts';
 import { OpenAiCompatProvider } from '../../src/ai/agent/openai_compat_provider.ts';
 import { AI_PROVIDER_RESPONSE_MAX_BYTES } from '../../src/ai/bounds.ts';
@@ -20,6 +24,12 @@ import { HttpLlmProvider } from '../../src/ai/rag/llm_provider.ts';
 import { SidecarMultimodalProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 
 const DEADLINE_MS = 150;
+/** The SDK provider refuses to run keyless; an offline placeholder, read by name. */
+const OFFLINE_KEY = 'OFFLINE_ANTHROPIC_PROVIDER_BODY_KEY';
+process.env[OFFLINE_KEY] = 'offline-never-sent';
+afterAll(() => {
+	delete process.env[OFFLINE_KEY];
+});
 /** Generous: the old code never settled at all. */
 const SETTLES_WITHIN_MS = 3_000;
 
@@ -130,6 +140,23 @@ const PROVIDERS: Record<
 				() => {},
 			),
 	},
+	'agent (AnthropicProvider, the SDK under the bounded transport)': {
+		failsClosed: 'throws',
+		run: (fetchImpl) =>
+			new AnthropicProvider({
+				model: 'offline',
+				maxTokens: 100,
+				apiKeyEnvKey: OFFLINE_KEY,
+				idleTimeoutMs: DEADLINE_MS,
+				fetchImpl,
+			}).createTurn(
+				judgeTurnRequest(undefined, {
+					system: 's',
+					tools: [],
+					transcript: [questionEntry(undefined, 'q', undefined, undefined)],
+				}),
+			),
+	},
 	'text embeddings (SidecarEmbeddingProvider)': {
 		failsClosed: 'empty',
 		run: (fetchImpl) =>
@@ -176,4 +203,59 @@ describe('every model-provider body is bounded in time and size (RCY-238)', () =
 			} else expect(result.value).toEqual([]);
 		}, 20_000);
 	}
+});
+
+/**
+ * THE CLASS, not a hand list: every file under src/ai that makes an outbound
+ * call (a fetch seam defaulting to the global, or a direct fetch call) is a
+ * provider the legs above drive, and no file outside the one reader parses a
+ * response body itself. A new provider that skips `readProviderJson` /
+ * `boundedTransport` turns this red until it is bounded and given a leg.
+ */
+describe('census — every AI provider body goes through provider_body.ts', () => {
+	const ROOT = join(import.meta.dir, '../..');
+	const files = [...new Glob('src/ai/**/*.ts').scanSync(ROOT)].sort();
+	const code = (file: string) =>
+		readFileSync(join(ROOT, file), 'utf8')
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+	/** The outbound file → the PROVIDERS legs that drive it. */
+	const COVERED: Record<string, string[]> = {
+		'src/ai/agent/openai_compat_provider.ts': [
+			'agent (OpenAiCompatProvider, non-streaming)',
+			'agent (OpenAiCompatProvider, streaming)',
+		],
+		'src/ai/rag/llm_provider.ts': ['rag ask (HttpLlmProvider)'],
+		'src/ai/rag/embedding_provider.ts': ['text embeddings (SidecarEmbeddingProvider)'],
+		'src/ai/rag/multimodal_embedding_provider.ts': ['image embeddings (SidecarMultimodalProvider)'],
+		'src/ai/provider_body.ts': ['agent (AnthropicProvider, the SDK under the bounded transport)'],
+	};
+	/** Body reads that are not a provider response (reason inline). */
+	const NOT_A_PROVIDER_BODY: Record<string, string> = {
+		'src/ai/mcp/tools/media.ts':
+			'the uploaded File an MCP client sent, size-checked by the upload door',
+		'src/ai/rag/image_source.ts': 'Bun.file of a local derivative on disk',
+	};
+
+	test('anti-vacuity: the scan sees the AI tree', () => {
+		expect(files.length).toBeGreaterThan(40);
+	});
+
+	test('every outbound file is a covered provider, and every cover is a real leg', () => {
+		const outbound = files.filter((file) => /\?\?\s*fetch\b|[^.\w]fetch\s*\(/.test(code(file)));
+		expect(outbound).toEqual(Object.keys(COVERED).sort());
+		for (const legs of Object.values(COVERED)) {
+			for (const leg of legs) expect(Object.keys(PROVIDERS)).toContain(leg);
+		}
+	});
+
+	test('no response body is parsed outside the one reader', () => {
+		const reads = files.filter(
+			(file) =>
+				file !== 'src/ai/provider_body.ts' &&
+				/\.(?:json|text|arrayBuffer|blob|formData)\(\)/.test(code(file)),
+		);
+		expect(reads).toEqual(Object.keys(NOT_A_PROVIDER_BODY).sort());
+	});
 });

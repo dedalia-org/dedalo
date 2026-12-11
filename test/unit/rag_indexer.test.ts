@@ -132,6 +132,49 @@ describe('RagIndexer group hash-diff', () => {
 		expect(store.staleCalls.length).toBe(1); // stale-prune still runs (idempotent)
 	});
 
+	// RCY-087: WHO fed the text is part of what the ACL reads, so a changed
+	// contributor record must rewrite the row even when the text is the same.
+	// The stored hashes are built from OTHER contributors (or are a pre-law
+	// plain text hash) — a hash blind to contributors would match and skip.
+	for (const [name, storedHash] of [
+		[
+			'contributors gained a gated pair',
+			(sourceHash: string) =>
+				groupChunkHash(sourceHash, [
+					{
+						componentTipo: 'c_text1',
+						sectionTipos: [SECTION],
+						gated: [{ sectionTipo: 'test2', componentTipo: 'test90' }],
+					},
+				]),
+		],
+		[
+			'contributors fed from another section',
+			(sourceHash: string) =>
+				groupChunkHash(sourceHash, [
+					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [] },
+				]),
+		],
+		[
+			'a row stored before the contributor law (plain text hash)',
+			(sourceHash: string) => sourceHash,
+		],
+	] as const) {
+		test(`SAME text, ${name}: re-embedded and rewritten`, async () => {
+			const text = 'A short record about a Roman silver denarius coin.';
+			const store = new FakeStore();
+			for (const c of chunk(text, { documentTitle: TITLE })) {
+				store.hashes.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, storedHash(c.sourceHash));
+			}
+			const provider = new SpyProvider(64);
+			const indexer = buildIndexer(store, provider, new Map([[10, text]]));
+			expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(true);
+			expect(provider.embedCalls).toBe(1);
+			expect(store.upserts.length).toBe(1);
+			expect(store.upserts[0]!.length).toBe(store.hashes.size);
+		});
+	}
+
 	// RCY-241: a failed embed must leave the stored group EXACTLY as it was —
 	// before the fix the doc's key fell out of liveKeys and the orphan sweep
 	// deleted every stored chunk of it (validCount 0).

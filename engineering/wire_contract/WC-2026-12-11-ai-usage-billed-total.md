@@ -28,3 +28,10 @@
 - **Gate reconciliation:** no parity gate covers the agent (TS-only surface); the
   client reads `usage` for display only.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.
+
+## Addendum 2026-12-11 — the `ask` answer's `usage` carries the billed total
+
+- **Shape after:** `dd_rag_api ask`'s answer object (`data.usage`, when the generation
+  provider reported usage) gains `totalTokens` — the same billed figure (`billedTokensOf`)
+  the ask settlement charges. Existing keys are unchanged.
+- **Gate:** `test/unit/ai_usage_tokens.test.ts` (HttpLlmProvider usage → the billed total).

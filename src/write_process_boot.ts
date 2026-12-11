@@ -9,10 +9,12 @@
  * those doors with none of them registered — an edit or redaction never reached
  * the RAG queue and the old text stayed retrievable.
  *
- * ONE list, called by every write process: the stdio MCP entry
- * (`src/ai/mcp/server.ts` `prepareStdioMcp`) today; `src/server.ts` startServer
- * holds the same three registrations inline (its own boot order) and is to call
- * this instead. Each registration is pure in-memory wiring; a failure is logged
+ * The list for a write process that is NOT the web server: the stdio MCP entry
+ * (`src/ai/mcp/server.ts` `prepareStdioMcp`). NOT yet the one list:
+ * `src/server.ts` startServer still makes the same three registrations inline
+ * (its own boot order), so the two are hand-kept twins until startServer calls
+ * this — an open follow-up owned by the server-boot workstream, not a law
+ * stated here. Each registration is pure in-memory wiring; a failure is logged
  * LOUDLY with its operational consequence, never silently.
  *
  * Gate: test/unit/mcp_stdio_write_hooks_native.test.ts.

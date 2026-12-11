@@ -32,6 +32,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { boundedTransport } from '../provider_body.ts';
 import { billedTokensOf } from '../usage_tokens.ts';
 import { assertJudgedTurn } from './egress_door.ts';
 import type {
@@ -63,6 +64,31 @@ export interface AnthropicProviderOptions {
 	 * network or a key. Production never passes it: the key stays mandatory.
 	 */
 	client?: Pick<Anthropic, 'messages'>;
+	/**
+	 * TRANSPORT SEAM (tests only): the `fetch` UNDER the real SDK — the bounded
+	 * transport still wraps it, so a gate drives the production body bounds
+	 * offline. The key stays mandatory.
+	 */
+	fetchImpl?: typeof fetch;
+	/** Idle deadline: the turn fails when the provider sends nothing this long (default 300 s). */
+	idleTimeoutMs?: number;
+}
+
+/**
+ * Default idle deadline of a turn. Idle, not total: a long adaptive-thinking
+ * turn keeps streaming (events, pings) and is never cut; a provider that stops
+ * sending is (RCY-238 — the SDK's own timer covers only the headers).
+ */
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+
+/** The typed error a bounded-transport failure carries, however the SDK wrapped it. */
+function typedCause(error: unknown): DedaloError | null {
+	let at: unknown = error;
+	for (let depth = 0; depth < 4 && at !== null && typeof at === 'object'; depth++) {
+		if (at instanceof DedaloError) return at;
+		at = (at as { cause?: unknown }).cause;
+	}
+	return null;
 }
 
 /** The configured API key, or a typed refusal: the agent never runs keyless. */
@@ -85,7 +111,16 @@ export class AnthropicProvider implements AgentLlmProvider {
 	private readonly maxTokens: number;
 
 	constructor(options: AnthropicProviderOptions = {}) {
-		this.client = options.client ?? new Anthropic({ apiKey: requiredApiKey(options) });
+		// Every body byte the SDK reads passes the bounded transport (RCY-238).
+		this.client =
+			options.client ??
+			new Anthropic({
+				apiKey: requiredApiKey(options),
+				fetch: boundedTransport(
+					options.fetchImpl,
+					options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+				),
+			});
 		this.model = options.model ?? readString('AGENT_MODEL');
 		this.maxTokens = options.maxTokens ?? defaultMaxTokens();
 	}
@@ -128,7 +163,14 @@ export class AnthropicProvider implements AgentLlmProvider {
 			});
 		}
 
-		const response = await stream.finalMessage();
+		let response: Awaited<ReturnType<typeof stream.finalMessage>>;
+		try {
+			response = await stream.finalMessage();
+		} catch (error) {
+			// A bounded-transport refusal (idle deadline, body ceiling) is the typed
+			// error the SDK wrapped; anything else propagates as it came.
+			throw typedCause(error) ?? error;
+		}
 
 		let text = '';
 		const toolUses: AgentToolUse[] = [];

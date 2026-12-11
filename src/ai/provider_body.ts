@@ -7,8 +7,13 @@
  * (`readBytesCapped`, the outbound doors' own), under the caller's abort signal,
  * within `AI_PROVIDER_RESPONSE_MAX_BYTES`.
  *
+ * A provider driven through a vendor SDK (the Anthropic agent provider) cannot
+ * read the body itself: it gets `boundedTransport` UNDER the SDK — the same
+ * deadline and ceiling, applied to the bytes the SDK reads.
+ *
  * Gate: test/unit/ai_provider_body.test.ts (a body that stalls after the
- * headers → the deadline fires; an oversized body → refused; per provider).
+ * headers → the deadline fires; an oversized body → refused; per provider,
+ * the SDK-driven one included).
  */
 
 import { DedaloError } from '../core/errors/dedalo_error.ts';
@@ -68,4 +73,97 @@ export function chargeStreamBytes(
 	const next = total + chunk.byteLength;
 	if (next > maxBytes) throw onBreach(maxBytes);
 	return next;
+}
+
+/** The idle deadline of a provider transport, as the typed error the turn rejects with. */
+export function providerIdleTimeout(idleMs: number): DedaloError {
+	return new DedaloError('ai.provider_failed', {
+		message: `provider sent nothing for ${idleMs} ms`,
+		coordinates: { reason: 'idle_timeout', idle_ms: idleMs },
+	});
+}
+
+/**
+ * A `fetch` for a vendor SDK whose body reading is the SDK's own (RCY-238): the
+ * request and EVERY body chunk run under an idle deadline (`idleMs` with no
+ * byte → abort, reason `providerIdleTimeout`), and the body is cut at
+ * `maxBytes` (`onBreach`). The SDK sees the typed error as its stream's error
+ * (it may wrap it — the caller unwraps the cause). A caller abort still aborts.
+ * `inner` is the test seam (absent: the global fetch — this IS the outbound
+ * site, censused in outbound_fetch_tripwire).
+ */
+export function boundedTransport(
+	inner: typeof fetch | undefined,
+	idleMs: number,
+	onBreach: (maxBytes: number) => Error = providerBodyTooLarge,
+	maxBytes: number = AI_PROVIDER_RESPONSE_MAX_BYTES,
+): typeof fetch {
+	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+		const controller = new AbortController();
+		const outer = init?.signal ?? null;
+		const relay = () => controller.abort(outer?.reason);
+		if (outer?.aborted) relay();
+		else outer?.addEventListener('abort', relay, { once: true });
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const touch = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => controller.abort(providerIdleTimeout(idleMs)), idleMs);
+		};
+		const stop = () => {
+			clearTimeout(timer);
+			outer?.removeEventListener('abort', relay);
+		};
+		const aborted = new Promise<never>((_, reject) => {
+			controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
+				once: true,
+			});
+		});
+		aborted.catch(() => {});
+		touch();
+		let response: Response;
+		try {
+			response = await Promise.race([
+				(inner ?? fetch)(input, { ...init, signal: controller.signal }),
+				aborted,
+			]);
+		} catch (error) {
+			stop();
+			throw error;
+		}
+		if (response.body === null) {
+			stop();
+			return response;
+		}
+		const reader = response.body.getReader();
+		let total = 0;
+		const body = new ReadableStream<Uint8Array>({
+			async pull(out) {
+				try {
+					const { done, value } = await Promise.race([reader.read(), aborted]);
+					if (done) {
+						stop();
+						out.close();
+						return;
+					}
+					total = chargeStreamBytes(total, value, onBreach, maxBytes);
+					touch();
+					out.enqueue(value);
+				} catch (error) {
+					stop();
+					controller.abort(error);
+					await reader.cancel(error).catch(() => {});
+					out.error(error);
+				}
+			},
+			async cancel(reason) {
+				stop();
+				await reader.cancel(reason).catch(() => {});
+			},
+		});
+		return new Response(body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers: response.headers,
+		});
+	}) as typeof fetch;
 }

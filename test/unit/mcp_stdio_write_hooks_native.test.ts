@@ -9,26 +9,35 @@
  * MCP never queued a re-index and the old text stayed retrievable.
  *
  * Outcome: with every slot cleared, `prepareStdioMcp` (exactly what the entry
- * point runs before connecting the transport) leaves the RAG hook and the
- * media-index ops registered, and a record event then lands a real
- * `rag_index_queue` marker in the suite database.
+ * point runs before connecting the transport) fills all three registrations of
+ * `registerWriteProcessHooks`: a record event AND a media-ingest event each land
+ * a real `rag_index_queue` marker in the suite database, the media-index ops
+ * are registered, and the native diffusion SQL-delete executor is handed to its
+ * slot (observed at the registration door, which is stubbed so the executor
+ * does not stay registered for later files — the slot has no reader).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { prepareStdioMcp } from '../../src/ai/mcp/server.ts';
 import { ensureRagQueueTable } from '../../src/ai/rag/queue.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as diffusionDelete from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	getNativeMediaIndexOps,
 	registerNativeMediaIndex,
 	resetNativeMediaIndexForTests,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
+	fireMediaIngestEvent,
+	registerMediaIngestHook,
+} from '../../src/core/media/ingest/ingest_event.ts';
+import {
 	fireRagRecordEvent,
 	registeredRagRecordHook,
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 
 const SECTION = 'test3';
 const RECORD = 946761;
@@ -38,6 +47,19 @@ const PRIOR_ENV = {
 };
 const priorHook = registeredRagRecordHook();
 const priorMediaIndex = getNativeMediaIndexOps();
+const INGEST = {
+	componentTipo: 'test99',
+	sectionTipo: SECTION,
+	sectionId: RECORD,
+	model: 'component_image',
+};
+
+async function clearMarkers(): Promise<void> {
+	await sql.unsafe('DELETE FROM rag_index_queue WHERE section_tipo = $1 AND section_id = $2', [
+		SECTION,
+		RECORD,
+	]);
+}
 
 async function markers(): Promise<number> {
 	const rows = (await sql.unsafe(
@@ -58,6 +80,7 @@ beforeAll(async () => {
 	process.env.DEDALO_MCP_USER_ID = '-1';
 	// A fresh process: no slot filled.
 	registerRagRecordHook(null);
+	registerMediaIngestHook(null);
 	resetNativeMediaIndexForTests();
 });
 
@@ -67,6 +90,7 @@ afterAll(async () => {
 		RECORD,
 	]);
 	registerRagRecordHook(priorHook);
+	registerMediaIngestHook(null);
 	resetNativeMediaIndexForTests();
 	if (priorMediaIndex !== null) registerNativeMediaIndex(priorMediaIndex);
 	for (const [key, value] of [
@@ -79,18 +103,34 @@ afterAll(async () => {
 });
 
 describe('the stdio MCP process registers the write-side hooks (RCY-239)', () => {
-	test('before: a cleared process drops a record event silently (the defect, made visible)', async () => {
+	test('before: a cleared process drops a record event and a media-ingest event silently (the defect, made visible)', async () => {
 		expect(registeredRagRecordHook()).toBeNull();
 		await fireRagRecordEvent({ kind: 'index', sectionTipo: SECTION, sectionId: RECORD });
+		await fireMediaIngestEvent(INGEST);
 		expect(await markers()).toBe(0);
 	});
 
-	test('prepareStdioMcp fills the slots, and a write event lands a queue marker', async () => {
-		const server = await prepareStdioMcp();
-		expect(server).toBeDefined();
-		expect(registeredRagRecordHook()).not.toBeNull();
+	test('prepareStdioMcp fills all three registrations', async () => {
+		const sqlDelete = spyOn(diffusionDelete, 'registerNativeDiffusionSqlDelete').mockImplementation(
+			() => {},
+		);
+		try {
+			const server = await prepareStdioMcp();
+			expect(server).toBeDefined();
+			// diffusion delete: the native executor reached its slot's door
+			expect(sqlDelete.mock.calls).toEqual([[executeSqlDeleteTargets]]);
+		} finally {
+			sqlDelete.mockRestore();
+		}
+		// media index
 		expect(getNativeMediaIndexOps()).not.toBeNull();
+		// RAG save/delete hook: a record event lands a marker
+		expect(registeredRagRecordHook()).not.toBeNull();
 		await fireRagRecordEvent({ kind: 'index', sectionTipo: SECTION, sectionId: RECORD });
+		expect(await markers()).toBe(1);
+		// RAG media-ingest hook: an upload event lands a marker of its own
+		await clearMarkers();
+		await fireMediaIngestEvent(INGEST);
 		expect(await markers()).toBe(1);
 	});
 });

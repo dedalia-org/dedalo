@@ -78,19 +78,23 @@ const BOUNDED_BY: Record<string, { sites: number; how: string }> = {
 	},
 	'src/ai/agent/openai_compat_provider.ts': {
 		sites: 1,
-		how: 'operator-configured model endpoint: re-armed IDLE timer on the stream; response.json() of the answer is NOT byte-capped (CARRY-14 debt)',
+		how: 'operator-configured model endpoint: re-armed IDLE timer on the stream, every chunk charged to AI_PROVIDER_RESPONSE_MAX_BYTES; the answer is read by readProviderJson (readBytesCapped) — time- AND byte-bounded (RCY-238)',
+	},
+	'src/ai/provider_body.ts': {
+		sites: 1,
+		how: 'boundedTransport, the fetch the Anthropic agent SDK reads through (operator-configured key; the SDK names the host): an IDLE deadline re-armed per chunk + every chunk charged to AI_PROVIDER_RESPONSE_MAX_BYTES — time- AND byte-bounded (RCY-238; before, the SDK timer covered the headers only)',
 	},
 	'src/ai/rag/llm_provider.ts': {
 		sites: 1,
-		how: 'operator-configured model endpoint: a timeout at the call; response.json() is NOT byte-capped (CARRY-14 debt)',
+		how: 'operator-configured model endpoint: a timeout armed through the body; readProviderJson (readBytesCapped, AI_PROVIDER_RESPONSE_MAX_BYTES) — time- AND byte-bounded (RCY-238)',
 	},
 	'src/ai/rag/embedding_provider.ts': {
 		sites: 1,
-		how: 'operator-configured embedding endpoint: a timeout at the call; response.json() is NOT byte-capped (CARRY-14 debt)',
+		how: 'operator-configured embedding endpoint: a timeout armed through the body; readProviderJson (readBytesCapped, AI_PROVIDER_RESPONSE_MAX_BYTES) — time- AND byte-bounded (RCY-238)',
 	},
 	'src/ai/rag/multimodal_embedding_provider.ts': {
 		sites: 1,
-		how: 'operator-configured multimodal embedding endpoint: a timeout at the call; res.json() is NOT byte-capped (CARRY-14 debt)',
+		how: 'operator-configured multimodal embedding endpoint: a timeout armed through the body; readProviderJson (readBytesCapped, AI_PROVIDER_RESPONSE_MAX_BYTES) — time- AND byte-bounded (RCY-238)',
 	},
 	'src/core/area_maintenance/widgets/site_builder_status.ts': {
 		sites: 1,
@@ -151,6 +155,8 @@ const FETCH_SEAMS: Record<string, string> = {
 		'fetchPinnedHop — `deps.fetch ?? fetch`; the init carries the hop budget signal, and the closure + driven tests below prove the deadline, pin and ceiling',
 	'src/ai/agent/openai_compat_provider.ts':
 		'OpenAiCompatProvider — `cfg.fetchImpl ?? fetch`, the call carries signal: controller.signal (idle timer re-armed per chunk)',
+	'src/ai/provider_body.ts':
+		'boundedTransport — `inner ?? fetch`, the call carries signal: controller.signal (idle deadline re-armed per chunk + byte ceiling); the Anthropic agent SDK calls it as its fetch',
 	'src/ai/rag/llm_provider.ts':
 		'LlmProvider — `cfg.fetchImpl ?? fetch`, the call carries signal: controller.signal',
 	'src/ai/rag/embedding_provider.ts':

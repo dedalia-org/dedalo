@@ -315,12 +315,31 @@ describe('declaredNestedPairs (RCY-087) — what the retrieval ACL judges at its
 		]);
 	});
 
-	test('a cyclic map terminates', () => {
+	test('a cyclic map terminates — the nested occurrence of the entry is a ddo of its own, gated', () => {
 		const map: Ddo[] = [
 			top,
 			{ tipo: 'a1', section_tipo: 'test3', parent: 'test138' },
 			{ tipo: 'test138', section_tipo: 'test2', parent: 'a1' },
 		];
-		expect(declaredNestedPairs(top, map)).toEqual([{ sectionTipo: 'test3', componentTipo: 'a1' }]);
+		expect(declaredNestedPairs(top, map)).toEqual([
+			{ sectionTipo: 'test3', componentTipo: 'a1' },
+			{ sectionTipo: 'test2', componentTipo: 'test138' },
+		]);
+	});
+
+	test('the same component declared under two parents at two sections: both occurrences are gated', () => {
+		const map: Ddo[] = [
+			top,
+			{ tipo: 'p1', section_tipo: 'test3', parent: 'test138' },
+			{ tipo: 'p2', section_tipo: 'test2', parent: 'test138' },
+			{ tipo: 'test90', section_tipo: 'test3', parent: 'p1' },
+			{ tipo: 'test90', section_tipo: 'test2', parent: 'p2' },
+		];
+		expect(declaredNestedPairs(top, map)).toEqual([
+			{ sectionTipo: 'test3', componentTipo: 'p1' },
+			{ sectionTipo: 'test2', componentTipo: 'p2' },
+			{ sectionTipo: 'test3', componentTipo: 'test90' },
+			{ sectionTipo: 'test2', componentTipo: 'test90' },
+		]);
 	});
 });

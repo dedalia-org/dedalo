@@ -68,14 +68,31 @@ async function reconcile(
  * Exported for the gate; the CLI is its only production caller.
  */
 export async function enqueueSectionReindex(
-	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueue'>,
+	queue: Pick<ReturnType<typeof buildRagQueue>, 'enqueueOrThrow'>,
 	sectionTipo: string,
 	ids: (sectionTipo: string) => Promise<number[]> = (tipo) => matrixIdsOf(tipo, 'reindex'),
-): Promise<number> {
+): Promise<{ records: number; queued: number; failed: number }> {
 	const sectionIds = await ids(sectionTipo);
-	for (const sectionId of sectionIds) await queue.enqueue({ sectionTipo, sectionId }, 'index');
-	console.log(`[rag] reindex ${sectionTipo}: enqueued ${sectionIds.length} record(s)`);
-	return sectionIds.length;
+	let queued = 0;
+	let firstError: unknown = null;
+	for (const sectionId of sectionIds) {
+		try {
+			await queue.enqueueOrThrow({ sectionTipo, sectionId }, 'index');
+			queued++;
+		} catch (error) {
+			firstError ??= error;
+		}
+	}
+	const failed = sectionIds.length - queued;
+	// What was REALLY written, never the id count: an operator re-runs on a shortfall.
+	console.log(`[rag] reindex ${sectionTipo}: queued ${queued} of ${sectionIds.length} record(s)`);
+	if (failed > 0) {
+		console.error(
+			`[rag] reindex ${sectionTipo}: ${failed} marker(s) NOT written — re-run --reindex. First cause:`,
+			firstError,
+		);
+	}
+	return { records: sectionIds.length, queued, failed };
 }
 
 /**
@@ -152,14 +169,16 @@ export async function runRagDrainCli(args: readonly string[]): Promise<number> {
 	if (parsed.reconcileSectionTipo !== null) {
 		await reconcile(queue, parsed.reconcileSectionTipo);
 	}
-	if (parsed.reindexSectionTipo !== null) {
-		await enqueueSectionReindex(queue, parsed.reindexSectionTipo);
-	}
+	const reindex =
+		parsed.reindexSectionTipo === null
+			? null
+			: await enqueueSectionReindex(queue, parsed.reindexSectionTipo);
 	const result = await queue.drain({ batch: parsed.batch });
 	console.log(
 		`[rag] drain: ${JSON.stringify(result)}${result.ranSingleFlight ? '' : ' (another worker holds the lock)'}`,
 	);
-	return 0;
+	// A shortfall is the run's outcome: exit non-zero, so a script sees it.
+	return reindex !== null && reindex.failed > 0 ? 1 : 0;
 }
 
 // Entry point ONLY when invoked directly (`bun run src/ai/rag/cli/rag_drain.ts`):

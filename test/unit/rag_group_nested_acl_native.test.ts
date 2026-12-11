@@ -43,6 +43,7 @@ import {
 } from '../helpers/read_door_identity_fixture.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
+const PRIOR_RAG_ENABLED = process.env.DEDALO_RAG_ENABLED;
 process.env.DEDALO_RAG_ENABLED = 'true';
 const PRIOR_EMBEDDING_PROVIDER = process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
 process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'deterministic';
@@ -118,7 +119,8 @@ beforeAll(async () => {
 afterAll(async () => {
 	await sweep();
 	await removeReadDoorIdentityFixture();
-	delete process.env.DEDALO_RAG_ENABLED;
+	if (PRIOR_RAG_ENABLED === undefined) delete process.env.DEDALO_RAG_ENABLED;
+	else process.env.DEDALO_RAG_ENABLED = PRIOR_RAG_ENABLED;
 	if (PRIOR_EMBEDDING_PROVIDER === undefined) delete process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
 	else process.env.DEDALO_RAG_EMBEDDING_PROVIDER = PRIOR_EMBEDDING_PROVIDER;
 });

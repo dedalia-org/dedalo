@@ -404,7 +404,8 @@ export function buildClusterGroups(
  * cost seconds of the shared event loop. Each record's key is computed ONCE,
  * mapped to an index, and every later structure is numeric. The grouping RULE is
  * unchanged: the same keys decide identity (duplicates collapse on the key, the
- * first record object wins), the same (pair, signal) dedupe keeps the strongest.
+ * last record object for a key is the one the graph shows), the same (pair,
+ * signal) dedupe keeps the strongest.
  */
 
 /** The admitted node set: one index per distinct record key. */

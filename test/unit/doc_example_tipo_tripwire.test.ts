@@ -33,67 +33,32 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { docTipoCensus, judgeObject } from '../../scripts/lib/doc_tipo_census.ts';
-import { loadVendoredOntology, vendoredTlds } from '../../scripts/lib/vendored_ontology.ts';
+import {
+	loadVendoredOntology,
+	owningSection,
+	realSection,
+	type VendoredNode,
+	vendoredTlds,
+} from '../../scripts/lib/vendored_ontology.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 
 /**
- * `<file>|<detail>` → why it is not corrected yet. SHRINK-ONLY.
- * Measured 2026-12-11; each page had another lane's uncommitted edits.
+ * `<file>|<detail>` → why it is not corrected yet. SHRINK-ONLY. DATA about the
+ * manual, so it lives beside the repo's other banks in `engineering/` — the
+ * gate itself names no install node (generic_tld law): every planted control
+ * below is DERIVED from the release.
  */
-const BANKED: ReadonlyMap<string, string> = new Map([
-	[
-		'docs/api/rqo.md|rsc17 is relation_list, the example says component_portal',
-		'page dirty in another lane on 2026-12-11; a portal search source needs a real oh1 portal (oh24…)',
-	],
-	[
-		'docs/api/rqo.md|oh37 is component_text_area, the example says component_select',
-		'page dirty in another lane on 2026-12-11; oh1 selects are oh21 / oh95',
-	],
-	[
-		'docs/api/sqo.md|rsc85 belongs to rsc75, the example puts it in rsc194',
-		'page dirty in another lane on 2026-12-11; rsc194 is a field_varchar, the step needs numisdata159’s target section (4 examples)',
-	],
-	[
-		'docs/core/client/lifecycle.md|rsc110 is section_list, the example says component_input_text',
-		'page dirty in another lane on 2026-12-11',
-	],
-	[
-		'docs/core/components/component_info.md|dd1633 belongs to dd73, the example puts it in dd64',
-		'page dirty in another lane on 2026-12-11; dd1633 is the Tools section’s json, not a user_activity widget',
-	],
-	[
-		'docs/core/components/component_info_cookbook.md|dd1633 belongs to dd73, the example puts it in dd64',
-		'page dirty in another lane on 2026-12-11 (same example as component_info.md)',
-	],
-	[
-		'docs/core/components/component_number.md|numisdata133 belongs to numisdata4, the example puts it in numisdata1',
-		'page dirty in another lane on 2026-12-11; numisdata133 is Weight (the page calls it Diameter) under numisdata132',
-	],
-	[
-		'docs/core/request_config_examples.md|numisdata140 belongs to numisdata276, the example puts it in numisdata4',
-		'page dirty in another lane on 2026-12-11 (RCY-340 item 5)',
-	],
-	[
-		'docs/core/ui/widgets.md|dd1633 belongs to dd73, the example puts it in dd64',
-		'page dirty in another lane on 2026-12-11 (same example as component_info.md)',
-	],
-	[
-		'docs/development/extending/add_a_section.md|rsc198 is exclude_elements, the example says component_portal',
-		'page dirty in another lane on 2026-12-11',
-	],
-	[
-		'docs/development/tools/js_lifecycle.md|rsc36 is component_text_area, the example says component_input_text',
-		'page dirty in another lane on 2026-12-11 (RCY-340 item 4)',
-	],
-	[
-		'docs/development/tools/js_lifecycle.md|rsc36 belongs to rsc2, the example puts it in rsc197',
-		'page dirty in another lane on 2026-12-11 (RCY-340 item 4); a People text field is rsc101…',
-	],
-]);
-/** Shrink-only. */
+const BANK_PATH = join(REPO, 'engineering', 'doc_example_tipo_bank.json');
+const BANK = JSON.parse(readFileSync(BANK_PATH, 'utf8')) as {
+	max: number;
+	entries: Record<string, string>;
+};
+const BANKED: ReadonlyMap<string, string> = new Map(Object.entries(BANK.entries));
+/** Shrink-only: today's size; the file's `max` may only fall. */
 const BANKED_MAX = 12;
 
 const census = docTipoCensus(REPO);
@@ -119,31 +84,79 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(fresh).toEqual([]);
 		const stale = [...BANKED.keys()].filter((key) => !keys.has(key));
 		expect(stale, 'corrected — delete the bank entry').toEqual([]);
-		expect(BANKED.size).toBeLessThanOrEqual(BANKED_MAX);
+		expect(BANKED.size).toBeLessThanOrEqual(BANK.max);
+		expect(BANK.max).toBeLessThanOrEqual(BANKED_MAX);
 	});
 
-	test('planted controls: each problem is caught, and the legitimate shapes are not', () => {
-		// wrong model: numisdata21 is the coin's component_filter
-		expect(judge('{ "tipo": "numisdata21", "model": "component_image" }')).toEqual(['wrong_model']);
-		// wrong section: numisdata22 is the Mint's parents, not the coin's
-		expect(judge('{ "section_tipo": "numisdata4", "component_tipo": "numisdata22" }')).toEqual([
-			'wrong_section',
+	test('planted controls (derived from the release): each problem is caught, the legitimate shapes are not', () => {
+		const all = [...nodes.values()];
+		const ownerOf = (node: VendoredNode) => owningSection(nodes, node.tipo);
+		const pick = (predicate: (node: VendoredNode) => boolean, what: string): VendoredNode => {
+			const found = all.find(predicate);
+			if (found === undefined) throw new Error(`the release holds no ${what}`);
+			return found;
+		};
+		const filter = pick((node) => node.model === 'component_filter', 'component_filter');
+		const component = pick(
+			(node) => node.model === 'component_input_text' && ownerOf(node) !== null,
+			'owned component_input_text',
+		);
+		const owner = ownerOf(component) as string;
+		const stranger = pick(
+			(node) =>
+				node.model === 'section' && node.tipo !== owner && realSection(nodes, node.tipo) !== owner,
+			'unrelated section',
+		);
+		const virtual = pick(
+			(node) =>
+				node.model === 'section' &&
+				realSection(nodes, node.tipo) !== node.tipo &&
+				all.some(
+					(other) =>
+						other.model === 'component_input_text' &&
+						ownerOf(other) === realSection(nodes, node.tipo),
+				),
+			'virtual section of a section with a text field',
+		);
+		const virtualsField = pick(
+			(node) =>
+				node.model === 'component_input_text' && ownerOf(node) === realSection(nodes, virtual.tipo),
+			'text field of the virtual section’s real section',
+		);
+		const autocomplete = pick(
+			(node) => node.model === 'component_autocomplete',
+			'component_autocomplete',
+		);
+		const tld = component.tipo.replace(/\d+$/, '');
+
+		expect(judge(`{ "tipo": "${filter.tipo}", "model": "component_image" }`)).toEqual([
+			'wrong_model',
 		]);
-		// unknown node of a vendored TLD
-		expect(judge("{ tipo: 'numisdata999999', section_tipo: 'numisdata4' }")).toEqual(['unknown']);
-		// a runtime alias is the model a payload shows (autocomplete → portal)
-		expect(judge('{ "tipo": "ontology6", "model": "component_portal" }')).toEqual([]);
-		// a virtual section holds its real section's components (rsc197 → rsc75)
 		expect(
-			judge("{ tipo: 'rsc85', section_tipo: 'rsc197', model: 'component_input_text' }"),
+			judge(`{ "section_tipo": "${stranger.tipo}", "component_tipo": "${component.tipo}" }`),
+		).toEqual(['wrong_section']);
+		expect(judge(`{ tipo: '${tld}999999999', section_tipo: '${owner}' }`)).toEqual(['unknown']);
+		// a runtime alias is the model a payload shows (autocomplete → portal)
+		expect(judge(`{ "tipo": "${autocomplete.tipo}", "model": "component_portal" }`)).toEqual([]);
+		// a virtual section holds its real section's components
+		expect(
+			judge(
+				`{ tipo: '${virtualsField.tipo}', section_tipo: '${virtual.tipo}', model: 'component_input_text' }`,
+			),
 		).toEqual([]);
 		// a locator names the TARGET section and its from-component — not ownership
-		expect(judge("{ 'section_tipo':'rsc197','section_id':'2','component_tipo':'oh24' }")).toEqual(
-			[],
-		);
-		expect(judge('{ "section_tipo": "rsc197", "from_component_tipo": "oh24" }')).toEqual([]);
+		expect(
+			judge(
+				`{ 'section_tipo':'${stranger.tipo}','section_id':'2','component_tipo':'${component.tipo}' }`,
+			),
+		).toEqual([]);
+		expect(
+			judge(`{ "section_tipo": "${stranger.tipo}", "from_component_tipo": "${component.tipo}" }`),
+		).toEqual([]);
 		// a model name that is no model of the release (a tool in an RQO source)
-		expect(judge('{ "model": "tool_export", "tipo": "oh1", "section_tipo": "oh1" }')).toEqual([]);
+		expect(
+			judge(`{ "model": "tool_export", "tipo": "${owner}", "section_tipo": "${owner}" }`),
+		).toEqual([]);
 		// the repo's own fixtures are not in the release: not judged
 		expect(judge("{ tipo: 'test52', section_tipo: 'test3', model: 'component_date' }")).toEqual([]);
 	});

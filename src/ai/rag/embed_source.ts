@@ -104,31 +104,38 @@ export interface EmbedContributor {
 
 /**
  * Every declared descendant of `entry` in the group map, as (section, component)
- * pairs at each plain section it declares. Cycle-safe; map order.
+ * pairs at each plain section it declares. Map order. A DDO is the unit, not its
+ * tipo: the same component declared under two parents (two sections) is two
+ * ddos and both are gated, as emission gates each ddo on its own — a tipo-keyed
+ * walk recorded only the first. Termination: each ddo is recorded once and each
+ * tipo expanded once, so a cyclic map ends.
  */
 export function declaredNestedPairs(entry: Ddo, embedMap: readonly Ddo[]): GatedPair[] {
 	const pairs: GatedPair[] = [];
 	const seen = new Set<string>();
-	const visited = new Set<string>([entry.tipo]);
+	const recorded = new Set<number>();
+	const expanded = new Set<string>([entry.tipo]);
 	const frontier = [entry.tipo];
 	while (frontier.length > 0) {
 		const parent = frontier.shift() as string;
-		for (const child of embedMap) {
-			if (child.parent !== parent || visited.has(child.tipo)) continue;
-			visited.add(child.tipo);
-			frontier.push(child.tipo);
+		embedMap.forEach((child, index) => {
+			if (child.parent !== parent || recorded.has(index)) return;
+			recorded.add(index);
+			if (!expanded.has(child.tipo)) {
+				expanded.add(child.tipo);
+				frontier.push(child.tipo);
+			}
 			for (const sectionTipo of plainSections(child.section_tipo)) {
 				const key = `${sectionTipo}|${child.tipo}`;
 				if (seen.has(key)) continue;
 				seen.add(key);
 				pairs.push({ sectionTipo, componentTipo: child.tipo });
 			}
-		}
+		});
 	}
 	return pairs;
 }
 
-/** The plain section tipos a ddo declares ('self' / '' / non-strings are not sections). */
 function plainSections(declared: unknown): string[] {
 	const entries: unknown[] = Array.isArray(declared) ? declared : [declared];
 	return entries.filter(

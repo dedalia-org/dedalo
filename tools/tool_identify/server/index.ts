@@ -103,7 +103,7 @@ function wireRecord(record: CandidateRecord): { section_tipo: string; section_id
  * members actually agree on (`consensus`). Shipping only the score would be the
  * unexplained number the whole subsystem refuses to produce.
  */
-function toWire(report: ClusterReport): Record<string, unknown> {
+export function toWire(report: ClusterReport): Record<string, unknown> {
 	return {
 		section_tipo: report.sectionTipos,
 		records_considered: report.recordsConsidered,

@@ -12,7 +12,7 @@
  * (`exact: false`) — never a guess presented as a measurement.
  *
  * Gate: test/unit/identify_graph_diameter.test.ts (brute-force agreement,
- * honest lower bound under a tiny budget, the dense V=2000 timing).
+ * honest lower bound under a tiny budget, the dense V=2000 pool + wire).
  */
 
 import { CLUSTER_DIAMETER_WORK_MAX } from '../bounds.ts';

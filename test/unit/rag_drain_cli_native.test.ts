@@ -20,6 +20,9 @@ import {
 	parseDrainArguments,
 	runRagDrainCli,
 } from '../../src/ai/rag/cli/rag_drain.ts';
+import { buildRagQueue, ensureRagQueueTable, RagQueue } from '../../src/ai/rag/queue.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const savedRagEnabled = process.env.DEDALO_RAG_ENABLED;
 afterEach(() => {
@@ -105,19 +108,65 @@ describe('--reindex <section_tipo> (RCY-087 follow-up): every record of the sect
 	test('one index marker per record id of the section — re-embedding what is already stored', async () => {
 		const enqueued: Array<{ sectionTipo: string; sectionId: number; op: string }> = [];
 		const queue = {
-			enqueue: async (locator: { sectionTipo: string; sectionId: number }, op = 'index') => {
+			enqueueOrThrow: async (locator: { sectionTipo: string; sectionId: number }, op = 'index') => {
 				enqueued.push({ ...locator, op });
 			},
 		};
-		const count = await enqueueSectionReindex(queue, 'test3', async (tipo) =>
+		const outcome = await enqueueSectionReindex(queue, 'test3', async (tipo) =>
 			tipo === 'test3' ? [1, 2, 7] : [],
 		);
-		expect(count).toBe(3);
+		expect(outcome).toEqual({ records: 3, queued: 3, failed: 0 });
 		expect(enqueued).toEqual([
 			{ sectionTipo: 'test3', sectionId: 1, op: 'index' },
 			{ sectionTipo: 'test3', sectionId: 2, op: 'index' },
 			{ sectionTipo: 'test3', sectionId: 7, op: 'index' },
 		]);
+	});
+
+	test('a marker that failed to write is reported as NOT queued (never the id count)', async () => {
+		const queue = {
+			enqueueOrThrow: async (locator: { sectionTipo: string; sectionId: number }) => {
+				if (locator.sectionId === 2) throw new Error('queue table unavailable');
+			},
+		};
+		const outcome = await enqueueSectionReindex(queue, 'test3', async () => [1, 2, 7]);
+		expect(outcome).toEqual({ records: 3, queued: 2, failed: 1 });
+	});
+
+	test('the production queue: markers really land in rag_index_queue, and a failed write rejects', async () => {
+		await assertTestDatabase('rag_drain_cli_native');
+		await ensureRagQueueTable();
+		const ids = [946791, 946792];
+		const clear = () =>
+			sql.unsafe(
+				'DELETE FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+				['test3', ids],
+			);
+		await clear();
+		try {
+			const outcome = await enqueueSectionReindex(buildRagQueue(), 'test3', async () => ids);
+			expect(outcome).toEqual({ records: 2, queued: 2, failed: 0 });
+			const rows = (await sql.unsafe(
+				'SELECT section_id, op FROM rag_index_queue WHERE section_tipo = $1 AND section_id = ANY($2::int[]) ORDER BY section_id',
+				['test3', ids],
+			)) as Array<{ section_id: number; op: string }>;
+			expect(rows.map((row) => [Number(row.section_id), row.op])).toEqual([
+				[946791, 'index'],
+				[946792, 'index'],
+			]);
+			// enqueueOrThrow is the loud twin: a write the DB refuses rejects.
+			const broken = new RagQueue({
+				query: async () => {
+					throw new Error('refused');
+				},
+			} as never);
+			await expect(broken.enqueueOrThrow({ sectionTipo: 'test3', sectionId: 1 })).rejects.toThrow(
+				'refused',
+			);
+			await broken.enqueue({ sectionTipo: 'test3', sectionId: 1 }); // the save-path twin never throws
+		} finally {
+			await clear();
+		}
 	});
 });
 

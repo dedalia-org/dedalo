@@ -13,8 +13,10 @@
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { projectRoot } from '../../src/config/env.ts';
+import { ONTOLOGY_RELEASE_DIR } from '../../src/core/install/seed_sources.ts';
 
 export interface VendoredNode {
 	tipo: string;
@@ -35,15 +37,14 @@ function copyJson(field: string | undefined): Record<string, unknown> {
 	return JSON.parse(field.replace(/\\\\/g, '\\')) as Record<string, unknown>;
 }
 
-/** The newest vendored release directory (`<major>.<minor>`). */
+/**
+ * The release directory the INSTALLER ships (`ONTOLOGY_RELEASE_DIR`, the seed's
+ * one selector — the engine's own `<major>.<minor>`), so this reader judges
+ * against exactly the ontology every new install receives, never a second way
+ * of choosing it. `repoRoot` re-roots it for a caller on another checkout.
+ */
 export function vendoredReleaseDir(repoRoot: string): string {
-	const base = join(repoRoot, 'install', 'import', 'ontology');
-	const releases = readdirSync(base)
-		.filter((name) => /^\d+\.\d+$/.test(name))
-		.sort((a, b) => Number.parseFloat(b) - Number.parseFloat(a));
-	const newest = releases[0];
-	if (newest === undefined) throw new Error(`no vendored ontology release under ${base}`);
-	return join(base, newest);
+	return join(repoRoot, relative(projectRoot, ONTOLOGY_RELEASE_DIR));
 }
 
 /** Every node of the vendored release, by tipo. */

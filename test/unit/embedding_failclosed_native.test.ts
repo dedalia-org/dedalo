@@ -85,7 +85,9 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
 import { RagConfig } from '../../src/ai/rag/config.ts';
+import * as embeddingModule from '../../src/ai/rag/embedding_provider.ts';
 import {
 	DeterministicHashProvider,
 	getEmbeddingProvider,
@@ -385,7 +387,7 @@ function textIndexer(
 				group: GROUP,
 				lang: 'lg-nolan',
 				text: 'A short record about a Roman silver denarius coin.',
-				contributors: [{ componentTipo: 'test99', sectionTipos: [LOCATOR.sectionTipo] }],
+				contributors: [{ componentTipo: 'test99', sectionTipos: [LOCATOR.sectionTipo], gated: [] }],
 			},
 		],
 		recordTitle: async () => 'Test Record',
@@ -881,6 +883,68 @@ describe('the embedding call-site census is TOTAL', () => {
 		for (const [key, row] of Object.entries(CENSUS)) {
 			expect(row.reason.length, `${key} has no written reason`).toBeGreaterThan(80);
 			expect(row.present.length + row.absent.length, `${key} checks nothing`).toBeGreaterThan(0);
+		}
+	});
+});
+
+describe('RCY-086 — the RETRIEVAL layer bounds the query for every caller (the agent tools have no api.ts door)', () => {
+	const long = 'moneda '.repeat(Math.ceil(RAG_QUERY_MAX_BYTES / 7) + 1);
+
+	function expectQueryRefusal(outcome: Outcome, what: string): void {
+		if (outcome.ok)
+			throw new Error(`${what}: an oversized query returned a RESULT instead of the refusal`);
+		expect(outcome.error).toBeInstanceOf(DedaloError);
+		expect({ what, code: (outcome.error as InstanceType<typeof DedaloError>).code }).toEqual({
+			what,
+			code: 'request.invalid_options',
+		});
+	}
+
+	for (const [name, call] of [
+		['semanticSearch', () => semanticSearch(SUPERUSER, long, 5)],
+		['retrievePassages', () => retrievePassages(SUPERUSER, long, 5)],
+	] as const) {
+		test(`${name}: refused before anything is embedded or searched`, async () => {
+			const embed = spyOn(embeddingModule, 'getEmbeddingProvider');
+			try {
+				const { outcome, vectors } = await storeDoorReached('denseSearch', call);
+				expectQueryRefusal(outcome, name);
+				expect(embed).not.toHaveBeenCalled();
+				expect(vectors).toEqual([]);
+			} finally {
+				embed.mockRestore();
+			}
+		});
+	}
+
+	test('searchByTextImage: refused before the image encoder is asked', async () => {
+		let asked = 0;
+		const provider = {
+			...stubMultimodal([[0.1, 0.2, 0.3]]),
+			embedTextForImageSearch: async () => {
+				asked += 1;
+				return [[0.1, 0.2, 0.3]];
+			},
+		};
+		const outcome = await outcomeOf(
+			new ObjectRetrieval(provider).searchByTextImage(SUPERUSER, long, POISONED_LIMIT),
+		);
+		expectQueryRefusal(outcome, 'searchByTextImage');
+		expect(asked).toBe(0);
+	});
+
+	test('CONTROL: a query of exactly RAG_QUERY_MAX_BYTES passes the bound (the embedder is asked)', async () => {
+		const embed = spyOn(embeddingModule, 'getEmbeddingProvider');
+		try {
+			const outcome = await outcomeOf(
+				semanticSearch(SUPERUSER, 'x'.repeat(RAG_QUERY_MAX_BYTES), 5),
+			);
+			expect(embed).toHaveBeenCalled();
+			// whatever the configured embedder answers, it is not the query bound
+			if (!outcome.ok)
+				expect((outcome.error as { code?: string }).code).not.toBe('request.invalid_options');
+		} finally {
+			embed.mockRestore();
 		}
 	});
 });

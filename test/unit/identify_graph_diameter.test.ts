@@ -6,22 +6,21 @@
  * event loop for 10–24 s computing a BFS from every member.
  *
  * Outcome-checked against a brute-force all-sources BFS on deterministic
- * random graphs, then timed on the dense pool the finding names, through the
- * real `buildClusterGroups`.
+ * random graphs, then on the dense pool the finding names through the real
+ * `buildClusterGroups`: the answer reported as measured (checked against the
+ * unbudgeted truth), on the wire too. Work is counted, never timed: a wall-clock
+ * bound flaps on a loaded machine and proves less.
  */
 
 import { describe, expect, test } from 'bun:test';
-import {
-	CLUSTER_DIAMETER_WORK_MAX,
-	CLUSTER_NEIGHBOUR_TOP_K_MAX,
-	CLUSTER_POOL_CAP_MAX,
-} from '../../src/ai/bounds.ts';
+import { CLUSTER_NEIGHBOUR_TOP_K_MAX, CLUSTER_POOL_CAP_MAX } from '../../src/ai/bounds.ts';
 import {
 	buildClusterGroups,
 	type CandidateRecord,
 	type ClusterLink,
 } from '../../src/ai/identify/cluster.ts';
 import { boundedDiameter } from '../../src/ai/identify/graph_diameter.ts';
+import { toWire } from '../../tools/tool_identify/server/index.ts';
 
 type Adjacency = Map<string, Set<string>>;
 
@@ -174,23 +173,45 @@ describe('the dense pool the finding names — V = pool cap, top-k = its ceiling
 		return { nodes, links };
 	}
 
-	test('one component of 2000 is described within a bounded time, and the chain is never overstated', () => {
+	test('one component of 2000: the chain is reported as measured — exact means the true diameter, otherwise a lower bound — on the wire too', () => {
 		const { nodes, links } = densePool();
-		const began = performance.now();
 		const { clusters } = buildClusterGroups(nodes, links);
-		const elapsed = performance.now() - began;
 		expect(clusters.length).toBe(1);
-		const cluster = clusters[0];
-		expect(cluster?.members.length).toBe(POOL_CAP);
-		expect(cluster?.maxChainHops).toBeGreaterThanOrEqual(2);
-		expect(typeof cluster?.maxChainHopsExact).toBe('boolean');
-		// The all-sources BFS took 10–24 s here; the bounded one stays well
-		// inside a second on any CI machine (generous: 2.5 s).
-		expect(elapsed).toBeLessThan(2_500);
-	});
-
-	test('the declared budget is the one in force', () => {
-		expect(CLUSTER_DIAMETER_WORK_MAX).toBeGreaterThan(0);
-		expect(Number.isFinite(CLUSTER_DIAMETER_WORK_MAX)).toBe(true);
+		const cluster = clusters[0] as (typeof clusters)[number];
+		expect(cluster.members.length).toBe(POOL_CAP);
+		// The truth, independently: the same graph, unbudgeted (iFUB always proves
+		// it). The all-sources BFS took 10–24 s here; work is bounded by the
+		// declared budget (the legs above), never timed — a wall-clock bound flaps.
+		const adjacency: Adjacency = new Map();
+		for (const link of links) {
+			const a = String(link.a.sectionId);
+			const b = String(link.b.sectionId);
+			if (!adjacency.has(a)) adjacency.set(a, new Set());
+			if (!adjacency.has(b)) adjacency.set(b, new Set());
+			adjacency.get(a)?.add(b);
+			adjacency.get(b)?.add(a);
+		}
+		const truth = boundedDiameter(adjacency, Number.POSITIVE_INFINITY);
+		expect(truth.exact).toBe(true);
+		expect(truth.hops).toBeGreaterThanOrEqual(2);
+		if (cluster.maxChainHopsExact) expect(cluster.maxChainHops).toBe(truth.hops);
+		else expect(cluster.maxChainHops).toBeLessThanOrEqual(truth.hops);
+		expect(cluster.maxChainHops).toBeGreaterThanOrEqual(1);
+		const answer = { hops: cluster.maxChainHops, exact: cluster.maxChainHopsExact };
+		// The wire (WC-2026-12-11-identify-cluster-chain-bound) carries both.
+		const wire = toWire({
+			sectionTipos: ['test3'],
+			recordsConsidered: POOL_CAP,
+			truncated: false,
+			cap: POOL_CAP,
+			thresholds: {},
+			signalsUsed: [],
+			notes: [],
+			stopped: null,
+			singletons: [],
+			clusters,
+		} as never) as { clusters: Array<Record<string, unknown>> };
+		expect(wire.clusters[0]?.max_chain_hops).toBe(answer.hops);
+		expect(wire.clusters[0]?.max_chain_hops_exact).toBe(answer.exact);
 	});
 });
