@@ -19,8 +19,9 @@
  *     zztsb13 — a section the scoped reader holds NO grant on.
  *
  * The scoped reader is a throwaway user + profile (counter-allocated dd128 /
- * dd234 records) granted TREE and its term only; afterAll deletes exactly the
- * ids it created, their TM and their activity rows.
+ * dd234 records) granted TREE and its term only, MARKED 'zztsb_reader'; both
+ * beforeAll (a crashed run's) and afterAll sweep every marked reader, its TM
+ * and its activity rows, and afterAll asserts none is left.
  *
  * WHAT IS PINNED
  *   B1. mode B: more than CLIENT_MAX_LIMIT DISTINCT children → refused
@@ -188,38 +189,75 @@ function termSqo(term: string): Record<string, unknown> {
 
 const tsId = (section: string, id: number) => `${section}_${id}`;
 
-/** The throwaway scoped reader: grants on TREE and its term ONLY. */
-const created: { userId: number; profileId: number } = { userId: 0, profileId: 0 };
+/**
+ * The throwaway scoped reader: grants on TREE and its term ONLY. FINDABLE
+ * (review R2-7): the user's username (dd132) and the profile's name (dd237)
+ * carry READER_MARK, and the profile's grants name the owned zztsb sections, so
+ * a crashed run's reader is found and swept by the NEXT run's beforeAll — never
+ * left behind with grants on a dropped section.
+ */
+const READER_MARK = 'zztsb_reader';
 let reader: Principal;
 
 async function buildReader(): Promise<Principal> {
-	created.profileId = await createSectionRecord('dd234', -1);
-	created.userId = await createSectionRecord('dd128', -1);
-	await updateMatrixKeyData('matrix_users', 'dd128', created.userId, 'relation', 'dd1725', [
+	const profileId = await createSectionRecord('dd234', -1);
+	const userId = await createSectionRecord('dd128', -1);
+	const mark = [{ id: 1, lang: 'lg-nolan', value: READER_MARK }];
+	await updateMatrixKeyData('matrix_profiles', 'dd234', profileId, 'string', 'dd237', mark);
+	await updateMatrixKeyData('matrix_users', 'dd128', userId, 'string', 'dd132', mark);
+	await updateMatrixKeyData('matrix_users', 'dd128', userId, 'relation', 'dd1725', [
 		{
 			id: 1,
 			type: 'dd151',
 			section_tipo: 'dd234',
-			section_id: String(created.profileId),
+			section_id: String(profileId),
 			from_component_tipo: 'dd1725',
 		},
 	]);
-	await updateMatrixKeyData('matrix_profiles', 'dd234', created.profileId, 'misc', 'dd774', [
+	await updateMatrixKeyData('matrix_profiles', 'dd234', profileId, 'misc', 'dd774', [
 		{ id: 1, tipo: TREE, section_tipo: TREE, value: 1 },
 		{ id: 2, tipo: TERM, section_tipo: TREE, value: 1 },
 	]);
 	clearPrincipalCache();
 	clearPermissionsCache();
-	return resolvePrincipal(created.userId);
+	return resolvePrincipal(userId);
 }
 
-async function dropReader(): Promise<void> {
+/** Every reader record this gate ever made: by its mark, or (profile) by grants on an owned section. */
+async function readerRecords(): Promise<[string, string, number][]> {
+	const users = (await sql.unsafe(
+		`SELECT section_id FROM matrix_users WHERE section_tipo = 'dd128'
+		   AND string->'dd132' @> $1::text::jsonb`,
+		[JSON.stringify([{ value: READER_MARK }])],
+	)) as { section_id: number }[];
+	const profiles = (await sql.unsafe(
+		`SELECT section_id FROM matrix_profiles WHERE section_tipo = 'dd234'
+		   AND (string->'dd237' @> $1::text::jsonb
+		        OR misc->'dd774' @> $2::text::jsonb OR misc->'dd774' @> $3::text::jsonb)`,
+		[
+			JSON.stringify([{ value: READER_MARK }]),
+			JSON.stringify([{ section_tipo: TREE }]),
+			JSON.stringify([{ section_tipo: HIDDEN }]),
+		],
+	)) as { section_id: number }[];
+	return [
+		...users.map((row): [string, string, number] => [
+			'matrix_users',
+			'dd128',
+			Number(row.section_id),
+		]),
+		...profiles.map((row): [string, string, number] => [
+			'matrix_profiles',
+			'dd234',
+			Number(row.section_id),
+		]),
+	];
+}
+
+/** Sweep every reader record (a crashed run's too) + its TM and activity rows. Returns what is left. */
+async function dropReaders(): Promise<number> {
 	await assertTestDatabase('ts_search_bounds_native reader sweep');
-	for (const [table, tipo, id] of [
-		['matrix_users', 'dd128', created.userId],
-		['matrix_profiles', 'dd234', created.profileId],
-	] as [string, string, number][]) {
-		if (id === 0) continue;
+	for (const [table, tipo, id] of await readerRecords()) {
 		await deleteMatrixRecord(table, tipo, id);
 		await sql.unsafe(
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
@@ -229,9 +267,11 @@ async function dropReader(): Promise<void> {
 	}
 	clearPrincipalCache();
 	clearPermissionsCache();
+	return (await readerRecords()).length;
 }
 
 beforeAll(async () => {
+	await dropReaders(); // a crashed run's reader goes first
 	await ensureSituation(S);
 	// the levels (owned sections only; a crashed run's rows go first)
 	await sql.unsafe('DELETE FROM matrix_hierarchy WHERE section_tipo IN ($1, $2)', [TREE, HIDDEN]);
@@ -291,9 +331,11 @@ beforeAll(async () => {
 }, 180000);
 
 afterAll(async () => {
-	await dropReader();
+	const readers = await dropReaders();
 	const residue = await dropSituation(S);
-	if (residue !== 0) throw new Error(`ts_search_bounds_native: situation residue ${residue}`);
+	if (residue !== 0 || readers !== 0) {
+		throw new Error(`ts_search_bounds_native: residue situation=${residue} readers=${readers}`);
+	}
 }, 180000); // ~5,700 owned rows + their TM: the default 5 s hook budget cuts the sweep
 
 describe('get_children_data mode B is capped (RCX-107)', () => {
