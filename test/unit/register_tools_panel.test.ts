@@ -22,7 +22,7 @@
  * checkbox over a tool the import cannot reach" rule are all untested.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { widget } from '../../src/core/area_maintenance/widgets/register_tools.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -45,7 +45,6 @@ const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } 
 
 /** Reserved scratch name — `^tool_[a-z0-9_]+$` yet never a real directory. */
 const GHOST = 'tool_zz_ghost_registry';
-const GHOST_SECTION_ID = 999_702;
 const GHOST_VERSION = '9.9.9';
 const GHOST_DEVELOPER = 'ghost row (test scratch)';
 
@@ -61,9 +60,10 @@ const TWIN = 'tool_zz_twin_registry';
 const ACTIVE_YES = [{ section_tipo: 'dd64', section_id: '1', type: 'dd96' }];
 const ACTIVE_NO = [{ section_tipo: 'dd64', section_id: '2', type: 'dd96' }];
 /**
- * The twin ids: past every existing row of BOTH sections (never a fixed band — review F14),
- * set in beforeAll. Rows are swept by NAME only, never by bare id.
+ * The ghost and twin ids: past every existing row of BOTH sections (never a fixed id —
+ * review F14/R3-6), set in beforeAll. Rows are swept by NAME only, never by bare id.
  */
+let GHOST_SECTION_ID = 0;
 let TWIN_LOW_ID = 0;
 let TWIN_HIGH_ID = 0;
 
@@ -111,6 +111,13 @@ beforeAll(async () => {
 	// FIRST, before any write of this file (review F8): a database without the marker is refused.
 	await assertTestDatabase('register_tools_panel');
 	await cleanGhost();
+	const [top] = (await sql.unsafe(
+		'SELECT COALESCE(MAX(section_id), 0)::int AS n FROM matrix_tools WHERE section_tipo IN ($1, $2)',
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO],
+	)) as { n: number }[];
+	GHOST_SECTION_ID = Number(top?.n ?? 0) + 1000;
+	TWIN_LOW_ID = GHOST_SECTION_ID + 1000;
+	TWIN_HIGH_ID = TWIN_LOW_ID + 1000;
 	// $3 needs the ::text::jsonb cast — a bare bind lands as a jsonb STRING
 	// scalar, not an object (matrix_write.ts uses the same cast for this reason).
 	await sql.unsafe(
@@ -126,12 +133,6 @@ beforeAll(async () => {
 			}),
 		],
 	);
-	const [top] = (await sql.unsafe(
-		'SELECT COALESCE(MAX(section_id), 0)::int AS n FROM matrix_tools WHERE section_tipo IN ($1, $2)',
-		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO],
-	)) as { n: number }[];
-	TWIN_LOW_ID = Number(top?.n ?? 0) + 1000;
-	TWIN_HIGH_ID = TWIN_LOW_ID + 1000;
 	// HIGH first: heap order disagrees with id order, so a reader without ORDER BY meets it first.
 	for (const section of [TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO]) {
 		await plantTwin(section, TWIN_HIGH_ID, ACTIVE_YES);
@@ -264,8 +265,21 @@ describe('register_tools get_value', () => {
 
 	test('RCX-294 (review F2/F6/F7): the config reader serves the LOWEST twin — dd1324 default AND dd996 install config', async () => {
 		resetConfigCache();
-		expect(await getToolConfigValue<unknown>(TWIN, 'zz_default_row', null)).toBe(TWIN_LOW_ID);
-		expect(await getToolConfigValue<unknown>(TWIN, 'zz_install_row', null)).toBe(TWIN_LOW_ID);
+		// review R3-3/R3-7: the twin is never silent — one warning per section, naming it
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(await getToolConfigValue<unknown>(TWIN, 'zz_default_row', null)).toBe(TWIN_LOW_ID);
+			expect(await getToolConfigValue<unknown>(TWIN, 'zz_install_row', null)).toBe(TWIN_LOW_ID);
+			const lines = warn.mock.calls
+				.map((call) => String(call[0]))
+				.filter((line) => line.includes(TWIN));
+			for (const section of [TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO]) {
+				expect(lines.filter((line) => line.includes(`] ${section} holds`))).toHaveLength(1);
+			}
+			expect(lines).toHaveLength(2);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	/**
