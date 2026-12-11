@@ -28,7 +28,12 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { TIPO, TOOLS_REGISTER_SECTION_TIPO } from '../../src/core/tools/ontology_map.ts';
+import { getToolConfigValue, resetConfigCache } from '../../src/core/tools/config.ts';
+import {
+	TIPO,
+	TOOLS_CONFIG_SECTION_TIPO,
+	TOOLS_REGISTER_SECTION_TIPO,
+} from '../../src/core/tools/ontology_map.ts';
 import { listToolDirectories } from '../../src/core/tools/register.ts';
 import {
 	buildToolElementContext,
@@ -53,35 +58,58 @@ const GHOST_DEVELOPER = 'ghost row (test scratch)';
  * tool on the twin's Active flag.
  */
 const TWIN = 'tool_zz_twin_registry';
-const TWIN_LOW_ID = 999_703;
-const TWIN_HIGH_ID = 999_704;
 const ACTIVE_YES = [{ section_tipo: 'dd64', section_id: '1', type: 'dd96' }];
 const ACTIVE_NO = [{ section_tipo: 'dd64', section_id: '2', type: 'dd96' }];
+/**
+ * The twin ids: past every existing row of BOTH sections (never a fixed band — review F14),
+ * set in beforeAll. Rows are swept by NAME only, never by bare id.
+ */
+let TWIN_LOW_ID = 0;
+let TWIN_HIGH_ID = 0;
 
+/** Every scratch row this file owns, by name (the ghost + the twin, both sections). */
 async function cleanGhost(): Promise<void> {
-	await sql`
-		DELETE FROM matrix_tools
-		WHERE section_tipo = ${TOOLS_REGISTER_SECTION_TIPO}
-		  AND section_id IN (${GHOST_SECTION_ID}, ${TWIN_LOW_ID}, ${TWIN_HIGH_ID})
-	`;
+	await sql.unsafe(
+		`DELETE FROM matrix_tools
+		 WHERE section_tipo IN ($1, $2)
+		   AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO, GHOST, TWIN],
+	);
 }
 
-async function plantTwin(sectionId: number, active: typeof ACTIVE_YES): Promise<void> {
+/**
+ * One twin row: dd1324 (register: active flags, properties, DEFAULT_CONFIG) or dd996
+ * (per-install CONFIG). Each value names its row, so a reader's answer shows which it used.
+ */
+async function plantTwin(
+	sectionTipo: string,
+	sectionId: number,
+	active: typeof ACTIVE_YES,
+): Promise<void> {
+	const register = sectionTipo === TOOLS_REGISTER_SECTION_TIPO;
 	await sql.unsafe(
 		`INSERT INTO matrix_tools (section_tipo, section_id, string, relation, misc)
 		 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)`,
 		[
-			TOOLS_REGISTER_SECTION_TIPO,
+			sectionTipo,
 			sectionId,
 			encodeForJsonb({ [TIPO.NAME]: [{ id: 1, value: TWIN }] }),
-			encodeForJsonb({ [TIPO.ACTIVE]: active, [TIPO.ALWAYS_ACTIVE]: ACTIVE_YES }),
-			// which row a reader used, visible in its answer
-			encodeForJsonb({ [TIPO.PROPERTIES]: [{ id: 1, value: { zz_row: sectionId } }] }),
+			encodeForJsonb(register ? { [TIPO.ACTIVE]: active, [TIPO.ALWAYS_ACTIVE]: ACTIVE_YES } : {}),
+			encodeForJsonb(
+				register
+					? {
+							[TIPO.PROPERTIES]: [{ id: 1, value: { zz_row: sectionId } }],
+							[TIPO.DEFAULT_CONFIG]: [{ id: 1, value: { zz_default_row: sectionId } }],
+						}
+					: { [TIPO.CONFIG]: [{ id: 1, value: { zz_install_row: sectionId } }] },
+			),
 		],
 	);
 }
 
 beforeAll(async () => {
+	// FIRST, before any write of this file (review F8): a database without the marker is refused.
+	await assertTestDatabase('register_tools_panel');
 	await cleanGhost();
 	// $3 needs the ::text::jsonb cast — a bare bind lands as a jsonb STRING
 	// scalar, not an object (matrix_write.ts uses the same cast for this reason).
@@ -98,18 +126,31 @@ beforeAll(async () => {
 			}),
 		],
 	);
-});
-
-beforeAll(async () => {
-	await assertTestDatabase('register_tools_panel twin rows');
-	await plantTwin(TWIN_HIGH_ID, ACTIVE_YES);
-	await plantTwin(TWIN_LOW_ID, ACTIVE_NO);
+	const [top] = (await sql.unsafe(
+		'SELECT COALESCE(MAX(section_id), 0)::int AS n FROM matrix_tools WHERE section_tipo IN ($1, $2)',
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO],
+	)) as { n: number }[];
+	TWIN_LOW_ID = Number(top?.n ?? 0) + 1000;
+	TWIN_HIGH_ID = TWIN_LOW_ID + 1000;
+	// HIGH first: heap order disagrees with id order, so a reader without ORDER BY meets it first.
+	for (const section of [TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO]) {
+		await plantTwin(section, TWIN_HIGH_ID, ACTIVE_YES);
+		await plantTwin(section, TWIN_LOW_ID, ACTIVE_NO);
+	}
 	resetRegistryCache();
+	resetConfigCache();
 });
 
 afterAll(async () => {
 	await cleanGhost();
 	resetRegistryCache();
+	resetConfigCache();
+	const [left] = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_tools
+		 WHERE section_tipo IN ($1, $2) AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO, GHOST, TWIN],
+	)) as { n: number }[];
+	expect(left?.n).toBe(0);
 });
 
 interface ToolListItem {
@@ -219,6 +260,12 @@ describe('register_tools get_value', () => {
 		// the element context by name addresses the lowest row (never an arbitrary twin)
 		const context = await buildToolElementContext(TWIN);
 		expect(context?.properties).toEqual({ zz_row: TWIN_LOW_ID });
+	}, 30_000); // the element context loads the AI-capabilities module cold
+
+	test('RCX-294 (review F2/F6/F7): the config reader serves the LOWEST twin — dd1324 default AND dd996 install config', async () => {
+		resetConfigCache();
+		expect(await getToolConfigValue<unknown>(TWIN, 'zz_default_row', null)).toBe(TWIN_LOW_ID);
+		expect(await getToolConfigValue<unknown>(TWIN, 'zz_install_row', null)).toBe(TWIN_LOW_ID);
 	});
 
 	/**
