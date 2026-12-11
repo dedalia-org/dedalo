@@ -175,6 +175,42 @@ const WRITE_PRIMITIVES = [
 	'duplicateSectionRecordWithVerdict(',
 ];
 
+/**
+ * The spellings of a write-primitive CALL in `source`: each primitive's own name, plus
+ * every LOCAL NAME the file binds it to (review R2-8 — a spelling-bound census misses an
+ * aliased door): `import { p as x }`, a destructure `{ p: x }` (static or of a dynamic
+ * `await import(…)`), and `const x = p`. Over-inclusive on purpose (an object key `p: x`
+ * that is no binding also counts): a false door is a census row to write, a missed one
+ * is a write nobody judged.
+ */
+function writeSpellings(source: string): string[] {
+	const spellings = new Set(WRITE_PRIMITIVES);
+	for (const primitive of WRITE_PRIMITIVES) {
+		const name = primitive.slice(0, -1);
+		const binders = [
+			new RegExp(`\\b${name}\\s+as\\s+([A-Za-z_$][\\w$]*)`, 'g'),
+			new RegExp(`\\b${name}\\s*:\\s*([A-Za-z_$][\\w$]*)\\s*[,}]`, 'g'),
+			new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${name}\\s*[;,\\n]`, 'g'),
+		];
+		for (const binder of binders) {
+			for (const match of source.matchAll(binder)) {
+				const alias = match[1] as string;
+				if (alias !== name && alias !== 'typeof') spellings.add(`${alias}(`);
+			}
+		}
+	}
+	return [...spellings];
+}
+
+/** Does `source` call a record-write primitive, under its own name or a local alias? */
+function callsWritePrimitive(source: string): boolean {
+	return writeSpellings(source).some(
+		(spelling) =>
+			new RegExp(`(?<![\\w$.])${spelling.slice(0, -1).replace(/\$/g, '\\$')}\\(`).test(source) ||
+			(WRITE_PRIMITIVES.includes(spelling) && source.includes(spelling)),
+	);
+}
+
 /** The resolver that carries the rule. */
 const RULE_SYMBOL = 'getRecordComponentPermission';
 
@@ -711,7 +747,7 @@ function primitiveCallSites(source: string): { fn: string | null; exported: bool
 	const code = stripComments(source);
 	const declarations = topLevelDeclarations(code);
 	const sites: { fn: string | null; exported: boolean }[] = [];
-	for (const primitive of WRITE_PRIMITIVES) {
+	for (const primitive of writeSpellings(code)) {
 		let at = code.indexOf(primitive);
 		while (at !== -1) {
 			const enclosing = declarations.filter((declaration) => declaration.at < at).at(-1);
@@ -736,9 +772,10 @@ function derivedWriters(source: string): string[] {
 		...declaration,
 		body: code.slice(declaration.at, declarations[index + 1]?.at ?? code.length),
 	}));
+	const spellings = writeSpellings(code);
 	const reaching = new Set(
 		bodies
-			.filter(({ body }) => WRITE_PRIMITIVES.some((primitive) => body.includes(primitive)))
+			.filter(({ body }) => spellings.some((primitive) => body.includes(primitive)))
 			.map(({ name }) => name),
 	);
 	for (let grew = true; grew; ) {
@@ -775,8 +812,7 @@ function deriveWriteDoors(): string[] {
 	];
 	const doors: string[] = [];
 	for (const file of files) {
-		const source = readFileSync(file, 'utf8');
-		if (WRITE_PRIMITIVES.some((primitive) => source.includes(primitive))) {
+		if (callsWritePrimitive(readFileSync(file, 'utf8'))) {
 			doors.push(relative(ROOT, file));
 		}
 	}
@@ -938,6 +974,34 @@ describe('the verdicts are true of the source, not just of the table', () => {
 			'export const planner = async () => relay();',
 		].join('\n');
 		expect(derivedWriters(wrappers)).toEqual(['applyX', 'planner']);
+	});
+
+	test('positive control: an ALIASED primitive call is a door (review R2-8)', () => {
+		const dynamicRename = [
+			"const { saveComponentData: persist } = await import('../section/record/save_component.ts');",
+			'export async function f() { await persist(request); }',
+		].join('\n');
+		const importRename = [
+			"import { deleteSectionRecord as drop } from '../section/record/delete_record.ts';",
+			'export function g() { return drop(a, b, c); }',
+		].join('\n');
+		const constAlias = [
+			"import { persistRecordKeys } from '../section_record/record_write.ts';",
+			'const write = persistRecordKeys;',
+			'export const h = () => write(a);',
+		].join('\n');
+		for (const source of [dynamicRename, importRename, constAlias]) {
+			expect(callsWritePrimitive(source)).toBe(true);
+		}
+		expect(primitiveCallSites(dynamicRename)).toEqual([{ fn: 'f', exported: true }]);
+		expect(derivedWriters(importRename)).toEqual(['g']);
+		// NEGATIVE: a type-only mention and a binding never called are no door.
+		const typeOnly = [
+			"import type { saveComponentData } from '../section/record/save_component.ts';",
+			'type Request = Parameters<typeof saveComponentData>[0];',
+			"const { saveComponentData: unused } = await import('../section/record/save_component.ts');",
+		].join('\n');
+		expect(callsWritePrimitive(typeOnly)).toBe(false);
 	});
 
 	test('positive control: a re-export barrel is SEEN as an importer of what it hands on', () => {
