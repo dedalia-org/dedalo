@@ -83,6 +83,10 @@ Merged since the last release; these ship with the next one.
     asks the database for the counts per day, section and user, for those sections only. The
     chart shows the same numbers, including activity stored in the older list-shaped format.
 
+- **Opening a record's link no longer waits twice when its position in the list cannot be found quickly.**
+
+    When a link to a record opens the edit page, the server looks up where the record sits in the user's last list, so that "previous" and "next" work. That lookup has three seconds. When the user's last list was slow to search, the server then tried the whole section with another three seconds, so the page could wait about six seconds before it opened. The lookup now has three seconds in total. When they run out, the record opens on its own at once.
+
 - **Deleting an image's last file no longer loses a drawing that had no saved history.**
 
     When the last file of an image is deleted, Dédalo clears the vector drawing made over it, so the next picture does not open under the old layers. That clear wrote only the emptied value to Time Machine: a drawing that had never been saved through a recorded edit (for example one carried over from an older installation) could not be restored. The clear is now an ordinary audited save: the drawing as it stood is recorded first, so Time Machine can always bring it back, and the record's modification date and every other save step run as for an edit.

@@ -25,12 +25,17 @@
  * SQO is set per test on a synthetic (in-memory) session.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { isFoundSetSqoOf, isSingleRecordPin } from '../../src/core/concepts/sqo.ts';
+import * as postgres from '../../src/core/db/postgres.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
-import { findRecordPosition } from '../../src/core/search/record_position.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import {
+	findRecordPosition,
+	resolveDeepLinkNavigation,
+} from '../../src/core/search/record_position.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, setSessionSqo } from '../../src/core/security/session_store.ts';
@@ -221,6 +226,60 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 			expect(report.count).toBeGreaterThan(0);
 			expect(report.byLane.pooled).toBe(0);
 		}
+	});
+
+	test('RCY-388: ONE deadline across the whole resolution — a spent stored scan leaves the fallback nothing', async () => {
+		const [, middle] = recordIds as [number, number, number];
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		const BUDGET_MS = 400;
+		const granted: number[] = [];
+		const real = postgres.withStatementBudget;
+		// the first statement (the pin probe) runs for real; every later one runs
+		// out of its WHOLE grant — the worst case: each step times out
+		const spy = spyOn(postgres, 'withStatementBudget').mockImplementation((async (
+			ms: number,
+			work: () => Promise<unknown>,
+		) => {
+			granted.push(ms);
+			if (granted.length === 1) return real(ms, work);
+			await Bun.sleep(ms);
+			throw new DedaloError('db.statement_timeout', {
+				message: 'planted: the scan ran its budget out',
+			});
+		}) as never);
+		const started = performance.now();
+		try {
+			const navigation = await resolveDeepLinkNavigation(
+				SECTION,
+				middle,
+				root,
+				// a stored found set holding the record at a STALE offset: probe miss → scan
+				{ section_tipo: [SECTION], filter_by_locators: pinsOf(recordIds), limit: 1, offset: 0 },
+				BUDGET_MS,
+			);
+			expect(navigation).toBeNull();
+		} finally {
+			spy.mockRestore();
+		}
+		const elapsed = performance.now() - started;
+		expect(granted.length).toBeGreaterThan(1); // the stored path ran (the leg is live)
+		// every grant after the pin probe is carved from ONE budget, never a fresh one
+		expect(granted.slice(1).reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(BUDGET_MS);
+		expect(elapsed).toBeLessThan(BUDGET_MS + 300);
+	});
+
+	test('RCY-388 control: an unspent budget still reaches the whole-section fallback', async () => {
+		const [, middle] = recordIds as [number, number, number];
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		// a stored found set that does NOT hold the record → the fallback numbers the section
+		const navigation = await resolveDeepLinkNavigation(SECTION, middle, root, {
+			section_tipo: [SECTION],
+			filter_by_locators: pinsOf([recordIds[0] as number]),
+			limit: 1,
+			offset: 0,
+		});
+		expect(navigation?.filter_by_locators).toEqual([]);
+		expect(typeof navigation?.offset).toBe('number');
 	});
 
 	test('stored found set under a DESC order, stale offset → the numbered scan finds it', async () => {
