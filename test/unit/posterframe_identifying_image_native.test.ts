@@ -37,6 +37,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
@@ -413,6 +414,21 @@ describe.if(DB_READY)('tool_posterframe identifying image — virtual edit scope
 		} finally {
 			spy.mockRestore();
 		}
+	});
+
+	test('the hits are charged to the request work budget: one unit per hit (C3 site tool_posterframe.identifying_hits)', async () => {
+		const run = await handler('get_ar_identifying_image');
+		const call = () => run(ctx({ section_tipo: 'zzpf20', section_id: AV_ID }));
+		const hits = HIT_SECTIONS.length + 1;
+		// Exactly the hits: answered, and every unit spent here.
+		const exact = new RequestBudget(hits);
+		await runWithRequestBudget(exact, call);
+		expect(exact.spent).toBeGreaterThanOrEqual(hits);
+		// One short: refused typed, before the per-hit walk.
+		const refusal = await runWithRequestBudget(new RequestBudget(hits - 1), () =>
+			refusalOf(call()),
+		);
+		expect(refusal.code).toBe('request.budget_exceeded');
 	});
 
 	test('create on a request_config-only portal targets its configured section', async () => {

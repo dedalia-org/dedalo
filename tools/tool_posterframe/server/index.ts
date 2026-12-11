@@ -14,6 +14,7 @@
  * posterframe core; this module wires the DB portal-create + ontology walk.
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { mediaTypeOf } from '../../../src/core/concepts/media.ts';
 import { DedaloError, logError, ok, toDedaloError } from '../../../src/core/errors/index.ts';
 import { resolveMediaPathOptions } from '../../../src/core/media/ontology_path.ts';
@@ -344,6 +345,9 @@ async function getArIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespon
 			details: { cap: IDENTIFYING_HITS_CEILING },
 		});
 	}
+	// Each hit costs a portal walk + a label below: charged to the request's work
+	// budget like every other read fan-out (request_budget.ts).
+	chargeRequestBudget(hits.length, 'tool_posterframe.identifying_hits');
 	// One scope walk per DISTINCT hit section (request-local — no module state):
 	// every hit of a section answers the same portal + label.
 	const bySection = new Map<string, Promise<IdentifyingPortal | null>>();

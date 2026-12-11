@@ -563,6 +563,7 @@ describe('request weight budget — E2', () => {
 			'src/core/search/conform.ts search.relation_leaf',
 			'src/core/search/conform.ts search.duplicate_aggregate',
 			'src/core/search/builders/builder_references.ts search.references_hosts',
+			'tools/tool_posterframe/server/index.ts tool_posterframe.identifying_hits',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();
