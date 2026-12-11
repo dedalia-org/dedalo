@@ -1664,6 +1664,10 @@ describe('New publication host on the panel: one machine first, then First use',
 		user: 'ded_1',
 		privateDir: '/home/ded_1/private',
 		agentDeps: true,
+		installScript: {
+			path: '/home/ded_1/dedalo/publication/host_agent/deploy/install.sh',
+			sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+		},
 	};
 	const oneMachine = (instance: string): PanelDraft => ({
 		instance,
@@ -1734,9 +1738,10 @@ describe('New publication host on the panel: one machine first, then First use',
 			source: SOURCE.root,
 			draft_file: '/root/museum_org.draft.json',
 			agent_deps: true,
+			install_sh_sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210', // RCY-117
 		});
 		expect(install.command).toContain(
-			'sh /home/ded_1/dedalo/publication/host_agent/deploy/install.sh museum_org --source /home/ded_1/dedalo --draft /root/museum_org.draft.json\n',
+			'exec sh /root/museum_org.install.sh museum_org --source /home/ded_1/dedalo --draft /root/museum_org.draft.json)\n',
 		);
 		expect(byName.museum_www?.install).toBeNull(); // paired: nothing to install
 		expect(byName.archive_org?.install).toBeNull(); // two machines: the kit + the package

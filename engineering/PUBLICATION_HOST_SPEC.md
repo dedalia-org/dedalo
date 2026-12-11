@@ -1981,7 +1981,7 @@ its instance (on TLS, at its address), `awaiting` otherwise. `remove_draft` drop
 its cached kit; a paired host stays paired.
 
 **One machine first (2026-11-25).** Root's draft row of an AWAITING one-machine (`unix`) draft
-carries `install: {source, draft_file, agent_deps, command}` (`drafts.ts` `oneMachineInstall`;
+carries `install: {source, draft_file, agent_deps, command, install_sh_sha256}` (`drafts.ts` `oneMachineInstall`;
 null for a paired draft, a two-machine draft, or when the install source could not be read):
 ONE block to paste into a root shell on this server, three steps with this installation's own
 paths — (1) the draft written to `/root/<instance>.draft.json` as a root-only 0600 file through
@@ -1993,8 +1993,14 @@ release tree lacks the agent's production dependencies (`agent_deps: false`), `s
 on named outright (no PATH decides); `node_modules` is tolerated by the publication manifest,
 so this never drifts the verified release, and without it `--source` from an updater-installed
 tree fails at its first dependency import; an engine uid with no name gets the line as a
-comment to run by hand; (3) `sh <tree>/publication/host_agent/deploy/install.sh <instance>
---source <tree> --draft <file>`, plus `-- --pair-name <name>` when the registry name is not the
+comment to run by hand; (3) RCY-117: root never runs `install.sh` from the tree (it runs before
+its own digest question, and the engine account can write it). The panel pins it by content
+(`publication_host_setup.ts installScriptPin`, a regular file only), and the block copies it to
+the root-only `/root/<instance>.install.sh` (`stagedInstallScript`, kept: install.sh's rerun text
+names its own `$0`), checks the copy with `sha256sum -c` against that pin (a mismatch removes the
+copy, exits 3, runs nothing), then `exec sh <copy> <instance> --source <tree> --draft <file>`, in
+ONE subshell line, the last; without a pin (`install_sh_sha256: null`) the block is comments only.
+Plus `-- --pair-name <name>` when the registry name is not the
 instance, so init's own pairing (§9.1 B5) lands under the name the panel shows. Every value is
 shell-quoted where it is not plainly safe (`shellWord`). The client shows the block with Copy
 and folds the kit under *Or install from a kit*. `save_draft`'s sentence follows the topology

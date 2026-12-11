@@ -274,6 +274,15 @@ Merged since the last release; these ship with the next one.
     serve files beside the media folder (`location /m { alias <media root>/; }`) is refused. The
     includes Dédalo renders are unchanged and keep passing.
 
+- **Publication host on one machine: the install block runs a checked, root-only copy of install.sh.**
+
+    The **Install on this server** block no longer runs `install.sh` straight from the release tree,
+    which the account that runs Dédalo can change. The block now copies the script to
+    `/root/<instance>.install.sh` and checks the copy against the sha256 the panel read when it showed
+    the block. It then runs that copy. If the script changed in between, the block runs nothing and
+    asks you to reload the panel. If the panel cannot read the script, the block says so and contains
+    nothing to run.
+
 - **Publication host and site builder: provisioning never prints a credential written as a directive.**
 
     Before printing anything, `provision` on the publication host agent and on the site builder

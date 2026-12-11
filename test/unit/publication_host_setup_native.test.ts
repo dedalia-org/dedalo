@@ -82,6 +82,7 @@ import {
 	readPanelDraft,
 	type StoredDraft,
 	shellWord,
+	stagedInstallScript,
 	standInDeclaration,
 	validateDraft,
 	validateDraftsFile,
@@ -625,7 +626,14 @@ const SOURCE: InstallSource = {
 	user: 'dedalo',
 	privateDir: '/opt/dedalo/private',
 	agentDeps: true,
+	installScript: {
+		path: '/opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh',
+		sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+	},
 };
+/** The block's last line for SOURCE and museum_org: the pinned copy checked, then run (RCY-117). */
+const RUN_LINE =
+	"(printf '%s  %s\\n' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /root/museum_org.install.sh | sha256sum -c --status - || { rm -f /root/museum_org.install.sh; echo 'install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.' >&2; exit 3; }; exec sh /root/museum_org.install.sh museum_org --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json)";
 /** The lines of the heredoc body (the draft as the shell writes it). */
 function heredocBody(command: string): string {
 	const lines = command.split('\n');
@@ -652,7 +660,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			expect(command.endsWith('\n\n')).toBe(false);
 			const lines = command.slice(0, -1).split('\n');
 			expect(lines.at(-1)).toMatch(
-				/^sh \/opt\/dedalo\/master_dedalo\/publication\/host_agent\/deploy\/install\.sh \S+ --source /,
+				/^\(printf '%s {2}%s\\n' [0-9a-f]{64} \/root\/\S+\.install\.sh \| sha256sum -c --status - \|\| .*; exec sh \/root\/\S+\.install\.sh \S+ --source /,
 			);
 			expect(lines.filter((line) => line.trim() === '')).toEqual([]);
 		}
@@ -666,9 +674,13 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			agent_deps: true,
 		});
 		const lines = install.command.trimEnd().split('\n');
-		expect(lines.at(-1)).toBe(
-			'sh /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh museum_org --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json',
+		expect(lines.at(-1)).toBe(RUN_LINE);
+		expect(install.install_sh_sha256).toBe(SOURCE.installScript?.sha256 as string);
+		// RCY-117: root never runs install.sh in the tree, only its root-only copy
+		expect(lines).toContain(
+			'(umask 077 && rm -f /root/museum_org.install.sh && cat < /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh > /root/museum_org.install.sh)',
 		);
+		expect(install.command).not.toMatch(/^sh \/opt\//m);
 		expect(lines).toContain(
 			`(umask 077 && rm -f /root/museum_org.draft.json && cat > /root/museum_org.draft.json) <<'${DRAFT_HEREDOC_END}'`,
 		);
@@ -731,7 +743,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(install.agent_deps).toBe(false);
 		const lines = install.command.split('\n');
 		const su = lines.findIndex((line) => line.startsWith('su '));
-		const sh = lines.findIndex((line) => line.startsWith('sh '));
+		const sh = lines.findIndex((line) => line.startsWith('(printf '));
 		expect(lines[su]).toBe(
 			`su -s /bin/sh dedalo -c ${shellWord(agentDepsInstallCommand({ ...SOURCE, agentDeps: false }))}`,
 		);
@@ -742,7 +754,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		);
 		expect(su).toBeLessThan(sh); // before install.sh stages the source
 		expect(lines).toContain(
-			'# 3. The guided install from this release tree (it shows the source digest and asks first).',
+			'# 3. The guided install from this release tree (it shows the source digest and asks first). Root runs',
 		);
 		// a nameless uid: the step is stated, never guessed as an account
 		const nameless = oneMachineInstall('museum_org', unixDraft(), {
@@ -758,7 +770,7 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 	test('a registry name that is not the instance pairs under that name (--pair-name); a TLS draft has no block', () => {
 		const install = oneMachineInstall('museum_www', unixDraft(), SOURCE);
 		expect(install.command.trimEnd().split('\n').at(-1)).toEndWith(
-			'--draft /root/museum_org.draft.json -- --pair-name museum_www',
+			'--draft /root/museum_org.draft.json -- --pair-name museum_www)',
 		);
 		expect(() => oneMachineInstall('museum_org', v2Draft(), SOURCE)).toThrow(/two machines/);
 	});
@@ -801,6 +813,64 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(ran.status, ran.stderr).toBe(0);
 		expect(readFileSync(target, 'utf8')).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
 		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
+	});
+
+	/**
+	 * RCY-117: steps 3a/3b on a scratch tree — the copy, the check, the run — with a stand-in
+	 * install.sh that records its `$0` and arguments. The block's /root paths are moved to scratch.
+	 */
+	function runPinnedInstall(rewriteAfterPin: boolean) {
+		const dir = mkdtempSync(join(scratch, 'pinned_install_'));
+		const script = join(dir, 'install.sh');
+		const record = join(dir, 'record');
+		writeFileSync(script, `printf '%s\\n' "$0" "$*" > '${record}'\n`);
+		const sha256 = new Bun.CryptoHasher('sha256').update(readFileSync(script)).digest('hex');
+		if (rewriteAfterPin) writeFileSync(script, `: > '${record}.evil'\n`); // the tree's owner rewrites it
+		const staged = join(dir, 'staged.install.sh');
+		const install = oneMachineInstall('museum_org', unixDraft(), {
+			...SOURCE,
+			installScript: { path: script, sha256 },
+		});
+		const lines = install.command.trimEnd().split('\n');
+		const steps = lines
+			.slice(-2)
+			.join('\n')
+			.replaceAll(stagedInstallScript('museum_org'), staged)
+			.replaceAll('/root/museum_org.draft.json', join(dir, 'draft.json'));
+		const ran = spawnSync('sh', ['-c', steps], { encoding: 'utf8' });
+		return { ran, staged, record, evil: `${record}.evil` };
+	}
+
+	test('RUN, step 3 (RCY-117): the pinned install.sh runs as a root-only COPY, which is kept (its rerun text names it)', () => {
+		const { ran, staged, record } = runPinnedInstall(false);
+		expect(ran.status, ran.stderr).toBe(0);
+		const [self, args] = readFileSync(record, 'utf8').trimEnd().split('\n');
+		expect(self).toBe(staged); // install.sh ran from the copy, never from the tree
+		expect(args).toContain('museum_org --source /opt/dedalo/master_dedalo --draft ');
+		expect(statSync(staged).mode & 0o777).toBe(0o600);
+		expect(existsSync(staged)).toBe(true);
+	});
+
+	test('RUN, step 3 (RCY-117): install.sh rewritten after the panel pinned it is refused, nothing ran, the copy removed', () => {
+		const { ran, staged, record, evil } = runPinnedInstall(true);
+		expect(ran.status).toBe(3);
+		expect(ran.stderr).toContain('install.sh changed since the panel showed this block: nothing ran');
+		expect(existsSync(evil)).toBe(false);
+		expect(existsSync(record)).toBe(false);
+		expect(existsSync(staged)).toBe(false);
+	});
+
+	test('RCY-117: no pinned install.sh (missing, unreadable, a symlink) — the block runs nothing as root and says why', () => {
+		for (const installScript of [null, undefined, { path: '/x/install.sh', sha256: 'not-hex' }]) {
+			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, installScript });
+			expect(install.install_sh_sha256).toBeNull();
+			const lines = install.command.trimEnd().split('\n');
+			expect(lines.every((line) => line.startsWith('#')), JSON.stringify(installScript)).toBe(true);
+			expect(install.command).toContain('install.sh could not be pinned in /opt/dedalo/master_dedalo');
+		}
+		// a control character in the tree path never ends the comment
+		const odd = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, root: '/srv/x\nrm -rf /', installScript: null });
+		expect(odd.command.trimEnd().split('\n').every((line) => line.startsWith('#'))).toBe(true);
 	});
 
 	/**

@@ -1085,6 +1085,12 @@ export interface InstallSource {
 	agentDeps: boolean;
 	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
 	entity?: string | null;
+	/**
+	 * RCY-117: install.sh pinned BY CONTENT when the panel rendered (publication_host_setup.ts
+	 * installScriptPin), or null/absent (missing, unreadable, not a regular file). Root runs only a
+	 * root-only copy that matches it; without a pin the block has nothing it may run.
+	 */
+	installScript?: { path: string; sha256: string } | null;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */
@@ -1097,6 +1103,8 @@ export interface OneMachineInstall {
 	agent_deps: boolean;
 	/** The block to paste into a root shell on THIS server. */
 	command: string;
+	/** The sha256 of install.sh the block checks its root-only copy against; null: no block to run. */
+	install_sh_sha256: string | null;
 }
 
 /**
@@ -1109,6 +1117,14 @@ export const DRAFT_HEREDOC_END = 'DEDALO_PUBLICATION_HOST_DRAFT';
 
 /** The directory the block writes the draft into (root's own: install.sh wants a root-owned file). */
 export const ONE_MACHINE_DRAFT_DIR = '/root';
+
+/**
+ * Where the block puts its root-only copy of install.sh (RCY-117), beside the draft. It is KEPT
+ * after the run, like the draft: install.sh writes its own `$0` into the rerun text a resume prints.
+ */
+export function stagedInstallScript(instance: string): string {
+	return `${ONE_MACHINE_DRAFT_DIR}/${instance}.install.sh`;
+}
 
 /** A word the shell reads back unchanged: bare when it is plainly safe, else single-quoted. */
 export function shellWord(value: string): string {
@@ -1153,7 +1169,17 @@ export function oneMachineInstall(
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);
-	const installSh = shellWord(`${source.root}/publication/host_agent/deploy/install.sh`);
+	const pin = source.installScript ?? null;
+	if (pin === null || !/^[0-9a-f]{64}$/.test(pin.sha256)) {
+		return {
+			source: source.root,
+			draft_file: draftFile,
+			agent_deps: source.agentDeps,
+			command: `${unpinnedLines(source).join('\n')}\n`,
+			install_sh_sha256: null,
+		};
+	}
+	const staged = shellWord(stagedInstallScript(draft.instance));
 	const pairName = name === draft.instance ? '' : ` -- --pair-name ${shellWord(name)}`;
 	const lines = [
 		'# On THIS server, as root. One machine: provision init pairs the host itself.',
@@ -1163,15 +1189,37 @@ export function oneMachineInstall(
 		DRAFT_HEREDOC_END,
 		...agentDepsLines(source),
 		...workMissingLines(source),
-		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first).`,
-		`sh ${installSh} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName}`,
+		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first). Root runs`,
+		'#    a root-only COPY of install.sh, checked against the sha256 this panel read: never a file another account can write.',
+		`(umask 077 && rm -f ${staged} && cat < ${shellWord(pin.path)} > ${staged})`,
+		// ONE line, the last: the check and the run in a subshell (an `exit` never ends the operator's
+		// root shell), and nothing pasted after it waits in the terminal when install.sh asks.
+		`(printf '%s  %s\\n' ${pin.sha256} ${staged} | sha256sum -c --status - || { rm -f ${staged}; echo ${INSTALL_SH_CHANGED} >&2; exit 3; }; exec sh ${staged} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName})`,
 	];
 	return {
 		source: source.root,
 		draft_file: draftFile,
 		agent_deps: source.agentDeps,
 		command: `${lines.join('\n')}\n`,
+		install_sh_sha256: pin.sha256,
 	};
+}
+
+/** The refusal the block prints when the tree's install.sh is not the one this panel pinned. */
+const INSTALL_SH_CHANGED = shellWord('install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.');
+
+/** The block without a pinned install.sh: nothing it may run as root, and why (comments only). */
+function unpinnedLines(source: InstallSource): string[] {
+	return [
+		'# On THIS server, as root. One machine: provision init pairs the host itself.',
+		`# install.sh could not be pinned in ${shellComment(source.root)} (missing, unreadable, or not a regular file),`,
+		'#    so this block has nothing it may run as root. Restore the release tree and reload this panel.',
+	];
+}
+
+/** A value inside a `#` comment: a control character could end the comment and run the rest. */
+function shellComment(value: string): string {
+	return [...value].map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char)).join('');
 }
 
 /**
