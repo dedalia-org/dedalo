@@ -134,8 +134,10 @@ export interface SyncActiveStatusDeps {
 }
 
 async function realSyncActiveStatusDeps(): Promise<SyncActiveStatusDeps> {
-	const { saveComponentData: save } = await import('../../section/record/save_component.ts');
-	return { rows: activeHierarchyRows, save };
+	const { saveComponentData } = await import('../../section/record/save_component.ts');
+	// A literal call, not a re-bound name: this file IS a record-write door, and the dd128
+	// write census (dd128_write_census_tripwire) derives doors from that spelling.
+	return { rows: activeHierarchyRows, save: (request) => saveComponentData(request) };
 }
 
 /**

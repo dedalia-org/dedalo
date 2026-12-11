@@ -21,6 +21,16 @@
  *      door checks) is not an actor. Exemptions are exact and must still match
  *      (a stale one is red too).
  *
+ *   E. CENSUS of the CALLERS (review DE3): every definition whose apply refuses
+ *      without an actor (its run calls requireReconcileActor) is called with
+ *      one at every site — `<DEF>.run({…})` and `runReconcile('<name>', {…})`
+ *      carry `actorUserId` (or a literal `apply: false`); a runReconcile with a
+ *      computed name carries `actorUserId` or is a named exemption whose own
+ *      invariant is asserted here (the scheduler applies only autoApply
+ *      definitions; the post-restore plan holds these names dry). A caller that
+ *      forgot the actor (ontology_recover's rebuild phase did) is red here, not
+ *      at the operator's first --apply.
+ *
  * The DB outcome of the reconcile door (the hierarchy apply judged and authored
  * as the operator) is gated in hierarchy_root_name_grant_native.test.ts (leg C).
  */
@@ -37,6 +47,7 @@ import { exportHierarchySyncActiveStatus } from '../../src/core/area_maintenance
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { HIERARCHY_RECONCILE } from '../../src/core/ontology/hierarchy_state.ts';
 import { ONTOLOGY_RECONCILE } from '../../src/core/ontology/ontology_state.ts';
+import { POST_RESTORE_PLAN } from '../../src/core/reconcile/post_restore.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -149,14 +160,51 @@ const EXEMPT: readonly { file: string; line: string; reason: string }[] = [
 		line: 'userId: -1,',
 		reason: 'the backup FILE NAME stamp of backupFileName — no record is written with it',
 	},
+	{
+		file: 'src/core/ontology/machine_name_reconcile.ts',
+		line: 'userId: SUPERUSER_ID,',
+		reason:
+			'CONVERTER_PRINCIPAL — the SYSTEM run (boot autoApply, no person pressed it); an operator apply resolves its own actor (gated by ontology_reconcile_actor_native M/S)',
+	},
+	{
+		file: 'src/core/ontology/machine_name_reconcile.ts',
+		line: '{ actor: SUPERUSER_ID },',
+		reason:
+			'the package IMPORT rewrite (persistImportedUnit) — the import door, no reconcile apply',
+	},
+	{
+		file: 'src/core/area_maintenance/user_stats.ts',
+		line: "await saveUserActivity(totals, userId, 'day', year, month, dayNum, SUPERUSER_ID);",
+		reason: 'the incremental fill (saveDayUnlessPresent) — no human door presses it',
+	},
 ];
+
+/**
+ * The helpers a reconcile apply / a widget write flows THROUGH (review DE0/DE7): the
+ * census reads their whole text, so a helper reverted to a literal superuser actor, or a
+ * rebuild called without its actor (`rebuildOntology(tld)` = the -1 default), is red.
+ */
+const APPLY_HELPERS: readonly string[] = [
+	'src/core/ontology/identifier_grammar.ts',
+	'src/core/ontology/machine_name_reconcile.ts',
+	'src/core/area_maintenance/user_stats.ts',
+];
+
+/**
+ * A rebuild as the superuser: without its actor argument (its default is -1), or with a
+ * literal superuser actor before more arguments (`rebuildOntology(tld, -1, {…})`).
+ */
+const ACTORLESS_REBUILD = /\brebuildOntology\(\s*\w+\s*(?:\)|,\s*(?:-1|SUPERUSER_ID)\b)/;
 
 function actorLines(file: string, text: string): { file: string; line: string }[] {
 	return text
 		.split('\n')
 		.map((line) => line.trim())
 		.filter((line) => !line.startsWith('//') && !line.startsWith('*'))
-		.filter((line) => ACTOR_PATTERNS.some((pattern) => pattern.test(line)))
+		.filter(
+			(line) =>
+				ACTOR_PATTERNS.some((pattern) => pattern.test(line)) || ACTORLESS_REBUILD.test(line),
+		)
 		.map((line) => ({ file, line }));
 }
 
@@ -183,6 +231,9 @@ function censusHits(): { file: string; line: string }[] {
 	const widgets = join(REPO, 'src/core/area_maintenance/widgets');
 	for (const path of walk(widgets)) {
 		hits.push(...actorLines(path.slice(REPO.length + 1), readFileSync(path, 'utf8')));
+	}
+	for (const file of APPLY_HELPERS) {
+		hits.push(...actorLines(file, readFileSync(join(REPO, file), 'utf8')));
 	}
 	for (const path of walk(join(REPO, 'src'))) {
 		const text = readFileSync(path, 'utf8');
@@ -213,6 +264,118 @@ describe('D. census — no human-pressed maintenance door names the superuser as
 	test('every exemption still matches (shrink-only)', () => {
 		for (const entry of EXEMPT) {
 			expect(hits.some((hit) => hit.file === entry.file && hit.line === entry.line)).toBe(true);
+		}
+	});
+});
+
+/* ------------------------------------------------------- census of callers */
+
+/** The argument text of the call whose `(` is at `open` (balanced parens). */
+function callArguments(text: string, open: number): string {
+	let depth = 0;
+	for (let index = open; index < text.length; index++) {
+		if (text[index] === '(') depth++;
+		else if (text[index] === ')' && --depth === 0) return text.slice(open + 1, index);
+	}
+	return text.slice(open + 1);
+}
+
+/** Every operator-only definition: `{ constName, name }` of the bodies that call requireReconcileActor. */
+function actorRequiringDefinitions(): { constName: string; name: string }[] {
+	const found: { constName: string; name: string }[] = [];
+	for (const path of walk(join(REPO, 'src'))) {
+		const text = readFileSync(path, 'utf8');
+		for (const match of text.matchAll(/export const (\w+): ReconcileDefinition = \{/g)) {
+			const end = text.indexOf('\n};', match.index);
+			const body = text.slice(match.index, end === -1 ? undefined : end);
+			if (!body.includes('requireReconcileActor(')) continue;
+			const name = /\bname:\s*'([^']+)'/.exec(body)?.[1];
+			if (name !== undefined) found.push({ constName: match[1] as string, name });
+		}
+	}
+	return found;
+}
+
+/** runReconcile sites with a COMPUTED name, each exempt for a reason asserted below. */
+const COMPUTED_NAME_EXEMPT: Record<string, string> = {
+	'src/core/reconcile/scheduler.ts':
+		'applies only a definition with autoApply — no actor-requiring definition has one (asserted)',
+	'src/core/reconcile/post_restore.ts':
+		'the plan holds every actor-requiring definition dry (apply: false, asserted)',
+};
+
+describe('E. census — every caller of an actor-requiring reconcile names the actor', () => {
+	const definitions = actorRequiringDefinitions();
+	const sources = [
+		...walk(join(REPO, 'src')),
+		...walk(join(REPO, 'scripts')),
+		...walk(join(REPO, 'tools')),
+	];
+
+	test('the census sees the operator-only definitions (non-vacuous)', () => {
+		expect(definitions.map((definition) => definition.name).sort()).toEqual([
+			'hierarchy',
+			'ontology',
+		]);
+	});
+
+	test('direct `.run(` and literal runReconcile calls carry actorUserId', () => {
+		const missing: string[] = [];
+		let seen = 0;
+		for (const path of sources) {
+			const text = readFileSync(path, 'utf8');
+			const file = path.slice(REPO.length + 1);
+			for (const { constName, name } of definitions) {
+				const patterns = [
+					new RegExp(`\\b${constName}\\.run\\(`, 'g'),
+					new RegExp(`runReconcile\\(\\s*'${name}'`, 'g'),
+				];
+				for (const pattern of patterns) {
+					for (const match of text.matchAll(pattern)) {
+						seen++;
+						const args = callArguments(text, (match.index as number) + match[0].indexOf('('));
+						if (!/actorUserId/.test(args) && !/apply:\s*false/.test(args))
+							missing.push(`${file}: ${match[0]}`);
+					}
+				}
+			}
+		}
+		expect(seen).toBeGreaterThan(0);
+		expect(missing).toEqual([]);
+	});
+
+	test('a computed-name runReconcile carries actorUserId, or is an exemption', () => {
+		const unaccounted: string[] = [];
+		for (const path of sources) {
+			const text = readFileSync(path, 'utf8');
+			const file = path.slice(REPO.length + 1);
+			// only the REGISTRY's runReconcile (files_info_persist has a local one)
+			if (!/import \{[^}]*\brunReconcile\b[^}]*\} from '[^']*registry\.ts'/.test(text)) {
+				continue;
+			}
+			for (const match of text.matchAll(/runReconcile\(\s*(?!')/g)) {
+				if (
+					/function runReconcile/.test(
+						text.slice(Math.max(0, (match.index as number) - 16), match.index),
+					)
+				)
+					continue;
+				const args = callArguments(text, (match.index as number) + match[0].indexOf('('));
+				if (/^\s*[A-Z_]+\s*,/.test(args)) continue; // a named constant of ANOTHER definition
+				if (/actorUserId/.test(args) || COMPUTED_NAME_EXEMPT[file] !== undefined) continue;
+				unaccounted.push(file);
+			}
+		}
+		expect(unaccounted).toEqual([]);
+	});
+
+	test("the exemptions' own invariants hold", () => {
+		for (const definition of [HIERARCHY_RECONCILE, ONTOLOGY_RECONCILE]) {
+			expect(definition.autoApply).toBeUndefined();
+		}
+		for (const { name } of definitions) {
+			const step = POST_RESTORE_PLAN.find((entry) => entry.name === name);
+			expect(step?.apply).toBe(false);
 		}
 	});
 });

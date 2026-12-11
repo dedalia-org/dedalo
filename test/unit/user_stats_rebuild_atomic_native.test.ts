@@ -222,4 +222,19 @@ describe('database_info.rebuild_user_stats: one user = one atomic unit', () => {
 		const after = await statsState();
 		expect(after.map((row) => row.day)).toEqual(['2019-4-4', '2019-4-5']);
 	}, 60000);
+
+	test('(e) RCY-071 (review DE0/DE7): the rebuilt aggregates are created by the ACTOR passed, never the superuser', async () => {
+		const OPERATOR = 938101; // a non-root id: the author is whoever pressed the door
+		await rebuildUserActivityStats(UID, OPERATOR);
+		const rebuilt = (await statsState()).map((row) => row.section_id);
+		expect(rebuilt).toHaveLength(2);
+		// The record's created-by (dd200, createSectionRecord's audit stamp; matrix_stats keeps
+		// no Time Machine) names the actor on every rebuilt day.
+		const creators = (await sql.unsafe(
+			`SELECT DISTINCT (relation->'dd200'->0->>'section_id') AS user_id FROM matrix_stats
+			  WHERE section_tipo = 'dd1521' AND section_id = ANY($1::int[])`,
+			[`{${rebuilt.join(',')}}`],
+		)) as { user_id: string | null }[];
+		expect(creators.map((row) => row.user_id)).toEqual([String(OPERATOR)]);
+	}, 60000);
 });

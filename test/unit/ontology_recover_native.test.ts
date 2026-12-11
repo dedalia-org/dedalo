@@ -166,7 +166,7 @@ describe('restoreAndSwapRecoverySlice (one lock across restore → swap)', () =>
 describe('runOntologyRecover', () => {
 	test('asking for no phase is refused', async () => {
 		const error = await refusal(
-			runOntologyRecover({ snapshot: false, rebuild: false, apply: false }),
+			runOntologyRecover({ snapshot: false, rebuild: false, apply: false, actorUserId: -1 }),
 		);
 		expect(error.code).toBe('internal.invariant');
 	});
@@ -174,6 +174,7 @@ describe('runOntologyRecover', () => {
 	test('a missing recovery file: a dry run reports it, an apply refuses before the quiesce check', async () => {
 		const snapshotFile = join(workDir, 'absent.sql.gz');
 		const dry = await runOntologyRecover({
+			actorUserId: -1,
 			snapshot: true,
 			rebuild: false,
 			apply: false,
@@ -183,7 +184,13 @@ describe('runOntologyRecover', () => {
 		// this process holds connections: reaching quiesce would answer writers_active instead
 		await sql.unsafe('SELECT 1', []);
 		const error = await refusal(
-			runOntologyRecover({ snapshot: true, rebuild: false, apply: true, snapshotFile }),
+			runOntologyRecover({
+				snapshot: true,
+				rebuild: false,
+				apply: true,
+				snapshotFile,
+				actorUserId: -1,
+			}),
 		);
 		expect(error.code).toBe('recovery.artifact_unusable');
 	});
@@ -193,6 +200,7 @@ describe('runOntologyRecover', () => {
 		writeFileSync(file, 'not read on a dry run');
 		const before = await scratchRows();
 		const report = await runOntologyRecover({
+			actorUserId: -1,
 			snapshot: true,
 			rebuild: false,
 			apply: false,
@@ -211,7 +219,13 @@ describe('runOntologyRecover', () => {
 		writeFileSync(file, 'never restored: the quiesce check refuses first');
 		const before = await scratchRows();
 		const error = await refusal(
-			runOntologyRecover({ snapshot: true, rebuild: true, apply: true, snapshotFile: file }),
+			runOntologyRecover({
+				snapshot: true,
+				rebuild: true,
+				apply: true,
+				snapshotFile: file,
+				actorUserId: -1,
+			}),
 		);
 		expect(error.code).toBe('recovery.writers_active');
 		expect(await scratchRows()).toEqual(before);

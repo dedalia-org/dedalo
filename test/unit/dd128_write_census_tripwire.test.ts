@@ -377,7 +377,7 @@ const CENSUS: Record<string, CensusRow> = {
 	'src/core/area_maintenance/user_stats.ts': {
 		verdict: 'system',
 		reason:
-			'writes its own hard-bound stats section as userId -1; the maintenance area is already global-admin/developer gated.',
+			'writes its own hard-bound stats section (dd1521) only — authored by the pressing admin on the rebuild, by the named superuser on the incremental fill (RCY-071); the maintenance area is already global-admin/developer gated.',
 	},
 	'src/core/area_maintenance/widgets/export_hierarchy.ts': {
 		verdict: 'system',
