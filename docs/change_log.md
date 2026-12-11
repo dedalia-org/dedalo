@@ -492,6 +492,17 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-panel-backup-superuser-door`.
 
+- **"scripts/restore.ts exits with 3 when the database WAS restored but the step after the swap failed."**
+
+    The swap of the restored copy into place is the point of no return. If anything failed after
+    it (the reconcile, the restore report), the command used to say the restore had failed while
+    the live database already held the restored dump, and `--drop-previous` could already have
+    deleted the old database. Now the command ends with exit status `3` and a message that starts
+    `RESTORED, REPORT INCOMPLETE`: it names the database that holds the restored dump, keeps the
+    previous database (whatever `--drop-previous` said) and names it, and says that maintenance
+    mode stays on. The previous database is only dropped after the restore report is written.
+    Exit status `1` still means nothing was swapped. See Backup and restore for the full list.
+
 #### Fixed
 
 - **A slow or oversized answer from an AI provider can no longer hold a request forever.**

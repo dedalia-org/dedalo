@@ -220,10 +220,17 @@ and its runtime `<root bin directory>/bun` ([The layout](../install/manual_insta
     Exit status `0` means restored with nothing left to decide; `2` means
     restored, and the report lists checks HELD for your decision (the
     `reconcile` panel in the maintenance area, or `bun scripts/reconcile.ts`);
-    `1` means it refused or failed, and your database is untouched. A failure
-    after the connection check (for example a role without `CREATEDB`) has
-    already switched maintenance mode on, and the message says so: switch it
-    off from the maintenance area if you will not run the door again.
+    `3` means **RESTORED, but the report is incomplete**: the swap happened, so
+    your database name now holds the restored dump and the previous data is
+    kept as `<name>_pre_restore_<stamp>` (never dropped on this path, even with
+    `--drop-previous`), then the reconcile checks or the report file failed —
+    the message names both databases and the cause; read it before starting the
+    engine. `1` means it refused or failed BEFORE the swap, and your database is
+    untouched. `--drop-previous` drops the previous copy only after the report
+    is written. A failure after the connection check (`1` or `3`, for example a
+    role without `CREATEDB`) has already switched maintenance mode on, and the
+    message says so: switch it off from the maintenance area if you will not
+    run the door again.
 
 3. Restore the media files from a backup generation older than the problem
    (see below), rebuild the derivatives with the *update cache* tool, and start

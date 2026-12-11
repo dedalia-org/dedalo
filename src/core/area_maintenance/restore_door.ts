@@ -33,13 +33,19 @@
  *     --no-privileges`, exit status checked. A failure DROPS the sidecar and
  *     throws `recovery.restore_failed`: the target was never touched.
  *  4. SWAP by two `ALTER DATABASE … RENAME`: target → `<db>_pre_restore_<stamp>`
- *     (KEPT, unless `dropPrevious`), sidecar → target. Both need zero
+ *     (KEPT; `dropPrevious` drops it only in phase 5, once the journal is
+ *     written), sidecar → target. Both need zero
  *     connections, which phase 2 guaranteed and every psql of ours is
  *     transient. This is why the door restores into a sidecar rather than into
  *     an emptied target, as PRODUCTION.md §6.1 once prescribed: `dropdb` first
  *     means a failed restore leaves NOTHING, while here it leaves everything.
  *  5. RECONCILE through the registry plan (`core/reconcile/post_restore.ts`),
- *     then WRITE THE JOURNAL `<backupDir>/restores/<stamp>.json`.
+ *     then WRITE THE JOURNAL `<backupDir>/restores/<stamp>.json`, then (asked)
+ *     drop the parked copy. THE SWAP IS THE COMMIT POINT (RCY-322): any throw in
+ *     this phase is `recovery.restore_failed` with `restored: 'yes'` and a
+ *     message that says the configured name NOW holds the restored dump, names
+ *     the parked copy (never dropped on that path) and the maintenance stamp —
+ *     the CLI exits 3 for it, never the "refused, untouched" exit 1.
  *
  * TWO MODES, decided by ONE comparison — the target against the database the
  * process is configured for (`config.db.database`, the one the shared pool is
@@ -515,7 +521,7 @@ async function promoteSidecar(ctx: DoorContext, previous: string | null): Promis
 	});
 }
 
-/** Phase 4c: drop the parked copy when asked; a failure is warned, never fatal (the restore stands). */
+/** Phase 5's tail: drop the parked copy when asked (only after the journal is written); a failure is warned, never fatal (the restore stands). */
 async function dropPreviousIfAsked(
 	ctx: DoorContext,
 	previous: string | null,
@@ -654,27 +660,104 @@ export async function runRestoreDoor(options: RestoreDoorOptions): Promise<Resto
 
 	// ── 3 + 4. RESTORE INTO THE SIDECAR, then SWAP (two renames, target untouched
 	// until the sidecar is complete). A refusal from here on says the stamp stays.
-	const { restored, previous, previousDropped } = await saysStampOnFailure(
-		stampMaintenance,
-		async () => {
-			const restored = await restoreIntoSidecar(door, pgRestoreBin, options.artifact);
-			const previous = targetExists ? await parkTarget(door) : null;
-			await promoteSidecar(door, previous);
-			const previousDropped = await dropPreviousIfAsked(door, previous, door.dropPrevious);
-			return { restored, previous, previousDropped };
-		},
-	);
-
-	// ── 5. RECONCILE through the plan (restore mode only), then the journal ──
-	// In a rehearsal the plan would run through the pool — bound to the
-	// configured database, not the target — so it does not run at all.
-	const reconcile = stampMaintenance ? await door.reconcile() : null;
-	return writeJournal(door, {
-		previous: previousDropped ? null : previous,
-		previous_dropped: previousDropped,
-		artifact: verdict,
-		pg_restore: { bin: pgRestoreBin, args: restored.args, duration_ms: restored.durationMs },
-		reconcile,
-		maintenance_mode_stamped: stampMaintenance,
+	const { restored, previous } = await saysStampOnFailure(stampMaintenance, async () => {
+		const restored = await restoreIntoSidecar(door, pgRestoreBin, options.artifact);
+		const previous = targetExists ? await parkTarget(door) : null;
+		await promoteSidecar(door, previous);
+		return { restored, previous };
 	});
+
+	// THE SWAP IS THE COMMIT POINT (RCY-322): from here the configured name holds
+	// the restored dump, so no failure may read as "refused, target untouched".
+	return committedOrIncomplete(door, previous, stampMaintenance, async () => {
+		// ── 5. RECONCILE through the plan (restore mode only), then the journal ──
+		// In a rehearsal the plan would run through the pool — bound to the
+		// configured database, not the target — so it does not run at all.
+		const reconcile = stampMaintenance ? await door.reconcile() : null;
+		const report = writeJournal(door, {
+			previous,
+			previous_dropped: false,
+			artifact: verdict,
+			pg_restore: { bin: pgRestoreBin, args: restored.args, duration_ms: restored.durationMs },
+			reconcile,
+			maintenance_mode_stamped: stampMaintenance,
+		});
+		// The parked copy goes only once the journal naming it is on disk.
+		return dropAfterJournal(door, report);
+	});
+}
+
+/**
+ * `--drop-previous`, run AFTER the journal is written (RCY-322: a drop before
+ * the report could leave a restored database, no previous copy and no record).
+ * On success the journal is rewritten to say so; a rewrite failure is warned —
+ * the report the CLI prints is the true one.
+ */
+async function dropAfterJournal(
+	door: ResolvedDoor,
+	report: RestoreDoorReport,
+): Promise<RestoreDoorReport> {
+	if (!(await dropPreviousIfAsked(door, report.previous, door.dropPrevious))) return report;
+	const dropped = { ...report, previous: null, previous_dropped: true };
+	try {
+		writeFileSync(report.journal_path, `${JSON.stringify(dropped, null, '\t')}\n`);
+	} catch (error) {
+		console.warn(
+			`[restore] '${report.previous}' was dropped, but the journal ${report.journal_path} still names it:`,
+			error,
+		);
+	}
+	return dropped;
+}
+
+/** Whether a door failure came after the swap (the CLI's exit 3: RESTORED, report incomplete). */
+export function restoredButIncomplete(error: unknown): boolean {
+	return error instanceof DedaloError && error.coordinates?.restored === 'yes';
+}
+
+/**
+ * Run the post-swap phases; ANY throw (typed or not — a journal EACCES is a
+ * plain Error) becomes `recovery.restore_failed` with `restored: 'yes'`, a
+ * message that says the database WAS replaced, names the parked previous copy
+ * (never dropped on this path) and the maintenance stamp.
+ */
+async function committedOrIncomplete(
+	door: ResolvedDoor,
+	previous: string | null,
+	stamped: boolean,
+	phases: () => Promise<RestoreDoorReport>,
+): Promise<RestoreDoorReport> {
+	try {
+		return await phases();
+	} catch (error) {
+		throw new DedaloError('recovery.restore_failed', {
+			cause: error,
+			message: restoredIncompleteMessage(door, previous, stamped, error),
+			coordinates: {
+				phase: 'post_swap',
+				restored: 'yes',
+				target: door.names.target,
+				previous: previous ?? '',
+				maintenance_mode: stamped ? 'on' : 'unchanged',
+			},
+		});
+	}
+}
+
+function restoredIncompleteMessage(
+	door: ResolvedDoor,
+	previous: string | null,
+	stamped: boolean,
+	error: unknown,
+): string {
+	const cause = error instanceof Error ? error.message : String(error);
+	const kept =
+		previous === null
+			? 'there was no previous database'
+			: `the previous database is KEPT as '${previous}' (not dropped, whatever --drop-previous said)`;
+	return [
+		`RESTORED, REPORT INCOMPLETE: '${door.names.target}' NOW HOLDS the restored dump; ${kept}.`,
+		`The step after the swap failed: ${cause}. No journal may have been written (${join(door.journalDir, `${door.stamp}.json`)}).`,
+		stamped ? MAINTENANCE_STAYS_ON : 'maintenance mode was not stamped (a rehearsal)',
+	].join(' ');
 }
