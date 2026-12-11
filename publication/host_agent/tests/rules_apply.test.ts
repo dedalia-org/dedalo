@@ -170,6 +170,9 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; con
     async v2ScratchStopOrphans() {
       throw new Error('rules.apply must never stop a v2 scratch');
     },
+    async v2PortOwnership() {
+      throw new Error('rules.apply never probes a v2 port');
+    },
     async startHostMap() {
       throw new Error('rules.apply must never start the host map renderer');
     },

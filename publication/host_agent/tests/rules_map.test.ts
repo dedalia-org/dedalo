@@ -118,6 +118,9 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     v2ScratchStopOrphans: async () => {
       throw new Error('rules.map never stops a v2 scratch');
     },
+    v2PortOwnership: async () => {
+      throw new Error('rules.map never probes a v2 port');
+    },
     v2ScratchBoot: () => {
       throw new Error('no');
     },
@@ -249,7 +252,33 @@ describe('applyMap — through root', () => {
 });
 
 describe('applyMap — answers from scripted results', () => {
-  test('a newer contribution elsewhere: 409 map_contribution_newer naming the instance and its grammar', async () => {
+  test("RCY-258: root holds only the newer instance — this instance's own newer refusal is a 409 naming it and its grammar", async () => {
+    startScript = async () => {
+      writeResult({
+        outcome: 'unchanged',
+        contributions: [{ instance: config.INSTANCE, hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_A }],
+        refused: [{ instance: config.INSTANCE, reason: 'map_contribution_newer', grammar: MAP_GRAMMAR + 1, pins_id: 'pins-2' }],
+      });
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    const error = await caught(map());
+    expect(error.status).toBe(409);
+    expect(error.extensions).toEqual({ reason: 'map_contribution_newer', instance: config.INSTANCE, grammar: MAP_GRAMMAR + 1 });
+  });
+
+  test("RCY-258: a SIBLING's newer refusal never fails this instance: its contribution is served", async () => {
+    startScript = async () => {
+      writeResult({
+        outcome: 'applied',
+        contributions: [{ instance: config.INSTANCE, hash: H1, grammar: 1, pins_id: 'pins-1', envelope: ENV_A }],
+        refused: [{ instance: 'other', reason: 'map_contribution_newer', grammar: 999, pins_id: 'zz' }],
+      });
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    expect(await map()).toMatchObject({ host_hash: H1, contributions: 1 });
+  });
+
+  test('a newer contribution elsewhere (a result of a renderer older than RCY-258): 409 map_contribution_newer naming the instance and its grammar', async () => {
     startScript = async () => {
       writeResult({
         outcome: 'map_contribution_newer',

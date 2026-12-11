@@ -30,11 +30,16 @@
  *
  * THE SCRATCH TEMPLATE (`v2_scratch_unit`, `<v2.unit>-scratch@.service`): the agent boots a
  * release under test on a scratch port as THIS unit's instance `@<port>` (polkit grants exactly
- * start/stop of `<v2.unit>-scratch@<4-5 digits>.service`), never as its own child — pushed release
- * code must not run with the agent's credential, TLS key, sudo or polkit grants. Same user and
- * sandbox as v2; runs `<v2>/scratch` (the agent's symlink); no LoadCredential=, no [Install]
- * (never enabled), Restart=no. Port and loopback via env(1) for the same reason as above (an
- * `Environment=PORT=%i` would lose to v2.env: EnvironmentFile= overrides Environment=).
+ * start/stop of `<v2.unit>-scratch@<port>.service` for a port of the instance's SCRATCH BAND,
+ * v2ScratchBand), never as its own child — pushed release code must not run with the agent's
+ * credential, TLS key, sudo or polkit grants. Same user and sandbox as v2; runs `<v2>/scratch`
+ * (the agent's symlink); no LoadCredential=, no [Install] (never enabled), Restart=no. Port and
+ * loopback via env(1) for the same reason as above (an `Environment=PORT=%i` would lose to v2.env:
+ * EnvironmentFile= overrides Environment=).
+ *
+ * ONE INSTANCE'S LOOPBACK PORTS (RCY-104): v2.port and the scratch band; siblings.ts keeps every
+ * instance's set (a loopback agent listener included) disjoint from every other's, and the
+ * install's listener-identity proof (releases/install.ts) refuses a 200 another uid answered.
  */
 
 import { join } from 'node:path';
@@ -77,6 +82,33 @@ function v2GroupLines(layout: AgentLayout): string[] {
     ...(group === null ? [] : [`Group=${group}`]),
     ...(supplementary.length === 0 ? [] : [`SupplementaryGroups=${supplementary.join(' ')}`]),
   ];
+}
+
+/** A closed range of loopback TCP ports, both ends included. */
+export interface PortBand {
+  readonly first: number;
+  readonly last: number;
+}
+
+/** How many ports the scratch template may bind (one scratch is live at a time: the per-API lock). */
+export const V2_SCRATCH_PORT_COUNT = 4;
+
+/**
+ * THE SCRATCH BAND of an instance: the V2_SCRATCH_PORT_COUNT ports right above v2.port (right
+ * below when that would pass 65535). ONE definition, read by this template's SocketBindAllow=,
+ * the polkit grant (./polkit.ts), the sibling judgment (../siblings.ts) and the agent's scratch
+ * boot (src/exec.ts, src/releases/install.ts — from V2_HEALTH_URL's port, which derive() pins
+ * to v2.port).
+ */
+export function v2ScratchBand(v2Port: number): PortBand {
+  const above = v2Port + V2_SCRATCH_PORT_COUNT <= 65535;
+  const first = above ? v2Port + 1 : v2Port - V2_SCRATCH_PORT_COUNT;
+  return Object.freeze({ first, last: first + V2_SCRATCH_PORT_COUNT - 1 });
+}
+
+/** Every port of a band, ascending. */
+export function bandPorts(band: PortBand): number[] {
+  return Array.from({ length: band.last - band.first + 1 }, (_, index) => band.first + index);
 }
 
 function refuseSharedUser(kind: string, layout: AgentLayout): void {

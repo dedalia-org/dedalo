@@ -15,12 +15,25 @@
  *           requireFapolicydAdmits: the instance's rule file names `releases/`, by directory)
  *         → v1: php -l every .php OF releases/<id> (the directory the rule file names)
  *         → v2: scratch boot FROM releases/<id> (the only dir exec.ts accepts, and the only
- *           tree the v2 user can read) on a free loopback port, health within a bound
+ *           tree the v2 user can read) on a free port of the instance's scratch band
+ *           (render/unit_v2.ts v2ScratchBand), health within a bound, answered by the scratch
+ *           unit's own uid
  *         → write .bundle_sha256 LAST (a release with its record passed every check);
  *           any failure removes releases/<id>
  *   → promote (atomic current swap)
  *   → v2: restart the unit, poll V2_HEALTH_URL; on failure promote back, restart, report
  *         (audited as release.auto_rollback)
+ *
+ * A 200 PROVES NOTHING ALONE (RCY-104): on a host with several instances another instance's code
+ * could hold this v2's loopback port in a restart gap (or before the first release) and answer
+ * for it. Every health verdict here — scratch, restart, the already-current reuse — also proves
+ * the answer came from the unit itself: every LISTEN socket on the port belongs to the uid that
+ * unit runs as (releases/listeners.ts, exec().v2PortOwnership). Otherwise it is unhealthy.
+ *
+ * EVERY v2 install and rollback first stops every scratch unit systemd still lists (RCX-267,
+ * RCY-373): under the per-API lock none is legitimately live, and one can outlive its release
+ * dir — an agent killed mid-health, or a failed `systemctl stop` after which the refused
+ * release's dir was removed while its unit kept running.
  *   → prune → audit (release.install, outcome ok).
  *
  * A failure before the swap leaves the old release serving. v2 reads only its process environment: its
@@ -34,10 +47,11 @@ import { readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promi
 import { join, relative } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
-import { ApiError, ConflictError, ReleaseRefusedError, ValidationError } from '../errors';
-import { exec } from '../exec';
+import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, ValidationError } from '../errors';
+import { exec, v2ScratchBandOf } from '../exec';
 import { DATABASE_NAME } from '../provision/exec_contract';
 import { requireFapolicydAdmits } from './fapolicyd';
+import { ownershipProblem } from './listeners';
 import {
   apiLayout,
   BUNDLE_SHA_FILE,
@@ -199,16 +213,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     await discard(req.body);
     await verifyRecordedSha(api, releaseId, req.sha256);
     if (currentRelease(api) === releaseId) {
-      if (api === 'v2') {
-        const health = await waitHealthy(v2HealthUrl(), timing.restartHealthMs);
-        if (!health.ok) {
-          throw new ReleaseRefusedError(
-            'health_failed',
-            `v2 release ${releaseId} is already current but ${v2HealthUrl()} does not answer 200 (${health.last}); nothing was changed`,
-            { rolled_back_to: null },
-          );
-        }
-      }
+      if (api === 'v2') await requireLiveHealthy(releaseId);
       await audit({
         actor: req.actor,
         action: 'release.install',
@@ -292,9 +297,10 @@ async function sweepInterrupted(api: ApiName): Promise<string[]> {
   const current = currentRelease(api);
   const swept: string[] = [];
   const unrecorded = listReleases(api).filter(id => id !== current && !hasRecord(api, id));
-  // RCX-267: an agent killed mid scratch-health left its scratch unit running from one of these
-  // dirs; stop every scratch of this API first (under the per-API lock none is legitimately live)
-  if (api === 'v2' && unrecorded.length > 0) await exec().v2ScratchStopOrphans();
+  // RCX-267, RCY-373: stop every scratch of this API first, ALWAYS — under the per-API lock none is
+  // legitimately live. An agent killed mid scratch-health left one running from an unrecorded dir;
+  // a failed scratch stop left one running whose dir is already gone (nothing unrecorded to key on).
+  if (api === 'v2') await exec().v2ScratchStopOrphans();
   for (const id of unrecorded) {
     await rm(join(apiLayout(api).releases, id), { recursive: true, force: true });
     swept.push(id);
@@ -438,9 +444,9 @@ function assertNodeModules(stageDir: string, releaseId: string): void {
   }
 }
 
-/** Boot the COMMITTED release (releases/<id>) on a scratch loopback port; health within a bound. */
+/** Boot the COMMITTED release (releases/<id>) on a port of the scratch band; health (its own) within a bound. */
 async function scratchHealth(releaseDir: string, releaseId: string): Promise<void> {
-  const port = freeLoopbackPort();
+  const port = freeScratchPort();
   const scratch = await exec().v2ScratchBoot(releaseDir, port);
   try {
     const health = await waitHealthy(scratchHealthUrl(port), timing.scratchHealthMs);
@@ -455,6 +461,13 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
       throw new ReleaseRefusedError(
         'scratch_health_failed',
         `v2 release ${releaseId} booted on 127.0.0.1:${port} did not answer 200 within ${timing.scratchHealthMs} ms (last: ${health.last}); the live release was not touched`,
+      );
+    }
+    const impostor = await foreignAnswer(scratch.unit, port);
+    if (impostor !== null) {
+      throw new ReleaseRefusedError(
+        'scratch_health_failed',
+        `v2 release ${releaseId} booted on 127.0.0.1:${port} and the port answered 200, but ${impostor}; the live release was not touched`,
       );
     }
   } finally {
@@ -474,12 +487,55 @@ function scratchHealthUrl(port: number): string {
   return url.toString();
 }
 
-function freeLoopbackPort(): number {
-  const probe = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(null, { status: 404 }) });
-  const port = probe.port;
-  probe.stop(true);
-  if (!port) throw new Error('could not reserve a free loopback port for the v2 scratch boot');
-  return port;
+/** The live v2 port: V2_HEALTH_URL's (derive() pins it to v2.port). */
+function portOf(url: string): number {
+  return Number(new URL(url).port || 80);
+}
+
+function loopbackPortFree(port: number): boolean {
+  try {
+    Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response(null, { status: 404 }) }).stop(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The first free port of the instance's scratch band — never a port outside it (RCY-104: polkit grants none). */
+function freeScratchPort(): number {
+  const { first, last } = v2ScratchBandOf(v2HealthUrl());
+  for (let port = first; port <= last; port += 1) {
+    if (loopbackPortFree(port)) return port;
+  }
+  throw new HostActionFailedError(
+    `no port of this instance's v2 scratch band ${first}-${last} is free on 127.0.0.1 (another process holds every one); the live release was not touched`,
+    'scratch_start_failed',
+  );
+}
+
+/** RCY-104: after a 200, null when `unit`'s own process holds the port alone; else why the answer is not its. */
+async function foreignAnswer(unit: string, port: number): Promise<string | null> {
+  return ownershipProblem(unit, port, await exec().v2PortOwnership(unit, port));
+}
+
+/** The live unit healthy and answering itself: null, or a one-line diagnosis. */
+async function liveHealthProblem(): Promise<string | null> {
+  const url = v2HealthUrl();
+  const health = await waitHealthy(url, timing.restartHealthMs);
+  if (!health.ok) return `${url} answered ${health.last} for ${timing.restartHealthMs} ms`;
+  const impostor = await foreignAnswer(config.V2_UNIT, portOf(url));
+  return impostor === null ? null : `${url} answered 200, but ${impostor}`;
+}
+
+/** The reuse of a release already current: its unit must answer, itself, or nothing is claimed. */
+async function requireLiveHealthy(releaseId: string): Promise<void> {
+  const problem = await liveHealthProblem();
+  if (problem === null) return;
+  throw new ReleaseRefusedError(
+    'health_failed',
+    `v2 release ${releaseId} is already current but is not healthy (${problem}); nothing was changed`,
+    { rolled_back_to: null },
+  );
 }
 
 /** What an unhealthy poll ended with: the last answer that says something, and the databases it named. */
@@ -580,8 +636,7 @@ async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } |
 async function restartAndProbe(): Promise<string | null> {
   const restart = await exec().v2Restart();
   if (restart.code !== 0) return `systemctl restart exited ${restart.code}: ${firstLine(restart.stderr)}`;
-  const health = await waitHealthy(v2HealthUrl(), timing.restartHealthMs);
-  return health.ok ? null : `${v2HealthUrl()} answered ${health.last} for ${timing.restartHealthMs} ms`;
+  return liveHealthProblem();
 }
 
 /**

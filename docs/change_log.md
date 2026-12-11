@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
+    - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
 
 ### For users
 
@@ -100,6 +101,25 @@ Merged since the last release; these ship with the next one.
     filter) could type into root's terminal or read from it. Git now runs in its own session
     with no terminal, no system or user git configuration, no hooks and no fsmonitor. Its
     output is shown only when it is a plain commit id and a plain count.
+
+- **Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.** *(action needed)*
+
+    When one server runs several publication host instances, each one's Publication API v2 now
+    owns a fixed set of local ports: its v2 port and the four ports right above it, where a new
+    release is test-started. The agent may start that test copy only on those four ports, and
+    `provision check`/`apply` refuses two instances whose ports meet — whichever instance is
+    applied second (a loopback agent listener counts too). It also refuses an instance whose v2
+    group, or the group that opens its agent socket, is held by another instance's accounts,
+    compared by group id (a user's own group included), in both directions.
+
+    Installing or rolling back a v2 release now proves that the health answer came from that
+    instance's own service: if another process answers on its port, the release is refused as
+    unhealthy instead of being reported installed. Every v2 install and rollback also stops any
+    test copy left running, including one whose stop failed earlier.
+
+    **On update:** a second instance declared with a v2 port inside the first one's four test
+    ports (for example 3100 and 3101) is now refused; give it a port at least five above the other
+    (3105), then run `provision apply` again.
 
 - **Publication host: the media include check now closes Apache's word splitting and interpreted values, and an nginx alias that would serve outside the media root.**
 
@@ -247,6 +267,12 @@ Merged since the last release; these ship with the next one.
     on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
     report now counts the rows already removed beside the error, instead of reporting none.
 
+- **A dropped media volume no longer wipes the media of the publication hosts**
+
+    When the media folder of the work server was briefly missing or empty — an external volume that dropped, or a mount that was not ready yet — the periodic copy of published media to the publication hosts read it as "nothing is published any more": it withdrew every record and deleted every copied file on every copy-mode publication host, and the public sites lost all their media until a full re-transfer. The same happened, on a smaller scale, when one temporary read error on a network volume made part of the publication markers look absent.
+
+    Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
+
 - **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
 
     On a publication host's panel, **Propose probe files** looks through the public-quality media
@@ -341,6 +367,29 @@ Merged since the last release; these ship with the next one.
     The run also checks that no process of the service user is left. If one is, the run halts
     before it changes anything, as it already did for the earlier owners.
 
+- **Withdrawing a record from the public site is now judged the way it was published, so fewer withdrawn records stay online.**
+
+    Several cases could leave a deleted or unpublished record online while the system reported it
+    withdrawn, or remove one that was meant to stay:
+
+    - a record published through an element alias (an element re-using another element's tables
+      under its own name or folder) was looked for in the wrong place, so its withdrawal gave up;
+    - the combined download of a file publication (the merged document and the zip next to the
+      per-record files) kept a withdrawn record until the next publication run. It is now removed
+      together with the record's own file and rebuilt on the next run;
+    - a table set to publish every record (`is_publishable`) was ignored when checking whether a
+      removal was still owed, and when checking the public site;
+    - a record created again under the same number was taken for the deleted one, and the deleted
+      one's withdrawal was dropped;
+    - publishing through one element did not cancel the pending withdrawal of another element
+      that writes the same table;
+    - the public-site check removed what it had found earlier without checking again, so a record
+      published in between could be removed.
+
+    A record withdrawn by a publication run now shows as *unpublished* in its publication history.
+
+    Wire contract: `WC-2026-12-11-unpublish-identity-and-gate`.
+
 - **The database backup an unfinished code update tells you to restore is no longer deleted by the nightly backup's retention.**
 
     A code update records the backup a database restore would use: the newest proven dump in the
@@ -371,7 +420,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
 
-??? note "Wire contract — 20 entries"
+??? note "Wire contract — 21 entries"
 
     - `WC-2026-12-11-ai-usage-billed-total`
     - `WC-2026-12-11-boot-unread-data-version`
@@ -392,6 +441,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-rdf-link-depth-bound`
     - `WC-2026-12-11-request-weight-budget`
     - `WC-2026-12-11-retry-drain-single-flight`
+    - `WC-2026-12-11-unpublish-identity-and-gate`
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
 
 ## 7.0.0-beta.10 — 2026-12-08

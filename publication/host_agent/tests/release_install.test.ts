@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { config, hostServedApis, servedApis, setV2OnlyForTests } from '../src/config';
 import { type ApiError, ValidationError } from '../src/errors';
-import { createExec, setExecForTests } from '../src/exec';
+import { createExec, setExecForTests, v2ScratchBandOf, v2ScratchUnit } from '../src/exec';
 import {
   BUNDLE_SHA_FILE,
   installRelease,
@@ -29,6 +29,7 @@ import {
   FAST_TIMING,
   fakeReleaseHost,
   makeBundle,
+  OWN_V2_UID,
   prepareReleaseRoots,
   recordingSpawner,
   sha256Hex,
@@ -245,7 +246,7 @@ describe('v2 install', () => {
     // the interrupted install: B committed, its scratch started, the agent died before stop and record
     const leftover = join(apiLayout('v2').releases, B);
     await mkdir(join(leftover, 'node_modules'), { recursive: true });
-    const orphan = await host.exec.v2ScratchBoot(leftover, 39_000 + (process.pid % 1000));
+    const orphan = await host.exec.v2ScratchBoot(leftover, v2ScratchBandOf(host.healthUrl).last);
     expect([...host.state.scratchRunning.keys()]).toEqual([orphan.unit]);
 
     await install('v2', A, V2_TREE);
@@ -254,11 +255,33 @@ describe('v2 install', () => {
     expect(await releaseIds('v2')).toEqual([A]);
   });
 
-  test('no unrecorded release dir: no orphan sweep is asked', async () => {
-    host.state.scratchHealthy.add(A);
-    host.state.liveHealthy.add(A);
+  test('RCY-373: EVERY v2 install and rollback asks for the orphan sweep, an unrecorded release dir or not', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
     await install('v2', A, V2_TREE);
-    expect(host.state.orphanStops).toEqual([]);
+    expect(host.state.orphanSweeps).toBe(1);
+    await install('v2', B, V2_TREE);
+    expect(host.state.orphanSweeps).toBe(2);
+    await rollbackRelease('v2', 'tester');
+    expect(host.state.orphanSweeps).toBe(3);
+    expect(host.state.orphanStops).toEqual([]); // nothing was left running: the sweep found nothing
+  });
+
+  test('RCY-373: a scratch whose stop FAILED outlives its removed release dir — the next install stops it', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
+    host.state.failNextScratchStop = true;
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('scratch_stop_failed');
+    // the refused release's dir is gone, its scratch unit is still running: no unrecorded dir to key on
+    expect(await releaseIds('v2')).toEqual([]);
+    const [orphan] = [...host.state.scratchRunning.keys()];
+    expect(orphan).toBeDefined();
+
+    await install('v2', B, V2_TREE);
+    expect(host.state.orphanStops).toEqual([{ unit: orphan as string, dirExisted: false }]);
+    expect(host.state.scratchRunning.size).toBe(0);
+    expect(currentRelease('v2')).toBe(B);
   });
 
   // C6 (Ubuntu 24.04 F1, Debian 13 F1): the database named at init did not exist. The scratch
@@ -309,6 +332,70 @@ describe('v2 install', () => {
     expect(result).toEqual({ api: 'v2', from: null, to: A, reused: false, health: 'ok' });
     expect(host.state.restarts).toBe(1);
     expect(host.state.live).toBe(A);
+  });
+
+  test('RCY-104: the scratch boots on a port of its band, and every 200 is proved to be the unit\'s own', async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    const band = v2ScratchBandOf(host.healthUrl);
+    const livePort = Number(new URL(host.healthUrl).port);
+    const [scratch, live] = host.state.ownershipAsked;
+    expect(scratch!.port).toBeGreaterThanOrEqual(band.first);
+    expect(scratch!.port).toBeLessThanOrEqual(band.last);
+    expect(scratch!.unit).toBe(v2ScratchUnit(config.V2_UNIT, scratch!.port));
+    expect(live).toEqual({ unit: config.V2_UNIT, port: livePort });
+  });
+
+  test("RCY-104: a sibling's process answering 200 on the live port is NOT a healthy release (first install: v2 not serving)", async () => {
+    host.state.scratchHealthy.add(A); // the release is not healthy live; a squatter answers for it
+    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('health_failed');
+    expect(r.detail).toContain(`held by uid ${OWN_V2_UID + 1}, not by ${config.V2_UNIT} (uid ${OWN_V2_UID})`);
+    expect(currentRelease('v2')).toBeNull();
+    expect(await releaseIds('v2')).toEqual([]);
+    const installs = (await readAudit()).filter(entry => entry.action === 'release.install');
+    expect(installs.map(entry => entry.outcome)).toEqual(['failed']); // never audited 'ok'
+  });
+
+  test('RCY-104: a squatter on the live port fails the restart, the restore too: rollback_unhealthy, never ok', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
+    await install('v2', A, V2_TREE);
+    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    const r = await refusal(install('v2', B, V2_TREE));
+    expect(r.reason).toBe('rollback_unhealthy');
+    expect(currentRelease('v2')).toBe(A);
+  });
+
+  test('RCY-104: the already-current reuse is proved too — a squatter makes it health_failed, nothing changed', async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('health_failed');
+    expect(r.detail).toContain('is already current but is not healthy');
+    expect(currentRelease('v2')).toBe(A);
+  });
+
+  test("RCY-104: a scratch answered by another uid, or whose unit's uid cannot be resolved, is scratch_health_failed", async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    const band = v2ScratchBandOf(host.healthUrl);
+    for (let port = band.first; port <= band.last; port += 1) host.state.squatted.set(port, OWN_V2_UID + 7);
+    const squatted = await refusal(install('v2', A, V2_TREE));
+    expect(squatted.reason).toBe('scratch_health_failed');
+    expect(squatted.detail).toContain(`held by uid ${OWN_V2_UID + 7}`);
+    expect(host.state.restarts).toBe(0);
+
+    host.state.squatted.clear();
+    host.state.v2Uid = null;
+    const unknown = await refusal(install('v2', A, V2_TREE));
+    expect(unknown.reason).toBe('scratch_health_failed');
+    expect(unknown.detail).toContain('could not be resolved');
+    expect(currentRelease('v2')).toBeNull();
   });
 
   test('a release failing health after the restart is rolled back: current = previous, unit restarted on it', async () => {

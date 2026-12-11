@@ -39,6 +39,8 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from '
 import { basename, join, resolve } from 'node:path';
 import type { ProvisionIo } from './apply';
 import { apply, hostIo, lockHostProvision, observeHost, writeAtomic } from './apply';
+import { provisionExec } from '../exec';
+import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
@@ -50,7 +52,7 @@ import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { PlanRefused, ancestorsBelow, describe, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { DeclarationError, parseDeclaration } from './schema';
-import type { Sibling } from './siblings';
+import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
 import type { TlsIo } from './tls';
 import { ensureTls } from './tls';
@@ -218,6 +220,13 @@ export interface ProvisionDeps {
    * lock.ts acquireInstanceLockSync(instance, mode, {base: INIT_BASE, io: flockIo()}).
    */
   lock(instance: string, mode: LockMode, verb: string): LockHandle;
+  /**
+   * RCY-271: the host's group and account ids, so the sibling judgment (siblings.ts) compares
+   * groups BY gid — a principal's primary group has no name in any declaration. hostDeps always
+   * answers; a harness without a host may omit it, and the judgment then compares declared group
+   * names only.
+   */
+  hostIds?(): SiblingIds;
 }
 
 function readOrNull(path: string): string | null {
@@ -279,7 +288,13 @@ export function hostDeps(): ProvisionDeps {
     readRootFile: readOrNull,
     now: () => new Date(),
     lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: flockIo(), verb }),
+    hostIds: () => hostSiblingIds(provisionExec()),
   };
+}
+
+/** The sibling judgment's ids from the provisioner's own lookups (`getent group`, `id -g`/`id -G`). */
+export function hostSiblingIds(exec: Pick<ProvisionExec, 'groupId' | 'userGroups'>): SiblingIds {
+  return { groupId: name => exec.groupId(name), userGroups: user => exec.userGroups(user) };
 }
 
 /* ── the declaration trust law ────────────────────────────────────────────────────── */
@@ -424,7 +439,7 @@ function readSiblings(
       );
     }
   }
-  return { problems: [...problems, ...siblingRefusals(layout, siblings)], siblings };
+  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds?.() ?? null)], siblings };
 }
 
 export interface RunOptions {

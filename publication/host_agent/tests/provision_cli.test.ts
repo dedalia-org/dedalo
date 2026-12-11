@@ -347,12 +347,13 @@ describe('declaration → REFUSED (3)', () => {
       expect(said).toContain(`${clash}`);
     }
     expect(said).toContain("also used by instance 'other' (/etc/dedalo_publication_host/other.json)");
-    // A fully separated sibling passes the check (drift on a fresh host, not a refusal).
+    // A fully separated sibling passes the check (drift on a fresh host, not a refusal). Its v2.port
+    // clears our scratch band too (3101-3104, RCY-104), and ours clears its band (3106-3109).
     const separated = sibling({
       agent_user: 'dedalo-pubhost-other',
       state_root: '/srv/dedalo_publication_other',
       v1: { user: 'dedalo-api-v1-other' },
-      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', port: 3101, health_url: 'http://127.0.0.1:3101/health' },
+      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', port: 3105, health_url: 'http://127.0.0.1:3105/health' },
     });
     expect(exec(separated, ['check', 'test', '--exit-code'])).toBe(EXIT.DRIFT);
     expect(separated.err).toEqual([]);
