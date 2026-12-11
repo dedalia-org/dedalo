@@ -38,6 +38,7 @@
  * one lacks.
  */
 
+import { CLUSTER_POOL_CAP_MAX } from '../../../src/ai/bounds.ts';
 import {
 	type CandidateRecord,
 	type ClusterProgress,
@@ -57,7 +58,7 @@ import {
 } from '../../../src/core/tools/module.ts';
 
 /** Hard ceiling on the pool, whatever a caller asks for: the run is quadratic. */
-const MAX_CAP = 2000;
+const MAX_CAP = CLUSTER_POOL_CAP_MAX;
 
 /** The section targets of a cluster request — what the 'section_list' gate reads. */
 function clusterSectionTipos(options: Record<string, unknown>): unknown[] {
@@ -97,7 +98,8 @@ function wireRecord(record: CandidateRecord): { section_tipo: string; section_id
  * The report, in the client's dialect. Every explanatory field the engine
  * computes travels: a curator asked to accept thirty records at once must be
  * able to read WHY they are together (`links`), how much single linkage had to
- * chain to get them there (`direct_edge_ratio` / `max_chain_hops`), and what the
+ * chain to get them there (`direct_edge_ratio` / `max_chain_hops`, a lower
+ * bound when `max_chain_hops_exact` is false — RCY-084), and what the
  * members actually agree on (`consensus`). Shipping only the score would be the
  * unexplained number the whole subsystem refuses to produce.
  */
@@ -122,6 +124,7 @@ function toWire(report: ClusterReport): Record<string, unknown> {
 			weakest_link: cluster.weakestLink,
 			direct_edge_ratio: cluster.directEdgeRatio,
 			max_chain_hops: cluster.maxChainHops,
+			max_chain_hops_exact: cluster.maxChainHopsExact,
 			agreed_on: cluster.agreedOn,
 			consensus: cluster.consensus,
 			links: cluster.links.map((link) => ({

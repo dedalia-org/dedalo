@@ -28,6 +28,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CLUSTER_POOL_CAP_MAX } from '../../src/ai/bounds.ts';
 import {
 	buildClusterGroups,
 	type CandidateRecord,
@@ -465,6 +466,25 @@ describe('clusterRecords — bounded, and honest about it', () => {
 			loadProfile: noProfile,
 		});
 		expect(report.truncated).toBe(true);
+	});
+
+	test('a caller cap past the ceiling is clamped at the engine door, not only at the tool (RCY-084)', async () => {
+		let askedFor = 0;
+		const report = await clusterRecords({
+			sectionTipos: ['test3'],
+			principal: ADMIN,
+			cap: CLUSTER_POOL_CAP_MAX * 50,
+			imageThreshold: 0.9,
+			listRecords: async ({ cap }) => {
+				askedFor = cap;
+				return { records: [rec(1), rec(2)], truncated: false };
+			},
+			ports: portsFor({ '1-2': 0.95 }),
+			filterAccessible: allowAll,
+			loadProfile: noProfile,
+		});
+		expect(askedFor).toBe(CLUSTER_POOL_CAP_MAX);
+		expect(report.cap).toBe(CLUSTER_POOL_CAP_MAX);
 	});
 
 	test('cancellation at a record boundary returns the PARTIAL answer, marked', async () => {

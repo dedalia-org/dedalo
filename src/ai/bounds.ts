@@ -85,8 +85,24 @@ export function assertRagQueryBound(query: string): void {
 	});
 }
 
+/**
+ * The most records ONE clustering run considers, whatever cap a caller asks
+ * for (RCY-084): the run is quadratic in the pool. Clamped in `clusterRecords`,
+ * the one door every cluster run passes.
+ */
+export const CLUSTER_POOL_CAP_MAX = 2_000;
+
 /** The most neighbours a cluster node asks the image index for. */
 export const CLUSTER_NEIGHBOUR_TOP_K_MAX = 50;
+
+/**
+ * The most adjacency visits ONE cluster's `maxChainHops` may spend (RCY-084):
+ * a cluster can hold the whole pool (2000 members × 2·top-k links), and the
+ * all-pairs answer blocked the event loop for 10–24 s. Past this budget the
+ * diameter is reported as a proven lower bound, flagged not exact
+ * (`src/ai/identify/graph_diameter.ts`). ~4M visits ≈ 0.1 s.
+ */
+export const CLUSTER_DIAMETER_WORK_MAX = 4_000_000;
 
 /**
  * The most rows ONE vector-store query returns, whatever LIMIT a caller

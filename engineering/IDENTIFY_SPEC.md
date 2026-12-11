@@ -477,6 +477,14 @@ chain inside it) beside `confidence` (the plain mean of its link strengths) and
 `weakestLink`. Folding chaining into one confidence number would remove exactly
 what a curator must look at before accepting thirty records at once.
 
+**Both numbers are bounded (RCY-084).** A cluster can be the whole pool
+(`CLUSTER_POOL_CAP_MAX` = 2000, clamped in `clusterRecords`, × 2·top-k links), so
+`maxChainHops` is measured by iFUB (one BFS from the most central member, then
+only the outermost fringes) within `CLUSTER_DIAMETER_WORK_MAX` adjacency visits
+(`src/ai/bounds.ts`, `src/ai/identify/graph_diameter.ts`). Past the budget the
+value is a proven LOWER bound and `maxChainHopsExact` is false — the client shows
+`≥ n` and treats the group as a chain to read. WC-2026-12-11-identify-cluster-chain-bound.
+
 - **Both legs are additive, and which one produced a group is reported.** A
   record with no indexed image still clusters, on criteria alone — the image leg
   simply contributes no edge for it. §8.1's "a fallback nobody can see is a

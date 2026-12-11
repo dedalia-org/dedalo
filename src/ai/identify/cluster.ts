@@ -45,7 +45,9 @@
  * cluster even when A and C are not similar at all. That is not hidden, it is
  * MEASURED and reported per cluster — `directEdgeRatio` (what share of the
  * possible pairs are actually linked) and `maxChainHops` (the longest chain
- * inside the group). A cluster with ratio 1.0 and 1 hop is everyone-agrees; a
+ * inside the group; measured within a declared work budget and, past it,
+ * reported as a lower bound flagged `maxChainHopsExact: false` — RCY-084). A
+ * cluster with ratio 1.0 and 1 hop is everyone-agrees; a
  * cluster with ratio 0.2 and 5 hops is a chain and reads as one. That is the
  * information a curator needs to decide whether to accept thirty records at
  * once, and a "confidence" number that quietly folded it in would have removed
@@ -120,7 +122,7 @@ import type {
 } from '../../core/identify/types.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
-import { CLUSTER_NEIGHBOUR_TOP_K_MAX } from '../bounds.ts';
+import { CLUSTER_NEIGHBOUR_TOP_K_MAX, CLUSTER_POOL_CAP_MAX } from '../bounds.ts';
 import { defaultOntologyPort, RagConfig } from '../rag/config.ts';
 import {
 	buildMultimodalProvider,
@@ -129,6 +131,7 @@ import {
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
 import { isRagEnabled } from '../rag/rag_enabled.ts';
+import { boundedDiameter } from './graph_diameter.ts';
 
 /* ─────────────────────────────── the vocabulary ─────────────────────────── */
 
@@ -195,8 +198,14 @@ export interface RecordCluster {
 	weakestLink: number;
 	/** Linked pairs / possible pairs. 1 = everyone is directly similar to everyone. */
 	directEdgeRatio: number;
-	/** Longest chain between two members. 1 = no chaining at all. */
+	/**
+	 * Longest chain between two members. 1 = no chaining at all. A proven
+	 * LOWER bound when `maxChainHopsExact` is false (the group was too large to
+	 * measure within `CLUSTER_DIAMETER_WORK_MAX`).
+	 */
 	maxChainHops: number;
+	/** Whether `maxChainHops` was measured exactly (false = only bounded below). */
+	maxChainHopsExact: boolean;
 }
 
 /** What one clustering run found, and under what bounds it found it. */
@@ -312,7 +321,7 @@ export interface ClusterInput {
 	records?: CandidateRecord[];
 	/** The caller's live filter, used to select the pool when `records` is absent. */
 	sqo?: Record<string, unknown> | null;
-	/** Max records considered. Default DEFAULT_CLUSTER_POOL_CAP. */
+	/** Max records considered. Default DEFAULT_CLUSTER_POOL_CAP; clamped to CLUSTER_POOL_CAP_MAX. */
 	cap?: number;
 	/** Visual edge floor. Default: DEDALO_RAG_NEAR_DUPLICATE_SIMILARITY. */
 	imageThreshold?: number;
@@ -366,78 +375,20 @@ export function buildClusterGroups(
 	options: { minClusterSize?: number } = {},
 ): { clusters: Omit<RecordCluster, 'consensus' | 'agreedOn'>[]; singletons: CandidateRecord[] } {
 	const minClusterSize = Math.max(2, options.minClusterSize ?? 2);
-
-	const nodeByKey = new Map<string, CandidateRecord>();
-	for (const node of nodes) nodeByKey.set(recordKey(node), node);
-
-	// Composite Map keys are joined with a PRINTABLE separator. This used to be a
-	// literal NUL, which made `file` report this source as binary data and made
-	// grep/rg skip the whole file in silence — a source file no search tool will
-	// read is a place bugs hide. '|' cannot occur in a recordKey (section_tipo +
-	// '_' + numeric section_id) nor in a ClusterSignal.
-	const KEY_SEP = '|';
-
-	// Keep only edges BETWEEN admitted nodes, and only one per (pair, signal):
-	// two legs may both link the same pair, and both explanations are worth
-	// keeping, but a repeated hit from one leg is not extra evidence.
-	const bestEdge = new Map<string, ClusterLink>();
-	for (const edge of edges) {
-		const keyA = recordKey(edge.a);
-		const keyB = recordKey(edge.b);
-		if (keyA === keyB) continue;
-		if (!nodeByKey.has(keyA) || !nodeByKey.has(keyB)) continue;
-		const pair = keyA < keyB ? `${keyA}${KEY_SEP}${keyB}` : `${keyB}${KEY_SEP}${keyA}`;
-		const slot = `${pair}${KEY_SEP}${edge.signal}`;
-		const existing = bestEdge.get(slot);
-		if (existing === undefined || edge.similarity > existing.similarity) bestEdge.set(slot, edge);
-	}
-	const admitted = [...bestEdge.values()];
-
-	// Union-find over the admitted edges: the components ARE the clusters.
-	const parent = new Map<string, string>();
-	for (const key of nodeByKey.keys()) parent.set(key, key);
-	const find = (key: string): string => {
-		let root = key;
-		while (parent.get(root) !== root) root = parent.get(root) as string;
-		let walk = key;
-		while (parent.get(walk) !== root) {
-			const next = parent.get(walk) as string;
-			parent.set(walk, root);
-			walk = next;
-		}
-		return root;
-	};
-	for (const edge of admitted) {
-		const rootA = find(recordKey(edge.a));
-		const rootB = find(recordKey(edge.b));
-		if (rootA !== rootB) parent.set(rootA, rootB);
-	}
-
-	const membersByRoot = new Map<string, string[]>();
-	for (const key of nodeByKey.keys()) {
-		const root = find(key);
-		const bucket = membersByRoot.get(root);
-		if (bucket === undefined) membersByRoot.set(root, [key]);
-		else bucket.push(key);
-	}
-	const edgesByRoot = new Map<string, ClusterLink[]>();
-	for (const edge of admitted) {
-		const root = find(recordKey(edge.a));
-		const bucket = edgesByRoot.get(root);
-		if (bucket === undefined) edgesByRoot.set(root, [edge]);
-		else bucket.push(edge);
-	}
+	const graph = indexNodes(nodes);
+	const admitted = admitEdges(graph, edges);
+	const groups = connectedGroups(graph.records.length, admitted);
 
 	const clusters: Omit<RecordCluster, 'consensus' | 'agreedOn'>[] = [];
 	const singletons: CandidateRecord[] = [];
-	for (const [root, memberKeys] of membersByRoot) {
-		const members = memberKeys.map((key) => nodeByKey.get(key) as CandidateRecord);
-		const links = (edgesByRoot.get(root) ?? []).sort((a, b) => b.similarity - a.similarity);
-		if (members.length < minClusterSize || links.length === 0) {
+	for (const group of groups) {
+		const members = group.members.map((index) => graph.records[index] as CandidateRecord);
+		if (members.length < minClusterSize || group.links.length === 0) {
 			singletons.push(...members);
 			continue;
 		}
-		clusters.push(describeCluster(members, links));
+		group.links.sort((a, b) => b.link.similarity - a.link.similarity);
+		clusters.push(describeCluster(members, group.members, group.links));
 	}
 
 	// Largest first, then strongest: the group a curator can dispatch in one
@@ -447,83 +398,201 @@ export function buildClusterGroups(
 	return { clusters, singletons };
 }
 
+/*
+ * THE GRAPH IS INTEGER-INDEXED (RCY-084). One component can hold the whole pool
+ * (2000 records × 2·top-k links each, ~200k links); string-keyed Maps over that
+ * cost seconds of the shared event loop. Each record's key is computed ONCE,
+ * mapped to an index, and every later structure is numeric. The grouping RULE is
+ * unchanged: the same keys decide identity (duplicates collapse on the key, the
+ * first record object wins), the same (pair, signal) dedupe keeps the strongest.
+ */
+
+/** The admitted node set: one index per distinct record key. */
+interface IndexedNodes {
+	records: CandidateRecord[];
+	keys: string[];
+	indexOf: (record: CandidateRecord) => number;
+}
+
+function indexNodes(nodes: readonly CandidateRecord[]): IndexedNodes {
+	const indexByKey = new Map<string, number>();
+	const records: CandidateRecord[] = [];
+	const keys: string[] = [];
+	for (const node of nodes) {
+		const key = recordKey(node);
+		const at = indexByKey.get(key);
+		if (at === undefined) {
+			indexByKey.set(key, records.length);
+			records.push(node);
+			keys.push(key);
+		} else {
+			// The last record object for a key is the one the graph shows (the
+			// historical Map.set-overwrite behaviour).
+			records[at] = node;
+		}
+	}
+	// A record object is keyed once per run, however many links name it.
+	const memo = new Map<CandidateRecord, number>();
+	const indexOf = (record: CandidateRecord): number => {
+		let at = memo.get(record);
+		if (at === undefined) {
+			at = indexByKey.get(recordKey(record)) ?? -1;
+			memo.set(record, at);
+		}
+		return at;
+	};
+	return { records, keys, indexOf };
+}
+
+/** An admitted link with its endpoints' node indexes. */
+interface KeyedLink {
+	link: ClusterLink;
+	a: number;
+	b: number;
+}
+
+/**
+ * Keep only edges BETWEEN admitted nodes, and only one per (pair, signal): two
+ * legs may both link the same pair, and both explanations are worth keeping, but
+ * a repeated hit from one leg is not extra evidence.
+ */
+function admitEdges(graph: IndexedNodes, edges: readonly ClusterLink[]): KeyedLink[] {
+	const size = graph.records.length;
+	// One slot map per signal; a slot is the unordered pair (low·size + high).
+	const bestBySignal = new Map<ClusterSignal, Map<number, KeyedLink>>();
+	const admitted: KeyedLink[] = [];
+	for (const edge of edges) {
+		const a = graph.indexOf(edge.a);
+		const b = graph.indexOf(edge.b);
+		if (a < 0 || b < 0 || a === b) continue;
+		let best = bestBySignal.get(edge.signal);
+		if (best === undefined) {
+			best = new Map();
+			bestBySignal.set(edge.signal, best);
+		}
+		const slot = Math.min(a, b) * size + Math.max(a, b);
+		const existing = best.get(slot);
+		if (existing === undefined || edge.similarity > existing.link.similarity) {
+			best.set(slot, { link: edge, a, b });
+		}
+	}
+	for (const best of bestBySignal.values()) admitted.push(...best.values());
+	return admitted;
+}
+
+/** Union-find over the admitted edges: the components ARE the clusters. */
+function connectedGroups(
+	size: number,
+	admitted: readonly KeyedLink[],
+): Array<{ members: number[]; links: KeyedLink[] }> {
+	const parent = new Int32Array(size);
+	for (let i = 0; i < size; i++) parent[i] = i;
+	const find = (node: number): number => {
+		let root = node;
+		while (parent[root] !== root) root = parent[root] as number;
+		for (let walk = node; parent[walk] !== root; ) {
+			const next = parent[walk] as number;
+			parent[walk] = root;
+			walk = next;
+		}
+		return root;
+	};
+	for (const edge of admitted) {
+		const rootA = find(edge.a);
+		const rootB = find(edge.b);
+		if (rootA !== rootB) parent[rootA] = rootB;
+	}
+	const groupByRoot = new Map<number, { members: number[]; links: KeyedLink[] }>();
+	for (let node = 0; node < size; node++) {
+		const root = find(node);
+		const group = groupByRoot.get(root);
+		if (group === undefined) groupByRoot.set(root, { members: [node], links: [] });
+		else group.members.push(node);
+	}
+	for (const edge of admitted) groupByRoot.get(find(edge.a))?.links.push(edge);
+	return [...groupByRoot.values()];
+}
+
+/** Strength, signals and extremes of a component's links, in ONE pass. */
+function summarizeLinks(links: readonly KeyedLink[]): {
+	adjacency: Map<number, Set<number>>;
+	strength: Map<number, number>;
+	signals: ClusterSignal[];
+	confidence: number;
+	weakest: number;
+} {
+	const adjacency = new Map<number, Set<number>>();
+	const strength = new Map<number, number>();
+	const signals = new Set<ClusterSignal>();
+	let sum = 0;
+	// A loop, never Math.min(...similarities): a spread of ~200k arguments is a
+	// stack hazard, not just a slow call.
+	let weakest = Number.POSITIVE_INFINITY;
+	for (const { link, a, b } of links) {
+		adjacency.get(a)?.add(b) ?? adjacency.set(a, new Set([b]));
+		adjacency.get(b)?.add(a) ?? adjacency.set(b, new Set([a]));
+		strength.set(a, (strength.get(a) ?? 0) + link.similarity);
+		strength.set(b, (strength.get(b) ?? 0) + link.similarity);
+		signals.add(link.signal);
+		sum += link.similarity;
+		if (link.similarity < weakest) weakest = link.similarity;
+	}
+	return {
+		adjacency,
+		strength,
+		signals: [...signals].sort(),
+		confidence: sum / links.length,
+		weakest,
+	};
+}
+
 /** Everything a curator reads off one component, computed from its own edges. */
 function describeCluster(
 	members: CandidateRecord[],
-	links: ClusterLink[],
+	memberIndexes: readonly number[],
+	keyed: KeyedLink[],
 ): Omit<RecordCluster, 'consensus' | 'agreedOn'> {
 	const ordered = [...members].sort(compareRecords);
-
 	// Adjacency over the DISTINCT pairs (a pair linked by both legs is one pair).
-	const adjacency = new Map<string, Set<string>>();
-	for (const member of ordered) adjacency.set(recordKey(member), new Set());
-	const strength = new Map<string, number>();
-	for (const link of links) {
-		const keyA = recordKey(link.a);
-		const keyB = recordKey(link.b);
-		adjacency.get(keyA)?.add(keyB);
-		adjacency.get(keyB)?.add(keyA);
-		strength.set(keyA, (strength.get(keyA) ?? 0) + link.similarity);
-		strength.set(keyB, (strength.get(keyB) ?? 0) + link.similarity);
-	}
+	const summary = summarizeLinks(keyed);
 	let distinctPairs = 0;
-	for (const neighbours of adjacency.values()) distinctPairs += neighbours.size;
+	for (const neighbours of summary.adjacency.values()) distinctPairs += neighbours.size;
 	distinctPairs /= 2;
 
 	// The representative is the most CENTRAL member: highest total link strength.
 	// Ties break on the record order so one report is one answer.
+	const indexOf = new Map<CandidateRecord, number>();
+	for (let at = 0; at < members.length; at++) {
+		indexOf.set(members[at] as CandidateRecord, memberIndexes[at] as number);
+	}
 	let representative = ordered[0] as CandidateRecord;
 	let bestStrength = Number.NEGATIVE_INFINITY;
 	for (const member of ordered) {
-		const total = strength.get(recordKey(member)) ?? 0;
+		const total = summary.strength.get(indexOf.get(member) ?? -1) ?? 0;
 		if (total > bestStrength) {
 			bestStrength = total;
 			representative = member;
 		}
 	}
-	const degree = adjacency.get(recordKey(representative))?.size ?? 0;
-
-	const similarities = links.map((link) => link.similarity);
-	const confidence = similarities.reduce((sum, value) => sum + value, 0) / similarities.length;
+	const degree = summary.adjacency.get(indexOf.get(representative) ?? -1)?.size ?? 0;
 	const possiblePairs = (ordered.length * (ordered.length - 1)) / 2;
+	// BOUNDED (RCY-084): the longest chain is measured within a declared work
+	// budget; past it the answer is a proven lower bound and says so.
+	const chain = boundedDiameter(summary.adjacency);
 
 	return {
 		id: recordKey(representative),
 		members: ordered,
 		representative,
 		representativeReason: `most central member: linked to ${degree} of the other ${ordered.length - 1}, total link strength ${round(bestStrength)}`,
-		signals: [...new Set(links.map((link) => link.signal))].sort(),
-		links,
-		confidence: round(confidence),
-		weakestLink: round(Math.min(...similarities)),
+		signals: summary.signals,
+		links: keyed.map((entry) => entry.link),
+		confidence: round(summary.confidence),
+		weakestLink: round(summary.weakest),
 		directEdgeRatio: possiblePairs === 0 ? 1 : round(distinctPairs / possiblePairs),
-		maxChainHops: graphDiameter(adjacency),
+		maxChainHops: chain.hops,
+		maxChainHopsExact: chain.exact,
 	};
-}
-
-/**
- * The longest shortest-path inside the group — how far single linkage had to
- * chain to hold it together. 1 means every member is directly linked to every
- * other; 4 means somebody is four hops from somebody else and the two have
- * nothing directly in common.
- */
-function graphDiameter(adjacency: ReadonlyMap<string, Set<string>>): number {
-	let diameter = 0;
-	for (const start of adjacency.keys()) {
-		const distance = new Map<string, number>([[start, 0]]);
-		const queue = [start];
-		for (let head = 0; head < queue.length; head++) {
-			const current = queue[head] as string;
-			const step = (distance.get(current) as number) + 1;
-			for (const next of adjacency.get(current) ?? []) {
-				if (distance.has(next)) continue;
-				distance.set(next, step);
-				queue.push(next);
-				if (step > diameter) diameter = step;
-			}
-		}
-	}
-	return diameter;
 }
 
 /* ─────────────────────────────── the entry point ────────────────────────── */
@@ -539,7 +608,11 @@ function graphDiameter(adjacency: ReadonlyMap<string, Set<string>>): number {
 export async function clusterRecords(input: ClusterInput): Promise<ClusterReport> {
 	const { principal } = input;
 	const sectionTipos = [...new Set(input.sectionTipos)].filter((tipo) => tipo !== '');
-	const cap = Math.max(1, Math.trunc(input.cap ?? DEFAULT_CLUSTER_POOL_CAP));
+	// BOUNDED (RCY-084): the pool is clamped here too, not only at the tool door.
+	const cap = Math.min(
+		Math.max(1, Math.trunc(input.cap ?? DEFAULT_CLUSTER_POOL_CAP)),
+		CLUSTER_POOL_CAP_MAX,
+	);
 	// BOUNDED (RCX-029): a caller's top-k is clamped here, the one door every
 	// cluster run passes — each node asks the image index for that many.
 	const topK = Math.min(
