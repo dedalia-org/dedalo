@@ -14,7 +14,7 @@ Use it whenever a transcription's timecodes need a uniform shift. For per-mark e
 
 ### Server
 
-`tools/tool_tc/server/index.ts` exports one action, `change_all_timecodes`, gated `record` / level 2.
+`tools/tool_tc/server/index.ts` exports one action, `change_all_timecodes`, gated `record_tipo` / level 2: the `(section_tipo, tipo)` pair must be a component OF that section the caller may write, plus the record's scope ([gate table](../server_contract.md)).
 
 The handler (`changeAllTimecodes`):
 
@@ -34,7 +34,7 @@ The handler (`changeAllTimecodes`):
 
 | Action | Gate | Options it reads |
 | --- | --- | --- |
-| `change_all_timecodes` | `record` / 2 | `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (required), `offset_seconds` (default `0`), `key` (optional slice-index filter) |
+| `change_all_timecodes` | `record_tipo` / 2 | `component_tipo` (or `tipo`), `section_tipo`, `section_id`, `lang` (required), `offset_seconds` (default `0`), `key` (optional slice-index filter) |
 
 There is no `backgroundRunnable` and no lifecycle hook — the single action runs synchronously and returns the change map.
 
