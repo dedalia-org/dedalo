@@ -57,6 +57,13 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Area dashboards count their activity in the database, so a long range no longer loads the whole audit log.**
+
+    The activity chart of an area dashboard (1 month to 1 year) read every activity row of the
+    range into the server and only then kept the sections of the area the user may read. It now
+    asks the database for the counts per day, section and user, for those sections only. The
+    chart shows the same numbers, including activity stored in the older list-shaped format.
+
 - **Deleting an image's last file no longer loses a drawing that had no saved history.**
 
     When the last file of an image is deleted, Dédalo clears the vector drawing made over it, so the next picture does not open under the old layers. That clear wrote only the emptied value to Time Machine: a drawing that had never been saved through a recorded edit (for example one carried over from an older installation) could not be restored. The clear is now an ordinary audited save: the drawing as it stood is recorded first, so Time Machine can always bring it back, and the record's modification date and every other save step run as for an edit.

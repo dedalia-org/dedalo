@@ -166,27 +166,96 @@ export async function activityAudienceOf(
 	};
 }
 
+/** One aggregated activity bucket: `n` audit rows of one day, WHERE section and user. */
+export interface ActivityBucketRow {
+	day: string;
+	where_tipo: string;
+	/** Null when the reader gets section volume only (no per-user split). */
+	user_id: string | null;
+	n: number;
+}
+
 /**
- * An activity row's WHERE section tipo; a legacy array-encoded value
- * (e.g. `["rsc167"]`) yields its first element, an undecodable one stays as-is
- * (the caller's containment check drops it).
+ * THE ONE ACTIVITY READ, aggregated IN SQL (RC delta re-audit RCY-220). The
+ * old read pulled every matrix_activity row of the window into JS — one object
+ * per audit row, for every section and user — and only then kept the reader's
+ * sections: a 365-day window after a bulk import materialized the year's audit
+ * log per request. Now the statement keeps only the reader's `sections` and
+ * answers one row per (day, WHERE section, user) with its count, so what
+ * reaches JS is bounded by days × readable sections × users, never by the
+ * number of audit rows. The WHERE value is normalized in SQL the way the
+ * legacy writer stored it: an array-encoded value (`["rsc167"]`) counts as its
+ * first element (read by pattern — no jsonb cast, so a malformed legacy value
+ * can never abort the statement); anything else stays as-is (and matches no
+ * section unless it IS one).
+ * `perUser` false groups without the user (the user id never leaves the
+ * statement). Exported for its gate (area_activity_metric.test.ts).
  */
-function activityWhereTipo(raw: string | null): string | null {
-	if (typeof raw !== 'string' || !raw.startsWith('[')) return raw;
-	try {
-		const decoded = JSON.parse(raw);
-		return Array.isArray(decoded) && decoded.length > 0 ? String(decoded[0]) : raw;
-	} catch {
-		// Probe catch (CONVENTIONS.md): an undecodable legacy value is left as-is.
-		return raw;
+export async function readActivityAggregate(
+	sections: readonly string[],
+	dateFrom: string,
+	dateTo: string,
+	perUser: boolean,
+): Promise<ActivityBucketRow[]> {
+	if (sections.length === 0) return [];
+	return (await sql.unsafe(
+		`WITH window_rows AS (
+		   SELECT date_trunc('day', "timestamp")::date::text AS day,
+		          CASE WHEN $5 THEN relation->'${ACTIVITY_WHO_TIPO}'->0->>'section_id' END AS user_id,
+		          string->'${ACTIVITY_WHERE_TIPO}'->0->>'value' AS raw_where
+		   FROM "matrix_activity"
+		   WHERE section_tipo = $1
+		     AND "timestamp" >= date($2)
+		     AND "timestamp" <  date($3)
+		 ), normalized AS (
+		   SELECT day, user_id,
+		          CASE
+		            WHEN raw_where ~ '^\\["[^"]*"'
+		            THEN substring(raw_where FROM '^\\["([^"]*)"')
+		            ELSE raw_where
+		          END AS where_tipo
+		   FROM window_rows
+		 )
+		 SELECT day, where_tipo, user_id, count(*)::int AS n
+		 FROM normalized
+		 WHERE where_tipo = ANY($4::text[])
+		 GROUP BY day, where_tipo, user_id
+		 ORDER BY day, where_tipo, user_id NULLS FIRST`,
+		[ACTIVITY_SECTION_TIPO, dateFrom, dateTo, [...sections], perUser],
+	)) as ActivityBucketRow[];
+}
+
+/** The day buckets and the users (first-seen order) of the aggregated rows. */
+function bucketActivity(rows: readonly ActivityBucketRow[]): {
+	dayBuckets: Map<string, { by_section: Record<string, number>; by_user: Record<string, number> }>;
+	userIds: string[];
+} {
+	const dayBuckets = new Map<
+		string,
+		{ by_section: Record<string, number>; by_user: Record<string, number> }
+	>();
+	const seenUsers = new Set<string>();
+	for (const row of rows) {
+		let bucket = dayBuckets.get(row.day);
+		if (bucket === undefined) {
+			bucket = { by_section: {}, by_user: {} };
+			dayBuckets.set(row.day, bucket);
+		}
+		bucket.by_section[row.where_tipo] = (bucket.by_section[row.where_tipo] ?? 0) + row.n;
+		const userId = row.user_id;
+		if (userId === null || userId === '') continue;
+		bucket.by_user[userId] = (bucket.by_user[userId] ?? 0) + row.n;
+		seenUsers.add(userId);
 	}
+	return { dayBuckets, userIds: [...seenUsers] };
 }
 
 /**
  * Area-level activity aggregated by day/section/user over a rolling window
- * (PHP metric_activity_30d). Direct JSONB SQL on matrix_activity; only rows
- * whose WHERE value is one of this area's child sections are counted; empty days
- * are filled for a continuous chart. Returns null when the area has no sections.
+ * (PHP metric_activity_30d). Only rows whose WHERE value is one of this area's
+ * child sections are counted, aggregated in SQL (readActivityAggregate); empty
+ * days are filled for a continuous chart. Returns null when the area has no
+ * sections.
  */
 export async function metricActivity(
 	childSections: string[],
@@ -198,44 +267,8 @@ export async function metricActivity(
 	const dateToStr = zonedToday();
 	const dateFromStr = addDays(dateToStr, -rangeDays);
 
-	const rows = (await sql.unsafe(
-		`SELECT date_trunc('day', "timestamp")::date::text AS day,
-		        relation->'${ACTIVITY_WHO_TIPO}'->0->>'section_id' AS user_id,
-		        string->'${ACTIVITY_WHERE_TIPO}'->0->>'value' AS where_tipo
-		 FROM "matrix_activity"
-		 WHERE section_tipo = $1
-		   AND "timestamp" >= date($2)
-		   AND "timestamp" <  date($3)`,
-		[ACTIVITY_SECTION_TIPO, dateFromStr, dateToStr],
-	)) as { day: string; user_id: string | null; where_tipo: string | null }[];
-
-	const sectionSet = new Set(childSections);
-	const dayBuckets = new Map<
-		string,
-		{ by_section: Record<string, number>; by_user: Record<string, number> }
-	>();
-	const userIds: string[] = [];
-	const seenUsers = new Set<string>();
-
-	for (const row of rows) {
-		const whereVal = activityWhereTipo(row.where_tipo);
-		if (whereVal === null || whereVal === '' || !sectionSet.has(whereVal)) continue;
-
-		let bucket = dayBuckets.get(row.day);
-		if (bucket === undefined) {
-			bucket = { by_section: {}, by_user: {} };
-			dayBuckets.set(row.day, bucket);
-		}
-		bucket.by_section[whereVal] = (bucket.by_section[whereVal] ?? 0) + 1;
-		const userId = audience.perUser ? row.user_id : null;
-		if (userId !== null && userId !== '') {
-			bucket.by_user[userId] = (bucket.by_user[userId] ?? 0) + 1;
-			if (!seenUsers.has(userId)) {
-				seenUsers.add(userId);
-				userIds.push(userId);
-			}
-		}
-	}
+	const rows = await readActivityAggregate(childSections, dateFromStr, dateToStr, audience.perUser);
+	const { dayBuckets, userIds } = bucketActivity(rows);
 
 	const users = await Promise.all(
 		userIds.map(async (uid) => {
