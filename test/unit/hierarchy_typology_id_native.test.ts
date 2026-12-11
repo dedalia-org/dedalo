@@ -12,7 +12,7 @@
  *   A. a typology naming no hierarchy13 record → refused before any write: no
  *      grouper record, both counters unchanged.
  *   B. an EXISTING typology far above the grouper counters → refused by the
- *      headroom rule (the door named), nothing written.
+ *      headroom rule (a sentence built from facts, DE13), nothing written.
  *   C. CONTROL — a real typology (hierarchy13/2) provisions.
  *
  * Scratch: registry rows hierarchy1/900031..900033 (TLDs zzhta/zzhtb/zzhtc), a raw
@@ -108,13 +108,38 @@ async function grouperRecords(typology: number): Promise<number> {
 	return rows[0]?.n ?? 0;
 }
 
+/** The grouper counters as this file found them (a defective run's raise is put back). */
+let counterSnapshot: Record<string, number> = {};
+
+/**
+ * Put a grouper counter this file RAISED back where it found it. Only a regression (a
+ * mutant that lets A or B provision) raises one — and a raise outlives the run (the
+ * allocator never lowers): the next run's B would then read a counter that no longer
+ * leaves the gap, and pass for the wrong reason. Suite database only (asserted).
+ */
+async function restoreCounters(): Promise<void> {
+	await assertTestDatabase('hierarchy_typology_id_native restoreCounters');
+	for (const [tipo, value] of Object.entries(counterSnapshot)) {
+		await sql.unsafe('UPDATE matrix_counter SET value = $2 WHERE tipo = $1 AND value > $2', [
+			tipo,
+			value,
+		]);
+	}
+}
+
 beforeAll(async () => {
 	await assertTestDatabase('hierarchy_typology_id_native');
 	await sweep();
+	counterSnapshot = await counters();
+	// FLOOR: the far typology really is far above both groupers here.
+	for (const value of Object.values(counterSnapshot)) {
+		expect(FAR_TYPOLOGY - value).toBeGreaterThan(10_000);
+	}
 });
 
 afterAll(async () => {
 	await sweep();
+	await restoreCounters();
 	expect(await grouperRecords(FAR_TYPOLOGY)).toBe(0);
 });
 
@@ -136,8 +161,11 @@ test('B. an existing typology far above the grouper counters is refused by the h
 	await plantRegistry(CASES.far, TLDS.far, FAR_TYPOLOGY);
 	const outcome = await ensureHierarchy(CASES.far, -1);
 	expect(outcome.ok).toBe(false);
-	expect(outcome.errors.join(' ')).toContain('tool_hierarchy.generate_virtual_section');
-	expect(outcome.errors.join(' ')).toContain('would raise the record counter');
+	const said = outcome.errors.join(' ');
+	expect(said).toContain(`hierarchy13/${FAR_TYPOLOGY} is far above the typology groupers`);
+	// DE13: a sentence built from facts — never a caught error's log-only text.
+	expect(said).not.toContain('would raise the record counter');
+	expect(said).not.toContain('tool_hierarchy.generate_virtual_section');
 	expect(await grouperRecords(FAR_TYPOLOGY)).toBe(0);
 	expect(await counters()).toEqual(before);
 }, 60_000);

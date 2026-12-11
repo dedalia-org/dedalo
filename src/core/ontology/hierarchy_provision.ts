@@ -39,11 +39,10 @@
  */
 
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
-import { assertExplicitIdHeadroom } from '../db/explicit_id_guard.ts';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { updateMatrixKeyData, updateMatrixRecord } from '../db/matrix_write.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
-import { DedaloError } from '../errors/dedalo_error.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -148,15 +147,13 @@ function relLocator(fields: {
 	return locator;
 }
 
-/** The door name the explicit-id headroom refusal names (RCY-376). */
-const GENERATE_DOOR = 'tool_hierarchy.generate_virtual_section';
-
 /**
  * Why `typologyId` may not become the grouper records' explicit id — null when
  * it may (RCY-376). It must name an EXISTING hierarchy13 typology record (the
- * typologies are a closed, counter-allocated list), and each grouper section
- * must have headroom for it (db/explicit_id_guard.ts: an id far above the
- * section's counter would raise it irreversibly).
+ * typologies are a closed, counter-allocated list), and it must stay within the
+ * explicit-id headroom of each grouper section (db/explicit_id_guard.ts: an id
+ * far above a section's counter would raise it irreversibly). The sentence is
+ * built from those facts here — never a caught error's text (review DE13).
  */
 async function typologyIdRefusal(typologyId: number): Promise<string | null> {
 	const table = (await getMatrixTableFromTipo(HIERARCHY_TYPES_SECTION)) ?? 'matrix_dd';
@@ -167,15 +164,11 @@ async function typologyIdRefusal(typologyId: number): Promise<string | null> {
 	if (rows.length === 0) {
 		return `typology ${HIERARCHY_TYPES_SECTION}/${typologyId} does not exist (choose a typology of the list)`;
 	}
-	try {
-		for (const grouperTld of [HIERARCHY_TYPE_TLD, HIERARCHY_MODEL_TYPE_TLD]) {
-			await assertExplicitIdHeadroom(MATRIX_ONTOLOGY, `${grouperTld}0`, typologyId, {
-				door: GENERATE_DOOR,
-			});
+	for (const grouperTld of [HIERARCHY_TYPE_TLD, HIERARCHY_MODEL_TYPE_TLD]) {
+		const current = await currentCounterFloor(MATRIX_ONTOLOGY, `${grouperTld}0`);
+		if (typologyId - current > EXPLICIT_ID_MAX_GAP) {
+			return `typology ${HIERARCHY_TYPES_SECTION}/${typologyId} is far above the typology groupers (${grouperTld}0 stands at ${current}) — choose a typology of the list`;
 		}
-	} catch (error) {
-		if (!(error instanceof DedaloError)) throw error;
-		return error.message;
 	}
 	return null;
 }
