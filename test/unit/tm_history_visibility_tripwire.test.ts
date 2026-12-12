@@ -268,7 +268,7 @@ describe('TM history visibility tripwire', () => {
 	});
 
 	test('the exemption set is shrink-only', () => {
-		expect(Object.keys(EXEMPT_READERS).length).toBeLessThanOrEqual(EXEMPT_CEILING);
+		expect(Object.keys(EXEMPT_READERS).length).toBe(EXEMPT_CEILING);
 		for (const [file, entry] of Object.entries(EXEMPT_READERS)) {
 			expect(entry.reason.length, `${file} carries no real reason`).toBeGreaterThan(60);
 		}

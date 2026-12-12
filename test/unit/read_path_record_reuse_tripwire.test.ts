@@ -200,7 +200,7 @@ describe('read-path record reuse: the shrink-only ledger', () => {
 	});
 
 	test('the ledger only ever shrinks (files and calls)', () => {
-		expect(EXEMPTIONS.length).toBeLessThanOrEqual(CEILING_FILES);
+		expect(EXEMPTIONS.length).toBe(CEILING_FILES);
 		const exempt = new Set(EXEMPTIONS.map((entry) => entry.file));
 		const exemptCalls = [...OFFENDERS.entries()]
 			.filter(([file]) => exempt.has(file))

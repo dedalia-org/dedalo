@@ -336,7 +336,7 @@ describe('census integrity', () => {
 	test('the DEFERRED list does not grow', () => {
 		const deferred = CENSUS.filter((entry) => entry.status === 'deferred');
 		// Shrinking is the point; growing means a new silent narrowing landed.
-		expect(deferred.length).toBeLessThanOrEqual(DEFERRED_CEILING);
+		expect(deferred.length).toBe(DEFERRED_CEILING);
 	});
 
 	test('every censused file exists', () => {

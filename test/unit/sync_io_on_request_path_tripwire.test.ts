@@ -979,7 +979,7 @@ describe('sync I/O on the request path: the shrink-only ledger', () => {
 	});
 
 	test('the ledger only ever shrinks (files and calls)', () => {
-		expect(EXEMPTIONS.length).toBeLessThanOrEqual(CEILING_FILES);
+		expect(EXEMPTIONS.length).toBe(CEILING_FILES);
 		const exempt = new Set(EXEMPTIONS.map((entry) => entry.file));
 		const exemptCalls = [...OFFENDERS.entries()]
 			.filter(([file]) => exempt.has(file))
@@ -1101,7 +1101,7 @@ describe('directory walks on the request path (PERF-13): the second class', () =
 	});
 
 	test('the walk ledger only ever shrinks, and every entry carries a reason', () => {
-		expect(WALK_EXEMPTIONS.length).toBeLessThanOrEqual(WALK_CEILING_FILES);
+		expect(WALK_EXEMPTIONS.length).toBe(WALK_CEILING_FILES);
 		const exempt = new Set(WALK_EXEMPTIONS.map((entry) => entry.file));
 		const exemptCalls = [...WALK_OFFENDERS.entries()]
 			.filter(([file]) => exempt.has(file))

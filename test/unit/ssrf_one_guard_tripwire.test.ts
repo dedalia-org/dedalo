@@ -2510,7 +2510,7 @@ describe('the interactive door’s route row is backed by a gate (synthetic rows
 			}
 		}
 		expect(interactiveRouteProblems(INTERACTIVE_IMPORTERS, files)).toEqual([]);
-		expect(Object.keys(INTERACTIVE_IMPORTERS).length).toBeLessThanOrEqual(MAX_INTERACTIVE_ROUTES);
+		expect(Object.keys(INTERACTIVE_IMPORTERS).length).toBe(MAX_INTERACTIVE_ROUTES);
 		// Anti-vacuity: the table is not empty again by accident — the tile proxy is the row, and
 		// its module (read above) and gate (exists, imports it) were really checked.
 		expect(Object.keys(INTERACTIVE_IMPORTERS)).toEqual(['src/core/api/map_tile.ts']);

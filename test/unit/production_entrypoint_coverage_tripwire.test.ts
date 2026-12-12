@@ -529,7 +529,7 @@ describe('production entrypoint coverage tripwire (GATE-41)', () => {
 				`exemption '${key}' names no entrypoint of the derived census — stale`,
 			).toBe(true);
 		}
-		expect(UNREACHED_EXEMPTIONS.size).toBeLessThanOrEqual(UNREACHED_EXEMPTIONS_MAX);
+		expect(UNREACHED_EXEMPTIONS.size).toBe(UNREACHED_EXEMPTIONS_MAX);
 	});
 
 	test('every src/ entrypoint is IMPORTABLE: process side effects live under `if (import.meta.main)`', () => {

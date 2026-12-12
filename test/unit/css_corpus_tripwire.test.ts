@@ -293,7 +293,7 @@ describe('css corpus — the set of served stylesheets is derived, not claimed',
 			ORPHAN_EXEMPTIONS.length,
 			`The orphan list grew past its banked size (${MAX_ORPHANS}). It is shrink-only: a new ` +
 				'unexplained stylesheet is deleted, not enumerated.',
-		).toBeLessThanOrEqual(MAX_ORPHANS);
+		).toBe(MAX_ORPHANS);
 
 		const stale = ORPHAN_EXEMPTIONS.filter(
 			(entry) =>

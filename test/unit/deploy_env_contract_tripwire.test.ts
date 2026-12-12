@@ -583,8 +583,9 @@ describe('deploy_env_contract_tripwire', () => {
 		for (const [name, reason] of EXTERNAL_VARIABLES) {
 			expect(reason.length, `${name} needs a substantive reason`).toBeGreaterThan(60);
 		}
-		// Small, and it stays small: raise this only with the entry, never ahead of it.
-		expect(EXTERNAL_VARIABLES.size).toBeLessThanOrEqual(6);
+		// Small, and it stays small — held EXACT (RCY-398): a new entry raises this with it,
+		// a retired one lowers it. 6 → 4 on 2026-12-13 (two retired while the gate read `≤`).
+		expect(EXTERNAL_VARIABLES.size).toBe(4);
 	});
 
 	test('F. the provided sets really parsed something', () => {
@@ -697,6 +698,6 @@ describe('deploy_env_contract_tripwire', () => {
 			);
 			expect(reason.length, `${file} needs a substantive reason`).toBeGreaterThan(80);
 		}
-		expect(BARE_MIRROR_EXEMPTIONS.size).toBeLessThanOrEqual(1);
+		expect(BARE_MIRROR_EXEMPTIONS.size).toBe(1);
 	});
 });

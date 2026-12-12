@@ -1328,9 +1328,9 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// check above could not fail and nothing said so).
 		const unstamped = unstampedFaults(vacuity.unstamped, UNSTAMPED_BASELINES);
 		expect(unstamped, unstamped.join('\n')).toEqual([]);
-		expect(UNSTAMPED_BASELINES.size).toBeLessThanOrEqual(UNSTAMPED_CEILING);
+		expect(UNSTAMPED_BASELINES.size).toBe(UNSTAMPED_CEILING);
 		// SHRINK-ONLY ceiling.
-		expect(VACUOUS_DELIVERY_EXEMPT.size).toBeLessThanOrEqual(VACUOUS_DELIVERY_CEILING);
+		expect(VACUOUS_DELIVERY_EXEMPT.size).toBe(VACUOUS_DELIVERY_CEILING);
 	});
 
 	test("B. provenance reads the stamp THE WRITER writes: stampBaseline's output in this image is stamped and clean, in another image a fault, unstamped only without one", () => {
@@ -1560,7 +1560,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		expect(
 			LOCAL_ONLY_CI_MODULES.size,
 			'LOCAL_ONLY_CI_MODULES grew — a stage module must be run by a hosted chain, not excused',
-		).toBeLessThanOrEqual(LOCAL_ONLY_CI_CEILING);
+		).toBe(LOCAL_ONLY_CI_CEILING);
 		const orphans = ciModuleOrphans(modules, CHAIN_LINES, LOCAL_ONLY_CI_MODULES);
 		expect(orphans, `CI stage modules with no executing home:\n  ${orphans.join('\n  ')}`).toEqual(
 			[],

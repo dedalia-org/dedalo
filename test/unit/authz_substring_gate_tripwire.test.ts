@@ -665,9 +665,9 @@ describe('an authorization decision may not be gated by a source substring', () 
 	});
 
 	test('the exemption map is shrink-only (files and pins)', () => {
-		expect(Object.keys(EXEMPTIONS).length).toBeLessThanOrEqual(EXEMPTION_FILE_CEILING);
+		expect(Object.keys(EXEMPTIONS).length).toBe(EXEMPTION_FILE_CEILING);
 		const pins = Object.values(EXEMPTIONS).reduce((n, e) => n + Object.keys(e.pins).length, 0);
-		expect(pins).toBeLessThanOrEqual(EXEMPTION_PIN_CEILING);
+		expect(pins).toBe(EXEMPTION_PIN_CEILING);
 	});
 
 	test('every exemption is LIVE: the file is still substring-only on EXACTLY the listed symbols', () => {

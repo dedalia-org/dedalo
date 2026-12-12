@@ -107,7 +107,7 @@ describe('ontology property census — the corpus is real', () => {
 			stale.map(([file]) => file),
 			'A CODE_SCAN_EXCLUSIONS entry names a file the corpus no longer lists, or states no reason. The list is shrink-only: only the registry that DECLARES the dead keys may be excluded from the reader scan.',
 		).toEqual([]);
-		expect(Object.keys(CODE_SCAN_EXCLUSIONS).length).toBeLessThanOrEqual(1);
+		expect(Object.keys(CODE_SCAN_EXCLUSIONS).length).toBe(1);
 	});
 
 	test('a tipo-keyed property key is a REAL node tipo of the corpus (the classifier’s keyed_map leg)', () => {

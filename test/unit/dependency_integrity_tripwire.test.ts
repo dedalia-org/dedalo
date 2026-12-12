@@ -297,7 +297,7 @@ describe('dependency integrity — installed', () => {
 		for (const root of Object.keys(AUTO_INSTALL_EXEMPTIONS)) {
 			expect(PACKAGES as readonly string[], `stale exemption ${root}`).toContain(root);
 		}
-		expect(Object.keys(AUTO_INSTALL_EXEMPTIONS).length).toBeLessThanOrEqual(1);
+		expect(Object.keys(AUTO_INSTALL_EXEMPTIONS).length).toBe(1);
 	});
 
 	test('POSITIVE CONTROL — a missing bunfig, a missing key and a non-disable value are caught', () => {
@@ -505,7 +505,7 @@ describe('dependency integrity — committed third-party bytes, DERIVED from the
 		expect(stale).toEqual([]);
 		// Shrink-only cap. 2 on 2026-09-04: one inlined stylesheet partial and the
 		// theme stub of the bespoke CKEditor plugin. Lower it when one goes.
-		expect(THIRD_PARTY_EXEMPTIONS.length).toBeLessThanOrEqual(2);
+		expect(THIRD_PARTY_EXEMPTIONS.length).toBe(2);
 		expect(THIRD_PARTY_EXEMPTIONS.length).toBeGreaterThan(0);
 	});
 

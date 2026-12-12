@@ -230,7 +230,7 @@ describe('the flat date value has exactly one implementation', () => {
 			expect(entry.why.length, `census entry ${entry.file} has no reason`).toBeGreaterThan(20);
 		}
 		// A census that grew to cover everything would silently disarm the gate.
-		expect(CENSUS.length).toBeLessThanOrEqual(14);
+		expect(CENSUS.length).toBe(14);
 	});
 
 	test('the d-m-Y shape the audit found can never come back', () => {

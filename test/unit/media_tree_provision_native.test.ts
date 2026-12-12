@@ -1104,8 +1104,12 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 	},
 });
 
-/** Files whose mode literals are still open debt (kept as a shrink-only ratchet). */
-const OPEN_MEDIA_DIR_MODE_DEBT = 10;
+/**
+ * Files whose mode literals are still open debt — a shrink-only ratchet held EXACT
+ * (RCY-398): the count equals the register's debt rows, so a paid row lowers it here.
+ * 10 → 8 on 2026-12-13 (two rows paid while the gate read `≤`).
+ */
+const OPEN_MEDIA_DIR_MODE_DEBT = 8;
 
 /** file → sorted numeric mkdir mode literals, scanned from the tracked sources. */
 function dirModeCensus(): Record<string, string[]> {
@@ -1158,7 +1162,7 @@ describe('MEDIA_DIR_MODE census (the "no mode literals" invariant)', () => {
 		// import MEDIA_DIR_MODE (or, for the 0700 upload scratch pair, its own
 		// named constant). Lowering this number is the fix landing; raising it is
 		// the audit finding being reintroduced.
-		expect(debt.length).toBeLessThanOrEqual(OPEN_MEDIA_DIR_MODE_DEBT);
+		expect(debt.length).toBe(OPEN_MEDIA_DIR_MODE_DEBT);
 		for (const [, row] of debt) expect(row.reason.length).toBeGreaterThan(0);
 	});
 

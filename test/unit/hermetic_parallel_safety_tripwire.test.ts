@@ -223,7 +223,7 @@ describe('hermetic parallel safety — no parallel-lane tripwire writes into the
 			).toBeGreaterThan(0);
 			expect(reason.length).toBeGreaterThan(40);
 		}
-		expect(Object.keys(WRITERS_IN_TREE).length).toBeLessThanOrEqual(1);
+		expect(Object.keys(WRITERS_IN_TREE).length).toBe(1);
 	});
 
 	test('the file that motivated the rule left the serial lane by writing nowhere in-tree (named anchor)', () => {

@@ -777,7 +777,7 @@ describe('no remote code: the client and tools load code only from this install'
 	test(
 		'LEG 2 — the allowlist is enumerated, shrink-only, and every entry still holds',
 		() => {
-			expect(ALLOWLIST.length).toBeLessThanOrEqual(ALLOWLIST_CAP);
+			expect(ALLOWLIST.length).toBe(ALLOWLIST_CAP);
 			expect(ALLOWLIST.length).toBeGreaterThan(0);
 			const siteKeys = new Set<string>();
 			for (const site of allLoaderSites()) {

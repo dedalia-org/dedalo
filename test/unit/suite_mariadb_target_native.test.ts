@@ -2292,7 +2292,7 @@ process.exit(0);`;
 		]);
 
 		// The real maps: shrink-only. INSTALL_BOUND's one row is the e2e the owner retires.
-		expect(INSTALL_BOUND_EXEMPT.size).toBeLessThanOrEqual(1);
+		expect(INSTALL_BOUND_EXEMPT.size).toBe(1);
 		// NO_CONTACT_IDLE is EMPTY: its three live-PHP-oracle differentials were twinned
 		// and deleted 2026-11-27 (integrator request 10 / Dec-21).
 		expect(NO_CONTACT_IDLE.size).toBeLessThanOrEqual(0);

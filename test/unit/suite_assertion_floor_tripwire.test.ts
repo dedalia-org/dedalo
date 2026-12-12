@@ -267,7 +267,7 @@ describe('suite assertion floor — census: every test file has a per-file recor
 	});
 
 	test('the exemption list is enumerated, reasoned, shrink-only, and never stale', () => {
-		expect(Object.keys(UNRECORDED_EXEMPT).length).toBeLessThanOrEqual(EXEMPT_COUNT);
+		expect(Object.keys(UNRECORDED_EXEMPT).length).toBe(EXEMPT_COUNT);
 		for (const [file, reason] of Object.entries(UNRECORDED_EXEMPT)) {
 			expect(reason.length, `${file}: an exemption needs a real reason`).toBeGreaterThan(40);
 			expect(existsSync(join(REPO_ROOT, file)), `${file}: exempts a file that is gone`).toBe(true);

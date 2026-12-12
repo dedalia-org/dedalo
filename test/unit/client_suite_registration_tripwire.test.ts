@@ -65,7 +65,7 @@ describe('every client test file is registered', () => {
 	});
 
 	test('each infrastructure exemption is real and reasoned, and the list is shrink-only', () => {
-		expect(Object.keys(NOT_A_SUITE).length).toBeLessThanOrEqual(NOT_A_SUITE_COUNT);
+		expect(Object.keys(NOT_A_SUITE).length).toBe(NOT_A_SUITE_COUNT);
 		for (const [name, reason] of Object.entries(NOT_A_SUITE)) {
 			expect(reason.length, `${name}: an exemption needs a real reason`).toBeGreaterThan(40);
 			expect(files, `${name} no longer exists — DELETE its exemption`).toContain(name);

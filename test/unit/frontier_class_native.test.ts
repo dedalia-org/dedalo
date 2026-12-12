@@ -678,6 +678,6 @@ describe('the frontier class census is SHRINK-ONLY', () => {
 		// implicit.ts closed 2026-11-09 (T0-1). Lower
 		// this number when a door closes; raising it means a NEW frontier door
 		// shipped unfixed, which this gate refuses.
-		expect(OPEN_FRONTIER_DOORS.length).toBeLessThanOrEqual(2);
+		expect(OPEN_FRONTIER_DOORS.length).toBe(2);
 	});
 });

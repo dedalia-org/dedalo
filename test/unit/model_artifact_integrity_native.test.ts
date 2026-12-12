@@ -808,7 +808,7 @@ describe('(g) the repo pin file covers the catalog', () => {
 	test('every catalog model is pinned, or reasoned as unpinned (shrink-only)', () => {
 		expect(checkTable(table, catalog)).toEqual([]);
 		const unpinned = Object.keys(table.unpinned);
-		expect(unpinned.length).toBeLessThanOrEqual(UNPINNED_CEILING);
+		expect(unpinned.length).toBe(UNPINNED_CEILING);
 		for (const id of unpinned) {
 			expect(
 				catalog.some((model) => model.id === id),
