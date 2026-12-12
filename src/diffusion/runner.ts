@@ -500,14 +500,15 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 	}
 
 	/** Every durable effect is ONE fenced unit on the target (jobs/target_fence.ts). */
+	const reportTargetBusy = () =>
+		updateJobProgress(lease, {
+			counter: processed,
+			msg: TARGET_BUSY_MSG,
+			total_ms: Date.now() - startedAt,
+		});
 	const fenced = <T>(work: () => Promise<T>) =>
 		withFencedBatch(lease, targetKey, work, {
-			onBusy: () =>
-				updateJobProgress(lease, {
-					counter: processed,
-					msg: TARGET_BUSY_MSG,
-					total_ms: Date.now() - startedAt,
-				}),
+			onBusy: reportTargetBusy,
 			shouldStop: () => isCancelRequested(jobId),
 		});
 
@@ -725,10 +726,18 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					return await withSavepoint(tail);
 				} catch (error) {
 					tailFailure = { error };
+					// The undo of the savepoint must have left a LIVE transaction: a fresh
+					// savepoint is refused in an aborted one (25P02), so the unit throws and
+					// the replay runs — never a COMMIT that Postgres silently turns into a
+					// ROLLBACK, losing the removal's rows.
+					await withSavepoint(async () => undefined);
 					return null;
 				}
 			}).catch(async (error: unknown) => {
-				await replayRemovalLedgers(survivors, (work) => withFencedBatch(lease, targetKey, work));
+				// No shouldStop: a cancel must not drop the debt of what was already removed.
+				await replayRemovalLedgers(survivors, (work) =>
+					withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
+				);
 				throw error;
 			});
 			if (tailFailure !== null) throw (tailFailure as { error: unknown }).error;

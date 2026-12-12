@@ -52,6 +52,8 @@
  *               checkpoint) it still COMMITS the removal's dd1758 row (pending
  *               debt / 'unpublished') under the lock, written once; at its own
  *               ledger write the fenced replay writes it; the run fails;
+ *               and an aborted unit (savepoint undo lost) never COMMITs: it throws
+ *               and the replay writes the debt;
  *   RCX-057   — a stored stub_run driven with testProcess=false fails
  *               internal.invariant (the runner's assertRunnableStub call site);
  *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
@@ -73,6 +75,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as postgres from '../../src/core/db/postgres.ts';
 import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import * as bridge from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
@@ -555,6 +558,57 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			expect(rows[0]?.n).toBe(1);
 		}, 120_000);
 	}
+
+	test('RCY-244, review: a savepoint undo that silently failed leaves an ABORTED unit — it must not COMMIT (a silent ROLLBACK losing the debt): the unit throws and the replay writes the debt', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await sql.unsafe(
+			`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1`,
+			[ZZDIF_SECTION],
+		);
+		expect((await runSql()).state).toBe('completed');
+		await pool.unsafe(`INSERT INTO \`${SQL_PRIMARY_TABLE}\` (section_id, lang) VALUES (?, ?)`, [
+			ZZDIF_UNPUBLISHABLE_ID,
+			'lg-spa',
+		]);
+		const original = mediaIndex.applyTableState;
+		const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(
+			async (database, table, sectionTipo, published, unpublished) => {
+				if (unpublished.length > 0) throw new Error('injected: marker store refused');
+				return original(database, table, sectionTipo, published, unpublished);
+			},
+		);
+		// The tail fails IN SQL (the transaction is now aborted) …
+		const checkpoint = spyOn(queue, 'checkpointJob').mockImplementation(async () => {
+			await sql.unsafe('SELECT 1 / 0', []);
+		});
+		// … and the tail's savepoint undo is lost (emulated: no SAVEPOINT, no undo).
+		const realSavepoint = postgres.withSavepoint;
+		let savepoints = 0;
+		const savepoint = spyOn(postgres, 'withSavepoint').mockImplementation((async (
+			work: () => Promise<unknown>,
+		) => (++savepoints === 1 ? work() : realSavepoint(work))) as never);
+		let run: DiffusionJobRow;
+		try {
+			run = await runSql();
+		} finally {
+			refuse.mockRestore();
+			checkpoint.mockRestore();
+			savepoint.mockRestore();
+		}
+		expect(run.state).toBe('failed');
+		expect(savepoints).toBeGreaterThan(1); // the health probe ran
+		const owed = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${activityTable()}"
+			 WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_tipo' = $1
+			   AND (relation->'dd1763'->0->>'section_id')::int = $2
+			   AND (relation->'dd1767'->0->>'diffusion_action')::int = $3`,
+			[ZZDIF_SECTION, ZZDIF_UNPUBLISHABLE_ID, DIFFUSION_ACTION.unpublishPending],
+		)) as { n: number }[];
+		expect(owed[0]?.n).toBe(1);
+	}, 120_000);
 
 	// W7 review 2 #1: a republish settles the runner debt it outran.
 	/** Every ZZDIF dd1758 row out (W7 review 3 #5): a leg starts from its own rows only. */
