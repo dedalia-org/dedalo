@@ -611,11 +611,11 @@ describe('every decodeHtmlEntities PRODUCER marks its atoms (RCY-248)', () => {
 	const PRODUCERS: Record<string, string> = {
 		"src/diffusion/resolve/default_value.ts :: const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);":
 			'MARKED — text_area branch, textMeta = markupSafeMeta(meta) (leg: the HTML atom keeps… and is marked markupSafe)',
-		"src/diffusion/resolve/ddo_fns.ts :: return decodeHtmlEntities(await renderTagsWithResolvedSvg(raw, 'published', memo, options));":
+		'src/diffusion/resolve/ddo_fns.ts :: return decodeHtmlEntities(':
 			'DELEGATES — parseTagValueToHtml itself; its callers below are the producers',
-		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo),':
+		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo, {}, env.targetAllowed),':
 			'MARKED — parse_tag_to_html, htmlMeta = markupSafeMeta(meta) (leg: parse_tag_to_html: … is marked)',
-		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(value, svgTagPathMemo),':
+		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),':
 			'MARKED — v5ReferencesHtmlAtoms, htmlMeta = markupSafeMeta(meta) (leg: get_diffusion_v5_references_html: … is marked)',
 	};
 	test('every decodeHtmlEntities / parseTagValueToHtml call is a registered producer', () => {

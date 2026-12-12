@@ -936,8 +936,11 @@ gates. The standing rule: no third resolution walker may ever be written.
    a refused target contributes no value, no fallback locator, no queueing
    (RCY-242). The value producers that still read another record WITHOUT the
    frontier are NAMED next to the code with their reason
-   (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the svg glyph media path of
-   parse_tag_to_html / v5 references, the norder ordinal, component_info) and
+   (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the norder ordinal,
+   component_info; since 2026-12-13 parse_tag_to_html / v5 references are
+   `frontier` — the svg glyph RECORD is asked before it is read (refused →
+   `src=""`, core `renderTagsWithResolvedSvg` `reachable`), a refused v5
+   reference target publishes its tag with NO data) and
    PINNED shrink-only by `diffusion_reached_target_frontier` (which also runs
    every `own` component fn on an in-memory owner and checks each `frontier`
    producer names its gate). A field that

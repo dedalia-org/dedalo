@@ -1031,6 +1031,12 @@ export interface ComponentFnEnv {
 	/** The run's svg tag path memo (parse_tag_to_html — RunContext.svgTagPathMemo). */
 	svgTagPathMemo: SvgTagPathMemo;
 	/**
+	 * The run's DIFF-C frontier for a record a fn REACHES (frontierTargetAllowed):
+	 * parse_tag_to_html's svg glyph record, a v5 reference tag's locator target.
+	 * Refused = contributes nothing. Absent (a bare env: no principal) = allowed.
+	 */
+	targetAllowed?: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
+	/**
 	 * map_target_section_tipo: section tipo → the table name the element
 	 * publishes it under (PublicationPlan.targetSectionTables, compiled), null
 	 * when the element publishes no table for it.
@@ -1115,6 +1121,7 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
 		langs: ctx.plan.langPolicy.langs,
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
+		targetAllowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
 		targetSectionTableOf: (sectionTipo) => targetSectionTableOf(ctx.plan, sectionTipo),
 		siblingOrderMemo: ctx.siblingOrderMemo,
 	};
@@ -1157,18 +1164,20 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 		gate: 'diffusion_frontier_scope_native.test.ts › LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value',
 	},
 	parse_tag_to_html: {
-		reach: 'ungated',
+		reach: 'frontier',
 		reason:
-			"an svg tag's glyph MEDIA PATH (core tag_html resolveTagLocatorMediaPath — the svg record's " +
-			'additional_path value can shape the URL); no svg content is published and the file itself ' +
-			'is served under the media publication markers. Closing it needs a frontier hook in the ' +
-			'core svg memo (component_text_area/tag_html.ts).',
+			"an svg tag's glyph MEDIA PATH reads the svg RECORD (its additional_path shapes the URL): " +
+			'the record is asked of frontierTargetAllowed first (env.targetAllowed → core ' +
+			'renderTagsWithResolvedSvg `reachable`); refused = never read, src="".',
+		gate: 'diffusion_reached_target_frontier.test.ts › parse_tag_to_html + v5 references: a refused svg glyph record',
 	},
 	get_diffusion_v5_references_html: {
-		reach: 'ungated',
+		reach: 'frontier',
 		reason:
-			"re-inlines the OWNER's stored reference locators (own data), then the parse_tag_to_html " +
-			'svg path above — same carve-out.',
+			"re-inlines the owner's stored reference locators: a locator whose TARGET the run may not " +
+			'read is not inlined (its tag stays as stored, as one with no locator); then the ' +
+			'parse_tag_to_html svg path above, through the same frontier.',
+		gate: 'diffusion_reached_target_frontier.test.ts › parse_tag_to_html + v5 references: a refused svg glyph record',
 	},
 	map_parent_to_norder: {
 		reach: 'ungated',
@@ -1245,7 +1254,7 @@ export async function resolveComponentFnAtoms(
 				if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 				out.push({
 					kind: 'scalar',
-					value: await parseTagValueToHtml(raw, env.svgTagPathMemo),
+					value: await parseTagValueToHtml(raw, env.svgTagPathMemo, {}, env.targetAllowed),
 					lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
 					meta: htmlMeta,
 				});
@@ -1286,7 +1295,7 @@ export async function resolveComponentFnAtoms(
 			return subtitlesUrlAtoms(record.section_id, env.langs, meta);
 
 		case 'get_diffusion_v5_references_html':
-			return v5ReferencesHtmlAtoms(record, step, meta, env.svgTagPathMemo);
+			return v5ReferencesHtmlAtoms(record, step, meta, env);
 
 		default:
 			throw new DedaloError('diffusion.unported_fn', {
@@ -1327,7 +1336,7 @@ async function v5ReferencesHtmlAtoms(
 	record: MatrixRecord,
 	step: Extract<ResolveStep, { kind: 'component' }>,
 	meta: ValueMeta,
-	svgTagPathMemo: SvgTagPathMemo,
+	env: Pick<ComponentFnEnv, 'svgTagPathMemo' | 'targetAllowed'>,
 ): Promise<MetaValueIR[]> {
 	const stored = (readComponentItems(record, step.tipo, step.model) ?? []) as {
 		value?: unknown;
@@ -1343,10 +1352,15 @@ async function v5ReferencesHtmlAtoms(
 		typeof properties?.tags_reference?.tipo === 'string' ? properties.tags_reference.tipo : null;
 
 	let locators: ReferenceTagLocator[] = [];
+	let withheld: ReadonlySet<number> = new Set();
 	if (tagsReferenceTipo !== null) {
 		const model = (await getModelByTipo(tagsReferenceTipo)) ?? 'component_portal';
-		locators = (readComponentItems(record, tagsReferenceTipo, model) ??
-			[]) as ReferenceTagLocator[];
+		const reachable = await reachableReferenceLocators(
+			(readComponentItems(record, tagsReferenceTipo, model) ?? []) as ReferenceTagLocator[],
+			env.targetAllowed,
+		);
+		locators = reachable.kept;
+		withheld = reachable.withheld;
 	}
 
 	const out: MetaValueIR[] = [];
@@ -1357,15 +1371,42 @@ async function v5ReferencesHtmlAtoms(
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
-		const value = tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators);
+		const value =
+			tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators, withheld);
 		out.push({
 			kind: 'scalar',
-			value: await parseTagValueToHtml(value, svgTagPathMemo),
+			value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),
 			lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
 			meta: htmlMeta,
 		});
 	}
 	return out;
+}
+
+/**
+ * The stored reference locators whose TARGET the run may reach (DIFF-C,
+ * RCY-242 class). A refused one is WITHHELD: its tag_id is returned so its tags
+ * are published with EMPTY data (inlineReferenceLocators) — its address never
+ * reaches the public text, not even from data a legacy stored tag still carries
+ * inline. A locator with no readable address names no target: kept.
+ */
+async function reachableReferenceLocators(
+	locators: ReferenceTagLocator[],
+	targetAllowed: ComponentFnEnv['targetAllowed'],
+): Promise<{ kept: ReferenceTagLocator[]; withheld: Set<number> }> {
+	const withheld = new Set<number>();
+	if (targetAllowed === undefined) return { kept: locators, withheld };
+	const kept: ReferenceTagLocator[] = [];
+	for (const locator of locators) {
+		const sectionTipo = locator?.section_tipo;
+		const sectionId = locator?.section_id;
+		const addressed =
+			typeof sectionTipo === 'string' &&
+			(typeof sectionId === 'number' || typeof sectionId === 'string');
+		if (!addressed || (await targetAllowed(sectionTipo, sectionId))) kept.push(locator);
+		else if (locator?.tag_type === 'reference') withheld.add(Number(locator.tag_id));
+	}
+	return { kept, withheld };
 }
 
 /**
@@ -1413,18 +1454,28 @@ function referenceLocatorOf(
  * JSON literally (PHP str_replace has no special patterns) and never looks at
  * what it wrote. Exported for its gate (diffusion_reference_inline.test.ts).
  */
-export function inlineReferenceLocators(raw: string, locators: ReferenceTagLocator[]): string {
+export function inlineReferenceLocators(
+	raw: string,
+	locators: ReferenceTagLocator[],
+	withheld: ReadonlySet<number> = new Set(),
+): string {
 	const matches = scanMarks(raw, REFERENCE_SHAPE);
 	const rewrites = new Map<number, string>();
 	for (let index = 0; index < matches.length; index += 2) {
 		const tagId = matches[index]?.id;
 		if (tagId === undefined) continue;
 		const locator = referenceLocatorOf(locators, tagId);
-		if (locator === undefined) continue;
-		const data = publishedReferenceData(locator);
-		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+		// A withheld target (reachableReferenceLocators): the tag, with NO data.
+		const payload =
+			locator !== undefined
+				? `[${publishedReferenceData(locator)}]`
+				: withheld.has(Number(tagId))
+					? ''
+					: null;
+		if (payload === null) continue;
+		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
 		if (matches[index + 1]?.mark.startsWith('[/reference') === true) {
-			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
 		}
 	}
 	if (rewrites.size === 0) return raw;

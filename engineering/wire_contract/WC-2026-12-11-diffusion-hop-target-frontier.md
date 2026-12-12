@@ -79,3 +79,21 @@ array id, a '' section_tipo and a missing section_tipo publishes the valid term 
 gates the component key of a crossing label on its own: the hidden record readable (section
 grant), its implicit name component ungranted → nothing published, no record refusal. Mutants: ''
 admitted / implicit children opened → red.
+
+## Addendum 2026-12-13 — parse_tag_to_html and v5 references pass the frontier
+
+The two `ungated` text producers are now `frontier` (the pin in `diffusion_reached_target_frontier`
+shrinks to `component_info`, `map_parent_to_norder`). `ComponentFnEnv.targetAllowed`
+(componentFnEnvOf → frontierTargetAllowed) is handed to the core svg renderer
+(`renderTagsWithResolvedSvg(…, reachable)`, via `parseTagValueToHtml`): an svg tag whose glyph
+RECORD the run's principal may not read is never read (its `additional_path` shapes the URL) and
+renders `src=""`, asked BEFORE the run memo. `get_diffusion_v5_references_html`: a stored
+reference locator whose target is refused is WITHHELD — its in/out tags are published with EMPTY
+data (`-data::data`), also overwriting data a legacy stored tag still carried inline; an allowed
+one is inlined as before. Wire change for a project-scoped publisher only (a global admin and a
+run with no principal: byte-identical). The svg tag's own `data-data` attribute is the owner's
+stored text and is unchanged. Gate: `diffusion_reached_target_frontier` "parse_tag_to_html + v5
+references" (refused: resolver never called, memo empty, `src=""`, no target address in the v5
+text even from legacy inline data; allowed control) + "componentFnEnvOf binds targetAllowed".
+Mutants: core hook off, parse_tag_to_html unhooked, v5 unfiltered, withheld not blanked, env
+unbound → each red.

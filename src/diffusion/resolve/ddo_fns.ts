@@ -34,6 +34,7 @@ import {
 	createSvgTagPathMemo,
 	renderTagsWithResolvedSvg,
 	type SvgTagPathMemo,
+	type SvgTagReachable,
 	type TagRenderOptions,
 } from '../../core/components/component_text_area/tag_html.ts';
 import { decodeHtmlEntities } from './default_value.ts';
@@ -54,6 +55,7 @@ export {
 	createSvgTagPathMemo,
 	type SvgTagLocator,
 	type SvgTagPathMemo,
+	type SvgTagReachable,
 	type TagRenderOptions,
 } from '../../core/components/component_text_area/tag_html.ts';
 
@@ -71,12 +73,16 @@ export async function parseTagValueToHtml(
 	raw: string,
 	memo: SvgTagPathMemo = createSvgTagPathMemo(),
 	options: Omit<TagRenderOptions, 'svgUrl'> = {},
+	reachable?: SvgTagReachable,
 ): Promise<string> {
 	// PUBLISHED audience: svg glyphs root on `/dedalo/<mediaDir>`, never on the
 	// application's origin (WC-042); the path is the locator's full media path
 	// (T0-10). `memo` is the run's (RunContext.svgTagPathMemo) — a bare call gets
-	// a throwaway one.
-	return decodeHtmlEntities(await renderTagsWithResolvedSvg(raw, 'published', memo, options));
+	// a throwaway one. `reachable` = the run's DIFF-C frontier (RCY-242 class): a
+	// glyph record the run's principal may not read is never read, src="".
+	return decodeHtmlEntities(
+		await renderTagsWithResolvedSvg(raw, 'published', memo, options, reachable),
+	);
 }
 
 // ---------------------------------------------------------------------------

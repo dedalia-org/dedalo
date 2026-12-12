@@ -76,6 +76,15 @@ export interface SvgTagPathMemo {
 	readonly loggedOnce: Set<string>;
 }
 
+/**
+ * May the glyph of the svg RECORD at this address be resolved at all? A caller
+ * that publishes on behalf of a principal (diffusion: the run's DIFF-C frontier)
+ * passes one; refused → `src=""`, and the record is never read (its
+ * `additional_path` shapes the URL). Asked BEFORE the memo: a memo shared with
+ * an unhooked reader can never hand a refused address its path.
+ */
+export type SvgTagReachable = (sectionTipo: string, sectionId: number) => Promise<boolean>;
+
 /** A fresh memo — one per read (emission scratch) or per diffusion run. */
 export function createSvgTagPathMemo(): SvgTagPathMemo {
 	return { paths: new Map(), loggedOnce: new Set() };
@@ -169,12 +178,15 @@ async function resolveOne(
 async function resolveTextLocators(
 	text: string,
 	memo: SvgTagPathMemo,
+	reachable?: SvgTagReachable,
 ): Promise<Map<string, string | null>> {
 	const local = new Map<string, string | null>();
 	const fresh = new Map<string, string | null>();
 	let overCap = 0;
 	for (const [key, locator] of distinctSvgLocators(text)) {
-		if (memo.paths.has(key)) {
+		if (reachable !== undefined && !(await isReachable(locator, reachable))) {
+			local.set(key, null); // refused: never read, never cached
+		} else if (memo.paths.has(key)) {
 			local.set(key, memo.paths.get(key) ?? null);
 		} else if (fresh.size >= SVG_TAG_RESOLUTIONS_PER_TEXT) {
 			local.set(key, null);
@@ -188,6 +200,12 @@ async function resolveTextLocators(
 	reportOverCap(overCap, fresh.size);
 	writeBack(memo, fresh);
 	return local;
+}
+
+/** The reachable hook over a shape-valid locator (distinctSvgLocators keeps only those). */
+async function isReachable(locator: SvgTagLocator, reachable: SvgTagReachable): Promise<boolean> {
+	const identity = tagLocatorIdentity(locator);
+	return identity !== null && (await reachable(identity.sectionTipo, identity.sectionId));
 }
 
 /** Every distinct, shape-valid svg locator of a text, keyed, in document order. */
@@ -228,8 +246,9 @@ export async function renderTagsWithResolvedSvg(
 	audience: SvgTagAudience,
 	memo: SvgTagPathMemo,
 	options: Omit<TagRenderOptions, 'svgUrl'> = {},
+	reachable?: SvgTagReachable,
 ): Promise<string> {
-	const local = await resolveTextLocators(text, memo);
+	const local = await resolveTextLocators(text, memo, reachable);
 	const base = svgTagBase(audience);
 	return addTagImgOnTheFly(text, {
 		...options,

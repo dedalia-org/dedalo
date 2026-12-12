@@ -30,14 +30,19 @@
  */
 import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { createSvgTagPathMemo } from '../../src/core/components/component_text_area/tag_html.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import * as matrix from '../../src/core/db/matrix.ts';
+import * as tagLocator from '../../src/core/media/tag_locator.ts';
+import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import * as termResolver from '../../src/core/ts_object/term_resolver.ts';
 import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
+import { recordKey } from '../../src/diffusion/resolve/frontier_ledger.ts';
 import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import {
 	buildAncestorChain,
 	type ComponentFnEnv,
+	componentFnEnvOf,
 	FN_PRODUCER_FRONTIER,
 	iriFrameLabelReader,
 	resolveComponentFnAtoms,
@@ -49,13 +54,20 @@ const RESOLVER_SOURCE = readFileSync(
 	'utf8',
 );
 
-/** The carve-outs as of 2026-12-11 — SHRINK-ONLY (see the header). */
-const UNGATED_PIN = [
-	'component_info',
-	'get_diffusion_v5_references_html',
-	'map_parent_to_norder',
-	'parse_tag_to_html',
-];
+/**
+ * The carve-outs — SHRINK-ONLY (see the header). 2026-12-13: parse_tag_to_html
+ * and get_diffusion_v5_references_html closed (frontier, gated above).
+ */
+const UNGATED_PIN = ['component_info', 'map_parent_to_norder'];
+
+/** A scalar atom's text ('' for none or another kind). */
+const valueOf = (atom: unknown): string =>
+	String((atom as { value?: unknown } | undefined)?.value ?? '');
+
+const TXT = 'zzrtf23';
+const REF = 'zzrtf24';
+const SVG_TAG =
+	"[svg-n-1--data:{'section_tipo':'zzrtf20','section_id':'7','component_tipo':'zzrtf21'}:data]";
 
 describe('reached targets pass the frontier (RCY-242 class)', () => {
 	test('add_parents: a refused ancestor is dropped before it is read; the control keeps it', async () => {
@@ -98,6 +110,104 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 		const admitted = iriFrameLabelReader({ allowed: async () => true, loadRecord });
 		await admitted(frame);
 		expect(loads).toEqual(['zzrtf3/9']);
+	});
+
+	test('parse_tag_to_html + v5 references: a refused svg glyph record is never read (src=""), a refused reference target is published with NO data; the allowed control resolves both', async () => {
+		// The reference tag as a LEGACY text stores it: its target inline in the tag data.
+		const legacy = "[{'section_tipo':'zzrtf22','section_id':'3'}]";
+		const text = `<p>${SVG_TAG}[reference-n-1-r1-data:${legacy}:data]cita[/reference-n-1-r1-data:${legacy}:data]</p>`;
+		const record = ownRecord({
+			string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: text }] },
+			relation: {
+				[REF]: [
+					{
+						id: 1,
+						type: 'dd151',
+						section_tipo: 'zzrtf22',
+						section_id: 3,
+						tag_id: '1',
+						tag_type: 'reference',
+					},
+				],
+			},
+		});
+		const properties = spyOn(ontologyResolver, 'getPropertiesByTipo').mockImplementation((async (
+			tipo: string,
+		) => (tipo === TXT ? { tags_reference: { tipo: REF } } : null)) as never);
+		const model = spyOn(ontologyResolver, 'getModelByTipo').mockImplementation((async (
+			tipo: string,
+		) => (tipo === REF ? 'component_portal' : 'component_svg')) as never);
+		const resolveSvg = spyOn(tagLocator, 'resolveTagLocatorMediaPath').mockImplementation(
+			(async () => '/svg/web/zzrtfglyph.svg') as never,
+		);
+		try {
+			const run = async (allowed: boolean) => {
+				const asked: string[] = [];
+				const env: ComponentFnEnv = {
+					langs: ['lg-eng'],
+					pairedGeolocationTipo: async () => null,
+					targetSectionTableOf: () => null,
+					svgTagPathMemo: createSvgTagPathMemo(),
+					targetAllowed: async (sectionTipo, sectionId) => {
+						asked.push(`${sectionTipo}/${sectionId}`);
+						return allowed;
+					},
+				};
+				const tags = await resolveComponentFnAtoms(
+					env,
+					record,
+					fnStep('parse_tag_to_html', TXT, 'component_text_area'),
+				);
+				const v5 = await resolveComponentFnAtoms(
+					env,
+					record,
+					fnStep('get_diffusion_v5_references_html', TXT, 'component_text_area'),
+				);
+				return {
+					tags: valueOf(tags[0]),
+					v5: valueOf(v5[0]),
+					asked,
+					memo: env.svgTagPathMemo,
+				};
+			};
+			resolveSvg.mockClear();
+			const refused = await run(false);
+			expect(resolveSvg).not.toHaveBeenCalled();
+			expect(refused.asked).toContain('zzrtf20/7');
+			expect(refused.asked).toContain('zzrtf22/3');
+			expect(refused.memo.paths.size).toBe(0);
+			for (const value of [refused.tags, refused.v5]) {
+				expect(value).toContain('src=""');
+				expect(value).not.toContain('zzrtfglyph');
+			}
+			expect(refused.v5).not.toContain('zzrtf22');
+			expect(refused.v5).toContain('reference 1');
+
+			const allowed = await run(true);
+			expect(resolveSvg).toHaveBeenCalled();
+			for (const value of [allowed.tags, allowed.v5]) expect(value).toContain('zzrtfglyph.svg');
+			expect(allowed.v5).toContain('zzrtf22');
+		} finally {
+			properties.mockRestore();
+			model.mockRestore();
+			resolveSvg.mockRestore();
+		}
+	});
+
+	test('componentFnEnvOf binds targetAllowed to the run frontier (a scoped principal, a refused verdict)', async () => {
+		// The run's verdict memo already holds a REFUSAL for zzrtf20/7 and a grant for
+		// zzrtf22/3: the env's hook must answer from it (no database is asked).
+		const frontierTargetMemo = new Map<string, boolean>([
+			[recordKey('zzrtf20', 7), false],
+			[recordKey('zzrtf22', 3), true],
+		]);
+		const env = componentFnEnvOf({
+			plan: { langPolicy: { langs: ['lg-eng'] } },
+			options: { principal: { isGlobalAdmin: false } },
+			frontierTargetMemo,
+		} as never);
+		expect(await env.targetAllowed?.('zzrtf20', 7)).toBe(false);
+		expect(await env.targetAllowed?.('zzrtf22', 3)).toBe(true);
 	});
 
 	test('every value producer is classified; the ungated carve-outs are pinned', () => {
