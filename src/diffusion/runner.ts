@@ -266,6 +266,76 @@ export function publishedRecordsOf(
 }
 
 /**
+ * What one removal did ON THE TARGET, as the dd1758 rows that record it: the ids
+ * the writer PROVED removed ('unpublished', RCY-246) and the ids it could not
+ * (unpublish_pending debt, ruling D7).
+ *
+ * THESE ROWS MUST OUTLIVE THEIR UNIT. The target's statements commit apart from
+ * the fenced unit (MariaDB autocommit, a file unlink), the rows are written in
+ * it: a unit that throws AFTER the removal (a later tail statement, the COMMIT
+ * itself) rolled the debt back while the removal stood, and the run ended
+ * 'failed' — terminal, never resumed — with no row left for the retry drain to
+ * re-run (RCY-244, residue of the RCX-065 class). So the runner keeps each
+ * unit's ledgers and, when the unit throws, writes them again after the
+ * rollback (replayRemovalLedgers). A crash mid-unit needs no replay: the run
+ * resumes from the last committed checkpoint and repeats the removal.
+ */
+export interface RemovalLedger {
+	sectionTipo: string;
+	elementTipo: string;
+	userId: number;
+	/** Proved removed → 'unpublished' (only a record this element had published). */
+	confirmed: (number | string)[];
+	/** Not proved removed → one unpublish_pending row each. */
+	pending: (number | string)[];
+}
+
+/** Write one removal's dd1758 rows on the ambient connection (the unit's, in the runner). */
+async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
+	await ledgerConfirmedWithdrawals({
+		sectionTipo: ledger.sectionTipo,
+		sectionIds: ledger.confirmed,
+		elementTipo: ledger.elementTipo,
+		userId: ledger.userId,
+	});
+	for (const sectionId of ledger.pending) {
+		await logDiffusionActivity({
+			sectionTipo: ledger.sectionTipo,
+			sectionId: Number(sectionId),
+			elementTipo: ledger.elementTipo,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: ledger.userId,
+			// The runner's full gate decided it (plan override / failed gate / flag) and
+			// the rows are already gone: a restore never supersedes it (W7 review #6).
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+	}
+}
+
+/**
+ * A FAILED unit's removal ledgers, written again after its rollback. Called
+ * where the unit's transaction has ENDED (the runner's batch loop holds none),
+ * so each row autocommits; a failure is logged and the next ledger tried
+ * (the caller rethrows the unit's own error). 'unpublished' is idempotent
+ * (ledgerConfirmedWithdrawals skips a record already recorded so). A pending
+ * row is not: when the COMMIT's answer was lost after the server committed,
+ * the replay adds a second one — harmless, the retry is idempotent and asks
+ * the matrix verdict first, whereas skipping it could lose the only debt.
+ */
+export async function replayRemovalLedgers(ledgers: readonly RemovalLedger[]): Promise<void> {
+	for (const ledger of ledgers) {
+		try {
+			await writeRemovalLedger(ledger);
+		} catch (error) {
+			console.error(
+				`[diffusion runner] a failed unit's removal ledger was NOT replayed (${ledger.sectionTipo}, element ${ledger.elementTipo}: ${ledger.pending.length} pending, ${ledger.confirmed.length} confirmed):`,
+				error,
+			);
+		}
+	}
+}
+
+/**
  * Run a batch's unpublish (session.removeRecords) and, when the writer could
  * not PROVE it complete (RCX-065 — e.g. the media markers were not withdrawn),
  * turn that into a run error AND durable debt: one dd1758 unpublish_pending
@@ -275,36 +345,34 @@ export function publishedRecordsOf(
  * reported done). The ids it DID prove removed get their 'unpublished' row
  * (RCY-246 — ledgerConfirmedWithdrawals: only a record this element had
  * published), so the inspector never keeps showing a withdrawn record as
- * published. Exported for the gates (diffusion_unpublish_fault_matrix_native,
+ * published. `context.survivors` receives the removal's ledger BEFORE its rows
+ * are written, so a unit that dies on those very writes replays them too
+ * (RemovalLedger). Exported for the gates (diffusion_unpublish_fault_matrix_native,
  * diffusion_unpublish_identity_native).
  */
 export async function removeOrLedgerDebt(
 	session: Pick<WriterSession, 'removeRecords'>,
 	section: SectionPlan,
 	sectionIds: (number | string)[],
-	context: { elementTipo: string; userId: number; errorLines: string[] },
+	context: {
+		elementTipo: string;
+		userId: number;
+		errorLines: string[];
+		survivors?: RemovalLedger[];
+	},
 ): Promise<void> {
 	const removal = await session.removeRecords(section, sectionIds);
 	const unconfirmed = new Set((removal.unconfirmed?.sectionIds ?? []).map(String));
-	await ledgerConfirmedWithdrawals({
+	const ledger: RemovalLedger = {
 		sectionTipo: section.sectionTipo,
-		sectionIds: sectionIds.filter((sectionId) => !unconfirmed.has(String(sectionId))),
 		elementTipo: context.elementTipo,
 		userId: context.userId,
-	});
+		confirmed: sectionIds.filter((sectionId) => !unconfirmed.has(String(sectionId))),
+		pending: [...(removal.unconfirmed?.sectionIds ?? [])],
+	};
+	context.survivors?.push(ledger);
+	await writeRemovalLedger(ledger);
 	if (removal.unconfirmed === undefined) return;
-	for (const sectionId of removal.unconfirmed.sectionIds) {
-		await logDiffusionActivity({
-			sectionTipo: section.sectionTipo,
-			sectionId: Number(sectionId),
-			elementTipo: context.elementTipo,
-			action: DIFFUSION_ACTION.unpublishPending,
-			userId: context.userId,
-			// The runner's full gate decided it (plan override / failed gate / flag) and
-			// the rows are already gone: a restore never supersedes it (W7 review #6).
-			decidedBy: DECIDED_BY_RUNNER,
-		});
-	}
 	context.errorLines.push(
 		`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
 	);
@@ -499,6 +567,9 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					`${fieldError.sectionTipo}:${fieldError.sectionId} ${fieldError.columnName}: ${fieldError.message}`,
 			);
 
+			// The removal ledgers of THIS unit: written in it, and written again
+			// after its rollback should it throw (RemovalLedger — RCY-244).
+			const survivors: RemovalLedger[] = [];
 			const unit = await fenced(async () => {
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
@@ -543,6 +614,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						elementTipo: job.spec.diffusion_element_tipo,
 						userId: job.owner_user_id,
 						errorLines: batchErrorLines,
+						survivors,
 					});
 				}
 				// Owner C49: a record held back on an external OUTAGE keeps its previous
@@ -620,6 +692,9 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 				};
 				await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
 				return { processed: nextProcessed, linked: nextLinked };
+			}).catch(async (error: unknown) => {
+				await replayRemovalLedgers(survivors);
+				throw error;
 			});
 			if (!unit.acquired) {
 				await finishCancelled();

@@ -29,3 +29,20 @@
   the suite MariaDB (a never-created table, errno 1146): durability measured at each door's
   answer by a page-cache model of the store's calls and the directory fsyncs after them; (c)
   pins the pending outcome.
+
+## Addendum 2026-12-13 — the runner's removal rows outlive a failed unit (RCY-244 residue)
+
+- **Shape before:** the runner's `removeOrLedgerDebt` wrote the removal's dd1758 rows
+  (`unpublish_pending` for an unconfirmed removal, `unpublished` for a proved one) INSIDE the
+  fenced unit, while the removal itself committed on the target apart from it (MariaDB
+  autocommit, a file unlink). A unit that threw AFTER the removal (a tail statement, the
+  COMMIT) rolled the rows back; the run ended `failed` (terminal, no resume) and no row was
+  left for the retry drain.
+- **Shape after:** each removal's `RemovalLedger` is kept by the runner before its rows are
+  written; when the unit throws, `replayRemovalLedgers` writes them again after the rollback
+  (outside any transaction, a failure logged), then the unit's error is rethrown.
+  `unpublished` stays idempotent; a lost-COMMIT-answer replay may add a second
+  `unpublish_pending` row — harmless (idempotent retry, verdict asked first), never a lost one.
+  A crash mid-unit is covered by the resume (the batch is repeated from the last checkpoint).
+- **Gate:** `diffusion_runner_native` › `RCY-244: a unit that throws AFTER its removal …` ×2
+  (pending debt, confirmed `unpublished`), on the suite MariaDB through `runJob`.

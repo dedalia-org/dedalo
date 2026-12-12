@@ -48,6 +48,9 @@
  *               withdraw: the rows leave the table, but the run names the debt in
  *               its errors and ledgers ONE dd1758 unpublish_pending row — the
  *               runner's call site of removeOrLedgerDebt, gated by its outcome;
+ *   RCY-244   — (sql) a unit that throws AFTER its removal (its checkpoint): the
+ *               run fails, the removal stood, and its dd1758 row (pending debt /
+ *               'unpublished') is written again after the rollback;
  *   RCX-057   — a stored stub_run driven with testProcess=false fails
  *               internal.invariant (the runner's assertRunnableStub call site);
  *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
@@ -83,6 +86,7 @@ import {
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import { EXCLUSION_KEY, EXCLUSION_TOOL } from '../../src/diffusion/api/excluded_elements.ts';
+import * as queue from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -456,6 +460,77 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		)) as { n: number }[];
 		expect(owed[0]?.n).toBe(1);
 	}, 120_000);
+
+	/**
+	 * RCY-244 residue: the removal's dd1758 rows are written INSIDE the fenced
+	 * unit, the removal itself commits on the target apart from it. A unit that
+	 * throws AFTER the removal (here: its checkpoint) rolled the rows back while
+	 * the removal stood, and the run ended 'failed' (terminal, never resumed)
+	 * with no row left: the debt (and the 'unpublished' fact) vanished. The
+	 * runner now writes a failed unit's removal ledgers again after its rollback.
+	 */
+	for (const leg of [
+		{ name: 'the PENDING debt (markers refused)', refuseMarkers: true },
+		{ name: "the CONFIRMED removal's 'unpublished' row", refuseMarkers: false },
+	] as const) {
+		test(`RCY-244: a unit that throws AFTER its removal still leaves ${leg.name}`, async () => {
+			const pool = getTargetPool(SQL_DATABASE);
+			sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+			await sql.unsafe(
+				`DELETE FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
+				   AND relation->'dd1763'->0->>'section_tipo' = $1`,
+				[ZZDIF_SECTION],
+			);
+			expect((await runSql()).state).toBe('completed');
+			await pool.unsafe(`INSERT INTO \`${SQL_PRIMARY_TABLE}\` (section_id, lang) VALUES (?, ?)`, [
+				ZZDIF_UNPUBLISHABLE_ID,
+				'lg-spa',
+			]);
+			// 'unpublished' is recorded only for a record this element had published.
+			await logDiffusionActivity({
+				sectionTipo: ZZDIF_SECTION,
+				sectionId: ZZDIF_UNPUBLISHABLE_ID,
+				elementTipo: ZZDIF_ELEMENT,
+				action: DIFFUSION_ACTION.published,
+				userId: OWNER,
+			});
+			const original = mediaIndex.applyTableState;
+			const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(
+				async (database, table, sectionTipo, published, unpublished) => {
+					if (leg.refuseMarkers && unpublished.length > 0)
+						throw new Error('injected: marker store refused');
+					return original(database, table, sectionTipo, published, unpublished);
+				},
+			);
+			// The fault AFTER the removal: the unit's checkpoint (its tail) throws.
+			const checkpoint = spyOn(queue, 'checkpointJob').mockImplementation(async () => {
+				throw new Error('injected: the unit dies after the removal');
+			});
+			let run: DiffusionJobRow;
+			try {
+				run = await runSql();
+			} finally {
+				refuse.mockRestore();
+				checkpoint.mockRestore();
+			}
+			expect(run.state).toBe('failed');
+			// The removal stood (the DELETE committed on the target) …
+			expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+			// … and so does the row that records it.
+			const action = leg.refuseMarkers
+				? DIFFUSION_ACTION.unpublishPending
+				: DIFFUSION_ACTION.unpublished;
+			const rows = (await sql.unsafe(
+				`SELECT count(*)::int AS n FROM "${activityTable()}"
+				 WHERE section_tipo = 'dd1758'
+				   AND relation->'dd1763'->0->>'section_tipo' = $1
+				   AND (relation->'dd1763'->0->>'section_id')::int = $2
+				   AND (relation->'dd1767'->0->>'diffusion_action')::int = $3`,
+				[ZZDIF_SECTION, ZZDIF_UNPUBLISHABLE_ID, action],
+			)) as { n: number }[];
+			expect(rows[0]?.n).toBe(1);
+		}, 120_000);
+	}
 
 	// W7 review 2 #1: a republish settles the runner debt it outran.
 	/** Every ZZDIF dd1758 row out (W7 review 3 #5): a leg starts from its own rows only. */

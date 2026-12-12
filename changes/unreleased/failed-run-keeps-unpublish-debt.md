@@ -1,0 +1,13 @@
+---
+title: A publication run that fails after withdrawing records no longer forgets those withdrawals.
+type: fixed
+audience: admin
+date: 2026-12-13
+breaking: false
+wc: WC-2026-10-21-unpublish-markers-durable
+---
+When a publication run withdrew records from the public site and then failed before it could
+save its progress, the note that a withdrawal was still owed was lost with the failed step, while
+the withdrawal itself had already happened on the site. A withdrawal the run could not complete
+was then never retried, and a completed one did not show as *unpublished* in the record's
+publication history. Both are now recorded even when the run fails.
