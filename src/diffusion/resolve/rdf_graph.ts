@@ -367,9 +367,6 @@ function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	return entries;
 }
 
-/** A `${id}` placeholder of a text_format / php_formula template. */
-const TEMPLATE_TOKEN_RE = /\$\{([^}]*)\}/g;
-
 /**
  * Replace every `${id}` of a template by the FIRST entry value per id; a
  * placeholder no entry names stays as written. ONE PASS over the TEMPLATE
@@ -389,7 +386,29 @@ export function fillTemplate(
 		if (entry.id === null || values.has(entry.id)) continue;
 		values.set(entry.id, entry.value ?? nullAs);
 	}
-	return template.replace(TEMPLATE_TOKEN_RE, (token, id: string) => values.get(id) ?? token);
+	return fillPlaceholders(template, values);
+}
+
+/**
+ * One pass over `template`, every `${id}` placeholder a value names replaced by it.
+ * A `${id}` placeholder: `${`, then anything up to the FIRST `}` — the retired
+ * /\$\{([^}]*)\}/g, scanned linearly (redos_lint_tripwire: the regex retried every
+ * `${` to the end of a template with no `}`). No `}` after a `${` means none after
+ * any later `${` either: the rest is literal.
+ */
+function fillPlaceholders(template: string, values: ReadonlyMap<string, string>): string {
+	let out = '';
+	let at = 0;
+	for (;;) {
+		const open = template.indexOf('${', at);
+		if (open < 0) break;
+		const close = template.indexOf('}', open + 2);
+		if (close < 0) break;
+		const id = template.slice(open + 2, close);
+		out += template.slice(at, open) + (values.get(id) ?? template.slice(open, close + 1));
+		at = close + 1;
+	}
+	return out + template.slice(at);
 }
 
 /** The default branch: one literal per published lang. */

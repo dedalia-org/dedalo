@@ -22,6 +22,7 @@
 import { resolve, sep } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
+import { trimEndChars } from '../concepts/linear_text.ts';
 import {
 	assertValidQuality,
 	hasPosterframe,
@@ -559,7 +560,7 @@ export function absoluteFromRelative(relativePath: string, mediaRoot?: string): 
 export function relativeFromAbsolute(absolutePath: string, mediaRoot?: string): string {
 	const root = requireMediaRoot(mediaRoot);
 	const inside = assertInsideMediaRoot(absolutePath, root);
-	return inside.slice(root.replace(/\/+$/, '').length);
+	return inside.slice(trimEndChars(root, '/').length);
 }
 
 // ---------------------------------------------------------------------------

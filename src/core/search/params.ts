@@ -122,7 +122,7 @@ export class NamedTokenCollector extends ParamsCollector {
 
 	constructor(private readonly prefix: string) {
 		super();
-		// the grammar substituteUsed reads tokens back by (NAMED_TOKEN): a prefix
+		// the grammar substituteUsed reads tokens back by (nextNamedToken): a prefix
 		// outside it would mint tokens no sentence scan finds
 		if (!NAMED_TOKEN_PREFIX.test(prefix)) {
 			throw new DedaloError('internal.invariant', {
@@ -158,21 +158,57 @@ export function substituteUsed(
 	tokenValues: Record<string, unknown>,
 ): string {
 	const used: Record<string, unknown> = {};
-	const scan = new RegExp(NAMED_TOKEN.source, 'g');
-	for (let match = scan.exec(sentence); match !== null; match = scan.exec(sentence)) {
-		const token = match[0];
-		if (Object.hasOwn(tokenValues, token)) used[token] = tokenValues[token];
+	for (let token = nextNamedToken(sentence, 0); token !== null; ) {
+		const text = sentence.slice(token.start, token.end);
+		if (Object.hasOwn(tokenValues, text)) {
+			used[text] = tokenValues[text];
+			token = nextNamedToken(sentence, token.end);
+		}
 		// a look-alike that is no token (`_ab12_` in an identifier) must not swallow
 		// the underscore a real token starts with: resume one character on
-		else scan.lastIndex = match.index + 1;
+		else token = nextNamedToken(sentence, token.start + 1);
 	}
 	return params.substitute(sentence, used);
 }
 
-/** A NamedTokenCollector token in a sentence: `_<prefix><n>_` (a prefix may hold digits: `RT0x`). */
-const NAMED_TOKEN = /_[A-Za-z][A-Za-z0-9]*?\d+_/;
+const isAsciiLetter = (code: number): boolean =>
+	(code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const isAsciiDigit = (code: number): boolean => code >= 48 && code <= 57;
 
-/** A NamedTokenCollector prefix: what NAMED_TOKEN reads back (letters, then letters/digits). */
+/** The end of the ASCII letter/digit run starting at `from`. */
+function alnumRunEnd(text: string, from: number): number {
+	let end = from;
+	while (isAsciiLetter(text.charCodeAt(end)) || isAsciiDigit(text.charCodeAt(end))) end += 1;
+	return end;
+}
+
+/**
+ * The first NamedTokenCollector token at or after `from`: `_<prefix><n>_` (a prefix
+ * may hold digits: `RT0x`) — the retired /_[A-Za-z][A-Za-z0-9]*?\d+_/, scanned
+ * linearly (redos_lint_tripwire: the lazy run retried every `_<letter>` against
+ * the whole digit run behind it). The run between the underscores holds no `_`,
+ * so the only `_` that can close a token is the one after the maximal
+ * letter/digit run: a token iff that `_` is there and the run ends in a digit.
+ */
+export function nextNamedToken(
+	sentence: string,
+	from: number,
+): { start: number; end: number } | null {
+	for (let start = sentence.indexOf('_', from); start >= 0; ) {
+		if (!isAsciiLetter(sentence.charCodeAt(start + 1))) {
+			start = sentence.indexOf('_', start + 1);
+			continue;
+		}
+		const end = alnumRunEnd(sentence, start + 2);
+		if (sentence[end] === '_' && isAsciiDigit(sentence.charCodeAt(end - 1)))
+			return { start, end: end + 1 };
+		// the next candidate `_` is at or after `end`: the run holds none
+		start = sentence.indexOf('_', end);
+	}
+	return null;
+}
+
+/** A NamedTokenCollector prefix: what nextNamedToken reads back (letters, then letters/digits). */
 const NAMED_TOKEN_PREFIX = /^[A-Za-z][A-Za-z0-9]*$/;
 
 /** Substitute one leaf fragment, noting a referenced_by expansion when it is marked as one. */

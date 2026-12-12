@@ -14,6 +14,7 @@
 
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { trimChars } from '../concepts/linear_text.ts';
 import { type MediaModel, mediaTypeOf, thumbQuality } from '../concepts/media.ts';
 
 const MEDIA_MODELS: readonly MediaModel[] = [
@@ -33,7 +34,7 @@ export function mediaTypeFolderNames(): string[] {
 	const folders = new Set<string>();
 	for (const model of MEDIA_MODELS) {
 		const spec = mediaTypeOf(model);
-		if (spec !== null) folders.add(spec.folder.replace(/^\/+/, '').replace(/\/+$/, ''));
+		if (spec !== null) folders.add(trimChars(spec.folder, '/'));
 	}
 	return [...folders].filter((folder) => folder !== '');
 }
@@ -56,7 +57,7 @@ export function qualityPositionNames(folder: string): string[] {
 	const names = new Set<string>([thumbQuality(), ...MEDIA_SEGMENT_NAMES]);
 	for (const model of MEDIA_MODELS) {
 		const spec = mediaTypeOf(model);
-		if (spec === null || spec.folder.replace(/^\/+|\/+$/g, '') !== folder) continue;
+		if (spec === null || trimChars(spec.folder, '/') !== folder) continue;
 		for (const quality of [...spec.qualities, ...spec.masterQualities]) names.add(quality);
 	}
 	return [...names].filter((name) => name !== '');
