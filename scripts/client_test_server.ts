@@ -438,6 +438,34 @@ export async function findFreePort(preferred: number, attempts = 50): Promise<nu
 	throw new Error(`no free TCP port in [${preferred}, ${preferred + attempts})`);
 }
 
+/**
+ * Kill `child` when THIS process exits, whatever path it exits by
+ * (process.exit included — the 'exit' event runs synchronously, and kill is a
+ * synchronous signal). A Bun.spawn child is not killed with its parent: without
+ * this, every early process.exit in a suite runner leaked its own server
+ * (C11 leftover: the client runner's timeout). Returns the release (stop()
+ * removes the hook once it has stopped the child itself).
+ * Gate: test/unit/client_runner_lifecycle.test.ts.
+ */
+export function killChildOnExit(child: {
+	readonly exitCode: number | null;
+	kill(): void;
+}): () => void {
+	const onExit = (): void => {
+		if (child.exitCode === null) {
+			try {
+				child.kill();
+			} catch {
+				// already gone
+			}
+		}
+	};
+	process.on('exit', onExit);
+	return () => {
+		process.off('exit', onExit);
+	};
+}
+
 export interface ClientTestServer {
 	origin: string;
 	/** Stop the server and wait for it to exit. */
@@ -488,9 +516,14 @@ export async function startClientTestServer(options: {
 		env,
 		stdio: ['ignore', 'inherit', 'inherit'],
 	});
+	// A Bun.spawn child OUTLIVES its parent: a runner that leaves through
+	// process.exit (a timeout, a refused login, a signal handler) without
+	// reaching stop() orphaned a server holding the port and the suite database.
+	const releaseExitHook = killChildOnExit(child);
 
 	const origin = `http://localhost:${options.port}`;
 	const stop = async (): Promise<void> => {
+		releaseExitHook();
 		if (!child.killed) child.kill();
 		await child.exited;
 		// Per-run scratch: the server unlinks its own socket on shutdown, the

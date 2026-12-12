@@ -529,6 +529,8 @@ let indexPointerFixtureInstalled = false;
  * `finally` and on a signal) is pinned by client_situations_native.
  */
 let runCreatedSweeper: RunCreatedSweeper | null = null;
+/** What a signal must end with the run: main()'s browser and its own server (sweepOnSignal). */
+const signalOwned: { browser?: Browser; server?: ClientTestServer } = {};
 
 /**
  * Sweep the rows the engine wrote about the records this run CREATED
@@ -578,6 +580,19 @@ function sweepOnSignal(): void {
 					} catch (err) {
 						error(`nested portal sweep on ${signal} failed: ${(err as Error).message}`);
 					}
+				}
+				// the browser and the run's own server end with the run (a signal —
+				// a CI step timeout, a `timeout` wrapper — left both running; the
+				// server's exit hook kills it, stop() also removes its scratch)
+				try {
+					await signalOwned.browser?.close();
+				} catch (err) {
+					error(`closing the browser on ${signal} failed: ${(err as Error).message}`);
+				}
+				try {
+					await signalOwned.server?.stop();
+				} catch (err) {
+					error(`stopping the client-test server on ${signal} failed: ${(err as Error).message}`);
 				}
 				process.exit(signal === 'SIGINT' ? 130 : 143);
 			})();
@@ -835,6 +850,7 @@ async function main(): Promise<ScrapedRun> {
 		const target = await openTarget(suite);
 		const testUrl = target.url;
 		server = target.server;
+		signalOwned.server = server;
 		log(`Navigating to ${testUrl}...`);
 		log(`Timeout set to ${timeout}ms`);
 
@@ -842,7 +858,7 @@ async function main(): Promise<ScrapedRun> {
 		// to a system Chrome install via `channel` so we don't require Puppeteer's
 		// bundled-Chromium download (kept out of install to stay lightweight/CI-friendly).
 		const executablePath = readEnv('PUPPETEER_EXECUTABLE_PATH');
-		browser = await puppeteer.launch({
+		browser = signalOwned.browser = await puppeteer.launch({
 			headless,
 			args: ['--no-sandbox', '--disable-setuid-sandbox'],
 			...(executablePath ? { executablePath } : { channel: 'chrome' as const }),
@@ -885,7 +901,9 @@ async function main(): Promise<ScrapedRun> {
 				error(
 					'The suite database supplies its own credential; pass --user/--password only to override it.',
 				);
-				process.exit(1);
+				// THROWN, never process.exit: an exit here skipped `finally` (browser,
+				// fixture sweeps, the run's own server — leaked, C11 leftover)
+				throw new Error('login required but no credential');
 			}
 			if (authMode === 'cookie' || authMode === 'mint') {
 				log(
@@ -922,7 +940,10 @@ async function main(): Promise<ScrapedRun> {
 
 		if (!completed) {
 			error(`Tests did not complete within ${timeout}ms timeout.`);
-			process.exit(1);
+			// THROWN, never process.exit: `finally` closes the browser, sweeps the
+			// run's fixtures and stops the run's own server (an exit here leaked
+			// all three — C11 leftover). main()'s rejection exits 1.
+			throw new Error(`tests did not complete within ${timeout}ms`);
 		}
 		log('Tests completed. Collecting results...');
 
