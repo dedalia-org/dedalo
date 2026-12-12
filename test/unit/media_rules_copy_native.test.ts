@@ -221,6 +221,27 @@ describe('(2) Apache (--apache): every .htaccess the generator writes is copied 
 			});
 		}
 	}
+	// Review C7a R3 #8: the Apache twin of the nginx non-default-holes legs — @MEDIADIR@
+	// (the type-folder <If>) and @PREFIX@ (the SVG envelope) filled with other values.
+	for (const mode of ['private', 'publication'] as const) {
+		test(`${mode}: another media dir (--media-dir m2) and image folder (img_2): accepted byte-equal`, () => {
+			const text = htaccess(mode)
+				.split('/dedalo/media/')
+				.join('/dedalo/m2/')
+				.split('/dedalo/m2/image/')
+				.join('/dedalo/m2/img_2/');
+			// non-vacuous: both holes really moved
+			expect(text).not.toContain('/dedalo/media/');
+			expect(text).toContain('/dedalo/m2/img_2/');
+			const r = run({ [HTACCESS]: text }, ['--apache', '--media-dir', 'm2']);
+			expect(r.code, r.err).toBe(0);
+			expect(copied(r)).toBe(atSource(text, r.source));
+		});
+	}
+	test('control: the m2 text against the default --media-dir is refused', () => {
+		const text = htaccess('private').split('/dedalo/media/').join('/dedalo/m2/');
+		expectRefused(run({ [HTACCESS]: text }, ['--apache']));
+	});
 });
 
 // ── (3) an absent file renders OFF ──────────────────────────────────────────
@@ -690,5 +711,51 @@ describe('(5) --test', () => {
 		]);
 		expect(r.code, r.err).toBe(0);
 		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
+	});
+});
+
+// Owner ruling E4: on Apache the copy is included by the instance's OWN backend —
+// --config makes the test read that backend's configuration (`<bin> -t -f <conf>`);
+// without it the test would judge the host's Apache, which includes no copy.
+describe('(5b) --config: the test reads the named configuration', () => {
+	/** A web binary that records its argv, exiting 0 only for `-t -f <conf>` (the backend's test). */
+	function recordingBinary(): { bin: string; argvLog: string } {
+		const dir = mkdtempSync(join(base, 'bin_'));
+		const bin = join(dir, 'web');
+		const argvLog = join(dir, 'argv');
+		writeFileSync(
+			bin,
+			`#!/bin/sh\nprintf '%s\\n' "$*" >> '${argvLog}'\n[ "$1" = -t ] && [ "$2" = -f ] && [ -n "$3" ] && exit 0\nexit 1\n`,
+		);
+		chmodSync(bin, 0o755);
+		return { bin, argvLog };
+	}
+	test('Apache refresh with --config: the backend configuration is tested, the copy stays', () => {
+		const { bin, argvLog } = recordingBinary();
+		const r = run({}, [
+			'--apache',
+			'--test',
+			bin,
+			'--config',
+			'/etc/apache2/dedalo/x/backend.conf',
+		]);
+		expect(r.code, r.err).toBe(0);
+		expect(readFileSync(argvLog, 'utf8')).toBe('-t -f /etc/apache2/dedalo/x/backend.conf\n');
+	});
+	test('control: without --config the bare test runs (`<bin> -t`) — here a failure, the copy put back', () => {
+		const { bin, argvLog } = recordingBinary();
+		const r = run({}, ['--apache', '--test', bin], (dest) => {
+			mkdirSync(dest);
+			writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+		});
+		expect(r.code).toBe(1);
+		expect(readFileSync(argvLog, 'utf8')).toBe('-t\n');
+		expect(copied(r)).toBe('previous\n');
+	});
+	test('a relative --config is refused before anything is copied', () => {
+		const r = run({}, ['--apache', '--config', 'backend.conf']);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain('--config must be an absolute path');
+		expect(existsSync(join(r.dest, 'media_protection.conf'))).toBe(false);
 	});
 });

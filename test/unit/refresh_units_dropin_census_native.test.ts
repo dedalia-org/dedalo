@@ -37,6 +37,7 @@ import { dirname, join } from 'node:path';
 import type { WriteCommand } from '../../src/core/install/host/contract.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import { hostTable } from '../../src/core/install/host/host_table.ts';
+import { backendRefreshWrites } from '../../src/core/install/host/production/backend_refresh.ts';
 import { instanceRunLock } from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
 	refreshUnitsVerb,
@@ -74,7 +75,10 @@ describe('RCX-242: every drop-in the install writes is re-rendered by --refresh-
 			const installed = (ctx.plan.steps as HostStepId[])
 				.flatMap((step) => table[step].commands(ctx))
 				.filter((c): c is WriteCommand => c.kind === 'write' && isDropinFile(c.path));
-			const refreshed = new Map(refreshWrites(ctx).map((w) => [w.path, w.content]));
+			// the verb's two lists: the units' drop-ins, and an Apache instance's own backend (E4)
+			const refreshed = new Map(
+				[...refreshWrites(ctx), ...backendRefreshWrites(ctx)].map((w) => [w.path, w.content]),
+			);
 			// non-vacuous: the install writes drop-ins, and on local_ca the renewal one
 			expect(installed.length).toBeGreaterThan(0);
 			if (variant.tls === 'local_ca') {

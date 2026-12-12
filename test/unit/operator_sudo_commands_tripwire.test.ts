@@ -1168,6 +1168,21 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 		reason:
 			'creates the system account in an existing group: names only (--no-create-home touches no file)',
 	},
+	{
+		argv: 'useradd --system --gid $G --no-user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin dw_<i>',
+		reason:
+			"creates the account of an Apache instance's own web backend (owner ruling E4): its only group the service group, no home, no login — names only",
+	},
+	{
+		argv: 'apache2 -t -f $RULES/backend.conf',
+		reason:
+			"tests the instance backend's configuration (Debian/Ubuntu): reads root's own file under /etc/apache2/dedalo/<i> (the choice block's RULES), changes nothing",
+	},
+	{
+		argv: 'httpd -t -f $RULES/backend.conf',
+		reason:
+			"tests the instance backend's configuration (RHEL family): reads root's own file under /etc/httpd/dedalo/<i>, changes nothing",
+	},
 	{ argv: 'crb enable', reason: "RHEL's CodeReady Builder repository switch: no operand" },
 	{
 		argv: 'a2ensite dedalo-<i>',
@@ -1194,9 +1209,9 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 			"the same render as the installer's root refresh runs it (web.ts ruleRefreshArgv): root's copy (an absent generated file REFUSED, the previous copy kept: --require-source), then nginx reloaded by its unit name",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apachectl apache2',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apache2 dedalo-web@<i>.service --config /etc/apache2/dedalo/<i>/backend.conf',
 		reason:
-			"the same refresh on Apache (RCX-245): root's render of the .htaccess under the closed addon grammar, then Apache reloaded by its unit name",
+			"the same refresh on Apache (RCX-245): root's render of the .htaccess under the closed addon grammar, then the instance's OWN backend (owner ruling E4) tested on its configuration (--config) and reloaded by its unit name",
 	},
 	{
 		argv: '/usr/local/sbin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/dedalo --media-dir media',

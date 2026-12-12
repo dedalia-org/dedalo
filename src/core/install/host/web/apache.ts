@@ -3,11 +3,19 @@
  * 2026-10-12) — one file holding this instance's two <VirtualHost>s:
  * Debian `/etc/apache2/sites-available/dedalo-<i>.conf` (enabled with
  * `a2ensite dedalo-<i>` — our site only), EL `/etc/httpd/conf.d/dedalo-<i>.conf`.
- * Mirrors deploy/apache.conf's vhost: ProxyPass before the aliases, `Alias
- * /dedalo/media` before `Alias /dedalo`, an EMPTY DocumentRoot (L89), a
- * CSP-free client Directory, the security headers — and in both vhosts THE
- * NAME GUARD (nameGuard: any Host but the site's own is refused with 421;
- * campaign 3 C3-30).
+ *
+ * THE HOST NEVER OPENS AN INSTANCE'S FILE (owner ruling E4, 2026-12-11): the
+ * https vhost is TLS + THE NAME GUARD (nameGuard: any Host but the site's own
+ * is refused with 421; campaign 3 C3-30) + the body limits + the security
+ * headers, and proxies EVERYTHING to the instance's own backend httpd
+ * (`dedalo-web@<i>` on 127.0.0.1:<port>, its own account — web/apache_backend.ts),
+ * sending the per-instance proxy secret from a root-only include. The host's
+ * Apache account is therefore in no instance's group.
+ *
+ * THE BACKEND serves what this file used to (apacheBackendRoutes, rendered into
+ * the backend's configuration): ProxyPass of the engine's routes before the
+ * aliases, `Alias /dedalo/media` before `Alias /dedalo`, an EMPTY DocumentRoot
+ * (L89), a CSP-free client Directory.
  *
  * THE MEDIA GATE IS ROOT'S COPY (owner ruling RCX-245, 2026-12-10): the media
  * <Directory> has `AllowOverride None` and INCLUDES the root-owned render of the
@@ -24,12 +32,15 @@
  * (web/site.ts enginePagePattern — the one pattern).
  *
  * MODULES ARE THE SYSADMIN'S (owner): ssl, headers, http2, rewrite, proxy and
- * proxy_http are CHECKED (`-M` through the row's query binary — EL: httpd) and the exact enabling command TOLD;
- * the installer never enables one (REQUIRED_APACHE_MODULES, the host steps).
+ * proxy_http are CHECKED on the host (`-M` through the row's query binary —
+ * EL: httpd) and the exact enabling command TOLD; the installer never enables
+ * one (REQUIRED_APACHE_MODULES, the host steps). The backend loads its own
+ * (apache_backend.ts BACKEND_MODULES) from the distribution's module dir.
  *
  * PURE.
  */
 
+import type { ApacheBackend } from './apache_backend.ts';
 import { apacheBodyLimitLines, proxyBodyLimits } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
@@ -137,11 +148,14 @@ function proxyLines(input: SiteInput): string[] {
 }
 
 /**
- * THE SYMLINK POLICY (RCX-085) of every served directory. Apache's default
- * (`<Directory />` usually FollowSymLinks) and a relative `Options -Indexes` keep
- * following links, and the web user is in every instance's group: a link the
- * instance user plants in its own media or client tree (to another instance's
- * master, or its TLS key) would be served. SymLinksIfOwnerMatch follows a link
+ * THE SYMLINK POLICY (RCX-085) of every directory the BACKEND serves — defence
+ * in depth since E4: the backend's account (dw_<i>) reads only its own
+ * instance's group, so a link to ANOTHER instance's file is refused by the
+ * kernel; this policy still keeps a link the instance user plants to a file it
+ * does not own (root's, its TLS key) from being served, and Apache documents it
+ * as racy — which is why the identity, not the directive, is the boundary
+ * (RCY-059). Apache's default (`<Directory />` usually FollowSymLinks) and a
+ * relative `Options -Indexes` keep following links. SymLinksIfOwnerMatch follows a link
  * only when it and its target have one owner — the engine's client release link
  * still resolves, and mod_rewrite's per-directory rules (the included media
  * rules) keep the symlink option they require. No served directory reads an
@@ -196,8 +210,38 @@ function clientLines(input: SiteInput): string[] {
 	];
 }
 
-/** The https vhost (stage 2). */
-function httpsVhost(input: SiteInput, cert: { fullchain: string; key: string }): string[] {
+/**
+ * What the BACKEND serves (web/apache_backend.ts renderApacheBackend): the
+ * engine's routes, the media (root's copy of the gate) and the client tree —
+ * vhost-indented lines.
+ */
+export function apacheBackendRoutes(input: SiteInput): string[] {
+	return [...proxyLines(input), ...mediaLines(input), ...clientLines(input)];
+}
+
+/** The host vhost's proxy to the instance's backend (every path; the secret from a root-only include). */
+function backendProxyLines(backend: ApacheBackend): string[] {
+	const origin = `http://127.0.0.1:${backend.port}/`;
+	return [
+		`\t# THIS INSTANCE'S OWN BACKEND (dedalo-web@${backend.instance} — owner ruling E4): the host`,
+		'\t# never reads its files; the include carries the proxy secret (root only).',
+		`\tInclude ${backend.files.frontendSecret}`,
+		"\t# The client's own X-Forwarded-For is dropped: the backend trusts this hop's",
+		'\t# (mod_remoteip), so a forged list from a client on the loopback would be believed.',
+		'\tRequestHeader unset X-Forwarded-For early',
+		'\tProxyPreserveHost On',
+		'\tProxyTimeout 300',
+		`\tProxyPass / ${origin}`,
+		`\tProxyPassReverse / ${origin}`,
+	];
+}
+
+/** The https vhost (stage 2): TLS, the name guard, the body limits, the headers — and the backend. */
+function httpsVhost(
+	input: SiteInput,
+	cert: { fullchain: string; key: string },
+	backend: ApacheBackend,
+): string[] {
 	const { answers, paths } = input;
 	return [
 		`<VirtualHost *:${answers.https_port}>`,
@@ -214,9 +258,7 @@ function httpsVhost(input: SiteInput, cert: { fullchain: string; key: string }):
 		'\tRewriteEngine On',
 		...nameGuard(siteNames(answers), answers.https_port),
 		...apacheBodyLimitLines('\t', proxyBodyLimits(input.bodyCaps)),
-		...proxyLines(input),
-		...mediaLines(input),
-		...clientLines(input),
+		...backendProxyLines(backend),
 		...SECURITY_HEADERS.map(([name, value]) => `\tHeader always set ${name} "${value}"`),
 		'</VirtualHost>',
 		'',
@@ -224,7 +266,7 @@ function httpsVhost(input: SiteInput, cert: { fullchain: string; key: string }):
 }
 
 /** The whole site file (stage 1 without a certificate: the HTTP vhost only). */
-export function renderApacheSite(input: SiteInput): string {
+export function renderApacheSite(input: SiteInput, backend: ApacheBackend): string {
 	return [
 		...siteHeader(input),
 		...(input.answers.https_port === '443' && input.answers.http_port === '80'
@@ -233,7 +275,7 @@ export function renderApacheSite(input: SiteInput): string {
 					`# Listen ${input.answers.http_port} / ${input.answers.https_port}: non-standard ports need a Listen line in the global configuration (told by the installer, never edited).`,
 				]),
 		...httpVhost(input),
-		...(input.cert === null ? [] : httpsVhost(input, input.cert)),
+		...(input.cert === null ? [] : httpsVhost(input, input.cert, backend)),
 	].join('\n');
 }
 

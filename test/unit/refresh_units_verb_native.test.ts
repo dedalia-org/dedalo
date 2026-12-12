@@ -73,6 +73,7 @@ import {
 } from '../../src/core/install/host/production/release_provenance.ts';
 import {
 	certificatePaths,
+	ruleCopyFiles,
 	siteText,
 	WEB_LOCK_DIR,
 } from '../../src/core/install/host/production/web.ts';
@@ -94,6 +95,8 @@ import type { HostVariant } from '../helpers/install_host_scratch.ts';
 import {
 	freshRequest,
 	INSTANCE,
+	laterRequest,
+	loggedCommands,
 	productionPlan,
 	REPO_ROOT,
 	runHost,
@@ -166,6 +169,9 @@ function depsOf(scene: Scene, over: Partial<RefreshUnitsVerbDeps> = {}): Refresh
 		lockRun: instanceRunLock(scene.host.root, scene.notes),
 		runRoot: (argv) => {
 			scene.calls.push(['<root>', ...argv]);
+			// the web backend's account (owner ruling E4): its one group, the instance's
+			if (argv[0]?.endsWith('/id') && argv[1] === '-Gn')
+				return { exitCode: 0, output: `ded_${INSTANCE}\n` };
 			return { exitCode: 0, output: '' };
 		},
 		...over,
@@ -1245,5 +1251,353 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		} finally {
 			holder.kill();
 		}
+	});
+});
+
+describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache install to its own backend', () => {
+	const BACKEND_USER = `dw_${INSTANCE}`;
+	const RULES = `/etc/apache2/dedalo/${INSTANCE}`;
+	const UNIT = `dedalo-web@${INSTANCE}.service`;
+	const BACKEND_FILES = [
+		`${RULES}/backend.conf`,
+		`${RULES}/frontend_secret.conf`,
+		`${RULES}/backend_secret.conf`,
+		`/etc/systemd/system/${UNIT}.d/10-dedalo-install.conf`,
+	];
+
+	/**
+	 * A completed Apache install turned back into a pre-E4 one: no backend files, no
+	 * port in the record or the registry, a site of an earlier release, and — when
+	 * `member` — a record saying the installer put the host's account in the group.
+	 */
+	async function preE4Scene(
+		member: boolean,
+		variant: HostVariant = APACHE_VARIANT,
+	): Promise<Scene> {
+		const scene = await installedScene(variant);
+		const root = scene.host.root;
+		for (const path of BACKEND_FILES) rmSync(join(root, path), { force: true });
+		const stateFile = join(root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE);
+		const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+		// a pre-E4 record names no backend port (JSON.stringify drops the undefined key)
+		state.preflight.host.facts.web.backendPort = undefined;
+		state.created.host.web_group_member = member;
+		// …nor anything of the backend this install's E4 run made (a pre-E4 record never did)
+		state.created.host.web_backend_user = undefined;
+		state.created.host.web_backend_port_label = undefined;
+		state.created.host.selinux_fcontexts = (state.created.host.selinux_fcontexts ?? []).filter(
+			(spec: string) => !spec.includes('dedalo-web-'),
+		);
+		writeFileSync(stateFile, JSON.stringify(state));
+		const fs = depsOf(scene).fs;
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		updateEntry(fs, ctx.paths, { web_backend_port: undefined });
+		const site = join(root, sitePath(ctx));
+		const [stampLine, ...body] = readFileSync(site, 'utf8').split('\n');
+		writeFileSync(site, [stampLine, "# an earlier release's render", ...body].join('\n'));
+		return scene;
+	}
+
+	/** runRoot: dw_<i> absent until useradd made it; `id -Gn` answers the instance group. */
+	function convertingDeps(scene: Scene, over: Partial<RefreshUnitsVerbDeps> = {}) {
+		let made = false;
+		return depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (argv[0]?.endsWith('/useradd')) made = true;
+				if (argv[0]?.endsWith('/getent') && argv[2] === BACKEND_USER)
+					return { exitCode: made ? 0 : 2, output: '' };
+				if (argv[0]?.endsWith('/id') && argv[1] === '-Gn')
+					return { exitCode: 0, output: `ded_${INSTANCE}\n` };
+				// the backend unit is not running before the conversion
+				if (argv.includes('is-active') && argv.includes(UNIT)) return { exitCode: 3, output: '' };
+				return { exitCode: 0, output: '' };
+			},
+			...over,
+		});
+	}
+
+	const lines = (scene: Scene) => scene.calls.map((call) => call.join(' '));
+
+	/** The backend's configuration test, failing (logged as a root call); null for any other argv. */
+	function backendTestFails(scene: Scene, argv: readonly string[]) {
+		if (argv[0] !== '/usr/sbin/apache2' || argv[1] !== '-t') return null;
+		scene.calls.push(['<root>', ...argv]);
+		return { exitCode: 1, output: 'AH00526: Syntax error' };
+	}
+
+	test('converted: dw_<i>, the port claimed, backend files, tested then enabled + started, the site proxies, the recorded membership left', async () => {
+		const scene = await preE4Scene(true);
+		const report = refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		const root = scene.host.root;
+		const order = lines(scene);
+		const useradd = order.findIndex(
+			(line) => line.includes(`/useradd `) && line.endsWith(BACKEND_USER),
+		);
+		const test = order.indexOf(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		const enable = order.indexOf(`enable ${UNIT}`);
+		const restart = order.indexOf(`restart ${UNIT}`);
+		const gpasswd = order.indexOf(`<root> /usr/bin/gpasswd -d www-data ded_${INSTANCE}`);
+		expect(useradd).toBeGreaterThan(-1);
+		expect(test).toBeGreaterThan(useradd);
+		expect(enable).toBeGreaterThan(test);
+		expect(restart).toBeGreaterThan(enable);
+		// the host's account leaves the group only once the host's Apache SERVES the
+		// proxying site — after its reload, never before (review E4 #8)
+		const hostReload = order.indexOf('reload apache2', restart);
+		expect(hostReload).toBeGreaterThan(restart);
+		expect(gpasswd).toBeGreaterThan(hostReload);
+		// second review #6: workers keep the groups they were forked with — one more reload
+		// AFTER the removal leaves none holding the instance group
+		expect(order.indexOf('reload apache2', gpasswd)).toBeGreaterThan(gpasswd);
+		for (const path of BACKEND_FILES) expect(existsSync(join(root, path)), path).toBe(true);
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		expect(ctx.facts.web.backendPort).toBe(648);
+		expect(ownEntry(depsOf(scene).fs, ctx.paths)?.web_backend_port).toBe(648);
+		expect(readFileSync(join(root, sitePath(ctx)), 'utf8')).toContain(
+			'ProxyPass / http://127.0.0.1:648/',
+		);
+		const state = JSON.parse(
+			readFileSync(join(root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE), 'utf8'),
+		);
+		expect(state.created.host.web_group_member).toBe(false);
+		expect(report.backend).toContain('127.0.0.1:648');
+		expect(report.group).toContain('left');
+		// a second run: nothing of the backend moves (running, every file its render)
+		scene.calls.length = 0;
+		const again = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(again.backend).toBeNull();
+		expect(
+			lines(scene).filter((line) => line.includes(UNIT) && !line.includes('is-active')),
+		).toEqual([]);
+	});
+
+	/** The install record's `created` (the --abort's account of what the refreshes made). */
+	function createdOf(scene: Scene) {
+		const stateFile = join(scene.host.root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE);
+		return JSON.parse(readFileSync(stateFile, 'utf8')).created.host;
+	}
+
+	test('second review #1a: the conversion RECORDS the account it creates, and --abort removes it; one that was already there stays', async () => {
+		const scene = await preE4Scene(false);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		expect(createdOf(scene).web_backend_user).toBe(true);
+		const plan = productionPlan(APACHE_VARIANT).plan;
+		const abort = await runHost(scene.host, laterRequest('abort', plan, `dedalo_${INSTANCE}`));
+		expect(abort.outcome.result).toBe('aborted');
+		expect(loggedCommands(scene.host.root)).toContain(`/usr/sbin/userdel ${BACKEND_USER}`);
+		// control: dw_<i> existed before the conversion (right group) — never recorded, never removed
+		const kept = await preE4Scene(false);
+		const converting = convertingDeps(kept);
+		refreshUnitsVerb(INSTANCE, {
+			...converting,
+			runRoot: (argv) => {
+				if (!argv[0]?.endsWith('/getent') || argv[2] !== BACKEND_USER)
+					return converting.runRoot(argv);
+				kept.calls.push(['<root>', ...argv]);
+				return { exitCode: 0, output: '' };
+			},
+		});
+		expect(lines(kept).filter((line) => line.includes('/useradd '))).toEqual([]);
+		expect(createdOf(kept).web_backend_user).not.toBe(true);
+		await runHost(kept.host, laterRequest('abort', plan, `dedalo_${INSTANCE}`));
+		expect(
+			loggedCommands(kept.host.root).filter((line) => line.includes(`userdel ${BACKEND_USER}`)),
+		).toEqual([]);
+	});
+
+	test('second review #1b: RHEL — the conversion re-loads the module, then labels the port and the runtime dir, before the backend test; the record carries both', async () => {
+		const el: HostVariant = { os: 'el10', web: 'apache', tls: SCENE_VARIANT.tls };
+		const scene = await preE4Scene(false, el);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		const order = lines(scene);
+		const load = order.findIndex((line) =>
+			/ \/usr\/sbin\/semodule -X 400 -i \S+dedalo_engine\.cil$/.test(line),
+		);
+		const port = order.indexOf('<root> /usr/sbin/semanage port -a -t dedalo_web_port_t -p tcp 648');
+		const fcontext = order.findIndex(
+			(line) =>
+				line.startsWith('<root> /usr/sbin/semanage fcontext -a -t httpd_var_run_t ') &&
+				line.includes(`dedalo-web-${INSTANCE}`),
+		);
+		const test = order.findIndex((line) => line.includes('/usr/sbin/httpd -t -f '));
+		expect(load).toBeGreaterThan(-1);
+		expect(port).toBeGreaterThan(load);
+		expect(fcontext).toBeGreaterThan(load);
+		expect(test).toBeGreaterThan(Math.max(port, fcontext));
+		const created = createdOf(scene);
+		expect(created.web_backend_port_label).toBe(true);
+		expect(
+			created.selinux_fcontexts.some((spec: string) => spec.includes(`dedalo-web-${INSTANCE}`)),
+		).toBe(true);
+	});
+
+	test('second review #3: RHEL — a FAILED module load is retried by the next refresh (the file is not taken as proof of the load)', async () => {
+		const el: HostVariant = { os: 'el10', web: 'apache', tls: SCENE_VARIANT.tls };
+		const scene = await preE4Scene(false, el);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		// labels in place from now on; this release's module moves
+		const labelled = (fail: boolean) =>
+			convertingDeps(scene, {
+				runRoot: (argv) => {
+					const line = argv.join(' ');
+					if (line.endsWith('semanage port -l -C'))
+						return { exitCode: 0, output: 'dedalo_web_port_t tcp 648\n' };
+					if (line.endsWith('semanage fcontext -l -C'))
+						return {
+							exitCode: 0,
+							output: `/run/dedalo-web-${INSTANCE}(/.*)? all files system_u:object_r:httpd_var_run_t:s0\n`,
+						};
+					if (argv[0]?.endsWith('/semodule')) {
+						scene.calls.push(['<root>', ...argv]);
+						return {
+							exitCode: fail ? 1 : 0,
+							output: fail ? 'libsemanage: could not get the lock' : '',
+						};
+					}
+					if (argv[0]?.endsWith('/getent')) return { exitCode: 0, output: '' };
+					return convertingDeps(scene).runRoot(argv);
+				},
+			});
+		const tpl = join(scene.stage, 'deploy/selinux/dedalo_engine.cil.tpl');
+		writeFileSync(tpl, `${readFileSync(tpl, 'utf8')}; a later release's rule\n`);
+		scene.calls.length = 0;
+		expect(() => refreshUnitsVerb(INSTANCE, labelled(true))).toThrow(
+			/dedalo_engine SELinux module FAILED/,
+		);
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, labelled(false));
+		expect(lines(scene).some((line) => line.includes('/usr/sbin/semodule -X 400 -i'))).toBe(true);
+	});
+
+	test("second review #2/#4: a step-1 refusal (dw_<i> with a foreign group) puts the hook's untested rule copies back", async () => {
+		const scene = await preE4Scene(true);
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		const copyPaths = ruleCopyFiles(ctx).map((path) => join(scene.host.root, path));
+		const copiesBefore = copyPaths.map((path) => readFileSync(path, 'utf8'));
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (isMediaRules(argv))
+					for (const path of copyPaths) writeFileSync(path, '# a copy nothing tested\n');
+				if (argv[0]?.endsWith('/id') && argv[1] === '-Gn')
+					return { exitCode: 0, output: `ded_${INSTANCE} www-data\n` };
+				return { exitCode: 0, output: '' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/its groups are ded_demo, www-data/);
+		expect(copyPaths.map((path) => readFileSync(path, 'utf8'))).toEqual(copiesBefore);
+		for (const path of BACKEND_FILES)
+			expect(existsSync(join(scene.host.root, path as string)), path).toBe(false);
+	});
+
+	test('review E4 #1: a kernel that lets any account bind the backend port refuses the refresh before anything is written', async () => {
+		const scene = await preE4Scene(true);
+		writeFileSync(join(scene.host.root, '/proc/sys/net/ipv4/ip_unprivileged_port_start'), '0\n');
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		const siteBefore = readFileSync(join(scene.host.root, sitePath(ctx)), 'utf8');
+		expect(() => refreshUnitsVerb(INSTANCE, convertingDeps(scene))).toThrow(
+			/net\.ipv4\.ip_unprivileged_port_start is 0: any local account could bind 127\.0\.0\.1:648/,
+		);
+		for (const path of BACKEND_FILES)
+			expect(existsSync(join(scene.host.root, path as string)), path).toBe(false);
+		expect(readFileSync(join(scene.host.root, sitePath(ctx)), 'utf8')).toBe(siteBefore);
+		expect(lines(scene).filter((line) => /useradd|gpasswd|enable /.test(line))).toEqual([]);
+	});
+
+	test("review E4 #2: the conversion never takes a port another instance's registry entry names", async () => {
+		const scene = await preE4Scene(true);
+		const fs = depsOf(scene).fs;
+		fs.write(
+			'/var/lib/dedalo-install/instances/other.json',
+			`${JSON.stringify({ instance: 'other', web_backend_port: 648 })}\n`,
+			0o644,
+			'root',
+			'root',
+		);
+		const report = refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		expect(report.backend).toContain('127.0.0.1:649');
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		expect(ownEntry(fs, ctx.paths)?.web_backend_port).toBe(649);
+	});
+
+	test('a membership the installer did NOT add is never removed — said, with the command', async () => {
+		const scene = await preE4Scene(false);
+		const report = refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		expect(lines(scene).filter((line) => line.includes('gpasswd'))).toEqual([]);
+		expect(report.group).toContain(`gpasswd -d www-data ded_${INSTANCE}`);
+		expect(report.group).toContain('stays in');
+	});
+
+	test('a failed backend configuration test: the verb refuses, the backend files go back (absent), the site and the group untouched', async () => {
+		const scene = await preE4Scene(true);
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		const site = join(scene.host.root, sitePath(ctx));
+		const siteBefore = readFileSync(site, 'utf8');
+		// the rule copies as they were, and the verb's script really rendering new ones
+		// (on Apache it only copies — no test, no restore of its own)
+		const copyPaths = ruleCopyFiles(ctx).map((path) => join(scene.host.root, path));
+		expect(copyPaths.length).toBeGreaterThan(0);
+		const copiesBefore = copyPaths.map((path) => readFileSync(path, 'utf8'));
+		const failing = convertingDeps(scene);
+		const deps = {
+			...failing,
+			runRoot: (argv: readonly string[]) => {
+				if (isMediaRules(argv))
+					for (const path of copyPaths) writeFileSync(path, '# a copy the backend refuses\n');
+				return backendTestFails(scene, argv) ?? failing.runRoot(argv);
+			},
+		};
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/configuration test FAILED/);
+		for (const path of [BACKEND_FILES[0], BACKEND_FILES[3]] as string[])
+			expect(existsSync(join(scene.host.root, path)), path).toBe(false);
+		// review E4 #3/#4: the untested copies never stay
+		expect(copyPaths.map((path) => readFileSync(path, 'utf8'))).toEqual(copiesBefore);
+		expect(readFileSync(site, 'utf8')).toBe(siteBefore);
+		expect(lines(scene).filter((line) => line.includes('gpasswd'))).toEqual([]);
+		expect(lines(scene)).not.toContain(`enable ${UNIT}`);
+	});
+
+	test('review E4 #5: a held-back dedalo-web@ template of an EARLIER release runs as it is — no refusal; refused only when absent', async () => {
+		const scene = await preE4Scene(true);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		// a stale sibling holds every shipped template back; dedalo-web@ is an earlier release's
+		plantStaleSibling(scene.host, 'other');
+		const older = plantEarlierShipped(scene.host, scene.stage, 'dedalo-web@.service');
+		const template = join(scene.host.root, '/etc/systemd/system/dedalo-web@.service');
+		const conf = join(scene.host.root, BACKEND_FILES[0] as string);
+		writeFileSync(conf, `${readFileSync(conf, 'utf8')}# moved\n`); // a refresh with work to do
+		scene.calls.length = 0;
+		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(report.backend).toContain('127.0.0.1:648');
+		expect(readFileSync(template, 'utf8')).toBe(older); // held back, run as it is
+		// control: an ABSENT template is written even with the sibling stale (nothing held back)
+		rmSync(template);
+		const again = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(again.written).toContain('/etc/systemd/system/dedalo-web@.service');
+		expect(readFileSync(template, 'utf8')).not.toBe(older);
+	});
+
+	test('review E4 #12: a RUNNING backend whose refresh fails is put back AND restarted on its restored configuration', async () => {
+		const scene = await preE4Scene(true);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		const conf = join(scene.host.root, BACKEND_FILES[0] as string);
+		const edited = `${readFileSync(conf, 'utf8')}# an operator's line\n`;
+		writeFileSync(conf, edited);
+		scene.calls.length = 0;
+		const running = depsOf(scene);
+		const deps = {
+			...running,
+			runRoot: (argv: readonly string[]) => backendTestFails(scene, argv) ?? running.runRoot(argv),
+		};
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/configuration test FAILED/);
+		expect(readFileSync(conf, 'utf8')).toBe(edited);
+		const order = lines(scene);
+		const test = order.indexOf(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		const restart = order.indexOf(`<root> /usr/bin/systemctl restart ${UNIT}`);
+		expect(test).toBeGreaterThan(-1);
+		expect(restart).toBeGreaterThan(test);
+		expect(order[restart - 1]).toBe('<root> /usr/bin/systemctl daemon-reload');
+		expect(order).not.toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
 	});
 });

@@ -714,7 +714,8 @@ const ADDON_HEADER_ACTIONS: ReadonlySet<string> = new Set([
 	'setifempty',
 	'unset',
 ]);
-const ADDON_IFMODULES: ReadonlySet<string> = new Set([
+/** The modules an addon's `<IfModule>` may name (exported: an Apache instance's own backend loads each — web/apache_backend.ts BACKEND_MODULES). */
+export const ADDON_IFMODULES: ReadonlySet<string> = new Set([
 	'mod_headers.c',
 	'mod_setenvif.c',
 	'mod_rewrite.c',

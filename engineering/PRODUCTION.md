@@ -510,6 +510,25 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   (`/etc/apache2/dedalo/<i>/media_protection.conf`); `mod_rewrite` is required. An
   `AllowOverride` grant on the media tree would let the instance user's `.htaccess`
   change Apache's behaviour (RCX-245).
+- **Apache = one backend per instance (owner ruling E4)**: the host vhost holds TLS + the
+  name guard + the request limits and `ProxyPass`es everything to `dedalo-web@<i>.service`
+  — its own httpd (`<rulesDir>/backend.conf`) as `dw_<i>` (only group: the instance's),
+  on `127.0.0.1:<web_backend_port>` (648–704, frozen at preflight, claimed in the host
+  registry under the web lock). PRIVILEGED (review E4 #1): no local account can bind it while
+  the backend is down — the unit grants `CAP_NET_BIND_SERVICE` only, the drop-in
+  `SocketBindDeny=any` + `SocketBindAllow=tcp:<port>`; preflight refuses
+  `ip_unprivileged_port_start` ≤ the port; the run holds no port the SELinux targeted policy defines. Only the backend reads the client/media/rules; the host's
+  Apache account is in NO instance group. A per-instance secret header
+  (`X-Dedalo-Backend`, `frontend_secret.conf` 0600 root / `backend_secret.conf` 0640
+  root:<group>) keeps other local accounts off the port (403), and is unset before the
+  engine. Client address: the vhost unsets inbound `X-Forwarded-For` early; the backend's
+  `RemoteIPInternalProxy 127.0.0.1` (NOT `RemoteIPTrustedProxy`, which ignores private
+  client addresses). SELinux: `dedalo_web_port_t` per port, `/run/dedalo-web-<i>` →
+  `httpd_var_run_t`. The rules refresh tests and reloads the BACKEND
+  (`--reload <httpd> dedalo-web@<i>.service --config <rulesDir>/backend.conf`). A pre-E4
+  install converts via `--refresh-units` (RCY-060); the group membership is removed only
+  when the install record says the installer added it. Gates: `web_site_gate_drill` (g),
+  `reference_apache_site_tripwire`, `install_host_steps_native`, `refresh_units_verb_native`.
 - `MEDIA_DEV_ROUTE_ENABLED` must stay `false`: that route serves media from Bun with
   no per-record ACL and bypasses these rules entirely (MEDIA-04).
 

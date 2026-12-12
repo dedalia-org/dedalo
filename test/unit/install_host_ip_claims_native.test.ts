@@ -99,8 +99,14 @@ import {
 	host_web_site,
 	liveClaimCheck,
 	siteCommands,
+	siteInputOf,
 	siteText,
 } from '../../src/core/install/host/production/web.ts';
+import {
+	backendOf,
+	backendWrites,
+	writeBackendSecret,
+} from '../../src/core/install/host/production/web_backend.ts';
 import { ownEntry, updateEntry } from '../../src/core/install/host/registry.ts';
 import type { CommandRunner } from '../../src/core/install/host/runner.ts';
 import {
@@ -119,6 +125,7 @@ import {
 	type SiteTuple,
 } from '../../src/core/install/host/web/clash.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { containerApacheBackend, containerBackendFiles } from '../helpers/apache_backend_drill.ts';
 import {
 	type HostVariant,
 	LOCAL_CA_VARIANTS,
@@ -896,12 +903,17 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 	};
 
 	/** The site file in place; the catch-all as `catchAll` (null: absent). */
-	function stopped(variant: HostVariant, catchAll: string | null, enabled = true) {
+	function stopped(
+		variant: HostVariant,
+		catchAll: string | null,
+		enabled = true,
+		runner: CommandRunner = okRunner,
+	) {
 		const root = mkdtempSync(join(tmpdir(), 'dedalo_ip_resume_'));
 		roots.push(root);
 		const fs = hostFs(root, join(root, '.owners.json'));
 		const plan = claimCtx(variant);
-		const ctx = { ...plan, fs, runner: okRunner, secrets: {} } as unknown as HostCtx;
+		const ctx = { ...plan, fs, runner, secrets: {} } as unknown as HostCtx;
 		const flavor = plan.row.web[variant.web];
 		const site = flavor.sitePath.replace('<i>', plan.paths.instance);
 		const write = (path: string, text: string) => {
@@ -909,10 +921,17 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 			fs.write(path, text, 0o644, 'root', 'root');
 		};
 		write(site, siteText(plan, certificatePaths(plan)));
+		write('/proc/sys/net/ipv4/ip_unprivileged_port_start', '1024\n');
 		// root's media-rule copies, both web servers (not this gate's subject — RCX-245).
 		const rules = flavor.rulesDir.replace('<i>', plan.paths.instance);
 		write(`${rules}/media_protection.conf`, '');
 		if (variant.web === 'nginx') write(`${rules}/media_protection_map.conf`, '');
+		// Apache's own backend in place (owner ruling E4 — not this gate's subject either).
+		if (variant.web === 'apache') {
+			for (const file of backendWrites(plan, siteInputOf(plan, certificatePaths(plan))))
+				write(file.path, file.content);
+			writeBackendSecret(plan, fs);
+		}
 		const path = catchAllPath(flavor);
 		if (catchAll !== null) write(path, catchAll);
 		if (catchAll !== null && enabled && flavor.enableWithA2ensite)
@@ -953,6 +972,52 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 			}
 		});
 	}
+
+	// Review E4 #9: the verify's backend checks, each by a NEGATIVE — a resume must not
+	// adopt a site whose backend is down, misconfigured, or holds a disagreeing secret.
+	test('owner ruling E4: Apache — the verify refuses a backend that is stopped, fails its test, or disagrees on the secret', async () => {
+		const variant = APACHE.find((v) => v.os.startsWith('debian')) as HostVariant;
+		const plan = claimCtx(variant);
+		const served = renderApacheCatchAll(ownClaims(plan)[0] as AddressClaim, [CLAIMED]);
+		const failing = (argv: string): CommandRunner => ({
+			run: async (request) => ({
+				exitCode: request.argv.join(' ').includes(argv) ? 3 : 0,
+				stdout: '',
+				stderr: '',
+				timedOut: false,
+			}),
+		});
+		const control = await host_web_site.verify?.(stopped(variant, served).ctx);
+		expect(control?.ok, JSON.stringify(control)).toBe(true);
+		const down = await host_web_site.verify?.(
+			stopped(variant, served, true, failing('is-active')).ctx,
+		);
+		expect(down?.ok).toBe(false);
+		expect(down?.detail).toContain(`dedalo-web@${plan.paths.instance}.service is not running`);
+		const broken = await host_web_site.verify?.(
+			stopped(variant, served, true, failing('backend.conf')).ctx,
+		);
+		expect(broken?.ok).toBe(false);
+		expect(broken?.detail).toContain("the web backend's configuration test fails");
+		const { ctx } = stopped(variant, served);
+		const secret = backendOf(plan).files.backendSecret;
+		ctx.fs.write(
+			secret,
+			(ctx.fs.readText(secret) ?? '').replace(/[0-9a-f]{64}/, 'f'.repeat(64)),
+			0o640,
+			'root',
+			'root',
+		);
+		const disagree = await host_web_site.verify?.(ctx);
+		expect(disagree?.ok).toBe(false);
+		expect(disagree?.detail).toContain('proxy secret includes are missing or disagree');
+		// review E4 #1: a kernel limit lowered since the install re-opens the squat
+		const lowered = stopped(variant, served).ctx;
+		lowered.fs.write('/proc/sys/net/ipv4/ip_unprivileged_port_start', '0\n', 0o644, 'root', 'root');
+		const squat = await host_web_site.verify?.(lowered);
+		expect(squat?.ok).toBe(false);
+		expect(squat?.detail).toContain("the web backend's port is one any account may bind");
+	});
 });
 
 describe('D. the generator keeps the key readable by --key-group (executed)', () => {
@@ -1291,6 +1356,8 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 			).toBe(true);
 			writeFileSync(join(dir, 'catch_all.conf'), catchAll);
 			writeFileSync(join(dir, 'site_a.conf'), siteText(a, certificatePaths(a)));
+			// the instance's own backend the site proxies to (owner ruling E4)
+			containerBackendFiles(dir, siteInputOf(a, certificatePaths(a)), backendOf(a));
 			writeFileSync(
 				join(dir, 'op.conf'),
 				'<VirtualHost *:443>\n\tServerName op.example.org\n\tSSLEngine on\n\tSSLCertificateFile /op/cert.pem\n\tSSLCertificateKeyFile /op/key.pem\n\tRewriteEngine On\n\tRewriteRule ^ - [G]\n</VirtualHost>\n',
@@ -1308,6 +1375,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					// root's media-rules copy the site includes (RCX-245; not this leg's subject)
 					`mkdir -p /etc/apache2/dedalo/${a.paths.instance}`,
 					`: > /etc/apache2/dedalo/${a.paths.instance}/media_protection.conf`,
+					...containerApacheBackend(a, backendOf(a)),
 					'cp /t/catch_all.conf /etc/apache2/sites-available/dedalo-00-default.conf && a2ensite -q dedalo-00-default',
 					`cp /t/site_a.conf /etc/apache2/sites-available/dedalo-${a.paths.instance}.conf && a2ensite -q dedalo-${a.paths.instance}`,
 					'cp /t/op.conf /etc/apache2/sites-available/op.conf && a2ensite -q op',
@@ -1368,6 +1436,11 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 				renderApacheCatchAll(ownClaims(apacheA)[0] as AddressClaim, [REAL_CLAIMED]),
 			);
 			writeFileSync(join(dir, 'apache_site_a.conf'), siteText(apacheA, certificatePaths(apacheA)));
+			containerBackendFiles(
+				dir,
+				siteInputOf(apacheA, certificatePaths(apacheA)),
+				backendOf(apacheA),
+			);
 			writeFileSync(
 				join(dir, 'apache_op_bound.conf'),
 				`<VirtualHost ${REAL_CLAIMED}:443>\n\tServerName op.example.org\n\tSSLEngine on\n\tSSLCertificateFile /op/cert.pem\n\tSSLCertificateKeyFile /op/key.pem\n</VirtualHost>\n`,
@@ -1396,6 +1469,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					'mkdir -p /var/www/empty',
 					`mkdir -p /etc/apache2/dedalo/${apacheA.paths.instance}`,
 					`: > /etc/apache2/dedalo/${apacheA.paths.instance}/media_protection.conf`,
+					...containerApacheBackend(apacheA, backendOf(apacheA)),
 					'cp /t/apache_catch_all.conf /etc/apache2/sites-available/dedalo-00-default.conf && a2ensite -q dedalo-00-default',
 					`cp /t/apache_site_a.conf /etc/apache2/sites-available/dedalo-${apacheA.paths.instance}.conf && a2ensite -q dedalo-${apacheA.paths.instance}`,
 					'cp /t/apache_op_bound.conf /etc/apache2/sites-available/zz-op.conf && a2ensite -q zz-op',

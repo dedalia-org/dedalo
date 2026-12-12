@@ -110,8 +110,11 @@ export function plantStaleSibling(host: ScratchHost, sibling: string): void {
 }
 
 /** An earlier release's render of the server template on the host, its digest in `source`'s ledger. */
-export function plantEarlierShipped(host: ScratchHost, source: string = host.source): string {
-	const name = 'dedalo-ts@.service';
+export function plantEarlierShipped(
+	host: ScratchHost,
+	source: string = host.source,
+	name = 'dedalo-ts@.service',
+): string {
 	const older = "# an earlier release's render\n[Service]\nExecStart=/bin/false\n";
 	const ledgerPath = join(source, SHIPPED_DIGESTS_FILE);
 	const ledger = parseShippedDigests(readFileSync(ledgerPath, 'utf8')) as {

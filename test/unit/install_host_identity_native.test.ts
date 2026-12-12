@@ -95,6 +95,7 @@ import {
 } from '../../src/core/install/host/production/account_facts.ts';
 import { engineAnswers } from '../../src/core/install/host/production/engine_delegate.ts';
 import {
+	groupReaderOf,
 	type IdentityInput,
 	identityVerdict,
 	instanceTakenSentence,
@@ -1206,6 +1207,7 @@ function input(
 		},
 		instances: [],
 		webUser: 'www-data',
+		groupReader: groupReaderOf('nginx', 'www-data', answers.instance),
 		sites,
 	};
 }
@@ -1508,6 +1510,16 @@ describe('(g) the account rules — one verdict, every sentence exact', () => {
 		expect(typed.told).toEqual(defaulted.told);
 		expect(typed.group).toEqual(defaulted.group);
 		expect(typed.group.primaryOf).toBe('site');
+		// review E4 #11: on Apache the host's account joins no group — the notice names
+		// the instance's own backend account, which does
+		const apache = identityVerdict({
+			...input(SITE, facts),
+			groupReader: groupReaderOf('apache', 'www-data', INSTANCE),
+		});
+		expect(apache.told).toContain(
+			`the web backend's account dw_${INSTANCE} joins site, the primary group of site: it can then read whatever that group can read — a group of its own is recommended (--service-group ded_${INSTANCE})`,
+		);
+		expect(apache.told.join('\n')).not.toContain('www-data');
 	});
 
 	test('wired: the scratch System check refuses a system uid of the TYPED name (not only the pure verdict)', async () => {

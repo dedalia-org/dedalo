@@ -50,6 +50,7 @@
 		"dedalo-backup-site-builder-alert@.service": [
 			"f2326ca3a3077183693fffd5dafe428bf5d87108ebedd312717b3e027d33d042",
 			"99b11611de8a28f44e1d70ef6dfe17e1da880ee1a29ecb4eaee981f5ba8c7f8f"
-		]
+		],
+		"dedalo-web@.service": ["5cda1d89d0057c8899eb619d2920b7b9aec8fefedcd14e11a03dc87d8a80db4c"]
 	}
 }

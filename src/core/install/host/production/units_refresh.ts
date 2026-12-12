@@ -65,8 +65,10 @@ import type { HostPlanCtx, WriteCommand } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { hostRefuse } from '../refuse.ts';
 import { UNIT_TEMPLATES } from '../systemd/render.ts';
+import { backendPortContext, leaveInstanceGroup, refreshBackend } from './backend_refresh.ts';
 import {
 	applySiteRefresh,
+	type LiveCaps,
 	liveCapsContext,
 	persistBodyCaps,
 	planSiteRefresh,
@@ -91,7 +93,7 @@ import {
 	templateUpgradeDecision,
 	templateWrites,
 } from './units.ts';
-import { withHostWebLockNow } from './web.ts';
+import { ruleCopyFiles, withHostWebLockNow } from './web.ts';
 
 /** What the refresh reads of the host: the record (readHostRecord — the scratch seam applies) and systemctl. */
 export interface UnitsRefreshDeps {
@@ -141,6 +143,10 @@ export interface UnitsRefreshReport {
 	readonly site: string | null;
 	/** The host-wide nginx media map include this refresh wrote (no instance owned it), or null. */
 	readonly mapInclude: string | null;
+	/** Apache: the instance's own web backend (converted or kept at this render — owner ruling E4), or null. */
+	readonly backend: string | null;
+	/** Apache: what became of the host account's membership of the instance group, or null. */
+	readonly group: string | null;
 	/** The one-line hint for the operator. */
 	readonly next: string;
 }
@@ -210,16 +216,38 @@ function rewriteInstanceFiles(ctx: HostPlanCtx, deps: UnitsRefreshDeps): string[
 	return dropins;
 }
 
-/** The site door under the host-wide web lock (RCY-209): the hook's copies, then the site. */
+/** What the web half did (the context carries an Apache instance's backend port). */
+interface WebRefresh {
+	readonly ctx: HostPlanCtx;
+	readonly site: SiteRefresh | null;
+	readonly mapInclude: string | null;
+	readonly backend: string | null;
+	readonly group: string | null;
+}
+
+/**
+ * The web half under the host-wide web lock (RCY-209): an Apache instance's
+ * backend port (its record's, or allocated now — backend_refresh.ts), the site
+ * judged (a foreign one refuses before any write), the hook's rule copies, the
+ * instance's own backend (Apache — converted here when it has none, owner
+ * ruling E4), the site, and last the host account's leaving the instance group.
+ */
 function siteUnderWebLock(
-	site: SiteRefresh | null,
-	ctx: HostPlanCtx,
+	live: LiveCaps,
 	deps: UnitsRefreshDeps,
 	hooks: UnitsRefreshHooks,
-): string | null {
+	decision: TemplateUpgradeDecision,
+): WebRefresh {
 	return withHostWebLockNow(deps.fs, deps.lockNotes ?? QUIET, () => {
+		const ctx = backendPortContext(live.ctx, deps);
+		const site = planSiteRefresh({ ...live, ctx }, deps.fs);
+		// the copies' bytes BEFORE the hook renders them: the backend reads them (a
+		// move reloads it) and its door puts them back on any failure (review E4 #3/#4)
+		const copies = ruleCopyFiles(ctx).map((path) => deps.fs.readText(path));
 		hooks.beforeSite?.(ctx);
-		return applySiteRefresh(site, ctx, deps);
+		const backend = refreshBackend(ctx, deps, decision, copies);
+		const mapInclude = applySiteRefresh(site, ctx, deps);
+		return { ctx, site, mapInclude, backend, group: leaveInstanceGroup(ctx, deps) };
 	});
 }
 
@@ -258,15 +286,22 @@ export function refreshInstanceUnits(
 	// (review A #18, release_provenance.ts TEMPLATE_LOCK_DIR). Taken BEFORE the web lock,
 	// never after it: no path nests them the other way round.
 	const notes = deps.lockNotes ?? QUIET;
-	const { decision, site, mapInclude, applied } = withTemplateLock(deps.fs, notes, () => {
-		const decision = decideTemplates(ctx, deps);
-		const site = planSiteRefresh(live, deps.fs);
-		const mapInclude = siteUnderWebLock(site, ctx, deps, hooks);
-		hooks.afterSite?.(ctx);
-		return { decision, site, mapInclude, applied: applyTemplates(ctx, deps, decision) };
-	});
-	const { written, upgraded, kept, deferred, blockers } = applied;
-	const dropins = rewriteInstanceFiles(ctx, deps);
+	const { decision, site, mapInclude, backend, group, applied } = withTemplateLock(
+		deps.fs,
+		notes,
+		() => {
+			const decision = decideTemplates(ctx, deps);
+			const web = siteUnderWebLock(live, deps, hooks, decision);
+			hooks.afterSite?.(web.ctx);
+			return {
+				...web,
+				decision,
+				applied: { ctx: web.ctx, report: applyTemplates(web.ctx, deps, decision) },
+			};
+		},
+	);
+	const { written, upgraded, kept, deferred, blockers } = applied.report;
+	const dropins = rewriteInstanceFiles(applied.ctx, deps);
 	deps.systemctl(['daemon-reload']);
 	recordRunningPin(deps.fs, ctx.paths);
 	persistBodyCaps(instance, live, deps.fs);
@@ -281,6 +316,14 @@ export function refreshInstanceUnits(
 		dropins,
 		site: site?.path ?? null,
 		mapInclude,
-		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept or held back; ${dropins.length} instance files re-rendered)${siteNote(site, mapInclude, ctx)}${deferredNote}`,
+		backend,
+		group,
+		next: `the rendered units apply at the next start: systemctl restart dedalo-ts@${instance}.service (${UNIT_TEMPLATES.length} templates: ${written.length} written, ${upgraded.length} upgraded, ${kept.length} current, ${deferred.length} kept or held back; ${dropins.length} instance files re-rendered)${siteNote(site, mapInclude, ctx)}${[
+			backend,
+			group,
+		]
+			.filter((line) => line !== null)
+			.map((line) => `; ${line}`)
+			.join('')}${deferredNote}`,
 	};
 }

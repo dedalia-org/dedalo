@@ -47,7 +47,7 @@ The `host_web_http` and `host_web_site` steps write **one site file** for the in
 | Apache (Debian, Ubuntu) | `/etc/apache2/sites-available/dedalo-<i>.conf`, enabled with `a2ensite` |
 | Apache (RHEL family) | `/etc/httpd/conf.d/dedalo-<i>.conf` |
 
-The shipped reference Apache site, `deploy/apache.conf`, is this same render for a single-instance layout; the nginx reference files under `deploy/` follow the same rules. The site has:
+On Apache the instance also gets [its own web backend](#one-apache-backend-per-instance), and the site file only passes requests to it. The shipped reference Apache files, `deploy/apache.conf` (the host's site) and `deploy/apache-backend.conf` (the instance's backend), are this same render for a single-instance layout; the nginx reference files under `deploy/` follow the same rules. The site has:
 
 - **every name made the instance's own** — the nginx `upstream dedalo_<i>`, the rate-limit zone `dedalo_<i>_api`, the log files `dedalo-<i>.*.log` — so two instances on one host never share a name;
 - **the instance's paths** — the socket `/run/dedalo-<i>/dedalo_ts.sock`, the client the engine publishes at `/srv/dedalo/<i>/client` (the web server never reads the code tree), the site's `root /srv/dedalo/<i>`;
@@ -58,9 +58,30 @@ The shipped reference Apache site, `deploy/apache.conf`, is this same render for
 
 Before every reload the configuration is tested, and a failed test puts the files back as they were. A reload applies every pending change of the web server's configuration, not only this site's, which the Review says next to the command.
 
+### One Apache backend per instance
+
+On Apache, every instance runs **its own Apache**, `dedalo-web@<i>.service`, and the host's Apache never reads an instance's files:
+
+```mermaid
+flowchart LR
+    B[Browser] -->|443 TLS| H[host Apache · site dedalo-i]
+    H -->|127.0.0.1 port, proxy secret| W[dedalo-web@i · account dw_i]
+    W -->|unix socket| D[Dedalo engine]
+    W -->|files| C[published client]
+    W -->|files + stat gate| M[MEDIA_PATH]
+```
+
+- **The host's site** keeps TLS, the name guard, the security headers and the request limits, and sends every request to the backend. It serves no file and includes no instance file, except root's own file with the instance's proxy secret.
+- **The backend** runs as `dw_<i>`, an account whose only group is the instance's service group, so it can read this instance's client and media and nothing of another instance. It listens on a loopback port of its own, the lowest free one in `648`–`704`, which the host registry records (`web_backend_port`) so that no other install takes it. The port is below 1024, so only root can listen on it: while the backend restarts, no other account on the host can take its place and read what the site sends. The backend holds the one capability that binding needs, and its unit lets it bind that port and no other. The installer refuses a host where the kernel lets every account bind ports that low (`net.ipv4.ip_unprivileged_port_start` must stay above `704`; the default is `1024`). In the SELinux policy, no service owns a port in that range. Its configuration, `backend.conf`, lives beside root's copy of the media rules, in `/etc/apache2/dedalo/<i>/` (`/etc/httpd/dedalo/<i>/` on the RHEL family). It serves the client and the media with the gate, and passes the engine's paths to the instance's socket, as nginx does.
+- **The proxy secret**: a random value that the host's site sends with every request, in a header. The backend refuses with `403` every request without it, so another account on the host that connects to the port directly gets nothing. The header is removed before the request goes on. Both files that hold it are root's: the host side readable by root alone, the backend side by the service group too.
+- **The client address**: the host's site drops any `X-Forwarded-For` the browser sends, then adds the address it sees; the backend believes the header only from `127.0.0.1`. The engine's per-address limits therefore see the real client.
+- **SELinux**: the port gets the policy module's type `dedalo_web_port_t`, the only kind of port the module lets Apache bind or connect to, and the backend's runtime directory `/run/dedalo-web-<i>` the type `httpd_var_run_t`.
+
+The host's Apache account joins **no** instance group. An install made before this layout, where it did, converts with the instance's [`--refresh-units` command](multi_instance.md#re-rendering-the-units): it creates the account, the backend and its unit, rewrites the site, then takes the host's account out of the group, but only when the install record says the installer put it there, and reloads the host's Apache once more so that no running worker keeps the group. Nothing converts another instance.
+
 ### The media rules: root's own copy
 
-The web server's configuration is read as root, and `MEDIA_PATH` belongs to the instance user. Reading the engine's generated rule files from there would let the web-facing engine write configuration that root parses. So the site **never reads a file the instance can write**, on either web server: `/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh`, run as root, renders its own copy of the generated rules into `/etc/nginx/dedalo/<i>/` (Apache: `/etc/apache2/dedalo/<i>/`, `/etc/httpd/dedalo/<i>/` on the RHEL family, with `--apache`), and the site includes the copy. The script accepts a generated file only when it is this release's rules byte for byte, apart from the values the engine fills in (the config hash, the public qualities, the media URL prefix), and those values must have their fixed form. The Apache addons of `MEDIA_HTACCESS_ADDONS` pass only in the engine's own closed grammar ([`MEDIA_HTACCESS_ADDONS`](../administration/configuration/media_protection.md#media_htaccess_addons)): `RewriteRule` to `-`, `RewriteCond` and `SetEnvIf` on fixed request variables, `Header` on the CORS and caching headers only, balanced `<IfModule>`, `AddHandler default-handler`. The script judges the copied set again with the same grammar; one line outside it refuses the copy, and nothing is installed. The script is stricter in one point: a non-ASCII character outside a comment line.
+The web server's configuration is read as root, and `MEDIA_PATH` belongs to the instance user. Reading the engine's generated rule files from there would let the web-facing engine write configuration that root parses. So the site **never reads a file the instance can write**, on either web server: `/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh`, run as root, renders its own copy of the generated rules into `/etc/nginx/dedalo/<i>/` (Apache: `/etc/apache2/dedalo/<i>/`, `/etc/httpd/dedalo/<i>/` on the RHEL family, with `--apache`), and the site includes the copy (on Apache, the instance's backend does). The script accepts a generated file only when it is this release's rules byte for byte, apart from the values the engine fills in (the config hash, the public qualities, the media URL prefix), and those values must have their fixed form. The Apache addons of `MEDIA_HTACCESS_ADDONS` pass only in the engine's own closed grammar ([`MEDIA_HTACCESS_ADDONS`](../administration/configuration/media_protection.md#media_htaccess_addons)): `RewriteRule` to `-`, `RewriteCond` and `SetEnvIf` on fixed request variables, `Header` on the CORS and caching headers only, balanced `<IfModule>`, `AddHandler default-handler`. The script judges the copied set again with the same grammar; one line outside it refuses the copy, and nothing is installed. The script is stricter in one point: a non-ASCII character outside a comment line.
 
 The site always includes the copy, whatever the media access mode. Before the engine's first start, when it has written no rule file yet, and with the gate off (the engine then writes the OFF rules), the copy holds the hardening alone: no access gate, but never the staging tree, a script or an active document. Changing the mode is therefore a refresh of the copy, never a new site: [Production › Changing the media access mode](production.md#changing-the-media-access-mode).
 
@@ -384,14 +405,15 @@ server {
 
 ### Apache
 
-The reference vhost is **`deploy/apache.conf`**: the installer's own render for the single-instance layout, generated from the same code, so it carries every rule an installed site does. Enable the modules, render root's copy of the media rules (above, with `--apache`), copy the file and adjust the names and paths its header lists:
+The reference files are **`deploy/apache.conf`** (the host's site) and **`deploy/apache-backend.conf`** (the instance's [own backend](#one-apache-backend-per-instance), run by `deploy/systemd/dedalo-web@.service`): the installer's own render for the single-instance layout, generated from the same code, so they carry every rule an installed site does. Enable the modules, render root's copy of the media rules (above, with `--apache`), copy the files and adjust the names and paths their headers list; [Manual installation › `host_web_site`](manual_install.md#manual-host_web_site) writes them step by step:
 
 ```shell
 a2enmod ssl headers http2 rewrite proxy proxy_http
 ```
 
-Read it before you change it: in `mod_proxy` and `mod_alias` the first match wins, so the `ProxyPass` lines come before the aliases and `Alias /dedalo/media` before `Alias /dedalo`. Three of its lines are the security boundary, never a style choice:
+Read the backend before you change it: in `mod_proxy` and `mod_alias` the first match wins, so the `ProxyPass` lines come before the aliases and `Alias /dedalo/media` before `Alias /dedalo`. These lines are the security boundary, never a style choice:
 
+- The proxy secret: the `Include` of the secret file before the first route of the backend, and the host site's `Include` of its own side. Without them any account on the host reaches the instance through its port.
 - `AllowOverride None` on every directory, with the media gate an `Include` of root's copy. A `.htaccess` the instance writes into its media tree is never read, so it can neither open the gate nor switch CGI or symbolic links back on.
 - `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees.
 - The `ProxyPassMatch` line that sends the app page and every HTML document to the engine, for its `Content-Security-Policy`.

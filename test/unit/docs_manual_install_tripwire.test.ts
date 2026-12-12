@@ -84,6 +84,15 @@ import {
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
 import { apacheMediaRules, renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import {
+	type ApacheBackend,
+	BACKEND_PORT_FIRST,
+	backendFiles,
+	renderApacheBackend,
+	renderBackendDropin,
+	renderBackendSecret,
+	renderFrontendSecret,
+} from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
@@ -273,21 +282,56 @@ function renderedBlocks(): Map<string, string> {
 	});
 	blocks.set('nginx stage 1', renderNginxSite(nginxSite(null)));
 	blocks.set('nginx full site', renderNginxSite(nginxSite(cert)));
-	blocks.set('Apache stage 1', apachePageForm(renderApacheSite(apacheSite(null))));
-	blocks.set('Apache full site', apachePageForm(renderApacheSite(apacheSite(cert))));
+	blocks.set('Apache stage 1', apachePageForm(renderApacheSite(apacheSite(null), PAGE_BACKEND)));
+	blocks.set('Apache full site', apachePageForm(renderApacheSite(apacheSite(cert), PAGE_BACKEND)));
+	// Owner ruling E4: the instance's own Apache backend, its unit's drop-in, the secret includes.
+	blocks.set(
+		'Apache backend',
+		backendPageForm(renderApacheBackend(apacheSite(cert), PAGE_BACKEND)),
+	);
+	blocks.set(
+		'drop-in dedalo-web',
+		renderBackendDropin(MANUAL_STAMP, PAGE_BACKEND, '@@GROUP@@', '@@HTTPD@@').replace(
+			`tcp:${PAGE_PORT}\n`,
+			'tcp:@@BACKEND_PORT@@\n',
+		),
+	);
+	blocks.set('backend secret, host side', secretPageForm(renderFrontendSecret(PAGE_SECRET)));
+	blocks.set('backend secret, backend side', secretPageForm(renderBackendSecret(PAGE_SECRET)));
 	blocks.set('nginx media map include', mapInclude('@@INSTANCE@@'));
 	// nginx's host-wide catch-all (campaign 3 C3-30).
 	blocks.set('nginx catch-all', renderNginxCatchAll());
 	return new Map([...blocks].map(([name, text]) => [name, text.replace(/\n$/, '')]));
 }
 
-/**
- * The Apache sites the page prints include the Debian/Ubuntu copy dir (the first
- * OS row's); the page says what the RHEL family changes.
- */
-const PAGE_APACHE_RULES = apacheMediaRules(
-	(OS_ROWS[0] as (typeof OS_ROWS)[number]).web.apache.rulesDir.replace('<i>', '@@INSTANCE@@'),
-);
+/** The Apache files the page prints name the system's rules dir through `@@RULES_DIR@@` ($RULES). */
+const PAGE_APACHE_RULES = apacheMediaRules('@@RULES_DIR@@');
+
+/** The port the page form renders with, then replaced by `@@BACKEND_PORT@@` ($BPORT). */
+const PAGE_PORT = BACKEND_PORT_FIRST;
+
+/** The instance's own backend as the page prints it (owner ruling E4): every system value a placeholder. */
+const PAGE_BACKEND: ApacheBackend = {
+	instance: '@@INSTANCE@@',
+	port: PAGE_PORT,
+	files: backendFiles('@@RULES_DIR@@'),
+	dir: '@@RULES_DIR@@',
+	moduleDir: '@@MODULE_DIR@@',
+};
+
+/** The page form of a render naming the backend's port: `@@BACKEND_PORT@@` (and nothing else is that number). */
+function backendPageForm(text: string): string {
+	const out = text.replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
+	if (new RegExp(`\\b${PAGE_PORT}\\b`).test(out))
+		throw new Error('the backend port appears unplaced');
+	return apachePageForm(out);
+}
+
+/** A sample secret, and the page's placeholder for it (filled by the page's `secret`, never by `render`). */
+const PAGE_SECRET = 'ab'.repeat(32);
+function secretPageForm(text: string): string {
+	return text.replaceAll(PAGE_SECRET, '@@SECRET@@');
+}
 
 /** A production site for both access modes (RCY-058: the mode never changes the site). */
 function sitesForModes(render: (input: SiteInput) => string, mediaRules: SiteInput['mediaRules']) {
@@ -310,30 +354,53 @@ function sitesForModes(render: (input: SiteInput) => string, mediaRules: SiteInp
 function renderApacheSiteFor(stage: 'cert' | null, name: string): string {
 	const answers = placeholderAnswers({ server_name: name });
 	const paths = instancePaths(answers, '@@PIN@@', '@@GROUP@@');
-	return renderApacheSite({
-		paths,
-		answers,
-		stamp: MANUAL_STAMP,
-		cert:
-			stage === null
-				? null
-				: {
-						fullchain: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/fullchain.pem',
-						key: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/privkey.pem',
-					},
-		acme: true,
-		logDir: '@@LOG_DIR@@',
-		mediaRules: PAGE_APACHE_RULES,
-		bodyCaps: DEFAULT_BODY_CAPS,
-	});
+	return renderApacheSite(
+		{
+			paths,
+			answers,
+			stamp: MANUAL_STAMP,
+			cert:
+				stage === null
+					? null
+					: {
+							fullchain: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/fullchain.pem',
+							key: '/etc/letsencrypt/live/dedalo-@@INSTANCE@@/privkey.pem',
+						},
+			acme: true,
+			logDir: '@@LOG_DIR@@',
+			mediaRules: PAGE_APACHE_RULES,
+			bodyCaps: DEFAULT_BODY_CAPS,
+		},
+		PAGE_BACKEND,
+	).replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
 }
 
-/** The page form of an Apache render over the placeholders: the name guard carries `@@SERVER_NAME_RE@@` (leg 4 proves it). */
+/** The installer's Apache backend over the placeholders, for a real `name` (leg 4). */
+function renderApacheBackendFor(name: string): string {
+	const answers = placeholderAnswers({ server_name: name });
+	return renderApacheBackend(
+		{
+			paths: instancePaths(answers, '@@PIN@@', '@@GROUP@@'),
+			answers,
+			stamp: MANUAL_STAMP,
+			cert: null,
+			acme: true,
+			logDir: '@@LOG_DIR@@',
+			mediaRules: PAGE_APACHE_RULES,
+			bodyCaps: DEFAULT_BODY_CAPS,
+		},
+		PAGE_BACKEND,
+	).replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
+}
+
+/** The page form of an Apache render over the placeholders: the name guard carries `@@SERVER_NAME_RE@@` (leg 4 proves it), the backend port `@@BACKEND_PORT@@`. */
 function apachePageForm(text: string): string {
-	return text.replaceAll(
-		'RewriteCond %{HTTP_HOST} !^@@SERVER_NAME@@(',
-		'RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(',
-	);
+	return text
+		.replaceAll(
+			'RewriteCond %{HTTP_HOST} !^@@SERVER_NAME@@(',
+			'RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(',
+		)
+		.replaceAll(`127.0.0.1:${PAGE_PORT}`, '127.0.0.1:@@BACKEND_PORT@@');
 }
 
 /** The page's own `render` shell function, as printed. */
@@ -357,6 +424,10 @@ function pageRender(manual: string, text: string, name: string): string {
 		PGSVC: '@@PG_SERVICE@@',
 		WEBLOG: '@@LOG_DIR@@',
 		SELINUX_MODULE: '@@SELINUX_MODULE@@',
+		BPORT: '@@BACKEND_PORT@@',
+		HTTPD: '@@HTTPD@@',
+		MODDIR: '@@MODULE_DIR@@',
+		RULES: '@@RULES_DIR@@',
 		NAME: name,
 	};
 	const script = `${pageRenderFunction(manual) ?? 'render() { exit 3; }'}\nrender`;
@@ -387,6 +458,12 @@ function tableLines(): Map<string, string> {
 			lines.set(`${row.id} SELinux tools`, `  ${row.packages.selinuxTools.join(' ')} \\`);
 		if (row.packages.optional.length > 0)
 			lines.set(`${row.id} optional`, `dnf install -y ${row.packages.optional.join(' ')}`);
+		const backend = row.web.apache.backend;
+		if (backend !== undefined)
+			lines.set(
+				`${row.id} Apache backend`,
+				`HTTPD=${backend.httpd} MODDIR=${backend.moduleDir} RULES=${row.web.apache.rulesDir.replace('<i>', '$I')}`,
+			);
 		for (const web of Object.values(row.web)) {
 			lines.set(`${row.id} ${web.service} site`, `SITE=${web.sitePath.replace('<i>', '$I')}`);
 			lines.set(`${row.id} ${web.service} user`, `WEBUSER=${web.user}`);
@@ -404,6 +481,7 @@ const REGISTRY_SAMPLE: InstanceEntry = {
 	selinux_module: false,
 	nginx_map_owner: false,
 	catch_all: false,
+	web_backend_port: null,
 	media: '',
 	user: '',
 	group: '',
@@ -488,7 +566,8 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 		// for every mode, and a page that told the operator to hand-edit one would be wrong.
 		for (const sites of [
 			sitesForModes(renderNginxSite, productionMediaRules('@@INSTANCE@@')),
-			sitesForModes(renderApacheSite, PAGE_APACHE_RULES),
+			sitesForModes((input) => renderApacheSite(input, PAGE_BACKEND), PAGE_APACHE_RULES),
+			sitesForModes((input) => renderApacheBackend(input, PAGE_BACKEND), PAGE_APACHE_RULES),
 		]) {
 			expect(new Set(sites).size).toBe(1);
 		}
@@ -499,13 +578,17 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 		const name = 'dedalo.example.org';
 		const blocks = renderedBlocks();
 		expect(pageRenderFunction(MANUAL)).not.toBeNull();
-		for (const stage of ['Apache stage 1', 'Apache full site']) {
+		for (const stage of ['Apache stage 1', 'Apache full site', 'Apache backend']) {
 			const page = blocks.get(stage) ?? '';
 			// the page prints this block (leg 2) and it carries the guard placeholder
 			expect(MANUAL.includes(page), stage).toBe(true);
-			expect(page).toContain('@@SERVER_NAME_RE@@');
-			const site = renderApacheSiteFor(stage === 'Apache stage 1' ? null : 'cert', name);
-			expect(site).toContain('dedalo\\.example\\.org');
+			// the sites carry the name guard; the backend (loopback, behind the guard) none
+			if (stage !== 'Apache backend') expect(page).toContain('@@SERVER_NAME_RE@@');
+			const site =
+				stage === 'Apache backend'
+					? renderApacheBackendFor(name)
+					: renderApacheSiteFor(stage === 'Apache stage 1' ? null : 'cert', name);
+			if (stage !== 'Apache backend') expect(site).toContain('dedalo\\.example\\.org');
 			expect(pageRender(MANUAL, `${page}\n`, name), stage).toBe(site);
 		}
 		// red on the drift this leg exists for: a guard substituted with the PLAIN name
@@ -559,7 +642,8 @@ describe('manual_install.md: every file it prints is the installer render (2)', 
 		expect(copy).not.toBe('');
 		const drifted = MANUAL.replaceAll(`Include ${copy}`, 'AllowOverride All');
 		expect(drifted).not.toBe(MANUAL);
-		expect(missingBlocks(drifted, blocks)).toEqual(['Apache full site']);
+		// owner ruling E4: the instance's own backend carries the media gate
+		expect(missingBlocks(drifted, blocks)).toEqual(['Apache backend']);
 	});
 });
 
@@ -677,6 +761,8 @@ describe('manual_install.md: the host record is rendered from what the page did 
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_manual_map_'));
 		try {
 			const record = recordAfterMapBlock(MANUAL, dir);
+			// BPORT unset (nginx): the page's render writes null (E4)
+			expect(record.web_backend_port).toBeNull();
 			expect(readFileSync(join(dir, 'dedalo-00-media-map.conf'), 'utf8')).toContain(
 				'include /etc/nginx/dedalo/prado/media_protection_map.conf;',
 			);

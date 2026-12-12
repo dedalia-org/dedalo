@@ -57,6 +57,7 @@ import { pendingStackFacts, type StackFacts } from '../../src/core/install/host/
 import { IMAGE_BUILDER } from '../../src/core/install/host/stack/image.ts';
 import { stackPlanFacts } from '../../src/core/install/host/stack/preflight.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
+import { BACKEND_PORT_FIRST } from '../../src/core/install/host/web/apache_backend.ts';
 import { buildInstallPlan, type InstallPlan } from '../../src/core/install/install_plan.ts';
 import { INSTALL_LANG_CODES } from '../../src/core/install/lang_catalog.ts';
 import type { OntologyCatalog } from '../../src/core/install/ontology_choice.ts';
@@ -411,6 +412,8 @@ export function hostFiles(
 		],
 		['/etc/group', 'root:x:0:\npostgres:x:120:\n'],
 		['/proc/cpuinfo', 'processor : 0\nflags : fpu sse sse2 avx avx2\n'],
+		// the kernel's default: ports below 1024 are root's (the Apache backend's port — E4)
+		['/proc/sys/net/ipv4/ip_unprivileged_port_start', '1024\n'],
 		['/run/systemd/system/', ''],
 		[`/var/lib/dedalo-install/bun/${BUN_PIN}/${SCRATCH_ASSET}`, FAKE_BUN_ZIP],
 	]);
@@ -550,6 +553,26 @@ function accountAnswers(identity: ScratchIdentity): RecordedResponse[] {
 			stdout: `${[group, ...extra.map((g) => g.name)].join(' ')}\n`,
 		},
 		{ match: `/usr/bin/id -G ${user}`, stdout: `${[gid, ...extra.map((g) => g.gid)].join(' ')}\n` },
+	];
+}
+
+/**
+ * The instance's own Apache backend (owner ruling E4): its account dw_<i>
+ * exists between the installer's useradd and userdel, its only group the
+ * instance's. nginx variants never name it.
+ */
+function backendAnswers(variant: HostVariant, identity: ScratchIdentity): RecordedResponse[] {
+	if (variant.web !== 'apache') return [];
+	const user = `dw_${INSTANCE}`;
+	return [
+		{
+			match: `/usr/bin/getent passwd ${user}`,
+			after: `/usr/sbin/useradd --system --gid ${identity.group} --no-user-group --home-dir /nonexistent`,
+			until: `/usr/sbin/userdel ${user}`,
+			stdout: `${user}:x:998:${identity.gid}::/nonexistent:/usr/sbin/nologin\n`,
+		},
+		{ match: `/usr/bin/getent passwd ${user}`, exit: 2 },
+		{ match: `/usr/bin/id -Gn ${user}`, stdout: `${identity.group}\n` },
 	];
 }
 
@@ -848,6 +871,7 @@ export function hostResponses(
 		{ match: '/usr/bin/systemctl is-active firewalld', exit: 3 },
 		{ match: '/usr/bin/pgrep', exit: 1 },
 		...accountAnswers(identity),
+		...backendAnswers(variant, identity),
 		...installedAfter(variant),
 		...webAnswers(variant, identity),
 		...selinuxAnswers(variant, identity),
@@ -1013,7 +1037,12 @@ export function productionPlanCtx(
 	const facts: HostFacts = {
 		...pending,
 		os: variant.os,
-		web: { ...pending.web, kind: variant.web },
+		// An Apache host's own backend port (owner ruling E4): the first of the range on an empty host.
+		web: {
+			...pending.web,
+			kind: variant.web,
+			...(variant.web === 'apache' ? { backendPort: BACKEND_PORT_FIRST } : {}),
+		},
 	};
 	return {
 		plan: planFile,
@@ -1291,7 +1320,8 @@ export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/sbin\/(nginx -[vTt]|apachectl configtest|apache2ctl -[vSM]|httpd -[vSM])$/,
 	/^\/usr\/bin\/curl -s(S)? -o \/dev\/null -w %\{http_code\} /,
 	/^\/usr\/bin\/test -[sez] /,
-	/^\/usr\/sbin\/semanage fcontext -l -C$/,
+	/^\/usr\/sbin\/semanage (fcontext|port) -l -C$/,
+	/^\/usr\/sbin\/(apache2|httpd) -t -f \S+$/,
 	/^\/usr\/sbin\/(semodule -l|getenforce)$/,
 	/^\/usr\/bin\/stat -c %C /,
 	/^\/usr\/bin\/ps -o label= -p \d+$/,

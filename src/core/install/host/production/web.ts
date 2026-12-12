@@ -10,9 +10,13 @@
  *    engine's generated media rule files exist (L103) — and, on nginx, the ONE
  *    host-wide media-map include (web/nginx.ts mapInclude, critique B6).
  *
- * Both: the web server's user joins the instance group (it connects to the
+ * nginx: the web server's user joins the instance group (it connects to the
  * socket and reads media and client through it — `usermod -aG`, recorded, the
- * only change to an account the installer did not create); Apache's modules
+ * only change to an account the installer did not create). APACHE (owner ruling
+ * E4): the host's account joins NO instance group — host_web_site starts the
+ * instance's OWN backend httpd (dedalo-web@<i>, account dw_<i>, 127.0.0.1 —
+ * production/web_backend.ts) after the rule copies it includes and before the
+ * site that proxies to it. Both: Apache's modules
  * CHECKED and the exact enabling command TOLD (never enabled: owner — the run
  * stops, the operator enables them, `--resume` continues); the configuration
  * TESTED before the reload; a reload applies every pending change of the web
@@ -69,6 +73,7 @@ import {
 	missingApacheModules,
 	renderApacheSite,
 } from '../web/apache.ts';
+import { backendUnit, backendUser } from '../web/apache_backend.ts';
 import {
 	type AddressClaim,
 	CATCH_ALL_STAMP,
@@ -114,6 +119,21 @@ import {
 	webFlavor,
 } from './common.ts';
 import { identityOf } from './identity.ts';
+import {
+	assertBackendAccount,
+	backendChecks,
+	backendOf,
+	backendRemovalCommands,
+	backendSelinuxCommands,
+	backendStartCommands,
+	backendStopCommands,
+	backendUserCommand,
+	backendWrites,
+	claimBackendPort,
+	hasBackend,
+	selinuxListings,
+	writeBackendSecret,
+} from './web_backend.ts';
 
 /** The certificate the full site names. */
 export function certificatePaths(ctx: HostPlanCtx): { fullchain: string; key: string } {
@@ -125,9 +145,9 @@ export function certificatePaths(ctx: HostPlanCtx): { fullchain: string; key: st
 	return { fullchain: `${live}/fullchain.pem`, key: `${live}/privkey.pem` };
 }
 
-/** The site's text for a stage (null cert = stage 1). */
-export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
-	const input: SiteInput = {
+/** The site's input for a stage (null cert = stage 1) — the site's and the backend's render. */
+export function siteInputOf(ctx: HostPlanCtx, cert: SiteInput['cert']): SiteInput {
+	return {
 		paths: ctx.paths,
 		answers: ctx.answers,
 		stamp: stampOf(ctx),
@@ -142,7 +162,14 @@ export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
 		// The instance's own private/.env (a state frozen before the fact: the defaults).
 		bodyCaps: planBodyCaps(ctx.facts),
 	};
-	return ctx.facts.web.kind === 'nginx' ? renderNginxSite(input) : renderApacheSite(input);
+}
+
+/** The site's text for a stage (null cert = stage 1). */
+export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
+	const input = siteInputOf(ctx, cert);
+	return ctx.facts.web.kind === 'nginx'
+		? renderNginxSite(input)
+		: renderApacheSite(input, backendOf(ctx));
 }
 
 /**
@@ -153,10 +180,19 @@ export function siteText(ctx: HostPlanCtx, cert: SiteInput['cert']): string {
 export function sharedGroupLine(ctx: HostPlanCtx): string | null {
 	const owner = identityOf(ctx).group.primaryOf;
 	if (owner === null) return null;
-	return `${webFlavor(ctx).user} joins ${ctx.paths.group}, the primary group of ${owner}: it can then read whatever that group can read (a group of its own is recommended: --service-group)`;
+	// Apache: the host's account joins no group — the instance's backend account does (E4)
+	const user = hasBackend(ctx) ? backendUser(ctx.paths.instance) : webFlavor(ctx).user;
+	return `${user} joins ${ctx.paths.group}, the primary group of ${owner}: it can then read whatever that group can read (a group of its own is recommended: --service-group)`;
 }
 
-/** The web user joins the service group (unless it already is a member — run-time). */
+/**
+ * The web user joins the service group (unless it already is a member — run-time).
+ * nginx only: Apache's host account reads no instance file (owner ruling E4).
+ */
+function groupCommands(ctx: HostPlanCtx): ExecCommand[] {
+	return ctx.facts.web.kind === 'nginx' ? [groupCommand(ctx)] : [];
+}
+
 function groupCommand(ctx: HostPlanCtx): ExecCommand {
 	const user = webFlavor(ctx).user;
 	const shared = sharedGroupLine(ctx);
@@ -211,7 +247,7 @@ function siteWrite(ctx: HostPlanCtx, content: string, label: string): HostComman
 /** Stage 1's commands. */
 export function httpCommands(ctx: HostPlanCtx): HostCommand[] {
 	return [
-		groupCommand(ctx),
+		...groupCommands(ctx),
 		...apacheRootCommands(ctx),
 		siteWrite(ctx, siteText(ctx, null), 'the site file, stage 1 (HTTP challenge + redirect)'),
 		...enableCommands(ctx),
@@ -329,11 +365,27 @@ function ruleCopyArgv(ctx: HostPlanCtx): string[] {
  * RUNS it (RCX-087) — on both web servers, whatever the mode (RCY-058).
  */
 export function ruleRefreshArgv(ctx: HostPlanCtx): string[] {
-	const binary = binaryOf(ctx.row, ctx.facts.web.kind === 'nginx' ? 'nginx' : 'apachectl');
 	// --require-source: a refresh of a LIVE instance never renders OFF for an absent
 	// generated file (a booted engine writes one in every mode) — it refuses, the
 	// previous copies stay (review C7a round 2 #1: absent ⇒ no gate was fail-open).
-	return [...ruleCopyArgv(ctx), '--require-source', '--reload', binary, webFlavor(ctx).service];
+	return [...ruleCopyArgv(ctx), '--require-source', ...ruleReloadArgs(ctx)];
+}
+
+/**
+ * Who serves the copies, tested and reloaded: nginx itself; on Apache the
+ * instance's OWN backend (owner ruling E4) — its httpd on its configuration,
+ * its unit — never the host's Apache, which includes no instance file.
+ */
+function ruleReloadArgs(ctx: HostPlanCtx): string[] {
+	if (!hasBackend(ctx)) return ['--reload', binaryOf(ctx.row, 'nginx'), webFlavor(ctx).service];
+	const backend = webFlavor(ctx).backend as { httpd: string };
+	return [
+		'--reload',
+		backend.httpd,
+		backendUnit(ctx.paths.instance),
+		'--config',
+		backendOf(ctx).files.conf,
+	];
 }
 
 /** The operator's refresh after the engine regenerated its rules (told on Done). */
@@ -500,9 +552,29 @@ export function siteCommands(
 	return [...siteCopyPhase(ctx), ...siteWritePhase(ctx, mapOwner, others)];
 }
 
-/** Stage 2, first phase: the group, Apache's empty root, the rule copies. */
-function siteCopyPhase(ctx: HostPlanCtx): HostCommand[] {
-	return [groupCommand(ctx), ...apacheRootCommands(ctx), ...ruleCopyCommands(ctx)];
+/**
+ * Stage 2, first phase: nginx's group; Apache's empty root; the rule copies;
+ * Apache's own backend (its account, SELinux labels, configuration, unit —
+ * started on the copies it includes, before the site proxies to it). `listings`:
+ * the host's local SELinux rules (run time; the Review lists every label).
+ */
+function siteCopyPhase(
+	ctx: HostPlanCtx,
+	listings: { ports: string; fcontexts: string } = { ports: '', fcontexts: '' },
+): HostCommand[] {
+	return [
+		...groupCommands(ctx),
+		...apacheRootCommands(ctx),
+		...ruleCopyCommands(ctx),
+		...(hasBackend(ctx)
+			? [
+					backendUserCommand(ctx),
+					...backendSelinuxCommands(ctx, listings.ports, listings.fcontexts),
+					...backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx))),
+					...backendStartCommands(ctx),
+				]
+			: []),
+	];
 }
 
 /** Stage 2, second phase: the map include, the site, the catch-all, test, reload. */
@@ -579,7 +651,7 @@ async function inGroup(ctx: HostCtx): Promise<boolean> {
 
 /** Drop the group command when the membership is already there (it was ours or not — recorded). */
 async function withoutDoneGroup(ctx: HostCtx, commands: HostCommand[]): Promise<HostCommand[]> {
-	if (!(await inGroup(ctx))) return commands;
+	if (groupCommands(ctx).length === 0 || !(await inGroup(ctx))) return commands;
 	return commands.slice(1);
 }
 
@@ -658,6 +730,9 @@ async function siteVerdict(
 				!copies || ruleCopyFiles(ctx).every((path) => ctx.fs.exists(path)),
 				`the root-owned media-rule copies are missing in ${ruleCopyDir(ctx)}`,
 			],
+			...(copies && hasBackend(ctx)
+				? await backendChecks(ctx, siteInputOf(ctx, certificatePaths(ctx)))
+				: []),
 			[await probeOk(ctx, configTest(ctx)), 'the web server configuration test fails'],
 		],
 		`${sitePath(ctx)} in place, configuration valid`,
@@ -671,7 +746,7 @@ async function siteVerdict(
  * the group membership when the web user is not a member yet.
  */
 function recordWeb(ctx: HostCtx, member: boolean, stage: 'http' | 'site'): void {
-	ctx.created.web_group_member ||= !member;
+	ctx.created.web_group_member ||= groupCommands(ctx).length > 0 && !member;
 	remember(ctx.created.site_files, sitePath(ctx));
 	if (ctx.facts.web.kind === 'apache') rememberNewDir(ctx, APACHE_EMPTY_ROOT);
 	if (stage === 'site') recordRuleCopies(ctx);
@@ -724,19 +799,43 @@ async function restoreSnapshot(ctx: HostCtx, snapshot: readonly Snapshot[]): Pro
 		if (before === null) ctx.fs.remove(path);
 		else ctx.fs.write(path, before, 0o644, 'root', 'root');
 	}
-	const catchAll = snapshot.find((item) => item.path === catchAllPath(webFlavor(ctx)));
-	if (catchAll?.before === null) await executeCommands(catchAllSiteToggle(ctx, 'a2dissite'), ctx);
-	const site = snapshot.find((item) => item.path === sitePath(ctx));
-	if (site?.before === null && enableCommands(ctx).length > 0) {
-		await executeCommands(
-			[
-				exec(ctx, 'a2dissite', [`dedalo-${ctx.paths.instance}`], 'disable this site', {
-					okExit: [0, 1],
-				}),
-			],
-			ctx,
-		);
-	}
+	await executeCommands(
+		[
+			...catchAllUndo(ctx, snapshot),
+			...backendUndo(ctx, snapshot),
+			...siteEnableUndo(ctx, snapshot),
+		],
+		ctx,
+	);
+}
+
+/** Was `path` written FIRST by this run (absent before it)? */
+function firstWritten(snapshot: readonly Snapshot[], path: string): boolean {
+	return snapshot.some((item) => item.path === path && item.before === null);
+}
+
+/** A catch-all this run wrote first: disabled again (Debian's a2ensite). */
+function catchAllUndo(ctx: HostCtx, snapshot: readonly Snapshot[]): HostCommand[] {
+	return firstWritten(snapshot, catchAllPath(webFlavor(ctx)))
+		? catchAllSiteToggle(ctx, 'a2dissite')
+		: [];
+}
+
+/** A backend whose configuration this run wrote first (none before): stopped again. */
+function backendUndo(ctx: HostCtx, snapshot: readonly Snapshot[]): HostCommand[] {
+	return hasBackend(ctx) && firstWritten(snapshot, backendOf(ctx).files.conf)
+		? backendStopCommands(ctx)
+		: [];
+}
+
+/** A site this run wrote first and enabled (a2ensite): disabled again. */
+function siteEnableUndo(ctx: HostCtx, snapshot: readonly Snapshot[]): HostCommand[] {
+	if (!firstWritten(snapshot, sitePath(ctx)) || enableCommands(ctx).length === 0) return [];
+	return [
+		exec(ctx, 'a2dissite', [`dedalo-${ctx.paths.instance}`], 'disable this site', {
+			okExit: [0, 1],
+		}),
+	];
 }
 
 /**
@@ -951,6 +1050,9 @@ async function undoSite(ctx: HostCtx): Promise<string> {
 	});
 	await executeCommands(groupRemoval(ctx), ctx);
 	ctx.created.web_group_member = false;
+	await executeCommands(backendRemovalCommands(ctx), ctx);
+	ctx.created.web_backend_user = false;
+	ctx.created.web_backend_port_label = false;
 	removeRuleDirs(ctx);
 	if (files.length === 0 && catchAll.length === 0) return 'no site file left to remove';
 	return `${files.join(', ')} removed, ${webFlavor(ctx).service} reloaded`;
@@ -983,6 +1085,25 @@ function mapHandover(ctx: HostCtx): HostCommand[] {
 	];
 }
 
+/**
+ * Apache: what the backend work is about to create — BEFORE it runs, so a
+ * failed step still leaves --abort a complete list: the account (judged first:
+ * an existing dw_<i> that is not this instance's refuses), the SELinux port
+ * label and runtime-dir rule. Answers the host's local SELinux listings.
+ */
+async function recordBackend(ctx: HostCtx): Promise<{ ports: string; fcontexts: string }> {
+	const none = { ports: '', fcontexts: '' };
+	if (!hasBackend(ctx)) return none;
+	const exists = await assertBackendAccount(ctx);
+	ctx.created.web_backend_user ||= !exists;
+	const listings = await selinuxListings(ctx);
+	for (const command of backendSelinuxCommands(ctx, listings.ports, listings.fcontexts)) {
+		if (command.argv[1] === 'port') ctx.created.web_backend_port_label = true;
+		else remember(ctx.created.selinux_fcontexts, command.argv.at(-1) as string);
+	}
+	return listings;
+}
+
 export const host_web_http: HostStepDefinition = {
 	id: 'host_web_http',
 	privilege: 'root',
@@ -999,7 +1120,7 @@ export const host_web_http: HostStepDefinition = {
 	},
 	run: async (ctx) => {
 		await assertApacheModules(ctx);
-		const member = await inGroup(ctx);
+		const member = groupCommands(ctx).length === 0 || (await inGroup(ctx));
 		recordWeb(ctx, member, 'http');
 		ctx.save();
 		await applySite(ctx, [await withoutDoneGroup(ctx, httpCommands(ctx))]);
@@ -1022,11 +1143,13 @@ export const host_web_site: HostStepDefinition = {
 		siteVerdict(ctx, siteText(ctx, certificatePaths(ctx)), true, catchAllClaimCheck(ctx)),
 	run: async (ctx) => {
 		await assertApacheModules(ctx);
-		const member = await inGroup(ctx);
+		const member = groupCommands(ctx).length === 0 || (await inGroup(ctx));
 		recordWeb(ctx, member, 'site');
+		const listings = await recordBackend(ctx);
 		ctx.save();
 		await withHostWebLock(ctx, async () => {
 			const others = liveClaimCheck(ctx);
+			if (hasBackend(ctx)) claimBackendPort(ctx, ctx.fs);
 			const owner = mapOwnerNeeded(ctx);
 			// Review C7a R3 #12: a failure gives back only an ownership THIS run took — a
 			// resumed run of an instance that already owned the map (its include restored
@@ -1037,9 +1160,13 @@ export const host_web_site: HostStepDefinition = {
 			if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: true });
 			ctx.save();
 			try {
+				if (hasBackend(ctx)) writeBackendSecret(ctx, ctx.fs);
 				await applySite(
 					ctx,
-					[await withoutDoneGroup(ctx, siteCopyPhase(ctx)), siteWritePhase(ctx, owner, others)],
+					[
+						await withoutDoneGroup(ctx, siteCopyPhase(ctx, listings)),
+						siteWritePhase(ctx, owner, others),
+					],
 					() => assertSameMap(ctx),
 				);
 			} catch (error) {

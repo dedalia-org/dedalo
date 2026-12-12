@@ -89,8 +89,15 @@ export interface HostCreated {
 	dropins: string[];
 	/** Units this install enabled. */
 	enabled: string[];
-	/** The web server's user was added to the instance group by this install. */
+	/** The web server's user was added to the instance group by this install (nginx; an Apache install before E4). */
 	web_group_member: boolean;
+	/**
+	 * Apache (owner ruling E4): the backend account dw_<i> THIS install created
+	 * (removed by --abort), and the SELinux port label it added. Absent on a
+	 * record written before E4: none.
+	 */
+	web_backend_user?: boolean;
+	web_backend_port_label?: boolean;
 	/** Web server files this install wrote (the site file, the challenge root). */
 	site_files: string[];
 	/** The Let's Encrypt certificate name this install issued, or null. */

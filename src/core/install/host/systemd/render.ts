@@ -61,6 +61,9 @@ export const UNIT_TEMPLATES = [
 	'dedalo-backup-site-builder-alert@.service',
 	'dedalo-tls-renew@.service',
 	'dedalo-tls-renew@.timer',
+	// An Apache instance's own web backend (owner ruling E4 — web/apache_backend.ts):
+	// written on every host (fail-closed without its drop-in), enabled on Apache only.
+	'dedalo-web@.service',
 ] as const;
 
 /** The root-run site-builder store's verdict and destination (root-owned, outside the instance's home). */

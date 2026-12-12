@@ -30,6 +30,13 @@ export interface InstanceEntry {
 	 */
 	addresses?: string[];
 	certificate?: { fullchain: string; key: string };
+	/**
+	 * Apache: the 127.0.0.1 port of this instance's own backend httpd (owner ruling
+	 * E4 — web/apache_backend.ts), recorded BEFORE its configuration is written,
+	 * so no other install allocates it. Absent or null: none (nginx — a by-hand
+	 * record writes null —, or not converted yet).
+	 */
+	web_backend_port?: number | null;
 	/** This instance's MEDIA_PATH (where its generated map lives). */
 	media: string;
 	/** The service user, group, install folder and backup dir (host_identity — one per instance). */
@@ -105,6 +112,13 @@ export function otherEntries(fs: HostFs, paths: InstancePaths): InstanceEntry[] 
 		.filter((name) => name.endsWith('.json') && name !== `${paths.instance}.json`)
 		.map((name) => readEntry(fs, `${paths.registryDir}/${name}`))
 		.filter((entry): entry is InstanceEntry => entry !== null);
+}
+
+/** The backend ports the OTHER instances hold (web/apache_backend.ts allocateBackendPort). */
+export function otherBackendPorts(fs: HostFs, paths: InstancePaths): number[] {
+	return otherEntries(fs, paths).flatMap((entry) =>
+		typeof entry.web_backend_port === 'number' ? [entry.web_backend_port] : [],
+	);
 }
 
 /** Every OTHER instance's claimed addresses (web/catch_all.ts renders them all). */

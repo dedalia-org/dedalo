@@ -102,10 +102,15 @@ import { dropinWrites, siblingTreeVerdict } from '../../src/core/install/host/pr
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
 import {
 	certificatePaths,
+	siteInputOf,
 	siteText,
 	WEB_LOCK_DIR,
 	WEB_LOCK_WAIT_MS,
 } from '../../src/core/install/host/production/web.ts';
+import {
+	backendWrites,
+	claimBackendPort,
+} from '../../src/core/install/host/production/web_backend.ts';
 import {
 	EXISTS_NOT_CREATED,
 	REVIEW_TODO_STEP,
@@ -133,6 +138,7 @@ import {
 	type ShippedDigests,
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
 import { chainTrustVerdict } from '../../src/core/install/host/tls_trust.ts';
+import { BACKEND_PORT_FIRST } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { mapInclude, NGINX_MAP_INCLUDE } from '../../src/core/install/host/web/nginx.ts';
 import {
@@ -1248,20 +1254,41 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		expect(includes).toEqual([RULE_COPY]);
 		expect(includes.filter((path) => path.startsWith(ctx.paths.media))).toEqual([]);
 		const apache = productionPlanCtx(DEBIAN_APACHE_LE);
+		const rules = `/etc/apache2/dedalo/${apache.paths.instance}`;
+		// Owner ruling E4: the host vhost serves NOTHING from disk — no Directory, no Alias, its
+		// one Include root's proxy-secret file; the instance's own backend reads the files.
 		const vhost = siteText(apache, certificatePaths(apache));
+		// (the :80 vhost's one Alias is root's ACME webroot, never the instance's)
+		// floored (second review #7): a moved marker must not slice to one character
+		const at = vhost.indexOf(`<VirtualHost *:${apache.answers.https_port}>`);
+		expect(at).toBeGreaterThan(-1);
+		const https = vhost.slice(at);
+		expect(https).toContain(
+			`ProxyPass / http://127.0.0.1:${apache.facts.web.backendPort ?? BACKEND_PORT_FIRST}/`,
+		);
+		expect(https).not.toMatch(/^\s*(<Directory|Alias|AllowOverride)\b/m);
+		for (const path of [apache.paths.instanceDir, apache.paths.media]) {
+			expect(vhost).not.toContain(path);
+		}
+		expect([...vhost.matchAll(/^\s*Include\s+(\S+)$/gm)].map((m) => m[1])).toEqual([
+			`${rules}/frontend_secret.conf`,
+		]);
+		const backend = backendWrites(apache, siteInputOf(apache, certificatePaths(apache)))[0]
+			?.content as string;
 		// RCX-245: no .htaccess is ever read (every AllowOverride is None), and the media
 		// gate is an Include of root's copy — never a file under MEDIA_PATH.
-		const overrides = [...vhost.matchAll(/^\s*AllowOverride\s+(.+)$/gm)].map((m) => m[1]);
+		const overrides = [...backend.matchAll(/^\s*AllowOverride\s+(.+)$/gm)].map((m) => m[1]);
 		expect(overrides.length).toBeGreaterThan(0);
 		expect(new Set(overrides)).toEqual(new Set(['None']));
-		const apacheIncludes = [...vhost.matchAll(/^\s*Include\s+(\S+)$/gm)].map((m) => m[1]);
+		const apacheIncludes = [...backend.matchAll(/^\s*Include\s+(\S+)$/gm)].map((m) => m[1]);
 		expect(apacheIncludes).toEqual([
-			`/etc/apache2/dedalo/${apache.paths.instance}/media_protection.conf`,
+			`${rules}/backend_secret.conf`,
+			`${rules}/media_protection.conf`,
 		]);
 		const media =
-			new RegExp(`<Directory ${apache.paths.media}>([\\s\\S]*?)</Directory>`).exec(vhost)?.[1] ??
+			new RegExp(`<Directory ${apache.paths.media}>([\\s\\S]*?)</Directory>`).exec(backend)?.[1] ??
 			'';
-		expect(media).toContain(`Include ${apacheIncludes[0]}`);
+		expect(media).toContain(`Include ${rules}/media_protection.conf`);
 	});
 });
 
@@ -3355,7 +3382,11 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 	 * A fresh run whose clock ticks 1 s per read while host_web_site runs and another
 	 * process holds the web lock (the waiting loop reads it); the real clock otherwise.
 	 */
-	async function clockedRun(host: ScratchHost, onTick: (ticks: number) => void = () => {}) {
+	async function clockedRun(
+		host: ScratchHost,
+		onTick: (ticks: number) => void = () => {},
+		variant: HostVariant = UBUNTU_NGINX_LE,
+	) {
 		const transcript = { lines: [] as string[], told: [] as string[] };
 		const t0 = Date.now();
 		let ticks = 0;
@@ -3366,10 +3397,30 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 			onTick(ticks);
 			return t0 + ticks * 1000;
 		};
-		const { planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const { planFile } = productionPlan(variant);
 		const { outcome } = await runHost(host, freshRequest(planFile), { now, transcript });
 		return { outcome, transcript, ticks: () => ticks };
 	}
+
+	test('owner ruling E4 (review E4 #7): Apache — the backend port is claimed UNDER the web lock: a live holder refuses before any port reaches the registry', async () => {
+		const holder = Bun.spawn(['/bin/sleep', '60']);
+		try {
+			const host = scratchHost(DEBIAN_APACHE_LE, {
+				files: new Map([[LOCK, lockText(holder.pid)]]),
+			});
+			const run = await clockedRun(host, () => {}, DEBIAN_APACHE_LE);
+			expect(run.outcome.failedStep).toBe('host_web_site');
+			expect(run.outcome.message).toContain('another install holds the host-wide web lock');
+			const entry = registryEntryOf(host, INSTANCE) as { web_backend_port?: number } | null;
+			expect(entry).not.toBeNull();
+			expect(entry?.web_backend_port).toBeUndefined();
+			expect(existsSync(join(host.root, `/etc/apache2/dedalo/${INSTANCE}/backend.conf`))).toBe(
+				false,
+			);
+		} finally {
+			holder.kill();
+		}
+	});
 
 	test('RCY-209: a LIVE holder of the host-wide web lock — the step waits past the bound, then refuses with nothing of the site written', async () => {
 		const holder = Bun.spawn(['/bin/sleep', '60']);
@@ -3563,5 +3614,212 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 			),
 		).toBe(false);
 		expect(existsSync(join(host.root, NGINX_MAP_INCLUDE))).toBe(false);
+	});
+});
+
+// ── owner ruling E4: every Apache instance runs its own backend httpd ────────
+
+const BACKEND_USER = `dw_${INSTANCE}`;
+const BACKEND_RULES = `/etc/apache2/dedalo/${INSTANCE}`;
+const BACKEND_FILES = [
+	`${BACKEND_RULES}/backend.conf`,
+	`${BACKEND_RULES}/frontend_secret.conf`,
+	`${BACKEND_RULES}/backend_secret.conf`,
+	`/etc/systemd/system/dedalo-web@${INSTANCE}.service.d/10-dedalo-install.conf`,
+];
+
+describe('owner ruling E4: the Apache instance backend, through the installer', () => {
+	test('a fresh Apache install: the host account joins no group; dw_<i>, the port claimed, the secret 0600 root / 0640 group, the unit started', async () => {
+		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE);
+		expect(outcome.message).toBeNull();
+		const log = loggedCommands(host.root);
+		// the host's Apache account is never put into an instance group (nginx's usermod only)
+		expect(log.filter((line) => line.includes('/usr/sbin/usermod'))).toEqual([]);
+		expect(log).toContain(
+			`/usr/sbin/useradd --system --gid ded_${INSTANCE} --no-user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin ${BACKEND_USER}`,
+		);
+		const test = log.indexOf(`/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf`);
+		const start = log.indexOf(`/usr/bin/systemctl restart dedalo-web@${INSTANCE}.service`);
+		expect(test).toBeGreaterThan(-1);
+		expect(start).toBeGreaterThan(test);
+		const entry = registryEntryOf(host, INSTANCE) as { web_backend_port?: number } | null;
+		expect(entry?.web_backend_port).toBe(648);
+		const fs = hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json'));
+		const front = fs.stat(`${BACKEND_RULES}/frontend_secret.conf`);
+		const back = fs.stat(`${BACKEND_RULES}/backend_secret.conf`);
+		expect([front?.mode, front?.owner, front?.group]).toEqual([0o600, 'root', 'root']);
+		expect([back?.mode, back?.owner, back?.group]).toEqual([0o640, 'root', `ded_${INSTANCE}`]);
+		const secret = /"([0-9a-f]{64})"/.exec(
+			fs.readText(`${BACKEND_RULES}/frontend_secret.conf`) ?? '',
+		);
+		expect(secret).not.toBeNull();
+		expect(fs.readText(`${BACKEND_RULES}/backend_secret.conf`)).toContain(`!=${secret?.[1]}`);
+		// the secret is a file, never an argument any account could read in the process list
+		expect(log.filter((line) => line.includes(secret?.[1] as string))).toEqual([]);
+	});
+
+	test('an existing dw_<i> with another group is refused before any backend file is written', async () => {
+		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE, {
+			responses: [
+				{
+					match: `/usr/bin/getent passwd ${BACKEND_USER}`,
+					stdout: `${BACKEND_USER}:x:990:33::/nonexistent:/usr/sbin/nologin\n`,
+				},
+				{ match: `/usr/bin/id -Gn ${BACKEND_USER}`, stdout: `ded_${INSTANCE} www-data\n` },
+			],
+		});
+		expect(outcome.failedStep).toBe('host_web_site');
+		expect(outcome.message).toContain('as its ONLY group');
+		for (const path of BACKEND_FILES) expect(existsSync(join(host.root, path)), path).toBe(false);
+		const log = loggedCommands(host.root);
+		expect(log.filter((line) => /\/usr\/sbin\/(useradd|usermod|gpasswd).*dw_/.test(line))).toEqual(
+			[],
+		);
+	});
+
+	test('a failed backend configuration test: the site back to stage 1, the backend files gone, the unit stopped', async () => {
+		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE, {
+			responses: [
+				{
+					match: `/usr/sbin/apache2 -t -f ${BACKEND_RULES}/backend.conf`,
+					exit: 1,
+					stderr: 'AH00526: Syntax error',
+				},
+			],
+		});
+		expect(outcome.failedStep).toBe('host_web_site');
+		const ctx = frozenContext(host);
+		expect(readFileSync(join(host.root, sitePath(ctx)), 'utf8')).toBe(siteText(ctx, null));
+		// the configuration and the drop-in go; the secret pair (root's, never read by the
+		// host's stage-1 site) is kept for the resume to reuse — --abort removes it
+		for (const path of [BACKEND_FILES[0], BACKEND_FILES[3]] as string[])
+			expect(existsSync(join(host.root, path)), path).toBe(false);
+		expect(loggedCommands(host.root)).toContain(
+			`/usr/bin/systemctl disable --now dedalo-web@${INSTANCE}.service`,
+		);
+	});
+
+	test('--abort removes the backend: unit, files, the account it created, the registry port', async () => {
+		const { host, plan, outcome } = await freshOn(DEBIAN_APACHE_LE);
+		expect(outcome.message).toBeNull();
+		const abort = await runHost(host, laterRequest('abort', plan, DB));
+		expect(abort.outcome.result).toBe('aborted');
+		const log = loggedCommands(host.root);
+		expect(log).toContain(`/usr/bin/systemctl disable --now dedalo-web@${INSTANCE}.service`);
+		// the account this install created goes with the web steps (the served instance's
+		// own user and group are kept — the database may hold records)
+		expect(log).toContain(`/usr/sbin/userdel ${BACKEND_USER}`);
+		for (const path of BACKEND_FILES) expect(existsSync(join(host.root, path)), path).toBe(false);
+		const entry = registryEntryOf(host, INSTANCE) as { web_backend_port?: number } | null;
+		expect(entry?.web_backend_port).toBeUndefined();
+	});
+
+	test('review E4 #10: a dw_<i> that was ALREADY there (the right group) is used, never created — and --abort leaves it', async () => {
+		const { host, plan, outcome } = await freshOn(DEBIAN_APACHE_LE, {
+			responses: [
+				{
+					match: `/usr/bin/getent passwd ${BACKEND_USER}`,
+					stdout: `${BACKEND_USER}:x:990:990::/nonexistent:/usr/sbin/nologin\n`,
+				},
+				{ match: `/usr/bin/id -Gn ${BACKEND_USER}`, stdout: `ded_${INSTANCE}\n` },
+			],
+		});
+		expect(outcome.message).toBeNull();
+		expect(loggedCommands(host.root).filter((line) => line.includes('/useradd '))).toEqual([
+			expect.not.stringContaining(BACKEND_USER),
+		]);
+		const abort = await runHost(host, laterRequest('abort', plan, DB));
+		expect(abort.outcome.result).toBe('aborted');
+		const log = loggedCommands(host.root);
+		expect(log).toContain(`/usr/bin/systemctl disable --now dedalo-web@${INSTANCE}.service`);
+		expect(log.filter((line) => line.includes(`userdel ${BACKEND_USER}`))).toEqual([]);
+	});
+
+	test('the claim: another instance holding the port since the Review refuses, nothing claimed (the lock: the review C7a block)', () => {
+		const ctx = productionPlanCtx(DEBIAN_APACHE_LE);
+		const root = mkdtempSync(join(tmpdir(), 'dedalo_backend_port_'));
+		try {
+			const fs = hostFs(root, join(root, 'owners.json'));
+			const other = '/var/lib/dedalo-install/instances/other.json';
+			fs.write(
+				other,
+				`${JSON.stringify({ instance: 'other', web_backend_port: 648 })}\n`,
+				0o600,
+				'root',
+				'root',
+			);
+			expect(() => claimBackendPort(ctx, fs)).toThrow(/held by instance other/);
+			expect(fs.exists(`/var/lib/dedalo-install/instances/${INSTANCE}.json`)).toBe(false);
+			fs.remove(other);
+			claimBackendPort(ctx, fs);
+			const own = JSON.parse(
+				fs.readText(`/var/lib/dedalo-install/instances/${INSTANCE}.json`) ?? '{}',
+			);
+			expect(own.web_backend_port).toBe(648);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("review E4 #2: the port another instance's registry entry names is never allocated (the next free one is)", async () => {
+		const other = `${JSON.stringify({
+			instance: 'other',
+			bun_pin: BUN_PIN,
+			templates: true,
+			selinux_module: false,
+			nginx_map_owner: false,
+			catch_all: false,
+			web_backend_port: 648,
+			media: '/srv/dedalo/other/dedalo/media',
+			user: 'ded_other',
+			group: 'ded_other',
+			install_dir: '/home/ded_other',
+			backup_dir: '/home/ded_other/backups',
+		})}\n`;
+		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE, {
+			files: new Map([['/var/lib/dedalo-install/instances/other.json', other]]),
+		});
+		expect(outcome.message).toBeNull();
+		expect(frozenContext(host).facts.web.backendPort).toBe(649);
+		const entry = registryEntryOf(host, INSTANCE) as { web_backend_port?: number } | null;
+		expect(entry?.web_backend_port).toBe(649);
+	});
+
+	test('the System check refuses an Apache host with no free backend port (never found when the backend fails to start)', async () => {
+		const held = (from: number, to: number): string =>
+			Array.from({ length: to - from + 1 }, (_, i) => from + i)
+				.map((port) => `LISTEN 0 511 127.0.0.1:${port} 0.0.0.0:* users:(("x",pid=9,fd=3))\n`)
+				.join('');
+		const message = await preflightRefusal(DEBIAN_APACHE_LE, {
+			responses: [{ match: '/usr/bin/ss -ltnpH', stdout: held(648, 704) }],
+		});
+		expect(message).toContain('no port of 648–704 is free');
+		// control: one port left is taken, and frozen into the facts the run uses
+		const { host, outcome } = await freshOn(DEBIAN_APACHE_LE, {
+			responses: [{ match: '/usr/bin/ss -ltnpH', stdout: held(648, 703) }],
+		});
+		expect(outcome.message).toBeNull();
+		expect(frozenContext(host).facts.web.backendPort).toBe(704);
+	});
+
+	// Review E4 #1: the backend's port is a door only root can open — a kernel that lets
+	// any account bind it (a container's 0, an operator's lowered limit) is refused.
+	test('review E4 #1: the System check refuses a host whose kernel lets any account bind the backend port', async () => {
+		const LIMIT = '/proc/sys/net/ipv4/ip_unprivileged_port_start';
+		for (const [limit, why] of [
+			['0\n', 'net.ipv4.ip_unprivileged_port_start is 0'],
+			['648\n', 'net.ipv4.ip_unprivileged_port_start is 648'],
+			['', `${LIMIT} is unreadable`],
+		] as const) {
+			const message = await preflightRefusal(DEBIAN_APACHE_LE, {
+				files: new Map([[LIMIT, limit]]),
+			});
+			expect(message).toContain(`${why}: any local account could bind 127.0.0.1:648`);
+		}
+		// control: one above the port is enough; nginx never asks
+		const { outcome } = await freshOn(DEBIAN_APACHE_LE, { files: new Map([[LIMIT, '649\n']]) });
+		expect(outcome.message).toBeNull();
+		const nginx = await freshOn(UBUNTU_NGINX_LE, { files: new Map([[LIMIT, '0\n']]) });
+		expect(nginx.outcome.message).toBeNull();
 	});
 });

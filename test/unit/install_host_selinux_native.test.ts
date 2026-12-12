@@ -178,6 +178,14 @@ describe('SELinux contexts and the one policy rule (a, b)', () => {
 				`${asService()} /usr/sbin/restorecon -RF ${HOME_DIR}/backups`,
 				`/usr/sbin/semodule -X 400 -i ${MODULE}`,
 				`/usr/sbin/restorecon -F /opt/dedalo/bun/${BUN_PIN}/bun`,
+				// Owner ruling E4: Apache's own backend — its port httpd may bind (the module's
+				// type, loaded above) and its runtime dir; nginx has no backend.
+				...(variant.web === 'apache'
+					? [
+							'/usr/sbin/semanage port -a -t dedalo_web_port_t -p tcp 648',
+							`/usr/sbin/semanage fcontext -a -t httpd_var_run_t /run/dedalo-web-${INSTANCE}(/.*)?`,
+						]
+					: []),
 			]);
 			const fs = hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json'));
 			expect(fs.readText(MODULE)).toBe(OURS);

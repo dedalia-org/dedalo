@@ -40,9 +40,14 @@ import {
 	sameNameRecords,
 	withPrimaryGroups,
 } from './production/instances.ts';
-import { otherClaims } from './registry.ts';
+import { otherBackendPorts, otherClaims } from './registry.ts';
 import type { CommandRunner, RunResult } from './runner.ts';
 import type { StackFacts } from './stack/facts.ts';
+import {
+	allocateBackendPort,
+	parseUnprivilegedPortStart,
+	UNPRIVILEGED_PORT_START_PATH,
+} from './web/apache_backend.ts';
 import { bodyCapsFromEnvText, DEFAULT_BODY_CAPS, type EngineBodyCaps } from './web/body_limits.ts';
 import {
 	type AddressClaim,
@@ -100,6 +105,19 @@ export interface HostFacts {
 		 * frozen before claims existed reads as none.
 		 */
 		claims?: AddressClaim[];
+		/**
+		 * Apache: the 127.0.0.1 port this instance's own backend httpd listens on
+		 * (owner ruling E4 — web/apache_backend.ts allocateBackendPort: the lowest
+		 * of the range nothing listens on and no other instance holds). null: the
+		 * range is full (host_preflight refuses). Absent: nginx, or a state frozen
+		 * before E4 (--refresh-units allocates and records it).
+		 */
+		backendPort?: number | null;
+		/**
+		 * Apache: the kernel's net.ipv4.ip_unprivileged_port_start (null: unreadable) —
+		 * the backend's port must lie below it (web/apache_backend.ts privilegedPortProblem).
+		 */
+		unprivilegedPortStart?: number | null;
 	};
 	/**
 	 * This host's own IPv4 addresses (loopback excluded — /proc/net/fib_trie's
@@ -636,7 +654,21 @@ export async function gatherHostFacts(
 		...(await cpuFacts(runner, fs)),
 		euid,
 		systemd: fs.exists('/run/systemd/system'),
-		web: { ...(await webFacts(runner, fs, row, kind)), claims: otherClaims(fs, paths) },
+		web: {
+			...(await webFacts(runner, fs, row, kind)),
+			claims: otherClaims(fs, paths),
+			...(kind === 'apache'
+				? {
+						backendPort: allocateBackendPort(
+							listeningPorts(ss.stdout).map((item) => item.port),
+							otherBackendPorts(fs, paths),
+						),
+						unprivilegedPortStart: parseUnprivilegedPortStart(
+							fs.readText(UNPRIVILEGED_PORT_START_PATH),
+						),
+					}
+				: {}),
+		},
 		addresses: addressFacts(fs),
 		packages,
 		...(await pgFacts(runner, fs, row, answers, packages)),

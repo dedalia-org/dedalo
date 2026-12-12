@@ -55,6 +55,7 @@
 #   dedalo-media-rules.sh --source <MEDIA_PATH> --dest <root-owned dir>
 #       [--media-dir <DEDALO_MEDIA_DIR, default media>] [--apache] [--require-source]
 #       [--test <web server binary> | --reload <web server binary> <service>]
+#       [--config <the server's configuration file>]
 #
 #   nginx (default): <dest>/media_protection.conf + <dest>/media_protection_map.conf
 #   --apache:        <dest>/media_protection.conf (the .htaccess render, included
@@ -64,6 +65,9 @@
 # back and exits 1 (the installer's host_web_site — it reloads itself).
 # --reload: the same test, then `systemctl reload <service>` (the operator's
 # refresh; applies EVERY pending change of the web server's configuration).
+# --config: the test reads that file (`<binary> -t -f <file>`): an Apache
+# instance's OWN backend (dedalo-web@<i> — owner ruling E4), which is what
+# includes the Apache copy; its service is that unit, never the host's Apache.
 #
 # Exit: 0 copied (and tested/reloaded); 1 refused or failed — nothing
 # half-installed; 2 usage.
@@ -79,6 +83,7 @@ APACHE=0
 REQUIRE_SOURCE=0
 WEB_BIN=""
 SERVICE=""
+CONFIG=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--source) SOURCE="$2"; shift 2 ;;
@@ -88,6 +93,7 @@ while [ $# -gt 0 ]; do
 		--require-source) REQUIRE_SOURCE=1; shift ;;
 		--test) WEB_BIN="$2"; shift 2 ;;
 		--reload) WEB_BIN="$2"; SERVICE="$3"; shift 3 ;;
+		--config) CONFIG="$2"; shift 2 ;;
 		*) echo "dedalo-media-rules: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -108,6 +114,10 @@ esac
 case "$DEST" in
 	/*) ;;
 	*) refuse "--dest must be an absolute path" ;;
+esac
+case "$CONFIG" in
+	''|/*) ;;
+	*) refuse "--config must be an absolute path" ;;
 esac
 printf '%s\n' "$MEDIA_DIR" | grep -Eqx '[A-Za-z0-9_-]+' ||
 	refuse "--media-dir must be one segment of [A-Za-z0-9_-]"
@@ -1288,7 +1298,10 @@ echo "dedalo-media-rules: $DEST/{$(echo $COPIES | tr ' ' ',')} rendered from $SO
 
 [ -n "$WEB_BIN" ] || exit 0
 
-if ! "$WEB_BIN" -t >&2; then
+web_test() {
+	if [ -n "$CONFIG" ]; then "$WEB_BIN" -t -f "$CONFIG"; else "$WEB_BIN" -t; fi
+}
+if ! web_test >&2; then
 	restore_previous
 	echo "dedalo-media-rules: the web server configuration test FAILED — the previous copies are back; nothing reloaded" >&2
 	exit 1

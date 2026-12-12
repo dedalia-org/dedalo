@@ -1,7 +1,8 @@
 /**
  * RCX-085 — THE WEB SERVER NEVER FOLLOWS A LINK THE INSTANCE USER PLANTS TO A
  * FILE IT DOES NOT OWN. A real nginx and a real Apache serve the INSTALLER'S OWN
- * RENDER of an instance site (renderNginxSite / renderApacheSite — never a typed
+ * RENDER of an instance site (renderNginxSite / renderApacheSite + the
+ * instance's own backend renderApacheBackend, owner ruling E4 — never a typed
  * copy) over a scratch media tree and client-publish tree; the drill plants
  * links the way a compromised `ded_<i>` would and asks for them.
  *
@@ -46,6 +47,11 @@ import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.t
 import { renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
+import {
+	localBackend,
+	startLocalApacheBackend,
+	waitBackend,
+} from '../helpers/apache_backend_drill.ts';
 
 const LINUX = process.platform === 'linux';
 const NGINX =
@@ -255,7 +261,14 @@ describe.skipIf(apacheMissing && !LINUX)(
 			const root = join(DIR, 'apache');
 			mkdirSync(join(root, 'www'), { recursive: true });
 			const port = freePort();
-			writeFileSync(join(root, 'site.conf'), renderApacheSite(siteInput(root, port)));
+			const input = siteInput(root, port);
+			// The instance's own backend reads the files (owner ruling E4): ITS render is what
+			// follows or refuses a link — its `<Directory />` keeps FollowSymLinks on (the
+			// distribution default — the hostile case), the trees' own blocks must refuse.
+			const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
+			mkdirSync(backend.dir);
+			const backendServer = startLocalApacheBackend(input, backend);
+			writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
 			// The harness's main conf: Listen on the site's https port, a PERMISSIVE
 			// `<Directory />` (Apache's default Options keep FollowSymLinks on — the hostile case).
 			const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
@@ -271,11 +284,13 @@ describe.skipIf(apacheMissing && !LINUX)(
 				},
 			);
 			try {
+				await waitBackend(backend, backendServer);
 				await waitTls(port, server, join(root, 'httpd_error.log'));
 				await legs(port, foreignTarget());
 			} finally {
 				server.kill('SIGTERM');
-				await server.exited;
+				backendServer.kill('SIGTERM');
+				await Promise.all([server.exited, backendServer.exited]);
 			}
 		}, 30_000);
 	},

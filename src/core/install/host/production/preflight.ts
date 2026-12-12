@@ -57,6 +57,11 @@ import {
 	missingApacheModules,
 	REQUIRED_APACHE_MODULES,
 } from '../web/apache.ts';
+import {
+	BACKEND_PORT_FIRST,
+	BACKEND_PORT_LAST,
+	privilegedPortProblem,
+} from '../web/apache_backend.ts';
 import { httpNameClash, instanceHttpNames, serverNameClash } from '../web/clash.ts';
 import { siteNames } from '../web/site.ts';
 import { claimProblems } from './address_claims.ts';
@@ -182,6 +187,25 @@ export function webServerClash(ctx: HostPlanCtx, fs: Pick<HostFs, 'exists'>): st
 	];
 }
 
+/**
+ * Apache: the instance's own backend httpd needs a free 127.0.0.1 port (owner
+ * ruling E4 — web/apache_backend.ts) that no other account can bind (a kernel
+ * whose unprivileged limit is at or below it is refused — review E4 #1): none
+ * left in the range is refused here,
+ * never discovered when the backend fails to start.
+ */
+function backendPortProblems(ctx: HostPlanCtx): string[] {
+	const { kind, backendPort, unprivilegedPortStart } = ctx.facts.web;
+	if (kind !== 'apache' || backendPort === undefined) return [];
+	if (backendPort !== null) {
+		const squat = privilegedPortProblem(unprivilegedPortStart ?? null, backendPort);
+		return squat === null ? [] : [squat];
+	}
+	return [
+		`no port of ${BACKEND_PORT_FIRST}–${BACKEND_PORT_LAST} is free on this host for the instance's own web backend (127.0.0.1 — each Apache instance runs its own; something listens on each, or another instance holds it): free one, then run the installer again`,
+	];
+}
+
 /** The web side: the address served elsewhere on our ports, a port held by another program. */
 function addressProblems(ctx: HostPlanCtx): string[] {
 	const { facts, answers } = ctx;
@@ -200,6 +224,7 @@ function addressProblems(ctx: HostPlanCtx): string[] {
 	);
 	return [
 		...clashes,
+		...backendPortProblems(ctx),
 		...(named === null
 			? []
 			: [

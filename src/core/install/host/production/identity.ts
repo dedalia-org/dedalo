@@ -53,7 +53,12 @@ import { executeCommands, runExec } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropEntry, updateEntry } from '../registry.ts';
 import { exec, probe, probeOk, probeText, ran, remember, verdictOf, webFlavor } from './common.ts';
-import { type FolderPlan, type IdentityVerdict, identityVerdict } from './identity_rules.ts';
+import {
+	type FolderPlan,
+	groupReaderOf,
+	type IdentityVerdict,
+	identityVerdict,
+} from './identity_rules.ts';
 
 interface DirSpec {
 	path: string;
@@ -72,6 +77,7 @@ export function identityOf(ctx: HostPlanCtx): IdentityVerdict {
 		instances: ctx.facts.instances,
 		taken: ctx.facts.taken ?? [],
 		webUser: webFlavor(ctx).user,
+		groupReader: groupReaderOf(ctx.facts.web.kind, webFlavor(ctx).user, ctx.paths.instance),
 		sites: ctx.facts.web.sites,
 	});
 }

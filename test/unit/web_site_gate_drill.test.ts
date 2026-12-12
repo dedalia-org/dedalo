@@ -20,6 +20,11 @@
  *       yet (before the engine's first boot), the script's OFF render is included and the
  *       site serves the media open — the same site file, a copy refresh away
  *       from (b).
+ *   (g) Apache, owner ruling E4: the host site proxies to the instance's OWN
+ *       backend (renderApacheBackend, run by test/helpers/apache_backend_drill.ts),
+ *       which every leg above goes through; its loopback port refuses (403) any
+ *       request without the host's secret, and the engine sees the client's own
+ *       address (a forged X-Forwarded-For dropped), never the secret.
  *
  * Only the bind is edited: `listen [::]:…` lines are dropped (a CI container may
  * have no IPv6), and Apache's Listen comes from the harness's main conf. nginx and
@@ -40,11 +45,18 @@ import { MEDIA_RULES_SCRIPT } from '../../scripts/media_rules_templates.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { apacheMediaRules, renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import { BACKEND_SECRET_HEADER } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { productionMediaRules, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { buildHtaccess, buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
+import {
+	DRILL_BACKEND_SECRET,
+	localBackend,
+	startLocalApacheBackend,
+	waitBackend,
+} from '../helpers/apache_backend_drill.ts';
 
 const LINUX = process.platform === 'linux';
 const NGINX =
@@ -65,6 +77,10 @@ const generatorRoot = /if \(!?-f (\S+)\/\.publication\//.exec(buildNginxConf('pr
 
 /** The paths the fake engine has SEEN (a request reached it), in order. */
 const seen: string[] = [];
+/** The X-Forwarded-For each request reached it with (the engine keys throttle and audit on it). */
+const forwardedFor: (string | null)[] = [];
+/** The proxy-secret header each request reached it with (Apache: the backend drops it — E4). */
+const secretSeen: (string | null)[] = [];
 
 /**
  * A fake engine on a short unix socket: every answer names its path and carries
@@ -79,6 +95,8 @@ function fakeEngine(): { socket: string; stop: () => void } {
 		unix: socket,
 		fetch: (request) => {
 			seen.push(new URL(request.url).pathname);
+			forwardedFor.push(request.headers.get('x-forwarded-for'));
+			secretSeen.push(request.headers.get(BACKEND_SECRET_HEADER));
 			if (request.method === 'POST') return new Response('REFUSED', { status: 404 });
 			return new Response(`ENGINE:${new URL(request.url).pathname}`, {
 				headers: { 'Content-Security-Policy': ENGINE_CSP, 'Content-Type': 'text/html' },
@@ -408,7 +426,7 @@ async function withNginx(
 
 async function withApache(
 	mode: 'private' | 'absent',
-	legs: (port: number) => Promise<void>,
+	legs: (port: number, backendPort: number) => Promise<void>,
 	plant?: (media: string) => void,
 ): Promise<void> {
 	const root = mkdtempSync(join(DIR, 'apache_'));
@@ -417,7 +435,11 @@ async function withApache(
 	const engine = fakeEngine();
 	const input = siteInput(root, port, engine.socket, true, mode);
 	plant?.(input.paths.media);
-	writeFileSync(join(root, 'site.conf'), renderApacheSite(input));
+	// the instance's own backend (owner ruling E4): the host site proxies everything to it
+	const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
+	mkdirSync(backend.dir);
+	const backendServer = startLocalApacheBackend(input, backend);
+	writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
 	writeFileSync(
 		join(root, 'httpd.conf'),
 		apacheMainConf(root, port, join(root, 'site.conf'), true, {
@@ -429,58 +451,118 @@ async function withApache(
 		{ stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
 	);
 	try {
+		await waitBackend(backend, backendServer);
 		await waitTls(port, server, join(root, 'httpd_error.log'));
-		await legs(port);
+		await legs(port, backend.port);
 	} finally {
 		server.kill('SIGTERM');
-		await server.exited;
+		backendServer.kill('SIGTERM');
+		await Promise.all([server.exited, backendServer.exited]);
 		engine.stop();
 	}
 }
 
-const nginxMissing = NGINX === null || OPENSSL === null;
-describe.skipIf(nginxMissing && !LINUX)('nginx serves the installer site as it says', () => {
-	test('nginx + openssl are present (required on Linux)', () => {
-		expect(nginxMissing ? 'nginx/openssl missing on PATH' : 'present').toBe('present');
-	});
-	test("(a)+(b) private: the page is the engine's, the media gate is the included copy", async () => {
-		await withNginx('private', async (port) => {
-			await pageLegs(port);
-			await gateLegs(port);
+/**
+ * (g) E4: the backend's loopback port is not a door — without the host's secret
+ * every route is refused (403) and nothing reaches the engine; a forged
+ * X-Forwarded-For from a loopback client reaches the engine as the client's
+ * own address only; the secret never reaches the engine.
+ */
+async function backendLegs(port: number, backendPort: number): Promise<void> {
+	const before = seen.length;
+	for (const path of ['/dedalo/core/page/', '/api/v1/json', '/dedalo/media/image/thumb/real.jpg']) {
+		const direct = await fetch(`http://127.0.0.1:${backendPort}${path}`, {
+			headers: { Host: HOST, Cookie: `dedalo_media_auth=${AUTH}` },
+			redirect: 'manual',
 		});
-	}, 30_000);
-	test('(d) no generated rules yet (before the first boot): the same site includes the OFF copy, media open', async () => {
-		await withNginx('absent', openLegs);
-	}, 30_000);
-	test('(e) RCY-427: a client header never moves a request out of the per-address ceiling', async () => {
-		await withNginx('absent', rateLegs);
-	}, 30_000);
-	test('(f) RCY-197: an API body (JSON, multipart) is streamed to the engine, never stored first', async () => {
-		await withNginx('absent', streamLegs);
-	}, 30_000);
-});
+		expect({ path, status: direct.status }).toEqual({ path, status: 403 });
+		await direct.text();
+	}
+	const wrong = await fetch(`http://127.0.0.1:${backendPort}/dedalo/core/page/`, {
+		headers: { Host: HOST, [BACKEND_SECRET_HEADER]: 'e'.repeat(64) },
+		redirect: 'manual',
+	});
+	expect(wrong.status).toBe(403);
+	await wrong.text();
+	expect(seen.length).toBe(before);
+	const forged = await fetch(`https://127.0.0.1:${port}/dedalo/core/page/`, {
+		headers: { Host: HOST, 'X-Forwarded-For': '203.0.113.66' },
+		tls: { rejectUnauthorized: false },
+	});
+	expect(await forged.text()).toBe('ENGINE:/dedalo/core/page/');
+	expect(forwardedFor.at(-1)).toBe('127.0.0.1');
+	expect(secretSeen.at(-1)).toBeNull();
+	// an intranet client as the host's proxy presents it: its own private address reaches
+	// the engine (a remoteip TrustedProxy would drop it as "nonsensical" → every LAN user
+	// counted as 127.0.0.1)
+	for (const client of ['192.168.1.20', '10.0.0.7', '198.51.100.7']) {
+		const lan = await fetch(`http://127.0.0.1:${backendPort}/dedalo/core/page/`, {
+			headers: {
+				Host: HOST,
+				'X-Forwarded-For': client,
+				[BACKEND_SECRET_HEADER]: DRILL_BACKEND_SECRET,
+			},
+		});
+		expect(await lan.text()).toBe('ENGINE:/dedalo/core/page/');
+		expect({ client, seen: forwardedFor.at(-1) }).toEqual({ client, seen: client });
+	}
+}
+
+const nginxMissing = NGINX === null || OPENSSL === null;
+/** Review C7a R3 #17: a skipped drill names why in its own title (a bare name reads as coverage that ran). */
+const skipNote = (missing: boolean, what: string) =>
+	missing && !LINUX ? ` (SKIPPED here: ${what} not on PATH, required on Linux only)` : '';
+describe.skipIf(nginxMissing && !LINUX)(
+	`nginx serves the installer site as it says${skipNote(nginxMissing, 'nginx/openssl')}`,
+	() => {
+		test('nginx + openssl are present (required on Linux)', () => {
+			expect(nginxMissing ? 'nginx/openssl missing on PATH' : 'present').toBe('present');
+		});
+		test("(a)+(b) private: the page is the engine's, the media gate is the included copy", async () => {
+			await withNginx('private', async (port) => {
+				await pageLegs(port);
+				await gateLegs(port);
+			});
+		}, 30_000);
+		test('(d) no generated rules yet (before the first boot): the same site includes the OFF copy, media open', async () => {
+			await withNginx('absent', openLegs);
+		}, 30_000);
+		test('(e) RCY-427: a client header never moves a request out of the per-address ceiling', async () => {
+			await withNginx('absent', rateLegs);
+		}, 30_000);
+		test('(f) RCY-197: an API body (JSON, multipart) is streamed to the engine, never stored first', async () => {
+			await withNginx('absent', streamLegs);
+		}, 30_000);
+	},
+);
 
 const apacheMissing = APXS === null || OPENSSL === null;
-describe.skipIf(apacheMissing && !LINUX)('Apache serves the installer site as it says', () => {
-	test('apxs (Apache) + openssl are present (required on Linux)', () => {
-		expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
-	});
-	test("(a)+(b) private: the page is the engine's, the media gate is the included copy", async () => {
-		await withApache('private', async (port) => {
-			await pageLegs(port);
-			await gateLegs(port);
+describe.skipIf(apacheMissing && !LINUX)(
+	`Apache serves the installer site as it says${skipNote(apacheMissing, 'apxs/openssl')}`,
+	() => {
+		test('apxs (Apache) + openssl are present (required on Linux)', () => {
+			expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
 		});
-	}, 30_000);
-	test('(c) a planted .htaccess that would open the media is never read (AllowOverride None)', async () => {
-		await withApache('private', gateLegs, (media) => {
-			writeFileSync(
-				join(media, '.htaccess'),
-				'RewriteEngine Off\nRequire all granted\nOptions +Indexes\nSetHandler server-status\n',
-			);
-			writeFileSync(join(media, 'image', '.htaccess'), 'RewriteEngine Off\n');
-		});
-	}, 30_000);
-	test('(d) no generated rules yet (before the first boot): the same site includes the OFF copy, media open', async () => {
-		await withApache('absent', openLegs);
-	}, 30_000);
-});
+		test("(a)+(b) private: the page is the engine's, the media gate is the included copy", async () => {
+			await withApache('private', async (port) => {
+				await pageLegs(port);
+				await gateLegs(port);
+			});
+		}, 30_000);
+		test('(c) a planted .htaccess that would open the media is never read (AllowOverride None)', async () => {
+			await withApache('private', gateLegs, (media) => {
+				writeFileSync(
+					join(media, '.htaccess'),
+					'RewriteEngine Off\nRequire all granted\nOptions +Indexes\nSetHandler server-status\n',
+				);
+				writeFileSync(join(media, 'image', '.htaccess'), 'RewriteEngine Off\n');
+			});
+		}, 30_000);
+		test('(d) no generated rules yet (before the first boot): the same site includes the OFF copy, media open', async () => {
+			await withApache('absent', openLegs);
+		}, 30_000);
+		test("(g) E4: the instance backend refuses every request without the host's secret; the engine sees the client's own address, never a forged one, never the secret", async () => {
+			await withApache('private', backendLegs);
+		}, 30_000);
+	},
+);

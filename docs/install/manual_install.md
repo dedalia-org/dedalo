@@ -92,6 +92,7 @@ PGBIN=/usr/lib/postgresql/18/bin PGSVC=postgresql.service CERTBOT_TIMER=certbot.
 WEB=nginx  WEBSVC=nginx   WEBUSER=www-data WEBLOG=/var/log/nginx   SITE=/etc/nginx/conf.d/dedalo-$I.conf
 #   Apache
 WEB=apache WEBSVC=apache2 WEBUSER=www-data WEBLOG=/var/log/apache2 SITE=/etc/apache2/sites-available/dedalo-$I.conf
+HTTPD=/usr/sbin/apache2 MODDIR=/usr/lib/apache2/modules RULES=/etc/apache2/dedalo/$I
 
 # RHEL, Rocky Linux, AlmaLinux 10
 PGBIN=/usr/pgsql-18/bin PGSVC=postgresql-18.service CERTBOT_TIMER=certbot-renew.timer
@@ -99,6 +100,7 @@ PGBIN=/usr/pgsql-18/bin PGSVC=postgresql-18.service CERTBOT_TIMER=certbot-renew.
 WEB=nginx  WEBSVC=nginx   WEBUSER=nginx    WEBLOG=/var/log/nginx   SITE=/etc/nginx/conf.d/dedalo-$I.conf
 #   Apache
 WEB=apache WEBSVC=httpd   WEBUSER=apache   WEBLOG=/var/log/httpd   SITE=/etc/httpd/conf.d/dedalo-$I.conf
+HTTPD=/usr/sbin/httpd MODDIR=/usr/lib64/httpd/modules RULES=/etc/httpd/dedalo/$I
 
 # Every system: does SELinux apply here (the RHEL family, Enforcing or Permissive)?
 SELINUX_MODULE=false
@@ -108,7 +110,7 @@ getenforce 2>/dev/null | grep -qiE '^(enforcing|permissive)$' && SELINUX_MODULE=
 MAP_OWNER=false
 ```
 
-`PIN`, the Bun version, is set in [`host_runtime`](#manual-host_runtime) from the release itself.
+`PIN`, the Bun version, is set in [`host_runtime`](#manual-host_runtime) from the release itself. On Apache, `BPORT`, the port of the instance's own backend, is set in [`host_web_site`](#manual-host_web_site).
 
 **Files.** The installer writes its files from templates, and so does this page: each file below is printed with `@@NAME@@` placeholders, and the `render` function fills them in from the variables. Define it now, in this same shell: it reads the variables each time it runs, so `PIN`, set later in [`host_runtime`](#manual-host_runtime), is filled in too. The unit loop in [`host_units`](#manual-host_units) stops when `render` is not defined, rather than write empty files:
 
@@ -121,7 +123,8 @@ render() {
       -e "s|@@SERVER_NAME_RE@@|$name_re|g" \
       -e "s|@@SERVER_NAME@@|$NAME|g" -e "s|@@LOG_DIR@@|$WEBLOG|g" \
       -e "s|@@SELINUX_MODULE@@|$SELINUX_MODULE|g" -e "s|@@NGINX_MAP_OWNER@@|$MAP_OWNER|g" \
-      -e "s|@@WEB_SERVICE@@|$WEBSVC|g" "$@"
+      -e "s|@@WEB_SERVICE@@|$WEBSVC|g" -e "s|@@BACKEND_PORT@@|${BPORT:-null}|g" \
+      -e "s|@@HTTPD@@|$HTTPD|g" -e "s|@@MODULE_DIR@@|$MODDIR|g" -e "s|@@RULES_DIR@@|$RULES|g" "$@"
 }
 ```
 
@@ -448,7 +451,7 @@ Installer: [Production › `host_units`](production.md#host_units-the-systemd-un
 **The templates.** The units are shared by every instance on the host, and `%i` is the instance. Their only placeholder is the PostgreSQL unit. A template that already exists (another instance's) must be byte-equal to yours. If it differs, stop and look: when its sha256 is listed under that unit in `$SRC/deploy/systemd/shipped_digests.json`, it is an earlier release's copy and you may replace it with yours (the installer does the same — every instance on the host runs the new unit at its next restart); otherwise it is someone else's and the installer refuses to overwrite it, and so should you.
 
 ```shell
-for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.service dedalo-ts-watchdog@.service dedalo-ts-watchdog@.timer dedalo-backup@.service dedalo-backup@.timer dedalo-backup-alert@.service dedalo-backup-site-builder@.service dedalo-backup-site-builder-alert@.service dedalo-tls-renew@.service dedalo-tls-renew@.timer; do
+for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.service dedalo-ts-watchdog@.service dedalo-ts-watchdog@.timer dedalo-backup@.service dedalo-backup@.timer dedalo-backup-alert@.service dedalo-backup-site-builder@.service dedalo-backup-site-builder-alert@.service dedalo-tls-renew@.service dedalo-tls-renew@.timer dedalo-web@.service; do
   text=$(render "$SRC/deploy/systemd/$unit") && [ -n "$text" ] ||
     { echo "STOP: nothing rendered for $unit — define render first (see Before you start)"; break; }
   if [ -e "/etc/systemd/system/$unit" ]; then
@@ -459,7 +462,7 @@ for unit in dedalo-ts@.service dedalo-ts-restart@.service dedalo-ts-rollback@.se
 done
 ```
 
-Nothing is written when `render` is missing or renders nothing: an empty template would otherwise stay behind, and a second run of the loop would report it as *differs*. The templates name no user and no path of an instance. Each instance-run template runs `/bin/false` until its drop-in gives it a command, so a template without its drop-in never runs anything as root.
+Nothing is written when `render` is missing or renders nothing: an empty template would otherwise stay behind, and a second run of the loop would report it as *differs*. The templates name no user and no path of an instance. `dedalo-web@.service` is the template of an Apache instance's own web backend ([`host_web_site`](#manual-host_web_site)); on nginx it is written and never enabled. Each instance-run template runs `/bin/false` until its drop-in gives it a command, so a template without its drop-in never runs anything as root.
 
 **The drop-ins** are this instance's own. Each one goes to `/etc/systemd/system/<unit>@<i>.<type>.d/10-dedalo-install.conf`. The server: the account, the folder, the pinned runtime, the client publish directory — and the **writable roots**. The template runs the engine under `ProtectSystem=strict`, so the whole file system is read-only to it except the paths listed here in `ReadWritePaths=` (each quoted): the install folder, the backup directory, the web root under `/srv/dedalo/<i>` (the media and the published client), the socket directory, the PostgreSQL socket directory and the temp directories. A `DB_SOCKET` elsewhere than `/var/run/postgresql` needs its directory here instead.
 
@@ -680,11 +683,11 @@ Installer: [Production › `host_web_http`](production.md#host_web_http-the-plai
 
 With your institution's certificate, skip to [`host_tls`](#manual-host_tls).
 
-The web server's user joins the service group, through which it reaches the socket, the media and the published client. A reload is enough, because the workers start again with the new membership:
+On nginx, the web server's user joins the service group, through which it reaches the socket, the media and the published client. A reload is enough, because the workers start again with the new membership. On Apache the host's account joins no instance group: each instance runs its own Apache backend, under its own account, and the host's Apache only proxies to it ([`host_web_site`](#manual-host_web_site)). Apache needs an empty directory as the `DocumentRoot` of every site instead:
 
 ```shell
-id -nG "$WEBUSER" | grep -qw "$G" || sudo usermod -aG "$G" "$WEBUSER"
-sudo install -d -o root -g root -m 0755 /var/www/empty        # Apache only: the empty DocumentRoot
+id -nG "$WEBUSER" | grep -qw "$G" || sudo usermod -aG "$G" "$WEBUSER"   # nginx only
+sudo install -d -o root -g root -m 0755 /var/www/empty                  # Apache only: the empty DocumentRoot
 ```
 
 Apache needs the modules `ssl headers http2 rewrite proxy proxy_http`. Check with `apache2ctl -M` on Debian and Ubuntu, or `httpd -M` on the RHEL family. Enable a missing one with `sudo a2enmod <module> && sudo systemctl restart apache2` on Debian and Ubuntu (a restart, as `a2enmod` advises), or with its package and `LoadModule` line under `/etc/httpd/conf.modules.d/` on the RHEL family. The installer checks them, lists the command on the Review's *To do* list, and stops at this step while one is missing; enabling modules is the system administrator's job. The installer never sets `ServerTokens`, a server-wide directive: set `ServerTokens Prod` in the global configuration yourself if you want the `Server:` header not to name the system and version.
@@ -823,7 +826,7 @@ Installer: [Production › `host_web_site`](production.md#host_web_site-the-full
 
 The full site serves HTTPS, the API routes to the socket, the published client and the media gate. It is written after the first boot, because the engine generates the media rules at boot. What each part of the file does, and why, is in [The web server site](reverse_proxy.md).
 
-If you skipped [`host_web_http`](#manual-host_web_http) (your institution's certificate), add the web server's user to the service group and create `/var/www/empty` (Apache) first, as shown there.
+If you skipped [`host_web_http`](#manual-host_web_http) (your institution's certificate), add the web server's user to the service group (nginx) or create `/var/www/empty` (Apache) first, as shown there.
 
 **The media rules.** The web server never reads the rule files in the media tree, which the service user writes. A script run as root renders its own copy of them: it accepts a file only if it is this release's rules, with only the values the engine fills in changed, and refuses anything else. The site always includes that copy. With `DEDALO_MEDIA_ACCESS_MODE=false` the copy holds only the hardening (no access gate), so the site is the same in every mode, and changing the mode later means running this command again, never editing the site. On Apache, add `--apache`, and use `/etc/apache2/dedalo` (Debian and Ubuntu) or `/etc/httpd/dedalo` (RHEL family) in place of `/etc/nginx/dedalo`:
 
@@ -848,6 +851,206 @@ fi
 ```
 
 When the file exists, it names another instance's copy. Both instances must run the same release, because the map is shared.
+
+**Apache: the instance's own web backend.** Skip this on nginx. On Apache, every instance runs its own Apache, `dedalo-web@<i>.service`, as the account `dw_<i>`, whose only group is the service group, on a loopback port of its own (`648`–`704`). The port is below 1024, so only root can listen on it: no other account on the host can take the backend's place while it restarts. The unit gives the backend that one capability, for that one port. It alone reads the instance's files: the published client, the media and the media rules. The host's Apache serves TLS and the name guard, and passes every request to it. So the host's account joins no instance group, and no instance's backend can read another instance's files. A random header, the proxy secret, shows that a request came through the host's site: the backend refuses every other request with `403`, so no other account on the host can use its port ([One Apache backend per instance](reverse_proxy.md#one-apache-backend-per-instance)).
+
+The account. If `dw_$I` already exists, `id -nG` must print the service group alone; anything else means another account has that name: stop.
+
+```shell
+id "dw_$I" >/dev/null 2>&1 || sudo useradd --system --gid $G --no-user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "dw_$I"
+id -nG "dw_$I"
+```
+
+The kernel must keep these ports for root: this must print a number above `704` (the default is `1024`). If it does not, stop: set `net.ipv4.ip_unprivileged_port_start` back to `1024` in a file under `/etc/sysctl.d/` and load it (`sysctl --system`), so that it also lasts across a reboot.
+
+```shell
+cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+```
+
+The port: the lowest one of the range that nothing listens on and no other instance's host record names:
+
+```shell
+taken=$(sudo grep -rhoE '"web_backend_port": *[0-9]+' /var/lib/dedalo-install/instances 2>/dev/null | grep -oE '[0-9]+$')
+for p in $(seq 648 704); do
+  printf '%s\n' $taken | grep -qx "$p" && continue
+  ss -ltnH "sport = :$p" | grep -q . && continue
+  BPORT=$p; break
+done
+echo "$BPORT"
+```
+
+With SELinux (`$SELINUX_MODULE` is `true`), label the port and the backend's runtime directory. The policy module of [`host_selinux`](#manual-host_selinux) declares the port's type, and lets Apache use only ports of that type. Add only the rules `sudo semanage port -l -C` and `sudo semanage fcontext -l -C` do not list yet:
+
+```shell
+sudo semanage port -a -t dedalo_web_port_t -p tcp "$BPORT"
+sudo semanage fcontext -a -t httpd_var_run_t "/run/dedalo-web-$I(/.*)?"
+```
+
+The proxy secret: one random value, in two root-owned files. The host side is readable by root only, the backend side by the service group too. The value reaches the files through a shell function, never as a command's argument, which every account on the host can read in the process list. Each file is created empty with its mode first, so it is never readable by others:
+
+```shell
+SECRET=$(openssl rand -hex 32)
+secret() { while IFS= read -r line; do printf '%s\n' "${line//@@SECRET@@/$SECRET}"; done; }
+sudo install -o root -g root -m 0600 /dev/null "$RULES/frontend_secret.conf"
+secret <<'EOF' | sudo tee "$RULES/frontend_secret.conf" >/dev/null
+# The proxy secret of this instance's backend (web/apache_backend.ts) — root only.
+RequestHeader set X-Dedalo-Backend "@@SECRET@@"
+EOF
+sudo install -o root -g $G -m 0640 /dev/null "$RULES/backend_secret.conf"
+secret <<'EOF' | sudo tee "$RULES/backend_secret.conf" >/dev/null
+# The proxy secret (web/apache_backend.ts): only the host's vhost reaches this backend.
+RewriteCond %{HTTP:X-Dedalo-Backend} !=@@SECRET@@
+RewriteRule ^ - [F,L]
+EOF
+unset SECRET
+```
+
+The backend's configuration, beside the media rules:
+
+```shell
+render <<'EOF' | sudo tee "$RULES/backend.conf" >/dev/null
+# dedalo-install @@INSTANCE@@ manual
+# Dédalo instance @@INSTANCE@@ — ITS OWN WEB BACKEND (dedalo-web@@@INSTANCE@@,
+# account dw_@@INSTANCE@@, group @@GROUP@@ only — owner ruling E4).
+# WRITTEN BY THE INSTALLER (scripts/install.ts, production route; --refresh-units) or by
+# docs/install/manual_install.md, which renders the same bytes. The host Apache proxies
+# this instance's site here and never reads its files (web/apache_backend.ts).
+
+ServerRoot @@RULES_DIR@@
+DefaultRuntimeDir /run/dedalo-web-@@INSTANCE@@
+PidFile /run/dedalo-web-@@INSTANCE@@/httpd.pid
+Mutex file:/run/dedalo-web-@@INSTANCE@@ default
+Listen 127.0.0.1:@@BACKEND_PORT@@
+<IfModule !mpm_event_module>
+	LoadModule mpm_event_module @@MODULE_DIR@@/mod_mpm_event.so
+</IfModule>
+<IfModule !unixd_module>
+	LoadModule unixd_module @@MODULE_DIR@@/mod_unixd.so
+</IfModule>
+<IfModule !authz_core_module>
+	LoadModule authz_core_module @@MODULE_DIR@@/mod_authz_core.so
+</IfModule>
+<IfModule !alias_module>
+	LoadModule alias_module @@MODULE_DIR@@/mod_alias.so
+</IfModule>
+<IfModule !mime_module>
+	LoadModule mime_module @@MODULE_DIR@@/mod_mime.so
+</IfModule>
+<IfModule !rewrite_module>
+	LoadModule rewrite_module @@MODULE_DIR@@/mod_rewrite.so
+</IfModule>
+<IfModule !headers_module>
+	LoadModule headers_module @@MODULE_DIR@@/mod_headers.so
+</IfModule>
+<IfModule !setenvif_module>
+	LoadModule setenvif_module @@MODULE_DIR@@/mod_setenvif.so
+</IfModule>
+<IfModule !dir_module>
+	LoadModule dir_module @@MODULE_DIR@@/mod_dir.so
+</IfModule>
+<IfModule !remoteip_module>
+	LoadModule remoteip_module @@MODULE_DIR@@/mod_remoteip.so
+</IfModule>
+<IfModule !proxy_module>
+	LoadModule proxy_module @@MODULE_DIR@@/mod_proxy.so
+</IfModule>
+<IfModule !proxy_http_module>
+	LoadModule proxy_http_module @@MODULE_DIR@@/mod_proxy_http.so
+</IfModule>
+
+ServerName https://@@SERVER_NAME@@:443
+UseCanonicalName Off
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+Timeout 300
+TypesConfig /etc/mime.types
+# The journal (journalctl -u dedalo-web@<i>): no log file this account must own.
+ErrorLog syslog:daemon
+LogLevel warn
+# The client address the host's proxy wrote (it alone reaches this port: the secret below).
+RemoteIPHeader X-Forwarded-For
+RemoteIPInternalProxy 127.0.0.1
+DocumentRoot /var/www/empty
+<Directory />
+	Options FollowSymLinks
+	AllowOverride None
+	Require all denied
+</Directory>
+
+RewriteEngine On
+Include @@RULES_DIR@@/backend_secret.conf
+RequestHeader unset X-Dedalo-Backend
+ProxyPreserveHost On
+ProxyTimeout 300
+ProxyPass /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
+ProxyPass /api/v1/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/api/v1/
+ProxyPass /dedalo/core/api/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/api/
+ProxyPass /dedalo/lib/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/lib/
+ProxyPass /dedalo/tools/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/tools/
+ProxyPass /dedalo/core/tools_common/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/tools_common/
+ProxyPass /dedalo/install/import/ontology/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/ontology/
+ProxyPass /dedalo/install/code/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/code/
+ProxyPass /dedalo/install/import/hierarchy/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/hierarchy/
+ProxyPass /dedalo/install/seed_build/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/seed_build/
+ProxyPass /dedalo/ai_models/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/ai_models/
+ProxyPass /dedalo/upload_tmp/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/upload_tmp/
+ProxyPass /dedalo/core/component_text_area/tag/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/component_text_area/tag/
+ProxyPass /dedalo/export/artifact/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
+ProxyPassReverse /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
+ProxyPass /dedalo/media !
+# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).
+ProxyPassMatch "^(/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?)$" "unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost$1"
+ProxyPass /dedalo !
+RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
+RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
+RedirectMatch 302 "^/$" /dedalo/core/page/
+Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
+<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
+	AllowOverride None
+	Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
+	Require all granted
+	# The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh
+	# --apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);
+	# always included — with the gate off it is the OFF render (RCY-058).
+	Include @@RULES_DIR@@/media_protection.conf
+</Directory>
+Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
+<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
+	Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
+	AllowOverride None
+	Require all granted
+	Header set Cache-Control "no-cache"
+</Directory>
+EOF
+```
+
+The unit's drop-in:
+
+```shell
+sudo install -d -m 0755 "/etc/systemd/system/dedalo-web@$I.service.d"
+render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-web@$I.service.d/10-dedalo-install.conf" >/dev/null
+# dedalo-install @@INSTANCE@@ manual
+[Service]
+User=dw_@@INSTANCE@@
+Group=@@GROUP@@
+ExecStart=
+ExecStart=@@HTTPD@@ -DFOREGROUND -f @@RULES_DIR@@/backend.conf
+SocketBindDeny=any
+SocketBindAllow=tcp:@@BACKEND_PORT@@
+EOF
+```
+
+Test the configuration, then start the backend:
+
+```shell
+sudo systemctl daemon-reload
+sudo apache2 -t -f "$RULES/backend.conf"                    # Debian and Ubuntu
+sudo httpd -t -f "$RULES/backend.conf"                      # RHEL family
+sudo systemctl enable --now "dedalo-web@$I.service"
+```
+
+**Verify:** `systemctl is-active "dedalo-web@$I.service"` prints `active`; `curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$BPORT/"` prints `403` (no proxy secret).
 
 **The site file, nginx** (Let's Encrypt):
 
@@ -1030,7 +1233,7 @@ server {
 EOF
 ```
 
-**The site file, Apache** (Let's Encrypt; on the RHEL family the `Include` names `/etc/httpd/dedalo/…`):
+**The site file, Apache** (Let's Encrypt). It serves no file itself: everything goes to the instance's own backend, with the proxy secret:
 
 ```shell
 render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your system (Debian/Ubuntu sites-available, RHEL family conf.d)
@@ -1081,47 +1284,16 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteRule ^ - [R=413,L]
 	RewriteCond expr "req('Content-Length') =~ /^[0-9]{1,15}$/ && req('Content-Length') -gt 9437184 && !(%{REQUEST_URI} =~ m#^/(api/v1/|dedalo/core/api/)# && req('Content-Type') =~ m#^multipart/form-data#i)"
 	RewriteRule ^ - [R=413,L]
+	# THIS INSTANCE'S OWN BACKEND (dedalo-web@@@INSTANCE@@ — owner ruling E4): the host
+	# never reads its files; the include carries the proxy secret (root only).
+	Include @@RULES_DIR@@/frontend_secret.conf
+	# The client's own X-Forwarded-For is dropped: the backend trusts this hop's
+	# (mod_remoteip), so a forged list from a client on the loopback would be believed.
+	RequestHeader unset X-Forwarded-For early
 	ProxyPreserveHost On
 	ProxyTimeout 300
-	ProxyPass /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
-	ProxyPass /api/v1/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/api/v1/
-	ProxyPass /dedalo/core/api/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/api/
-	ProxyPass /dedalo/lib/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/lib/
-	ProxyPass /dedalo/tools/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/tools/
-	ProxyPass /dedalo/core/tools_common/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/tools_common/
-	ProxyPass /dedalo/install/import/ontology/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/ontology/
-	ProxyPass /dedalo/install/code/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/code/
-	ProxyPass /dedalo/install/import/hierarchy/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/hierarchy/
-	ProxyPass /dedalo/install/seed_build/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/seed_build/
-	ProxyPass /dedalo/ai_models/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/ai_models/
-	ProxyPass /dedalo/upload_tmp/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/upload_tmp/
-	ProxyPass /dedalo/core/component_text_area/tag/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/component_text_area/tag/
-	ProxyPass /dedalo/export/artifact/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
-	ProxyPassReverse /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
-	ProxyPass /dedalo/media !
-	# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).
-	ProxyPassMatch "^(/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?)$" "unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost$1"
-	ProxyPass /dedalo !
-	RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
-	RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
-	RedirectMatch 302 "^/$" /dedalo/core/page/
-	Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
-	<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
-		AllowOverride None
-		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
-		Require all granted
-		# The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh
-		# --apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);
-		# always included — with the gate off it is the OFF render (RCY-058).
-		Include /etc/apache2/dedalo/@@INSTANCE@@/media_protection.conf
-	</Directory>
-	Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
-	<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
-		Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
-		AllowOverride None
-		Require all granted
-		Header set Cache-Control "no-cache"
-	</Directory>
+	ProxyPass / http://127.0.0.1:@@BACKEND_PORT@@/
+	ProxyPassReverse / http://127.0.0.1:@@BACKEND_PORT@@/
 	Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	Header always set X-Content-Type-Options "nosniff"
 	Header always set X-Frame-Options "SAMEORIGIN"
@@ -1217,6 +1389,7 @@ render <<'EOF' | sudo tee "/var/lib/dedalo-install/instances/$I.json" >/dev/null
 	"selinux_module": @@SELINUX_MODULE@@,
 	"nginx_map_owner": @@NGINX_MAP_OWNER@@,
 	"catch_all": true,
+	"web_backend_port": @@BACKEND_PORT@@,
 	"media": "/srv/dedalo/@@INSTANCE@@/dedalo/media",
 	"user": "@@USER@@",
 	"group": "@@GROUP@@",
@@ -1226,7 +1399,7 @@ render <<'EOF' | sudo tee "/var/lib/dedalo-install/instances/$I.json" >/dev/null
 EOF
 ```
 
-`"selinux_module"` is rendered from `$SELINUX_MODULE` (set with the variables): `true` whenever [`host_selinux`](#manual-host_selinux) applied on this host (the RHEL family, SELinux `Enforcing` or `Permissive`), whether you loaded the policy module or found it already loaded. The flag means *this instance uses the module*, and an installer `--abort` of another instance keeps the module only while a record says so. `"nginx_map_owner"` is rendered from `$MAP_OWNER`: `true` when [`host_web_site`](#manual-host_web_site) wrote `/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance, `false` when another instance had written it, and always `false` on Apache. In a shell other than the one that wrote the map, set `MAP_OWNER=true` by hand before rendering the record. Set `"catch_all": false` on Apache, if this instance uses other ports than 80 and 443, or if you skipped the catch-all because the file is not the installer's: the flag counts the instances that use the catch-all, and an `--abort` of another instance removes it only when no record says `true`. `"media"` stays as printed: on this page `MEDIA_PATH` is always `/srv/dedalo/<i>/dedalo/media`.
+`"selinux_module"` is rendered from `$SELINUX_MODULE` (set with the variables): `true` whenever [`host_selinux`](#manual-host_selinux) applied on this host (the RHEL family, SELinux `Enforcing` or `Permissive`), whether you loaded the policy module or found it already loaded. The flag means *this instance uses the module*, and an installer `--abort` of another instance keeps the module only while a record says so. `"nginx_map_owner"` is rendered from `$MAP_OWNER`: `true` when [`host_web_site`](#manual-host_web_site) wrote `/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance, `false` when another instance had written it, and always `false` on Apache. In a shell other than the one that wrote the map, set `MAP_OWNER=true` by hand before rendering the record. Set `"catch_all": false` on Apache, if this instance uses other ports than 80 and 443, or if you skipped the catch-all because the file is not the installer's: the flag counts the instances that use the catch-all, and an `--abort` of another instance removes it only when no record says `true`. `"web_backend_port"` is rendered from `$BPORT`: on Apache, the port of this instance's own backend, set in [`host_web_site`](#manual-host_web_site), so that no other install takes it; `null` when it is unset (nginx). In a shell other than the one that chose it, set `BPORT` by hand first. `"media"` stays as printed: on this page `MEDIA_PATH` is always `/srv/dedalo/<i>/dedalo/media`.
 
 The record also lets the installer judge this instance's units when it upgrades a shared template for another instance on the host: there is no install record to re-render from, so it compares the drop-ins and the manifest of [`host_units`](#manual-host_units) with what this page writes for the user, group and folders in the record, the runtime its server drop-in's `ExecStart` names and the `DEDALO_PROXY_BODY_LIMITS` record that drop-in carries. Keep them as printed. The record's `bun_pin` is what an `--abort` of another instance counts before it removes a shared runtime: if you move this instance to another Bun pin, update `bun_pin` too. When a later release changes them, the installer keeps the earlier template and names the files to rewrite from that release's page; rewrite them, run `sudo systemctl daemon-reload`, and the next re-render of any instance upgrades the template ([Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units)).
 

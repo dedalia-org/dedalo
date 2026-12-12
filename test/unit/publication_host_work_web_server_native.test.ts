@@ -34,6 +34,10 @@ import {
 	writableRootsManifestPath,
 } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
+import {
+	BACKEND_PORT_FIRST,
+	backendFiles,
+} from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { productionMediaRules, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
@@ -82,6 +86,18 @@ const MANIFEST = (() => {
 	const input = siteInput();
 	return writableRootsManifest(input.paths, input.answers, input.stamp);
 })();
+/** The installer's Apache site of `input` (its own backend on the first port — owner ruling E4). */
+function apacheSite(input: SiteInput): string {
+	const dir = `/etc/apache2/dedalo/${input.paths.instance}`;
+	return renderApacheSite(input, {
+		instance: input.paths.instance,
+		port: BACKEND_PORT_FIRST,
+		files: backendFiles(dir),
+		dir,
+		moduleDir: '/usr/lib/apache2/modules',
+	});
+}
+
 const NGINX_SITE = '/etc/nginx/conf.d/dedalo-museo.conf';
 const APACHE_DEBIAN = '/etc/apache2/sites-available/dedalo-museo.conf';
 const APACHE_EL = '/etc/httpd/conf.d/dedalo-museo.conf';
@@ -112,7 +128,7 @@ describe("the twins: the reader's paths and stamp are the installer's", () => {
 	});
 
 	test("the site file's first line is the instance's stamp, in both servers' renders", () => {
-		for (const text of [renderNginxSite(siteInput()), renderApacheSite(siteInput())]) {
+		for (const text of [renderNginxSite(siteInput()), apacheSite(siteInput())]) {
 			expect(text.split('\n')[0]).toMatch(/^# dedalo-install museo [0-9a-f]{16}$/);
 		}
 	});
@@ -127,7 +143,7 @@ describe('which web server this work system runs behind', () => {
 		// The manifest named the instance: the running unit was never asked.
 		expect(nginx.asked).not.toContain(CGROUP);
 		for (const path of [APACHE_DEBIAN, APACHE_EL]) {
-			const apache = host({ [MANIFEST_PATH]: MANIFEST, [path]: renderApacheSite(siteInput()) });
+			const apache = host({ [MANIFEST_PATH]: MANIFEST, [path]: apacheSite(siteInput()) });
 			expect(await workWebServer({ manifestPath: MANIFEST_PATH, readText: apache.readText })).toBe(
 				'apache',
 			);
@@ -154,7 +170,7 @@ describe('which web server this work system runs behind', () => {
 
 	test("MUTATION: never guessed — no instance, no site, both servers' sites, another instance's file, a hand-made unit", async () => {
 		const nginxSite = renderNginxSite(siteInput());
-		const apacheSite = renderApacheSite(siteInput());
+		const apacheText = apacheSite(siteInput());
 		const read = (
 			files: Record<string, string>,
 			manifestPath: string | undefined = MANIFEST_PATH,
@@ -165,7 +181,7 @@ describe('which web server this work system runs behind', () => {
 		expect(await read({ [MANIFEST_PATH]: MANIFEST })).toBeNull();
 		// Both servers hold a site of this instance (moved from one to the other): not this code's to pick.
 		expect(
-			await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: nginxSite, [APACHE_EL]: apacheSite }),
+			await read({ [MANIFEST_PATH]: MANIFEST, [NGINX_SITE]: nginxSite, [APACHE_EL]: apacheText }),
 		).toBeNull();
 		// A file at the path that is not this instance's render (another instance's stamp; no stamp; the stamp below line 1).
 		for (const text of [
@@ -181,7 +197,7 @@ describe('which web server this work system runs behind', () => {
 			await read({
 				[MANIFEST_PATH]: MANIFEST,
 				[NGINX_SITE]: 'server { }\n',
-				[APACHE_DEBIAN]: apacheSite,
+				[APACHE_DEBIAN]: apacheText,
 			}),
 		).toBe('apache');
 		// A unit the installer never makes names no instance.

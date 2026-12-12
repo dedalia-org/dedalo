@@ -50,6 +50,10 @@ import { siteText } from '../../src/core/install/host/production/web.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { renderApacheSite } from '../../src/core/install/host/web/apache.ts';
 import {
+	type ApacheBackend,
+	renderApacheBackend,
+} from '../../src/core/install/host/web/apache_backend.ts';
+import {
 	API_BODY_LIMIT_BYTES,
 	apacheBodyLimitLines,
 	bodyCapsFromEnvText,
@@ -69,6 +73,12 @@ import {
 import { renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
+import {
+	localBackend,
+	runnableBackendConf,
+	spawnApacheBackend,
+	waitBackend,
+} from '../helpers/apache_backend_drill.ts';
 import { deployProxyConfs } from '../helpers/deploy_stack_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx } from '../helpers/install_host_scratch.ts';
 
@@ -183,11 +193,25 @@ function nginxFindings(text: string, limits: ProxyBodyLimits): string[] {
 /** The (b) findings for one Apache text (shipped or rendered) against `limits`. */
 function apacheFindings(text: string, limits: ProxyBodyLimits): string[] {
 	const findings: string[] = [];
-	const vhosts = count(text, 'ProxyPass /api/v1/');
-	if (vhosts === 0) findings.push('no API ProxyPass');
+	// Owner ruling E4: an instance's own backend (no vhost, loopback only) is reached
+	// only through the host vhost, which bounds the body — it states no limit itself.
+	const backend = !text.includes('<VirtualHost') && /^Listen 127\.0\.0\.1:\d+$/m.test(text);
 	const block = apacheBodyLimitLines('\t', limits).join('\n');
-	if (count(text, block) !== vhosts)
-		findings.push('the body-limit block (apacheBodyLimitLines) is not verbatim in every API vhost');
+	// every vhost that proxies (the host's: `ProxyPass /` to the instance backend)
+	const vhosts = text
+		.split('<VirtualHost')
+		.slice(1)
+		.filter((vhost) => /^\s*ProxyPass\s/m.test(vhost)).length;
+	if (backend) {
+		if (count(text, block.replaceAll('\n\t', '\n').replace(/^\t/, '')) > 0)
+			findings.push('the instance backend repeats the host body limits');
+	} else {
+		if (vhosts === 0) findings.push('no proxying vhost');
+		if (count(text, block) !== vhosts)
+			findings.push(
+				'the body-limit block (apacheBodyLimitLines) is not verbatim in every proxying vhost',
+			);
+	}
 	// the block's RewriteRules act only after RewriteEngine On, in the same vhost
 	for (const vhost of text.split('<VirtualHost').slice(1))
 		if (vhost.includes(block) && vhost.indexOf('RewriteEngine On') > vhost.indexOf(block))
@@ -626,8 +650,42 @@ async function nginxDrill(root: string, site: string, target: Target) {
 	);
 }
 
-/** Run Apache over `site` (a server-scope include) listening on `target.port`, and the legs. */
-async function apacheDrill(root: string, site: string, target: Target, modules: string[]) {
+/** The instance's own backend a drill serves (owner ruling E4): its runnable conf. */
+interface InstanceBackend {
+	conf: string;
+	backend: ApacheBackend;
+}
+
+/** A fresh instance backend for the drill in `root` (its files in `root/instance_backend`). */
+function instanceBackendOf(root: string, instance: string): ApacheBackend {
+	const backend = localBackend(join(root, 'instance_backend'), instance, freePort());
+	mkdirSync(backend.dir, { recursive: true });
+	return backend;
+}
+
+/**
+ * Run the instance's backend, then Apache over `site` (a server-scope include)
+ * listening on `target.port`, and the legs — every request crosses BOTH (E4).
+ */
+async function apacheDrill(
+	root: string,
+	site: string,
+	target: Target,
+	modules: string[],
+	instance: InstanceBackend,
+) {
+	const backendServer = spawnApacheBackend(instance.conf, instance.backend);
+	try {
+		await waitBackend(instance.backend, backendServer);
+		await apacheHostDrill(root, site, target, modules);
+	} finally {
+		backendServer.kill('SIGTERM');
+		await backendServer.exited;
+	}
+}
+
+/** The host's Apache over `site`, and the legs. */
+async function apacheHostDrill(root: string, site: string, target: Target, modules: string[]) {
 	mkdirSync(join(root, 'www'), { recursive: true });
 	writeFileSync(join(root, 'site.conf'), site);
 	writeFileSync(
@@ -678,7 +736,12 @@ function runnableShippedNginx(file: string, socket: string, ports: Ports, root: 
  * letsencrypt options include is the host's), our socket and scratch trees. The
  * body-limit block, the proxy rules and their order are the shipped bytes.
  */
-function runnableShippedApache(socket: string, port: number, root: string): string {
+function runnableShippedApache(
+	socket: string,
+	port: number,
+	root: string,
+	backend: ApacheBackend,
+): string {
 	const cert = certificate(root);
 	mkdirSync(join(root, 'www', 'dedalo', 'media'), { recursive: true });
 	mkdirSync(join(root, 'client'), { recursive: true });
@@ -698,6 +761,9 @@ function runnableShippedApache(socket: string, port: number, root: string): stri
 		.replace(/\/var\/log\/apache2/g, root)
 		// the root-owned media rules copy: an empty one (this drill is about body limits)
 		.replace(/\/etc\/apache2\/dedalo\/dedalo\/media_protection\.conf/g, rules)
+		// the instance's own backend (E4): its drill port, its drill secret include
+		.replace(/127\.0\.0\.1:648\//g, `127.0.0.1:${backend.port}/`)
+		.replace('/etc/apache2/dedalo/dedalo/frontend_secret.conf', backend.files.frontendSecret)
 		// the name guard's regex form, then the plain name
 		.replace(/dedalo\\\.example\\\.org/g, HOST.replaceAll('.', '\\.'))
 		.replace(/dedalo\.example\.org/g, HOST);
@@ -714,8 +780,49 @@ function runnableShippedApache(socket: string, port: number, root: string): stri
 		'/run/dedalo/',
 		'/etc/apache2',
 		'example',
+		':648',
 	])
 		expect(directives.includes(gone), `deploy/apache.conf still names ${gone}`).toBe(false);
+	return out;
+}
+
+/**
+ * deploy/apache-backend.conf made runnable (E4): our port, the local Apache's
+ * modules, our socket, scratch trees, the drill secret — then the six
+ * runnableBackendConf swaps. The routes and the secret check are the shipped bytes.
+ */
+function runnableShippedApacheBackend(
+	socket: string,
+	root: string,
+	backend: ApacheBackend,
+): string {
+	const rules = join(root, 'media_protection.conf');
+	const shipped = readFileSync(join(projectRoot, 'deploy/apache-backend.conf'), 'utf8');
+	const named = shipped
+		.replace('ServerRoot /etc/apache2/dedalo/dedalo\n', `ServerRoot ${backend.dir}\n`)
+		.replace('Listen 127.0.0.1:648\n', `Listen 127.0.0.1:${backend.port}\n`)
+		.replace(/ \/usr\/lib\/apache2\/modules\//g, ` ${backend.moduleDir}/`)
+		.replace('/etc/apache2/dedalo/dedalo/backend_secret.conf', backend.files.backendSecret)
+		.replace(/\/etc\/apache2\/dedalo\/dedalo\/media_protection\.conf/g, rules)
+		.replace(/\/run\/dedalo\/dedalo_ts\.sock/g, socket)
+		.replace(/\/srv\/dedalo\/media/g, join(root, 'www', 'dedalo', 'media'))
+		.replace(/\/opt\/dedalo\/master_dedalo\/client\/dedalo/g, join(root, 'client'))
+		.replace(/dedalo\.example\.org/g, HOST);
+	const out = runnableBackendConf(named, backend);
+	const directives = out
+		.split('\n')
+		.filter((line) => !/^\s*#/.test(line))
+		.join('\n');
+	for (const gone of [
+		'/etc/apache2',
+		'/run/dedalo/',
+		'/srv/dedalo',
+		'/opt/dedalo',
+		'example',
+		':648',
+	])
+		expect(directives.includes(gone), `deploy/apache-backend.conf still names ${gone}`).toBe(false);
+	expect(directives).toContain(`LoadModule proxy_module ${backend.moduleDir}/mod_proxy.so`);
 	return out;
 }
 
@@ -819,9 +926,14 @@ describe.skipIf(apacheMissing && !LINUX)('(c) a real Apache enforces the derived
 			try {
 				await onFreshPorts(async (ports) => {
 					mkdirSync(root, { recursive: true });
-					const site = renderApacheSite(siteInput(root, ports, socket, caps));
+					const input = siteInput(root, ports, socket, caps);
+					const own = instanceBackendOf(root, input.paths.instance);
+					const site = renderApacheSite(input, own);
 					const target = { port: ports.https, tls: true, backend, caps, internalProbe: false };
-					await apacheDrill(root, site, target, []);
+					await apacheDrill(root, site, target, [], {
+						conf: runnableBackendConf(renderApacheBackend(input, own), own),
+						backend: own,
+					});
 				});
 			} finally {
 				backend.stop();
@@ -836,7 +948,8 @@ describe.skipIf(apacheMissing && !LINUX)('(c) a real Apache enforces the derived
 		try {
 			await onFreshPorts(async (ports) => {
 				mkdirSync(root, { recursive: true });
-				const site = runnableShippedApache(socket, ports.https, root);
+				const own = instanceBackendOf(root, 'dedalo');
+				const site = runnableShippedApache(socket, ports.https, root, own);
 				const target = {
 					port: ports.https,
 					tls: true,
@@ -845,7 +958,10 @@ describe.skipIf(apacheMissing && !LINUX)('(c) a real Apache enforces the derived
 					internalProbe: false,
 				};
 				// the shipped vhost speaks h2 (Protocols h2 http/1.1): its module, as on a host
-				await apacheDrill(root, site, target, ['http2']);
+				await apacheDrill(root, site, target, ['http2'], {
+					conf: runnableShippedApacheBackend(socket, root, own),
+					backend: own,
+				});
 			});
 		} finally {
 			backend.stop();

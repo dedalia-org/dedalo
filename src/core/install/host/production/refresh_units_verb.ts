@@ -275,7 +275,11 @@ function assertSamePrefix(deps: RefreshUnitsVerbDeps, ours: string | null, other
  */
 function stagedRuleArgv(ctx: HostPlanCtx, stage: string): string[] {
 	const [, ...args] = ruleRefreshArgv(ctx);
-	return ['/bin/sh', join(stage, 'deploy', 'dedalo-media-rules.sh'), ...args];
+	// Apache: the copies only — the instance's own backend includes them, and the
+	// refresh's backend door (backend_refresh.ts) tests and restarts it right after
+	// (an instance converted by this refresh has no backend to reload yet).
+	const copy = ctx.facts.web.kind === 'apache' ? args.slice(0, args.indexOf('--reload')) : args;
+	return ['/bin/sh', join(stage, 'deploy', 'dedalo-media-rules.sh'), ...copy];
 }
 
 /**

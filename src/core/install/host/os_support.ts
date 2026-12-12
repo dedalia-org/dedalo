@@ -179,6 +179,13 @@ export interface WebFlavor {
 	 * it on the Review, before the package exists to be measured (campaign 3e E5).
 	 */
 	readonly packageDefault?: { readonly port: string; readonly file: string };
+	/**
+	 * Apache only: the instance's OWN backend httpd (owner ruling E4 —
+	 * web/apache_backend.ts): the distribution's server binary, run as
+	 * `<httpd> -DFOREGROUND -f <conf>` with nothing of the host's configuration
+	 * (Debian's apache2 without its envvars), and its module directory.
+	 */
+	readonly backend?: { readonly httpd: string; readonly moduleDir: string };
 }
 
 export interface RowPackages {
@@ -300,6 +307,10 @@ const APT_WEB: OsRow['web'] = Object.freeze({
 		enableWithA2ensite: true,
 		rulesDir: '/etc/apache2/dedalo/<i>',
 		logDir: '/var/log/apache2',
+		backend: Object.freeze({
+			httpd: '/usr/sbin/apache2',
+			moduleDir: '/usr/lib/apache2/modules',
+		}),
 	}),
 });
 
@@ -374,6 +385,10 @@ export const OS_ROWS: readonly OsRow[] = Object.freeze([
 				enableWithA2ensite: false,
 				rulesDir: '/etc/httpd/dedalo/<i>',
 				logDir: '/var/log/httpd',
+				backend: Object.freeze({
+					httpd: '/usr/sbin/httpd',
+					moduleDir: '/usr/lib64/httpd/modules',
+				}),
 			}),
 		}),
 		packages: Object.freeze({

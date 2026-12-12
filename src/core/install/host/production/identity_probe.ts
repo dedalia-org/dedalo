@@ -12,7 +12,7 @@ import type { InstallAnswers } from '../../install_plan.ts';
 import { gatherIdentityFacts, webFacts, webKindOf } from '../facts.ts';
 import type { OsRow } from '../os_support.ts';
 import { reviewMachine } from '../review.ts';
-import { type IdentityVerdict, identityVerdict } from './identity_rules.ts';
+import { groupReaderOf, type IdentityVerdict, identityVerdict } from './identity_rules.ts';
 
 /**
  * The host's os-release, read through the SAME machine the verdict measures
@@ -38,6 +38,7 @@ export async function measureIdentity(
 		instances: identity.instances,
 		taken: identity.taken ?? [],
 		webUser: row.web[kind].user,
+		groupReader: groupReaderOf(kind, row.web[kind].user, answers.instance),
 		sites: web.sites,
 	});
 }

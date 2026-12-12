@@ -223,14 +223,14 @@ function specPresent(ctx: HostPlanCtx, listing: string, rule: FcontextRule): boo
 }
 
 /** The module file (stamped with the template's own hash). */
-function moduleText(ctx: HostPlanCtx): string {
+export function moduleText(ctx: HostPlanCtx): string {
 	return sourceText('deploy/selinux/dedalo_engine.cil.tpl', ctx.source).replace(
 		'@@STAMP@@',
 		'dedalo-install',
 	);
 }
 
-function modulePath(ctx: HostPlanCtx): string {
+export function modulePath(ctx: HostPlanCtx): string {
 	return `${ctx.paths.selinuxDir}/dedalo_engine.cil`;
 }
 

@@ -38,6 +38,7 @@
 import { isAbsolute, normalize } from 'node:path';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { pathsOverlap, sameOrInside } from '../../install_validation.ts';
+import { backendUser } from '../web/apache_backend.ts';
 import type { SiteTuple } from '../web/clash.ts';
 import type { AccountFacts, PathFact } from './account_facts.ts';
 import type { OtherInstance } from './instances.ts';
@@ -70,8 +71,14 @@ export interface IdentityInput {
 	answers: InstallAnswers;
 	account: AccountFacts;
 	instances: readonly OtherInstance[];
-	/** The web server's user (it joins the service group). */
+	/** The web server's user (never the service account). */
 	webUser: string;
+	/**
+	 * Who joins the service group, as the Review names it: nginx's web server user;
+	 * on Apache the instance's own backend account (owner ruling E4 — the host's
+	 * Apache account joins no group). See groupReaderOf.
+	 */
+	groupReader: string;
 	sites: readonly SiteTuple[];
 	/**
 	 * The records of an instance ALREADY INSTALLED under this name
@@ -604,7 +611,7 @@ function accountTold(input: IdentityInput): string[] {
 				]),
 		...(primaryOf(account) !== null
 			? [
-					`the web server user ${input.webUser} joins ${account.groupName}, the primary group of ${user.name}: it can then read whatever that group can read — a group of its own is recommended (--service-group ded_${answers.instance})`,
+					`${input.groupReader} joins ${account.groupName}, the primary group of ${user.name}: it can then read whatever that group can read — a group of its own is recommended (--service-group ded_${answers.instance})`,
 				]
 			: []),
 	];
@@ -703,4 +710,11 @@ export function identityVerdict(input: IdentityInput): IdentityVerdict {
 		folder: typeof folder === 'string' ? { kind: 'owned', empty: false } : folder,
 		parent: input.account.ancestors.find((fact) => fact.exists)?.path ?? '/',
 	};
+}
+
+/** The Review's name of who joins the service group (IdentityInput.groupReader). */
+export function groupReaderOf(kind: 'nginx' | 'apache', webUser: string, instance: string): string {
+	return kind === 'apache'
+		? `the web backend's account ${backendUser(instance)}`
+		: `the web server user ${webUser}`;
 }

@@ -82,3 +82,13 @@
 (filecon "/opt/dedalo/bun/[^/]+/bun" file (system_u object_r dedalo_engine_exec_t ((s0) (s0))))
 ; THE rule this module exists for: the web server reaches the engine, and only the engine.
 (allow httpd_t dedalo_engine_t (unix_stream_socket (connectto)))
+; AN APACHE INSTANCE'S OWN WEB BACKEND (owner ruling E4, 2026-12-11): the
+; backend httpd (httpd_t, started by systemd from the row's httpd) listens on
+; 127.0.0.1:<port>, and the host's Apache (httpd_t) proxies to it. Those ports
+; get a type of their own (`semanage port -a -t dedalo_web_port_t -p tcp
+; <port>` per instance, by the installer) so httpd_t may bind and reach THEM —
+; never every unreserved port (no boolean such as httpd_can_network_connect).
+(type dedalo_web_port_t)
+(roletype object_r dedalo_web_port_t)
+(typeattributeset port_type (dedalo_web_port_t))
+(allow httpd_t dedalo_web_port_t (tcp_socket (name_bind name_connect)))

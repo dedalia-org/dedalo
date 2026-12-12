@@ -1,0 +1,65 @@
+# Dédalo — an Apache instance's OWN web backend (owner ruling E4, 2026-12-11).
+#
+# WRITTEN BY THE INSTALLER (scripts/install.ts, production route) or by
+# docs/install/manual_install.md, which renders the same bytes — never edited in
+# place: rendered to /etc/systemd/system/ once per HOST (`%i` = the instance).
+# Each Apache instance's drop-in, dedalo-web@<i>.service.d/10-dedalo-install.conf,
+# names its account (dw_<i>, whose only group is the instance's) and the row's
+# httpd on the instance's backend configuration (/etc/<apache>/dedalo/<i>/backend.conf).
+# FAIL-CLOSED: without that drop-in this template runs nothing (/bin/false).
+#
+# WHY: the host's Apache proxies the instance's site to this backend on
+# 127.0.0.1 and never opens an instance file itself, so its account is in NO
+# instance group; this httpd reads ONE instance's media and client as an account
+# that can read nothing else (src/core/install/host/web/apache_backend.ts).
+# Unprivileged from the first instruction: no root parent. Its port is BELOW
+# 1024 (so no other local account can bind it while this one is down), which
+# it binds with CAP_NET_BIND_SERVICE — the one capability it holds.
+# Logs: the journal (journalctl -u dedalo-web@<i>).
+
+[Unit]
+Description=Dedalo web backend (Apache httpd) — %i
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# The drop-in sets User=, Group= and resets this to the row's httpd.
+ExecStart=/bin/false
+ExecReload=/bin/kill -USR1 $MAINPID
+RuntimeDirectory=dedalo-web-%i
+RuntimeDirectoryMode=0750
+UMask=0027
+Restart=always
+RestartSec=3
+# httpd's graceful stop (as the distributions' own httpd units do).
+KillSignal=SIGWINCH
+KillMode=mixed
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dedalo-web-%i
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectProc=invisible
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# It writes nothing but its runtime dir (RuntimeDirectory, writable by its own rule).
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

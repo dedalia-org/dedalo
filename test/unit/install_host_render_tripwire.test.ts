@@ -73,8 +73,10 @@ import {
 	certificatePaths,
 	keptPorts,
 	siteCommands,
+	siteInputOf,
 	siteText,
 } from '../../src/core/install/host/production/web.ts';
+import { backendWrites } from '../../src/core/install/host/production/web_backend.ts';
 import { stackServiceImage } from '../../src/core/install/host/stack/images.ts';
 import {
 	backupStores,
@@ -97,12 +99,22 @@ import {
 	readShippedDigests,
 	SHIPPED_DIGESTS_FILE,
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
+import {
+	allocateBackendPort,
+	BACKEND_MODULES,
+	BACKEND_PORT_FIRST,
+	BACKEND_PORT_LAST,
+	backendFiles,
+	privilegedPortProblem,
+	renderBackendDropin,
+} from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { ADDON_IFMODULES, buildHtaccess } from '../../src/core/media/protection.ts';
 import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import {
 	HOST_VARIANTS,
@@ -591,7 +603,11 @@ describe('the site files (d)', () => {
 			const file = `${plan.answers.media_path}/image/thumb/x_test3_1.jpg`;
 			for (const web of ['nginx', 'apache'] as const) {
 				const ctx = productionPlanCtx({ ...NGINX_LE, web }, REPO_ROOT, extra);
-				const text = siteText(ctx, certificatePaths(ctx));
+				// Apache: the instance's own backend serves the files (owner ruling E4)
+				const text =
+					web === 'nginx'
+						? siteText(ctx, certificatePaths(ctx))
+						: (backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx)))[0]?.content ?? '');
 				// nginx: the HTTPS server's root (the last `root` — the first is the ACME root).
 				const root = [...text.matchAll(/^\s*root (\S+);$/gm)].at(-1)?.[1];
 				const alias = /^\s*Alias \/dedalo\/(\S+) (\S+)$/m.exec(text);
@@ -1286,14 +1302,32 @@ describe('RCX-085: the shipped deploy/ web configs follow a symlink only when th
 		});
 	}
 
-	test('deploy/apache.conf: the media and client <Directory> blocks are -FollowSymLinks +SymLinksIfOwnerMatch, never AllowOverride All', () => {
-		const text = readFileSync(join(REPO_ROOT, 'deploy/apache.conf'), 'utf8')
-			.split('\n')
-			.filter((line) => !/^\s*#/.test(line))
-			.join('\n');
-		const blocks = [...text.matchAll(/<Directory\s+([^>]+)>([\s\S]*?)<\/Directory>/g)].map(
-			(match) => ({ dir: (match[1] as string).trim(), body: match[2] as string }),
-		);
+	test('deploy/apache-backend.conf: the media and client <Directory> blocks are -FollowSymLinks +SymLinksIfOwnerMatch, never AllowOverride All; the host vhost reads no instance directory', () => {
+		const uncommented = (name: string) =>
+			readFileSync(join(REPO_ROOT, 'deploy', name), 'utf8')
+				.split('\n')
+				.filter((line) => !/^\s*#/.test(line))
+				.join('\n');
+		const directories = (text: string) =>
+			[...text.matchAll(/<Directory\s+([^>]+)>([\s\S]*?)<\/Directory>/g)].map((match) => ({
+				dir: (match[1] as string).trim(),
+				body: match[2] as string,
+			}));
+		// Owner ruling E4: the host vhost serves no file of the instance (the reference
+		// is files TLS: no ACME webroot either)
+		const host = uncommented('apache.conf');
+		expect(directories(host)).toEqual([]);
+		expect(host).not.toMatch(/^\s*Alias\b/m);
+		expect(host).not.toMatch(/\+FollowSymLinks|AllowOverride\s+All\b/);
+		const text = uncommented('apache-backend.conf');
+		const all = directories(text);
+		// the backend's filesystem root: nothing served, nothing overridable; a link above
+		// the trees is the operator's layout (the distribution's own <Directory /> default)
+		const root = all.find((block) => block.dir === '/');
+		expect(root?.body).toMatch(/^\s*Options FollowSymLinks$/m);
+		expect(root?.body).toMatch(/^\s*AllowOverride None$/m);
+		expect(root?.body).toMatch(/^\s*Require all denied$/m);
+		const blocks = all.filter((block) => block.dir !== '/');
 		const dirs = blocks.map((block) => block.dir);
 		expect(dirs.some((dir) => dir.endsWith('/media'))).toBe(true);
 		expect(dirs.some((dir) => dir.endsWith('/client/dedalo'))).toBe(true);
@@ -1316,5 +1350,70 @@ describe('RCX-085: the shipped deploy/ web configs follow a symlink only when th
 		}
 		// nowhere outside a <Directory> either
 		expect(text).not.toMatch(/\+FollowSymLinks|AllowOverride\s+All\b/);
+	});
+});
+
+// Review E4 #6: the media rules run inside an Apache instance's OWN backend, which loads
+// only BACKEND_MODULES — a module the rules (or the addon grammar) name must be one of
+// them, or its <IfModule> block is skipped in silence (an unwrapped directive refuses).
+describe('owner ruling E4: the backend loads every module the media rules name', () => {
+	const moduleOf = (ifModule: string) => ifModule.replace(/^mod_/, '').replace(/\.c$/, '');
+	test('every <IfModule> the addon grammar allows', () => {
+		expect(ADDON_IFMODULES.size).toBeGreaterThan(0);
+		for (const name of ADDON_IFMODULES) expect(BACKEND_MODULES, name).toContain(moduleOf(name));
+	});
+	test('every <IfModule> the generated .htaccess carries, in every mode', () => {
+		const seen = new Set<string>();
+		for (const mode of ['off', 'private', 'publication'] as const) {
+			const text = buildHtaccess(mode, mode === 'publication' ? ['thumb'] : [], []);
+			for (const m of text.matchAll(/<IfModule\s+!?(mod_[a-z_]+\.c)>/g)) seen.add(m[1] as string);
+		}
+		expect(seen.size).toBeGreaterThan(0);
+		for (const name of seen) expect(BACKEND_MODULES, name).toContain(moduleOf(name));
+	});
+});
+
+// Review E4 #1: the backend binds a PRIVILEGED port (no other local account can take it
+// while the backend is down) with the one capability that needs, and the drop-in keeps
+// that capability to its own port — never the host's 80/443. Measured on the EFFECTIVE
+// unit (template + the instance's drop-in, as systemd merges them).
+describe('owner ruling E4: the backend unit — one capability, one port', () => {
+	for (const row of OS_ROWS) {
+		test(`${row.id}: CAP_NET_BIND_SERVICE only, NoNewPrivileges, bind allowed on its port alone; the range is privileged`, () => {
+			const ctx = productionPlanCtx({ os: row.id, web: 'apache', tls: 'letsencrypt' });
+			const backend = {
+				instance: ctx.paths.instance,
+				port: BACKEND_PORT_FIRST,
+				files: backendFiles('/etc/x/dedalo/demo'),
+				dir: '/etc/x/dedalo/demo',
+				moduleDir: '/usr/lib/x',
+			};
+			const unit = mergedUnit(renderTemplate('dedalo-web@.service', ctx.row, ctx.source), [
+				renderBackendDropin('# stamp', backend, ctx.paths.group, '/usr/sbin/httpd'),
+			]);
+			expect(unit.get('Service.CapabilityBoundingSet')).toEqual(['CAP_NET_BIND_SERVICE']);
+			expect(unit.get('Service.AmbientCapabilities')).toEqual(['CAP_NET_BIND_SERVICE']);
+			expect(unit.get('Service.NoNewPrivileges')).toEqual(['yes']);
+			expect(unit.get('Service.SocketBindDeny')).toEqual(['any']);
+			expect(unit.get('Service.SocketBindAllow')).toEqual([`tcp:${BACKEND_PORT_FIRST}`]);
+			expect(unit.get('Service.User')).toEqual([`dw_${ctx.paths.instance}`]);
+			expect(BACKEND_PORT_LAST).toBeLessThan(1024);
+		});
+	}
+
+	// The run holds no port the SELinux targeted policy defines for a service of its own
+	// (corenetwork.te.in, fedora-selinux/selinux-policy rawhide, read 2026-12-12 — every
+	// tcp network_port in 512–1023): `semanage port -a` must never take one from it.
+	const POLICY_PORTS_512_1023 = [
+		512, 513, 514, 515, 520, 521, 538, 539, 540, 543, 544, 546, 547, 548, 554, 587, 601, 631, 647,
+		705, 749, 750, 754, 783, 829, 843, 847, 853, 873, 891, 892, 901, 953, 989, 990, 993, 995,
+	];
+	test('the range lies in the gap between two policy-defined ports (647 / 705)', () => {
+		for (let port = BACKEND_PORT_FIRST; port <= BACKEND_PORT_LAST; port++)
+			expect(POLICY_PORTS_512_1023, String(port)).not.toContain(port);
+		expect(allocateBackendPort([], [])).toBe(BACKEND_PORT_FIRST);
+		expect(privilegedPortProblem(1024, BACKEND_PORT_LAST)).toBeNull();
+		expect(privilegedPortProblem(BACKEND_PORT_LAST, BACKEND_PORT_LAST)).not.toBeNull();
+		expect(privilegedPortProblem(null, BACKEND_PORT_FIRST)).not.toBeNull();
 	});
 });
