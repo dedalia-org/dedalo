@@ -1566,6 +1566,12 @@ export const render_automatic_transcription = function (options) {
 								// written (or the archivist kept their own edits over
 								// it, RCY-112). Never leave that looking like a success.
 								console.error('[tool_transcription] the transcription could not be saved:', error);
+								// declined over the archivist's edits: the run's result is
+								// KEPT and offered, never discarded (RCY-112 review)
+								const kept_run = (error && error.kept_edits===true && error.run_result)
+									? error.run_result
+									: null
+								self.declined_run = kept_run
 								nodes.status_panel.report({
 									phase		: 'done',
 									severity	: (error && error.kept_edits===true) ? 'warning' : 'error',
@@ -1573,7 +1579,13 @@ export const render_automatic_transcription = function (options) {
 									// register.json entry renders English forever.
 									message		: self.get_tool_label('transcription_error')
 										|| 'Transcription error',
-									detail		: (error && error.message) ? error.message : String(error)
+									detail		: (error && error.message) ? error.message : String(error),
+									...(kept_run
+										? {
+											action		: action_label(self, 'action_apply_run_result'),
+											action_key	: 'action_apply_run_result'
+										}
+										: {})
 								})
 								return false
 							})
@@ -2398,6 +2410,22 @@ export const render_automatic_transcription = function (options) {
 				button_automatic_transcription.click()
 				break;
 
+			// A browser run the archivist declined to write over their edits
+			// (RCY-112): its result was kept, and is written now — after the
+			// replace question is asked again (the text may have moved since).
+			case 'action_apply_run_result':
+				apply_declined_run(self).then(function(written){
+					if (written===true) {
+						status_panel.report({
+							phase		: 'done',
+							severity	: 'success',
+							message		: self.get_tool_label('transcription_completed')
+								|| 'Transcription completed.'
+						})
+					}
+				})
+				break;
+
 			// An interrupted run, carried on. The trigger ALREADY resumes — the
 			// run reads this model's saved slot on its way in — so this is the
 			// same press, offered where the fact is stated instead of left for
@@ -2973,8 +3001,10 @@ export const begin_transcription_run = async function(self, options) {
 * text the run started from is captured here; when the editor holds anything
 * else at the end (saved or still pending), the replace question is asked
 * AGAIN before the result is written. Declined, nothing is written and `saved`
-* rejects with `kept_edits` (the caller reports it, and offers nothing that
-* would write the result after all).
+* rejects with `kept_edits` and the run's `run_result` ({html, lang}): the
+* caller reports it and KEEPS the result (self.declined_run), offering
+* "Replace with the run's result" (action_apply_run_result, apply_declined_run),
+* which asks again and writes it — declining never discards the run's work.
 * @param {object} self - tool_transcription instance
 * @param {object} run_options - automatic_transcription options
 * @param {string} lang - the language being transcribed
@@ -2987,6 +3017,9 @@ export const run_browser_transcription = async function(self, run_options, lang,
 
 	// what the run will replace, as it stands when the run starts
 	const started_from = self.shown_transcription().value
+	// a new run retires an earlier declined result: its offer (a button left in
+	// the status panel) must never write an OLDER run over this one
+	self.declined_run = null
 
 	set_lang_locked(self, true)
 	let response
@@ -3006,9 +3039,14 @@ export const run_browser_transcription = async function(self, run_options, lang,
 		? confirm_replace_edited(self, lang).then(function(accepted){
 			if (accepted!==true) {
 				const kept = new Error(
-					`The ${lang} transcription was edited during the run; your edits were kept and the run's result was not saved.`
+					`The ${lang} transcription was edited during the run; your edits were kept and the run's result was not saved. The result is kept: "${action_label(self, 'action_apply_run_result')}" writes it after all.`
 				)
 				kept.kept_edits = true
+				// the run's OUTPUT is not thrown away with the answer (RCY-112
+				// review): a long browser run is minutes of work. It rides the
+				// rejection to the caller, which keeps it on the instance and offers
+				// it (action_apply_run_result) — nothing is written unless asked.
+				kept.run_result = { html, lang }
 				throw kept
 			}
 			return self.save_transcription( html, lang )
@@ -3017,6 +3055,48 @@ export const run_browser_transcription = async function(self, run_options, lang,
 
 	return { response, html, saved }
 }//end run_browser_transcription
+
+
+
+/**
+* APPLY_DECLINED_RUN
+* Writes the result of a browser run whose save the archivist DECLINED over
+* their own edits (RCY-112): run_browser_transcription keeps it on
+* `self.declined_run` ({html, lang}) instead of discarding it. Asked again
+* first (the same replace question); declined again, it stays kept. Written,
+* it is gone from the instance. save_transcription still refuses a language the
+* editor no longer shows (RCX-037): a failed write keeps it too.
+* @param {object} self - tool_transcription instance
+* @returns {Promise<boolean>} true when the result WAS written
+*/
+export const apply_declined_run = async function(self) {
+
+	const kept = self.declined_run
+	if (!kept || typeof kept.html!=='string' || !kept.lang) {
+		return false
+	}
+	const accepted = await confirm_replace_edited(self, kept.lang)
+	if (accepted!==true) {
+		return false
+	}
+	try {
+		await self.save_transcription( kept.html, kept.lang )
+	} catch (error) {
+		console.error('[tool_transcription] the kept run result could not be saved:', error);
+		self.status_panel?.report({
+			phase		: 'done',
+			severity	: 'error',
+			message		: self.get_tool_label('transcription_error') || 'Transcription error',
+			detail		: (error && error.message) ? error.message : String(error)
+		})
+		return false
+	}
+	if (self.declined_run===kept) {
+		self.declined_run = null
+	}
+
+	return true
+}//end apply_declined_run
 
 
 

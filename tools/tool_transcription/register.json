@@ -245,6 +245,61 @@
                 "value": [
                     {
                         "lang": "lg-ara",
+                        "name": "action_apply_run_result",
+                        "value": "الاستبدال بنتيجة التشغيل"
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "action_apply_run_result",
+                        "value": "Substitueix pel resultat de l'execució"
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "action_apply_run_result",
+                        "value": "Durch das Ergebnis des Durchlaufs ersetzen"
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "action_apply_run_result",
+                        "value": "Αντικατάσταση με το αποτέλεσμα της εκτέλεσης"
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "action_apply_run_result",
+                        "value": "Replace with the run's result"
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "action_apply_run_result",
+                        "value": "Ordeztu exekuzioaren emaitzarekin"
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "action_apply_run_result",
+                        "value": "Remplacer par le résultat de l'exécution"
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "action_apply_run_result",
+                        "value": "Sostituisci con il risultato dell'esecuzione"
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "action_apply_run_result",
+                        "value": "चलाइको नतिजाले प्रतिस्थापन गर्नुहोस्"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "action_apply_run_result",
+                        "value": "Substituir pelo resultado da execução"
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "action_apply_run_result",
+                        "value": "Reemplazar por el resultado de la ejecución"
+                    },
+                    {
+                        "lang": "lg-ara",
                         "name": "action_ask_admin",
                         "value": "اسأل المسؤول عن النظام"
                     },

@@ -27,7 +27,8 @@
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {create_status_panel} from '../../../tools/tool_transcription/js/render_transcription_status.js'
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
 
 const {tool_transcription} = transcription_module
@@ -541,6 +542,75 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 			} finally {
 				ui.confirm = original_confirm
 			}
+		})
+
+		// RCY-112 review: declining the replace over the archivist's edits keeps
+		// the RUN'S OUTPUT (minutes of work) — offered, asked again, written only
+		// when accepted; a new run retires it
+		it('run: a declined result is KEPT and offered; applying asks again and writes it; a new run retires it (RCY-112)', async function() {
+			const original_confirm = ui.confirm
+			const asked = []
+			let answer = false
+			ui.confirm = (options) => { asked.push(options); return Promise.resolve(answer) }
+			try {
+				const { instance, calls } = run_instance('lg-spa', async () => {
+					instance.transcription_component.data.entries = [{id:1, lang:'lg-spa', value:'<p>corregido a mano</p>'}]
+					return ['<p>hola resultado</p>']
+				})
+				instance.get_tool_label = () => null
+				const { saved } = await run_browser_transcription(instance, {}, 'lg-spa')
+				let error = null
+				try { await saved } catch (e) { error = e }
+				assert.ok(error && error.kept_edits===true, 'declined')
+				assert.deepEqual(error.run_result, { html: '<p>hola resultado</p>', lang: 'lg-spa' }, 'the run\'s output rides the rejection')
+				assert.equal(calls.length, 0, 'nothing written by the decline')
+
+				// the caller keeps it (render_automatic_transcription) — then the remedy
+				instance.declined_run = error.run_result
+				asked.length = 0
+				answer = false
+				assert.isFalse(await apply_declined_run(instance), 'declined again: nothing written')
+				assert.equal(asked.length, 1, 'asked again before writing')
+				assert.equal(calls.length, 0)
+				assert.deepEqual(instance.declined_run, error.run_result, 'still kept')
+
+				answer = true
+				assert.isTrue(await apply_declined_run(instance), 'accepted: written')
+				assert.equal(calls.length, 1)
+				assert.equal(calls[0].changed_data[0].value.value, '<p>hola resultado</p>')
+				assert.equal(calls[0].changed_data[0].value.lang, 'lg-spa')
+				assert.isNull(instance.declined_run, 'written: no longer kept')
+				assert.isFalse(await apply_declined_run(instance), 'nothing kept: nothing to apply')
+
+				// a NEW run retires an earlier declined result (its offer stays on
+				// screen; it must never write an older run over the new one)
+				instance.declined_run = { html: '<p>viejo</p>', lang: 'lg-spa' }
+				instance.automatic_transcription = async () => ['<p>nuevo</p>']
+				instance.transcription_component.data.entries = []
+				await (await run_browser_transcription(instance, {}, 'lg-spa')).saved
+				assert.isNull(instance.declined_run, 'retired by the new run')
+			} finally {
+				ui.confirm = original_confirm
+			}
+		})
+
+		it('status panel: the kept result is OFFERED as a pressable remedy (RCY-112)', function() {
+			const pressed = []
+			const panel = create_status_panel({
+				self		: { get_tool_label: () => null },
+				on_action	: (key) => pressed.push(key)
+			})
+			panel.report({
+				phase		: 'done',
+				severity	: 'warning',
+				message		: 'Transcription error',
+				action		: "Replace with the run's result",
+				action_key	: 'action_apply_run_result'
+			})
+			const button = panel.node.querySelector('button.status_action')
+			assert.ok(button, 'a button, not a sentence')
+			button.click()
+			assert.deepEqual(pressed, ['action_apply_run_result'])
 		})
 
 		// RCY-306: one reader of the shown transcription; a language switch that

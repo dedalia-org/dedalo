@@ -28,7 +28,10 @@ export const ACTION_LABELS = {
 	// The two remedies for an interrupted run. Not failures: an offer to carry
 	// on, and an offer to go back to the model that holds the work.
 	action_resume			: 'Resume the transcription',
-	action_use_saved_model	: 'Go back to that model'
+	action_use_saved_model	: 'Go back to that model',
+	// A browser run whose result the archivist declined to write over their
+	// own edits (RCY-112): the result is kept, and this writes it after all.
+	action_apply_run_result	: "Replace with the run's result"
 }
 
 /** The remedies that DO something when pressed; the rest render as a sentence. */
@@ -39,7 +42,8 @@ export const PRESSABLE_ACTIONS = [
 	'action_retry_cpu',
 	'action_retry',
 	'action_resume',
-	'action_use_saved_model'
+	'action_use_saved_model',
+	'action_apply_run_result'
 ]
 
 
