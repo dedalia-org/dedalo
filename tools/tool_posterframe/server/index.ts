@@ -39,7 +39,7 @@ import { getElementTargetSectionTipos } from '../../../src/core/relations/reques
 import { toolAddNewElementAccess } from '../../../src/core/relations/save.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { findInverseReferences } from '../../../src/core/search/search_related.ts';
-import { deleteSectionRecord } from '../../../src/core/section/record/delete_record.ts';
+import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import {
 	authorizeRecordAccess,
@@ -185,15 +185,21 @@ async function createIdentifyingImage(ctx: ToolActionContext): Promise<ToolRespo
 			currentTime,
 		});
 	} catch (error) {
-		await deleteSectionRecord(portalTargetSectionTipo, newSectionId, host.userId).catch(
-			(cleanup: unknown) => {
-				// Logged, never masking the failure the caller is told about.
-				logError(toDedaloError(cleanup), {
-					subsystem: 'tool_posterframe',
-					requestId: toolRequestId(ctx),
-				});
-			},
-		);
+		await deleteRecordsThroughDoor({
+			principal: ctx.principal,
+			sectionTipo: portalTargetSectionTipo,
+			targets: [newSectionId],
+			mode: 'delete_record',
+			deleteWithChildren: false,
+			clientIp: ctx.clientIp,
+			revocationReason: 'tool_posterframe failed capture cleanup',
+		}).catch((cleanup: unknown) => {
+			// Logged, never masking the failure the caller is told about.
+			logError(toDedaloError(cleanup), {
+				subsystem: 'tool_posterframe',
+				requestId: toolRequestId(ctx),
+			});
+		});
 		throw error;
 	}
 }

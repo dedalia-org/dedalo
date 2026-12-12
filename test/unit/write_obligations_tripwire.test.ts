@@ -1255,9 +1255,10 @@ const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: st
 			DD_CORE_API,
 			'src/ai/mcp/tools/records_write.ts',
 			'tools/tool_numisdata_acquisition/server/index.ts',
+			'tools/tool_posterframe/server/index.ts',
 		],
 		reason:
-			'delete_mode + section WHERE, the oracle shape; one door for API + MCP + the numisdata image cleanup (RCD-05).',
+			'delete_mode + section WHERE, the oracle shape; one door for API + MCP + the numisdata image cleanup (RCD-05) + the posterframe failed-capture cleanup (RCY-342).',
 	},
 ];
 
