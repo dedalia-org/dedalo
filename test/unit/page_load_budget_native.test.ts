@@ -76,8 +76,14 @@ import { PINNED_IDENTITY, withInstallerIdentity } from '../helpers/installer_ide
 // written in deploy/nginx.simple.conf's TRANSPORT block and asserted equal.
 // ---------------------------------------------------------------------------
 
-/** Static ES modules on the cold-boot critical path, the entry included. */
-const BOOT_MODULES = 35;
+/**
+ * Static ES modules on the cold-boot critical path, the entry included.
+ * 35 → 36 by OWNER ruling 2026-12-12: core/common/js/unknown_outcome.js (C11,
+ * RCY-288 — the ONE home of the unknown-outcome replay law) is imported by
+ * component_common.js; depth unchanged. Folding it into another boot module
+ * to keep 35 would game the count, not shrink the boot.
+ */
+const BOOT_MODULES = 36;
 /** Discovery levels: serial round-trips before the last module is known. */
 const BOOT_DEPTH = 5;
 /** Subresources the HTML declares besides the module entry. */

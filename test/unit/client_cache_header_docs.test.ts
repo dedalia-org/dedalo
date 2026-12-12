@@ -44,7 +44,10 @@ describe('client tree cache header in shipped/documented web configs', () => {
 	);
 
 	test('the scan finds the known blocks (not vacuous)', () => {
-		expect(found.length).toBeGreaterThanOrEqual(9);
+		// 9 → 8 by OWNER ruling 2026-12-12: C7a (32a920364c) replaced
+		// reverse_proxy.md's ABRIDGED Apache block — the kind master7's vhost was
+		// copied from — with a pointer to deploy/apache.conf, which is scanned.
+		expect(found.length).toBeGreaterThanOrEqual(8);
 	});
 
 	for (const { rel, block } of found) {
