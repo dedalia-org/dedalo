@@ -78,7 +78,7 @@
  */
 
 import { resolve } from 'node:path';
-import { bootstrapMention } from '../../config/units_refresh_command.ts';
+import { bootstrapMention, PUBLICATION_HOST_FLAG } from '../../config/units_refresh_command.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DevCertificatePlan, devCertificatePlan } from './dev_certificate.ts';
 import { type DevListenerPlan, devListenerPlan, devListenerWarnings } from './dev_listener.ts';
@@ -1994,6 +1994,10 @@ export const INSTALL_CLI_FLAGS: readonly {
 	{ flag: '--refresh-units', key: null, kind: 'bool' },
 	// RCX-246: the verb may stage a release older than root's bin/ record only when told to.
 	{ flag: '--allow-downgrade', key: null, kind: 'bool' },
+	// RCX-078: the one-machine publication-host verb (its instance, its draft, its registry name).
+	{ flag: PUBLICATION_HOST_FLAG, key: null, kind: 'value' },
+	{ flag: '--draft', key: null, kind: 'value' },
+	{ flag: '--pair-name', key: null, kind: 'value' },
 ]);
 
 const FLAGS_BY_NAME: ReadonlyMap<string, (typeof INSTALL_CLI_FLAGS)[number]> = new Map(
@@ -2074,6 +2078,16 @@ export interface CliInstallInvocation {
 	 * host/production/release_provenance.ts).
 	 */
 	allowDowngrade: boolean;
+	/**
+	 * --publication-host <i> --draft <file> [--pair-name <n>] (and nothing else): install the
+	 * one-machine publication host's agent from the sha-verified staged release only (RCX-078 —
+	 * host/production/publication_host_verb.ts). Undefined when not given.
+	 */
+	publicationHost: string | undefined;
+	/** --draft <file>: the verb's root-only draft (only with --publication-host). */
+	draft: string | undefined;
+	/** --pair-name <n>: the verb's registry name when it is not the instance (only with --publication-host). */
+	pairName: string | undefined;
 	/** The argv secret flags given (each earns a stderr warning). */
 	argvSecretFlags: string[];
 	errors: string[];
@@ -2124,6 +2138,9 @@ const FRONT_END_SETTERS: ReadonlyMap<string, FrontEndSetter> = new Map<string, F
 	['--request-stdin', (invocation) => (invocation.requestStdin = true)],
 	['--refresh-units', (invocation) => (invocation.refreshUnits = true)],
 	['--allow-downgrade', (invocation) => (invocation.allowDowngrade = true)],
+	[PUBLICATION_HOST_FLAG, (invocation, value) => (invocation.publicationHost = value)],
+	['--draft', (invocation, value) => (invocation.draft = value)],
+	['--pair-name', (invocation, value) => (invocation.pairName = value)],
 ]);
 
 /** Apply one parsed flag to the invocation. */
@@ -2213,6 +2230,7 @@ const HEADLESS_SOURCES: readonly ((invocation: CliInstallInvocation) => boolean)
 	(invocation) => invocation.eventsJsonl,
 	(invocation) => invocation.requestStdin,
 	(invocation) => invocation.refreshUnits,
+	(invocation) => invocation.publicationHost !== undefined,
 ];
 
 /** Headless for a reason other than --resume (the one run control --plain may join: it prompts the secrets). */
@@ -2240,6 +2258,7 @@ const RUN_CONTROL_FLAGS: readonly {
 	{ sets: (invocation) => invocation.eventsJsonl, flag: '--events-jsonl' },
 	{ sets: (invocation) => invocation.requestStdin, flag: '--request-stdin' },
 	{ sets: (invocation) => invocation.refreshUnits, flag: '--refresh-units' },
+	{ sets: (invocation) => invocation.publicationHost !== undefined, flag: PUBLICATION_HOST_FLAG },
 ];
 
 /** The flag an answer key sets: its registered flag, else the key spelled with dashes. */
@@ -2259,6 +2278,12 @@ const plainRefusal = (flags: readonly string[]): string =>
 
 /** The verb's flag rule (its bootstrap line: units_refresh_command.ts, the one door). */
 export const REFRESH_UNITS_ALONE_SENTENCE = `--refresh-units takes exactly --route production --instance <i> and no other flag: ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units')}`;
+
+/** The publication-host verb's flag rule (its bootstrap line: units_refresh_command.ts, the one door). */
+export const PUBLICATION_HOST_ALONE_SENTENCE = `${PUBLICATION_HOST_FLAG} <instance> takes exactly --draft <file> (and --pair-name <name> when the registry name is not the instance) and no other flag: ${bootstrapMention(`--release <archive> --release-sha256 <sha256> -- ${PUBLICATION_HOST_FLAG} <instance> --draft <file>`)}`;
+
+/** --draft and --pair-name belong to the publication-host verb alone (RCX-078). */
+export const PUBLICATION_HOST_FLAGS_SENTENCE = `--draft and --pair-name are choices of the ${PUBLICATION_HOST_FLAG} verb only`;
 
 /** --allow-downgrade belongs to the verb alone (RCX-246). */
 export const ALLOW_DOWNGRADE_ALONE_SENTENCE =
@@ -2326,18 +2351,44 @@ const COMBINATION_RULES: readonly {
 		refuses: (invocation) => invocation.allowDowngrade && !invocation.refreshUnits,
 		error: ALLOW_DOWNGRADE_ALONE_SENTENCE,
 	},
+	{
+		refuses: (invocation) =>
+			invocation.publicationHost !== undefined && !publicationHostAlone(invocation),
+		error: PUBLICATION_HOST_ALONE_SENTENCE,
+	},
+	{
+		refuses: (invocation) =>
+			invocation.publicationHost === undefined &&
+			(invocation.draft !== undefined || invocation.pairName !== undefined),
+		error: PUBLICATION_HOST_FLAGS_SENTENCE,
+	},
 ]);
 
-/** What --refresh-units may NOT be joined by (each a flag the verb has no use for). */
-const REFRESH_UNITS_EXCLUDES: readonly ((invocation: CliInstallInvocation) => boolean)[] = [
-	(invocation) =>
-		RUN_CONTROL_FLAGS.some(({ sets, flag }) => flag !== '--refresh-units' && sets(invocation)),
+/** What a root verb (`verb`: its flag) may NOT be joined by (each a flag the verb has no use for). */
+const verbExcludes = (verb: string): readonly ((invocation: CliInstallInvocation) => boolean)[] => [
+	(invocation) => RUN_CONTROL_FLAGS.some(({ sets, flag }) => flag !== verb && sets(invocation)),
 	continuing,
 	(invocation) => invocation.plain || invocation.json,
 	(invocation) => invocation.confirmDatabase !== undefined,
 	(invocation) => invocation.writeAnswersPath !== undefined,
 	(invocation) => invocation.argvSecretFlags.length > 0,
 ];
+
+/** What --refresh-units may NOT be joined by. */
+const REFRESH_UNITS_EXCLUDES = verbExcludes('--refresh-units');
+
+/** What --publication-host may NOT be joined by (--refresh-units is a run control: excluded). */
+const PUBLICATION_HOST_EXCLUDES = verbExcludes(PUBLICATION_HOST_FLAG);
+
+/**
+ * Is --publication-host given with --draft (and at most --pair-name) and nothing else? The
+ * verb runs from the verified stage and reads no answer: any other flag means nothing to it.
+ */
+function publicationHostAlone(invocation: CliInstallInvocation): boolean {
+	if (Object.keys(invocation.raw).length > 0 || invocation.draft === undefined) return false;
+	if (invocation.allowDowngrade) return false;
+	return !PUBLICATION_HOST_EXCLUDES.some((excluded) => excluded(invocation));
+}
 
 /** Is --refresh-units given with `--route production --instance <i>` and nothing else? */
 function refreshUnitsAlone(invocation: CliInstallInvocation): boolean {
@@ -2380,6 +2431,9 @@ export function answersFromCliArgs(argv: readonly string[]): CliInstallInvocatio
 		requestStdin: false,
 		refreshUnits: false,
 		allowDowngrade: false,
+		publicationHost: undefined,
+		draft: undefined,
+		pairName: undefined,
 		argvSecretFlags: [],
 		errors: [],
 	};

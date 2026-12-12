@@ -1472,6 +1472,44 @@ would run it. Likewise, `install.sh` is a copy you downloaded, never the one
 inside the instance folder. The engine, the update panel and the docs name this
 command wherever a re-render is needed, and the boot refusal does too.
 
+### `--publication-host`: the one-machine publication host
+
+```shell
+URL=https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip
+SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
+sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host <instance> --draft /root/<instance>.draft.json
+```
+
+The last line of the block the Publication hosts panel shows for a one-machine
+draft ([Publication host on one machine](publication_host_one_machine.md#run-it)).
+It installs the publication host's agent on this server from the verified
+release, never from the work system's own tree, which the account that runs
+Dédalo can write. `URL` is the release archive of the version this Dédalo runs,
+and `SHA` the sha256 that release was published with, compared with the release
+listing on GitHub. The panel names the version and never fills in either value.
+
+`install.sh` hashes the archive and refuses it, before anything is extracted, when
+the sha256 differs or when `--release` or `--release-sha256` is empty (an unset
+`URL` or `SHA`). The verb then:
+
+1. checks that it runs from the release the bootstrap staged root-owned under
+   `/var/lib/dedalo-install/release/<sha256>/`, with the same judge as
+   `--refresh-units`, and refuses any other tree (a checkout included) before it
+   runs anything;
+2. installs the agent's production dependencies into that copy
+   (`bun install --frozen-lockfile --production --linker hoisted --ignore-scripts`,
+   the kit build's own arguments), with Bun's package cache under
+   `/var/lib/dedalo-install/`. It reaches the npm registry once; the proxy and
+   TLS-trust variables of your shell are passed on, nothing else;
+3. runs the agent's own `install.sh` from that copy, on your terminal, with the
+   copy as `--source` and your draft as `--draft`. Its exit status is the verb's.
+
+It takes `--publication-host <instance>` and `--draft <file>`, plus
+`--pair-name <name>` when the registry name is not the instance, and no other flag.
+`--draft` and `--pair-name` are refused without it. Exit codes: the agent
+installer's own, 1 when the verb refuses or its dependency install fails, 77 when
+it does not run as root.
+
 ## Docker and trial host steps
 
 `--route docker` (the full stack: TLS and the media gate) and `--route trial`

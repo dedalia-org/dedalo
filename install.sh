@@ -24,7 +24,10 @@
 #      or --release: an archive (.zip as the code server cuts it, or .tar.gz)
 #      HASHED BEFORE ANYTHING READS IT and refused unless it equals
 #      --release-sha256 — there is no "confirm on the terminal" instead: a yes
-#      is not integrity. Its member names are checked (relative, no `..`), then
+#      is not integrity. That sha256 is the one the release was PUBLISHED with
+#      (taken from its publication, never from the archive); a --release or a
+#      --release-sha256 given EMPTY (a pasted "$URL" / "$SHA" left unset) is
+#      refused, never read as "no release" (RCX-078). Its member names are checked (relative, no `..`), then
 #      it is extracted into a private stage. Release FIRST: the Bun pin and the
 #      hash table below come from the verified release, never from elsewhere;
 #   3. BUN AT THE RELEASE'S PIN (.bun-version): the zip of this host's asset is
@@ -1104,6 +1107,10 @@ bun_config() {
 # ── the arguments ─────────────────────────────────────────────────────────────
 
 RELEASE='' RELEASE_SHA='' OFFLINE_BUN='' OFFLINE_SUMS='' MIRROR=''
+# Whether each release flag was GIVEN, empty or not (RCX-078): a pasted `--release "$URL"` with
+# URL unset is an empty value, and an empty --release must refuse — never fall back to the
+# checkout this file sits in, which is no published release.
+RELEASE_GIVEN='' RELEASE_SHA_GIVEN=''
 
 # need_value <flag> <count of remaining args>
 need_value() {
@@ -1115,8 +1122,8 @@ need_value() {
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--release) need_value "$1" $#; RELEASE=$2; shift 2 ;;
-			--release-sha256) need_value "$1" $#; RELEASE_SHA=$2; shift 2 ;;
+			--release) need_value "$1" $#; RELEASE=$2; RELEASE_GIVEN=1; shift 2 ;;
+			--release-sha256) need_value "$1" $#; RELEASE_SHA=$2; RELEASE_SHA_GIVEN=1; shift 2 ;;
 			--offline-bun)
 				need_value "$1" $#
 				OFFLINE_BUN=$2
@@ -1148,7 +1155,9 @@ main() {
 	resolve_sha256
 	require_tool unzip 'to unpack the Bun runtime'
 	[ -z "$MIRROR" ] || case "$MIRROR" in https://*) ;; *) die '--mirror must start with https://' ;; esac
-	[ -n "$RELEASE" ] || [ -z "$RELEASE_SHA" ] || die '--release-sha256 without --release'
+	[ -n "$RELEASE_GIVEN" ] || [ -z "$RELEASE_SHA_GIVEN" ] || die '--release-sha256 without --release'
+	[ -z "$RELEASE_GIVEN" ] || [ -n "$RELEASE" ] \
+		|| die '--release was given empty (is URL set?): it takes the release archive, a file or an https URL'
 	_uid=$(id -u)
 	CACHE=$(cache_root "$_uid") || exit 3
 	prepare_cache "$CACHE" "$_uid"

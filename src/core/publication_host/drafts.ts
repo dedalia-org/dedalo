@@ -39,13 +39,14 @@
  *
  * ONE MACHINE IS THE DEFAULT (spec §1.1): the public website as another vhost of this server.
  * propose_draft proposes it unless told otherwise, and a one-machine draft is installed with
- * ONE block run here as root (oneMachineInstall: the draft file, the agent's dependencies when
- * missing, install.sh --source <this release tree>) — init pairs it itself; the kit and the
- * sealed package are the two-machine path.
+ * ONE block run here as root (oneMachineInstall: the draft file, then the installer's
+ * --publication-host verb from the release archive verified against its PUBLISHED sha256 —
+ * RCX-078, never this server's tree) — init pairs it itself; the kit and the sealed package are
+ * the two-machine path.
  */
 
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
 	DEFAULTS,
 	type DraftDeclaration,
@@ -78,6 +79,10 @@ import {
 	siblingRefusals,
 	v2PortSet,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
+import {
+	publicationHostCommand,
+	UNITS_REFRESH_RECIPE,
+} from '../../config/units_refresh_command.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import {
 	JsonFileError,
@@ -85,7 +90,6 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
-import { V2_DEPS_INSTALL_ARGS } from './api_bundles.ts';
 import {
 	HOST_NAME,
 	type PublicationHostRecord,
@@ -1070,10 +1074,11 @@ export function draftFileJson(draft: PanelDraft, entity: string | null): string 
 
 /**
  * What the one-machine install block is built from: facts of THIS work system, read by the
- * panel (publication_host_setup.ts SetupDeps.installSource), never typed by anyone.
+ * panel (publication_host_setup.ts SetupDeps.installSource), never typed by anyone. None of
+ * them is ever run by root: they fill the draft's `work` block and name the release to fetch.
  */
 export interface InstallSource {
-	/** The installed release tree the engine runs from: install.sh's `--source`. */
+	/** The installed release tree the engine runs from: the draft's `work.checkout`. */
 	root: string;
 	/** The pinned Bun running this engine (its own executable). */
 	bun: string;
@@ -1081,30 +1086,24 @@ export interface InstallSource {
 	user: string | null;
 	/** This work system's private directory (config/env.ts privateDir): the pairing reads it. */
 	privateDir: string;
-	/** The agent's production dependencies are present in the tree (`hostagent:install` ran). */
-	agentDeps: boolean;
 	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
 	entity?: string | null;
 	/**
-	 * RCY-117: install.sh pinned BY CONTENT when the panel rendered (publication_host_setup.ts
-	 * installScriptPin), or null/absent (missing, unreadable, not a regular file). Root runs only a
-	 * root-only copy that matches it; without a pin the block has nothing it may run.
+	 * This work system's release identity (update/build_stamp.ts RELEASE_IDENTITY): which
+	 * release archive the operator downloads. NAMED in the block, never a URL or a sha256 it
+	 * fills in (RCX-078: the sha that decides is the PUBLISHED one).
 	 */
-	installScript?: { path: string; sha256: string } | null;
+	release: string;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */
 export interface OneMachineInstall {
-	/** The release tree given as `--source`. */
-	source: string;
-	/** Where the block writes the draft: root-only, as install.sh requires of `--draft`. */
+	/** Where the block writes the draft: root-only, as the agent's install.sh requires of `--draft`. */
 	draft_file: string;
-	/** The agent's dependencies were found in the tree (false: the block installs them first). */
-	agent_deps: boolean;
+	/** The release whose archive the block installs from (InstallSource.release). */
+	release: string;
 	/** The block to paste into a root shell on THIS server. */
 	command: string;
-	/** The sha256 of install.sh the block checks its root-only copy against; null: no block to run. */
-	install_sh_sha256: string | null;
 }
 
 /**
@@ -1118,42 +1117,37 @@ export const DRAFT_HEREDOC_END = 'DEDALO_PUBLICATION_HOST_DRAFT';
 /** The directory the block writes the draft into (root's own: install.sh wants a root-owned file). */
 export const ONE_MACHINE_DRAFT_DIR = '/root';
 
-/**
- * Where the block puts its root-only copy of install.sh (RCY-117), beside the draft. It is KEPT
- * after the run, like the draft: install.sh writes its own `$0` into the rerun text a resume prints.
- */
-export function stagedInstallScript(instance: string): string {
-	return `${ONE_MACHINE_DRAFT_DIR}/${instance}.install.sh`;
-}
-
 /** A word the shell reads back unchanged: bare when it is plainly safe, else single-quoted. */
 export function shellWord(value: string): string {
 	if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** A value inside a `#` comment: a control character could end the comment and run the rest. */
+function shellComment(value: string): string {
+	return [...value]
+		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
+		.join('');
+}
+
 /**
- * THE ONE BLOCK a one-machine draft is installed with (spec §1.1, §9.14): on this server, as
- * root, three steps the operator page's guided install describes, with this installation's own
- * paths filled in —
- *   1. the draft written as a root-only file (install.sh refuses a `--draft` another account
- *      can write: root never runs config a non-root account can change);
- *   2. ONLY when the tree is not ready (agentDepsInstalled: init's own source rules), the
- *      agent's production dependencies, installed afresh in the release tree as the account that runs Dédalo, by the
- *      pinned Bun named outright (no PATH decides which Bun runs), with the kit builder's own
- *      arguments (V2_DEPS_INSTALL_ARGS: the same tree either way) and Bun's install cache in
- *      a throwaway directory OUTSIDE the tree (agentDepsInstallCommand) — `node_modules` is
- *      tolerated by the publication manifest, so this never drifts the release the kit
- *      builder verifies;
- *   3. install.sh from the release tree with `--source` = that tree. It shows the source digest
- *      and asks before any of it runs as root. On one machine provision init then pairs the
- *      host itself (it runs this work system's pairing command): no kit, no package. A draft
- *      whose registry name is not its instance passes `--pair-name`, so the pairing lands
- *      under the name this panel shows. The draft carries this work system's own `work`
- *      block (oneMachineDraftJson), so init pairs with it whether or not a `dedalo-ts` unit
- *      runs it.
- * Pure: every value is shell-quoted where it is not plainly safe, and the draft goes through a
- * quoted heredoc (no expansion inside).
+ * THE ONE BLOCK a one-machine draft is installed with (spec §1.1, §9.14; RCX-078): on this
+ * server, as root, two steps the operator page's guided install describes —
+ *   1. the draft written as a root-only file (the agent's install.sh refuses a `--draft` another
+ *      account can write: root never runs config a non-root account can change);
+ *   2. the installer's --publication-host verb (units_refresh_command.ts publicationHostCommand,
+ *      the one door): the RELEASE ARCHIVE of the version this work system runs, verified by
+ *      install.sh against its PUBLISHED sha256 (`"$URL"` / `"$SHA"`, set by the operator from
+ *      the release's publication — UNITS_REFRESH_RECIPE — never filled in here: everything this
+ *      engine could fill them from is the account's that runs Dédalo) and staged root-owned;
+ *      the verb installs the agent's dependencies into that stage and runs the STAGED agent's
+ *      install.sh with `--source` = the stage (host/production/publication_host_verb.ts). It
+ *      shows the source digest and asks before any of it runs as root; provision init then
+ *      pairs the host itself (no kit, no package). A draft whose registry name is not its
+ *      instance passes `--pair-name`. The draft carries this work system's own `work` block
+ *      (oneMachineDraftJson), so init pairs with it whether or not a `dedalo-ts` unit runs it.
+ * Root runs NOTHING from this server's Dédalo tree. Pure: every value is shell-quoted where it
+ * is not plainly safe, and the draft goes through a quoted heredoc (no expansion inside).
  */
 export function oneMachineInstall(
 	name: string,
@@ -1169,95 +1163,25 @@ export function oneMachineInstall(
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);
-	const pin = pinnedInstallScript(source);
-	if (pin === null) {
-		return {
-			source: source.root,
-			draft_file: draftFile,
-			agent_deps: source.agentDeps,
-			command: `${unpinnedLines(source).join('\n')}\n`,
-			install_sh_sha256: null,
-		};
-	}
-	const staged = shellWord(stagedInstallScript(draft.instance));
-	const pairName = name === draft.instance ? '' : ` -- --pair-name ${shellWord(name)}`;
 	const lines = [
 		'# On THIS server, as root. One machine: provision init pairs the host itself.',
-		'# 1. The draft, as a file only root can write (install.sh refuses any other).',
+		"# 1. The draft, as a file only root can write (the agent's install.sh refuses any other).",
 		`(umask 077 && rm -f ${file} && cat > ${file}) <<'${DRAFT_HEREDOC_END}'`,
 		...json.replace(/\n$/, '').split('\n'),
 		DRAFT_HEREDOC_END,
-		...agentDepsLines(source),
 		...workMissingLines(source),
-		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first). Root runs`,
-		'#    a root-only COPY of install.sh, checked against the sha256 this panel read: never a file another account can write.',
-		`(umask 077 && rm -f ${staged} && cat < ${shellWord(pin.path)} > ${staged})`,
-		// ONE line, the last: the check and the run in a subshell (an `exit` never ends the operator's
-		// root shell), and nothing pasted after it waits in the terminal when install.sh asks.
-		`(printf '%s  %s\\n' ${pin.sha256} ${staged} | sha256sum -c --status - || { rm -f ${staged}; echo ${INSTALL_SH_CHANGED} >&2; exit 3; }; exec sh ${staged} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName})`,
+		`# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs (${shellComment(source.release)}),`,
+		"#    verified against its PUBLISHED sha256 before any of it runs — never from this server's Dédalo tree,",
+		'#    which another account can write. The guided install shows the source digest and asks first.',
+		`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`,
+		// ONE line, the last: nothing pasted after it waits in the terminal when install.sh asks.
+		publicationHostCommand(draft.instance, draftFile, name === draft.instance ? null : name),
 	];
 	return {
-		source: source.root,
 		draft_file: draftFile,
-		agent_deps: source.agentDeps,
+		release: source.release,
 		command: `${lines.join('\n')}\n`,
-		install_sh_sha256: pin.sha256,
 	};
-}
-
-/** The content pin of install.sh when it is a usable one (a full sha256), else null. */
-function pinnedInstallScript(source: InstallSource): { path: string; sha256: string } | null {
-	const pin = source.installScript ?? null;
-	return pin !== null && /^[0-9a-f]{64}$/.test(pin.sha256) ? pin : null;
-}
-
-/** The refusal the block prints when the tree's install.sh is not the one this panel pinned. */
-const INSTALL_SH_CHANGED = shellWord(
-	'install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.',
-);
-
-/** The block without a pinned install.sh: nothing it may run as root, and why (comments only). */
-function unpinnedLines(source: InstallSource): string[] {
-	return [
-		'# On THIS server, as root. One machine: provision init pairs the host itself.',
-		`# install.sh could not be pinned in ${shellComment(source.root)} (missing, unreadable, or not a regular file),`,
-		'#    so this block has nothing it may run as root. Restore the release tree and reload this panel.',
-	];
-}
-
-/** A value inside a `#` comment: a control character could end the comment and run the rest. */
-function shellComment(value: string): string {
-	return [...value]
-		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
-		.join('');
-}
-
-/**
- * Bun's in-tree cache fallback: with no usable global cache (the account that runs Dédalo is
- * created `--no-create-home`, so `~/.bun/install/cache` cannot be made), `bun install` keeps
- * its cache in `node_modules/.cache/` — ABSOLUTE symlinks (`zod/4.6.7@@@1 → /…/zod@4.6.7@@@1`)
- * that install.sh's staging refuses, rightly: root never runs a tree with a link out of it.
- */
-export const AGENT_IN_TREE_CACHE = 'node_modules/.cache';
-
-/**
- * Step 2's shell line (run by `sh -c` as the account that runs Dédalo): drop `node_modules`
- * WHOLE (a stale in-tree cache, and development packages a `--production` install over a
- * development one does not remove — init refuses both), install with the cache in a fresh
- * `mktemp -d` directory (BUN_INSTALL_CACHE_DIR) BESIDE the release tree, in its parent — on a
- * production work system the install folder, which its fapolicyd rules name: a /tmp cache was
- * EPERM on every package copy under fapolicyd (C6 campaign, S4) — else (a parent the account
- * cannot write) a /tmp one; never inside the tree (an interrupted install would leave Bun's
- * absolute cache links in it). Then remove that directory whatever the install answered, and
- * exit with the install's status.
- */
-export function agentDepsInstallCommand(source: InstallSource): string {
-	const agentDir = `${source.root}/publication/host_agent`;
-	const args = V2_DEPS_INSTALL_ARGS.map(shellWord).join(' ');
-	return (
-		`cd ${shellWord(agentDir)} && rm -rf node_modules && c=$(mktemp -d ${shellWord(`${dirname(source.root)}/.bun-install-cache.XXXXXX`)} 2>/dev/null || mktemp -d) || exit 1; ` +
-		`BUN_INSTALL_CACHE_DIR="$c" ${shellWord(source.bun)} ${args}; s=$?; rm -rf "$c"; exit $s`
-	);
 }
 
 /** A comment when the draft names no work system (oneMachineWork): init then prints the pairing. */
@@ -1266,29 +1190,9 @@ function workMissingLines(source: InstallSource): string[] {
 	if ('work' in named) return [];
 	// The reason quotes the refused value: a control character (a newline in a path) must never end
 	// the comment and run the rest as root shell.
-	const reason = [...named.missing]
-		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
-		.join('');
 	return [
-		`# The draft names no work system (${reason}): provision init cannot pair by itself`,
+		`# The draft names no work system (${shellComment(named.missing)}): provision init cannot pair by itself`,
 		'#    and prints the pairing command at the end, with the account, checkout and Bun to fill in.',
-	];
-}
-
-/** Step 2 of the block: nothing when the dependencies are there, else their install. */
-function agentDepsLines(source: InstallSource): string[] {
-	if (source.agentDeps) return [];
-	const install = agentDepsInstallCommand(source);
-	if (source.user === null) {
-		return [
-			"# 2. The agent's dependencies in the release tree are not ready (missing, a development tree, or Bun's in-tree cache). Install them",
-			'#    as the account that runs Dédalo (this server runs it under a uid with no name):',
-			`#    ${install}`,
-		];
-	}
-	return [
-		"# 2. The agent's production dependencies, installed in the release tree as the account that runs Dédalo.",
-		`su -s /bin/sh ${shellWord(source.user)} -c ${shellWord(install)}`,
 	];
 }
 

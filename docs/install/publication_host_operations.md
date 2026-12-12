@@ -211,12 +211,14 @@ things and stay.
 2. **Install.**
     - **On this server.** Under the draft, **Install on this server** shows one block, with
       **Copy**. Run it on this server, as root. It writes the draft to
-      `/root/<instance>.draft.json` (only root can write it, which `install.sh` requires); only
-      when the release tree lacks the agent's dependencies, it installs them as the account that
-      runs Dédalo ([why](publication_host_one_machine.md#run-it)); then it runs `install.sh <instance> --source <this release
-      tree> --draft /root/<instance>.draft.json`, with `-- --pair-name <name>` when the draft's
-      name is not its instance. `install.sh` shows the source's digest and asks before anything
-      runs as root. No kit and no package: init pairs the host itself at the end. The draft
+      `/root/<instance>.draft.json` (only root can write it, which `install.sh` requires); then
+      it runs the installer's `--publication-host <instance> --draft /root/<instance>.draft.json`
+      command from the RELEASE ARCHIVE of the version this Dédalo runs, checked against the
+      sha256 that release was published with: you set `URL` and `SHA` first, the panel never
+      fills them in, and root runs nothing from this server's own Dédalo tree
+      ([why, and what it refuses](publication_host_one_machine.md#run-it)). `--pair-name <name>`
+      is added when the draft's name is not its instance. The agent's `install.sh` shows the
+      source's digest and asks before anything runs as root. No kit and no package: init pairs the host itself at the end. The draft
       in the block carries a `work` block naming this work system as it knows itself: its
       checkout, the account it runs as, its pinned Bun and its private directory. init pairs with
       it even when no `dedalo-ts` service runs it. A running `dedalo-ts` service always wins over

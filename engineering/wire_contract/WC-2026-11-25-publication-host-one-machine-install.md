@@ -77,3 +77,38 @@ No parity gate covers the publication-host channel (TS-only); no fixture changes
   nothing ran; no pin means comments only, including a control character in the tree path) and
   `test/unit/publication_host_widget_native.test.ts` (the row carries the pin and the copy's
   run line). The client renders `command` as before; the new key is informative.
+
+## Addendum 2026-12-12: the root stage is the release archive, checked against its PUBLISHED sha256 (RCX-078)
+
+Supersedes the 2026-12-11 addendum (an interim: the sha256 there was the panel's own reading of
+the engine's tree, so the engine vouched for itself). Owner ruling 2026-12-10: the one-machine
+block reuses the RCD-04 root-owned stage-and-verify door; root never runs bytes from the engine
+tree.
+
+- The draft row's `install` is now exactly `{draft_file: string, release: string, command:
+  string} | null`. REMOVED: `source` (root no longer runs or stages the engine's tree),
+  `agent_deps` (the dependencies are installed into the verified stage, never in the tree) and
+  `install_sh_sha256` (the interim pin). NEW: `release`, this work system's release identity
+  (`update/build_stamp.ts RELEASE_IDENTITY.version`): which archive the operator downloads. It is
+  a name, never a URL or a sha256.
+- `command`: step 1 unchanged (the draft, root-only, quoted heredoc). Step 2 is comment lines
+  (the release named, the recipe `UNITS_REFRESH_RECIPE` for `URL` and `SHA`) and ONE last line,
+  the installer's new verb (`units_refresh_command.ts publicationHostCommand`):
+  `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host <instance>
+  --draft /root/<instance>.draft.json[ --pair-name <name>]  # <BOOTSTRAP_RULE>`. No line the shell
+  runs names the engine's tree or any sha256 the engine computed. The `-- --pair-name` of the old
+  install.sh line is now the verb's own `--pair-name`.
+- Installer CLI (not engine wire, recorded here because the panel emits it): `--publication-host
+  <instance>`, `--draft <file>`, `--pair-name <name>` (install_plan.ts; the verb takes no other
+  flag, `--draft`/`--pair-name` refused without it). install.sh refuses an EMPTY `--release` or
+  `--release-sha256` (an unset `$URL`/`$SHA`) instead of reading it as "no release". The verb's
+  refusal from a non-stage tree is `install.state_conflict` (the RCD-04 stage judge, under its
+  own flag); exit 1 refused, 77 not root, else the agent installer's own status.
+- Gates: `test/unit/publication_host_verb_native.test.ts` (stage judge, typed refusal, deps into
+  the stage with install.sh's cache and the allow-listed env, staged install.sh argv, flags
+  alone), `test/unit/publication_host_setup_native.test.ts` (exact wire keys, the only run line
+  is the verb, RUN of the whole block with a stand-in `sudo`: URL/SHA verbatim, unset → empty),
+  `test/unit/publication_host_widget_native.test.ts`, `test/unit/install_bootstrap_sh.test.ts`
+  (empty `--release`/`--release-sha256` legs), `test/unit/operator_sudo_commands_tripwire.test.ts`
+  (d5 + door census), `test/unit/install_host_privilege_tripwire.test.ts` (run + closure legs).
+  The client renders `command` as before.

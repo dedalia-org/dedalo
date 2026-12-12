@@ -2121,8 +2121,9 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
     ];
     // node_modules afresh (a --production install over a development one keeps the dev packages),
     // and Bun's cache OUTSIDE the tree: an account with no home of its own (the Dédalo service
-    // user) makes Bun keep it in node_modules/.cache, absolute links install.sh refuses. The same
-    // line as the panel's install block (src/core/publication_host/drafts.ts agentDepsInstallCommand).
+    // user) makes Bun keep it in node_modules/.cache, absolute links install.sh refuses. The
+    // kit builder's own install arguments (the panel's one-machine block no longer installs in a
+    // work tree: its verb installs into the verified release stage, RCX-078).
     out.push(
       blocked('code.install', 'code', 'agent code', why, [
         `cd <the work checkout>/publication/host_agent && sudo -u <the checkout's owner> sh -c 'rm -rf node_modules && c=$(mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" <the pinned bun> install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'`,

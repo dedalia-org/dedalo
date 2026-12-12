@@ -42,11 +42,10 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseDraft } from '../../publication/host_agent/src/provision/init/draft_schema.ts';
 import { dedicatedEngineGroup } from '../../publication/host_agent/src/provision/layout.ts';
 import {
@@ -55,7 +54,10 @@ import {
 } from '../../publication/host_agent/src/provision/pairing_package.ts';
 import { extractBundle } from '../../publication/host_agent/src/releases/ustar.ts';
 import {
-	agentDepsInstalled,
+	publicationHostCommand,
+	UNITS_REFRESH_RECIPE,
+} from '../../src/config/units_refresh_command.ts';
+import {
 	createSetupActions,
 	draftRows,
 	FIRST_USE_NEXT,
@@ -65,9 +67,7 @@ import {
 	savedDraftSentence,
 } from '../../src/core/area_maintenance/widgets/publication_host_setup.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { V2_DEPS_INSTALL_ARGS } from '../../src/core/publication_host/api_bundles.ts';
 import {
-	agentDepsInstallCommand,
 	DRAFT_HEREDOC_END,
 	DraftInvalid,
 	deriveDraft,
@@ -82,7 +82,6 @@ import {
 	readPanelDraft,
 	type StoredDraft,
 	shellWord,
-	stagedInstallScript,
 	standInDeclaration,
 	validateDraft,
 	validateDraftsFile,
@@ -625,15 +624,10 @@ const SOURCE: InstallSource = {
 	bun: '/opt/dedalo/.bun/bin/bun',
 	user: 'dedalo',
 	privateDir: '/opt/dedalo/private',
-	agentDeps: true,
-	installScript: {
-		path: '/opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh',
-		sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-	},
+	release: '7.0.0-rc.1',
 };
-/** The block's last line for SOURCE and museum_org: the pinned copy checked, then run (RCY-117). */
-const RUN_LINE =
-	"(printf '%s  %s\\n' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /root/museum_org.install.sh | sha256sum -c --status - || { rm -f /root/museum_org.install.sh; echo 'install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.' >&2; exit 3; }; exec sh /root/museum_org.install.sh museum_org --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json)";
+/** The block's last line for museum_org (RCX-078): the verb, from the release archive by "$URL"/"$SHA". */
+const VERB_LINE = publicationHostCommand('museum_org', '/root/museum_org.draft.json');
 /** The lines of the heredoc body (the draft as the shell writes it). */
 function heredocBody(command: string): string {
 	const lines = command.split('\n');
@@ -643,52 +637,64 @@ function heredocBody(command: string): string {
 	expect(end).toBeGreaterThan(start);
 	return `${lines.slice(start + 1, end).join('\n')}\n`;
 }
+/** The block's lines OUTSIDE the heredoc that are not comments: what the shell runs. */
+function runLines(command: string): string[] {
+	const lines = command.trimEnd().split('\n');
+	const end = lines.indexOf(DRAFT_HEREDOC_END);
+	return lines.slice(end + 1).filter((line) => !line.startsWith('#'));
+}
 
-describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
-	// C7 campaign 2026-11-30 (S1 F1): whatever a paste carries after the install.sh line is waiting
-	// in the terminal when install.sh asks "Continue? [y/N]". install.sh discards it now
-	// (publication/host_agent/tests/init_install_sh.test.ts, a real terminal); the block itself
-	// leaves nothing there: the command that asks is its LAST line, ended by ONE newline.
-	test('the block ends with the install.sh line and exactly one newline — in every shape of it', () => {
+describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)', () => {
+	// C7 campaign 2026-11-30 (S1 F1): whatever a paste carries after the install line is waiting
+	// in the terminal when install.sh asks "Continue? [y/N]". The block leaves nothing there: the
+	// command that asks is its LAST line, ended by ONE newline.
+	test('the block ends with the --publication-host verb line and exactly one newline — in every shape of it', () => {
 		const shapes = [
 			oneMachineInstall('museum_org', unixDraft(), SOURCE),
-			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, agentDeps: false }),
 			oneMachineInstall('another_name', unixDraft(), SOURCE),
+			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, user: null }),
 		];
 		for (const { command } of shapes) {
 			expect(command.endsWith('\n')).toBe(true);
 			expect(command.endsWith('\n\n')).toBe(false);
 			const lines = command.slice(0, -1).split('\n');
-			expect(lines.at(-1)).toMatch(
-				/^\(printf '%s {2}%s\\n' [0-9a-f]{64} \/root\/\S+\.install\.sh \| sha256sum -c --status - \|\| .*; exec sh \/root\/\S+\.install\.sh \S+ --source /,
+			expect(lines.at(-1)).toStartWith(
+				'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
 			);
 			expect(lines.filter((line) => line.trim() === '')).toEqual([]);
 		}
 	});
 
-	test('the block: the draft as a root-only file, then install.sh --source <this release tree> — no kit, no package', () => {
+	test('the block: the draft as a root-only file, then the verb from the RELEASE ARCHIVE checked against its PUBLISHED sha — root runs nothing from this tree', () => {
 		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
+		// the wire shape, exactly (WC-2026-11-25 addendum RCX-078): no tree, no pin of the engine's own
+		expect(Object.keys(install).sort()).toEqual(['command', 'draft_file', 'release']);
 		expect(install).toMatchObject({
-			source: '/opt/dedalo/master_dedalo',
 			draft_file: '/root/museum_org.draft.json',
-			agent_deps: true,
+			release: '7.0.0-rc.1',
 		});
 		const lines = install.command.trimEnd().split('\n');
-		expect(lines.at(-1)).toBe(RUN_LINE);
-		expect(install.install_sh_sha256).toBe(SOURCE.installScript?.sha256 as string);
-		// RCY-117: root never runs install.sh in the tree, only its root-only copy
-		expect(lines).toContain(
-			'(umask 077 && rm -f /root/museum_org.install.sh && cat < /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh > /root/museum_org.install.sh)',
-		);
-		expect(install.command).not.toMatch(/^sh \/opt\//m);
+		expect(lines.at(-1)).toBe(VERB_LINE);
 		expect(lines).toContain(
 			`(umask 077 && rm -f /root/museum_org.draft.json && cat > /root/museum_org.draft.json) <<'${DRAFT_HEREDOC_END}'`,
 		);
+		// what the shell RUNS names neither this tree nor any sha256 the engine computed: the release
+		// is "$URL", the sha "$SHA" — the operator's, from the release's publication
+		const run = runLines(install.command);
+		expect(run).toEqual([VERB_LINE]);
+		expect(run.join('\n')).not.toContain('/opt/dedalo/master_dedalo');
+		expect(install.command).not.toMatch(/[0-9a-f]{64}/);
+		expect(install.command).not.toContain('--source');
+		// the release to fetch is NAMED, and where its sha comes from is said
+		expect(lines).toContain(
+			'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs (7.0.0-rc.1),',
+		);
+		expect(lines).toContain(`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`);
 		// the heredoc carries EXACTLY the panel draft plus this work system's own `work` block
 		expect(heredocBody(install.command)).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
 		expect(install.command).not.toContain('--kit');
 		expect(install.command).not.toContain('--pair-name'); // name = instance: init's default
-		expect(install.command).not.toMatch(/^su /m); // the dependencies are there
+		expect(install.command).not.toMatch(/^su /m);
 		// the whole block is valid sh (syntax only: nothing runs)
 		const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
 		expect(parsed.status, parsed.stderr).toBe(0);
@@ -721,16 +727,20 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			{ user: 'john.doe' },
 			{ privateDir: '/srv/../private' },
 			{ privateDir: '/srv/x\nrm -rf /' },
+			{ release: '7.0.0\nrm -rf /' },
 		]) {
 			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, ...over });
 			const body = heredocBody(install.command);
-			expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
+			if (!('release' in over)) {
+				expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
+				expect(install.command).toContain('# The draft names no work system (');
+			}
 			// the agent's own parser accepts the draft the block writes
 			expect(() => parseDraft(JSON.parse(body), 'the block')).not.toThrow();
-			expect(install.command).toContain('# The draft names no work system (');
 			const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
 			expect(parsed.status, parsed.stderr).toBe(0);
 			expect(install.command.split('\n').some((line) => line.startsWith('rm -rf'))).toBe(false);
+			expect(runLines(install.command), JSON.stringify(over)).toEqual([VERB_LINE]);
 		}
 		// a valid source: the block is in, and init's parser accepts it
 		const valid = oneMachineInstall('museum_org', unixDraft(), SOURCE).command;
@@ -738,44 +748,18 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 		expect(valid).not.toContain('names no work system');
 	});
 
-	test("the agent's dependencies missing: installed first, as the account that runs Dédalo, by the pinned Bun named outright", () => {
-		const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, agentDeps: false });
-		expect(install.agent_deps).toBe(false);
-		const lines = install.command.split('\n');
-		const su = lines.findIndex((line) => line.startsWith('su '));
-		const sh = lines.findIndex((line) => line.startsWith('(printf '));
-		expect(lines[su]).toBe(
-			`su -s /bin/sh dedalo -c ${shellWord(agentDepsInstallCommand({ ...SOURCE, agentDeps: false }))}`,
-		);
-		// the kit builder's own arguments, the pinned Bun named outright, the cache OUTSIDE the tree
-		expect(agentDepsInstallCommand(SOURCE)).toBe(
-			'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d /opt/dedalo/.bun-install-cache.XXXXXX 2>/dev/null || mktemp -d) || exit 1; ' +
-				'BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s',
-		);
-		expect(su).toBeLessThan(sh); // before install.sh stages the source
-		expect(lines).toContain(
-			'# 3. The guided install from this release tree (it shows the source digest and asks first). Root runs',
-		);
-		// a nameless uid: the step is stated, never guessed as an account
-		const nameless = oneMachineInstall('museum_org', unixDraft(), {
-			...SOURCE,
-			agentDeps: false,
-			user: null,
-		});
-		expect(nameless.command).not.toMatch(/^su /m);
-		expect(nameless.command).toContain(`#    ${agentDepsInstallCommand(SOURCE)}`);
-		expect(spawnSync('sh', ['-n'], { input: nameless.command }).status).toBe(0);
-	});
-
-	test('a registry name that is not the instance pairs under that name (--pair-name); a TLS draft has no block', () => {
+	test('a registry name that is not the instance pairs under that name (--pair-name, a verb flag); a TLS draft has no block', () => {
 		const install = oneMachineInstall('museum_www', unixDraft(), SOURCE);
-		expect(install.command.trimEnd().split('\n').at(-1)).toEndWith(
-			'--draft /root/museum_org.draft.json -- --pair-name museum_www)',
+		expect(install.command.trimEnd().split('\n').at(-1)).toBe(
+			publicationHostCommand('museum_org', '/root/museum_org.draft.json', 'museum_www'),
+		);
+		expect(install.command).toContain(
+			'--draft /root/museum_org.draft.json --pair-name museum_www  # ',
 		);
 		expect(() => oneMachineInstall('museum_org', v2Draft(), SOURCE)).toThrow(/two machines/);
 	});
 
-	test('paths are shell words: an odd release tree or Bun path reaches the shell unchanged', () => {
+	test('shell words: an odd path reaches the shell unchanged, and an odd tree never reaches a line the shell runs', () => {
 		const odd = [
 			"/srv/dédalo tree/it's",
 			'/opt/$HOME/`id`/x',
@@ -787,15 +771,15 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			expect(echoed.stdout, value).toBe(value);
 		}
 		expect(shellWord('/opt/dedalo/master_dedalo')).toBe('/opt/dedalo/master_dedalo'); // bare when safe
-		const install = oneMachineInstall('museum_org', unixDraft(), {
-			...SOURCE,
-			root: odd[0] as string,
-			bun: odd[1] as string,
-			user: 'ded_1',
-			agentDeps: false,
-		});
-		expect(spawnSync('sh', ['-n'], { input: install.command }).status).toBe(0);
-		expect(install.command).toContain(`--source ${shellWord(odd[0] as string)} `);
+		for (const value of odd) {
+			const install = oneMachineInstall('museum_org', unixDraft(), {
+				...SOURCE,
+				root: value,
+				bun: value,
+			});
+			expect(spawnSync('sh', ['-n'], { input: install.command }).status).toBe(0);
+			expect(runLines(install.command)).toEqual([VERB_LINE]);
+		}
 	});
 
 	test('RUN, step 1 writes the exact draft 0600, replacing a wider file (the block itself, in a scratch dir)', () => {
@@ -816,211 +800,52 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 	});
 
 	/**
-	 * RCY-117: steps 3a/3b on a scratch tree — the copy, the check, the run — with a stand-in
-	 * install.sh that records its `$0` and arguments. The block's /root paths are moved to scratch.
+	 * RCX-078: the WHOLE block run in a scratch dir, `sudo` a stand-in on PATH that records the
+	 * argv the root installer would get. What the operator set as URL/SHA arrives verbatim; unset,
+	 * the two values arrive EMPTY — which the bootstrap refuses (install_bootstrap_sh.test.ts
+	 * "an empty --release…"), never read as "no release".
 	 */
-	function runPinnedInstall(rewriteAfterPin: boolean) {
-		const dir = mkdtempSync(join(scratch, 'pinned_install_'));
-		const script = join(dir, 'install.sh');
-		const record = join(dir, 'record');
-		writeFileSync(script, `printf '%s\\n' "$0" "$*" > '${record}'\n`);
-		const sha256 = new Bun.CryptoHasher('sha256').update(readFileSync(script)).digest('hex');
-		if (rewriteAfterPin) writeFileSync(script, `: > '${record}.evil'\n`); // the tree's owner rewrites it
-		const staged = join(dir, 'staged.install.sh');
-		const install = oneMachineInstall('museum_org', unixDraft(), {
-			...SOURCE,
-			installScript: { path: script, sha256 },
+	function runBlock(env: Record<string, string>) {
+		const dir = mkdtempSync(join(scratch, 'block_run_'));
+		const record = join(dir, 'sudo_argv');
+		writeFileSync(
+			join(dir, 'sudo'),
+			`#!/bin/sh\nfor a in "$@"; do printf '[%s]\\n' "$a"; done > '${record}'\n`,
+			{
+				mode: 0o755,
+			},
+		);
+		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
+		const block = install.command.replaceAll(install.draft_file, join(dir, 'draft.json'));
+		const ran = spawnSync('sh', ['-c', block], {
+			encoding: 'utf8',
+			env: { PATH: `${dir}:/usr/bin:/bin`, ...env },
 		});
-		const lines = install.command.trimEnd().split('\n');
-		const steps = lines
-			.slice(-2)
-			.join('\n')
-			.replaceAll(stagedInstallScript('museum_org'), staged)
-			.replaceAll('/root/museum_org.draft.json', join(dir, 'draft.json'));
-		const ran = spawnSync('sh', ['-c', steps], { encoding: 'utf8' });
-		return { ran, staged, record, evil: `${record}.evil` };
-	}
-
-	test('RUN, step 3 (RCY-117): the pinned install.sh runs as a root-only COPY, which is kept (its rerun text names it)', () => {
-		const { ran, staged, record } = runPinnedInstall(false);
 		expect(ran.status, ran.stderr).toBe(0);
-		const [self, args] = readFileSync(record, 'utf8').trimEnd().split('\n');
-		expect(self).toBe(staged); // install.sh ran from the copy, never from the tree
-		expect(args).toContain('museum_org --source /opt/dedalo/master_dedalo --draft ');
-		expect(statSync(staged).mode & 0o777).toBe(0o600);
-		expect(existsSync(staged)).toBe(true);
-	});
-
-	test('RUN, step 3 (RCY-117): install.sh rewritten after the panel pinned it is refused, nothing ran, the copy removed', () => {
-		const { ran, staged, record, evil } = runPinnedInstall(true);
-		expect(ran.status).toBe(3);
-		expect(ran.stderr).toContain(
-			'install.sh changed since the panel showed this block: nothing ran',
-		);
-		expect(existsSync(evil)).toBe(false);
-		expect(existsSync(record)).toBe(false);
-		expect(existsSync(staged)).toBe(false);
-	});
-
-	test('RCY-117: no pinned install.sh (missing, unreadable, a symlink) — the block runs nothing as root and says why', () => {
-		for (const installScript of [null, undefined, { path: '/x/install.sh', sha256: 'not-hex' }]) {
-			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, installScript });
-			expect(install.install_sh_sha256).toBeNull();
-			const lines = install.command.trimEnd().split('\n');
-			expect(
-				lines.every((line) => line.startsWith('#')),
-				JSON.stringify(installScript),
-			).toBe(true);
-			expect(install.command).toContain(
-				'install.sh could not be pinned in /opt/dedalo/master_dedalo',
-			);
-		}
-		// a control character in the tree path never ends the comment
-		const odd = oneMachineInstall('museum_org', unixDraft(), {
-			...SOURCE,
-			root: '/srv/x\nrm -rf /',
-			installScript: null,
-		});
-		expect(
-			odd.command
-				.trimEnd()
-				.split('\n')
-				.every((line) => line.startsWith('#')),
-		).toBe(true);
-	});
-
-	/**
-	 * A fresh tree under `parent` with the stale in-tree cache Bun leaves, and a fake pinned Bun that
-	 * records its cwd, cache dir and args, fills the cache and answers `status`.
-	 */
-	function agentDepsTree(parent: string, status: number) {
-		const root = mkdtempSync(join(parent, 'agent_install_'));
-		const agent = join(root, 'publication', 'host_agent');
-		// the stale fallback cache Bun left in the tree: an ABSOLUTE link (what install.sh refuses)
-		mkdirSync(join(agent, 'node_modules', '.cache', 'zod'), { recursive: true });
-		symlinkSync(
-			'/nonexistent/zod@4.6.7@@@1',
-			join(agent, 'node_modules', '.cache', 'zod', '4.6.7@@@1'),
-		);
-		const record = join(root, 'record');
-		const bun = join(root, 'fake bun');
-		writeFileSync(
-			bun,
-			`#!/bin/sh\nprintf '%s\\n' "$PWD" "$BUN_INSTALL_CACHE_DIR" "$*" > '${record}'\n` +
-				`mkdir -p "$BUN_INSTALL_CACHE_DIR/zod" && : > "$BUN_INSTALL_CACHE_DIR/zod/x"\nexit ${status}\n`,
-			{ mode: 0o755 },
-		);
-		return { root, agent, record, bun };
+		return readFileSync(record, 'utf8').trimEnd().split('\n');
 	}
 
-	/**
-	 * The step-2 line on that tree, TMPDIR its OWN dir (RCY-425: with TMPDIR === the tree's parent,
-	 * the `|| mktemp -d` fallback landed exactly where the primary template does, and no leg could
-	 * tell the two apart).
-	 */
-	function runAgentDepsInstall(tree: ReturnType<typeof agentDepsTree>, tmp: string) {
-		const ran = spawnSync(
-			'sh',
-			['-c', agentDepsInstallCommand({ ...SOURCE, root: tree.root, bun: tree.bun })],
-			{
-				encoding: 'utf8',
-				env: { PATH: '/usr/bin:/bin', TMPDIR: tmp },
-			},
-		);
-		const [cwd, cache, args] = readFileSync(tree.record, 'utf8').trimEnd().split('\n');
-		return { ran, cwd: cwd as string, cache: cache as string, args };
-	}
-
-	test("RUN, step 2: Bun's cache lives in a throwaway dir OUTSIDE the tree, a stale in-tree cache is dropped, the install's status is the line's", () => {
-		const parent = mkdtempSync(join(scratch, 'install_parent_'));
-		const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
-		for (const status of [0, 7]) {
-			const tree = agentDepsTree(parent, status);
-			const { ran, cwd, cache, args } = runAgentDepsInstall(tree, tmp);
-			expect(ran.status, ran.stderr).toBe(status);
-			expect(realpathSync(cwd)).toBe(realpathSync(tree.agent));
-			expect(args).toBe(V2_DEPS_INSTALL_ARGS.join(' '));
-			expect(cache.startsWith(`${realpathSync(tree.agent)}/`)).toBe(false); // never inside the tree
-			expect(cache.startsWith(`${realpathSync(tree.root)}/`)).toBe(false);
-			// BESIDE the tree, in its parent (a production work system's install folder, which its
-			// fapolicyd rules name — a /tmp cache was EPERM on every package copy: C6 S4), by the
-			// PRIMARY template — the fallback would land in TMPDIR (RCY-425)
-			expect(realpathSync(dirname(cache))).toBe(realpathSync(parent));
-			expect(basename(cache).startsWith('.bun-install-cache.')).toBe(true);
-			expect(existsSync(cache)).toBe(false); // removed, success or failure
-			expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false); // dropped whole: no stale cache, no dev packages
-		}
-	});
-
-	// root ignores the mode, so this leg needs a non-root run (the CI image runs as uid 1001); a root
-	// run reports a NAMED skip, never a red the environment caused (second review of C7b, S3 #6)
-	test.if(process.getuid?.() !== 0)(
-		'RUN, step 2 (RCY-425, non-root only: root ignores the mode): a parent that cannot be written falls back to TMPDIR — both branches observed',
-		() => {
-			const parent = mkdtempSync(join(scratch, 'install_parent_ro_'));
-			const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
-			const tree = agentDepsTree(parent, 0);
-			chmodSync(parent, 0o555);
-			try {
-				const { ran, cache } = runAgentDepsInstall(tree, tmp);
-				expect(ran.status, ran.stderr).toBe(0);
-				// the fallback branch: not beside the tree, not the primary template's name
-				expect(realpathSync(dirname(cache))).not.toBe(realpathSync(parent));
-				expect(basename(cache).startsWith('.bun-install-cache.')).toBe(false);
-				// GNU mktemp -d honours TMPDIR (the Linux hosts this runs for); BSD/macOS uses the
-				// user's own temp dir whatever TMPDIR says
-				if (process.platform === 'linux')
-					expect(realpathSync(dirname(cache))).toBe(realpathSync(tmp));
-				expect(existsSync(cache)).toBe(false); // removed on this branch too
-				expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false);
-			} finally {
-				chmodSync(parent, 0o755);
-			}
-		},
-	);
-
-	test('RUN, step 2: a tree that cannot be entered exits 1 before any install runs', () => {
-		const root = mkdtempSync(join(scratch, 'agent_absent_'));
-		const record = join(root, 'record');
-		const bun = join(root, 'bun');
-		writeFileSync(bun, `#!/bin/sh\n: > '${record}'\n`, { mode: 0o755 });
-		const ran = spawnSync(
-			'sh',
-			['-c', agentDepsInstallCommand({ ...SOURCE, root: join(root, 'absent'), bun })],
-			{
-				encoding: 'utf8',
-				env: { PATH: '/usr/bin:/bin', TMPDIR: scratch },
-			},
-		);
-		expect(ran.status).toBe(1);
-		expect(existsSync(record)).toBe(false);
-	});
-
-	test('agentDepsInstalled reads the agent package: every production dependency present, or false', async () => {
-		const tree = mkdtempSync(join(scratch, 'agent_deps_'));
-		const agent = join(tree, 'publication', 'host_agent');
-		mkdirSync(join(agent, 'node_modules', 'zod'), { recursive: true });
-		writeFileSync(
-			join(agent, 'package.json'),
-			JSON.stringify({ dependencies: { zod: '^4' }, devDependencies: { typescript: '^7' } }),
-		);
-		expect(await agentDepsInstalled(tree)).toBe(false); // the directory, not the package
-		writeFileSync(join(agent, 'node_modules', 'zod', 'package.json'), '{}');
-		expect(await agentDepsInstalled(tree)).toBe(true); // dev dependencies are not asked for
-		// Bun's in-tree cache fallback: install.sh refuses its absolute links, so NOT ready
-		mkdirSync(join(agent, 'node_modules', '.cache'));
-		expect(await agentDepsInstalled(tree)).toBe(false);
-		rmSync(join(agent, 'node_modules', '.cache'), { recursive: true });
-		symlinkSync('/nonexistent', join(agent, 'node_modules', '.cache')); // a dangling link counts too
-		expect(await agentDepsInstalled(tree)).toBe(false);
-		rmSync(join(agent, 'node_modules', '.cache'));
-		expect(await agentDepsInstalled(tree)).toBe(true);
-		// a development package (init refuses the source): NOT ready, step 2 reinstalls afresh
-		mkdirSync(join(agent, 'node_modules', 'typescript'));
-		expect(await agentDepsInstalled(tree)).toBe(false);
-		rmSync(join(agent, 'node_modules', 'typescript'), { recursive: true });
-		expect(await agentDepsInstalled(tree)).toBe(true);
-		expect(await agentDepsInstalled(join(tree, 'absent'))).toBe(false);
+	test('RUN, the whole block: the operator’s URL and SHA reach the root installer verbatim; unset, they arrive empty (refused there)', () => {
+		const sha = 'c0'.repeat(32);
+		const url = 'https://master7.dedalo.dev/dedalo/install/code/7.0.0/7.0.0-rc.1.zip';
+		const argv = runBlock({ URL: url, SHA: sha });
+		expect(argv.slice(0, 7)).toEqual([
+			'[sh]',
+			'[install.sh]',
+			'[--release]',
+			`[${url}]`,
+			'[--release-sha256]',
+			`[${sha}]`,
+			'[--]',
+		]);
+		expect(argv.slice(7)).toEqual([
+			'[--publication-host]',
+			'[museum_org]',
+			'[--draft]',
+			expect.stringMatching(/draft\.json\]$/),
+		]);
+		const unset = runBlock({});
+		expect(unset.slice(2, 6)).toEqual(['[--release]', '[]', '[--release-sha256]', '[]']);
 	});
 });
 
@@ -1210,7 +1035,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 		const h = await harness({
 			installSource: async () => {
 				reads += 1;
-				return { ...SOURCE, agentDeps: false };
+				return { ...SOURCE, release: '7.0.0-rc.2' };
 			},
 		});
 		await h.actions.save_draft({ name: 'museum_org', draft: unixDraft() }, ROOT);
@@ -1231,7 +1056,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 		const one = rows.drafts?.find((row) => row.name === 'museum_org');
 		const two = rows.drafts?.find((row) => row.name === 'archive_org');
 		expect(one?.install).toEqual(
-			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, agentDeps: false }),
+			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, release: '7.0.0-rc.2' }),
 		);
 		expect(two?.install).toBeNull();
 		expect(reads).toBe(1);

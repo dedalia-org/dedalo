@@ -65,7 +65,7 @@ const SOURCE: InstallSource = {
 	bun: '/home/dedalo/.bun/bin/bun',
 	user: 'ded_museo',
 	privateDir: '/home/dedalo/v7/private',
-	agentDeps: true,
+	release: '7.0.0-rc.1',
 	entity: 'museo',
 };
 

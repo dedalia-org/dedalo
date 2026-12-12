@@ -499,6 +499,31 @@ for (const key of SECRET_KEYS) {
 // they need it; the root, SMTP and diffusion passwords reach no child.)
 unsetProcessEnv(Object.values(SECRET_ENV));
 
+// ── --publication-host (RCX-078: the one-machine agent, from the verified stage only) ──
+
+/**
+ * `sudo sh install.sh --release <archive> --release-sha256 <published sha> -- --publication-host
+ * <i> --draft <file> [--pair-name <n>]`: install the one-machine publication host's agent from
+ * the verified release stage, then exit with its install's status (1 refused, 77 not root).
+ * Dispatched AFTER the secrets left the environment: nothing it starts can inherit one. The
+ * logic and every refusal: src/core/install/host/production/publication_host_verb.ts.
+ */
+async function publicationHost(instance: string): Promise<never> {
+	const { runPublicationHostCli } = await import(
+		'../src/core/install/host/production/publication_host_verb.ts'
+	);
+	process.exit(
+		await runPublicationHostCli({
+			instance,
+			draft: String(invocation.draft),
+			pairName: invocation.pairName ?? null,
+		}),
+	);
+}
+
+if (invocation.publicationHost !== undefined && invocation.errors.length === 0)
+	await publicationHost(invocation.publicationHost);
+
 // ── the answers (flags + an answers file; secrets apart) ─────────────────────
 
 /** The flags' answers without their secret values (those live in `secrets`). */

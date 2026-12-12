@@ -336,6 +336,30 @@ describe('the production root process loads no engine module and leaks no secret
 		expect(FORBIDDEN.filter((module) => run.modules.includes(module))).toEqual([]);
 	});
 
+	test('scripts/install.ts --publication-host (RCX-078, the one-machine agent verb): config, pg_exec, server_state never evaluated', async () => {
+		const host = scratchHost();
+		const run = await runDumped(
+			host.base,
+			[
+				'scripts/install.ts',
+				'--publication-host',
+				INSTANCE,
+				'--draft',
+				`/root/${INSTANCE}.draft.json`,
+			],
+			{ DEDALO_INSTALL_HOST_ROOT: host.root },
+			'',
+		);
+		// It REACHED the verb (the anti-vacuity): its stage judge refused this checkout under its
+		// own name, before any dependency install or install.sh ran.
+		expect(run.out).toContain('--publication-host runs only from a release install.sh verified');
+		expect(run.out).toContain('is not a verified stage');
+		expect(run.exitCode).toBe(1);
+		expect(run.modules).toContain('src/core/install/host/production/publication_host_verb.ts');
+		expect(run.modules).toContain('src/core/install/host/production/refresh_units_verb.ts');
+		expect(FORBIDDEN.filter((module) => run.modules.includes(module))).toEqual([]);
+	});
+
 	test('positive control: a process that DOES load the configuration shows it in the same dump', async () => {
 		const host = scratchHost();
 		const driver = join(host.base, 'loads_config.ts');
@@ -385,6 +409,17 @@ describe('host/** is off the server import closure (d)', () => {
 			"/** a comment: import (x) */\nconst name = 'x'; // import (y)\nawait import(name);\nawait import('./ok.ts');\n",
 		);
 		expect(computedImports(planted)).toBe(1);
+	});
+
+	test('the --publication-host closure (RCX-078): every module the verb can load loads no FORBIDDEN module, and none imports a computed specifier', () => {
+		const closure = runtimeClosure([
+			'src/core/install/host/production/publication_host_verb.ts',
+		]).map((file) => file.slice(REPO_ROOT.length + 1));
+		expect(closure).toContain('src/core/install/host/production/refresh_units_verb.ts');
+		expect(closure).toContain('src/core/install/host/runner.ts');
+		expect(closure.length).toBeGreaterThan(20);
+		expect(FORBIDDEN.filter((module) => closure.includes(module))).toEqual([]);
+		expect(closure.filter((file) => computedImports(join(REPO_ROOT, file)) > 0)).toEqual([]);
 	});
 
 	test('positive control: the walker DOES reach host/** from the CLI that runs it', () => {

@@ -54,48 +54,50 @@ describes each field. Under the draft, **Install on this server** shows one bloc
 
 ## 2. Run it, as root {#run-it}
 
-Paste the block into a root shell on this server. It writes the draft to
-`/root/museum_org.draft.json`, copies `install.sh` to `/root/museum_org.install.sh`, checks
-the copy against the sha256 the panel read when it showed the block, and starts the guided install
-from that copy, with the work system's own checkout as the source:
+The block does two things. It writes the draft to `/root/museum_org.draft.json`, a file only
+root can write. Then, on its last line, it runs the installer's `--publication-host` command:
 
 ```bash
-# publication host, as root — the first run, from the source (one machine shown)
-sh /root/museum_org.install.sh museum_org \
-  --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json
+# publication host (= the work host), as root — set URL and SHA first (below)
+sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json
 ```
 
-On one machine the panel prints this for you, with your own paths: save a one-machine draft in
-[New publication host](publication_host_operations.md#new-publication-host) and copy its **Install on this server** block.
-On a work system installed by the code updater, the release tree has no agent dependencies
-until someone installs them (`--source` needs them, or init stops at its first import). The
-block then adds that step, run as the account that runs Dédalo:
+`install.sh` is a copy you downloaded, never the one inside the instance folder. Root runs
+nothing from the work system's own checkout: the account that runs Dédalo can write it, and
+[whoever can write the source can become root](publication_host_init.md). The publication
+host's code comes from the **release archive** of the version this Dédalo runs, checked
+against the sha256 that release was **published** with. The block names that version in a
+comment. In the same root shell, set the two values before you paste the block:
 
 ```bash
-# publication host (= the work host), as root — only when the block shows this step
-su -s /bin/sh dedalo -c 'cd /opt/dedalo/master_dedalo/publication/host_agent && rm -rf node_modules && c=$(mktemp -d /opt/dedalo/.bun-install-cache.XXXXXX 2>/dev/null || mktemp -d) || exit 1; BUN_INSTALL_CACHE_DIR="$c" /opt/dedalo/.bun/bin/bun install --frozen-lockfile --production --linker hoisted --ignore-scripts; s=$?; rm -rf "$c"; exit $s'
+# publication host (= the work host), as root
+URL=https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip
+SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
 ```
 
-The step deletes `node_modules/` first and installs it from scratch. Bun's download cache goes
-to a temporary directory outside the tree, which the step removes afterwards. The account that
-runs Dédalo has no home of its own, so without this Bun keeps its cache in `node_modules/.cache/`. That cache is made of absolute symbolic links, and `install.sh`
-refuses the whole source because of them (*a symlink is absolute, dangling or leaves the
-source*). The arguments are the ones the kit build uses, so both paths install the same tree.
-A tree that still holds `node_modules/.cache/` or a development package counts as not ready:
-the panel shows this step, which reinstalls `node_modules/`.
+Compare `SHA` with the release listing on GitHub before you go on. The panel never fills in
+either value: everything it could take them from belongs to the account that runs Dédalo.
+A draft whose name is not its instance adds `--pair-name <name>` to the last line, so the
+pairing lands under the name the panel shows.
 
-`install.sh` shows the source's digest (and, only when the source is a git checkout, a line
-above it with its git commit and the number of uncommitted changes; a work system installed by
-the production installer is not one) and asks you to confirm it before any other code from the
-source runs as root. `install.sh` itself runs before that question, so the block never runs it
-from the release tree, which the account that runs Dédalo can write
-([whoever can write the source can become root](publication_host_init.md)). The block copies it
-to a file only root can write, checks the copy against the sha256 the panel pinned and runs the
-copy. If `install.sh` changed after the panel showed the block, the block prints *install.sh
-changed since the panel showed this block: nothing ran*, removes the copy and runs nothing: reload
-the panel and read the new block. The copy stays beside the draft, because the command `install.sh`
-prints for running it again names it. If the panel cannot read `install.sh` as a regular file, the
-block says so and contains nothing to run. Type `y` once the
+What happens then, in order:
+
+1. `install.sh` hashes the archive before anything reads it. A different sha256 is refused
+   (*the release archive has sha256 …, not …: refused (nothing was extracted)*). An unset
+   `SHA` is refused (*--release needs --release-sha256*), and so is an unset `URL` (*--release
+   was given empty (is URL set?)*). Nothing runs as root in any of these cases.
+2. It extracts the archive into a directory only root can write,
+   `/var/lib/dedalo-install/release/<sha256>/`. The `--publication-host` command checks that it
+   runs from there, and refuses any other tree before it runs anything (*--publication-host runs
+   only from a release install.sh verified and staged as root: … is not a verified stage*).
+3. It installs the agent's production dependencies into that copy, with the arguments the kit
+   build uses: the release's lock file decides every package, and no package script runs. This
+   step reaches the npm registry once. Behind a proxy, the usual `https_proxy` variables are
+   passed on; nothing else of your shell's environment is.
+4. It runs the agent's `install.sh` from that copy, with the copy itself as the source.
+
+The agent's `install.sh` shows the source's digest and asks you to confirm it before any other
+code from the source runs as root. Type `y` once the
 question is on the screen: the answer is read from the terminal after the question is printed,
 so whatever the paste carried after the last command (an empty line, for example) is discarded
 and never answers it. init then reads

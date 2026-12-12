@@ -50,6 +50,7 @@ import { PRODUCTION_NOT_ROOT_SENTENCE } from '../../src/core/install/host/host_e
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { recordedPlanContext } from '../../src/core/install/host/production/instance_record.ts';
 import { ROOT_REQUIRED_SENTENCE } from '../../src/core/install/host/production/preflight.ts';
+import { PUBLICATION_HOST_NOT_ROOT_SENTENCE } from '../../src/core/install/host/production/publication_host_verb.ts';
 import { REFRESH_UNITS_NOT_ROOT_SENTENCE } from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
 	refreshUnitsVerb,
@@ -61,12 +62,14 @@ import type { CommandRunner, RecordedResponse } from '../../src/core/install/hos
 import { writableRoots } from '../../src/core/install/host/systemd/render.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import {
+	PUBLICATION_HOST_ALONE_SENTENCE,
 	productionIdentityDefaults,
 	REFRESH_UNITS_ALONE_SENTENCE,
 } from '../../src/core/install/install_plan.ts';
 import { PRODUCTION_PRIVILEGE_DETAIL } from '../../src/core/install/probes.ts';
 import { sameAsCommand } from '../../src/core/install/screen_model.ts';
 import { DONE_TEXT, NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
+import { oneMachineInstall, type PanelDraft } from '../../src/core/publication_host/drafts.ts';
 import type { HostUnitsState } from '../../src/core/update/run/host_units.ts';
 import { readHostUnitsState } from '../../src/core/update/run/host_units.ts';
 import type { RunJournal } from '../../src/core/update/run/journal.ts';
@@ -662,6 +665,7 @@ async function hostUnitsEmitted(
 const ENROLLED: readonly string[] = [
 	'src/config/units_refresh_command.ts',
 	'src/core/install/host/host_executor.ts',
+	'src/core/install/host/production/publication_host_verb.ts',
 	'src/core/install/host/production/refresh_units_verb.ts',
 	'src/core/install/host/production/units_refresh.ts',
 	'src/core/install/probes.ts',
@@ -963,6 +967,9 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --route production',
 	'sudo sh install.sh --release https://master7.dedalo.dev/dedalo/install/code/<version>/<version>.zip --release-sha256 <sha256>',
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA"',
+	// RCX-078: the one-machine publication-host verb, from the release archive by "$URL"/"$SHA"
+	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host <instance> --draft /root/<instance>.draft.json',
+	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
 	'sudo sh install.sh for production',
 	'sudo sh install.sh …',
 	'sudo sh install.sh --route production --instance <i> --resume',
@@ -1002,6 +1009,14 @@ const EMITTED_BOOTSTRAP: readonly { page: string; text: string }[] = [
 		text: REFRESH_UNITS_NOT_ROOT_SENTENCE,
 	},
 	{
+		page: 'install_plan.ts PUBLICATION_HOST_ALONE_SENTENCE',
+		text: PUBLICATION_HOST_ALONE_SENTENCE,
+	},
+	{
+		page: 'host/production/publication_host_verb.ts PUBLICATION_HOST_NOT_ROOT_SENTENCE',
+		text: PUBLICATION_HOST_NOT_ROOT_SENTENCE,
+	},
+	{
 		page: 'probes.ts PRODUCTION_PRIVILEGE_DETAIL',
 		text: PRODUCTION_PRIVILEGE_DETAIL,
 	},
@@ -1027,6 +1042,7 @@ const BOOTSTRAP_EMITTED: readonly string[] = [
 	'sudo sh install.sh',
 	'sudo sh install.sh --route production --instance <i> --resume',
 	'sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units',
+	'sudo sh install.sh --release <archive> --release-sha256 <sha256> -- --publication-host <instance> --draft <file>',
 	'sudo sh install.sh --answers <file>',
 	'sudo sh install.sh --answers /root/answers.json',
 ];
@@ -2274,6 +2290,16 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 			'text',
 		'src/core/install/host/production/refresh_units_cli.ts › REFRESH_UNITS_NOT_ROOT_SENTENCE › bootstrapMention#1':
 			'text',
+		'src/core/install/host/production/publication_host_verb.ts › PUBLICATION_HOST_NOT_ROOT_SENTENCE › bootstrapMention#1':
+			'text',
+		'src/core/install/install_plan.ts › PUBLICATION_HOST_ALONE_SENTENCE › bootstrapMention#1':
+			'text',
+		'src/core/publication_host/drafts.ts › oneMachineInstall › publicationHostCommand#1': 'binding',
+		'src/core/publication_host/drafts.ts › oneMachineInstall › lines#1': {
+			needle: '--publication-host museum_org --draft /root/museum_org.draft.json',
+			reason:
+				'the one-machine block (RCX-078): its last line IS publicationHostCommand, joined into `command` — judged whole by (d5) judgePublicationHostBlock',
+		},
 		'src/core/install/host/production/refresh_units_verb.ts › refuseStage › bootstrapMention#1':
 			'text',
 		'src/core/install/host/production/runtime.ts › runRuntime › unitsRefreshClause#1': 'text',
@@ -2683,6 +2709,55 @@ async function judgeOutcome(root: string): Promise<string[]> {
 	return lines.map(({ text }) => text);
 }
 
+/**
+ * (d5) RCX-078: the one-machine publication-host block (drafts.ts oneMachineInstall) — its root
+ * line is the --publication-host verb from the release archive by "$URL"/"$SHA", spelled EXACT,
+ * the rule on that line; the work system's tree (an account-writable home here) is never in a
+ * command root runs.
+ */
+const PUBLICATION_HOST_BLOCK: readonly string[] = [
+	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
+	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json --pair-name museum_www',
+];
+function judgePublicationHostBlock(): string[] {
+	const source = {
+		root: '/home/ded_x/dedalo',
+		bun: '/home/ded_x/.bun/bin/bun',
+		user: 'ded_x',
+		privateDir: '/home/ded_x/private',
+		release: '7.0.0-rc.1',
+	};
+	const draft = {
+		instance: 'museum_org',
+		layout: 'home',
+		apis: 'v2_only',
+		listen: { kind: 'unix' },
+		agent_user: 'museum_org_agent',
+		engine_group: 'ded_x',
+		web: { server: 'nginx' },
+		site: { domain: 'museum.test' },
+		media: { mode: 'shared', root: '/home/ded_x/media' },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+	} as unknown as PanelDraft;
+	const blocks = [
+		oneMachineInstall('museum_org', draft, source).command,
+		oneMachineInstall('museum_www', draft, source).command,
+	];
+	const used = new Set<string>();
+	const found = blocks.flatMap((text, i) =>
+		docsOffences(`one-machine block ${i}`, text, used, false, PUBLICATION_HOST_BLOCK),
+	);
+	expect(found).toEqual([]);
+	for (const spelling of PUBLICATION_HOST_BLOCK)
+		expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
+	for (const text of blocks) {
+		const verbLine = text.trimEnd().split('\n').at(-1) ?? '';
+		expect(holdsBootstrapRule(verbLine)).toBe(true);
+		expect(sudoCommandsIn(text)).toHaveLength(1); // the verb is the ONLY root command
+	}
+	return blocks;
+}
+
 /** Every text the judging legs judge, each leg run afresh under `root` (leg i). */
 async function judgedTexts(root: string): Promise<string[]> {
 	const texts = [
@@ -2692,6 +2767,7 @@ async function judgedTexts(root: string): Promise<string[]> {
 		...judgeVerbRefusal(join(root, 'd2')),
 		...judgeEmittedBootstrap(),
 		...(await judgeOutcome(join(root, 'd4'))),
+		...judgePublicationHostBlock(),
 	];
 	return texts.flatMap((text) => [text, jsonStringsOr(text)]);
 }
@@ -3326,6 +3402,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect([...seed].sort()).toEqual([
 			'bootstrapCommand',
 			'bootstrapMention',
+			'publicationHostCommand',
 			'routeInstallerCommand',
 			'unitsRefreshClause',
 			'unitsRefreshCommand',

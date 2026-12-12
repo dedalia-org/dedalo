@@ -46,7 +46,6 @@
  */
 
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
 import { sameListenHost } from '../../../../publication/host_agent/src/provision/layout.ts';
 import type { PairingParts } from '../../../../publication/host_agent/src/provision/pairing_package.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -273,19 +272,21 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			const { publicationTargetDatabases } = await import('../../../diffusion/api/info.ts');
 			return publicationTargetDatabases();
 		},
-		installSource: async () => ({
-			root: projectRoot,
-			// the pinned Bun this engine runs on: the one the release's dependencies are for
-			bun: process.execPath,
-			user: ownUserName(),
-			privateDir,
-			agentDeps: await agentDepsInstalled(projectRoot),
-			// install.sh's sha256 as read NOW (RCY-117): the block copies the script to a
-			// root-owned file and verifies it before root runs it (drafts.ts consumes it)
-			installScript: await installScriptPin(projectRoot),
-			// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
-			entity: config.entity,
-		}),
+		installSource: async () => {
+			const { RELEASE_IDENTITY } = await import('../../update/build_stamp.ts');
+			return {
+				// the draft's `work` block only: root runs nothing from this tree (RCX-078)
+				root: projectRoot,
+				// the pinned Bun this engine runs on (the pairing command's)
+				bun: process.execPath,
+				user: ownUserName(),
+				privateDir,
+				// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
+				entity: config.entity,
+				// which release archive the block names (never a URL or sha256 it fills in)
+				release: RELEASE_IDENTITY.version,
+			};
+		},
 		oneMachineInstall: drafts.oneMachineInstall,
 		buildKit: rootKitBuild(kits.buildPanelKit),
 		cachedKit: (name, draft) => kits.cachedPanelKit(name, draft),
@@ -311,96 +312,6 @@ function ownUserName(): string | null {
 	} catch {
 		// a uid with no passwd entry (a container's bare uid): the block names no account
 		return null;
-	}
-}
-
-/**
- * Are the agent's production dependencies present in the tree (`bun run hostagent:install`
- * ran)? Every `dependencies` entry of the agent's package.json must have its own package.json
- * under the agent's node_modules; no development package may be there (init's own rule,
- * AGENT_DEV_DEPENDENCIES: init refuses such a source; read from the package.json's
- * devDependencies, which that list is held equal to); and Bun's in-tree cache must be absent
- * (AGENT_IN_TREE_CACHE: its absolute links make install.sh refuse the whole source). A tree
- * failing either is NOT ready — the block's step 2 then reinstalls node_modules afresh. An unreadable package.json is `false`: the
- * block then installs them, and the install is what reports a broken tree. Async (request path).
- */
-export async function agentDepsInstalled(root: string): Promise<boolean> {
-	const { AGENT_IN_TREE_CACHE } = await import('../../publication_host/drafts.ts');
-	const agentDir = join(root, 'publication', 'host_agent');
-	// The development packages are the judged tree's OWN devDependencies — the list init's
-	// AGENT_DEV_DEPENDENCIES is held equal to (tests/provision_plan.test.ts) — read here, not
-	// imported: the engine reaches the agent package only through its admitted leaves.
-	const devNames = await installedRuntimeDeps(agentDir);
-	if (devNames === null) return false;
-	const forbidden = [AGENT_IN_TREE_CACHE, ...devNames.map((name) => join('node_modules', name))];
-	for (const rel of forbidden) {
-		if (!(await provenAbsent(join(agentDir, rel)))) return false;
-	}
-	return true;
-}
-
-/** install.sh's path inside a release tree (the one-machine block's entry point). */
-export const INSTALL_SCRIPT_REL = 'publication/host_agent/deploy/install.sh';
-
-/** install.sh pinned by content: where it is in the tree and its sha256 (hex). */
-export interface InstallScriptPin {
-	path: string;
-	sha256: string;
-}
-
-/**
- * RCY-117 — ROOT NEVER RUNS A FILE A NON-ROOT ACCOUNT CAN WRITE, install.sh included. The
- * release tree belongs to the account that runs Dédalo, so `sh <tree>/…/install.sh` as root
- * runs bytes that account chose, BEFORE install.sh's own staging and digest consent. The panel
- * pins the script's sha256 when it renders the block; the block copies the script to a root-only
- * file and checks it against the pin before running the COPY (a rewrite between the panel and the
- * paste is refused, not run). Null when the script is absent, unreadable or not a regular file
- * (a symlink is refused: its target is not the tree's bytes) — the block then has nothing
- * pinned to run and says so. Async (request path).
- */
-export async function installScriptPin(root: string): Promise<InstallScriptPin | null> {
-	const { lstat } = await import('node:fs/promises');
-	const path = join(root, INSTALL_SCRIPT_REL);
-	try {
-		if (!(await lstat(path)).isFile()) return null;
-		const hasher = new Bun.CryptoHasher('sha256');
-		hasher.update(await Bun.file(path).bytes());
-		return { path, sha256: hasher.digest('hex') };
-	} catch {
-		return null;
-	}
-}
-
-/** The agent's devDependencies when every runtime dependency is installed; null otherwise. */
-async function installedRuntimeDeps(agentDir: string): Promise<string[] | null> {
-	const { access, readFile } = await import('node:fs/promises');
-	try {
-		const manifest = JSON.parse(await readFile(join(agentDir, 'package.json'), 'utf8')) as {
-			dependencies?: Record<string, string>;
-			devDependencies?: Record<string, string>;
-		};
-		await Promise.all(
-			Object.keys(manifest.dependencies ?? {}).map((name) =>
-				access(join(agentDir, 'node_modules', name, 'package.json')),
-			),
-		);
-		return Object.keys(manifest.devDependencies ?? {});
-	} catch {
-		return null;
-	}
-}
-
-/**
- * True only when `path` is ABSENT. Present (a file, a directory or a link): install.sh or init
- * refuses the tree. Any other answer (EACCES…) is not proven absent: the block reinstalls.
- */
-async function provenAbsent(path: string): Promise<boolean> {
-	const { lstat } = await import('node:fs/promises');
-	try {
-		await lstat(path);
-		return false;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === 'ENOENT';
 	}
 }
 

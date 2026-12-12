@@ -26,7 +26,7 @@ import { release_kind_text, release_text } from './render_api_lockstep.js';
  *   drafts       : Array<{name, created_at, draft, state:'awaiting'|'paired',
  *                  paired_as, kit:{name, instance, release, sha256, size,
  *                  built_at, file_name}|null,
- *                  install:{source, draft_file, agent_deps, command}|null}> | null
+ *                  install:{draft_file, release, command}|null}> | null
  *
  * ONE MACHINE FIRST (spec §1.1): the form asks where the public website runs —
  * on THIS server (another vhost: the default, a socket listener, init pairs it
@@ -412,8 +412,9 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
  * RENDER_ONE_MACHINE_INSTALL
  * The ONE block an awaiting one-machine draft is installed with, on THIS
  * server, as root (the server builds it: drafts.ts oneMachineInstall — the
- * draft as a root-only file, the agent's dependencies when the release tree
- * lacks them, install.sh --source <this release tree>). Pairing happens during
+ * draft as a root-only file, then the installer's --publication-host verb from
+ * the RELEASE ARCHIVE checked against its PUBLISHED sha256, RCX-078: the
+ * operator sets URL and SHA, never this page). Pairing happens during
  * that install; the card then reads "Paired as". Shown as TEXT, with a copy
  * button.
  * @param {{command: string}} install

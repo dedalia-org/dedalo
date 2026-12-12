@@ -104,16 +104,15 @@ const with_clipboard = async function (stub, fn) {
 };
 
 const INSTALL_COMMAND =
-	'# On THIS server, as root.\n(umask 077 && cat > /root/museum_org.draft.json) <<\'DEDALO_PUBLICATION_HOST_DRAFT\'\n{"instance": "<script>x</script>"}\nDEDALO_PUBLICATION_HOST_DRAFT\nsh /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh museum_org --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json\n';
+	'# On THIS server, as root.\n(umask 077 && cat > /root/museum_org.draft.json) <<\'DEDALO_PUBLICATION_HOST_DRAFT\'\n{"instance": "<script>x</script>"}\nDEDALO_PUBLICATION_HOST_DRAFT\nsudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json  # `install.sh` is a copy you downloaded, never the one inside the instance folder.\n';
 const one_machine_row = (overrides = {}) =>
 	draft_row(
 		Object.assign(
 			{
 				draft: ONE_MACHINE_DRAFT,
 				install: {
-					source: '/opt/dedalo/master_dedalo',
 					draft_file: '/root/museum_org.draft.json',
-					agent_deps: true,
+					release: '7.0.0-rc.1',
 					command: INSTALL_COMMAND,
 				},
 			},

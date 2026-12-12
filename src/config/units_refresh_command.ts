@@ -84,6 +84,31 @@ export function routeInstallerCommand(route: string, args = ''): string {
 /** The installer flag of the verb (install_plan.ts INSTALL_CLI_FLAGS). */
 export const REFRESH_UNITS_FLAG = '--refresh-units';
 
+/**
+ * THE ONE-MACHINE PUBLICATION-HOST VERB (RCX-078, owner ruling 2026-12-10): the publication host's
+ * agent installed from the SAME verified, root-owned release stage, never from the work system's
+ * tree (host/production/publication_host_verb.ts). Its flags after `--`: this flag and the
+ * instance, then `--draft <file>` and, when the registry name is not the instance,
+ * `--pair-name <name>`.
+ */
+export const PUBLICATION_HOST_FLAG = '--publication-host';
+
+/**
+ * The verb's command LINE, always with the rule (its trailing comment). `instance`, `draftFile`
+ * and `pairName` reach the shell as given: the emitter passes words its own grammar already
+ * proved plain (drafts.ts: the instance and registry-name patterns, `/root/<instance>.draft.json`).
+ */
+export function publicationHostCommand(
+	instance: string,
+	draftFile: string,
+	pairName: string | null = null,
+): string {
+	const pair = pairName === null ? '' : ` --pair-name ${pairName}`;
+	return bootstrapCommand(
+		`--release "$URL" --release-sha256 "$SHA" -- ${PUBLICATION_HOST_FLAG} ${instance} --draft ${draftFile}${pair}`,
+	);
+}
+
 /** The verb's arguments for one instance (`instance` as given — the `<i>` placeholder when the caller cannot tell it). */
 function verbArgs(instance: string): string {
 	return `--release "$URL" --release-sha256 "$SHA" -- --route production --instance ${instance} ${REFRESH_UNITS_FLAG}`;

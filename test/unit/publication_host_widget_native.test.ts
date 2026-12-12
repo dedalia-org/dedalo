@@ -1663,11 +1663,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		bun: '/opt/dedalo/bun/1.4.4/bun',
 		user: 'ded_1',
 		privateDir: '/home/ded_1/private',
-		agentDeps: true,
-		installScript: {
-			path: '/home/ded_1/dedalo/publication/host_agent/deploy/install.sh',
-			sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
-		},
+		release: '7.0.0-rc.1',
 	};
 	const oneMachine = (instance: string): PanelDraft => ({
 		instance,
@@ -1734,15 +1730,16 @@ describe('New publication host on the panel: one machine first, then First use',
 		expect(byName.museum_www).toMatchObject({ state: 'paired', paired_as: 'museum_www' });
 		expect(byName.archive_org).toMatchObject({ state: 'awaiting' });
 		const install = byName.museum_org?.install as Record<string, unknown>;
-		expect(install).toMatchObject({
-			source: SOURCE.root,
+		// RCX-078: the release named, the verb from its archive by "$URL"/"$SHA" — nothing of this tree run
+		expect(install).toEqual({
 			draft_file: '/root/museum_org.draft.json',
-			agent_deps: true,
-			install_sh_sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210', // RCY-117
+			release: '7.0.0-rc.1',
+			command: expect.any(String),
 		});
-		expect(install.command).toContain(
-			'exec sh /root/museum_org.install.sh museum_org --source /home/ded_1/dedalo --draft /root/museum_org.draft.json)\n',
+		expect(install.command).toEndWith(
+			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json  # `install.sh` is a copy you downloaded, never the one inside the instance folder.\n',
 		);
+		expect(install.command).not.toContain('--source');
 		expect(byName.museum_www?.install).toBeNull(); // paired: nothing to install
 		expect(byName.archive_org?.install).toBeNull(); // two machines: the kit + the package
 		expect(sourceCalls.n).toBe(1); // read once per panel load, not per draft

@@ -260,6 +260,21 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Publication host on one machine: the install block installs from the release archive, checked against its published sha256.**
+
+    The **Install on this server** block no longer runs anything from this server's own Dédalo
+    folder, which the account that runs Dédalo can change. Its last line is now the installer's
+    new `--publication-host` command, run from the release archive of the version this Dédalo
+    runs: you set `URL` (the archive on the official code server) and `SHA` (the sha256 the release
+    was published with, compared with the release listing on GitHub) before you paste the block;
+    the panel names the version and never fills in either value. `install.sh` checks the archive
+    before it extracts anything and refuses a different sha256, and also an empty `URL` or `SHA`
+    (a variable left unset), instead of falling back to the folder it sits in. The command then
+    refuses to run from anything but that verified copy, installs the agent's dependencies into
+    it, and starts the guided install from it. See
+    [Publication host on one machine](./install/publication_host_one_machine.md#run-it) and the
+    [installer reference](./install/installer_reference.md#-publication-host-the-one-machine-publication-host).
+
 - **The app page is served by the engine, with its Content-Security-Policy, on every web server site.**
 
     The installer's sites and the reference configurations served `/dedalo/core/page/` and the other HTML documents straight from the client folder, so the page reached the browser without the engine's `Content-Security-Policy`. Every site now proxies the page and every `.html` document under `/dedalo/` to the engine; scripts, styles and images are still served from the folder. Re-render an installed site with `--refresh-units`; a hand-written site needs the page location of the updated [reference configurations](./install/reverse_proxy.md#a-site-written-by-hand).
@@ -459,15 +474,6 @@ Merged since the last release; these ship with the next one.
     writes. On nginx, an `alias` is now judged together with its `location`: a pairing that would
     serve files beside the media folder (`location /m { alias <media root>/; }`) is refused. The
     includes Dédalo renders are unchanged and keep passing.
-
-- **Publication host on one machine: the install block runs a checked, root-only copy of install.sh.**
-
-    The **Install on this server** block no longer runs `install.sh` straight from the release tree,
-    which the account that runs Dédalo can change. The block now copies the script to
-    `/root/<instance>.install.sh` and checks the copy against the sha256 the panel read when it showed
-    the block. It then runs that copy. If the script changed in between, the block runs nothing and
-    asks you to reload the panel. If the panel cannot read the script, the block says so and contains
-    nothing to run.
 
 - **Publication host and site builder: provisioning never prints a credential written as a directive.**
 

@@ -466,6 +466,28 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 			args: () => ['--release-sha256', 'a'.repeat(64)],
 			sentence: '--release-sha256 without --release',
 		},
+		// RCX-078: a pasted `--release "$URL" --release-sha256 "$SHA"` with the variables unset is
+		// two EMPTY values — refused, never the checkout this file sits in (no published release).
+		{
+			name: 'an empty --release and an empty --release-sha256 (URL and SHA unset)',
+			args: () => ['--release', '', '--release-sha256', '', '--', '--plan'],
+			sentence: '--release was given empty (is URL set?)',
+		},
+		{
+			name: 'an empty --release with a sha256',
+			args: () => ['--release', '', '--release-sha256', 'a'.repeat(64)],
+			sentence: '--release was given empty (is URL set?)',
+		},
+		{
+			name: 'a --release with an empty --release-sha256 (SHA unset)',
+			args: () => ['--release', set.archive, '--release-sha256', ''],
+			sentence: '--release needs --release-sha256',
+		},
+		{
+			name: 'an empty --release-sha256 without --release',
+			args: () => ['--release-sha256', ''],
+			sentence: '--release-sha256 without --release',
+		},
 		{ name: '--wizard (retired)', args: () => ['--wizard'], sentence: '--wizard is retired' },
 		{
 			name: 'a non-https mirror',
