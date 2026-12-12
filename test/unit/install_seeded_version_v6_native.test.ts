@@ -62,16 +62,18 @@ async function plant(column: 'data' | 'datos', versions: string[]): Promise<void
  * The vectors SEPARATE every wrong order (review 40f26f4cd2): the newest by NUMERIC
  * segment order is neither the first nor the last row inserted, and text order picks
  * another (`6.8.9` > `6.8.10`, `7.9.0` > `7.10.0` as strings) — so a reader ordering
- * by text, by id ascending or by id descending each answers a different version.
+ * by text, by id ascending or by id descending each answers a different version. An
+ * older MAJOR rides along (a v6 table upgraded from v5 keeps its 5.x rows; review of
+ * 63cf3b1909): a reader that ranks minor/patch only answers 5.9.9 / 6.11.0.
  */
 describe('seededVersion reads the version column the table has, newest in NUMERIC order', () => {
 	test('a v6 table (`datos`, no `data`): the newest version, not null', async () => {
-		await plant('datos', ['6.8.9', '6.8.10', '6.4.0']);
+		await plant('datos', ['5.9.9', '6.8.9', '6.8.10', '6.4.0']);
 		expect(await seededVersion(scratch)).toBe('6.8.10');
 	}, 30000);
 
 	test('control: a v7 table (`data`): the newest version', async () => {
-		await plant('data', ['7.9.0', '7.10.0', '7.2.1']);
+		await plant('data', ['6.11.0', '7.9.0', '7.10.0', '7.2.1']);
 		expect(await seededVersion(scratch)).toBe('7.10.0');
 	}, 30000);
 

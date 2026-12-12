@@ -483,12 +483,42 @@ function bunServeCallers(source: string): { strays: string[]; byHelper: Record<s
 	const lineOf = (node: AstNode) =>
 		(node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
 	walkAst(program, [], (node, ancestors) => {
+		// `serve` reached WITHOUT the identifier `Bun`: a value import of it from 'bun'
+		// (named, aliased, default or namespace), or `globalThis['Bun']`
+		if (
+			node.type === 'ImportDeclaration' &&
+			(node.source as AstNode).value === 'bun' &&
+			node.importKind !== 'type'
+		) {
+			for (const spec of node.specifiers as AstNode[]) {
+				const imported = (spec.imported as AstNode | undefined)?.name;
+				if (spec.type !== 'ImportSpecifier' || imported === 'serve') {
+					strays.push(
+						`'bun' import ${spec.type}${imported ? ` ${imported}` : ''} (line ${lineOf(spec)})`,
+					);
+				}
+			}
+			return;
+		}
+		if (node.type === 'StringLiteral' && node.value === 'Bun') {
+			const parent = ancestors[ancestors.length - 1];
+			if (parent?.type === 'MemberExpression' && parent.property === node) {
+				strays.push(`['Bun'] member read (line ${lineOf(node)})`);
+			}
+			return;
+		}
 		if (node.type !== 'Identifier' || node.name !== 'Bun') return;
 		const parent = ancestors[ancestors.length - 1];
 		// a type position (`typeof Bun.serve`) calls nothing
 		if (parent?.type === 'TSQualifiedName' || parent?.type === 'TSTypeQuery') return;
 		if (parent?.type !== 'MemberExpression' || parent.object !== node) {
 			strays.push(`Bun read bare (line ${lineOf(node)})`);
+			return;
+		}
+		// a computed key that is not a literal may BE 'serve'
+		const key = parent.property as AstNode;
+		if (parent.computed === true && key.type !== 'StringLiteral') {
+			strays.push(`Bun[<computed>] read (line ${lineOf(node)})`);
 			return;
 		}
 		if (!readsProperty(parent, 'serve')) return;
@@ -521,6 +551,91 @@ function bunServeCallers(source: string): { strays: string[]; byHelper: Record<s
 		strays.push(`Bun.serve( called in ${where} (line ${lineOf(node)})`);
 	});
 	return { strays, byHelper };
+}
+
+/**
+ * WHO RAISES A LISTENER, judged by the AST: the doors are the bind helpers plus,
+ * transitively, every function declaration that calls a door. Every reference to a
+ * door must be a CALL whose innermost enclosing function declaration is another door
+ * or startServer — and in startServer it must come AFTER its one
+ * `refuseBootOutsideWritableRoots()` call. Returns the strays and the doors startServer
+ * calls (sorted). review of 3915d84394: the old leg read only the FIRST spelling of
+ * `bindSocketListener(` in startServer, so `early()` → bindDevListener before the
+ * refusal stayed green.
+ */
+function listenerReach(source: string): { strays: string[]; fromStartServer: string[] } {
+	const program = parse(source, { sourceType: 'module', plugins: ['typescript'] })
+		.program as unknown as AstNode;
+	const lineOf = (node: AstNode) =>
+		(node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+	type Ref = { name: string; called: boolean; owner: string | undefined; at: number; line: number };
+	const refs: Ref[] = [];
+	const refusals: number[] = [];
+	walkAst(program, [], (node, ancestors) => {
+		const owner = [...ancestors].reverse().find((a) => a.type === 'FunctionDeclaration') as
+			| AstNode
+			| undefined;
+		const ownerName = (owner?.id as AstNode | null | undefined)?.name as string | undefined;
+		if (node.type === 'CallExpression') {
+			const callee = node.callee as AstNode;
+			if (
+				callee.type === 'Identifier' &&
+				callee.name === 'refuseBootOutsideWritableRoots' &&
+				ownerName === 'startServer'
+			) {
+				refusals.push(node.start as number);
+			}
+			return;
+		}
+		if (node.type !== 'Identifier') return;
+		const parent = ancestors[ancestors.length - 1];
+		// the declaration's own name, and a property key / member name, are not references
+		if (parent?.type === 'FunctionDeclaration' && parent.id === node) return;
+		if (parent?.type === 'MemberExpression' && parent.property === node && parent.computed !== true)
+			return;
+		if (
+			(parent?.type === 'ObjectProperty' || parent?.type === 'ObjectMethod') &&
+			parent.key === node &&
+			parent.computed !== true
+		)
+			return;
+		refs.push({
+			name: node.name as string,
+			called: parent?.type === 'CallExpression' && parent.callee === node,
+			owner: ownerName,
+			at: node.start as number,
+			line: lineOf(node),
+		});
+	});
+	const doors = new Set<string>(BIND_HELPERS);
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const ref of refs) {
+			if (
+				doors.has(ref.name) &&
+				ref.owner !== undefined &&
+				ref.owner !== 'startServer' &&
+				!doors.has(ref.owner)
+			) {
+				doors.add(ref.owner);
+				grew = true;
+			}
+		}
+	}
+	const strays: string[] = [];
+	if (refusals.length !== 1) strays.push(`startServer calls the refusal ${refusals.length} times`);
+	const refusal = refusals[0] ?? Number.POSITIVE_INFINITY;
+	const fromStartServer = new Set<string>();
+	for (const ref of refs.filter((r) => doors.has(r.name))) {
+		if (!ref.called) strays.push(`${ref.name} referenced without a call (line ${ref.line})`);
+		else if (ref.owner === undefined)
+			strays.push(`${ref.name}( at module scope (line ${ref.line})`);
+		else if (ref.owner === 'startServer') {
+			if (ref.at < refusal) strays.push(`${ref.name}( before the refusal (line ${ref.line})`);
+			fromStartServer.add(ref.name);
+		}
+	}
+	return { strays, fromStartServer: [...fromStartServer].sort() };
 }
 
 /**
@@ -574,6 +689,39 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 		});
 	});
 
+	test('every listener door (bind helpers + their callers, transitively) is called from startServer only AFTER the refusal (AST)', () => {
+		expect(listenerReach(source)).toEqual({
+			strays: [],
+			fromStartServer: ['bindDevListener', 'bindSocketListener', 'bootHoldFor'],
+		});
+	});
+
+	test('control: the door reader sees an early caller, a passed door, a module-scope call', () => {
+		const planted = [
+			'function bindSocketListener() {}',
+			'function bindDevListener() {}',
+			'function early() { return bindDevListener(); }',
+			'const later = () => bindSocketListener();',
+			'export async function startServer() {',
+			'	early();',
+			'	refuseBootOutsideWritableRoots();',
+			'	run(bindSocketListener);',
+			'	bindSocketListener();',
+			'}',
+		].join('\n');
+		expect(listenerReach(planted)).toEqual({
+			strays: [
+				'bindSocketListener( at module scope (line 4)',
+				'early( before the refusal (line 6)',
+				'bindSocketListener referenced without a call (line 8)',
+			],
+			fromStartServer: ['bindSocketListener', 'early'],
+		});
+		expect(listenerReach('export async function startServer() {}').strays).toEqual([
+			'startServer calls the refusal 0 times',
+		]);
+	});
+
 	test('control: the reader sees a serve outside the helpers, an alias and a destructure', () => {
 		const planted = [
 			'async function bindSocketListener() { return Bun.serve({}); }',
@@ -583,6 +731,11 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 			'const { serve } = Bun;',
 			'const s = Bun.serve;',
 			'type T = ReturnType<typeof Bun.serve>;',
+			"import { serve as listen, Glob } from 'bun';",
+			"import * as BunNs from 'bun';",
+			"import type { Serve } from 'bun';",
+			'function computed(k: string) { return Bun[k]({}); }',
+			"function global() { return globalThis['Bun'].serve({}); }",
 		].join('\n');
 		expect(bunServeCallers(planted)).toEqual({
 			strays: [
@@ -591,6 +744,10 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 				'Bun read bare (line 4)',
 				'Bun read bare (line 5)',
 				'Bun.serve read without a call (line 6)',
+				"'bun' import ImportSpecifier serve (line 8)",
+				"'bun' import ImportNamespaceSpecifier (line 9)",
+				'Bun[<computed>] read (line 11)',
+				"['Bun'] member read (line 12)",
 			],
 			byHelper: { bindDevListener: 0, bindSocketListener: 1 },
 		});
