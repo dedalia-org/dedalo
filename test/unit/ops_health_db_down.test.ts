@@ -161,4 +161,33 @@ describe('/health with the database DOWN (S3-48 db:down branch)', () => {
 		expect(probedBody.db).toBe('down');
 		expect(elapsedMs).toBeLessThan(PROBE_ANSWER_BUDGET_MS);
 	}, 60000);
+
+	// RCY-079 + S3-48 (OWNER 2026-12-12, listen first): the boot could not read
+	// its data version, so what answers is the HOLDING listener — /health says
+	// WHY (waiting, and a restart is not what heals it: no needs_human), and no
+	// other request reaches the unclassified database.
+	test('the HOLDING listener: /health says waiting, every other request is db.unreachable 503', async () => {
+		const health = (await (await waitForHealth(30000)).json()) as Record<string, unknown>;
+		expect(health.boot_schema).toBe('waiting');
+		expect(health.needs_human).toBeUndefined();
+
+		for (const path of ['/api/v1/json', '/']) {
+			const refused = await fetch(`http://localhost${path}`, {
+				unix: SOCKET,
+				method: path === '/' ? 'GET' : 'POST',
+				...(path === '/' ? {} : { body: '{"action":"get_environment"}' }),
+			});
+			expect(refused.status).toBe(503);
+			const body = (await refused.json()) as {
+				ok: boolean;
+				error?: { code?: string };
+				request_id?: string;
+			};
+			expect(body.ok).toBe(false);
+			expect(body.error?.code).toBe('db.unreachable');
+			expect(typeof body.request_id).toBe('string');
+		}
+		// Still holding: it never exits for a dead database (no exit 75 restart loop).
+		expect(server?.exitCode ?? null).toBeNull();
+	}, 60000);
 });

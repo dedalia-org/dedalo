@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "이 작업에 필요한 데이터를 다른 작업이 사용 중이어서 작업이 중지되었습니다. 진행 중이던 단계는 취소되었고, 이미 완료된 단계는 유지됩니다. 잠시 후 다시 시도하세요",
 	"error_db_pool_exhausted": "서버가 사용 중입니다: 제시간에 사용할 수 있는 데이터베이스 연결이 없었습니다. 잠시 후 다시 시도하세요",
 	"error_db_statement_timeout": "작업이 서버가 데이터베이스 문 하나에 허용하는 시간보다 오래 걸렸습니다",
+	"error_db_unreachable": "서버가 아직 응답하지 않는 데이터베이스를 기다리고 있습니다. 잠시 후 다시 시도하십시오",
 	"error_diffusion_already_draining": "확산 서버가 이미 드레인 중입니다",
 	"error_diffusion_cancelled": "사용자가 프로세스를 취소했습니다",
 	"error_diffusion_connection_failed": "확산 대상 데이터베이스에 연결할 수 없습니다",

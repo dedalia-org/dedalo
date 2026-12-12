@@ -2243,6 +2243,19 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: true,
 	},
+	// The boot cannot read its database's data version, so it serves nothing but
+	// /health (the HOLDING listener, run/boot.ts runBootSchemaPreamble — RCY-079 +
+	// S3-48): every other request is answered this, until the database answers and
+	// the boot goes on. Raised by server.ts holdingResponse.
+	'db.unreachable': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_db_unreachable',
+		message: 'The server is waiting for its database, which does not answer yet',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+	},
 
 	// ── internal ────────────────────────────────────────────────────────────
 	'internal.unexpected': {

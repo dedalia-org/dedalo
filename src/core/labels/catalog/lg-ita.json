@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Un'altra operazione sta usando i dati necessari a questa azione, quindi si è interrotta. Il passaggio in corso è stato annullato; i passaggi già completati sono mantenuti. Riprova tra un momento",
 	"error_db_pool_exhausted": "Il server è occupato: nessuna connessione al database si è resa disponibile in tempo. Riprova tra un momento",
 	"error_db_statement_timeout": "L'operazione ha richiesto più tempo di quanto il server consenta per una singola istruzione del database",
+	"error_db_unreachable": "Il server è in attesa del suo database, che non risponde ancora. Riprova tra un momento",
 	"error_diffusion_already_draining": "Il server di diffusione è già in fase di svuotamento",
 	"error_diffusion_cancelled": "Processo annullato dall'utente",
 	"error_diffusion_connection_failed": "Impossibile raggiungere il database di destinazione della diffusione",

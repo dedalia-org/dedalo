@@ -238,7 +238,13 @@ probes `isSupervised` in child processes.
 
 `/health` answers `200 {result:'ok', db:'ok'}` only when **Postgres answers**
 (S3-48); DB down / pool wedged → `503 {db:'down'}` → watchdog restart + a
-red monitoring check.
+red monitoring check. A database already down AT BOOT still gets a listener
+(RCY-079 + S3-48, OWNER 2026-12-12): the boot cannot read its data version, so
+it binds a HOLDING listener — `/health` 503 with `boot_schema:'waiting'` (red,
+no `needs_human`), every other route `db.unreachable` 503 — migrates nothing,
+retries the read at least once a minute, and releases the hold to the real
+listeners once it reads (`src/core/update/run/boot.ts` runBootSchemaPreamble,
+`src/server.ts` bootHoldFor; WC-2026-12-11-boot-unread-data-version addendum).
 
 **On a docker host the watchdog IS the healthcheck** (P2-33 / OPS-09).
 `scripts/ops/container_watchdog.sh` is the `test:` of the `dedalo` service in

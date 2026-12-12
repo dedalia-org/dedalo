@@ -133,6 +133,7 @@ import {
 	currentLegacyPasswordAccounts,
 	dataVersionState,
 	legacyPasswordAccounts,
+	markBootHolding,
 	refreshLegacyPasswordNotice,
 	updateRunFacts,
 } from './core/update/boot_state.ts';
@@ -959,6 +960,178 @@ async function resolveDevListenerOrRefuse(): Promise<{
 		);
 		process.exit(DEV_LISTENER_REFUSED_EXIT_CODE);
 	}
+}
+
+/** What a listener answers with: the engine (handleRequest) or the holding listener. */
+type ListenerServe = (request: Request, context: RequestContext) => Response | Promise<Response>;
+
+/**
+ * Bind the unix-socket listener — the ONE place it is bound, for the real
+ * listener and for the HOLDING one alike (the boot hands the socket from the
+ * second to the first).
+ *
+ * A previous unclean shutdown leaves the socket file behind; Bun cannot bind
+ * over it. Removing a STALE socket is the standard fix — but first PROBE it
+ * (S2-17b): if something answers, another instance is live and starting would
+ * silently orphan it. Refuse loudly instead.
+ */
+async function bindSocketListener(
+	socketPath: string,
+	serve: ListenerServe,
+): Promise<ReturnType<typeof Bun.serve>> {
+	if (existsSync(socketPath)) {
+		if (await unixSocketIsLive(socketPath)) {
+			console.error(
+				`FATAL: another server instance is already listening on ${socketPath} — refusing to steal its socket. Stop the running instance first (or point SERVER_UNIX_SOCKET elsewhere).`,
+			);
+			process.exit(1);
+		}
+		unlinkSync(socketPath);
+	}
+	const server = Bun.serve({
+		unix: socketPath,
+		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
+		// Explicit idleTimeout (audit S2-33): Bun's silent 10 s default killed any
+		// slow request on the TCP listener; both listeners now share the pinned,
+		// configurable value. The proxy in front must be tuned to match
+		// (engineering/PRODUCTION.md). Cast: @types/bun omits idleTimeout on the unix
+		// options shape (still true of @types/bun 1.4.0 — idleTimeout lives on
+		// HostnamePortServeOptions, never on BaseServeOptions, so UnixServeOptions
+		// does not inherit it); the runtime accepts it. Re-checked on 1.4.0
+		// 2026-08-25: do NOT drop the cast on the strength of the types.
+		idleTimeout: config.ops.idleTimeoutSeconds as unknown as undefined,
+		fetch(request) {
+			// The unix socket is reachable only by whatever can open that file — in the
+			// documented topology, the local reverse proxy and nothing else. That is what
+			// makes its X-Forwarded-For believable, and why `socket` is the default
+			// TRUSTED_PROXY_TRANSPORT. A socket peer has no address to report, so there
+			// is no peerIp: on this listener the header is the only source there is.
+			return serve(
+				request,
+				createRequestContext({ proxyTrusted: trustedProxyTransport() === 'socket' }),
+			);
+		},
+		// Catch-all for any throw that escapes handleRequest (API-01 hardening).
+		// Without it, an un-try/caught throw returns Bun's raw 500 stack page,
+		// leaking SQL fragments / filesystem paths. Return a sanitized JSON
+		// envelope; the detail stays server-side in the log.
+		error(error) {
+			console.error('[server] unhandled fetch error:', error);
+			return jsonErrorResponse();
+		},
+	});
+
+	// THE SOCKET IS THE ONE THING THAT NEEDS TO BE WORLD-WRITABLE (P2-15/OPS-05).
+	//
+	// Connecting to a unix socket requires WRITE permission on it, and the proxy
+	// container runs as a different user — without this, every request is a 502.
+	// The Dockerfile used to buy that by setting `umask 0000` for the whole engine
+	// process for its whole life: correct reason, wrong scope. EVERY file created
+	// without an explicit mode then landed 0666 — the session store and its
+	// -wal/-shm, process and job records, media derivatives, and `ts_state.json`,
+	// which is not inert: it carries `media_access_mode` (which WINS over .env —
+	// a world-writable file lets any local user switch media protection off) and
+	// `install_status` (writing a non-sealed value takes the instance down at its
+	// next restart: src/config/install_state.ts).
+	//
+	// Named volumes bound that in the shipped stacks; an operator bind-mounting
+	// /private — which the Dockerfile's own comments contemplate — is where it
+	// bites. So the umask is narrow now and the permission is granted HERE, to
+	// this file and nothing else.
+	try {
+		chmodSync(socketPath, 0o666);
+	} catch (error) {
+		// Never fatal: a platform that refuses chmod on a socket still serves, and
+		// a 502 with this line in the log is far easier to diagnose than a silent
+		// world-writable private directory.
+		console.warn(`[server] could not set the socket mode on ${socketPath}:`, error);
+	}
+	return server;
+}
+
+/**
+ * Bind the optional TCP dev listener — the ONE place it is bound, for the real
+ * listener and for the HOLDING one alike.
+ */
+function bindDevListener(
+	devListener: DevTcpListener,
+	tls: DevListenerTlsMaterial | null,
+	serve: ListenerServe,
+): ReturnType<typeof Bun.serve> {
+	return Bun.serve({
+		hostname: devListener.hostname,
+		port: devListener.port,
+		...(tls === null ? {} : { tls: { cert: tls.cert, key: tls.key } }),
+		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
+		idleTimeout: config.ops.idleTimeoutSeconds,
+		fetch(request, server) {
+			// devListener: THIS listener is the only one a browser can reach without a
+			// web server in front, so it is the only one that may answer media from the
+			// engine (mediaFallbackAllowed). The socket listener never sets it.
+			//
+			// And by the same fact it is the one listener a BROWSER talks to directly,
+			// so its X-Forwarded-For is written by whoever connected — not by a proxy.
+			// The peer address from the connection is the honest client identity here,
+			// and the header is believed only if an operator declared a proxy in front
+			// of this port (TRUSTED_PROXY_TRANSPORT=tcp).
+			return serve(
+				request,
+				createRequestContext({
+					devListener: true,
+					peerIp: server.requestIP(request)?.address ?? null,
+					proxyTrusted: trustedProxyTransport() === 'tcp',
+				}),
+			);
+		},
+		error(error) {
+			console.error('[server] unhandled fetch error (dev listener):', error);
+			return jsonErrorResponse();
+		},
+	});
+}
+
+/**
+ * THE HOLDING LISTENER'S ANSWER (RCY-079 + S3-48, OWNER 2026-12-12). The boot
+ * could not read its database's data version, so it has classified nothing and
+ * migrated nothing: /health answers through the engine's own probe (red —
+ * `db: down`, `boot_schema: waiting`) so monitoring and the installer read WHY,
+ * and every other request is `db.unreachable` (503) — none reaches an
+ * unclassified, unmigrated database.
+ */
+function holdingResponse(request: Request, context: RequestContext): Response | Promise<Response> {
+	if (new URL(request.url).pathname === '/health') return handleRequest(request, context);
+	return jsonFailureResponse(new DedaloError('db.unreachable'), context.requestId);
+}
+
+/**
+ * The holding listener of ONE boot: raised on the preamble's first failed read
+ * (idempotent), released right before the real listeners bind the same socket
+ * and port. Handles stay local to the boot, never module state.
+ */
+function bootHoldFor(
+	socketPath: string,
+	dev: { listener: DevTcpListener | null; tls: DevListenerTlsMaterial | null },
+): { raise: () => Promise<void>; release: () => Promise<void> } {
+	let held: ReturnType<typeof Bun.serve>[] | null = null;
+	return {
+		async raise() {
+			if (held !== null) return;
+			held = [await bindSocketListener(socketPath, holdingResponse)];
+			if (dev.listener !== null) held.push(bindDevListener(dev.listener, dev.tls, holdingResponse));
+			markBootHolding(true);
+			console.warn(
+				`[boot] HOLDING on ${socketPath}${dev.listener === null ? '' : ` and ${dev.listener.url}`}: /health answers red, every other request db.unreachable (503), until the database answers`,
+			);
+		},
+		async release() {
+			if (held === null) return;
+			for (const listener of held) await listener.stop(true);
+			held = null;
+			if (existsSync(socketPath)) unlinkSync(socketPath);
+			markBootHolding(false);
+			console.log('[boot] the database answers: holding listener released, the boot goes on');
+		},
+	};
 }
 
 /**
@@ -1992,9 +2165,12 @@ export async function startServer() {
 	// migrations, the search-store backfill and the failed-schema mark run ONLY inside
 	// them — gated by test/unit/update_run_boot_native.test.ts, describe 'server.ts runs
 	// the preamble with the production seams…' (one call here, none outside it).
+	// RCY-079 + S3-48: an unread data version raises the HOLDING listener (/health red
+	// and saying why, nothing else served) and is retried until it reads.
+	const bootHold = bootHoldFor(socketPath, dev);
 	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
 		smokeBoot,
-		productionBootSchemaSeams(),
+		productionBootSchemaSeams({ hold: bootHold.raise }),
 	);
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
@@ -2501,79 +2677,13 @@ export async function startServer() {
 	// serves; a no-op outside containers (key unset) and in a smoke boot. Never fatal: it logs and the API still serves.
 	await publishClientAtBoot({ smokeBoot });
 
-	// A previous unclean shutdown leaves the socket file behind; Bun cannot
-	// bind over it. Removing a STALE socket at boot is the standard fix — but
-	// first PROBE it (S2-17b): if something answers, another instance is live
-	// and starting would silently orphan it. Refuse loudly instead.
-	if (existsSync(socketPath)) {
-		if (await unixSocketIsLive(socketPath)) {
-			console.error(
-				`FATAL: another server instance is already listening on ${socketPath} — refusing to steal its socket. Stop the running instance first (or point SERVER_UNIX_SOCKET elsewhere).`,
-			);
-			process.exit(1);
-		}
-		unlinkSync(socketPath);
-	}
+	// The holding listener (if the boot raised one) hands the socket and the dev
+	// port over to the real listeners here, never earlier: until now nothing but
+	// /health was served.
+	await bootHold.release();
 	const servers: ReturnType<typeof Bun.serve>[] = [];
-	const server = Bun.serve({
-		unix: socketPath,
-		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
-		// Explicit idleTimeout (audit S2-33): Bun's silent 10 s default killed any
-		// slow request on the TCP listener; both listeners now share the pinned,
-		// configurable value. The proxy in front must be tuned to match
-		// (engineering/PRODUCTION.md). Cast: @types/bun omits idleTimeout on the unix
-		// options shape (still true of @types/bun 1.4.0 — idleTimeout lives on
-		// HostnamePortServeOptions, never on BaseServeOptions, so UnixServeOptions
-		// does not inherit it); the runtime accepts it. Re-checked on 1.4.0
-		// 2026-08-25: do NOT drop the cast on the strength of the types.
-		idleTimeout: config.ops.idleTimeoutSeconds as unknown as undefined,
-		fetch(request) {
-			// The unix socket is reachable only by whatever can open that file — in the
-			// documented topology, the local reverse proxy and nothing else. That is what
-			// makes its X-Forwarded-For believable, and why `socket` is the default
-			// TRUSTED_PROXY_TRANSPORT. A socket peer has no address to report, so there
-			// is no peerIp: on this listener the header is the only source there is.
-			return handleRequest(
-				request,
-				createRequestContext({ proxyTrusted: trustedProxyTransport() === 'socket' }),
-			);
-		},
-		// Catch-all for any throw that escapes handleRequest (API-01 hardening).
-		// Without it, an un-try/caught throw returns Bun's raw 500 stack page,
-		// leaking SQL fragments / filesystem paths. Return a sanitized JSON
-		// envelope; the detail stays server-side in the log.
-		error(error) {
-			console.error('[server] unhandled fetch error:', error);
-			return jsonErrorResponse();
-		},
-	});
+	const server = await bindSocketListener(socketPath, handleRequest);
 	servers.push(server);
-
-	// THE SOCKET IS THE ONE THING THAT NEEDS TO BE WORLD-WRITABLE (P2-15/OPS-05).
-	//
-	// Connecting to a unix socket requires WRITE permission on it, and the proxy
-	// container runs as a different user — without this, every request is a 502.
-	// The Dockerfile used to buy that by setting `umask 0000` for the whole engine
-	// process for its whole life: correct reason, wrong scope. EVERY file created
-	// without an explicit mode then landed 0666 — the session store and its
-	// -wal/-shm, process and job records, media derivatives, and `ts_state.json`,
-	// which is not inert: it carries `media_access_mode` (which WINS over .env —
-	// a world-writable file lets any local user switch media protection off) and
-	// `install_status` (writing a non-sealed value takes the instance down at its
-	// next restart: src/config/install_state.ts).
-	//
-	// Named volumes bound that in the shipped stacks; an operator bind-mounting
-	// /private — which the Dockerfile's own comments contemplate — is where it
-	// bites. So the umask is narrow now and the permission is granted HERE, to
-	// this file and nothing else.
-	try {
-		chmodSync(socketPath, 0o666);
-	} catch (error) {
-		// Never fatal: a platform that refuses chmod on a socket still serves, and
-		// a 502 with this line in the log is far easier to diagnose than a silent
-		// world-writable private directory.
-		console.warn(`[server] could not set the socket mode on ${socketPath}:`, error);
-	}
 
 	console.log(`Dédalo TS server listening on unix socket ${socketPath} (entity: ${config.entity})`);
 	// The pre-bind work is over: the watchdog's probe answers from here on.
@@ -2651,38 +2761,7 @@ export async function startServer() {
 	// read and checked at the top of startServer (resolveDevListenerOrRefuse).
 	const devListener = dev.listener;
 	if (devListener !== null) {
-		servers.push(
-			Bun.serve({
-				hostname: devListener.hostname,
-				port: devListener.port,
-				...(dev.tls === null ? {} : { tls: { cert: dev.tls.cert, key: dev.tls.key } }),
-				maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
-				idleTimeout: config.ops.idleTimeoutSeconds,
-				fetch(request, server) {
-					// devListener: THIS listener is the only one a browser can reach without a
-					// web server in front, so it is the only one that may answer media from the
-					// engine (mediaFallbackAllowed). The socket listener never sets it.
-					//
-					// And by the same fact it is the one listener a BROWSER talks to directly,
-					// so its X-Forwarded-For is written by whoever connected — not by a proxy.
-					// The peer address from the connection is the honest client identity here,
-					// and the header is believed only if an operator declared a proxy in front
-					// of this port (TRUSTED_PROXY_TRANSPORT=tcp).
-					return handleRequest(
-						request,
-						createRequestContext({
-							devListener: true,
-							peerIp: server.requestIP(request)?.address ?? null,
-							proxyTrusted: trustedProxyTransport() === 'tcp',
-						}),
-					);
-				},
-				error(error) {
-					console.error('[server] unhandled fetch error (dev listener):', error);
-					return jsonErrorResponse();
-				},
-			}),
-		);
+		servers.push(bindDevListener(devListener, dev.tls, handleRequest));
 		console.log(`Dédalo TS dev listener on ${devListener.url}`);
 		const networkWarning = devListenerNetworkWarning(devListener);
 		if (networkWarning !== null) console.warn(networkWarning);

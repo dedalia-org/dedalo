@@ -18,14 +18,13 @@ import {
 	recordUpdateRunFacts,
 	refreshDataVersionState,
 } from '../boot_state.ts';
-import { scheduleServerRestart } from '../restart.ts';
 import { type BootSchemaSeams, probeDatabaseForConfirmation, readBootRun } from './boot.ts';
 import { runFactsOf } from './production.ts';
 
 /**
  * What the production seams are built from — the readers AND the collaborators
- * of the migration run and the unreached restart (AB1/AB3: a gate drives the
- * very `runMigrations` / `databaseUnreached` the server runs, with these planted).
+ * of the migration run and the unreached hold (AB1/AB3: a gate drives the
+ * very `runMigrations` / `hold` the server runs, with these planted).
  */
 export interface BootSchemaReaders {
 	/** The installed data version (production: the STRICT reader, throws on a DB error). */
@@ -38,8 +37,12 @@ export interface BootSchemaReaders {
 	recordVerdict: (verdict: BootSchemaVerdict) => void;
 	/** Write a FAILED run into a pending update's sentinel (needs_restore). */
 	markFailed: (verdict: BootSchemaVerdict) => Promise<void>;
-	/** Ask the supervisor for a restart (production: exit 75). */
-	restart: (reason: string) => void;
+	/**
+	 * Raise the HOLDING listener (idempotent): server.ts's, which binds the boot's
+	 * own listeners to answer /health red and every other request `db.unreachable`.
+	 * The default (no listener to raise: a gate, a script) only says so.
+	 */
+	hold: () => Promise<void>;
 }
 
 /** The production collaborators. */
@@ -53,7 +56,7 @@ export const BOOT_SCHEMA_READERS: Readonly<BootSchemaReaders> = Object.freeze({
 		const { markFailedBootSchema } = await import('../boot_confirm.ts');
 		await markFailedBootSchema(verdict);
 	},
-	restart: scheduleServerRestart,
+	hold: async () => {},
 });
 
 /** The search-store self-provisioning (provisionSearchStores' body; never throws). */
@@ -107,7 +110,7 @@ export async function migrationRunUnreached(
  * schema verdict — recorded, it latched /health red with needs_human for the life
  * of the process and flipped a pending update's sentinel to needs_restore ("restore
  * a backup") over a healthy schema. It answers `unreached` instead: nothing is
- * recorded or marked, and the preamble restarts the process to classify again.
+ * recorded or marked, and the preamble holds and classifies again.
  */
 async function runBootMigrations(readers: BootSchemaReaders): Promise<'ran' | 'unreached'> {
 	// runBootSchema logs a failed run and continues, then heals the
@@ -125,11 +128,14 @@ async function runBootMigrations(readers: BootSchemaReaders): Promise<'ran' | 'u
 	return 'ran';
 }
 
-/** RCY-113: end this pre-listen process for a supervised restart; never resolves. */
-async function restartUnreached(readers: BootSchemaReaders, reason: string): Promise<void> {
+/**
+ * RCY-113 + S3-48 (OWNER 2026-12-12): the database cannot be reached pre-listen —
+ * said on every attempt, and the holding listener raised (once: readers.hold is
+ * idempotent). The process never exits for it: it heals itself when the database answers.
+ */
+async function holdUnreached(readers: BootSchemaReaders, reason: string): Promise<void> {
 	console.error(reason);
-	readers.restart('the database could not be reached at boot');
-	await new Promise<never>(() => {});
+	await readers.hold();
 }
 
 /** The seams server.ts runs the pre-listen preamble with. `planted`: a gate's collaborators. */
@@ -147,6 +153,6 @@ export function productionBootSchemaSeams(
 		runMigrations: () => runBootMigrations(readers),
 		provisionSearchStores: provisionSearchStoresAtBoot,
 		wait: (ms) => Bun.sleep(ms),
-		databaseUnreached: (reason) => restartUnreached(readers, reason),
+		hold: (reason) => holdUnreached(readers, reason),
 	};
 }

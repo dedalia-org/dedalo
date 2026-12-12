@@ -41,7 +41,6 @@ import {
 } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
-import { scheduleServerRestart } from '../../src/core/update/restart.ts';
 import {
 	BOOT_DATA_VERSION_RETRY_MS,
 	type BootRun,
@@ -443,8 +442,8 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 			wait: async (ms) => {
 				calls.push(`wait:${ms}`);
 			},
-			databaseUnreached: async () => {
-				calls.push('databaseUnreached');
+			hold: async () => {
+				calls.push('hold');
 			},
 		};
 		return { calls, seams };
@@ -491,31 +490,37 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 		]);
 	});
 
-	test('RCY-079/113: an UNREAD version (the read failed) is retried, then the process restarts — nothing moves', async () => {
+	// RCY-079/113 + S3-48 (OWNER 2026-12-12, listen first): an unread version is
+	// never given up on — the boot HOLDS (seams.hold: /health red, nothing else
+	// served) and retries, the last wait repeating, until the read answers. No exit.
+	test('RCY-079/113: an UNREAD version holds and is retried PAST the schedule — nothing moves until it reads', async () => {
 		const { calls, seams } = spies(null, OK_VERSION);
+		const unreadReads = BOOT_DATA_VERSION_RETRY_MS.length + 3;
+		let reads = 0;
 		seams.readDataVersion = async () => {
 			calls.push('readDataVersion');
-			return null;
+			reads += 1;
+			return reads <= unreadReads ? null : OK_VERSION;
 		};
 		const out = await runBootSchemaPreamble(false, seams);
-		expect(out.decision.bootMigrations).toBe(false);
-		expect(calls).not.toContain('runMigrations');
-		expect(calls).not.toContain('provisionSearchStores');
-		expect(calls).not.toContain('refreshDataVersion');
-		expect(calls.filter((call) => call === 'readDataVersion')).toHaveLength(
-			BOOT_DATA_VERSION_RETRY_MS.length + 1,
-		);
-		expect(calls.filter((call) => call.startsWith('wait:'))).toEqual(
-			BOOT_DATA_VERSION_RETRY_MS.map((ms) => `wait:${ms}`),
-		);
-		expect(calls.at(-1)).toBe('databaseUnreached');
-		// the retry budget outlasts systemd's start limit window share (5 starts / 300 s)
-		expect(BOOT_DATA_VERSION_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(
-			60_000,
-		);
+		expect(out.dataVersion).toEqual(OK_VERSION);
+		expect(out.decision.bootMigrations).toBe(true);
+		const lastDelay = BOOT_DATA_VERSION_RETRY_MS.at(-1) as number;
+		const waits = [...BOOT_DATA_VERSION_RETRY_MS, lastDelay, lastDelay, lastDelay];
+		const unreadCycle = waits.flatMap((ms) => ['readDataVersion', 'hold', `wait:${ms}`]);
+		expect(calls).toEqual([
+			'readRun',
+			...unreadCycle,
+			'readDataVersion',
+			'runMigrations',
+			'refreshDataVersion',
+			'provisionSearchStores',
+		]);
+		// the longest wait is a minute: a database that comes back is met within one
+		expect(lastDelay).toBeLessThanOrEqual(60_000);
 	});
 
-	test('RCY-113: a read that answers after a blip classifies and migrates — no restart', async () => {
+	test('RCY-113: a read that answers after a blip classifies and migrates (held meanwhile)', async () => {
 		const { calls, seams } = spies(null, OK_VERSION);
 		let reads = 0;
 		seams.readDataVersion = async () => {
@@ -527,8 +532,10 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 		expect(calls).toEqual([
 			'readRun',
 			'readDataVersion',
+			'hold',
 			`wait:${BOOT_DATA_VERSION_RETRY_MS[0]}`,
 			'readDataVersion',
+			'hold',
 			`wait:${BOOT_DATA_VERSION_RETRY_MS[1]}`,
 			'readDataVersion',
 			'runMigrations',
@@ -537,14 +544,32 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 		]);
 	});
 
-	test('RCY-113: a migration run the outage cut (unreached) records nothing more and restarts', async () => {
+	test('control: a version read at once never holds', async () => {
 		const { calls, seams } = spies(null, OK_VERSION);
+		await runBootSchemaPreamble(false, seams);
+		expect(calls).not.toContain('hold');
+	});
+
+	test('RCY-113: a migration run the outage cut (unreached) holds, then CLASSIFIES AGAIN before migrating again', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		let runs = 0;
 		seams.runMigrations = async () => {
 			calls.push('runMigrations');
-			return 'unreached';
+			runs += 1;
+			return runs === 1 ? 'unreached' : 'ran';
 		};
 		await runBootSchemaPreamble(false, seams);
-		expect(calls).toEqual(['readRun', 'readDataVersion', 'runMigrations', 'databaseUnreached']);
+		expect(calls).toEqual([
+			'readRun',
+			'readDataVersion',
+			'runMigrations',
+			'hold',
+			`wait:${BOOT_DATA_VERSION_RETRY_MS[0]}`,
+			'readDataVersion',
+			'runMigrations',
+			'refreshDataVersion',
+			'provisionSearchStores',
+		]);
 	});
 
 	test('RCY-113: a failed run is an outage only when the database stops answering', async () => {
@@ -879,7 +904,7 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		return found;
 	};
 
-	test('server.ts: exactly one preamble call, handed productionBootSchemaSeams()', async () => {
+	test('server.ts: exactly one preamble call, handed productionBootSchemaSeams({ hold })', async () => {
 		// the local names bound to the two functions, BY IDENTITY (an alias counts)
 		const localsOf = async (target: unknown): Promise<Set<string>> => {
 			const locals = new Set<string>();
@@ -913,7 +938,16 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		const [, seamsArgument] = (preambleCalls[0]?.node.arguments ?? []) as AstNode[];
 		expect(seamsArgument?.type).toBe('CallExpression');
 		expect(seams.has(nameOf(seamsArgument?.callee as AstNode))).toBe(true);
-		expect((seamsArgument?.arguments as unknown[]).length).toBe(0);
+		// The ONE collaborator server.ts may plant is the holding listener (it owns the
+		// listeners): a reader, the migration run or the probe planted here would boot
+		// production on something other than the strict reader and the real run.
+		const planted = (seamsArgument?.arguments ?? []) as AstNode[];
+		expect(planted.length).toBe(1);
+		expect(planted[0]?.type).toBe('ObjectExpression');
+		const properties = (planted[0]?.properties ?? []) as AstNode[];
+		expect(properties.map((property) => property.type)).toEqual(['ObjectProperty']);
+		expect(properties[0]?.computed).toBe(false);
+		expect(nameOf(properties[0]?.key as AstNode)).toBe('hold');
 		expect(calls.filter(({ callee }) => seams.has(callee)).length).toBe(1);
 		// W8b r5 #2: the one site runs once — a statement of startServer's own body
 		expect(misplacedCalls(serverRaw, preamble)).toEqual([]);
@@ -1015,9 +1049,7 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 
 	test('the seams module: each move sits inside the seam body productionBootSchemaSeams wires', () => {
 		expect(seamsSource).toMatch(/runMigrations:\s*\(\)\s*=>\s*runBootMigrations\(readers\)/);
-		expect(seamsSource).toMatch(
-			/databaseUnreached:\s*\(reason\)\s*=>\s*restartUnreached\(readers,\s*reason\)/,
-		);
+		expect(seamsSource).toMatch(/hold:\s*\(reason\)\s*=>\s*holdUnreached\(readers,\s*reason\)/);
 		expect(seamsSource).toMatch(/provisionSearchStores:\s*provisionSearchStoresAtBoot\b/);
 		const inside = (token: string, [from, to]: [number, number]) => {
 			expect(count(seamsSource, token), token).toBe(1);
@@ -1025,18 +1057,17 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 			expect(at > from && at < to, `${token} inside its seam body`).toBe(true);
 		};
 		// AB1: the run's collaborators are the readers (the outcome legs below drive
-		// the very runMigrations / databaseUnreached); this is only their wiring
+		// the very runMigrations / hold); this is only their wiring
 		const migrations = bodyOf(seamsSource, 'runBootMigrations');
 		inside('readers.runBootSchema(', migrations);
 		inside('await migrationRunUnreached(', migrations);
 		inside('readers.recordVerdict(', migrations);
 		inside('readers.markFailed(', migrations);
-		inside('readers.restart(', bodyOf(seamsSource, 'restartUnreached'));
+		inside('readers.hold(', bodyOf(seamsSource, 'holdUnreached'));
 		expect(seamsSource).toMatch(/\brunBootSchema:\s*\(\)\s*=>\s*runBootSchema\(\)/);
 		expect(seamsSource).toMatch(/\bprobe:\s*\(\)\s*=>\s*probeDatabaseForConfirmation\(\)/);
 		expect(count(seamsSource, 'await markFailedBootSchema(verdict)')).toBe(1);
 		expect(BOOT_SCHEMA_READERS.recordVerdict).toBe(recordBootSchemaVerdict);
-		expect(BOOT_SCHEMA_READERS.restart).toBe(scheduleServerRestart);
 		inside('ensureSearchStores(', bodyOf(seamsSource, 'provisionSearchStoresAtBoot'));
 	});
 
@@ -1077,23 +1108,23 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(up.seen).toEqual({ recorded: 1, marked: 1, probed: 1 });
 	});
 
-	test('AB3/RCY-113: the PRODUCTION databaseUnreached asks the supervisor for a restart and never settles', async () => {
-		const reasons: string[] = [];
-		const seams = productionBootSchemaSeams({ restart: (reason) => void reasons.push(reason) });
+	test('AB3/RCY-113: the PRODUCTION hold raises the holding listener and SETTLES (the preamble retries; no restart)', async () => {
+		let raised = 0;
+		const seams = productionBootSchemaSeams({
+			hold: async () => {
+				raised += 1;
+			},
+		});
 		const errors = spyOn(console, 'error').mockImplementation(() => {});
 		try {
-			let settled = false;
-			void seams.databaseUnreached('planted: unread at boot').then(
-				() => {
-					settled = true;
-				},
-				() => {
-					settled = true;
-				},
-			);
-			await Bun.sleep(50);
-			expect(reasons).toEqual(['the database could not be reached at boot']);
-			expect(settled).toBe(false);
+			await seams.hold('planted: unread at boot');
+			await seams.hold('planted: unread at boot');
+			// said every attempt; the raise itself is idempotent in server.ts (bootHoldFor)
+			expect(raised).toBe(2);
+			expect(errors.mock.calls.map(([line]) => line)).toEqual([
+				'planted: unread at boot',
+				'planted: unread at boot',
+			]);
 		} finally {
 			errors.mockRestore();
 		}
@@ -1158,8 +1189,8 @@ describe('RCY-079: a v6-shaped matrix_updates (datos, no data) classifies unreac
 						moved.push('provisionSearchStores');
 					},
 					wait: async () => {},
-					databaseUnreached: async () => {
-						moved.push('databaseUnreached');
+					hold: async () => {
+						moved.push('hold');
 					},
 				});
 				return { state, preamble, moved };

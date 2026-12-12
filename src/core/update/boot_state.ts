@@ -48,8 +48,14 @@ export interface DataVersionState {
 	code: string;
 }
 
-/** The boot schema verdict as /health reports it (`skipped`: a smoke boot, or not run yet). */
-export type BootSchemaStateName = 'ok' | 'failed' | 'skipped';
+/**
+ * The boot schema verdict as /health reports it (`skipped`: a smoke boot, or not run
+ * yet). `waiting`: the HOLDING listener answers — the boot could not read its
+ * database's data version, so nothing migrated and nothing but /health is served
+ * until it can (run/boot.ts runBootSchemaPreamble, RCY-079 + S3-48). Red, never
+ * needs_human: the process heals itself once the database answers.
+ */
+export type BootSchemaStateName = 'ok' | 'failed' | 'skipped' | 'waiting';
 
 /**
  * The update run as /health reports it (design §3.5): the run in flight, or the
@@ -92,9 +98,12 @@ interface BootStateFacts {
 	 * its count is dropped, never written over the newer one.
 	 */
 	legacyPasswordGeneration: number;
+	/** The holding listener is up (the boot waits for its database): /health reads `waiting`. */
+	holding: boolean;
 }
 
 const bootState: BootStateFacts = {
+	holding: false,
 	schema: null,
 	data: null,
 	run: null,
@@ -125,8 +134,14 @@ export function bootSchemaVerdict(): BootSchemaVerdict | null {
 	return bootState.schema;
 }
 
-/** The /health spelling of the schema verdict. */
+/** Raise / lower the holding fact (server.ts, as the holding listener binds and is released). */
+export function markBootHolding(holding: boolean): void {
+	bootState.holding = holding;
+}
+
+/** The /health spelling of the schema verdict (`waiting` while the holding listener answers). */
 export function bootSchemaStateName(): BootSchemaStateName {
+	if (bootState.holding) return 'waiting';
 	return bootState.schema === null ? 'skipped' : bootState.schema.state;
 }
 

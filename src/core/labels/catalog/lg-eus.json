@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Beste eragiketa bat ekintza honek behar dituen datuak erabiltzen ari da, eta horregatik gelditu da. Zegoen urratsa desegin da; amaituta zeuden urratsak gordetzen dira. Saiatu berriro une batean",
 	"error_db_pool_exhausted": "Zerbitzaria lanpetuta dago: ez da datu-base konexiorik garaiz libre geratu. Saiatu berriro une batean",
 	"error_db_statement_timeout": "Eragiketak zerbitzariak datu-base agindu bakar baterako onartzen duena baino gehiago iraun du",
+	"error_db_unreachable": "Zerbitzaria bere datu-basearen zain dago, oraindik erantzuten ez duena. Saiatu berriro une batean",
 	"error_diffusion_already_draining": "Hedapen-zerbitzaria dagoeneko husten ari da",
 	"error_diffusion_cancelled": "Erabiltzaileak prozesua bertan behera utzi du",
 	"error_diffusion_connection_failed": "Ezin izan da hedapenaren helburuko datu-basearekin konektatu",

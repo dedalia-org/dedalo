@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "この操作に必要なデータを別の操作が使用しているため、停止しました。実行中だった手順は取り消されました。すでに完了した手順は保持されます。しばらくしてから再試行してください",
 	"error_db_pool_exhausted": "サーバーがビジー状態です：時間内に利用可能なデータベース接続がありませんでした。しばらくしてから再試行してください",
 	"error_db_statement_timeout": "操作が、1 つのデータベース文に対してサーバーが許可する時間を超えました",
+	"error_db_unreachable": "サーバーはデータベースの応答を待っていますが、まだ応答がありません。しばらくしてからもう一度お試しください",
 	"error_diffusion_already_draining": "配信サーバーはすでにドレイン中です",
 	"error_diffusion_cancelled": "プロセスはユーザーによってキャンセルされました",
 	"error_diffusion_connection_failed": "配信先データベースに接続できませんでした",

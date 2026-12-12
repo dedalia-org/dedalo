@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Ein anderer Vorgang verwendet die Daten, die diese Aktion benötigt, daher wurde sie angehalten. Der laufende Schritt wurde rückgängig gemacht; bereits abgeschlossene Schritte bleiben erhalten. Versuchen Sie es gleich noch einmal",
 	"error_db_pool_exhausted": "Der Server ist ausgelastet: Es wurde nicht rechtzeitig eine Datenbankverbindung frei. Versuchen Sie es gleich noch einmal",
 	"error_db_statement_timeout": "Der Vorgang hat länger gedauert, als der Server für eine einzelne Datenbankanweisung erlaubt",
+	"error_db_unreachable": "Der Server wartet auf seine Datenbank, die noch nicht antwortet. Versuchen Sie es gleich noch einmal",
 	"error_diffusion_already_draining": "Der Diffusionsserver wird bereits geleert",
 	"error_diffusion_cancelled": "Prozess vom Benutzer abgebrochen",
 	"error_diffusion_connection_failed": "Die Zieldatenbank der Diffusion war nicht erreichbar",

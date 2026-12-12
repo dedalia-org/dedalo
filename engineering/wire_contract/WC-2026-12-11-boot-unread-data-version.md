@@ -28,3 +28,33 @@
 - **Reason:** fail closed: a boot that could not classify its database must never move
   its schema, and a transient outage must never be reported as a fact needing a human.
 - **Gate reconciliation:** TS-only; no parity fixture records `/health`. No re-harvest.
+
+## Addendum 2026-12-12 — listen first: the boot HOLDS instead of restarting
+
+- **Decision:** OWNER ruling 2026-12-12 (Phase C §4.2 full verify: the exit-75 restart
+  had broken S3-48 — a dead database at boot left NO listener, so `/health` never
+  answered `db: "down"` and the installer's dev-serve check could not read why).
+  Gates: `test/unit/ops_health_db_down.test.ts` (real server on a dead database: the
+  holding listener's `/health` and its refusal of every other route, no exit),
+  `test/unit/update_run_boot_native.test.ts` (the preamble holds and retries PAST the
+  schedule; a cut migration run re-classifies; server.ts may plant only `hold`),
+  `test/unit/health_payload_native.test.ts` (`waiting` is red, never `needs_human`),
+  `test/unit/install_dev_serve_native.test.ts` leg B (the dev TCP port holds too).
+- **Shape after (TS):** on the FIRST failed data-version read (or a migration run the
+  outage cut), the boot binds its own listeners — the unix socket and, when configured,
+  the dev TCP port — as a HOLDING listener. `/health` answers through the engine's probe:
+  503, `result: "error"`, `db: "down"` (or `"ok"` when the pool answers but the read
+  does not), and a new `boot_schema` value **`"waiting"`** — red, without `needs_human`
+  (the process heals itself; a watchdog restart is harmless, not needed). Every other
+  request answers the new code **`db.unreachable`** (category `unavailable`, 503,
+  retryable, public; label `error_db_unreachable`) in envelope v2 with its `request_id`.
+  The preamble retries the read forever on `BOOT_DATA_VERSION_RETRY_MS`, the last wait
+  (60 s) repeating; when it reads, it migrates as before, the holding listener is
+  released and the real listeners bind the same socket and port. No exit 75 for an
+  unreachable database. What stays fail-closed: nothing is migrated, backfilled,
+  recorded or confirmed, and no request reaches the database, until the version is read.
+- **Reason:** S3-48 and RCY-079 together: monitoring and the installer must read WHY a
+  server does not serve (a process that is not listening says nothing), and nothing may
+  move on an unclassified database.
+- **Gate reconciliation:** TS-only; no parity fixture records `/health` or a boot. No
+  re-harvest.

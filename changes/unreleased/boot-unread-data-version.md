@@ -13,7 +13,10 @@ reads the v6 version, refuses to touch the database, and `/health` says the data
 first be migrated on v6 ([Migrating from v6](./install/migrating_from_v6.md)). And a server
 that started while PostgreSQL was still starting or restarting could stay red, flagged as
 needing a person, after the database came back — and could tell you to restore a database
-backup after a code update. Now it waits about two minutes for the database and, if it
-still does not answer, exits so its supervisor (systemd or Docker) starts it again; nothing
-is migrated or recorded in between. A code update's confirmation that could not be written
+backup after a code update. Now it keeps waiting for the database, trying again at least
+once a minute, and migrates only once it can read the version. While it waits it already
+listens: `/health` answers `503` with `"boot_schema": "waiting"` (and `"db": "down"` while
+PostgreSQL does not answer), and every other request answers `503` with the error
+`db.unreachable`, so monitoring and the installer see why nothing is served. Nothing is
+migrated or recorded in between, and the server no longer exits for it. A code update's confirmation that could not be written
 to disk is also retried instead of being given up after one try.

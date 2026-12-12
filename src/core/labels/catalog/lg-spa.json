@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Otra operación está usando los datos que necesita esta acción, así que se detuvo. El paso en el que estaba se deshizo; los pasos ya terminados se conservan. Inténtelo de nuevo en un momento",
 	"error_db_pool_exhausted": "El servidor está ocupado: no quedó libre ninguna conexión a la base de datos a tiempo. Inténtelo de nuevo en un momento",
 	"error_db_statement_timeout": "La operación tardó más de lo que el servidor permite para una sola sentencia de base de datos",
+	"error_db_unreachable": "El servidor está esperando a su base de datos, que todavía no responde. Inténtelo de nuevo en un momento",
 	"error_diffusion_already_draining": "El servidor de difusión ya se está vaciando",
 	"error_diffusion_cancelled": "Proceso cancelado por el usuario",
 	"error_diffusion_connection_failed": "No se pudo contactar con la base de datos de destino de la difusión",

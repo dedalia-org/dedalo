@@ -52,7 +52,10 @@ export interface HealthPayload {
 	 * This boot's migration run (update audit 2026-10-29, U-01): `failed` turns
 	 * the probe red — a tree whose schema did not land is not healthy, and a red
 	 * probe is what keeps a pending code update from passing as a success.
-	 * `skipped`: no run in this process (smoke boot). Optional on the wire: a
+	 * `skipped`: no run in this process (smoke boot). `waiting`: the HOLDING
+	 * listener answers — the boot cannot read its database's data version yet, so
+	 * nothing migrated and only /health is served — red, not needs_human (the
+	 * process continues once the database answers). Optional on the wire: a
 	 * server predating it omits the key.
 	 */
 	boot_schema?: BootSchemaStateName;
@@ -120,7 +123,7 @@ function bootFactsRed(
 	dataVersion: DataVersionState | null | undefined,
 	rollbackOrdered: boolean,
 ): boolean {
-	return restartCannotHeal(bootSchema, dataVersion) || rollbackOrdered;
+	return restartCannotHeal(bootSchema, dataVersion) || bootSchema === 'waiting' || rollbackOrdered;
 }
 
 /** Green: the database answers and no boot fact is red. */

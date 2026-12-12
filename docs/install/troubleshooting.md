@@ -770,6 +770,13 @@ find out.
 check is deliberately *not* liveness-only — monitoring must go red when the
 database is down, not only when the process dies.
 
+When the database is already down at the start, the body also says
+`"boot_schema": "waiting"` and every other request answers `503` with the error
+`db.unreachable`: the server listens, but has not read the database's data
+version yet, so it has migrated nothing and serves nothing else. It tries again at
+least once a minute and starts serving by itself once the database answers; a
+restart is not needed.
+
 **Fix.** Check PostgreSQL, and that it answers where the configuration says. When
 `DB_SOCKET` is set the engine connects **only** through that socket directory and
 ignores `DB_HOST`: a socket that does not exist is a failed connection, never a

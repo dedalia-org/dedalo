@@ -196,35 +196,41 @@ export interface BootSchemaSeams {
 	/** The wait between two data-version reads (production: Bun.sleep). */
 	wait: (ms: number) => Promise<void>;
 	/**
-	 * The database could not be reached pre-listen (RCY-113): end THIS process for a
-	 * supervised restart (production: scheduleServerRestart, exit 75, never resolving)
-	 * — a process that serves without having classified its database would either
-	 * stay green over an unmigrated schema or latch a red no restart clears.
+	 * The database cannot be reached pre-listen (RCY-113 + S3-48, OWNER 2026-12-12):
+	 * serve the HOLDING listener — /health answers red (`db: down`, `boot_schema:
+	 * waiting`), every other request `db.unreachable` 503 — so monitoring and the
+	 * installer read WHY nothing serves, while nothing reaches an unclassified,
+	 * unmigrated database. Idempotent: called on every failed attempt, binds once.
+	 * server.ts releases it right before the real listener binds.
 	 */
-	databaseUnreached: (reason: string) => Promise<void>;
+	hold: (reason: string) => Promise<void>;
 }
 
 /**
- * RCY-113: the waits between two pre-listen data-version reads when the database
- * does not answer (≈107 s in all) — then the process exits for a supervised
- * restart. Long enough that a restart loop never trips systemd's start limit
- * (deploy/dedalo-ts.service: 5 starts / 300 s); short enough that a host reboot
- * racing PostgreSQL's start settles in the first attempts.
+ * RCY-113: the waits between two pre-listen data-version reads while the database
+ * does not answer — the LAST one repeats for as long as it takes. Short first, so a
+ * host reboot racing PostgreSQL's start settles in the first attempts; a minute at
+ * most, so a database that comes back is met within one.
  */
 export const BOOT_DATA_VERSION_RETRY_MS: readonly number[] = Object.freeze([
 	2_000, 5_000, 10_000, 30_000, 60_000,
 ]);
 
-/** The pre-listen read, retried while the database does not answer; null when it never did. */
-async function readDataVersionWhenReachable(
-	seams: BootSchemaSeams,
-): Promise<DataVersionState | null> {
-	for (const delay of BOOT_DATA_VERSION_RETRY_MS) {
+const UNREAD_DATA_VERSION =
+	'[boot] the installed data version could not be read (the database does not answer, or refuses the read): nothing was migrated — holding (only /health answers) and retrying';
+
+/**
+ * The pre-listen read, retried until the database answers — the FIRST failure
+ * raises the holding listener (seams.hold), so /health says why from the start.
+ */
+async function readDataVersionWhenReachable(seams: BootSchemaSeams): Promise<DataVersionState> {
+	for (let attempt = 0; ; attempt += 1) {
 		const state = await seams.readDataVersion();
 		if (state !== null) return state;
-		await seams.wait(delay);
+		await seams.hold(UNREAD_DATA_VERSION);
+		const last = BOOT_DATA_VERSION_RETRY_MS.length - 1;
+		await seams.wait(BOOT_DATA_VERSION_RETRY_MS[Math.min(attempt, last)] as number);
 	}
-	return seams.readDataVersion();
 }
 
 /** What the pre-listen preamble decided, carried to the rest of the boot. */
@@ -234,34 +240,38 @@ export interface BootSchemaPreamble {
 	decision: BootRunDecision;
 }
 
-/** The preamble's schema step, following `decision` (split out for the complexity cap). */
+/**
+ * The preamble's schema step, following `decision` (split out for the complexity cap).
+ * `unreached`: the migration run failed on a database that stopped answering — an
+ * outage, nothing recorded (RCY-113); the preamble holds and classifies again.
+ */
 async function applyBootSchemaDecision(
 	bootRun: BootRun | null,
 	dataVersion: DataVersionState | null,
 	decision: BootRunDecision,
 	seams: BootSchemaSeams,
-): Promise<void> {
+): Promise<'applied' | 'unreached'> {
 	if (dataVersion?.state === 'unreachable') {
 		await seams.refreshDataVersion();
 		console.error(
 			'[boot] no migration ran and nothing was backfilled: this database was not migrated from its older major (see the line above)',
 		);
-		return;
+		return 'applied';
 	}
 	if (bootRun !== null && !decision.bootMigrations) {
 		console.log(ownedBootLine(bootRun));
 		await seams.refreshDataVersion();
-		return;
+		return 'applied';
 	}
-	if (!decision.bootMigrations) return;
-	if ((await seams.runMigrations()) === 'unreached') {
-		return seams.databaseUnreached(
-			'[boot] the database stopped answering during the boot migrations: no verdict is recorded and no update sentinel is touched — restarting to classify it again',
-		);
-	}
+	if (!decision.bootMigrations) return 'applied';
+	if ((await seams.runMigrations()) === 'unreached') return 'unreached';
 	await seams.refreshDataVersion();
 	await seams.provisionSearchStores();
+	return 'applied';
 }
+
+const MIGRATIONS_CUT =
+	'[boot] the database stopped answering during the boot migrations: no verdict is recorded and no update sentinel is touched — holding (only /health answers) and classifying it again';
 
 function ownedBootLine(bootRun: BootRun): string {
 	return bootRun.rollbackOrdered
@@ -277,9 +287,11 @@ function ownedBootLine(bootRun: BootRun): string {
  * the boot gets neither either (its own schema phase applies them post-listen).
  *
  * FAIL CLOSED ON AN UNREAD VERSION (RCY-079/113): a read that fails is retried
- * ({@link BOOT_DATA_VERSION_RETRY_MS}); still unread, nothing moves and the
- * process restarts (seams.databaseUnreached) — never "unknown, so migrate", and
- * never a boot that serves on, latched red, after the database came back.
+ * ({@link BOOT_DATA_VERSION_RETRY_MS}, the last wait repeating) behind the HOLDING
+ * listener (seams.hold — /health red and saying why, S3-48), and so is a migration
+ * run the outage cut: nothing moves until the version is read — never "unknown,
+ * so migrate", and never a boot that serves on, latched red, after the database
+ * came back (it classifies then, and the boot goes on).
  */
 export async function runBootSchemaPreamble(
 	smokeBoot: boolean,
@@ -287,16 +299,18 @@ export async function runBootSchemaPreamble(
 ): Promise<BootSchemaPreamble> {
 	const bootRun = smokeBoot ? null : await seams.readRun();
 	if (bootRun !== null) seams.recordRun(bootRun);
-	const dataVersion = smokeBoot ? null : await readDataVersionWhenReachable(seams);
-	const decision = bootRunDecision(smokeBoot, bootRun, dataVersion);
-	if (!smokeBoot && dataVersion === null) {
-		await seams.databaseUnreached(
-			'[boot] the installed data version could not be read (the database does not answer, or refuses the read): nothing was migrated — restarting to classify it again',
-		);
-		return { bootRun, dataVersion, decision };
+	if (smokeBoot)
+		return { bootRun, dataVersion: null, decision: bootRunDecision(true, bootRun, null) };
+	for (let cut = 0; ; cut += 1) {
+		const dataVersion = await readDataVersionWhenReachable(seams);
+		const decision = bootRunDecision(false, bootRun, dataVersion);
+		if ((await applyBootSchemaDecision(bootRun, dataVersion, decision, seams)) === 'applied') {
+			return { bootRun, dataVersion, decision };
+		}
+		await seams.hold(MIGRATIONS_CUT);
+		const last = BOOT_DATA_VERSION_RETRY_MS.length - 1;
+		await seams.wait(BOOT_DATA_VERSION_RETRY_MS[Math.min(cut, last)] as number);
 	}
-	await applyBootSchemaDecision(bootRun, dataVersion, decision, seams);
-	return { bootRun, dataVersion, decision };
 }
 
 /**

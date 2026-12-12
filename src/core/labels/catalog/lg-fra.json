@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Une autre opération utilise les données dont cette action a besoin, elle s'est donc arrêtée. L'étape en cours a été annulée ; les étapes déjà terminées sont conservées. Réessayez dans un instant",
 	"error_db_pool_exhausted": "Le serveur est occupé : aucune connexion à la base de données ne s'est libérée à temps. Réessayez dans un instant",
 	"error_db_statement_timeout": "L'opération a duré plus longtemps que ce que le serveur autorise pour une instruction de base de données",
+	"error_db_unreachable": "Le serveur attend sa base de données, qui ne répond pas encore. Réessayez dans un instant",
 	"error_diffusion_already_draining": "Le serveur de diffusion est déjà en cours de vidage",
 	"error_diffusion_cancelled": "Processus annulé par l'utilisateur",
 	"error_diffusion_connection_failed": "La base de données cible de la diffusion est injoignable",

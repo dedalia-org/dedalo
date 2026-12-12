@@ -58,6 +58,19 @@ describe('buildHealthPayload', () => {
 		expect(payload.db).toBe('down');
 	});
 
+	// RCY-079 + S3-48: the HOLDING listener answers while the boot cannot read its
+	// data version. The pool may already answer `SELECT 1` (a refused read, or the
+	// database back between two retries): the probe is red on the boot fact alone —
+	// and is no needs_human, because the process continues by itself once it reads.
+	test("boot_schema 'waiting' is red even over an answering database, and never needs_human", () => {
+		const waiting = buildHealthPayload({ ...BASE, dbOk: true, bootSchema: 'waiting' });
+		expect(waiting.result).toBe('error');
+		expect(waiting.boot_schema).toBe('waiting');
+		expect('needs_human' in waiting).toBe(false);
+		// control: the same answering database, no hold → green
+		expect(buildHealthPayload({ ...BASE, dbOk: true, bootSchema: 'ok' }).result).toBe('ok');
+	});
+
 	test('the test-database fingerprint is included only when one is given', () => {
 		expect('test_database' in buildHealthPayload({ ...BASE, dbOk: true })).toBe(false);
 		expect(buildHealthPayload({ ...BASE, dbOk: true, testDatabase: 'h' }).test_database).toBe('h');

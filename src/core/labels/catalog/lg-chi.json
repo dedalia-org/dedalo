@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "另一个操作正在使用此操作所需的数据，因此此操作已停止。正在进行的步骤已撤销；已完成的步骤予以保留。请稍后重试",
 	"error_db_pool_exhausted": "服务器繁忙：未能及时获得数据库连接。请稍后重试",
 	"error_db_statement_timeout": "操作耗时超过了服务器对单条数据库语句允许的时间",
+	"error_db_unreachable": "服务器正在等待其数据库，数据库尚未响应。请稍后再试",
 	"error_diffusion_already_draining": "发布服务器已在排空中",
 	"error_diffusion_cancelled": "进程已被用户取消",
 	"error_diffusion_connection_failed": "无法连接发布目标数据库",

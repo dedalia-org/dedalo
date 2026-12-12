@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Outra operação está a usar os dados de que esta ação precisa, por isso parou. O passo em que estava foi desfeito; os passos já concluídos são mantidos. Tente novamente dentro de momentos",
 	"error_db_pool_exhausted": "O servidor está ocupado: nenhuma ligação à base de dados ficou disponível a tempo. Tente novamente dentro de momentos",
 	"error_db_statement_timeout": "A operação demorou mais do que o servidor permite para uma instrução de base de dados",
+	"error_db_unreachable": "O servidor está à espera da sua base de dados, que ainda não responde. Tente novamente dentro de momentos",
 	"error_diffusion_already_draining": "O servidor de difusão já está a ser esvaziado",
 	"error_diffusion_cancelled": "Processo cancelado pelo utilizador",
 	"error_diffusion_connection_failed": "Não foi possível contactar a base de dados de destino da difusão",

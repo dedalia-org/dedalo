@@ -167,6 +167,7 @@
 	"error_db_lock_timeout": "Una altra operació està fent servir les dades que necessita aquesta acció, de manera que s'ha aturat. S'ha desfet el pas en què es trobava; es conserven els passos que ja havia acabat. Torneu-ho a provar d'aquí a un moment",
 	"error_db_pool_exhausted": "El servidor està ocupat: no hi ha hagut cap connexió a la base de dades disponible a temps. Torneu-ho a provar d'aquí a un moment",
 	"error_db_statement_timeout": "L'operació ha trigat més del que el servidor permet per a una sola instrucció de base de dades",
+	"error_db_unreachable": "El servidor està esperant la seva base de dades, que encara no respon. Torneu-ho a provar d'aquí a un moment",
 	"error_diffusion_already_draining": "El servidor de difusió ja s'està buidant",
 	"error_diffusion_cancelled": "Procés cancel·lat per l'usuari",
 	"error_diffusion_connection_failed": "No s'ha pogut contactar amb la base de dades de destinació de la difusió",
