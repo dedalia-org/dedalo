@@ -1478,10 +1478,20 @@ export function inlineReferenceLocators(
 			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
 		}
 	}
+	// A withheld target is blanked at EVERY mark of its id, whatever the pairing above
+	// reached: with overlapping or unpaired references (in-1, in-2, out-1, out-2) a mark
+	// at an odd index is never visited there, and its legacy inline data would survive.
+	for (let index = 0; index < matches.length; index++) {
+		const tagId = matches[index]?.id;
+		if (rewrites.has(index) || tagId === undefined || !withheld.has(Number(tagId))) continue;
+		if (referenceLocatorOf(locators, tagId) !== undefined) continue;
+		const close = matches[index]?.mark.startsWith('[/reference') === true ? '/' : '';
+		rewrites.set(index, `[${close}reference-n-${tagId}-reference ${tagId}-data::data]`);
+	}
 	if (rewrites.size === 0) return raw;
 	const parts: string[] = [];
 	let kept = 0;
-	for (const [index, text] of rewrites) {
+	for (const [index, text] of [...rewrites].sort(([a], [b]) => a - b)) {
 		const match = matches[index] as (typeof matches)[number];
 		parts.push(raw.slice(kept, match.start), text);
 		kept = match.end;

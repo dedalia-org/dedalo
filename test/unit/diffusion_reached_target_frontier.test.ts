@@ -44,6 +44,7 @@ import {
 	type ComponentFnEnv,
 	componentFnEnvOf,
 	FN_PRODUCER_FRONTIER,
+	inlineReferenceLocators,
 	iriFrameLabelReader,
 	resolveComponentFnAtoms,
 } from '../../src/diffusion/resolve/resolver.ts';
@@ -192,6 +193,24 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			model.mockRestore();
 			resolveSvg.mockRestore();
 		}
+	});
+
+	test('v5 references (review): a withheld target is blanked at EVERY mark — overlapping references put its open mark at an odd index the pairing never visits', () => {
+		const legacy = (id: number) => `[{'section_tipo':'zzrtf22','section_id':'${id}'}]`;
+		const mark = (close: boolean, id: number) =>
+			`[${close ? '/' : ''}reference-n-${id}-r${id}-data:${legacy(id)}:data]`;
+		// in-1, in-2, out-1, out-2: tag 2's open mark sits at index 1.
+		const raw = `${mark(false, 1)}a${mark(false, 2)}b${mark(true, 1)}c${mark(true, 2)}`;
+		const allowed = [
+			{ tag_id: '1', tag_type: 'reference', section_tipo: 'zzrtf25', section_id: 1 },
+		];
+		const out = inlineReferenceLocators(raw, allowed, new Set([2]));
+		expect(out).not.toContain("'section_id':'2'");
+		expect(out).toContain('[reference-n-2-reference 2-data::data]');
+		expect(out).toContain('zzrtf25'); // the allowed tag still carries its target
+		expect(out).toContain('a');
+		// Control: nothing withheld → tag 2's mark keeps what the text stored (PHP pairing).
+		expect(inlineReferenceLocators(raw, allowed)).toContain("'section_id':'2'");
 	});
 
 	test('componentFnEnvOf binds targetAllowed to the run frontier (a scoped principal, a refused verdict)', async () => {
