@@ -1028,6 +1028,10 @@ export const host_web_site: HostStepDefinition = {
 		await withHostWebLock(ctx, async () => {
 			const others = liveClaimCheck(ctx);
 			const owner = mapOwnerNeeded(ctx);
+			// Review C7a R3 #12: a failure gives back only an ownership THIS run took — a
+			// resumed run of an instance that already owned the map (its include restored
+			// to the bytes naming it) keeps it, or the host is left with an owner-less include.
+			const wasOwner = ownEntry(ctx.fs, ctx.paths)?.nginx_map_owner === true;
 			recordClaims(ctx);
 			// RCY-203: the ownership recorded BEFORE the include is written, as the claims are.
 			if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: true });
@@ -1039,7 +1043,7 @@ export const host_web_site: HostStepDefinition = {
 					() => assertSameMap(ctx),
 				);
 			} catch (error) {
-				if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: false });
+				if (owner) updateEntry(ctx.fs, ctx.paths, { nginx_map_owner: wasOwner });
 				throw error;
 			}
 			updateEntry(ctx.fs, ctx.paths, { catch_all: usesCatchAll(ctx) });

@@ -3489,6 +3489,29 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 		});
 	}
 
+	test('review C7a R3 #12: a resumed run that fails its test KEEPS a map ownership this instance held before the run (the include names it; no owner-less include left)', async () => {
+		const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE, {
+			responses: [FAILS_AFTER_INCLUDE],
+		});
+		expect(outcome.failedStep).toBe('host_web_site');
+		// the state a run killed after the include leaves: this instance owns the map, the include names it
+		const registry = join(host.root, `/var/lib/dedalo-install/instances/${INSTANCE}.json`);
+		const entry = JSON.parse(readFileSync(registry, 'utf8'));
+		writeFileSync(registry, `${JSON.stringify({ ...entry, nginx_map_owner: true }, null, '\t')}\n`);
+		writeFileSync(join(host.root, NGINX_MAP_INCLUDE), mapInclude(INSTANCE));
+		const resumed = await runHost(host, laterRequest('resume', plan));
+		expect(resumed.outcome.failedStep).toBe('host_web_site');
+		expect(readFileSync(join(host.root, NGINX_MAP_INCLUDE), 'utf8')).toBe(mapInclude(INSTANCE));
+		expect(registryEntryOf(host, INSTANCE)?.nginx_map_owner).toBe(true);
+	});
+
+	test('review C7a R3 #12 control: a first run that fails its test gives up the ownership it took', async () => {
+		const { host, outcome } = await freshOn(UBUNTU_NGINX_LE, { responses: [FAILS_AFTER_INCLUDE] });
+		expect(outcome.failedStep).toBe('host_web_site');
+		expect(existsSync(join(host.root, NGINX_MAP_INCLUDE))).toBe(false);
+		expect(registryEntryOf(host, INSTANCE)?.nginx_map_owner).toBe(false);
+	});
+
 	test('RCY-205: a failed test after the copy phase puts the PREVIOUS rule copies back byte for byte (before any abort)', async () => {
 		const previous = new Map([
 			[RULE_COPY, '# the previous server copy\n'],
