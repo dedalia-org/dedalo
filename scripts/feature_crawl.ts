@@ -85,11 +85,12 @@ import {
 	suiteServerPaths,
 } from './client_test_server.ts';
 import {
+	type ApiFailureLog,
 	guardDialogs,
-	onApiFailure,
 	onConsoleError,
 	onPageError,
 	settle,
+	watchApiFailures,
 } from './lib/browser_probe.ts';
 import { renderCrawlReport } from './lib/crawl_report.ts';
 
@@ -130,9 +131,8 @@ interface Finding {
 interface PageSignals {
 	problems: string[];
 	notes: string[];
-	apiErrors: { url: string; code: string }[];
-	/** Every API failure already answered has reached apiErrors once this resolves. */
-	drain: () => Promise<void>;
+	/** The page's `ok:false` answers — read only through the log, which drains first. */
+	api: ApiFailureLog;
 }
 
 // the repoint must precede the first dynamic import that connects; the run's own
@@ -549,11 +549,9 @@ async function runJourneys(
 				page,
 			);
 		}
-		await signals.drain();
-		signals.apiErrors = signals.apiErrors.filter(
-			(e) => !(journey.expectedApiErrors ?? []).includes(e.code),
+		await reportSignals(signals, persona.name, 'journey', name, page, false, (code) =>
+			(journey.expectedApiErrors ?? []).includes(code),
 		);
-		await reportSignals(signals, persona.name, 'journey', name, page, false);
 		await closePage(page);
 		await context.close();
 	}
@@ -677,9 +675,15 @@ async function oracle(
 				'ungranted tool opened by ?tool=',
 				page,
 			);
-		await signals.drain();
-		signals.apiErrors = signals.apiErrors.filter((e) => e.code !== 'tool.not_authorized');
-		await reportSignals(signals, who, fixture.CRAWL_EDIT_SECTION, 'tool_deeplink', page, true);
+		await reportSignals(
+			signals,
+			who,
+			fixture.CRAWL_EDIT_SECTION,
+			'tool_deeplink',
+			page,
+			true,
+			(code) => code === 'tool.not_authorized',
+		);
 		await closePage(page);
 	}
 }
@@ -717,7 +721,7 @@ async function expectRefused(
 				isLocatorInArray({ section_id: sectionId } as never, [i as never], ['section_id']),
 		).length,
 	};
-	const permAnswer = signals.apiErrors.some((e) => e.code.startsWith('perm.'));
+	const permAnswer = (await signals.api.settled()).some((e) => e.code.startsWith('perm.'));
 	if (state.shown > 0)
 		add(
 			who,
@@ -729,9 +733,9 @@ async function expectRefused(
 		);
 	else if (!state.refusal && !permAnswer)
 		add(who, tipo, 'oracle', check, 'no refusal shown (no .no_access and no perm.* answer)', page);
-	await signals.drain();
-	signals.apiErrors = signals.apiErrors.filter((e) => !e.code.startsWith('perm.'));
-	await reportSignals(signals, who, tipo, `oracle_${check}`, page, true);
+	await reportSignals(signals, who, tipo, `oracle_${check}`, page, true, (code) =>
+		code.startsWith('perm.'),
+	);
 	await closePage(page);
 }
 
@@ -1319,12 +1323,15 @@ function urlFor(tipo: string, mode: string, sectionId: number | null, config: un
 }
 
 function watch(page: Page, acceptDialogs = false): PageSignals {
-	const signals: PageSignals = { problems: [], notes: [], apiErrors: [], drain: async () => {} };
+	const signals: PageSignals = {
+		problems: [],
+		notes: [],
+		api: watchApiFailures(page, server.origin),
+	};
 	// a blocking alert would freeze CDP; a crawl never confirms, a journey may
 	guardDialogs(page, acceptDialogs);
 	onPageError(page, (text) => signals.problems.push(`pageerror: ${text.slice(0, 300)}`));
 	onConsoleError(page, (text) => signals.notes.push(text));
-	signals.drain = onApiFailure(page, server.origin, (failure) => signals.apiErrors.push(failure));
 	return signals;
 }
 
@@ -1348,9 +1355,11 @@ async function reportSignals(
 	mode: string,
 	page: Page,
 	refusalExpected: boolean,
+	/** API codes this page is expected to answer (dropped after the drain, never before). */
+	expected?: (code: string) => boolean,
 ): Promise<void> {
 	checksRun++;
-	await signals.drain();
+	const apiErrors = await signals.api.take(expected);
 	const captured = await page
 		.evaluate(() => {
 			// biome-ignore lint/suspicious/noExplicitAny: client error buffer
@@ -1369,15 +1378,13 @@ async function reportSignals(
 		.catch(() => ({ js: [] as string[], panels: [] as string[] }));
 	for (const p of [...new Set([...signals.problems, ...captured.js])])
 		add(who, tipo, mode, 'js_error', p, page);
-	for (const e of signals.apiErrors)
-		add(who, tipo, mode, `api:${e.code}`, `ok:false: ${e.url}`, page);
+	for (const e of apiErrors) add(who, tipo, mode, `api:${e.code}`, `ok:false: ${e.url}`, page);
 	// an ok:false is the finding; its panel is how the client SHOWS it, and under load
 	// the client sometimes shows it otherwise (the error-report bubble) — so a panel is
 	// judged only where no api error explains it (a client-side failure)
-	if (!refusalExpected && !signals.apiErrors.length)
+	if (!refusalExpected && !apiErrors.length)
 		for (const p of captured.panels) add(who, tipo, mode, 'error_panel', p, page);
 	signals.problems = [];
-	signals.apiErrors = [];
 }
 
 function add(

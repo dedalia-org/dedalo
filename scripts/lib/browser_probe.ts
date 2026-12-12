@@ -33,11 +33,15 @@ export function onConsoleError(page: Page, sink: (text: string, where: string) =
 	});
 }
 
-/** Every JSON API answer with `ok:false`, named by its action and target. */
-export function onApiFailure(
+/**
+ * Every JSON API answer with `ok:false`, named by its action and target. NOT
+ * exported: a consumer holds the ApiFailureLog (watchApiFailures), whose reads
+ * drain first — a raw sink would let a call site read before the drain again.
+ */
+function onApiFailure(
 	page: Page,
 	origin: string,
-	sink: (failure: { url: string; code: string }) => void,
+	sink: (failure: ApiFailure) => void,
 ): () => Promise<void> {
 	// Each failure reaches the sink only once its body is read (a CDP round trip
 	// AFTER the response event): a judge that reads the sink without draining
@@ -65,6 +69,44 @@ export function onApiFailure(
 	/** Settle every body read already started (the sink has seen each of them). */
 	return async () => {
 		while (pending.size > 0) await Promise.all([...pending]);
+	};
+}
+
+/** One `ok:false` API answer: the action and target it named, and its error code. */
+export interface ApiFailure {
+	url: string;
+	code: string;
+}
+
+/**
+ * A page's API failures behind ONE door. The list is private: the only reads are
+ * `settled` and `take`, and each first drains every body read already started
+ * (onApiFailure's drain). A judge therefore cannot read the list early — the race
+ * where an expected code, filtered before its body landed, came back as a finding
+ * (and a late failure was lost) cannot be written at a call site.
+ */
+export interface ApiFailureLog {
+	/** Every failure so far (drained first); the log keeps them. */
+	settled(): Promise<readonly ApiFailure[]>;
+	/** Drain, empty the log, return what it held minus the codes `expected` accepts. */
+	take(expected?: (code: string) => boolean): Promise<ApiFailure[]>;
+}
+
+/** Watch `page`'s API answers into an ApiFailureLog (see onApiFailure). */
+export function watchApiFailures(page: Page, origin: string): ApiFailureLog {
+	let failures: ApiFailure[] = [];
+	const drain = onApiFailure(page, origin, (failure) => failures.push(failure));
+	return {
+		async settled() {
+			await drain();
+			return [...failures];
+		},
+		async take(expected) {
+			await drain();
+			const held = failures;
+			failures = [];
+			return expected === undefined ? held : held.filter((f) => !expected(f.code));
+		},
 	};
 }
 

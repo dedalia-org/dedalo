@@ -21,17 +21,20 @@
  *     and real floors; a shortfall is named, and banking never lowers a floor.
  *  7. PAGE POSTURE BUDGET (engineering/crawl_posture_budget.json): per-rule page
  *     counts; a new rule or an overrun is red, banking only lowers.
- *  8. API FAILURE CAPTURE IS DRAINABLE (scripts/lib/browser_probe.ts onApiFailure):
- *     a failure reaches the sink only after its body is read; the returned drain
- *     settles every read already started — the crawl judges after it, so an
- *     expected code is never reported early and a late failure never lost.
+ *  8. API FAILURES ARE READ ONLY AFTER A DRAIN (scripts/lib/browser_probe.ts
+ *     watchApiFailures): a failure reaches the log only after its body is read;
+ *     the log's ONLY reads (`settled`, `take`) settle every read already started
+ *     first. The crawl holds no other handle on the list (the raw listener is not
+ *     exported), so every judging site — journey, tool deep link, oracle refusal,
+ *     page report — drops an expected code only after its body landed and never
+ *     loses a late failure; no call-site drain exists to delete.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { onApiFailure } from '../../scripts/lib/browser_probe.ts';
+import { watchApiFailures } from '../../scripts/lib/browser_probe.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
 import {
 	bankCrawlInventory,
@@ -360,47 +363,60 @@ describe('page posture budget — engineering/crawl_posture_budget.json', () => 
 	});
 });
 
-describe('API failure capture is drainable (browser_probe onApiFailure)', () => {
-	/** A page whose one API response's body is read only when `release` is called. */
+describe('API failures are read only after a drain (browser_probe watchApiFailures)', () => {
+	/** A page whose API answers' bodies are read only when each answer's `release` runs. */
 	const latePage = () => {
 		let listener: ((res: unknown) => void) | null = null;
-		let release: () => void = () => {};
-		const body = new Promise<unknown>((resolve) => {
-			release = () => resolve({ ok: false, error: { code: 'perm.denied' } });
-		});
 		const page = {
 			on: (_event: string, handler: (res: unknown) => void) => {
 				listener = handler;
 			},
 		};
-		const respond = () =>
+		/** One `ok:false` answer with `code`; returns the release of its body. */
+		const respond = (code: string): (() => void) => {
+			let release: () => void = () => {};
+			const body = new Promise<unknown>((resolve) => {
+				release = () => resolve({ ok: false, error: { code } });
+			});
 			listener?.({
 				url: () => 'http://suite/dedalo/core/api/v1/json/',
 				headers: () => ({ 'content-type': 'application/json' }),
 				json: () => body,
 				request: () => ({ postData: () => '{"action":"save","source":{"model":"m"}}' }),
 			});
-		return { page, respond, release: () => release() };
+			return () => release();
+		};
+		return { page, respond };
 	};
+	const codes = (list: readonly { code: string }[]) => list.map((f) => f.code);
 
-	test('a failure whose body lands late is in the sink once drain resolves', async () => {
-		const { page, respond, release } = latePage();
-		const seen: string[] = [];
-		const drain = onApiFailure(page as never, 'http://suite', (f) => seen.push(f.code));
-		respond();
-		// the race the crawl lost: judged now, the failure is not there yet
-		expect(seen).toEqual([]);
-		const drained = drain();
-		setTimeout(release, 20);
-		await drained;
-		expect(seen).toEqual(['perm.denied']);
+	test('take: a late EXPECTED code is dropped, a late unexpected one reported, the log emptied', async () => {
+		const { page, respond } = latePage();
+		const log = watchApiFailures(page as never, 'http://suite');
+		const expectedLate = respond('perm.denied');
+		const unexpectedLate = respond('internal.unexpected');
+		// the race the crawl lost: both bodies land only after the judge started reading
+		const taken = log.take((code) => code.startsWith('perm.'));
+		setTimeout(expectedLate, 20);
+		setTimeout(unexpectedLate, 30);
+		expect(codes(await taken)).toEqual(['internal.unexpected']);
+		expect(await log.take()).toEqual([]);
 	});
 
-	test('control: nothing in flight → drain resolves at once, the sink untouched', async () => {
+	test('settled: a late failure is in the snapshot, and the log keeps it for take', async () => {
+		const { page, respond } = latePage();
+		const log = watchApiFailures(page as never, 'http://suite');
+		const late = respond('perm.denied');
+		const snapshot = log.settled();
+		setTimeout(late, 20);
+		expect(codes(await snapshot)).toEqual(['perm.denied']);
+		expect(codes(await log.take())).toEqual(['perm.denied']);
+	});
+
+	test('control: nothing in flight → both reads resolve at once, empty', async () => {
 		const { page } = latePage();
-		const seen: string[] = [];
-		const drain = onApiFailure(page as never, 'http://suite', (f) => seen.push(f.code));
-		await drain();
-		expect(seen).toEqual([]);
+		const log = watchApiFailures(page as never, 'http://suite');
+		expect(await log.settled()).toEqual([]);
+		expect(await log.take()).toEqual([]);
 	});
 });
