@@ -51,6 +51,13 @@ import {
 
 const LINUX = process.platform === 'linux';
 const PYTHON = Bun.which('python3');
+
+/**
+ * Review C7a R3 #17: a skipped drill names why in its own title — the runner lists a
+ * skipped block by name, and a bare name reads as coverage that did not run.
+ */
+const SKIP_REASON =
+	PYTHON === null && !LINUX ? ' (SKIPPED here: python3 not on PATH, required on Linux only)' : '';
 const DIR = mkdtempSync(join(tmpdir(), 'zz-runner-session-'));
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
 
@@ -120,7 +127,7 @@ function underPtyArgv(argv: readonly string[]): string {
 }
 
 describe.skipIf(PYTHON === null && !LINUX)(
-	'a runner child has no controlling terminal (RCX-088)',
+	`a runner child has no controlling terminal (RCX-088)${SKIP_REASON}`,
 	() => {
 		test('python3 is present (required on Linux)', () => {
 			expect(PYTHON === null ? 'python3 missing' : 'present').toBe('present');
@@ -424,7 +431,7 @@ function bootstrapDepsUnderPty(): { probe: string; screen: string; control: stri
 }
 
 describe.skipIf(PYTHON === null && !LINUX)(
-	"the bootstrap's owner `bun install` holds nothing of root's terminal (RCX-088, install.sh)",
+	`the bootstrap's owner \`bun install\` holds nothing of root's terminal (RCX-088, install.sh)${SKIP_REASON}`,
 	() => {
 		test('(g) no controlling terminal, no terminal fd, no escape sequence on the screen', () => {
 			const { probe, screen, control } = bootstrapDepsUnderPty();

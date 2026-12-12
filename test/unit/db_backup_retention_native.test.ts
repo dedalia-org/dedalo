@@ -388,16 +388,34 @@ describe('a later run reclaims what earlier failed runs left (RCX-247)', () => {
 		child.stderr?.on('data', (chunk) => {
 			stderr += String(chunk);
 		});
-		const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)));
+		let done = false;
+		const exited = new Promise<number | null>((resolve) =>
+			child.on('exit', (code) => {
+				done = true;
+				resolve(code);
+			}),
+		);
 		const partOf = () => readdirSync(dir).filter((name) => name.endsWith('.part'));
-		for (let waited = 0; partOf().length === 0 && waited < 10_000; waited += 50)
-			await Bun.sleep(50);
-		expect(partOf()).toHaveLength(1);
-		// systemd's stop: SIGTERM to the whole unit (here: the process group)
-		process.kill(-(child.pid as number), 'SIGTERM');
-		const code = await exited;
-		expect(code).not.toBe(0);
-		expect(readdirSync(dir)).toEqual([]);
-		expect(stderr).toContain('stopped while dumping');
+		try {
+			for (let waited = 0; partOf().length === 0 && waited < 10_000; waited += 50)
+				await Bun.sleep(50);
+			expect(partOf()).toHaveLength(1);
+			// systemd's stop: SIGTERM to the whole unit (here: the process group)
+			process.kill(-(child.pid as number), 'SIGTERM');
+			const code = await exited;
+			expect(code).not.toBe(0);
+			expect(readdirSync(dir)).toEqual([]);
+			expect(stderr).toContain('stopped while dumping');
+		} finally {
+			// review C7a R3 #15: a red precondition never leaves the detached dump group
+			// running past the test (writing into ROOT after afterAll removed it)
+			if (!done) {
+				try {
+					process.kill(-(child.pid as number), 'SIGKILL');
+				} catch {
+					// ESRCH: the group is already gone
+				}
+			}
+		}
 	}, 20_000);
 });

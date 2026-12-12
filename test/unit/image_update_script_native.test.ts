@@ -391,7 +391,8 @@ exec ${REAL_MKTEMP} "$@"
  * update script (the lock holder) while it syncs the freshly written pin marker
  * (`sync .dedalo-image-update.pin .`): the window between the marker's mv and the
  * re-pin. `kill_on_dir_sync`: SIGKILL ONCE at the first bare `sync .` — the
- * durable removal of a marker (a power cut right after it).
+ * durable removal of a marker (a power cut right after it). `signal_on_dir_sync`:
+ * a signal name sent ONCE there — inside finish()'s settlement (review C7a R3 #13).
  */
 const SYNC_STUB = `#!/bin/bash
 S="$STUB_STATE"
@@ -402,6 +403,10 @@ fi
 if [ "$#" = 1 ] && [ "$1" = . ] && [ -e "$S/kill_on_dir_sync" ]; then
 	rm -f "$S/kill_on_dir_sync"
 	kill -KILL "$(cat .dedalo-image-update.lock/pid)"
+fi
+if [ "$#" = 1 ] && [ "$1" = . ] && [ -e "$S/signal_on_dir_sync" ]; then
+	sig="$(cat "$S/signal_on_dir_sync")"; rm -f "$S/signal_on_dir_sync"
+	kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
 fi
 exit 0
 `;
@@ -2073,10 +2078,17 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 	};
 
 	/** The rollback tag this run anchored (the `docker tag <running image> <ref>` call). */
-	const anchorOf = (result: Result): string =>
-		((result.calls.find((line) => line.startsWith(`docker tag ${IMAGE_ID} `)) ?? '').split(
-			' ',
-		)[3] ?? '') as string;
+	/**
+	 * The rollback anchor this run tagged. Throws when none was tagged or its shape
+	 * moved (review C7a R3 #9): a '' needle made `not.toContain('docker rmi ')` vacuous.
+	 */
+	const anchorOf = (result: Result): string => {
+		const tag = result.calls.find((line) => line.startsWith(`docker tag ${IMAGE_ID} `));
+		const anchor = tag?.split(' ')[3] ?? '';
+		if (!/^localhost\/dedalo:rollback-\d{8}T\d{6}Z$/.test(anchor))
+			throw new Error(`no rollback anchor tagged (docker tag ${IMAGE_ID} …): ${tag ?? 'none'}`);
+		return anchor;
+	};
 
 	const expectPutBack = (
 		stack: Stack,
@@ -2106,6 +2118,40 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 		expect(anchor).toMatch(/^localhost\/dedalo:rollback-\d{8}T\d{6}Z$/);
 		expect(result.calls).toContain(`docker rmi ${anchor}`);
 		expectStackHygiene(stack, result);
+	});
+
+	/** The verdict lines a run printed (finish's `say "$VERDICT ($detail): …"`). */
+	const verdicts = (result: Result): string[] =>
+		result.stderr
+			.split('\n')
+			.filter((line) => /^== image-update: (GREEN|FAILED|ROLLED BACK|ROLLBACK FAILED) \(/.test(line));
+
+	// Review C7a R3 #13: a signal inside finish()'s settlement (FINISHING) lets it finish —
+	// never a rollback of a release already judged healthy, never a second finish.
+	test('SIGTERM during a GREEN run\'s final settlement: still green, ONE verdict, nothing rolled back', () => {
+		const stack = operatorStack({ signal_on_dir_sync: 'TERM' });
+		const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		expect(existsSync(join(stack.state, 'signal_on_dir_sync'))).toBe(false); // it fired
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green' });
+		// (a green run ignores signals from the confirmation on — `trap ''` — before finish)
+		expect(verdicts(result)).toHaveLength(1);
+		expect(result.env).toBe(repinned(stack, '7.0.1'));
+		expect(result.calls).not.toContain(`docker rmi ${anchorOf(result)}`);
+		expect(existsSync(join(stack.dir, CHECKOUT_MARKER))).toBe(false);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+	});
+
+	test('SIGTERM during a FAILED run\'s settlement (the checkout put back): failed with ITS detail, ONE verdict', () => {
+		const stack = operatorStack({ service_pull_fail: '', signal_on_dir_sync: 'TERM' });
+		const before = checkoutOf(stack);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(existsSync(join(stack.state, 'signal_on_dir_sync'))).toBe(false); // it fired
+		expect(result.code).toBe(1);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'service_pin_failed' });
+		expect(verdicts(result)).toHaveLength(1);
+		expect(result.stderr).toContain('during the rollback or the final settlement — letting it finish');
+		expectPutBack(stack, result, before);
 	});
 
 	test('the pin marker, or the re-pin itself, cannot be written: failed, HEAD + branch back', () => {
