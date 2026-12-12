@@ -373,13 +373,20 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 	// (it owns the run-end drain), and its own TMPDIR. Its test makes every kind of
 	// run-end leftover the helpers queue — the session scratch dir, a dev-serve
 	// scratch dir, the suite run lock — and reports that each EXISTS during the run.
-	/** The parent's env without the run-end seams (the probe child must queue its OWN). */
+	/**
+	 * The parent's env without the run-end seams (the probe child must queue its OWN) and
+	 * without `bun test --parallel`'s worker marker: the child is a run of its own, but a
+	 * process carrying BUN_TEST_WORKER_ID locks on behalf of its PARENT and never removes
+	 * that lock (suite_run_lock.ts) — inherited, it left the probe's lock behind in every
+	 * parallel tier (the CI image's hermetic one) while a serial desk run stayed green.
+	 */
 	function runEndProbeEnv(): Record<string, string | undefined> {
 		const {
 			DEDALO_SESSION_DB_PATH: _session,
 			DEDALO_TS_STATE_PATH: _state,
 			DEDALO_IMAGE_UPDATE_DIR: _imageUpdate,
 			DEDALO_SUITE_RUN_LOCK: _runLock,
+			BUN_TEST_WORKER_ID: _worker,
 			...inherited
 		} = process.env;
 		return inherited;
