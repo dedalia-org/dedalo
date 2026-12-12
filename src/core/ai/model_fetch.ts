@@ -45,6 +45,21 @@
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { FileSink } from 'bun';
+import type { DedaloError } from '../errors/dedalo_error.ts';
+import { logError } from '../errors/log.ts';
+import {
+	curlDownloadHopAnswer,
+	curlDownloadHopArgs,
+	type DownloadHop,
+	type DownloadHopAnswer,
+	type DownloadHopVetter,
+	downloadRedirectOf,
+	followVettedDownload,
+	isSsrfRefusal,
+	type PinnedFetchInit,
+	pinToVettedAddress,
+	vetDownloadHop,
+} from '../security/ssrf_guard.ts';
 
 /** A model id / file segment: word chars, dot, slash, hyphen — and NEVER `..`. */
 const SAFE_MODEL_SEGMENT = /^[A-Za-z0-9._/-]+$/;
@@ -208,14 +223,17 @@ export function isUsableCachedFile(target: string, expected?: number | null): bo
 const DOWNLOAD_IDLE_TIMEOUT_MS = 120_000;
 
 /**
- * The curl transport invocation.
- * -f: a 404 is a failure, not an HTML error page written to disk.
- * -L: follow the CDN redirect. -C -: resume a partial file.
+ * The curl transport invocation for ONE hop of the download.
+ * -f: a 404 is a failure, not an HTML error page written to disk. -C -: resume a
+ * partial file. The hop's own flags (`curlDownloadHopArgs`): the socket pinned to the
+ * hop's vetted address, and the hub's CDN redirect NOT followed by curl — it comes
+ * back to `followVettedDownload`, which vets the next hop before it is dialled.
  */
-export function curlArgv(target: string, url: string, quiet: boolean): string[] {
+export function curlArgv(target: string, hop: DownloadHop, quiet: boolean): string[] {
 	return [
 		'curl',
-		'-fL',
+		'-f',
+		...curlDownloadHopArgs(hop),
 		'-C',
 		'-',
 		'--retry',
@@ -235,7 +253,7 @@ export function curlArgv(target: string, url: string, quiet: boolean): string[] 
 		quiet ? '-sS' : '--progress-bar',
 		'-o',
 		target,
-		url,
+		hop.url.href,
 	];
 }
 
@@ -248,6 +266,8 @@ export interface FileExpectation {
 	revision: string;
 	hubBase: string;
 	pin: FilePin;
+	/** Vets every hop of the download (`DownloadOptions.vetHop`; default `vetDownloadHop`). */
+	vetHop?: DownloadHopVetter;
 }
 
 /**
@@ -304,6 +324,12 @@ export interface DownloadOptions {
 	 */
 	pins?: PinTable;
 	hubBase?: string;
+	/**
+	 * TEST SEAM, never configuration: the per-hop vetter. Production passes none and
+	 * gets `vetDownloadHop` (https, every address public); a gate's LOOPBACK hub needs one
+	 * that admits exactly its origin (ssrf_one_guard_tripwire: only tests pass it).
+	 */
+	vetHop?: DownloadHopVetter;
 }
 
 export interface DownloadReport {
@@ -395,18 +421,38 @@ async function acceptCached(ref: FileRef, expect: FileExpectation): Promise<Fetc
 /**
  * curl transport. Async spawn: a server background job must never block the
  * event loop on a gigabyte download (spawnSync would freeze every request in
- * the process).
+ * the process). One curl per hop, each pinned and vetted (`followVettedDownload`).
+ * EXPORTED for its gate (vetted_download_native: a redirect to a forbidden target is
+ * never dialled), like `plainFetch`.
  */
-async function curlFetch(target: string, url: string, quiet: boolean): Promise<boolean> {
-	const proc = Bun.spawn(curlArgv(target, url, quiet), {
-		stdout: quiet ? 'ignore' : 'inherit',
+export async function curlFetch(
+	target: string,
+	url: string,
+	quiet: boolean,
+	vet: DownloadHopVetter,
+): Promise<boolean> {
+	let ok = false;
+	try {
+		ok = await followVettedDownload(url, (hop) => curlHop(target, hop, quiet), vet);
+		return ok;
+	} finally {
+		// curl leaves a zero-length file behind on a 404; it must not look cached.
+		if (!ok && existsSync(target) && statSync(target).size === 0) rmSync(target);
+	}
+}
+
+/** ONE pinned curl request; its redirect comes back unfollowed (stdout carries the report). */
+async function curlHop(
+	target: string,
+	hop: DownloadHop,
+	quiet: boolean,
+): Promise<DownloadHopAnswer<boolean>> {
+	const proc = Bun.spawn(curlArgv(target, hop, quiet), {
+		stdout: 'pipe',
 		stderr: quiet ? 'ignore' : 'inherit',
 	});
-	const code = await proc.exited;
-	if (code === 0) return true;
-	// curl leaves a zero-length file behind on a 404; it must not look cached.
-	if (existsSync(target) && statSync(target).size === 0) rmSync(target);
-	return false;
+	const [report, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	return curlDownloadHopAnswer(code, report);
 }
 
 /**
@@ -483,16 +529,10 @@ async function streamToFile(
 	target: string,
 	url: string,
 	idle: { signal: AbortSignal; keepAlive: () => void },
+	vet: DownloadHopVetter,
 ): Promise<PlainFetchOutcome> {
-	let response: Response;
-	try {
-		response = await fetch(url, {
-			redirect: 'follow', // the hub redirects to its CDN; curl follows too (-L)
-			signal: idle.signal,
-		});
-	} catch {
-		return 'unreachable';
-	}
+	const response = await followVettedDownload(url, (hop) => fetchHop(hop, idle.signal), vet);
+	if (response === null) return 'unreachable';
 	if (!response.ok || response.body === null) {
 		// Release the connection rather than leaving an unread body pinned open.
 		await response.body?.cancel().catch(() => undefined);
@@ -508,6 +548,32 @@ async function streamToFile(
 		await writer.end();
 		return 'aborted';
 	}
+}
+
+/**
+ * ONE pinned `fetch` of a download hop: the socket pinned to the hop's vetted address
+ * (`pinToVettedAddress` — the URL names the address, SNI and Host keep the name), and
+ * the hub's CDN redirect NOT followed — handed back, body cancelled unread, for
+ * `followVettedDownload` to vet before the next hop is dialled. Null = no answer.
+ */
+async function fetchHop(
+	hop: DownloadHop,
+	signal: AbortSignal,
+): Promise<DownloadHopAnswer<Response | null>> {
+	const pinned = new URL(hop.url.href);
+	const headers = new Headers();
+	const init: PinnedFetchInit = {};
+	pinToVettedAddress(pinned, hop.address, headers, init);
+	let response: Response;
+	try {
+		response = await fetch(pinned.href, { headers, tls: init.tls, redirect: 'manual', signal });
+	} catch {
+		return { done: null };
+	}
+	const location = downloadRedirectOf(response.status, response.headers);
+	if (location === null) return { done: response };
+	await response.body?.cancel().catch(() => undefined);
+	return { redirect: location };
 }
 
 /**
@@ -534,12 +600,13 @@ export async function plainFetch(
 	target: string,
 	url: string,
 	idleTimeoutMs: number = DOWNLOAD_IDLE_TIMEOUT_MS,
+	vet: DownloadHopVetter = vetDownloadHop,
 ): Promise<boolean> {
 	const idle = idleAbort(idleTimeoutMs);
 	try {
 		// Exhaustive over PlainFetchOutcome, in ONE place: a fourth outcome stops
 		// compiling rather than falling through to an accidental `true`.
-		switch (await streamToFile(target, url, idle)) {
+		switch (await streamToFile(target, url, idle, vet)) {
 			case 'complete':
 				return true;
 			case 'aborted':
@@ -567,8 +634,15 @@ export async function plainFetch(
  * for the life of the process, so the only honest way to test the curl-less host
  * is a subprocess that reaches this door with curl absent from PATH.
  */
-export function transport(target: string, url: string, quiet: boolean): Promise<boolean> {
-	return haveCurl() ? curlFetch(target, url, quiet) : plainFetch(target, url);
+export function transport(
+	target: string,
+	url: string,
+	quiet: boolean,
+	vet: DownloadHopVetter = vetDownloadHop,
+): Promise<boolean> {
+	return haveCurl()
+		? curlFetch(target, url, quiet, vet)
+		: plainFetch(target, url, DOWNLOAD_IDLE_TIMEOUT_MS, vet);
 }
 
 /**
@@ -599,7 +673,7 @@ async function fetchOneFile(
 	// transport may resume a stale partial: forget any verdict for the old bytes.
 	const partial = partialDownloadPath(target);
 	forgetVerdict(partial);
-	if (!(await transport(partial, url, quiet))) return false;
+	if (!(await transport(partial, url, quiet, expect.vetHop))) return false;
 	return promotePartial(ref, partial, expect);
 }
 
@@ -644,6 +718,7 @@ interface DownloadPlan {
 	fetchFile: FetchFile;
 	pins: PinTable | undefined;
 	hubBase: string;
+	vetHop: DownloadHopVetter | undefined;
 }
 
 /**
@@ -671,11 +746,12 @@ function wantedFiles(
 /** How the files are obtained: the transport and the hub it asks (defaults: curl, the hub). */
 function downloadTransport(
 	options: DownloadOptions,
-): Pick<DownloadPlan, 'fetchFile' | 'pins' | 'hubBase'> {
+): Pick<DownloadPlan, 'fetchFile' | 'pins' | 'hubBase' | 'vetHop'> {
 	return {
 		fetchFile: options.fetchFile ?? fetchOneFile,
 		pins: options.pins,
 		hubBase: options.hubBase ?? HUB_BASE,
+		vetHop: options.vetHop,
 	};
 }
 
@@ -800,8 +876,26 @@ async function obtainOne(
 			);
 		return;
 	}
-	const expect: FileExpectation = { revision, hubBase: plan.hubBase, pin };
-	const outcome = await plan.fetchFile(modelId, file, plan.store, plan.quiet, expect);
+	const expect: FileExpectation = {
+		revision,
+		hubBase: plan.hubBase,
+		pin,
+		...(plan.vetHop === undefined ? {} : { vetHop: plan.vetHop }),
+	};
+	let outcome: FetchOutcome;
+	try {
+		outcome = await plan.fetchFile(modelId, file, plan.store, plan.quiet, expect);
+	} catch (error) {
+		// A hop the outbound guard refused (the hub redirected to a private address, to
+		// http, too often…): this file is not obtained, and the report says why — the
+		// detail (which address) stays in the operator's log line, not the report.
+		if (!isSsrfRefusal(error)) throw error;
+		logError(error as DedaloError, { subsystem: 'ai_model_fetch' });
+		report.errors.push(
+			`${file}: download refused by the outbound guard (a hop of ${plan.hubBase}/${modelId} was not a public https target)`,
+		);
+		return;
+	}
 	const verdict =
 		outcome === true ? await verifyObtained(plan.store, modelId, file, expect) : outcome;
 	recordVerdict(modelId, file, verdict, plan, report);

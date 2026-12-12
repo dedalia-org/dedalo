@@ -260,6 +260,10 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Model downloads and the installer's Bun download check every redirect before following it.**
+
+    Downloading an AI model, and the installer's download of the pinned Bun runtime, followed the server's redirect (the model hub to its CDN, GitHub to its asset host) without checking where it led: a redirect to an address inside the institution's network, or to plain http, was followed. Every hop is now checked like any other outbound request — https only, and every address the name resolves to must be public — before it is connected to, and the connection goes to the address that was checked. A refused hop fails that file with "download refused by the outbound guard"; the operator log names the address. These two downloads now connect directly: an HTTP proxy set in the environment is not used for them.
+
 - **Publication host on one machine: the install block installs from the release archive, checked against its published sha256.**
 
     The **Install on this server** block no longer runs anything from this server's own Dédalo
@@ -1391,7 +1395,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 50 entries"
+??? note "Wire contract — 51 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1443,6 +1447,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-update-status-swap-location-lines`
     - `WC-2026-12-11-upload-staging-quota`
     - `WC-2026-12-12-media-control-config-layer`
+    - `WC-2026-12-12-test-tld-database-names-tipo-derived`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

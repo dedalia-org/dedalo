@@ -110,6 +110,7 @@ import {
 	verifyCountryDb,
 } from '../../src/core/geoip/download.ts';
 import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
+import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>
 	createHash('sha256').update(bytes).digest('hex');
@@ -238,6 +239,7 @@ const download = (pins: PinTable, storeDir = store) =>
 		quiet: true,
 		pins,
 		hubBase,
+		vetHop: loopbackHopVetter(hubBase),
 		kind: DIARIZATION.kind,
 		commonFiles: DIARIZATION.commonFiles,
 		optionalFiles: DIARIZATION.optionalFiles,

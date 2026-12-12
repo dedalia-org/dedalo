@@ -26,6 +26,7 @@ import {
 } from '../../src/core/ai/model_fetch.ts';
 import { expectedDigest, expectedSize } from '../../src/core/ai/model_manifest.ts';
 import type { PinTable } from '../../src/core/ai/model_pins.ts';
+import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 import { scratchFile } from '../helpers/scratch_dir.ts';
 
 let scratch = '';
@@ -159,11 +160,18 @@ describe('resolveFetchTarget — accepted', () => {
 	});
 });
 
+/** A vetted hop as `followVettedDownload` hands it to the transport. */
+const HOP = { url: new URL('https://h/x'), address: '203.0.113.7' };
+
 describe('curlArgv', () => {
-	test('quiet mode keeps -fL, resume, retry and -sS', () => {
-		const argv = curlArgv('/store/a/config.json', 'https://h/x', true);
+	test('quiet mode keeps -f, resume, retry and -sS; the hop is pinned and follows nothing', () => {
+		const argv = curlArgv('/store/a/config.json', HOP, true);
 		expect(argv[0]).toBe('curl');
-		expect(argv).toContain('-fL');
+		expect(argv).toContain('-f');
+		// The CDN redirect comes back to be vetted: curl may not follow it itself.
+		expect(argv.join(' ')).toContain('-L --max-redirs 0');
+		expect(argv.join(' ')).toContain('--resolve h:443:203.0.113.7');
+		expect(argv.join(' ')).toContain('--noproxy *');
 		expect(argv.join(' ')).toContain('-C -');
 		expect(argv.join(' ')).toContain('--retry 3');
 		expect(argv).toContain('-sS');
@@ -175,8 +183,8 @@ describe('curlArgv', () => {
 	});
 
 	test('non-quiet mode swaps -sS for the progress bar and nothing else', () => {
-		const quiet = curlArgv('/t', 'https://h/x', true);
-		const loud = curlArgv('/t', 'https://h/x', false);
+		const quiet = curlArgv('/t', HOP, true);
+		const loud = curlArgv('/t', HOP, false);
 		expect(loud).toContain('--progress-bar');
 		expect(loud).not.toContain('-sS');
 		expect(loud.length).toBe(quiet.length);
@@ -480,7 +488,8 @@ describe('the fallback transport is bounded by silence, not by hope', () => {
 		if (existsSync(target)) rmSync(target);
 		const started = Date.now();
 		try {
-			const ok = await plainFetch(target, `http://localhost:${server.port}/w`, IDLE_MS);
+			const hub = `http://localhost:${server.port}`;
+			const ok = await plainFetch(target, `${hub}/w`, IDLE_MS, loopbackHopVetter(hub));
 			return { ok, ms: Date.now() - started, left: existsSync(target) };
 		} finally {
 			server.stop(true);
@@ -518,7 +527,8 @@ describe('the fallback transport is bounded by silence, not by hope', () => {
 		// not the whole seed.
 		const target = scratchFile('plainfetch_refused', 'weights.bin');
 		// port 1 is reserved and nothing listens on it
-		expect(await plainFetch(target, 'http://127.0.0.1:1/w', IDLE_MS)).toBe(false);
+		const closed = 'http://127.0.0.1:1';
+		expect(await plainFetch(target, `${closed}/w`, IDLE_MS, loopbackHopVetter(closed))).toBe(false);
 		expect(existsSync(target)).toBe(false);
 	});
 
@@ -533,7 +543,8 @@ describe('the fallback transport is bounded by silence, not by hope', () => {
 		const server = peer('complete');
 		const target = scratchFile('plainfetch_ok', 'weights.bin');
 		try {
-			expect(await plainFetch(target, `http://localhost:${server.port}/w`, IDLE_MS)).toBe(true);
+			const hub = `http://localhost:${server.port}`;
+			expect(await plainFetch(target, `${hub}/w`, IDLE_MS, loopbackHopVetter(hub))).toBe(true);
 			expect(readFileSync(target, 'utf8')).toBe('WEIGHTS');
 		} finally {
 			server.stop(true);
@@ -559,9 +570,10 @@ describe('the transport door survives a host without curl', () => {
 	test('a curl-less PATH falls back instead of throwing', async () => {
 		const probe = `
 			const { transport } = await import(${JSON.stringify(join(import.meta.dir, '..', '..', 'src/core/ai/model_fetch.ts'))});
+			const { loopbackHopVetter } = await import(${JSON.stringify(join(import.meta.dir, '..', 'helpers', 'loopback_download_vetter.ts'))});
 			// THE DOOR ITSELF — transport() is where haveCurl() decides, and a closed
 			// port answers instantly, so this needs no network and no clock.
-			const ok = await transport('/dev/null', 'http://127.0.0.1:1/w', true);
+			const ok = await transport('/dev/null', 'http://127.0.0.1:1/w', true, loopbackHopVetter('http://127.0.0.1:1'));
 			console.log(JSON.stringify({ ok }));
 		`;
 		// The interpreter is addressed absolutely, so PATH can be emptied of

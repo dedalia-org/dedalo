@@ -41,6 +41,16 @@
  */
 
 import { unitsRefreshClause } from '../../../../config/units_refresh_command.ts';
+import {
+	CURL_HOP_REDIRECTED,
+	curlDownloadHopAnswer,
+	curlDownloadHopArgs,
+	type DownloadHop,
+	type DownloadHopVetter,
+	followVettedDownload,
+	isSsrfRefusal,
+	vetDownloadHop,
+} from '../../../security/ssrf_guard.ts';
 import { readBuildInfoOf } from '../../../update/build_stamp.ts';
 import { installerIdentity } from '../../installer_identity.ts';
 import type {
@@ -50,12 +60,12 @@ import type {
 	HostPlanCtx,
 	HostStepDefinition,
 } from '../contract.ts';
-import { executeCommands } from '../execute.ts';
+import { executeCommands, runExec } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropEntry, otherEntries, updateEntry } from '../registry.ts';
 import { bunAssetHashes, sourceText } from '../source.ts';
 import { ROOT_RUN_SCRIPTS } from '../systemd/render.ts';
-import { exec, probe, probeText, ran, remember, verdictOf } from './common.ts';
+import { exec, probe, probeOk, probeText, ran, remember, verdictOf } from './common.ts';
 import {
 	assertFapolicydFileOurs,
 	assertRuntimeRootOnly,
@@ -92,10 +102,59 @@ function pinOf(ctx: HostPlanCtx): string {
 	return ctx.paths.bunDir.slice(ctx.paths.bunDir.lastIndexOf('/') + 1);
 }
 
-/** Fetch the zip into the cache (skipped when it is there — its hash is checked either way). */
+function zipPath(ctx: HostPlanCtx): string {
+	return `${cacheDir(ctx)}/${bunAsset(ctx)}`;
+}
+
+/** Where the pinned Bun release zip is published (GitHub answers it with a redirect to its asset host). */
+function bunReleaseUrl(ctx: HostPlanCtx): string {
+	return `https://github.com/oven-sh/bun/releases/download/bun-v${pinOf(ctx)}/${bunAsset(ctx)}`;
+}
+
+/** The zip is already cached (its hash is checked either way). */
+function zipCached(ctx: HostPlanCtx): ExecCommand {
+	return probe(ctx, 'test', ['-s', zipPath(ctx)], 'the verified zip is cached');
+}
+
+/**
+ * The Review's address for the first hop: the name is resolved and vetted when the
+ * step RUNS (`downloadBunZip`), so the Review cannot know it — it says so.
+ */
+const VETTED_AT_RUN = '<address vetted at run>';
+
+/**
+ * ONE hop of the zip download (`followVettedDownload`): curl pinned to the hop's vetted
+ * address and following NO redirect (`curlDownloadHopArgs` — GitHub's redirect to its
+ * asset host exits CURL_HOP_REDIRECTED, nothing written, and comes back to be vetted).
+ */
+function bunFetchHop(ctx: HostPlanCtx, hop: DownloadHop): ExecCommand {
+	return exec(
+		ctx,
+		'curl',
+		[
+			'-fsS',
+			'--proto',
+			'=https',
+			'--tlsv1.2',
+			...curlDownloadHopArgs(hop),
+			'-o',
+			zipPath(ctx),
+			hop.url.href,
+		],
+		`download Bun ${pinOf(ctx)} (${bunAsset(ctx)}) from ${hop.url.host}`,
+		{
+			unless: zipCached(ctx),
+			okExit: [0, CURL_HOP_REDIRECTED],
+			timeoutMs: 10 * 60_000,
+		},
+	);
+}
+
+/**
+ * The download as the Review shows it: the cache dir, then the FIRST hop (its address
+ * vetted at run, and each redirect GitHub answers vetted the same way before it is dialled).
+ */
 function bunFetch(ctx: HostPlanCtx): HostCommand[] {
-	const asset = bunAsset(ctx);
-	const zip = `${cacheDir(ctx)}/${asset}`;
 	return [
 		{
 			kind: 'mkdir',
@@ -105,25 +164,38 @@ function bunFetch(ctx: HostPlanCtx): HostCommand[] {
 			group: 'root',
 			label: 'the Bun download cache',
 		},
-		exec(
-			ctx,
-			'curl',
-			[
-				'-fsSL',
-				'--proto',
-				'=https',
-				'--tlsv1.2',
-				'-o',
-				zip,
-				`https://github.com/oven-sh/bun/releases/download/bun-v${pinOf(ctx)}/${asset}`,
-			],
-			`download Bun ${pinOf(ctx)} (${asset})`,
-			{
-				unless: probe(ctx, 'test', ['-s', zip], 'the verified zip is cached'),
-				timeoutMs: 10 * 60_000,
-			},
-		),
+		bunFetchHop(ctx, { url: new URL(bunReleaseUrl(ctx)), address: VETTED_AT_RUN }),
 	];
+}
+
+/**
+ * Fetch the zip into the cache unless it is there, on the outbound guard's pinned-download
+ * hop loop (engineering/OUTBOUND_SPEC.md §1, §5) — the release URL and every redirect
+ * GitHub answers are vetted (https, every address public) before curl dials them, each
+ * pinned to its vetted address. EXPORTED with `vet` for its gate (a scripted runner and
+ * a fake resolver); production passes neither.
+ */
+export async function downloadBunZip(
+	ctx: HostCtx,
+	vet: DownloadHopVetter = vetDownloadHop,
+): Promise<void> {
+	if (await probeOk(ctx, zipCached(ctx))) return;
+	try {
+		await followVettedDownload(
+			bunReleaseUrl(ctx),
+			async (hop) => {
+				const result = await runExec(bunFetchHop(ctx, hop), ctx);
+				return curlDownloadHopAnswer(result?.exitCode ?? 0, result?.stdout ?? '');
+			},
+			vet,
+		);
+	} catch (error) {
+		if (!isSsrfRefusal(error)) throw error;
+		hostRefuse(
+			'install.step_failed',
+			`download Bun ${pinOf(ctx)}: a hop was refused by the outbound guard — ${(error as Error).message}; nothing was downloaded from it`,
+		);
+	}
 }
 
 /** Extract the VERIFIED zip and install the binary root-owned 0755. */
@@ -328,7 +400,11 @@ function assertVerifiedZip(ctx: HostCtx): void {
 }
 
 async function runRuntime(ctx: HostCtx) {
-	await executeCommands(bunFetch(ctx), ctx);
+	await executeCommands(
+		bunFetch(ctx).filter((command) => command.kind === 'mkdir'),
+		ctx,
+	);
+	await downloadBunZip(ctx);
 	assertVerifiedZip(ctx);
 	assertFapolicydFileOurs(ctx);
 	assertRuntimeRootOnly(ctx);

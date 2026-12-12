@@ -35,7 +35,7 @@
 import { lookup as systemDnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { readList } from '../../config/readers.ts';
-import { DedaloError } from '../errors/index.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { currentJobSignal } from '../media/job_scope.ts';
 import {
 	authoritativeIpv4,
@@ -118,6 +118,11 @@ export const SSRF_REFUSAL_KINDS = Object.freeze({
 	pin_failed: 'address',
 	zone_id: 'address',
 	nat64_config_invalid: 'address',
+	// The pinned-download hop loop's per-hop URL rules (vetDownloadHop, followVettedDownload).
+	credentials: 'shape',
+	url_too_long: 'shape',
+	bad_location: 'shape',
+	too_many_redirects: 'shape',
 } as const satisfies Record<string, 'address' | 'shape'>);
 
 export type SsrfRefusalReason = keyof typeof SSRF_REFUSAL_KINDS;
@@ -1031,6 +1036,168 @@ export function pinToVettedAddress(
 		target.hostname = isIP(address) === 6 ? `[${address}]` : address;
 	}
 	assertPinned(target, address, realHost);
+}
+
+// ---------------------------------------------------------------------------
+// vetDownloadHop + followVettedDownload — the pinned-download hop loop
+// ---------------------------------------------------------------------------
+
+/** One hop of a pinned download: the URL, and the ONE vetted address its socket may reach. */
+export interface DownloadHop {
+	readonly url: URL;
+	readonly address: string;
+}
+
+/** The longest URL a download hop may name (a presigned CDN URL is long; 8 KiB is ample). */
+export const DOWNLOAD_HOP_MAX_URL = 8192;
+
+/**
+ * Vet ONE hop of a pinned download (OUTBOUND_SPEC §1, the pinned-download hop loop): the
+ * `location` resolved against the hop that answered it (`base`; null for the first),
+ * then its URL rules — https only on EVERY hop (the first included: the callers' origins
+ * are fixed https, so a redirect can neither downgrade nor leave https), no credentials,
+ * bounded length — then `assertPublicUrl`: the name resolved ONCE and EVERY address
+ * vetted public. The answer carries the address the hop's socket must be pinned to
+ * (the first vetted one), so the transport never resolves the name again.
+ */
+export async function vetDownloadHop(
+	location: string,
+	base: URL | null,
+	deps: GuardDeps = {},
+): Promise<DownloadHop> {
+	const url = URL.parse(location, base ?? undefined);
+	const host = base?.host ?? 'unparseable';
+	if (url === null) {
+		throw ssrfRefusal('ssrf: download hop names no URL', { reason: 'bad_location', host });
+	}
+	downloadHopShape(url);
+	const { addresses } = await assertPublicUrl(url.href, deps);
+	return { url, address: addresses[0] as string };
+}
+
+/** The URL rules of a download hop, or the shape refusal that names the broken one. */
+function downloadHopShape(url: URL): void {
+	const host = url.host;
+	if (url.protocol !== 'https:') {
+		throw ssrfRefusal(`ssrf: download hop is not https (${url.protocol})`, {
+			reason: 'protocol',
+			protocol: url.protocol,
+			host,
+		});
+	}
+	if (url.username !== '' || url.password !== '') {
+		throw ssrfRefusal('ssrf: download hop carries credentials', { reason: 'credentials', host });
+	}
+	if (url.href.length > DOWNLOAD_HOP_MAX_URL) {
+		throw ssrfRefusal('ssrf: download hop URL too long', { reason: 'url_too_long', host });
+	}
+}
+
+/** The refusal of a download whose redirect chain did not end within `max` redirects. */
+export function tooManyDownloadRedirects(url: URL, max: number): DedaloError {
+	return ssrfRefusal(`ssrf: download still redirecting after ${max} redirects`, {
+		reason: 'too_many_redirects',
+		host: url.host,
+	});
+}
+
+/**
+ * Vets one hop of a pinned download. Production passes `vetDownloadHop`; a gate whose
+ * hub is a LOOPBACK fixture passes one that admits exactly that origin and hands every
+ * other location to `vetDownloadHop` — the redirect-to-forbidden-target legs rely on it.
+ */
+export type DownloadHopVetter = (location: string, base: URL | null) => Promise<DownloadHop>;
+
+/** What one hop of a pinned download answered: the redirect to vet next, or the end of the chain. */
+export type DownloadHopAnswer<T> = { readonly redirect: string } | { readonly done: T };
+
+/** The most redirects a pinned download follows (hub → CDN and GitHub → asset host are one each). */
+export const DOWNLOAD_MAX_REDIRECTS = 5;
+
+/**
+ * THE PINNED-DOWNLOAD HOP LOOP (OUTBOUND_SPEC §1; its two users are §5 sites): the start
+ * URL and EVERY redirect it leads to is vetted (`vet`: https, no credentials, bounded,
+ * then resolve-and-vet every address) BEFORE `sendHop` opens a socket for it, and the
+ * hop handed to `sendHop` names the one address that socket must be pinned to. The
+ * transport is the caller's (a GB file is streamed to disk, which no buffered door of
+ * this guard does): `sendHop` sends ONE request, follows nothing, and answers the
+ * `Location` unread — or the end of the chain. A chain longer than
+ * `DOWNLOAD_MAX_REDIRECTS` is refused. Refusals throw `security.ssrf_blocked`.
+ */
+export async function followVettedDownload<T>(
+	start: string,
+	sendHop: (hop: DownloadHop) => Promise<DownloadHopAnswer<T>>,
+	vet: DownloadHopVetter = vetDownloadHop,
+): Promise<T> {
+	let hop = await vet(start, null);
+	for (let redirects = 0; ; redirects++) {
+		const answer = await sendHop(hop);
+		if ('done' in answer) return answer.done;
+		if (redirects === DOWNLOAD_MAX_REDIRECTS) {
+			throw tooManyDownloadRedirects(hop.url, DOWNLOAD_MAX_REDIRECTS);
+		}
+		hop = await vet(answer.redirect, hop.url);
+	}
+}
+
+/**
+ * The `Location` of a response that is a redirect to follow (301/302/303/307/308 with
+ * one), else null — the same statuses `fetchPinnedHop` follows.
+ */
+export function downloadRedirectOf(status: number, headers: Headers): string | null {
+	return REDIRECT_STATUSES.has(status) ? headers.get('location') : null;
+}
+
+/**
+ * curl's report of one hop, on stdout: the status and, when the hop redirected, the
+ * ABSOLUTE location curl would have followed.
+ */
+export const CURL_HOP_REPORT = '%{http_code} %{redirect_url}';
+
+/**
+ * curl's exit code when `-L --max-redirs 0` met a redirect. Measured (curl 8.x): the
+ * redirect's BODY is not written — a resumed partial (`-C -`) is left untouched, and no
+ * file is created — and `CURL_HOP_REPORT` still names the location.
+ */
+export const CURL_HOP_REDIRECTED = 47;
+
+/**
+ * curl's flags for ONE hop of a pinned download: the socket pinned to the vetted address
+ * (`--resolve name:port:address`; an IP-literal host has nothing to rebind), no proxy
+ * (a proxy would resolve the name itself, and the pin would be a fiction), and NO
+ * redirect followed — so the only URL curl dials is the one the vetter passed (https
+ * is the vetter's rule, on every hop) — `-L --max-redirs 0` makes a redirect exit
+ * `CURL_HOP_REDIRECTED` with nothing written, where a bare request would write the
+ * redirect's body into the file.
+ */
+export function curlDownloadHopArgs(hop: DownloadHop): string[] {
+	const args = ['--noproxy', '*', '-L', '--max-redirs', '0', '-w', CURL_HOP_REPORT];
+	const host = unbracket(hop.url.hostname);
+	if (isIP(host) === 0) {
+		const port = hop.url.port === '' ? '443' : hop.url.port;
+		const address = isIP(hop.address) === 6 ? `[${hop.address}]` : hop.address;
+		args.push('--resolve', `${host}:${port}:${address}`);
+	}
+	return args;
+}
+
+/**
+ * What a curl hop (`curlDownloadHopArgs`) answered: the redirect to vet next (exit
+ * `CURL_HOP_REDIRECTED`), else the end of the chain — `true` only for exit 0.
+ */
+export function curlDownloadHopAnswer(
+	exitCode: number,
+	report: string,
+): DownloadHopAnswer<boolean> {
+	if (exitCode !== CURL_HOP_REDIRECTED) return { done: exitCode === 0 };
+	const location = report.trim().split(' ').slice(1).join(' ');
+	if (location === '') {
+		throw ssrfRefusal('ssrf: download hop redirected without a location', {
+			reason: 'bad_location',
+			host: 'unknown',
+		});
+	}
+	return { redirect: location };
 }
 
 // ---------------------------------------------------------------------------

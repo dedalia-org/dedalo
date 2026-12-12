@@ -35,6 +35,7 @@ because every copy of them so far has drifted from the original:
 | `parseRetryAfterMs` | The one `Retry-After` reader (digits or an HTTP-date, anything else null), UNCLAMPED — each door applies its own ceiling. Gated by OUTCOME at each door that honours the header: a lenient date `Date.parse` would read (`2099-01-01T00:00:00Z`) must ask no wait (`harvest_door_native`, `external_transport_native`). |
 | `fetchPinnedHop` | The shared pinned primitive: ONE request, vetted and pinned, redirect handed back unread (§4). |
 | `fetchGuardedText` | `fetchPinnedHop` used ONCE: vetted AND pinned (the name is resolved once, the socket connects to the address that was vetted), bounded, and any 3xx with a `Location` REFUSED as a typed `security.outbound_failed` reason `redirect` — a `RedirectRefused` whose log coordinates are only `{reason, status}`; the raw `Location` (capped at 2048 characters) rides a field of its own, read with `refusedRedirectLocation(error)`, never logged (2026-11-25: a peer-chosen string in a log line is log forging, and a presigned URL in it a leaked credential). |
+| `followVettedDownload` | The pinned-download hop loop, for a download too large for a buffered door (streamed to disk): the start URL and EVERY redirect are vetted by `vetDownloadHop` (https on every hop, no credentials, bounded length, then `assertPublicUrl`) BEFORE a socket is opened for them; each hop names the one address its socket is pinned to (`pinToVettedAddress` for `fetch`, `curlDownloadHopArgs` — `--resolve`, `--noproxy`, `-L --max-redirs 0` — for curl); the caller's transport sends ONE request and hands the `Location` back unread; more than `DOWNLOAD_MAX_REDIRECTS` is refused. Not a door: it adds no socket — its two users stay §5 sites (the model downloader, the installer's Bun zip), each with its census row. Gate: `vetted_download_native` (a redirect to a forbidden target is refused and never dialled, on every transport). |
 
 Address refusals are `security.ssrf_blocked` at the single-call and harvesting
 doors, with OPERATOR disclosure: naming what a host resolved to is the
@@ -743,7 +744,13 @@ A few sites dial out without the guard because they cannot use it: a unix
 socket on this machine, a loopback health poll of a child this process spawned,
 an operator-configured endpoint that is legitimately private (a model sidecar
 on the institution's LAN), and the operator-configured downloads still being
-moved onto the guard. They
+moved onto the guard. Two downloads that FOLLOW redirects — the model weights from
+the hub and its CDN (`src/core/ai/model_fetch.ts`), the installer's Bun release zip
+from GitHub and its asset host (`src/core/install/host/production/runtime.ts`) —
+keep their own transport (a multi-GB stream to disk; the installer's exec rows) but
+take every hop from the guard's pinned-download hop loop (`followVettedDownload`,
+§1): no hop is dialled before it is vetted, and none by a name the transport
+resolves again. They
 are a SHRINK-ONLY burn-down list with a reason each, in
 `test/unit/ssrf_one_guard_tripwire.test.ts` (`EXEMPT` for `fetch`; `TRANSPORT_EXEMPT`
 for every other transport). Those two lists are the record of which sites are exempt

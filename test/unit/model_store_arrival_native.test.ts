@@ -35,6 +35,7 @@ import {
 import { recordFileComplete } from '../../src/core/ai/model_manifest.ts';
 import { type PinTable, readPinTable } from '../../src/core/ai/model_pins.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from '../../src/core/ai/model_store.ts';
+import { loopbackHopVetter } from '../helpers/loopback_download_vetter.ts';
 
 const sha256 = (bytes: string | Uint8Array): string =>
 	createHash('sha256').update(bytes).digest('hex');
@@ -138,6 +139,7 @@ describe('RCX-159 — a download in progress is invisible to the serving door', 
 				quiet: true,
 				pins: PINS,
 				hubBase,
+				vetHop: loopbackHopVetter(hubBase),
 				kind: 'diarization',
 				commonFiles: ['preprocessor_config.json'],
 				optionalFiles: [],

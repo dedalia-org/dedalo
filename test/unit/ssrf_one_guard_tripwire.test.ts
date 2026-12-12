@@ -145,8 +145,11 @@ const EXEMPT: Record<string, string> = {
 		'Dials the QUARANTINE server this process just spawned, over its own unix socket, at ' +
 		'the literal http://localhost/health. Loopback is the entire purpose.',
 	'src/core/ai/model_fetch.ts':
-		'Model-weight downloads from the operator-configured hub. NOT YET on the guarded ' +
-		'transport: needs the streamed byte ceiling and typed timeout (CARRY-14).',
+		'Model-weight downloads (multi-GB, streamed to disk under an idle bound, sha256-pinned) ' +
+		'from HUB_BASE. Every hop — the hub URL and each CDN redirect — is vetted and the socket ' +
+		'pinned through the guard’s pinned-download hop loop (followVettedDownload + pinToVettedAddress, ' +
+		'redirect manual); the fetch call stays here because no door of the guard streams a ' +
+		'body to disk (every one buffers under a byte cap).',
 	'src/core/geoip/download.ts':
 		'GeoIP database download from a pinned vendor URL; already sets redirect:"error", but ' +
 		'has no resolve-and-vet step. NOT YET on the guarded transport (CARRY-14).',
@@ -202,6 +205,14 @@ const PRIVATE_CHANNEL_DOORS: Record<string, string> = {
 		'agent’s closed route table, redirects refused, total deadline + idle bound, shared capped ' +
 		'reader. Policed by publication_host_door_tripwire and publication_host_transport_native.',
 };
+
+/** The operator scripts (`scripts/**`), read like `sourceFiles` — for a census that must see them too. */
+function scriptFiles(): { file: string; code: string }[] {
+	return [...new Glob('**/*.ts').scanSync({ cwd: join(REPO_ROOT, 'scripts') })].map((match) => {
+		const file = `scripts/${match}`;
+		return { file, code: stripComments(readFileSync(join(REPO_ROOT, file), 'utf8')) };
+	});
+}
 
 /** `code`: comments stripped, literals kept. `blanked`: literal bodies blanked too. */
 function sourceFiles(): { file: string; code: string; blanked: string }[] {
@@ -848,16 +859,20 @@ const TRANSPORT_EXEMPT: readonly TransportRow[] = [
 			"bunFetch (`exec(ctx, 'curl', …)`): downloads the pinned Bun release zip from " +
 			'github.com (constant origin + the repo pin; --proto =https, --tlsv1.2, a 10-minute bound); ' +
 			'the zip’s sha256 must equal its committed .bun-sha256 row before anything is extracted ' +
-			'(assertVerifiedZip). NOT on the guard: `-L` FOLLOWS GitHub’s redirect to its asset host ' +
-			'with no resolve-and-vet of any hop.',
+			'(assertVerifiedZip). curl, not fetch: the installer’s commands are exec rows the Review ' +
+			'shows. Every hop on the guard’s pinned-download hop loop (downloadBunZip → followVettedDownload): ' +
+			'vetted, pinned by `--resolve` to the vetted address, --noproxy, `-L --max-redirs 0` ' +
+			'(GitHub’s redirect comes back to be vetted, never followed by curl).',
 	},
 	{
 		file: 'src/core/ai/model_fetch.ts',
 		kind: 'spawn curl',
 		reason:
-			'Model-weight downloads (the curl arm of the CARRY-14 row in EXEMPT): HUB_BASE + a pinned ' +
-			'revision, bytes sha256-verified against model_pins.json before use, idle bound only. ' +
-			'NOT on the guard: `-L` FOLLOWS the CDN redirect with no resolve-and-vet of any hop.',
+			'Model-weight downloads (the curl arm of the model_fetch row in EXEMPT): HUB_BASE + a ' +
+			'pinned revision, bytes sha256-verified against model_pins.json before use, idle bound ' +
+			'only. curl for resume (-C -) and retry. Every hop on the guard’s pinned-download hop loop ' +
+			'(curlFetch → followVettedDownload): vetted, pinned by `--resolve`, --noproxy, ' +
+			'`-L --max-redirs 0` (the CDN redirect comes back to be vetted, never followed by curl).',
 	},
 ];
 
@@ -1139,6 +1154,31 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		for (const row of TRANSPORT_EXEMPT) {
 			expect(row.reason.length, `${row.file}: a row needs a real reason`).toBeGreaterThan(80);
 		}
+	});
+
+	test('the pinned-download hop loop’s vetter is the real one in production (only a gate passes another)', () => {
+		// `vetHop` (downloadModel) and the `vet` argument of the transports exist for a gate's
+		// LOOPBACK hub; a production module passing a vetter of its own would admit what
+		// vetDownloadHop refuses. The seam is named only where it is defined, and the test
+		// vetter is never imported outside test/.
+		const scanned = sourceFiles();
+		const seam = [...scanned, ...scriptFiles()]
+			.filter((entry) => /\bvetHop\b/.test(entry.code))
+			.map((entry) => entry.file);
+		expect(seam).toEqual(['src/core/ai/model_fetch.ts']);
+		const testVetter = [...scanned, ...scriptFiles()]
+			.filter((entry) => entry.code.includes('loopback_download_vetter'))
+			.map((entry) => entry.file);
+		expect(testVetter).toEqual([]);
+		// The installer's door is called with the context alone.
+		const calls = scanned.flatMap((entry) =>
+			[...entry.code.matchAll(/(?<!function )\bdownloadBunZip\(([^)]*)\)/g)].map(
+				(m) => `${entry.file}: ${m[1]}`,
+			),
+		);
+		expect(calls).toEqual(['src/core/install/host/production/runtime.ts: ctx']);
+		// anti-vacuity: the scan reads the module that defines the seam
+		expect(scanned.some((entry) => entry.file === 'src/core/ai/model_fetch.ts')).toBe(true);
 	});
 
 	test('the census actually sees the tree (anti-vacuity)', () => {

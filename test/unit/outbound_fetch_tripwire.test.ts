@@ -849,7 +849,11 @@ describe('no outbound fetch is unbounded', () => {
 		// — which disables curl's idle abort entirely, so curl waits forever, the
 		// exact condition this bound exists to forbid — passed, and so did
 		// `...(false ? [...] : [])`, an argv with no bound at all reachable.
-		const argv = curlArgv('/tmp/t', 'https://example.invalid/w', true);
+		const argv = curlArgv(
+			'/tmp/t',
+			{ url: new URL('https://example.invalid/w'), address: '203.0.113.7' },
+			true,
+		);
 		const bound = (flag: string): number => {
 			const at = argv.indexOf(flag);
 			expect(at, `${flag} never reaches the argv`).toBeGreaterThan(-1);
