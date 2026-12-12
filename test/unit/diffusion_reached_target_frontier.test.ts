@@ -59,11 +59,11 @@ const UNGATED_PIN = [
 
 describe('reached targets pass the frontier (RCY-242 class)', () => {
 	test('add_parents: a refused ancestor is dropped before it is read; the control keeps it', async () => {
-		const self: ResolvedLink = { sectionTipo: 'zzrt1', sectionId: 7 };
+		const self: ResolvedLink = { sectionTipo: 'zzrtf1', sectionId: 7 };
 		const ancestors = [
-			{ section_tipo: 'zzrt1', section_id: 3 },
-			{ section_tipo: 'zzrt2', section_id: 9 }, // the unreadable one
-			{ section_tipo: 'zzrt1', section_id: 1 },
+			{ section_tipo: 'zzrtf1', section_id: 3 },
+			{ section_tipo: 'zzrtf2', section_id: 9 }, // the unreadable one
+			{ section_tipo: 'zzrtf1', section_id: 1 },
 		];
 		const run = async (refuse: string | null) => {
 			const read: string[] = [];
@@ -78,14 +78,14 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			return { chain: chain.map((node) => `${node.sectionTipo}/${node.sectionId}`), read };
 		};
 		const admitted = await run(null);
-		expect(admitted.chain).toEqual(['zzrt1/7', 'zzrt1/3', 'zzrt2/9', 'zzrt1/1']);
-		const refused = await run('zzrt2/9');
-		expect(refused.chain).toEqual(['zzrt1/7', 'zzrt1/3', 'zzrt1/1']);
-		expect(refused.read).not.toContain('zzrt2/9');
+		expect(admitted.chain).toEqual(['zzrtf1/7', 'zzrtf1/3', 'zzrtf2/9', 'zzrtf1/1']);
+		const refused = await run('zzrtf2/9');
+		expect(refused.chain).toEqual(['zzrtf1/7', 'zzrtf1/3', 'zzrtf1/1']);
+		expect(refused.read).not.toContain('zzrtf2/9');
 	});
 
 	test('iri label frame: a refused target yields no title and is never loaded', async () => {
-		const frame = { sectionTipo: 'zzrt3', sectionId: 9, frameTipo: 'dd560', labelTipos: [] };
+		const frame = { sectionTipo: 'zzrtf3', sectionId: 9, frameTipo: 'dd560', labelTipos: [] };
 		const loads: string[] = [];
 		const loadRecord = async (sectionTipo: string, sectionId: number | string) => {
 			loads.push(`${sectionTipo}/${sectionId}`);
@@ -97,7 +97,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 		// Control: an admitted frame IS loaded (the guard, not the fixture, decides).
 		const admitted = iriFrameLabelReader({ allowed: async () => true, loadRecord });
 		await admitted(frame);
-		expect(loads).toEqual(['zzrt3/9']);
+		expect(loads).toEqual(['zzrtf3/9']);
 	});
 
 	test('every value producer is classified; the ungated carve-outs are pinned', () => {
@@ -177,7 +177,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 });
 
 /** The foreign record the own cases plant (never readable, never read). */
-const FOREIGN = { type: 'dd151', section_tipo: 'zzrt8', section_id: 5 };
+const FOREIGN = { type: 'dd151', section_tipo: 'zzrtf8', section_id: 5 };
 const PURE_SEAMS = new Set(['langs', 'pairedGeolocationTipo', 'targetSectionTableOf']);
 
 /** `record` with FOREIGN planted in `tipo`'s slot of every column and in the GEO items. */
@@ -233,8 +233,8 @@ function spyCrossRecordReads(): { calls: () => string[]; restore: () => void } {
 	};
 }
 
-const OWN = 'zzrtown';
-const GEO = 'zzrtgeo';
+const OWN = 'zzrtfown';
+const GEO = 'zzrtfgeo';
 const ownRecord = (columns: Record<string, unknown>): MatrixRecord => ({
 	id: 1,
 	section_id: 4,
@@ -269,23 +269,23 @@ const OWN_CASES: Record<
 	() => { step: Extract<ResolveStep, { kind: 'component' }>; record: MatrixRecord }
 > = {
 	get_diffusion_data_info: () => ({
-		step: fnStep('get_diffusion_data_info', 'zzrt10', 'component_section_id'),
+		step: fnStep('get_diffusion_data_info', 'zzrtf10', 'component_section_id'),
 		record: ownRecord({}),
 	}),
 	map_target_section_tipo: () => ({
-		step: fnStep('map_target_section_tipo', 'zzrt11', 'component_input_text'),
-		record: ownRecord({ string: { zzrt11: [{ id: 1, lang: 'lg-nolan', value: 'zzrttarget' }] } }),
+		step: fnStep('map_target_section_tipo', 'zzrtf11', 'component_input_text'),
+		record: ownRecord({ string: { zzrtf11: [{ id: 1, lang: 'lg-nolan', value: 'zzrtftarget' }] } }),
 	}),
 	map_section_id_to_subtitles_url: () => ({
-		step: fnStep('map_section_id_to_subtitles_url', 'zzrt12', 'component_av'),
+		step: fnStep('map_section_id_to_subtitles_url', 'zzrtf12', 'component_av'),
 		record: ownRecord({}),
 	}),
 	get_geojson_data: () => ({
-		step: fnStep('get_geojson_data', 'zzrt13', 'component_text_area'),
+		step: fnStep('get_geojson_data', 'zzrtf13', 'component_text_area'),
 		record: ownRecord({ geo: { [GEO]: GEO_ITEMS } }),
 	}),
 	get_geolocation_data: () => ({
-		step: fnStep('get_geolocation_data', 'zzrt14', 'component_text_area'),
+		step: fnStep('get_geolocation_data', 'zzrtf14', 'component_text_area'),
 		record: ownRecord({ geo: { [GEO]: GEO_ITEMS } }),
 	}),
 };
@@ -299,7 +299,7 @@ function ownEnv(touched: string[]): ComponentFnEnv {
 	const pure: Partial<ComponentFnEnv> = {
 		langs: ['lg-eng'],
 		pairedGeolocationTipo: async () => GEO,
-		targetSectionTableOf: (sectionTipo) => (sectionTipo === 'zzrttarget' ? 'zzrt_table' : null),
+		targetSectionTableOf: (sectionTipo) => (sectionTipo === 'zzrtftarget' ? 'zzrtf_table' : null),
 	};
 	return new Proxy(pure, {
 		get(target, key) {

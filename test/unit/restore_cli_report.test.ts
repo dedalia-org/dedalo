@@ -40,9 +40,9 @@ const DOC = join(import.meta.dir, '..', '..', 'docs/administration/backup.md');
 function reportFor(mode: 'restore' | 'rehearsal'): RestoreDoorReport {
 	return {
 		mode,
-		target: 'zz_target',
-		configured_database: 'zz_configured',
-		sidecar: 'zz_target_restoring_x',
+		target: 'scratch_target',
+		configured_database: 'scratch_configured',
+		sidecar: 'scratch_target_restoring_x',
 		journal_path: '/journal/x.json',
 		started_at: '',
 		finished_at: '',
@@ -93,7 +93,7 @@ describe('the restore CLI tells the operator to restart what the restore order s
  */
 describe('RCY-322: the CLI exit after a door failure', () => {
 	const postSwap = new DedaloError('recovery.restore_failed', {
-		message: "RESTORED, REPORT INCOMPLETE: 'zz' NOW HOLDS the restored dump",
+		message: "RESTORED, REPORT INCOMPLETE: 'scratch_target' NOW HOLDS the restored dump",
 		coordinates: { phase: 'post_swap', restored: 'yes' },
 	});
 	const preSwap = new DedaloError('recovery.restore_failed', {
@@ -183,7 +183,7 @@ describe('RCY-322: the post-drop journal rewrite is an atomic replace', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'dd-restore-journal-'));
 		try {
 			const path = join(dir, 'x.json');
-			const before = { ...reportFor('restore'), journal_path: path, previous: 'zz_pre' };
+			const before = { ...reportFor('restore'), journal_path: path, previous: 'scratch_pre' };
 			writeFileSync(path, `${JSON.stringify(before, null, '\t')}\n`);
 			const fd = openSync(path, 'r');
 			try {
@@ -192,7 +192,7 @@ describe('RCY-322: the post-drop journal rewrite is an atomic replace', () => {
 				expect(after.previous_dropped).toBe(true);
 				const held = Buffer.alloc(64 * 1024);
 				const n = readSync(fd, held, 0, held.length, 0);
-				expect(JSON.parse(held.subarray(0, n).toString('utf8')).previous).toBe('zz_pre');
+				expect(JSON.parse(held.subarray(0, n).toString('utf8')).previous).toBe('scratch_pre');
 				expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(JSON.parse(JSON.stringify(after)));
 				expect(readdirSync(dir)).toEqual(['x.json']); // no temp left behind
 			} finally {

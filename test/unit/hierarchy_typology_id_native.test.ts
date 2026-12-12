@@ -15,7 +15,7 @@
  *      headroom rule (a sentence built from facts, DE13), nothing written.
  *   C. CONTROL — a real typology (hierarchy13/2) provisions.
  *
- * Scratch: registry rows hierarchy1/900031..900033 (TLDs zzhta/zzhtb/zzhtc), a raw
+ * Scratch: registry rows hierarchy1/900031..900033 (TLDs zzhti/zzhtj/zzhtc), a raw
  * hierarchy13 record at 60000 (matrix_dd, no counter touched). All swept after.
  */
 
@@ -30,7 +30,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 const REGISTRY = 'hierarchy1';
 const REGISTRY_TABLE = 'matrix_hierarchy_main';
 const CASES = { absent: 900031, far: 900032, real: 900033 } as const;
-const TLDS = { absent: 'zzhta', far: 'zzhtb', real: 'zzhtc' } as const;
+const TLDS = { absent: 'zzhti', far: 'zzhtj', real: 'zzhtc' } as const;
 const FAR_TYPOLOGY = 60_000;
 const ABSENT_TYPOLOGY = 2_146_000_000;
 const GROUPERS = ['hierarchytype0', 'hierarchymtype0'];

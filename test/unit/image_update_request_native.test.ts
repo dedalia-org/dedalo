@@ -420,7 +420,7 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 		const dir = channelDir();
 		const bogus = async () => {
 			throw new DedaloError('update.refused', {
-				message: 'zz: a door spelling no verdict',
+				message: 'probe: a door spelling no verdict',
 				coordinates: { rule: 'data_version_zz_bogus' },
 			});
 		};
@@ -436,7 +436,7 @@ describe("RCX-150: the image request asks the tree swap's data-version door (U-0
 		// control: the same seam with a KNOWN rule is that verdict's id
 		const known = async () => {
 			throw new DedaloError('update.refused', {
-				message: 'zz: ahead',
+				message: 'probe: ahead',
 				coordinates: { rule: 'data_version_ahead' },
 			});
 		};
@@ -486,7 +486,10 @@ describe('RCY-076: the image request asks the update RUN door (class update_run)
 			'restore_pending',
 			async (root) => {
 				const j = await journals();
-				await j.writeRunJournal(root, j.transition(await plantedRun(2), 'NEEDS_DB_RESTORE', 'zz'));
+				await j.writeRunJournal(
+					root,
+					j.transition(await plantedRun(2), 'NEEDS_DB_RESTORE', 'planted'),
+				);
 			},
 		],
 		[
@@ -515,7 +518,7 @@ describe('RCY-076: the image request asks the update RUN door (class update_run)
 				});
 				journal = j.transition(j.transition(journal, 'PREFLIGHT_OK'), 'BACKED_UP');
 				journal = j.finishPhase(j.startPhase(journal), 'ok', {});
-				await j.writeRunJournal(root, j.transition(journal, 'ROLLED_BACK_CODE', 'zz'));
+				await j.writeRunJournal(root, j.transition(journal, 'ROLLED_BACK_CODE', 'planted'));
 			},
 		],
 		[
@@ -587,7 +590,7 @@ describe('RCY-076: the image request asks the update RUN door (class update_run)
 		const j = await journals();
 		const dir = channelDir();
 		const root = emptyRunsRoot();
-		await j.writeRunJournal(root, j.transition(await plantedRun(), 'FAILED_PRE_SWAP', 'zz'));
+		await j.writeRunJournal(root, j.transition(await plantedRun(), 'FAILED_PRE_SWAP', 'planted'));
 		let released = 0;
 		const result = await m.requestImageUpdate({ version: '7.0.1' }, m.superuser, {
 			...seams(dir),

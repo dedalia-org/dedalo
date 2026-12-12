@@ -2,7 +2,7 @@
  * GATE — AN OPERATOR'S ONTOLOGY RECONCILE APPLY IS AUTHORED BY THE OPERATOR, ALL THE WAY
  * DOWN (RCY-070, review DE0/DE7). maintenance_write_actor_native pins the DOORS (the
  * handler threads `actorUserId`, the apply refuses without one); this gate pins the
- * WRITES below them, by their Time Machine rows, on a `zzra` scratch TLD:
+ * WRITES below them, by their Time Machine rows, on a `zzrca` scratch TLD:
  *
  *   M. ontology_machine_names (class L) applied with an actor → every TM row of the
  *      converted record names that actor (machine_name_reconcile runClass → applyClass →
@@ -38,7 +38,7 @@ import {
 	sweepMachineNameScratch,
 } from '../helpers/machine_name_scratch.ts';
 
-const TLD = 'zzra';
+const TLD = 'zzrca';
 const SECTION = `${TLD}0`;
 const ACTOR = String(ACL_ADMIN_USER_ID);
 const item = (id: number, lang: string, value: string) => ({ id, lang, value });
@@ -80,11 +80,11 @@ beforeAll(async () => {
 	await sweep();
 	const table = await modelTipoNamed('table');
 	await seedMachineNameScratch(TLD, [
-		{ sectionId: 1, modelTipo: table, term: [item(1, 'lg-spa', 'zzra_lossless')] },
+		{ sectionId: 1, modelTipo: table, term: [item(1, 'lg-spa', 'zzrca_lossless')] },
 		{
 			sectionId: 2,
 			modelTipo: table,
-			term: [item(1, 'lg-eus', 'Berria'), item(2, 'lg-spa', 'zzra_strays')],
+			term: [item(1, 'lg-eus', 'Berria'), item(2, 'lg-spa', 'zzrca_strays')],
 		},
 	]);
 }, 60_000);

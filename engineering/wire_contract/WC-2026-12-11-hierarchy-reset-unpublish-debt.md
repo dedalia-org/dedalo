@@ -6,7 +6,7 @@
   manner of `WC-2026-10-21-hierarchy-import-partial-refused` (a new `ok: false` outcome on the same
   `{tld, ok, msg}` answer).
 - **Decision:** DEC-12 (the rule is gated: `test/unit/hierarchy_reset_unpublish_debt_native.test.ts`
-  (a)–(m), on the scratch `zzhr` tld through the real psql unit, with a private dd1758 seam table).
+  (a)–(m), on the scratch `zzrud` tld through the real psql unit, with a private dd1758 seam table).
 - **Shape before (TS):** `installHierarchies` with `replace: true` (the `add_hierarchy` maintenance
   widget's reset, `reset_hierarchies`) deleted every `<tld>N` record through psql and answered, per tld,
   `{tld, ok: true, msg: 'copied — … re-publish it if it is diffused …'}`. A published term the reset

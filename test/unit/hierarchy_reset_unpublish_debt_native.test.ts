@@ -8,8 +8,8 @@
  * printed ("re-publish") only upserts, so it withdrew nothing.
  *
  * THE LAW, measured through the REAL reset (importHierarchyRows, replace) on the
- * lane SUITE database, a scratch thesaurus `zzhr` whose terms section `zzhr1` an sql
- * element of the configured diffusion domain publishes (zzhr3 has no target), and
+ * lane SUITE database, a scratch thesaurus `zzrud` whose terms section `zzrud1` an sql
+ * element of the configured diffusion domain publishes (zzrud3 has no target), and
  * a private dd1758 seam table:
  *  (a) DEBT: with the publication executor down, the reset leaves an OWED
  *      unpublish_pending row for EXACTLY the removed records it did not re-create
@@ -44,7 +44,7 @@
  *  (m) THE WIRE: the add_hierarchy batch door answers exactly {tld, ok, msg},
  *      the owed-unpublish clause between the activation line and the follow-up.
  *
- * SURFACES. assertTestDatabase first; the `zzhr` situation (dd_ontology), its
+ * SURFACES. assertTestDatabase first; the `zzrud` situation (dd_ontology), its
  * matrix_hierarchy / counter / Time Machine / generation rows and the private
  * ledger table, swept before and after; the data file in a mkdtemp dir.
  */
@@ -102,14 +102,14 @@ import * as diffusionMap from '../../src/core/diffusion_bridge/diffusion_map.ts'
 import { getSectionDiffusionTargets } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import { PENDING_RETRY_LOCK_KEY } from '../../src/diffusion/jobs/pending_retry.ts';
 
-const TLD = 'zzhr';
+const TLD = 'zzrud';
 const PUBLISHED = `${TLD}1`;
 const UNPUBLISHED = `${TLD}3`;
 const ACTOR = 77;
 const conn = connFromConfig();
 let importDir = '';
 
-/** zzhr0 = a domain named after the configured one; zzhr2 → database, zzhr4 → table publishing zzhr1. */
+/** zzrud0 = a domain named after the configured one; zzrud2 → database, zzrud4 → table publishing zzrud1. */
 function buildSituation() {
 	return situation({
 		name: 'hierarchy reset unpublish debt',
@@ -125,22 +125,22 @@ function buildSituation() {
 				tipo: PUBLISHED,
 				parent: 'test1',
 				model: 'section',
-				term: { 'lg-spa': 'zzhr published terms' },
+				term: { 'lg-spa': 'zzrud published terms' },
 				relations: [{ tipo: 'dd425' }], // → matrix_hierarchy, as a thesaurus terms section
 			},
 			{
 				tipo: `${TLD}5`,
 				parent: `${TLD}0`,
 				model: 'diffusion_element',
-				term: { 'lg-spa': 'zzhr sql element' },
+				term: { 'lg-spa': 'zzrud sql element' },
 				properties: { diffusion: { type: 'sql' } },
 			},
-			{ tipo: `${TLD}2`, parent: `${TLD}5`, model: 'database', term: { 'lg-spa': 'zzhr_db' } },
+			{ tipo: `${TLD}2`, parent: `${TLD}5`, model: 'database', term: { 'lg-spa': 'zzrud_db' } },
 			{
 				tipo: `${TLD}4`,
 				parent: `${TLD}5`,
 				model: 'table',
-				term: { 'lg-spa': 'zzhr_terms' },
+				term: { 'lg-spa': 'zzrud_terms' },
 				relations: [{ tipo: PUBLISHED }],
 			},
 		],
@@ -158,7 +158,7 @@ function copyRow(sectionTipo: string, sectionId: number): string {
 	}).join('\t');
 }
 
-/** The shipped terms file: zzhr1/1 and zzhr1/2 (re-created by the reset). */
+/** The shipped terms file: zzrud1/1 and zzrud1/2 (re-created by the reset). */
 function writeTermsFile(): { file: string; sha256: string; path: string; rows: number } {
 	const bytes = gzipSync(
 		Buffer.from(`${[copyRow(PUBLISHED, 1), copyRow(PUBLISHED, 2)].join('\n')}\n`),
@@ -168,7 +168,7 @@ function writeTermsFile(): { file: string; sha256: string; path: string; rows: n
 	return { file: `${PUBLISHED}.copy.gz`, sha256: sha256Hex(bytes), path, rows: 2 };
 }
 
-/** The live terms before the reset: shipped 1, 2 + operator additions 7, 8; zzhr3/5 in an unpublished section. */
+/** The live terms before the reset: shipped 1, 2 + operator additions 7, 8; zzrud3/5 in an unpublished section. */
 async function seedLiveTerms(): Promise<void> {
 	await sql.unsafe(
 		`INSERT INTO matrix_hierarchy (section_id, section_tipo, data) VALUES
@@ -222,7 +222,7 @@ async function liveIds(sectionTipo: string): Promise<number[]> {
 	return rows.map((row) => Number(row.section_id));
 }
 
-/** Every section tipo the situation can hold (zzhr0…zzhr9): an index lookup, never a regex scan. */
+/** Every section tipo the situation can hold (zzrud0…zzrud9): an index lookup, never a regex scan. */
 const SCRATCH_SECTIONS = Array.from({ length: 10 }, (_, n) => `${TLD}${n}`);
 
 async function sweepRows(): Promise<void> {
@@ -339,7 +339,7 @@ describe.if(DB_READY)('a thesaurus reset owes the unpublish of what it removes (
 		const s = buildSituation();
 		await dropSituation(s);
 		await ensureSituation(s);
-		// The situation IS what the gate says: zzhr1 published by one sql target, zzhr3 by none.
+		// The situation IS what the gate says: zzrud1 published by one sql target, zzrud3 by none.
 		expect((await getSectionDiffusionTargets(PUBLISHED)).length).toBe(1);
 		expect(await getSectionDiffusionTargets(UNPUBLISHED)).toEqual([]);
 		importDir = mkdtempSync(join(tmpdir(), 'dedalo-hierarchy-reset-debt-'));

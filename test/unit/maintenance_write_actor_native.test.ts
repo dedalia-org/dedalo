@@ -66,8 +66,8 @@ async function refusal(run: () => Promise<unknown>): Promise<DedaloError> {
 
 describe('A. export_hierarchy.sync_hierarchy_active_status is authored by the pressing admin', () => {
 	const rows = [
-		{ section_id: 7001, active_ts: '0', target: 'zz1' }, // out of sync → deactivated
-		{ section_id: 7002, active_ts: '1', target: 'zz2' }, // in sync → untouched
+		{ section_id: 7001, active_ts: '0', target: 'tst1' }, // out of sync → deactivated
+		{ section_id: 7002, active_ts: '1', target: 'tst2' }, // in sync → untouched
 	] as unknown as ActiveHierarchyRow[];
 	function spy() {
 		const saves: { sectionId: number; userId: number }[] = [];
