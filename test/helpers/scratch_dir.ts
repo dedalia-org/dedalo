@@ -26,7 +26,17 @@
  * the engine's config, and the scripts, can import it.
  */
 
-import { mkdtempSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import {
+	existsSync,
+	lstatSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -114,4 +124,101 @@ export function removeScratchDir(dir: string | undefined): void {
 		);
 	}
 	rmSync(target, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
+// RUN SCRATCH — a dir that lives for ONE test process, and the sweep of the ones a
+// KILLED run left behind.
+//
+// A run removes its own scratch at its end (./run_end.ts). A run that is KILLED (a
+// timed-out child, a stopped shard, ^C) cannot: its dirs stayed in the temp dir for
+// good — 3 797 `dedalo_ts_test_sessions-*` plus ~370 `zzserve_*` on one desk
+// (2026-12-13). So each such dir now CARRIES ITS OWNER: a marker file naming the pid
+// that made it; and the next run of the same kind removes every dir of that prefix
+// whose marker names a pid that is GONE. Nothing else is touched: a dir without the
+// marker (another tool's, or one older than the marker), a symlink, or a dir of
+// another user's is not provably ours; a marker naming a live pid is a run in
+// progress (pids are reused: an orphan whose number now belongs to a live process
+// waits until that one exits); this process's own dirs are never candidates.
+// ---------------------------------------------------------------------------
+
+/** The file that makes a run-scratch dir provably the suite's: `{ "pid": <owner> }`. */
+export const RUN_SCRATCH_MARKER = '.dedalo_test_run_scratch';
+
+/** True when `pid` names a live process (EPERM = alive, just not ours to signal). */
+function pidIsAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as { code?: string }).code === 'EPERM';
+	}
+}
+
+/** True for a real directory (not a symlink) owned by this process's user. */
+function isOwnDirectory(path: string): boolean {
+	try {
+		const stat = lstatSync(path);
+		return stat.isDirectory() && (process.getuid === undefined || stat.uid === process.getuid());
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * A FRESH run-scratch dir `<parent>/<prefix>XXXXXX` (mkdtemp: atomic, 0700, random),
+ * marked with THIS process as its owner. The caller removes it at the run's end;
+ * {@link sweepDeadRunScratch} removes it if this process dies first.
+ */
+export function runScratchDir(prefix: string, parent: string = tmpdir()): string {
+	const dir = mkdtempSync(join(parent, prefix));
+	writeFileSync(join(dir, RUN_SCRATCH_MARKER), JSON.stringify({ pid: process.pid }));
+	return dir;
+}
+
+/** The owner pid a dir's marker names, or null (no marker, unreadable, not a pid). */
+export function runScratchOwner(dir: string): number | null {
+	const marker = join(dir, RUN_SCRATCH_MARKER);
+	if (!existsSync(marker)) return null;
+	try {
+		const pid = (JSON.parse(readFileSync(marker, 'utf8')) as { pid?: unknown }).pid;
+		return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Remove every `<parent>/<prefix>*` dir whose marker names a pid that is no longer
+ * alive (see the section header). Returns what it removed. Never throws: a dir that
+ * vanishes or resists removal mid-sweep is someone else's race, not this run's error.
+ */
+export function sweepDeadRunScratch(
+	prefix: string,
+	parent: string = tmpdir(),
+	alive: (pid: number) => boolean = pidIsAlive,
+): string[] {
+	const removed: string[] = [];
+	let names: string[];
+	try {
+		names = readdirSync(parent);
+	} catch {
+		return removed;
+	}
+	for (const name of names) {
+		if (!name.startsWith(prefix)) continue;
+		const dir = join(parent, name);
+		// only a real directory of this user's (a planted symlink or another user's dir
+		// in a shared /tmp is never followed, whatever marker it shows)
+		if (!isOwnDirectory(dir)) continue;
+		const owner = runScratchOwner(dir);
+		if (owner === null || owner === process.pid || alive(owner)) continue;
+		try {
+			rmSync(dir, { recursive: true, force: true });
+			removed.push(dir);
+		} catch {
+			// raced or unremovable: the next sweep tries again
+		}
+	}
+	return removed;
 }

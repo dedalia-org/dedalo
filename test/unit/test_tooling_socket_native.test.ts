@@ -34,6 +34,7 @@ import {
 	readFileSync,
 	rmdirSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,6 +52,12 @@ import {
 import { unconfiguredMediaProtectionNotice } from '../../src/core/media/unconfigured_notice.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { writerRootFiles } from '../helpers/marker_law_census.ts';
+import {
+	RUN_SCRATCH_MARKER,
+	runScratchDir,
+	runScratchOwner,
+	sweepDeadRunScratch,
+} from '../helpers/scratch_dir.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
 import { ensureSuiteRagDatabase, ragConnectionOptions } from '../helpers/test_rag_database.ts';
@@ -393,6 +400,58 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		return inherited;
 	}
 
+	/** A pid that WAS a process and is not one now (a child that already exited). */
+	function deadPid(): number {
+		const pid = Bun.spawnSync(['true']).pid;
+		expect(() => process.kill(pid, 0)).toThrow();
+		return pid;
+	}
+
+	// The sweep itself, on a planted parent: ONLY a dir of the prefix whose marker names a
+	// pid that is gone goes; unmarked, live-owned, own-pid, garbage-marked, other-prefix stay.
+	test('sweepDeadRunScratch removes only marked dirs of the prefix whose owner is gone', () => {
+		const parent = mkdtempSync(join(scratch, 'sweep_'));
+		const dead = deadPid();
+		const plant = (name: string, marker: string | null): string => {
+			const dir = join(parent, name);
+			mkdirSync(dir);
+			writeFileSync(join(dir, 'state'), 'x');
+			if (marker !== null) writeFileSync(join(dir, RUN_SCRATCH_MARKER), marker);
+			return dir;
+		};
+		const goes = [
+			plant('zzpfx_dead1', JSON.stringify({ pid: dead })),
+			plant('zzpfx_dead2', JSON.stringify({ pid: dead })),
+		];
+		const stays = [
+			plant('zzpfx_unmarked', null),
+			plant('zzpfx_live', JSON.stringify({ pid: process.ppid })),
+			plant('zzpfx_own', JSON.stringify({ pid: process.pid })),
+			plant('zzpfx_garbage', '{not json'),
+			plant('zzpfx_nopid', JSON.stringify({ pid: 'x' })),
+			plant('zzother_dead', JSON.stringify({ pid: dead })),
+		];
+		// a symlink of the prefix to a dead-marked dir is never followed (the target stays)
+		const outside = mkdtempSync(join(scratch, 'outside_'));
+		writeFileSync(join(outside, RUN_SCRATCH_MARKER), JSON.stringify({ pid: dead }));
+		symlinkSync(outside, join(parent, 'zzpfx_link'));
+		stays.push(join(parent, 'zzpfx_link'), outside);
+		// a dir made by runScratchDir carries THIS process as its owner (and so stays)
+		const made = runScratchDir('zzpfx_', parent);
+		expect(runScratchOwner(made)).toBe(process.pid);
+		stays.push(made);
+		expect(sweepDeadRunScratch('zzpfx_', parent).sort()).toEqual(goes.sort());
+		expect(goes.filter((dir) => existsSync(dir))).toEqual([]);
+		expect(stays.filter((dir) => existsSync(dir))).toEqual(stays);
+		// the liveness probe is what decides: told every pid is alive, nothing goes
+		const again = plant('zzpfx_dead3', JSON.stringify({ pid: dead }));
+		expect(sweepDeadRunScratch('zzpfx_', parent, () => true)).toEqual([]);
+		expect(existsSync(again)).toBe(true);
+		// a parent that does not exist is no error
+		expect(sweepDeadRunScratch('zzpfx_', join(parent, 'absent'))).toEqual([]);
+		rmSync(parent, { recursive: true, force: true });
+	});
+
 	test('the session dir, a dev-serve dir and the suite run lock are gone after the run', () => {
 		const own = mkdtempSync(join(scratch, 'run_'));
 		const tmp = join(own, 'tmp');
@@ -420,6 +479,23 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 				'});',
 			].join('\n'),
 		);
+		// A KILLED earlier run's dirs (marked, owner pid gone) must be swept by this run;
+		// a LIVE run's, an unmarked one and another prefix's must survive it.
+		const dead = deadPid();
+		const plant = (name: string, owner: number | null): string => {
+			const dir = join(tmp, name);
+			mkdirSync(dir);
+			writeFileSync(join(dir, 'state'), 'x');
+			if (owner !== null)
+				writeFileSync(join(dir, RUN_SCRATCH_MARKER), JSON.stringify({ pid: owner }));
+			return dir;
+		};
+		const killed = [plant('dedalo_ts_test_sessions-zzdead1', dead), plant('zzserve_zzdead2', dead)];
+		const kept = [
+			plant('dedalo_ts_test_sessions-zzlive1', process.pid),
+			plant('zzserve_zzunmarked', null),
+			plant('zzother_zzdead3', dead),
+		];
 		const run = Bun.spawnSync([process.execPath, 'test', './leftovers.test.ts'], {
 			cwd: own,
 			env: {
@@ -453,6 +529,10 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		expect(
 			[report.session, report.serve, report.lock].filter((p) => existsSync(String(p))),
 		).toEqual([]);
+		// The killed runs' dirs are gone, the others untouched (then removed here).
+		expect(killed.filter((dir) => existsSync(dir))).toEqual([]);
+		expect(kept.filter((dir) => existsSync(join(dir, 'state')))).toEqual(kept);
+		for (const dir of kept) rmSync(dir, { recursive: true, force: true });
 		// The child's TMPDIR holds nothing else either: rmdir removes only an EMPTY directory
 		// (ENOTEMPTY names a leftover the three probes above do not know about).
 		expect(() => rmdirSync(tmp)).not.toThrow();

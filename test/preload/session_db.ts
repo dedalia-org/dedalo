@@ -9,10 +9,13 @@
  * DEDALO_SESSION_DB_PATH (CI, package scripts) wins.
  */
 import { afterAll } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atRunEnd, drainRunEnd } from '../helpers/run_end.ts';
+import { runScratchDir, sweepDeadRunScratch } from '../helpers/scratch_dir.ts';
+
+/** The run scratch dir's prefix (marked with its owner pid: test/helpers/scratch_dir.ts). */
+const SESSION_SCRATCH_PREFIX = 'dedalo_ts_test_sessions-';
 
 /** One per-run scratch dir shared by the file-path seams below (lazy — only
  * created when at least one override is not externally provided). REMOVED when
@@ -21,12 +24,16 @@ import { atRunEnd, drainRunEnd } from '../helpers/run_end.ts';
  * `process.once('exit')`: `bun test` never emits `exit`, so that hook never ran
  * in a test run and the dirs piled up by the thousand (RCY-377). The session
  * store and the state file are this run's own, so nothing outlives the run that
- * made them. Gate: test/unit/test_tooling_socket_native.test.ts §F (a real child
- * `bun test`). */
+ * made them. A run KILLED before its end cannot remove its dir: the dir carries
+ * its owner pid (scratch_dir.ts runScratchDir) and the next run removes every one
+ * whose owner is gone. Gate: test/unit/test_tooling_socket_native.test.ts §F (a
+ * real child `bun test`). */
 let scratchDirValue: string | undefined;
 function scratchDir(): string {
 	if (scratchDirValue === undefined) {
-		const dir = mkdtempSync(join(tmpdir(), 'dedalo_ts_test_sessions-'));
+		// the dirs of runs that were KILLED before their run end (marked, owner pid gone)
+		sweepDeadRunScratch(SESSION_SCRATCH_PREFIX);
+		const dir = runScratchDir(SESSION_SCRATCH_PREFIX);
 		scratchDirValue = dir;
 		atRunEnd('session scratch dir', () => rmSync(dir, { recursive: true, force: true }));
 	}

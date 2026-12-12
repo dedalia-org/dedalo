@@ -33,21 +33,32 @@
  * RUN ends (./run_end.ts). Writes only the declared markers (the media helpers' doors).
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { markExportArtifactsRoot, markMediaRoot } from './media_scratch_root.ts';
 import { atRunEnd } from './run_end.ts';
+import { runScratchDir, sweepDeadRunScratch } from './scratch_dir.ts';
 import { markProcessesDir } from './test_media_root.ts';
+
+/** The scratch dirs' prefix — short: macOS caps a unix socket path at 104 bytes. */
+const DEV_SERVE_PREFIX = 'zzserve_';
+/** Whether this process already removed the dirs of KILLED runs (once per process). */
+let swept = false;
 
 /**
  * A scratch dir of this process's, removed when the RUN ends — through the run-end
  * door (./run_end.ts), never `process.once('exit')`, which `bun test` never emits
- * (RCY-377: one `zzserve_*` was left per test process). Short: macOS caps a unix
- * socket path at 104 bytes.
+ * (RCY-377: one `zzserve_*` was left per test process). Marked with its owner pid
+ * (scratch_dir.ts runScratchDir): a KILLED run's dir is removed by the next
+ * process's first call.
  */
 function scratchDir(): string {
-	const dir = mkdtempSync(join(tmpdir(), 'zzserve_'));
+	// a KILLED run's dirs (marked, owner pid gone) — once per process
+	if (!swept) {
+		swept = true;
+		sweepDeadRunScratch(DEV_SERVE_PREFIX);
+	}
+	const dir = runScratchDir(DEV_SERVE_PREFIX);
 	atRunEnd('dev-serve scratch dir', () => rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
