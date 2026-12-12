@@ -355,12 +355,8 @@ export const render_children = async function(options) {
 	// Pagination
 		// const pagination = self.children_data.pagination || {}
 		const pagination = children_data?.pagination || {}
-		// Is paginated resolution
-		const is_paginated = Boolean(
-			(pagination.total && pagination.limit) &&
-			(pagination.total > pagination.limit) &&
-			((pagination.offset + pagination.limit) < pagination.total)
-		);
+		// Is paginated resolution (a search-cut level included: see has_more_children)
+		const is_paginated = has_more_children(pagination)
 
 	// children_number
 	// It is used as base to set the correct order when pagination is present:
@@ -624,6 +620,53 @@ export const render_child = async function(self, child_data, virtual_order) {
 
 
 /**
+* HAS_MORE_CHILDREN
+* Whether a children level holds fewer children than its parent has, i.e.
+* offers "Show more".
+*  - a children-door page ({total, limit, offset}): more when offset + limit
+*    is short of total (limit 0 is not a page: an unpaged read held them all);
+*  - a SEARCH-CUT level (`cut: true`, open_search_branches, RCY-224): the
+*    answer covers the leading `limit` positions — possibly NONE (the node
+*    budget refused every sibling but the hit's own path node), and still the
+*    rest is the parent's to show. Its limit is the COVERED count, never a
+*    page size.
+* @param {Object|null} pagination
+* @returns {boolean}
+*/
+export const has_more_children = function(pagination) {
+	const total		= Number(pagination?.total) || 0
+	const limit		= Number(pagination?.limit) || 0
+	const offset	= Number(pagination?.offset) || 0
+	if (pagination?.cut===true) {
+		return total > offset + limit
+	}
+	return limit > 0 && total > limit && (offset + limit) < total
+}//end has_more_children
+
+
+
+/**
+* NEXT_CHILDREN_PAGE
+* The pagination "Show more" asks for: the next page from offset + limit.
+* A SEARCH-CUT level asks NO page size — its limit counts the positions the
+* search answer covered (1, 7, 0 …), not a page: the children door then
+* serves its own default page (300, ts_api clampChildrenPagination) from the
+* first position not covered, and the door's answer is a normal page again.
+* Built by value: the received object is the cached children_data.pagination.
+* @param {Object} pagination
+* @returns {Object}
+*/
+export const next_children_page = function(pagination) {
+	const offset = (Number(pagination?.offset) || 0) + (Number(pagination?.limit) || 0)
+	if (pagination?.cut===true) {
+		return { total : pagination.total, offset }
+	}
+	return { ...pagination, offset }
+}//end next_children_page
+
+
+
+/**
 * RENDER_TS_PAGINATION
 * Appends a "Show more" button to the children_container when the server has
 * more children than the current page covers.
@@ -684,10 +727,7 @@ const render_ts_pagination = function(options) {
 
 			// next_pagination. Built by value: never mutate the received
 			// pagination object (it is the cached children_data.pagination)
-			const next_pagination = {
-				...pagination,
-				offset : pagination.offset + pagination.limit
-			}
+			const next_pagination = next_children_page(pagination)
 
 			// children_data - render_children_data from API
 			self.get_children_data({

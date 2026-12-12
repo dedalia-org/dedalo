@@ -2715,11 +2715,16 @@ const open_search_branches = async function(node_info, to_open, level_pagination
 		// The list is NOT always complete (a cut level, a polyhierarchy ancestor
 		// path); the server refuses any list that is not the parent's exact
 		// children (WC-2026-11-07-save-order-complete-list).
+		// The page is marked `cut`: its limit counts the leading positions the
+		// answer COVERED (fewer than a page when the node budget stopped the walk,
+		// even 0), so "Show more" asks the door's own page from there instead of
+		// paging by that count — and still shows for a level that covered none
+		// (view_default_edit_ts_object has_more_children / next_children_page).
 		const level_page = level_pagination?.[ts_id]
 		instance.children_data = {
 			ar_children_data	: [...info.children],
 			pagination			: (level_page && typeof level_page==='object')
-				? { ...level_page }
+				? { ...level_page, cut : true }
 				: null
 		}
 

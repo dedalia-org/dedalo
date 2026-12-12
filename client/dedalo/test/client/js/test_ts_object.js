@@ -646,16 +646,26 @@ describe('TS_OBJECT : ', function() {
 				row('952', root_ts_id, 2),
 				row('953', root_ts_id, 4)
 			]
-			// the next page (offset 2, limit 2): positions 3 and 4 — the hit again
+			// the next page (from offset 2, the door's own page size): positions 3
+			// and 4 — the hit again
 			responses.set(`get_children_data_${section_tipo}_950`, {
 				ok : true,
 				data : {
 					ar_children_data	: [row('954', root_ts_id, 3), row('953', root_ts_id, 4)],
-					pagination			: { total : 5, limit : 2, offset : 2 }
+					pagination			: { total : 5, limit : 300, offset : 2 }
 				}
 			})
 			const notifications = []
 			const token = event_manager.subscribe('notification', (n) => notifications.push(n))
+			// what Show more ASKS (the page it sends)
+			const asked_pages = []
+			const mocked_request = data_manager.request
+			data_manager.request = (options) => {
+				if (options?.body?.action==='get_children_data') {
+					asked_pages.push(options.body.options?.pagination ?? null)
+				}
+				return mocked_request(options)
+			}
 
 			const area_level = await ts_object.get_instance({
 				section_tipo	: 'dd100',
@@ -688,8 +698,8 @@ describe('TS_OBJECT : ', function() {
 
 				assert.deepEqual(
 					root.children_data.pagination,
-					{ total : 5, limit : 2, offset : 0 },
-					'the cut level carries its page'
+					{ total : 5, limit : 2, offset : 0, cut : true },
+					'the cut level carries its page, marked cut (its limit counts covered positions)'
 				)
 				assert.isTrue(
 					notifications.some(is_cut_notice),
@@ -716,10 +726,91 @@ describe('TS_OBJECT : ', function() {
 					['ts1_951', 'ts1_952', 'ts1_953', 'ts1_954'],
 					'the rest of the level is added, the hit only once'
 				)
-				assert.deepEqual(root.children_data.pagination, { total : 5, limit : 2, offset : 2 })
+				assert.deepEqual(
+					asked_pages,
+					[{ total : 5, offset : 2 }],
+					'Show more asks from the first position not covered, at the DOOR\'s page size — never pages by the covered count (RCY-224 review)'
+				)
+				assert.deepEqual(root.children_data.pagination, { total : 5, limit : 300, offset : 2 })
 			} finally {
+				data_manager.request = mocked_request
 				event_manager.unsubscribe(token)
 				responses.delete(`get_children_data_${section_tipo}_950`)
+				if (root) await root.destroy(true, true, true).catch(() => {})
+				await area_level.destroy(true, true, true).catch(() => {})
+			}
+		});
+
+		it('a level the node budget cut BEFORE its first sibling (covered 0) still offers Show more, from position 0', async function() {
+
+			// two bounded waits (5 s each) below: the leg must fail on its own
+			// assertion, never on mocha's 2 s default
+			this.timeout(15000)
+
+			// the level of 970: 4 children; the budget refused every sibling but
+			// the hit's own path node 973 (position 3): limit 0 covered
+			const level_root = `${section_tipo}_970`
+			// the SERVER's level_pagination limit: positions the answer covered (none
+			// here) — a received count, never a page size the client sends
+			const covered_none = 0
+			const data = [
+				row('970', 'root', 1),
+				row('973', level_root, 3)
+			]
+			responses.set(`get_children_data_${section_tipo}_970`, {
+				ok : true,
+				data : {
+					ar_children_data	: [row('971', level_root, 1), row('972', level_root, 2), row('973', level_root, 3), row('974', level_root, 4)],
+					pagination			: { total : 4, limit : 300, offset : 0 }
+				}
+			})
+			const asked_pages = []
+			const mocked_request = data_manager.request
+			data_manager.request = (options) => {
+				if (options?.body?.action==='get_children_data') {
+					asked_pages.push(options.body.options?.pagination ?? null)
+				}
+				return mocked_request(options)
+			}
+			const area_level = await ts_object.get_instance({
+				section_tipo	: 'dd100',
+				section_id		: 'rcy224z',
+				thesaurus_mode	: 'default',
+				caller			: { filter : {}, build_options : {}, id : 'area_thesaurus_dd100_dd100_list_lg-eng', id_base : 'dd100__dd100', model : 'area_thesaurus' },
+				is_root_node	: true,
+				area_model		: 'area_thesaurus',
+				is_ontology		: false
+			})
+			let root = null
+			try {
+				await area_level.parse_search_result(
+					data,
+					[{ section_tipo, section_id : '973' }],
+					{ level_pagination : { [level_root] : { total : 4, limit : covered_none, offset : 0 } }, truncated : true }
+				)
+				root = get_instance_by_id(key_instances_builder({ ...data[0], thesaurus_mode : 'default' }))
+				assert.ok(root, 'the parse built the root term')
+				const get_show_more = () => root.children_container.querySelector(':scope > .button.show_more')
+				const until = Date.now() + 5000
+				while (!get_show_more() && Date.now() < until) {
+					await new Promise(r => setTimeout(r, 50))
+				}
+				const button = get_show_more()
+				assert.ok(button, 'a level that covered NONE of its siblings offers Show more (the notice says to use it)')
+				button.dispatchEvent(new MouseEvent('mousedown', { bubbles : true }))
+				const until_more = Date.now() + 5000
+				while (!root.children_data.ar_children_data.some(c => c.ts_id===`${section_tipo}_974`) && Date.now() < until_more) {
+					await new Promise(r => setTimeout(r, 50))
+				}
+				assert.deepEqual(asked_pages, [{ total : 4, offset : 0 }], 'from position 0, the door\'s page')
+				assert.deepEqual(
+					root.children_data.ar_children_data.map(c => c.ts_id),
+					['ts1_973', 'ts1_971', 'ts1_972', 'ts1_974'],
+					'the rest of the level is added, the hit only once'
+				)
+			} finally {
+				data_manager.request = mocked_request
+				responses.delete(`get_children_data_${section_tipo}_970`)
 				if (root) await root.destroy(true, true, true).catch(() => {})
 				await area_level.destroy(true, true, true).catch(() => {})
 			}

@@ -192,8 +192,13 @@ export const render_id_column = function(self) {
 						// the refreshed list starts from the beginning, revealing the newly
 						// added child (audit P2-31 / CLI-30: this sent `limit: 0` — the
 						// whole branch — exactly when the node was known to be paginated).
-							const pagination = self.children_data?.pagination
-								? { limit: bound_sqo_limit(self.children_data.pagination.limit), offset: 0 }
+							// A SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts
+							// the positions the search covered — ask the door's own page instead.
+							const held_page = self.children_data?.pagination
+							const pagination = held_page
+								? (held_page.cut===true
+									? { offset: 0 }
+									: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
 								: null
 
 						// children_data - get_children_data from API

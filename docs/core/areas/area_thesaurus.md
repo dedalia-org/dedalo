@@ -270,10 +270,18 @@ tree data covering every branch that leads to one, and `truncated` is `true` whe
 a sibling level or the whole answer reached its cap. `level_pagination` describes
 every opened level the search CUT, keyed by the ancestor's `ts_id`:
 `{ total, limit, offset: 0 }`, where `limit` is the number of leading positions the
-answer covers (300, or fewer when the 5000-node budget ran out inside that level).
-A level shown whole has no entry. The client keeps that level's pager (Show more
-opens the rest through `get_children_data`) and shows a notice when `truncated`
-is set. This is an object **inside** the payload, not the HTTP
+answer covers (300, or fewer when the 5000-node budget ran out inside that level —
+possibly 0, when the budget was spent before the level's first sibling and only
+the hit's own path node is there). `limit` is a count of covered positions, not a
+page size. A level shown whole has no entry, and neither has a level under an
+ancestor the caller may not see (its child count is not theirs to know).
+
+The client keeps that level's pager, marked as cut: **Show more** asks
+`get_children_data` for the rest from position `limit` with no page size, so the
+children door serves its own page (300), and a level that covered nothing still
+offers it. A child the level already holds (the hit past the cut) is not added
+twice. When `truncated` is set the client shows a notice naming Show more.
+This is an object **inside** the payload, not the HTTP
 envelope: the area read (`src/core/area/read.ts`) places it on the area's data
 item as `ts_search`, and the response itself is envelope v2
 (`{ ok: true, request_id, data, … }`).

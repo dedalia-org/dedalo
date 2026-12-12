@@ -270,8 +270,13 @@ export const render_ts_line = function(self) {
 						// this sent `limit: 0` — "the whole branch" — exactly when the
 						// parent was known to be paginated); the bound is the server's
 						// client ceiling, never 0.
-						const pagination = parent_instance.children_data?.pagination
-							? { limit: bound_sqo_limit(parent_instance.children_data.pagination.limit), offset: 0 }
+						// A SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts
+						// the positions the search covered — ask the door's own page instead.
+						const held_page = parent_instance.children_data?.pagination
+						const pagination = held_page
+							? (held_page.cut===true
+								? { offset: 0 }
+								: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
 							: null
 
 						// children_data - render_children_data from API
