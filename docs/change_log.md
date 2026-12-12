@@ -126,7 +126,10 @@ Merged since the last release; these ship with the next one.
     When the answer to a "new record" click (a new section record, a duplicate, a new portal or
     list element, a new thesaurus child, a note, a preset or a print layout) was lost on the way back,
     a second click could create a second record. The second click now repeats the first request,
-    and the server answers with the record it already created. An edit whose save had an unknown
+    and the server answers with the record it already created — and says so: a notice tells you that
+    the record shown is the one your earlier attempt created (at what time), that nothing new was
+    created, and that repeating the action creates another. A portal or list field re-reads its
+    current state instead of showing the earlier answer. An edit whose save had an unknown
     outcome also now stays marked as unsaved until it is confirmed, even if the field is changed back.
 
     Wire contract: `WC-2026-12-06-client-unknown-outcome-replay`.
@@ -233,7 +236,8 @@ Merged since the last release; these ship with the next one.
 
     A thesaurus search shows at most 300 terms per level. A level cut there ended at the cut, and
     there was no way to see its other terms from the search result. A cut level now offers
-    "Show more", which adds the rest of the level, and a notice says the result is cut.
+    "Show more", which adds the rest of the level a full page at a time, and a notice says the
+    result is cut — also when the search was cut before the level's first term.
 
 - **The Time Machine preview shows the date of the version it shows.**
 
@@ -252,7 +256,9 @@ Merged since the last release; these ship with the next one.
 - **Automatic transcription no longer overwrites text you typed during the run, nor mixes languages.**
 
     Text you saved or typed in the transcription while an automatic transcription was running
-    was replaced by the result without asking. The tool now asks again before replacing it. An
+    was replaced by the result without asking. The tool now asks again before replacing it; if you
+    keep your text, the run's result is not thrown away: "Replace with the run's result" writes it
+    later, after asking once more. An
     interrupted transcription is resumed only in the language it was transcribing, and the readiness
     line names that language. Assigning speakers or rebuilding paragraphs while another language is
     still loading is refused instead of writing one language's text into the other. The values in
@@ -295,7 +301,7 @@ Merged since the last release; these ship with the next one.
 
 - **Publication by a project-scoped user no longer copies values from records they cannot read.**
 
-    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged.
+    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged. The same now holds for the image glyphs (svg) placed inside a published text and for the references of a v5-style text: a glyph or a referenced record outside the user's projects is published without its link.
 
     Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
 
@@ -668,6 +674,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A publication run that fails after withdrawing records no longer forgets those withdrawals.**
+
+    When a publication run withdrew records from the public site and then failed before it could
+    save its progress, the note that a withdrawal was still owed was lost with the failed step, while
+    the withdrawal itself had already happened on the site. A withdrawal the run could not complete
+    was then never retried, and a completed one did not show as *unpublished* in the record's
+    publication history. Both are now recorded even when the run fails.
+
+    Wire contract: `WC-2026-10-21-unpublish-markers-durable`.
+
 - **The media access panel no longer says protection is "off" when no mode is configured.**
 
     In Maintenance → media access control, the option to use the configuration file's value read *(off)* on an installation that sets no `DEDALO_MEDIA_ACCESS_MODE`, while the fail-closed default (`publication`) was in force. It now reads *unconfigured — fail-closed default: publication*, names the legacy key when that decided the mode, and shows the configured mode otherwise. See [media protection](./administration/configuration/media_protection.md).
@@ -908,6 +924,8 @@ Merged since the last release; these ship with the next one.
 
     Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
+    A media folder that is only PARTLY missing (one sub-folder on a volume that dropped) passed those checks. Now a copy round that would delete files of records that are still published here, but whose files are missing, is refused the same way when they are more than half of the files a publication host holds (and at least 100 of them). The share is the new setting `DEDALO_MEDIA_COPY_MAX_DELETE_SHARE` (default `0.5`; read at server start, `1` turns the rule off). Deleting the files of records you unpublished, however many, is never held back by it.
+
 - **Replacing a media file twice within a minute no longer loses the first backup, and restores pick the right deleted version.**
 
     A file moved to a `deleted/` folder is stamped to the minute. A second replacement of the same file within that minute used to overwrite the first backup, so the original was lost. The second move now takes the name `<stamp>-1` (then `-2`, and so on) and never replaces an existing backup. Deleted versions are now ordered by the time their name records. Before this, the seconds-precision names of earlier installs sorted above the minute-precision names of the same day, so a restore could bring back the wrong version.
@@ -1100,7 +1118,7 @@ Merged since the last release; these ship with the next one.
 
 - **RDF publication follows links only as deep as the configured resolution levels.**
 
-    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.
+    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report. Both limits are settings: `DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING` and `DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING`.
 
     Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
 
