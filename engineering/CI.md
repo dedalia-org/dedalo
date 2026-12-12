@@ -1171,17 +1171,16 @@ Externally provided values win over `test/preload/session_db.ts` defaults and ov
 | `DB_NAME` / `DEDALO_DATABASE_CONN` | the SUITE database (runner) | the application's records |
 | `DEDALO_TEST_MEDIA_ROOT` | `../private/test_media/<suite db>` (runner and preload) | the installation's media tree; the key also ARMS the `.dedalo_test_media` refusal |
 | `DEDALO_RECONCILE_SCHEDULER_ENABLED` | `false` (runner's server) | the installation's publication hosts and their private runtime file: the scheduled reconciles and the media-copy worker never run from a suite server |
-| `DEDALO_DIFFUSION_DB_SOCKET` / `_USER` / `_PASSWORD` / `_HOST` / `_PORT` | `bun test` ONLY: the lane's suite MariaDB socket, its suite user, blank host/port — set by `test/preload/suite_mariadb.ts`, which OVERRIDES any externally provided value (the exception to the precedence rule above). NOT yet the client suite's server (see below) | the installation's MariaDB publication databases |
+| `DEDALO_DIFFUSION_DB_SOCKET` / `_USER` / `_PASSWORD` / `_HOST` / `_PORT` | the lane's suite MariaDB socket, its suite user, blank host/port — set by `test/preload/suite_mariadb.ts` in every `bun test` (OVERRIDING any externally provided value — the exception to the precedence rule above), and by `scripts/client_test_server.ts` in every suite server it spawns (client, crawl, phone, `test:client:server`) and by `scripts/update_drill.ts` in its instances, each after starting the lane's server | the installation's MariaDB publication databases |
 
-`scripts/client_test_runner.ts` starts its own server with all of these EXCEPT the
-`DEDALO_DIFFUSION_DB_*` row, so `bun run test:client` on a desk gets the isolation CI
-gets for everything but MariaDB: its server still resolves `DEDALO_DIFFUSION_DB_*` from
-`../private/.env`, i.e. the installation's MariaDB, until `scripts/client_test_server.ts`
-composes `suiteMariadbEnvironment` and starts the lane's server first (arming alone is
-not enough: an absent socket falls back to TCP `localhost:3306`). Held as a tethered
-PENDING row, `CLIENT_SERVER_MARIADB_PENDING` in `suite_mariadb_target_native` leg (u): the
-leg composes the server's environment and goes red the day it is armed while the row still
-stands, so the row and this paragraph leave together. The `dedalo_ts_test_` table
+`scripts/client_test_runner.ts` starts its own server with all of these. The MariaDB row
+needs both halves: `suiteServerEnvironment` composes `suiteMariadbEnvironment` (owned —
+no `pinnedEnv` overrides it), and `startClientTestServer` starts the lane's server
+(`ensureSuiteServerMariadb`) before the spawn, REFUSING when it cannot — arming alone is
+not enough, an absent socket falls back to TCP `localhost:3306`. Held by
+`suite_mariadb_target_native` legs (u) (the composed environment) and (u2) (at the spawn,
+the armed socket is a live unix socket). Limit: a `--url` server's MariaDB is that
+server's own environment; the `/health` fingerprint names only the Postgres database. The `dedalo_ts_test_` table
 prefix is schema-enforced (rule 14 extracts the engine's own guard regex).
 
 ## Sibling paths and client libraries

@@ -311,6 +311,29 @@ test('a test diffusion database in an INSTALL domain never takes an install name
 	).toEqual([]);
 });
 
+// The same law for EVERY test-TLD database, test domains included (2026-12-12,
+// WC-2026-12-12-test-tld-database-names-tipo-derived). The hand-authored `test63`
+// carried an install's name ('web_cuny_dev'): rendering tool_diffusion in the client
+// suite probed that database by name — on whatever server the process reached, which
+// was the developer's installation until the suite server was armed at its own
+// MariaDB. A tipo-derived name can equal no installation's database, wherever a
+// process happens to be pointed.
+test('every test diffusion database carries a tipo-derived name, test domains included', () => {
+	const databases = NODES.filter((node) => node.model === 'database');
+	expect(databases.length).toBeGreaterThan(5); // anti-vacuity: 6 today (test63, test155 …)
+	const installNamed: string[] = [];
+	for (const node of databases) {
+		const names = [...Object.values(node.term ?? {}), node.machine_name ?? ''].filter(Boolean);
+		expect(names.length, `${node.tipo} has no name`).toBeGreaterThan(0);
+		for (const name of names)
+			if (!isClonedDatabaseName(node.tipo, name)) installNamed.push(`${node.tipo}: '${name}'`);
+	}
+	expect(
+		installNamed.sort(),
+		"a test diffusion database that is not named '<tipo>_…' — an install's database name in the generic TLD",
+	).toEqual([]);
+});
+
 describe('test TLD ontology — the inverse parser (hermetic)', () => {
 	test('every node maps into the components/columns the parser reads back', () => {
 		const wrong: string[] = [];

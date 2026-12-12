@@ -32,7 +32,10 @@
  * `/health` with the FINGERPRINT of the very marker row this process reads
  * (`test_database`, dev-mode-only, an opaque sha256 — never the database name).
  * A server on the application's database has no marker, answers no fingerprint,
- * and the run REFUSES before Chrome is launched.
+ * and the run REFUSES before Chrome is launched. Limit, stated: the fingerprint
+ * names the POSTGRES database only — which MariaDB a `--url` server reaches is
+ * that server's own environment (`bun run test:client:server` arms it; a
+ * hand-started `bun run dev` does not).
  *
  * The module is import-safe: nothing here touches `src/core/**` at import time
  * (that would freeze the connection at the application database before the
@@ -45,6 +48,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readEnv } from '../src/config/env.ts';
 import { PLAIN_HTTP_DEV_LISTENER_ENV } from '../src/config/tcp_listener.ts';
+import { suiteMariadbEnvironment, suiteSocketPresent } from '../test/helpers/suite_mariadb_env.ts';
 import { applicationDatabaseName, testDatabaseName } from '../test/helpers/test_database.ts';
 import { ensureTestMediaRoot } from '../test/helpers/test_media_root.ts';
 import { suiteRagDatabaseName } from '../test/helpers/test_rag_database.ts';
@@ -161,6 +165,15 @@ export function repointProcessToSuiteDatabase(suiteDb: string, sessionDbPath?: s
 	// each lane (DEDALO_TEST_DATABASE) gets its own; the key also arms the
 	// `dedalo_test_rag_marker` refusal. Same derivation as test/preload/rag_db.ts.
 	process.env.DEDALO_TEST_RAG_DB_NAME = suiteRagDatabaseName(suiteDb);
+	// AND THE DIFFUSION MARIADB — the fourth surface (PUB-05). Unset, the spawned
+	// server resolved DEDALO_DIFFUSION_DB_* from ../private/.env: rendering
+	// tool_diffusion probed the test TLD's target database on the INSTALLATION's
+	// server with the developer's credentials (measured 2026-12-12). The lane's
+	// suite socket, the suite user, host and port BLANK (no TCP fallback named in
+	// the private file) — the same composition test/preload/suite_mariadb.ts arms
+	// every `bun test` with. Arming alone is not enough (an absent socket falls back
+	// to TCP localhost:3306): startClientTestServer starts the lane server first.
+	Object.assign(process.env, suiteMariadbEnvironment(suiteDb));
 	// Only when the run owns its server. Against an EXTERNAL --url server the
 	// runner must mint into the store that server reads — its default one.
 	if (sessionDbPath !== undefined) process.env.DEDALO_SESSION_DB_PATH = sessionDbPath;
@@ -200,6 +213,9 @@ export function suiteServerEnvironment(options: {
 		DEDALO_TEST_MEDIA_ROOT: process.env.DEDALO_TEST_MEDIA_ROOT as string,
 		// The run's OWN vector database (see repointProcessToSuiteDatabase).
 		DEDALO_TEST_RAG_DB_NAME: process.env.DEDALO_TEST_RAG_DB_NAME as string,
+		// The lane's OWN MariaDB (see repointProcessToSuiteDatabase) — owned, so no
+		// pinnedEnv can aim the server at another one.
+		...suiteMariadbEnvironment(options.suiteDb),
 		SERVER_TCP_PORT: String(options.port),
 		// PLAIN HTTP, whatever ../private/.env says: the runner's origin is
 		// `http://localhost:<port>` and a developer-route install keeps a TLS pair
@@ -267,6 +283,42 @@ export function suiteServerPaths(pid: number = process.pid): {
 		sessionDbPath: join(dir, `sessions_${pid}.sqlite`),
 		stateFilePath: join(dir, `ts_state_${pid}.json`),
 	};
+}
+
+/**
+ * THE LANE'S MARIADB SERVER, UP — or a refusal. Arming the environment
+ * (suiteMariadbEnvironment) names the lane's socket; Bun's `mariadb` adapter handed
+ * a socket that does not exist connects to TCP `localhost:3306` instead — on a
+ * developer machine, the installation's server. So a suite server is spawned only
+ * once the lane's server answers on that socket (install once, start, provision,
+ * self-check — test/helpers/suite_mariadb.ts, the same door every MariaDB gate
+ * acquires through). Machine without `mariadbd` / `mariadb-install-db` / `mariadb`:
+ * RED, never a server left to fall back (AGENTS.md "Suite MariaDB (PUB-05)").
+ *
+ * The heavy helper is imported HERE, lazily: it reaches src/config and the pool
+ * module, and this module must stay import-safe (see the header).
+ *
+ * @returns the lane's socket path (a unix socket on return).
+ */
+export async function ensureSuiteServerMariadb(suiteDb: string): Promise<string> {
+	let socket: string;
+	try {
+		const { ensureSuiteMariadb } = await import('../test/helpers/suite_mariadb.ts');
+		({ socket } = await ensureSuiteMariadb({ suiteDb }));
+	} catch (error) {
+		throw new Error(
+			`REFUSING to start a suite server on '${suiteDb}': its own MariaDB (the lane server under ../private/test_mariadb/${suiteDb}) could not be started — ${error instanceof Error ? error.message : String(error)}. A suite server never reaches another MariaDB; install mariadb (macOS: brew install mariadb) or read the lane's error.log.`,
+		);
+	}
+	if (
+		!suiteSocketPresent(suiteDb) ||
+		socket !== suiteMariadbEnvironment(suiteDb).DEDALO_DIFFUSION_DB_SOCKET
+	) {
+		throw new Error(
+			`REFUSING to start a suite server on '${suiteDb}': the lane's MariaDB socket '${socket}' is not a live unix socket after start — the server would fall back to TCP localhost:3306.`,
+		);
+	}
+	return socket;
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +459,11 @@ export async function startClientTestServer(options: {
 		stateFilePath,
 		...(options.pinnedEnv === undefined ? {} : { pinnedEnv: options.pinnedEnv }),
 	});
+	// The lane's MariaDB answers BEFORE the server exists (see ensureSuiteServerMariadb).
+	const mariadbSocket = await ensureSuiteServerMariadb(options.suiteDb);
+	log(
+		`Suite MariaDB for '${options.suiteDb}' answering on ${mariadbSocket} — the installation's MariaDB is never reached.`,
+	);
 	log(
 		`Starting the run's OWN server on '${options.suiteDb}' (port ${options.port}, socket ${socketPath}) — the application database is never served.`,
 	);

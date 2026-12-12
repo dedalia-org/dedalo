@@ -127,6 +127,7 @@ import {
 	suiteMariadbPaths,
 } from '../helpers/suite_mariadb_env.ts';
 import { testDatabaseName } from '../helpers/test_database.ts';
+import { testMediaRootPath, testProcessesDirPath } from '../helpers/test_media_root.ts';
 import { SQL_KEY_ONE, SQL_KEY_TWO } from '../helpers/zzd_diffusion_fixture.ts';
 import { ZZDIF_SITUATION } from '../helpers/zzdif_diffusion_domain.ts';
 
@@ -1474,22 +1475,17 @@ for (let i = 0; ; i++) {
 	}, 90_000);
 
 	/**
-	 * PENDING, TETHERED (review 2026-09-30, S3): the client suite's own server is NOT yet
-	 * armed at the lane's MariaDB. `scripts/client_test_server.ts` composes every other
-	 * surface of the lane but no `DEDALO_DIFFUSION_DB_*`, so the server it spawns resolves
-	 * them from `../private/.env` — the installation's MariaDB. Closing it takes BOTH halves:
-	 * compose `suiteMariadbEnvironment(suiteDb)` into the server's environment AND
-	 * `ensureSuiteMariadb()` before the spawn (arming alone falls back to TCP
-	 * localhost:3306 while the socket is absent). Leg (u) is red the day the environment
-	 * is armed while this row still stands: delete the row with the prose in
-	 * engineering/CI.md ("CI seam environment") in the same change.
+	 * THE CLIENT SUITE'S SERVER (`bun run test:client`, `test:client:server`, `test:crawl`,
+	 * `test:tools:phone` — every caller of scripts/client_test_server.ts). Until 2026-12-12
+	 * it composed every surface of the lane but no `DEDALO_DIFFUSION_DB_*`, so the server it
+	 * spawned resolved them from `../private/.env`: rendering tool_diffusion probed the test
+	 * TLD's target database on the INSTALLATION's MariaDB with the developer's credentials
+	 * (measured on lane dedalo_mib_v7_test_rc). Both halves are held: (u) the composed
+	 * environment names THIS lane's socket with host and port blank; (u2) at the instant
+	 * the server is SPAWNED that socket is a live unix socket — arming alone falls back to
+	 * TCP localhost:3306 while it is absent.
 	 */
-	const CLIENT_SERVER_MARIADB_PENDING: { reason: string } | null = {
-		reason:
-			'scripts/client_test_server.ts suiteServerEnvironment composes no DEDALO_DIFFUSION_DB_* and starts no lane server',
-	};
-
-	test('(u) the client suite’s server is armed at THIS lane’s MariaDB socket — or the tethered PENDING row says it is not, and reds the day it is', () => {
+	test('(u) the client suite’s server is armed at THIS lane’s MariaDB socket, host and port blank', () => {
 		// Composed in a child with no DEDALO_DIFFUSION_DB_* in its environment: a fresh
 		// `bun run test:client` shell, not this process (its preload armed it).
 		const env: Record<string, string> = { ...(process.env as Record<string, string>) };
@@ -1511,25 +1507,94 @@ console.log(JSON.stringify(Object.fromEntries(keys.map((k) => [k, out[k] ?? null
 		const served = JSON.parse(
 			child.stdout.toString().trim().split('\n').at(-1) as string,
 		) as Record<string, string | null>;
-		const armed =
-			served.DEDALO_DIFFUSION_DB_SOCKET === suiteMariadbPaths(LANE).socket &&
-			served.DEDALO_DIFFUSION_DB_HOST === '' &&
-			served.DEDALO_DIFFUSION_DB_PORT === '';
-		if (CLIENT_SERVER_MARIADB_PENDING === null)
-			expect(
-				served,
-				'the client server must be armed at this lane’s suite socket, host and port blank',
-			).toEqual({
-				DEDALO_DIFFUSION_DB_SOCKET: suiteMariadbPaths(LANE).socket,
-				DEDALO_DIFFUSION_DB_HOST: '',
-				DEDALO_DIFFUSION_DB_PORT: '',
-			});
-		else
-			expect(
-				armed,
-				`the client server IS armed now — delete CLIENT_SERVER_MARIADB_PENDING (${CLIENT_SERVER_MARIADB_PENDING.reason}) and its prose in engineering/CI.md`,
-			).toBe(false);
+		expect(
+			served,
+			'the client server must be armed at this lane’s suite socket, host and port blank',
+		).toEqual({
+			DEDALO_DIFFUSION_DB_SOCKET: suiteMariadbPaths(LANE).socket,
+			DEDALO_DIFFUSION_DB_HOST: '',
+			DEDALO_DIFFUSION_DB_PORT: '',
+		});
 	});
+
+	test('(u2) when startClientTestServer SPAWNS the server, the lane’s MariaDB is already answering on the socket it is armed at', async () => {
+		// A SCRATCH lane whose server is DOWN at the start, so the leg sees the runner
+		// start it (on this file's own lane the server is already up and an ensure that
+		// went missing would pass unseen). The child replaces Bun.spawn with a probe that
+		// records the server's environment and stats its socket AT THE SPAWN, then stops
+		// the run: no engine server boots, no browser starts.
+		const { suiteMariadbPaths: pathsOf, SUITE_MARIADB_USER } = helper();
+		const { sweepSuiteMariadb } = lanes();
+		const lane = `zz_clientsrv_probe_${process.pid}`;
+		const mediaRoot = testMediaRootPath(lane);
+		const serverModule = join(REPO_ROOT, 'scripts', 'client_test_server.ts');
+		const script = `import { statSync } from 'node:fs';
+const m = await import(${JSON.stringify(serverModule)});
+let seen = null;
+const realSpawn = Bun.spawn;
+Bun.spawn = (argv, options) => {
+	// The lane helper spawns its own mariadb processes: only the ENGINE server is probed.
+	if (!Array.isArray(argv) || !argv.includes('src/server.ts')) return realSpawn(argv, options);
+	const socket = options.env.DEDALO_DIFFUSION_DB_SOCKET;
+	let live = false;
+	try { live = statSync(socket).isSocket(); } catch {}
+	seen = { argv, live, socket, host: options.env.DEDALO_DIFFUSION_DB_HOST, port: options.env.DEDALO_DIFFUSION_DB_PORT, user: options.env.DEDALO_DIFFUSION_DB_USER };
+	throw new Error('PLANTED_SPAWN_STOP');
+};
+let error = null;
+try { await m.startClientTestServer({ suiteDb: ${JSON.stringify(lane)}, expectedFingerprint: 'x', port: 1 }); }
+catch (e) { if (!String(e?.message).includes('PLANTED_SPAWN_STOP')) error = String(e?.message ?? e); }
+console.log(JSON.stringify({ seen, error }));`;
+		try {
+			expect(existsSync(pathsOf(lane).socket), 'the scratch lane starts with no server').toBe(
+				false,
+			);
+			const child = Bun.spawn([process.execPath, '-e', script], {
+				cwd: REPO_ROOT,
+				env: { ...(process.env as Record<string, string>) },
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			const [out, err] = await Promise.all([
+				new Response(child.stdout).text(),
+				new Response(child.stderr).text(),
+			]);
+			expect(await child.exited, err).toBe(0);
+			const { seen, error } = JSON.parse(out.trim().split('\n').at(-1) as string) as {
+				seen: {
+					argv: string[];
+					live: boolean;
+					socket: string;
+					host: string;
+					port: string;
+					user: string;
+				} | null;
+				error: string | null;
+			};
+			expect(error, 'startClientTestServer refused before the spawn').toBeNull();
+			expect(seen, 'startClientTestServer never reached Bun.spawn').not.toBeNull();
+			expect(seen?.argv).toContain('src/server.ts');
+			expect(
+				seen?.live,
+				'the server was spawned while its MariaDB socket was ABSENT — the driver falls back to TCP localhost:3306 (the installation’s server)',
+			).toBe(true);
+			expect({
+				socket: seen?.socket,
+				host: seen?.host,
+				port: seen?.port,
+				user: seen?.user,
+			}).toEqual({
+				socket: pathsOf(lane).socket,
+				host: '',
+				port: '',
+				user: SUITE_MARIADB_USER,
+			});
+		} finally {
+			await sweepSuiteMariadb(lane);
+			rmSync(mediaRoot, { recursive: true, force: true });
+			rmSync(testProcessesDirPath(mediaRoot), { recursive: true, force: true });
+		}
+	}, 300_000);
 
 	test('(s) a stop RETURNS only once the process is gone: SIGKILL is waited for, and a process that survives it is a throw naming it', async () => {
 		// stopPid sent SIGKILL and returned at once; its callers then started a new

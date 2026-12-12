@@ -2023,7 +2023,7 @@
 			"tipo": "test63",
 			"parent": "test5",
 			"term": {
-				"lg-spa": "web_cuny_dev"
+				"lg-spa": "test63_web"
 			},
 			"model": "database",
 			"order_number": 1,
@@ -4423,7 +4423,7 @@
 			"tipo": "test155",
 			"parent": "test143",
 			"term": {
-				"lg-spa": "web_dedalo_education"
+				"lg-spa": "test155_web"
 			},
 			"model": "database",
 			"order_number": 1,

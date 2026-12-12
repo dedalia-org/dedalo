@@ -73,7 +73,9 @@ The live-oracle era is over. The baselines of record are FROZEN:
 - `bun run test:db:setup` — build the SUITE database THROUGH THE INSTALLER'S DOORS (`installDbFromSeed` = the core-only seed + search stores + `lg`; then the default `oh` via `stageOntologies`/`installOntologies` from the vendored file), stamp `dedalo_test_marker`, then add the suite's own fixtures (the `test` TLD, the test3 playground, hierarchies, tools) — AND sweep/rebuild the SUITE MEDIA ROOT (`../private/test_media/<suite db>`, marked `.dedalo_test_media`). `bun test` creates the media root itself if it is missing, so this command is about a clean, rebuildable fixture — not a prerequisite for the media guard being armed. 
 - **Suite MariaDB (PUB-05)** — the diffusion gates run against the suite's OWN MariaDB per lane
   (`../private/test_mariadb/<suite db>`, marked `.dedalo_test_mariadb`, `--skip-networking` unix
-  socket), armed in every `bun test` by `test/preload/suite_mariadb.ts`; never an installation's.
+  socket), armed in every `bun test` by `test/preload/suite_mariadb.ts` and in every suite server
+  (`test:client`, `test:client:server`, `test:crawl`, `test:tools:phone`, `test:update`) by
+  `scripts/client_test_server.ts`, which starts the lane server before the spawn or refuses; never an installation's.
   Needs `mariadbd`, `mariadb-install-db` and `mariadb` locally (macOS: `brew install mariadb`):
   without them the MariaDB gates go RED, not skip. The server is detached and outlives `bun test`:
   `bun run scripts/ci/suite_mariadb.ts stop` ends it; `… sweep` also deletes the lane root (marked

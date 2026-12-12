@@ -137,8 +137,10 @@ import {
 	formatVersion,
 } from '../src/core/update/version.ts';
 import { scratchDir } from '../test/helpers/scratch_dir.ts';
+import { suiteMariadbEnvironment } from '../test/helpers/suite_mariadb_env.ts';
 import {
 	assertServedDatabase,
+	ensureSuiteServerMariadb,
 	findFreePort,
 	localSuiteFingerprint,
 	probeServedDatabase,
@@ -575,6 +577,10 @@ function instanceEnvironment(options: {
 		// the configuration there, scripts/ci/hosted_env.sh). Catalog keys only:
 		// see scripts/lib/operator_config.ts for what never crosses.
 		...operatorConfig(),
+		// The lane's OWN MariaDB, never the operator's (PUB-05): the operator config
+		// above carries ../private/.env's DEDALO_DIFFUSION_DB_* — the installation's
+		// server. main() starts the lane server before any instance boots.
+		...suiteMariadbEnvironment(options.suiteDb),
 		DB_NAME: options.suiteDb,
 		DEDALO_DATABASE_CONN: options.suiteDb,
 		// Without these the server cannot exec its own toolchain (git for the
@@ -1462,6 +1468,10 @@ async function main(): Promise<void> {
 		'../test/helpers/test_media_root.ts'
 	);
 	const testMediaRoot = ensureTestMediaRoot(suiteDb);
+	// The lane's MariaDB, up before any instance boots: every instance is armed at
+	// its socket (instanceEnvironment), and an absent socket falls back to TCP
+	// localhost:3306 — the installation's server (scripts/client_test_server.ts).
+	await ensureSuiteServerMariadb(suiteDb);
 	const { ensureSuiteLoginPassword, SUITE_LOGIN_PASSWORD } = await import(
 		'../src/core/test_data/suite_login.ts'
 	);
