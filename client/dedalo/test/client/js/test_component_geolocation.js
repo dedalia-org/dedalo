@@ -106,6 +106,31 @@ import {ui} from '../../../core/common/js/ui.js'
 	}//end stub_change_value
 
 
+	/**
+	* Replaces ui.confirm with a recorded answer: `true` is the user's Replace, `false`
+	* their Keep. `null` means the dialog must NOT open: a call fails the test (and
+	* answers false, so nothing is saved by mistake).
+	*/
+	const stub_confirm = function(answer) {
+
+		const original	= ui.confirm
+		const calls		= []
+
+		ui.confirm = function(options) {
+			calls.push(options)
+			if (answer===null) {
+				throw new Error('ui.confirm expected NOT to be called')
+			}
+			return Promise.resolve(answer)
+		}
+
+		return {
+			calls	: calls,
+			restore	: () => { ui.confirm = original }
+		}
+	}//end stub_confirm
+
+
 	/** Flush pending microtasks/timers so click handlers settle before asserting. */
 	const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
@@ -1290,6 +1315,8 @@ describe(`COMPONENT_GEOLOCATION EMPTY RECORD FIRST-VALUE CREATION`, function() {
 		assert.isOk(instance.map, 'Leaflet map expected')
 
 		const spy = stub_change_value(instance)
+		// an empty record has no position of its own: the place is taken without asking
+		const dialog = stub_confirm(null)
 
 		// the numisdata585 → numisdata264 update_value observer shape: the caller portal
 		// holds the selected record, its datum carries that record's geolocation data
@@ -1328,6 +1355,8 @@ describe(`COMPONENT_GEOLOCATION EMPTY RECORD FIRST-VALUE CREATION`, function() {
 		assert.equal(spy.calls.length, 1, 'expected one change_value call')
 		assert.equal(spy.calls[0].changed_data[0].value.lat, 41.6523, 'changed_data value.lat expected 41.6523')
 
+		dialog.restore()
+		assert.equal(dialog.calls.length, 0, 'no dialog expected for an empty record')
 		spy.restore()
 		await instance.destroy(true)
 		while (component_container.firstChild) {
@@ -1920,6 +1949,8 @@ describe(`COMPONENT_GEOLOCATION GEOMETRY FRAMES ITSELF`, function() {
 		const { instance } = await build_stored_instance('geo_frame_observer_id', {id:1, lat:40, lon:-3, zoom:8, alt:null})
 
 		const spy = stub_change_value(instance)
+		// this record has its own position: the user answers Replace
+		const dialog = stub_confirm(true)
 
 		const caller = {
 			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
@@ -1941,6 +1972,8 @@ describe(`COMPONENT_GEOLOCATION GEOMETRY FRAMES ITSELF`, function() {
 		assert.equal(sent.value.lat, 41.5, 'the borrowed coordinate expected sent')
 		assert.equal(sent.action, 'update', 'expected an update, so the server REPLACES instead of appending')
 
+		assert.equal(dialog.calls.length, 1, 'the Replace / Keep dialog expected for an own position')
+		dialog.restore()
 		spy.restore()
 		await teardown(instance)
 	});
@@ -2380,6 +2413,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		const stored = stored_entry()
 		const { instance } = await build_mapped_stored_instance('map_def_observer', stored)
 		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(true) // an own position: the user answers Replace
 
 		const caller = {
 			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
@@ -2409,6 +2443,213 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 
 		assert.equal(JSON.stringify(caller.datum), caller_before, 'the observed record\'s datum expected untouched')
 
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates keeps THIS record's drawn shapes (lib_data) when the observed term has none`, async function() {
+
+		// The observed toponymy term (hierarchy31) usually holds a point only. Its entry
+		// replaces the buffer and is saved as an UPDATE of this record's item, which the
+		// server applies as a whole-item replace (applyUpdate): a lib_data missing from
+		// the sent value deletes the shapes the user drew on this record.
+		const stored = stored_entry()
+		const { instance } = await build_mapped_stored_instance('map_def_observer_shapes', stored)
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(true) // an own position: the user answers Replace
+
+		await instance.map_update_coordinates({ caller : {
+			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
+			datum					: { data : [ { tipo : 'hierarchy31', section_id : 2, entries : [ foreign_entry() ] } ] },
+			request_config_object	: {}
+		} })
+
+		assert.deepEqual(instance.current_value[0].lib_data, stored.lib_data, 'THIS record\'s shapes expected kept in the buffer')
+		assert.equal(spy.calls.length, 1, 'expected one change_value call')
+		assert.deepEqual(spy.calls[0].changed_data[0].value.lib_data, stored.lib_data, 'the SENT value expected to carry THIS record\'s shapes')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	// the observed caller: an autocomplete holding one place (or several), whose datum
+	// carries each place's own geolocation row
+	const place_caller = function(places, last=places[places.length-1]) {
+		return {
+			data					: { entries : [ { section_tipo: last.section_tipo, section_id: last.section_id } ] },
+			datum					: { data : places.map(place => ({
+				tipo			: 'hierarchy31',
+				section_tipo	: place.section_tipo,
+				section_id		: place.section_id,
+				entries			: [ place.entry ]
+			})) },
+			request_config_object	: {}
+		}
+	}
+
+
+
+	it(`map_update_coordinates: Keep leaves THIS record's own position untouched and saves nothing`, async function() {
+
+		const stored = stored_entry()
+		const { instance } = await build_mapped_stored_instance('map_def_observer_keep', stored)
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(false) // the user answers Keep
+
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+		]) })
+
+		assert.equal(dialog.calls.length, 1, 'the Replace / Keep dialog expected for an own position')
+		assert.equal(spy.calls.length, 0, 'Keep expected to save nothing')
+		const buffer = instance.current_value?.[0] ?? instance.get_stored_entry(0)
+		assert.strictEqual(buffer.lat, stored.lat, 'THIS record\'s lat expected kept')
+		assert.strictEqual(buffer.lon, stored.lon, 'THIS record\'s lon expected kept')
+		assert.deepEqual(buffer.lib_data, stored.lib_data, 'THIS record\'s shapes expected kept')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: a view equal to the configured default_view is replaced without asking`, async function() {
+
+		const { instance } = await build_mapped_stored_instance('map_def_observer_default', {
+			id : 5, lat : 20, lon : 0, zoom : 2, alt : null
+		})
+		instance.default_view = { lat : 20, lon : 0, zoom : 2 }
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(null)
+
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+		]) })
+
+		assert.equal(dialog.calls.length, 0, 'no dialog expected for the default view')
+		assert.equal(spy.calls.length, 1, 'the borrowed view expected saved')
+		assert.strictEqual(spy.calls[0].changed_data[0].value.lat, 40.1, 'the place\'s lat expected sent')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: a view taken from a place the caller still holds is replaced without asking`, async function() {
+
+		// the record's view is the first place's (stored as strings, as the thesaurus does);
+		// a second place is added: the view was never the user's, nothing to ask
+		const first = { id : 1, lat : '36.52171152', lon : '-6.28414575', zoom : 15, alt : 13 }
+		const { instance } = await build_mapped_stored_instance('map_def_observer_held', {
+			id : 5, lat : 36.52171152, lon : -6.28414575, zoom : 15, alt : null
+		})
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(null)
+
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 1, entry : first },
+			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+		]) })
+
+		assert.equal(dialog.calls.length, 0, 'no dialog expected for a view borrowed from a held place')
+		assert.equal(spy.calls.length, 1, 'the second place\'s view expected saved')
+		assert.strictEqual(spy.calls[0].changed_data[0].value.lat, 40.1, 'the LAST place\'s lat expected sent')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: after one Replace, the next place replaces the borrowed view without asking`, async function() {
+
+		const { instance } = await build_mapped_stored_instance('map_def_observer_twice', stored_entry())
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(true)
+
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+		]) })
+		// the first place is gone from the caller (a single-value autocomplete replaced it)
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 3, entry : { id : 4, lat : 43.36, lon : -8.41, zoom : 13, alt : 0 } }
+		]) })
+
+		assert.equal(dialog.calls.length, 1, 'only the first pick expected to ask')
+		assert.equal(spy.calls.length, 2, 'both picks expected saved')
+		assert.strictEqual(instance.current_value[0].lat, 43.36, 'the second place\'s lat expected held')
+		assert.deepEqual(instance.current_value[0].lib_data, stored_entry().lib_data, 'THIS record\'s shapes expected kept across both picks')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: a place with its OWN shapes lends its view only; THIS record's shapes stay`, async function() {
+
+		const stored = stored_entry()
+		const { instance } = await build_mapped_stored_instance('map_def_observer_place_shapes', stored)
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(true)
+
+		const place_entry = foreign_entry()
+		place_entry.lib_data = [{
+			layer_id	: 1,
+			layer_data	: { type:'FeatureCollection', features:[{
+				type		: 'Feature',
+				properties	: { layer_id : 1, boundary : 'PLACE_BOUNDARY' },
+				geometry	: { type:'Polygon', coordinates:[[[-3.8,40],[-3.6,40],[-3.6,40.2],[-3.8,40]]] }
+			}]}
+		}]
+
+		await instance.map_update_coordinates({ caller : place_caller([
+			{ section_tipo : 'es1', section_id : 2, entry : place_entry }
+		]) })
+
+		const sent = spy.calls[0].changed_data[0].value
+		assert.deepEqual(sent.lib_data, stored.lib_data, 'THIS record\'s shapes expected sent')
+		assert.notInclude(JSON.stringify(sent), 'PLACE_BOUNDARY', 'the place\'s shapes expected NOT copied into this record')
+		assert.strictEqual(sent.id, stored.id, 'THIS record\'s item id expected')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: the place is matched by section_tipo AND section_id`, async function() {
+
+		const { instance } = await build_mapped_stored_instance('map_def_observer_tipo', {
+			id : 5, lat : 20, lon : 0, zoom : 2, alt : null
+		})
+		instance.default_view = { lat : 20, lon : 0, zoom : 2 }
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(null)
+
+		// two toponymies hold the same section_id; the caller picked the fr1 one
+		const caller = place_caller([
+			{ section_tipo : 'es1', section_id : 7, entry : { id : 1, lat : 37.38, lon : -5.98, zoom : 12, alt : 0 } },
+			{ section_tipo : 'fr1', section_id : 7, entry : { id : 1, lat : 48.85, lon : 2.35, zoom : 12, alt : 0 } }
+		])
+
+		await instance.map_update_coordinates({ caller : caller })
+
+		assert.strictEqual(spy.calls[0].changed_data[0].value.lat, 48.85, 'the fr1 place\'s lat expected, not the es1 one')
+
+		dialog.restore()
 		spy.restore()
 		await teardown(instance)
 	});
@@ -2421,6 +2662,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 			id : 5, lat : 41, lon : 2, zoom : 7, alt : null
 		})
 		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(true) // an own position: the user answers Replace
 
 		await instance.map_update_coordinates({ caller : {
 			data					: { entries : [ { section_tipo: 'test3', section_id: 2 } ] },
@@ -2433,6 +2675,7 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		assert.notProperty(buffer, 'sources', 'the observed sources expected NOT copied')
 		assert.notProperty(buffer, 'legend', 'the observed legend expected NOT copied')
 
+		dialog.restore()
 		spy.restore()
 		await teardown(instance)
 	});
