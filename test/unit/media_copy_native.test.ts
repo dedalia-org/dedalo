@@ -23,6 +23,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
+import { config } from '../../src/config/config.ts';
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
 import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
 import type { MediaManifest } from '../../src/core/publication_host/agent_client.ts';
@@ -32,11 +34,13 @@ import {
 	type DesiredFile,
 	desiredPublicFiles,
 	diffCopyPlan,
+	MEDIA_COPY_DELETE_SHARE_MIN_FILES,
 	mediaCopyStateDir,
 	openShaCache,
 	overrideMediaCopyStateDirForTests,
 	planCopy,
 	publicFileKey,
+	refuseMassDeletion,
 	toManifestView,
 } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
@@ -577,6 +581,75 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 			manifest: async () => ({ entries: [], irregular: [], markers: [] }),
 		});
 		expect(fresh).toMatchObject({ put: [], del: [], mark: [] });
+	});
+
+	test('RCY-096 SHARE FLOOR: a PARTLY vanished tree (one sub-folder on a dropped volume) passes the structural floors but a plan deleting more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the held files is refused — through the configured key (default 0.5)', async () => {
+		expect(config.media.copyMaxDeleteShare).toBe(0.5); // the suite sets no value: the catalog default
+		const held: MediaManifest['entries'] = [];
+		for (let id = 1; id <= 300; id++) {
+			const rel = `image/1.5MB/${id <= 100 ? 0 : 1}/test94_test3_${id}.jpg`;
+			held.push({ path: rel, size: 7, sha256: sha('payload') });
+			if (id <= 100) {
+				plant(rel); // only sub-folder 0 is here: sub-folder 1 is on the volume that dropped
+				publish(`test3_${id}`);
+			}
+		}
+		plant('av/404/test95_test3_900.mp4', 'other'); // av/404 is mounted
+		const manifest = async () => ({
+			entries: held,
+			irregular: [],
+			markers: held.slice(0, 100).map((_, i) => `test3_${i + 1}`),
+		});
+		await expect(
+			planCopy('scratch', { qualities: () => QUALITIES, manifest }),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+		// the operator's deliberate mass removal: the key raised to 1 lets the same plan through
+		const through = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest,
+			maxDeleteShare: () => 1,
+		});
+		expect(through.del).toHaveLength(200);
+	});
+
+	test('RCY-096 SHARE FLOOR boundaries: at the share passes, past it refuses; under MEDIA_COPY_DELETE_SHARE_MIN_FILES never refuses; irregular drift is not counted', () => {
+		const view = (files: number, irregular: string[] = []): AgentManifestView => ({
+			entries: new Map(
+				Array.from({ length: files }, (_, i) => [
+					`image/1.5MB/0/test94_test3_${i}.jpg`,
+					{ size: 1, sha256: '' },
+				]),
+			),
+			irregular: new Set(irregular),
+			markers: new Set(),
+		});
+		const del = (n: number, extra: string[] = []) => ({
+			del: [
+				...Array.from({ length: n }, (_, i) => `image/1.5MB/0/test94_test3_${i}.jpg`),
+				...extra,
+			],
+		});
+		const code = (fn: () => void) => codeOf(fn);
+		expect(code(() => refuseMassDeletion('h', view(400), del(200), 0.5))).toBeUndefined();
+		expect(code(() => refuseMassDeletion('h', view(400), del(201), 0.5))).toBe(
+			'media.not_configured',
+		);
+		const min = MEDIA_COPY_DELETE_SHARE_MIN_FILES;
+		expect(code(() => refuseMassDeletion('h', view(min), del(min - 1), 0))).toBeUndefined();
+		expect(code(() => refuseMassDeletion('h', view(min), del(min), 0))).toBe(
+			'media.not_configured',
+		);
+		const junk = Array.from({ length: 500 }, (_, i) => `.junk_${i}`);
+		expect(
+			code(() => refuseMassDeletion('h', view(400, junk), del(100, junk), 0.5)),
+		).toBeUndefined();
+		expect(code(() => refuseMassDeletion('h', view(0), del(0, junk), 0))).toBeUndefined();
+		expect(code(() => refuseMassDeletion('h', view(400), del(400), 1))).toBeUndefined();
+	});
+
+	test('RCY-096 SHARE FLOOR catalog: the key is declared, defaulted to 0.5 and clamped to 0..1', () => {
+		const entry = CONFIG_CATALOG.DEDALO_MEDIA_COPY_MAX_DELETE_SHARE;
+		expect(entry).toMatchObject({ type: 'number', default: 0.5, clamp: { min: 0, max: 1 } });
 	});
 
 	test('a malformed agent manifest aborts the plan', async () => {

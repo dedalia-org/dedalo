@@ -507,6 +507,12 @@ export interface MediaConfig {
 	 */
 	readonly childOutputMaxBytes: number;
 	readonly pdfTextMaxBytes: number;
+	/**
+	 * MASS-DELETION FLOOR of a media copy plan (RCY-096, DEDALO_MEDIA_COPY_MAX_DELETE_SHARE):
+	 * the largest share (0..1) of a copy-mode publication host's files one plan may delete
+	 * (diffusion/targets/mediastore/media_copy.ts refuseMassDeletion). 1 = no floor.
+	 */
+	readonly copyMaxDeleteShare: number;
 	/** Retouched-image twin quality (PHP DEDALO_IMAGE_QUALITY_RETOUCHED, default 'modified'). */
 	readonly imageQualityRetouched: string;
 	/**
@@ -975,6 +981,7 @@ function buildMediaConfig(): MediaConfig {
 		}),
 		childOutputMaxBytes: readNumber('DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES'),
 		pdfTextMaxBytes: readNumber('DEDALO_PDF_TEXT_MAX_BYTES'),
+		copyMaxDeleteShare: readNumber('DEDALO_MEDIA_COPY_MAX_DELETE_SHARE'),
 		imageQualityRetouched: readString('DEDALO_IMAGE_QUALITY_RETOUCHED'),
 		// null (unset) is MEANINGFUL: it means "derive the defaults from this install's
 		// quality catalog", which is not the same as an explicitly EMPTY list (= no folder

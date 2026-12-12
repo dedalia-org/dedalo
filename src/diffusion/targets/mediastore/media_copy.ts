@@ -63,6 +63,14 @@
  * record keeps its local files, so a legitimately emptied quality folder does not occur —
  * an empty one is an unmounted volume). withdrawStrayMarkers applies the same floor to its
  * markers. Absence is read only from ENOENT/ENOTDIR; any other errno throws (RCY-250).
+ * A PARTLY vanished tree passes those structural floors (one sub-folder of a quality on a
+ * dropped volume), so the SHARE floor (refuseMassDeletion) judges the outcome: a plan
+ * deleting more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the files the host holds (and
+ * at least MEDIA_COPY_DELETE_SHARE_MIN_FILES of them) is refused the same way. A
+ * deliberate mass removal is the operator's to let through (raise the key). Marker
+ * withdrawals are never held by it: consent withdrawal goes out outside the plan
+ * (withdrawNowWith, withdrawStrayMarkers) — the floor holds file DELETIONS, which cost a
+ * full re-transfer, never an unpublish.
  *
  * THE PLANNER writes nothing to the agent and takes no lock. It diffs the desired set
  * against the agent's media.manifest: `put` / `del` / `mark` (withdrawals FIRST). Every
@@ -73,6 +81,7 @@
 
 import { type Dirent, promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
+import { config } from '../../../config/config.ts';
 import { privateDir } from '../../../config/env.ts';
 import {
 	mediaCopyTargetLockKey,
@@ -701,6 +710,12 @@ export async function diffCopyPlan(
 export interface CopyPlanDeps {
 	qualities: (host: string) => readonly string[];
 	manifest: (host: string) => Promise<MediaManifest>;
+	/** The share floor (refuseMassDeletion); absent = DEDALO_MEDIA_COPY_MAX_DELETE_SHARE. */
+	maxDeleteShare?: () => number;
+}
+
+function configuredMaxDeleteShare(): number {
+	return config.media.copyMaxDeleteShare;
 }
 
 function registryHost(name: string): ReturnType<typeof getHost> {
@@ -783,6 +798,35 @@ export function refuseVanishedQualities(
 	}
 }
 
+/**
+ * THE SHARE FLOOR (header): below this many file deletions a plan is never judged by its
+ * share — a small host losing a few files costs a few re-sends, and the structural floors
+ * already refuse a whole vanished tree.
+ */
+export const MEDIA_COPY_DELETE_SHARE_MIN_FILES = 100;
+
+/**
+ * THE SHARE FLOOR, after the diff (header): the plan's deletions of files the host holds
+ * (irregular paths are drift hygiene, not counted) over the files it holds. More than
+ * `maxShare` of them — and at least MEDIA_COPY_DELETE_SHARE_MIN_FILES — refuses the plan
+ * (media.not_configured, nothing sent), naming the key that lets a deliberate removal through.
+ */
+export function refuseMassDeletion(
+	host: string,
+	agent: AgentManifestView,
+	plan: Pick<CopyPlan, 'del'>,
+	maxShare: number,
+): void {
+	const held = agent.entries.size;
+	if (held === 0) return;
+	const deleting = plan.del.filter((p) => agent.entries.has(p)).length;
+	if (deleting < MEDIA_COPY_DELETE_SHARE_MIN_FILES || deleting <= maxShare * held) return;
+	throw vanishedTree(
+		host,
+		`the plan would delete ${deleting} of the ${held} files the host holds, past DEDALO_MEDIA_COPY_MAX_DELETE_SHARE (${maxShare}) — a part of the media tree is missing here; for a deliberate mass removal raise the key for one round`,
+	);
+}
+
 /** Plan one host: validated agent manifest × desired set × sha cache. Writes only the local cache. */
 export async function planCopy(
 	host: string,
@@ -800,6 +844,7 @@ export async function planCopy(
 		await linkedQualities(qualities),
 	);
 	refuseVanishedQualities(host, agent, evidence);
+	refuseMassDeletion(host, agent, plan, (deps.maxDeleteShare ?? configuredMaxDeleteShare)());
 	await cache.maybeCompact();
 	return plan;
 }

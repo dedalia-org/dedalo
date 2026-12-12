@@ -756,6 +756,9 @@ export const NEW_IN_V7: readonly string[] = [
 	// PDF's extracted text. v6 had no such bound.
 	'DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES',
 	'DEDALO_PDF_TEXT_MAX_BYTES',
+	// RCY-096: the mass-deletion floor of a publication-host media copy plan. v6 had no
+	// media copy mode.
+	'DEDALO_MEDIA_COPY_MAX_DELETE_SHARE',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime
@@ -1031,6 +1034,8 @@ export const NEW_IN_V7: readonly string[] = [
 	'DEDALO_UPDATE_HTTP_SOURCES_DEV',
 	// The image-update channel dir seam (2026-12-11, C8 review F10/F11): the suite never reads the installation's channel. New in v7.
 	'DEDALO_IMAGE_UPDATE_DIR',
+	// The update run-journal dir seam (2026-12-13, C8 review B-F2): the suite never reads the installation's runs. New in v7.
+	'DEDALO_UPDATE_RUNS_DIR',
 	// diffusion (the native engine)
 	'DEDALO_DIFFUSION_NATIVE',
 	'DEDALO_DIFFUSION_NATIVE_ELEMENTS',

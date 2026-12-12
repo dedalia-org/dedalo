@@ -41,6 +41,7 @@ import {
 	runMediaCopyReconcile,
 } from '../../src/diffusion/api/media_copy_reconcile.ts';
 import { MEDIA_COPY_RECONCILE } from '../../src/diffusion/api/reconcile.ts';
+import { MEDIA_COPY_DELETE_SHARE_MIN_FILES } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import {
 	activeMediaCopyWorker,
 	startMediaCopyWorker,
@@ -107,6 +108,37 @@ function plantPublished(): void {
 function unplantPublished(): void {
 	rmSync(join(mediaRoot(), PUBLISHED.rel), { force: true });
 	rmSync(join(mediaRoot(), '.publication', 'pub', PUBLISHED.key), { force: true });
+	for (const [rel, key] of keptPlanted.splice(0)) {
+		rmSync(join(mediaRoot(), rel), { force: true });
+		rmSync(join(mediaRoot(), '.publication', 'pub', key), { force: true });
+	}
+}
+
+/** Local published files planted by plantKept, swept by unplantPublished. */
+const keptPlanted: [string, string][] = [];
+
+/**
+ * `count` published local files the copy host already holds byte-identical (nothing to do
+ * for them): the held set a deletion is judged against (RCY-096 share floor).
+ */
+function plantKept(count: number): { entries: MockSeed['entries']; markers: string[] } {
+	const entries: NonNullable<MockSeed['entries']> = {};
+	const markers: string[] = [];
+	const bytes = 'zzmc kept';
+	for (let i = 0; i < count; i++) {
+		const key = `zzmc1_${970000 + i}`;
+		const rel = `${QUALITY}/0/zzmc2_${key}.jpg`;
+		const file = join(mediaRoot(), rel);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, bytes);
+		const marker = join(mediaRoot(), '.publication', 'pub', key);
+		mkdirSync(dirname(marker), { recursive: true });
+		writeFileSync(marker, '');
+		keptPlanted.push([rel, key]);
+		entries[rel] = { size: Buffer.byteLength(bytes), sha256: sha256Hex(bytes) };
+		markers.push(key);
+	}
+	return { entries, markers };
 }
 
 async function seedPendingDeletion(name: string, sinceMs: number): Promise<void> {
@@ -269,8 +301,15 @@ describe('media_copy run', () => {
 			{ length: MEDIA_DELETE_BATCH + 1 },
 			(_, i) => `${QUALITY}/0/zzmc2_zzmc1_${980000 + i}.jpg`,
 		);
+		// The host also holds as many files that stay published: the strays are half of what
+		// it holds — a batched deletion, not the mass removal the RCY-096 share floor refuses.
+		const kept = plantKept(strays.length);
 		const seed: MockSeed = {
-			entries: Object.fromEntries(strays.map((rel) => [rel, { size: 3, sha256: 'a'.repeat(64) }])),
+			entries: {
+				...Object.fromEntries(strays.map((rel) => [rel, { size: 3, sha256: 'a'.repeat(64) }])),
+				...kept.entries,
+			},
+			markers: kept.markers,
 		};
 		const copy = await agent('zzmc_eacces', 'copy', seed);
 		const stuck = strays[0] as string;
@@ -421,6 +460,29 @@ describe('media_copy run', () => {
 			overrideMediaProtectionPathsForTests(null);
 			rmSync(empty, { recursive: true, force: true });
 		}
+	}, 60_000);
+
+	test('RCY-096 SHARE FLOOR, end to end: a populated tree whose plan would delete more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the held files (a sub-folder on a dropped volume) deletes NOTHING; the run is refused red', async () => {
+		plantPublished();
+		const missing = Array.from(
+			{ length: MEDIA_COPY_DELETE_SHARE_MIN_FILES * 2 },
+			(_, i) => `${QUALITY}/1/zzmc2_zzmc1_${960000 + i}.jpg`,
+		);
+		const kept = plantKept(MEDIA_COPY_DELETE_SHARE_MIN_FILES);
+		const copy = await agent('zzmc_share', 'copy', {
+			entries: {
+				...Object.fromEntries(missing.map((rel) => [rel, { size: 3, sha256: 'a'.repeat(64) }])),
+				...kept.entries,
+			},
+			markers: kept.markers,
+		});
+		const applied = await runMediaCopyReconcile({ apply: true, scope: ['zzmc_share'] });
+		expect(copy.events.filter((event) => event.startsWith('delete '))).toEqual([]);
+		expect(missing.every((rel) => copy.entries.has(rel))).toBe(true);
+		expect(hostsOf(applied.detail).zzmc_share?.error).toBe('media.not_configured');
+		const runtime = (await loadRuntime()).zzmc_share?.media_copy;
+		expect(runtime).toMatchObject({ state: 'failed', error: 'media.not_configured' });
+		expect(runtime?.pending_deletions).toEqual([]);
 	}, 60_000);
 
 	test('a marker the agent holds with no local pub/ (an unpublish made in ANOTHER process) is withdrawn BEFORE the reconcile queues behind a running lane unit', async () => {

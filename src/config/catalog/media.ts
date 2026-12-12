@@ -1128,6 +1128,23 @@ The default of 32 MB (\`33554432\`) holds the text of a book of many thousands o
 DEDALO_PDF_TEXT_MAX_BYTES=33554432
 \`\`\``,
 	},
+	DEDALO_MEDIA_COPY_MAX_DELETE_SHARE: {
+		type: 'number',
+		scope: 'operator',
+		default: 0.5,
+		clamp: { min: 0, max: 1 },
+		heading: 'Defining how much of a publication host one media copy may delete',
+		typeLabel: 'float (0 to 1)',
+		doc: `This parameter defines the largest SHARE of a publication host's media files that one media copy round may delete, as a fraction between \`0\` and \`1\`. It applies only to publication hosts in \`copy\` media mode, where Dédalo keeps a copy of the public media files on the publication machine and removes the copies of records that are no longer published.
+
+What a publication host should hold is read from this server's own media folder. If that folder is briefly wrong — an external disk that dropped, a media path pointing at a half-mounted volume — most of the public files seem to have disappeared, and the copy would delete them on the publication host too, on its automatic schedule: the public site loses its media and every file has to be sent again. A copy whose deletions exceed this share of the files the host holds is therefore REFUSED: nothing is deleted, sent or withdrawn by it, the media copy panel shows the host red with the reason, and the copy is tried again on its next period. Withdrawing a record you unpublished is not held back by this rule: its files stop being served at once.
+
+The default of \`0.5\` refuses any copy that would delete more than half of a host's files. A copy that deletes fewer than 100 files is never refused by this rule. A deliberate mass removal — unpublishing most of a collection, narrowing the qualities a host receives — is let through by raising the value for that copy (\`1\` turns the rule off), then setting it back; the value is read when the server starts. Values below \`0\` or above \`1\` are brought back into that range.
+
+\`\`\`bash
+DEDALO_MEDIA_COPY_MAX_DELETE_SHARE=0.5
+\`\`\``,
+	},
 	DEDALO_MEDIA_CONVERT_QUEUE_SECONDS: {
 		type: 'number',
 		scope: 'operator',
