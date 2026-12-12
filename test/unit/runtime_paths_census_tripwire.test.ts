@@ -256,10 +256,11 @@ describe('runtime_paths_census_tripwire', () => {
 	});
 
 	// Review round 2 #2/#3/#5: the boot must judge the directory the ENGINE appends to.
-	// The census calls the leaf resolver; the engine's append path is held equal to it
-	// by outcome (unset, empty, set) — the engine importing the leaf is C8's change.
+	// The census calls the leaf resolver; the engine's append path (resolveLogPath, no seam)
+	// is held equal to it by outcome (unset, empty, set) — and the leaf is the ONE body:
+	// no other production file reads UPDATE_LOG_FILE (C8: engine.ts's copy was removed).
 	test('the census entry, the leaf resolver and the engine resolve update.log to ONE path', async () => {
-		const { updateLogPath: engineUpdateLogPath } = await import('../../src/core/update/engine.ts');
+		const { resolveLogPath } = await import('../../src/core/update/engine.ts');
 		const entry = RUNTIME_PATH_CENSUS.find((candidate) => candidate.id === 'update_log_file');
 		expect(entry?.envKey).toBe('UPDATE_LOG_FILE');
 		const previous = process.env.UPDATE_LOG_FILE;
@@ -269,7 +270,7 @@ describe('runtime_paths_census_tripwire', () => {
 				else process.env.UPDATE_LOG_FILE = value;
 				const leaf = updateLogPath();
 				expect(entry?.resolve(), String(value)).toBe(leaf);
-				expect(engineUpdateLogPath(), String(value)).toBe(leaf);
+				expect(resolveLogPath({}), String(value)).toBe(leaf);
 			}
 			// anti-vacuity: the three answers are not all one path
 			delete process.env.UPDATE_LOG_FILE;
@@ -278,6 +279,27 @@ describe('runtime_paths_census_tripwire', () => {
 			if (previous === undefined) delete process.env.UPDATE_LOG_FILE;
 			else process.env.UPDATE_LOG_FILE = previous;
 		}
+	});
+
+	// C8 (engine.ts → update_log_path.ts): ONE body. Agreement by outcome above cannot see a
+	// second copy that happens to agree today; a reader of the key outside the leaf (and the
+	// config catalog/migration map, which declare it) is a second resolver waiting to drift.
+	// Any quoted spelling of the key counts (an aliased readEnv, a helper taking the name):
+	// only the leaf, the config declaration and the census entry (envKey: the key as DATA,
+	// resolved through the leaf — the agreement leg above) may spell it.
+	test('UPDATE_LOG_FILE is read by one production body: update/update_log_path.ts', async () => {
+		const spellers: string[] = [];
+		const scanned = sourceFiles();
+		expect(scanned.length).toBeGreaterThan(1000);
+		for (const file of scanned) {
+			if (file.startsWith('src/config/')) continue; // the declaration, not a reader
+			const source = stripComments(await Bun.file(join(REPO_ROOT, file)).text());
+			if (/['"`]UPDATE_LOG_FILE['"`]/.test(source)) spellers.push(file);
+		}
+		expect(spellers).toEqual([
+			'src/core/install/runtime_paths.ts',
+			'src/core/update/update_log_path.ts',
+		]);
 	});
 
 	test('the boot check judges a moved UPDATE_LOG_FILE and an absolute DEDALO_TOOL_EXPORT_FOLDER_PATH outside the roots', () => {

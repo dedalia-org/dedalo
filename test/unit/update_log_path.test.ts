@@ -1,6 +1,7 @@
 /**
- * The update.log path (src/core/update/engine.ts) — updateLogPath and the
- * engine's own resolveLogPath (what updateVersion appends to). An EMPTY
+ * The update.log path — THE resolver updateLogPath (src/core/update/update_log_path.ts)
+ * and the engine's resolveLogPath (src/core/update/engine.ts, what updateVersion
+ * appends to; it imports the resolver, no copy). An EMPTY
  * UPDATE_LOG_FILE means unset: the default `<private>/update.log`, never an
  * append to '' (RCY-182 review). The injected seam still wins.
  */
@@ -8,7 +9,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { privateDir } from '../../src/config/env.ts';
-import { resolveLogPath, updateLogPath } from '../../src/core/update/engine.ts';
+import { resolveLogPath } from '../../src/core/update/engine.ts';
+import { updateLogPath } from '../../src/core/update/update_log_path.ts';
 
 const KEY = 'UPDATE_LOG_FILE';
 const saved = process.env[KEY];

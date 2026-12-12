@@ -6,10 +6,9 @@
  * that closure must never reach the database modules engine.ts imports;
  * install_host_privilege_tripwire). An EMPTY UPDATE_LOG_FILE means unset: the
  * default `<private>/update.log`, never an append to ''.
- * update/engine.ts still holds its own copy of this body (pointing it here is the
- * update lane's change): until then the two are held EQUAL by outcome — unset,
- * empty, set — in test/unit/runtime_paths_census_tripwire.test.ts (the census
- * entry, this leaf and the engine resolve to one path).
+ * The ONE body: update/engine.ts resolveLogPath imports it (no copy — the key is read
+ * in this file alone, and the census entry, this leaf and the engine's append path are
+ * held to one path by outcome: test/unit/runtime_paths_census_tripwire.test.ts).
  */
 
 import { join } from 'node:path';
