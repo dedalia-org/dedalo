@@ -24,8 +24,14 @@ import { adoptIo, applyMigration, type MigrationStep, type PreInstance, preInsta
 const GATE_DIR = join(SCRATCH_ROOT, 'adopt_pinned_gate');
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
 
-/** The account running the suite, by the same NSS answer `hostIo().stat` reports. */
-const ME = spawnSync('id', ['-nu', String(process.getuid?.() ?? 0)], { encoding: 'utf8' }).stdout.trim();
+/**
+ * The account running the suite, by the same NSS answer `hostIo().stat` reports — INCLUDING its
+ * fallback: a uid with no passwd entry (the CI image's bare uid 1001) is named by its number
+ * there (apply.ts nameOfUser), and `id -nu` prints nothing for it.
+ */
+const MY_UID = String(process.getuid?.() ?? 0);
+const NAMED = spawnSync('id', ['-nu', MY_UID], { encoding: 'utf8' });
+const ME = (NAMED.status === 0 ? NAMED.stdout.trim() : '') || MY_UID;
 
 /** Only `identity` is read by a relocate; the rest of a PreInstance is not this gate's. */
 function preOwnedBy(user: string): PreInstance {

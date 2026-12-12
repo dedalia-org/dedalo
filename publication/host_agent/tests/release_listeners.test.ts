@@ -57,4 +57,12 @@ describe('ownershipProblem', () => {
 			'could not be resolved',
 		);
 	});
+
+	test('several foreign uids are each named once, in NUMERIC order (not the table order, not lexical)', () => {
+		expect(
+			ownershipProblem(unit, 3100, { unitUid: 990, listenerUids: [1777, 990, 200, 1777, 30] }),
+		).toBe(
+			`port 3100 is held by uid 30, 200, 1777, not by ${unit} (uid 990) — another process answered in its place`,
+		);
+	});
 });
