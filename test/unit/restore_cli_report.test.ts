@@ -92,8 +92,15 @@ describe('the restore CLI tells the operator to restart what the restore order s
  * ungated: a door failure AFTER the swap is 3, a refusal before it and a plain throw are 1.
  */
 describe('RCY-322: the CLI exit after a door failure', () => {
-	const postSwap = new DedaloError('recovery.restore_failed', {
+	const postSwap = new DedaloError('recovery.restored_report_incomplete', {
 		message: "RESTORED, REPORT INCOMPLETE: 'scratch_target' NOW HOLDS the restored dump",
+		coordinates: { phase: 'post_swap', restored: 'yes' },
+	});
+	// C8 F13: exit 3 is keyed on the CODE — the old shape (restore_failed carrying a
+	// `restored: 'yes'` coordinate) no longer claims "restored", whose registry sentence says
+	// "untouched".
+	const oldShape = new DedaloError('recovery.restore_failed', {
+		message: 'pg_restore exited 1 into the sidecar',
 		coordinates: { phase: 'post_swap', restored: 'yes' },
 	});
 	const preSwap = new DedaloError('recovery.restore_failed', {
@@ -111,8 +118,13 @@ describe('RCY-322: the CLI exit after a door failure', () => {
 			}),
 		).toBe(EXIT_RESTORED_INCOMPLETE);
 		expect(String(printed.at(-1))).toStartWith(
-			'recovery.restore_failed: RESTORED, REPORT INCOMPLETE',
+			'recovery.restored_report_incomplete: RESTORED, REPORT INCOMPLETE',
 		);
+		expect(
+			await run(async () => {
+				throw oldShape;
+			}),
+		).toBe(EXIT_REFUSED);
 		expect(
 			await run(async () => {
 				throw preSwap;

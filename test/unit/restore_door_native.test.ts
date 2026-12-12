@@ -60,7 +60,7 @@
  *     `resource.not_found`; it lands in `failed` with its code, every later
  *     step still ran, and `held` is exactly the dry steps that reported drift.
  * 13. A FAILURE AFTER THE SWAP (the journal directory is unwritable) is
- *     `recovery.restore_failed` with `restored: 'yes'` (CLI exit 3, never the
+ *     `recovery.restored_report_incomplete` (CLI exit 3, never the
  *     "untouched" exit 1): the message says the target NOW holds the restored
  *     dump, names the parked previous copy — kept although `dropPrevious` was
  *     asked — and the maintenance stamp (RCY-322).
@@ -831,7 +831,7 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 						dropPrevious: true,
 					}),
 				);
-				expect(error.code).toBe('recovery.restore_failed');
+				expect(error.code).toBe('recovery.restored_report_incomplete');
 				expect(error.coordinates).toMatchObject({
 					phase: 'post_swap',
 					restored: 'yes',

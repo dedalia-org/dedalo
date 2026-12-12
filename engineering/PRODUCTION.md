@@ -1112,7 +1112,12 @@ cannot even be attempted before step 1:
       guaranteed. This is why the door does not `dropdb` first: an emptied
       target plus a failed restore leaves NOTHING, a sidecar leaves everything.
    5. **Runs the post-restore reconcile plan** (§6.5, `POST_RESTORE_PLAN`) and
-      writes the journal `<DEDALO_BACKUP_DIR>/restores/<stamp>.json`.
+      writes the journal `<DEDALO_BACKUP_DIR>/restores/<stamp>.json`; only then
+      does `--drop-previous` drop the parked copy. The swap is the commit point:
+      a failure in this phase is `recovery.restored_report_incomplete` (exit 3)
+      — the configured name HOLDS the restored dump, the previous copy is KEPT
+      whatever `--drop-previous` said, maintenance mode stays on — never
+      `recovery.restore_failed`, whose "untouched" belongs to phases 1–4 (exit 1).
 
    ```bash
    # The equivalent by hand (what the door runs), for a host without bun:

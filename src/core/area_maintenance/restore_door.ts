@@ -42,10 +42,11 @@
  *  5. RECONCILE through the registry plan (`core/reconcile/post_restore.ts`),
  *     then WRITE THE JOURNAL `<backupDir>/restores/<stamp>.json`, then (asked)
  *     drop the parked copy. THE SWAP IS THE COMMIT POINT (RCY-322): any throw in
- *     this phase is `recovery.restore_failed` with `restored: 'yes'` and a
+ *     this phase is `recovery.restored_report_incomplete` (its own code — never
+ *     `recovery.restore_failed`, whose registry sentence says "untouched") with a
  *     message that says the configured name NOW holds the restored dump, names
  *     the parked copy (never dropped on that path) and the maintenance stamp —
- *     the CLI exits 3 for it, never the "refused, untouched" exit 1.
+ *     the CLI exits 3 for that CODE, never the "refused, untouched" exit 1.
  *
  * TWO MODES, decided by ONE comparison — the target against the database the
  * process is configured for (`config.db.database`, the one the shared pool is
@@ -732,16 +733,20 @@ export function recordDropInJournal(report: RestoreDoorReport): RestoreDoorRepor
 	return dropped;
 }
 
-/** Whether a door failure came after the swap (the CLI's exit 3: RESTORED, report incomplete). */
+/**
+ * Whether a door failure came after the swap (the CLI's exit 3: RESTORED, report
+ * incomplete). Keyed on the CODE (C8 F13): the registry row is the one statement of
+ * "the swap happened", so no coordinate on another code can claim it.
+ */
 export function restoredButIncomplete(error: unknown): boolean {
-	return error instanceof DedaloError && error.coordinates?.restored === 'yes';
+	return error instanceof DedaloError && error.code === 'recovery.restored_report_incomplete';
 }
 
 /**
  * Run the post-swap phases; ANY throw (typed or not — a journal EACCES is a
- * plain Error) becomes `recovery.restore_failed` with `restored: 'yes'`, a
- * message that says the database WAS replaced, names the parked previous copy
- * (never dropped on this path) and the maintenance stamp.
+ * plain Error) becomes `recovery.restored_report_incomplete`, with a message
+ * that says the database WAS replaced, names the parked previous copy (never
+ * dropped on this path) and the maintenance stamp.
  */
 async function committedOrIncomplete(
 	door: ResolvedDoor,
@@ -752,7 +757,7 @@ async function committedOrIncomplete(
 	try {
 		return await phases();
 	} catch (error) {
-		throw new DedaloError('recovery.restore_failed', {
+		throw new DedaloError('recovery.restored_report_incomplete', {
 			cause: error,
 			message: restoredIncompleteMessage(door, previous, stamped, error),
 			coordinates: {

@@ -2586,6 +2586,8 @@ export const ERROR_REGISTRY = {
 	},
 	// RCY-322 (C8 review F13): a restore whose SWAP happened and a later step failed — the
 	// target now holds the restored dump; restore_failed's "untouched" would be false there.
+	// One thrower: restore_door.ts committedOrIncomplete; the CLI's exit 3 is keyed on this
+	// code (restoredButIncomplete).
 	'recovery.restored_report_incomplete': {
 		category: 'unavailable',
 		status: 503,
@@ -2595,9 +2597,6 @@ export const ERROR_REGISTRY = {
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: false,
-		reason:
-			'Registered ahead of its one thrower: restore_door.ts committedOrIncomplete switches to it in ' +
-			"C8's RCY-322 commit, which deletes this reason (C1c reds a reason on a thrown code).",
 	},
 
 	// Translation. WC-2026-08-09: the provider sentence is UNTRUSTED third-party

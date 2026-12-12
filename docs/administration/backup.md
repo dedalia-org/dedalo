@@ -276,9 +276,10 @@ A Docker stack has none of these units: use
     your database name now holds the restored dump and the previous data is
     kept as `<name>_pre_restore_<stamp>` (never dropped on this path, even with
     `--drop-previous`), then the reconcile checks or the report file failed —
-    the message names both databases and the cause; read it before starting the
-    engine. `1` means it refused or failed BEFORE the swap, and your database is
-    untouched. `--drop-previous` drops the previous copy only after the report
+    the message starts `recovery.restored_report_incomplete`, names both
+    databases and the cause; read it before starting the engine. `1` means it
+    refused or failed BEFORE the swap (`recovery.restore_failed` and the other
+    refusals), and your database is untouched. `--drop-previous` drops the previous copy only after the report
     is written. A failure after the connection check (`1` or `3`, for example a
     role without `CREATEDB`) has already switched maintenance mode on, and the
     message says so: switch it off from the maintenance area if you will not

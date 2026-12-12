@@ -38,7 +38,8 @@
  *
  * Exit status: 0 = restored, reconcile plan reported nothing held (or a
  * rehearsal restored); 2 = restored but the plan HELD drift for an operator
- * decision (read `held` / `failed`); 3 = RESTORED, REPORT INCOMPLETE — the
+ * decision (read `held` / `failed`); 3 = RESTORED, REPORT INCOMPLETE
+ * (`recovery.restored_report_incomplete`, the code exit 3 is keyed on) — the
  * swap happened (the configured name holds the restored dump, the previous
  * copy is kept as `<db>_pre_restore_<stamp>`), then the reconcile plan or the
  * journal failed: do NOT treat the old data as live; 1 = refused or failed
