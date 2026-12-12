@@ -239,8 +239,16 @@ export const NO_ALTERNATE_BUILDER_REASON: Readonly<Record<MediaModel, string | n
  * (core/media/processing.ts) filters its walk through.
  *
  *  - `any_upload`: every allowlisted raw is something this type's builders can
- *    read (ImageMagick a tif/psd, ffmpeg a mov, the svg/3d byte copies).
- *  - `default_extension`: ONLY the type's default format is. component_pdf's
+ *    read (ImageMagick a tif/psd, ffmpeg a mov, the svg byte copy).
+ *  - `default_extension`: ONLY the type's default format is.
+ *    component_3d (RCY-313): its one builder is a BYTE COPY into `web/<id>.glb`
+ *    (regenerate3d) and nothing in this engine converts a mesh
+ *    (NO_ALTERNATE_BUILDER_REASON), so an obj/fbx/dae/gltf/zip original copied
+ *    there was served — and published — as a glb no viewer can read, and a later
+ *    one overwrote a good web copy. A non-glb original is stored and NOTHING is
+ *    rebuilt from it; the ingest says which glb still drives the view, or that
+ *    none does (nonSourceOriginalNotice).
+ *    component_pdf's
  *    original tier holds the AUTHORED document (`.doc`, `.odt`, `.pages`…) side by
  *    side with its PDF RENDITION — the v6 coexistence law the owner kept on
  *    2026-11-11 (frozen component_pdf::rename_old_files :663, v6 :570) — and every
@@ -256,7 +264,7 @@ export const DERIVATIVE_SOURCE_BY_MODEL: Readonly<
 	component_av: 'any_upload',
 	component_pdf: 'default_extension',
 	component_svg: 'any_upload',
-	component_3d: 'any_upload',
+	component_3d: 'default_extension',
 };
 
 /** True when a master file of `extension` may feed this type's derivative builders. */

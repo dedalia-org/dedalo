@@ -1422,12 +1422,16 @@ export interface RegeneratePdfResult {
 }
 
 /**
- * What the operator must hear when a NON-PDF original (`.doc`, `.odt`…) lands in
- * a pdf record's master tier (owner decision 2026-11-11, D1 = b — coexistence):
- * nothing derived is rebuilt from it, so either the PDF rendition beside it
- * still drives the web copy, thumb and covers — possibly depicting an earlier
- * version of the document — or there is no rendition and no web copy at all.
- * null when the upload IS a derivative source (or the type is not pdf-like).
+ * What the operator must hear when an original that is NOT a derivative source
+ * lands in the master tier (DERIVATIVE_SOURCE_BY_MODEL `default_extension`):
+ *  - component_pdf — a `.doc`/`.odt`… (owner decision 2026-11-11, D1 = b —
+ *    coexistence): either the PDF rendition beside it still drives the web copy,
+ *    thumb and covers — possibly depicting an earlier version of the document —
+ *    or there is no rendition and no web copy at all;
+ *  - component_3d — an obj/fbx/dae/gltf/zip (RCY-313): no converter exists, so
+ *    the glb beside it (if any) still drives the viewer, or there is none.
+ * Nothing derived is rebuilt in either case. null when the upload IS a
+ * derivative source (or the type takes any upload).
  */
 export function nonSourceOriginalNotice(
 	spec: MediaTypeSpec,
@@ -1437,12 +1441,25 @@ export function nonSourceOriginalNotice(
 ): string | null {
 	if (isDerivativeSourceExtension(spec, uploadedExtension)) return null;
 	const stored = `${buildMediaIdentifier(identity)}.${uploadedExtension.toLowerCase()}`;
-	const rendition = resolveMaster(spec, identity, pathOpts, null);
-	if (rendition === null) {
+	const source = resolveMaster(spec, identity, pathOpts, null);
+	const name = source === null ? null : source.path.slice(source.path.lastIndexOf('/') + 1);
+	if (spec.model === 'component_3d') return nonGlbOriginalNotice(stored, name, source?.quality);
+	if (source === null) {
 		return `${stored} stored as the original; there is no PDF rendition beside it, so the record has no web copy, thumbnail or cover — upload a PDF of the document to build them.`;
 	}
-	const name = rendition.path.slice(rendition.path.lastIndexOf('/') + 1);
-	return `${stored} stored as the original beside the PDF rendition ${name} (${rendition.quality}), which still drives the web copy, thumbnail and covers — upload a new PDF if it depicts an earlier version of the document.`;
+	return `${stored} stored as the original beside the PDF rendition ${name} (${source.quality}), which still drives the web copy, thumbnail and covers — upload a new PDF if it depicts an earlier version of the document.`;
+}
+
+/** The 3D sentence of nonSourceOriginalNotice: Dédalo converts no mesh format. */
+function nonGlbOriginalNotice(
+	stored: string,
+	glbName: string | null,
+	glbQuality: string | undefined,
+): string {
+	if (glbName === null) {
+		return `${stored} stored as the original; Dédalo cannot convert it to glb, so the record has no viewable model — convert it to .glb and upload that.`;
+	}
+	return `${stored} stored as the original beside ${glbName} (${glbQuality}), which still drives the viewer and the published model — Dédalo cannot convert ${stored}; upload a .glb to replace the model.`;
 }
 
 /**

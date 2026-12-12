@@ -741,7 +741,7 @@ DEDALO_3D_EXTENSIONS_SUPPORTED `array`
 
 This parameter defines the file types a user may upload to a 3D field.
 
-The default accepts `glb` only. Dédalo has no 3D converter: a model in another format (`gltf`, `obj`, `fbx`, `dae`, a `zip`) cannot become the `glb` the viewer reads and the site publishes. Convert it to `glb` before uploading. Adding another type here does not convert it either: the upload is copied UNCONVERTED into the served `glb` slot, which the viewer and the published site cannot read. Keep the default.
+The default accepts `glb` only. Dédalo has no 3D converter: a model in another format (`gltf`, `obj`, `fbx`, `dae`, a `zip`) cannot become the `glb` the viewer reads and the site publishes. Convert it to `glb` before uploading. Adding another type here does not convert it either: such a file is stored as an original and nothing is built from it — the record keeps showing (and publishing) the `glb` it already had, or no model at all, and the upload says so. Keep the default.
 
 ```bash
 DEDALO_3D_EXTENSIONS_SUPPORTED=["glb"]

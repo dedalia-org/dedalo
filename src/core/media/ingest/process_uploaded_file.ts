@@ -750,7 +750,15 @@ async function ingestStaged(
 					// nothing is going to write.
 					derivativeErrors.push(...(await regenerateSvg(spec, identity, pathOpts)).errors);
 					break;
-				case 'component_3d':
+				case 'component_3d': {
+					// A NON-GLB ORIGINAL IS NO DERIVATIVE SOURCE (RCY-313): nothing can
+					// convert it, so the web glb, posterframe and thumb are left exactly
+					// as they were and the operator is told which glb still drives them.
+					const notice = nonSourceOriginalNotice(spec, identity, pathOpts, added.extension);
+					if (notice !== null) {
+						masterNotices.push(notice);
+						break;
+					}
 					await regenerate3d(spec, identity, pathOpts, added.extension);
 					// A NEW MESH MAKES THE OLD PICTURE A LIE. The posterframe and the
 					// thumb depict the model that was just replaced, and nothing here can
@@ -760,6 +768,7 @@ async function ingestStaged(
 					// its placeholder, which is the honest state.
 					derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
 					break;
+				}
 				// component_av: submitted LAST, below — see the barrier note there.
 			}
 		} else {
