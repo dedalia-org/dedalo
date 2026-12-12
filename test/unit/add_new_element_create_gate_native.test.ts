@@ -74,7 +74,11 @@ import {
 import { sectionButtonRows } from '../../src/core/section/buttons.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
-import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	getSectionPermissions,
+	type Principal,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
@@ -1050,6 +1054,29 @@ describe('F2 — the hierarchy invariant’s root term: system only in its OWN p
 		expect(run.outcome?.ok).toBe(false);
 		expect(run.outcome?.errors.join(' ')).toContain(notInspected(FOREIGN_THESAURUS));
 		expect(run.observed.created.length).toBe(0);
+		expect(run.ownNodes).toBe(0);
+	}, 120_000);
+
+	// The NON-ADMIN create refusal (mintDeclaredRootTerm's perm.* catch): test38 is
+	// READABLE to PORTAL_EDITOR (test38=2, so the read gate passes and the empty
+	// probe runs in their view) but ships no button_new — the create predicate
+	// throws perm.denied and the catch carries its CODE onto the payload. The read
+	// refusal above never reaches the catch; without this leg only the superuser does.
+	test('STEERED to test38 (READABLE at 2, no button_new) as PORTAL_EDITOR → the CREATE refusal (perm.denied on the payload), not the read one; nothing created', async () => {
+		expect(await getSectionPermissions(ids.portalEditor, AUTHZ_NO_BUTTON_SECTION)).toBe(2);
+		const run = await ensureAs(ids.portalEditor.userId, AUTHZ_NO_BUTTON_SECTION);
+		expect(run.observed.answer.code).toBeNull();
+		expect(run.outcome?.ok).toBe(false);
+		const errors = run.outcome?.errors.join(' ') ?? '';
+		expect(errors).not.toContain(notInspected(AUTHZ_NO_BUTTON_SECTION));
+		expect(errors).toContain(
+			`may not create a root in ${AUTHZ_NO_BUTTON_SECTION} — it is not this hierarchy’s own section and the acting user may not create there (perm.denied)`,
+		);
+		expect({ created: run.observed.created.length, activity: run.observed.activity }).toEqual({
+			created: 0,
+			activity: 0,
+		});
+		expect(run.termRoot?.section_tipo).not.toBe(AUTHZ_NO_BUTTON_SECTION);
 		expect(run.ownNodes).toBe(0);
 	}, 120_000);
 
