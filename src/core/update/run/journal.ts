@@ -19,12 +19,12 @@
  * reads `updateRunsRoot()`.
  */
 
-import { mkdir, open, readdir, readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { privateDir } from '../../../config/env.ts';
 import { wireMessage } from '../../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
-import { writeTextFileDurablyAsync } from '../../files/durable_async.ts';
+import { mkdirDurablyAsync, writeTextFileDurablyAsync } from '../../files/durable_async.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
@@ -281,18 +281,17 @@ export async function writeRunJournal(root: string, journal: RunJournal): Promis
 
 /**
  * The runs directory exists before the first journal: nothing else creates it,
- * and a fresh install's first run must not die on ENOENT. Private (0700); the
- * parent is fsynced so the new entry survives a power cut with the journal.
+ * and a fresh install's first run must not die on ENOENT. Private (0700); EVERY
+ * level the mkdir created is made durable (C8 review: a first run creates both
+ * `<private>/update` and `update/runs`, and syncing only `update` left `update`'s
+ * own entry in `<private>` volatile — a power cut lost the journal and with it the
+ * boot fence of a half-run update). Exported for its gate.
  */
-async function ensureRunsRoot(root: string): Promise<void> {
-	const created = await mkdir(root, { recursive: true, mode: 0o700 });
-	if (created === undefined) return;
-	const parent = await open(dirname(root), 'r');
-	try {
-		await parent.sync();
-	} finally {
-		await parent.close();
-	}
+export async function ensureRunsRoot(
+	root: string,
+	sync?: (path: string) => Promise<void>,
+): Promise<void> {
+	await mkdirDurablyAsync(root, { mode: 0o700, sync });
 }
 
 /** What reading a journal file found. */

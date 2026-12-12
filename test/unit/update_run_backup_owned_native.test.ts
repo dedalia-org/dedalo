@@ -37,6 +37,7 @@ import { syncPathAsync } from '../../src/core/files/durable_async.ts';
 import type { Freshness } from '../../src/core/update/preconditions.ts';
 import {
 	createRunJournal,
+	ensureRunsRoot,
 	type RunJournal,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
@@ -292,5 +293,43 @@ describe('AB2/AB8: ownRunBackup — copy fallback, short copy, resume, durabilit
 		}
 		expect(readdirSync(root).sort()).toEqual(['FILE', 'LINKED']);
 		expect(readFileSync(join(outside, 'keep.me'), 'utf8')).toBe('keep');
+	});
+});
+
+/**
+ * C8 review (round 3 F1): the RUN JOURNAL's root is recovery state too — a half-run update's
+ * journal is the boot's fence. A first run creates `<private>/update` AND `update/runs`; the
+ * old ensureRunsRoot fsynced only `update`, so `update`'s own entry in `<private>` was volatile
+ * and a power cut lost the journal. Both now go through mkdirDurablyAsync (one level walk,
+ * durable.ts createdLevelParents) — measured on the fsync seam, plus a census of the class:
+ * no raw `mkdir(` from node:fs/promises in src/core/update/run/ (the recovery-state writers).
+ */
+describe('the run-journal root is durable at every level it creates (C8 review F1)', () => {
+	test('a first run: every parent of a created level is fsynced, deepest first; an existing root syncs nothing', async () => {
+		const priv = mkdtempSync(join(ROOT, 'private-'));
+		const root = join(priv, 'update', 'runs');
+		const synced: string[] = [];
+		await ensureRunsRoot(root, async (path) => {
+			synced.push(path);
+		});
+		expect(synced).toEqual([resolve(priv, 'update'), resolve(priv)]);
+		expect(statSync(root).mode & 0o777).toBe(0o700);
+		synced.length = 0;
+		await ensureRunsRoot(root, async (path) => {
+			synced.push(path);
+		});
+		expect(synced).toEqual([]);
+	});
+
+	test('no raw mkdir(…) from node:fs/promises in update/run/: every created level goes through the durable door', () => {
+		const dir = resolve(import.meta.dir, '../../src/core/update/run');
+		const files = readdirSync(dir).filter((name) => name.endsWith('.ts'));
+		expect(files.length).toBeGreaterThan(5);
+		const raw = files.filter((name) => {
+			const code = readFileSync(join(dir, name), 'utf8');
+			const promises = /import\s*\{([^}]*)\}\s*from\s*'node:fs\/promises'/.exec(code)?.[1] ?? '';
+			return /\bmkdir\b/.test(promises) || /\bfs\.mkdir\(|\bpromises\.mkdir\(/.test(code);
+		});
+		expect(raw).toEqual([]);
 	});
 });

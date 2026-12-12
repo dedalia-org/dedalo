@@ -30,9 +30,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Glob } from 'bun';
 import { refuseUntrackedSecrets } from '../../src/core/update/code_update.ts';
 import { isSecretShapedName, SECRET_KEY_EXTENSIONS } from '../../src/core/update/secret_shape.ts';
-import { Glob } from 'bun';
 import { BuildContext } from '../helpers/dockerignore_matcher.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
@@ -230,12 +230,19 @@ describe('the secret shape has one definition (secret_shape.ts)', () => {
 		expect(copies).toEqual([]);
 		// every named other contract is live (still spells part of the set) — a stale row is red
 		for (const file of Object.keys(OTHER_CONTRACTS))
-			expect({ file, live: SPELLS_THE_SET.test(stripComments(readFileSync(join(ROOT, file), 'utf-8'))) }).toEqual({
+			expect({
+				file,
+				live: SPELLS_THE_SET.test(stripComments(readFileSync(join(ROOT, file), 'utf-8'))),
+			}).toEqual({
 				file,
 				live: true,
 			});
-		const swapLane = stripComments(readFileSync(join(ROOT, 'src/core/update/code_update.ts'), 'utf-8'));
-		expect(swapLane).toMatch(/import\s*\{[^}]*\bisSecretShapedName\b[^}]*\}\s*from\s*'\.\/secret_shape\.ts'/);
+		const swapLane = stripComments(
+			readFileSync(join(ROOT, 'src/core/update/code_update.ts'), 'utf-8'),
+		);
+		expect(swapLane).toMatch(
+			/import\s*\{[^}]*\bisSecretShapedName\b[^}]*\}\s*from\s*'\.\/secret_shape\.ts'/,
+		);
 		expect(swapLane).not.toMatch(/function\s+isSecretShapedName\b/);
 	});
 });

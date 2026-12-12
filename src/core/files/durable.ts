@@ -208,15 +208,27 @@ export function syncCreatedLevels(
 	first: string | undefined,
 	barrier?: DirectoryBarrier,
 ): void {
-	if (first === undefined) return;
+	for (const parent of createdLevelParents(dir, first)) {
+		if (barrier !== undefined) barrier.add(parent);
+		else fsyncDirectory(parent);
+	}
+}
+
+/**
+ * THE level walk (sync and async doors alike — durable_async.ts mkdirDurablyAsync):
+ * the parents whose entries a `mkdir -p` of `dir` added, deepest first, given `first`,
+ * the first level that mkdir created (undefined: none, so no parent).
+ */
+export function createdLevelParents(dir: string, first: string | undefined): string[] {
+	if (first === undefined) return [];
+	const parents: string[] = [];
 	const stop = dirname(resolve(first));
 	for (
 		let level = resolve(dir);
 		level !== stop && level !== dirname(level);
 		level = dirname(level)
 	) {
-		const parent = dirname(level);
-		if (barrier !== undefined) barrier.add(parent);
-		else fsyncDirectory(parent);
+		parents.push(dirname(level));
 	}
+	return parents;
 }

@@ -26,10 +26,10 @@
  */
 
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, link, lstat, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { copyFile, link, lstat, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { syncPathAsync } from '../../files/durable_async.ts';
+import { mkdirDurablyAsync, syncPathAsync } from '../../files/durable_async.ts';
 import { tempPathFor } from '../../files/temp_path.ts';
 
 /** The directory (below the dump directory) that holds every run's own artifact. */
@@ -86,25 +86,14 @@ export async function ownRunBackup(
 ): Promise<string> {
 	assertRunId(runId);
 	const target = runBackupPath(source, runId);
-	const created = await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-	await syncCreatedLevels(dirname(target), created, fs);
+	await mkdirDurablyAsync(dirname(target), {
+		mode: 0o700,
+		sync: (path) => fs.sync(path, true),
+	});
 	const original = await stat(source);
 	await linkOrCopy(source, target, original, fs);
 	await fs.sync(dirname(target), true);
 	return target;
-}
-
-/** Each directory level `mkdir -p` created lives in its parent: fsync every such parent. */
-async function syncCreatedLevels(
-	dir: string,
-	first: string | undefined,
-	fs: RunBackupFs,
-): Promise<void> {
-	if (first === undefined) return;
-	const stop = dirname(resolve(first));
-	for (let level = resolve(dir); level !== stop; level = dirname(level)) {
-		await fs.sync(dirname(level), true);
-	}
 }
 
 async function linkOrCopy(

@@ -12,9 +12,9 @@
  * the new bytes and their name survive a power cut.
  */
 
-import { open, rename, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { directoryFsyncUnsupported } from './durable.ts';
+import { createdLevelParents, directoryFsyncUnsupported } from './durable.ts';
 import { tempPathFor } from './temp_path.ts';
 
 /**
@@ -31,6 +31,21 @@ export async function syncPathAsync(path: string, directory: boolean): Promise<v
 	} finally {
 		await handle.close();
 	}
+}
+
+/**
+ * mkdir -p whose NEW levels survive a power cut (the async twin of durable.ts
+ * mkdirDurably): every parent of a created level is fsynced, deepest first. `mode`
+ * applies to the created levels. `sync` is the fsync seam (a gate records it; a
+ * caller with its own fs seam passes it) — default syncPathAsync.
+ */
+export async function mkdirDurablyAsync(
+	dir: string,
+	options: { mode?: number; sync?: (path: string) => Promise<void> } = {},
+): Promise<void> {
+	const first = await mkdir(dir, { recursive: true, mode: options.mode ?? 0o777 });
+	const sync = options.sync ?? ((path: string) => syncPathAsync(path, true));
+	for (const parent of createdLevelParents(dir, first)) await sync(parent);
 }
 
 /** Publish an already-written temp sibling over `target`: fsync it, rename it, fsync the directory. */

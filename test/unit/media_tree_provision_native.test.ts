@@ -1110,8 +1110,10 @@ const OPEN_MEDIA_DIR_MODE_DEBT = 10;
 /** file → sorted numeric mkdir mode literals, scanned from the tracked sources. */
 function dirModeCensus(): Record<string, string[]> {
 	const found: Record<string, string[]> = {};
-	// Single-line match: `mode:` inside one mkdir call, never across statements.
-	const pattern = /\bmkdir(?:Sync)?\s*\([^;\n]*?\bmode:\s*(0o[0-7]+|[0-9]+)/g;
+	// Single-line match: `mode:` inside one mkdir call, never across statements. The async
+	// durable door (files/durable_async.ts mkdirDurablyAsync) takes the same `mode:` and is
+	// counted too; a multi-line options object is then read up to its closing brace.
+	const pattern = /\bmkdir(?:Sync|DurablyAsync)?\s*\([^;]*?\bmode:\s*(0o[0-7]+|[0-9]+)/g;
 	for (const dir of ['src', 'tools', 'scripts']) {
 		const glob = new Glob('**/*.ts');
 		for (const rel of glob.scanSync({ cwd: join(REPO_ROOT, dir) })) {
