@@ -14,14 +14,16 @@
  *   B. under the cap the answer comes back whole and the run is ok;
  *   C. a 'tail' capture (producers) keeps only `STREAM_TAIL_CHARS` of a long
  *      stdout and kills nothing; stderr is ALWAYS a tail;
- *   D. a real probe of an mp4 whose track carries a 200 KiB control-character
+ *   D. a real probe of an mp4 whose track carries a 120 KiB control-character
  *      handler_name answers in a few hundred bytes: the probe asks ffprobe for the
  *      named entries only, so a tag's size never reaches the engine;
  *   E. pdftotext's text goes through the same door under `DEDALO_PDF_TEXT_MAX_BYTES`.
  *
  * Mutation checks recorded at landing: (A) the overflow `throw` dropped → A red
  * (the run returns ok with a truncated answer); (D) `-show_entries` swapped back
- * to `-show_streams` → D red (answer > 1 MiB).
+ * to `-show_streams` → D red (answer > 700 KiB). The tag rides ONE ffmpeg argv element, and Linux caps a
+ * single exec argument at MAX_ARG_STRLEN (128 KiB): 200 KiB was E2BIG in the CI
+ * image (macOS has no per-argument cap), so the tag stays under it.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -121,12 +123,12 @@ const HAVE_FFMPEG =
 
 describe('D — a probe asks for named entries only', () => {
 	test.if(HAVE_FFMPEG)(
-		'D: a 200 KiB control-character tag never reaches the probe answer',
+		'D: a 120 KiB control-character tag never reaches the probe answer',
 		async () => {
 			const dir = mkdtempSync(join(tmpdir(), 'dd_probe_cap_'));
 			try {
 				const clip = join(dir, 'tagged.mp4');
-				const tag = '\u0001'.repeat(200 * 1024);
+				const tag = '\u0001'.repeat(120 * 1024); // < MAX_ARG_STRLEN (128 KiB) on Linux
 				const run = Bun.spawnSync([
 					config.media.binaries.ffmpeg,
 					'-loglevel',

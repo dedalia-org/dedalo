@@ -362,13 +362,42 @@ describe('request weight budget — E2', () => {
 			);
 			return { response, text: await response.text() };
 		};
-		// a stale MCP client's null session id: the code its auto-recovery matches on
-		const mcp = await send({
-			action: 'mcp_proxy',
-			dd_api: 'dd_mcp_api',
-			options: { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-			mcp_session_id: null,
-		});
+		// a stale MCP client's null session id: the code its auto-recovery matches on.
+		// The agent door is fail-closed (DEDALO_AGENT_HTTP_ENABLED) and offers the
+		// assistant only when the catalog resolves a model: BUILD both, never borrow
+		// the host's .env (green on a desk that enables it, red in the CI image).
+		const saved = {
+			enabled: process.env.DEDALO_AGENT_HTTP_ENABLED,
+			models: process.env.DEDALO_AGENT_MODELS,
+		};
+		process.env.DEDALO_AGENT_HTTP_ENABLED = 'true';
+		process.env.DEDALO_AGENT_MODELS = JSON.stringify([
+			{
+				id: 'zzbudget',
+				label: 'zzbudget stub',
+				provider: 'openai_compatible',
+				model: 'zzbudget-native',
+				endpoint: 'http://127.0.0.1:9/v1/chat/completions',
+				egress: 'local',
+			},
+		]);
+		let mcp: Awaited<ReturnType<typeof send>>;
+		try {
+			mcp = await send({
+				action: 'mcp_proxy',
+				dd_api: 'dd_mcp_api',
+				options: { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+				mcp_session_id: null,
+			});
+		} finally {
+			for (const [key, value] of [
+				['DEDALO_AGENT_HTTP_ENABLED', saved.enabled],
+				['DEDALO_AGENT_MODELS', saved.models],
+			] as const) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
 		expect((JSON.parse(mcp.text) as { error?: { code?: string } }).error?.code).toBe(
 			'mcp.session_invalid',
 		);
