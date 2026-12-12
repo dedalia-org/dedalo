@@ -46,8 +46,8 @@ import {
 } from '../../src/core/area_maintenance/widgets/database_info.ts';
 import type { ActiveHierarchyRow } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import {
-	activeHierarchyRows,
 	exportHierarchySyncActiveStatus,
+	realSyncActiveStatusDeps,
 } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -55,7 +55,6 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { HIERARCHY_RECONCILE } from '../../src/core/ontology/hierarchy_state.ts';
 import { ONTOLOGY_RECONCILE } from '../../src/core/ontology/ontology_state.ts';
 import { POST_RESTORE_PLAN } from '../../src/core/reconcile/post_restore.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -110,8 +109,9 @@ describe('A. export_hierarchy.sync_hierarchy_active_status is authored by the pr
 /**
  * A2 — the DB OUTCOME (review c6f39883a2: the People row left A and the exemption
  * became pure-unit plus a spelling pin). The REAL registry read
- * (activeHierarchyRows — narrowed to this leg's scratch rows, the handler being
- * whole-registry by design) and the REAL save door (saveComponentData), on three
+ * and the REAL save door — the handler's own production binding
+ * (realSyncActiveStatusDeps), its read narrowed to this leg's scratch rows, the
+ * handler being whole-registry by design — on three
  * scratch hierarchy1 rows of the suite database: out of sync on a generic `zz`
  * target → DEACTIVATED, its TM row naming the operator; out of sync on the People
  * target → EXEMPT, byte-identical, no TM row; in sync → untouched. The People
@@ -127,13 +127,16 @@ describe('A2. sync_hierarchy_active_status on scratch registry rows (real read, 
 		people: { id: 944091, target: PEOPLE_TARGET, thesaurusActive: 2 },
 		inSync: { id: 944092, target: 'zzswb1', thesaurusActive: 1 },
 	} as const;
-	const IDS = Object.values(ROWS).map((row) => row.id);
+	const IDS: number[] = Object.values(ROWS).map((row) => row.id);
 	const radio = (tipo: string, value: number) => [
 		{ id: 1, type: 'dd151', section_id: value, section_tipo: 'dd64', from_component_tipo: tipo },
 	];
 	let activitySince = 0;
+	/** Set once the ids were found FREE: the sweep never removes rows this leg did not plant. */
+	let planted = false;
 
 	async function sweep(): Promise<void> {
+		if (!planted) return;
 		await assertTestDatabase('maintenance_write_actor_native: A2 sweep');
 		const ids = IDS.join(',');
 		await sql.unsafe(
@@ -187,6 +190,7 @@ describe('A2. sync_hierarchy_active_status on scratch registry rows (real read, 
 		)) as unknown[];
 		// never overwrite a registry row this leg did not plant
 		if (taken.length > 0) throw new Error(`A2: hierarchy1 ${IDS.join('/')} already hold records`);
+		planted = true;
 		for (const row of Object.values(ROWS)) {
 			await sql.unsafe(
 				`INSERT INTO matrix_hierarchy_main (section_id, section_tipo, string, relation)
@@ -210,10 +214,10 @@ describe('A2. sync_hierarchy_active_status on scratch registry rows (real read, 
 			people: await state(ROWS.people.id),
 			inSync: await state(ROWS.inSync.id),
 		};
-		// the planted rows ARE read by the real query, with the shapes the decision sees
-		const read = (await activeHierarchyRows()).filter((row) =>
-			IDS.includes(Number(row.section_id)),
-		);
+		// the handler's OWN production binding (read + save door), narrowed to the planted
+		// rows only — the planted rows ARE read by it, with the shapes the decision sees
+		const real = await realSyncActiveStatusDeps();
+		const read = (await real.rows()).filter((row) => IDS.includes(Number(row.section_id)));
 		expect(read.map((row) => [Number(row.section_id), row.active_ts, row.target])).toEqual([
 			[ROWS.outOfSync.id, '2', ROWS.outOfSync.target],
 			[ROWS.people.id, '2', PEOPLE_TARGET],
@@ -221,7 +225,7 @@ describe('A2. sync_hierarchy_active_status on scratch registry rows (real read, 
 		]);
 		const response = await exportHierarchySyncActiveStatus({}, OPERATOR, {
 			rows: async () => read,
-			save: (request: Parameters<typeof saveComponentData>[0]) => saveComponentData(request),
+			save: real.save,
 		});
 		expect(response.data).toBe(true);
 		const deactivated = await state(ROWS.outOfSync.id);

@@ -133,7 +133,10 @@ export interface SyncActiveStatusDeps {
 	save: (request: Parameters<typeof saveComponentData>[0]) => Promise<{ ok: boolean }>;
 }
 
-async function realSyncActiveStatusDeps(): Promise<SyncActiveStatusDeps> {
+/** The PRODUCTION binding the handler uses when no deps are injected — exported so a gate
+ * drives this very binding (review of 4f3243626e: a gate that rebuilt it from the parts
+ * left `rows: async () => []` / a save as another author green). */
+export async function realSyncActiveStatusDeps(): Promise<SyncActiveStatusDeps> {
 	const { saveComponentData } = await import('../../section/record/save_component.ts');
 	// A literal call, not a re-bound name: this file IS a record-write door, and the dd128
 	// write census (dd128_write_census_tripwire) derives doors from that spelling.
