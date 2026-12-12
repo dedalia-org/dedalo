@@ -344,6 +344,58 @@ describe('search term budget per SQO (RCY-037)', () => {
 		expect(() => sanitizeClientReferencedBySource(source({ $or: bigLeaves(4) }))).not.toThrow();
 	});
 
+	// A JSON own key `__proto__` (JSON.parse keeps it own; structuredClone too)
+	// became the stripped node's PROTOTYPE on assignment: the counter (own keys)
+	// saw a leaf, zod read `$and` through the prototype and rendered it.
+	const protoFilter = (leaves: number) =>
+		JSON.parse(
+			JSON.stringify({ $or: [leafOf('x')] }).replace(
+				/}$/,
+				`,"__proto__":${JSON.stringify({ $and: bigLeaves(leaves) })}}`,
+			),
+		) as Record<string, unknown>;
+
+	test('a `__proto__` key is refused typed at every door — never a prototype the counter cannot see', () => {
+		expect(Object.hasOwn(protoFilter(5), '__proto__')).toBe(true); // the input really carries it
+		const refused = expect.objectContaining({ code: 'search.invalid_sqo' });
+		// the main read's filter, nested in a node, inside a referenced_by source, and the relation_targets source
+		expect(() =>
+			sanitizeClientSqo({ section_tipo: ['test3'], filter: protoFilter(5) } as never),
+		).toThrow(refused);
+		expect(() =>
+			sanitizeClientSqo({ section_tipo: ['test3'], filter: { $and: [protoFilter(5)] } } as never),
+		).toThrow(refused);
+		expect(() =>
+			sanitizeClientSqo({
+				section_tipo: ['test3'],
+				filter: { $and: [{ referenced_by: { section_tipo: ['test3'], filter: protoFilter(5) } }] },
+			} as never),
+		).toThrow(refused);
+		expect(() =>
+			sanitizeClientReferencedBySource({ section_tipo: ['test3'], filter: protoFilter(5) }),
+		).toThrow(refused);
+		// refused by NAME, not by count: a one-leaf payload under it is refused too
+		expect(() =>
+			sanitizeClientSqo({ section_tipo: ['test3'], filter: protoFilter(1) } as never),
+		).toThrow(refused);
+	});
+
+	test.if(DB_READY)(
+		'outcome: the `__proto__` shape renders 1 280 terms past a counter that saw 2 — the door refuses it',
+		async () => {
+			// what the assembler renders when the own `__proto__` key is assigned as before
+			const assigned: Record<string, unknown> = {};
+			for (const [key, entry] of Object.entries(protoFilter(5))) assigned[key] = entry;
+			const rendered = await buildSearchSql(
+				sqoSchema.parse({ section_tipo: ['test3'], filter: assigned }),
+			);
+			expect(rendered.sql.split('f_regex_literal(').length - 1).toBe(5 * MAX_SEARCH_TERMS);
+			expect(() =>
+				sanitizeClientSqo({ section_tipo: ['test3'], filter: protoFilter(5) } as never),
+			).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		},
+	);
+
 	// OUTCOME: the tree the engine RENDERS for the reopening shape holds more terms
 	// than the budget — measured on the real assembler, not on the counter —
 	// and the client door refuses exactly that shape, typed.

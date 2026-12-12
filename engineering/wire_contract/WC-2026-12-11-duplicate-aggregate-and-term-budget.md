@@ -101,3 +101,21 @@ budget + param cap), `test/unit/request_budget_native.test.ts` leg 6 (the charge
   cap refused, 2 + 2 admitted), nested passthrough operator pairs, the relation_targets source, and an
   OUTCOME leg — the assembler renders the reopening shape as 1 280 terms, and the door refuses it
   typed. Mutants red: first key only (4 legs), relation_targets budget dropped (1 leg).
+
+## Addendum 2026-12-13 (2) — a `__proto__` key is refused (review of 2fd943d48e)
+
+- The previous addendum's "an upper bound, whichever key renders" did not hold. A JSON own key
+  `__proto__` (JSON.parse keeps it own, and so does `structuredClone`) was ASSIGNED to the stripped
+  node by the server-only strip, which set the node's PROTOTYPE. Every own-key reader (the term
+  budget, the referenced_by walk, conformFilter) then saw a leaf, but zod read `$and` through the
+  prototype and emitted it. The rendered tree held a subtree nothing had counted: 1 280 terms past
+  a count of 2. The main read could reach it through a `referenced_by` source (passthrough), and so
+  could the options-bag SQOs (tools, MCP `raw_sqo`) and the relation_targets source.
+- Now the strip (`stripServerOnlyKeysRecursive`, which every client SQO and source passes) refuses
+  any key named `__proto__`, anywhere in the tree, with `search.invalid_sqo`. It refuses by name,
+  not by size. No SQO key has that name. With no inherited keys left, the stripped tree the counter
+  reads has the same keys as the tree the schema renders, so the upper bound holds again.
+- Gates (added, `search_bounds_linear_native`): `__proto__` at the top level, nested, inside a
+  `referenced_by` source, and in the relation_targets source, all refused, plus a one-leaf payload
+  under it. An OUTCOME leg renders the assigned shape as 1 280 terms through the assembler, and the
+  door refuses it. Mutant (refusal off): 2 legs red.
