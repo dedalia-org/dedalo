@@ -17,7 +17,7 @@
  */
 
 import type { MatrixRecord } from '../../core/db/matrix.ts';
-import { getChildren } from '../../core/relations/children.ts';
+import { type ChildLocator, getChildren } from '../../core/relations/children.ts';
 import { getParents } from '../../core/relations/parent.ts';
 import { LocatorRunMemo } from './locator_memo.ts';
 
@@ -30,7 +30,7 @@ export interface SiblingOrderReads {
 	childrenOf: (
 		sectionId: number | string,
 		sectionTipo: string,
-	) => Promise<readonly { section_tipo: string; section_id: number | string }[]>;
+	) => Promise<readonly Pick<ChildLocator, 'section_tipo' | 'section_id'>[]>;
 }
 
 const ENGINE_READS: SiblingOrderReads = {
