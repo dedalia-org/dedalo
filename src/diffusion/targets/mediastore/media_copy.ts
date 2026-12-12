@@ -826,11 +826,13 @@ export async function refuseMassDeletion(
 ): Promise<void> {
 	const held = agent.entries.size;
 	if (held === 0) return;
+	const under = (count: number) =>
+		count < MEDIA_COPY_DELETE_SHARE_MIN_FILES || count <= maxShare * held;
+	const deleting = plan.del.filter((relpath) => agent.entries.has(relpath));
+	if (under(deleting.length)) return; // not even every held deletion could cross the floor: no probe
 	let vanishing = 0;
-	for (const relpath of plan.del) {
-		if (agent.entries.has(relpath) && (await stillPublished(relpath))) vanishing++;
-	}
-	if (vanishing < MEDIA_COPY_DELETE_SHARE_MIN_FILES || vanishing <= maxShare * held) return;
+	for (const relpath of deleting) if (await stillPublished(relpath)) vanishing++;
+	if (under(vanishing)) return;
 	throw vanishedTree(
 		host,
 		`the plan would delete ${vanishing} of the ${held} files the host holds whose records are still published here (their files are missing), past DEDALO_MEDIA_COPY_MAX_DELETE_SHARE (${maxShare}) — a part of the media tree is missing here; for a deliberate removal raise the key (read at server start: a restart applies it) and lower it again after the round`,

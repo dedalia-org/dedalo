@@ -660,6 +660,15 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		};
 		expect(await code(view(400), del(200), 0.5)).toBeUndefined();
 		expect(await code(view(400), del(201), 0.5)).toBe('media.not_configured');
+		// a plan that could not cross the floor even if every deletion counted probes nothing
+		let probes = 0;
+		const counting = async () => {
+			probes++;
+			return true;
+		};
+		expect(await code(view(400), del(200), 0.5, counting)).toBeUndefined();
+		expect(await code(view(400), del(99), 0, counting)).toBeUndefined();
+		expect(probes).toBe(0);
 		const min = MEDIA_COPY_DELETE_SHARE_MIN_FILES;
 		expect(await code(view(min), del(min - 1), 0)).toBeUndefined();
 		expect(await code(view(min), del(min), 0)).toBe('media.not_configured');
