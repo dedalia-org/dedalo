@@ -39,13 +39,22 @@
   `test/unit/update_run_boot_native.test.ts` (the preamble holds and retries PAST the
   schedule; a cut migration run re-classifies; server.ts may plant only `hold`),
   `test/unit/health_payload_native.test.ts` (`waiting` is red, never `needs_human`),
-  `test/unit/install_dev_serve_native.test.ts` leg B (the dev TCP port holds too).
+  `test/unit/install_dev_serve_native.test.ts` leg B (the dev TCP port holds too),
+  `test/unit/watchdog_default_probe_native.test.ts` (pending update + `no_rollback` →
+  restart, never rollback; control without the key rolls back).
 - **Shape after (TS):** on the FIRST failed data-version read (or a migration run the
   outage cut), the boot binds its own listeners — the unix socket and, when configured,
   the dev TCP port — as a HOLDING listener. `/health` answers through the engine's probe:
   503, `result: "error"`, `db: "down"` (or `"ok"` when the pool answers but the read
-  does not), and a new `boot_schema` value **`"waiting"`** — red, without `needs_human`
-  (the process heals itself; a watchdog restart is harmless, not needed). Every other
+  does not), a new `boot_schema` value **`"waiting"`** — red, without `needs_human`
+  (the process heals itself) — and **`no_rollback: true`**: the systemd watchdog
+  never rolls a pending code update back on it (nothing judged the tree; a cut
+  migration may have moved the schema unrecorded), a restart stays allowed (it
+  re-reads `.env`, which the holding process does not). `waiting` lasts until the
+  real listeners bind (the read, the migrations it then runs, the rest of the boot).
+  The holding fact is raised before anything binds; a listener the hold cannot bind
+  (the dev port taken) is a refused boot (exit 1, what bound stopped first);
+  SIGTERM / SIGINT while holding exit 0 at once. Every other
   request answers the new code **`db.unreachable`** (category `unavailable`, 503,
   retryable, public; label `error_db_unreachable`) in envelope v2 with its `request_id`.
   The preamble retries the read forever on `BOOT_DATA_VERSION_RETRY_MS`, the last wait

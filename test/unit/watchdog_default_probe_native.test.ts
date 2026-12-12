@@ -156,3 +156,53 @@ describe('RCY-401 — the default probe keeps the body of a red /health', () => 
 		expect(systemdStarts(mutant)).toContain('start dedalo-ts-restart.service');
 	});
 });
+
+/**
+ * RCY-079 + S3-48 (OWNER 2026-12-12, listen first): a boot HOLDING for its database
+ * answers red with "no_rollback":true. Over a PENDING code update the systemd
+ * watchdog must not roll back (nothing judged the tree; a cut migration may have
+ * moved the schema) — it restarts. Control: the same red WITHOUT the key rolls back.
+ */
+function systemdStartsOver(body: string): string {
+	const dir = scratchDir('watchdog_no_rollback', { realpath: true });
+	scratch.push(dir);
+	const bin = join(dir, 'bin');
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash\nprintf '%s' '${body}'\nexit 22\n`);
+	writeFileSync(
+		join(bin, 'systemctl'),
+		`#!/usr/bin/env bash\necho "$*" >> ${JSON.stringify(join(dir, 'systemctl.log'))}\n`,
+	);
+	chmodSync(join(bin, 'curl'), 0o755);
+	chmodSync(join(bin, 'systemctl'), 0o755);
+	const backups = join(dir, 'backups');
+	mkdirSync(backups, { recursive: true });
+	writeFileSync(
+		join(backups, 'last_code_update.json'),
+		'{"status":"pending","rollback_attempted":false}',
+	);
+	const run = Bun.spawnSync(
+		['bash', SYSTEMD, '--socket', join(dir, 'run', 'dedalo_ts.sock'), '--backup-root', backups],
+		{
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		},
+	);
+	expect(run.exitCode).not.toBe(0);
+	const log = join(dir, 'systemctl.log');
+	return existsSync(log) ? readFileSync(log, 'utf8') : '';
+}
+
+describe('RCY-079 + S3-48 — a holding boot is never rolled back', () => {
+	const WAITING = '{"result":"error","db":"down","boot_schema":"waiting","no_rollback":true}';
+	test('pending update + no_rollback → restart, no rollback', () => {
+		const started = systemdStartsOver(WAITING);
+		expect(started).not.toContain('dedalo-ts-rollback.service');
+		expect(started).toContain('start dedalo-ts-restart.service');
+	});
+	test('control: the same red without the key → the pending update is rolled back', () => {
+		const started = systemdStartsOver('{"result":"error","db":"down","boot_schema":"waiting"}');
+		expect(started).toContain('start dedalo-ts-rollback.service');
+	});
+});

@@ -53,10 +53,11 @@ export interface HealthPayload {
 	 * the probe red — a tree whose schema did not land is not healthy, and a red
 	 * probe is what keeps a pending code update from passing as a success.
 	 * `skipped`: no run in this process (smoke boot). `waiting`: the HOLDING
-	 * listener answers — the boot cannot read its database's data version yet, so
-	 * nothing migrated and only /health is served — red, not needs_human (the
-	 * process continues once the database answers). Optional on the wire: a
-	 * server predating it omits the key.
+	 * listener answers — the boot could not read its database's data version, so
+	 * it serves only /health until the boot is done (the read, the migrations it
+	 * then runs, the rest of the boot) — red, not needs_human (the process goes on
+	 * by itself once the database answers), with `no_rollback`. Optional on the
+	 * wire: a server predating it omits the key.
 	 */
 	boot_schema?: BootSchemaStateName;
 	/**
@@ -100,6 +101,16 @@ export interface HealthPayload {
 	 * the script. An ordered code rollback is red but not this: the watchdog acts on it.
 	 */
 	needs_human?: true;
+	/**
+	 * Present (always `true`) only while the boot HOLDS (`boot_schema: waiting`,
+	 * RCY-079 + S3-48): it has not read its data version, so nothing has judged this
+	 * code tree — and a migration run an outage cut may already have moved the
+	 * schema without recording it. A code rollback now could put older code on that
+	 * schema, the one direction a rollback must never go; a restart is harmless (it
+	 * re-reads the configuration and holds again). The supervisor's watchdog reads
+	 * THIS key (deploy/dedalo-ts-watchdog.sh) and never starts a rollback on it.
+	 */
+	no_rollback?: true;
 }
 
 /** The closed vocabulary of {@link HealthPayload.notices}. */
@@ -175,6 +186,7 @@ export function buildHealthPayload(options: {
 		...optional('update_run', options.updateRun ?? undefined),
 		...optional('notices', notices),
 		...needsHumanFlag(options.bootSchema, options.dataVersion),
+		...noRollbackFlag(options.bootSchema),
 	};
 }
 
@@ -184,6 +196,11 @@ function needsHumanFlag(
 	dataVersion: DataVersionState | null | undefined,
 ): { needs_human?: true } {
 	return restartCannotHeal(bootSchema, dataVersion) ? { needs_human: true } : {};
+}
+
+/** RCY-079 + S3-48: `no_rollback: true` while the boot holds (`waiting`); else the key is omitted. */
+function noRollbackFlag(bootSchema: BootSchemaStateName | undefined): { no_rollback?: true } {
+	return bootSchema === 'waiting' ? { no_rollback: true } : {};
 }
 
 /** The notices to serve, or undefined when there is nothing to say (the key is then omitted). */

@@ -774,8 +774,12 @@ When the database is already down at the start, the body also says
 `"boot_schema": "waiting"` and every other request answers `503` with the error
 `db.unreachable`: the server listens, but has not read the database's data
 version yet, so it has migrated nothing and serves nothing else. It tries again at
-least once a minute and starts serving by itself once the database answers; a
-restart is not needed.
+least once a minute and starts serving by itself once the database answers.
+While it waits the body also says `"no_rollback": true`: the watchdog never rolls a
+pending code update back then, because nothing has tested the new code yet. The
+server reads its configuration only when it starts: if the fix is in `.env`
+(`DB_HOST`, `DB_SOCKET`, `DB_PORT`, the credentials), restart the server after
+changing it.
 
 **Fix.** Check PostgreSQL, and that it answers where the configuration says. When
 `DB_SOCKET` is set the engine connects **only** through that socket directory and

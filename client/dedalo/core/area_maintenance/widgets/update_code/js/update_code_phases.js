@@ -272,8 +272,9 @@ export const resolve_final_frame = function(state, frame) {
 * @param {string|null} health_version - `version` from /health, null when the
 *   server never came back before the deadline
 * @param {string|null} [health_digest] - `install_digest` from /health
-* @param {string|null} [boot_schema] - `boot_schema` from /health (ok|failed|skipped;
-*   absent on an older server)
+* @param {string|null} [boot_schema] - `boot_schema` from /health (ok|failed|skipped|waiting;
+*   absent on an older server). `waiting` (the server holds for its database) is a 503
+*   like any not-yet-ready answer: the poll keeps going
 * @param {boolean|null} [boot_schema_moved] - `boot_schema_moved` from /health
 *   (present only when boot_schema is failed; null = unknown, read as moved)
 * @returns {{outcome:string, message:(string|null)}}

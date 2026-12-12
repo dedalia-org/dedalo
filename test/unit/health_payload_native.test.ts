@@ -67,8 +67,13 @@ describe('buildHealthPayload', () => {
 		expect(waiting.result).toBe('error');
 		expect(waiting.boot_schema).toBe('waiting');
 		expect('needs_human' in waiting).toBe(false);
-		// control: the same answering database, no hold → green
-		expect(buildHealthPayload({ ...BASE, dbOk: true, bootSchema: 'ok' }).result).toBe('ok');
+		// nothing judged the tree yet: the watchdog must not roll it back
+		expect(waiting.no_rollback).toBe(true);
+		// control: the same answering database, no hold → green, no key
+		const ok = buildHealthPayload({ ...BASE, dbOk: true, bootSchema: 'ok' });
+		expect(ok.result).toBe('ok');
+		expect('no_rollback' in ok).toBe(false);
+		expect('no_rollback' in buildHealthPayload({ ...BASE, dbOk: false, bootSchema: 'failed' })).toBe(false);
 	});
 
 	test('the test-database fingerprint is included only when one is given', () => {

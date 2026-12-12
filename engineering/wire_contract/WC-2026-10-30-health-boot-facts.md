@@ -31,3 +31,13 @@
   - Container healthchecks turn unhealthy — the intended readiness signal.
 - **Reason:** a tree whose schema did not land must not be confirmed, and an operator must see it.
 - **Gate reconciliation:** TS-only; no parity fixture records `/health`. No re-harvest.
+
+## Addendum 2026-12-12 — `boot_schema: waiting` and `no_rollback`
+
+`boot_schema` gains **`waiting`**: the boot HOLDS — it could not read its data version, so it
+serves only `/health` (red, 503, never `needs_human`) until the boot is done. While it holds,
+`/health` also carries **`no_rollback: true`**, and `deploy/dedalo-ts-watchdog.sh` never starts a
+rollback on it (a pending sentinel included: nothing judged the tree, and a migration run an
+outage cut may have moved the schema unrecorded) — a restart stays allowed. The update panel reads
+`waiting` as any not-yet-ready 503. Canon: WC-2026-12-11-boot-unread-data-version (addendum
+2026-12-12).

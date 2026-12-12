@@ -1107,27 +1107,57 @@ function holdingResponse(request: Request, context: RequestContext): Response | 
  * The holding listener of ONE boot: raised on the preamble's first failed read
  * (idempotent), released right before the real listeners bind the same socket
  * and port. Handles stay local to the boot, never module state.
+ *
+ * - The holding FACT is raised BEFORE anything binds: whatever answers while the
+ *   boot holds is red (`boot_schema: waiting`), never a green /health in front
+ *   of a server that serves nothing else.
+ * - A listener that cannot bind (the dev port taken) is a refused boot, said and
+ *   exited (1), with what did bind stopped first — never a half-raised hold.
+ * - SIGTERM / SIGINT while holding stop it and exit 0: the real shutdown handlers
+ *   are installed only once the real listeners bind, and a process that ignores
+ *   its supervisor's stop (PID 1 in a container) for as long as the database is
+ *   down would be killed at the end of every grace period instead.
  */
 function bootHoldFor(
 	socketPath: string,
 	dev: { listener: DevTcpListener | null; tls: DevListenerTlsMaterial | null },
 ): { raise: () => Promise<void>; release: () => Promise<void> } {
 	let held: ReturnType<typeof Bun.serve>[] | null = null;
+	const stopHeld = async (listeners: ReturnType<typeof Bun.serve>[]): Promise<void> => {
+		for (const listener of listeners) await listener.stop(true);
+		if (listeners.length > 0 && existsSync(socketPath)) unlinkSync(socketPath);
+	};
+	const onSignal = (signal: NodeJS.Signals): void => {
+		console.log(`[boot] ${signal} while holding: nothing to drain, exiting`);
+		void stopHeld(held ?? []).finally(() => process.exit(0));
+	};
 	return {
 		async raise() {
 			if (held !== null) return;
-			held = [await bindSocketListener(socketPath, holdingResponse)];
-			if (dev.listener !== null) held.push(bindDevListener(dev.listener, dev.tls, holdingResponse));
 			markBootHolding(true);
+			const bound: ReturnType<typeof Bun.serve>[] = [];
+			try {
+				bound.push(await bindSocketListener(socketPath, holdingResponse));
+				if (dev.listener !== null)
+					bound.push(bindDevListener(dev.listener, dev.tls, holdingResponse));
+			} catch (error) {
+				console.error('[boot] REFUSED — the holding listener could not bind:', error);
+				await stopHeld(bound);
+				process.exit(1);
+			}
+			held = bound;
+			process.on('SIGTERM', onSignal);
+			process.on('SIGINT', onSignal);
 			console.warn(
 				`[boot] HOLDING on ${socketPath}${dev.listener === null ? '' : ` and ${dev.listener.url}`}: /health answers red, every other request db.unreachable (503), until the database answers`,
 			);
 		},
 		async release() {
 			if (held === null) return;
-			for (const listener of held) await listener.stop(true);
+			process.off('SIGTERM', onSignal);
+			process.off('SIGINT', onSignal);
+			await stopHeld(held);
 			held = null;
-			if (existsSync(socketPath)) unlinkSync(socketPath);
 			markBootHolding(false);
 			console.log('[boot] the database answers: holding listener released, the boot goes on');
 		},

@@ -243,7 +243,11 @@ red monitoring check. A database already down AT BOOT still gets a listener
 it binds a HOLDING listener — `/health` 503 with `boot_schema:'waiting'` (red,
 no `needs_human`), every other route `db.unreachable` 503 — migrates nothing,
 retries the read at least once a minute, and releases the hold to the real
-listeners once it reads (`src/core/update/run/boot.ts` runBootSchemaPreamble,
+listeners once it reads. While holding `/health` also carries `no_rollback:true`:
+the systemd watchdog then restarts but never rolls back (nothing judged the tree);
+SIGTERM/SIGINT end the hold at once (exit 0); a listener the hold cannot bind is
+a refused boot (exit 1); a corrected `.env` still needs a restart (config is read
+once) (`src/core/update/run/boot.ts` runBootSchemaPreamble,
 `src/server.ts` bootHoldFor; WC-2026-12-11-boot-unread-data-version addendum).
 
 **On a docker host the watchdog IS the healthcheck** (P2-33 / OPS-09).

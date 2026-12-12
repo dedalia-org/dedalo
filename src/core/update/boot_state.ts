@@ -248,8 +248,8 @@ export function dataVersionAdviceFacts(state: DataVersionState): DataVersionAdvi
  * installed data version WITHOUT recording it, before any migration runs —
  * or `null` when the read FAILED. A failed read is not a classification: the
  * boot cannot tell a transient outage from a database it may not touch, so it
- * moves nothing on it (run/boot.ts runBootSchemaPreamble retries, then restarts
- * the process). An empty read (`[]`: no matrix_updates table or no version row —
+ * moves nothing on it (run/boot.ts runBootSchemaPreamble holds — only /health
+ * answers — and retries until it reads). An empty read (`[]`: no matrix_updates table or no version row —
  * a fresh install) still classifies as `unknown` and migrates.
  */
 export async function readDataVersionStateOrNull(

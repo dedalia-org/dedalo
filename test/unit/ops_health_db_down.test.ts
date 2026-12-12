@@ -38,9 +38,11 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PLAIN_HTTP_DEV_LISTENER_ENV } from '../../src/config/tcp_listener.ts';
+import { freeTcpPort } from '../helpers/free_tcp_port.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -189,5 +191,51 @@ describe('/health with the database DOWN (S3-48 db:down branch)', () => {
 		}
 		// Still holding: it never exits for a dead database (no exit 75 restart loop).
 		expect(server?.exitCode ?? null).toBeNull();
+	}, 60000);
+
+	// The real shutdown handlers bind only with the real listeners: while holding, a
+	// supervisor's stop must still end the process cleanly (PID 1 in a container
+	// ignores an unhandled SIGTERM until the grace period's SIGKILL).
+	test('SIGTERM while holding: exit 0 at once, the socket removed', async () => {
+		expect(existsSync(SOCKET)).toBe(true);
+		server?.kill('SIGTERM');
+		const code = await Promise.race([server?.exited, Bun.sleep(10000).then(() => 'hung')]);
+		expect(code).toBe(0);
+		expect(existsSync(SOCKET)).toBe(false);
+	}, 30000);
+});
+
+describe('the holding listener refuses a half bind', () => {
+	// The dev port is taken: the hold binds the socket first, then fails on the port.
+	// It must not stay half-raised (a socket answering, holding fact down → a GREEN
+	// /health in front of a server that serves nothing): refused, exit 1, socket gone.
+	test('dev port taken → REFUSED, exit 1, nothing left listening', async () => {
+		const port = freeTcpPort();
+		const squatter = Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response('') });
+		const socket = join(scratch, `dedalo_ts_half_${process.pid}.sock`);
+		const child = Bun.spawn([process.execPath, 'run', 'src/server.ts'], {
+			cwd: ROOT,
+			env: {
+				...childEnv,
+				...PLAIN_HTTP_DEV_LISTENER_ENV,
+				SERVER_UNIX_SOCKET: socket,
+				SERVER_TCP_PORT: String(port),
+				SERVER_TCP_HOST: '127.0.0.1',
+			} as Record<string, string>,
+			stdout: 'pipe',
+			stderr: 'pipe',
+		});
+		try {
+			const code = await Promise.race([child.exited, Bun.sleep(45000).then(() => 'hung')]);
+			expect(code).toBe(1);
+			expect(await new Response(child.stderr).text()).toContain(
+				'the holding listener could not bind',
+			);
+			expect(existsSync(socket)).toBe(false);
+		} finally {
+			child.kill('SIGKILL');
+			await child.exited;
+			squatter.stop(true);
+		}
 	}, 60000);
 });
