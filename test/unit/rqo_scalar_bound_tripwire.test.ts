@@ -80,6 +80,10 @@ import {
 } from '../../src/core/security/session_store.ts';
 import { DEPLOY_DIR, nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import { apiHandlerFiles, engineSourceFiles } from '../helpers/engine_source_corpus.ts';
+import {
+	REPO_ROOT as WRITE_PATH_REPO_ROOT,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
 /**
  * Fields that legitimately carry NO maximum, each with the reason. SHRINK-ONLY:
@@ -321,10 +325,14 @@ function topLevelRqoReads(raw: string): string[] {
 	return keys;
 }
 
-/** Every tool server source, anchored at the repo root (never the process cwd). */
+/**
+ * Every tool server source (absolute), narrowed from the write-path corpus — the
+ * registered lister that owns the engine-process roots (census_derivation_tripwire).
+ */
 function toolServerFiles(): string[] {
-	const root = join(import.meta.dir, '..', '..');
-	return [...new Bun.Glob('tools/*/server/**/*.ts').scanSync({ cwd: root, absolute: true })];
+	return writePathSourceFiles()
+		.filter((file) => /^tools\/[^/]+\/server\//.test(file))
+		.map((file) => join(WRITE_PATH_REPO_ROOT, file));
 }
 
 /** A valid, ordinary RQO — the control that must keep parsing. */

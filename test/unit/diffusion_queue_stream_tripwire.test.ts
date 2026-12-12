@@ -42,6 +42,7 @@ import { buildQueueFollowStream, followQueueAction } from '../../src/diffusion/a
 import type { ActiveJobRow } from '../../src/diffusion/jobs/queue.ts';
 import { listActiveJobs } from '../../src/diffusion/jobs/queue.ts';
 import { queueJobView } from '../../src/diffusion/jobs/sse.ts';
+import { browserSources } from '../helpers/browser_corpus.ts';
 
 /** Exactly what a progress display needs, and nothing else. */
 const ALLOWED_JOB_KEYS = [
@@ -311,10 +312,12 @@ describe('follow_queue tripwire', () => {
 			'tools/tool_assistant/js/agent_stream.js':
 				'agent stream: typed `event:` records; comment lines filtered per line',
 		};
-		const files = [
-			...new Bun.Glob('client/dedalo/core/**/*.js').scanSync(REPO_ROOT),
-			...new Bun.Glob('tools/*/js/**/*.js').scanSync(REPO_ROOT),
-		];
+		// The browser trees' one lister (census_derivation_tripwire: no in-file root),
+		// narrowed to the app client and every tool's client.
+		const files = browserSources().filter(
+			(rel) => rel.startsWith('client/dedalo/core/') || /^tools\/[^/]+\/js\//.test(rel),
+		);
+		expect(files.length).toBeGreaterThan(300);
 		const offenders: string[] = [];
 		let readers = 0;
 		for (const rel of files) {

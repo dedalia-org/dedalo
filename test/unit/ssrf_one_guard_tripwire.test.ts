@@ -166,16 +166,27 @@ const EXEMPT: Record<string, string> = {
 	'src/ai/agent/openai_compat_provider.ts':
 		'The agent’s model endpoint, operator-configured and commonly an on-premise sidecar ' +
 		'on loopback or the LAN, which the public-address guard would refuse. Signal + idle ' +
-		'timer at the call; NOT byte-capped (CARRY-14).',
+		'timer at the call; body read through readProviderJson / chargeStreamBytes ' +
+		'(AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the public-address guard (CARRY-14).',
 	'src/ai/rag/llm_provider.ts':
 		'The RAG answer model endpoint, operator-configured (commonly a local Ollama the guard ' +
-		'would refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'would refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
 	'src/ai/rag/embedding_provider.ts':
 		'The embedding endpoint, operator-configured (commonly a local Ollama the guard would ' +
-		'refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
+	'src/ai/provider_body.ts':
+		'boundedTransport — the fetch under the Anthropic agent SDK; host from operator config / ' +
+		'the SDK, never request text; idle deadline re-armed per chunk + ' +
+		'AI_PROVIDER_RESPONSE_MAX_BYTES (RCY-238); not on the public-address guard (CARRY-14).',
 	'src/ai/rag/multimodal_embedding_provider.ts':
 		'The multimodal embedding endpoint, operator-configured (endpointIsLocal names the ' +
-		'local case the guard would refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'local case the guard would refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
 };
 
 /**

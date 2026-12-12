@@ -187,6 +187,7 @@ import {
 	deriveRawPrimitives,
 	hasPsqlDoorEdge,
 	isPsqlMatrixWriter,
+	isPsqlMatrixWriterIn,
 	MATRIX_WRITE,
 	moduleRuntimeExports,
 	RAW_PRIMITIVES,
@@ -2646,14 +2647,13 @@ else {
 			// is a seed; this holds the two views equal on the tree, so a spelling the binder
 			// misses (or a local function that merely shares the name) is red, not a silent
 			// seed more or less.
-			const byName = [...CLOSURE.bodies]
+			const byName = [...CLOSURE.bodies.keys()]
 				.filter(
-					([key, body]) =>
+					(key) =>
 						!key.startsWith(`${MATRIX_WRITE}#`) &&
 						!key.includes('#<type:') &&
-						isPsqlMatrixWriter(body),
+						isPsqlMatrixWriterIn(key, CLOSURE.bodies),
 				)
-				.map(([key]) => key)
 				.sort();
 			// 5 since 2026-10-01: hierarchy_import's three psql writers (the reset DELETE,
 			// the `\copy`, the counter) became ONE atomic psql unit, runImportUnit.
@@ -3950,6 +3950,43 @@ else {
 				`${tool} :: local × ${tool}#local`,
 			]);
 			expect(judged.refused).toEqual(judged.raw);
+		});
+
+		test('a psql unit whose matrix DML is BUILT by a same-file sibling is a seed; a builder in another file is not', () => {
+			// hierarchy_import's runImportUnit streams what unitStatements builds: judging the
+			// runPsql caller's own body alone dropped it from the seeds (2026-12-11).
+			const { closure } = injected({
+				[MATRIX_WRITE]: MATRIX_WRITE_CONTROL,
+				'src/core/install/pg_exec.ts':
+					'export async function runPsql(args: string[]): Promise<number> {\n\treturn args.length;\n}',
+				'src/zz_s/sql.ts':
+					'export function foreignSql(): string {\n\treturn `DELETE FROM matrix_z`;\n}',
+				'src/zz_s/io.ts': [
+					"import { runPsql } from '../core/install/pg_exec.ts';",
+					"import { foreignSql } from './sql.ts';",
+					'function statements(): string {',
+					'\treturn `UPDATE matrix_x SET a = 1`;',
+					'}',
+					'function nested(): string {',
+					'\treturn statements();',
+					'}',
+					'export async function unit(): Promise<void> {',
+					'\tawait runPsql([nested()]);',
+					'}',
+					'export async function elsewhere(): Promise<void> {',
+					'\tawait runPsql([foreignSql()]);',
+					'}',
+					'export async function reader(): Promise<void> {',
+					"\tawait runPsql(['-c', 'SELECT 1']);",
+					'}',
+				].join('\n'),
+			});
+			expect(closure.psqlSeeds).toEqual(['src/zz_s/io.ts#unit']);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#unit', closure.bodies)).toBe(true);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#elsewhere', closure.bodies)).toBe(false);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#reader', closure.bodies)).toBe(false);
+			// the body alone (the retired view) is blind to it
+			expect(isPsqlMatrixWriter(closure.bodies.get('src/zz_s/io.ts#unit') ?? '')).toBe(false);
 		});
 
 		test('a tool-server unit that IS a psql seed carries a SELF cell — an action and a same-tool helper — and the raw rule refuses it unreasoned', () => {

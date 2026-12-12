@@ -41,7 +41,11 @@
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
-import { updateMatrixKeyData, updateMatrixRecord } from '../db/matrix_write.ts';
+import {
+	type MatrixWriteValues,
+	updateMatrixKeyData,
+	updateMatrixRecord,
+} from '../db/matrix_write.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
@@ -493,13 +497,13 @@ async function provisionVirtualSections(args: ProvisionArgs): Promise<void> {
 	const record1 = await readMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 1);
 	if (record1 !== null) {
 		// copy the ontology component columns from record 1 to record 2
-		const copyValues: Record<string, unknown> = {};
+		const copyValues: MatrixWriteValues = {};
 		for (const column of ['relation', 'string', 'number', 'misc'] as const) {
 			const value = record1.columns[column];
 			if (value !== null && value !== undefined) copyValues[column] = value;
 		}
 		if (Object.keys(copyValues).length > 0) {
-			await updateMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 2, copyValues as never);
+			await updateMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 2, copyValues);
 		}
 	}
 	const writeModel = (column: 'relation' | 'string', tipo: string, value: unknown): Promise<void> =>

@@ -19,12 +19,14 @@
  * Calls buildPageGlobals → the suite database → DB tier (db_tier.sh; NOT_HERMETIC row).
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildPageGlobals } from '../../src/core/resolve/environment.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { browserSources } from '../helpers/browser_corpus.ts';
+import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
+import { docsPages } from '../helpers/docs_corpus.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -253,45 +255,46 @@ describe('page_globals reads resolve (RCX-165)', () => {
 	});
 });
 
-/** docs/core/client/** and docs/core/ui/** (markdown). */
+/** docs/core/client/** and docs/core/ui/** (markdown) — narrowed from the manual's one lister. */
 function docCorpus(): string[] {
-	const out: string[] = [];
-	const walk = (rel: string): void => {
-		for (const name of readdirSync(join(REPO_ROOT, rel))) {
-			const child = `${rel}/${name}`;
-			if (statSync(join(REPO_ROOT, child)).isDirectory()) walk(child);
-			else if (name.endsWith('.md')) out.push(child);
-		}
-	};
-	walk('docs/core/client');
-	walk('docs/core/ui');
-	return out.sort();
+	return docsPages().filter(
+		(page) => page.startsWith('docs/core/client/') || page.startsWith('docs/core/ui/'),
+	);
 }
+
+/**
+ * Where a client doc's backticked names may live, and which files' TEXT is read for
+ * identifiers (every file's stem counts). Narrowed from the repo's one tracked-file
+ * listing (census_derivation_tripwire: a gate never chooses a walk root in-file).
+ */
+const IDENTIFIER_TREES: ReadonlyArray<readonly [prefix: string, text: RegExp]> = [
+	['client/dedalo/core/', /\.(js|json|less)$/],
+	['client/dedalo/test/client/', /\.js$/],
+	['tools/', /\.(js|json|ts)$/],
+	['src/', /\.ts$/],
+];
 
 /** Every identifier (and file stem) in the code a client doc may name. */
 function codeIdentifiers(): Set<string> {
 	const known = new Set<string>();
-	const walk = (rel: string, exts: RegExp): void => {
-		for (const name of readdirSync(join(REPO_ROOT, rel))) {
-			if (name === 'node_modules' || name === 'lib') continue;
-			const child = `${rel}/${name}`;
-			if (statSync(join(REPO_ROOT, child)).isDirectory()) {
-				walk(child, exts);
-				continue;
-			}
-			known.add(name.replace(/\.[^.]+$/, '').replace(/\.test$/, ''));
-			if (!exts.test(name)) continue;
-			for (const match of read(child).matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) known.add(match[0]);
+	const stem = (file: string): string => (file.split('/').pop() ?? file).replace(/\.[^.]+$/, '');
+	for (const file of trackedRepoFiles()) {
+		if (file.startsWith('test/unit/') && file.endsWith('.test.ts')) {
+			known.add(stem(file).replace(/\.test$/, ''));
+			continue;
 		}
-	};
-	walk('client/dedalo/core', /\.(js|json|less)$/);
-	walk('client/dedalo/test/client', /\.js$/);
-	walk('tools', /\.(js|json|ts)$/);
-	walk('src', /\.ts$/);
-	for (const name of readdirSync(join(REPO_ROOT, 'test/unit')))
-		known.add(name.replace(/\.test\.ts$/, ''));
-	for (const name of readdirSync(join(REPO_ROOT, 'engineering')))
-		known.add(name.replace(/\.[^.]+$/, ''));
+		if (file.startsWith('engineering/')) {
+			// engineering/'s own entries: a top-level file's stem, a subdirectory's name.
+			const entry = file.slice('engineering/'.length).split('/')[0] ?? '';
+			known.add(entry.replace(/\.[^.]+$/, ''));
+			continue;
+		}
+		const tree = IDENTIFIER_TREES.find(([prefix]) => file.startsWith(prefix));
+		if (!tree || /\/(node_modules|lib)\//.test(file)) continue;
+		known.add(stem(file).replace(/\.test$/, ''));
+		if (!tree[1].test(file)) continue;
+		for (const match of read(file).matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) known.add(match[0]);
+	}
 	return known;
 }
 

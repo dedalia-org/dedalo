@@ -83,6 +83,8 @@ const NOT_AN_ENGINE_STORE: Readonly<Record<string, string>> = {
 		'GENERATES SQL text for a foreign public MariaDB tier; it inserts into nothing here. The tier is derived and rebuildable by re-publishing (DIFFUSION_SPEC).',
 	'src/core/test_data/test_database_marker.ts':
 		'Writes the `dedalo_test_marker` row that MAKES a database the suite database. One row, on a disposable fixture DB, never on an installation.',
+	'src/core/install/hierarchy_reset_debt.ts':
+		'Its one INSERT fills a `pg_temp` table INSIDE the reset’s psql unit (the records the DELETE removes, captured for the unpublish-debt guard): session-scoped, gone at the unit’s end. The debt itself is dd1758 rows written by ledgerUnpublishIntent, whose store carries its own rule.',
 	'src/ai/rag/test_rag_db.ts':
 		'The suite vector database MARKER row — a test-tier fixture, written only against a database that says it is one.',
 };

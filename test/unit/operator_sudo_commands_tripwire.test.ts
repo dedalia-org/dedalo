@@ -2331,18 +2331,22 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 			reason:
 				"the `manifest_predates_plan` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': 'wrapper',
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `current` state's refresh: an object field verify.ts never offers (OFFERED_HOST_UNITS has no `current`), the same unitsRefreshCommand value (c) judges in every offered state",
+		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#4': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `media_rules_stale` state's refresh (staleServedCopies, RCX-087): (c) judges the offer verify.ts builds from it",
+		},
 		'src/core/update/run/host_units.ts › readHostUnitsState › unitsRefreshCommand#1': 'binding',
 		'src/core/update/run/host_units.ts › unmanifestedState › legacyRefreshCommand#1': {
 			needle: '--instance zzupd --refresh-units',
 			reason: "the `legacy` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
 		'src/core/update/run/verify.ts › HOST_UNITS_DETAIL › unitsRefreshClause#1': 'text',
-		'src/core/update/run/verify.ts › PRODUCTION_VERIFY_READS › readHostUnitsState#1': {
-			needle: '--instance zzupd --refresh-units',
-			reason:
-				"the production read of every host_units state (servedRulesVerdict made readHostUnitsState a wrapper, RCX-087): (c) judges each state's offer — `current` and `media_rules_stale` included",
-		},
 		'src/core/area_maintenance/widgets/media_control.ts › servedCopyPayload › unitsRefreshCommand#1':
 			{
 				needle: '--instance zzupd --refresh-units',

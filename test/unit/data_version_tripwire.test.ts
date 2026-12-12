@@ -10,8 +10,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadChangeSet } from '../../scripts/lib/change_log.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
 import {
 	DATA_LINE_START,
@@ -29,12 +29,14 @@ import {
 	DEDALO_NEXT_RELEASE,
 } from '../../src/core/update/version.ts';
 
-/** Every version a release cut recorded: the `changes/<version>/` directories. */
+/**
+ * Every version a release cut recorded: the `changes/<version>/` directories, read
+ * through the change log's own loader (the registered lister that owns changes/).
+ */
 function releasedVersions(): string[] {
-	const changes = join(import.meta.dir, '..', '..', 'changes');
-	return readdirSync(changes, { withFileTypes: true })
-		.filter((entry) => entry.isDirectory() && parseReleaseVersion(entry.name) !== null)
-		.map((entry) => entry.name);
+	return loadChangeSet(join(import.meta.dir, '..', '..'))
+		.releases.map((entry) => entry.release.version)
+		.filter((version) => parseReleaseVersion(version) !== null);
 }
 
 function dataEntry(major: number, medium: number, minor: number): UpdateDescriptor {
