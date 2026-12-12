@@ -1887,7 +1887,7 @@ with the dump's times — so the nightly series' `--keep` prune never deletes th
 file a NEEDS_DB_RESTORE names (RCY-081, `run/run_backup.ts`; reclaimed by the
 next run's backup step); or a journaled waiver) → the release's `steps` from `install/update/catalog.json` (default
 `code → ontology → schema → ancillary`; ontology preconditions before the
-swap) → post-verify (`schema_clean`, `data_version`, `data_model`, `host_units`) →
+swap) → post-verify (`booted_is_target`, `schema_clean`, `data_version`, `data_model`, `host_units`) →
 VERIFIED → confirm → CONFIRMED. After the swap the new tree's boot RESUMES the
 run (`run/boot.ts`): a run whose code phase started owns the boot, so the boot
 runner does not apply migrations — the run's `schema` phase does. Failure

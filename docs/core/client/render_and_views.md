@@ -362,13 +362,6 @@ raises the re-login modal, `perm.denied` the no-access page. See
 [the error system](../system/errors.md).
 
 ## Related
-A server refusal is not rendered by `render_common.js`: every `ApiError` goes
-through `core/common/js/render_api_error.js` (`render_error_toast`,
-`render_error_inline`, `render_error_panel`, `render_error_modal`), and the
-surface is chosen by the code's action in `error_policy.js` — `auth.not_logged`
-raises the re-login modal, `perm.denied` the no-access page. See
-[the error system](../system/errors.md).
-
 
 - [Architecture overview](../architecture_overview.md) — the
   server-describes / client-draws split and the `{context, data}` datum every
