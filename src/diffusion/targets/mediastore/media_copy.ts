@@ -912,7 +912,15 @@ export function applyCopy(
 /** Withdraw `keys` on `host` at once, outside the lane (media_copy_apply.ts withdrawNowWith). */
 export function withdrawNow(host: string, keys: readonly string[]): Promise<void> {
 	const deps = realCopyDeps();
-	return withdrawNowWith({ ...deps, takesCopy: (name) => hostTakesCopy(name) }, host, keys);
+	return withdrawNowWith(
+		{
+			...deps,
+			takesCopy: (name) => hostTakesCopy(name),
+			markers: (name) => hostMediaMarkers(name),
+		},
+		host,
+		keys,
+	);
 }
 
 /**

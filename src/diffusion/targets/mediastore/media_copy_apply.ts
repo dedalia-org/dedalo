@@ -62,7 +62,9 @@
  *     first, an unpublished key ends unmarked.
  *  PRE-EMPT. Before the grant unit and before EVERY put unit the round drains the
  *     keys withdrawn since it began (ApplyOptions.takeWithdrawn — the worker's per-host
- *     set): recorded pending, then `media.mark false` in their own lock unit. A record
+ *     set): recorded pending, then `media.mark false` in their own lock units — per window
+ *     and verified between windows, as step 1 (a mass unpublish during a long round drains
+ *     as one set; withdrawNowWith windows the same way). A record
  *     unpublished during a long round stops being served at the next unit boundary,
  *     never only after the round (M2). Its files are deleted by the queued run's plan;
  *     its marker deletion is verified again at the round's end (as after a compensation).
@@ -285,6 +287,8 @@ interface Round {
 	known: Set<string>;
 	landed: Map<string, string[]>;
 	takeWithdrawn: () => readonly string[];
+	/** What the round's verify may supersede against (plan.del; null on a withdraw-only pass). */
+	deleting: ReadonlySet<string> | null;
 	/** A deletion was recorded after the round's verify (pre-empt, compensation): verify again. */
 	reverify: boolean;
 	progress: RoundProgress;
@@ -537,19 +541,27 @@ async function withdrawAndVerify(
 
 /**
  * Withdraw the keys unpublished since the round began, between units (see the header):
- * recorded pending first, then marked false in one lock unit. A held lock defers it —
- * the keys stay recorded and the worker's queued run withdraws them again.
+ * per WINDOW (deletionWindows, RCY-097 — a mass unpublish during a long round drains as
+ * one set): recorded pending first, then marked false in MEDIA_COPY_UNIT_KEYS lock units,
+ * then VERIFIED before the next window is recorded, so the runtime record stays bounded by
+ * a window. A held lock defers it — the windows not yet recorded are the worker's queued
+ * run's (the same flush queued them), the recorded ones stay pending for it.
  */
 async function preempt(round: Round): Promise<void> {
 	const keys = [...new Set(round.takeWithdrawn())];
 	if (keys.length === 0) return;
 	const { deps, host, report } = round;
-	await recordPending(deps, host, keys.map(agentMarkerPath), true);
-	const { failure } = await unmarkUnits(deps, host, keys, report, (done) => {
-		for (const key of done) round.known.delete(key);
-		if (done.length > 0) round.reverify = true;
-	});
-	if (failure !== null) throw failure;
+	const windows = deletionWindows(keys, []);
+	for (const [index, window] of windows.entries()) {
+		await recordPending(deps, host, window.keys.map(agentMarkerPath), true);
+		const { acquired, failure } = await unmarkUnits(deps, host, window.keys, report, (done) => {
+			for (const key of done) round.known.delete(key);
+			if (done.length > 0) round.reverify = true;
+		});
+		if (failure !== null) throw failure;
+		if (!acquired) return;
+		if (index < windows.length - 1) await verifyDeletions(deps, host, round.deleting);
+	}
 }
 
 const MARKER_PREFIX = agentMarkerPath('');
@@ -863,6 +875,7 @@ async function runRound(
 		known,
 		landed: new Map(),
 		takeWithdrawn,
+		deleting,
 		reverify: false,
 		progress,
 	};
@@ -1122,8 +1135,32 @@ export async function hostTakesCopy(
 	return false;
 }
 
-export interface WithdrawNowDeps extends Pick<CopyDeps, 'mark' | 'updateRuntime' | 'now'> {
+export interface WithdrawNowDeps
+	extends Pick<CopyDeps, 'mark' | 'updateRuntime' | 'now' | 'manifest'> {
 	takesCopy(host: string): Promise<boolean>;
+	/** The agent's marker keys (one markers read); absent = the manifest's markers. */
+	markers?(host: string): Promise<readonly string[]>;
+}
+
+/**
+ * Between two windows of an immediate withdrawal: clear the window's pending marker
+ * entries the agent no longer lists (deleted = verified; a listed one stays pending for
+ * the queued run's verify). Only the window's own entries — never another round's.
+ */
+async function clearWithdrawnMarkers(
+	deps: WithdrawNowDeps,
+	host: string,
+	keys: readonly string[],
+): Promise<void> {
+	const held = new Set(
+		deps.markers !== undefined ? await deps.markers(host) : (await deps.manifest(host)).markers,
+	);
+	const gone = new Set(keys.filter((key) => !held.has(key)).map(agentMarkerPath));
+	if (gone.size === 0) return;
+	await deps.updateRuntime(host, (cur) => ({
+		...cur,
+		pending_deletions: cur.pending_deletions.filter((entry) => !gone.has(entry.path)),
+	}));
 }
 
 /**
@@ -1133,7 +1170,12 @@ export interface WithdrawNowDeps extends Pick<CopyDeps, 'mark' | 'updateRuntime'
  * put lands, and a grant re-checks `pub/<key>` after its `mark true` (ensureMarker), so
  * neither order of the two calls leaves an unpublished key marked. Recorded pending first;
  * the files are the queued run's plan to delete, the marker its manifest to verify.
- * Throws the first failure (the worker logs it; the queued run withdraws again).
+ * PER WINDOW (RCY-097): a flush of a mass unpublish is cut by deletionWindows — each
+ * window recorded, unmarked, and (when another follows) its markers read back and the
+ * deleted ones cleared before the next is recorded, so the ONE shared runtime file never
+ * takes a flush in a single write. Best-effort across windows as across keys; a transient
+ * failure stops at once. Throws the first failure (the worker logs it; the queued run
+ * withdraws again).
  */
 export async function withdrawNowWith(
 	rawDeps: WithdrawNowDeps,
@@ -1143,8 +1185,15 @@ export async function withdrawNowWith(
 	const unique = [...new Set(keys)];
 	if (unique.length === 0 || !(await rawDeps.takesCopy(host))) return;
 	const deps = copyHostDeps(rawDeps);
-	await recordPending(deps, host, unique.map(agentMarkerPath), true);
-	const { failure } = await unmarkEach(deps, host, unique);
+	const windows = deletionWindows(unique, []);
+	let failure: unknown = null;
+	for (const [index, window] of windows.entries()) {
+		await recordPending(deps, host, window.keys.map(agentMarkerPath), true);
+		const unmarked = await unmarkEach(deps, host, window.keys);
+		failure ??= unmarked.failure;
+		if (unmarked.failure !== null && isTransient(unmarked.failure)) break;
+		if (index < windows.length - 1) await clearWithdrawnMarkers(deps, host, unmarked.done);
+	}
 	if (failure !== null) throw failure;
 }
 

@@ -28,6 +28,7 @@ import {
 	deletionWindows,
 	MEDIA_COPY_PENDING_WINDOW_BYTES,
 	pendingWeight,
+	withdrawNowWith,
 } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
 import { imageQuality, newWorld, planFrom, worldDeps } from '../helpers/media_copy_world.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
@@ -115,5 +116,76 @@ describe('a deletion set heavier than the runtime file converges in ONE round', 
 		});
 		expect(world.agentFiles.size).toBe(0);
 		expect(largestFile).toBeLessThanOrEqual(MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024);
+	}, 120_000);
+});
+
+/** A marker key ~200 bytes long: fewer of them overflow the runtime file. */
+function longKey(id: number): string {
+	return `test3_${'9'.repeat(190)}${id}`;
+}
+
+/** Keys whose pending markers weigh more than the whole runtime file, all held by the agent. */
+function heldKeysPastTheFile(world: ReturnType<typeof newWorld>): string[] {
+	const keys: string[] = [];
+	let weight = 0;
+	for (let id = 1; weight <= RUNTIME_MAX_BYTES * 1.25; id++) {
+		const key = longKey(id);
+		keys.push(key);
+		world.agentMarkers.add(key);
+		weight += pendingWeight(agentMarkerPath(key));
+	}
+	return keys;
+}
+
+/** The world's deps on the REAL runtime file, recording the largest file size seen. */
+function realRuntimeDeps(world: ReturnType<typeof newWorld>): {
+	deps: CopyDeps;
+	largest: () => number;
+} {
+	let largestFile = 0;
+	const deps: CopyDeps = {
+		...worldDeps(world),
+		updateRuntime: async (host, fn) => {
+			const next = await updateHostRuntime(host, (cur) => ({
+				...cur,
+				media_copy: fn(cur.media_copy),
+			}));
+			largestFile = Math.max(largestFile, statSync(runtimePath()).size);
+			return next.media_copy;
+		},
+	};
+	return { deps, largest: () => largestFile };
+}
+
+describe('RCY-097 rest: the withdrawals outside a planned window are windowed too', () => {
+	test('withdrawNowWith: one flush heavier than the runtime file withdraws EVERY key, the file stays bounded by a window', async () => {
+		const world = newWorld();
+		const keys = heldKeysPastTheFile(world);
+		const { deps, largest } = realRuntimeDeps(world);
+		await withdrawNowWith({ ...deps, takesCopy: async () => true }, 'pub1', keys);
+		expect(world.agentMarkers.size).toBe(0);
+		expect(world.calls.filter((call) => call.endsWith(' false'))).toHaveLength(keys.length);
+		expect(largest()).toBeLessThanOrEqual(MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024);
+	}, 120_000);
+
+	test('pre-empt: a mass unpublish drained during a round withdraws EVERY key and the round converges, the file bounded by a window', async () => {
+		const world = newWorld();
+		const plan = planFrom(world); // planned before the unpublish: nothing for the plan itself
+		expect(plan.mark).toEqual([]);
+		const keys = heldKeysPastTheFile(world);
+		const { deps, largest } = realRuntimeDeps(world);
+		let drained = false;
+		const report = await applyCopyWith(deps, 'pub1', plan, {
+			takeWithdrawn: () => {
+				if (drained) return [];
+				drained = true;
+				return keys;
+			},
+		});
+		expect(drained).toBe(true);
+		expect(report).toMatchObject({ state: 'ok', error: null, pending_deletions: 0 });
+		expect(report.withdrawn).toBe(keys.length);
+		expect(world.agentMarkers.size).toBe(0);
+		expect(largest()).toBeLessThanOrEqual(MEDIA_COPY_PENDING_WINDOW_BYTES + 64 * 1024);
 	}, 120_000);
 });
