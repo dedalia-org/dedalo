@@ -42,8 +42,10 @@ describe('RCY-312 — DEDALO_TOOL_EXPORT_FOLDER_PATH has no writer', () => {
 		const stripComments = (source: string): string =>
 			source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
 		const readers: string[] = [];
+		let scanned = 0;
 		for (const root of ['src', 'tools']) {
 			for (const file of new Glob('**/*.{ts,js}').scanSync({ cwd: join(REPO, root) })) {
+				scanned++;
 				const path = join(REPO, root, file);
 				if (KEY.test(stripComments(readFileSync(path, 'utf8')))) readers.push(relative(REPO, path));
 			}
@@ -61,8 +63,9 @@ describe('RCY-312 — DEDALO_TOOL_EXPORT_FOLDER_PATH has no writer', () => {
 			'src/core/install/runtime_paths.ts':
 				'the runtime path census lists the folder the media tree creates',
 		};
+		// anti-vacuity: the walk read the trees, and sees the files that always name it
+		expect(scanned).toBeGreaterThan(500);
 		expect(readers.filter((file) => KNOWN_NON_WRITERS[file] === undefined)).toEqual([]);
-		// anti-vacuity: the scan sees the files that always name it
 		expect(readers).toContain('src/config/catalog/media.ts');
 		expect(readers).toContain('src/config/migration_map.ts');
 		expect(readers).toContain('src/core/install/media_tree.ts');

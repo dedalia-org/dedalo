@@ -74,6 +74,10 @@ async function finished(child: ReturnType<typeof spawnRunner>): Promise<string> 
 describe('media_index: the pub/ union recompute is serialized across processes', () => {
 	test('two runners on two databases unpublishing the same keys at once leave NO pub/ marker without dbs/ truth', async () => {
 		await plantPublishedTwice();
+		// The truth and the markers exist before the race: their absence after it is the runners' work.
+		for (const dir of ['dbs/db1/t1', 'dbs/db2/t2', 'pub']) {
+			expect((await fs.readdir(join(base, dir))).length, dir).toBeGreaterThan(0);
+		}
 		const goFile = join(base, 'go');
 		const runners = [
 			spawnRunner('db1', 't1', goFile, 'slow'),

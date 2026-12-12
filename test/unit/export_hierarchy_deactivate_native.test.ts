@@ -87,8 +87,10 @@ describe('shouldDeactivate — the coercion shapes the SQL really produces', () 
 describe('the extraction is REWIRED, not duplicated', () => {
 	test('the sync loop calls the extraction and holds no inline copy', async () => {
 		const source = await Bun.file(SOURCE_FILE).text();
-		const loop = source.slice(source.indexOf('for (const row of rows)'));
-		expect(loop).not.toBe('');
+		// The SYNC's own body: the file holds other row loops.
+		const start = source.indexOf('export async function exportHierarchySyncActiveStatus(');
+		expect(start).toBeGreaterThan(-1);
+		const loop = source.slice(start);
 		expect(loop).toContain('if (!shouldDeactivate(row)) continue;');
 		// The inline predicates are gone from the loop — an extraction that left
 		// them would gate a copy while the shipped decision stayed unreachable.

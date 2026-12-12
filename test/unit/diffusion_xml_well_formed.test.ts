@@ -54,8 +54,10 @@ function expectWellFormed(document: string): void {
 	const tagPattern = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[\w:.-]+="[^"]*")*)\s*(\/?)>/g;
 	const stack: string[] = [];
 	let roots = 0;
+	let tags = 0;
 	let cursor = 0;
 	for (const match of body.matchAll(tagPattern)) {
+		tags++;
 		const between = body.slice(cursor, match.index);
 		expect(between.includes('<'), `stray '<' in ${JSON.stringify(between)}`).toBe(false);
 		expect(/&(?!amp;|lt;|gt;|quot;|apos;|#)/.test(between)).toBe(false);
@@ -66,6 +68,8 @@ function expectWellFormed(document: string): void {
 		cursor = (match.index as number) + match[0].length;
 	}
 	expect(body.slice(cursor).trim()).toBe('');
+	// the tag scan read the document: an empty stack over zero tags proves nothing
+	expect(tags).toBeGreaterThan(1);
 	expect(stack).toEqual([]);
 	expect(roots).toBe(1);
 }
@@ -93,7 +97,9 @@ async function* iterate(paths: string[]): AsyncIterable<string> {
 
 describe('one XML escaper (RCX-199)', () => {
 	test('illegal code points → U+FFFD; legal whitespace and astral chars kept', () => {
-		expect(escapeXml(DIRTY, false)).toBe('a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf &amp; &lt;g&gt; "h"\tok\r\n𝄞');
+		expect(escapeXml(DIRTY, false)).toBe(
+			'a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf &amp; &lt;g&gt; "h"\tok\r\n𝄞',
+		);
 		expect(escapeXml('"', true)).toBe('&quot;');
 		// the xml writer's text escaper IS the one escaper
 		expect(escapeXmlText(DIRTY)).toBe(escapeXml(DIRTY, false));
