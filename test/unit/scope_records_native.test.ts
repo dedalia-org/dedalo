@@ -94,6 +94,25 @@ const CHILDREN = 'zzsrd9';
 const PARENT = 'zzsrd10';
 const INDEX = 'zzsrd11';
 const DENIED_TEXT = 'zzsrd12';
+/**
+ * RCY-035 deep, the TWO-SECTION related field: RELATED_B (on SECTION) points into
+ * SECTION_B — a second project-gated section of its own (FILTER_B, EDITABLE_B), so
+ * the deep '!!' row's section (the hop's ADMITTED SECTION_B) differs from any
+ * section a client may declare on the last step. EXEMPT_SECTION shares the table
+ * and has no component_filter: declaring it must not lift SECTION_B's restriction.
+ */
+const SECTION_B = 'zzsrd13';
+const FILTER_B = 'zzsrd14';
+const EDITABLE_B = 'zzsrd15';
+const RELATED_B = 'zzsrd16';
+const EXEMPT_SECTION = 'zzsrd17';
+/** SECTION_B/1 (in project) and /2 (out of project) share SHARED_B: a duplicate only across the line. */
+const SHARED_B = 'ZZSRD_SHARED_B_ACROSS';
+/** SECTION_B/3 and /4, both in project, share SHARED_B_IN: a duplicate the persona may see. */
+const SHARED_B_IN = 'ZZSRD_SHARED_B_INSIDE';
+/** SECTION pointers through RELATED_B: to SECTION_B/1 (hidden twin) and to SECTION_B/3 (visible twin). */
+const POINTER_B_ACROSS_ID = 10;
+const POINTER_B_INSIDE_ID = 11;
 /** RCX-274: children of HOST — in project, out of project, in the unreadable section. */
 const CHILD_IN_ID = 6;
 const CHILD_OUT_ID = 7;
@@ -160,6 +179,16 @@ const pointerRecord = (sectionId: number, pointers: Record<string, unknown[]>) =
 	section_tipo: SECTION,
 	section_id: sectionId,
 	columns: { relation: { [FILTER]: [filterLocator(IN_PROJECT_ID)], ...pointers } },
+});
+
+/** A SECTION_B record gated by FILTER_B, carrying `value` on EDITABLE_B. */
+const sectionBRecord = (sectionId: number, projectId: number, value: string) => ({
+	section_tipo: SECTION_B,
+	section_id: sectionId,
+	columns: {
+		string: { [EDITABLE_B]: [{ id: 1, lang: 'lg-nolan', value }] },
+		relation: { [FILTER_B]: [{ ...filterLocator(projectId), from_component_tipo: FILTER_B }] },
+	},
 });
 
 /** A child of SECTION/HOST (its parent pointer) carrying a sentinel text `ZZSRD_CHILD_<id>`. */
@@ -247,6 +276,25 @@ const SITUATION = situation({
 		},
 		{ tipo: INDEX, parent: SECTION, model: 'component_relation_index', order_number: 9 },
 		{ tipo: DENIED_TEXT, parent: DENIED_SECTION, model: 'component_input_text', order_number: 1 },
+		{ tipo: SECTION_B, parent: AREA, model: 'section', term: { 'lg-eng': 'zzsrd second' } },
+		{
+			tipo: FILTER_B,
+			parent: SECTION_B,
+			model: 'component_filter',
+			order_number: 1,
+			term: { 'lg-eng': 'Projects' },
+			relations: [{ tipo: 'dd153' }],
+		},
+		{ tipo: EDITABLE_B, parent: SECTION_B, model: 'component_input_text', order_number: 2 },
+		{
+			tipo: RELATED_B,
+			parent: SECTION,
+			model: 'component_relation_related',
+			order_number: 10,
+			relations: [{ tipo: SECTION_B }],
+			properties: { config_relation: { relation_type_rel: 'dd467' } },
+		},
+		{ tipo: EXEMPT_SECTION, parent: AREA, model: 'section', term: { 'lg-eng': 'zzsrd exempt' } },
 	],
 	records: [
 		scopedRecord(IN_SCOPE_ID, IN_PROJECT_ID, HOST_ID),
@@ -269,6 +317,20 @@ const SITUATION = situation({
 		childRecord(SECTION, CHILD_IN_ID, IN_PROJECT_ID, TEXT),
 		childRecord(SECTION, CHILD_OUT_ID, OUT_PROJECT_ID, TEXT),
 		childRecord(DENIED_SECTION, CHILD_DENIED_ID, IN_PROJECT_ID, DENIED_TEXT),
+		sectionBRecord(1, IN_PROJECT_ID, SHARED_B),
+		sectionBRecord(2, OUT_PROJECT_ID, SHARED_B),
+		sectionBRecord(3, IN_PROJECT_ID, SHARED_B_IN),
+		sectionBRecord(4, IN_PROJECT_ID, SHARED_B_IN),
+		pointerRecord(POINTER_B_ACROSS_ID, {
+			[RELATED_B]: [
+				{ ...relatedLocator(1), section_tipo: SECTION_B, from_component_tipo: RELATED_B },
+			],
+		}),
+		pointerRecord(POINTER_B_INSIDE_ID, {
+			[RELATED_B]: [
+				{ ...relatedLocator(3), section_tipo: SECTION_B, from_component_tipo: RELATED_B },
+			],
+		}),
 	],
 });
 
@@ -380,6 +442,14 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					{ id: 5, tipo: RELATED, section_tipo: SECTION, value: 1 },
 					{ id: 6, tipo: JSON_COMPONENT, section_tipo: SECTION, value: 1 },
 					{ id: 7, tipo: CHILDREN, section_tipo: SECTION, value: 1 },
+					// RCY-035 deep (two sections): the hop component, and the leaf component
+					// at the row's section AND at each section a client may declare instead
+					// — so the step's own pre-check admits every spelling and the '!!' key
+					// is what decides.
+					{ id: 8, tipo: RELATED_B, section_tipo: SECTION, value: 1 },
+					{ id: 9, tipo: EDITABLE_B, section_tipo: SECTION_B, value: 1 },
+					{ id: 10, tipo: EDITABLE_B, section_tipo: SECTION, value: 1 },
+					{ id: 11, tipo: EDITABLE_B, section_tipo: EXEMPT_SECTION, value: 1 },
 				],
 			},
 		});
@@ -942,10 +1012,8 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		}
 
 		test("RCY-035 deep: a '!!' past a hop is restricted to the caller's records", async () => {
-			// What this does NOT prove (open gap, C3 report): that the deep key is the
-			// hop's ADMITTED sections rather than the declared last step — on this
-			// fixture they are the same section (a declared dd153 finds nothing even for
-			// root). The multi-main legs above pin the shallow per-row-section keying.
+			// One section on both sides of the hop; the two-section legs below pin
+			// that the deep key is the hop's ADMITTED sections, not the declared step.
 			const leaf = {
 				q: '!!',
 				path: [
@@ -957,6 +1025,35 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(await idsForLeaf(leaf, persona)).toEqual([]);
 			expect(await idsForLeaf(leaf, ROOT)).toEqual([DEEP_POINTER_ID]);
 		});
+
+		// RCY-035 deep, a related field spanning TWO sections: the row behind the hop
+		// is a SECTION_B record (RELATED_B's only target), whatever the client
+		// declares on the last step. The aggregate must be keyed on that ADMITTED
+		// section — declaring an ungated section must not lift SECTION_B's project
+		// restriction (widening), declaring another gated section must not swap in
+		// ITS restriction (narrowing a visible duplicate away).
+		const deepLeafB = (declared: string) => ({
+			q: '!!',
+			path: [
+				{ section_tipo: SECTION, component_tipo: RELATED_B },
+				{ section_tipo: declared, component_tipo: EDITABLE_B },
+			],
+		});
+		for (const [label, declared] of [
+			['the row section itself (SECTION_B)', SECTION_B],
+			['an UNGATED section of the same table', EXEMPT_SECTION],
+			['ANOTHER gated section (SECTION)', SECTION],
+		] as const) {
+			test(`RCY-035 deep, two sections: declaring ${label} — the key is the hop's admitted section`, async () => {
+				// the hidden twin of SECTION_B/1 never counts; the visible pair 3/4 does
+				expect(await idsForLeaf(deepLeafB(declared), persona)).toEqual([POINTER_B_INSIDE_ID]);
+				// control: root sees both duplicates through the same spelling (the leaf is live)
+				expect(await idsForLeaf(deepLeafB(declared), ROOT)).toEqual([
+					POINTER_B_ACROSS_ID,
+					POINTER_B_INSIDE_ID,
+				]);
+			});
+		}
 
 		test("RCY-034: q_operator '!' + a later token '!x' is a '!!' token — decided and restricted, never internal.invariant", async () => {
 			const leaf = {
