@@ -17,6 +17,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import { unitsRefreshClause } from '../../src/config/units_refresh_command.ts';
 import {
@@ -32,6 +33,7 @@ import {
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
 import { RUNTIME_PATH_CENSUS } from '../../src/core/install/runtime_paths.ts';
+import { type AstNode, readsProperty, walkAst } from '../helpers/ast_walk.ts';
 
 const STATE_MODULE = resolve(import.meta.dir, '../../src/config/install_state.ts');
 const CONFIG_MODULE = resolve(import.meta.dir, '../../src/config/config.ts');
@@ -465,6 +467,62 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 	});
 });
 
+const BIND_HELPERS = ['bindDevListener', 'bindSocketListener'] as const;
+
+/**
+ * Every reference to Bun's `serve` in `source`, judged by the AST: a stray is a read
+ * that is not a call, a call whose innermost enclosing function is not a bind helper,
+ * or a bare `Bun` (an alias / destructure that could hide one). byHelper counts the
+ * calls each helper makes itself.
+ */
+function bunServeCallers(source: string): { strays: string[]; byHelper: Record<string, number> } {
+	const program = parse(source, { sourceType: 'module', plugins: ['typescript'] })
+		.program as unknown as AstNode;
+	const strays: string[] = [];
+	const byHelper: Record<string, number> = Object.fromEntries(BIND_HELPERS.map((h) => [h, 0]));
+	const lineOf = (node: AstNode) =>
+		(node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+	walkAst(program, [], (node, ancestors) => {
+		if (node.type !== 'Identifier' || node.name !== 'Bun') return;
+		const parent = ancestors[ancestors.length - 1];
+		// a type position (`typeof Bun.serve`) calls nothing
+		if (parent?.type === 'TSQualifiedName' || parent?.type === 'TSTypeQuery') return;
+		if (parent?.type !== 'MemberExpression' || parent.object !== node) {
+			strays.push(`Bun read bare (line ${lineOf(node)})`);
+			return;
+		}
+		if (!readsProperty(parent, 'serve')) return;
+		const call = ancestors[ancestors.length - 2];
+		if (call?.type !== 'CallExpression' || call.callee !== parent) {
+			strays.push(`Bun.serve read without a call (line ${lineOf(node)})`);
+			return;
+		}
+		const fn = [...ancestors]
+			.reverse()
+			.find((a) =>
+				[
+					'FunctionDeclaration',
+					'FunctionExpression',
+					'ArrowFunctionExpression',
+					'ObjectMethod',
+					'ClassMethod',
+				].includes(a.type),
+			);
+		const name =
+			fn?.type === 'FunctionDeclaration' ? ((fn.id as AstNode | null)?.name as string) : undefined;
+		if (name !== undefined && name in byHelper) {
+			byHelper[name] = (byHelper[name] ?? 0) + 1;
+			return;
+		}
+		const where =
+			fn === undefined
+				? 'module scope'
+				: (name ?? (fn.type === 'ArrowFunctionExpression' ? 'arrow function' : fn.type));
+		strays.push(`Bun.serve( called in ${where} (line ${lineOf(node)})`);
+	});
+	return { strays, byHelper };
+}
+
 /**
  * THE WIRING (review 2026-11-14): the pure predicate above proves what a refusal
  * SAYS; nothing proved the engine ASKS it. A refactor that drops
@@ -503,18 +561,39 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 		expect(refusal).toBeLessThan(at('bindSocketListener('));
 	});
 
-	test('every Bun.serve( in server.ts sits in the two bind helpers, outside startServer', () => {
-		const binds = [...source.matchAll(/Bun\.serve\(/g)].map((match) => match.index ?? -1);
-		expect(binds.length).toBe(2);
-		const helpers = ['async function bindSocketListener(', 'function bindDevListener('].map(
-			(name) => source.indexOf(name),
-		);
-		for (const helper of helpers) expect(helper).toBeGreaterThan(-1);
-		const start = source.indexOf('export async function startServer()');
-		for (const bind of binds) {
-			expect(bind).toBeLessThan(start);
-			expect(helpers.some((helper) => bind > helper)).toBe(true);
-		}
+	// AST, not text (review e28db3fca0): the old leg counted `Bun.serve(` spellings
+	// and checked each sat AFTER a helper's start and before startServer — a serve in
+	// any function declared between the helpers and startServer passed. Now: every
+	// reference to Bun's `serve` (dot or bracket) is a CALL whose INNERMOST enclosing
+	// function is one of the two bind helpers; `Bun` is never aliased or destructured
+	// (a `const { serve } = Bun` would hide a call); each helper holds ≥1 call.
+	test('every Bun.serve( call in server.ts is made by bindSocketListener / bindDevListener themselves (AST)', () => {
+		expect(bunServeCallers(source)).toEqual({
+			strays: [],
+			byHelper: { bindDevListener: 1, bindSocketListener: 1 },
+		});
+	});
+
+	test('control: the reader sees a serve outside the helpers, an alias and a destructure', () => {
+		const planted = [
+			'async function bindSocketListener() { return Bun.serve({}); }',
+			'function bindDevListener() { const inner = () => Bun.serve({}); return inner(); }',
+			"function sneaky() { return Bun['serve']({}); }",
+			'const B = Bun;',
+			'const { serve } = Bun;',
+			'const s = Bun.serve;',
+			'type T = ReturnType<typeof Bun.serve>;',
+		].join('\n');
+		expect(bunServeCallers(planted)).toEqual({
+			strays: [
+				'Bun.serve( called in arrow function (line 2)',
+				'Bun.serve( called in sneaky (line 3)',
+				'Bun read bare (line 4)',
+				'Bun read bare (line 5)',
+				'Bun.serve read without a call (line 6)',
+			],
+			byHelper: { bindDevListener: 0, bindSocketListener: 1 },
+		});
 	});
 });
 
