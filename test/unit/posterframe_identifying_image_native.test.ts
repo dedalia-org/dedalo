@@ -476,6 +476,26 @@ describe.if(DB_READY)('tool_posterframe identifying image — virtual edit scope
 	});
 });
 
+/**
+ * Activity rows naming one record: 'delete' = a dd551 payload carrying delete_mode (the
+ * record-delete door's row), 'new' = the others (the birth).
+ */
+async function activityRowsFor(
+	sectionTipo: string,
+	sectionId: number,
+	kind: 'new' | 'delete',
+): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_activity
+		  WHERE section_tipo = 'dd542'
+		    AND string->'dd546'->0->>'value' = $1
+		    AND misc->'dd551'->0->'value'->>'section_id' = $2
+		    AND (misc->'dd551'->0->'value'->>'delete_mode' IS NOT NULL) = $3`,
+		[sectionTipo, String(sectionId), kind === 'delete'],
+	)) as { n: number }[];
+	return rows[0]?.n ?? -1;
+}
+
 /** zzpf8 records (the create target) — a born record shows up here. */
 async function targetRecordCount(): Promise<number> {
 	const rows = (await sql.unsafe(
@@ -567,6 +587,51 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 			expect(await targetRecordCount()).toBe(records);
 		},
 	);
+
+	// RCY-342 gate gap (1cd4c96319): the cleanup is the RECORD-DELETE DOOR, not the bare
+	// engine — so the born record, the portal's locator to it AND its audit trail are
+	// asserted on the outcome. Runs everywhere: the source precheck and the capture are
+	// forced (no ffmpeg needed), the record birth and the cleanup are real.
+	test('a failure AFTER the birth: the record and its locator are gone, Activity holds NEW + DELETE for it', async () => {
+		const before = await portalLocators('zzpf1', 'zzpf3');
+		const records = await targetRecordCount();
+		let bornId: number | null = null;
+		const source = spyOn(posterframeCore, 'resolvePosterframeSource').mockImplementation(
+			(async () => ({ path: '/nonexistent/forced.mp4', width: 320, height: 240 })) as never,
+		);
+		const capture = spyOn(posterframeCore, 'createIdentifyingImageCore').mockImplementation((async (
+			_av: unknown,
+			image: { identity: { sectionId: number } },
+		) => {
+			bornId = image.identity.sectionId;
+			throw new DedaloError('tool.action_failed', { message: 'forced capture failure' });
+		}) as never);
+		try {
+			const refusal = await refusalOf(createFrom(RCY_ITEM) as Promise<unknown>);
+			expect(refusal.code).toBe('tool.action_failed');
+		} finally {
+			source.mockRestore();
+			capture.mockRestore();
+		}
+		const id = mustGet(bornId, 'the record was born before the failure') as number;
+		expect(id).toBeGreaterThan(0);
+		// the record is gone…
+		const row = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM matrix_test WHERE section_tipo = 'zzpf8' AND section_id = $1`,
+			[id],
+		)) as { n: number }[];
+		expect(row[0]?.n).toBe(0);
+		expect(await targetRecordCount()).toBe(records);
+		// …the portal's locator to it too (removeAllInverseReferences)…
+		const locators = await portalLocators('zzpf1', 'zzpf3');
+		expect(locators).toEqual(before);
+		expect(locators.some((l) => l.section_tipo === 'zzpf8' && Number(l.section_id) === id)).toBe(
+			false,
+		);
+		// …and the audit trail pairs its birth with a DELETE through the door.
+		expect(await activityRowsFor('zzpf8', id, 'new')).toBe(1);
+		expect(await activityRowsFor('zzpf8', id, 'delete')).toBe(1);
+	});
 
 	test('RCY-230: a payload image the portal does not declare is refused before anything is created', async () => {
 		const before = await portalLocators('zzpf1', 'zzpf3');
