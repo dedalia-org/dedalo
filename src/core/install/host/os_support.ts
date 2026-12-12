@@ -20,7 +20,7 @@
  * PURE: data and parsers only.
  */
 
-import { debianTesseractPackage, rhelTesseractPackage } from '../../media/engine/ocr_langs.ts';
+import { debianTesseractPackage, rhelTesseractPackage } from '../../media/engine/ocr_lang_table.ts';
 import { lineTerminatorFrom } from '../text_scan.ts';
 import { hostRefuse } from './refuse.ts';
 
@@ -193,7 +193,7 @@ export interface RowPackages {
 	readonly selinuxTools: readonly string[];
 	/**
 	 * The Tesseract language packs (T0-11 D3): one per working language plus
-	 * `osd`, named by the ONE map (media/engine/ocr_langs.ts). `lane` follows
+	 * `osd`, named by the ONE map (media/engine/ocr_lang_table.ts). `lane` follows
 	 * ocrmypdf's — `base` where ocrmypdf is mandatory (apt), `optional` where it
 	 * is (EL: a pack without ocrmypdf is no OCR, and its failure only warns).
 	 */

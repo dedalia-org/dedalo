@@ -267,7 +267,7 @@ With OCR ticked, the upload does not transcribe at once. It starts a background 
 2. refreshes the record's `files_info`;
 3. writes the transcription from the new `web` copy, with the overwrite rule.
 
-A job whose OCR finished but whose transcription was not written ends as an error in the tray, not as done. The Tesseract model for a Dédalo language is the code without `lg-` (`lg-spa` → `spa`), except Valencian (`lg-vlca` → `cat`) and Chinese (`chi_sim`); the map is `src/core/media/engine/ocr_langs.ts`, and the installer reads the same map to install the language packs ([Production › `host_packages`](../../install/production.md#host_packages-packages-and-repositories)).
+A job whose OCR finished but whose transcription was not written ends as an error in the tray, not as done. The Tesseract model for a Dédalo language is the code without `lg-` (`lg-spa` → `spa`), except Valencian (`lg-vlca` → `cat`) and Chinese (`chi_sim`); the map is `src/core/media/engine/ocr_lang_table.ts`, and the installer reads the same map to install the language packs ([Production › `host_packages`](../../install/production.md#host_packages-packages-and-repositories)).
 
 **PDFs uploaded before transcription existed.** Records whose transcription is empty can be filled by running [`tool_update_cache`](../../using/tools/using_update_cache.md) over their section. Running it is an operator's decision; nothing backfills on its own. A revert of that run removes the fills.
 
