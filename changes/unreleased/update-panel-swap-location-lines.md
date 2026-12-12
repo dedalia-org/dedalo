@@ -3,6 +3,7 @@ title: The update panel shows, before you press Update, the backup-folder proble
 type: fixed
 audience: admin
 date: 2026-12-11
+wc: WC-2026-12-11-update-status-swap-location-lines
 ---
 Two problems with where a code update puts the previous code were found only after the update
 had turned maintenance mode on and waited for the database backup check: a code-backup folder

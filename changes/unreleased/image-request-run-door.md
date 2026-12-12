@@ -3,6 +3,7 @@ title: Docker: an image update can no longer be requested while an update run or
 type: fixed
 audience: admin
 date: 2026-12-11
+wc: WC-2026-12-11-image-request-run-door
 ---
 On a Docker installation, **Request this update** used to be accepted while a destructive
 maintenance job was running (a section or language move, a hierarchy reset, an ontology

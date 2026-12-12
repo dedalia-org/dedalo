@@ -800,6 +800,8 @@ Merged since the last release; these ship with the next one.
     named, until the job or run has ended — or, for a run that needs a database restore, until the
     restore is done and the run is closed with `bun run update abort`.
 
+    Wire contract: `WC-2026-12-11-image-request-run-door`.
+
 - **Docker image update (build mode) always puts your branch back when an update does not succeed, and a dead update's lock no longer blocks the next one.**
 
     `deploy/dedalo-image-update.sh` in `build` mode checks your stack checkout out at the release before it builds. Until now only a refused or failed build put it back: a third-party image pin that could not be pulled, a pin that could not be written, or a Ctrl-C or timeout during the backup or the build left the checkout detached at the release. The next update then took that release commit for your checkout, and its rollback went back to it instead of to your branch. Now the script writes where your checkout was before it moves it, and every outcome except a healthy update puts your branch back; a run killed with no chance to do so (`kill -9`, a power cut) has it put back by the next run or by `--recover`, which the host updater runs on its own. A run interrupted before it re-pinned `DEDALO_VERSION` now reports *failed / interrupted*.
@@ -1216,6 +1218,8 @@ Merged since the last release; these ship with the next one.
     delete any `DEDALO_BACKUP_PATH` line from `../private/.env`; to keep restore points on other
     storage, mount it at `<install>/../backups/code`. When the code-backup folder is not writable,
     the message now says only that: give the folder to the server's user.
+
+    Wire contract: `WC-2026-12-11-update-status-swap-location-lines`.
 
 - **The database backup an update run names now survives a power cut.**
 
