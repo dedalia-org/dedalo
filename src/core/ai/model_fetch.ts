@@ -56,6 +56,7 @@ import {
 	downloadRedirectOf,
 	followVettedDownload,
 	isSsrfRefusal,
+	isUnresolvedRefusal,
 	type PinnedFetchInit,
 	pinToVettedAddress,
 	vetDownloadHop,
@@ -560,20 +561,35 @@ async function fetchHop(
 	hop: DownloadHop,
 	signal: AbortSignal,
 ): Promise<DownloadHopAnswer<Response | null>> {
-	const pinned = new URL(hop.url.href);
-	const headers = new Headers();
-	const init: PinnedFetchInit = {};
-	pinToVettedAddress(pinned, hop.address, headers, init);
-	let response: Response;
-	try {
-		response = await fetch(pinned.href, { headers, tls: init.tls, redirect: 'manual', signal });
-	} catch {
-		return { done: null };
-	}
+	const response = await firstAnsweringAddress(hop, signal);
+	if (response === null) return { done: null };
 	const location = downloadRedirectOf(response.status, response.headers);
 	if (location === null) return { done: response };
 	await response.body?.cancel().catch(() => undefined);
 	return { redirect: location };
+}
+
+/**
+ * The hop's answer from the first of its vetted addresses that answers (a connect
+ * failure moves on, as `fetchPinnedHop` does — a dead CDN edge or a broken IPv6 route
+ * must not fail a multi-GB download), each attempt pinned. Null = none answered.
+ */
+async function firstAnsweringAddress(
+	hop: DownloadHop,
+	signal: AbortSignal,
+): Promise<Response | null> {
+	for (const address of hop.addresses) {
+		const pinned = new URL(hop.url.href);
+		const headers = new Headers();
+		const init: PinnedFetchInit = {};
+		pinToVettedAddress(pinned, address, headers, init);
+		try {
+			return await fetch(pinned.href, { headers, tls: init.tls, redirect: 'manual', signal });
+		} catch {
+			if (signal.aborted) return null;
+		}
+	}
+	return null;
 }
 
 /**
@@ -890,6 +906,12 @@ async function obtainOne(
 		// http, too often…): this file is not obtained, and the report says why — the
 		// detail (which address) stays in the operator's log line, not the report.
 		if (!isSsrfRefusal(error)) throw error;
+		// A name that did not resolve is an offline host, not a judged target: an ordinary
+		// failed download, as streamToFile reports one (review of 3c50e6c5ea, F4).
+		if (isUnresolvedRefusal(error)) {
+			recordVerdict(modelId, file, false, plan, report);
+			return;
+		}
 		logError(error as DedaloError, { subsystem: 'ai_model_fetch' });
 		report.errors.push(
 			`${file}: download refused by the outbound guard (a hop of ${plan.hubBase}/${modelId} was not a public https target)`,

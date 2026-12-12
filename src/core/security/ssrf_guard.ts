@@ -1042,10 +1042,15 @@ export function pinToVettedAddress(
 // vetDownloadHop + followVettedDownload — the pinned-download hop loop
 // ---------------------------------------------------------------------------
 
-/** One hop of a pinned download: the URL, and the ONE vetted address its socket may reach. */
+/**
+ * One hop of a pinned download: the URL, and the VETTED addresses its socket may reach
+ * (every one the name resolved to, in resolver order — never empty). The transport
+ * tries them in order on a connect failure, as `fetchPinnedHop` does, and never
+ * resolves the name itself.
+ */
 export interface DownloadHop {
 	readonly url: URL;
-	readonly address: string;
+	readonly addresses: readonly string[];
 }
 
 /** The longest URL a download hop may name (a presigned CDN URL is long; 8 KiB is ample). */
@@ -1057,8 +1062,8 @@ export const DOWNLOAD_HOP_MAX_URL = 8192;
  * then its URL rules — https only on EVERY hop (the first included: the callers' origins
  * are fixed https, so a redirect can neither downgrade nor leave https), no credentials,
  * bounded length — then `assertPublicUrl`: the name resolved ONCE and EVERY address
- * vetted public. The answer carries the address the hop's socket must be pinned to
- * (the first vetted one), so the transport never resolves the name again.
+ * vetted public. The answer carries the addresses the hop's socket may be pinned to,
+ * so the transport never resolves the name again.
  */
 export async function vetDownloadHop(
 	location: string,
@@ -1072,7 +1077,7 @@ export async function vetDownloadHop(
 	}
 	downloadHopShape(url);
 	const { addresses } = await assertPublicUrl(url.href, deps);
-	return { url, address: addresses[0] as string };
+	return { url, addresses };
 }
 
 /** The URL rules of a download hop, or the shape refusal that names the broken one. */
@@ -1162,8 +1167,11 @@ export const CURL_HOP_REPORT = '%{http_code} %{redirect_url}';
 export const CURL_HOP_REDIRECTED = 47;
 
 /**
- * curl's flags for ONE hop of a pinned download: the socket pinned to the vetted address
- * (`--resolve name:port:address`; an IP-literal host has nothing to rebind), no proxy
+ * curl's flags for ONE hop of a pinned download: the socket pinned to the vetted addresses
+ * (`--resolve name:port:a1,a2…`, tried in order; an IP-literal host has nothing to
+ * rebind), URL globbing OFF (`-g`: WHATWG keeps `[]` in a path and `{}` in a query, and
+ * curl would otherwise expand a redirect to `/x[1-99999999]` into that many requests,
+ * their bodies on stdout — review of 3c50e6c5ea, F1), no proxy
  * (a proxy would resolve the name itself, and the pin would be a fiction), and NO
  * redirect followed — so the only URL curl dials is the one the vetter passed (https
  * is the vetter's rule, on every hop) — `-L --max-redirs 0` makes a redirect exit
@@ -1171,12 +1179,14 @@ export const CURL_HOP_REDIRECTED = 47;
  * redirect's body into the file.
  */
 export function curlDownloadHopArgs(hop: DownloadHop): string[] {
-	const args = ['--noproxy', '*', '-L', '--max-redirs', '0', '-w', CURL_HOP_REPORT];
+	const args = ['-g', '--noproxy', '*', '-L', '--max-redirs', '0', '-w', CURL_HOP_REPORT];
 	const host = unbracket(hop.url.hostname);
 	if (isIP(host) === 0) {
 		const port = hop.url.port === '' ? '443' : hop.url.port;
-		const address = isIP(hop.address) === 6 ? `[${hop.address}]` : hop.address;
-		args.push('--resolve', `${host}:${port}:${address}`);
+		const addresses = hop.addresses.map((address) =>
+			isIP(address) === 6 ? `[${address}]` : address,
+		);
+		args.push('--resolve', `${host}:${port}:${addresses.join(',')}`);
 	}
 	return args;
 }

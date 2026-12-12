@@ -164,7 +164,7 @@ function bunFetch(ctx: HostPlanCtx): HostCommand[] {
 			group: 'root',
 			label: 'the Bun download cache',
 		},
-		bunFetchHop(ctx, { url: new URL(bunReleaseUrl(ctx)), address: VETTED_AT_RUN }),
+		bunFetchHop(ctx, { url: new URL(bunReleaseUrl(ctx)), addresses: [VETTED_AT_RUN] }),
 	];
 }
 

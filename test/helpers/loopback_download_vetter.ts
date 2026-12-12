@@ -17,7 +17,7 @@ export function loopbackHopVetter(origin: string): DownloadHopVetter {
 	const admitted = new URL(origin).origin;
 	return async (location, base) => {
 		const url = URL.parse(location, base ?? undefined);
-		if (url !== null && url.origin === admitted) return { url, address: '127.0.0.1' };
+		if (url !== null && url.origin === admitted) return { url, addresses: ['127.0.0.1'] };
 		return vetDownloadHop(location, base);
 	};
 }

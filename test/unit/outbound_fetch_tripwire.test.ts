@@ -851,7 +851,7 @@ describe('no outbound fetch is unbounded', () => {
 		// `...(false ? [...] : [])`, an argv with no bound at all reachable.
 		const argv = curlArgv(
 			'/tmp/t',
-			{ url: new URL('https://example.invalid/w'), address: '203.0.113.7' },
+			{ url: new URL('https://example.invalid/w'), addresses: ['203.0.113.7'] },
 			true,
 		);
 		const bound = (flag: string): number => {

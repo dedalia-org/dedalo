@@ -161,7 +161,7 @@ describe('resolveFetchTarget — accepted', () => {
 });
 
 /** A vetted hop as `followVettedDownload` hands it to the transport. */
-const HOP = { url: new URL('https://h/x'), address: '203.0.113.7' };
+const HOP = { url: new URL('https://h/x'), addresses: ['203.0.113.7'] };
 
 describe('curlArgv', () => {
 	test('quiet mode keeps -f, resume, retry and -sS; the hop is pinned and follows nothing', () => {
@@ -172,6 +172,7 @@ describe('curlArgv', () => {
 		expect(argv.join(' ')).toContain('-L --max-redirs 0');
 		expect(argv.join(' ')).toContain('--resolve h:443:203.0.113.7');
 		expect(argv.join(' ')).toContain('--noproxy *');
+		expect(argv, 'curl URL globbing must be off (-g)').toContain('-g');
 		expect(argv.join(' ')).toContain('-C -');
 		expect(argv.join(' ')).toContain('--retry 3');
 		expect(argv).toContain('-sS');

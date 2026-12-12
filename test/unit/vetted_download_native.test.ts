@@ -31,6 +31,7 @@ import {
 	type AddressLookup,
 	DOWNLOAD_MAX_REDIRECTS,
 	type DownloadHop,
+	type DownloadHopVetter,
 	followVettedDownload,
 	isAddressRefusal,
 	isSsrfRefusal,
@@ -52,20 +53,24 @@ async function refusal(promise: Promise<unknown>): Promise<unknown> {
 
 /** A resolver that answers from a table (no machine DNS). */
 const tableLookup =
-	(table: Record<string, string>): AddressLookup =>
+	(table: Record<string, string | readonly string[]>): AddressLookup =>
 	async (host) => {
-		const address = table[host];
-		if (address === undefined) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
-		return [{ address, family: address.includes(':') ? 6 : 4 }];
+		const entry = table[host];
+		if (entry === undefined) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+		const addresses = typeof entry === 'string' ? [entry] : entry;
+		return addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
 	};
 
 describe('vetDownloadHop: the rules of ONE hop', () => {
-	const lookup = tableLookup({ 'hub.example': '93.184.215.14', 'cdn.example': '10.1.2.3' });
+	const lookup = tableLookup({
+		'hub.example': ['93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c'],
+		'cdn.example': '10.1.2.3',
+	});
 
-	test('a public https hop is admitted with the address its socket must be pinned to', async () => {
+	test('a public https hop is admitted with EVERY vetted address its socket may be pinned to', async () => {
 		const hop = await vetDownloadHop('https://hub.example/m/resolve/x', null, { lookup });
 		expect(hop.url.href).toBe('https://hub.example/m/resolve/x');
-		expect(hop.address).toBe('93.184.215.14');
+		expect(hop.addresses).toEqual(['93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c']);
 	});
 
 	test('a relative Location resolves against the hop that answered it', async () => {
@@ -106,7 +111,7 @@ describe('followVettedDownload: the loop vets EVERY hop before it is sent', () =
 			const url = new URL(location, base ?? undefined);
 			vetted.push(`${base?.pathname ?? '-'} → ${url.pathname}`);
 			if (url.pathname === '/forbidden') throw new DedaloError('security.ssrf_blocked');
-			return { url, address: '203.0.113.9' };
+			return { url, addresses: ['203.0.113.9'] };
 		};
 		const error = await refusal(
 			followVettedDownload(
@@ -134,7 +139,7 @@ describe('followVettedDownload: the loop vets EVERY hop before it is sent', () =
 				},
 				async (location, base) => ({
 					url: new URL(location, base ?? undefined),
-					address: '1.1.1.1',
+					addresses: ['1.1.1.1'],
 				}),
 			),
 		);
@@ -155,6 +160,8 @@ let hubOrigin = '';
 let scratch = '';
 
 const WEIGHTS = 'PINNED-WEIGHTS';
+/** Every request the hub saw under `/glob…` (curl URL globbing would multiply them). */
+const globHits: string[] = [];
 
 beforeAll(() => {
 	scratch = mkdtempSync(join(tmpdir(), 'dd_vetted_download_'));
@@ -180,10 +187,17 @@ beforeAll(() => {
 			if (path === '/hop')
 				return new Response('', { status: 302, headers: { location: '/final' } });
 			if (path === '/final') return new Response(WEIGHTS);
+			if (path.startsWith('/glob')) {
+				globHits.push(path);
+				return new Response(WEIGHTS);
+			}
 			return new Response('not found', { status: 404 });
 		},
 	});
-	hubOrigin = `http://localhost:${hub.port}`;
+	// A name that does NOT resolve (RFC 6761 .invalid): only a socket pinned to the vetted
+	// 127.0.0.1 can reach the hub, so a transport that dropped its pin goes red here
+	// (review of 3c50e6c5ea, F2 — `localhost` reached the hub with or without the pin).
+	hubOrigin = `http://zz-pin.invalid:${hub.port}`;
 });
 
 afterAll(() => {
@@ -222,6 +236,30 @@ for (const [arm, transport] of Object.entries(transports)) {
 			expect(await transport(target, `${hubOrigin}/hop`)).toBe(true);
 			expect(readFileSync(target, 'utf8')).toBe(WEIGHTS);
 		});
+
+		test('a hop URL with [] is ONE request, never a curl glob (review F1)', async () => {
+			const target = join(scratch, `${arm}_glob.bin`);
+			const before = globHits.length;
+			expect(await transport(target, `${hubOrigin}/glob[1-3]`)).toBe(true);
+			expect(globHits.length - before, 'the hop was expanded into several requests').toBe(1);
+		});
+
+		test('a vetted address that refuses the connection fails over to the next (review F3)', async () => {
+			// ::1 first: the hub listens on 127.0.0.1 only, so the first pin is refused.
+			const twoAddresses: DownloadHopVetter = async (location, base) => {
+				const hop = await loopbackHopVetter(hubOrigin)(location, base);
+				return hop.url.origin === new URL(hubOrigin).origin
+					? { url: hop.url, addresses: ['::1', '127.0.0.1'] }
+					: hop;
+			};
+			const target = join(scratch, `${arm}_failover.bin`);
+			const send =
+				arm === 'fetch'
+					? plainFetch(target, `${hubOrigin}/final`, 5_000, twoAddresses)
+					: curlFetch(target, `${hubOrigin}/final`, true, twoAddresses);
+			expect(await send).toBe(true);
+			expect(readFileSync(target, 'utf8')).toBe(WEIGHTS);
+		});
 	});
 }
 
@@ -255,6 +293,44 @@ describe('downloadModel: a refused hop fails the file and says why', () => {
 		expect(report.ok).toBe(false);
 		expect(report.errors.some((line) => /refused by the outbound guard/.test(line))).toBe(true);
 		expect(forbiddenHits.slice(before)).toEqual([]);
+	});
+
+	test('an OFFLINE host (the name does not resolve) is a failed download, not a guard refusal (review F4)', async () => {
+		const MODEL = 'zz-vetted/offline';
+		const REVISION = 'c'.repeat(40);
+		const pins = {
+			models: {
+				[MODEL]: {
+					revision: REVISION,
+					files: { 'onnx/model.onnx': { sha256: 'b'.repeat(64), size: WEIGHTS.length } },
+				},
+			},
+		} as unknown as PinTable;
+		const offline: DownloadHopVetter = (location, base) =>
+			vetDownloadHop(location, base, {
+				lookup: async () => {
+					throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+				},
+			});
+		const report = await downloadModel(
+			MODEL,
+			{ model: 'fp32' },
+			{
+				store: join(scratch, 'store_offline'),
+				quiet: true,
+				pins,
+				hubBase: 'https://hub.example',
+				vetHop: offline,
+				kind: 'diarization',
+				commonFiles: [],
+				optionalFiles: [],
+			},
+		);
+		expect(report.ok).toBe(false);
+		expect(report.errors.some((line) => /outbound guard/.test(line))).toBe(false);
+		expect(
+			report.errors.some((line) => /download failed from https:\/\/hub\.example/.test(line)),
+		).toBe(true);
 	});
 });
 
@@ -324,6 +400,7 @@ describe('host_runtime: the Bun zip download vets GitHub’s redirect before cur
 		for (const argv of [first, second]) {
 			expect(argv).toContain('-L --max-redirs 0');
 			expect(argv).toContain('--noproxy *');
+			expect(argv?.split(' '), 'curl URL globbing must be off (-g)').toContain('-g');
 			expect(argv).toContain('--proto =https');
 		}
 	});
