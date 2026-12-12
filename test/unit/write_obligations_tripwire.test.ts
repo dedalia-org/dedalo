@@ -249,8 +249,13 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * through the chokepoint (portalize.ts persistMovedKeys → persistRestoredKeys) —
  * it was exempt as a "standalone update engine" door it never was (the move_*
  * maintenance widget runs it).
+ * 26 → 20 (RCY-398, 2026-12-11): the list already held 20 rows (RCX-276 removed
+ * relations/dataframe.ts#fixDataframeOrphanEntries, RCY-235 the portalize row)
+ * while the ceiling stayed above it, so six NEW exemptions could land green. The
+ * check is now an EQUALITY: a row added OR removed edits this literal in the same
+ * commit.
  */
-const RAW_CALLER_EXEMPT_COUNT = 26;
+const RAW_CALLER_EXEMPT_COUNT = 20;
 
 interface CensusVerdict {
 	unreached: string[];
@@ -445,7 +450,7 @@ describe('A. the raw matrix_write caller census is TOTAL', () => {
 	});
 
 	test('the exemption list is SHRINK-ONLY and every reason is a reason', () => {
-		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBeLessThanOrEqual(RAW_CALLER_EXEMPT_COUNT);
+		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBe(RAW_CALLER_EXEMPT_COUNT);
 		for (const [key, reason] of Object.entries(RAW_CALLER_EXEMPT)) {
 			expect(reason.length, `${key}: too short to be a reason`).toBeGreaterThan(40);
 		}
