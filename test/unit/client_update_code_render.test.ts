@@ -64,8 +64,10 @@ import {
 } from '../../client/dedalo/core/area_maintenance/widgets/update_code/js/update_code_channel.js';
 import {
 	apply_phase_frame,
+	health_poll_step,
 	health_tick_verdict,
 	init_phase_state,
+	initial_health_poll,
 	RUN_STATE_DEADLINE_MS,
 	read_health_body,
 	resolve_final_frame,
@@ -1111,8 +1113,19 @@ describe('update_code developer-builds switch', () => {
 			}).action;
 		expect(tick(NEW)).toBe('updated');
 		expect(tick(OLD)).toBe('rolled_back');
-		// and the poller hands it the digest /health answered
-		expect(/health_tick_verdict\(\{[^}]*\bdigest\b/.test(render_src)).toBe(true);
+		// and the poller's step hands it the digest /health answered (outcome:
+		// health_poll_step threads `observed.digest` into the verdict) …
+		const stepped = (digest: string) =>
+			health_poll_step(
+				initial_health_poll(0),
+				{ version: '7.0.1', digest, boot_schema: null, boot_schema_moved: null, run: null },
+				1,
+				{ ...init_phase_state('7.0.1', NEW), mode: 'polling' },
+			).verdict.action;
+		expect(stepped(NEW)).toBe('updated');
+		expect(stepped(OLD)).toBe('rolled_back');
+		// … and the poller hands its step what /health answered
+		expect(/health_poll_step\([^)]*\{[^}]*\bdigest\b/.test(render_src)).toBe(true);
 	});
 
 	test('the installed archive digest is what the tracker expects (from the manifest item)', () => {
@@ -1699,10 +1712,108 @@ describe('running update run: no verdict while the server says it is not termina
 		const late = tick(first + SCHEMA_ROLLBACK_WAIT_MS, first);
 		expect(late.action).toBe('deadline');
 		expect((late.ending as { outcome?: string } | null)?.outcome).toBe('schema_failed');
-		// the poller keeps the first sighting and words that deadline as the
-		// schema failure, not 'server gone'
-		expect(render_src).toContain('schema_failed_since = schema_failed_since ?? Date.now()');
+		// the poller words that deadline as the schema failure, not 'server gone'
 		expect(render_src).toContain("verdict.ending?.outcome==='schema_failed'");
+	});
+
+	// THE POLLER, as a sequence (C8 → C11 RCY-300 gate): the pure legs above
+	// call health_tick_verdict with a hand-fed schema_failed_since; the poller's
+	// own threading of that first sighting was pinned by spelling only (drop it
+	// from the call → the panel re-arms forever, all green). health_poll_step is
+	// the poller's whole cross-tick state; driven tick by tick, every 2 s, the
+	// sequence must END.
+	describe('health_poll_step: the poller, tick by tick (RCY-300)', () => {
+		const state = { ...init_phase_state('7.0.1'), mode: 'polling' };
+		const failed = {
+			version: '7.0.0',
+			digest: null,
+			boot_schema: 'failed',
+			boot_schema_moved: false,
+			run: null,
+		};
+		const silent = {
+			version: null,
+			digest: null,
+			boot_schema: null,
+			boot_schema_moved: null,
+			run: null,
+		};
+		// ticks every 2 s from t0; `answer(t)` is what /health says at t
+		const drive = (t0: number, answer: (t: number) => object, limitMs: number) => {
+			let poll = initial_health_poll(t0);
+			const seen: { t: number; action: string; outcome?: string }[] = [];
+			for (let t = t0; t <= t0 + limitMs; t += 2000) {
+				const step = health_poll_step(poll, answer(t), t, state);
+				poll = step.poll;
+				seen.push({
+					t,
+					action: step.verdict.action,
+					outcome: (step.verdict.ending as { outcome?: string } | null)?.outcome,
+				});
+				if (step.verdict.action !== 'schema_failed' && step.verdict.action !== 'poll') break;
+			}
+			return { seen, poll };
+		};
+
+		test('schema_failed on every tick ENDS with a schema-worded deadline at the first sighting + SCHEMA_ROLLBACK_WAIT_MS', () => {
+			const t0 = 1_000_000;
+			const first = t0 + 4000; // the third tick is the first sighting
+			const { seen, poll } = drive(
+				t0,
+				(t) => (t < first ? silent : failed),
+				SCHEMA_ROLLBACK_WAIT_MS + 60_000,
+			);
+			const last = seen[seen.length - 1] as (typeof seen)[number];
+			expect(last.action, 'the sequence ends — it never re-arms forever').toBe('deadline');
+			expect(last.outcome).toBe('schema_failed');
+			expect(last.t).toBe(first + SCHEMA_ROLLBACK_WAIT_MS);
+			expect(seen[seen.length - 2]?.action).toBe('schema_failed');
+			expect(
+				poll.schema_failed_since,
+				'the FIRST sighting is kept, never moved by later ones',
+			).toBe(first);
+		});
+
+		test('an unreachable /health INSIDE the wait (the rollback restarting) polls on; the wait still ends', () => {
+			const t0 = 2_000_000;
+			const first = t0;
+			// schema_failed once, then /health unreachable for the rest
+			const { seen } = drive(
+				t0,
+				(t) => (t === first ? failed : silent),
+				SCHEMA_ROLLBACK_WAIT_MS + 60_000,
+			);
+			expect(
+				seen.some((s) => s.t > t0 + SERVER_GONE_MS && s.action === 'poll'),
+				'past the server-gone deadline: still polling',
+			).toBe(true);
+			const last = seen[seen.length - 1] as (typeof seen)[number];
+			expect(last.action).toBe('deadline');
+			expect(last.t).toBe(first + SCHEMA_ROLLBACK_WAIT_MS);
+		});
+
+		test('CONTROL: no schema_failed, a silent server ends at the server-gone deadline', () => {
+			const t0 = 3_000_000;
+			const { seen, poll } = drive(t0, () => silent, SERVER_GONE_MS + 10_000);
+			expect(seen[seen.length - 1]).toEqual({
+				t: t0 + SERVER_GONE_MS,
+				action: 'deadline',
+				outcome: undefined,
+			});
+			expect(poll.schema_failed_since).toBeNull();
+		});
+
+		test('the poller holds no cross-tick state of its own: it threads health_poll_step', () => {
+			const poller = render_src.slice(
+				render_src.indexOf('const poll_health = () => {'),
+				render_src.indexOf('const tick = async () => {'),
+			);
+			expect(poller).toMatch(/let poll = initial_health_poll\(/);
+			expect(render_src).toMatch(/poll = step\.poll/);
+			expect(render_src, 'the decision goes through the step, not around it').not.toMatch(
+				/health_tick_verdict\(\{/,
+			);
+		});
 	});
 
 	// the rollback RESTARTS the service: /health is unreachable for a while
@@ -1967,7 +2078,7 @@ describe('running update run: no verdict while the server says it is not termina
 		);
 		const at = render_src.indexOf('switch (verdict.action) {');
 		expect(at).toBeGreaterThan(-1);
-		expect(render_src.slice(0, at)).toContain('const verdict = health_tick_verdict({');
+		expect(render_src.slice(0, at)).toContain('const verdict = step.verdict');
 		// the switch block, by brace depth
 		let depth = 0;
 		let end = at;

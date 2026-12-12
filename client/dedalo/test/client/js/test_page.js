@@ -7,7 +7,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {render_debug_info_bar} from '../../../core/menu/js/view_default_edit_menu.js'
 import {select_accessible_name} from './a11y_surfaces.js'
 // page.js FIRST: render_page.js <-> page.js is a cycle whose entry must be page.js
-import '../../../core/page/js/page.js'
+import {takes_lock} from '../../../core/page/js/page.js'
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {adopt_dedalo_notification} from '../../../core/common/js/utils/notifications.js'
@@ -140,6 +140,20 @@ describe('PAGE notification banner (RCX-139)', function() {
 			event_manager.unsubscribe(token)
 			page_globals.dedalo_notification = before
 		}
+	})
+
+	// RCY-295: a read-only field asks no focus lock — the server refuses it
+	// perm.denied by design, and that refusal used to wipe the banner. Both lock
+	// doors (activate_component and the heartbeat) ask takes_lock.
+	it('takes_lock: an editable field locks; a read-only one (permissions < 2), the id badge and a non-edit view do not (RCY-295)', function() {
+		const field = (extra) => ({ mode: 'edit', model: 'component_input_text', permissions: 2, ...extra })
+		assert.isTrue(takes_lock(field()), 'editable: locks')
+		assert.isTrue(takes_lock(field({ permissions: 3 })))
+		assert.isFalse(takes_lock(field({ permissions: 1 })), 'read-only: no lock asked')
+		assert.isFalse(takes_lock(field({ permissions: 0 })))
+		assert.isTrue(takes_lock(field({ permissions: undefined })), 'unknown permissions: the server decides')
+		assert.isFalse(takes_lock(field({ model: 'component_section_id' })), 'the id badge never locks')
+		assert.isFalse(takes_lock(field({ mode: 'list' })), 'a list cell never locks')
 	})
 
 	it('a bare string or a msg-less object is no banner; false removes a shown one', function() {

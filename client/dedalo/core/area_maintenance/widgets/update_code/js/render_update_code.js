@@ -37,10 +37,9 @@
 		apply_phase_frame,
 		resolve_final_frame,
 		read_health_body,
-		run_progress,
-		health_tick_verdict,
-		run_phase_since,
-		SERVER_GONE_MS
+		health_poll_step,
+		initial_health_poll,
+		run_phase_since
 	} from './update_code_phases.js'
 
 
@@ -1092,16 +1091,14 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 		}
 
 		const poll_health = () => {
-			let deadline = Date.now() + SERVER_GONE_MS
+			// the poller's whole cross-tick state (health_poll_step threads it):
+			// the server-gone deadline, the last update-run state seen (every NEW
+			// state moves the deadline: a data rung may run long, a run that stops
+			// moving still times out) and the FIRST 'schema_failed' sighting (the
+			// rollback wait counts from it, RCY-300)
+			let poll = initial_health_poll(Date.now())
 			// the live "still applying <phase> since <time>" line (RCX-040)
 			let phase_note = null
-			// the last update-run state seen: every NEW state moves the deadline
-			// (a data rung may run long; a run that stops moving still times out)
-			let run_state = null
-			// set once a /health answered boot_schema 'failed' (see below)
-			let schema_failed = false
-			// the first 'schema_failed' answer: the rollback wait counts from it
-			let schema_failed_since = null
 			const tick = async () => {
 				let version = null
 				let digest = null
@@ -1132,16 +1129,18 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 					// server still restarting: keep polling until the deadline
 				}
 				// THE decision, in its order (health_tick_verdict, RCX-040): a
-				// non-terminal run is decided first and never gets a verdict
-				const verdict = health_tick_verdict({
-					version, progress: run_progress(run), run, run_state, deadline,
-					now: Date.now(), state, digest, boot_schema, boot_schema_moved,
-					schema_failed_since
-				})
-				deadline = verdict.deadline
+				// non-terminal run is decided first and never gets a verdict. The
+				// step threads the poller state into the next tick (RCY-300).
+				const step = health_poll_step(
+					poll,
+					{ version, digest, boot_schema, boot_schema_moved, run },
+					Date.now(),
+					state
+				)
+				const verdict = step.verdict
+				poll = step.poll
 				if (verdict.step!==null) {
 					// the new tree answers, its update run is still applying phases
-					run_state = verdict.step.last_state
 					const since = run_phase_since(verdict.step.phase, get_label.update_code_still_applying || 'Still applying %s since %s.')
 					if (since!==null) {
 						if (phase_note===null) {
@@ -1186,8 +1185,7 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 						// stays pending and the watchdog rolls the code back after its
 						// boot grace. Keep watching; health_tick_verdict says when it did
 						// not come (SCHEMA_ROLLBACK_WAIT_MS from this first sighting).
-						schema_failed = true
-						schema_failed_since = schema_failed_since ?? Date.now()
+						// (the first sighting is kept by health_poll_step)
 						setTimeout(tick, 2000)
 						return
 					case 'unconfirmed':
@@ -1223,7 +1221,7 @@ const track_process = function(pid, pfile, body_response, expected_version, expe
 						state = { ...state, mode:'failed' }
 						// a schema_failed answer AT the deadline is that failure, even
 						// when it is the first one this poll saw (RCY-300)
-						finish_failed((schema_failed || verdict.ending?.outcome==='schema_failed')
+						finish_failed((poll.schema_failed_since!==null || verdict.ending?.outcome==='schema_failed')
 							? (get_label.update_code_schema_failed_unmoved || 'The new version started but its database migration failed without changing the database, and the automatic rollback did not happen. Restoring the previous code is enough — check the server log.')
 							: (get_label.update_code_server_gone || 'The server did not come back — check the logs.'))
 						return

@@ -554,4 +554,65 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 
 
 
+/**
+* INITIAL_HEALTH_POLL
+* The /health poller's state when it starts (render_update_code poll_health):
+* the server-gone deadline from `now`, no run state seen, no schema_failed seen.
+* @param {number} now
+* @returns {{deadline:number, run_state:(string|null), schema_failed_since:(number|null)}}
+*/
+export const initial_health_poll = function(now) {
+	return { deadline: now + SERVER_GONE_MS, run_state: null, schema_failed_since: null }
+}//end initial_health_poll
+
+
+
+/**
+* HEALTH_POLL_STEP
+* ONE tick of the /health poller, pure: what one answer (`observed`, read
+* through read_health_body; all null when /health did not answer) decides, and
+* the poller state the NEXT tick starts from. The poller holds nothing else:
+* every value health_tick_verdict needs across ticks is threaded HERE — the
+* RCY-300 bug class was a value (the first schema_failed sighting) the closure
+* forgot to pass, which left the panel re-arming forever (C8 → C11 review).
+*  - deadline: the verdict's (a new run state moves it);
+*  - run_state: the running run's last state, when the verdict stepped it;
+*  - schema_failed_since: the FIRST 'schema_failed' answer's time, kept.
+* @param {Object} poll - initial_health_poll() or the previous step's `poll`
+* @param {Object} observed - {version, digest, boot_schema, boot_schema_moved, run}
+* @param {number} now
+* @param {Object} state - the phase state (expected version/digest)
+* @returns {{verdict:{action:string, step:(Object|null), ending:(Object|null), deadline:number}, poll:{deadline:number, run_state:(string|null), schema_failed_since:(number|null)}}}
+*/
+export const health_poll_step = function(poll, observed, now, state) {
+
+	const run = observed?.run ?? null
+	const verdict = health_tick_verdict({
+		version				: observed?.version ?? null,
+		progress			: run_progress(run),
+		run,
+		run_state			: poll.run_state,
+		deadline			: poll.deadline,
+		now,
+		state,
+		digest				: observed?.digest ?? null,
+		boot_schema			: observed?.boot_schema ?? null,
+		boot_schema_moved	: observed?.boot_schema_moved ?? null,
+		schema_failed_since	: poll.schema_failed_since
+	})
+
+	return {
+		verdict,
+		poll : {
+			deadline			: verdict.deadline,
+			run_state			: verdict.step!==null ? verdict.step.last_state : poll.run_state,
+			schema_failed_since	: verdict.action==='schema_failed'
+				? (poll.schema_failed_since ?? now)
+				: poll.schema_failed_since
+		}
+	}
+}//end health_poll_step
+
+
+
 // @license-end

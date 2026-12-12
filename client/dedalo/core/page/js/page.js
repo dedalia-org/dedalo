@@ -581,7 +581,7 @@ page.prototype.init = async function(options) {
 * @param object component
 * @return bool
 */
-const takes_lock = (component) => component.mode==='edit'
+export const takes_lock = (component) => component.mode==='edit'
 	&& component.model!=='component_section_id'
 	// a read-only field (permissions < 2) holds nothing to edit: the server
 	// refuses its focus lock perm.denied by design (RCY-295), so none is asked
