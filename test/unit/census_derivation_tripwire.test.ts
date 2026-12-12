@@ -639,7 +639,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	'scripts/lib/vendored_ontology.ts': {
 		roots: [],
 		scope:
-			"the vendored ontology release the INSTALLER ships — every `<tld>.copy.gz` of the ONE release directory the engine constant `ONTOLOGY_RELEASE_DIR` names (the seed's own selector, re-rooted on the caller's checkout; a computed root, so no literal group), folded into nodes for doc_example_tipo_tripwire. A second reader of the packages beside test/helpers/vendored_ontology_corpus.ts (which walks every release under install/import/ontology): their unification is an open item, recorded here so the gap lives where the roots do",
+			"the vendored ontology release the INSTALLER ships — every `<tld>.copy.gz` of the ONE release directory the seed constant `ONTOLOGY_RELEASE_DIR` names; the caller supplies only the checkout it is re-rooted on. KNOWN LIMIT: the root is COMPUTED from that constant, which this evaluator cannot read (roots [] is what its sites are fed, not a claim that nothing is walked), so this rule enforces nothing on it — what catches a wrong root is doc_example_tipo_tripwire's corpus floors (release nodes, vendored TLDs). Writing the root as a literal instead makes every gate that imports the module a floorless walk. A second reader of the packages beside test/helpers/vendored_ontology_corpus.ts (which walks every release): their unification is an open item, recorded here so the gap lives where the roots do",
 	},
 	'test/helpers/migrations_corpus.ts': {
 		roots: [['install/db/migrations']],

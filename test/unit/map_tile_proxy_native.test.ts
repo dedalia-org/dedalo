@@ -1430,44 +1430,6 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		}
 	});
 
-	/**
-	 * THE MANUAL STATES THE ONE-FRAME LAW for every type the relay refuses an
-	 * animation of (RCY-254 shipped the law for APNG and WebP; the page still named
-	 * only the size headers). The types are DERIVED by outcome — an animated fixture
-	 * of each relayed type that `declaredImageSize` answers with no size — and the
-	 * page's "The answer" section must name each one as animated.
-	 */
-	test('DOC: map_tile_proxy.md states the one-frame law for every type whose animation is refused', () => {
-		const animated: [string, string, Uint8Array][] = [
-			[
-				'image/gif',
-				'GIF',
-				gifHeader(256, 256, 0, [
-					{ left: 0, top: 0, width: 256, height: 256 },
-					{ left: 0, top: 0, width: 256, height: 256 },
-				]),
-			],
-			['image/png', 'PNG', pngWithChunks([acTL(2)])],
-			['image/webp', 'WebP', webpExtended(0x02, [riffChunk('ANIM', [0, 0, 0, 0, 0, 0])])],
-		];
-		const refused = animated.filter(([type, , body]) => declaredImageSize(body, type) === null);
-		expect(refused.map(([type]) => type)).toEqual(['image/gif', 'image/png', 'image/webp']);
-		const page = readFileSync(
-			join(import.meta.dir, '../../docs/core/system/map_tile_proxy.md'),
-			'utf8',
-		).replace(/\s+/g, ' ');
-		const answer = page.slice(
-			page.indexOf('## The answer'),
-			page.indexOf('|', page.indexOf('## The answer')),
-		);
-		expect(answer.length).toBeGreaterThan(200);
-		for (const [, word] of refused)
-			expect({ word, stated: new RegExp(`\\banimated ${word}\\b`).test(answer) }).toEqual({
-				word,
-				stated: true,
-			});
-	});
-
 	test('a failing provider is ONE refusal that names nothing: 500, 429, 403, a mislabelled body and a dead socket alike, none cached', async () => {
 		const failures: Responder[] = [
 			() =>
@@ -2877,5 +2839,54 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		expect(Object.keys(module)).toEqual(['handleMapTile']);
 		expect(handleMapTile).toBe(module.handleMapTile);
 		expect(handleMapTile.length, 'a request, a URL, an optional request id — no seam').toBe(2);
+	});
+});
+
+/** Pure (no DB): outside the DB-gated describe, so a DB-less run executes it too. */
+describe('map tile proxy — the manual', () => {
+	/**
+	 * THE MANUAL STATES THE ONE-FRAME LAW for every type the relay refuses an
+	 * animation of (RCY-254 shipped the law for APNG and WebP; the page still named
+	 * only the size headers). The types are DERIVED by outcome — an animated fixture
+	 * of each relayed type that `declaredImageSize` answers with no size — and the
+	 * page's "The answer" section must name each one as animated.
+	 */
+	test('DOC: map_tile_proxy.md states the one-frame law for every type whose animation is refused', () => {
+		const animated: [string, string, Uint8Array][] = [
+			[
+				'image/gif',
+				'GIF',
+				gifHeader(256, 256, 0, [
+					{ left: 0, top: 0, width: 256, height: 256 },
+					{ left: 0, top: 0, width: 256, height: 256 },
+				]),
+			],
+			['image/png', 'PNG', pngWithChunks([acTL(2)])],
+			['image/webp', 'WebP', webpExtended(0x02, [riffChunk('ANIM', [0, 0, 0, 0, 0, 0])])],
+		];
+		const refused = animated.filter(([type, , body]) => declaredImageSize(body, type) === null);
+		expect(refused.map(([type]) => type)).toEqual(['image/gif', 'image/png', 'image/webp']);
+		const page = readFileSync(
+			join(import.meta.dir, '../../docs/core/system/map_tile_proxy.md'),
+			'utf8',
+		).replace(/\s+/g, ' ');
+		const answer = page.slice(
+			page.indexOf('## The answer'),
+			page.indexOf('|', page.indexOf('## The answer')),
+		);
+		expect(answer.length).toBeGreaterThan(200);
+		// the sentence naming each animated type must REFUSE it (one that says they
+		// are relayed names them too)
+		const sentences = answer.split(/(?<=\.)\s+(?=[A-Z])/);
+		const refusing = (sentence: string) =>
+			/\brefused\b/.test(sentence) &&
+			!/\b(?:relayed as|not refused|are relayed|is relayed)\b/.test(sentence);
+		for (const [, word] of refused)
+			expect({
+				word,
+				refusedInItsSentence: sentences.some(
+					(sentence) => new RegExp(`\\banimated ${word}\\b`).test(sentence) && refusing(sentence),
+				),
+			}).toEqual({ word, refusedInItsSentence: true });
 	});
 });

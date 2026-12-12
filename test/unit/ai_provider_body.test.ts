@@ -473,7 +473,7 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 	test('no response body is parsed outside the one reader', () => {
 		const outside = files.filter((file) => file !== 'src/ai/provider_body.ts');
 		const reads = outside.filter((file) =>
-			/\.(?:json|text|arrayBuffer|blob|formData)\(\)/.test(code(file)),
+			/\.(?:json|text|arrayBuffer|blob|formData|bytes)\(\)/.test(code(file)),
 		);
 		expect(reads).toEqual(Object.keys(NOT_A_PROVIDER_BODY).sort());
 	});
@@ -487,8 +487,10 @@ describe('census — every AI provider body goes through provider_body.ts', () =
  * second, undriven reader beside a charge that sat anywhere — or by a charge of
  * the wrong bytes. Instead:
  *
- * - every consumer SITE (`file:line` of a `getReader()` / `for await … of body`)
- *   under src/ai outside provider_body.ts is found in the source, and
+ * - every consumer SITE under src/ai outside provider_body.ts is found in the
+ *   source: EVERY `getReader(` (any mode, BYOB included) and EVERY `for await`
+ *   (whatever it iterates — a stream bound to another name is still a stream;
+ *   an async loop that is not one is simply driven and delivers nothing), and
  * - the flood legs are re-run with ReadableStream's own consumption doors
  *   observed: each consumer records the site that opened it (its stack) and the
  *   bytes it really delivered.
@@ -496,8 +498,11 @@ describe('census — every AI provider body goes through provider_body.ts', () =
  * The two site sets must be EQUAL (a consumer no leg drives is red; so is a
  * driven one the scan cannot see), and each site must stop at the ceiling: at
  * most AI_PROVIDER_RESPONSE_MAX_BYTES plus the one chunk that crossed it. A
- * pipe/tee/readableStreamTo* hands the chunks to someone else, where no site
- * charge is possible: outside the one reader it is refused outright.
+ * consumer the instrumentation cannot see — a pipe/tee, a native
+ * `readableStreamTo*` (referenced at all, so an alias counts), a body re-wrapped
+ * in `new Response(` — hands the chunks to someone else, where no site charge
+ * is possible: outside the one reader it is refused outright. HONEST LIMIT:
+ * provider_body.ts itself is the trusted reader (its own legs gate it).
  */
 describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-238, identity not count)', () => {
 	const ROOT = join(import.meta.dir, '../..');
@@ -508,8 +513,9 @@ describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-23
 			m.replace(/[^\n]/g, ' '),
 		);
 	const lineAt = (text: string, index: number) => text.slice(0, index).split('\n').length;
-	const READER_SHAPES = /\.getReader\(\)|for\s+await\s*\([^)]*\bof\s+[\w$.]*body\b/g;
-	const HANDOFF_SHAPES = /\.pipeTo\(|\.pipeThrough\(|\.tee\(\)|readableStreamTo[A-Z]\w*\(/g;
+	const READER_SHAPES = /\bgetReader\s*\(|\bfor\s+await\s*\(/g;
+	const HANDOFF_SHAPES =
+		/\.pipeTo\s*\(|\.pipeThrough\s*\(|\.tee\s*\(|\breadableStreamTo[A-Z]\w*|\bnew\s+Response\s*\(/g;
 	const aiFiles = [...new Glob('src/ai/**/*.ts').scanSync(ROOT)].filter((f) => f !== READER).sort();
 	const sitesIn = (text: string, file: string, shapes: RegExp) =>
 		[...text.matchAll(shapes)].map((m) => `${file}:${lineAt(text, m.index as number)}`);
@@ -557,9 +563,11 @@ describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-23
 			const site = siteOf(new Error().stack ?? '', watched);
 			if (site === null) return reader;
 			delivered.set(site, delivered.get(site) ?? 0);
-			const read = reader.read.bind(reader);
-			const counted = async () => {
-				const next = await read();
+			const read = reader.read.bind(reader) as (
+				...a: unknown[]
+			) => Promise<ReadableStreamReadResult<unknown>>;
+			const counted = async (...a: unknown[]) => {
+				const next = await read(...a);
 				if (!next.done) count(site, next.value);
 				return next;
 			};
@@ -607,7 +615,7 @@ describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-23
 		notScanned: [...delivered.keys()].filter((site) => !expected.includes(site)).sort(),
 	});
 
-	test('outside the one reader, a provider stream is consumed only by a reader loop or for-await', () => {
+	test('outside the one reader, a provider stream is consumed only by a reader loop or for-await (no pipe, tee, native drain or re-wrap)', () => {
 		expect([...sources].flatMap(([file, text]) => sitesIn(text, file, HANDOFF_SHAPES))).toEqual([]);
 	});
 
@@ -643,6 +651,18 @@ describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-23
 			},
 		);
 		expect(overCeiling(delivered)).toHaveLength(1);
+		// …and the async-iterator door is observed the same way (a stream under another name)
+		const iterated = await observed(
+			(file) => file === self,
+			async () => {
+				const flood = floodingFetch();
+				const stream = (await flood.fetchImpl('http://llm.test/'))
+					.body as ReadableStream<Uint8Array>;
+				for await (const _chunk of stream) {
+				}
+			},
+		);
+		expect(overCeiling(iterated)).toHaveLength(1);
 		const planted = new Map(sources);
 		const file = 'src/ai/agent/openai_compat_provider.ts';
 		planted.set(file, `${sources.get(file)}\nconst spare = response.body.getReader();\n`);
@@ -651,16 +671,23 @@ describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-23
 			new Map(staticSites(sources).map((s) => [s, 0])),
 		);
 		expect(notDriven).toHaveLength(1);
-		expect(sitesIn('for await (const c of response.body) {}', 'x.ts', READER_SHAPES)).toHaveLength(
-			1,
-		);
+		expect(
+			[
+				'for await (const c of response.body) {}',
+				'const s = response.body; for await (const c of s) {}',
+				"const r = body.getReader({ mode: 'byob' });",
+				'const r = body\n\t.getReader();',
+			].map((plant) => sitesIn(plant, 'x.ts', READER_SHAPES).length),
+		).toEqual([1, 1, 1, 1]);
 		expect(
 			[
 				'await response.body.pipeTo(sink);',
 				'body.pipeThrough(d);',
 				'body.tee();',
 				'Bun.readableStreamToText(body);',
+				'const toArray = Bun.readableStreamToArray;',
+				'await new Response(response.body).bytes();',
 			].map((plant) => sitesIn(plant, 'x.ts', HANDOFF_SHAPES).length),
-		).toEqual([1, 1, 1, 1]);
+		).toEqual([1, 1, 1, 1, 1, 1]);
 	});
 });

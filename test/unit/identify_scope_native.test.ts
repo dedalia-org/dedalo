@@ -428,14 +428,32 @@ describe.if(DB_READY)(
 			expect(body).not.toContain(String(MATCH_UNGRANTED));
 		}, 30_000);
 
-		test("a seed outside the reader's projects is a TYPED refusal (IdentifyAccessError), not an answer", async () => {
-			let thrown: unknown = null;
-			try {
-				await matchAs(MATCH_OUT);
-			} catch (error) {
-				thrown = error;
-			}
-			expect(thrown).toBeInstanceOf(IdentifyAccessError);
+		test("a seed outside the reader's projects, or in a section they hold no grant on, is a TYPED refusal (IdentifyAccessError)", async () => {
+			const refusal = async (seed: Rec) => {
+				try {
+					await findMatches({
+						profile: MATCH_PROFILE,
+						seed,
+						principal: READER,
+						lang: 'lg-nolan',
+						readValues: openReader(),
+						findPool: openPool,
+						componentGrant: async () => 2,
+					});
+					return null;
+				} catch (error) {
+					return error;
+				}
+			};
+			// out of project (test3 in project 1), and in the reader's project but in an ungranted section (test2)
+			for (const seed of [
+				{ sectionTipo: SECTION, sectionId: MATCH_OUT },
+				{ sectionTipo: OTHER_SECTION, sectionId: MATCH_UNGRANTED },
+			])
+				expect({ seed, typed: (await refusal(seed)) instanceof IdentifyAccessError }).toEqual({
+					seed,
+					typed: true,
+				});
 		}, 30_000);
 	},
 );
