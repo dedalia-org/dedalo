@@ -10,6 +10,8 @@
  *   A. export_hierarchy.sync_hierarchy_active_status — every deactivation save
  *      carries the pressing admin's id; no principal → internal.invariant, no
  *      save (driven through the injected registry read + save door).
+ *  A2. the same handler on scratch hierarchy1 rows, REAL read + REAL save door:
+ *      deactivated as the operator (TM row), People target exempt, in sync kept.
  *   B. database_info.rebuild_user_stats — the rebuild receives the pressing
  *      admin as the aggregate's author; no principal → refused, nothing rebuilt.
  *   C. reconcile apply with no actor → refused before any write, for every
@@ -35,7 +37,7 @@
  * as the operator) is gated in hierarchy_root_name_grant_native.test.ts (leg C).
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -43,12 +45,19 @@ import {
 	type UserStatsDeps,
 } from '../../src/core/area_maintenance/widgets/database_info.ts';
 import type { ActiveHierarchyRow } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
-import { exportHierarchySyncActiveStatus } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
+import {
+	activeHierarchyRows,
+	exportHierarchySyncActiveStatus,
+} from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { HIERARCHY_RECONCILE } from '../../src/core/ontology/hierarchy_state.ts';
 import { ONTOLOGY_RECONCILE } from '../../src/core/ontology/ontology_state.ts';
 import { POST_RESTORE_PLAN } from '../../src/core/reconcile/post_restore.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 /** A non-root global admin (the dd88 maintenance persona) — never the superuser. */
@@ -96,6 +105,133 @@ describe('A. export_hierarchy.sync_hierarchy_active_status is authored by the pr
 		expect(error.code).toBe('internal.invariant');
 		expect(saves).toEqual([]);
 	});
+});
+
+/**
+ * A2 — the DB OUTCOME (review c6f39883a2: the People row left A and the exemption
+ * became pure-unit plus a spelling pin). The REAL registry read
+ * (activeHierarchyRows — narrowed to this leg's scratch rows, the handler being
+ * whole-registry by design) and the REAL save door (saveComponentData), on three
+ * scratch hierarchy1 rows of the suite database: out of sync on a generic `zz`
+ * target → DEACTIVATED, its TM row naming the operator; out of sync on the People
+ * target → EXEMPT, byte-identical, no TM row; in sync → untouched. The People
+ * target is the engine's own compiled constant (export_hierarchy.ts
+ * shouldDeactivate), spelled through `seed()` so the install-TLD census does not
+ * read it as a record this gate reads — no rsc record is read or written.
+ */
+describe('A2. sync_hierarchy_active_status on scratch registry rows (real read, real save door)', () => {
+	const seed = (tld: string, id: number): string => `${tld}${id}`;
+	const PEOPLE_TARGET = seed('rsc', 197);
+	const ROWS = {
+		outOfSync: { id: 944090, target: 'zzswa1', thesaurusActive: 2 },
+		people: { id: 944091, target: PEOPLE_TARGET, thesaurusActive: 2 },
+		inSync: { id: 944092, target: 'zzswb1', thesaurusActive: 1 },
+	} as const;
+	const IDS = Object.values(ROWS).map((row) => row.id);
+	const radio = (tipo: string, value: number) => [
+		{ id: 1, type: 'dd151', section_id: value, section_tipo: 'dd64', from_component_tipo: tipo },
+	];
+	let activitySince = 0;
+
+	async function sweep(): Promise<void> {
+		await assertTestDatabase('maintenance_write_actor_native: A2 sweep');
+		const ids = IDS.join(',');
+		await sql.unsafe(
+			`DELETE FROM matrix_hierarchy_main WHERE section_tipo = 'hierarchy1'
+			   AND section_id = ANY(string_to_array($1, ',')::int[])`,
+			[ids],
+		);
+		await sql.unsafe(
+			`DELETE FROM matrix_time_machine WHERE section_tipo = 'hierarchy1'
+			   AND section_id = ANY(string_to_array($1, ',')::int[])`,
+			[ids],
+		);
+		await sql.unsafe(
+			`DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND section_id > $1
+			   AND string->'dd546'->0->>'value' = 'hierarchy1'`,
+			[activitySince],
+		);
+	}
+
+	async function state(id: number): Promise<{ hierarchy4: string | null; tmRows: string[] }> {
+		const row = (await sql.unsafe(
+			`SELECT relation->'hierarchy4' AS h4 FROM matrix_hierarchy_main
+			  WHERE section_tipo = 'hierarchy1' AND section_id = $1`,
+			[id],
+		)) as { h4: unknown }[];
+		const tm = (await sql.unsafe(
+			`SELECT user_id, tm_role FROM matrix_time_machine
+			  WHERE section_tipo = 'hierarchy1' AND section_id = $1 AND tipo = 'hierarchy4'
+			  ORDER BY id`,
+			[id],
+		)) as { user_id: string; tm_role: number | null }[];
+		return {
+			hierarchy4: row[0]?.h4 === undefined ? null : JSON.stringify(row[0].h4),
+			// every TM row of the save (the hidden before-row, tm_role 1, included): author/role
+			tmRows: tm.map((r) => `${r.user_id}/${r.tm_role ?? 'visible'}`),
+		};
+	}
+
+	beforeAll(async () => {
+		await assertTestDatabase('maintenance_write_actor_native: A2 seed');
+		activitySince =
+			(
+				(await sql`SELECT COALESCE(MAX(section_id), 0)::int AS max FROM matrix_activity`) as {
+					max: number;
+				}[]
+			)[0]?.max ?? 0;
+		const taken = (await sql.unsafe(
+			`SELECT section_id FROM matrix_hierarchy_main WHERE section_tipo = 'hierarchy1'
+			   AND section_id = ANY(string_to_array($1, ',')::int[])`,
+			[IDS.join(',')],
+		)) as unknown[];
+		// never overwrite a registry row this leg did not plant
+		if (taken.length > 0) throw new Error(`A2: hierarchy1 ${IDS.join('/')} already hold records`);
+		for (const row of Object.values(ROWS)) {
+			await sql.unsafe(
+				`INSERT INTO matrix_hierarchy_main (section_id, section_tipo, string, relation)
+				 VALUES ($1, 'hierarchy1', $2::text::jsonb, $3::text::jsonb)`,
+				[
+					row.id,
+					encodeForJsonb({ hierarchy53: [{ id: 1, lang: 'lg-nolan', value: row.target }] }),
+					encodeForJsonb({
+						hierarchy4: radio('hierarchy4', 1),
+						hierarchy125: radio('hierarchy125', row.thesaurusActive),
+					}),
+				],
+			);
+		}
+	}, 30000);
+
+	afterAll(sweep, 30000);
+
+	test('out of sync → deactivated AS the operator; People → exempt, untouched; in sync → untouched', async () => {
+		const before = {
+			people: await state(ROWS.people.id),
+			inSync: await state(ROWS.inSync.id),
+		};
+		// the planted rows ARE read by the real query, with the shapes the decision sees
+		const read = (await activeHierarchyRows()).filter((row) =>
+			IDS.includes(Number(row.section_id)),
+		);
+		expect(read.map((row) => [Number(row.section_id), row.active_ts, row.target])).toEqual([
+			[ROWS.outOfSync.id, '2', ROWS.outOfSync.target],
+			[ROWS.people.id, '2', PEOPLE_TARGET],
+			[ROWS.inSync.id, '1', ROWS.inSync.target],
+		]);
+		const response = await exportHierarchySyncActiveStatus({}, OPERATOR, {
+			rows: async () => read,
+			save: (request: Parameters<typeof saveComponentData>[0]) => saveComponentData(request),
+		});
+		expect(response.data).toBe(true);
+		const deactivated = await state(ROWS.outOfSync.id);
+		expect(deactivated.hierarchy4).toBe(JSON.stringify(radio('hierarchy4', 2)));
+		// the VISIBLE history row names the operator; no TM row of the save names anyone else
+		expect(deactivated.tmRows).toContain(`${OPERATOR.userId}/visible`);
+		expect(deactivated.tmRows.filter((r) => !r.startsWith(`${OPERATOR.userId}/`))).toEqual([]);
+		expect(await state(ROWS.people.id)).toEqual({ ...before.people, tmRows: [] });
+		expect(await state(ROWS.inSync.id)).toEqual({ ...before.inSync, tmRows: [] });
+	}, 60000);
 });
 
 describe('B. database_info.rebuild_user_stats is authored by the pressing admin', () => {
