@@ -207,8 +207,25 @@ DEDALO_MEDIA_PUBLIC_QUALITIES=["av/404","av/720","av/posterframe","av/subtitles"
 
 ### `MEDIA_HTACCESS_ADDONS`
 
-A JSON array of raw Apache rewrite directives, appended to the generated `.htaccess` just
-before the final deny rule. You own their syntax; Dédalo only places them.
+A JSON array of Apache directives, appended to the generated `.htaccess` just before the
+final deny rule. The web server serves **root's copy** of that file (see
+[Apache](#apache) below), so what an addon may say is a **closed grammar**, applied the same
+way by the engine and by root's copy script:
+
+| Line | Allowed |
+|---|---|
+| `RewriteRule <regex> - [L]` / `- [R=404,L]` | the substitution is always `-` |
+| `RewriteCond %{VAR} <regex> [NC]`/`[OR]` | `VAR` is `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR`; never a file or integer test |
+| `AddHandler default-handler .<ext>…` | makes files of those extensions inert |
+| `SetEnvIf <Origin\|Referer\|Host\|Remote_Addr\|Request_URI\|Request_Method> "<regex>" DEDALO_<NAME>[=value]` | the CORS shape |
+| `Header [always] set\|unset\|append\|merge <name> [value] [env=[!]DEDALO_<NAME>]` | `<name>` is an `Access-Control-*` CORS header, `Timing-Allow-Origin`, `Vary` or `Cache-Control`; no `expr=` |
+| `<IfModule mod_headers.c\|mod_setenvif.c\|mod_rewrite.c>` … `</IfModule>` | balanced |
+| blank, `# comment` | — |
+
+**One line outside the grammar refuses the whole set**: the generated file carries none of
+your lines, and the server log names the refused line (`[media_protection]
+MEDIA_HTACCESS_ADDONS line N has …`) each time the rules are written. A half-applied set
+would be a different policy from the one you wrote.
 
 ```ini
 # allow an internal network unconditionally
@@ -257,7 +274,7 @@ the media root; you have to make the web server read them.
 
 | Generated file | Web server | What you must do |
 |---|---|---|
-| `.htaccess` | Apache | Nothing — honored automatically, provided `AllowOverride` permits it. |
+| `.htaccess` | Apache | Include **root's copy** in the media `<Directory>` (`AllowOverride None`) — see [Apache](#apache). |
 | `dedalo_media_protection.nginx.conf` | nginx | `include` it in the media `server` / `location` block. |
 | `dedalo_media_protection_map.nginx.conf` | nginx | `include` it at **`http{}`** scope (a `map` cannot live inside `server{}`). |
 
@@ -277,9 +294,14 @@ compares two hashes and writes nothing.
 
 ### Apache
 
-Requirements: `mod_rewrite`, and `AllowOverride All` (or at least `FileInfo Options`) on the
-media directory. Apache re-reads `.htaccess` per request, so a mode change applies
-**immediately**.
+Requirements: `mod_rewrite`. The media `<Directory>` is **`AllowOverride None`** and
+**Includes root's copy** of the generated `.htaccess` —
+`/etc/apache2/dedalo/<instance>/media_protection.conf` (Debian, Ubuntu) or
+`/etc/httpd/dedalo/<instance>/media_protection.conf` (EL) — made by
+`deploy/dedalo-media-rules.sh --apache`, which refuses any file that is not this release's
+render. The instance user writes the media directory, so an `.htaccess` Apache read
+directly was a configuration that user could change at will (`SetHandler server-status`,
+CGI). A mode change therefore applies after **root's copy refresh** and an Apache reload.
 
 The generated gate, in order: deny the marker store → rule A (cookie value exists as an `auth/`
 marker) → rule B (public quality folder **and** a `pub/` marker for the record the file name
@@ -291,7 +313,7 @@ survive.
 
 nginx reads its include at **reload**, not per request.
 
-!!! warning "nginx needs a reload after a mode change — Apache does not"
+!!! warning "nginx needs a reload after a mode change"
     Flip the mode from `off` to `publication` and forget `nginx -t && nginx -s reload`, and
     nginx keeps serving the **old** rules while the widget cheerfully reports the new mode.
     The widget's success message says so, and it reports `rules.nginx.reload_required`.
@@ -346,9 +368,10 @@ the access gate:
     the server log so it can be found, never rejected.
 
 !!! warning "Apache needs `mod_headers`"
-    Without it the CSP cannot be emitted, so the rules **deny** uploader-supplied vector and
-    XML rather than serve it unprotected. Headers may not fail open. The engine-written
-    envelopes stay served.
+    Without it the CSP cannot be emitted, so the rules **deny** every SVG and XML file
+    rather than serve it unprotected — uploaded vector files and the drawing overlay of
+    images alike: images show without their drawing until `mod_headers` is enabled.
+    Headers may not fail open.
 
 !!! danger "`off` disables the gate — it never deletes the rule file"
     Turning protection off writes a **hardening-only** rule file. It must never unlink it: a
