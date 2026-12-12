@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Large photographs for object identification and the assistant go through the upload, not inside the request.
     - Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.
     - A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.
     - A database that is not UTF8 is refused by the installer and at server start.
@@ -1328,6 +1329,12 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Large photographs for object identification and the assistant go through the upload, not inside the request.** *(action needed)*
+
+    A request to the API is capped at 8 MiB, and its text at 4 MiB, yet object identification by photograph (`identify_by_image`) and the assistant accepted pictures inside the request well past that: a photograph of a few megabytes failed with a generic "request too large" that did not say what to do. Pictures sent inside the request are now limited to 3,000,000 base64 characters (about 2.2 MB); a larger one is refused with `request.inline_file_too_large`, which names the way to send it. Upload the picture first through the multipart upload (a `multipart/form-data` POST to the API path, as the client's file uploads do), then send the `{key_dir, tmp_name}` it answers: `options.image_ref` for `identify_by_image` (up to 8 MB), or an entry of `options.images` for the assistant (up to 5 MiB each, 15 MiB per message). The assistant's own attach button already does this. The "request too large" error now also names the upload.
+
+    Wire contract: `WC-2026-12-12-inline-images-multipart-door`.
+
 - **An AI assistant's change plan may point at a record it creates only as that record's id.**
 
     A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written.
@@ -1395,7 +1402,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 51 entries"
+??? note "Wire contract — 52 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1446,6 +1453,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
     - `WC-2026-12-11-update-status-swap-location-lines`
     - `WC-2026-12-11-upload-staging-quota`
+    - `WC-2026-12-12-inline-images-multipart-door`
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
 

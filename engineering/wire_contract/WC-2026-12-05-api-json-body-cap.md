@@ -34,6 +34,11 @@
   language change) nor an authenticated JSON body near 8 MiB (record content travels in
   `rqo.data`; media travels as multipart chunks). An integrator posting larger JSON bodies must
   raise the key, or split the request.
+  - **Addendum 2026-12-12 (RCY-023, owner ruling (c)):** the line above was false for two doors —
+    `identify_by_image` and the assistant took pictures INLINE, declared up to 8 MiB / 15 MiB.
+    The cap stays; pictures past an inline ceiling go through the multipart door and are sent
+    by reference: WC-2026-12-12-inline-images-multipart-door. `request.body_too_large`'s
+    message now names that door.
 - **Gates:** `test/unit/api_json_body_cap_native.test.ts` — through the real door
   (`handleRequest`): declared-length refusal pulls no body; a 256 MiB unbounded stream is
   abandoned at cap + one chunk with a bounded heap delta; the authenticated cap admits what the

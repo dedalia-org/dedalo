@@ -14,6 +14,7 @@
 	import { ApiError, CLIENT_ERROR, request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { chat_render } from './chat_render.js'
+	import { create_transfer } from '../../../core/services/service_upload/js/upload_transport.js'
 	import { client_context } from './client_context.js'
 	import { conversation_store } from './conversation_store.js'
 	import { set_label_resolver, t } from './tool_labels.js'
@@ -53,6 +54,8 @@
 
 const PREFS_KEY				= 'dedalo_assistant_pref_v1'
 const IMAGE_MAX_BYTES		= 5 * 1024 * 1024
+/** The staging dir (upload routing key) of assistant attachments. */
+const ASSISTANT_KEY_DIR		= 'assistant'
 const IMAGE_MEDIA_TYPES		= ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
 
 
@@ -95,7 +98,7 @@ export const assistant_controller = class assistant_controller {
 		this._messages			= []
 		/** The server-returned wire history, resent VERBATIM next turn. */
 		this._history			= []
-		/** Pending image attachments: [{media_type, data_base64, name}]. */
+		/** Pending image attachments, already uploaded: [{key_dir, tmp_name, name}]. */
 		this._attachments		= []
 
 		const prefs				= assistant_controller._read_prefs()
@@ -324,9 +327,12 @@ export const assistant_controller = class assistant_controller {
 		}
 		if (context) options.context = context
 		if (this._attachments.length > 0) {
+			// By REFERENCE to the multipart upload (RCY-023): a photograph never
+			// travels inside the JSON request; the server reads the caller's own
+			// staged file and sniffs its type.
 			options.images = this._attachments.map((a) => ({
-				media_type	: a.media_type,
-				data_base64	: a.data_base64
+				key_dir		: a.key_dir,
+				tmp_name	: a.tmp_name
 			}))
 			this._attachments = []
 			this._chat_render.clear_attachment_chips()
@@ -636,8 +642,10 @@ export const assistant_controller = class assistant_controller {
 
 	/**
 	 * _ATTACH_FILE
-	 * File-input attachment → base64 (raw, no data: prefix — the AgentImage
-	 * wire shape). Shown as a chip; sent with the NEXT message.
+	 * File-input attachment → the multipart upload (the API path's
+	 * multipart/form-data door, key_dir ASSISTANT_KEY_DIR) → its `{key_dir,
+	 * tmp_name}`, sent with the NEXT message as a reference (RCY-023: the JSON
+	 * request carries no image bytes). Shown as a chip once staged.
 	 * @param {File} file
 	 * @returns {Promise<void>}
 	 */
@@ -651,17 +659,26 @@ export const assistant_controller = class assistant_controller {
 			this._chat_render.add_system_message(t('image_too_large', 'Image too large (max 5 MB)'))
 			return
 		}
-		const data_url = await new Promise(function(resolve, reject) {
-			const reader = new FileReader()
-			reader.onloadend = function() { resolve(reader.result) }
-			reader.onerror = reject
-			reader.readAsDataURL(file)
-		})
-		const base64 = String(data_url).split(',')[1] || ''
-		if (!base64) return
+		// single-shot (an attachment is at most IMAGE_MAX_BYTES): the answer names
+		// the final staged file. start() resolves exactly once and never rejects.
+		const api_response = await create_transfer({
+			file		: file,
+			key_dir		: ASSISTANT_KEY_DIR,
+			max_retry	: 3
+		}).start()
+		const file_data = api_response && !request_failed(api_response)
+			? api_response.file_data
+			: null
+		if (!file_data || !file_data.tmp_name) {
+			const api_error = request_failed(api_response)
+				? api_response.error
+				: new ApiError({ code : CLIENT_ERROR.BAD_RESPONSE, message : file.name })
+			this._chat_render.add_system_message(error_text(api_error))
+			return
+		}
 		this._attachments.push({
-			media_type	: file.type,
-			data_base64	: base64,
+			key_dir		: file_data.key_dir,
+			tmp_name	: file_data.tmp_name,
 			name		: file.name
 		})
 		this._chat_render.add_attachment_chip(file.name)

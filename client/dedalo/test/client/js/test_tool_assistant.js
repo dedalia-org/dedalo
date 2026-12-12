@@ -123,6 +123,34 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 		})
 	})
 
+	// RCY-023: an attachment travels through the multipart upload and the JSON
+	// request names it — `{key_dir, tmp_name}`, never the bytes inline.
+	describe('image attachment: uploaded, then sent by reference', function() {
+
+		it('_attach_file stages the picture through the real upload and keeps only its reference', async function() {
+			this.timeout(20000)
+			const controller_module = await import('../../../tools/tool_assistant/js/assistant_controller.js')
+			const controller = new controller_module.assistant_controller({})
+			const chips = []
+			const notices = []
+			controller._chat_render = {
+				add_attachment_chip	: (name) => chips.push(name),
+				add_system_message	: (text) => notices.push(text)
+			}
+			// a real 1x1 PNG
+			const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
+			await controller._attach_file(new File([png], 'attachment.png', {type : 'image/png'}))
+
+			assert.deepEqual(notices, [], 'the upload was refused: ' + notices.join(' | '))
+			assert.deepEqual(chips, ['attachment.png'])
+			assert.strictEqual(controller._attachments.length, 1)
+			const attachment = controller._attachments[0]
+			assert.strictEqual(attachment.key_dir, 'assistant')
+			assert.match(String(attachment.tmp_name), /^[A-Za-z0-9_.-]+$/, 'a staged, filesystem-safe name')
+			assert.strictEqual(attachment.data_base64, undefined, 'no bytes are kept for the JSON request')
+		})
+	})
+
 })
 
 // @license-end

@@ -471,7 +471,7 @@ function countProseErrors(code: string): number {
  */
 const FAILURE_LITERAL_BASELINE: Readonly<Record<string, number>> = {
 	'src/core/ai/model_fetch.ts': 1,
-	'src/core/api/handlers/dd_identify_api.ts': 10,
+	'src/core/api/handlers/dd_identify_api.ts': 5,
 	'src/core/api/handlers/dd_utils_api.ts': 5,
 	'src/core/area_maintenance/backup.ts': 1,
 	'src/core/area_maintenance/user_stats.ts': 1,

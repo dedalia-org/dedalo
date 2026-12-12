@@ -44,6 +44,7 @@ import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
 import { anonymousHealthView, buildHealthPayload } from './core/api/health_payload.ts';
+import { assertInlineFilesFit } from './core/api/inline_files.ts';
 import {
 	bodyRefusalFor,
 	type JsonBodyCaps,
@@ -1603,7 +1604,11 @@ export async function handleRequest(request: Request, context: RequestContext): 
 		// (core/api/request_budget.ts). Refused typed, before any validation or work.
 		// A session that died while its body uploaded is told to log in again FIRST
 		// (the client's relogin + retry), exactly as the byte cap does (bodyRefusalFor).
+		// An inline file past what a JSON request may carry is refused FIRST, typed and
+		// naming the multipart door (RCY-023, core/api/inline_files.ts) — never the
+		// string budget's or the schema's generic refusal.
 		try {
+			assertInlineFilesFit(rawBody);
 			assertRequestStructure(rawBody);
 		} catch (error) {
 			const refusal =

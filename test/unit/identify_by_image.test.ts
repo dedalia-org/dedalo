@@ -51,6 +51,7 @@ import {
 	buildIdentifyByImage,
 	defaultIdentifyByImageDeps,
 	type IdentifyByImageDeps,
+	MAX_IMAGE_BASE64_CHARS,
 	MAX_IMAGE_BYTES,
 	readImageInput,
 } from '../../src/core/api/handlers/dd_identify_api.ts';
@@ -229,13 +230,21 @@ describe('readImageInput — the input is bounded before it is trusted', () => {
 		}
 	});
 
-	test('an oversized body is refused by its LENGTH, before it is decoded', () => {
+	test('an oversized INLINE body is refused by its LENGTH, before it is decoded, naming the multipart door', () => {
 		// 'A' repeated: valid base64 alphabet, so the only thing stopping it is the
-		// length cap. Decoding first would already have paid the memory.
-		const oversized = 'A'.repeat(Math.ceil((MAX_IMAGE_BYTES / 3) * 4) + 4096);
+		// length cap. Decoding first would already have paid the memory. Past the
+		// inline ceiling the picture must take the multipart upload (RCY-023).
+		const oversized = 'A'.repeat(MAX_IMAGE_BASE64_CHARS + 1);
 		const result = readImageInput(oversized);
 		expect(result.ok).toBe(false);
-		expect((result as { code: string }).code).toBe('identify.image_too_large');
+		expect((result as { code: string }).code).toBe('request.inline_file_too_large');
+		expect((result as { msg: string }).msg).toContain('multipart');
+		// At the ceiling the length is no refusal (the bytes then decide).
+		expect((readImageInput('A'.repeat(MAX_IMAGE_BASE64_CHARS)) as { code?: string }).code).not.toBe(
+			'request.inline_file_too_large',
+		);
+		// The reference door keeps the larger decoded ceiling.
+		expect(MAX_IMAGE_BYTES).toBeGreaterThan(MAX_IMAGE_BASE64_CHARS);
 	});
 
 	test('missing / empty / non-string is missing_image, not a throw', () => {

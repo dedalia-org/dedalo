@@ -116,6 +116,38 @@ interface HandlerCap {
 	cap: number;
 }
 
+/**
+ * Caps that bound a file read BY REFERENCE, never a JSON payload (RCY-023, owner ruling
+ * (c)): the bytes are a multipart upload in the caller's staging dir, named by
+ * `{key_dir, tmp_name}` — no options key carries them, so no key budget can. Each
+ * entry names the source evidence that the cap is applied to the STAGED read; a cap
+ * listed here that stopped being applied there is red (the exemption is verified,
+ * not trusted).
+ */
+const REFERENCE_CAPS: Readonly<Record<string, Readonly<Record<string, RegExp>>>> = {
+	'dd_identify_api.ts': {
+		MAX_IMAGE_BYTES: /readStagedImage\(\s*userId,\s*options\.image_ref,\s*MAX_IMAGE_BYTES\s*\)/,
+	},
+	'dd_mcp_api.ts': {
+		STAGED_IMAGE_MAX_BYTES: /readStagedImage\(\s*userId,\s*image,\s*STAGED_IMAGE_MAX_BYTES\s*\)/,
+		STAGED_IMAGES_MAX_TOTAL_BYTES: /tally\.stagedBytes > STAGED_IMAGES_MAX_TOTAL_BYTES/,
+	},
+};
+
+/** The exported caps of `name` minus its verified reference caps (an unverified one stays). */
+function withoutReferenceCaps(
+	name: string,
+	exported: Record<string, unknown>,
+	source: string,
+): Record<string, unknown> {
+	const exempt = REFERENCE_CAPS[name] ?? {};
+	return Object.fromEntries(
+		Object.entries(exported).filter(
+			([cap]) => !(Object.hasOwn(exempt, cap) && (exempt[cap] as RegExp).test(source)),
+		),
+	);
+}
+
 /** Every exported number in one handler above the undeclared-remainder ceiling. */
 function capsAboveBagCeiling(exported: Record<string, unknown>): HandlerCap[] {
 	return Object.entries(exported)
@@ -596,9 +628,14 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		const withCaps: string[] = [];
 		for (const path of files) {
 			const name = basename(path);
-			const exported = (await import(path)) as Record<string, unknown>;
+			const source = readFileSync(path, 'utf8');
+			const exported = withoutReferenceCaps(
+				name,
+				(await import(path)) as Record<string, unknown>,
+				source,
+			);
 			if (capsAboveBagCeiling(exported).length > 0) withCaps.push(name);
-			const missing = unbudgetedCaps(exported, readFileSync(path, 'utf8'));
+			const missing = unbudgetedCaps(exported, source);
 			for (const entry of missing) starved.push(`${name}: ${entry}`);
 		}
 		// FLOOR + the two doors that must be reached, so an import that silently
@@ -617,7 +654,21 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 		expect(unbudgetedCaps({ SNAPSHOT_MAX_CHARS: 9_000_000 }, 'options?.snapshot')).toEqual([
 			'SNAPSHOT_MAX_CHARS (9000000)',
 		]);
-		expect(unbudgetedCaps({ SNAPSHOT_MAX_CHARS: 9_000_000 }, 'options?.image')).toEqual([]);
+		expect(unbudgetedCaps({ SNAPSHOT_MAX_CHARS: 3_100_000 }, 'options?.image')).toEqual([]);
+		// …but no budget carries a cap the JSON request itself cannot (RCY-023).
+		expect(unbudgetedCaps({ SNAPSHOT_MAX_CHARS: 9_000_000 }, 'options?.image')).toEqual([
+			'SNAPSHOT_MAX_CHARS (9000000)',
+		]);
+		// …and a reference cap is exempt ONLY while its staged read applies it.
+		const ref = { MAX_IMAGE_BYTES: 8_388_608 };
+		expect(
+			withoutReferenceCaps(
+				'dd_identify_api.ts',
+				ref,
+				'readStagedImage(userId, options.image_ref, MAX_IMAGE_BYTES)',
+			),
+		).toEqual({});
+		expect(withoutReferenceCaps('dd_identify_api.ts', ref, 'options.image')).toEqual(ref);
 	});
 
 	test('a declared options key is never bounded below its own handler cap', () => {
@@ -633,8 +684,8 @@ describe('rqo scalar bound tripwire (audit 2026-08-26 SEC-21)', () => {
 			).toBeGreaterThan(40);
 		}
 
-		// OUTCOME, not arithmetic: a real ~750 KB photograph (1M base64 chars — 7x
-		// under the per-image cap, 21x under the total) must reach the handler. A
+		// OUTCOME, not arithmetic: a real ~750 KB photograph (1M base64 chars — 3x
+		// under the inline cap, RCY-023) must reach the handler. A
 		// flat 512 KiB bag ceiling refused it, killing image-based assistant chat
 		// and object identification by photo.
 		const withImage = ordinaryRqo('agent_chat');

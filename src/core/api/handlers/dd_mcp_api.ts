@@ -120,12 +120,15 @@ import {
 	toErrorBody,
 	toStreamFrame,
 } from '../../errors/index.ts';
+import { sniffBytes } from '../../media/engine/mime.ts';
+import { isStagedImageRef, readStagedImage } from '../../media/ingest/staged_image.ts';
 import { reserveAiSpend } from '../../security/ai_spend.ts';
 import type { Principal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
 import { assertToolGranted } from '../../tools/security.ts';
 import type { ActionHandler, ApiRequestContext } from '../handler_context.ts';
 import { requirePrincipal } from '../handler_context.ts';
+import { INLINE_IMAGE_MAX_BASE64_CHARS, inlineFileTooLarge } from '../inline_files.ts';
 
 // The literal stale-session message js/mcp_client.js matches on —
 // 'No valid MCP session ID provided' — is the REGISTRY message of
@@ -229,10 +232,27 @@ const HISTORY_MAX_ENTRIES = 64;
  */
 export const HISTORY_MAX_BYTES = 262_144;
 const IMAGES_MAX = 8;
-/** ≈ 5 MiB decoded per image (base64 is ~4/3 of the byte length). */
-export const IMAGE_MAX_BASE64_CHARS = 7_000_000;
-/** ≈ 15 MiB decoded across all attachments of one turn. */
-export const IMAGES_MAX_TOTAL_BASE64_CHARS = 21_000_000;
+/**
+ * INLINE attachments (`{media_type, data_base64}`): ≈ 2.2 MB decoded per image and
+ * across the turn. The JSON request carrying them is capped at 8 MiB and its
+ * strings at 4 MiB, beside up to HISTORY_MAX_BYTES of history (RCY-023, owner
+ * ruling (c)); a larger photograph goes through the multipart upload and is sent
+ * as `{key_dir, tmp_name}` (STAGED_* below). Past these an inline image is refused
+ * typed `request.inline_file_too_large`, naming that door.
+ */
+export const IMAGE_MAX_BASE64_CHARS = INLINE_IMAGE_MAX_BASE64_CHARS;
+export const IMAGES_MAX_TOTAL_BASE64_CHARS = INLINE_IMAGE_MAX_BASE64_CHARS;
+/** An attachment by REFERENCE to a multipart upload: 5 MiB decoded (the providers' own per-image limit). */
+export const STAGED_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+/** ≈ 15 MiB decoded across the referenced attachments of one turn. */
+export const STAGED_IMAGES_MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+/** Sniffed kind → the media type a provider is told (the declared type of an upload is never trusted). */
+const SNIFFED_IMAGE_MEDIA_TYPE: Readonly<Record<string, string>> = {
+	jpeg: 'image/jpeg',
+	png: 'image/png',
+	webp: 'image/webp',
+	gif: 'image/gif',
+};
 const CONTEXT_SUMMARY_MAX_CHARS = 2_000;
 const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
 	'image/jpeg',
@@ -295,10 +315,83 @@ function parseHistory(
 	return typeof parsed === 'string' ? { ok: false, message: parsed } : { ok: true, value: parsed };
 }
 
-/** Parse + cap the chat options; returns an error MESSAGE on any violation. */
-function parseAgentChatOptions(
+/** Running totals of one turn's attachments. */
+interface ImageTally {
+	inlineChars: number;
+	stagedBytes: number;
+}
+
+/**
+ * One attachment: INLINE `{media_type, data_base64}` (bounded here, refused typed past
+ * the inline cap) or a REFERENCE `{key_dir, tmp_name}` to the caller's own multipart
+ * upload (read under STAGED_IMAGE_MAX_BYTES, its type SNIFFED). A message on a
+ * violation; an inline image past what a request may carry THROWS
+ * `request.inline_file_too_large`.
+ */
+async function attachmentOf(
+	image: unknown,
+	userId: number,
+	tally: ImageTally,
+): Promise<AgentImage | string> {
+	if (isStagedImageRef(image)) {
+		const staged = await readStagedImage(userId, image, STAGED_IMAGE_MAX_BYTES);
+		if (!staged.ok) {
+			if (staged.reason === 'too_large') return `an image exceeds ${STAGED_IMAGE_MAX_BYTES} bytes`;
+			return staged.reason === 'malformed'
+				? 'images must be {media_type, data_base64} or the {key_dir, tmp_name} the upload answered'
+				: 'an image reference names no staged upload of yours';
+		}
+		tally.stagedBytes += staged.bytes.length;
+		if (tally.stagedBytes > STAGED_IMAGES_MAX_TOTAL_BYTES) {
+			return `images exceed ${STAGED_IMAGES_MAX_TOTAL_BYTES} total bytes`;
+		}
+		const mediaType = SNIFFED_IMAGE_MEDIA_TYPE[sniffBytes(staged.bytes)?.kind ?? ''];
+		if (mediaType === undefined) return 'an uploaded image is not jpeg, png, webp or gif';
+		return {
+			media_type: mediaType as never,
+			data_base64: Buffer.from(staged.bytes).toString('base64'),
+		};
+	}
+	const mediaType = (image as { media_type?: unknown }).media_type;
+	const data = (image as { data_base64?: unknown }).data_base64;
+	if (
+		typeof mediaType !== 'string' ||
+		!IMAGE_MEDIA_TYPES.has(mediaType) ||
+		typeof data !== 'string' ||
+		data === ''
+	) {
+		return 'images must be {media_type: image/*, data_base64} or {key_dir, tmp_name}';
+	}
+	if (data.length > IMAGE_MAX_BASE64_CHARS) throw inlineFileTooLarge('images');
+	tally.inlineChars += data.length;
+	if (tally.inlineChars > IMAGES_MAX_TOTAL_BASE64_CHARS) throw inlineFileTooLarge('images');
+	return { media_type: mediaType as never, data_base64: data };
+}
+
+/** The turn's attachments, or the first violation's message. */
+async function parseImages(raw: unknown, userId: number): Promise<AgentImage[] | string> {
+	if (!Array.isArray(raw)) return 'images must be an array';
+	if (raw.length > IMAGES_MAX) return `images exceed ${IMAGES_MAX} attachments`;
+	const images: AgentImage[] = [];
+	const tally: ImageTally = { inlineChars: 0, stagedBytes: 0 };
+	for (const image of raw) {
+		const parsed = await attachmentOf(image, userId, tally);
+		if (typeof parsed === 'string') return parsed;
+		images.push(parsed);
+	}
+	return images;
+}
+
+/**
+ * Parse + cap the chat options; returns an error MESSAGE on any violation (an inline
+ * image past what a JSON request may carry THROWS `request.inline_file_too_large`).
+ * `userId` is the session user's — the only staging dir a reference may name.
+ * EXPORTED for its gate (api_json_image_budget_native).
+ */
+export async function parseAgentChatOptions(
 	options: Record<string, unknown>,
-): { ok: true; value: ParsedChatOptions } | { ok: false; message: string } {
+	userId: number,
+): Promise<{ ok: true; value: ParsedChatOptions } | { ok: false; message: string }> {
 	const question = typeof options.question === 'string' ? options.question : '';
 	if (question === '') return { ok: false, message: 'a question is required' };
 	if (question.length > QUESTION_MAX_CHARS) {
@@ -308,40 +401,13 @@ function parseAgentChatOptions(
 	const history = parseHistory(options.history);
 	if (!history.ok) return history;
 
+	// Size caps per attachment and per turn (an uncapped attachment is a cost and DoS
+	// vector on the provider leg); inline ones also fit the request that carries them.
 	let images: AgentImage[] | undefined;
 	if (options.images !== undefined) {
-		if (!Array.isArray(options.images)) return { ok: false, message: 'images must be an array' };
-		if (options.images.length > IMAGES_MAX) {
-			return { ok: false, message: `images exceed ${IMAGES_MAX} attachments` };
-		}
-		images = [];
-		let imageBytes = 0;
-		for (const image of options.images) {
-			const mediaType = (image as { media_type?: unknown }).media_type;
-			const data = (image as { data_base64?: unknown }).data_base64;
-			if (
-				typeof mediaType !== 'string' ||
-				!IMAGE_MEDIA_TYPES.has(mediaType) ||
-				typeof data !== 'string' ||
-				data === ''
-			) {
-				return { ok: false, message: 'images must be {media_type: image/*, data_base64}' };
-			}
-			// Size caps: the global body limit (SERVER_MAX_BODY_BYTES, 256 MiB) is
-			// far too generous for a chat turn — an uncapped attachment is a cost
-			// and DoS vector on the provider leg. Base64 length ≈ 4/3 of bytes.
-			if (data.length > IMAGE_MAX_BASE64_CHARS) {
-				return { ok: false, message: `an image exceeds ${IMAGE_MAX_BASE64_CHARS} base64 chars` };
-			}
-			imageBytes += data.length;
-			if (imageBytes > IMAGES_MAX_TOTAL_BASE64_CHARS) {
-				return {
-					ok: false,
-					message: `images exceed ${IMAGES_MAX_TOTAL_BASE64_CHARS} total base64 chars`,
-				};
-			}
-			images.push({ media_type: mediaType as never, data_base64: data });
-		}
+		const parsed = await parseImages(options.images, userId);
+		if (typeof parsed === 'string') return { ok: false, message: parsed };
+		images = parsed;
 	}
 
 	let uiContext: AgentUiContext | undefined;
@@ -642,7 +708,10 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 	/** Run the agent loop as the logged-in user (vision-capable, never writes). */
 	agent_chat: async (rqo, context) => {
 		const principal = requirePrincipal(context);
-		const parsed = parseAgentChatOptions((rqo.options ?? {}) as Record<string, unknown>);
+		const parsed = await parseAgentChatOptions(
+			(rqo.options ?? {}) as Record<string, unknown>,
+			principal.userId,
+		);
 		if (!parsed.ok) {
 			throw new DedaloError('request.invalid', { publicMessage: `agent_chat: ${parsed.message}` });
 		}
@@ -684,7 +753,10 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 	 */
 	agent_chat_stream: async (rqo, context) => {
 		const principal = requirePrincipal(context);
-		const parsed = parseAgentChatOptions((rqo.options ?? {}) as Record<string, unknown>);
+		const parsed = await parseAgentChatOptions(
+			(rqo.options ?? {}) as Record<string, unknown>,
+			principal.userId,
+		);
 		if (!parsed.ok) {
 			throw new DedaloError('request.invalid', {
 				publicMessage: `agent_chat_stream: ${parsed.message}`,

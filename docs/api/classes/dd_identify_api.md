@@ -34,7 +34,8 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
 | `identify.invalid_profile` | 400 | the profile is malformed — **public**, so the parser's exact sentence reaches the curator. |
 | `identify.invalid_source` | 400 | an unknown proposal source name — **public**. |
 | `identify.rag_disabled` / `identify.media_disabled` | 503 | the RAG switch, or the RAG **media** switch, is off. |
-| `identify.missing_image` / `identify.invalid_image` / `identify.image_too_large` | 400 | no image, undecodable bytes, or over the 8 MB decoded ceiling. |
+| `identify.missing_image` / `identify.invalid_image` / `identify.image_too_large` | 400 | no image (or an `image_ref` naming no upload of yours), undecodable bytes, or over the 8 MB decoded ceiling. |
+| `request.inline_file_too_large` | 400 | an inline `image` over 3,000,000 base64 characters: upload it and send `image_ref` (`details.max_bytes`). |
 | `identify.egress_forbidden` | 403 | the configured provider would send object images off this host under a local-only policy — **public**. |
 | `identify.provider_unavailable` / `identify.embed_failed` | 503 | the multimodal provider could not be built, or returned no vector — **public**, retryable. |
 | `identify.empty_index` | 503 | nothing has been indexed to compare against — **public**. |
@@ -90,7 +91,13 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
 ### Accepts
 
 - `options`: object (required)
-    - `image`: string (required) — base64, or a `data:` URL. The declared MIME is never trusted: the decoded bytes are sniffed by magic bytes and refused unless they really are a raster format the encoder reads. The base64 **string length** is checked before decoding, so an oversized upload never costs the memory.
+    - `image`: string — base64, or a `data:` URL, **at most 3,000,000 base64 characters** (about 2.2 MB). The declared MIME is never trusted: the decoded bytes are sniffed by magic bytes and refused unless they really are a raster format the encoder reads. The base64 **string length** is checked before decoding, so an oversized upload never costs the memory. A longer one is refused with `request.inline_file_too_large`.
+    - `image_ref`: `{ key_dir, tmp_name }` — a larger photograph (up to 8 MB), uploaded first through the multipart upload (below) and named by the `file_data` it answered. Wins over `image`. Read only from the calling user's own uploads.
+
+    One of `image` / `image_ref` is required.
+
+    !!! note "Sending a photograph larger than 2.2 MB"
+        A JSON request is capped at 8 MiB and its text at 4 MiB, so a photograph does not travel inside it. Upload it first: a `multipart/form-data` POST to the same API path with the fields `key_dir` (any safe name, e.g. `identify`), `file_name`, `chunked=false`, `file_to_upload` (the file) and the session's CSRF token (header `x-dedalo-csrf-token` or field `csrf_token`). The answer carries `file_data: { key_dir, tmp_name, … }`; send `options.image_ref: { key_dir, tmp_name }`.
     - `section_tipo`: string | array (optional) — scope, narrowed to the sections this caller may open.
     - `limit`: int (optional, `[1, 50]`, default 20).
 

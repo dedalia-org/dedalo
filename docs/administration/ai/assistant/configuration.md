@@ -105,8 +105,9 @@ These bound each request to keep one chat turn from becoming a denial-of-service
 | History entries | 64 | prior turns the client resends |
 | History size | 256 KB | total resent history text |
 | Images per turn | 8 | attachments on one message |
-| Image size | ~5 MiB each (7,000,000 base64 chars) | one attachment |
-| Images total | ~15 MiB per turn (21,000,000 base64 chars) | all attachments together |
+| Image size | ~5 MiB each | one attachment (uploaded first, sent by reference) |
+| Images total | ~15 MiB per turn | all attachments together |
+| Inline images | 3,000,000 base64 chars per turn (~2.2 MB) | images sent inside the request by an integrator instead of uploaded |
 | Context summary | 2,000 chars | the current-record context blurb |
 | Loop iterations | 12 | model turns per question (a runaway-loop backstop) |
 

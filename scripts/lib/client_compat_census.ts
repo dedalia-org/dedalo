@@ -310,11 +310,6 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 	// ── tools tree (tools/**, not only tools/*/js) — literal expressions ───────
 	// ── browser APIs ──────────────────────────────────────────────────────────
 	{
-		file: 'tools/tool_assistant/js/assistant_controller.js',
-		pattern: literal('reader.result'),
-		reason: 'FileReader.result — a browser API member',
-	},
-	{
 		file: 'tools/tool_error_report/js/render_tool_error_report.js',
 		pattern: literal('reader.result'),
 		reason: 'FileReader.result — a browser API member',

@@ -8,7 +8,7 @@
  *         more_available, blind_criteria, restricted_criteria }
  *     "What else is like THIS RECORD?" — structural agreement over a profile.
  *
- *   identify_by_image  { image, section_tipo?, limit? }
+ *   identify_by_image  { image | image_ref, section_tipo?, limit? }
  *     → { model, scope, results:[{…, similarity, types:[…]}], warnings }
  *     "What IS this?" for material with NO record yet: a photograph the curator
  *     just took, matched against the image index. See its own header below.
@@ -137,6 +137,7 @@ import type {
 	MatchResult,
 } from '../../identify/types.ts';
 import { sniffBytes } from '../../media/engine/mime.ts';
+import { readStagedImage } from '../../media/ingest/staged_image.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -150,6 +151,7 @@ import { doorComponentAllowed, readDoorNotices } from '../../security/read_door.
 import { scopeRecordHits } from '../../security/record_scope.ts';
 import { assertToolGranted } from '../../tools/security.ts';
 import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
+import { INLINE_IMAGE_MAX_BASE64_CHARS, INLINE_IMAGE_MAX_BYTES } from '../inline_files.ts';
 import type { ApiResult } from '../response.ts';
 
 /**
@@ -249,6 +251,14 @@ function envelope(data: unknown, requestId: string): ApiResult {
  * reaches the wire only for the public-disclosure `identify.*` codes (the
  * registry decides, not the call site).
  */
+/** An image refusal: its code, its sentence, and the limit its label names when it has one. */
+function declineImage(image: { code: ErrorCode; msg: string; maxBytes?: number }): never {
+	throw new DedaloError(image.code, {
+		publicMessage: image.msg,
+		...(image.maxBytes === undefined ? {} : { details: { max_bytes: image.maxBytes } }),
+	});
+}
+
 function decline(code: ErrorCode, publicMessage?: string, cause?: unknown): never {
 	throw new DedaloError(code, {
 		...(publicMessage === undefined ? {} : { publicMessage }),
@@ -505,20 +515,27 @@ export function buildFindMatches(deps: IdentifyApiDeps): ActionHandler {
  * count is an existence oracle.
  */
 
-/** Largest image this action accepts, decoded. Bigger than any phone photo worth sending. */
+/**
+ * Largest image this action accepts, decoded — by REFERENCE (`image_ref`, a
+ * multipart upload). Bigger than any phone photo worth sending.
+ */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 /**
- * The base64 length that could decode to more than {@link MAX_IMAGE_BYTES}, plus
- * slack for a `data:` prefix and whitespace. Checked BEFORE decoding: an
- * unbounded body must not be materialised as bytes just to measure it.
+ * The longest INLINE image (`image`, base64 or a data: URL) — ~2.2 MB decoded.
+ * Checked BEFORE decoding: an unbounded body must not be materialised as bytes
+ * just to measure it. A larger photograph is uploaded through the multipart door
+ * and named by `image_ref: {key_dir, tmp_name}` (RCY-023, owner ruling (c)): the
+ * JSON request carrying it is capped at 8 MiB and its strings at 4 MiB, so an
+ * inline image past this is refused here, typed `request.inline_file_too_large`,
+ * naming that door — never a bare body-too-large.
  *
- * EXPORTED because the request parse door must not be TIGHTER than this: the
- * `options.image` budget in `core/concepts/scalar_bounds.ts` is sized above it,
- * and `test/unit/rqo_scalar_bound_tripwire.test.ts` reads both so raising this
- * cap without raising that budget is RED rather than a silent refusal.
+ * EXPORTED because the request parse door must not be TIGHTER than this (the
+ * `options.image` budget in `core/concepts/scalar_bounds.ts` sits above it —
+ * rqo_scalar_bound_tripwire) and the request itself must CARRY it
+ * (api_json_image_budget_native).
  */
-export const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 1024;
+export const MAX_IMAGE_BASE64_CHARS = INLINE_IMAGE_MAX_BASE64_CHARS;
 
 /**
  * Sniffed kinds (media/engine/mime.ts) an image encoder can actually be handed.
@@ -545,27 +562,28 @@ interface TypeLink {
 /** One accepted image, or the REGISTERED code its refusal carries. */
 type ImageInput =
 	| { ok: true; bytes: Uint8Array; kind: string }
-	| { ok: false; code: ErrorCode; msg: string };
+	| { ok: false; code: ErrorCode; msg: string; maxBytes?: number };
 
 /**
  * Decode + bound + sniff the client's image. Never throws, never trusts a
  * declared type, and never allocates more than {@link MAX_IMAGE_BYTES}.
  */
+/** One refused image: its registered code, its sentence, the limit its label names. */
+function refusedImage(code: ErrorCode, msg: string, maxBytes?: number): ImageInput {
+	return { ok: false, code, msg, ...(maxBytes === undefined ? {} : { maxBytes }) };
+}
+
 export function readImageInput(raw: unknown): ImageInput {
 	if (typeof raw !== 'string' || raw.trim() === '') {
-		return {
-			ok: false,
-			code: 'identify.missing_image',
-			msg: 'Missing image (base64 or data: URL)',
-		};
+		return refusedImage('identify.missing_image', 'Missing image (base64 or data: URL)');
 	}
 	const trimmed = raw.trim();
 	if (trimmed.length > MAX_IMAGE_BASE64_CHARS) {
-		return {
-			ok: false,
-			code: 'identify.image_too_large',
-			msg: `Image too large (limit ${MAX_IMAGE_BYTES} bytes)`,
-		};
+		return refusedImage(
+			'request.inline_file_too_large',
+			`Inline image too large (limit ${MAX_IMAGE_BASE64_CHARS} base64 chars): upload it through the multipart upload and send image_ref {key_dir, tmp_name}`,
+			INLINE_IMAGE_MAX_BYTES,
+		);
 	}
 	// A data: URL is accepted for the client's convenience; its DECLARED type is
 	// discarded — the magic bytes below decide, as in the upload path.
@@ -574,25 +592,56 @@ export function readImageInput(raw: unknown): ImageInput {
 	try {
 		bytes = new Uint8Array(Buffer.from(base64, 'base64'));
 	} catch {
-		return { ok: false, code: 'identify.invalid_image', msg: 'Image is not decodable base64' };
+		return refusedImage('identify.invalid_image', 'Image is not decodable base64');
 	}
+	return classifyImageBytes(bytes);
+}
+
+/**
+ * The image a request names: `image_ref` (a multipart upload of THIS user's, read
+ * from their staging dir under {@link MAX_IMAGE_BYTES}) when present, else the inline
+ * `image` ({@link readImageInput}). Never throws for caller input.
+ */
+export async function readRequestImage(
+	options: Record<string, unknown> | undefined,
+	userId: number,
+): Promise<ImageInput> {
+	if (options?.image_ref === undefined) return readImageInput(options?.image);
+	const staged = await readStagedImage(userId, options.image_ref, MAX_IMAGE_BYTES);
+	if (staged.ok) return classifyImageBytes(staged.bytes);
+	if (staged.reason === 'too_large') {
+		return refusedImage(
+			'identify.image_too_large',
+			`Image too large (limit ${MAX_IMAGE_BYTES} bytes)`,
+			MAX_IMAGE_BYTES,
+		);
+	}
+	return refusedImage(
+		'identify.missing_image',
+		staged.reason === 'malformed'
+			? 'image_ref must be the {key_dir, tmp_name} the multipart upload answered'
+			: 'image_ref names no staged upload of yours',
+	);
+}
+
+/** Bound + sniff decoded image bytes (inline or staged alike). */
+function classifyImageBytes(bytes: Uint8Array): ImageInput {
 	if (bytes.length === 0) {
-		return { ok: false, code: 'identify.invalid_image', msg: 'Image is empty' };
+		return refusedImage('identify.invalid_image', 'Image is empty');
 	}
 	if (bytes.length > MAX_IMAGE_BYTES) {
-		return {
-			ok: false,
-			code: 'identify.image_too_large',
-			msg: `Image too large (limit ${MAX_IMAGE_BYTES} bytes)`,
-		};
+		return refusedImage(
+			'identify.image_too_large',
+			`Image too large (limit ${MAX_IMAGE_BYTES} bytes)`,
+			MAX_IMAGE_BYTES,
+		);
 	}
 	const sniffed = sniffBytes(bytes);
 	if (sniffed === null || !EMBEDDABLE_IMAGE_KINDS.has(sniffed.kind)) {
-		return {
-			ok: false,
-			code: 'identify.invalid_image',
-			msg: `Not an embeddable image (${sniffed === null ? 'unrecognised' : sniffed.kind}); expected one of ${[...EMBEDDABLE_IMAGE_KINDS].join(', ')}`,
-		};
+		return refusedImage(
+			'identify.invalid_image',
+			`Not an embeddable image (${sniffed === null ? 'unrecognised' : sniffed.kind}); expected one of ${[...EMBEDDABLE_IMAGE_KINDS].join(', ')}`,
+		);
 	}
 	return { ok: true, bytes, kind: sniffed.kind };
 }
@@ -810,8 +859,8 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			if (!deps.ragEnabled()) decline('identify.rag_disabled');
 			if (!deps.mediaEnabled()) decline('identify.media_disabled');
 
-			const image = readImageInput(options?.image);
-			if (!image.ok) decline(image.code, image.msg);
+			const image = await readRequestImage(options, principal.userId);
+			if (!image.ok) declineImage(image);
 
 			const cfg = deps.config();
 			let provider: MultimodalEmbeddingProvider;

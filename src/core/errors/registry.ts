@@ -237,14 +237,35 @@ export const ERROR_REGISTRY = {
 	// authenticated 8 MiB — SERVER_MAX_JSON_BODY_*), refused BEFORE it was read whole
 	// or parsed (core/api/json_body.ts). Category `caller` (400), NOT `limit`, for
 	// harvest.too_large's reason: the same body is refused again; it is not a rate.
+	// RCY-023 (owner ruling (c), 2026-12-12): the message NAMES the multipart door, because
+	// the one body a caller can send that is this large is a file carried inline — and the
+	// door refuses it before it can know which key carried it.
 	'request.body_too_large': {
 		category: 'caller',
 		status: 400,
 		label_key: 'error_request_body_too_large',
-		message: 'The request body is larger than this server accepts',
+		message:
+			'The request body is larger than this server accepts; files and images are sent through the multipart upload (multipart/form-data), not inside a JSON request',
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
+		hint: 'Upload the file with a multipart/form-data POST to the API path, then send the {key_dir, tmp_name} it answers instead of the bytes.',
+	},
+	// RCY-023 (owner ruling (c), 2026-12-12): a file sent INLINE (base64) in a JSON request,
+	// over what that request may carry (dd_identify_api `image`, dd_mcp_api `images`) —
+	// refused typed at the API parse door (core/api/inline_files.ts) and by the handler,
+	// naming the door the file must take instead.
+	'request.inline_file_too_large': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_inline_file_too_large',
+		message:
+			'The file is too large to send inside a JSON request: upload it through the multipart upload (multipart/form-data) and send the {key_dir, tmp_name} it answers',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['max_bytes'],
+		hint: 'Upload the file with a multipart/form-data POST to the API path, then send the {key_dir, tmp_name} it answers instead of the bytes.',
 	},
 	// RCX-001 review #1/#2: the API JSON body did not arrive whole within
 	// SERVER_JSON_BODY_READ_TIMEOUT_MS (a trickled body resets the idle timeout).

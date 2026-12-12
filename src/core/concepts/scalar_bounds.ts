@@ -212,17 +212,28 @@ function containerCost(value: object, stack: unknown[]): number {
  * Gate: `test/unit/rqo_scalar_bound_tripwire.test.ts` asserts every budget is
  * >= the handler constant it exists for, so raising the handler cap without
  * raising the budget is RED rather than a silent refusal in production.
+ *
+ * AND NO HANDLER MAY DECLARE MORE THAN ONE REQUEST CAN CARRY (RCY-023, owner
+ * ruling (c), 2026-12-12). The 24 MiB / 12 MiB budgets these two keys had were a
+ * fiction: the JSON body door refuses an authenticated body over 8 MiB
+ * (`SERVER_MAX_JSON_BODY_AUTH_BYTES`) and the structural walk one whose strings
+ * pass 4 MiB (`SERVER_REQUEST_MAX_STRING_BYTES`) before any handler runs. A
+ * photograph larger than an INLINE image may be goes through the multipart upload
+ * and is named by reference (`{key_dir, tmp_name}`, media/ingest/staged_image.ts).
+ * Gate: `test/unit/api_json_image_budget_native.test.ts` — every handler's declared
+ * keys + the bag fit the JSON cap, and its largest accepted inline request passes
+ * both doors.
  */
 export const OPTIONS_KEY_BUDGETS: Readonly<Record<string, { bytes: number; reason: string }>> = {
 	images: {
-		bytes: 24 * 1024 * 1024,
+		bytes: 3_200_000,
 		reason:
-			'assistant/MCP image attachments; dd_mcp_api caps them at IMAGES_MAX (8) x IMAGE_MAX_BASE64_CHARS (7,000,000) and IMAGES_MAX_TOTAL_BASE64_CHARS (21,000,000) — this budget sits just above that total, with room for the JSON glue',
+			'assistant image attachments; dd_mcp_api caps INLINE ones at IMAGES_MAX_TOTAL_BASE64_CHARS (3,000,000) in total — a reference to a multipart upload is a few bytes — this budget sits just above that total, with room for the JSON glue of IMAGES_MAX (8) entries',
 	},
 	image: {
-		bytes: 12 * 1024 * 1024,
+		bytes: 3_200_000,
 		reason:
-			'object identification by photograph; dd_identify_api caps ONE image at MAX_IMAGE_BYTES (8 MiB) decoded, i.e. MAX_IMAGE_BASE64_CHARS (~11,185,432) on the wire — this budget sits just above that, with room for a data: prefix and the JSON glue',
+			'object identification by photograph; dd_identify_api caps an INLINE image at MAX_IMAGE_BASE64_CHARS (3,000,000) on the wire (a larger one is uploaded and sent as image_ref) — this budget sits just above that, with room for a data: prefix and the JSON glue',
 	},
 	history: {
 		bytes: 1024 * 1024,
