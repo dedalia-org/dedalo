@@ -1169,8 +1169,8 @@ export function oneMachineInstall(
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);
-	const pin = source.installScript ?? null;
-	if (pin === null || !/^[0-9a-f]{64}$/.test(pin.sha256)) {
+	const pin = pinnedInstallScript(source);
+	if (pin === null) {
 		return {
 			source: source.root,
 			draft_file: draftFile,
@@ -1205,8 +1205,16 @@ export function oneMachineInstall(
 	};
 }
 
+/** The content pin of install.sh when it is a usable one (a full sha256), else null. */
+function pinnedInstallScript(source: InstallSource): { path: string; sha256: string } | null {
+	const pin = source.installScript ?? null;
+	return pin !== null && /^[0-9a-f]{64}$/.test(pin.sha256) ? pin : null;
+}
+
 /** The refusal the block prints when the tree's install.sh is not the one this panel pinned. */
-const INSTALL_SH_CHANGED = shellWord('install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.');
+const INSTALL_SH_CHANGED = shellWord(
+	'install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.',
+);
 
 /** The block without a pinned install.sh: nothing it may run as root, and why (comments only). */
 function unpinnedLines(source: InstallSource): string[] {
@@ -1219,7 +1227,9 @@ function unpinnedLines(source: InstallSource): string[] {
 
 /** A value inside a `#` comment: a control character could end the comment and run the rest. */
 function shellComment(value: string): string {
-	return [...value].map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char)).join('');
+	return [...value]
+		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
+		.join('');
 }
 
 /**

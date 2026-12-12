@@ -413,12 +413,17 @@ export async function readHostUnitsState(reads: HostUnitsReads = {}): Promise<Ho
 	if (!manifestCarriesPlan(manifest)) {
 		return { kind: 'manifest_predates_plan', path: manifestPath, refresh };
 	}
-	const copies = [
-		...staleNginxCopies((reads.servedRules ?? servedRulesState)(manifest.instance)),
-		...staleApacheCopies((reads.servedApacheRules ?? servedApacheRulesState)(manifest.instance)),
-	];
+	const copies = staleServedCopies(reads, manifest.instance);
 	if (copies.length === 0) return { kind: 'current', refresh };
 	return { kind: 'media_rules_stale', refresh, copies };
+}
+
+/** Every media-rule copy a web server serves for `instance` that is behind the engine's rules. */
+function staleServedCopies(reads: HostUnitsReads, instance: string): string[] {
+	return [
+		...staleNginxCopies((reads.servedRules ?? servedRulesState)(instance)),
+		...staleApacheCopies((reads.servedApacheRules ?? servedApacheRulesState)(instance)),
+	];
 }
 
 /** The nginx copies older than the engine's rules, or expected and absent (RCX-087). */

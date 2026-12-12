@@ -112,6 +112,13 @@ function maxItemId(items: readonly { id?: unknown }[]): number {
 	return max;
 }
 
+/** A stored item id as a positive integer, or null (absent, not numeric, or not positive). */
+function positiveItemId(id: unknown): number | null {
+	if (typeof id !== 'number' && typeof id !== 'string') return null;
+	const numeric = Math.trunc(Number(id));
+	return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+}
+
 /**
  * The shared-id lookup of `getIdFromKey` (save_component.ts — PHP get_id_from_key),
  * with its lang grouping built ONCE for the whole array instead of once per
@@ -134,10 +141,8 @@ function sharedIdAtPosition(
 	}
 	return (index) => {
 		for (const group of grouped.values()) {
-			const id = group[index]?.id ?? null;
-			const numeric =
-				typeof id === 'number' ? id : typeof id === 'string' ? Number(id) : Number.NaN;
-			if (Number.isFinite(numeric) && Math.trunc(numeric) > 0) return Math.trunc(numeric);
+			const id = positiveItemId(group[index]?.id);
+			if (id !== null) return id;
 		}
 		return null;
 	};

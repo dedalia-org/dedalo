@@ -1577,6 +1577,40 @@ async function mintDeclaredRootTerm(
 }
 
 /**
+ * Mint the root of an EMPTY target section: as the system in the hierarchy's OWN
+ * provisioned section, else under the acting principal's create rule (F2 — a
+ * steered target). A permission refusal comes back as the error text.
+ */
+async function mintRootTerm(
+	sectionId: number,
+	componentTipo: string,
+	targetSectionTipo: string,
+	row: RegistryRow | null,
+	actor: { tld: string; userId: number },
+): Promise<{ sectionId: number } | { error: string }> {
+	let outcome: { sectionId: number } | null;
+	if (await isOwnProvisionedSection(targetSectionTipo, actor.tld, row, sectionId)) {
+		outcome = await mintProvisionedRootTerm(sectionId, componentTipo, targetSectionTipo);
+	} else {
+		try {
+			outcome = await mintDeclaredRootTerm(
+				sectionId,
+				componentTipo,
+				targetSectionTipo,
+				await resolvePrincipal(actor.userId),
+			);
+		} catch (error) {
+			if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
+			// The refusal's CODE on the payload (SEC-18: never raw exception text).
+			return {
+				error: `${componentTipo}: may not create a root in ${targetSectionTipo} — it is not this hierarchy’s own section and the acting user may not create there (${error.code})`,
+			};
+		}
+	}
+	return outcome ?? { error: `${componentTipo}: could not create a root in ${targetSectionTipo}` };
+}
+
+/**
  * Make `componentTipo` point at REAL, NAMED root record(s) in `targetSectionTipo`:
  *   - stored locators naming existing records → KEEP EVERY ONE (re-stamped to the
  *     canonical shape); only the dangling / foreign / duplicate ones are dropped,
@@ -1672,37 +1706,9 @@ async function ensureRootTerm(
 				`${componentTipo}: linked the existing root ${targetSectionTipo}/${rootId} (its only record without a parent)`,
 			);
 		} else {
-			// The section is empty — mint the root the tree hangs its children on:
-			// as the system in the hierarchy's OWN provisioned section, else under
-			// the acting principal's create rule (F2 — a steered target).
-			let outcome: { items: unknown[]; sectionId: number } | null;
-			if (await isOwnProvisionedSection(targetSectionTipo, actor.tld, row, sectionId)) {
-				outcome = await mintProvisionedRootTerm(sectionId, componentTipo, targetSectionTipo);
-			} else {
-				try {
-					outcome = await mintDeclaredRootTerm(
-						sectionId,
-						componentTipo,
-						targetSectionTipo,
-						await resolvePrincipal(actor.userId),
-					);
-				} catch (error) {
-					if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
-					// The refusal's CODE on the payload (SEC-18: never raw exception text).
-					return {
-						changed,
-						warnings,
-						error: `${componentTipo}: may not create a root in ${targetSectionTipo} — it is not this hierarchy’s own section and the acting user may not create there (${error.code})`,
-					};
-				}
-			}
-			if (outcome === null) {
-				return {
-					changed,
-					warnings,
-					error: `${componentTipo}: could not create a root in ${targetSectionTipo}`,
-				};
-			}
+			// The section is empty — mint the root the tree hangs its children on.
+			const outcome = await mintRootTerm(sectionId, componentTipo, targetSectionTipo, row, actor);
+			if ('error' in outcome) return { changed, warnings, error: outcome.error };
 			rootId = outcome.sectionId;
 			await write(sectionId, 'relation', componentTipo, [
 				rootLocatorItem(componentTipo, targetSectionTipo, rootId),

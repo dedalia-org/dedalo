@@ -173,6 +173,13 @@ async function typologyIdRefusal(typologyId: number): Promise<string | null> {
 	return null;
 }
 
+/** Does a yes/no locator say YES (dd64/1, loose ==)? */
+function isYesLocator(
+	locator: { section_tipo?: string; section_id?: unknown } | undefined,
+): boolean {
+	return locator?.section_tipo === YES_NO_SECTION && Number(locator.section_id) === SI_NO_YES;
+}
+
 /**
  * Provision the two virtual sections + dd_ontology nodes for a hierarchy1 record
  * (PHP hierarchy::generate_virtual_section). Validations first, then ONE tx.
@@ -206,11 +213,7 @@ export async function generateVirtualSection(
 	const activeLocator = (
 		relation[HIERARCHY_ACTIVE] as { section_tipo?: string; section_id?: unknown }[] | undefined
 	)?.[0];
-	if (
-		activeLocator === undefined ||
-		activeLocator.section_tipo !== YES_NO_SECTION ||
-		Number(activeLocator.section_id) !== SI_NO_YES
-	) {
+	if (!isYesLocator(activeLocator)) {
 		response.msg += 'Current hierarchy is not active';
 		response.errors.push(`Empty hierarchy active value: ${HIERARCHY_ACTIVE}`);
 		return response;
