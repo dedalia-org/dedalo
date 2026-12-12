@@ -43,7 +43,7 @@
  * from `fs`; a database write landing in it is still judged); a unit of an exempt kind
  * is neither walked nor judged for that kind.
  *
- * A guard is read from the unit's AST (guardCallSites): it counts only on the unit's
+ * A guard is read from the unit's AST (guardSitesOf): it counts only on the unit's
  * STRAIGHT LINE — a statement of the unit's own function body (or of the module body),
  * through bare blocks, `try` blocks whose catch rethrows (or that have none) and labels
  * — so a guard inside ANY conditional or loop (braced or not), a closure that is
@@ -51,10 +51,15 @@
  * refusal guards nothing (2026-12-13: these three read as guards while the reader was
  * text). A unit that does not parse has NO guard (fail-closed).
  *
- * A guard covers the writes after it in ITS block; a write inside a LOCAL closure is
- * covered when the closure never escapes (its name is only ever called) and every
- * call of it is (profile_identities.ts `purge`, called only behind install/sweep's
- * checks).
+ * A guard covers the writes after it in ITS block — after the call has RETURNED (a
+ * write in its own arguments runs first); a label that a `break` leaves is not
+ * transparent; an UNAWAITED guard statement counts only for a callee that refuses
+ * synchronously (`requireTestMediaRoot`, or a non-async unit with such a guard on its
+ * body) — an async one has not refused when the next statement runs. A write inside a
+ * LOCAL closure is covered when the closure never escapes (its name is only ever
+ * called) and every call of it is (profile_identities.ts `purge`, called only behind
+ * install/sweep's checks); a HOISTED local `function` is judged by its calls alone,
+ * wherever its text sits (review of 8f1146fb1b).
  *
  * HONEST LIMITS. Order is textual within a block (an earlier conditional `return`
  * before a body guard still lets the guard vouch for the unit's callers), and names
@@ -255,7 +260,10 @@ const escapeName = (name: string): string => name.replace(/\$/g, '\\$');
 function referenceOffsets(body: string, target: string): number[] | null {
 	const name = nameOf(target);
 	if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
-	const pattern = new RegExp(`(?<![\\w$.])${escapeName(name)}(?![\\w$])`, 'g');
+	// `.name` too (a namespace call `rec.door(`): a WRITE position, so over-matching is
+	// stricter, never laxer (review of 8f1146fb1b: a namespaced write before the guard
+	// was unseen while a spelling after it stood in for it)
+	const pattern = new RegExp(`(?<![\\w$])${escapeName(name)}(?![\\w$])`, 'g');
 	const offsets = [...body.matchAll(pattern)].map((match) => match.index);
 	return offsets.length === 0 ? null : offsets;
 }
@@ -274,11 +282,36 @@ const FUNCTION_NODES = new Set([
 	'ArrowFunctionExpression',
 ]);
 
-/** The call a guard statement makes: `f()` when `plain`, always `await f()`; else null. */
-function statementCall(expression: AstNode | null | undefined, plain: boolean): AstNode | null {
+/**
+ * The call a guard statement makes: `f()` when `plain`, always `await f()`; else null.
+ * `awaited`: the statement waits for it — an UNAWAITED async guard has not refused yet
+ * when the next statement runs, so it counts only for a SYNC callee (guardRegions).
+ */
+function statementCall(
+	expression: AstNode | null | undefined,
+	plain: boolean,
+	awaited = false,
+): { call: AstNode; awaited: boolean } | null {
 	if (expression?.type === 'AwaitExpression')
-		return statementCall(expression.argument as AstNode, true);
-	return expression?.type === 'CallExpression' && plain ? expression : null;
+		return statementCall(expression.argument as AstNode, true, true);
+	return expression?.type === 'CallExpression' && plain ? { call: expression, awaited } : null;
+}
+
+/** Does `node` hold a `break <label>` (not inside a nested function)? */
+function breaksOut(node: AstNode, label: string): boolean {
+	let found = false;
+	walkAst(node, [], (inner, ancestors) => {
+		if (found || inner.type !== 'BreakStatement') return;
+		if ((inner.label as AstNode | null)?.name !== label) return;
+		if (
+			ancestors.some(
+				(a) => FUNCTION_NODES.has(a.type) || a.type === 'ObjectMethod' || a.type === 'ClassMethod',
+			)
+		)
+			return;
+		found = true;
+	});
+	return found;
 }
 
 /** Does a `catch` hand the refusal on — none at all, or its body's last statement a `throw`? */
@@ -304,8 +337,12 @@ function calleeNameOffset(call: AstNode): number | null {
  * runs it.
  */
 interface GuardSite {
+	/** Where the call has RETURNED: its arguments run before the guard does. */
+	readonly from: number;
 	readonly end: number;
 	readonly top: boolean;
+	/** The statement waits for the call (`await f()`, `return f()`, an expression body). */
+	readonly awaited: boolean;
 }
 
 /**
@@ -340,11 +377,25 @@ function guardSitesOf(body: string): UnitShape {
 	} catch {
 		return shape; // a syntax error: no guard site (fail-closed)
 	}
-	const add = (call: AstNode | null, end: number, top: boolean): void => {
-		const at = call === null ? null : calleeNameOffset(call);
-		if (at === null) return;
+	const add = (
+		site: { call: AstNode; awaited: boolean } | null,
+		end: number,
+		top: boolean,
+	): void => {
+		const at = site === null ? null : calleeNameOffset(site.call);
+		if (site === null || at === null) return;
 		const prior = found.get(at);
-		found.set(at, { end: Math.max(end, prior?.end ?? end), top: top || prior?.top === true });
+		found.set(at, {
+			from: site.call.end as number,
+			end: Math.max(end, prior?.end ?? end),
+			top: top || prior?.top === true,
+			awaited: site.awaited,
+		});
+	};
+	// `return f()` hands f's outcome to the caller before anything else can run
+	const returned = (expression: AstNode | null | undefined) => {
+		const site = statementCall(expression, true);
+		return site === null ? null : { call: site.call, awaited: true };
 	};
 	const statement = (node: AstNode, end: number, top: boolean): void => {
 		switch (node.type) {
@@ -353,7 +404,7 @@ function guardSitesOf(body: string): UnitShape {
 				return;
 			case 'ReturnStatement':
 				// `return f()` calls f before anything else can run (nothing follows a return)
-				add(statementCall(node.argument as AstNode | null, true), end, top);
+				add(returned(node.argument as AstNode | null), end, top);
 				return;
 			case 'VariableDeclaration':
 				for (const declarator of node.declarations as AstNode[]) {
@@ -364,7 +415,10 @@ function guardSitesOf(body: string): UnitShape {
 				for (const inner of node.body as AstNode[]) statement(inner, end, top);
 				return;
 			case 'LabeledStatement':
-				statement(node.body as AstNode, end, top);
+				// a `break <label>` inside jumps PAST a guard below it: not transparent
+				if (!breaksOut(node.body as AstNode, (node.label as AstNode).name as string)) {
+					statement(node.body as AstNode, end, top);
+				}
 				return;
 			case 'TryStatement':
 				if (rethrows(node.handler as AstNode | null)) statement(node.block as AstNode, end, top);
@@ -390,7 +444,7 @@ function guardSitesOf(body: string): UnitShape {
 			const fnBody = fn.body as AstNode;
 			if (fnBody.type === 'BlockStatement') ownBodies.add(fnBody);
 			// an expression-bodied declaration: its body IS the one statement
-			else add(statementCall(fnBody, true), fn.end as number, true);
+			else add(returned(fnBody), fn.end as number, true);
 		}
 	}
 	for (const node of program.body as AstNode[]) statement(node, program.end as number, true);
@@ -411,6 +465,7 @@ function guardSitesOf(body: string): UnitShape {
 			if (id?.type === 'Identifier') {
 				const closure = {
 					name: id.name as string,
+					hoisted: node.type === 'FunctionDeclaration',
 					start: node.start as number,
 					end: node.end as number,
 					calls: [] as number[],
@@ -461,6 +516,8 @@ const guardSiteMemo = new Map<string, UnitShape>();
  */
 interface LocalClosure {
 	readonly name: string;
+	/** A `function` declaration: callable ABOVE its text (hoisted), so its place proves nothing. */
+	readonly hoisted: boolean;
 	readonly start: number;
 	readonly end: number;
 	readonly calls: number[];
@@ -474,9 +531,11 @@ interface UnitShape {
 }
 
 /**
- * Is the write at `at` behind a guard? In a guard's region; or, inside a local closure
- * that never escapes and is called at least once, when EVERY call of it is (the
- * innermost closure decides; a closure that calls itself lends nothing).
+ * Is the write at `at` behind a guard? In a guard's region (after the call RETURNED);
+ * or, inside a local closure that never escapes and is called at least once, when EVERY
+ * call of it is (the innermost closure decides; a closure that calls itself lends
+ * nothing). A HOISTED local `function` runs where it is called, not where it is
+ * written: a guard outside it covers its body only through its calls.
  */
 function coveredWrite(
 	at: number,
@@ -484,7 +543,14 @@ function coveredWrite(
 	closures: readonly LocalClosure[],
 	visiting: ReadonlySet<LocalClosure> = new Set(),
 ): boolean {
-	if (regions.some((region) => region.at < at && at < region.end)) return true;
+	const behind = (region: GuardRegion): boolean =>
+		region.from <= at &&
+		at < region.end &&
+		!closures.some(
+			(c) =>
+				c.hoisted && c.start <= at && at < c.end && !(c.start <= region.at && region.at < c.end),
+		);
+	if (regions.some(behind)) return true;
 	let inner: LocalClosure | undefined;
 	for (const closure of closures) {
 		if (
@@ -505,19 +571,31 @@ function coveredWrite(
 /** A guard call in a unit: where it is, how far it guards, whether it is on the unit's own body. */
 interface GuardRegion extends GuardSite {
 	readonly at: number;
+	/** The callee refuses SYNCHRONOUSLY (requireTestMediaRoot, or a sync guarding unit). */
+	readonly sync: boolean;
 }
 
-/** The matches of `pattern` (global) in `body` that ARE their statement, with their regions. */
-function guardRegions(body: string, pattern: RegExp | null): GuardRegion[] {
+/**
+ * The matches of `pattern` (global) in `body` that ARE their statement, with their
+ * regions — an unawaited one only when the callee is `sync` (an async guard called
+ * bare has not refused when the next statement runs).
+ */
+function guardRegions(body: string, pattern: RegExp | null, sync: boolean): GuardRegion[] {
 	if (pattern === null) return [];
 	const { sites } = guardSitesOf(body);
 	const regions: GuardRegion[] = [];
 	for (const match of body.matchAll(pattern)) {
 		const site = sites.get(match.index);
-		if (site !== undefined) regions.push({ at: match.index, ...site });
+		if (site !== undefined && (site.awaited || sync)) {
+			regions.push({ at: match.index, ...site, sync });
+		}
 	}
 	return regions;
 }
+
+/** Is a unit declared `async` (its call returns before its body has run to the end)? */
+const ASYNC_UNIT =
+	/^\s*(?:export\s+)?(?:default\s+)?(?:async\b|(?:const|let|var)\s+[\w$]+\s*(?::[^=]*)?=\s*async\b)/;
 
 /** Every index any of `patterns` matches in `body`. */
 function allIndices(body: string, patterns: readonly RegExp[]): number[] {
@@ -531,10 +609,6 @@ function allIndices(body: string, patterns: readonly RegExp[]): number[] {
 	}
 	return indices;
 }
-
-/** The first index any of	return null;
-}
-
 
 /**
  * The census over the real tree, plus planted files (controls) whose text comes from
@@ -634,20 +708,29 @@ export function markerLawCensus(
 			}
 			return answer;
 		};
-		const guards = kind === 'fs' ? [DB_GUARD, MEDIA_GUARD] : [DB_GUARD];
+		// assertTestDatabase is async; requireTestMediaRoot refuses synchronously
+		const guards: [RegExp, boolean][] =
+			kind === 'fs'
+				? [
+						[DB_GUARD, false],
+						[MEDIA_GUARD, true],
+					]
+				: [[DB_GUARD, false]];
 		const safe = new Set<string>();
 		const guarding = new Set<string>();
+		// a GUARDING unit that refuses synchronously: not async, a sync guard on its body
+		const syncGuarding = new Set<string>();
 		for (let changed = true; changed; ) {
 			changed = false;
 			for (const key of units) {
 				if (guarding.has(key)) continue;
 				const body = codeOf(key);
-				const regions = guards.flatMap((pattern) => guardRegions(body, pattern));
+				const regions = guards.flatMap(([pattern, sync]) => guardRegions(body, pattern, sync));
 				const writes = [...ownWritesOf(key, kind)];
 				for (const target of closure.edgesOf(key).keys()) {
 					if (target === key) continue;
 					if (guarding.has(target)) {
-						regions.push(...guardRegions(body, callPattern(target)));
+						regions.push(...guardRegions(body, callPattern(target), syncGuarding.has(target)));
 					} else if (!safe.has(target) && judged(target, kind) && reachesSeam(target)) {
 						writes.push(...(referenceOffsets(body, target) ?? [0]));
 					}
@@ -661,6 +744,9 @@ export function markerLawCensus(
 				}
 				if (regions.some((region) => region.top)) {
 					guarding.add(key);
+					if (!ASYNC_UNIT.test(body) && regions.some((r) => r.top && r.sync)) {
+						syncGuarding.add(key);
+					}
 					changed = true;
 				}
 			}

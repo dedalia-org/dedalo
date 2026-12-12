@@ -368,6 +368,7 @@ import { writeFileSync } from 'node:fs';
 import { sql } from '../../src/core/db/postgres.ts';
 import { requireTestMediaRoot } from '../../src/core/media/test_media_root.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import * as recordCreate from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { ensureSituation } from '../../src/core/test_data/situations/situation.ts';
@@ -517,6 +518,67 @@ export async function plantedClosureCalledBehindGuard() {
 	};
 	await assertTestDatabase('plantedClosureCalledBehindGuard');
 	await purge();
+}
+export async function plantedBareAsyncGuard() {
+	assertTestDatabase('plantedBareAsyncGuard');
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedBareAsyncGuardedCallee() {
+	plantedGuarded();
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedHoistedHelperBeforeGuard() {
+	await cleanup();
+	await assertTestDatabase('plantedHoistedHelperBeforeGuard');
+	async function cleanup() {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	}
+}
+export async function plantedHoistedHelperAfterGuard() {
+	await assertTestDatabase('plantedHoistedHelperAfterGuard');
+	await cleanup();
+	async function cleanup() {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	}
+}
+export async function plantedWriteInGuardArguments() {
+	await assertTestDatabase(String(await sql.unsafe('DELETE FROM matrix_test WHERE false')));
+}
+export async function plantedLabelBreakPastGuard() {
+	check: {
+		if (Date.now() < 0) break check;
+		await assertTestDatabase('plantedLabelBreakPastGuard');
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedFinallyBreakSwallows() {
+	check: try {
+		await assertTestDatabase('plantedFinallyBreakSwallows');
+	} finally {
+		break check;
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedLabelWithoutBreak() {
+	check: {
+		await assertTestDatabase('plantedLabelWithoutBreak');
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedNamespacedWriteBeforeGuard() {
+	await recordCreate.createSectionRecord('zzq1', -1);
+	await assertTestDatabase('plantedNamespacedWriteBeforeGuard');
+	return 'createSectionRecord done';
+}
+export function plantedSyncMediaGuard(root: string) { requireTestMediaRoot(root, 'planted'); }
+export function plantedViaSyncMediaGuard(root: string) {
+	plantedSyncMediaGuard(root);
+	writeFileSync(root + '/x', 'x');
+}
+export async function plantedAsyncMediaGuard(root: string) { requireTestMediaRoot(root, 'planted'); }
+export function plantedViaAsyncMediaGuardBare(root: string) {
+	plantedAsyncMediaGuard(root);
+	writeFileSync(root + '/x', 'x');
 }
 `;
 
@@ -681,6 +743,19 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 				'plantedClosureCalledBeforeGuard:db',
 				// …and a unit whose guard is conditional is safe itself but vouches for no caller
 				'plantedViaConditionallyGuardedUnit:db',
+				// review of 8f1146fb1b: an UNAWAITED async guard (or async guarded callee, or an
+				// async unit holding a sync guard — it rejects, it does not throw) has not refused
+				// when the next statement runs; a HOISTED helper called above the guard; a write
+				// in the guard's own arguments; a `break` past the guard out of a label
+				'plantedBareAsyncGuard:db',
+				'plantedBareAsyncGuardedCallee:db',
+				'plantedViaAsyncMediaGuardBare:fs',
+				'plantedHoistedHelperBeforeGuard:db',
+				'plantedWriteInGuardArguments:db',
+				'plantedLabelBreakPastGuard:db',
+				'plantedFinallyBreakSwallows:db',
+				// …and a NAMESPACED write before the guard (a spelling after it stands in for nothing)
+				'plantedNamespacedWriteBeforeGuard:db',
 			].sort(),
 		);
 		// the controls: a guard covers the rest of ITS block (a branch that guards then
@@ -694,6 +769,9 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 			'plantedRethrownGuard:db',
 			'plantedClosureCalledBehindGuard:db',
 			'plantedSafeButConditional:db',
+			'plantedHoistedHelperAfterGuard:db',
+			'plantedLabelWithoutBreak:db',
+			'plantedViaSyncMediaGuard:fs',
 		]) {
 			expect(flagged).not.toContain(safe);
 		}
