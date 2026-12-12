@@ -381,7 +381,7 @@ describe('search term budget per SQO (RCY-037)', () => {
 	});
 
 	test.if(DB_READY)(
-		'outcome: the `__proto__` shape renders 1 280 terms past a counter that saw 2 — the door refuses it',
+		'outcome: the `__proto__` shape renders 1 280 terms past a counter that saw 1 — the door refuses it',
 		async () => {
 			// what the assembler renders when the own `__proto__` key is assigned as before
 			const assigned: Record<string, unknown> = {};
