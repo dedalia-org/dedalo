@@ -233,9 +233,10 @@ async function readdirQuiet(dir: string): Promise<string[]> {
 async function tierRowIds(
 	database: string,
 	table: string,
-	globalOf?: string,
+	globalOf: string | undefined,
+	poolOf: TargetPoolOf,
 ): Promise<number[] | null> {
-	const pool = getTargetPool(database);
+	const pool = poolOf(database);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(
@@ -379,10 +380,17 @@ function publishableMemo(sectionTipo: string): (override?: boolean) => Promise<n
 	};
 }
 
+/** The MariaDB pool of one target database (injectable: a gate scans without a server). */
+export type TargetPoolOf = typeof getTargetPool;
+
 /**
  * THE DRY RUN: compare every tier store against the matrix. Writes nothing.
  */
-export async function scanPublicTier(scope?: readonly string[]): Promise<PublicTierScan> {
+export async function scanPublicTier(
+	scope?: readonly string[],
+	options: { poolOf?: TargetPoolOf } = {},
+): Promise<PublicTierScan> {
+	const poolOf = options.poolOf ?? getTargetPool;
 	const inScope = scope === undefined || scope.length === 0 ? null : new Set(scope);
 	const scan: PublicTierScan = {
 		ghosts: [],
@@ -463,6 +471,7 @@ export async function scanPublicTier(scope?: readonly string[]): Promise<PublicT
 						global: table.global,
 						reportMissing: !table.global || (await written(table.name)),
 						probedDatabases,
+						poolOf,
 						verdictOf: (tipo, ids) => verdictOf(tipo, ids, override),
 						publishableOf: () => publishableOf(override),
 					});
@@ -601,13 +610,19 @@ async function scanSqlTable(
 		/** false: publish never writes this table for the section — ghosts only (globalWrittenProbe). */
 		reportMissing: boolean;
 		probedDatabases: Map<string, boolean>;
+		poolOf: TargetPoolOf;
 		verdictOf: (sectionTipo: string, ids: number[]) => Promise<Map<number, MatrixVerdict>>;
 		publishableOf: () => Promise<number[]>;
 	},
 ): Promise<void> {
 	const { database, table, sectionTipo } = input;
 	const key = `${database}|${table}`;
-	const ids = await tierRowIds(database, table, input.global ? sectionTipo : undefined);
+	const ids = await tierRowIds(
+		database,
+		table,
+		input.global ? sectionTipo : undefined,
+		input.poolOf,
+	);
 	if (ids === null) {
 		if (input.probedDatabases.get(database) !== false) {
 			input.probedDatabases.set(database, false);

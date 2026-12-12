@@ -91,6 +91,7 @@ import {
 	overrideLookup,
 	type PublicTierGhost,
 	scanPublicTier,
+	type TargetPoolOf,
 	unpublishGhosts,
 } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
 import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
@@ -606,7 +607,16 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		writeFileSync(`${aliasDir}/${FILE_SECTION}_424242.xml`, '<x/>');
 		overrideMediaIndexBaseForTests(markerBase);
 		try {
-			const scan = await scanPublicTier([SQL_SECTION, FILE_SECTION]);
+			// The sql tier is not what this leg judges (markers + files are), and zzui_db
+			// is no suite MariaDB target: a recording fake pool answers "nothing published"
+			// so the scan never contacts a server (mariadb_tier's unarmed-contact law).
+			const asked: string[] = [];
+			const poolOf = ((database: string) => {
+				asked.push(database);
+				return { unsafe: async () => [] };
+			}) as unknown as TargetPoolOf;
+			const scan = await scanPublicTier([SQL_SECTION, FILE_SECTION], { poolOf });
+			expect(asked).toContain('zzui_db');
 			// The marker store was read (floor), and the planted absent id was judged a ghost …
 			expect(scan.examined.markers).toBeGreaterThanOrEqual(2);
 			expect(
