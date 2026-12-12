@@ -14,10 +14,20 @@
  * declares the identity's own triple — exactly an archive of that release (a dev identity pins the NEXT triple it is named after), read
  * by the real resolver (no seam, no flag the production CLI would carry).
  *
- * Writes only under the caller's scratch directory.
+ * Writes only under the caller's scratch directory — and, for the /health stub
+ * engine below, under its own mkdtemp directories in the OS tmp dir.
  */
 
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILD_INFO_PATH } from '../../src/core/update/build_stamp.ts';
 import { parseReleaseVersion } from '../../src/core/update/release_identity.ts';
@@ -77,4 +87,62 @@ function pinTriple(path: string, constant: string, triple: readonly number[]): v
 	if (!pin.test(source))
 		throw new Error(`engineCliAt: the triple pin ${constant} of ${path} changed shape`);
 	writeFileSync(path, source.replace(pin, `$1${triple.join(', ')}$2`));
+}
+
+/**
+ * A stub ENGINE for the CLI a tree above runs.
+ *
+ * Once the identity walk is legal, `check-target` asks the RUNNING engine's
+ * `/health` (its own `SERVER_UNIX_SOCKET`) for `data_version.state`, and fails
+ * closed (`data_version_unknown`) when no engine answers (RCY-075). A gate that
+ * drives the real CLI therefore needs an engine to ask: this one answers GET
+ * /health on a scratch unix socket, in its OWN process — the CLI is spawned
+ * synchronously, so a server in the test's own event loop could never answer.
+ * Hermetic: no DB, no network. Each stub set stops its own processes and
+ * removes its own dirs (`stop`).
+ */
+export interface HealthStubs {
+	/** An engine answering GET /health with `body` (HTTP `status`): its socket path. */
+	healthStub(body: unknown, status?: number): Promise<string>;
+	/** A WEDGED engine: accepts the connection, never answers. */
+	hungStub(): Promise<string>;
+	/** Stop every stub process and remove every scratch dir this set made. */
+	stop(): void;
+}
+
+export function createHealthStubs(): HealthStubs {
+	const processes: { kill: () => void }[] = [];
+	const dirs: string[] = [];
+
+	/** A separate bun process serving `fetch` (source text) on a scratch unix socket. */
+	async function stubServing(fetchSource: string): Promise<string> {
+		// Short prefix: macOS caps a unix socket path at 104 bytes.
+		const dir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
+		dirs.push(dir);
+		const socket = join(dir, 'engine.sock');
+		const script = join(dir, 'stub.ts');
+		writeFileSync(
+			script,
+			`Bun.serve({ unix: ${JSON.stringify(socket)}, idleTimeout: 0, fetch: ${fetchSource} });`,
+		);
+		processes.push(Bun.spawn([process.execPath, script], { stdout: 'ignore', stderr: 'ignore' }));
+		for (let tries = 0; tries < 200 && !existsSync(socket); tries++) await Bun.sleep(25);
+		if (!existsSync(socket)) throw new Error('the /health stub never bound its socket');
+		return socket;
+	}
+
+	return {
+		healthStub(body, status = 200) {
+			return stubServing(
+				`() => new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status}, headers: { 'content-type': 'application/json' } })`,
+			);
+		},
+		hungStub() {
+			return stubServing('() => new Promise(() => {})');
+		},
+		stop() {
+			for (const stub of processes) stub.kill();
+			for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+		},
+	};
 }

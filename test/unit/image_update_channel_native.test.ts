@@ -52,7 +52,7 @@ import {
 	parseImageTag,
 	walkRefusalOf,
 } from '../../src/core/update/version_walk.ts';
-import { engineCliAt } from '../helpers/engine_cli_tree.ts';
+import { createHealthStubs, engineCliAt } from '../helpers/engine_cli_tree.ts';
 
 const SCRATCH: string[] = [];
 /** The running engine: the stable release of this checkout's data version. */
@@ -78,40 +78,9 @@ interface Run {
 	err: string;
 }
 
-/**
- * A stub ENGINE answering GET /health with `body` (HTTP `status`) on a scratch
- * unix socket — in its OWN process, because the CLI is spawned synchronously.
- */
-const STUBS: { kill: () => void }[] = [];
-async function healthStub(body: unknown, status = 200): Promise<string> {
-	return stubServing(
-		`() => new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status}, headers: { 'content-type': 'application/json' } })`,
-	);
-}
-
-/** A WEDGED engine: accepts the connection, never answers. */
-function hungStub(): Promise<string> {
-	return stubServing('() => new Promise(() => {})');
-}
-
-/** A separate bun process serving `fetch` (source text) on a scratch unix socket. */
-async function stubServing(fetchSource: string): Promise<string> {
-	const dir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
-	SCRATCH.push(dir);
-	const socket = join(dir, 'engine.sock');
-	const script = join(dir, 'stub.ts');
-	writeFileSync(
-		script,
-		`Bun.serve({ unix: ${JSON.stringify(socket)}, idleTimeout: 0, fetch: ${fetchSource} });`,
-	);
-	STUBS.push(Bun.spawn([process.execPath, script], { stdout: 'ignore', stderr: 'ignore' }));
-	for (let tries = 0; tries < 200 && !existsSync(socket); tries++) await Bun.sleep(25);
-	if (!existsSync(socket)) throw new Error('the /health stub never bound its socket');
-	return socket;
-}
-afterAll(() => {
-	for (const stub of STUBS) stub.kill();
-});
+/** Stub ENGINES answering /health on scratch sockets (test/helpers/engine_cli_tree.ts createHealthStubs). */
+const { healthStub, hungStub, stop: stopStubs } = createHealthStubs();
+afterAll(stopStubs);
 
 /** The engine every walk-census run asks: data version `ok`. */
 const OK_ENGINE = await healthStub({ status: 'ok', data_version: { state: 'ok' } });

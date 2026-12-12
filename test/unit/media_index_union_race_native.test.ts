@@ -56,7 +56,18 @@ async function plantPublishedTwice(): Promise<void> {
 
 function spawnRunner(database: string, table: string, goFile: string, role: 'slow' | 'paced') {
 	return Bun.spawn(
-		['bun', 'run', CHILD, base, database, table, goFile, String(FIRST_ID), String(KEYS), role],
+		[
+			process.execPath,
+			'run',
+			CHILD,
+			base,
+			database,
+			table,
+			goFile,
+			String(FIRST_ID),
+			String(KEYS),
+			role,
+		],
 		{ stdout: 'pipe', stderr: 'pipe', env: process.env },
 	);
 }

@@ -62,6 +62,8 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 | `/home/museum.org/host_agent` | `a` | `usr_t` | the agent's code (no secret) |
 | `/home/museum.org/.bun/bin` | `a` | `usr_t` | the site's Bun directory |
 | `/home/museum.org/.bun/bin/bun` | `f` | `bin_t` | systemd may start it |
+| `/var/lib/dedalo_publication_host/_host/audit_rotator/museum_org` | `a` | `usr_t` | root's own copy of the audit rotator, which the hourly audit-rotate unit runs: never the site's agent or Bun |
+| `/var/lib/dedalo_publication_host/_host/audit_rotator/museum_org/bun` | `f` | `bin_t` | its Bun: systemd may start it |
 | `/var/lib/dedalo_publication_host/museum_org/v1/tmp` | `a` | `httpd_sys_rw_content_t` | v1 only: the v1 pool's temporary files |
 | `/var/lib/dedalo_publication_host/museum_org/v1/log` | `a` | `httpd_log_t` | v1 only: the v1 pool's error log |
 | `/srv/dedalo/media` | `a` | `httpd_sys_content_t` | copy mode on a local filesystem; shared mode only when you choose to label it at `selinux.media_access`, which init records as `media.selinux_label: true` in the declaration (remove it and the next `apply` unregisters the rule) |

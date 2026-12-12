@@ -244,16 +244,21 @@ describe('executeMoveLang — execute', () => {
 					  WHERE section_tipo = $1 AND section_id = $2`,
 					[SECTION, 902401],
 				);
+				let settled = false;
 				const moving = executeMoveLang(
 					[{ component_tipo: 'zzt021', from_lang: 'lg-spa', to_lang: 'lg-cat' }],
 					new TransformRecorder(false),
-				);
+				).finally(() => {
+					settled = true;
+				});
 				// commit only once the move is WAITING on the writer's row lock (scoped
-				// to the writer's own pid: another lane's wait never satisfies it)
+				// to the writer's own pid: another lane's wait never satisfies it). No
+				// clock: the move walks every matrix table before matrix_test, so how long
+				// it takes to get here is the suite database's size, not the property. A
+				// move that ENDS without ever waiting did not lock the row — that is the red.
 				const pid = (
 					(await writer.unsafe('SELECT pg_backend_pid() AS pid', [])) as { pid: number }[]
 				)[0]?.pid;
-				const deadline = Date.now() + 10_000;
 				for (;;) {
 					const [row] = (await sql.unsafe(
 						`SELECT count(*)::int AS waiting FROM pg_stat_activity
@@ -261,10 +266,12 @@ describe('executeMoveLang — execute', () => {
 						[pid],
 					)) as { waiting: number }[];
 					if ((row?.waiting ?? 0) > 0) break;
-					if (Date.now() > deadline)
+					if (settled) {
+						await moving;
 						throw new Error(
-							'within 10 s the move never waited on the writer: it did not lock the row',
+							'the move ended without waiting on the writer: it did not lock the row',
 						);
+					}
 					await Bun.sleep(20);
 				}
 				await writer.unsafe('COMMIT', []);

@@ -14,7 +14,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
-import { type JobLane, MediaJobManager } from '../../src/core/media/jobs.ts';
+import { type JobLane, jobIdOwner, MediaJobManager } from '../../src/core/media/jobs.ts';
 
 const done = async () => 'ok';
 
@@ -29,7 +29,9 @@ describe('the maintenance lane refuses an unowned job at submit', () => {
 		}
 		expect(isDedaloError(refusal) ? refusal.code : String(refusal)).toBe('internal.invariant');
 		const owned = manager.submit('zz_owned', done, { lane: 'maintenance', userId: -1 });
-		expect(owned.id).toBe(`zz_owned_${process.pid}_1`);
+		// `<kind>_u<owner>_<instance>_<n>` (RCY-294): n = 1 proves the refusal spent no id.
+		expect(owned.id).toMatch(/^zz_owned_u-1_[A-Za-z0-9]+_1$/);
+		expect(jobIdOwner(owned.id)).toBe(-1);
 		expect(owned.user_id).toBe(-1);
 	});
 

@@ -234,7 +234,7 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 	'test/helpers/release_identity_trees.ts':
 		"WRITES NO DATA — it builds throwaway git repositories (and their `git archive` extractions) under the CALLER's own mkdtemp scratch root, which the calling gate removes; files only, no database connection. The release-identity gates (release_identity_native, release_identity_shell_parity) judge resolvers over those trees.",
 	'test/helpers/engine_cli_tree.ts':
-		"WRITES NO DATA — it copies the engine sources into the CALLER's own mkdtemp scratch directory (removed by the calling gate) and writes that copy's build_info.txt and version.ts pin, so the image-update channel CLI run from it calls itself a chosen release identity. Files only, no database connection; the CLI's check-target verb reads nothing but its own tree.",
+		"WRITES NO DATA — it copies the engine sources into the CALLER's own mkdtemp scratch directory (removed by the calling gate) and writes that copy's build_info.txt and version.ts pin, so the image-update channel CLI run from it calls itself a chosen release identity. Files only, no database connection; the CLI's check-target verb reads its own tree and asks the engine on SERVER_UNIX_SOCKET (createHealthStubs here answers it); the stub writes a one-line Bun.serve script into its own mkdtemp dir under the OS tmp dir, no database, no media root.",
 	'test/helpers/media_seed_sweep.ts':
 		"WRITES NO DATABASE DATA — it deletes, by name, the media FILES a gate seeded under the caller's test media root, and REFUSES (throws, deletes nothing) a root without the `.dedalo_test_media` marker: the filesystem twin of the marker law. No database connection.",
 	'test/helpers/real_backup_archive.ts':

@@ -838,6 +838,9 @@ const MEDIA_ROOT_DOORS: Readonly<Record<string, RegExp>> = Object.freeze({
 /** The test files allowed to open one of those doors at all. */
 const MEDIA_ROOT_DOOR_FILES: readonly string[] = [
 	'test/unit/install_persist_config.test.ts',
+	// mediaTreeEntries only: the declared tree of a literal '/nonexistent-c12-root' —
+	// pure, no filesystem touched (it judges the doc's directory list against the code).
+	'test/unit/media_config_doc_truth_native.test.ts',
 	// Boots a mkdtemp'd scratch root, then proves the reconcile still reads it EMPTY.
 	'test/unit/media_counter_reconcile_native.test.ts',
 	'test/unit/media_tree_provision_native.test.ts',
@@ -994,6 +997,12 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 		reason:
 			'the update-run journal dir under the private dir (update/runs): run state, the backup it names and the restore report; engine-only, owner-only by design',
 	},
+	'src/core/update/run/run_backup.ts': {
+		modes: ['0o700'],
+		kind: 'not_media',
+		reason:
+			"the update run's own backup dir (<dump dir>/update_runs/<run id>): a full database dump the run restores from; engine-only, owner-only by design",
+	},
 	'src/diffusion/targets/mediastore/media_copy.ts': {
 		modes: ['0o700'],
 		kind: 'not_media',
@@ -1005,10 +1014,11 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 		kind: 'not_media',
 		reason: 'DB dump dir — a full database copy; owner-only by design',
 	},
-	'scripts/migrate_v6_config.ts': {
+	'scripts/lib/v6_config_migration.ts': {
 		modes: ['0o700'],
 		kind: 'not_media',
-		reason: 'writes the migrated ../private/.env; owner-only by design',
+		reason:
+			'mergeMigratedEnv (moved out of scripts/migrate_v6_config.ts): writes the migrated ../private/.env; owner-only by design',
 	},
 	'scripts/ci_local.ts': {
 		modes: ['0o755'],

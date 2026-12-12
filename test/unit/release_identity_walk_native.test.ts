@@ -59,7 +59,7 @@ import {
 	type WalkRefusal,
 } from '../../src/core/update/version_walk.ts';
 import { childDriver, driverResult, REPO_ROOT } from '../helpers/child_driver.ts';
-import { engineCliAt } from '../helpers/engine_cli_tree.ts';
+import { createHealthStubs, engineCliAt } from '../helpers/engine_cli_tree.ts';
 
 interface WalkRow {
 	name: string;
@@ -138,6 +138,16 @@ const CLI_ROWS = TABLE.rows.filter(
 );
 
 describe('reader 2: the REAL host CLI, from an engine that calls itself the running identity', () => {
+	// A legal walk then asks the RUNNING engine's /health for its data version and fails
+	// closed without one (RCY-075): every row here asks an engine whose data version is
+	// `ok`, so the walk's verdict is the only verdict (image_update_channel_native owns
+	// the data-version legs).
+	const stubs = createHealthStubs();
+	let okEngine = '';
+	beforeAll(async () => {
+		okEngine = await stubs.healthStub({ status: 'ok', data_version: { state: 'ok' } });
+	});
+	afterAll(stubs.stop);
 	const trees = new Map<string, string>();
 	function cliOf(identity: string): string {
 		let cli = trees.get(identity);
@@ -163,6 +173,7 @@ describe('reader 2: the REAL host CLI, from an engine that calls itself the runn
 			const run = Bun.spawnSync([process.execPath, cliOf(row.running), 'check-target', tag], {
 				stdout: 'pipe',
 				stderr: 'pipe',
+				env: { ...Bun.env, SERVER_UNIX_SOCKET: okEngine },
 			});
 			expect(
 				{ code: run.exitCode, out: run.stdout.toString().trim() },

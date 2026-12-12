@@ -1019,6 +1019,14 @@ describe('F2 — the hierarchy invariant’s root term: system only in its OWN p
 
 	afterAll(sweepHierarchy);
 
+	/**
+	 * A NON-own target the asker may not read is refused before the create check
+	 * (RCY-222, WC-2026-12-11-hierarchy-foreign-target-read-judged): no probe, no id,
+	 * nothing linked. The create refusal itself keeps its superuser leg (test38).
+	 */
+	const notInspected = (target: string) =>
+		`${target} is not this hierarchy’s own section and you may not read it — not inspected`;
+
 	test('STEERED to test38 (empty, no button_new) as the SUPERUSER → refused, nothing created; root-only (HIER-REBUILD D7): no own <tld>0/1/2 provisioned', async () => {
 		const run = await ensureAs(ROOT, AUTHZ_NO_BUTTON_SECTION);
 		expect(run.observed.answer.code).toBeNull();
@@ -1040,9 +1048,7 @@ describe('F2 — the hierarchy invariant’s root term: system only in its OWN p
 	test('STEERED to test1020 (a foreign thesaurus) as PORTAL_EDITOR (no hierarchy38 grant) → refused, nothing created', async () => {
 		const run = await ensureAs(ids.portalEditor.userId, FOREIGN_THESAURUS);
 		expect(run.outcome?.ok).toBe(false);
-		expect(run.outcome?.errors.join(' ')).toContain(
-			`may not create a root in ${FOREIGN_THESAURUS}`,
-		);
+		expect(run.outcome?.errors.join(' ')).toContain(notInspected(FOREIGN_THESAURUS));
 		expect(run.observed.created.length).toBe(0);
 		expect(run.ownNodes).toBe(0);
 	}, 120_000);
@@ -1086,7 +1092,8 @@ describe('F2 — the hierarchy invariant’s root term: system only in its OWN p
 			activity: 0,
 		});
 		expect(outcome?.ok).toBe(false);
-		expect(outcome?.errors.join(' ')).toContain(`may not create a root in ${VICTIM_TLD}1`);
+		// Judged NOT own (an own section is probed unscoped and would be minted into).
+		expect(outcome?.errors.join(' ')).toContain(notInspected(`${VICTIM_TLD}1`));
 		expect(termRoot?.section_tipo).not.toBe(`${VICTIM_TLD}1`);
 	}, 180_000);
 
@@ -1113,7 +1120,8 @@ describe('F2 — the hierarchy invariant’s root term: system only in its OWN p
 			activity: 0,
 		});
 		expect(outcome?.ok).toBe(false);
-		expect(outcome?.errors.join(' ')).toContain(`may not create a root in ${REAL_TLD_SECTION}`);
+		// Judged NOT own (an own section is probed unscoped and would be minted into).
+		expect(outcome?.errors.join(' ')).toContain(notInspected(REAL_TLD_SECTION));
 		expect(termRoot?.section_tipo).not.toBe(REAL_TLD_SECTION);
 	}, 120_000);
 });
