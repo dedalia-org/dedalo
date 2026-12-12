@@ -436,6 +436,19 @@ export function resolveMediaAccessModeDetail(): {
 		const mode = override === 'private' || override === 'publication' ? override : false;
 		return { mode, source: 'state' };
 	}
+	return resolveConfigLayerMode();
+}
+
+/**
+ * The mode the CONFIGURATION decides, and which layer of it — the state override
+ * (ts_state.json) set aside. What `resolveMediaAccessModeDetail` answers when no override
+ * is stored, and what the media_control widget's "use the config file value" option
+ * names (with an override stored, the effective detail no longer tells it).
+ */
+export function resolveConfigLayerMode(): {
+	mode: MediaAccessMode;
+	source: 'env' | 'legacy' | 'default';
+} {
 	// The catalog already folds DEDALO_MEDIA_ACCESS_MODE + the legacy flag into one value;
 	// only the SOURCE has to be recovered from the raw keys here.
 	const mode = config.features.mediaAccessMode;

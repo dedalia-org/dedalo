@@ -634,6 +634,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The media access panel no longer says protection is "off" when no mode is configured.**
+
+    In Maintenance → media access control, the option to use the configuration file's value read *(off)* on an installation that sets no `DEDALO_MEDIA_ACCESS_MODE`, while the fail-closed default (`publication`) was in force. It now reads *unconfigured — fail-closed default: publication*, names the legacy key when that decided the mode, and shows the configured mode otherwise. See [media protection](./administration/configuration/media_protection.md).
+
+    Wire contract: `WC-2026-12-12-media-control-config-layer`.
+
 - **A slow or oversized answer from an AI provider can no longer hold a request forever.**
 
     The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer or an assistant turn that runs out of time now ends with the usual "could not be generated" or "assistant not available" error instead of waiting for ever; the server log says whether the provider stalled or sent too much.
@@ -1370,7 +1376,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 49 entries"
+??? note "Wire contract — 50 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1421,6 +1427,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
     - `WC-2026-12-11-update-status-swap-location-lines`
     - `WC-2026-12-11-upload-staging-quota`
+    - `WC-2026-12-12-media-control-config-layer`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -128,6 +128,11 @@ async function mediaControlGetValue(
 			mode_decided_by: protection.resolveMediaAccessModeDetail().source,
 			custom_override: protection.getStateOverride(),
 			config_mode: protection.getConfigFileMode(),
+			// What "use the config file value" resolves to, and which layer decides it
+			// ('env' | 'legacy' | 'default' — 'default' is UNCONFIGURED: nobody chose,
+			// the fail-closed default applies). The widget labels the option from this,
+			// never by re-deriving it from the raw keys (WC-2026-12-12-media-control-config-layer).
+			config_layer: protection.resolveConfigLayerMode(),
 			legacy_protect: protection.getLegacyProtectFlag(),
 			cookie_name: protection.MEDIA_AUTH_COOKIE,
 			// DERIVED from this install's quality catalog, never hardcoded: an install that

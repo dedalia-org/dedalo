@@ -416,7 +416,10 @@ Area Maintenance carries the **Media access control** widget:
   generated rule files (`exists` / `up_to_date`, and `reload_required` for nginx), the marker
   counts, and whether the media index is live;
 * the **root user** can change the mode (`Use config file value` / `Off` / `Private` /
-  `Publication`). The change applies in the same request: the override is stored, both rule
+  `Publication`). The first option names what the configuration decides: the mode set in
+  `.env`, the mode the legacy flag decided, or *unconfigured — fail-closed default:
+  publication* when no mode is set (the legacy `DEDALO_PROTECT_MEDIA_FILES=false` counts as
+  not set). The change applies in the same request: the override is stored, both rule
   files are regenerated with the new mode, and the auth markers are re-laid so users who
   already hold a cookie keep access without re-authenticating. Everyone else receives the
   cookie at their next login;

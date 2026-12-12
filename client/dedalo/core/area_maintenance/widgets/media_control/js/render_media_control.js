@@ -11,6 +11,7 @@
 	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	import {OPEN_WIDGET_EVENT} from '../../../js/maintenance_events.js'
+	import {config_mode_label} from './mode_view.js'
 
 
 
@@ -28,8 +29,11 @@
 *     mode             : string|false|null  // effective access mode: 'private'|'publication'|false(=off)|null(=unknown)
 *     mode_source      : string             // human-readable origin of the effective mode (config.php constant name)
 *     custom_override  : string|false|null  // DEDALO_MEDIA_ACCESS_MODE_CUSTOM; null = no override written yet
-*     config_mode      : string|false|null  // DEDALO_MEDIA_ACCESS_MODE constant (may be absent)
+*     config_mode      : string|null        // the RAW DEDALO_MEDIA_ACCESS_MODE value (null = unset)
 *     legacy_protect   : boolean|null       // DEDALO_PROTECT_MEDIA_FILES (old constant, deprecated)
+*     config_layer     : { mode: string|false, source: 'env'|'legacy'|'default' }
+*                                           // what the config decides, override set aside;
+*                                           // 'default' = unconfigured (mode_view.js labels it)
 *     cookie_name      : string             // media auth cookie name (default: 'dedalo_media_auth')
 *     public_qualities : Array<string>      // quality tokens visible to anonymous users in publication mode
 *     media_path       : string             // absolute filesystem path to the media directory
@@ -459,11 +463,8 @@ const build_mode_selector = function(self, value, parent) {
 		class_name		: 'media_control_mode_select',
 		parent			: selector_block
 	})
-	const config_mode_label = value.config_mode===false || value.config_mode===null
-		? (value.legacy_protect===true ? 'private (legacy constant)' : 'off')
-		: value.config_mode
 	const ar_options = [
-		{ value: 'config',		label: `Use config file value (${config_mode_label})` },
+		{ value: 'config',		label: `Use config file value (${config_mode_label(value)})` },
 		{ value: 'off',			label: 'Off — no protection (media is world-readable)' },
 		{ value: 'private',		label: 'Private — only logged-in users' },
 		{ value: 'publication',	label: 'Publication — anonymous users read published media only' }
