@@ -39,10 +39,21 @@
   COMMIT) rolled the rows back; the run ended `failed` (terminal, no resume) and no row was
   left for the retry drain.
 - **Shape after:** each removal's `RemovalLedger` is kept by the runner before its rows are
-  written; when the unit throws, `replayRemovalLedgers` writes them again after the rollback
-  (outside any transaction, a failure logged), then the unit's error is rethrown.
-  `unpublished` stays idempotent; a lost-COMMIT-answer replay may add a second
-  `unpublish_pending` row — harmless (idempotent retry, verdict asked first), never a lost one.
-  A crash mid-unit is covered by the resume (the batch is repeated from the last checkpoint).
-- **Gate:** `diffusion_runner_native` › `RCY-244: a unit that throws AFTER its removal …` ×2
-  (pending debt, confirmed `unpublished`), on the suite MariaDB through `runJob`.
+  written. (1) Once a unit removed something, its TAIL runs under a SAVEPOINT: a failing tail
+  statement rolls back to it and the unit still COMMITS the removal's rows while it holds the
+  target lock, then the run fails — the rows are ordered before any later publish of the
+  record (whose supersede settles them). (2) A unit that cannot commit (connection lost,
+  COMMIT refused, the ledger write itself failing) gets its ledgers written by
+  `replayRemovalLedgers` in a fenced unit of their own (lease re-read: a revoked runner writes
+  nothing and the new epoch repeats the batch; target lock taken), failure logged, the unit's
+  error rethrown. `unpublished` stays idempotent; a lost-COMMIT-answer replay may add a
+  second `unpublish_pending` row — harmless, never a lost one. A crash mid-unit is covered by
+  the resume.
+- **Residual (2) only:** between the rollback and the replay's unit, another job on the same
+  target may republish the record; the replayed runner debt then postdates that publish's
+  supersede and the retry drain removes the republished record (over-withdrawal, healed by
+  the next publication) — chosen over losing a debt whose record may still be public.
+- **Gate:** `diffusion_runner_native` › `RCY-244: a unit that fails at its tail|ledger …` ×3
+  (tail → pending debt and confirmed `unpublished`, written once by the unit; ledger → pending
+  debt by the replay), on the suite MariaDB through `runJob`. Mutants: no savepoint 2, no
+  replay 1, ledger not kept 3.

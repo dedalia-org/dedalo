@@ -60,7 +60,7 @@
 import '../core/components/registry.ts';
 import { readOptionalString, readString } from '../config/readers.ts';
 import { isTestProcess } from '../config/suite_database.ts';
-import { closeDatabasePool, withTransaction } from '../core/db/postgres.ts';
+import { closeDatabasePool, withSavepoint, withTransaction } from '../core/db/postgres.ts';
 import {
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
@@ -275,10 +275,25 @@ export function publishedRecordsOf(
  * it: a unit that throws AFTER the removal (a later tail statement, the COMMIT
  * itself) rolled the debt back while the removal stood, and the run ended
  * 'failed' — terminal, never resumed — with no row left for the retry drain to
- * re-run (RCY-244, residue of the RCX-065 class). So the runner keeps each
- * unit's ledgers and, when the unit throws, writes them again after the
- * rollback (replayRemovalLedgers). A crash mid-unit needs no replay: the run
- * resumes from the last committed checkpoint and repeats the removal.
+ * re-run (RCY-244, residue of the RCX-065 class). Two halves:
+ * - THE TAIL UNDER A SAVEPOINT. Once a unit has removed something, everything
+ *   after the removal runs in a SAVEPOINT: a tail statement that fails rolls
+ *   back to it, the unit COMMITS the removal's rows while it still holds the
+ *   target lock, and the run then fails. Written under the lock, the rows are
+ *   ordered before any later publish of the same record (whose
+ *   supersedeOwedUnpublishesOnPublish then settles them).
+ * - THE REPLAY, for a unit that cannot commit at all (the connection lost, the
+ *   COMMIT refused, the ledger write itself failing): the runner kept each
+ *   ledger and writes it again after the rollback IN ITS OWN FENCED UNIT
+ *   (replayRemovalLedgers) — the lease re-read (a revoked runner writes
+ *   nothing; the new epoch repeats the batch) and the target lock taken.
+ *   RESIDUAL (narrow, ledgered here): between the rollback and that unit
+ *   another job may take the lock and republish the record; the replayed debt
+ *   then postdates its supersede and the retry drain removes the republished
+ *   record — an over-withdrawal the next publication heals, chosen over losing
+ *   a debt whose record may still be public.
+ * A crash mid-unit needs neither: the run resumes from the last committed
+ * checkpoint and repeats the removal.
  */
 export interface RemovalLedger {
 	sectionTipo: string;
@@ -313,25 +328,31 @@ async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
 }
 
 /**
- * A FAILED unit's removal ledgers, written again after its rollback. Called
- * where the unit's transaction has ENDED (the runner's batch loop holds none),
- * so each row autocommits; a failure is logged and the next ledger tried
- * (the caller rethrows the unit's own error). 'unpublished' is idempotent
- * (ledgerConfirmedWithdrawals skips a record already recorded so). A pending
- * row is not: when the COMMIT's answer was lost after the server committed,
- * the replay adds a second one — harmless, the retry is idempotent and asks
- * the matrix verdict first, whereas skipping it could lose the only debt.
+ * A unit that could not commit: its removal ledgers, written again after its
+ * rollback inside `fence` (the runner's fenced unit: lease + target lock — see
+ * RemovalLedger). A failure is logged, never thrown (the caller rethrows the
+ * unit's own error). 'unpublished' is idempotent (ledgerConfirmedWithdrawals
+ * skips a record already recorded so). A pending row is not: when the
+ * COMMIT's answer was lost after the server committed, the replay adds a
+ * second one — harmless (the retry is idempotent), whereas skipping it could
+ * lose the only debt.
  */
-export async function replayRemovalLedgers(ledgers: readonly RemovalLedger[]): Promise<void> {
-	for (const ledger of ledgers) {
-		try {
-			await writeRemovalLedger(ledger);
-		} catch (error) {
-			console.error(
-				`[diffusion runner] a failed unit's removal ledger was NOT replayed (${ledger.sectionTipo}, element ${ledger.elementTipo}: ${ledger.pending.length} pending, ${ledger.confirmed.length} confirmed):`,
-				error,
-			);
-		}
+export async function replayRemovalLedgers(
+	ledgers: readonly RemovalLedger[],
+	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+): Promise<void> {
+	if (ledgers.length === 0) return;
+	const pending = ledgers.reduce((sum, ledger) => sum + ledger.pending.length, 0);
+	const confirmed = ledgers.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
+	const lost = `a failed unit's removal ledger was NOT replayed (${pending} pending, ${confirmed} confirmed)`;
+	try {
+		const outcome = await fence(async () => {
+			for (const ledger of ledgers) await writeRemovalLedger(ledger);
+		});
+		if (!outcome.acquired)
+			console.error(`[diffusion runner] ${lost}: the target fence was not acquired`);
+	} catch (error) {
+		console.error(`[diffusion runner] ${lost}:`, error);
 	}
 }
 
@@ -567,9 +588,11 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					`${fieldError.sectionTipo}:${fieldError.sectionId} ${fieldError.columnName}: ${fieldError.message}`,
 			);
 
-			// The removal ledgers of THIS unit: written in it, and written again
-			// after its rollback should it throw (RemovalLedger — RCY-244).
+			// The removal ledgers of THIS unit (RemovalLedger — RCY-244): committed by
+			// it even when its tail fails (the savepoint below), written again in a
+			// fenced unit of their own when it cannot commit at all.
 			const survivors: RemovalLedger[] = [];
+			let tailFailure: { error: unknown } | null = null;
 			const unit = await fenced(async () => {
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
@@ -617,89 +640,106 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						survivors,
 					});
 				}
-				// Owner C49: a record held back on an external OUTAGE keeps its previous
-				// publication — for a file writer that publication is a per-record file
-				// the close consolidates FROM THE MANIFEST, so the held records are carried
-				// into it here (kept, not rewritten); otherwise they vanished from the
-				// merged document and zip, and a run holding every record withdrew both.
-				if (batch.skipped.length > 0 && session.keepPublished !== undefined) {
-					await session.keepPublished(
-						batch.section,
-						batch.skipped.map((entry) => entry.sectionId),
-					);
-				}
-				const artifacts = session.takeArtifacts();
-				const writerCheckpoint = await session.checkpoint();
-
-				// ── TAIL ── committed with the target phase, or not at all.
-				// dd1758 publication ledger: one 'published' row per PRIMARY record
-				// per element (PHP diffusion_activity_logger convention; linked
-				// frontier records ride their primary's trail). FATAL on failure: a
-				// published record without its row is never unpublished on delete.
-				// W7 review 2 #1: the records this unit published settle any unpublish
-				// still owed for them on this element — committed with the write, so a
-				// retry can never remove what this run just made public.
-				await supersedeOwedUnpublishesOnPublish(
-					batch.section.sectionTipo,
-					publishing
-						.filter((record) => !vanished.has(String(record.sectionId)))
-						.map((record) => Number(record.sectionId)),
-					job.spec.diffusion_element_tipo,
-				);
-				let nextProcessed = processed;
-				if (isPrimary) {
-					for (const record of publishing) {
-						if (vanished.has(String(record.sectionId))) continue;
-						await logDiffusionActivity({
-							sectionTipo: record.sectionTipo,
-							sectionId: Number(record.sectionId),
-							elementTipo: job.spec.diffusion_element_tipo,
-							action: 1, // published
-							userId: job.owner_user_id,
-						});
+				// ── after the removal ── under a SAVEPOINT once something was removed:
+				// a tail that fails rolls back to it and the unit still COMMITS the
+				// removal's dd1758 rows under the target lock; the run fails after.
+				const tail = async (): Promise<{ processed: number; linked: number } | null> => {
+					// Owner C49: a record held back on an external OUTAGE keeps its previous
+					// publication — for a file writer that publication is a per-record file
+					// the close consolidates FROM THE MANIFEST, so the held records are carried
+					// into it here (kept, not rewritten); otherwise they vanished from the
+					// merged document and zip, and a run holding every record withdrew both.
+					if (batch.skipped.length > 0 && session.keepPublished !== undefined) {
+						await session.keepPublished(
+							batch.section,
+							batch.skipped.map((entry) => entry.sectionId),
+						);
 					}
-				}
-				// TWO PHASES, reported apart. The selection (primary batches) is what
-				// the estimate counted; the linked records (frontier: every record the
-				// selection points at, `levels` deep) come after and can be several
-				// times the work — a types run writes ~4x its own rows in coins. With
-				// one counter the bar sat at 100% for most of the run; the phase and
-				// its own counter let every display say what is actually happening.
-				let nextLinked = linkedProcessed;
-				if (batch.primary) nextProcessed += batch.records.length;
-				else nextLinked += batch.records.length;
-				await appendRunLedger(lease, nextSeq, [...batch.ledger, ...artifacts]);
-				const lastRecord = batch.records[batch.records.length - 1];
-				await updateJobProgress(lease, {
-					counter: nextProcessed,
-					phase: batch.primary ? 'selection' : 'linked',
-					linked_counter: nextLinked,
-					msg: batch.primary
-						? `${PROCESSING_PREFIX}${nextProcessed}${job.spec.estimated_total > 0 ? ` of ${job.spec.estimated_total}` : ''}...`
-						: `${LINKED_PREFIX}${nextLinked} (${batch.section.tableName})...`,
-					current: { section_id: lastRecord?.sectionId, time: Date.now() - startedAt },
-					total_ms: Date.now() - startedAt,
-				});
-				const checkpoint: RunCheckpoint = {
-					v: 2,
-					cursor: batch.cursor,
-					run_started_at: runStartedAt,
-					processed: nextProcessed,
-					linked_processed: nextLinked,
-					batch_seq: nextSeq,
-					writer: writerCheckpoint,
-					errors: mergeErrorLines(errors, batchErrorLines),
+					const artifacts = session.takeArtifacts();
+					const writerCheckpoint = await session.checkpoint();
+
+					// ── TAIL ── committed with the target phase, or not at all.
+					// dd1758 publication ledger: one 'published' row per PRIMARY record
+					// per element (PHP diffusion_activity_logger convention; linked
+					// frontier records ride their primary's trail). FATAL on failure: a
+					// published record without its row is never unpublished on delete.
+					// W7 review 2 #1: the records this unit published settle any unpublish
+					// still owed for them on this element — committed with the write, so a
+					// retry can never remove what this run just made public.
+					await supersedeOwedUnpublishesOnPublish(
+						batch.section.sectionTipo,
+						publishing
+							.filter((record) => !vanished.has(String(record.sectionId)))
+							.map((record) => Number(record.sectionId)),
+						job.spec.diffusion_element_tipo,
+					);
+					let nextProcessed = processed;
+					if (isPrimary) {
+						for (const record of publishing) {
+							if (vanished.has(String(record.sectionId))) continue;
+							await logDiffusionActivity({
+								sectionTipo: record.sectionTipo,
+								sectionId: Number(record.sectionId),
+								elementTipo: job.spec.diffusion_element_tipo,
+								action: 1, // published
+								userId: job.owner_user_id,
+							});
+						}
+					}
+					// TWO PHASES, reported apart. The selection (primary batches) is what
+					// the estimate counted; the linked records (frontier: every record the
+					// selection points at, `levels` deep) come after and can be several
+					// times the work — a types run writes ~4x its own rows in coins. With
+					// one counter the bar sat at 100% for most of the run; the phase and
+					// its own counter let every display say what is actually happening.
+					let nextLinked = linkedProcessed;
+					if (batch.primary) nextProcessed += batch.records.length;
+					else nextLinked += batch.records.length;
+					await appendRunLedger(lease, nextSeq, [...batch.ledger, ...artifacts]);
+					const lastRecord = batch.records[batch.records.length - 1];
+					await updateJobProgress(lease, {
+						counter: nextProcessed,
+						phase: batch.primary ? 'selection' : 'linked',
+						linked_counter: nextLinked,
+						msg: batch.primary
+							? `${PROCESSING_PREFIX}${nextProcessed}${job.spec.estimated_total > 0 ? ` of ${job.spec.estimated_total}` : ''}...`
+							: `${LINKED_PREFIX}${nextLinked} (${batch.section.tableName})...`,
+						current: { section_id: lastRecord?.sectionId, time: Date.now() - startedAt },
+						total_ms: Date.now() - startedAt,
+					});
+					const checkpoint: RunCheckpoint = {
+						v: 2,
+						cursor: batch.cursor,
+						run_started_at: runStartedAt,
+						processed: nextProcessed,
+						linked_processed: nextLinked,
+						batch_seq: nextSeq,
+						writer: writerCheckpoint,
+						errors: mergeErrorLines(errors, batchErrorLines),
+					};
+					await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
+					return { processed: nextProcessed, linked: nextLinked };
 				};
-				await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
-				return { processed: nextProcessed, linked: nextLinked };
+				if (survivors.length === 0) return tail();
+				try {
+					return await withSavepoint(tail);
+				} catch (error) {
+					tailFailure = { error };
+					return null;
+				}
 			}).catch(async (error: unknown) => {
-				await replayRemovalLedgers(survivors);
+				await replayRemovalLedgers(survivors, (work) => withFencedBatch(lease, targetKey, work));
 				throw error;
 			});
+			if (tailFailure !== null) throw (tailFailure as { error: unknown }).error;
 			if (!unit.acquired) {
 				await finishCancelled();
 				return;
 			}
+			if (unit.value === null)
+				throw new DedaloError('internal.invariant', {
+					message: 'diffusion runner: a unit without a tail outcome',
+				});
 			processed = unit.value.processed;
 			linkedProcessed = unit.value.linked;
 			batchSeq = nextSeq;

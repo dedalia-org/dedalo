@@ -48,9 +48,10 @@
  *               withdraw: the rows leave the table, but the run names the debt in
  *               its errors and ledgers ONE dd1758 unpublish_pending row — the
  *               runner's call site of removeOrLedgerDebt, gated by its outcome;
- *   RCY-244   — (sql) a unit that throws AFTER its removal (its checkpoint): the
- *               run fails, the removal stood, and its dd1758 row (pending debt /
- *               'unpublished') is written again after the rollback;
+ *   RCY-244   — (sql) a unit that fails AFTER its removal: at its tail (the
+ *               checkpoint) it still COMMITS the removal's dd1758 row (pending
+ *               debt / 'unpublished') under the lock, written once; at its own
+ *               ledger write the fenced replay writes it; the run fails;
  *   RCX-057   — a stored stub_run driven with testProcess=false fails
  *               internal.invariant (the runner's assertRunnableStub call site);
  *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
@@ -73,6 +74,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
+import * as bridge from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	activityTable,
 	DECIDED_BY_RUNNER,
@@ -464,16 +466,22 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 	/**
 	 * RCY-244 residue: the removal's dd1758 rows are written INSIDE the fenced
 	 * unit, the removal itself commits on the target apart from it. A unit that
-	 * throws AFTER the removal (here: its checkpoint) rolled the rows back while
-	 * the removal stood, and the run ended 'failed' (terminal, never resumed)
-	 * with no row left: the debt (and the 'unpublished' fact) vanished. The
-	 * runner now writes a failed unit's removal ledgers again after its rollback.
+	 * throws AFTER the removal rolled the rows back while the removal stood, and
+	 * the run ended 'failed' (terminal, never resumed) with no row left: the debt
+	 * (and the 'unpublished' fact) vanished. Now:
+	 * - a TAIL failure (here: the checkpoint) rolls back to a savepoint and the
+	 *   unit COMMITS the removal's rows under the target lock — written ONCE, by
+	 *   the unit, no replay (a replay after the lock is released can be ordered
+	 *   after a republish of the record);
+	 * - a unit that cannot commit its rows (here: the ledger write itself fails)
+	 *   gets them written by the fenced REPLAY.
 	 */
 	for (const leg of [
-		{ name: 'the PENDING debt (markers refused)', refuseMarkers: true },
-		{ name: "the CONFIRMED removal's 'unpublished' row", refuseMarkers: false },
+		{ name: 'the PENDING debt (markers refused)', refuseMarkers: true, at: 'tail' },
+		{ name: "the CONFIRMED removal's 'unpublished' row", refuseMarkers: false, at: 'tail' },
+		{ name: 'the PENDING debt, by the REPLAY', refuseMarkers: true, at: 'ledger' },
 	] as const) {
-		test(`RCY-244: a unit that throws AFTER its removal still leaves ${leg.name}`, async () => {
+		test(`RCY-244: a unit that fails at its ${leg.at} after its removal still leaves ${leg.name}`, async () => {
 			const pool = getTargetPool(SQL_DATABASE);
 			sqlTablesCreated.add(SQL_PRIMARY_TABLE);
 			await sql.unsafe(
@@ -494,6 +502,8 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 				action: DIFFUSION_ACTION.published,
 				userId: OWNER,
 			});
+			const originalCheckpoint = queue.checkpointJob;
+			const originalLedger = bridge.ledgerConfirmedWithdrawals;
 			const original = mediaIndex.applyTableState;
 			const refuse = spyOn(mediaIndex, 'applyTableState').mockImplementation(
 				async (database, table, sectionTipo, published, unpublished) => {
@@ -502,18 +512,32 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 					return original(database, table, sectionTipo, published, unpublished);
 				},
 			);
-			// The fault AFTER the removal: the unit's checkpoint (its tail) throws.
-			const checkpoint = spyOn(queue, 'checkpointJob').mockImplementation(async () => {
-				throw new Error('injected: the unit dies after the removal');
+			// The fault AFTER the removal: the unit's checkpoint (its tail) throws, or
+			// the unit's own ledger write does (only the replay's goes through).
+			const checkpoint = spyOn(queue, 'checkpointJob').mockImplementation(async (...args) => {
+				if (leg.at === 'tail') throw new Error('injected: the unit dies after the removal');
+				return originalCheckpoint(...args);
 			});
+			let ledgerWrites = 0;
+			const ledger = spyOn(bridge, 'ledgerConfirmedWithdrawals').mockImplementation(
+				async (entry) => {
+					ledgerWrites++;
+					if (leg.at === 'ledger' && ledgerWrites === 1)
+						throw new Error('injected: the unit cannot write its removal ledger');
+					return originalLedger(entry);
+				},
+			);
 			let run: DiffusionJobRow;
 			try {
 				run = await runSql();
 			} finally {
 				refuse.mockRestore();
 				checkpoint.mockRestore();
+				ledger.mockRestore();
 			}
 			expect(run.state).toBe('failed');
+			// tail: the unit itself committed the rows (no replay); ledger: the replay wrote them.
+			expect(ledgerWrites).toBe(leg.at === 'tail' ? 1 : 2);
 			// The removal stood (the DELETE committed on the target) …
 			expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
 			// … and so does the row that records it.
