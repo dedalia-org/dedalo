@@ -8,7 +8,10 @@
  * every record it touched has every stored parent link checked as ADDED
  * (relations/parent.ts assertParentLinkKeysAcyclic, `birth` mode), under its row
  * lock, in chunks. Any cycle a new edge closes passes through a touched record
- * (the edge comes from it or points at it), so the check is total. A cycle
+ * (the edge comes from it or points at it), so the check is total — for
+ * move_locator, whose rebase also rewrites holders it does not check, only
+ * because its offset is the destination's counter floor (locators.ts header,
+ * "why the moved records are enough"; gate C6b). A cycle
  * throws tree.cycle and the definition file rolls back.
  * Gates: tree_cycle_race_native C6 `update.move_tld`, `update.move_tld(section)`,
  * `update.move_locator`.

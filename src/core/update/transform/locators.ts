@@ -25,6 +25,19 @@
  * record has its stored parent links checked as added (link_cycle_check.ts) —
  * tree.cycle rolls the file back. Gate: tree_cycle_race_native C6
  * `update.move_locator`.
+ *
+ * WHY THE MOVED RECORDS ARE ENOUGH (C8 review, second half of 43eab97cfe): the
+ * rebase also rewrites HOLDERS — every locator naming the old section — and those
+ * are not checked. A rewritten holder link old/k → new/(k + base) is alive only if
+ * new/(k + base) is live; the base is the destination's counter FLOOR
+ * (destinationBase: above every live and Time Machine id of the destination), so the
+ * only live addresses ≥ base are the moved records, and k + base names one only when
+ * old/k moved — the SAME edge, renamed, never a new one. A dangling holder link stays
+ * dangling. Every edge that is new therefore points at a moved record (checked), and
+ * a cycle through a moved record uses one of its own parent links. That makes the
+ * check total ONLY with the floored base: tree_cycle_race_native C6b plants a
+ * destination record past a stale counter that the raw counter would rebase a
+ * dangling holder link onto (red on the raw base).
  */
 
 import { encodeForJsonb } from '../../db/json_codec.ts';
@@ -301,7 +314,9 @@ export async function executeChangesInLocators(
 
 		// 2. rebase referencing locators in every jsonb column of every table
 		//    (app-layer walk — the id offset is per-reference), then (2b) ONT-5:
-		//    no edge the move brought alive closes a loop.
+		//    no edge the move brought alive closes a loop. Every such edge points at
+		//    a MOVED record — a rebased holder link cannot land on another live one
+		//    while `base` is the floor (header, "why the moved records are enough").
 		await rebaseEverywhere({ oldTipo, newTipo, base }, recorder);
 		for (const table of touched) await assertSectionLinksAcyclic(table, newTipo, movedIds);
 		// 3. set_move_identification_value hooks (append a "Moved from X" locator

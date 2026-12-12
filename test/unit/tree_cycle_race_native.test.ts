@@ -1505,6 +1505,62 @@ describe('ONT-5: every door that writes a parent key refuses a cycle (census)', 
 	}
 });
 
+/**
+ * C6b — WHY move_locator's check over the MOVED records is total (C8 review of
+ * 43eab97cfe, second half). The rebase rewrites every locator naming the old
+ * section, holders included, and only the moved records are checked after it.
+ * A DANGLING Z→old/15 is rebased to new/(15 + base): if that address were live,
+ * the edge would come alive in a holder nobody checks. It never is, because the
+ * base is the destination's counter FLOOR (55cf3c3ff5) — above every live and
+ * Time Machine id of the destination — so the only live addresses ≥ base are the
+ * moved records themselves, and an old locator lands on one only if it named a
+ * record that moved (the same edge, renamed). Planted here: a destination record
+ * L seeded PAST its counter (the stale-counter class) whose parent is Z, so the
+ * raw counter as base would rebase Z's dangling link exactly onto L: Z→L→Z.
+ */
+describe('ONT-5: a rebased dangling holder link never lands on a live record (C6b)', () => {
+	test('update.move_locator: the floor-based offset leaves Z’s rebased link dead — no edge comes alive unchecked', async () => {
+		const [z, other] = await newNodes(PLAIN, 2);
+		const counter = (await nextSectionId(PLAIN)) - 1;
+		const stale = counter + 15;
+		await assertTestDatabase('tree_cycle_race C6b');
+		await sql.unsafe(
+			`INSERT INTO "${PLAIN.table}" (section_tipo, section_id, relation) VALUES ($1, $2, $3::text::jsonb)`,
+			[PLAIN.section, stale, JSON.stringify({ [PLAIN.parent]: [parentLink(PLAIN, z, 1)] })],
+		);
+		await seedRawParents(PLAIN, z, [
+			{
+				section_tipo: MOVED_SECTION,
+				section_id: 15,
+				from_component_tipo: PLAIN.parent,
+				type: PARENT_LINK_TYPE,
+			},
+		]);
+		await plantForeignNode(MOVED_SECTION, 1, other);
+		try {
+			await transformFile([z, stale], () =>
+				executeChangesInLocators(
+					[{ old: MOVED_SECTION, new: PLAIN.section, type: 'section', perform: [] }],
+					new TransformRecorder(false),
+				),
+			);
+			const rebased = await parentIds(PLAIN, z);
+			expect(rebased.length).toBe(1);
+			// rebased (the move ran) onto an address above the stale record, which is dead
+			expect(rebased[0]).toBeGreaterThan(stale);
+			expect(await rowExists(PLAIN, rebased[0] as number)).toBe(false);
+			expect(await anyLoop(PLAIN, [z, stale])).toBe(false);
+		} finally {
+			await assertTestDatabase('tree_cycle_race C6b sweep');
+			await sql.unsafe(`DELETE FROM "${PLAIN.table}" WHERE section_tipo = $1 AND section_id > $2`, [
+				PLAIN.section,
+				counter,
+			]);
+			await sweepForeign(MOVED_SECTION, stale);
+		}
+	});
+});
+
 // ---------------------------------------------------------------------------
 // C8 — the chokepoint's transaction-less fast path
 // ---------------------------------------------------------------------------
