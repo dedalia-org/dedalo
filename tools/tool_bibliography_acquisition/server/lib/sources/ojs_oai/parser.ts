@@ -1,4 +1,9 @@
-import * as cheerio from 'cheerio';
+import {
+	type HtmlQuery,
+	type HtmlSelection,
+	loadHtml,
+	loadXml,
+} from '../../../../../../src/core/harvest/html_selection.ts';
 import type { ExtractedPublication } from '../../domain/publication.ts';
 import type { ExtractedSeries } from '../../domain/series.ts';
 import { cleanText, isIssn, parseDcSourceCitation } from '../../extraction/parser-utils.ts';
@@ -17,10 +22,7 @@ interface OaiRecord {
 }
 
 /** Prefers an English-tagged `xml:lang` value when several language variants are given. */
-function pickPreferredText(
-	$: cheerio.CheerioAPI,
-	els: ReturnType<cheerio.CheerioAPI>,
-): string | null {
+function pickPreferredText($: HtmlQuery, els: HtmlSelection): string | null {
 	let fallback: string | null = null;
 	let preferred: string | null = null;
 	els.each((_, el) => {
@@ -33,7 +35,7 @@ function pickPreferredText(
 	return preferred ?? fallback;
 }
 
-function collectText($: cheerio.CheerioAPI, els: ReturnType<cheerio.CheerioAPI>): string[] {
+function collectText($: HtmlQuery, els: HtmlSelection): string[] {
 	const values: string[] = [];
 	els.each((_, el) => {
 		const text = cleanText($(el).text());
@@ -45,8 +47,8 @@ function collectText($: cheerio.CheerioAPI, els: ReturnType<cheerio.CheerioAPI>)
 /** Every element's text, paired with its own `xml:lang` (or plain `lang`) attribute - the per-
  * variant counterpart of pickPreferredText, which only keeps the one it prefers. */
 function collectTextWithLang(
-	$: cheerio.CheerioAPI,
-	els: ReturnType<cheerio.CheerioAPI>,
+	$: HtmlQuery,
+	els: HtmlSelection,
 ): { lang: string | null; text: string }[] {
 	const values: { lang: string | null; text: string }[] = [];
 	els.each((_, el) => {
@@ -59,7 +61,7 @@ function collectTextWithLang(
 }
 
 function parseOaiRecords(xml: string): OaiRecord[] {
-	const $ = cheerio.load(xml, { xmlMode: true });
+	const $ = loadXml(xml);
 	const records: OaiRecord[] = [];
 
 	$('record').each((_, recordEl) => {
@@ -143,7 +145,7 @@ function absoluteUrl(href: string | undefined, baseUrl: string): string | null {
  * issue, an issue page, a search result, ...) - confirmed live: an OJS homepage links each article
  * twice (its own view page and its PDF galley), so this is de-duplicated by id, in first-seen order. */
 export function extractArticleIds(html: string): string[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const seen = new Set<string>();
 	const ids: string[] = [];
 	$('a[href*="/article/view/"]').each((_, el) => {
@@ -160,13 +162,13 @@ export function extractArticleIds(html: string): string[] {
 /** The landing page's PDF galley link (`<a class="obj_galley_link pdf">`) - one level short of the
  * real downloadable file, see extractDownloadUrl. */
 export function extractGalleyViewUrl(html: string, baseUrl: string): string | null {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	return absoluteUrl($('a.obj_galley_link.pdf').first().attr('href'), baseUrl);
 }
 
 /** The galley view page's real file link: `/article/download/{articleId}/{galleyId}/{fileId}`. */
 export function extractDownloadUrl(html: string, baseUrl: string): string | null {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	return absoluteUrl($('a[href*="/article/download/"]').first().attr('href'), baseUrl);
 }
 

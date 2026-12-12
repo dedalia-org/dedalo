@@ -1,5 +1,4 @@
-import * as cheerio from 'cheerio';
-import type { AnyNode } from 'domhandler';
+import { type HtmlSelection, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
@@ -25,14 +24,14 @@ function absoluteUrl(href: string | undefined | null, base: string): string | nu
 }
 
 /**
- * cheerio's plain `.text()` concatenates text nodes with nothing between them, so markup like
+ * A plain `.text()` (html_selection.ts, as cheerio's before it) concatenates text nodes with nothing between them, so markup like
  * `Lot 3001<br><a>Bid on this lot...</a>` (confirmed live, no whitespace around the `<br>`)
  * collapses into "Lot 3001Bid on this lot...", corrupting both lot-number and description
  * extraction. Converting `<br>` to a real newline first avoids that.
  */
-function textWithLineBreaks(el: cheerio.Cheerio<AnyNode>): string {
+function textWithLineBreaks(el: HtmlSelection): string {
 	const withBreaks = (el.html() ?? '').replace(/<br\s*\/?>/gi, '\n');
-	return cheerio.load(withBreaks).root().text();
+	return loadHtml(withBreaks).root().text();
 }
 
 /** "Page 1 of 21" - a direct text scan rather than a selector, confirmed stable across both an
@@ -88,7 +87,7 @@ function extractPriceInfo(rawContainerText: string): PriceInfo {
  * scraper targeted (site markup drifted - every lot was silently dropped as a result). Tries
  * data-lotid first, falls back to the old href pattern for pages that might still use it.
  */
-function extractLid(watchEl: cheerio.Cheerio<AnyNode>): string | null {
+function extractLid(watchEl: HtmlSelection): string | null {
 	const dataLotId = watchEl.attr('data-lotid');
 	if (dataLotId && /^\d+$/.test(dataLotId)) return dataLotId;
 	const href = watchEl.attr('href');
@@ -102,7 +101,7 @@ function extractLid(watchEl: cheerio.Cheerio<AnyNode>): string | null {
  * closed one (confirmed live against both), cross-checked against parsed dates.
  */
 export function parseNumisbidsAuction(html: string, sourceUrl: string): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const textBlock = $('.salestatus .text').first();
 
 	const auctionHouse = cleanText(textBlock.find('.name').first().text());
@@ -198,10 +197,7 @@ function deriveStatus(hasCountdown: boolean, endDate: string | null): AuctionSta
 }
 
 /** Parses one `.browse` card from a numisbids.com sale listing page. */
-function parseNumisbidsLotCard(
-	card: cheerio.Cheerio<AnyNode>,
-	sourceUrl: string,
-): ExtractedLot | null {
+function parseNumisbidsLotCard(card: HtmlSelection, sourceUrl: string): ExtractedLot | null {
 	const lotLink = card.find('.browsetext-top .left .lot a').first();
 	const lotNumberMatch = cleanText(lotLink.text())?.match(/Lot\s+(\d+)/i);
 	const lotNumber = lotNumberMatch?.[1] ?? null;
@@ -257,7 +253,7 @@ function parseNumisbidsLotCard(
 
 /** Extracts lot cards from a numisbids.com sale listing page (`.browse` blocks). */
 export function parseNumisbidsLots(html: string, sourceUrl: string): ExtractedLot[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 
 	$('.browse').each((_, el) => {
@@ -273,7 +269,7 @@ export function parseNumisbidsLots(html: string, sourceUrl: string): ExtractedLo
  * multi-image gallery (the listing's own description is truncated with "..." and has one thumbnail).
  */
 export function parseNumisbidsLotDetail(html: string, sourceUrl: string): ExtractedLot | null {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const viewlot = $('.viewlot').first();
 	if (viewlot.length === 0) return null;
 

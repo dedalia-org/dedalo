@@ -1,5 +1,4 @@
-import * as cheerio from 'cheerio';
-import type { AnyNode } from 'domhandler';
+import { type HtmlSelection, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
@@ -87,7 +86,7 @@ function extractAureoPriceInfo(priceText: string): AureoPriceInfo {
 }
 
 /** Parses one `.card.lot-item` card from an aureo.com auction listing (a loaditems.php response). */
-function parseAureoLotCard(card: cheerio.Cheerio<AnyNode>, pageUrl: string): ExtractedLot | null {
+function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot | null {
 	const topCols = card.find('.row.my-0.small .col-4');
 	const lotNumberMatch = cleanText(topCols.eq(0).text())?.match(/Lot\s+(\d+)/i);
 	const lotNumber = lotNumberMatch?.[1] ?? null;
@@ -154,7 +153,7 @@ function parseAureoLotCard(card: cheerio.Cheerio<AnyNode>, pageUrl: string): Ext
 
 /** Extracts lot cards from an aureo.com auction listing page (a loaditems.php response). */
 export function parseAureoLots(html: string, sourceUrl: string): ExtractedLot[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 	$('.card.lot-item').each((_, el) => {
 		const lot = parseAureoLotCard($(el), sourceUrl);
@@ -169,7 +168,7 @@ export function parseAureoLots(html: string, sourceUrl: string): ExtractedLot[] 
  * so this reads the auction number from the breadcrumb and the closing date from the first card.
  */
 export function parseAureoAuction(html: string, sourceUrl: string): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const auctionId = parseAureoAuctionId(sourceUrl) ?? '';
 	const breadcrumbMatch = html.match(/AUCTION\s+(\d+)/i);
 	const auctionNumber = breadcrumbMatch?.[1] ?? String(Number.parseInt(auctionId, 10) || auctionId);

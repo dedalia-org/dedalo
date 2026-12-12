@@ -117,7 +117,7 @@
  * cover (an export renderer, a non-browser consumer, a future CSP relaxation).
  *
  * Gate: test/unit/html_sanitize.test.ts — judged by an independent spec parser
- * (test/helpers/html_oracle.ts, cheerio over parse5), byte-identity on benign
+ * (test/helpers/html_oracle.ts, parse5), byte-identity on benign
  * content, idempotence.
  */
 

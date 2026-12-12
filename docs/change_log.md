@@ -575,6 +575,10 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The acquisition tools read auction and journal pages without cheerio, so a dependency audit no longer reports its css-what advisories.**
+
+    The numismatic and bibliographic acquisition tools used the `cheerio` library to read the pages they harvest. Its selector engine required an old `css-what` release with three published advisories and no fixed version that `cheerio` accepts, so a dependency audit of an installation kept reporting them. The tools now read pages with the same parser a browser uses (`parse5`) and current releases of the selector libraries, and `cheerio` is no longer installed. The tools' selectors are fixed in code, never taken from a page or a user, so the advisories were not reachable through them. What the tools extract is unchanged. The only difference is in badly broken markup: a raw `<` or `>` inside an attribute of a stored lot description is now written escaped, as the HTML standard requires.
+
 - **A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.** *(action needed)*
 
     Before, the server read a true/false setting in several places that disagreed: `TRUE`, `1` or `yes` switched a feature on in one place and left it off in another, and an empty value on a setting whose default is on meant "on" in one place and "off" in the next. Now each true/false setting in `private/.env` (or the environment) is checked once when the server starts. Anything other than exactly `true` or `false`, in lower case, stops the start with a message that names the setting. An empty value is still accepted where the default is off. **Action:** if the server refuses to start after the update, write the setting it names as `true` or `false`, or delete the line to use the default. See [Configuration › administration](./administration/configuration/administration.md).
