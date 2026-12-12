@@ -23,8 +23,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Glob } from 'bun';
-import { excludedDocsPatterns, isExcluded } from './docs_paths.ts';
+import { publishedPageFiles } from './docs_paths.ts';
 import {
 	loadVendoredOntology,
 	owningSection,
@@ -57,16 +56,6 @@ const FIELD =
 	/(?<![A-Za-z0-9_])(["']?)(tipo|component_tipo|section_tipo|model)\1\s*:\s*["']([A-Za-z0-9_]+)["']/g;
 /** `<tld>0` — a TLD's own ontology-record section (dd0, numisdata0), not a node. */
 const ONTOLOGY_RECORD_SECTION = /^[a-z]+0$/;
-
-/** The pages the manual PUBLISHES (mkdocs.yml exclude_docs left out — the docs_paths rule). */
-function publishedPages(repoRoot: string): string[] {
-	const patterns = excludedDocsPatterns(readFileSync(join(repoRoot, 'mkdocs.yml'), 'utf8'));
-	const out: string[] = [];
-	for (const file of new Glob('**/*.md').scanSync({ cwd: join(repoRoot, 'docs') })) {
-		if (!isExcluded(file, patterns)) out.push(`docs/${file}`);
-	}
-	return out.sort();
-}
 
 /** The innermost `{…}` objects inside fenced blocks, with the line each starts on. */
 export function fencedObjects(markdown: string): { line: number; text: string }[] {
@@ -184,7 +173,7 @@ export function docTipoCensus(repoRoot: string): {
 	const modelNames = new Set<string>();
 	for (const node of nodes.values()) if (node.model !== null) modelNames.add(node.model);
 	const findings: DocTipoFinding[] = [];
-	const pages = publishedPages(repoRoot);
+	const pages = publishedPageFiles(repoRoot);
 	let objects = 0;
 	for (const file of pages) {
 		for (const object of fencedObjects(readFileSync(join(repoRoot, file), 'utf8'))) {

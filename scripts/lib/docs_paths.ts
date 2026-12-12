@@ -43,17 +43,27 @@ export function isExcluded(path: string, patterns: string[]): boolean {
 }
 
 /**
+ * The page FILES the site publishes, relative to the repo (`docs/a/b.md`),
+ * excluded pages left out — the one walk of docs/ every consumer shares.
+ */
+export function publishedPageFiles(repoRoot: string): string[] {
+	const patterns = excludedDocsPatterns(readFileSync(join(repoRoot, 'mkdocs.yml'), 'utf8'));
+	const out: string[] = [];
+	for (const file of new Glob('**/*.md').scanSync({ cwd: join(repoRoot, 'docs') })) {
+		if (!isExcluded(file, patterns)) out.push(`docs/${file}`);
+	}
+	return out.sort();
+}
+
+/**
  * Page paths as the site serves them, excluded pages left out:
  * `index.md` -> ``, `core/index.md` -> `core/`, `a/b.md` -> `a/b`.
  */
 export function publishedPagePaths(repoRoot: string): string[] {
-	const docsDir = join(repoRoot, 'docs');
-	const patterns = excludedDocsPatterns(readFileSync(join(repoRoot, 'mkdocs.yml'), 'utf8'));
-	const out: string[] = [];
-	for (const file of new Glob('**/*.md').scanSync({ cwd: docsDir })) {
-		if (isExcluded(file, patterns)) continue;
-		const noExt = file.replace(/\.md$/, '');
-		out.push(noExt === 'index' ? '' : noExt.replace(/(^|\/)index$/, '$1'));
-	}
-	return out.sort();
+	return publishedPageFiles(repoRoot)
+		.map((file) => {
+			const noExt = file.slice('docs/'.length).replace(/\.md$/, '');
+			return noExt === 'index' ? '' : noExt.replace(/(^|\/)index$/, '$1');
+		})
+		.sort();
 }

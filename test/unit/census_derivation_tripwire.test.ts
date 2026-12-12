@@ -636,6 +636,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope:
 			'the vendored ontology PACKAGES — every `<tld>.copy.gz` under install/import/ontology/<major.minor>/ (the release the seed compiles from and the ontology-server role serves), read by external_law_registry_tripwire (every shipped set_dato_external node maps to one law) and calculation_fn_registry_tripwire (every shipped calculation formula is registered)',
 	},
+	'scripts/lib/vendored_ontology.ts': {
+		roots: [],
+		scope:
+			"the vendored ontology release the INSTALLER ships — every `<tld>.copy.gz` of the ONE release directory the engine constant `ONTOLOGY_RELEASE_DIR` names (the seed's own selector, re-rooted on the caller's checkout; a computed root, so no literal group), folded into nodes for doc_example_tipo_tripwire. A second reader of the packages beside test/helpers/vendored_ontology_corpus.ts (which walks every release under install/import/ontology): their unification is an open item, recorded here so the gap lives where the roots do",
+	},
 	'test/helpers/migrations_corpus.ts': {
 		roots: [['install/db/migrations']],
 		scope:
