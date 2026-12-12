@@ -234,9 +234,11 @@ async function tierRowIds(
 	database: string,
 	table: string,
 	globalOf: string | undefined,
-	poolOf: TargetPoolOf,
+	poolOf: TargetPoolOf | undefined,
 ): Promise<number[] | null> {
-	const pool = poolOf(database);
+	// The literal getTargetPool call stays HERE (target_lock_census exempts this
+	// read-only holder by name); a gate's fake only replaces it.
+	const pool = poolOf === undefined ? getTargetPool(database) : poolOf(database);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(
@@ -390,7 +392,7 @@ export async function scanPublicTier(
 	scope?: readonly string[],
 	options: { poolOf?: TargetPoolOf } = {},
 ): Promise<PublicTierScan> {
-	const poolOf = options.poolOf ?? getTargetPool;
+	const poolOf = options.poolOf;
 	const inScope = scope === undefined || scope.length === 0 ? null : new Set(scope);
 	const scan: PublicTierScan = {
 		ghosts: [],
@@ -610,7 +612,7 @@ async function scanSqlTable(
 		/** false: publish never writes this table for the section — ghosts only (globalWrittenProbe). */
 		reportMissing: boolean;
 		probedDatabases: Map<string, boolean>;
-		poolOf: TargetPoolOf;
+		poolOf: TargetPoolOf | undefined;
 		verdictOf: (sectionTipo: string, ids: number[]) => Promise<Map<number, MatrixVerdict>>;
 		publishableOf: () => Promise<number[]>;
 	},
