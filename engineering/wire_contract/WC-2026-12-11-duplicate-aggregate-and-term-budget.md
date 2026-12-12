@@ -84,3 +84,20 @@ budget + param cap), `test/unit/request_budget_native.test.ts` leg 6 (the charge
   `builder_shallow_snapshot`: the `aggAclClause` invariant (DB-free).
   `search_bounds_linear_native`: the three `q` shapes, a stray `q`, the `referenced_by` source,
   the real prefix families round-tripping, and a prefix refusal.
+
+## Addendum 2026-12-13 — every operator key counted; the relation_targets source budgeted (review of 2a586a4304)
+
+- Point 5 restated again. "Counts the FIRST operator key" counted a tree that is not the one
+  rendered: the counter read the client's key order, but sanitize returns the SCHEMA-parsed tree,
+  whose node union keeps `$and` over `$or` whatever the wire order, and whose passthrough leaf keeps
+  a nested `$nand`/`$nor`/`$not` in client order. `{$or:[1 leaf], $and:[5 leaves × 256 words]}`
+  counted 256 and rendered 1 280. Now a node naming several operator keys counts the operands of
+  EVERY one: an upper bound, whichever key a later stage renders. A legitimate client sends one
+  operator per node, so no shipped request counts differently. A stray `q` beside an operator still
+  counts nothing.
+- The relation_targets door (`sanitizeClientReferencedBySource`) applies the same budget to its
+  source filter (it had none): past 1 024 terms, `search.invalid_sqo`.
+- Gates (added, `search_bounds_linear_native`): two keys in both wire orders (each operand over the
+  cap refused, 2 + 2 admitted), nested passthrough operator pairs, the relation_targets source, and an
+  OUTCOME leg — the assembler renders the reopening shape as 1 280 terms, and the door refuses it
+  typed. Mutants red: first key only (4 legs), relation_targets budget dropped (1 leg).

@@ -498,6 +498,10 @@ function referencedBySourceFilter(leaf: { referenced_by: unknown }): unknown {
 export function sanitizeClientReferencedBySource(untrusted: unknown): ReferencedBySource {
 	const stripped = stripServerOnlyKeysRecursive(untrusted, 0, { nodes: 0 });
 	const source = parseReferencedBySource(stripped);
+	// the same per-search term budget as a client SQO (RCY-037): this door's
+	// source filter is a search of its own. Counted on the stripped tree (the
+	// parse may drop an operator key a passthrough leaf keeps — see searchTermsOf).
+	assertSearchTermBudget((stripped as { filter?: unknown }).filter);
 	assertReferencedByTree(source.filter, 1);
 	assertReferencesTree(source.filter);
 	return source;
@@ -545,20 +549,26 @@ export const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * The terms a filter (sub)tree renders, classed as conformFilter classes it: a
- * node naming a boolean operator recurses into the FIRST one's operands only
- * (Object.keys order — a second operator key, or a stray `q`, renders nothing);
- * any other object is a leaf — its terms, plus a
- * `referenced_by` leaf's own source filter.
+ * The terms a filter (sub)tree can render — an UPPER BOUND, independent of
+ * which operator key a later stage keeps. A node naming boolean operators
+ * counts the operands of EVERY one of them: which one renders is decided
+ * downstream (the schema union keeps `$and` over `$or` whatever the wire order,
+ * a passthrough leaf keeps a nested `$nand`/`$nor`/`$not` in client key order,
+ * conformFilter renders the first key of whatever it receives), so counting
+ * one key in client order counted a tree that is not the one rendered
+ * (RCY-037 reopened: `{$or:[1 leaf], $and:[5 × 256 words]}` counted 256,
+ * rendered 1 280). A stray `q` beside an operator renders nothing and counts
+ * nothing; any other object is a leaf — its terms, plus a `referenced_by`
+ * leaf's own source filter.
  */
 function searchTermsOf(node: unknown): number {
 	if (Array.isArray(node))
 		return node.reduce((sum: number, child) => sum + searchTermsOf(child), 0);
 	if (node === null || typeof node !== 'object') return 0;
 	const record = node as Record<string, unknown>;
-	// conformFilter renders the FIRST operator key (Object.keys order), only it
-	const operator = Object.keys(record).find((key) => FILTER_BOOLEAN_OPERATORS.includes(key));
-	if (operator !== undefined) return searchTermsOf(record[operator]);
+	const operators = Object.keys(record).filter((key) => FILTER_BOOLEAN_OPERATORS.includes(key));
+	if (operators.length > 0)
+		return operators.reduce((sum, operator) => sum + searchTermsOf(record[operator]), 0);
 	const source = (record.referenced_by as { filter?: unknown } | undefined)?.filter;
 	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }

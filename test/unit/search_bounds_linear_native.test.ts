@@ -16,7 +16,11 @@ import { describe, expect, test } from 'bun:test';
 import { MATCH_TRIM_PATTERN, trimMatchText } from '../../src/core/concepts/match_text.ts';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
 import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
-import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
+import {
+	sanitizeClientReferencedBySource,
+	sanitizeClientSqo,
+	sqoSchema,
+} from '../../src/core/concepts/sqo.ts';
 import {
 	buildNumberFragment,
 	classifyNumber,
@@ -29,7 +33,9 @@ import {
 	ParamsCollector,
 	substituteUsed,
 } from '../../src/core/search/params.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
 
 /** The retired tokenizer, verbatim — the differential's oracle (short inputs only). */
 function retiredSplit(q: string): string[] {
@@ -282,22 +288,81 @@ describe('search term budget per SQO (RCY-037)', () => {
 		);
 	});
 
-	test('a node with TWO operator keys counts the FIRST only — what conformFilter renders', () => {
-		const leaves = (count: number) =>
-			Array.from({ length: count }, () => leafOf(words(MAX_SEARCH_TERMS)));
-		const sqo = (first: string, second: string) => ({
-			section_tipo: ['test3'],
-			filter: { [first]: leaves(1), [second]: leaves(5) },
-		});
-		// the parsed node lists $and first whatever the wire order (schema key order) —
-		// conformFilter renders $and (1 × 256): admitted; the unrendered $or is not counted
-		expect(() => sanitizeClientSqo(sqo('$and', '$or') as never)).not.toThrow();
-		expect(() => sanitizeClientSqo(sqo('$or', '$and') as never)).not.toThrow();
-		// control: the big operand alone is refused (the count is live)
-		expect(() =>
-			sanitizeClientSqo({ section_tipo: ['test3'], filter: { $or: leaves(5) } } as never),
-		).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+	// RCY-037 reopened (2a586a4304 review): the counter took the FIRST operator
+	// key in CLIENT order, while the schema union keeps `$and` whatever the wire
+	// order — `{$or:[1 leaf], $and:[5 leaves]}` was counted 256, rendered 1 280.
+	// Every operator key is now counted: an upper bound whichever one renders.
+	const bigLeaves = (count: number) =>
+		Array.from({ length: count }, () => leafOf(words(MAX_SEARCH_TERMS)));
+	const twoKeys = (first: string, firstLeaves: number, second: string, secondLeaves: number) => ({
+		section_tipo: ['test3'],
+		filter: { [first]: bigLeaves(firstLeaves), [second]: bigLeaves(secondLeaves) },
 	});
+
+	test('a node with TWO operator keys counts EVERY operand, in either wire order', () => {
+		for (const [first, second] of [
+			['$or', '$and'],
+			['$and', '$or'],
+		] as const) {
+			// the 5-leaf operand over the cap, whichever key the client lists first
+			expect(() => sanitizeClientSqo(twoKeys(first, 1, second, 5) as never)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+			expect(() => sanitizeClientSqo(twoKeys(first, 5, second, 1) as never)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+			// control: both operands together within the budget (2 + 2 = 4 × 256) — admitted
+			expect(() => sanitizeClientSqo(twoKeys(first, 2, second, 2) as never)).not.toThrow();
+		}
+	});
+
+	test('a NESTED node keeps a passthrough operator (the leaf schema) — every key counted there too', () => {
+		const nested = (keys: Record<string, number>) => ({
+			section_tipo: ['test3'],
+			filter: {
+				$and: [Object.fromEntries(Object.entries(keys).map(([key, n]) => [key, bigLeaves(n)]))],
+			},
+		});
+		expect(() => sanitizeClientSqo(nested({ $nand: 1, $nor: 5 }) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		expect(() => sanitizeClientSqo(nested({ $or: 1, $not: 5 }) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		expect(() => sanitizeClientSqo(nested({ $nand: 2, $nor: 2 }) as never)).not.toThrow();
+	});
+
+	test("the relation_targets door's source filter is budgeted too (sanitizeClientReferencedBySource)", () => {
+		const source = (filter: Record<string, unknown>) => ({ section_tipo: ['test3'], filter });
+		expect(() => sanitizeClientReferencedBySource(source({ $or: bigLeaves(5) }))).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		expect(() =>
+			sanitizeClientReferencedBySource(source({ $or: bigLeaves(1), $and: bigLeaves(5) })),
+		).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
+		// control: at the budget the source is admitted (the refusal is the count's)
+		expect(() => sanitizeClientReferencedBySource(source({ $or: bigLeaves(4) }))).not.toThrow();
+	});
+
+	// OUTCOME: the tree the engine RENDERS for the reopening shape holds more terms
+	// than the budget — measured on the real assembler, not on the counter —
+	// and the client door refuses exactly that shape, typed.
+	test.if(DB_READY)(
+		'outcome: `{$or:[1], $and:[5 × 256]}` renders 1 280 terms; the door refuses it typed',
+		async () => {
+			const reopening = twoKeys('$or', 1, '$and', 5);
+			// what sanitize hands on (its last step) and the assembler renders
+			const rendered = await buildSearchSql(sqoSchema.parse(structuredClone(reopening)));
+			// one regex match per rendered term (a ≥3-char word ALSO binds a
+			// search-store prefilter, so binds are not terms — the match is)
+			const renderedTerms = rendered.sql.split('f_regex_literal(').length - 1;
+			expect(renderedTerms).toBe(5 * MAX_SEARCH_TERMS);
+			expect(renderedTerms).toBeGreaterThan(SCALAR_BOUNDS.searchTermsPerSqo);
+			expect(() => sanitizeClientSqo(structuredClone(reopening) as never)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+		},
+	);
 
 	test("a referenced_by leaf's source filter is counted", () => {
 		const sqo = (leaves: number) => ({
