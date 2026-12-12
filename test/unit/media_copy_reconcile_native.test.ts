@@ -468,6 +468,14 @@ describe('media_copy run', () => {
 			{ length: MEDIA_COPY_DELETE_SHARE_MIN_FILES * 2 },
 			(_, i) => `${QUALITY}/1/zzmc2_zzmc1_${960000 + i}.jpg`,
 		);
+		// The records are still PUBLISHED (the marker store is not on the dropped volume).
+		for (const rel of missing) {
+			const key = /zzmc2_(zzmc1_\d+)\.jpg$/.exec(rel)?.[1] as string;
+			const marker = join(mediaRoot(), '.publication', 'pub', key);
+			mkdirSync(dirname(marker), { recursive: true });
+			writeFileSync(marker, '');
+			keptPlanted.push([rel, key]);
+		}
 		const kept = plantKept(MEDIA_COPY_DELETE_SHARE_MIN_FILES);
 		const copy = await agent('zzmc_share', 'copy', {
 			entries: {

@@ -64,10 +64,14 @@
  * an empty one is an unmounted volume). withdrawStrayMarkers applies the same floor to its
  * markers. Absence is read only from ENOENT/ENOTDIR; any other errno throws (RCY-250).
  * A PARTLY vanished tree passes those structural floors (one sub-folder of a quality on a
- * dropped volume), so the SHARE floor (refuseMassDeletion) judges the outcome: a plan
- * deleting more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the files the host holds (and
- * at least MEDIA_COPY_DELETE_SHARE_MIN_FILES of them) is refused the same way. A
- * deliberate mass removal is the operator's to let through (raise the key). Marker
+ * dropped volume), so the SHARE floor (refuseMassDeletion) judges the outcome by the one
+ * signature a vanished file leaves: a deletion whose record is STILL PUBLISHED here (its
+ * pub/ marker stands, its file is gone). A plan deleting more such files than
+ * DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the files the host holds (and at least
+ * MEDIA_COPY_DELETE_SHARE_MIN_FILES of them) is refused the same way. An unpublish (no
+ * pub/ marker), a narrowed quality list (no public key) and drift never count, so a
+ * deliberate mass unpublish passes; a mass removal of published records' files (a
+ * re-encode under new names) is the operator's to let through (raise the key). Marker
  * withdrawals are never held by it: consent withdrawal goes out outside the plan
  * (withdrawNowWith, withdrawStrayMarkers) — the floor holds file DELETIONS, which cost a
  * full re-transfer, never an unpublish.
@@ -807,24 +811,46 @@ export const MEDIA_COPY_DELETE_SHARE_MIN_FILES = 100;
 
 /**
  * THE SHARE FLOOR, after the diff (header): the plan's deletions of files the host holds
- * (irregular paths are drift hygiene, not counted) over the files it holds. More than
- * `maxShare` of them — and at least MEDIA_COPY_DELETE_SHARE_MIN_FILES — refuses the plan
- * (media.not_configured, nothing sent), naming the key that lets a deliberate removal through.
+ * whose record is still published here (`stillPublished` — a vanished file; irregular
+ * paths, unpublished records and keys outside the public qualities never count) over the
+ * files it holds. More than `maxShare` of them — and at least
+ * MEDIA_COPY_DELETE_SHARE_MIN_FILES — refuses the plan (media.not_configured, nothing
+ * sent), naming the key that lets a deliberate removal through.
  */
-export function refuseMassDeletion(
+export async function refuseMassDeletion(
 	host: string,
 	agent: AgentManifestView,
 	plan: Pick<CopyPlan, 'del'>,
 	maxShare: number,
-): void {
+	stillPublished: (relpath: string) => Promise<boolean>,
+): Promise<void> {
 	const held = agent.entries.size;
 	if (held === 0) return;
-	const deleting = plan.del.filter((p) => agent.entries.has(p)).length;
-	if (deleting < MEDIA_COPY_DELETE_SHARE_MIN_FILES || deleting <= maxShare * held) return;
+	let vanishing = 0;
+	for (const relpath of plan.del) {
+		if (agent.entries.has(relpath) && (await stillPublished(relpath))) vanishing++;
+	}
+	if (vanishing < MEDIA_COPY_DELETE_SHARE_MIN_FILES || vanishing <= maxShare * held) return;
 	throw vanishedTree(
 		host,
-		`the plan would delete ${deleting} of the ${held} files the host holds, past DEDALO_MEDIA_COPY_MAX_DELETE_SHARE (${maxShare}) — a part of the media tree is missing here; for a deliberate mass removal raise the key for one round`,
+		`the plan would delete ${vanishing} of the ${held} files the host holds whose records are still published here (their files are missing), past DEDALO_MEDIA_COPY_MAX_DELETE_SHARE (${maxShare}) — a part of the media tree is missing here; for a deliberate removal raise the key (read at server start: a restart applies it) and lower it again after the round`,
 	);
+}
+
+/** stillPublished for the share floor: the path's public record key has its pub/ marker here (one probe per key). */
+function publishedKeyProbe(qualities: readonly string[]): (relpath: string) => Promise<boolean> {
+	const classify = publicFileClassifier(qualities);
+	const known = new Map<string, Promise<boolean>>();
+	return (relpath) => {
+		const key = classify(relpath);
+		if (key === null) return Promise.resolve(false);
+		let answer = known.get(key);
+		if (answer === undefined) {
+			answer = hasPubMarker(key);
+			known.set(key, answer);
+		}
+		return answer;
+	};
 }
 
 /** Plan one host: validated agent manifest × desired set × sha cache. Writes only the local cache. */
@@ -844,7 +870,13 @@ export async function planCopy(
 		await linkedQualities(qualities),
 	);
 	refuseVanishedQualities(host, agent, evidence);
-	refuseMassDeletion(host, agent, plan, (deps.maxDeleteShare ?? configuredMaxDeleteShare)());
+	await refuseMassDeletion(
+		host,
+		agent,
+		plan,
+		(deps.maxDeleteShare ?? configuredMaxDeleteShare)(),
+		publishedKeyProbe(qualities),
+	);
 	await cache.maybeCompact();
 	return plan;
 }

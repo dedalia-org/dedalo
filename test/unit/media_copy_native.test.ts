@@ -583,16 +583,16 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		expect(fresh).toMatchObject({ put: [], del: [], mark: [] });
 	});
 
-	test('RCY-096 SHARE FLOOR: a PARTLY vanished tree (one sub-folder on a dropped volume) passes the structural floors but a plan deleting more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the held files is refused — through the configured key (default 0.5)', async () => {
+	test('RCY-096 SHARE FLOOR: a PARTLY vanished tree (one sub-folder on a dropped volume) passes the structural floors but a plan deleting more than DEDALO_MEDIA_COPY_MAX_DELETE_SHARE of the held files of STILL-PUBLISHED records is refused — through the configured key (default 0.5)', async () => {
 		expect(config.media.copyMaxDeleteShare).toBe(0.5); // the suite sets no value: the catalog default
 		const held: MediaManifest['entries'] = [];
 		for (let id = 1; id <= 300; id++) {
 			const rel = `image/1.5MB/${id <= 100 ? 0 : 1}/test94_test3_${id}.jpg`;
 			held.push({ path: rel, size: 7, sha256: sha('payload') });
-			if (id <= 100) {
-				plant(rel); // only sub-folder 0 is here: sub-folder 1 is on the volume that dropped
-				publish(`test3_${id}`);
-			}
+			// only sub-folder 0 is here: sub-folder 1 is on the volume that dropped, while
+			// every record is still published (the marker store is not on that volume)
+			if (id <= 100) plant(rel);
+			publish(`test3_${id}`);
 		}
 		plant('av/404/test95_test3_900.mp4', 'other'); // av/404 is mounted
 		const manifest = async () => ({
@@ -612,7 +612,22 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		expect(through.del).toHaveLength(200);
 	});
 
-	test('RCY-096 SHARE FLOOR boundaries: at the share passes, past it refuses; under MEDIA_COPY_DELETE_SHARE_MIN_FILES never refuses; irregular drift is not counted', () => {
+	test('RCY-096 SHARE FLOOR (review): a deliberate MASS UNPUBLISH is not a vanished tree — 200 of 300 held files whose records lost their pub/ marker are deleted under the default share', async () => {
+		const held: MediaManifest['entries'] = [];
+		for (let id = 1; id <= 300; id++) {
+			const rel = `image/1.5MB/0/test94_test3_${id}.jpg`;
+			held.push({ path: rel, size: 7, sha256: sha('payload') });
+			plant(rel); // an unpublished record keeps its local files
+			if (id <= 100) publish(`test3_${id}`);
+		}
+		const plan = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({ entries: held, irregular: [], markers: [] }),
+		});
+		expect(plan.del).toHaveLength(200);
+	});
+
+	test('RCY-096 SHARE FLOOR boundaries: at the share passes, past it refuses; under MEDIA_COPY_DELETE_SHARE_MIN_FILES never refuses; irregular drift and unpublished records are not counted', async () => {
 		const view = (files: number, irregular: string[] = []): AgentManifestView => ({
 			entries: new Map(
 				Array.from({ length: files }, (_, i) => [
@@ -629,22 +644,34 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 				...extra,
 			],
 		});
-		const code = (fn: () => void) => codeOf(fn);
-		expect(code(() => refuseMassDeletion('h', view(400), del(200), 0.5))).toBeUndefined();
-		expect(code(() => refuseMassDeletion('h', view(400), del(201), 0.5))).toBe(
-			'media.not_configured',
-		);
+		const published = async () => true;
+		const code = async (
+			files: AgentManifestView,
+			plan: { del: string[] },
+			share: number,
+			stillPublished: (relpath: string) => Promise<boolean> = published,
+		) => {
+			try {
+				await refuseMassDeletion('h', files, plan, share, stillPublished);
+			} catch (error) {
+				return (error as { code?: string }).code;
+			}
+			return undefined;
+		};
+		expect(await code(view(400), del(200), 0.5)).toBeUndefined();
+		expect(await code(view(400), del(201), 0.5)).toBe('media.not_configured');
 		const min = MEDIA_COPY_DELETE_SHARE_MIN_FILES;
-		expect(code(() => refuseMassDeletion('h', view(min), del(min - 1), 0))).toBeUndefined();
-		expect(code(() => refuseMassDeletion('h', view(min), del(min), 0))).toBe(
-			'media.not_configured',
-		);
+		expect(await code(view(min), del(min - 1), 0)).toBeUndefined();
+		expect(await code(view(min), del(min), 0)).toBe('media.not_configured');
 		const junk = Array.from({ length: 500 }, (_, i) => `.junk_${i}`);
-		expect(
-			code(() => refuseMassDeletion('h', view(400, junk), del(100, junk), 0.5)),
-		).toBeUndefined();
-		expect(code(() => refuseMassDeletion('h', view(0), del(0, junk), 0))).toBeUndefined();
-		expect(code(() => refuseMassDeletion('h', view(400), del(400), 1))).toBeUndefined();
+		expect(await code(view(400, junk), del(100, junk), 0.5)).toBeUndefined();
+		expect(await code(view(0), del(0, junk), 0)).toBeUndefined();
+		expect(await code(view(400), del(400), 1)).toBeUndefined();
+		// the same 400 deletions of UNPUBLISHED records (no pub/ marker): never counted
+		expect(await code(view(400), del(400), 0, async () => false)).toBeUndefined();
+		// only the still-published ones count: 201 of 400 past 0.5
+		const first201 = async (relpath: string) => Number(/_(\d+)\.jpg$/.exec(relpath)?.[1]) < 201;
+		expect(await code(view(400), del(400), 0.5, first201)).toBe('media.not_configured');
 	});
 
 	test('RCY-096 SHARE FLOOR catalog: the key is declared, defaulted to 0.5 and clamped to 0..1', () => {
