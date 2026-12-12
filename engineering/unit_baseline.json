@@ -49,6 +49,11 @@
 			"skipped": 0,
 			"assertions": 36
 		},
+		"test/unit/acquisition_parsers.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 44
+		},
 		"test/unit/action_scope_binding_native.test.ts": {
 			"tests": 13,
 			"skipped": 0,
@@ -2838,6 +2843,11 @@
 			"tests": 94,
 			"skipped": 0,
 			"assertions": 1534
+		},
+		"test/unit/html_selection.test.ts": {
+			"tests": 18,
+			"skipped": 0,
+			"assertions": 42
 		},
 		"test/unit/html_text_tripwire.test.ts": {
 			"tests": 4,
