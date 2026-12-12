@@ -1450,7 +1450,7 @@ else {
 					reason:
 						'creates and links a NEW media record through the portal (add_new_element). The posterframe never lands on top of an existing image record’s value.',
 				},
-				deleteSectionRecord: {
+				deleteRecordsThroughDoor: {
 					verdict: 'new-record',
 					reason:
 						'RCY-342 compensating delete: removes ONLY the record this same action created a few lines above (created_section_id of the add_new_element save) when the frame, regen or persist failed — and the portal locator to it — so a failed press leaves no empty record. Never an existing record.',
