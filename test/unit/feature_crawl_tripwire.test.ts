@@ -28,6 +28,12 @@
  *     exported), so every judging site — journey, tool deep link, oracle refusal,
  *     page report — drops an expected code only after its body landed and never
  *     loses a late failure; no call-site drain exists to delete.
+ *  9. A JOURNEY WAITS FOR THE SAVE, NOT A GUESS (journey_cases awaitStoredValue):
+ *     unsaved_changes_warning read the stored value once after a fixed 2 s — on a
+ *     loaded machine the closing page's save committed later and a SAVED edit was
+ *     reported lost (the 2026-12-11 editor red). A value that lands late is seen;
+ *     one that never lands answers the old value at the deadline; a warned leave
+ *     stops the wait.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -50,7 +56,7 @@ import {
 	KNOWN_FAILING,
 	postureOverruns,
 } from '../helpers/feature_crawl_ratchet.ts';
-import { JOURNEYS, JOURNEYS_PENDING } from '../helpers/journey_cases.ts';
+import { awaitStoredValue, JOURNEYS, JOURNEYS_PENDING } from '../helpers/journey_cases.ts';
 import { acquireSuiteRunLock, suiteRunLockPath } from '../helpers/suite_run_lock.ts';
 import { isGrantOnlyTool } from '../helpers/tool_directory_corpus.ts';
 import { TOOL_OPERATED, TOOL_OPERATION_PENDING } from '../helpers/tool_operation_cases.ts';
@@ -418,5 +424,74 @@ describe('API failures are read only after a drain (browser_probe watchApiFailur
 		const log = watchApiFailures(page as never, 'http://suite');
 		expect(await log.settled()).toEqual([]);
 		expect(await log.take()).toEqual([]);
+	});
+});
+
+describe('a journey waits for the save, not a fixed sleep (journey_cases awaitStoredValue)', () => {
+	// a store whose value changes `landsAfterMs` after the wait starts
+	const store = (landsAfterMs: number | null) => {
+		const start = Date.now();
+		let reads = 0;
+		return {
+			read: async () => {
+				reads++;
+				return landsAfterMs !== null && Date.now() - start >= landsAfterMs ? '"typed"' : '"old"';
+			},
+			reads: () => reads,
+		};
+	};
+
+	test('a save that commits LATE (past the old fixed 2 s) is seen', async () => {
+		const late = store(2_600);
+		const stored = await awaitStoredValue({
+			read: late.read,
+			expected: 'typed',
+			deadlineMs: 8_000,
+			intervalMs: 50,
+		});
+		expect(stored).toBe('"typed"');
+	});
+
+	test('a value that never lands answers the old one at the deadline (a real loss stays red)', async () => {
+		const never = store(null);
+		const started = Date.now();
+		const stored = await awaitStoredValue({
+			read: never.read,
+			expected: 'typed',
+			deadlineMs: 400,
+			intervalMs: 50,
+		});
+		expect(stored).toBe('"old"');
+		expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+	});
+
+	test('a warned leave (settled) stops the wait; no expected value reads once', async () => {
+		const warned = store(null);
+		expect(
+			await awaitStoredValue({
+				read: warned.read,
+				expected: 'typed',
+				settled: () => true,
+				deadlineMs: 5_000,
+			}),
+		).toBe('"old"');
+		expect(warned.reads()).toBe(1);
+		const plain = store(null);
+		expect(await awaitStoredValue({ read: plain.read, expected: null, deadlineMs: 5_000 })).toBe(
+			'"old"',
+		);
+		expect(plain.reads()).toBe(1);
+	});
+
+	test('the journey reads its outcome through the wait', () => {
+		const source = readFileSync(join(import.meta.dir, '..', 'helpers', 'journey_cases.ts'), 'utf8');
+		const body = source.slice(
+			source.indexOf('unsaved_changes_warning: {'),
+			source.indexOf('restore_component_value: {'),
+		);
+		expect(body).toMatch(/awaitStoredValue\(\{/);
+		expect(body, 'no fixed sleep decides when the stored value is read').not.toMatch(
+			/setTimeout\(r, 2_000\)/,
+		);
 	});
 });

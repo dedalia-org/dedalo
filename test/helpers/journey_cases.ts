@@ -297,6 +297,41 @@ async function scrollRowsIntoView(page: Page, portal: string): Promise<void> {
 }
 
 /** Open record A and type `value` into its text component, NOT blurred (no save yet). */
+/**
+ * How long unsaved_changes_warning waits for the closing page's save to be
+ * committed before it calls the typed value lost (polled, not slept).
+ */
+export const SAVE_SETTLE_DEADLINE_MS = 20_000;
+
+/**
+ * Read a stored value until it holds `expected` (a save committed), `settled()`
+ * says the outcome is known another way (the leave was warned about), or the
+ * deadline passes — then answer the last read. `expected` null: one read.
+ * Polled, never slept: the outcome decides when the journey looks, not a guess
+ * at the machine's speed (gate: feature_crawl_tripwire §9).
+ */
+export async function awaitStoredValue(options: {
+	read: () => Promise<string>;
+	expected: string | null;
+	settled?: () => boolean;
+	deadlineMs?: number;
+	intervalMs?: number;
+}): Promise<string> {
+	const settled = options.settled ?? (() => false);
+	const deadline = Date.now() + (options.deadlineMs ?? SAVE_SETTLE_DEADLINE_MS);
+	let stored = await options.read();
+	while (
+		options.expected !== null &&
+		!settled() &&
+		!stored.includes(options.expected) &&
+		Date.now() < deadline
+	) {
+		await new Promise((r) => setTimeout(r, options.intervalMs ?? 250));
+		stored = await options.read();
+	}
+	return stored;
+}
+
 async function typeIntoText(
 	page: Page,
 	url: JourneyContext['url'],
@@ -587,16 +622,28 @@ export const JOURNEYS: Record<string, Journey> = {
 				const closed = new Promise<void>((resolve) => tab.once('close', () => resolve()));
 				await tab.close({ runBeforeUnload: true });
 				await Promise.race([closed, new Promise((r) => setTimeout(r, 10_000))]);
-				await new Promise((r) => setTimeout(r, 2_000)); // an in-flight save lands or dies
-				const stored = JSON.stringify(
-					await server.readValue(
-						'matrix_test',
-						fixture.editSection,
-						fixture.recordInA,
-						'string',
-						fixture.textComponent,
-					),
-				);
+				const read = async () =>
+					JSON.stringify(
+						await server.readValue(
+							'matrix_test',
+							fixture.editSection,
+							fixture.recordInA,
+							'string',
+							fixture.textComponent,
+						),
+					);
+				// An in-flight save lands or dies: WAIT FOR THE OUTCOME, never a fixed
+				// sleep. The save the closing page sends is answered whenever the
+				// server commits it — past a fixed 2 s on a loaded machine, which read
+				// the old value and reported a SAVED edit as lost (the 2026-12-11
+				// editor:journey:unsaved_changes_warning red: green 4/4 at normal
+				// load, at HEAD and at 84ce5c59ec^ alike). A lost value never appears,
+				// so the deadline only bounds how long a real loss takes to say so.
+				const stored = await awaitStoredValue({
+					read,
+					expected: typed,
+					settled: () => asked,
+				});
 				return { asked, stored };
 			};
 			if ((await leave(null)).asked)
