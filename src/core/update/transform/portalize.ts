@@ -63,8 +63,9 @@
 
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import { getMatrixTableFromTipo, getModelByTipo } from '../../ontology/resolver.ts';
 import { createSectionRecord } from '../../section/record/create_record.ts';
+import { gateReplayedValue } from '../../section/record/write_value_gates.ts';
 import { persistRestoredKeys, type RecordWriteTarget } from '../../section_record/record_write.ts';
 import { transformActorUserId } from './actor.ts';
 import type { PortalizeItem } from './definitions.ts';
@@ -411,7 +412,11 @@ async function applyPortalizeRow(context: {
  * One portalize key write through the record chokepoint's RELOCATION posture
  * (persistRestoredKeys — see the header: targets exempt, covered slots
  * recomputed, machine names converted): stamped by the operator, every other
- * obligation declared there (RCY-235).
+ * obligation declared there (RCY-235). Every moved value first passes the
+ * value gates as a REPLAY (gateReplayedValue: rich text sanitized, numbers
+ * formatted, a stored credential verbatim) — a relocation writes stored values
+ * into another record, and no door replays a stored image past the gates
+ * (owner ruling 2026-11-18, component_value_gate_census_tripwire).
  */
 async function persistMovedKeys(
 	target: RecordWriteTarget,
@@ -419,5 +424,10 @@ async function persistMovedKeys(
 	actor: number,
 ): Promise<void> {
 	if (writes.length === 0) return;
-	await persistRestoredKeys(target, writes, { userId: actor }, { actor });
+	const gated: PortalizeKeyWrite[] = [];
+	for (const write of writes) {
+		const model = (await getModelByTipo(write.key)) ?? '';
+		gated.push({ ...write, value: await gateReplayedValue(model, write.key, write.value) });
+	}
+	await persistRestoredKeys(target, gated, { userId: actor }, { actor });
 }

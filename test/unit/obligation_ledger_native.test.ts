@@ -344,6 +344,16 @@ const RELOCATE_DANGLING = 'zzot92';
 const RELOCATE_MIRROR = 'zzot91';
 const RELOCATED_KEY = 'zzot90';
 
+/**
+ * Case 7j (move_to_portal value gates): a scratch section whose two
+ * `component_text_area` nodes (render class `html`) are the moved SOURCE and its
+ * TARGET, and the raw portal key the source links the new record through.
+ */
+const PORTALIZE_HTML_SECTION = 'zzot80';
+const PORTALIZE_HTML_FROM = 'zzot81';
+const PORTALIZE_HTML_TO = 'zzot82';
+const PORTALIZE_HTML_PORTAL = 'zzot83';
+
 /** A section's record counter (the move's id offset). */
 async function counterOf(tipo: string): Promise<number> {
 	const rows = (await sql.unsafe('SELECT value FROM matrix_counter WHERE tipo = $1', [tipo])) as {
@@ -365,6 +375,7 @@ const RUNTIME_SECTIONS = [
 	VIRT,
 	NEST_SECTION,
 	NLINK_SECTION,
+	PORTALIZE_HTML_SECTION,
 ];
 
 /** dd800 run records this file mints (case 3), swept in afterAll. */
@@ -404,6 +415,9 @@ const OWN_TERMS = situation({
 			parent: TERM_SECTION,
 			properties: { observe: [{ component_tipo: RELAY, server: { filter: false } }] },
 		},
+		{ tipo: PORTALIZE_HTML_SECTION, model: 'section', parent: 'dd14' },
+		{ tipo: PORTALIZE_HTML_FROM, model: 'component_text_area', parent: PORTALIZE_HTML_SECTION },
+		{ tipo: PORTALIZE_HTML_TO, model: 'component_text_area', parent: PORTALIZE_HTML_SECTION },
 		{ tipo: DEF_SECTION, model: 'section', parent: 'dd14' },
 		{
 			tipo: DEF_REL,
@@ -1629,6 +1643,55 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 		).toEqual([]);
 		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_DANGLING)).toBeUndefined();
 		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_MIRROR)).toBeUndefined();
+	}, 60_000);
+
+	test('7j: a move_to_portal relocation passes the VALUE gates — a moved rich text is sanitized on the new record', async () => {
+		// The source holds a rich text a save would have cleaned, planted raw (a v6
+		// value the gates never saw). A relocation writes stored values into ANOTHER
+		// record: it is a replay, and no replay passes the gates by (owner ruling
+		// 2026-11-18, component_value_gate_census_tripwire row persistMovedKeys).
+		const source = await createSectionRecord(PORTALIZE_HTML_SECTION, USER_ID);
+		const raw = '<p>kept</p><script>alert(1)</script><img src="x" onerror="alert(2)">';
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET string = COALESCE(string, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				PORTALIZE_HTML_SECTION,
+				source,
+				PORTALIZE_HTML_FROM,
+				JSON.stringify([{ id: 1, lang: 'lg-spa', value: raw }]),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: PORTALIZE_HTML_SECTION,
+					target_section: PORTALIZE_HTML_SECTION,
+					portal: PORTALIZE_HTML_PORTAL,
+					components: [{ source_tipo: PORTALIZE_HTML_FROM, target_tipo: PORTALIZE_HTML_TO }],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		const portal = (await keyOf(
+			PORTALIZE_HTML_SECTION,
+			source,
+			'relation',
+			PORTALIZE_HTML_PORTAL,
+		)) as {
+			section_id: number;
+		}[];
+		expect(portal?.length, 'FLOOR: the source links one new record').toBe(1);
+		const rows = (await sql.unsafe(
+			`SELECT string->$3 AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[PORTALIZE_HTML_SECTION, Number(portal[0]?.section_id), PORTALIZE_HTML_TO],
+		)) as { value: { value: string }[] | null }[];
+		const moved = rows[0]?.value?.[0]?.value ?? '';
+		expect(moved, 'FLOOR: the moved value landed').toContain('<p>kept</p>');
+		expect(moved).not.toContain('<script');
+		expect(moved).not.toContain('onerror');
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

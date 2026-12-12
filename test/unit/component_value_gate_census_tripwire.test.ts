@@ -141,6 +141,11 @@ const CENSUS: Census = {
 		reason:
 			'restores a TM image of dataframe frames: each slot value passes gateComponentItems before the write — C58',
 	},
+	'src/core/update/transform/portalize.ts#persistMovedKeys': {
+		verdict: 'gated',
+		reason:
+			'move_to_portal relocation: stored values written into ANOTHER record — each passes gateReplayedValue first (a replay, never a save past the gates)',
+	},
 	'tools/tool_time_machine/server/tool_time_machine.ts#restoreSectionRow': {
 		verdict: 'gated',
 		reason:
