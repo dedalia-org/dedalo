@@ -1146,8 +1146,9 @@ export async function importStagedFile(
 	try {
 		return await body(file, ctx, result);
 	} catch (error) {
+		// the raw text to the log, a deliberate sentence to the report (SEC-18)
 		console.error(`[ontology_update] ${file.tld}: the import threw`, error);
-		result.errors.push((error as Error).message);
+		result.errors.push(`${file.tld}: the import failed (see the server log)`);
 		return failImport(file, ctx, result);
 	}
 }

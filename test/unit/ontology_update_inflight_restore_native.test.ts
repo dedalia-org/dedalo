@@ -98,6 +98,8 @@ test('a throw after the in-flight file replaced its slice: the slice is restored
 	);
 	expect(ok).toBe(false);
 	expect(await sliceTerms()).toEqual(['1:OLD', '2:OLD']);
-	expect(result.errors).toContain('zzoif: psql spawn failed (EMFILE)');
+	// the raw exception text stays in the log (SEC-18, error_taxonomy A6)
+	expect(result.errors).toContain('zzoif: the import failed (see the server log)');
+	expect(result.errors.join('\n')).not.toContain('EMFILE');
 	expect(result.msg).toBe('Error. Import failed — previous state restored');
 }, 60_000);

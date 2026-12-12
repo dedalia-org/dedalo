@@ -381,7 +381,6 @@ const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: Raw
 	// the ingest's derivative-failure list — operator-facing (the upload's tool
 	// report), the same surface as repair.ts's entries below
 	'src/core/media/jobs.ts': { count: 1, reason: 'internal_outcome' },
-	'src/core/media/tools/rotation.ts': { count: 2, reason: 'internal_outcome' },
 	'src/core/media/tools/versions.ts': { count: 1, reason: 'admin_report' },
 	'src/core/ontology/data_io.ts': { count: 2, reason: 'admin_report' },
 	'src/core/ontology/data_io_import.ts': { count: 4, reason: 'admin_report' },
@@ -398,7 +397,6 @@ const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: Raw
 	'src/diffusion/plan/compile.ts': { count: 3, reason: 'admin_report' },
 	'src/diffusion/resolve/resolver.ts': { count: 1, reason: 'admin_report' },
 	'src/diffusion/targets/mariadb/delete_record.ts': { count: 1, reason: 'admin_report' },
-	'src/diffusion/targets/mediastore/media_index.ts': { count: 1, reason: 'admin_report' },
 	'tools/tool_import_dedalo_csv/server/csv_worker.ts': {
 		count: 1,
 		reason: 'internal_outcome',
