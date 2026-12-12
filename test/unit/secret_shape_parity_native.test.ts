@@ -32,7 +32,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { refuseUntrackedSecrets } from '../../src/core/update/code_update.ts';
 import { isSecretShapedName, SECRET_KEY_EXTENSIONS } from '../../src/core/update/secret_shape.ts';
+import { Glob } from 'bun';
 import { BuildContext } from '../helpers/dockerignore_matcher.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CONTEXT = new BuildContext(readFileSync(join(ROOT, '.dockerignore'), 'utf-8'));
@@ -57,10 +59,10 @@ interface Entry {
 
 /**
  * Credential-ish extensions OUTSIDE the shared list, written out here and never
- * derived from it: if either lane's rule widens to one of them (the tree-swap lane
- * still keeps its own copy of the regex in code_update.ts until it imports the
- * shared module), the lanes diverge on a planted entry and leg 2 names it. One that
- * joins the shared list on purpose moves out of here.
+ * derived from it: if either lane's rule widens to one of them (a private rule in
+ * code_update.ts beside the shared import, or a widened .dockerignore), the lanes
+ * diverge on a planted entry and leg 2 names it. One that joins the shared list on
+ * purpose moves out of here.
  */
 const OUTSIDE_EXTENSIONS = [
 	'asc',
@@ -170,5 +172,70 @@ describe('the tree-swap lane and the image lane refuse ONE secret shape (RCY-198
 				excluded: CONTEXT.excludes(`src/${plantedPath(CORPUS[index] as Entry, index)}`),
 			}).toEqual({ name, excluded: false });
 		}
+	});
+});
+
+/**
+ * ONE DEFINITION, NO COPY (C8, RCY-198's tree-swap half): the swap lane imports
+ * isSecretShapedName from secret_shape.ts. The outcome legs above see a copy only
+ * once it DISAGREES; this leg sees it the day it is written. A copy is any server
+ * source (src/, tools/<tool>/server/, deploy/, comments stripped) other than the
+ * definition that spells the key/certificate extension set — a regex alternation
+ * or a list literal naming THREE of its extensions in a row.
+ * NOT this shape: the publication-host shipment policy (RCY-256, its own contract — what
+ * never leaves for a DMZ machine, by name AND bytes), named below with its reason.
+ */
+describe('the secret shape has one definition (secret_shape.ts)', () => {
+	const DEFINITION = 'src/core/update/secret_shape.ts';
+	/** Three of the shared extensions in a row: `pem|key|crt`, `'pem', 'key', 'crt'`… */
+	const EXT = `\\b(?:${SECRET_KEY_EXTENSIONS.join('|')})\\b`;
+	const SPELLS_THE_SET = new RegExp(`(?:${EXT}['"]?\\s*[|,]\\s*['"]?){2}${EXT}`);
+	/** Server files that spell part of the set for ANOTHER contract — each with its reason. */
+	const OTHER_CONTRACTS: Readonly<Record<string, string>> = {
+		'src/core/publication_host/secret_policy.ts':
+			'RCY-256: what never ships to a publication host (kit + API bundles) — a whole-segment ' +
+			'policy with its own members (jks, id_rsa, SERVICE_TOKEN…) and a bytes check; not the ' +
+			'code-tree shape the image and tree-swap lanes share',
+	};
+
+	function serverSources(): string[] {
+		const files: string[] = [];
+		for (const pattern of ['src/**/*.ts', 'tools/*/server/**/*.ts', 'deploy/**/*.ts'])
+			for (const match of new Glob(pattern).scanSync({ cwd: ROOT }))
+				if (!match.endsWith('.test.ts')) files.push(match);
+		return files.sort();
+	}
+
+	test('the detector sees the definition and the old private copy (anti-vacuity)', () => {
+		expect(SPELLS_THE_SET.test(stripComments(readFileSync(join(ROOT, DEFINITION), 'utf-8')))).toBe(
+			true,
+		);
+		expect(SPELLS_THE_SET.test('const SECRET_LIKE_NAME = /\\.(pem|key|crt|cer|p12|pfx)$/i;')).toBe(
+			true,
+		);
+		expect(SPELLS_THE_SET.test("const LIST = ['crt', 'pem', 'key'];")).toBe(true);
+		expect(SPELLS_THE_SET.test('authorize(key, key.sectionTipo)')).toBe(false);
+		expect(SPELLS_THE_SET.test('minViolations(key, key, steps)')).toBe(false);
+	});
+
+	test('no other server source spells the set; the swap lane imports the definition', () => {
+		const files = serverSources();
+		expect(files.length).toBeGreaterThan(1000);
+		const copies = files.filter(
+			(file) =>
+				file !== DEFINITION &&
+				OTHER_CONTRACTS[file] === undefined &&
+				SPELLS_THE_SET.test(stripComments(readFileSync(join(ROOT, file), 'utf-8'))),
+		);
+		expect(copies).toEqual([]);
+		// every named other contract is live (still spells part of the set) — a stale row is red
+		for (const file of Object.keys(OTHER_CONTRACTS))
+			expect({ file, live: SPELLS_THE_SET.test(stripComments(readFileSync(join(ROOT, file), 'utf-8'))) }).toEqual({
+				file,
+				live: true,
+			});
+		const swapLane = stripComments(readFileSync(join(ROOT, 'src/core/update/code_update.ts'), 'utf-8'));
+		expect(swapLane).toMatch(/import\s*\{[^}]*\bisSecretShapedName\b[^}]*\}\s*from\s*'\.\/secret_shape\.ts'/);
+		expect(swapLane).not.toMatch(/function\s+isSecretShapedName\b/);
 	});
 });

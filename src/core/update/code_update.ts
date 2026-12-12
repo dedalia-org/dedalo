@@ -39,7 +39,8 @@
  *    into a backup dir. A tree without a recorded root list cannot prove a
  *    retirement, so there every unshipped entry still refuses. NESTED entries under a shipped
  *    dir (e.g. `deploy/certs/*`) are covered by a SECRET-PATTERN walk
- *    (`certs/` dirs, `*.pem|key|crt|cer|p12|pfx`, `.env*`): a full nested
+ *    (THE secret shape, secret_shape.ts — `certs/` dirs, key/certificate
+ *    extensions in any case, `.env*`; the image lane reads the same): a full nested
  *    diff is impossible without the OLD release's manifest — a file the new
  *    release legitimately REMOVED is indistinguishable from an operator
  *    drop-in — so only secret-shaped untracked entries refuse. That is the
@@ -162,6 +163,7 @@ import { writePublicationManifest } from './publication_manifest.ts';
 import { refuseUpdate, rethrowOrRefuseUpdate } from './refuse.ts';
 import { parseReleaseVersion } from './release_identity.ts';
 import { codeRunLockPath, codeStagingDir } from './restore_points.ts';
+import { isSecretShapedName } from './secret_shape.ts';
 import { smokeBootQuarantine } from './smoke_boot.ts';
 import { isSupervised, supervisorRefusalMessage } from './supervision.ts';
 import { parseVersionString } from './version.ts';
@@ -1728,9 +1730,6 @@ async function acquireVerifiedArchive(
 	return zipPath;
 }
 
-/** Filenames that smell like credentials/keys wherever they sit in the tree. */
-const SECRET_LIKE_NAME = /\.(pem|key|crt|cer|p12|pfx)$/i;
-
 /**
  * Walk the live tree for entries ABSENT from the release that match a secret
  * pattern (`certs/` dirs, key/cert extensions, `.env*`). A full nested diff
@@ -1763,11 +1762,6 @@ function isSecretWalkSkipped(prefix: string, name: string): boolean {
 	return (
 		name === 'node_modules' || name === '.git' || (prefix === '' && PRESERVE_ROOT_ENTRIES.has(name))
 	);
-}
-
-/** Does a name match the secret pattern (`certs/` dirs, key/cert extensions, `.env*`)? */
-function isSecretShapedName(name: string): boolean {
-	return SECRET_LIKE_NAME.test(name) || name === 'certs' || name.startsWith('.env');
 }
 
 /**

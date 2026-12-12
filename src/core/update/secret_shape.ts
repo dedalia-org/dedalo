@@ -4,12 +4,13 @@
  *
  *  - the IMAGE lane (`deploy/build_context.ts`) reads it here and denies the shape
  *    at every depth of the Docker build context;
- *  - the TREE-SWAP lane (`code_update.ts`, `refuseUntrackedSecrets`) refuses a swap
- *    that would carry an untracked secret-shaped entry into the backup — today on
- *    its OWN copy of this rule (moving it onto this module is pending in that
- *    file's lane). Until then the two copies are held equal by OUTCOME, not by
- *    import: test/unit/secret_shape_parity_native.test.ts drives the real refusal
- *    over a corpus that reaches past this list.
+ *  - the TREE-SWAP lane (`code_update.ts`, `refuseUntrackedSecrets`) imports
+ *    isSecretShapedName and refuses a swap that would carry an untracked
+ *    secret-shaped entry into the backup.
+ *
+ * ONE definition, no copy: test/unit/secret_shape_parity_native.test.ts drives the
+ * swap lane's real refusal over a corpus that reaches past this list (outcome) and
+ * holds that no other server file carries its own key/certificate-extension rule.
  *
  * The two must agree or one of them is a hole: `server.KEY` refused by one lane and
  * shipped by the other is exactly that. A key/certificate EXTENSION matches in any
