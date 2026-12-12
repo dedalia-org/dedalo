@@ -38,11 +38,16 @@ export function onApiFailure(
 	page: Page,
 	origin: string,
 	sink: (failure: { url: string; code: string }) => void,
-): void {
+): () => Promise<void> {
+	// Each failure reaches the sink only once its body is read (a CDP round trip
+	// AFTER the response event): a judge that reads the sink without draining
+	// first races it — an expected code filtered too early is reported, and a
+	// failure that lands after the report is lost (a false green).
+	const pending = new Set<Promise<void>>();
 	page.on('response', (res: HTTPResponse) => {
 		if (!res.url().includes('/api/') || !(res.headers()['content-type'] ?? '').includes('json'))
 			return;
-		void res
+		const read: Promise<void> = res
 			.json()
 			.then((body: { ok?: boolean; error?: { code?: string } }) => {
 				if (body?.ok !== false) return;
@@ -53,8 +58,14 @@ export function onApiFailure(
 				} catch {}
 				sink({ url: what, code: body.error?.code ?? 'unknown' });
 			})
-			.catch(() => {});
+			.catch(() => {})
+			.finally(() => pending.delete(read));
+		pending.add(read);
 	});
+	/** Settle every body read already started (the sink has seen each of them). */
+	return async () => {
+		while (pending.size > 0) await Promise.all([...pending]);
+	};
 }
 
 /** Wait until the page's network has been idle for `idleMs` (bounded, never throws). */

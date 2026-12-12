@@ -131,6 +131,8 @@ interface PageSignals {
 	problems: string[];
 	notes: string[];
 	apiErrors: { url: string; code: string }[];
+	/** Every API failure already answered has reached apiErrors once this resolves. */
+	drain: () => Promise<void>;
 }
 
 // the repoint must precede the first dynamic import that connects; the run's own
@@ -547,6 +549,7 @@ async function runJourneys(
 				page,
 			);
 		}
+		await signals.drain();
 		signals.apiErrors = signals.apiErrors.filter(
 			(e) => !(journey.expectedApiErrors ?? []).includes(e.code),
 		);
@@ -674,6 +677,7 @@ async function oracle(
 				'ungranted tool opened by ?tool=',
 				page,
 			);
+		await signals.drain();
 		signals.apiErrors = signals.apiErrors.filter((e) => e.code !== 'tool.not_authorized');
 		await reportSignals(signals, who, fixture.CRAWL_EDIT_SECTION, 'tool_deeplink', page, true);
 		await closePage(page);
@@ -725,6 +729,7 @@ async function expectRefused(
 		);
 	else if (!state.refusal && !permAnswer)
 		add(who, tipo, 'oracle', check, 'no refusal shown (no .no_access and no perm.* answer)', page);
+	await signals.drain();
 	signals.apiErrors = signals.apiErrors.filter((e) => !e.code.startsWith('perm.'));
 	await reportSignals(signals, who, tipo, `oracle_${check}`, page, true);
 	await closePage(page);
@@ -1314,12 +1319,12 @@ function urlFor(tipo: string, mode: string, sectionId: number | null, config: un
 }
 
 function watch(page: Page, acceptDialogs = false): PageSignals {
-	const signals: PageSignals = { problems: [], notes: [], apiErrors: [] };
+	const signals: PageSignals = { problems: [], notes: [], apiErrors: [], drain: async () => {} };
 	// a blocking alert would freeze CDP; a crawl never confirms, a journey may
 	guardDialogs(page, acceptDialogs);
 	onPageError(page, (text) => signals.problems.push(`pageerror: ${text.slice(0, 300)}`));
 	onConsoleError(page, (text) => signals.notes.push(text));
-	onApiFailure(page, server.origin, (failure) => signals.apiErrors.push(failure));
+	signals.drain = onApiFailure(page, server.origin, (failure) => signals.apiErrors.push(failure));
 	return signals;
 }
 
@@ -1345,6 +1350,7 @@ async function reportSignals(
 	refusalExpected: boolean,
 ): Promise<void> {
 	checksRun++;
+	await signals.drain();
 	const captured = await page
 		.evaluate(() => {
 			// biome-ignore lint/suspicious/noExplicitAny: client error buffer

@@ -21,12 +21,17 @@
  *     and real floors; a shortfall is named, and banking never lowers a floor.
  *  7. PAGE POSTURE BUDGET (engineering/crawl_posture_budget.json): per-rule page
  *     counts; a new rule or an overrun is red, banking only lowers.
+ *  8. API FAILURE CAPTURE IS DRAINABLE (scripts/lib/browser_probe.ts onApiFailure):
+ *     a failure reaches the sink only after its body is read; the returned drain
+ *     settles every read already started — the crawl judges after it, so an
+ *     expected code is never reported early and a late failure never lost.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { onApiFailure } from '../../scripts/lib/browser_probe.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
 import {
 	bankCrawlInventory,
@@ -352,5 +357,50 @@ describe('page posture budget — engineering/crawl_posture_budget.json', () => 
 			rule: CRAWL_POSTURE_RULE,
 			budgets: { 'a11y:image-alt': 3 },
 		});
+	});
+});
+
+describe('API failure capture is drainable (browser_probe onApiFailure)', () => {
+	/** A page whose one API response's body is read only when `release` is called. */
+	const latePage = () => {
+		let listener: ((res: unknown) => void) | null = null;
+		let release: () => void = () => {};
+		const body = new Promise<unknown>((resolve) => {
+			release = () => resolve({ ok: false, error: { code: 'perm.denied' } });
+		});
+		const page = {
+			on: (_event: string, handler: (res: unknown) => void) => {
+				listener = handler;
+			},
+		};
+		const respond = () =>
+			listener?.({
+				url: () => 'http://suite/dedalo/core/api/v1/json/',
+				headers: () => ({ 'content-type': 'application/json' }),
+				json: () => body,
+				request: () => ({ postData: () => '{"action":"save","source":{"model":"m"}}' }),
+			});
+		return { page, respond, release: () => release() };
+	};
+
+	test('a failure whose body lands late is in the sink once drain resolves', async () => {
+		const { page, respond, release } = latePage();
+		const seen: string[] = [];
+		const drain = onApiFailure(page as never, 'http://suite', (f) => seen.push(f.code));
+		respond();
+		// the race the crawl lost: judged now, the failure is not there yet
+		expect(seen).toEqual([]);
+		const drained = drain();
+		setTimeout(release, 20);
+		await drained;
+		expect(seen).toEqual(['perm.denied']);
+	});
+
+	test('control: nothing in flight → drain resolves at once, the sink untouched', async () => {
+		const { page } = latePage();
+		const seen: string[] = [];
+		const drain = onApiFailure(page as never, 'http://suite', (f) => seen.push(f.code));
+		await drain();
+		expect(seen).toEqual([]);
 	});
 });
