@@ -2952,10 +2952,12 @@ component_geolocation.prototype.update_draw_data = function(layer_id) {
 *     (role='target_geolocation_tipo'), falling back to 'hierarchy31'.
 *  2. Uses `caller.data.entries` to identify which record was last selected (the
 *     portal's last entry's section_id).
-*  3. Searches `caller.datum.data` for the geolocation component data at that
-*     section_tipo + section_id and takes its VIEW (lat, lon, zoom, alt) — never
-*     its id, shapes (lib_data) or map definition.
-*  4. If this record's view is still a default (is_default_view) it is replaced
+*  3. Acts only on a place this instance has not answered for yet (seen_places):
+*     a refresh, reorder or removal of the caller moves nothing, a Keep stays kept.
+*  4. Searches `caller.datum.data` for the geolocation component data at that
+*     section_tipo + section_id and takes its VIEW (lat, lon, zoom) — never its
+*     id, altitude, shapes (lib_data) or map definition.
+*  5. If this record's view is still a default (is_default_view) it is replaced
 *     silently; otherwise the user is asked (ui.confirm: Replace / Keep), and Keep
 *     saves nothing. The record's own shapes and map definition are always kept.
 *
@@ -2989,6 +2991,30 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 	// it will use to find the target_geolocation_tipo data
 	const last_value = original_value[original_value.length-1]
 
+	// (!) ONLY A NEWLY PICKED PLACE MOVES THE MAP. update_value is published after every
+	// change of the caller (add, remove, reorder) and after its window-blur refresh, with
+	// no word on what changed. A place this instance already answered for (moved to,
+	// kept, or found already there) is not asked about again: a Keep stays kept, a
+	// refresh or a removal moves nothing, and a second event while the dialog is open
+	// finds the place already claimed. The places the caller held before the first event
+	// count as seen; a place that leaves the caller is forgotten, so picking it again
+	// later is a new pick.
+		const place_key = (locator) => `${locator?.section_tipo}_${locator?.section_id}`
+		const held_keys = new Set(original_value.map(place_key))
+		if (!self.seen_places) {
+			self.seen_places = new Set(original_value.slice(0, -1).map(place_key))
+		}
+		for (const seen_key of [...self.seen_places]) {
+			if (!held_keys.has(seen_key)) {
+				self.seen_places.delete(seen_key)
+			}
+		}
+		const last_key = place_key(last_value)
+		if (self.seen_places.has(last_key)) {
+			return
+		}
+		self.seen_places.add(last_key)
+
 	// (!) the place is matched by section_tipo AND section_id: two toponymies
 	// (es1, fr1) can hold the same section_id
 	const target_geolocation_data = caller.datum.data.find( el =>
@@ -3010,13 +3036,18 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 	}
 
 	// what THIS record holds now: the edit buffer, else the stored entry
-	const host_entry = self.current_value?.[key] ?? self.get_stored_entry(key)
+	const host_view_entry = self.current_value?.[key] ?? self.get_stored_entry(key)
+
+	// already there: nothing to move, nothing to save
+	if (same_view(view_of(host_view_entry), borrowed_view)) {
+		return
+	}
 
 	// (!) THE RECORD'S OWN POSITION IS NOT OVERWRITTEN UNASKED. A view that is still a
 	// default (nothing stored, the configured default_view, or a view borrowed from a
 	// place the caller holds) is replaced silently; a position the user set is replaced
 	// only if they say so. Keep saves nothing.
-	if (!self.is_default_view(host_entry, caller, target_geolocation_tipo)) {
+	if (!self.is_default_view(host_view_entry, caller, target_geolocation_tipo)) {
 		const confirmed = await ui.confirm({
 			header			: get_label.geo_replace_view_header || 'Replace the map position',
 			note			: self.label || null,
@@ -3034,14 +3065,17 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 	// must REPLACE its own item, never append a foreign one), its drawn shapes (lib_data:
 	// the server applies an update as a whole-item replace, so a lib_data missing from
 	// the sent value deletes them), and its map definition (MAP_DEFINITION_KEYS). The
-	// observed entry is never mutated: only numbers are read from it.
+	// observed entry is never mutated: only numbers are read from it. Altitude is not
+	// a view: it is entered by hand for THIS record (update_input_values reads it back
+	// from its input), so it stays this record's.
+	// The entry is read AFTER the dialog: the buffer may have changed while it was open.
+	const host_entry = self.current_value?.[key] ?? self.get_stored_entry(key)
 	const entry = (host_entry && typeof host_entry==='object')
 		? clone(host_entry)
 		: {}
 	entry.lat	= borrowed_view.lat
 	entry.lon	= borrowed_view.lon
 	entry.zoom	= borrowed_view.zoom ?? fn_finite_number(entry.zoom) ?? self.default_view?.zoom ?? DEFAULT_VIEW_FALLBACK.zoom
-	entry.alt	= fn_finite_number(borrowed_entry.alt)
 
 	const entries = Array.isArray(self.current_value) ? [...self.current_value] : []
 	entries[key] = entry

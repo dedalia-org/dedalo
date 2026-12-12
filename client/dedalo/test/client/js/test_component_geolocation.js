@@ -8,6 +8,13 @@ import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty, component_common} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
 
+// (!) a stubbed ui.confirm left behind by a FAILED test (its restore() never ran) would
+// answer every later dialog of the page: put the real one back after every test
+const original_ui_confirm = ui.confirm
+afterEach(function() {
+	ui.confirm = original_ui_confirm
+})
+
 
 
 // element options for component_geolocation
@@ -2480,9 +2487,10 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 
 	// the observed caller: an autocomplete holding one place (or several), whose datum
 	// carries each place's own geolocation row
-	const place_caller = function(places, last=places[places.length-1]) {
+	const place_caller = function(places) {
 		return {
-			data					: { entries : [ { section_tipo: last.section_tipo, section_id: last.section_id } ] },
+			// every place the caller holds, in order: the last one is the pick
+			data					: { entries : places.map(place => ({ section_tipo: place.section_tipo, section_id: place.section_id })) },
 			datum					: { data : places.map(place => ({
 				tipo			: 'hierarchy31',
 				section_tipo	: place.section_tipo,
@@ -2652,6 +2660,109 @@ describe(`COMPONENT_GEOLOCATION MAP DEFINITION IS PRESERVED`, function() {
 		dialog.restore()
 		spy.restore()
 		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: after Keep, a refresh or reorder of the same place asks nothing and saves nothing`, async function() {
+
+		const stored = stored_entry()
+		const { instance } = await build_mapped_stored_instance('map_def_observer_kept', stored)
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(false) // Keep
+
+		const caller = place_caller([ { section_tipo : 'es1', section_id : 2, entry : foreign_entry() } ])
+		await instance.map_update_coordinates({ caller : caller })
+		// the caller's window-blur refresh publishes update_value again, same place
+		await instance.map_update_coordinates({ caller : caller })
+
+		assert.equal(dialog.calls.length, 1, 'the kept place expected asked about once')
+		assert.equal(spy.calls.length, 0, 'nothing expected saved')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: removing a place so an EARLIER one becomes last moves nothing`, async function() {
+
+		const stored = stored_entry()
+		const { instance } = await build_mapped_stored_instance('map_def_observer_removed', stored)
+		const spy = stub_change_value(instance)
+		const dialog = stub_confirm(false) // Keep, for the place added
+
+		const earlier	= { section_tipo : 'es1', section_id : 1, entry : { id : 1, lat : 37.38, lon : -5.98, zoom : 12, alt : 0 } }
+		const added		= { section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+		await instance.map_update_coordinates({ caller : place_caller([earlier, added]) })
+		// the added place is removed: the earlier one is last, but nobody picked it
+		await instance.map_update_coordinates({ caller : place_caller([earlier]) })
+
+		assert.equal(dialog.calls.length, 1, 'only the added place expected asked about')
+		assert.equal(spy.calls.length, 0, 'nothing expected saved')
+
+		dialog.restore()
+		spy.restore()
+		await teardown(instance)
+	});
+
+
+
+	it(`map_update_coordinates: a second event while the dialog is open opens no second dialog`, async function() {
+
+		const { instance } = await build_mapped_stored_instance('map_def_observer_stacked', stored_entry())
+		const spy = stub_change_value(instance)
+
+		let answer = null
+		const original = ui.confirm
+		const calls = []
+		ui.confirm = function(options) {
+			calls.push(options)
+			return new Promise(resolve => { answer = resolve })
+		}
+
+		try {
+			const caller = place_caller([ { section_tipo : 'es1', section_id : 2, entry : foreign_entry() } ])
+			const first		= instance.map_update_coordinates({ caller : caller })
+			const second	= instance.map_update_coordinates({ caller : caller })
+			await tick()
+			answer(true)
+			await Promise.all([first, second])
+
+			assert.equal(calls.length, 1, 'one dialog expected')
+			assert.equal(spy.calls.length, 1, 'one save expected')
+		} finally {
+			ui.confirm = original
+			spy.restore()
+			await teardown(instance)
+		}
+	});
+
+
+
+	it(`map_update_coordinates: an instance destroyed while the dialog is open saves nothing`, async function() {
+
+		const { instance } = await build_mapped_stored_instance('map_def_observer_gone', stored_entry())
+		const spy = stub_change_value(instance)
+
+		const original = ui.confirm
+		ui.confirm = async function() {
+			instance.status = 'destroyed' // the record was closed while the user read the dialog
+			return true
+		}
+
+		try {
+			await instance.map_update_coordinates({ caller : place_caller([
+				{ section_tipo : 'es1', section_id : 2, entry : foreign_entry() }
+			]) })
+			assert.equal(spy.calls.length, 0, 'nothing expected saved by a destroyed instance')
+		} finally {
+			ui.confirm = original
+			spy.restore()
+			instance.status = 'rendered'
+			await teardown(instance)
+		}
 	});
 
 
