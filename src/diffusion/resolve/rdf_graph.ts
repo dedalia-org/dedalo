@@ -34,8 +34,8 @@
  *   is skipped the same way — it would otherwise reach the PUBLIC document.
  *   DEPTH-bounded by the same levels (RCY-247 — PHP had no depth bound, so a
  *   self/cyclic link class inlined the whole connected component into every
- *   document); the scan and the document are ceiling-bounded (RDF_LINK_SKIP_CEILING,
- *   RDF_DOCUMENT_RECORD_CEILING) — loudly.
+ *   document); the scan and the document are ceiling-bounded (env.linkSkipCeiling,
+ *   env.documentRecordCeiling — operator keys) — loudly.
  *
  * Subject IRIs: the dd1010 publication-services record of
  * (DEDALO_ENTITY_ID, element service_type) — PHP resolve_entity_locator —
@@ -96,6 +96,10 @@ export interface RdfGraphEnv {
 	 * bound the row path's frontier applies level by level.
 	 */
 	maxLinkDepth: number;
+	/** DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING — the skipped locators one link may examine (below). */
+	linkSkipCeiling: number;
+	/** DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING — the records one document may inline (below). */
+	documentRecordCeiling: number;
 }
 
 /**
@@ -105,17 +109,18 @@ export interface RdfGraphEnv {
  * - a link's locator scan: a skipped locator (another section, not readable,
  *   not publishable, missing) extends the item cap, so a record citing 100k
  *   unpublishable records walked all of them. At most `maxLinkItems +
- *   RDF_LINK_SKIP_CEILING` locators of one link are examined;
- * - the document: at most RDF_DOCUMENT_RECORD_CEILING records inlined into one
+ *   linkSkipCeiling` locators of one link are examined;
+ * - the document: at most `documentRecordCeiling` records inlined into one
  *   document (breadth^depth grows fast when an operator raises the levels).
+ * Both are operator keys (DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING,
+ * DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING — the catalog holds the
+ * defaults, 1000 and 10 000), carried in RdfGraphEnv (resolver rdfGraphEnvOf).
  * Reaching either is a LOUD `cut` naming the link: the document is PUBLISHED
  * bounded (the run report says it is incomplete) — never a silent cut, and
  * never a hold-back: the bound is deterministic (data volume), so holding the
  * record back would keep it unpublished on every run (review S2, RCY-091 ×
  * RCY-247). The resolver tells a cut from a failure (rdfRecordOutcome).
  */
-export const RDF_LINK_SKIP_CEILING = 1000;
-export const RDF_DOCUMENT_RECORD_CEILING = 10_000;
 
 /**
  * A property-level report. A FAILURE (no `cut`) — a property whose resolution
@@ -707,18 +712,18 @@ async function buildLinks(
 	if (target?.rdfClass === undefined) return; // compile-time guaranteed (rdfLinkErrors)
 	const locators =
 		readComponentItems(record, property.componentTipo, property.componentModel) ?? [];
-	const scanBudget = env.maxLinkItems + RDF_LINK_SKIP_CEILING;
+	const scanBudget = env.maxLinkItems + env.linkSkipCeiling;
 	let inlined = 0;
 	for (let position = 0; position < locators.length && inlined < env.maxLinkItems; position++) {
 		if (position >= scanBudget) {
-			linkBoundError(state, property, record, `${RDF_LINK_SKIP_CEILING} skipped locators`);
+			linkBoundError(state, property, record, `${env.linkSkipCeiling} skipped locators`);
 			return;
 		}
 		const linked = await linkedRecordOf(env, target.sectionTipo, locators[position]);
 		if (linked === null) continue;
 		inlined++;
-		if (state.built.size >= RDF_DOCUMENT_RECORD_CEILING) {
-			linkBoundError(state, property, record, `${RDF_DOCUMENT_RECORD_CEILING} records inlined`);
+		if (state.built.size >= env.documentRecordCeiling) {
+			linkBoundError(state, property, record, `${env.documentRecordCeiling} records inlined`);
 			return;
 		}
 		try {

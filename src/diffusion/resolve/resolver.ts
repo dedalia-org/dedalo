@@ -2983,7 +2983,7 @@ async function frontierTargetVerdict(
  * linked records through `rdf` link nodes), the run's record cache, the
  * publication gate and the DIFF-C frontier a linked record must pass.
  */
-function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
+export function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 	return {
 		plan: ctx.plan,
 		sectionPlanOfClass: (classTipo) =>
@@ -3010,6 +3010,8 @@ function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 		baseMemo: ctx.rdfBaseMemo,
 		maxLinkItems: ctx.maxLevels,
 		maxLinkDepth: ctx.maxLevels,
+		linkSkipCeiling: config.diffusion.rdfLinkSkipCeiling,
+		documentRecordCeiling: config.diffusion.rdfDocumentRecordCeiling,
 	};
 }
 

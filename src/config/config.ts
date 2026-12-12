@@ -786,6 +786,13 @@ export interface DiffusionConfig {
 	}[];
 	/** Publication server API v2 base URL (DEDALO_PUBLICATION_API_V2_URL): the docs launcher. */
 	readonly publicationApiV2Url: string | null;
+	/**
+	 * rdf link inlining ceilings (RCY-247, diffusion/resolve/rdf_graph.ts buildLinks): the
+	 * skipped locators one link may examine past its items, and the records one document
+	 * may inline (DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING / _DOCUMENT_RECORD_CEILING).
+	 */
+	readonly rdfLinkSkipCeiling: number;
+	readonly rdfDocumentRecordCeiling: number;
 }
 
 export interface DedaloConfig {
@@ -1311,6 +1318,8 @@ export const config: DedaloConfig = Object.freeze({
 		nativeElements: readList('DEDALO_DIFFUSION_NATIVE_ELEMENTS'),
 		publicationApiUsers: readPublicationApiUsers('API_WEB_USER_CODE_MULTIPLE'),
 		publicationApiV2Url: readPublicationApiV2Url('DEDALO_PUBLICATION_API_V2_URL'),
+		rdfLinkSkipCeiling: readNumber('DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING'),
+		rdfDocumentRecordCeiling: readNumber('DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING'),
 	}),
 	geoip: Object.freeze({
 		enabled: readBool('DEDALO_GEOIP_ENABLED'),

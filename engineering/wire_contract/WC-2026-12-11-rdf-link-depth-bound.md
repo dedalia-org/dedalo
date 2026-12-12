@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-11 (RC deep audit RCY-247 / RCX-057; lane C6-RESOLVE).
 - Code: `src/diffusion/resolve/rdf_graph.ts` (`buildLinks`, `RdfGraphEnv.maxLinkDepth`,
-  `RDF_LINK_SKIP_CEILING`, `RDF_DOCUMENT_RECORD_CEILING`), `src/diffusion/resolve/resolver.ts`
+  `linkSkipCeiling`, `documentRecordCeiling` — once constants, keys since the 2026-12-13 addendum), `src/diffusion/resolve/resolver.ts`
   (`rdfGraphEnvOf`: `maxLinkDepth = maxLevels`).
 
 ## Shape before (PHP / previous TS)
@@ -75,3 +75,15 @@ subject in the publication services dd1010 — the definition must be corrected)
 a cut; a linked class with no base holds the document back (the previous one stays) instead of
 publishing it without those links on every run. Gate: `diffusion_rdf_link_depth` "a linked class
 with NO dd1010 base is a definition error, not a cut". Mutant: every subject error a cut → red.
+
+## Addendum 2026-12-13 — the two ceilings are operator keys
+
+The ceilings were code constants (`RDF_LINK_SKIP_CEILING` 1000, `RDF_DOCUMENT_RECORD_CEILING`
+10 000), so an install whose real linked groups exceed them could not raise them (E2: numbers are
+config keys). They are now `DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING` and
+`DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING` (catalog `diffusion.ts`, `clamp.min` 1, the same
+defaults — wire unchanged on an install that sets neither), read into
+`config.diffusion.rdfLinkSkipCeiling` / `rdfDocumentRecordCeiling` and carried by `rdfGraphEnvOf`
+as `RdfGraphEnv.linkSkipCeiling` / `documentRecordCeiling`; the constants are deleted (the catalog
+holds the one default). Gate: `diffusion_rdf_link_depth` — the bounds driven at small env values,
+and a CHILD process with both keys set proves key → config → `rdfGraphEnvOf`.

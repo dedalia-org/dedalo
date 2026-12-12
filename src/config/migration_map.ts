@@ -759,6 +759,10 @@ export const NEW_IN_V7: readonly string[] = [
 	// RCY-096: the mass-deletion floor of a publication-host media copy plan. v6 had no
 	// media copy mode.
 	'DEDALO_MEDIA_COPY_MAX_DELETE_SHARE',
+	// RCY-247: the rdf link inlining ceilings (a link's skipped locators, one document's
+	// records). v6 had no such bound.
+	'DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING',
+	'DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime

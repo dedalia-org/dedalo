@@ -217,6 +217,8 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 			baseMemo: new Map<string, string | null>([['zzptaebase|self', BASE]]),
 			maxLinkItems: 1,
 			maxLinkDepth: 1,
+			linkSkipCeiling: 1000,
+			documentRecordCeiling: 10_000,
 		} as unknown as RdfGraphEnv;
 		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
 		expect(errors).toEqual([]);
@@ -278,6 +280,8 @@ describe('PLAIN-TEXT sinks complete the decode (RCX-041 review #5)', () => {
 			baseMemo: new Map<string, string | null>([['zzptaebase|self', BASE]]),
 			maxLinkItems: 1,
 			maxLinkDepth: 1,
+			linkSkipCeiling: 1000,
+			documentRecordCeiling: 10_000,
 		} as unknown as RdfGraphEnv;
 		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
 		expect(errors).toEqual([]);
@@ -486,6 +490,8 @@ describe('rdf literal sinks strip an unterminated opener (RCY-245 outcome)', () 
 			baseMemo: new Map<string, string | null>([['zzptaebase|self', 'https://example.test/id/']]),
 			maxLinkItems: 1,
 			maxLinkDepth: 1,
+			linkSkipCeiling: 1000,
+			documentRecordCeiling: 10_000,
 		} as unknown as RdfGraphEnv;
 		const { graph, errors } = await buildRdfRecordGraph(env, section, record);
 		expect(errors).toEqual([]);
@@ -571,6 +577,8 @@ describe('every decodeHtmlEntities PRODUCER marks its atoms (RCY-248)', () => {
 				baseMemo: new Map<string, string | null>([['zzptaebase|self', 'https://example.test/id/']]),
 				maxLinkItems: 1,
 				maxLinkDepth: 1,
+				linkSkipCeiling: 1000,
+				documentRecordCeiling: 10_000,
 			} as unknown as RdfGraphEnv;
 			const { graph, errors } = await buildRdfRecordGraph(env, section, record);
 			expect(errors).toEqual([]);

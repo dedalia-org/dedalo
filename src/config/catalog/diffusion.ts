@@ -290,6 +290,40 @@ Ex: If you have an Oral History interview (level 0) with 1 linked image (level 1
 
 If you increase the value of this parameter, the time needed by Dédalo to resolve the linked data in the publication process will also increase in exponential progression.`,
 	},
+	DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING: {
+		type: 'number',
+		scope: 'operator',
+		default: 10_000,
+		clamp: { min: 1 },
+		heading: 'Defining how many linked records one RDF document may hold',
+		typeLabel: 'int',
+		doc: `This parameter defines the largest number of records that one published RDF document may hold: the record itself plus the records its \`rdf\` links bring into it.
+
+An RDF document follows its links \`DEDALO_DIFFUSION_RESOLVE_LEVELS\` hops deep and takes up to that many linked records per link, so a high number of levels grows a document very fast. Past this ceiling the document stops taking linked records: it is still published, without the rest, and the publication report names the link that was cut — never a silent cut.
+
+The default of \`10000\` is far above what a description of one record needs. Raise it only when a publication must carry very large linked groups in one document, keeping in mind that each document is built in memory. The value is never allowed below 1.
+
+\`\`\`bash
+DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING=10000
+\`\`\``,
+	},
+	DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING: {
+		type: 'number',
+		scope: 'operator',
+		default: 1000,
+		clamp: { min: 1 },
+		heading: 'Defining how many unusable links an RDF link may skip',
+		typeLabel: 'int',
+		doc: `This parameter defines how many unusable entries one \`rdf\` link of one record may pass over while it looks for the linked records it publishes: entries that point at another section, at a record that no longer exists, or at a record that is not published or not readable by the publication.
+
+A link takes up to \`DEDALO_DIFFUSION_RESOLVE_LEVELS\` linked records and passes over the unusable ones; without a limit, a record pointing at a hundred thousand unpublished records would read every one of them for every document. Past this many skipped entries the link stops: the document is still published with what it found, and the publication report names the link that was cut.
+
+The default of \`1000\` is generous for any real record. Raise it only if a publication report names a cut link whose records you do want published. The value is never allowed below 1.
+
+\`\`\`bash
+DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING=1000
+\`\`\``,
+	},
 	DEDALO_DIFFUSION_SCHEDULER_ENABLED: {
 		type: 'boolean',
 		scope: 'operator',

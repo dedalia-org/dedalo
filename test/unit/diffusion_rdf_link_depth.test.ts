@@ -6,16 +6,21 @@
  * only the BREADTH of each link. Measured as work: records loaded and subjects
  * built for one document over a long self-linked chain.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
-import {
-	buildRdfRecordGraph,
-	RDF_DOCUMENT_RECORD_CEILING,
-	RDF_LINK_SKIP_CEILING,
-	type RdfGraphEnv,
-} from '../../src/diffusion/resolve/rdf_graph.ts';
+import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { rdfRecordOutcome } from '../../src/diffusion/resolve/resolver.ts';
+import { childDriver, repoModule } from '../helpers/child_driver.ts';
+
+/**
+ * The two ceilings are operator keys (DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING /
+ * _DOCUMENT_RECORD_CEILING), carried in the env: driven here at small values
+ * so each bound is reached cheaply; the key → env wiring is the child leg below.
+ */
+const RDF_LINK_SKIP_CEILING = 37;
+const RDF_DOCUMENT_RECORD_CEILING = 53;
 
 const SECTION = 'test3';
 const LINK = 'test80';
@@ -75,6 +80,8 @@ function envOf(
 		baseMemo: new Map<string, string | null>([['zzrdlbase|self', BASE]]),
 		maxLinkItems: levels.items,
 		maxLinkDepth: levels.depth,
+		linkSkipCeiling: RDF_LINK_SKIP_CEILING,
+		documentRecordCeiling: RDF_DOCUMENT_RECORD_CEILING,
 	};
 	return env as unknown as RdfGraphEnv & { loads: number };
 }
@@ -305,4 +312,47 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		expect(outcome.graph).toBeNull();
 		expect(outcome.skipped?.reason).toBe('zenon down');
 	});
+});
+
+describe('the rdf ceilings are operator keys (RCY-247, E2)', () => {
+	const children = childDriver('dedalo-rdf-ceilings');
+	afterAll(() => children.dispose());
+
+	test('catalog: both declared, defaults 1000 / 10 000, never below 1', () => {
+		expect(CONFIG_CATALOG.DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING).toMatchObject({
+			type: 'number',
+			default: 1000,
+			clamp: { min: 1 },
+		});
+		expect(CONFIG_CATALOG.DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING).toMatchObject({
+			type: 'number',
+			default: 10_000,
+			clamp: { min: 1 },
+		});
+	});
+
+	test('a CHILD with both keys set: the run env (rdfGraphEnvOf) carries the configured values; 0 is clamped to 1', async () => {
+		const driver = `
+import { rdfGraphEnvOf } from ${repoModule('src/diffusion/resolve/resolver.ts')};
+const env = rdfGraphEnvOf({ plan: { sections: [] }, maxLevels: 2, rdfBaseMemo: new Map() } as never);
+console.log(JSON.stringify({ skip: env.linkSkipCeiling, doc: env.documentRecordCeiling }));
+`;
+		const set = await children.run('env.ts', driver, {
+			DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING: '7',
+			DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING: '11',
+		});
+		expect(set.exitCode).toBe(0);
+		expect(JSON.parse(set.stdout.trim().split('\n').at(-1) as string)).toEqual({
+			skip: 7,
+			doc: 11,
+		});
+		const clamped = await children.run('env.ts', driver, {
+			DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING: '0',
+			DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING: '-5',
+		});
+		expect(JSON.parse(clamped.stdout.trim().split('\n').at(-1) as string)).toEqual({
+			skip: 1,
+			doc: 1,
+		});
+	}, 60_000);
 });
