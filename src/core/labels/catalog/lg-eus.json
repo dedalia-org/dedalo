@@ -330,6 +330,7 @@
 	"error_recovery_artifact_unusable": "Babeskopiaren artefaktua ez da leheneratze-puntu erabilgarria; ez da ezer idatzi",
 	"error_recovery_restore_failed": "Leheneratzeak huts egin du; datu-base laguntzailea baztertu da eta helburuko datu-basea ukitu gabe dago",
 	"error_recovery_restored_report_incomplete": "Datu-basea leheneratu DA (trukea egin da), baina ondorengo urrats batek huts egin du: helburuak leheneratutako iraulketa du orain, eta aurreko datu-basea gorde da",
+	"error_recovery_swap_incomplete": "Trukaketak erdibidean huts egin du: orain EZEIN datu-basek ez du helburuko izena; aurreko datu-basea eta leheneratutako iraulketa biak beren izenarekin gordetzen dira (aldatu izena eskuz)",
 	"error_recovery_writers_active": "Helburuko datu-baseak konexioak ditu oraindik; leheneratze batek zero behar ditu",
 	"error_relation_depth_bound_stopped": "${section_tipo} ${section_id} erregistroa: ${tipo} ez da zabaldu, lotutako erregistroen kateak ${depth} sakonera iristen da (beste mozketa batzuk: ${more})",
 	"error_relation_insert_refused": "'${section_tipo}' ataleko lotura baztertu egin da (${constraint})",

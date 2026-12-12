@@ -277,11 +277,22 @@ A Docker stack has none of these units: use
     kept as `<name>_pre_restore_<stamp>` (never dropped on this path, even with
     `--drop-previous`), then the reconcile checks or the report file failed —
     the message starts `recovery.restored_report_incomplete`, names both
-    databases and the cause; read it before starting the engine. `1` means it
-    refused or failed BEFORE the swap (`recovery.restore_failed` and the other
-    refusals), and your database is untouched. `--drop-previous` drops the previous copy only after the report
-    is written. A failure after the connection check (`1` or `3`, for example a
-    role without `CREATEDB`) has already switched maintenance mode on, and the
+    databases and the cause; read it before starting the engine. `4` means
+    **the swap failed half-way**: the restored database could not take your
+    database's name, and your previous database could not be renamed back
+    either, so NO database holds `<name>` now. Both are kept, the previous one
+    as `<name>_pre_restore_<stamp>` and the complete restore as
+    `<name>_restoring_<stamp>`; the message starts `recovery.swap_incomplete`
+    and names both. Rename one of them to `<name>` by hand
+    (`ALTER DATABASE … RENAME TO …` from the `postgres` database) before
+    starting the engine. `1` means it refused or failed BEFORE the swap
+    (`recovery.restore_failed` and the other refusals), and your database is
+    untouched; when the swap itself failed but your database was renamed back,
+    the complete restore is left in `<name>_restoring_<stamp>` for you to drop
+    or keep. `--drop-previous` drops the previous copy only after the report
+    is written. A failure after the connection check (`1`, `3` or `4`, for
+    example a role without `CREATEDB`) has already switched maintenance mode
+    on, and the
     message says so: switch it off from the maintenance area if you will not
     run the door again.
 

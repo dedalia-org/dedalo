@@ -39,6 +39,10 @@
  *     transient. This is why the door restores into a sidecar rather than into
  *     an emptied target, as PRODUCTION.md §6.1 once prescribed: `dropdb` first
  *     means a failed restore leaves NOTHING, while here it leaves everything.
+ *     A failed second rename puts the parked name back (`recovery.restore_failed`,
+ *     the target untouched); if THAT rename fails too, no database holds the
+ *     name — `recovery.swap_incomplete` (OWNER 2026-12-13, CLI exit 4), both
+ *     databases named, never "untouched".
  *  5. RECONCILE through the registry plan (`core/reconcile/post_restore.ts`),
  *     then WRITE THE JOURNAL `<backupDir>/restores/<stamp>.json`, then (asked)
  *     drop the parked copy. THE SWAP IS THE COMMIT POINT (RCY-322): any throw in
@@ -174,7 +178,23 @@ export interface RestoreDoorOptions {
 	 * production wiring (target == configured) without restoring the suite DB.
 	 */
 	configuredDatabase?: string;
+	/**
+	 * Test seam: every admin statement (CREATE/RENAME/DROP DATABASE, the ACL grant)
+	 * passes through it; `run` sends one to Postgres. Default: straight to `run`.
+	 * The ONE way a gate makes both swap renames fail (the swap_incomplete leg) —
+	 * no cluster state makes that window deterministic.
+	 */
+	adminStatement?: (statement: string, run: AdminRun) => Promise<AdminResult>;
 }
+
+/** One admin statement's outcome; a failure is the caller's to name. */
+export interface AdminResult {
+	ok: boolean;
+	stderr: string;
+}
+
+/** Sends one admin statement through the maintenance database. */
+export type AdminRun = (statement: string) => Promise<AdminResult>;
 
 /** `restore` = the configured database (plan + maintenance stamp); `rehearsal` = another one (neither). */
 export type RestoreMode = 'restore' | 'rehearsal';
@@ -299,7 +319,7 @@ async function admin(
 	conn: DbConnDescriptor,
 	maintenanceDatabase: string,
 	statement: string,
-): Promise<{ ok: boolean; stderr: string }> {
+): Promise<AdminResult> {
 	const run = await runPsqlScript(conn, statement, { database: maintenanceDatabase });
 	return { ok: run.exitCode === 0, stderr: run.stderr };
 }
@@ -351,14 +371,12 @@ interface DoorContext {
 	conn: DbConnDescriptor;
 	maintenanceDatabase: string;
 	names: RestoreNames;
+	/** Every admin statement goes through this (the `adminStatement` seam, else psql). */
+	admin: AdminRun;
 }
 
-async function dropSidecar(ctx: DoorContext): Promise<{ ok: boolean; stderr: string }> {
-	return admin(
-		ctx.conn,
-		ctx.maintenanceDatabase,
-		`DROP DATABASE IF EXISTS "${ctx.names.sidecar}" WITH (FORCE)`,
-	);
+async function dropSidecar(ctx: DoorContext): Promise<AdminResult> {
+	return ctx.admin(`DROP DATABASE IF EXISTS "${ctx.names.sidecar}" WITH (FORCE)`);
 }
 
 /** Phase 1: a full read of the artifact, before any statement reaches Postgres. */
@@ -409,9 +427,7 @@ async function restoreIntoSidecar(
 ): Promise<Awaited<ReturnType<typeof pgRestoreInto>>> {
 	// The target's own encoding/locale/ACL, read BEFORE the sidecar exists (RCX-067/068).
 	const targetIdentity = await readDatabaseIdentity(ctx, ctx.names.target);
-	const created = await admin(
-		ctx.conn,
-		ctx.maintenanceDatabase,
+	const created = await ctx.admin(
 		createSidecarStatement(ctx.names.sidecar, quoteIdentifier(ctx.conn.user), targetIdentity),
 	);
 	if (!created.ok) {
@@ -445,11 +461,7 @@ async function restoreIntoSidecar(
 async function twinSidecar(ctx: DoorContext, target: DatabaseIdentity | null): Promise<void> {
 	const owner = (await readDatabaseIdentity(ctx, ctx.names.sidecar))?.owner ?? '';
 	const expected = expectedAcl(target, owner);
-	const granted = await admin(
-		ctx.conn,
-		ctx.maintenanceDatabase,
-		aclStatements(ctx.names.sidecar, expected),
-	);
+	const granted = await ctx.admin(aclStatements(ctx.names.sidecar, expected));
 	const why = granted.ok
 		? await sidecarMismatch(ctx, expected)
 		: `its ACL could not be set: ${granted.stderr}`;
@@ -475,9 +487,7 @@ async function sidecarMismatch(
 
 /** Phase 4a: park the existing target under its `_pre_restore_` name; a failure drops the sidecar. */
 async function parkTarget(ctx: DoorContext): Promise<string> {
-	const parked = await admin(
-		ctx.conn,
-		ctx.maintenanceDatabase,
+	const parked = await ctx.admin(
 		`ALTER DATABASE "${ctx.names.target}" RENAME TO "${ctx.names.previous}"`,
 	);
 	if (!parked.ok) {
@@ -492,9 +502,7 @@ async function parkTarget(ctx: DoorContext): Promise<string> {
 
 /** Phase 4b: the sidecar takes the target's name; on failure the previous name is put back and BOTH are named. */
 async function promoteSidecar(ctx: DoorContext, previous: string | null): Promise<void> {
-	const promoted = await admin(
-		ctx.conn,
-		ctx.maintenanceDatabase,
+	const promoted = await ctx.admin(
 		`ALTER DATABASE "${ctx.names.sidecar}" RENAME TO "${ctx.names.target}"`,
 	);
 	if (promoted.ok) return;
@@ -503,15 +511,13 @@ async function promoteSidecar(ctx: DoorContext, previous: string | null): Promis
 	const restoredName =
 		previous === null
 			? { ok: true, stderr: '' }
-			: await admin(
-					ctx.conn,
-					ctx.maintenanceDatabase,
-					`ALTER DATABASE "${previous}" RENAME TO "${ctx.names.target}"`,
-				);
+			: await ctx.admin(`ALTER DATABASE "${previous}" RENAME TO "${ctx.names.target}"`);
 	const outcome = restoredName.ok
 		? `The previous database is back under '${ctx.names.target}'; the complete restore is still in '${ctx.names.sidecar}'.`
-		: `BOTH databases exist: previous as '${previous}', restored as '${ctx.names.sidecar}' — rename by hand (${restoredName.stderr}).`;
-	throw new DedaloError('recovery.restore_failed', {
+		: `NO database holds '${ctx.names.target}' now. BOTH databases exist: previous as '${previous}', restored as '${ctx.names.sidecar}' — rename by hand (${restoredName.stderr}).`;
+	// The name is back: refused, the target untouched (exit 1). The name is EMPTY: its own
+	// code (OWNER 2026-12-13), never restore_failed's "untouched" — the CLI exits 4.
+	throw new DedaloError(restoredName.ok ? 'recovery.restore_failed' : 'recovery.swap_incomplete', {
 		message: `restore door: the restored sidecar '${ctx.names.sidecar}' could not take the name '${ctx.names.target}': ${promoted.stderr}. ${outcome}`,
 		coordinates: {
 			phase: 'swap',
@@ -529,7 +535,7 @@ async function dropPreviousIfAsked(
 	dropPrevious: boolean,
 ): Promise<boolean> {
 	if (previous === null || !dropPrevious) return false;
-	const dropped = await admin(ctx.conn, ctx.maintenanceDatabase, `DROP DATABASE "${previous}"`);
+	const dropped = await ctx.admin(`DROP DATABASE "${previous}"`);
 	if (!dropped.ok) {
 		console.warn(
 			`[restore] previous database '${previous}' could NOT be dropped: ${dropped.stderr}`,
@@ -563,9 +569,12 @@ function resolveConnection(
 		});
 	}
 	const stamp = options.stamp ?? restoreStamp(startedAt);
+	const run: AdminRun = (statement) => admin(conn, maintenanceDatabase, statement);
+	const seam = options.adminStatement;
 	return {
 		conn,
 		maintenanceDatabase,
+		admin: seam ? (statement) => seam(statement, run) : run,
 		names: restoreDatabaseNames(conn.database, stamp),
 		stamp,
 		startedAt,

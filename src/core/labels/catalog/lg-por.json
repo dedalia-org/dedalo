@@ -330,6 +330,7 @@
 	"error_recovery_artifact_unusable": "O artefacto de cópia de segurança não é um ponto de restauro utilizável; nada foi escrito",
 	"error_recovery_restore_failed": "O restauro falhou; a base de dados auxiliar foi descartada e a base de dados de destino está intacta",
 	"error_recovery_restored_report_incomplete": "A base de dados FOI restaurada (a troca aconteceu), mas um passo posterior falhou: o destino contém agora o dump restaurado e a base de dados anterior foi mantida",
+	"error_recovery_swap_incomplete": "A troca falhou a meio: NENHUMA base de dados tem agora o nome de destino; a base de dados anterior e o dump restaurado são ambos mantidos com o seu próprio nome (renomeie à mão)",
 	"error_recovery_writers_active": "A base de dados de destino ainda tem ligações; um restauro precisa de zero",
 	"error_relation_depth_bound_stopped": "Registo ${section_tipo} ${section_id}: ${tipo} não foi expandido, a cadeia de registos relacionados atinge a profundidade ${depth} (outros cortes: ${more})",
 	"error_relation_insert_refused": "A ligação para '${section_tipo}' foi recusada (${constraint})",

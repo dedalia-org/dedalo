@@ -11,17 +11,26 @@ import {
 } from '../../src/core/area_maintenance/restore_door.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 
-/** The CLI's exit for a door that threw: 3 once the swap happened (RCY-322), else 1 (refused, untouched). */
+/**
+ * The CLI's exit for a door that threw, keyed on the CODE: 3 once the swap happened
+ * (RCY-322, recovery.restored_report_incomplete); 4 when the swap failed half-way and NO
+ * database holds the target name (OWNER 2026-12-13, recovery.swap_incomplete); else 1
+ * (refused, the target untouched).
+ */
 export const EXIT_REFUSED = 1;
 export const EXIT_RESTORED_INCOMPLETE = 3;
+export const EXIT_SWAP_INCOMPLETE = 4;
 
 export function failureExitStatus(error: unknown): number {
-	return restoredButIncomplete(error) ? EXIT_RESTORED_INCOMPLETE : EXIT_REFUSED;
+	if (restoredButIncomplete(error)) return EXIT_RESTORED_INCOMPLETE;
+	if (error instanceof DedaloError && error.code === 'recovery.swap_incomplete')
+		return EXIT_SWAP_INCOMPLETE;
+	return EXIT_REFUSED;
 }
 
 /**
  * The CLI's whole outcome: `main`'s status, or — when the door threw — the failure printed
- * and mapped by failureExitStatus (3 after the swap, else 1). scripts/restore.ts is
+ * and mapped by failureExitStatus (3 after the swap, 4 a half-way swap, else 1). scripts/restore.ts is
  * `process.exit(await runRestoreCli(main))`; the gate drives THIS with a thrown door failure
  * (restore_cli_report.test.ts), so the exit an operator's script reads is proven, not assumed.
  */

@@ -2619,6 +2619,20 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// OWNER ruling 2026-12-13 (C8 review of RCY-322): the swap's ONE window with no clean
+	// exit — the target was parked, the sidecar could not take its name, and renaming the
+	// parked copy back failed too. The configured name holds NO database; restore_failed's
+	// "untouched" would be false. One thrower: restore_door.ts promoteSidecar; the CLI exits 4.
+	'recovery.swap_incomplete': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_recovery_swap_incomplete',
+		message:
+			'The swap failed half-way: NO database holds the target name now; the previous database and the restored dump are both kept under their own names (rename by hand)',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+	},
 
 	// Translation. WC-2026-08-09: the provider sentence is UNTRUSTED third-party
 	// prose (an Apertium box answers whole HTML error pages), so it rides as the

@@ -330,6 +330,7 @@
 	"error_recovery_artifact_unusable": "이 백업 파일은 사용할 수 있는 복원 지점이 아닙니다. 아무것도 기록되지 않았습니다",
 	"error_recovery_restore_failed": "복원에 실패했습니다. 사이드카는 삭제되었고 대상 데이터베이스는 변경되지 않았습니다",
 	"error_recovery_restored_report_incomplete": "데이터베이스가 복원되었지만(교체 완료) 그 이후 단계가 실패했습니다. 대상에는 이제 복원된 덤프가 들어 있으며 이전 데이터베이스는 보존되어 있습니다",
+	"error_recovery_swap_incomplete": "교체가 도중에 실패했습니다: 이제 대상 이름을 가진 데이터베이스가 없습니다. 이전 데이터베이스와 복원된 덤프는 모두 각자의 이름으로 보존됩니다(수동으로 이름을 바꾸십시오)",
 	"error_recovery_writers_active": "대상 데이터베이스에 아직 연결이 있습니다. 복원하려면 연결이 0개여야 합니다",
 	"error_relation_depth_bound_stopped": "레코드 ${section_tipo} ${section_id}: ${tipo}이(가) 확장되지 않았습니다. 관련 레코드 체인이 깊이 ${depth}에 도달했습니다 (추가 절단: ${more})",
 	"error_relation_insert_refused": "'${section_tipo}'(으)로의 링크가 거부되었습니다 (${constraint})",

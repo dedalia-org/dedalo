@@ -64,6 +64,13 @@
  *     "untouched" exit 1): the message says the target NOW holds the restored
  *     dump, names the parked previous copy — kept although `dropPrevious` was
  *     asked — and the maintenance stamp (RCY-322).
+ * 14. THE SWAP HALF-WAY (OWNER 2026-12-13): the `adminStatement` seam fails
+ *     the promoting RENAME and the rename BACK — the window no cluster state
+ *     triggers deterministically. (a) `recovery.swap_incomplete`, CLI exit 4,
+ *     the message names BOTH kept databases and never says "untouched"; the
+ *     cluster agrees: no database holds the target name. (b) control: the
+ *     rename back works → `recovery.restore_failed`, exit 1, the target back
+ *     fingerprint-equal, the complete restore left in the sidecar.
  * 11. The plan's publication_apis step (phase 4) dials paired agents: the file arms a
  *     declared scratch publication-hosts store for its whole run (never the
  *     installation's registry/secrets), asserted here.
@@ -857,6 +864,102 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			} finally {
 				rmSync(notADirectory, { force: true });
 				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.previous}" WITH (FORCE)`]);
+			}
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	/**
+	 * Leg 14 — the swap's one window with no clean exit (OWNER 2026-12-13). The
+	 * `adminStatement` seam fails the promoting RENAME (sidecar → target) and, in
+	 * (a), the rename BACK (previous → target) too; every other statement reaches
+	 * the real cluster, so the target really was parked. No cluster state makes
+	 * this deterministic (TRIPWIRES.md said the fallback was uncovered).
+	 */
+	async function forcedSwap(failRenameBack: boolean) {
+		const stamp = nextStamp();
+		const names = restoreDatabaseNames(TARGET, stamp);
+		const before = await fingerprint(TARGET);
+		const promote = `ALTER DATABASE "${names.sidecar}" RENAME TO "${TARGET}"`;
+		const renameBack = `ALTER DATABASE "${names.previous}" RENAME TO "${TARGET}"`;
+		const attempted: string[] = [];
+		const seed = recorder();
+		setServerState({ maintenance_mode: false });
+		const error = await refusal(
+			runRestoreDoor({
+				artifact: CLEAN,
+				connection: target,
+				configuredDatabase: TARGET,
+				pgRestoreBin: pgRestoreBin as string,
+				reconcile: seed.run,
+				journalDir: join(scratch, 'journal-swap'),
+				stamp,
+				adminStatement: async (statement, run) => {
+					attempted.push(statement);
+					if (statement === promote || (failRenameBack && statement === renameBack))
+						return { ok: false, stderr: 'forced by restore_door_native leg 14' };
+					return run(statement);
+				},
+			}),
+		);
+		return { error, names, before, attempted, promote, renameBack, seed };
+	}
+
+	test(
+		'14a. BOTH swap renames fail → recovery.swap_incomplete, exit 4, never "untouched": no database holds the target, both kept',
+		async () => {
+			const { error, names, before, attempted, promote, renameBack, seed } = await forcedSwap(true);
+			try {
+				expect(attempted).toContain(promote);
+				expect(attempted).toContain(renameBack);
+				expect(error.code).toBe('recovery.swap_incomplete');
+				expect(error.coordinates).toMatchObject({
+					phase: 'swap',
+					sidecar: names.sidecar,
+					previous: names.previous,
+					previous_renamed_back: 'no',
+					maintenance_mode: 'on',
+				});
+				expect(error.message).toContain(`NO database holds '${TARGET}' now`);
+				expect(error.message).toContain(`previous as '${names.previous}'`);
+				expect(error.message).toContain(`restored as '${names.sidecar}'`);
+				expect(error.message).toContain(MAINTENANCE_STAYS_ON);
+				expect(error.message.toLowerCase()).not.toContain('untouched');
+				expect(error.message.toLowerCase()).not.toContain('nothing was written');
+				expect(failureExitStatus(error)).toBe(4);
+				expect(restoredButIncomplete(error)).toBe(false);
+				// What the message says IS the cluster: the name is empty, both databases kept.
+				expect(await databasesLike(TARGET)).toEqual([names.previous, names.sidecar].sort());
+				expect(await fingerprint(names.previous)).toBe(before);
+				expect(seed.calls).toEqual([]);
+				expect(getServerState().maintenance_mode).toBe(true);
+			} finally {
+				// Put the target back for the legs after this one; drop the sidecar.
+				await runPsql(admin, ['-c', `ALTER DATABASE "${names.previous}" RENAME TO "${TARGET}"`]);
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.sidecar}" WITH (FORCE)`]);
+				setServerState({ maintenance_mode: false });
+			}
+			expect(await fingerprint(TARGET)).toBe(before);
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	test(
+		'14b. control: the promote fails but the rename BACK works → restore_failed, exit 1, the target back, the restore kept in the sidecar',
+		async () => {
+			const { error, names, before, attempted, renameBack, seed } = await forcedSwap(false);
+			try {
+				expect(attempted).toContain(renameBack);
+				expect(error.code).toBe('recovery.restore_failed');
+				expect(error.coordinates).toMatchObject({ phase: 'swap', previous_renamed_back: 'yes' });
+				expect(error.message).toContain(`The previous database is back under '${TARGET}'`);
+				expect(failureExitStatus(error)).toBe(1);
+				expect(await databasesLike(TARGET)).toEqual([TARGET, names.sidecar].sort());
+				expect(await fingerprint(TARGET)).toBe(before);
+				expect(seed.calls).toEqual([]);
+			} finally {
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.sidecar}" WITH (FORCE)`]);
+				setServerState({ maintenance_mode: false });
 			}
 		},
 		RESTORE_TIMEOUT_MS,

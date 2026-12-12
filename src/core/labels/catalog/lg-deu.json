@@ -330,6 +330,7 @@
 	"error_recovery_artifact_unusable": "Das Sicherungsartefakt ist kein verwendbarer Wiederherstellungspunkt; es wurde nichts geschrieben",
 	"error_recovery_restore_failed": "Die Wiederherstellung ist fehlgeschlagen; die Hilfsdatenbank wurde verworfen und die Zieldatenbank ist unverändert",
 	"error_recovery_restored_report_incomplete": "Die Datenbank WURDE wiederhergestellt (der Austausch ist erfolgt), aber ein späterer Schritt ist fehlgeschlagen: Das Ziel enthält jetzt den wiederhergestellten Dump, die vorherige Datenbank bleibt erhalten",
+	"error_recovery_swap_incomplete": "Der Austausch ist auf halbem Weg gescheitert: KEINE Datenbank trägt jetzt den Zielnamen; die vorherige Datenbank und der wiederhergestellte Dump bleiben beide unter ihrem eigenen Namen erhalten (von Hand umbenennen)",
 	"error_recovery_writers_active": "Die Zieldatenbank hat noch Verbindungen; eine Wiederherstellung erfordert null",
 	"error_relation_depth_bound_stopped": "Eintrag ${section_tipo} ${section_id}: ${tipo} wurde nicht erweitert, die Kette verknüpfter Einträge erreicht Tiefe ${depth} (weitere Schnitte: ${more})",
 	"error_relation_insert_refused": "Die Verknüpfung mit '${section_tipo}' wurde abgelehnt (${constraint})",

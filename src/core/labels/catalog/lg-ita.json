@@ -330,6 +330,7 @@
 	"error_recovery_artifact_unusable": "L'artefatto di backup non è un punto di ripristino utilizzabile; non è stato scritto nulla",
 	"error_recovery_restore_failed": "Il ripristino non è riuscito; il database ausiliario è stato eliminato e il database di destinazione è intatto",
 	"error_recovery_restored_report_incomplete": "Il database È STATO ripristinato (lo scambio è avvenuto), ma un passaggio successivo non è riuscito: la destinazione contiene ora il dump ripristinato e il database precedente è conservato",
+	"error_recovery_swap_incomplete": "Lo scambio è fallito a metà: ora NESSUN database ha il nome di destinazione; il database precedente e il dump ripristinato sono conservati entrambi con il proprio nome (rinominali a mano)",
 	"error_recovery_writers_active": "Il database di destinazione ha ancora connessioni attive; un ripristino richiede che non ce ne sia nessuna",
 	"error_relation_depth_bound_stopped": "Record ${section_tipo} ${section_id}: ${tipo} non è stato espanso, la catena di record collegati raggiunge la profondità ${depth} (altri tagli: ${more})",
 	"error_relation_insert_refused": "Il collegamento verso '${section_tipo}' è stato rifiutato (${constraint})",

@@ -1111,6 +1111,12 @@ cannot even be attempted before step 1:
       `ALTER DATABASE … RENAME`, both needing the zero connections phase 2
       guaranteed. This is why the door does not `dropdb` first: an emptied
       target plus a failed restore leaves NOTHING, a sidecar leaves everything.
+      If the second rename fails, the door renames the parked copy back
+      (`recovery.restore_failed`, exit 1, the complete restore left in the
+      sidecar). If that rename back ALSO fails, NO database holds the
+      configured name: `recovery.swap_incomplete` (exit 4, OWNER 2026-12-13)
+      names both kept databases — never "untouched" — and the operator
+      renames one by hand before starting the engine.
    5. **Runs the post-restore reconcile plan** (§6.5, `POST_RESTORE_PLAN`) and
       writes the journal `<DEDALO_BACKUP_DIR>/restores/<stamp>.json`; only then
       does `--drop-previous` drop the parked copy. The swap is the commit point:

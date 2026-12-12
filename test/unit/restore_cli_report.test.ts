@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import {
 	EXIT_REFUSED,
 	EXIT_RESTORED_INCOMPLETE,
+	EXIT_SWAP_INCOMPLETE,
 	RESTART_UNITS,
 	restoreSuccessLines,
 	runRestoreCli,
@@ -107,8 +108,13 @@ describe('RCY-322: the CLI exit after a door failure', () => {
 		message: 'pg_restore exited 1 into the sidecar',
 		coordinates: { phase: 'restore' },
 	});
+	// OWNER 2026-12-13: both swap renames failed — NO database holds the target name.
+	const halfSwap = new DedaloError('recovery.swap_incomplete', {
+		message: "NO database holds 'scratch_target' now",
+		coordinates: { phase: 'swap', previous_renamed_back: 'no' },
+	});
 
-	test('post-swap → 3 and the RESTORED line printed; pre-swap and a plain Error → 1; success → main’s status', async () => {
+	test('post-swap → 3 and the RESTORED line printed; half-swap → 4; pre-swap and a plain Error → 1; success → main’s status', async () => {
 		const printed: unknown[] = [];
 		const run = (outcome: () => Promise<number>) =>
 			runRestoreCli(outcome, (line) => printed.push(line));
@@ -127,6 +133,12 @@ describe('RCY-322: the CLI exit after a door failure', () => {
 		).toBe(EXIT_REFUSED);
 		expect(
 			await run(async () => {
+				throw halfSwap;
+			}),
+		).toBe(EXIT_SWAP_INCOMPLETE);
+		expect(String(printed.at(-1))).toStartWith('recovery.swap_incomplete: NO database holds');
+		expect(
+			await run(async () => {
 				throw preSwap;
 			}),
 		).toBe(EXIT_REFUSED);
@@ -137,6 +149,7 @@ describe('RCY-322: the CLI exit after a door failure', () => {
 		).toBe(EXIT_REFUSED);
 		expect(await run(async () => 2)).toBe(2);
 		expect(EXIT_RESTORED_INCOMPLETE).toBe(3);
+		expect(EXIT_SWAP_INCOMPLETE).toBe(4);
 		expect(EXIT_REFUSED).toBe(1);
 	});
 

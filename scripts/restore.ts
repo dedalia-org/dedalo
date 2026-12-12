@@ -42,10 +42,14 @@
  * (`recovery.restored_report_incomplete`, the code exit 3 is keyed on) — the
  * swap happened (the configured name holds the restored dump, the previous
  * copy is kept as `<db>_pre_restore_<stamp>`), then the reconcile plan or the
- * journal failed: do NOT treat the old data as live; 1 = refused or failed
- * BEFORE the swap (the target is untouched; the message says which phase).
- * A refusal after the connection check (1 or 3) leaves maintenance mode ON,
- * and the message says so.
+ * journal failed: do NOT treat the old data as live; 4 = THE SWAP FAILED
+ * HALF-WAY (`recovery.swap_incomplete`): the target was parked, the restored
+ * copy could not take its name and the name could not be put back — NO
+ * database holds the configured name; both are kept under their own names
+ * (the message names them): rename by hand; 1 = refused or failed BEFORE the
+ * swap, or a swap failure whose rename back worked (the target is untouched;
+ * the message says which phase). A refusal after the connection check (1, 3
+ * or 4) leaves maintenance mode ON, and the message says so.
  */
 
 // Side-effect: registers the component-model lookup the ontology resolver
