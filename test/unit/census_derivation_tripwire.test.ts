@@ -463,7 +463,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/section_id_int_tripwire.test.ts': 'ROOTS: `src` `tools`.',
 	'test/unit/seed_definitions_equality_tripwire.test.ts': 'ROOTS: `install/db/migrations` ×2.',
 	'test/unit/ssrf_one_guard_tripwire.test.ts':
-		'ROOTS: `src` `tools`; `scripts` — the arming opener census reads scripts/ too.',
+		'ROOTS: `src` `tools`; `scripts` ×2 — the arming opener census and the download hop-vetter census read scripts/ too.',
 	'test/unit/suite_assertion_floor_tripwire.test.ts': 'ROOTS: `test`.',
 	'test/unit/temporal_instance_tripwire.test.ts': 'ROOTS: `client` `src` `tools`.',
 	'test/unit/test_db_marker_tripwire.test.ts':
