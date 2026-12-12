@@ -110,9 +110,19 @@ const EXEMPT_SECTION = 'zzsrd17';
 const SHARED_B = 'ZZSRD_SHARED_B_ACROSS';
 /** SECTION_B/3 and /4, both in project, share SHARED_B_IN: a duplicate the persona may see. */
 const SHARED_B_IN = 'ZZSRD_SHARED_B_INSIDE';
-/** SECTION pointers through RELATED_B: to SECTION_B/1 (hidden twin) and to SECTION_B/3 (visible twin). */
+/**
+ * SECTION_C: RELATED_B's SECOND gated target (its own FILTER_C, so its own record
+ * predicate) — the hop ADMITS two sections, each judged on its own key. C/1 and
+ * C/2, both in project, share SHARED_C_IN (a visible pair).
+ */
+const SECTION_C = 'zzsrd18';
+const FILTER_C = 'zzsrd19';
+const SHARED_C_IN = 'ZZSRD_SHARED_C_INSIDE';
+/** SECTION pointers through RELATED_B: to SECTION_B/1 (hidden twin), SECTION_B/3 (visible twin), SECTION_B/2 (the hidden record itself), SECTION_C/1 (visible twin). */
 const POINTER_B_ACROSS_ID = 10;
 const POINTER_B_INSIDE_ID = 11;
+const POINTER_B_HIDDEN_ID = 12;
+const POINTER_C_INSIDE_ID = 13;
 /** RCX-274: children of HOST — in project, out of project, in the unreadable section. */
 const CHILD_IN_ID = 6;
 const CHILD_OUT_ID = 7;
@@ -181,15 +191,29 @@ const pointerRecord = (sectionId: number, pointers: Record<string, unknown[]>) =
 	columns: { relation: { [FILTER]: [filterLocator(IN_PROJECT_ID)], ...pointers } },
 });
 
-/** A SECTION_B record gated by FILTER_B, carrying `value` on EDITABLE_B. */
-const sectionBRecord = (sectionId: number, projectId: number, value: string) => ({
-	section_tipo: SECTION_B,
-	section_id: sectionId,
-	columns: {
-		string: { [EDITABLE_B]: [{ id: 1, lang: 'lg-nolan', value }] },
-		relation: { [FILTER_B]: [{ ...filterLocator(projectId), from_component_tipo: FILTER_B }] },
-	},
-});
+/** A record of a RELATED_B target gated by its own filter, carrying `value` on EDITABLE_B. */
+const relatedTargetRecord =
+	(sectionTipo: string, filterTipo: string) =>
+	(sectionId: number, projectId: number, value: string) => ({
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		columns: {
+			string: { [EDITABLE_B]: [{ id: 1, lang: 'lg-nolan', value }] },
+			relation: {
+				[filterTipo]: [{ ...filterLocator(projectId), from_component_tipo: filterTipo }],
+			},
+		},
+	});
+const sectionBRecord = relatedTargetRecord(SECTION_B, FILTER_B);
+const sectionCRecord = relatedTargetRecord(SECTION_C, FILTER_C);
+
+/** A SECTION pointer through RELATED_B to `sectionTipo`/`sectionId`. */
+const relatedBPointer = (pointerId: number, sectionTipo: string, sectionId: number) =>
+	pointerRecord(pointerId, {
+		[RELATED_B]: [
+			{ ...relatedLocator(sectionId), section_tipo: sectionTipo, from_component_tipo: RELATED_B },
+		],
+	});
 
 /** A child of SECTION/HOST (its parent pointer) carrying a sentinel text `ZZSRD_CHILD_<id>`. */
 const childRecord = (
@@ -291,10 +315,35 @@ const SITUATION = situation({
 			parent: SECTION,
 			model: 'component_relation_related',
 			order_number: 10,
-			relations: [{ tipo: SECTION_B }],
-			properties: { config_relation: { relation_type_rel: 'dd467' } },
+			// TWO targets need an explicit config: the implicit walk targets the LAST
+			// section relation only (implicit.ts, T2-RC-4)
+			properties: {
+				config_relation: { relation_type_rel: 'dd467' },
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [SECTION_B, SECTION_C], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{ tipo: EDITABLE_B, parent: RELATED_B, section_tipo: SECTION_B },
+									{ tipo: EDITABLE_B, parent: RELATED_B, section_tipo: SECTION_C },
+								],
+							},
+						},
+					],
+				},
+			},
 		},
 		{ tipo: EXEMPT_SECTION, parent: AREA, model: 'section', term: { 'lg-eng': 'zzsrd exempt' } },
+		{ tipo: SECTION_C, parent: AREA, model: 'section', term: { 'lg-eng': 'zzsrd third' } },
+		{
+			tipo: FILTER_C,
+			parent: SECTION_C,
+			model: 'component_filter',
+			order_number: 1,
+			term: { 'lg-eng': 'Projects' },
+			relations: [{ tipo: 'dd153' }],
+		},
 	],
 	records: [
 		scopedRecord(IN_SCOPE_ID, IN_PROJECT_ID, HOST_ID),
@@ -321,16 +370,12 @@ const SITUATION = situation({
 		sectionBRecord(2, OUT_PROJECT_ID, SHARED_B),
 		sectionBRecord(3, IN_PROJECT_ID, SHARED_B_IN),
 		sectionBRecord(4, IN_PROJECT_ID, SHARED_B_IN),
-		pointerRecord(POINTER_B_ACROSS_ID, {
-			[RELATED_B]: [
-				{ ...relatedLocator(1), section_tipo: SECTION_B, from_component_tipo: RELATED_B },
-			],
-		}),
-		pointerRecord(POINTER_B_INSIDE_ID, {
-			[RELATED_B]: [
-				{ ...relatedLocator(3), section_tipo: SECTION_B, from_component_tipo: RELATED_B },
-			],
-		}),
+		sectionCRecord(1, IN_PROJECT_ID, SHARED_C_IN),
+		sectionCRecord(2, IN_PROJECT_ID, SHARED_C_IN),
+		relatedBPointer(POINTER_B_ACROSS_ID, SECTION_B, 1),
+		relatedBPointer(POINTER_B_INSIDE_ID, SECTION_B, 3),
+		relatedBPointer(POINTER_B_HIDDEN_ID, SECTION_B, 2),
+		relatedBPointer(POINTER_C_INSIDE_ID, SECTION_C, 1),
 	],
 });
 
@@ -450,6 +495,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					{ id: 9, tipo: EDITABLE_B, section_tipo: SECTION_B, value: 1 },
 					{ id: 10, tipo: EDITABLE_B, section_tipo: SECTION, value: 1 },
 					{ id: 11, tipo: EDITABLE_B, section_tipo: EXEMPT_SECTION, value: 1 },
+					{ id: 12, tipo: EDITABLE_B, section_tipo: SECTION_C, value: 1 },
 				],
 			},
 		});
@@ -1026,14 +1072,14 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(await idsForLeaf(leaf, ROOT)).toEqual([DEEP_POINTER_ID]);
 		});
 
-		// RCY-035 deep, a related field spanning TWO sections: the row behind the hop
-		// is a SECTION_B record (RELATED_B's only target), whatever the client
-		// declares on the last step. The aggregate must be keyed on that ADMITTED
-		// section — declaring an ungated section must not lift SECTION_B's project
-		// restriction (widening), declaring another gated section must not swap in
-		// ITS restriction (narrowing a visible duplicate away).
-		const deepLeafB = (declared: string) => ({
-			q: '!!',
+		// RCY-035 deep, a related field spanning TWO gated sections: the rows behind
+		// the hop are SECTION_B / SECTION_C records (RELATED_B's targets, each under
+		// its OWN filter), whatever the client declares on the last step. The key is
+		// the hop's ADMITTED sections, each judged on its own predicate: declaring
+		// an ungated section must not lift their restriction (widening), declaring
+		// another gated section must not swap in ITS restriction (narrowing).
+		const deepLeafB = (q: string, declared: string) => ({
+			q,
 			path: [
 				{ section_tipo: SECTION, component_tipo: RELATED_B },
 				{ section_tipo: declared, component_tipo: EDITABLE_B },
@@ -1044,13 +1090,30 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			['an UNGATED section of the same table', EXEMPT_SECTION],
 			['ANOTHER gated section (SECTION)', SECTION],
 		] as const) {
-			test(`RCY-035 deep, two sections: declaring ${label} — the key is the hop's admitted section`, async () => {
-				// the hidden twin of SECTION_B/1 never counts; the visible pair 3/4 does
-				expect(await idsForLeaf(deepLeafB(declared), persona)).toEqual([POINTER_B_INSIDE_ID]);
-				// control: root sees both duplicates through the same spelling (the leaf is live)
-				expect(await idsForLeaf(deepLeafB(declared), ROOT)).toEqual([
+			test(`RCY-035 deep, two admitted sections: '!!' declaring ${label} — each row section keeps its own key`, async () => {
+				// SECTION_B/1's hidden twin never counts; the visible pairs B/3-4 and C/1-2 do
+				expect(await idsForLeaf(deepLeafB('!!', declared), persona)).toEqual([
+					POINTER_B_INSIDE_ID,
+					POINTER_C_INSIDE_ID,
+				]);
+				// control: root sees every duplicate through the same spelling (the leaf is live)
+				expect(await idsForLeaf(deepLeafB('!!', declared), ROOT)).toEqual([
 					POINTER_B_ACROSS_ID,
 					POINTER_B_INSIDE_ID,
+					POINTER_B_HIDDEN_ID,
+					POINTER_C_INSIDE_ID,
+				]);
+			});
+
+			test(`deep hop record key: a plain value declaring ${label} never reaches the hidden SECTION_B/2`, async () => {
+				// the '!!' aggregate's restriction would mask a widened hop — a plain
+				// value pins the hop's own ON restriction (B/2 is out of project)
+				expect(await idsForLeaf(deepLeafB(SHARED_B, declared), persona)).toEqual([
+					POINTER_B_ACROSS_ID,
+				]);
+				expect(await idsForLeaf(deepLeafB(SHARED_B, declared), ROOT)).toEqual([
+					POINTER_B_ACROSS_ID,
+					POINTER_B_HIDDEN_ID,
 				]);
 			});
 		}
