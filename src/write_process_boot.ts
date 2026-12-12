@@ -13,8 +13,10 @@
  * (`src/ai/mcp/server.ts` `prepareStdioMcp`). NOT yet the one list:
  * `src/server.ts` startServer still makes the same three registrations inline
  * (its own boot order), so the two are hand-kept twins until startServer calls
- * this — an open follow-up owned by the server-boot workstream. Until then a
- * census leg of the gate below holds the twins equal. Each registration is
+ * this — an open follow-up owned by the server-boot workstream. Until then the
+ * gate below DERIVES the write-side slots from their shape (a module binding an
+ * exported door fills, booted from inside a function) and requires both entry
+ * functions to reach every one. Each registration is
  * pure in-memory wiring; a failure is logged LOUDLY with its operational
  * consequence, never silently.
  *
