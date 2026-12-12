@@ -233,7 +233,7 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		for (const path of [...planted, mine]) rmSync(path, { force: true });
 	});
 
-	test('pruneExpiredTerminalPfiles drops terminal pfiles past retention, keeps live and recent ones', () => {
+	test('pruneExpiredTerminalPfiles drops terminal pfiles past retention, keeps live and recent ones', async () => {
 		const month = 31 * 24 * 60 * 60 * 1000;
 		const expired = plantPfile('test_kind_u7_expired_1', { status: 'done' }, month);
 		const oldLive = plantPfile(
@@ -242,7 +242,7 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 			month,
 		);
 		const recent = plantPfile('test_kind_u7_recent_1', { status: 'error' }, 60_000);
-		expect(pruneExpiredTerminalPfiles()).toBeGreaterThanOrEqual(1);
+		expect(await pruneExpiredTerminalPfiles()).toBeGreaterThanOrEqual(1);
 		expect(fs.existsSync(expired)).toBe(false);
 		expect(fs.existsSync(oldLive)).toBe(true);
 		expect(fs.existsSync(recent)).toBe(true);

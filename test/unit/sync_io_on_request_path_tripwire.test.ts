@@ -222,18 +222,53 @@ function deriveKernelDoors(source: string): {
 const KERNEL_DOORS = deriveKernelDoors(readFileSync(resolve(REPO_ROOT, DURABLE_KERNEL), 'utf8'));
 
 // Never an empty alternation (it would match every position): `(?!)` matches nothing,
-// and the floor test below is what turns an empty derivation red.
-const KERNEL_DOOR_RE = new RegExp(
-	[
-		KERNEL_DOORS.functions.length > 0
-			? `\\b(${KERNEL_DOORS.functions.join('|')})\\s*\\(`
-			: '(?!)()',
-		KERNEL_DOORS.classes.length > 0
-			? `\\bnew\\s+(${KERNEL_DOORS.classes.join('|')})\\s*\\(`
-			: '(?!)()',
-	].join('|'),
-	'g',
-);
+// and the floor test below is what turns an empty derivation red. Built over the
+// LOCAL names a file binds to kernel doors (an alias calls the door under its own name).
+function kernelDoorRe(bindings: ReadonlyMap<string, string>): RegExp {
+	const functions = [...bindings]
+		.filter(([, d]) => KERNEL_DOORS.functions.includes(d))
+		.map(([l]) => l);
+	const classes = [...bindings].filter(([, d]) => KERNEL_DOORS.classes.includes(d)).map(([l]) => l);
+	return new RegExp(
+		[
+			functions.length > 0 ? `\\b(${functions.join('|')})\\s*\\(` : '(?!)()',
+			classes.length > 0 ? `\\bnew\\s+(${classes.join('|')})\\s*\\(` : '(?!)()',
+		].join('|'),
+		'g',
+	);
+}
+
+/**
+ * The kernel doors a file BINDS: the local names its imports take from
+ * core/files/durable.ts, mapped to the door they name (`X as Y` → Y ↦ X). A door
+ * name the file declares itself (a local async helper that happens to share it) is
+ * not a call through the kernel. A namespace import binds every door. Sound only
+ * while nothing re-exports the kernel — pinned by the test below.
+ */
+function kernelBindingsIn(source: string): Map<string, string> {
+	const bindings = new Map<string, string>();
+	for (const match of source.matchAll(
+		/import\s+(?:type\s+)?([^'";]*?)\s+from\s+['"]([^'"]+)['"]/g,
+	)) {
+		if (!/(^|\/)durable\.ts$/.test(match[2] as string)) continue;
+		const clause = match[1] as string;
+		if (/\*\s+as\s+/.test(clause)) {
+			for (const door of [...KERNEL_DOORS.functions, ...KERNEL_DOORS.classes])
+				bindings.set(door, door);
+		}
+		const named = /\{([^}]*)\}/.exec(clause)?.[1] ?? '';
+		for (const raw of named.split(',')) {
+			const parts = raw
+				.replace(/^\s*type\s+/, '')
+				.trim()
+				.split(/\s+as\s+/);
+			const imported = parts[0]?.trim();
+			if (!imported) continue;
+			bindings.set((parts[1] ?? imported).trim(), imported);
+		}
+	}
+	return bindings;
+}
 
 /** Floor on the derived doors: a parser that stopped finding them would silently re-open the hole. */
 const KERNEL_DOOR_FLOOR = 6;
@@ -707,6 +742,7 @@ function walkCallsIn(source: string): { name: string; line: number }[] {
 function forbiddenCallsIn(source: string, file = ''): { name: string; line: number }[] {
 	const hits: { name: string; line: number }[] = [];
 	const countDoors = file !== DURABLE_KERNEL;
+	const bindings = kernelBindingsIn(source);
 	const lines = stripComments(source).split('\n');
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
@@ -715,8 +751,9 @@ function forbiddenCallsIn(source: string, file = ''): { name: string; line: numb
 			hits.push({ name: match[1] as string, line: i + 1 });
 		}
 		if (!countDoors) continue;
-		for (const match of line.matchAll(KERNEL_DOOR_RE)) {
-			hits.push({ name: `durable.${match[1] ?? match[2]}`, line: i + 1 });
+		for (const match of line.matchAll(kernelDoorRe(bindings))) {
+			const door = bindings.get((match[1] ?? match[2]) as string);
+			if (door !== undefined) hits.push({ name: `durable.${door}`, line: i + 1 });
 		}
 	}
 	return hits;
@@ -855,6 +892,42 @@ describe('sync I/O on the request path: the detector', () => {
 		).toEqual(['durable.DirectoryBarrier', 'durable.fsyncFile', 'durable.writeFileDurably']);
 		// Inside the kernel the doors are its own definitions, not call sites against it.
 		expect(forbiddenCallsIn(planted, DURABLE_KERNEL)).toEqual([]);
+	});
+
+	test('a door counts only where the file BINDS it from the kernel (local twin, alias, namespace)', () => {
+		const door = KERNEL_DOORS.functions[0] as string;
+		// A module's own async helper that shares a door's name is not a kernel call.
+		const twin = [
+			`async function ${door}(dir: string): Promise<void> {}`,
+			`await ${door}(dir);`,
+		].join('\n');
+		expect(forbiddenCallsIn(twin, 'src/core/some/caller.ts')).toEqual([]);
+		// An alias is the door under another name.
+		const aliased = [
+			`import {\n\t${door} as flushLevels,\n} from '../files/durable.ts';`,
+			'flushLevels(dir);',
+		].join('\n');
+		expect(forbiddenCallsIn(aliased, 'src/core/some/caller.ts').map((h) => h.name)).toEqual([
+			`durable.${door}`,
+		]);
+		const namespaced = [
+			`import * as durable from '../files/durable.ts';`,
+			`durable.${door}(dir);`,
+		].join('\n');
+		expect(forbiddenCallsIn(namespaced, 'src/core/some/caller.ts').map((h) => h.name)).toEqual([
+			`durable.${door}`,
+		]);
+	});
+
+	test('nothing re-exports the kernel (the import-scoped door count is sound)', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
+		const reexports = files.filter((file) =>
+			/export\s+(?:\*|\{[^}]*\})\s+from\s+['"][^'"]*durable\.ts['"]/.test(
+				readFileSync(resolve(REPO_ROOT, file), 'utf8'),
+			),
+		);
+		expect(reexports).toEqual([]);
 	});
 
 	test('a reported hit carries the FILE line (block comments keep their newlines)', () => {

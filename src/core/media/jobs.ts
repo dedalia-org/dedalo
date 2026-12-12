@@ -61,6 +61,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
@@ -1026,8 +1027,7 @@ function isExpiredTerminal(record: JobRecord, mtimeMs: number, now: number): boo
  * dir (and every activity read over it) grew with its uptime. Reads by mtime FIRST:
  * a file inside retention is never opened. Best effort, never throws.
  */
-export function pruneExpiredTerminalPfiles(now: number = Date.now()): number {
-	let pruned = 0;
+export async function pruneExpiredTerminalPfiles(now: number = Date.now()): Promise<number> {
 	let dir: string;
 	try {
 		dir = processesDir();
@@ -1035,21 +1035,25 @@ export function pruneExpiredTerminalPfiles(now: number = Date.now()): number {
 		return 0;
 	}
 	invalidateMirrorScan(); // a fresh listing: the memo is for request paths, not this
+	let pruned = 0;
 	for (const id of persistedJobIds()) {
-		if (prunePfileIfExpired(join(dir, `${id}.json`), now)) pruned += 1;
+		if (await prunePfileIfExpired(join(dir, `${id}.json`), now)) pruned += 1;
 	}
 	if (pruned > 0) invalidateMirrorScan();
 	return pruned;
 }
 
-/** Unlink one pfile past retention whose record is terminal; mtime BEFORE parse. */
-function prunePfileIfExpired(filePath: string, now: number): boolean {
+/**
+ * Unlink one pfile past retention whose record is terminal; mtime BEFORE parse.
+ * Async: the prune rides a job's finish, which a served request may be waiting on.
+ */
+async function prunePfileIfExpired(filePath: string, now: number): Promise<boolean> {
 	try {
-		const mtimeMs = statSync(filePath).mtimeMs;
+		const mtimeMs = (await stat(filePath)).mtimeMs;
 		if (now - mtimeMs <= PFILE_RETENTION_MS) return false;
-		const record = JSON.parse(readFileSync(filePath, 'utf-8')) as JobRecord;
+		const record = JSON.parse(await readFile(filePath, 'utf-8')) as JobRecord;
 		if (!isExpiredTerminal(record, mtimeMs, now)) return false;
-		unlinkSync(filePath);
+		await unlink(filePath);
 		return true;
 	} catch {
 		return false; // vanished / unreadable: hygiene never breaks the caller
@@ -2282,7 +2286,8 @@ export class MediaJobManager {
 		const now = Date.now();
 		if (now - this.lastPruneAt < PFILE_PRUNE_EVERY_MS) return;
 		this.lastPruneAt = now;
-		pruneExpiredTerminalPfiles(now);
+		// Fire and forget: best effort, never rejects (every read is caught per file).
+		void pruneExpiredTerminalPfiles(now);
 	}
 
 	/** Arm the live-pfile beat (unref'd: never keeps the process up). */
