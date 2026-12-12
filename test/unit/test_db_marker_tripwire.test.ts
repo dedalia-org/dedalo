@@ -426,6 +426,98 @@ export async function plantedDeadGuard() {
 async function listedWriter() { await sql.unsafe('DELETE FROM matrix_test WHERE false'); }
 async function privateUnreached() { await sql.unsafe('DELETE FROM matrix_test WHERE false'); }
 export { listedWriter };
+export async function plantedBracedConditionalGuard(x: boolean) {
+	if (x) {
+		await assertTestDatabase('plantedBracedConditionalGuard');
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedBracedGuardedCallee(x: boolean) {
+	if (x) {
+		await plantedGuarded();
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedUncalledClosureGuard() {
+	const check = async () => {
+		await assertTestDatabase('plantedUncalledClosureGuard');
+	};
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	return check;
+}
+export async function plantedSwallowedGuard() {
+	try {
+		await assertTestDatabase('plantedSwallowedGuard');
+	} catch {}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedLoopGuard(xs: string[]) {
+	for (const x of xs) {
+		await assertTestDatabase(x);
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedEscapingWriterClosure(registry: (() => Promise<void>)[]) {
+	const purge = async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	};
+	registry.push(purge);
+	await assertTestDatabase('plantedEscapingWriterClosure');
+	await purge();
+}
+export async function plantedClosureDefinedAfterGuard() {
+	await assertTestDatabase('plantedClosureDefinedAfterGuard');
+	const purge = async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	};
+	return { purge };
+}
+export async function plantedClosureCalledBeforeGuard() {
+	const purge = async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	};
+	await purge();
+	await assertTestDatabase('plantedClosureCalledBeforeGuard');
+}
+async function plantedSafeButConditional(x: boolean) {
+	if (x) {
+		await assertTestDatabase('plantedSafeButConditional');
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	}
+}
+export async function plantedViaConditionallyGuardedUnit(x: boolean) {
+	await plantedSafeButConditional(x);
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedGuardCoversItsBranch(x: boolean) {
+	if (x) {
+		await assertTestDatabase('plantedGuardCoversItsBranch');
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	}
+}
+export async function plantedTryFinallyGuard() {
+	try {
+		await assertTestDatabase('plantedTryFinallyGuard');
+	} finally {
+		console.log('checked');
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedRethrownGuard() {
+	try {
+		await assertTestDatabase('plantedRethrownGuard');
+	} catch (error) {
+		throw error;
+	}
+	await sql.unsafe('DELETE FROM matrix_test WHERE false');
+}
+export async function plantedClosureCalledBehindGuard() {
+	const purge = async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE false');
+	};
+	await assertTestDatabase('plantedClosureCalledBehindGuard');
+	await purge();
+}
 `;
 
 /**
@@ -575,8 +667,36 @@ describe('rule 1 — every test-data writer asks the marker', () => {
 				'plantedCallbackGuard:db',
 				'plantedVoidGuard:db',
 				'plantedUnawaitedGuard:db',
+				// AST, by BLOCK (2026-12-13 — the text reader counted each of these): a guard in a
+				// BRACED conditional or a loop body, in a closure defined and not called there,
+				// or in a `try` whose catch swallows the refusal guards nothing after it…
+				'plantedBracedConditionalGuard:db',
+				'plantedBracedGuardedCallee:db',
+				'plantedUncalledClosureGuard:db',
+				'plantedSwallowedGuard:db',
+				'plantedLoopGuard:db',
+				// …a local writer closure that ESCAPES before the guard, or is called before it,
+				// is a write…
+				'plantedEscapingWriterClosure:db',
+				'plantedClosureCalledBeforeGuard:db',
+				// …and a unit whose guard is conditional is safe itself but vouches for no caller
+				'plantedViaConditionallyGuardedUnit:db',
 			].sort(),
 		);
+		// the controls: a guard covers the rest of ITS block (a branch that guards then
+		// writes; a closure DEFINED after it, which exists only once it passed), a `finally`
+		// or a rethrowing catch hands the refusal on, and a local closure called only
+		// behind the guard lends it its callers' guard
+		for (const safe of [
+			'plantedClosureDefinedAfterGuard:db',
+			'plantedGuardCoversItsBranch:db',
+			'plantedTryFinallyGuard:db',
+			'plantedRethrownGuard:db',
+			'plantedClosureCalledBehindGuard:db',
+			'plantedSafeButConditional:db',
+		]) {
+			expect(flagged).not.toContain(safe);
+		}
 		// a private writer nothing reaches is not an entry (no false positive)
 		expect(flagged).not.toContain('privateUnreached:db');
 		// a file exempt from the FILESYSTEM seam that gains a DATABASE write is judged

@@ -153,8 +153,8 @@ export function profileIdentities<Name extends string>(
 		for (const [name, spec] of specs) principals[name] = await resolvePrincipal(spec.userId);
 		return principals;
 	};
-	// the raw deletes, defined AFTER the two marker checks above and only ever reached
-	// behind one of them (the marker-law census reads a unit's guard-then-write ORDER)
+	// the raw deletes, reached ONLY by a call behind one of the two marker checks above
+	// (the marker-law census follows a local closure that never escapes to its calls)
 	const purge = async () => {
 		for (const [table, sectionTipo, sectionId] of owned) {
 			await deleteMatrixRecord(table, sectionTipo, sectionId);
