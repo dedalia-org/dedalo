@@ -64,6 +64,38 @@ async function counterValue(tipo: string): Promise<number> {
 	return rows.length > 0 ? Number(rows[0]?.value ?? 0) : 0;
 }
 
+/**
+ * THE ID OFFSET of a section move (`section_id += base`): never below the destination's
+ * counter FLOOR (C8 review of 43eab97cfe — the source was floored, the destination still
+ * read the raw counter). A destination whose counter row is missing or stale (rows or TM
+ * history seeded/imported past the allocator) gave base 0 or a low base: a moved record
+ * could land on a DEAD id of the destination — re-minting it (P0-14), inheriting its Time
+ * Machine history and reviving every dangling locator to it. The base is
+ * GREATEST(counter, counterFloorExpression) over every table the moved rows can meet the
+ * destination in: the destination's own (its ontology table + any table holding a row of
+ * it) AND the source's (the moved rows land in the tables they are in — a destination with
+ * no table of its own still has a Time Machine past there). EXECUTE also FENCES it, as the
+ * source: the counter row is materialized at that value (raise-only) and stays locked to
+ * COMMIT, so no create of the destination mints an id inside the range the move takes.
+ * A dry run only reads.
+ */
+async function destinationBase(oldTipo: string, newTipo: string, dryRun: boolean): Promise<number> {
+	let base = await counterValue(newTipo);
+	const tables = new Set([...(await sourceTablesOf(newTipo)), ...(await sourceTablesOf(oldTipo))]);
+	for (const table of tables) {
+		const counterTable = counterTableFor(table);
+		const floor = counterFloorExpression(table, '$1::text');
+		const statement = dryRun
+			? `SELECT GREATEST(COALESCE((SELECT value FROM ${counterTable} WHERE tipo = $1::text), 0), ${floor}) AS value`
+			: `INSERT INTO ${counterTable} (tipo, value) VALUES ($1::text, ${floor})
+			   ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)
+			   RETURNING value`;
+		const rows = (await sql.unsafe(statement, [newTipo])) as { value: number }[];
+		base = Math.max(base, Number(rows[0]?.value ?? 0));
+	}
+	return base;
+}
+
 /** Both ends of a `{type:'section'}` item are well-formed tipos. */
 function isTipoPair(item: TipoMoveItem): boolean {
 	return TIPO_RE.test(item.old ?? '') && TIPO_RE.test(item.new ?? '');
@@ -231,7 +263,7 @@ export async function executeChangesInLocators(
 	for (const entry of sections) {
 		const oldTipo = entry.old;
 		const newTipo = entry.new;
-		const base = await counterValue(newTipo);
+		const base = await destinationBase(oldTipo, newTipo, recorder.dryRun);
 		/** Tables that actually held rows of the moved section (D1 input). */
 		const touched: string[] = [];
 		/** The moved records' NEW ids (execute) / how many would move (dry run). */
@@ -471,7 +503,7 @@ async function fenceSourceCounters(oldTipo: string): Promise<void> {
 	}
 }
 
-/** The record tables holding a row of `tipo`, plus the one the ontology resolves for it. */
+/** The record tables holding a row of `tipo`, plus the one the ontology resolves for it (source AND destination: destinationBase). */
 async function sourceTablesOf(tipo: string): Promise<string[]> {
 	const tables = new Set<string>();
 	const resolved = await getMatrixTableFromTipo(tipo);

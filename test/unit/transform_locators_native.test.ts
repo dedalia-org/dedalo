@@ -1126,3 +1126,33 @@ test(
 	},
 	RUN_TIMEOUT,
 );
+
+test(
+	'C8 review (43eab97cfe sibling): the move base is the DESTINATION counter FLOOR — a record never lands on a dead destination id',
+	async () => {
+		await cleanScratch();
+		// The destination has NO counter row but Time Machine history up to 901160 (a record
+		// deleted there, seeded past the allocator): the raw counter said base 0, so the source
+		// row 901160 landed ON that dead id and inherited its history (P0-14).
+		await seedRow({ section_id: 901160, section_tipo: OLD_TIPO, data: { [KEY_TIPO]: ['row'] } });
+		await seedTmRow(901160, NEW_TIPO, KEY_TIPO);
+		expect(await counterValue(NEW_TIPO)).toBeNull();
+		try {
+			// dry run: reads the floor, writes no counter row
+			await withTransaction(() =>
+				executeChangesInLocators([moveItem()], new TransformRecorder(true)),
+			);
+			expect(await counterValue(NEW_TIPO)).toBeNull();
+			await withTransaction(() =>
+				executeChangesInLocators([moveItem()], new TransformRecorder(false)),
+			);
+			const moved = await readSection(NEW_TIPO);
+			expect(moved.map((row) => row.section_id)).toEqual([901160 + 901160]);
+			// the counter stands at the consumed top (D1), never below the floor
+			expect(await counterValue(NEW_TIPO)).toBe(901160 + 901160);
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
