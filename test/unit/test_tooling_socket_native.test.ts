@@ -385,6 +385,7 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 			DEDALO_SESSION_DB_PATH: _session,
 			DEDALO_TS_STATE_PATH: _state,
 			DEDALO_IMAGE_UPDATE_DIR: _imageUpdate,
+			DEDALO_UPDATE_RUNS_DIR: _updateRuns,
 			DEDALO_SUITE_RUN_LOCK: _runLock,
 			BUN_TEST_WORKER_ID: _worker,
 			...inherited

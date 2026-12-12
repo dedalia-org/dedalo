@@ -1168,6 +1168,8 @@ Externally provided values win over `test/preload/session_db.ts` defaults and ov
 | `SERVER_UNIX_SOCKET` | scratch path (runner) | the `/tmp/dedalo_ts.sock` double-start guard |
 | `DEDALO_SESSION_DB_PATH` | scratch sqlite (runner; `bun test` preload mkdtemps its own) | the live session store |
 | `DEDALO_TS_STATE_PATH` | scratch json (runner) | real maintenance-mode state |
+| `DEDALO_IMAGE_UPDATE_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's image-update channel (a pending request, the host updater's heartbeat) |
+| `DEDALO_UPDATE_RUNS_DIR` | scratch dir (`bun test` preload; per-run in every suite server) | the installation's update run journals (an open run blocks the update door; a gate's run lands beside the real ones) |
 | `DB_NAME` / `DEDALO_DATABASE_CONN` | the SUITE database (runner) | the application's records |
 | `DEDALO_TEST_MEDIA_ROOT` | `../private/test_media/<suite db>` (runner and preload) | the installation's media tree; the key also ARMS the `.dedalo_test_media` refusal |
 | `DEDALO_RECONCILE_SCHEDULER_ENABLED` | `false` (runner's server) | the installation's publication hosts and their private runtime file: the scheduled reconciles and the media-copy worker never run from a suite server |

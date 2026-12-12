@@ -193,6 +193,10 @@ export function suiteServerEnvironment(options: {
 	socketPath: string;
 	sessionDbPath: string;
 	stateFilePath: string;
+	/** The run's own image-update channel dir (DEDALO_IMAGE_UPDATE_DIR). */
+	imageUpdateDir: string;
+	/** The run's own update run-journal dir (DEDALO_UPDATE_RUNS_DIR). */
+	updateRunsDir: string;
 	/**
 	 * Keys a run PINS on its server instead of borrowing them from the machine
 	 * (process env wins over ../private/.env in readEnv). They ADD to the
@@ -226,6 +230,11 @@ export function suiteServerEnvironment(options: {
 		SERVER_UNIX_SOCKET: options.socketPath,
 		// Never flip the real maintenance state (media protection mode lives here).
 		DEDALO_TS_STATE_PATH: options.stateFilePath,
+		// Never the installation's image-update channel (a real pending request or the
+		// host updater's heartbeat) nor its update run journals (an open run blocks the
+		// update door; a run started from the page would be journalled beside real ones).
+		DEDALO_IMAGE_UPDATE_DIR: options.imageUpdateDir,
+		DEDALO_UPDATE_RUNS_DIR: options.updateRunsDir,
 		// Never let this server's scheduler claim live diffusion jobs. The prefix
 		// `dedalo_ts_test_` is schema-enforced.
 		DIFFUSION_JOBS_TABLE: readEnv('DIFFUSION_JOBS_TABLE') ?? 'dedalo_ts_test_client_diffusion_jobs',
@@ -261,6 +270,8 @@ export function suiteServerPaths(pid: number = process.pid): {
 	socketPath: string;
 	sessionDbPath: string;
 	stateFilePath: string;
+	imageUpdateDir: string;
+	updateRunsDir: string;
 } {
 	// A FIXED name on purpose: the runner and the server it spawns derive these
 	// paths independently (pid-keyed), so the directory is a rendezvous, not a
@@ -282,6 +293,8 @@ export function suiteServerPaths(pid: number = process.pid): {
 		socketPath: join(dir, `server_${pid}.sock`),
 		sessionDbPath: join(dir, `sessions_${pid}.sqlite`),
 		stateFilePath: join(dir, `ts_state_${pid}.json`),
+		imageUpdateDir: join(dir, `image_update_${pid}`),
+		updateRunsDir: join(dir, `update_runs_${pid}`),
 	};
 }
 
@@ -450,13 +463,16 @@ export async function startClientTestServer(options: {
 	pinnedEnv?: Readonly<Record<string, string>>;
 }): Promise<ClientTestServer> {
 	const log = options.log ?? (() => {});
-	const { socketPath, sessionDbPath, stateFilePath } = suiteServerPaths();
+	const { socketPath, sessionDbPath, stateFilePath, imageUpdateDir, updateRunsDir } =
+		suiteServerPaths();
 	const env = suiteServerEnvironment({
 		suiteDb: options.suiteDb,
 		port: options.port,
 		socketPath,
 		sessionDbPath,
 		stateFilePath,
+		imageUpdateDir,
+		updateRunsDir,
 		...(options.pinnedEnv === undefined ? {} : { pinnedEnv: options.pinnedEnv }),
 	});
 	// The lane's MariaDB answers BEFORE the server exists (see ensureSuiteServerMariadb).
@@ -487,6 +503,8 @@ export async function startClientTestServer(options: {
 		]) {
 			rmSync(path, { force: true });
 		}
+		for (const dir of [imageUpdateDir, updateRunsDir])
+			rmSync(dir, { recursive: true, force: true });
 	};
 
 	const deadline = performance.now() + (options.bootTimeoutMs ?? 60_000);

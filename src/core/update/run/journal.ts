@@ -16,12 +16,12 @@
  * state machine does not allow.
  *
  * The root is a parameter everywhere (tests pass a scratch dir); production
- * reads `updateRunsRoot()`.
+ * reads `updateRunsRoot()` (seam: DEDALO_UPDATE_RUNS_DIR, test runs only).
  */
 
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { privateDir } from '../../../config/env.ts';
+import { privateDir, processEnvValue } from '../../../config/env.ts';
 import { wireMessage } from '../../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { mkdirDurablyAsync, writeTextFileDurablyAsync } from '../../files/durable_async.ts';
@@ -33,9 +33,17 @@ import { canTransition, isTerminal, PHASE_STATE, type RunState } from './states.
 
 export const RUN_JOURNAL_FORMAT = 1;
 
-/** The production root of the run journals. */
+/**
+ * The production root of the run journals. DEDALO_UPDATE_RUNS_DIR in the PROCESS
+ * environment (a test_seam, C8 review B-F2) repoints it: the test preload sets it for
+ * every run and the suite server owns its own, so a gate taking the production default
+ * (the update door's run lock, status, boot) never reads or writes the installation's
+ * journals — an open run there would change a verdict, and a gate's run would land in
+ * them. On an installation it stays unset; a unit's `EnvironmentFile=` makes a file's
+ * keys process environment, so it must not be in `.env` either.
+ */
 export function updateRunsRoot(): string {
-	return join(privateDir, 'update', 'runs');
+	return processEnvValue('DEDALO_UPDATE_RUNS_DIR') ?? join(privateDir, 'update', 'runs');
 }
 
 /** One version the run moves between: release identity, data version, data model. */

@@ -1634,6 +1634,8 @@ async function run(
 			socketPath: join(root, 'engine.sock'),
 			sessionDbPath: join(root, 'engine_sessions.sqlite'),
 			stateFilePath: join(root, 'engine_state.json'),
+			imageUpdateDir: join(root, 'engine_image_update'),
+			updateRunsDir: join(root, 'engine_update_runs'),
 		}),
 		DEDALO_PRIVATE_DIR: privateDir,
 		DEDALO_MEDIA_PROCESSES_DIR: markProcessesDir(join(root, 'engine_processes')),

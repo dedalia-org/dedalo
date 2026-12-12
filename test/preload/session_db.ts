@@ -75,6 +75,16 @@ if (process.env.DEDALO_IMAGE_UPDATE_DIR === undefined) {
 	process.env.DEDALO_IMAGE_UPDATE_DIR = join(scratchDir(), 'image_update');
 }
 
+// Update run-journal isolation seam (C8 review B-F2): the update door's run lock
+// (holdUpdateRunLock), the status check and the boot reconcile default to
+// <private>/update/runs — the INSTALLATION's journals, where an open run would block a
+// gate's update and a gate's own run would be written. Every gate that takes the
+// production default reads this run's own empty dir instead. Gate:
+// test/unit/update_runs_dir_seam_native.test.ts. An externally provided value wins.
+if (process.env.DEDALO_UPDATE_RUNS_DIR === undefined) {
+	process.env.DEDALO_UPDATE_RUNS_DIR = join(scratchDir(), 'update_runs');
+}
+
 // S1-17 / DEC-18a — diffusion job-queue isolation seam: point every queue and
 // scheduler that a test process spins up at a SCRATCH jobs table, so bun test
 // and the live dev server's always-on scheduler stop claiming each other's

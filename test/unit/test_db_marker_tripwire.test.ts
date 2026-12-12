@@ -2315,6 +2315,8 @@ describe("rule 6b — the client server's stateful surfaces are the suite databa
 		'DEDALO_TEST_MEDIA_ROOT',
 		'DEDALO_SESSION_DB_PATH',
 		'DEDALO_TS_STATE_PATH',
+		'DEDALO_IMAGE_UPDATE_DIR',
+		'DEDALO_UPDATE_RUNS_DIR',
 	] as const;
 
 	/** Compose the spawned server's environment in a child, exactly as the runner does. */
@@ -2325,7 +2327,7 @@ describe("rule 6b — the client server's stateful surfaces are the suite databa
 			const m = await import(${JSON.stringify(join(REPO_ROOT, 'scripts', 'client_test_server.ts'))});
 			const paths = m.suiteServerPaths();
 			const out = m.suiteServerEnvironment({ suiteDb: ${JSON.stringify(suiteDb)}, port: 1, ...paths });
-			const keys = ['DB_NAME', 'DEDALO_TEST_MEDIA_ROOT', 'DEDALO_TEST_RAG_DB_NAME', 'DEDALO_SESSION_DB_PATH', 'SERVER_UNIX_SOCKET', 'DEDALO_TS_STATE_PATH', 'DEDALO_RECONCILE_SCHEDULER_ENABLED'];
+			const keys = ['DB_NAME', 'DEDALO_TEST_MEDIA_ROOT', 'DEDALO_TEST_RAG_DB_NAME', 'DEDALO_SESSION_DB_PATH', 'SERVER_UNIX_SOCKET', 'DEDALO_TS_STATE_PATH', 'DEDALO_RECONCILE_SCHEDULER_ENABLED', 'DEDALO_IMAGE_UPDATE_DIR', 'DEDALO_UPDATE_RUNS_DIR'];
 			console.log(JSON.stringify(Object.fromEntries(keys.map((k) => [k, out[k] ?? null]))));
 		`;
 		const child = Bun.spawnSync(['bun', '-e', script], { cwd: REPO_ROOT, env });
@@ -2356,7 +2358,15 @@ describe("rule 6b — the client server's stateful surfaces are the suite databa
 	test('two concurrent runs get distinct session stores, sockets and state files', async () => {
 		const suiteDb = await currentDatabaseName();
 		const [a, b] = [composeInChild(suiteDb), composeInChild(suiteDb)];
-		for (const key of ['DEDALO_SESSION_DB_PATH', 'SERVER_UNIX_SOCKET', 'DEDALO_TS_STATE_PATH']) {
+		// C8 review B-F2: the image-update channel and the update run journals too — unset,
+		// the server's update door reads (and writes) the installation's <private> copies.
+		for (const key of [
+			'DEDALO_SESSION_DB_PATH',
+			'SERVER_UNIX_SOCKET',
+			'DEDALO_TS_STATE_PATH',
+			'DEDALO_IMAGE_UPDATE_DIR',
+			'DEDALO_UPDATE_RUNS_DIR',
+		]) {
 			expect(a[key], key).toBeString();
 			expect(a[key], `${key} must be per-run`).not.toBe(b[key]);
 		}

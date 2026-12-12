@@ -528,6 +528,8 @@ export const RUNTIME_PATH_KEY_EXEMPTIONS: Readonly<Record<string, string>> = Obj
 		'the LIVE .env the read-only smoke boot reads to judge retired keys (env_retired_rename.ts smokeVerdict: accessSync, never written) — under the private_dir entry',
 	DEDALO_IMAGE_UPDATE_DIR:
 		"a test seam read from the PROCESS environment only (update/image_update_channel.ts: processEnvValue, never the .env) — the running engine's channel is always <private>/image_update, under the private_dir entry",
+	DEDALO_UPDATE_RUNS_DIR:
+		"a test seam read from the PROCESS environment only (update/run/journal.ts updateRunsRoot: processEnvValue, never the .env) — the running engine's journals are always <private>/update/runs, under the private_dir entry",
 	DEDALO_INSTALL_PRIVATE_DIR:
 		"the INSTALLER's target private dir (the terminal installer process writes .env there, as the operator or the instance user) — not a path of the running engine, whose private dir is the private_dir entry",
 	DEDALO_TEST_MEDIA_ROOT:
