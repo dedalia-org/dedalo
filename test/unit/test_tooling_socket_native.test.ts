@@ -373,6 +373,18 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 	// (it owns the run-end drain), and its own TMPDIR. Its test makes every kind of
 	// run-end leftover the helpers queue — the session scratch dir, a dev-serve
 	// scratch dir, the suite run lock — and reports that each EXISTS during the run.
+	/** The parent's env without the run-end seams (the probe child must queue its OWN). */
+	function runEndProbeEnv(): Record<string, string | undefined> {
+		const {
+			DEDALO_SESSION_DB_PATH: _session,
+			DEDALO_TS_STATE_PATH: _state,
+			DEDALO_IMAGE_UPDATE_DIR: _imageUpdate,
+			DEDALO_SUITE_RUN_LOCK: _runLock,
+			...inherited
+		} = process.env;
+		return inherited;
+	}
+
 	test('the session dir, a dev-serve dir and the suite run lock are gone after the run', () => {
 		const own = mkdtempSync(join(scratch, 'run_'));
 		const tmp = join(own, 'tmp');
@@ -403,8 +415,10 @@ describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => 
 		const run = Bun.spawnSync([process.execPath, 'test', './leftovers.test.ts'], {
 			cwd: own,
 			env: {
-				PATH: process.env.PATH ?? '',
-				HOME: process.env.HOME ?? '',
+				// The run's configuration (on a desk ../private/.env holds it; in the CI image the
+				// required keys are PROCESS env, so a child without them dies at config load) —
+				// minus every seam the child's own preload must make itself.
+				...runEndProbeEnv(),
 				TMPDIR: tmp,
 				// The helpers' import graph configures the SQL pool (never connected here): it is
 				// aimed at THIS run's suite database, which is what a test process must name (rule
