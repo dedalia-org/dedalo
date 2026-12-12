@@ -449,14 +449,6 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		});
 	});
 
-	/** Every way a ReadableStream body is consumed chunk by chunk. */
-	const STREAM_CONSUMERS =
-		/\.getReader\(\)|for\s+await\s*\([^)]*\bof\s+[\w$.]*body\b|\.pipeTo\(|\.pipeThrough\(|\.tee\(\)|readableStreamTo[A-Z]\w*\(/g;
-	const streamConsumers = (source: string): number => [...source.matchAll(STREAM_CONSUMERS)].length;
-	/** Consumers past the charges: each consumer needs its own chargeStreamBytes. */
-	const unchargedStreams = (source: string): number =>
-		Math.max(0, streamConsumers(source) - [...source.matchAll(/chargeStreamBytes\(/g)].length);
-
 	/** Body reads that are not a provider response (reason inline). */
 	const NOT_A_PROVIDER_BODY: Record<string, string> = {
 		'src/ai/mcp/tools/media.ts':
@@ -478,35 +470,197 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		}
 	});
 
-	test('no response body is parsed outside the one reader; a streamed body is charged chunk by chunk', () => {
+	test('no response body is parsed outside the one reader', () => {
 		const outside = files.filter((file) => file !== 'src/ai/provider_body.ts');
 		const reads = outside.filter((file) =>
 			/\.(?:json|text|arrayBuffer|blob|formData)\(\)/.test(code(file)),
 		);
 		expect(reads).toEqual(Object.keys(NOT_A_PROVIDER_BODY).sort());
-		// A stream consumer (SSE) reads its own chunks: each must be charged to the
-		// one ceiling (chargeStreamBytes) — today the OpenAI-compatible agent stream.
-		const streamed = outside.filter((file) => streamConsumers(code(file)) > 0);
-		expect(streamed).toEqual(['src/ai/agent/openai_compat_provider.ts']);
-		for (const file of streamed)
-			expect({ file, uncharged: unchargedStreams(code(file)) }).toEqual({ file, uncharged: 0 });
+	});
+});
+
+/**
+ * EVERY STREAM CONSUMER IS PAIRED WITH ITS OWN CHARGE — by identity and outcome,
+ * not by count. A consumer outside the one reader (the agent's SSE stream) reads
+ * its own chunks, so each chunk must reach `chargeStreamBytes`. Counting
+ * consumers against `chargeStreamBytes(` calls in the file was satisfied by a
+ * second, undriven reader beside a charge that sat anywhere — or by a charge of
+ * the wrong bytes. Instead:
+ *
+ * - every consumer SITE (`file:line` of a `getReader()` / `for await … of body`)
+ *   under src/ai outside provider_body.ts is found in the source, and
+ * - the flood legs are re-run with ReadableStream's own consumption doors
+ *   observed: each consumer records the site that opened it (its stack) and the
+ *   bytes it really delivered.
+ *
+ * The two site sets must be EQUAL (a consumer no leg drives is red; so is a
+ * driven one the scan cannot see), and each site must stop at the ceiling: at
+ * most AI_PROVIDER_RESPONSE_MAX_BYTES plus the one chunk that crossed it. A
+ * pipe/tee/readableStreamTo* hands the chunks to someone else, where no site
+ * charge is possible: outside the one reader it is refused outright.
+ */
+describe('stream consumers: each SITE is driven and stops at the ceiling (RCY-238, identity not count)', () => {
+	const ROOT = join(import.meta.dir, '../..');
+	const READER = 'src/ai/provider_body.ts';
+	/** Comments blanked, line breaks kept (so a match's line is the source line). */
+	const lines = (file: string) =>
+		readFileSync(join(ROOT, file), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) =>
+			m.replace(/[^\n]/g, ' '),
+		);
+	const lineAt = (text: string, index: number) => text.slice(0, index).split('\n').length;
+	const READER_SHAPES = /\.getReader\(\)|for\s+await\s*\([^)]*\bof\s+[\w$.]*body\b/g;
+	const HANDOFF_SHAPES = /\.pipeTo\(|\.pipeThrough\(|\.tee\(\)|readableStreamTo[A-Z]\w*\(/g;
+	const aiFiles = [...new Glob('src/ai/**/*.ts').scanSync(ROOT)].filter((f) => f !== READER).sort();
+	const sitesIn = (text: string, file: string, shapes: RegExp) =>
+		[...text.matchAll(shapes)].map((m) => `${file}:${lineAt(text, m.index as number)}`);
+	const staticSites = (sources: Map<string, string>) =>
+		[...sources].flatMap(([file, text]) => sitesIn(text, file, READER_SHAPES)).sort();
+	const sources = new Map(aiFiles.map((file) => [file, lines(file)]));
+
+	/**
+	 * The site that opened a consumer: the FIRST stack frame inside `watched`'s
+	 * tree. A consumer the one reader opens (provider_body.ts, frames under it are
+	 * its callers) is the reader's, not a site: null.
+	 */
+	const siteOf = (stack: string, watched: (file: string) => boolean): string | null => {
+		// frame 0 is the observing wrapper itself
+		const callers = stack.split('\n').slice(2).join('\n');
+		for (const m of callers.matchAll(/\(?((?:\/|[A-Za-z]:)[^\s():]+\.ts):(\d+):\d+\)?/g)) {
+			const file = (m[1] as string).replace(/\\/g, '/').replace(`${ROOT.replace(/\\/g, '/')}/`, '');
+			if (file === READER) return null;
+			if (watched(file)) return `${file}:${m[2]}`;
+		}
+		return null;
+	};
+
+	/** Run `body` with ReadableStream consumption observed; site → bytes delivered. */
+	async function observed(
+		watched: (file: string) => boolean,
+		body: () => Promise<void>,
+	): Promise<Map<string, number>> {
+		const delivered = new Map<string, number>();
+		const proto = ReadableStream.prototype as unknown as Record<string | symbol, unknown>;
+		const saved = {
+			getReader: proto.getReader,
+			iterator: proto[Symbol.asyncIterator],
+			values: proto.values,
+		};
+		const count = (site: string, chunk: unknown) => {
+			const size = chunk instanceof Uint8Array ? chunk.byteLength : 0;
+			delivered.set(site, (delivered.get(site) ?? 0) + size);
+		};
+		proto.getReader = function (this: ReadableStream, ...args: unknown[]) {
+			const reader = (saved.getReader as (...a: unknown[]) => ReadableStreamDefaultReader).apply(
+				this,
+				args,
+			);
+			const site = siteOf(new Error().stack ?? '', watched);
+			if (site === null) return reader;
+			delivered.set(site, delivered.get(site) ?? 0);
+			const read = reader.read.bind(reader);
+			const counted = async () => {
+				const next = await read();
+				if (!next.done) count(site, next.value);
+				return next;
+			};
+			(reader as { read: typeof counted }).read = counted;
+			return reader;
+		};
+		const wrapIterator = (original: unknown) =>
+			function (this: ReadableStream, ...args: unknown[]) {
+				const iterator = (original as (...a: unknown[]) => AsyncIterator<unknown>).apply(
+					this,
+					args,
+				);
+				const site = siteOf(new Error().stack ?? '', watched);
+				if (site === null) return iterator;
+				delivered.set(site, delivered.get(site) ?? 0);
+				const next = iterator.next.bind(iterator);
+				iterator.next = async (...a: [] | [unknown]) => {
+					const step = await next(...a);
+					if (!step.done) count(site, step.value);
+					return step;
+				};
+				return iterator;
+			};
+		proto[Symbol.asyncIterator] = wrapIterator(saved.iterator);
+		proto.values = wrapIterator(saved.values);
+		try {
+			await body();
+		} finally {
+			proto.getReader = saved.getReader;
+			proto[Symbol.asyncIterator] = saved.iterator;
+			proto.values = saved.values;
+		}
+		return delivered;
+	}
+
+	/** One chunk of the flood (floodingFetch): the crossing chunk is read, then refused. */
+	const FLOOD_CHUNK = 1024 * 1024;
+	const overCeiling = (delivered: Map<string, number>) =>
+		[...delivered]
+			.filter(([, bytes]) => bytes > AI_PROVIDER_RESPONSE_MAX_BYTES + FLOOD_CHUNK)
+			.map(([site]) => site)
+			.sort();
+	const undriven = (expected: string[], delivered: Map<string, number>) => ({
+		notDriven: expected.filter((site) => !delivered.has(site)),
+		notScanned: [...delivered.keys()].filter((site) => !expected.includes(site)).sort(),
 	});
 
-	test('POSITIVE CONTROL: a second, uncharged stream consumer in the streamed file is caught (every shape)', () => {
-		const base = code('src/ai/agent/openai_compat_provider.ts');
-		expect(unchargedStreams(base)).toBe(0);
-		for (const plant of [
-			'const r2 = body.getReader();',
-			'for await (const chunk of response.body) {}',
-			'await response.body.pipeTo(sink);',
-			'response.body.pipeThrough(decoder);',
-			'const [a, b] = response.body.tee();',
-			'await Bun.readableStreamToText(response.body);',
-		]) {
-			expect({ plant, uncharged: unchargedStreams(`${base}\n${plant}\n`) }).toEqual({
-				plant,
-				uncharged: 1,
-			});
-		}
+	test('outside the one reader, a provider stream is consumed only by a reader loop or for-await', () => {
+		expect([...sources].flatMap(([file, text]) => sitesIn(text, file, HANDOFF_SHAPES))).toEqual([]);
+	});
+
+	test('every consumer site is driven by a flood leg and stops at the ceiling', async () => {
+		const expected = staticSites(sources);
+		// anti-vacuity: today the OpenAI-compatible agent's SSE reader
+		expect(expected.length).toBeGreaterThanOrEqual(1);
+		const delivered = await observed(
+			(file) => file.startsWith('src/ai/') && file !== READER,
+			async () => {
+				for (const provider of Object.values(PROVIDERS)) {
+					const flood = floodingFetch();
+					await settle(() => provider.run(flood.fetchImpl));
+				}
+			},
+		);
+		expect(undriven(expected, delivered)).toEqual({ notDriven: [], notScanned: [] });
+		expect(overCeiling(delivered)).toEqual([]);
+		// the observation is real: the driven site read up to the ceiling
+		for (const site of expected)
+			expect(delivered.get(site)).toBeGreaterThanOrEqual(AI_PROVIDER_RESPONSE_MAX_BYTES);
+	}, 60_000);
+
+	test('POSITIVE CONTROL: an uncharged reader is seen over the ceiling, and an undriven site is named', async () => {
+		const self = 'test/unit/ai_provider_body.test.ts';
+		const delivered = await observed(
+			(file) => file === self,
+			async () => {
+				const flood = floodingFetch();
+				const response = await flood.fetchImpl('http://llm.test/');
+				const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+				for (;;) if ((await reader.read()).done) break;
+			},
+		);
+		expect(overCeiling(delivered)).toHaveLength(1);
+		const planted = new Map(sources);
+		const file = 'src/ai/agent/openai_compat_provider.ts';
+		planted.set(file, `${sources.get(file)}\nconst spare = response.body.getReader();\n`);
+		const { notDriven } = undriven(
+			staticSites(planted),
+			new Map(staticSites(sources).map((s) => [s, 0])),
+		);
+		expect(notDriven).toHaveLength(1);
+		expect(sitesIn('for await (const c of response.body) {}', 'x.ts', READER_SHAPES)).toHaveLength(
+			1,
+		);
+		expect(
+			[
+				'await response.body.pipeTo(sink);',
+				'body.pipeThrough(d);',
+				'body.tee();',
+				'Bun.readableStreamToText(body);',
+			].map((plant) => sitesIn(plant, 'x.ts', HANDOFF_SHAPES).length),
+		).toEqual([1, 1, 1, 1]);
 	});
 });
