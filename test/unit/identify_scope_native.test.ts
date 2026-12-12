@@ -46,6 +46,8 @@ import {
 	defaultIdentifyProposalsDeps,
 } from '../../src/core/api/handlers/dd_identify_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { findMatches, IdentifyAccessError } from '../../src/core/identify/match.ts';
+import { createPathReadScope, readPathValues } from '../../src/core/identify/path_read.ts';
 import type { Criterion, IdentificationProfile } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
@@ -362,3 +364,78 @@ describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', (
 		expect(reader).not.toContain(String(PROPOSE_OUT));
 	}, 30_000);
 });
+
+/**
+ * THE MATCHER'S OWN RECORD FILTER, UNMASKED (C9 leftover of RCY-428). The leg
+ * above drives find_matches whole, and there FOUR gates stand between a reader
+ * and a foreign candidate: the pool query's projects filter, the per-component
+ * gate (an ungranted section's criteria are restricted, so it scores nothing),
+ * the criterion reader's SEC-12 frontier (path_read.ts drops a landed record
+ * the scope refuses), and `findMatches`' default `filterAccessible`
+ * (`filterReadableRecords`, the per-record scope). A mutant turning the last
+ * into identity stayed GREEN — the others hid it. Defence in depth is the
+ * design, so no layer may be another's only proof.
+ *
+ * Here the three other layers are held OPEN, each through its own seam: the
+ * pool hands in the three records (as an exempt vocabulary table would reach
+ * it — match.ts says the projects filter is not the guarantee), the component
+ * grant answers full read, and the production reader runs with its scope bound
+ * to root. `filterAccessible` is the production default: the per-record filter
+ * is all that stands, so it is what these legs measure. The open-filter control
+ * proves the open situation really quotes both foreign candidates.
+ */
+describe.if(DB_READY)(
+	'findMatches: the default record filter stands alone (other layers held open)',
+	() => {
+		type Rec = { sectionTipo: string; sectionId: number };
+		const openReader = () => {
+			const scope = createPathReadScope({ principal: ROOT, door: 'identify_scope_native.open' });
+			return (record: Rec, path: Criterion['path']) =>
+				readPathValues(record, path, { lang: 'lg-nolan', scope });
+		};
+		const openPool = async (): Promise<Rec[]> => [
+			{ sectionTipo: SECTION, sectionId: MATCH_IN },
+			{ sectionTipo: SECTION, sectionId: MATCH_OUT },
+			{ sectionTipo: OTHER_SECTION, sectionId: MATCH_UNGRANTED },
+		];
+		const matchAs = (
+			seedId: number,
+			filterAccessible?: (principal: Principal, records: readonly Rec[]) => Promise<Rec[]>,
+		) =>
+			findMatches({
+				profile: MATCH_PROFILE,
+				seed: { sectionTipo: SECTION, sectionId: seedId },
+				principal: READER,
+				lang: 'lg-nolan',
+				readValues: openReader(),
+				findPool: openPool,
+				componentGrant: async () => 2,
+				...(filterAccessible === undefined ? {} : { filterAccessible }),
+			});
+		const ids = (report: { results: Rec[] }) =>
+			report.results.map((result) => Number(result.sectionId));
+
+		test('CONTROL: with the filter open, the open situation quotes both foreign candidates', async () => {
+			const open = await matchAs(MATCH_SEED, async (_principal, records) => [...records]);
+			expect(ids(open)).toEqual(expect.arrayContaining([MATCH_IN, MATCH_OUT, MATCH_UNGRANTED]));
+		}, 30_000);
+
+		test('the production filter alone drops the out-of-project and the ungranted-section candidate', async () => {
+			const report = await matchAs(MATCH_SEED);
+			expect(ids(report)).toEqual([MATCH_IN]);
+			const body = JSON.stringify(report);
+			expect(body).not.toContain(String(MATCH_OUT));
+			expect(body).not.toContain(String(MATCH_UNGRANTED));
+		}, 30_000);
+
+		test("a seed outside the reader's projects is a TYPED refusal (IdentifyAccessError), not an answer", async () => {
+			let thrown: unknown = null;
+			try {
+				await matchAs(MATCH_OUT);
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBeInstanceOf(IdentifyAccessError);
+		}, 30_000);
+	},
+);
