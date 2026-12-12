@@ -17,6 +17,7 @@
 import { describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { scratchDir } from '../../../test/helpers/scratch_dir';
 import {
 	AUDIT_ROTATOR_ENTRY,
 	AUDIT_ROTATOR_FILES,
@@ -24,13 +25,18 @@ import {
 	renderAuditRotatorVersion,
 } from '../src/provision/audit_rotator';
 import { MAP_GRAMMAR } from '../src/provision/host_map_renderer';
-import { type AgentLayout, derive, HOME_TREES, type HostDeclaration } from '../src/provision/layout';
+import {
+	type AgentLayout,
+	derive,
+	HOME_TREES,
+	type HostDeclaration,
+} from '../src/provision/layout';
 import {
 	type HostState,
 	PlanRefused,
 	plan,
-	type RendererInstallAction,
 	RENDERERS,
+	type RendererInstallAction,
 	renderAll,
 } from '../src/provision/plan';
 import { auditRotateUnitBody } from '../src/provision/render/audit_rotate';
@@ -38,7 +44,6 @@ import { PENDING_FACTS } from '../src/provision/render/types';
 import { selinuxRules } from '../src/provision/selinux';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
-import { scratchDir } from '../../../test/helpers/scratch_dir';
 
 const PACKAGE = join(import.meta.dir, '..');
 const HOME = '/home/museum.example.org';
@@ -56,7 +61,8 @@ const LAZY_EXEMPT: Readonly<Record<string, string>> = { 'src/exec.ts': './config
 function typeOnly(clause: string): boolean {
 	if (/^\s*type\b/.test(clause)) return true;
 	const named = /\{([^}]*)\}/.exec(clause);
-	if (named === null || /^\s*\w/.test(clause.replace(/\{[^}]*\}/, '').replace(/,/g, ''))) return false;
+	if (named === null || /^\s*\w/.test(clause.replace(/\{[^}]*\}/, '').replace(/,/g, '')))
+		return false;
 	const members = (named[1] ?? '')
 		.split(',')
 		.map((m) => m.trim())
@@ -76,7 +82,8 @@ function closure(entry: string): { files: string[]; packages: string[] } {
 		const specs: string[] = [];
 		for (const m of source.matchAll(STATIC)) if (!typeOnly(m[1] ?? '')) specs.push(m[2] ?? '');
 		for (const m of source.matchAll(BARE)) specs.push(m[1] ?? '');
-		for (const m of source.matchAll(DYNAMIC)) if (LAZY_EXEMPT[file] !== m[1]) specs.push(m[1] ?? '');
+		for (const m of source.matchAll(DYNAMIC))
+			if (LAZY_EXEMPT[file] !== m[1]) specs.push(m[1] ?? '');
 		for (const spec of specs) {
 			if (spec.startsWith('node:') || spec.startsWith('bun:')) continue;
 			if (!spec.startsWith('.')) {
@@ -117,7 +124,10 @@ const LAYOUTS: ReadonlyArray<readonly [string, AgentLayout]> = [
 	['unix', derive(unixDeclaration())],
 	['tls', derive(tlsDeclaration())],
 	['home layout (apache)', derive(homeDecl())],
-	['home layout (nginx conf_d)', derive(homeDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }))],
+	[
+		'home layout (nginx conf_d)',
+		derive(homeDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } })),
+	],
 ];
 
 interface RootUnit {
@@ -126,7 +136,9 @@ interface RootUnit {
 }
 
 /** Every root-run unit's program, its absolute path arguments (`--config=<p>` included) and its working directory. */
-function rootUnits(artifacts: readonly { readonly path: string; readonly body: string }[]): RootUnit[] {
+function rootUnits(
+	artifacts: readonly { readonly path: string; readonly body: string }[],
+): RootUnit[] {
 	const out: RootUnit[] = [];
 	for (const art of artifacts) {
 		const body = art.body;
@@ -155,7 +167,10 @@ function rootUnits(artifacts: readonly { readonly path: string; readonly body: s
  * of 3b21825d40 S3): every root unit's path that is not under `<host_base>/`, under a home tree,
  * in agent_dir or the pinned Bun; the rotate unit's audit directory is DATA (an argument), not code.
  */
-function rootUnitViolations(layout: AgentLayout, artifacts = renderAll(layout, PENDING_FACTS, RENDERERS)): string[] {
+function rootUnitViolations(
+	layout: AgentLayout,
+	artifacts = renderAll(layout, PENDING_FACTS, RENDERERS),
+): string[] {
 	const out: string[] = [];
 	for (const unit of rootUnits(artifacts)) {
 		if (unit.paths.length === 0) out.push(`${unit.path}: no path seen (the parse went blind)`);
@@ -192,29 +207,50 @@ describe('the copy runs from AUDIT_ROTATOR_FILES alone', () => {
 		return dir;
 	};
 	const bun = (dir: string, args: string[]) =>
-		Bun.spawnSync([process.execPath, '--no-env-file', '--no-install', `--config=${join(dir, 'empty.bunfig.toml')}`, ...args], {
-			cwd: dir,
-			env: { PATH: '/usr/bin:/bin' },
-		});
+		Bun.spawnSync(
+			[
+				process.execPath,
+				'--no-env-file',
+				'--no-install',
+				`--config=${join(dir, 'empty.bunfig.toml')}`,
+				...args,
+			],
+			{
+				cwd: dir,
+				env: { PATH: '/usr/bin:/bin' },
+			},
+		);
 
-	test.if(process.getuid?.() !== 0)('the unit\'s command line: every static import resolves (the non-root refusal, 2)', () => {
-		const dir = copyOf();
-		try {
-			mkdirSync(join(dir, 'audit'));
-			const run = bun(dir, [join(dir, AUDIT_ROTATOR_ENTRY), 'verify', '--audit-dir', join(dir, 'audit')]);
-			expect(run.stderr.toString()).not.toContain('Cannot find module');
-			expect(run.exitCode).toBe(2);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	test.if(process.getuid?.() !== 0)(
+		"the unit's command line: every static import resolves (the non-root refusal, 2)",
+		() => {
+			const dir = copyOf();
+			try {
+				mkdirSync(join(dir, 'audit'));
+				const run = bun(dir, [
+					join(dir, AUDIT_ROTATOR_ENTRY),
+					'verify',
+					'--audit-dir',
+					join(dir, 'audit'),
+				]);
+				expect(run.stderr.toString()).not.toContain('Cannot find module');
+				expect(run.exitCode).toBe(2);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
-	test('a whole rotation through the copy\'s own modules, chattr through its own exec door (spawner recorded)', () => {
+	test("a whole rotation through the copy's own modules, chattr through its own exec door (spawner recorded)", () => {
 		const dir = copyOf();
 		try {
 			const audit = join(dir, 'audit');
 			mkdirSync(audit);
-			writeFileSync(join(audit, 'audit.jsonl'), '{"ts":"2026-10-01T00:00:00.000Z","actor":"drill","action":"x","outcome":"ok"}\n', { mode: 0o600 });
+			writeFileSync(
+				join(audit, 'audit.jsonl'),
+				'{"ts":"2026-10-01T00:00:00.000Z","actor":"drill","action":"x","outcome":"ok"}\n',
+				{ mode: 0o600 },
+			);
 			const script = join(dir, 'drive.ts');
 			writeFileSync(
 				script,
@@ -242,7 +278,7 @@ describe('the copy runs from AUDIT_ROTATOR_FILES alone', () => {
 	});
 });
 
-describe('the root-unit census (RCY-100): root runs only what is under root\'s own host directory', () => {
+describe("the root-unit census (RCY-100): root runs only what is under root's own host directory", () => {
 	for (const [name, layout] of LAYOUTS) {
 		test(name, () => {
 			// anti-vacuity: the audit rotation is every instance's root unit
@@ -277,7 +313,7 @@ describe('the root-unit census (RCY-100): root runs only what is under root\'s o
 		expect(body).toContain(`WorkingDirectory=${dir}\n`);
 	});
 
-	test('SELinux: the copy is usr_t, its bun bin_t (the renderer copy\'s labels)', () => {
+	test("SELinux: the copy is usr_t, its bun bin_t (the renderer copy's labels)", () => {
 		const layout = LAYOUTS[0]?.[1] as AgentLayout;
 		const rules = selinuxRules(layout).map((r) => [r.row, r.path, r.type]);
 		expect(rules).toContainEqual(['Q', layout.auditRotatorDir, 'usr_t']);
@@ -297,7 +333,7 @@ function refusalsOf(l: AgentLayout, state: HostState): readonly string[] {
 	return [];
 }
 
-describe('plan: root\'s audit-rotator copy', () => {
+describe("plan: root's audit-rotator copy", () => {
 	test('installed when absent or another digest, never when the same; refused when agent_dir is not whole', () => {
 		const l = derive(unixDeclaration());
 		const state = new FakeHost(l).state();
@@ -312,20 +348,27 @@ describe('plan: root\'s audit-rotator copy', () => {
 		const other = renderAuditRotatorVersion(D2, 'other');
 		const installs = (installed: string | null) =>
 			plan(l, { ...state, auditRotator: { installed, ownDigest: D1 } }).filter(
-				(a) => a.op === 'renderer-install' && (a as RendererInstallAction).dir === l.auditRotatorDir,
+				(a) =>
+					a.op === 'renderer-install' && (a as RendererInstallAction).dir === l.auditRotatorDir,
 			).length;
 		expect(installs(same)).toBe(0);
 		expect(installs(other)).toBe(1);
 		expect(installs('not json')).toBe(1);
-		expect(refusalsOf(l, { ...state, auditRotator: { installed: null, ownDigest: null } }).join('\n')).toContain(
-			"the audit rotator's files could not be read whole",
-		);
+		expect(
+			refusalsOf(l, { ...state, auditRotator: { installed: null, ownDigest: null } }).join('\n'),
+		).toContain("the audit rotator's files could not be read whole");
 	});
 
 	test('auditRotatorDecision: per instance, any other digest is replaced (no grammar ordering)', () => {
 		expect(auditRotatorDecision(null, D1)).toEqual({ install: true, why: 'absent' });
-		expect(auditRotatorDecision(renderAuditRotatorVersion(D2, 'test'), D1)).toEqual({ install: true, why: 'digest' });
-		expect(auditRotatorDecision(renderAuditRotatorVersion(D1, 'test'), D1)).toEqual({ install: false, why: 'same' });
+		expect(auditRotatorDecision(renderAuditRotatorVersion(D2, 'test'), D1)).toEqual({
+			install: true,
+			why: 'digest',
+		});
+		expect(auditRotatorDecision(renderAuditRotatorVersion(D1, 'test'), D1)).toEqual({
+			install: false,
+			why: 'same',
+		});
 		const higher = JSON.stringify({ digest: D2, from: 'test', grammar: MAP_GRAMMAR + 5 });
 		expect(auditRotatorDecision(higher, D1)).toEqual({ install: true, why: 'digest' });
 	});
@@ -335,11 +378,16 @@ describe('plan: root\'s audit-rotator copy', () => {
 		const made = plan(l, new FakeHost(l).state())
 			.filter((a) => a.op === 'mkdir')
 			.map((a) => [(a as { path: string }).path, (a as { mode: number }).mode]);
-		expect(made).toEqual(expect.arrayContaining([[l.host.auditRotatorBase, 0o755], [l.auditRotatorDir, 0o755]]));
+		expect(made).toEqual(
+			expect.arrayContaining([
+				[l.host.auditRotatorBase, 0o755],
+				[l.auditRotatorDir, 0o755],
+			]),
+		);
 	});
 });
 
-describe('plan: every entry of agent_dir is root\'s (RCY-259)', () => {
+describe("plan: every entry of agent_dir is root's (RCY-259)", () => {
 	const cases: ReadonlyArray<readonly [string, number, number, string]> = [
 		['a closure file owned by the copying account', 0o644, 1000, 'owned by uid 1000, not root'],
 		['a closure file left group-writable', 0o664, 0, 'group- or world-writable'],
@@ -354,7 +402,9 @@ describe('plan: every entry of agent_dir is root\'s (RCY-259)', () => {
 				: join(l.agentDir, 'src', 'audit_chain.ts');
 			host.seedFile(path, 'x', mode, uid, 0);
 			const reasons = refusalsOf(l, host.state()).join('\n');
-			expect(reasons).toContain(`agent_dir '${l.agentDir}' holds 1 entry a non-root principal could replace`);
+			expect(reasons).toContain(
+				`agent_dir '${l.agentDir}' holds 1 entry a non-root principal could replace`,
+			);
 			expect(reasons).toContain(`'${path}' (${why}`);
 		});
 	}
@@ -363,6 +413,8 @@ describe('plan: every entry of agent_dir is root\'s (RCY-259)', () => {
 		const l = derive(unixDeclaration());
 		const host = new FakeHost(l);
 		host.seedFile(join(l.agentDir, 'src', 'audit_chain.ts'), 'x', 0o644, 0, 0);
-		expect(refusalsOf(l, host.state()).join('\n')).not.toContain('a non-root principal could replace');
+		expect(refusalsOf(l, host.state()).join('\n')).not.toContain(
+			'a non-root principal could replace',
+		);
 	});
 });

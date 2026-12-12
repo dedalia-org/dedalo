@@ -8,10 +8,10 @@ import {render_debug_info_bar} from '../../../core/menu/js/view_default_edit_men
 import {select_accessible_name} from './a11y_surfaces.js'
 // page.js FIRST: render_page.js <-> page.js is a cycle whose entry must be page.js
 import '../../../core/page/js/page.js'
-import {render_notification_msg} from '../../../core/page/js/render_page.js'
-import {adopt_dedalo_notification} from '../../../core/common/js/utils/notifications.js'
-import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ApiError} from '../../../core/common/js/api_error.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
+import {adopt_dedalo_notification} from '../../../core/common/js/utils/notifications.js'
+import {render_notification_msg} from '../../../core/page/js/render_page.js'
 
 
 

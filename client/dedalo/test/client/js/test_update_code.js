@@ -1023,13 +1023,21 @@ describe('UPDATE_CODE WIDGET', function () {
 		it('a backup that went stale since the panel loaded gets its waiver at OPEN (RCY-301)', async () => {
 			const opened = open_with('ok', 'warn');
 			try {
-				assert.strictEqual(opened.modal.querySelector('.waive_backup_row'), null, 'panel value: fresh');
+				assert.strictEqual(
+					opened.modal.querySelector('.waive_backup_row'),
+					null,
+					'panel value: fresh',
+				);
 				await settle();
 				assert.ok(
 					opened.modal.querySelector('.waive_backup_row input.waive_backup_check'),
 					'the re-seeded value mounts the waiver',
 				);
-				assert.strictEqual(opened.self.value.consumer.checks[0].state, 'warn', 'the panel value re-seeded');
+				assert.strictEqual(
+					opened.self.value.consumer.checks[0].state,
+					'warn',
+					'the panel value re-seeded',
+				);
 			} finally {
 				close(opened);
 			}
@@ -1054,7 +1062,11 @@ describe('UPDATE_CODE WIDGET', function () {
 				}
 				assert.ok(opened.modal.querySelector('.waive_backup_row'), 'the waiver is mounted');
 				await settle();
-				assert.strictEqual(opened.self.sent.length, 0, 'nothing the server can only refuse was sent');
+				assert.strictEqual(
+					opened.self.sent.length,
+					0,
+					'nothing the server can only refuse was sent',
+				);
 				assert.strictEqual(confirmed, 0, 'no confirm for a submit that stopped');
 				assert.include(
 					opened.modal.querySelector('.response').textContent,

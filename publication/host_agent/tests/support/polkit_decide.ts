@@ -10,16 +10,25 @@ export const MANAGE_UNITS = 'org.freedesktop.systemd1.manage-units';
 
 export type PolkitDecision = 'yes' | 'no' | 'not_handled';
 
-export function decide(body: string, user: string, actionId: string, unit: string, verb: string): PolkitDecision {
-  const holder: { rule?: (action: unknown, subject: unknown) => PolkitDecision } = {};
-  const polkit = {
-    Result: { YES: 'yes', NO: 'no', NOT_HANDLED: 'not_handled' },
-    addRule: (fn: (action: unknown, subject: unknown) => PolkitDecision) => {
-      holder.rule = fn;
-    },
-  };
-  new Function('polkit', body)(polkit);
-  const action = { id: actionId, lookup: (k: string) => (k === 'unit' ? unit : k === 'verb' ? verb : undefined) };
-  if (holder.rule === undefined) throw new Error('decide: the rendered body registered no rule');
-  return holder.rule(action, { user });
+export function decide(
+	body: string,
+	user: string,
+	actionId: string,
+	unit: string,
+	verb: string,
+): PolkitDecision {
+	const holder: { rule?: (action: unknown, subject: unknown) => PolkitDecision } = {};
+	const polkit = {
+		Result: { YES: 'yes', NO: 'no', NOT_HANDLED: 'not_handled' },
+		addRule: (fn: (action: unknown, subject: unknown) => PolkitDecision) => {
+			holder.rule = fn;
+		},
+	};
+	new Function('polkit', body)(polkit);
+	const action = {
+		id: actionId,
+		lookup: (k: string) => (k === 'unit' ? unit : k === 'verb' ? verb : undefined),
+	};
+	if (holder.rule === undefined) throw new Error('decide: the rendered body registered no rule');
+	return holder.rule(action, { user });
 }

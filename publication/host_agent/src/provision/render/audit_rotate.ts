@@ -24,8 +24,8 @@
  */
 import { dirname, join } from 'node:path';
 import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_BUNFIG, AUDIT_ROTATOR_ENTRY } from '../audit_rotator';
-import type { AgentLayout } from '../layout';
 import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
+import type { AgentLayout } from '../layout';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';

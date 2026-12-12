@@ -68,10 +68,15 @@ export type AuditRotatorDecision =
 	| { readonly install: false; readonly why: 'same' };
 
 /** Install when nothing (readable) is installed or the installed digest is not this agent's. */
-export function auditRotatorDecision(installedText: string | null, ownDigest: string): AuditRotatorDecision {
+export function auditRotatorDecision(
+	installedText: string | null,
+	ownDigest: string,
+): AuditRotatorDecision {
 	const installed = parseRendererVersion(installedText);
 	if (installed === null) return { install: true, why: 'absent' };
-	return installed.digest === ownDigest ? { install: false, why: 'same' } : { install: true, why: 'digest' };
+	return installed.digest === ownDigest
+		? { install: false, why: 'same' }
+		: { install: true, why: 'digest' };
 }
 
 /** The VERSION body the install writes last. */

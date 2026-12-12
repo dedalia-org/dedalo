@@ -51,7 +51,10 @@ function plantedCheckout(): { repo: string; marker: string } {
 	const marker = join(root, 'marker');
 	mkdirSync(repo, { recursive: true });
 	const git = (...args: string[]) => {
-		const run = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: root } });
+		const run = spawnSync('git', ['-C', repo, ...args], {
+			encoding: 'utf8',
+			env: { PATH: '/usr/bin:/bin', HOME: root },
+		});
 		if (run.status !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr}`);
 	};
 	git('init', '-q');
@@ -61,7 +64,9 @@ function plantedCheckout(): { repo: string; marker: string } {
 	git('add', 'file.txt');
 	git('commit', '-qm', 'one');
 	const fsmonitor = join(root, 'fsmonitor.sh');
-	writeFileSync(fsmonitor, `#!/bin/sh\necho 'fsmonitor ran' >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+	writeFileSync(fsmonitor, `#!/bin/sh\necho 'fsmonitor ran' >> '${marker}'\nexit 1\n`, {
+		mode: 0o755,
+	});
 	const filter = join(root, 'clean.sh');
 	writeFileSync(
 		filter,
@@ -78,7 +83,9 @@ function plantedCheckout(): { repo: string; marker: string } {
 
 /** <command> as a shell runs it under a real pseudo-terminal; its output. */
 function underPty(command: string, path: string): string {
-	const argv = DARWIN ? ['script', '-q', '/dev/null', 'sh', '-c', command] : ['script', '-qec', `sh -c '${command.replace(/'/g, `'\\''`)}'`, '/dev/null'];
+	const argv = DARWIN
+		? ['script', '-q', '/dev/null', 'sh', '-c', command]
+		: ['script', '-qec', `sh -c '${command.replace(/'/g, `'\\''`)}'`, '/dev/null'];
 	const run = spawnSync(argv[0] as string, argv.slice(1), {
 		encoding: 'utf8',
 		env: { PATH: path, LC_ALL: 'C', HOME: SCRATCH },
@@ -90,8 +97,8 @@ function underPty(command: string, path: string): string {
 
 const libCall = (args: string) => `set -- --lib; . '${INSTALL_SH}'; source_git_line ${args}`;
 
-describe('install.sh: the source owner\'s git children run outside root\'s session (RCY-260)', () => {
-	test('control: under the same pty a plain `git status` runs the owner\'s fsmonitor and its filter reaches the terminal', () => {
+describe("install.sh: the source owner's git children run outside root's session (RCY-260)", () => {
+	test("control: under the same pty a plain `git status` runs the owner's fsmonitor and its filter reaches the terminal", () => {
 		const { repo, marker } = plantedCheckout();
 		underPty(`git -C '${repo}' status --porcelain >/dev/null 2>&1`, '/usr/bin:/bin');
 		const seen = readFileSync(marker, 'utf8');
@@ -107,7 +114,9 @@ describe('install.sh: the source owner\'s git children run outside root\'s sessi
 		expect(seen).not.toContain('fsmonitor ran');
 		expect(seen).toContain('filter tty=no'); // the owner's code ran — outside root's session
 		expect(seen).not.toContain('filter tty=yes');
-		expect(out).toMatch(new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`));
+		expect(out).toMatch(
+			new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`),
+		);
 	});
 
 	test('whatever the owner\'s side prints, root\'s terminal gets a HEAD of hex digits or "unknown", a count of digits or "?"', () => {
@@ -125,7 +134,10 @@ describe('install.sh: the source owner\'s git children run outside root\'s sessi
 	test('no .git: no git child, no line', () => {
 		const dir = join(SCRATCH, `plain${serial++}`);
 		mkdirSync(dir, { recursive: true });
-		const bin = standIns(join(SCRATCH, `bin${serial++}`), '#!/bin/sh\necho ran >> /dev/stderr\nexit 1\n');
+		const bin = standIns(
+			join(SCRATCH, `bin${serial++}`),
+			'#!/bin/sh\necho ran >> /dev/stderr\nexit 1\n',
+		);
 		const out = underPty(libCall(`"$(id -un)" '${dir}'`), `${bin}:/usr/bin:/bin`);
 		expect(out).not.toContain('source ');
 	});
@@ -164,8 +176,10 @@ function censusViolations(script: string): string[] {
 	const inside = (n: number, f: { from: number; to: number }): boolean => n > f.from && n < f.to;
 	const out: string[] = [];
 	for (const { line, code } of codeLines(script)) {
-		if (SWITCH.test(code) && !inside(line, door)) out.push(`${line}: account switch outside as_source_owner: ${code.trim()}`);
-		if (GIT.test(code) && !inside(line, gitLine)) out.push(`${line}: git outside source_git_line: ${code.trim()}`);
+		if (SWITCH.test(code) && !inside(line, door))
+			out.push(`${line}: account switch outside as_source_owner: ${code.trim()}`);
+		if (GIT.test(code) && !inside(line, gitLine))
+			out.push(`${line}: git outside source_git_line: ${code.trim()}`);
 	}
 	return out;
 }
@@ -176,16 +190,22 @@ describe('install.sh: every child as another account goes through the one door (
 	test('install.sh: no account switch and no git outside their doors; main uses source_git_line; the door is reached', () => {
 		expect(censusViolations(script)).toEqual([]);
 		const door = bodyOf(script, 'as_source_owner');
-		const switches = codeLines(script).filter(({ line, code }) => line > door.from && line < door.to && SWITCH.test(code));
+		const switches = codeLines(script).filter(
+			({ line, code }) => line > door.from && line < door.to && SWITCH.test(code),
+		);
 		expect(switches.length).toBe(1); // floor: the walk sees the door's own runuser
 		const main = bodyOf(script, 'main');
-		const calls = codeLines(script).filter(({ line, code }) => line > main.from && line < main.to && /\bsource_git_line\b/.test(code));
+		const calls = codeLines(script).filter(
+			({ line, code }) => line > main.from && line < main.to && /\bsource_git_line\b/.test(code),
+		);
 		expect(calls.length).toBeGreaterThan(0);
 	});
 
 	test('planted violations are named (positive controls)', () => {
 		const plant = (line: string): string => script.replace(/^main\(\) \{$/m, `main() {\n${line}`);
-		expect(censusViolations(plant('  runuser -u "$_owner" -- git -C "$SOURCE" rev-parse HEAD'))).toHaveLength(2); // the switch AND the git
+		expect(
+			censusViolations(plant('  runuser -u "$_owner" -- git -C "$SOURCE" rev-parse HEAD')),
+		).toHaveLength(2); // the switch AND the git
 		expect(censusViolations(plant('  su -s /bin/sh "$_owner" -c true'))).toHaveLength(1);
 		expect(censusViolations(plant('  _head=$(git -C "$SOURCE" rev-parse HEAD)'))).toHaveLength(1);
 		expect(censusViolations(plant("  die 'run as root (sudo sh install.sh)'"))).toEqual([]);

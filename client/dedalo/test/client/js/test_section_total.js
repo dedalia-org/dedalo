@@ -46,7 +46,10 @@ describe(`SECTION TOTAL`, function () {
 					resolve: (total) => resolve({ ok: true, data: { total } }),
 					// the transport's failure shape: ONE ApiError (data_manager.request)
 					refuse: () =>
-						resolve({ ok: false, error: new ApiError({ code: 'db.statement_timeout', message: 'count timed out' }) }),
+						resolve({
+							ok: false,
+							error: new ApiError({ code: 'db.statement_timeout', message: 'count timed out' }),
+						}),
 				});
 			});
 	});

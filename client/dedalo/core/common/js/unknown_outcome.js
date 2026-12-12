@@ -2,212 +2,194 @@
 /*global */
 /*eslint no-undef: "error"*/
 
-
-
 /**
-* UNKNOWN_OUTCOME
-* The ONE home of the client's replay law for a write whose outcome is UNKNOWN
-* (RCX-035, WC-2026-12-06-client-unknown-outcome-replay): a stamped call that
-* failed with an outcome-unknown error (a timeout, a lost answer, a twin
-* refused in_progress) may have run on the server. Its only lawful resend is
-* the SAME operation under the SAME key (data_manager.replay) — a re-click
-* that sends it anew mints a NEW key and the server executes it AGAIN.
-*
-* Two users of the law:
-*  - component_common (a component save): holds `self.unknown_outcome_save`
-*    and replays it before any later save (replay_unknown_save);
-*  - every RECORD-CREATING door that is not a component save (RCY-288: the
-*    portal/select '+', the section New/Duplicate, a ts add_child, a note or
-*    reference tag, a dataframe frame, a graph nexus, a search preset):
-*    request_once below. A creation re-executed is a second heritage record
-*    that nobody asked for, found and deleted by hand.
-*
-* Gates: test/unit/client_unknown_outcome_save.test.ts (window < server TTL,
-* codes ⊂ classifier, every creating door goes through request_once),
-* client/dedalo/test/client/js/test_unsaved_guard.js ('UNKNOWN-OUTCOME').
-*/
+ * UNKNOWN_OUTCOME
+ * The ONE home of the client's replay law for a write whose outcome is UNKNOWN
+ * (RCX-035, WC-2026-12-06-client-unknown-outcome-replay): a stamped call that
+ * failed with an outcome-unknown error (a timeout, a lost answer, a twin
+ * refused in_progress) may have run on the server. Its only lawful resend is
+ * the SAME operation under the SAME key (data_manager.replay) — a re-click
+ * that sends it anew mints a NEW key and the server executes it AGAIN.
+ *
+ * Two users of the law:
+ *  - component_common (a component save): holds `self.unknown_outcome_save`
+ *    and replays it before any later save (replay_unknown_save);
+ *  - every RECORD-CREATING door that is not a component save (RCY-288: the
+ *    portal/select '+', the section New/Duplicate, a ts add_child, a note or
+ *    reference tag, a dataframe frame, a graph nexus, a search preset):
+ *    request_once below. A creation re-executed is a second heritage record
+ *    that nobody asked for, found and deleted by hand.
+ *
+ * Gates: test/unit/client_unknown_outcome_save.test.ts (window < server TTL,
+ * codes ⊂ classifier, every creating door goes through request_once),
+ * client/dedalo/test/client/js/test_unsaved_guard.js ('UNKNOWN-OUTCOME').
+ */
 
-
-
+import { request_failed } from './api_error.js';
 // imports
-	import { data_manager } from './data_manager.js'
-	import { request_failed } from './api_error.js'
-	import { outcome_unknown } from './error_dispatch.js'
-
-
+import { data_manager } from './data_manager.js';
+import { outcome_unknown } from './error_dispatch.js';
 
 /**
-* UNKNOWN_SAVE_REPLAY_WINDOW_MS
-* How long a held unknown-outcome write may still be REPLAYED under its key.
-* Strictly inside the server ledger's reservation TTL (dispatch.ts
-* IDEMPOTENCY_TTL_MS, 15 min): past that the server forgets the key and a
-* replay would EXECUTE again — exactly the duplicate this guards against.
-* Gate: test/unit/client_unknown_outcome_save.test.ts pins window < TTL.
-*/
-export const UNKNOWN_SAVE_REPLAY_WINDOW_MS = 10 * 60 * 1000
-
-
+ * UNKNOWN_SAVE_REPLAY_WINDOW_MS
+ * How long a held unknown-outcome write may still be REPLAYED under its key.
+ * Strictly inside the server ledger's reservation TTL (dispatch.ts
+ * IDEMPOTENCY_TTL_MS, 15 min): past that the server forgets the key and a
+ * replay would EXECUTE again — exactly the duplicate this guards against.
+ * Gate: test/unit/client_unknown_outcome_save.test.ts pins window < TTL.
+ */
+export const UNKNOWN_SAVE_REPLAY_WINDOW_MS = 10 * 60 * 1000;
 
 /**
-* NON_REPLAYABLE_CODES
-* Unknown outcomes a replay can never resolve: the server's ledger answers the
-* same refusal for the key's whole life (a leader that threw after it may have
-* written; a leader that ran but whose answer was too large to keep).
-*/
+ * NON_REPLAYABLE_CODES
+ * Unknown outcomes a replay can never resolve: the server's ledger answers the
+ * same refusal for the key's whole life (a leader that threw after it may have
+ * written; a leader that ran but whose answer was too large to keep).
+ */
 export const NON_REPLAYABLE_CODES = new Set([
 	'idempotency.outcome_unknown',
-	'idempotency.replay_unavailable'
-])
-
-
+	'idempotency.replay_unavailable',
+]);
 
 /**
-* IS_REPLAYABLE
-* Whether a held unknown-outcome write may still be replayed: it is not
-* pinned (`superseded`: a newer save of the same field retired part of it —
-* component_common release_or_pin_hold), its last answer is not one the ledger
-* repeats forever, it is inside the replay window, and it knows the ledger
-* generation its call went to (RCX-035: the server refuses a replay for a
-* restarted ledger, `idempotency.replay_unavailable`; a handle with no
-* generation cannot be proven to reach the same ledger, so it is pinned —
-* reload and check the record — instead of sent).
-* @param {Object} held - {replay, error, superseded?}
-* @param {number} [now]
-* @returns {boolean}
-*/
-export const is_replayable = function(held, now=Date.now()) {
-	return held?.superseded!==true
-		&& !NON_REPLAYABLE_CODES.has(held?.error?.code)
-		&& typeof held?.replay?.generation==='string' && held.replay.generation.length > 0
-		&& typeof held?.replay?.created==='number'
-		&& (now - held.replay.created) < UNKNOWN_SAVE_REPLAY_WINDOW_MS
-}//end is_replayable
-
-
-
-/**
-* CREATE_HOLDS
-* door_key → {replay, error}: the record-creating calls whose outcome is
-* unknown, page-wide (a door may be re-rendered, or its instance rebuilt,
-* between the failure and the operator's re-click: the hold must outlive it).
-* Bounded by the doors a page offers; an entry leaves on a known answer.
-*/
-	const create_holds = new Map()
-
-
+ * IS_REPLAYABLE
+ * Whether a held unknown-outcome write may still be replayed: it is not
+ * pinned (`superseded`: a newer save of the same field retired part of it —
+ * component_common release_or_pin_hold), its last answer is not one the ledger
+ * repeats forever, it is inside the replay window, and it knows the ledger
+ * generation its call went to (RCX-035: the server refuses a replay for a
+ * restarted ledger, `idempotency.replay_unavailable`; a handle with no
+ * generation cannot be proven to reach the same ledger, so it is pinned —
+ * reload and check the record — instead of sent).
+ * @param {Object} held - {replay, error, superseded?}
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+export const is_replayable = function (held, now = Date.now()) {
+	return (
+		held?.superseded !== true &&
+		!NON_REPLAYABLE_CODES.has(held?.error?.code) &&
+		typeof held?.replay?.generation === 'string' &&
+		held.replay.generation.length > 0 &&
+		typeof held?.replay?.created === 'number' &&
+		now - held.replay.created < UNKNOWN_SAVE_REPLAY_WINDOW_MS
+	);
+}; //end is_replayable
 
 /**
-* REQUEST_ONCE
-* data_manager.request for a door that must never run twice (RCY-288).
-*  - No hold for `door_key`: the request goes out STAMPED (`retries` is forced
-*    above 1, so it carries an idempotency key and gets a replay handle; a
-*    transport resend is the same operation, answered by the ledger). An
-*    outcome-unknown failure is HELD under `door_key`.
-*  - A hold for `door_key`: nothing new is sent. A replayable hold is replayed
-*    VERBATIM under its key (data_manager.replay) and its answer returned as
-*    this call's — the ledger answers the original's outcome (the record it
-*    created), or runs it once if it never landed. A pinned hold (the ledger
-*    repeats outcome_unknown, refused the replay, or the window closed) is
-*    answered ONCE more with nothing sent — `held_unknown_outcome`, the policy's
-*    reload-and-check — and then RELEASED: nothing can resolve it any more, and
-*    a hold kept for the tab's life (create_holds outlives every in-app
-*    navigation) would refuse every later creation at that door with a stale
-*    error. The operator has now been told twice; the next gesture is a
-*    deliberate new creation.
-* The hold is released by a success, or by a failure the LEDGER itself answered
-* (`idempotent_replay`: the original's own definite outcome — it did not run).
-* A replay refused BEFORE the ledger (auth, csrf, size) keeps it.
-*
-* door_key names ONE operation: the door AND what it creates (e.g.
-* 'portal.add_new_element|<id_base>|<target>'). Two different operations never
-* share a key; the same gesture repeated always does.
-*
-* @param {string} door_key
-* @param {Object} options - data_manager.request options (body, timeout, …)
-* @returns {Promise<Object>} the envelope, like data_manager.request
-*/
-export const request_once = async function(door_key, options) {
+ * CREATE_HOLDS
+ * door_key → {replay, error}: the record-creating calls whose outcome is
+ * unknown, page-wide (a door may be re-rendered, or its instance rebuilt,
+ * between the failure and the operator's re-click: the hold must outlive it).
+ * Bounded by the doors a page offers; an entry leaves on a known answer.
+ */
+const create_holds = new Map();
 
-	const held = create_holds.get(door_key)
+/**
+ * REQUEST_ONCE
+ * data_manager.request for a door that must never run twice (RCY-288).
+ *  - No hold for `door_key`: the request goes out STAMPED (`retries` is forced
+ *    above 1, so it carries an idempotency key and gets a replay handle; a
+ *    transport resend is the same operation, answered by the ledger). An
+ *    outcome-unknown failure is HELD under `door_key`.
+ *  - A hold for `door_key`: nothing new is sent. A replayable hold is replayed
+ *    VERBATIM under its key (data_manager.replay) and its answer returned as
+ *    this call's — the ledger answers the original's outcome (the record it
+ *    created), or runs it once if it never landed. A pinned hold (the ledger
+ *    repeats outcome_unknown, refused the replay, or the window closed) is
+ *    answered ONCE more with nothing sent — `held_unknown_outcome`, the policy's
+ *    reload-and-check — and then RELEASED: nothing can resolve it any more, and
+ *    a hold kept for the tab's life (create_holds outlives every in-app
+ *    navigation) would refuse every later creation at that door with a stale
+ *    error. The operator has now been told twice; the next gesture is a
+ *    deliberate new creation.
+ * The hold is released by a success, or by a failure the LEDGER itself answered
+ * (`idempotent_replay`: the original's own definite outcome — it did not run).
+ * A replay refused BEFORE the ledger (auth, csrf, size) keeps it.
+ *
+ * door_key names ONE operation: the door AND what it creates (e.g.
+ * 'portal.add_new_element|<id_base>|<target>'). Two different operations never
+ * share a key; the same gesture repeated always does.
+ *
+ * @param {string} door_key
+ * @param {Object} options - data_manager.request options (body, timeout, …)
+ * @returns {Promise<Object>} the envelope, like data_manager.request
+ */
+export const request_once = async function (door_key, options) {
+	const held = create_holds.get(door_key);
 	if (held) {
 		if (!is_replayable(held)) {
-			create_holds.delete(door_key)
-			console.warn('[unknown_outcome] an earlier creation at this door has an unknown outcome that can no longer be replayed: nothing sent; reload and check the record before creating again', {
-				door_key
-			})
-			return {ok: false, error: held.error, held_unknown_outcome: true}
+			create_holds.delete(door_key);
+			console.warn(
+				'[unknown_outcome] an earlier creation at this door has an unknown outcome that can no longer be replayed: nothing sent; reload and check the record before creating again',
+				{
+					door_key,
+				},
+			);
+			return { ok: false, error: held.error, held_unknown_outcome: true };
 		}
-		const api_response = await data_manager.replay(held.replay)
-		settle_hold(door_key, held, api_response)
-		return api_response
+		const api_response = await data_manager.replay(held.replay);
+		settle_hold(door_key, held, api_response);
+		return api_response;
 	}
 
 	// stamped: a door asking ONE attempt (retries:1 — no key, no replay handle,
 	// the pre-ledger "never retry a create" rule) gets one same-key resend
 	// instead; the default (undefined) is already stamped
-	const asked = options?.retries
+	const asked = options?.retries;
 	const api_response = await data_manager.request({
 		...options,
-		retries : (asked===undefined || asked===null) ? asked : Math.max(2, Number(asked) || 2)
-	})
-	settle_hold(door_key, null, api_response)
+		retries: asked === undefined || asked === null ? asked : Math.max(2, Number(asked) || 2),
+	});
+	settle_hold(door_key, null, api_response);
 
-	return api_response
-}//end request_once
-
-
+	return api_response;
+}; //end request_once
 
 /**
-* SETTLE_HOLD
-* Hold, keep or release `door_key` from one answer (see request_once).
-* @param {string} door_key
-* @param {Object|null} held - the hold this answer replayed, or null
-* @param {Object} api_response
-* @returns {void}
-*/
-const settle_hold = function(door_key, held, api_response) {
-
+ * SETTLE_HOLD
+ * Hold, keep or release `door_key` from one answer (see request_once).
+ * @param {string} door_key
+ * @param {Object|null} held - the hold this answer replayed, or null
+ * @param {Object} api_response
+ * @returns {void}
+ */
+const settle_hold = function (door_key, held, api_response) {
 	if (!request_failed(api_response)) {
-		create_holds.delete(door_key)
-		return
+		create_holds.delete(door_key);
+		return;
 	}
 	if (outcome_unknown(api_response.error)) {
-		const replay = held ? held.replay : (api_response.replay || null)
+		const replay = held ? held.replay : api_response.replay || null;
 		if (replay) {
-			create_holds.set(door_key, {replay, error: api_response.error})
+			create_holds.set(door_key, { replay, error: api_response.error });
 		}
-		return
+		return;
 	}
-	if (held && api_response.idempotent_replay===true) {
-		create_holds.delete(door_key)
+	if (held && api_response.idempotent_replay === true) {
+		create_holds.delete(door_key);
 	}
-}//end settle_hold
-
-
+}; //end settle_hold
 
 /**
-* HAS_CREATE_HOLD
-* Whether `door_key` holds an unknown-outcome creation (for a door that wants
-* to say so on its control). Read-only.
-* @param {string} door_key
-* @returns {boolean}
-*/
-export const has_create_hold = function(door_key) {
-	return create_holds.has(door_key)
-}//end has_create_hold
-
-
+ * HAS_CREATE_HOLD
+ * Whether `door_key` holds an unknown-outcome creation (for a door that wants
+ * to say so on its control). Read-only.
+ * @param {string} door_key
+ * @returns {boolean}
+ */
+export const has_create_hold = function (door_key) {
+	return create_holds.has(door_key);
+}; //end has_create_hold
 
 /**
-* CLEAR_CREATE_HOLDS
-* Test seam: forget every hold (a suite leg must not leak its hold into the
-* next). Never called by the application.
-* @returns {void}
-*/
-export const clear_create_holds = function() {
-	create_holds.clear()
-}//end clear_create_holds
-
-
+ * CLEAR_CREATE_HOLDS
+ * Test seam: forget every hold (a suite leg must not leak its hold into the
+ * next). Never called by the application.
+ * @returns {void}
+ */
+export const clear_create_holds = function () {
+	create_holds.clear();
+}; //end clear_create_holds
 
 // @license-end

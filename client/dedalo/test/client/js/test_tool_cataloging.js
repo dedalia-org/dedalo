@@ -34,9 +34,9 @@ import {ApiError} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {section} from '../../../core/section/js/section.js'
-import {tool_cataloging} from '../../../tools/tool_cataloging/js/tool_cataloging.js'
 import {tool_common} from '../../../core/tools_common/js/tool_common.js'
 import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
+import {tool_cataloging} from '../../../tools/tool_cataloging/js/tool_cataloging.js'
 import {
 	compute_used_keys,
 	get_catalog_target_tipos,

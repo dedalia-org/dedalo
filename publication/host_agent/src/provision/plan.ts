@@ -65,6 +65,7 @@ import { dirname, join } from 'node:path';
 import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
+import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
 import type { RuntimeLstat } from './fapolicyd_rules';
@@ -99,7 +100,6 @@ import {
   WEB_CONFIGTEST_CANDIDATES,
   webLogBase,
 } from './layout';
-import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import { auditRotateTimerRenderer, auditRotateUnitRenderer } from './render/audit_rotate';
 import { engineFragmentRenderer } from './render/engine_fragment';
 import { envRenderer } from './render/env';

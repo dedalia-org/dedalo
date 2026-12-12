@@ -14,8 +14,8 @@ import {
 import * as touch_pick from '../../../core/common/js/touch_pick.js';
 import { ui } from '../../../core/common/js/ui.js';
 import { PORTAL_ROW_MIME } from '../../../core/component_portal/js/drag_and_drop.js';
-import { ts_object } from '../../../core/ts_object/js/ts_object.js';
 import { register_term_link_guard } from '../../../core/ts_object/js/drag_and_drop.js';
+import { ts_object } from '../../../core/ts_object/js/ts_object.js';
 
 /**
  * TEST_RENDER_BUDGET

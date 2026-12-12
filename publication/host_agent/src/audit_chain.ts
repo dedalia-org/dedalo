@@ -360,7 +360,11 @@ function protectSealing(sealing: string, io: ChainIo): void {
  * capture came from a writer that bypassed the append lock: they are sealed too (evidence), and
  * said. Read under an exclusive lock (belt: no honest append can still be in it).
  */
-function readSealing(dir: string, sealing: string, io: ChainIo): { content: Buffer; captured: number | null } {
+function readSealing(
+	dir: string,
+	sealing: string,
+	io: ChainIo,
+): { content: Buffer; captured: number | null } {
 	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
 	let content: Buffer;
 	try {

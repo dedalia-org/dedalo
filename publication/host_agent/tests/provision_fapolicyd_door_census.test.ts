@@ -15,7 +15,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const PACKAGE = join(import.meta.dir, '..');
-const ALLOWED = new Set(['src/provision/fapolicyd_rules.ts', 'src/provision/fapolicyd_instance.ts', 'src/provision/root_program.ts']);
+const ALLOWED = new Set([
+	'src/provision/fapolicyd_rules.ts',
+	'src/provision/fapolicyd_instance.ts',
+	'src/provision/root_program.ts',
+]);
 const CALL = /\bjudgeRuntimeDir\s*\(/;
 
 function sources(dir: string): string[] {
@@ -39,7 +43,10 @@ function callers(files: readonly { readonly rel: string; readonly text: string }
 	return [...out].sort();
 }
 
-const real = sources(join(PACKAGE, 'src')).map((path) => ({ rel: relative(PACKAGE, path), text: readFileSync(path, 'utf8') }));
+const real = sources(join(PACKAGE, 'src')).map((path) => ({
+	rel: relative(PACKAGE, path),
+	text: readFileSync(path, 'utf8'),
+}));
 
 describe('judgeRuntimeDir is called only where no execute rule is written around the door', () => {
 	test('the callers are exactly the three named modules (floor: all three seen)', () => {
@@ -50,8 +57,13 @@ describe('judgeRuntimeDir is called only where no execute rule is written around
 	test('a new writer calling it directly is named (positive control); a comment naming it is not', () => {
 		const planted = [
 			...real,
-			{ rel: 'src/provision/init/new_writer.ts', text: "const v = judgeRuntimeDir(dirname(bun), lstat);\n// judgeRuntimeDir(x) in prose\n" },
+			{
+				rel: 'src/provision/init/new_writer.ts',
+				text: 'const v = judgeRuntimeDir(dirname(bun), lstat);\n// judgeRuntimeDir(x) in prose\n',
+			},
 		];
-		expect(callers(planted).filter((rel) => !ALLOWED.has(rel))).toEqual(['src/provision/init/new_writer.ts']);
+		expect(callers(planted).filter((rel) => !ALLOWED.has(rel))).toEqual([
+			'src/provision/init/new_writer.ts',
+		]);
 	});
 });

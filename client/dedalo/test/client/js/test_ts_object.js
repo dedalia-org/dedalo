@@ -697,11 +697,12 @@ describe('TS_OBJECT : ', function() {
 				)
 
 				// the Show more control (scheduled after idle + a frame)
-				let button = null
+				const get_show_more = () => root.children_container.querySelector(':scope > .button.show_more')
 				const until = Date.now() + 5000
-				while (!(button = root.children_container.querySelector(':scope > .button.show_more')) && Date.now() < until) {
+				while (!get_show_more() && Date.now() < until) {
 					await new Promise(r => setTimeout(r, 50))
 				}
+				const button = get_show_more()
 				assert.ok(button, 'a cut level offers Show more')
 				button.dispatchEvent(new MouseEvent('mousedown', { bubbles : true }))
 				const until_more = Date.now() + 5000
