@@ -241,6 +241,30 @@ describe('RCY-322: every restore journal write is durable, its directory include
 		expect([...outside.matchAll(/\bwriteJournalFile\(/g)]).toHaveLength(2); // first write + post-drop
 	});
 
+	// C8 review F3: a by-name list of writers cannot see the ones it forgot (`writeFile` of
+	// node:fs/promises, writeTextFileDurablyAsync, copyFileSync, createWriteStream…). INVERTED:
+	// the door imports NO filesystem module at all — its only file doors are the two durable
+	// kernel functions writeJournalFile uses (and Bun.file/Bun.write are refused by name).
+	test('census: restore_door.ts imports no filesystem door but mkdirDurably + writeFileDurably', () => {
+		const source = readFileSync(DOOR, 'utf8')
+			.replace(/\/\*[\s\S]*?\*\//g, '')
+			.replace(/^\s*\/\/.*$/gm, '');
+		const imports = [...source.matchAll(/import\s+(?:type\s+)?([\s\S]*?)\s+from\s+'([^']+)'/g)];
+		expect(imports.length).toBeGreaterThan(5);
+		const fsModules = imports
+			.map(([, , from]) => from as string)
+			.filter((from) => /^(?:node:)?fs(?:\/promises)?$|files\/(?!durable\.ts$)/.test(from));
+		expect(fsModules).toEqual([]);
+		const durable = imports.find(([, , from]) => from === '../files/durable.ts')?.[1] ?? '';
+		expect(
+			durable
+				.replace(/[{}\s]/g, '')
+				.split(',')
+				.sort(),
+		).toEqual(['mkdirDurably', 'writeFileDurably']);
+		expect(source).not.toMatch(/\bBun\.(?:write|file)\b|\brequire\(|\bimport\(/);
+	});
+
 	// Behaviour (the durability of each step is durable.ts's own gate; a spy on node:fs does
 	// not reach its named imports, so the census above pins WHICH doors this writer uses).
 	test('a missing journal directory is created; the record is whole, no temp left', () => {

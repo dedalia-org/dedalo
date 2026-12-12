@@ -62,10 +62,16 @@ export const ALIVE_FLOOR_SECONDS = 180;
 
 /**
  * The channel directory. Seams: tests and the CLI's --dir pass their own; and
- * DEDALO_IMAGE_UPDATE_DIR in the PROCESS environment (a test_seam, never the
- * configuration file — the host updater does not read it) repoints the default,
- * which the test preload sets for every run, so a suite gate that takes the
- * production default can never read or answer the installation's channel.
+ * DEDALO_IMAGE_UPDATE_DIR in the PROCESS environment (a test_seam) repoints the
+ * default, which the test preload sets for every run, so a suite gate that takes the
+ * production default can never read or answer the installation's channel. On an
+ * installation it must stay unset: the host updater reaches the channel only through
+ * scripts/ops/image_update_channel.ts INSIDE the container (deploy/dedalo-image-updater.sh
+ * `compose exec|run`), which resolves this same default — set, BOTH sides would move off
+ * the private volume onto the container's own filesystem, and a request or outcome
+ * would be lost at the next container swap. "Process environment" is not "never from a
+ * file": a unit's `EnvironmentFile=` (deploy/dedalo-ts.service reads private/.env) makes a
+ * file's keys process environment.
  */
 export function imageUpdateDir(dir?: string): string {
 	return dir ?? processEnvValue('DEDALO_IMAGE_UPDATE_DIR') ?? join(privateDir, 'image_update');
