@@ -86,7 +86,9 @@ function qualityAlternative(): { one: string; mid: string } {
 	const start = two.indexOf(QUALITY_SENTINEL);
 	const end = two.indexOf(`|${QUALITY_SENTINEL_2}`);
 	if (start < 0 || end < start) {
-		throw new Error('media_rules_templates: rule B renders no quality alternation to derive the hole from');
+		throw new Error(
+			'media_rules_templates: rule B renders no quality alternation to derive the hole from',
+		);
 	}
 	const one = two.slice(start, end);
 	if (!buildHtaccess('publication', [QUALITY_SENTINEL]).includes(one)) {

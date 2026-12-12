@@ -92,10 +92,7 @@ describe('collectMediaManifest', () => {
 					next: 'c1',
 				},
 			],
-			[
-				'c1',
-				{ entries: [{ path: 'b', size: 2, sha256: SHA }], irregular: [], next: 'c2' },
-			],
+			['c1', { entries: [{ path: 'b', size: 2, sha256: SHA }], irregular: [], next: 'c2' }],
 			['c2', { entries: [], irregular: ['z/.x'], next: null }],
 		]);
 		const asked: (string | null)[] = [];

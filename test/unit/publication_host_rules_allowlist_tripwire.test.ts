@@ -348,7 +348,10 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		sethandler: (args) => args.length === 1 && /^none$/i.test(args[0] ?? ''),
 		addhandler: (args) => args.length > 1 && /^default-handler$/i.test(args[0] ?? ''),
 		allowoverride: (args) => args.length === 1 && /^none$/i.test(args[0] ?? ''),
-		require: (args) => args.length === 2 && /^all$/i.test(args[0] ?? '') && /^(granted|denied)$/i.test(args[1] ?? ''),
+		require: (args) =>
+			args.length === 2 &&
+			/^all$/i.test(args[0] ?? '') &&
+			/^(granted|denied)$/i.test(args[1] ?? ''),
 		rewriteengine: (args) => args.length === 1 && /^(on|off)$/i.test(args[0] ?? ''),
 	};
 

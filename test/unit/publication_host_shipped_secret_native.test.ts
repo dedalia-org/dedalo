@@ -37,6 +37,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { extractBundle } from '../../publication/host_agent/src/releases/ustar.ts';
+import { projectRoot } from '../../src/config/env.ts';
 import {
 	API_BUILD_DIR,
 	ApiBundleError,
@@ -48,7 +49,6 @@ import { INSTALL_SH_REL, kitConstants, kitProblems } from '../../src/core/public
 import { censusUnreleasedBuild } from '../../src/core/publication_host/unreleased_build.ts';
 import { INSTALL_STAMP_PATH } from '../../src/core/update/install_stamp.ts';
 import { writePublicationManifest } from '../../src/core/update/publication_manifest.ts';
-import { projectRoot } from '../../src/config/env.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'dd_pubhost_secret_'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

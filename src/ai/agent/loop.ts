@@ -280,7 +280,7 @@ const PROPOSE_TOOL: AgentToolDefinition = {
 		'Propose a change plan for human confirmation. NOTHING is written when ' +
 		'you call this — a human reviews the resolved plan first. Each op is one ' +
 		'write tool call; {ref: "<op_id>"} is the section_id of a record an earlier ' +
-		'op created, always beside that record\'s own section_tipo. Call it at most ' +
+		"op created, always beside that record's own section_tipo. Call it at most " +
 		'once, with the COMPLETE plan.',
 	input_schema: {
 		type: 'object',

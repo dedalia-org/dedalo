@@ -42,7 +42,17 @@ describe("the markers cursor: the engine's rule and the agent's MARKER_KEY agree
 		expect((cursor as RegExp).flags).toBe(MARKER_KEY.flags);
 	});
 	// an outcome sample, so the gate does not stand on the spelling alone
-	for (const key of ['rsc37_1', 'test3_99', 'a_0', 'RSC37_1', 'rsc-37_1', 'rsc37_', '_1', 'rsc37_1/x', '']) {
+	for (const key of [
+		'rsc37_1',
+		'test3_99',
+		'a_0',
+		'RSC37_1',
+		'rsc-37_1',
+		'rsc37_',
+		'_1',
+		'rsc37_1/x',
+		'',
+	]) {
 		test(JSON.stringify(key), () => {
 			expect(markers?.cursor?.test(key)).toBe(MARKER_KEY.test(key));
 		});

@@ -103,6 +103,7 @@ import { nginxSites } from '../../src/core/install/host/web/clash.ts';
 import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
 import { SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import {
 	HOST_VARIANTS,
 	type HostVariant,
@@ -117,7 +118,6 @@ import {
 	unitEnvironment,
 	variantName,
 } from '../helpers/install_host_scratch.ts';
-import { nginxConfNames } from '../helpers/deploy_artifact_corpus.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
 
 /** The effective unit of `template` for the instance of `ctx` (its drop-in, when it has one). */

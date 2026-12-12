@@ -854,7 +854,9 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 	test('RUN, step 3 (RCY-117): install.sh rewritten after the panel pinned it is refused, nothing ran, the copy removed', () => {
 		const { ran, staged, record, evil } = runPinnedInstall(true);
 		expect(ran.status).toBe(3);
-		expect(ran.stderr).toContain('install.sh changed since the panel showed this block: nothing ran');
+		expect(ran.stderr).toContain(
+			'install.sh changed since the panel showed this block: nothing ran',
+		);
 		expect(existsSync(evil)).toBe(false);
 		expect(existsSync(record)).toBe(false);
 		expect(existsSync(staged)).toBe(false);
@@ -865,12 +867,26 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, installScript });
 			expect(install.install_sh_sha256).toBeNull();
 			const lines = install.command.trimEnd().split('\n');
-			expect(lines.every((line) => line.startsWith('#')), JSON.stringify(installScript)).toBe(true);
-			expect(install.command).toContain('install.sh could not be pinned in /opt/dedalo/master_dedalo');
+			expect(
+				lines.every((line) => line.startsWith('#')),
+				JSON.stringify(installScript),
+			).toBe(true);
+			expect(install.command).toContain(
+				'install.sh could not be pinned in /opt/dedalo/master_dedalo',
+			);
 		}
 		// a control character in the tree path never ends the comment
-		const odd = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, root: '/srv/x\nrm -rf /', installScript: null });
-		expect(odd.command.trimEnd().split('\n').every((line) => line.startsWith('#'))).toBe(true);
+		const odd = oneMachineInstall('museum_org', unixDraft(), {
+			...SOURCE,
+			root: '/srv/x\nrm -rf /',
+			installScript: null,
+		});
+		expect(
+			odd.command
+				.trimEnd()
+				.split('\n')
+				.every((line) => line.startsWith('#')),
+		).toBe(true);
 	});
 
 	/**
@@ -938,27 +954,30 @@ describe('the one-machine install: ONE block, run here as root (§1.1)', () => {
 
 	// root ignores the mode, so this leg needs a non-root run (the CI image runs as uid 1001); a root
 	// run reports a NAMED skip, never a red the environment caused (second review of C7b, S3 #6)
-	test.if(process.getuid?.() !== 0)('RUN, step 2 (RCY-425, non-root only: root ignores the mode): a parent that cannot be written falls back to TMPDIR — both branches observed', () => {
-		const parent = mkdtempSync(join(scratch, 'install_parent_ro_'));
-		const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
-		const tree = agentDepsTree(parent, 0);
-		chmodSync(parent, 0o555);
-		try {
-			const { ran, cache } = runAgentDepsInstall(tree, tmp);
-			expect(ran.status, ran.stderr).toBe(0);
-			// the fallback branch: not beside the tree, not the primary template's name
-			expect(realpathSync(dirname(cache))).not.toBe(realpathSync(parent));
-			expect(basename(cache).startsWith('.bun-install-cache.')).toBe(false);
-			// GNU mktemp -d honours TMPDIR (the Linux hosts this runs for); BSD/macOS uses the
-			// user's own temp dir whatever TMPDIR says
-			if (process.platform === 'linux')
-				expect(realpathSync(dirname(cache))).toBe(realpathSync(tmp));
-			expect(existsSync(cache)).toBe(false); // removed on this branch too
-			expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false);
-		} finally {
-			chmodSync(parent, 0o755);
-		}
-	});
+	test.if(process.getuid?.() !== 0)(
+		'RUN, step 2 (RCY-425, non-root only: root ignores the mode): a parent that cannot be written falls back to TMPDIR — both branches observed',
+		() => {
+			const parent = mkdtempSync(join(scratch, 'install_parent_ro_'));
+			const tmp = mkdtempSync(join(scratch, 'tmpdir_'));
+			const tree = agentDepsTree(parent, 0);
+			chmodSync(parent, 0o555);
+			try {
+				const { ran, cache } = runAgentDepsInstall(tree, tmp);
+				expect(ran.status, ran.stderr).toBe(0);
+				// the fallback branch: not beside the tree, not the primary template's name
+				expect(realpathSync(dirname(cache))).not.toBe(realpathSync(parent));
+				expect(basename(cache).startsWith('.bun-install-cache.')).toBe(false);
+				// GNU mktemp -d honours TMPDIR (the Linux hosts this runs for); BSD/macOS uses the
+				// user's own temp dir whatever TMPDIR says
+				if (process.platform === 'linux')
+					expect(realpathSync(dirname(cache))).toBe(realpathSync(tmp));
+				expect(existsSync(cache)).toBe(false); // removed on this branch too
+				expect(existsSync(join(tree.agent, 'node_modules'))).toBe(false);
+			} finally {
+				chmodSync(parent, 0o755);
+			}
+		},
+	);
 
 	test('RUN, step 2: a tree that cannot be entered exits 1 before any install runs', () => {
 		const root = mkdtempSync(join(scratch, 'agent_absent_'));

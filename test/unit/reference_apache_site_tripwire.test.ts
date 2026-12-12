@@ -58,7 +58,11 @@ function policyProblems(text: string): string[] {
 	const options = body.find((line) => line.startsWith('Options ')) ?? '';
 	for (const word of ['-ExecCGI', '-FollowSymLinks', '+SymLinksIfOwnerMatch'])
 		if (!options.split(/\s+/).includes(word)) out.push(`media Options lack ${word}`);
-	if (!lines.some((line) => line.startsWith(`ProxyPassMatch "^(${enginePagePattern('media').slice(1, -1)})$"`)))
+	if (
+		!lines.some((line) =>
+			line.startsWith(`ProxyPassMatch "^(${enginePagePattern('media').slice(1, -1)})$"`),
+		)
+	)
 		out.push('the app page is served from disk, without the engine CSP');
 	return out;
 }

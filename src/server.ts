@@ -42,11 +42,6 @@ import { refuseBootOutsideWritableRoots } from './config/writable_roots.ts';
 import { AI_MODEL_URL_PREFIX, serveModelRequest } from './core/ai/model_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
-import {
-	assertRequestStructure,
-	RequestBudget,
-	runWithRequestBudget,
-} from './core/api/request_budget.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
 import { anonymousHealthView, buildHealthPayload } from './core/api/health_payload.ts';
 import {
@@ -59,6 +54,11 @@ import { handleLabelsRequest, LABELS_PATHS } from './core/api/labels_resource.ts
 import { handleMapTile } from './core/api/map_tile.ts';
 import { getProcessPoison } from './core/api/process_health.ts';
 import { handleRawView } from './core/api/raw_view.ts';
+import {
+	assertRequestStructure,
+	RequestBudget,
+	runWithRequestBudget,
+} from './core/api/request_budget.ts';
 import { MIN_GZIP_BYTES, SECURITY_HEADERS, staticAssetResponse } from './core/api/static_asset.ts';
 import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';

@@ -55,12 +55,13 @@ describe('the image-update channel default is the suite run’s own dir', () => 
 
 	/** requestOutstanding() with the production default, in a child whose private dir is `privateRoot`. */
 	function childSeesRequest(privateRoot: string, seamDir: string | undefined): boolean {
+		// The seam key is left OUT (never `undefined`, which a spawn env may stringify).
+		const { DEDALO_IMAGE_UPDATE_DIR: _inherited, ...inherited } = process.env;
 		const env: Record<string, string | undefined> = {
-			...process.env,
+			...inherited,
 			DEDALO_PRIVATE_DIR: privateRoot,
+			...(seamDir === undefined ? {} : { DEDALO_IMAGE_UPDATE_DIR: seamDir }),
 		};
-		if (seamDir === undefined) delete env.DEDALO_IMAGE_UPDATE_DIR;
-		else env.DEDALO_IMAGE_UPDATE_DIR = seamDir;
 		const run = Bun.spawnSync(
 			[
 				process.execPath,

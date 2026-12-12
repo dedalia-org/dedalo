@@ -394,7 +394,9 @@ describe('agent answer → code', () => {
 	// previous entry is kept, every sibling renders. The operator's sentence must say that, not the old
 	// whole-render story ("the shared map was left as it is", "another instance").
 	test('map_contribution_newer: the sentence tells the instance-scoped refusal (its entry kept, siblings served)', () => {
-		const wire = wireOf(agentResponseError('museum_a', 409, problemText(409, 'map_contribution_newer')));
+		const wire = wireOf(
+			agentResponseError('museum_a', 409, problemText(409, 'map_contribution_newer')),
+		);
 		expect(wire.code).toBe('publication_host.rejected');
 		expect(wire.message).toContain('keeps its previous state');
 		expect(wire.message).toContain('other instances on the host are served as before');
