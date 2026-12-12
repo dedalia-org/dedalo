@@ -159,6 +159,8 @@ const U = {
 	restoreWipedFilterKey: 'src/core/section/record/wiped_filter_reconcile.ts#restoreWipedFilterKey',
 	persistMovedKeys: 'src/core/update/transform/portalize.ts#persistMovedKeys',
 	writeComposedUnit: 'tools/tool_time_machine/server/bulk_revert_undo.ts#writeComposedUnit',
+	applyDataframeRestore:
+		'tools/tool_time_machine/server/dataframe_restore.ts#applyDataframeRestore',
 	archiveWriteRecordRow: 'src/core/archive/restore.ts#writeRecordRow',
 	deriveRelationSearch: `${RELATIONS_SAVE}#deriveRelationSearch`,
 	removePortalLocatorUnderGrant: `${RELATIONS_SAVE}#removePortalLocatorUnderGrant`,
@@ -675,11 +677,12 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 			U.toolTimeMachineApplyValue,
 			U.writeRevertedKey,
 			U.writeComposedUnit,
+			U.applyDataframeRestore,
 			U.writeWipedKey,
 			U.restoreWipedFilterKey,
 			U.persistMovedKeys,
 		],
-		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5) — and the one RELOCATION, move_to_portal’s key write (portalize.ts persistMovedKeys: existing values moved verbatim — a moved locator to a since-deleted record is history, a moved mirror is a derivation recomputed on both records after COMMIT; obligation_ledger_native 7i). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
+		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the dataframe half of both (dataframe_restore.ts applyDataframeRestore — the frames are a past value too: a frame naming a since-deleted record would refuse the restore its main passes, C8 review), the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5) — and the one RELOCATION, move_to_portal’s key write (portalize.ts persistMovedKeys: existing values moved verbatim — a moved locator to a since-deleted record is history, a moved mirror is a derivation recomputed on both records after COMMIT; obligation_ledger_native 7i). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
 	},
 	{
 		target: U.prepareBirthColumns,

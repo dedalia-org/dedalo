@@ -146,3 +146,28 @@ The *NOT judged* paragraph's "owner decision A … is open" is history. Ruled C2
 2026-11-13: ACCEPT an absent address with no history (imports need forward references) —
 the shipped behaviour. No behaviour change; gate G4's name and
 `locator_targets.ts` now state the ruling.
+
+## Addendum 2026-12-12 — the dataframe restore's slot write moves to `exempt` (C8 review)
+
+The **Entries** paragraph lists "the dataframe restore's slot write" under `verify`
+(`persistRecordKeys`). That split one restore across two postures: `apply_value` (and the
+bulk revert-undo) wrote the MAIN key through `persistRestoredKeys` (exempt: history) and its
+paired frames through `persistRecordKeys` (verify), and `locatorTargetsOf` counts a frame's
+target like a locator. A past version whose frame named a record DELETED SINCE (with Time
+Machine history) was therefore refused whole — `relation.target_deleted`, 409, the
+transaction rolled back — while its main alone would have passed.
+
+Now `tools/tool_time_machine/server/dataframe_restore.ts` `applyDataframeRestore` writes each
+slot through `persistRestoredKeys`: the frames come back as recorded, a dead target
+included (its repair is the D01 step, as for the main). The other postures of that entry
+apply to the slot too — a COVERED slot's past value is recomputed after COMMIT, a staged
+machine name is converted. Slot grants (C58) and section membership (RCX-299) are judged
+before it as before.
+
+Wire: `apply_value` / `bulk_revert_process` answer `ok` where they answered
+`relation.target_deleted` for such a version; no other answer changes. Gates:
+`tm_dataframe_restore_native` (a frame whose target was deleted with history → restored,
+the dead frame kept; mutant back to `persistRecordKeys` → red),
+`write_obligations_tripwire` B4 (`applyDataframeRestore` an enumerated caller of the entry),
+`tool_lossless_writeback_tripwire` and `tm_restore_section_membership_native` T6 (censuses).
+No frozen fixture is affected; no re-harvest.

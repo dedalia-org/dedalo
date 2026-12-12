@@ -99,6 +99,15 @@ Merged since the last release; these ship with the next one.
 
     Now only the place's position and zoom are taken. The record's drawn shapes, tile layers and legend are always kept. If the map is still at a default position (empty, the configured default view, or a position taken from a place), it moves silently as before; if someone positioned it by hand, the editor asks whether to **Replace** that position or **Keep** it, once per picked place: refreshing or reordering the places does not ask again. See [component_geolocation](./core/components/component_geolocation.md#notes).
 
+- **A Time Machine restore of a version whose roles point to a since-deleted record now works.**
+
+    Restoring an earlier version of a field with paired data (for example the roles of the people
+    linked in a portal) was refused with "The linked record … was deleted" when one of those roles
+    pointed to a record that has been deleted since. The field itself would have been restored; only
+    its paired data stopped it. The restore now puts the version back as it was recorded, the link to
+    the deleted record included, just as it already did for the field's own links. Remove that link,
+    or restore the deleted record from Time Machine, if you do not want to keep it.
+
 - **An uploaded file keeps its original name, accents and all.**
 
     A file uploaded with the upload tool was recorded under a simplified name: `María Piñón.jpg` became `Mar_a_Pi_n.jpg`, and that was the name offered when the file was downloaded again. The record now keeps the name the file had when it was sent. Files uploaded before this change keep the name they were recorded under.

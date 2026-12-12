@@ -496,6 +496,9 @@ describe('the Time Machine key restores refuse a component its section does not 
 		expect(census).toEqual({
 			'bulk_revert_records.ts': { writes: 1, judged: 0 },
 			'bulk_revert_undo.ts': { writes: 2, judged: 2 },
+			// the frame slots (C8 review: the restore entry, not persistRecordKeys) — judged
+			// before the loop by its one assertRestoredKeysStored over every planned slot
+			'dataframe_restore.ts': { writes: 1, judged: 1 },
 			'tool_time_machine.ts': { writes: 1, judged: 1 },
 		});
 	});

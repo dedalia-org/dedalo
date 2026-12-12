@@ -94,7 +94,7 @@ import {
 } from '../../../src/core/relations/dataframe_slots.ts';
 import { gateComponentItems } from '../../../src/core/section/record/write_value_gates.ts';
 import {
-	persistRecordKeys,
+	persistRestoredKeys,
 	type RecordWriteTarget,
 } from '../../../src/core/section_record/index.ts';
 import { assertRestoredKeysStored, readComponentItems } from './restore_common.ts';
@@ -337,7 +337,8 @@ export async function framePlanIsNoop(
  * dd197/dd201 modified stamps for the whole restore, exactly as PHP's main
  * `save()` does after the slot saves. No TM row is written for a slot (PHP
  * `$save_tm = false`) — the main's fresh row carries the frames. `actor` is the
- * restoring principal: a slot write is a key write like any other, so an
+ * restoring principal: a slot write is a key write through the restore entry
+ * (persistRestoredKeys — a since-deleted frame target is not a refusal), so an
  * observer of the slot recomputes (the chokepoint's ledger) as that actor.
  *
  * `authorizeSlot` is THE WRITE DOOR of each slot (cross-write:r2): REQUIRED,
@@ -374,7 +375,11 @@ export async function applyDataframeRestore(
 		// null REMOVES the key (PHP's emptied slot), never '[]'.
 		const value =
 			next === null ? null : await gateComponentItems('component_dataframe', slotTipo, next);
-		await persistRecordKeys(target, [{ column, key: slotTipo, value }], false, { actor });
+		// THE COMPONENT-RESTORE entry, like the main key (apply_value) and the bulk unit: the
+		// frames are a PAST value — a frame naming a record deleted since is history (D01's
+		// repair, not a refusal: the main alone passes, so its frames must too), a covered
+		// slot's past value is recomputed from truth after COMMIT (C8 review of cddd6c31dd).
+		await persistRestoredKeys(target, [{ column, key: slotTipo, value }], false, { actor });
 		// The restored frames carry explicit ids; raise the slot's counter so a
 		// later insert cannot mint a duplicate (PHP raises on every set_data).
 		// A duplicate id here would break the id_key pairing itself.

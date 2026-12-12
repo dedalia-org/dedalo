@@ -47,6 +47,7 @@ import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
@@ -285,6 +286,70 @@ describe('apply_value restores the paired dataframe frames', () => {
 			[SECTION, recordId, SLOT],
 		)) as unknown[];
 		expect(rows).toEqual([]);
+	});
+});
+
+/**
+ * C8 review (of cddd6c31dd's class "a restore of existing values judged as a curator's new
+ * input"): the frames are a PAST value like the main. A recorded frame naming a record
+ * DELETED SINCE (with its Time Machine history — what the locator-target law refuses for a
+ * new input) is history: the restore puts it back, it does not refuse the whole apply_value.
+ * Before: the slot went through persistRecordKeys (targets:'verify') → relation.target_deleted.
+ */
+describe('apply_value restores a frame whose target was deleted since (history, not a refusal)', () => {
+	const FRAME_SECTION = 'test2819';
+	let recordId = 0;
+	let tmRowId = 0;
+	let deletedId = 0;
+	let frames: Record<string, unknown>[] = [];
+
+	beforeAll(async () => {
+		deletedId = await createSectionRecord(FRAME_SECTION, -1);
+		await deleteSectionRecord(FRAME_SECTION, deletedId, -1);
+		frames = FRAMES_A.map((frame, index) =>
+			index === 0 ? { ...frame, section_id: String(deletedId) } : frame,
+		);
+		({ recordId, tmRowId } = await makeTwin([...MAIN_A, ...frames]));
+	});
+
+	afterAll(async () => {
+		const table = (await getMatrixTableFromTipo(FRAME_SECTION)) as string;
+		await sql.unsafe(`DELETE FROM ${table} WHERE section_tipo = $1 AND section_id = $2`, [
+			FRAME_SECTION,
+			deletedId,
+		]);
+		await sql`DELETE FROM matrix_time_machine WHERE section_tipo = ${FRAME_SECTION} AND section_id = ${deletedId}`;
+		await sql.unsafe(
+			`DELETE FROM matrix_activity WHERE data->>'section_tipo' = $1 AND data->>'section_id' = $2`,
+			[FRAME_SECTION, String(deletedId)],
+		);
+	});
+
+	test('the target IS deleted with history (anti-vacuity: the law would refuse it as new input)', async () => {
+		const table = (await getMatrixTableFromTipo(FRAME_SECTION)) as string;
+		const live = (await sql.unsafe(
+			`SELECT 1 FROM ${table} WHERE section_tipo = $1 AND section_id = $2`,
+			[FRAME_SECTION, deletedId],
+		)) as unknown[];
+		expect(live).toEqual([]);
+		const history =
+			(await sql`SELECT 1 FROM matrix_time_machine WHERE section_tipo = ${FRAME_SECTION} AND section_id = ${deletedId}`) as unknown[];
+		expect(history.length).toBeGreaterThan(0);
+	});
+
+	test('the restore succeeds: main and frames back, the dead frame kept as recorded', async () => {
+		const response = await toolTimeMachineApplyValue(
+			await context({
+				section_tipo: SECTION,
+				section_id: recordId,
+				tipo: MAIN,
+				lang: 'lg-nolan',
+				matrix_id: tmRowId,
+			}),
+		);
+		expect(response.ok).toBe(true);
+		expect(await storedKey(recordId, MAIN)).toEqual(MAIN_A_STORED);
+		expect(await storedKey(recordId, SLOT)).toEqual(intAddresses(frames));
 	});
 });
 

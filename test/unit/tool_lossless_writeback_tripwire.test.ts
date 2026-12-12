@@ -1361,10 +1361,10 @@ else {
 		},
 		'tools/tool_time_machine/server/dataframe_restore.ts :: applyDataframeRestore': {
 			doors: {
-				persistRecordKeys: {
+				persistRestoredKeys: {
 					verdict: 'operator-value',
 					reason:
-						'the dataframe half of the same operator-chosen restore: it writes the picked version’s frames OF THAT MAIN back through persistRecordKeys — other mains’ frames of a shared slot, and a lang-sliced main’s surviving other-language frames, are kept verbatim in place. No transform of any value takes place.',
+						'the dataframe half of the same operator-chosen restore: it writes the picked version’s frames OF THAT MAIN back through the COMPONENT-RESTORE entry (a frame naming a since-deleted record is history, as for the main) — other mains’ frames of a shared slot, and a lang-sliced main’s surviving other-language frames, are kept verbatim in place. No transform of any value takes place.',
 				},
 			},
 		},

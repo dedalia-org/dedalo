@@ -559,7 +559,7 @@ const CENSUS: Record<string, CensusRow> = {
 	'tools/tool_time_machine/server/dataframe_restore.ts': {
 		verdict: 'delegates',
 		reason:
-			'the dataframe half of the restore path, an ENGINE with no principal: its one writer applyDataframeRestore REQUIRES the caller’s authorizeSlot (the write door per slot, C58) and calls it for every slot before persistRecordKeys. It stands on its WRITER importers (DELEGATING_ENGINES, derived on every run): apply_value (tool_time_machine.ts) and the bulk revert writer (bulk_revert_undo.ts), each a probed delegating door.',
+			'the dataframe half of the restore path, an ENGINE with no principal: its one writer applyDataframeRestore REQUIRES the caller’s authorizeSlot (the write door per slot, C58) and calls it for every slot before persistRestoredKeys. It stands on its WRITER importers (DELEGATING_ENGINES, derived on every run): apply_value (tool_time_machine.ts) and the bulk revert writer (bulk_revert_undo.ts), each a probed delegating door.',
 	},
 };
 
