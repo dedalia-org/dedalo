@@ -3714,6 +3714,23 @@ describe('owner ruling E4: the Apache instance backend, through the installer', 
 		expect(entry?.web_backend_port).toBeUndefined();
 	});
 
+	test('review C7a R3 #4: with the gate ON the install copies under --require-source (an absent file is refused — media_rules_copy_native 3b — never rendered OFF); gate off: no flag', async () => {
+		const rulesRun = (host: ScratchHost) =>
+			loggedCommands(host.root).filter((line) =>
+				line.startsWith(`/opt/dedalo/instances/${INSTANCE}/bin/dedalo-media-rules.sh `),
+			);
+		for (const variant of [DEBIAN_APACHE_LE, UBUNTU_NGINX_LE]) {
+			const gated = await freshOn(variant, {}, { media_access_mode: 'private' });
+			expect(gated.outcome.message).toBeNull();
+			expect(rulesRun(gated.host).length).toBeGreaterThan(0);
+			for (const line of rulesRun(gated.host)) expect(line).toContain(' --require-source');
+			const open = await freshOn(variant, {}, { media_access_mode: 'false' });
+			expect(open.outcome.message).toBeNull();
+			expect(rulesRun(open.host).length).toBeGreaterThan(0);
+			for (const line of rulesRun(open.host)) expect(line).not.toContain('--require-source');
+		}
+	});
+
 	test('review E4 #10: a dw_<i> that was ALREADY there (the right group) is used, never created — and --abort leaves it', async () => {
 		const { host, plan, outcome } = await freshOn(DEBIAN_APACHE_LE, {
 			responses: [

@@ -639,6 +639,81 @@ describe('(4) the source file itself (RCY-186)', () => {
 	});
 });
 
+// Review C7a R3 #5: run as ROOT, the instance's files are read as the media root's
+// OWNER (runuser), fixed before the read — a link swapped in between the checks and the
+// read opens with that account's rights, never root's; a root-owned media root (a swap,
+// an unmounted volume) is refused before anything is read. Shims: `id` says root, `stat`
+// names the owner, `runuser` records its argv and runs the rest.
+describe('(4d) read as the media root owner when run as root (R3 #5)', () => {
+	function asRoot(owner: string) {
+		const shims = mkdtempSync(join(base, 'shims_'));
+		const log = join(shims, 'calls');
+		writeFileSync(
+			join(shims, 'id'),
+			`#!/bin/sh
+[ "$1" = -u ] && { echo 0; exit 0; }
+exec /usr/bin/id "$@"
+`,
+		);
+		writeFileSync(
+			join(shims, 'stat'),
+			`#!/bin/sh
+echo "stat $*" >> '${log}'
+echo '${owner}'
+`,
+		);
+		writeFileSync(
+			join(shims, 'runuser'),
+			`#!/bin/sh
+echo "runuser $*" >> '${log}'
+[ "$1" = -u ] && [ "$3" = -- ] || exit 97
+shift 3
+exec "$@"
+`,
+		);
+		for (const tool of ['id', 'stat', 'runuser']) chmodSync(join(shims, tool), 0o755);
+		return { shims, log };
+	}
+	const files = () => ({ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() });
+
+	test('every instance file is read through runuser -u <owner>, and accepted', () => {
+		const { shims, log } = asRoot('ded_demo');
+		const r = run(files(), [], undefined, { pathFirst: shims });
+		expect(r.code, r.err).toBe(0);
+		const calls = readFileSync(log, 'utf8').trim().split('\n');
+		const reads = calls.filter((call) => call.startsWith('runuser '));
+		expect(reads.length).toBe(2);
+		for (const call of reads)
+			expect(call).toMatch(/^runuser -u ded_demo -- (timeout 30 )?head -c \d+ -- \S+/);
+		expect(calls.filter((call) => call.startsWith('stat ')).length).toBe(1);
+		expect(copied(r)).toBe(atSource(nginxServer('private'), r.source));
+	});
+
+	test('a media root owned by root: refused, nothing read, nothing installed', () => {
+		const { shims, log } = asRoot('root');
+		const r = run(files(), [], undefined, { pathFirst: shims });
+		expectRefused(r);
+		expect(r.err).toContain("is root's — the media root is the service account's");
+		expect(readFileSync(log, 'utf8')).not.toContain('runuser');
+	});
+
+	test('control: not root — read as it is (no stat, no runuser)', () => {
+		const shims = mkdtempSync(join(base, 'shims_'));
+		const log = join(shims, 'calls');
+		writeFileSync(
+			join(shims, 'runuser'),
+			`#!/bin/sh
+echo "runuser $*" >> '${log}'
+exit 97
+`,
+		);
+		chmodSync(join(shims, 'runuser'), 0o755);
+		const r = run(files(), [], undefined, { pathFirst: shims });
+		expect(r.code, r.err).toBe(0);
+		expect(existsSync(log)).toBe(false);
+	});
+});
+
 // Round 3 #3: every copy reaches $DEST durably — the file fsynced BEFORE the rename,
 // the directory after (a crash never leaves a renamed, empty include).
 test('(4c) durable install: sync the new file, rename, sync the directory', () => {
@@ -703,6 +778,37 @@ describe('(5) --test', () => {
 		expect(copied(r)).toBe('previous\n');
 		expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
 		expect(existsSync(join(r.dest, '.media_protection.conf.new'))).toBe(false);
+	});
+	// Review C7a R3 #10: a test that HANGS is ended by the script's own bound, so the
+	// previous copies come back before any outer bound kills the whole group. The shim
+	// `timeout` stands in for coreutils' with a 1 s bound (perl alarm: the signal ends it).
+	test("a test that hangs: ended by the script's bound, the previous copies back", () => {
+		const shims = mkdtempSync(join(base, 'shims_'));
+		const log = join(shims, 'calls');
+		writeFileSync(
+			join(shims, 'timeout'),
+			`#!/bin/sh\necho "timeout $*" >> '${log}'\nshift\nexec perl -e 'alarm 1; exec @ARGV or die' "$@"\n`,
+		);
+		chmodSync(join(shims, 'timeout'), 0o755);
+		const hang = join(mkdtempSync(join(base, 'bin_')), 'web');
+		writeFileSync(hang, '#!/bin/sh\nexec sleep 4\n');
+		chmodSync(hang, 0o755);
+		const t0 = Date.now();
+		const r = run(
+			{ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() },
+			['--test', hang],
+			(dest) => {
+				mkdirSync(dest);
+				writeFileSync(join(dest, 'media_protection.conf'), 'previous\n');
+			},
+			{ pathFirst: shims },
+		);
+		expect(r.code).toBe(1);
+		expect(r.err).toContain('did not finish');
+		expect(copied(r)).toBe('previous\n');
+		expect(existsSync(join(r.dest, 'media_protection_map.conf'))).toBe(false);
+		expect(readFileSync(log, 'utf8')).toContain(`timeout 60 ${hang} -t`);
+		expect(Date.now() - t0).toBeLessThan(3500);
 	});
 	test('a passing test: the new copies stay', () => {
 		const r = run({ [SERVER]: nginxServer('private'), [MAP]: buildNginxMap() }, [

@@ -69,6 +69,11 @@
 # instance's OWN backend (dedalo-web@<i> — owner ruling E4), which is what
 # includes the Apache copy; its service is that unit, never the host's Apache.
 #
+# The test and the reload are bounded (60 s — `bounded`): one that hangs fails,
+# and a failed test still puts the previous copies back. Run as root, the
+# instance's files are read as the media root's owner, never as root (`reader`);
+# a root-owned media root is refused.
+#
 # Exit: 0 copied (and tested/reloaded); 1 refused or failed — nothing
 # half-installed; 2 usage.
 #
@@ -924,12 +929,34 @@ render() {
 		}' "$WORK/template" > "$2"
 }
 
-# bounded_head <file> — at most CAP+1 bytes, under a time bound where `timeout` exists.
+# reader — the account the instance's file is READ AS (review C7a R3 #5). The
+# media root and its parent are the service account's, so between the link
+# checks and the read it can swap the file — or the media root itself — for a
+# link to anything; read as root, that opens a root-only file or a device. So
+# root reads it as the media root's OWNER, fixed before the read: whatever is
+# swapped in afterwards is opened with that account's rights, never root's. A
+# root-owned media root is refused (the service account's always is; root's
+# means a swap, or an unmounted volume's mount point). Not root: read as it is.
+READER=""
+reader() {
+	[ "$(id -u)" = 0 ] || return 0
+	[ -z "$READER" ] || return 0
+	READER=$(stat -L -c %U -- "$SOURCE" 2>/dev/null) || refuse "cannot read the owner of $SOURCE"
+	[ -n "$READER" ] || refuse "cannot read the owner of $SOURCE"
+	[ "$READER" != root ] || refuse "$SOURCE is root's — the media root is the service account's (a link swapped in, or the media volume is not mounted); nothing read"
+	command -v runuser >/dev/null 2>&1 || refuse "runuser (util-linux) is needed to read $SOURCE as $READER"
+}
+
+# bounded_head <file> — at most CAP+1 bytes, as `reader`, under a time bound where `timeout` exists.
 bounded_head() {
+	set -- "$1"
+	[ -z "$READER" ] || set -- "$1" runuser -u "$READER" --
+	file=$1
+	shift
 	if command -v timeout >/dev/null 2>&1; then
-		timeout 30 head -c "$((CAP + 1))" -- "$1"
+		"$@" timeout 30 head -c "$((CAP + 1))" -- "$file"
 	else
-		head -c "$((CAP + 1))" -- "$1"
+		"$@" head -c "$((CAP + 1))" -- "$file"
 	fi
 }
 
@@ -938,6 +965,7 @@ take() {
 	if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 1; fi
 	[ -L "$1" ] && refuse "$1 is a symbolic link"
 	[ -f "$1" ] || refuse "$1 is not a regular file"
+	reader
 	bounded_head "$1" > "$2" || refuse "cannot read $1"
 	[ -L "$1" ] && refuse "$1 became a symbolic link while it was read"
 	[ -f "$1" ] || refuse "$1 stopped being a regular file while it was read"
@@ -1298,14 +1326,22 @@ echo "dedalo-media-rules: $DEST/{$(echo $COPIES | tr ' ' ',')} rendered from $SO
 
 [ -n "$WEB_BIN" ] || exit 0
 
+# bounded <command…> — under a 60 s bound where `timeout` exists (review C7a R3 #10):
+# a test or reload that hangs is ended HERE, so a failed test still puts the
+# previous copies back — the caller's own bound (120 s, a SIGKILL of the whole
+# group) would end this script before restore_previous, leaving untested copies
+# for the next reload of the web server to load.
+bounded() {
+	if command -v timeout >/dev/null 2>&1; then timeout 60 "$@"; else "$@"; fi
+}
 web_test() {
-	if [ -n "$CONFIG" ]; then "$WEB_BIN" -t -f "$CONFIG"; else "$WEB_BIN" -t; fi
+	if [ -n "$CONFIG" ]; then bounded "$WEB_BIN" -t -f "$CONFIG"; else bounded "$WEB_BIN" -t; fi
 }
 if ! web_test >&2; then
 	restore_previous
-	echo "dedalo-media-rules: the web server configuration test FAILED — the previous copies are back; nothing reloaded" >&2
+	echo "dedalo-media-rules: the web server configuration test FAILED (or did not finish) — the previous copies are back; nothing reloaded" >&2
 	exit 1
 fi
 [ -n "$SERVICE" ] || exit 0
-systemctl reload "$SERVICE" || { echo "dedalo-media-rules: reload of $SERVICE failed" >&2; exit 1; }
+bounded systemctl reload "$SERVICE" || { echo "dedalo-media-rules: reload of $SERVICE failed (or did not finish; the tested copies are in place)" >&2; exit 1; }
 echo "dedalo-media-rules: $SERVICE reloaded"

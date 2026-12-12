@@ -95,7 +95,7 @@ import {
 	renderNginxSite,
 	sameMapRules,
 } from '../web/nginx.ts';
-import type { SiteInput } from '../web/site.ts';
+import { mediaGated, type SiteInput } from '../web/site.ts';
 import {
 	claimConflicts,
 	claimsTold,
@@ -316,9 +316,13 @@ export function ruleCopyFiles(ctx: HostPlanCtx): string[] {
  * RENDER (deploy/dedalo-media-rules.sh: byte-equal to this release's generator,
  * holes aside), root-owned under /etc/<web server>/dedalo/<i>/ — never the
  * instance-writable files included in place (web/nginx.ts, web/apache.ts
- * headers). ALWAYS, whatever the media mode (RCY-058): an absent generated file
- * gets the OFF render, so the site — which always includes the copies — stays
- * valid and turning the gate on is a copy refresh.
+ * headers). ALWAYS, whatever the media mode (RCY-058): the site always includes
+ * the copies, and turning the gate on is a copy refresh. Stage 2 runs after
+ * host_first_boot, and a booted engine writes its rule file in every mode: with
+ * the GATE ON an absent file is a boot that could not write it (an unmounted
+ * media volume), never "no gate" — `--require-source` refuses it rather than
+ * installing the OFF render, which would serve every unpublished file to
+ * anyone (review C7a R3 #4). Gate off: the OFF render is what the engine writes.
  */
 function ruleCopyCommands(ctx: HostPlanCtx): HostCommand[] {
 	return [
@@ -332,7 +336,7 @@ function ruleCopyCommands(ctx: HostPlanCtx): HostCommand[] {
 		},
 		{
 			kind: 'exec',
-			argv: ruleCopyArgv(ctx),
+			argv: [...ruleCopyArgv(ctx), ...(mediaGated(ctx.answers) ? ['--require-source'] : [])],
 			as: 'root',
 			label: "render the engine's media rules as root's own copy (byte-equal to this release's)",
 			mutates: true,
