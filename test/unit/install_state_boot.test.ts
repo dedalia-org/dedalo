@@ -497,7 +497,24 @@ describe('the writable-roots refusal is WIRED into startServer, before any liste
 		expect(refusal).toBeGreaterThan(at('refuseBootWhenNotInstalled();'));
 		expect(refusal).toBeLessThan(at('resolveDevListenerOrRefuse('));
 		expect(refusal).toBeLessThan(at("readEnv('DEDALO_SMOKE_BOOT')"));
-		expect(refusal).toBeLessThan(at('Bun.serve('));
+		// 2026-12-12 (listen first): the FIRST listener may be the HOLDING one the
+		// preamble raises (bootHoldFor), then the real one (bindSocketListener)
+		expect(refusal).toBeLessThan(at('bootHoldFor('));
+		expect(refusal).toBeLessThan(at('bindSocketListener('));
+	});
+
+	test('every Bun.serve( in server.ts sits in the two bind helpers, outside startServer', () => {
+		const binds = [...source.matchAll(/Bun\.serve\(/g)].map((match) => match.index ?? -1);
+		expect(binds.length).toBe(2);
+		const helpers = ['async function bindSocketListener(', 'function bindDevListener('].map(
+			(name) => source.indexOf(name),
+		);
+		for (const helper of helpers) expect(helper).toBeGreaterThan(-1);
+		const start = source.indexOf('export async function startServer()');
+		for (const bind of binds) {
+			expect(bind).toBeLessThan(start);
+			expect(helpers.some((helper) => bind > helper)).toBe(true);
+		}
 	});
 });
 

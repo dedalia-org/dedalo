@@ -260,7 +260,10 @@ describe('C2. the server boot itself refuses it (src/server.ts startServer, RCY-
 		for (const later of [
 			'await resolveDevListenerOrRefuse()',
 			'await writeBootMarker(',
-			'Bun.serve(',
+			// every listener binds through these two doors (the holding listener the
+			// preamble raises, then the real one) — pinned in install_state_boot
+			'bootHoldFor(',
+			'bindSocketListener(',
 			'startOnlineMigrations()',
 		])
 			expect(at(later), later).toBeGreaterThan(encoding);
