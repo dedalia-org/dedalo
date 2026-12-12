@@ -132,8 +132,11 @@ decode bomb (a few kilobytes of PNG can declare 30 000 x 30 000 pixels, which a 
 in full) are never relayed (the table below says what the viewer gets). The body is capped at 2 MiB.
 A header that states no size at all, or one that is cut short, is refused with the bomb: a browser
 would not draw it either. The size is read from the header of each type (PNG IHDR, GIF logical
-screen, JPEG start of frame, WebP `VP8`, `VP8L` and `VP8X`); a tile is 256 pixels, a retina tile
-512, the largest free image the proxy asks for 1024.
+screen and every frame placed on it, JPEG start of frame, WebP `VP8`, `VP8L` and `VP8X`); a tile is
+256 pixels, a retina tile 512, the largest free image the proxy asks for 1024. A tile is also **one**
+picture: an animation costs the browser a full decode per frame, so an animated GIF, an animated PNG
+(APNG, an `acTL` chunk) and an animated WebP (the `VP8X` animation flag or an `ANMF` frame) are
+refused like a bomb, however small each frame is.
 
 What the provider's answer means decides the response:
 

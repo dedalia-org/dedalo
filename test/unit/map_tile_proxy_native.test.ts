@@ -68,6 +68,8 @@ import {
 	spyOn,
 	test,
 } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { getCounters } from '../../src/core/api/counters.ts';
 import { handleMapTile } from '../../src/core/api/map_tile.ts';
 import { SECURITY_HEADERS } from '../../src/core/api/static_asset.ts';
@@ -82,6 +84,7 @@ import {
 	directTileHostsSettled,
 	loadConfiguredDirectTileHosts,
 } from '../../src/core/geo/direct_tile_hosts_loader.ts';
+import { declaredImageSize } from '../../src/core/geo/tile_proxy/image_bytes.ts';
 import {
 	clearPrincipalBudgetsForTests,
 	PRINCIPAL_BUDGET_LIMITS,
@@ -1425,6 +1428,44 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 		} finally {
 			warn.mockRestore();
 		}
+	});
+
+	/**
+	 * THE MANUAL STATES THE ONE-FRAME LAW for every type the relay refuses an
+	 * animation of (RCY-254 shipped the law for APNG and WebP; the page still named
+	 * only the size headers). The types are DERIVED by outcome — an animated fixture
+	 * of each relayed type that `declaredImageSize` answers with no size — and the
+	 * page's "The answer" section must name each one as animated.
+	 */
+	test('DOC: map_tile_proxy.md states the one-frame law for every type whose animation is refused', () => {
+		const animated: [string, string, Uint8Array][] = [
+			[
+				'image/gif',
+				'GIF',
+				gifHeader(256, 256, 0, [
+					{ left: 0, top: 0, width: 256, height: 256 },
+					{ left: 0, top: 0, width: 256, height: 256 },
+				]),
+			],
+			['image/png', 'PNG', pngWithChunks([acTL(2)])],
+			['image/webp', 'WebP', webpExtended(0x02, [riffChunk('ANIM', [0, 0, 0, 0, 0, 0])])],
+		];
+		const refused = animated.filter(([type, , body]) => declaredImageSize(body, type) === null);
+		expect(refused.map(([type]) => type)).toEqual(['image/gif', 'image/png', 'image/webp']);
+		const page = readFileSync(
+			join(import.meta.dir, '../../docs/core/system/map_tile_proxy.md'),
+			'utf8',
+		).replace(/\s+/g, ' ');
+		const answer = page.slice(
+			page.indexOf('## The answer'),
+			page.indexOf('|', page.indexOf('## The answer')),
+		);
+		expect(answer.length).toBeGreaterThan(200);
+		for (const [, word] of refused)
+			expect({ word, stated: new RegExp(`\\banimated ${word}\\b`).test(answer) }).toEqual({
+				word,
+				stated: true,
+			});
 	});
 
 	test('a failing provider is ONE refusal that names nothing: 500, 429, 403, a mislabelled body and a dead socket alike, none cached', async () => {
