@@ -212,6 +212,56 @@ describe('the UNRELEASED road refuses what the kit refuses (RCY-256)', () => {
 	});
 });
 
+/**
+ * C8 (the class RCY-198 closed for the code-tree lanes): a key/keystore EXTENSION is refused in any
+ * letter case — a Windows certificate export writes `BACKUP.PFX`, and `SITE.KEY` is a key. Both
+ * roads and the kit, by outcome. The NAMES stay exact (`ID_RSA` is not ssh's name).
+ */
+describe('a key file is refused whatever the case of its extension (C8)', () => {
+	const UPPER_AND_MIXED = ['SITE.KEY', 'certs/BACKUP.PFX', 'Server.Pem', 'store.JKS', 'client.P12'];
+
+	test('the unreleased road: every upper/mixed-case key file named, no bundle', async () => {
+		await expectSecretRefusal(
+			'v1',
+			checkout({ v1: Object.fromEntries(UPPER_AND_MIXED.map((name) => [name, 'x'])) }),
+			{},
+			UPPER_AND_MIXED.map((name) => `publication/server_api/v1/${name}`),
+		);
+	});
+
+	test("v2's installed node_modules: an upper-case key file", async () => {
+		await expectSecretRefusal(
+			'v2',
+			checkout(),
+			{ installDeps: fakeInstall({ 'node_modules/pkg/test/SERVER.KEY': 'not even a key' }) },
+			['node_modules/pkg/test/SERVER.KEY'],
+		);
+	});
+
+	test('the kit refuses them too; a name that only CONTAINS the extension ships', () => {
+		const constants = kitConstants(readFileSync(join(projectRoot, INSTALL_SH_REL), 'utf8'));
+		const file = (path: string) => ({
+			path,
+			bytes: new TextEncoder().encode('x'),
+			executable: false,
+		});
+		const problems = kitProblems(
+			[
+				file(constants.draftName),
+				file(constants.installName),
+				...UPPER_AND_MIXED.map((name) => file(`source/${name}`)),
+				file('source/README.KEY.md'),
+			],
+			constants,
+		).filter((problem) => problem.includes('secret'));
+		expect(problems).toEqual(
+			UPPER_AND_MIXED.map(
+				(name) => `'source/${name}' is named like a credential: a kit never carries a secret`,
+			),
+		);
+	});
+});
+
 describe('the VERIFIED road and the cache', () => {
 	test('a verified release whose manifest names `.env.development` is refused the same way', async () => {
 		const root = checkout({ v2: { '.env.development': 'MARIADB_PASSWORD=work-secret\n' } });

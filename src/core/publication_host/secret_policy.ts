@@ -32,13 +32,22 @@ import { skipWhile } from '../install/text_scan.ts';
  * retired whole-path regex (`(^|\/)(\.env(\.(?!example$)[^/]*)?|…)$`) could
  * only ever match the last segment (no alternative reads a `/`); its lookahead
  * could not be proven by the W3 ReDoS lint's checker.
+ *
+ * Two parts. The NAMES are exact, as they always were. A key/keystore EXTENSION
+ * matches in any letter case (C8, the class RCY-198 closed for the code-tree lanes
+ * in update/secret_shape.ts): Windows certificate exports write `BACKUP.PFX`, and
+ * `SITE.KEY` is as much a key as `site.key`. Not secret_shape's set: this policy
+ * adds `jks` and does not refuse a bare certificate (`crt`/`cer` — public; a key
+ * hidden in one is refused by its bytes, holdsPrivateKeyBytes).
  */
-const SECRET_SEGMENT =
-	/^(?:\.env(?:\.[^/]*)?|[^/]*\.(?:pem|key|p12|pfx|jks)|id_(?:rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+const SECRET_NAME_SEGMENT =
+	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+const SECRET_KEY_FILE_SEGMENT = /\.(?:pem|key|p12|pfx|jks)$/i;
 
 export function isSecretPath(path: string): boolean {
 	const segment = path.slice(path.lastIndexOf('/') + 1);
-	return SECRET_SEGMENT.test(segment) && segment !== '.env.example';
+	const named = SECRET_NAME_SEGMENT.test(segment) || SECRET_KEY_FILE_SEGMENT.test(segment);
+	return named && segment !== '.env.example';
 }
 
 /**

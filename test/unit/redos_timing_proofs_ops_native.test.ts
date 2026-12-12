@@ -1193,9 +1193,11 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 });
 
 describe('publication host — kit / secrets / registry / transport', () => {
-	test('isSecretPath ≡ retired SECRET_NAME lookahead', () => {
+	// the reference's key extensions case-folded (C8: `SITE.KEY`, `BACKUP.PFX` — the class RCY-198
+	// closed for the code-tree lanes); every other alternative is the retired regex verbatim
+	test('isSecretPath ≡ retired SECRET_NAME lookahead, key extensions in any case', () => {
 		const retired =
-			/(^|\/)(\.env(\.(?!example$)[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+			/(^|\/)(\.env(\.(?!example$)[^/]*)?|[^/]*\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[jJ][kK][sS])|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
 		const words = [
 			'.env',
 			'.example',
@@ -1208,6 +1210,11 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			'SERVICE_TOKEN',
 			'credentials',
 			'x.key',
+			'x.KEY',
+			'.Pfx',
+			'.JKS',
+			'ID_RSA',
+			'.ENV',
 			'examplex',
 		];
 		sameOn('secret', inputs(801, words, 4000, 6), (path) => retired.test(path), isSecretPath);

@@ -11,6 +11,8 @@ copy of the v1 configuration file beside it — or a private key was packed into
 bundle and installed on the publication host with the work system's database credentials. The
 bundles now apply the same rule the publication-host kit always applied: a file named like a
 credential, any copy of the v1 configuration, or a file holding a private key stops the push with
-`bundle_refused:secret`, naming every such file, and nothing is sent. Move the files out of
+`bundle_refused:secret`, naming every such file, and nothing is sent. A key file is recognized
+whatever the letter case of its extension (`SITE.KEY`, `BACKUP.PFX` as a Windows export writes
+it), in the bundles and the kit alike. Move the files out of
 `publication/server_api` and push again. A bundle built before this update is rebuilt on the
 next push instead of being reused.
