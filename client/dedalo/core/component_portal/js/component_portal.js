@@ -1952,11 +1952,16 @@ const add_new_element_locked = async function(self, target_section_tipo) {
 
 			// save return the datum of the component
 			// Inject the save response as tmp_api_response so the build phase uses it
-			// directly rather than issuing a redundant API read.
+			// directly rather than issuing a redundant API read — UNLESS it is the
+			// answer of an EARLIER creation (request_once replayed a held one,
+			// RCY-288): that datum is the portal as it stood then, and the field
+			// may have changed since (the record found and unlinked by hand …).
+			// Re-read the current state; the operator was told it is the earlier
+			// record (unknown_outcome.js).
 				await self.refresh({
 					destroy				: false,
 					build_autoload		: true,
-					tmp_api_response	: api_response
+					tmp_api_response	: api_response.earlier_creation ? null : api_response
 				})
 
 		}else{

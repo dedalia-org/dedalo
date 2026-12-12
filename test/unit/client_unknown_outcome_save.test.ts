@@ -187,3 +187,39 @@ describe('record-creating doors never re-execute an unknown outcome (RCY-288)', 
 		expect(body).not.toMatch(/retries\s*:\s*1\b/);
 	});
 });
+
+// RCY-288 residual: a replayed creation may answer an EARLIER record (the
+// ledger's idempotent_replay), marked `earlier_creation` by request_once. A door
+// that renders its creation answer as the component's CURRENT state
+// (`tmp_api_response`) would show the field as it stood minutes ago — so every
+// such door reads the mark. Outcome for the portal door: test_component_portal
+// ('answered by an EARLIER creation re-reads'); this census holds the rest.
+describe('a creation answer rendered as state re-reads when it is the earlier record', () => {
+	test('every request_once door that feeds tmp_api_response reads earlier_creation', () => {
+		const offenders: string[] = [];
+		let doors = 0;
+		for (const file of browserJsFiles()) {
+			const source = readFileSync(file, 'utf8');
+			let from = 0;
+			for (;;) {
+				const at = source.indexOf('await request_once(', from);
+				if (at < 0) break;
+				from = at + 1;
+				// the door's own function: up to the next top-level //end marker
+				const end = source.indexOf('//end ', at);
+				const door = source.slice(at, end < 0 ? undefined : end);
+				const feeds = door.match(/tmp_api_response\s*:\s*([^\n,}]+)/);
+				if (!feeds) continue;
+				doors++;
+				if (!/earlier_creation/.test(feeds[1] as string)) {
+					offenders.push(
+						`${relative(REPO_ROOT, file)}:${source.slice(0, at).split('\n').length} tmp_api_response: ${(feeds[1] as string).trim()}`,
+					);
+				}
+			}
+		}
+		// not vacuous: the portal and the select '+'
+		expect(doors).toBeGreaterThanOrEqual(2);
+		expect(offenders).toEqual([]);
+	});
+});

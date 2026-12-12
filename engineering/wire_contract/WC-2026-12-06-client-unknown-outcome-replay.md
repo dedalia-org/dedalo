@@ -112,3 +112,18 @@ transport is `request_once`, planted controls, mutation-checked), `test_unsaved_
 not answered by the held one; a real `create_section` twice after an unknown outcome creates
 ONE record; a pinned hold answers once with nothing sent, then frees the door; the RCY-109
 revert and RCY-110 sibling release/pin legs).
+
+## Addendum 2026-12-13 — a replayed creation is SAID to be the earlier record (RCY-288 residual)
+
+No wire change. A creation hold lives up to the replay window and survives in-app
+navigation, so the gesture that replays it may be a DELIBERATE new creation minutes later.
+When the ledger answers that replay from the earlier call (`idempotent_replay: true`),
+`request_once` returns the envelope marked client-side `earlier_creation: {created}` (when
+the earlier call was sent) and publishes ONE page notification for every door (label
+`earlier_creation_replayed`, `${time}`): the record shown is the one the earlier attempt
+created, nothing new was created, repeating the action creates another (the hold is
+released, so it does). A door that rendered the answer's payload as the current state
+(portal / select `add_new_element`, `tmp_api_response`) re-reads instead when marked. A
+replay that EXECUTES (the original never landed) is the gesture's own creation: unmarked.
+Gate: `test_unsaved_guard` (UNKNOWN-OUTCOME CREATION: the replayed answer is marked and said
+once; an executed replay and a fresh creation are not; the real portal door re-reads).

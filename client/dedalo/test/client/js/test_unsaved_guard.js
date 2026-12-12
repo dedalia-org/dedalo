@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert, page_globals */
+/*global it, describe, assert, page_globals, get_label */
 /*eslint no-undef: "error"*/
 
 /**
@@ -44,6 +44,7 @@ import {events_init, reset_unsaved_data, register_unsaved_instance} from '../../
 import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {request_once, has_create_hold, clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
 
 
 
@@ -815,6 +816,49 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door replays, ne
 			await request_once('rcy288|test3', {body})
 			assert.notStrictEqual(sent[2].idempotency_key, sent[0].idempotency_key, 'a deliberate next creation is a NEW operation')
 		})
+	})
+
+	// RCY-288 residual: a hold survives in-app navigation for the replay window,
+	// so the gesture that replays it may be a DELIBERATE new creation minutes
+	// later — after the operator found and catalogued the record. The answer is
+	// the EARLIER record: marked, and SAID, once.
+	it('a replay the ledger answers from the earlier call is MARKED earlier_creation and SAID once; an executed replay and a fresh creation are not', async function() {
+		const notices = []
+		const token = event_manager.subscribe('notification', (n) => notices.push(n))
+		const is_earlier_notice = (n) => n?.type==='warning' && (
+			(typeof get_label!=='undefined' && get_label.earlier_creation_replayed
+				&& n.msg.startsWith(get_label.earlier_creation_replayed.split('${time}')[0]))
+			|| /earlier attempt created at/.test(String(n?.msg))
+		)
+		try {
+			// 1) answered from the earlier call (idempotent_replay)
+			await with_creates((n) => n === 1 ? in_progress() : created(n === 2 ? 77 : 78, n === 2 ? {idempotent_replay: true} : {}), async (sent) => {
+				const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
+				const before = Date.now()
+				await request_once('rcy288|earlier', {body})
+				const replayed = await request_once('rcy288|earlier', {body})
+				assert.strictEqual(replayed.data, 77)
+				assert.isObject(replayed.earlier_creation, 'marked: the record is the EARLIER attempt\'s')
+				assert.isTrue(replayed.earlier_creation.created >= before && replayed.earlier_creation.created <= Date.now(), 'when the earlier call was sent')
+				assert.lengthOf(notices.filter(is_earlier_notice), 1, 'said, once')
+				const fresh = await request_once('rcy288|earlier', {body})
+				assert.notStrictEqual(sent[2].idempotency_key, sent[0].idempotency_key)
+				assert.isUndefined(fresh.earlier_creation, 'a fresh creation is not marked')
+				assert.lengthOf(notices.filter(is_earlier_notice), 1, 'nor said')
+			})
+			// 2) the replay EXECUTED (the original never landed): this gesture's own record
+			notices.length = 0
+			await with_creates((n) => n === 1 ? in_progress() : created(80 + n), async () => {
+				const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
+				await request_once('rcy288|executed', {body})
+				const executed = await request_once('rcy288|executed', {body})
+				assert.strictEqual(executed.data, 82)
+				assert.isUndefined(executed.earlier_creation, 'an executed replay is not the earlier record')
+				assert.lengthOf(notices.filter(is_earlier_notice), 0)
+			})
+		} finally {
+			event_manager.unsubscribe(token)
+		}
 	})
 
 	it('another operation (door key) is never answered by the held one', async function() {

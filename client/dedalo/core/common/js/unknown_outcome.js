@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global */
+/*global get_label */
 /*eslint no-undef: "error"*/
 
 /**
@@ -21,14 +21,19 @@
  *    that nobody asked for, found and deleted by hand.
  *
  * Gates: test/unit/client_unknown_outcome_save.test.ts (window < server TTL,
- * codes ⊂ classifier, every creating door goes through request_once),
- * client/dedalo/test/client/js/test_unsaved_guard.js ('UNKNOWN-OUTCOME').
+ * codes ⊂ classifier, every creating door goes through request_once, every door
+ * rendering its answer as state reads `earlier_creation`),
+ * client/dedalo/test/client/js/test_unsaved_guard.js ('UNKNOWN-OUTCOME': the
+ * earlier record marked and said once), test_component_portal.js (the portal
+ * '+' re-reads an earlier answer).
  */
 
 import { request_failed } from './api_error.js';
+import { format_label } from './common.js';
 // imports
 import { data_manager } from './data_manager.js';
 import { outcome_unknown } from './error_dispatch.js';
+import { event_manager } from './event_manager.js';
 
 /**
  * UNKNOWN_SAVE_REPLAY_WINDOW_MS
@@ -103,6 +108,22 @@ const create_holds = new Map();
  *    navigation) would refuse every later creation at that door with a stale
  *    error. The operator has now been told twice; the next gesture is a
  *    deliberate new creation.
+ * THE ANSWER OF A REPLAY IS THE EARLIER OPERATION'S (RCY-288 residual). A hold
+ * lives up to the replay window and survives in-app navigation, so the gesture
+ * that replays it may be a DELIBERATE new creation minutes later — after the
+ * operator found and catalogued the record the lost answer created. The ledger
+ * then answers that earlier record (`idempotent_replay`), and a door that
+ * opened it as "the new record" (the section New, the thesaurus '+') or
+ * rendered its stored answer as the current state (the portal/select '+')
+ * misled the operator. So such an answer is MARKED `earlier_creation`
+ * ({created}: when the earlier call was sent) and the operator is TOLD, here,
+ * once, for every door: this is the record the earlier attempt made, nothing
+ * new was created, repeat the action for another (the hold is gone: the next
+ * gesture is a new operation). A door that renders the answer's payload as
+ * current state reads the mark and re-reads instead (component_portal /
+ * component_select add_new_element). A replay that EXECUTES (the original never
+ * landed) is this gesture's own creation: not marked.
+ *
  * The hold is released by a success, or by a failure the LEDGER itself answered
  * (`idempotent_replay`: the original's own definite outcome — it did not run).
  * A replay refused BEFORE the ledger (auth, csrf, size) keeps it.
@@ -130,7 +151,7 @@ export const request_once = async function (door_key, options) {
 		}
 		const api_response = await data_manager.replay(held.replay);
 		settle_hold(door_key, held, api_response);
-		return api_response;
+		return mark_earlier_creation(held, api_response);
 	}
 
 	// stamped: a door asking ONE attempt (retries:1 — no key, no replay handle,
@@ -145,6 +166,57 @@ export const request_once = async function (door_key, options) {
 
 	return api_response;
 }; //end request_once
+
+/**
+ * EARLIER_CREATION_REMOVE_MS
+ * How long the "this is the earlier record" notice stays: long enough to be
+ * read after the door navigated or opened the record.
+ */
+const EARLIER_CREATION_REMOVE_MS = 20000;
+
+/**
+ * MARK_EARLIER_CREATION
+ * The answer of a replayed hold, as the door receives it: a success the LEDGER
+ * answered from the earlier call (`idempotent_replay`) is the EARLIER record —
+ * marked `earlier_creation: {created}` and said to the operator (see
+ * request_once). Anything else is returned untouched.
+ * @param {Object} held - the hold that was replayed ({replay, error})
+ * @param {Object} api_response
+ * @returns {Object} the envelope (a marked copy for an earlier creation)
+ */
+export const mark_earlier_creation = function (held, api_response) {
+	if (request_failed(api_response) || api_response?.idempotent_replay !== true) {
+		return api_response;
+	}
+	const created = typeof held?.replay?.created === 'number' ? held.replay.created : null;
+	const marked = { ...api_response, earlier_creation: { created } };
+	tell_earlier_creation(created);
+	return marked;
+}; //end mark_earlier_creation
+
+/**
+ * TELL_EARLIER_CREATION
+ * The ONE notice for every creating door: the record the door now shows or
+ * opens is the one an earlier attempt created, whose answer was lost.
+ * @param {number|null} created - when the earlier call was sent (ms epoch)
+ * @returns {Object} the published payload
+ */
+const tell_earlier_creation = function (created) {
+	const time =
+		typeof created === 'number'
+			? new Date(created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			: '?';
+	const template =
+		(typeof get_label !== 'undefined' && get_label?.earlier_creation_replayed) ||
+		'This is the record your earlier attempt created at ${time}: its answer had been lost. Nothing new was created — repeat the action to create another.';
+	const payload = {
+		msg: format_label(template, { time }),
+		type: 'warning',
+		remove_time: EARLIER_CREATION_REMOVE_MS,
+	};
+	event_manager.publish('notification', payload);
+	return payload;
+}; //end tell_earlier_creation
 
 /**
  * SETTLE_HOLD

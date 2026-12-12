@@ -128,6 +128,7 @@
 	"drop_field_here": "Trascina qui un campo",
 	"duplicate": "Duplicare",
 	"duplicated": "Duplicato",
+	"earlier_creation_replayed": "Questo è il record creato dal tuo tentativo precedente alle ${time}: la sua risposta era andata persa. Non è stato creato nulla di nuovo; ripeti l'azione per crearne un altro.",
 	"edit": "Modifica",
 	"email": "E-mail",
 	"email_limit_explanation": "Le email selezionate da inviare superano il limite massimo del tuo sistema operativo, quindi abbiamo proceduto a creare pacchetti che non superano questo massimo. Clicca sui seguenti pulsanti per creare le email.",

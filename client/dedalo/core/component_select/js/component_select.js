@@ -258,11 +258,13 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 
 			// save return the datum of the component
 			// to refresh the component, inject this api_response to use as "read" api_response
-			// the build process will use it and does not re-call to API.
+			// the build process will use it and does not re-call to API — unless it
+			// answers an EARLIER creation (RCY-288 replay): that datum is stale,
+			// re-read the current state (see component_portal add_new_element_locked).
 				await self.refresh({
 					destroy				: false,
 					build_autoload		: true,
-					tmp_api_response	: api_response
+					tmp_api_response	: api_response.earlier_creation ? null : api_response
 				})
 
 		}else{

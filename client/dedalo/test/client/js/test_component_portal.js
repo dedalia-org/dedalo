@@ -7,6 +7,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {clone, pause} from '../../../core/common/js/utils/util.js'
 import {get_buttons_by_permissions} from '../../../core/component_portal/js/render_edit_component_portal.js'
+import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 
 
 
@@ -626,6 +627,83 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			)
 
 			await instance.destroy(true, true, true)
+		})
+
+		// RCY-288 residual: the '+' that replays a held creation gets the EARLIER
+		// answer — the portal as it stood then. Rendering it as the current state
+		// showed a stale field (the record may have been found and unlinked since);
+		// the door re-reads instead.
+		it(`${portal_model} add_new_element answered by an EARLIER creation re-reads, never renders the stored answer`, async function() {
+
+			const instance = await get_portal_instance('edit', 'default', portal_section_id)
+			await instance.render()
+
+			const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+			const stale_datum = {
+				created_section_id	: 987654,
+				context				: [],
+				data				: [{ tipo: portal_tipo, section_tipo: portal_section, section_id: portal_section_id, entries: [{ section_tipo: portal_section, section_id: 987654 }] }]
+			}
+			const original_fetch = window.fetch
+			const sent = []
+			window.fetch = async (url, init) => {
+				let body = null
+				try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+				if (body?.action==='save' && body?.data?.changed_data?.[0]?.action==='add_new_element') {
+					sent.push(body)
+					return sent.length===1
+						? envelope(409, {ok: false, request_id: 'rq-p1', ledger_generation: 'gen-p', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+						: envelope(200, {ok: true, request_id: 'rq-p2', ledger_generation: 'gen-p', idempotent_replay: true, data: stale_datum})
+				}
+				return original_fetch(url, init)
+			}
+			const refreshes = []
+			const original_refresh = instance.refresh
+			instance.refresh = async (options) => { refreshes.push(options); return true }
+			try {
+				assert.isFalse(await instance.add_new_element(portal_section), 'unknown outcome: held')
+				assert.isTrue(await instance.add_new_element(portal_section), 'the replay answers the earlier record')
+				assert.strictEqual(sent.length, 2)
+				assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'replayed under its key')
+				assert.strictEqual(String(instance.created_section_id), '987654', 'the earlier record is the one opened')
+				assert.lengthOf(refreshes, 1)
+				assert.isNull(refreshes[0].tmp_api_response, 'the stored (stale) answer is NOT rendered: the field re-reads')
+				assert.isTrue(refreshes[0].build_autoload)
+			} finally {
+				window.fetch = original_fetch
+				instance.refresh = original_refresh
+				clear_create_holds()
+				await instance.destroy(true, true, true)
+			}
+		})
+
+		it(`${portal_model} CONTROL: a fresh add_new_element still renders its own answer (no extra read)`, async function() {
+
+			const instance = await get_portal_instance('edit', 'default', portal_section_id)
+			await instance.render()
+			const original_fetch = window.fetch
+			const fresh_datum = { created_section_id: 876543, context: [], data: [] }
+			window.fetch = async (url, init) => {
+				let body = null
+				try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+				if (body?.action==='save' && body?.data?.changed_data?.[0]?.action==='add_new_element') {
+					return new Response(JSON.stringify({ok: true, request_id: 'rq-p3', ledger_generation: 'gen-p', data: fresh_datum}), {status: 200, headers: {'Content-Type': 'application/json'}})
+				}
+				return original_fetch(url, init)
+			}
+			const refreshes = []
+			const original_refresh = instance.refresh
+			instance.refresh = async (options) => { refreshes.push(options); return true }
+			try {
+				assert.isTrue(await instance.add_new_element(portal_section))
+				assert.lengthOf(refreshes, 1)
+				assert.deepEqual(refreshes[0].tmp_api_response?.data, fresh_datum, 'its own answer is the read')
+			} finally {
+				window.fetch = original_fetch
+				instance.refresh = original_refresh
+				clear_create_holds()
+				await instance.destroy(true, true, true)
+			}
 		})
 	})//end describe ADD NEW ELEMENT
 
