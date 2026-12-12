@@ -272,3 +272,19 @@ identifier on ingest.
 - **Open (C5):** `ingest_and_persist.ts` `persistIngested` should default to
   `result.humanFileName`, and `tools/tool_upload/server/index.ts` should drop its
   `tmp_name` `originalFileName` override (same finding, other doors).
+
+## Addendum 2026-12-12 — the other doors: tool_upload and the ingest door's default (RCY-085, closes the open line above)
+
+- **Shape before (TS):** `tools/tool_upload` passed `file_data.tmp_name` (the sanitized staged
+  segment, `Mar_a_Pi_n.jpg`) as the record half's `originalFileName`; `ingestAndPersist`'s record
+  half, for a caller stating none, fell back to `result.originalFileName` — the media identifier.
+- **Shape after:** `persistIngested` defaults to `result.humanFileName` (rank 2: the name the
+  receiver recorded for these bytes; rank 3, the staged name, only for bytes the server never
+  received); `tool_upload` states no name. The stored `original_file_name` of a tool_upload of
+  `María Piñón — anverso.jpg` is that name. Callers that state a name (tool_import_files, zotero,
+  bibliography acquisition, MCP) are unchanged. The `tool_upload` RESPONSE's
+  `original_file_name` (the stored file's identifier) is unchanged.
+- **Gate:** `test/unit/tool_upload_human_filename_native.test.ts` — staged through the real
+  receiver, ingested through the tool_upload action and through `ingestAndPersist` with no name,
+  the stored key read back. Mutants: tmp_name override restored → red; default back to
+  `result.originalFileName` → both legs red.

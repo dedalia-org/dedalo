@@ -264,7 +264,9 @@ async function processUploaded(ctx: ToolActionContext): Promise<ToolResponse> {
 			processOptions,
 		},
 		{
-			originalFileName: fileData.tmp_name === undefined ? undefined : String(fileData.tmp_name),
+			// No originalFileName (RCY-085): `tmp_name` is the SANITIZED staged segment
+			// ('Mar_a_Pi_n.jpg'). The ingest recovers the curator's name from the
+			// receiver's own record of these bytes (result.humanFileName).
 			// Provenance follows the tier the file landed in (PHP :778).
 			nameKeys: nameKeysForQuality(spec, quality),
 			// a single upload is no run: its write-back is an ordinary visible TM row

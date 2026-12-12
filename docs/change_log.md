@@ -99,6 +99,10 @@ Merged since the last release; these ship with the next one.
 
     Now only the place's position and zoom are taken. The record's drawn shapes, tile layers and legend are always kept. If the map is still at a default position (empty, the configured default view, or a position taken from a place), it moves silently as before; if someone positioned it by hand, the editor asks whether to **Replace** that position or **Keep** it, once per picked place: refreshing or reordering the places does not ask again. See [component_geolocation](./core/components/component_geolocation.md#notes).
 
+- **An uploaded file keeps its original name, accents and all.**
+
+    A file uploaded with the upload tool was recorded under a simplified name: `María Piñón.jpg` became `Mar_a_Pi_n.jpg`, and that was the name offered when the file was downloaded again. The record now keeps the name the file had when it was sent. Files uploaded before this change keep the name they were recorded under.
+
 - **The audiovisual build progress stops when you leave the record, and another user's build no longer reloads your editor.**
 
     The progress readout of a media build kept counting after the record was closed or

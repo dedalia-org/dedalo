@@ -45,7 +45,13 @@ export interface IngestRecordOptions {
 	 * run behind a failed ingest.
 	 */
 	bulkProcessId: number | null | (() => Promise<number | null>);
-	/** The name the curator recognises; absent or '' → the stored file name. */
+	/**
+	 * The name the curator recognises, when the caller states one; absent or '' →
+	 * the ingest's own answer, `result.humanFileName` (the name the receiver
+	 * recorded for these bytes — staged_name_record.ts). NEVER the stored file name:
+	 * `result.originalFileName` is the media identifier ('test3_test99_12.jpg'), and
+	 * defaulting to it is what stored the identifier as provenance (RCY-085).
+	 */
 	originalFileName?: string;
 	/** Which name trio the upload stamps (nameKeysForQuality); absent → 'original'. */
 	nameKeys?: MediaNameKeys;
@@ -79,7 +85,7 @@ async function persistIngested(
 		componentTipo: input.identity.componentTipo,
 		lang: input.identity.lang,
 		filesInfo: result.filesInfo,
-		originalFileName: record.originalFileName || result.originalFileName,
+		originalFileName: record.originalFileName || result.humanFileName,
 		originalNormalizedName: result.originalFileName,
 		...(record.nameKeys === undefined ? {} : { nameKeys: record.nameKeys }),
 		audit: {
