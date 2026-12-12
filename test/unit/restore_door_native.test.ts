@@ -189,13 +189,18 @@ const archiveNote = pgRestoreBin === null ? 'no pg_restore on this host' : build
 const READY = archiveNote === '';
 if (!READY) console.warn(`[restore_door] SKIPPED (not passed): ${archiveNote}`);
 
-/** Every row count plus an ontology digest — "the target is untouched" in one string. */
+/**
+ * Every row count plus an ontology digest — "the target is untouched" in one string.
+ * EXACT counts (count(*) per table): n_live_tup is a statistics ESTIMATE that
+ * autovacuum/ANALYZE rewrites at will on a freshly restored database, so an
+ * untouched target could read as touched (and a touched one as untouched).
+ */
 async function fingerprint(database: string): Promise<string> {
 	const run = await runPsql(
 		admin,
 		[
 			'-tAc',
-			`SELECT string_agg(relname || ':' || n_live_tup, ',' ORDER BY relname) FROM pg_stat_user_tables`,
+			`SELECT string_agg(relname || ':' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname), false, true, '')))[1]::text, ',' ORDER BY relname) FROM pg_stat_user_tables`,
 			'-tAc',
 			"SELECT coalesce(md5(string_agg(tipo || '/' || coalesce(model, ''), ',' ORDER BY tipo)), 'no-ontology') FROM dd_ontology",
 			'-v',
