@@ -82,5 +82,7 @@ describe('the image-update channel default is the suite run’s own dir', () => 
 		expect(childSeesRequest(privateRoot, seamDir)).toBe(false);
 		// control: without the seam the SAME production default reads the planted request
 		expect(childSeesRequest(privateRoot, undefined)).toBe(true);
+		// an EMPTY seam is unset: the production default, never '' (cwd-relative files)
+		expect(childSeesRequest(privateRoot, '')).toBe(true);
 	});
 });

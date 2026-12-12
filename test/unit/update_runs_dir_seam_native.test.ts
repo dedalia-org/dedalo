@@ -74,5 +74,7 @@ describe('the update run-journal default is the suite run’s own dir', () => {
 		expect(childSeesRun(privateRoot, seamDir)).toBe(false);
 		// control: without the seam the SAME production default blocks on the planted run
 		expect(childSeesRun(privateRoot, undefined)).toBe(true);
+		// an EMPTY seam is unset: the production default, never '' (readdir('') = "no run")
+		expect(childSeesRun(privateRoot, '')).toBe(true);
 	});
 });

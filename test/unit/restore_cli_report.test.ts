@@ -248,8 +248,25 @@ describe('RCY-322: every restore journal write is durable, its directory include
 		expect(body).toContain('mkdirDurably(dirname(path));');
 		expect(body).toContain('writeFileDurably(path, text);');
 		const outside = source.replace(writer?.[0] ?? '', '');
-		const writes =
-			/\b(?:writeFileSync|writeFileDurably|appendFileSync|mkdirSync|mkdirDurably|openSync|renameSync|Bun\.write)\s*\(/g;
+		// DERIVED, not spelled (C8 review nit on ed70a8bcc8): the file doors are every name the
+		// door imports from a filesystem module — the census below holds that set to the two
+		// durable functions — so none of them may be called outside the writer.
+		const doors = [...source.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+'([^']+)'/g)]
+			.filter(([, , from]) => /^(?:node:)?fs(?:\/promises)?$|\/files\//.test(from as string))
+			.flatMap(([, names]) =>
+				(names as string)
+					.split(',')
+					.map(
+						(name) =>
+							name
+								.trim()
+								.split(/\s+as\s+/)
+								.at(-1) as string,
+					)
+					.filter((name) => name !== ''),
+			);
+		expect(doors.sort()).toEqual(['mkdirDurably', 'writeFileDurably']);
+		const writes = new RegExp(`\\b(?:${doors.join('|')})\\s*\\(`, 'g');
 		expect([...outside.matchAll(writes)].map((m) => m[0])).toEqual([]);
 		expect([...outside.matchAll(/\bwriteJournalFile\(/g)]).toHaveLength(2); // first write + post-drop
 	});

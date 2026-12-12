@@ -43,7 +43,8 @@ export const RUN_JOURNAL_FORMAT = 1;
  * keys process environment, so it must not be in `.env` either.
  */
 export function updateRunsRoot(): string {
-	return processEnvValue('DEDALO_UPDATE_RUNS_DIR') ?? join(privateDir, 'update', 'runs');
+	// `||`: an EMPTY seam is unset — never '' (readdir('') is ENOENT: "no run", silently).
+	return processEnvValue('DEDALO_UPDATE_RUNS_DIR') || join(privateDir, 'update', 'runs');
 }
 
 /** One version the run moves between: release identity, data version, data model. */

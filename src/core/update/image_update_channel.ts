@@ -74,7 +74,9 @@ export const ALIVE_FLOOR_SECONDS = 180;
  * file's keys process environment.
  */
 export function imageUpdateDir(dir?: string): string {
-	return dir ?? processEnvValue('DEDALO_IMAGE_UPDATE_DIR') ?? join(privateDir, 'image_update');
+	// `||`: an EMPTY seam is unset (C8 review nit) — `??` took '' as a dir, and every
+	// channel file resolved relative to the process's working directory.
+	return dir ?? (processEnvValue('DEDALO_IMAGE_UPDATE_DIR') || join(privateDir, 'image_update'));
 }
 
 // ---------------------------------------------------------------------------

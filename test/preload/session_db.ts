@@ -71,7 +71,8 @@ if (process.env.DEDALO_TS_STATE_PATH === undefined) {
 // change a gate's verdict (and a gate could answer a real request). Every gate that takes
 // the production default reads this run's own empty dir instead. Gate:
 // test/unit/image_update_dir_seam_native.test.ts. An externally provided value wins.
-if (process.env.DEDALO_IMAGE_UPDATE_DIR === undefined) {
+// An EMPTY value is unset here too: the engine reads '' as unset, i.e. the private dir.
+if (!process.env.DEDALO_IMAGE_UPDATE_DIR) {
 	process.env.DEDALO_IMAGE_UPDATE_DIR = join(scratchDir(), 'image_update');
 }
 
@@ -81,7 +82,7 @@ if (process.env.DEDALO_IMAGE_UPDATE_DIR === undefined) {
 // gate's update and a gate's own run would be written. Every gate that takes the
 // production default reads this run's own empty dir instead. Gate:
 // test/unit/update_runs_dir_seam_native.test.ts. An externally provided value wins.
-if (process.env.DEDALO_UPDATE_RUNS_DIR === undefined) {
+if (!process.env.DEDALO_UPDATE_RUNS_DIR) {
 	process.env.DEDALO_UPDATE_RUNS_DIR = join(scratchDir(), 'update_runs');
 }
 
