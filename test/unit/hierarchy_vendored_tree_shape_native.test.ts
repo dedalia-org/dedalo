@@ -32,7 +32,7 @@
  * Anti-vacuity: the walk decodes at least FILE_FLOOR files and ROW_FLOOR rows,
  * and every file has rows.
  *
- * STREAMED: ~4.5 GB decompressed in all (in1 alone ~1 GB) — a pass per file, one
+ * STREAMED: ~4.5 GB decompressed in all (in1.copy.gz alone ~1 GB) — a pass per file, one
  * chunk plus one partial row held, never the file.
  */
 

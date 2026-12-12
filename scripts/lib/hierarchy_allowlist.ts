@@ -192,6 +192,38 @@ function scanFiles(rootRel: string): string[] {
 }
 
 /**
+ * The vendored TLDs whose SECTION `text` names — the scan's one grammar, pure.
+ *
+ *  - `ts`: the section tipo `<tld>1`, word boundary before, no digit after. The
+ *    leading group consumes one char, so overlaps cannot hide a hit.
+ *  - `json`: any quoted tipo in the TLD.
+ *
+ * NOT a reference: the vendored ARCHIVE's file name, `<tld>1.copy.gz`. A gate
+ * that names it reads the FILE (hierarchy_vendored_tree_shape_native decodes
+ * every archive row by row, no database), so it needs no record of the TLD.
+ * Measured 2026-12-12: that gate's bank of archive names alone imported
+ * at/bg/ge/in/it/lv/no/ph — 2.2 GB of toponymy, the suite database 0.9 → 3.1 GB,
+ * and restore_door_native's two-restore leg to the edge of its budget.
+ */
+export function sectionReferencesIn(
+	text: string,
+	vendored: readonly string[],
+	kind: 'ts' | 'json',
+): Set<string> {
+	const alternation = vendored.join('|');
+	const grammar =
+		kind === 'json'
+			? new RegExp(`"(${alternation})[0-9]+"`, 'g')
+			: new RegExp(`(?:^|[^A-Za-z0-9_])(${alternation})1(?![0-9]|\\.copy\\.gz)`, 'g');
+	const hit = new Set<string>();
+	for (const match of text.matchAll(grammar)) {
+		const tld = match[1];
+		if (tld !== undefined) hit.add(tld);
+	}
+	return hit;
+}
+
+/**
  * Derive the allowlist. Pure filesystem scan — no DB, no config import, so
  * test_db_setup can import it statically BEFORE its env repoint.
  */
@@ -204,25 +236,13 @@ export function deriveHierarchyAllowlist(
 			`hierarchy allowlist: no <tld>1.copy.gz candidates found under ${hierarchyDir} — the vendored data is missing or the path is wrong. Refusing to derive from nothing.`,
 		);
 	}
-	const alternation = vendored.join('|');
-	// .ts grammar: the section tipo `<tld>1`, word boundary before, no digit
-	// after. The leading group consumes one char, so overlaps cannot hide a hit.
-	const tsGrammar = new RegExp(`(?:^|[^A-Za-z0-9_])(${alternation})1(?![0-9])`, 'g');
-	// .json grammar: any quoted tipo in the TLD.
-	const jsonGrammar = new RegExp(`"(${alternation})[0-9]+"`, 'g');
-
 	const evidence = new Map<string, string[]>();
 	for (const root of SCAN_ROOTS) {
 		for (const rel of scanFiles(root)) {
 			if ((NAME_ONLY_SOURCES as readonly string[]).includes(rel)) continue;
-			const grammar = rel.endsWith('.json') ? jsonGrammar : tsGrammar;
 			const text = readFileSync(join(REPO, rel), 'utf-8');
-			const hit = new Set<string>();
-			for (const match of text.matchAll(grammar)) {
-				const tld = match[1];
-				if (tld !== undefined) hit.add(tld);
-			}
-			for (const tld of hit) {
+			const kind = rel.endsWith('.json') ? 'json' : 'ts';
+			for (const tld of sectionReferencesIn(text, vendored, kind)) {
 				const files = evidence.get(tld) ?? [];
 				files.push(rel);
 				evidence.set(tld, files);

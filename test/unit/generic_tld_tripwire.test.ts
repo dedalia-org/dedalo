@@ -120,7 +120,10 @@ import {
 	formatDrift,
 	loadBaseline,
 } from '../../scripts/generic_tld_baseline.ts';
-import { deriveHierarchyAllowlist } from '../../scripts/lib/hierarchy_allowlist.ts';
+import {
+	deriveHierarchyAllowlist,
+	sectionReferencesIn,
+} from '../../scripts/lib/hierarchy_allowlist.ts';
 import {
 	census,
 	deniedTldsIn,
@@ -262,6 +265,34 @@ const DATA_ALLOWED_TLDS: ReadonlySet<string> = new Set([
 	...INVARIANT_TLDS,
 	...HIERARCHY_ALLOWLIST.tlds,
 ]);
+
+describe('hierarchy allowlist — an ARCHIVE name is not a section need', () => {
+	// Built, never spelled (a literal `<geo>1` here would itself be evidence): a
+	// vendored TLD the allowlist does NOT import, so the controls move nothing.
+	const vendored = HIERARCHY_ALLOWLIST.vendored;
+	const tld = vendored.find((candidate) => !HIERARCHY_ALLOWLIST.imports.includes(candidate)) ?? '';
+
+	test('the subject exists (not vacuous)', () => {
+		expect(tld).not.toBe('');
+	});
+
+	test('`<tld>1.copy.gz` (the vendored file, read as a file) is no reference', () => {
+		const archive = `${tld}1.copy.gz`;
+		expect([...sectionReferencesIn(`const BANK = { '${archive}': 2 };`, vendored, 'ts')]).toEqual(
+			[],
+		);
+		expect([...sectionReferencesIn(`// (${archive} alone ~1 GB)`, vendored, 'ts')]).toEqual([]);
+	});
+
+	test('CONTROL: the section tipo `<tld>1` still is — in code, in a comment, at a line start', () => {
+		const section = `${tld}1`;
+		for (const text of [`read('${section}')`, `// the ${section} tree`, `${section}.`]) {
+			expect([...sectionReferencesIn(text, vendored, 'ts')], text).toEqual([tld]);
+		}
+		// …and a longer tipo of the TLD is not its section (the existing digit rule).
+		expect([...sectionReferencesIn(`'${section}0'`, vendored, 'ts')]).toEqual([]);
+	});
+});
 
 if (!DB_READY) {
 	console.warn(
