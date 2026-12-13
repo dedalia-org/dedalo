@@ -90,6 +90,7 @@ import {
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
+import { RECORD_CACHE_LIMIT } from './record_loader.ts';
 
 /** PHP DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation relation type. */
 const RELATION_TYPE_INDEX = 'dd96';
@@ -242,57 +243,103 @@ async function readRecordOnce(
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	const record =
 		table === null ? null : await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
-	ctx.records.set(key, record);
+	rememberGridRecord(ctx.records, key, record);
 	return record;
 }
 
-/** Batch-prefetch all top records per matrix table (one query per table). */
-async function prefetchRecords(
+/**
+ * Pin one row in a grid build's record map — BOUNDED (RC deep audit RCY-147):
+ * the map grew with every row the build ever touched (tops + nested targets).
+ * Same posture and number as the section read's own cache (record_loader
+ * RECORD_CACHE_LIMIT): overflow CLEARS — a cleared map only costs re-reads.
+ */
+export function rememberGridRecord(
+	records: Map<string, MatrixRecord | null>,
+	key: string,
+	record: MatrixRecord | null,
+): void {
+	if (records.size >= RECORD_CACHE_LIMIT && !records.has(key)) records.clear();
+	records.set(key, record);
+}
+
+/**
+ * The EXACT (section_tipo, section_id) pairs of one matrix table, whole rows
+ * (RC deep audit RCY-147). Two independent IN lists (tipos × ids) returned the
+ * CROSS PRODUCT — every existing combination of the page's top sections and
+ * ids, T×I whole rows where at most I were hits — escaping the clamped page.
+ * The pairs travel as ONE JSON recordset and join on both columns.
+ */
+export async function fetchExactPairRows(
+	table: string,
+	pairs: readonly { section_tipo: string; section_id: string | number }[],
+): Promise<Record<string, unknown>[]> {
+	const projection = MATRIX_JSONB_COLUMNS.map((column) => `"${column}"`).join(', ');
+	const bound = pairs.map((pair) => ({
+		section_tipo: pair.section_tipo,
+		section_id: Number(pair.section_id),
+	}));
+	// Bun.sql array-param trap: bind the pairs as JSON text (repo idiom).
+	return (await sql.unsafe(
+		`SELECT id, section_id, section_tipo, ${projection}
+		 FROM "${table}"
+		 WHERE (section_tipo, section_id) IN (
+		   SELECT pair.section_tipo, pair.section_id
+		   FROM jsonb_to_recordset($1::text::jsonb) AS pair(section_tipo text, section_id bigint))`,
+		[JSON.stringify(bound)],
+	)) as Record<string, unknown>[];
+}
+
+type GridTarget = { section_tipo: string; section_id: string };
+
+/** Batch-prefetch all top records per matrix table (one query per table, exact pairs). */
+async function prefetchRecords(ctx: GridContext, targets: GridTarget[]): Promise<void> {
+	const byTable = await groupTargetsByTable(ctx, targets);
+	for (const [table, list] of byTable) await prefetchTable(ctx, table, list);
+}
+
+/** The not-yet-read targets per matrix table; a section with no table is pinned unreadable. */
+async function groupTargetsByTable(
 	ctx: GridContext,
-	targets: { section_tipo: string; section_id: string }[],
-): Promise<void> {
-	const byTable = new Map<string, { section_tipo: string; section_id: string }[]>();
+	targets: GridTarget[],
+): Promise<Map<string, GridTarget[]>> {
+	const byTable = new Map<string, GridTarget[]>();
 	for (const target of targets) {
 		const key = `${target.section_tipo}_${target.section_id}`;
 		if (ctx.records.has(key)) continue;
 		const table = await getMatrixTableFromTipo(target.section_tipo);
 		if (table === null) {
-			ctx.records.set(key, null);
+			rememberGridRecord(ctx.records, key, null);
 			continue;
 		}
 		const list = byTable.get(table) ?? [];
 		list.push(target);
 		byTable.set(table, list);
 	}
-	for (const [table, list] of byTable) {
-		const tipos = list.map((t) => t.section_tipo);
-		const ids = list.map((t) => Number(t.section_id));
-		const projection = MATRIX_JSONB_COLUMNS.map((column) => `"${column}"`).join(', ');
-		// Bun.sql array-param trap: bind arrays as JSON text (repo idiom).
-		const rows = (await sql.unsafe(
-			`SELECT id, section_id, section_tipo, ${projection}
-			 FROM "${table}"
-			 WHERE section_tipo IN (SELECT jsonb_array_elements_text($1::text::jsonb))
-			   AND section_id IN (SELECT (jsonb_array_elements_text($2::text::jsonb))::bigint)`,
-			[JSON.stringify(tipos), JSON.stringify(ids)],
-		)) as Record<string, unknown>[];
-		for (const row of rows) {
-			const columns: Record<string, unknown> = {};
-			for (const column of MATRIX_JSONB_COLUMNS) columns[column] = row[column];
-			ctx.records.set(`${row.section_tipo}_${row.section_id}`, {
-				id: row.id as number,
-				section_id: row.section_id as number,
-				section_tipo: row.section_tipo as string,
-				columns,
-				rawText: {},
-			} as never);
-		}
-		// misses stay unreadable → null (PHP renders the row with empty cells)
-		for (const target of list) {
-			const key = `${target.section_tipo}_${target.section_id}`;
-			if (!ctx.records.has(key)) ctx.records.set(key, null);
-		}
+	return byTable;
+}
+
+/** One table's exact pairs pinned; misses stay unreadable → null (PHP renders empty cells). */
+async function prefetchTable(ctx: GridContext, table: string, list: GridTarget[]): Promise<void> {
+	for (const row of await fetchExactPairRows(table, list)) {
+		rememberGridRecord(ctx.records, `${row.section_tipo}_${row.section_id}`, gridRecordOf(row));
 	}
+	for (const target of list) {
+		const key = `${target.section_tipo}_${target.section_id}`;
+		if (!ctx.records.has(key)) rememberGridRecord(ctx.records, key, null);
+	}
+}
+
+/** A fetched whole row as the grid's MatrixRecord. */
+function gridRecordOf(row: Record<string, unknown>): MatrixRecord {
+	const columns: Record<string, unknown> = {};
+	for (const column of MATRIX_JSONB_COLUMNS) columns[column] = row[column];
+	return {
+		id: row.id as number,
+		section_id: row.section_id as number,
+		section_tipo: row.section_tipo as string,
+		columns,
+		rawText: {},
+	} as never;
 }
 
 // ---------------------------------------------------------------------------
