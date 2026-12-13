@@ -25,6 +25,14 @@
  *       which every leg above goes through; its loopback port refuses (403) any
  *       request without the host's secret, and the engine sees the client's own
  *       address (a forged X-Forwarded-For dropped), never the secret.
+ *   (h) Apache, owner pick (a) 2026-12-13 — a one-machine publication host in
+ *       `shared` mode: the backend's SECOND vhost answers only the reserved Host
+ *       (PUBLICATION_MEDIA_HOST) the publication vhost sets, with no secret, and
+ *       serves the publication agent's pushed include (the engine's
+ *       buildPublicationHostApacheConf, Rule B only): a published file 200, an
+ *       unpublished one 404 even with a live work media cookie (Rule A never
+ *       honoured there), the marker store 404, nothing else served, the engine
+ *       never reached. Without the include that Host serves no media at all.
  *
  * Only the bind is edited: `listen [::]:…` lines are dropped (a CI container may
  * have no IPv6), and Apache's Listen comes from the harness's main conf. nginx and
@@ -45,12 +53,17 @@ import { MEDIA_RULES_SCRIPT } from '../../scripts/media_rules_templates.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { dropinStamp } from '../../src/core/install/host/systemd/render.ts';
 import { apacheMediaRules, renderApacheSite } from '../../src/core/install/host/web/apache.ts';
-import { BACKEND_SECRET_HEADER } from '../../src/core/install/host/web/apache_backend.ts';
+import {
+	type ApacheBackend,
+	BACKEND_SECRET_HEADER,
+	PUBLICATION_MEDIA_HOST,
+} from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { productionMediaRules, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { buildHtaccess, buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
+import { buildPublicationHostApacheConf } from '../../src/core/media/publication_host_rules.ts';
 import {
 	DRILL_BACKEND_SECRET,
 	localBackend,
@@ -428,6 +441,7 @@ async function withApache(
 	mode: 'private' | 'absent',
 	legs: (port: number, backendPort: number) => Promise<void>,
 	plant?: (media: string) => void,
+	beforeBackend?: (backend: ApacheBackend, media: string) => void,
 ): Promise<void> {
 	const root = mkdtempSync(join(DIR, 'apache_'));
 	mkdirSync(join(root, 'www'), { recursive: true });
@@ -438,6 +452,7 @@ async function withApache(
 	// the instance's own backend (owner ruling E4): the host site proxies everything to it
 	const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
 	mkdirSync(backend.dir);
+	beforeBackend?.(backend, input.paths.media);
 	const backendServer = startLocalApacheBackend(input, backend);
 	writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
 	writeFileSync(
@@ -508,6 +523,77 @@ async function backendLegs(port: number, backendPort: number): Promise<void> {
 	}
 }
 
+/** (h) the published and the unpublished file of the publication legs (MEDIA_FILENAME_GRAMMAR). */
+const PUBLISHED = '/dedalo/media/image/thumb/test99_test3_7.jpg';
+const UNPUBLISHED = '/dedalo/media/image/thumb/test99_test3_8.jpg';
+
+/** (h) a published and an unpublished record's file; the agent's pushed include when `push`. */
+function publicationMedia(push: boolean): (backend: ApacheBackend, media: string) => void {
+	return (backend, media) => {
+		writeFileSync(join(media, 'image', 'thumb', 'test99_test3_7.jpg'), 'PUBLISHED-MEDIA');
+		writeFileSync(join(media, 'image', 'thumb', 'test99_test3_8.jpg'), 'UNPUBLISHED-MEDIA');
+		mkdirSync(join(media, '.publication', 'pub'), { recursive: true });
+		writeFileSync(join(media, '.publication', 'pub', 'test3_7'), '');
+		if (!push) return;
+		mkdirSync(backend.files.publicationDir);
+		writeFileSync(
+			backend.files.publicationRules,
+			buildPublicationHostApacheConf({ root: media, qualities: ['image/thumb'] }),
+		);
+	};
+}
+
+/** One request to the backend as the publication vhost sends it (the reserved Host, no secret). */
+async function asPublication(
+	backendPort: number,
+	path: string,
+	cookie?: string,
+): Promise<{ status: number; body: string }> {
+	const answer = await fetch(`http://127.0.0.1:${backendPort}${path}`, {
+		headers: { Host: PUBLICATION_MEDIA_HOST, ...(cookie ? { Cookie: cookie } : {}) },
+		redirect: 'manual',
+	});
+	return { status: answer.status, body: await answer.text() };
+}
+
+/** (h) the publication vhost: Rule B from the pushed include, nothing else. */
+async function publicationLegs(_port: number, backendPort: number): Promise<void> {
+	const before = seen.length;
+	expect(await asPublication(backendPort, PUBLISHED)).toEqual({
+		status: 200,
+		body: 'PUBLISHED-MEDIA',
+	});
+	expect((await asPublication(backendPort, UNPUBLISHED)).status).toBe(404);
+	// a live work-session media cookie: Rule A is never honoured on the publication site
+	expect((await asPublication(backendPort, UNPUBLISHED, `dedalo_media_auth=${AUTH}`)).status).toBe(
+		404,
+	);
+	expect((await asPublication(backendPort, '/dedalo/media/.publication/pub/test3_7')).status).toBe(
+		404,
+	);
+	for (const path of ['/dedalo/core/page/', '/api/v1/json', '/dedalo/core/page/js/main.js'])
+		expect({ path, status: (await asPublication(backendPort, path)).status }).toEqual({
+			path,
+			status: 404,
+		});
+	expect(seen.length).toBe(before);
+}
+
+/** (h) no include pushed yet: the reserved Host serves no media, published or not. */
+async function publicationUnpushedLegs(_port: number, backendPort: number): Promise<void> {
+	const before = seen.length;
+	// with a live work media cookie too: the WORK site's routes never reach this vhost (a
+	// main-server Alias/<Directory> would be inherited by it — Rule A then serves everything)
+	for (const path of [PUBLISHED, UNPUBLISHED])
+		for (const cookie of [undefined, `dedalo_media_auth=${AUTH}`])
+			expect({
+				path,
+				cookie,
+				served: (await asPublication(backendPort, path, cookie)).status === 200,
+			}).toEqual({ path, cookie, served: false });
+	expect(seen.length).toBe(before);
+}
+
 const nginxMissing = NGINX === null || OPENSSL === null;
 /** Review C7a R3 #17: a skipped drill names why in its own title (a bare name reads as coverage that ran). */
 const skipNote = (missing: boolean, what: string) =>
@@ -564,5 +650,9 @@ describe.skipIf(apacheMissing && !LINUX)(
 		test("(g) E4: the instance backend refuses every request without the host's secret; the engine sees the client's own address, never a forged one, never the secret", async () => {
 			await withApache('private', backendLegs);
 		}, 30_000);
+		test("(h) one-machine publication host, shared media: the backend's publication vhost serves Rule B from the pushed include, no secret, nothing else", async () => {
+			await withApache('private', publicationLegs, undefined, publicationMedia(true));
+			await withApache('private', publicationUnpushedLegs, undefined, publicationMedia(false));
+		}, 60_000);
 	},
 );

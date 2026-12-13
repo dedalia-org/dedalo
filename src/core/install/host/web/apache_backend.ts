@@ -41,6 +41,22 @@
  * root:<instance group> (dw_<i> reads it; so can the instance's own service
  * user — its own backend, nothing new). Never in the site file (0644).
  *
+ * TWO NAME-BASED VHOSTS ON THE ONE LISTENER (owner pick (a), 2026-12-13 — a
+ * one-machine publication host in `shared` media mode). The host Apache reads
+ * no instance file, so the PUBLICATION site's media gate (Rule B only — engineering/
+ * PUBLICATION_HOST_SPEC.md §5.1) must run here too, where the files can be read:
+ *   - the FIRST vhost is the default: the WORK site, everything above. An
+ *     unknown Host is the work site, as before;
+ *   - the second answers only `PUBLICATION_MEDIA_HOST`, a reserved name the
+ *     publication vhost SETS on its media proxy (a client cannot choose it).
+ *     It needs no secret — it serves published media alone, which is public —
+ *     and includes nothing but the publication agent's pushed media include
+ *     (`publicationRules`, absent until the first push: then nothing is served).
+ *     A work-site client forging that Host only LOWERS itself to Rule B.
+ * The work media <Directory> lives INSIDE the work vhost: a main-server
+ * <Directory> merges into every vhost (mod_headers appends, mod_rewrite's
+ * per-directory rules are replaced) — two profiles never merge.
+ *
  * THE CLIENT ADDRESS: the host drops the client's own X-Forwarded-For (`early`)
  * and its proxy writes the peer address; the backend's mod_remoteip takes that
  * one entry from 127.0.0.1 and passes the engine exactly the client's address
@@ -120,6 +136,14 @@ export function backendRuntimeDir(instance: string): string {
 export interface BackendFiles {
 	/** The backend's whole configuration (0644 root — no secret in it). */
 	readonly conf: string;
+	/**
+	 * The publication agent's directory on a one-machine publication host in `shared` mode:
+	 * made by that host's provisioner (the agent's account, the instance group, setgid 2750),
+	 * never by this installer. Absent on every other host.
+	 */
+	readonly publicationDir: string;
+	/** The agent's pushed media include there (its RULES_FILE_PREFIX + `.apache.conf`). */
+	readonly publicationRules: string;
 	/** The backend-side secret check (0640 root:<instance group>). */
 	readonly backendSecret: string;
 	/** The host-side secret header (0600 root:root). */
@@ -129,6 +153,8 @@ export interface BackendFiles {
 export function backendFiles(rulesDir: string): BackendFiles {
 	return {
 		conf: `${rulesDir}/backend.conf`,
+		publicationDir: `${rulesDir}/publication`,
+		publicationRules: `${rulesDir}/publication/${PUBLICATION_RULES_FILE}`,
 		backendSecret: `${rulesDir}/backend_secret.conf`,
 		frontendSecret: `${rulesDir}/frontend_secret.conf`,
 	};
@@ -178,6 +204,18 @@ export function renderFrontendSecret(secret: string): string {
 		'',
 	].join('\n');
 }
+
+/**
+ * The Host the one-machine publication vhost sets on its media proxy (RFC 2606 `.invalid`: never a
+ * real site's). It selects the backend's publication vhost — Rule B, no secret.
+ */
+export const PUBLICATION_MEDIA_HOST = 'publication-media.dedalo.invalid';
+
+/**
+ * The publication agent's media include file name (publication/host_agent src/rules/apply.ts
+ * RULES_FILE_PREFIX + `.apache.conf`; a gate holds the two equal).
+ */
+export const PUBLICATION_RULES_FILE = 'dedalo_media_publication.apache.conf';
 
 /** The backend-side include: refuse (403) any request without the host's header. */
 export function renderBackendSecret(secret: string): string {
@@ -246,7 +284,6 @@ export function renderApacheBackend(input: SiteInput, backend: ApacheBackend): s
 		// "nonsensical" — every intranet client would reach the engine as 127.0.0.1.
 		'RemoteIPHeader X-Forwarded-For',
 		'RemoteIPInternalProxy 127.0.0.1',
-		`DocumentRoot ${APACHE_EMPTY_ROOT}`,
 		// Nothing outside the two trees is served; a link ABOVE them (/srv -> /data/srv) is
 		// the operator's layout and is followed, as the distribution's own <Directory />
 		// does — inside the trees their own blocks allow only owner-matched links.
@@ -256,12 +293,37 @@ export function renderApacheBackend(input: SiteInput, backend: ApacheBackend): s
 		'\tRequire all denied',
 		'</Directory>',
 		'',
-		'RewriteEngine On',
-		`Include ${backend.files.backendSecret}`,
-		`RequestHeader unset ${BACKEND_SECRET_HEADER}`,
-		...apacheBackendRoutes(input).map((line) => line.replace(/^\t/, '')),
+		'# THE WORK SITE — the first vhost is the default: every Host but the one below.',
+		`<VirtualHost 127.0.0.1:${backend.port}>`,
+		`\tDocumentRoot ${APACHE_EMPTY_ROOT}`,
+		'\tRewriteEngine On',
+		`\tInclude ${backend.files.backendSecret}`,
+		`\tRequestHeader unset ${BACKEND_SECRET_HEADER}`,
+		...apacheBackendRoutes(input),
+		'</VirtualHost>',
+		'',
+		...publicationVhost(input, backend),
 		'',
 	].join('\n');
+}
+
+/**
+ * The publication media vhost: only the Host the one-machine publication vhost sets; no secret
+ * (published media alone); the agent's pushed include or nothing; every other path 404.
+ */
+function publicationVhost(input: SiteInput, backend: ApacheBackend): string[] {
+	return [
+		"# THE PUBLICATION SITE'S MEDIA (a one-machine publication host, `shared` mode): only the",
+		"# reserved Host its vhost sets; Rule B alone, from the publication agent's pushed include —",
+		'# absent until the first push, and then nothing is served. No secret: published media only.',
+		`<VirtualHost 127.0.0.1:${backend.port}>`,
+		`\tServerName ${PUBLICATION_MEDIA_HOST}`,
+		`\tDocumentRoot ${APACHE_EMPTY_ROOT}`,
+		`\tRequestHeader unset ${BACKEND_SECRET_HEADER}`,
+		`\tRedirectMatch 404 "^(?!/dedalo/${input.paths.mediaDir}/)"`,
+		`\tIncludeOptional ${backend.files.publicationRules}`,
+		'</VirtualHost>',
+	];
 }
 
 /** The backend unit's drop-in: its account, and the row's httpd on this configuration. */

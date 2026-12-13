@@ -193,9 +193,10 @@ function nginxFindings(text: string, limits: ProxyBodyLimits): string[] {
 /** The (b) findings for one Apache text (shipped or rendered) against `limits`. */
 function apacheFindings(text: string, limits: ProxyBodyLimits): string[] {
 	const findings: string[] = [];
-	// Owner ruling E4: an instance's own backend (no vhost, loopback only) is reached
+	// Owner ruling E4: an instance's own backend (it listens on the loopback only) is reached
 	// only through the host vhost, which bounds the body — it states no limit itself.
-	const backend = !text.includes('<VirtualHost') && /^Listen 127\.0\.0\.1:\d+$/m.test(text);
+	const backend =
+		/^Listen 127\.0\.0\.1:\d+$/m.test(text) && !/^Listen (?!127\.0\.0\.1:)/m.test(text);
 	const block = apacheBodyLimitLines('\t', limits).join('\n');
 	// every vhost that proxies (the host's: `ProxyPass /` to the instance backend)
 	const vhosts = text
@@ -800,9 +801,13 @@ function runnableShippedApacheBackend(
 	const shipped = readFileSync(join(projectRoot, 'deploy/apache-backend.conf'), 'utf8');
 	const named = shipped
 		.replace('ServerRoot /etc/apache2/dedalo/dedalo\n', `ServerRoot ${backend.dir}\n`)
-		.replace('Listen 127.0.0.1:648\n', `Listen 127.0.0.1:${backend.port}\n`)
+		.replace(/127\.0\.0\.1:648([\n>])/g, `127.0.0.1:${backend.port}$1`)
 		.replace(/ \/usr\/lib\/apache2\/modules\//g, ` ${backend.moduleDir}/`)
 		.replace('/etc/apache2/dedalo/dedalo/backend_secret.conf', backend.files.backendSecret)
+		.replace(
+			'/etc/apache2/dedalo/dedalo/publication/dedalo_media_publication.apache.conf',
+			backend.files.publicationRules,
+		)
 		.replace(/\/etc\/apache2\/dedalo\/dedalo\/media_protection\.conf/g, rules)
 		.replace(/\/run\/dedalo\/dedalo_ts\.sock/g, socket)
 		.replace(/\/srv\/dedalo\/media/g, join(root, 'www', 'dedalo', 'media'))

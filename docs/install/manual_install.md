@@ -971,57 +971,71 @@ LogLevel warn
 # The client address the host's proxy wrote (it alone reaches this port: the secret below).
 RemoteIPHeader X-Forwarded-For
 RemoteIPInternalProxy 127.0.0.1
-DocumentRoot /var/www/empty
 <Directory />
 	Options FollowSymLinks
 	AllowOverride None
 	Require all denied
 </Directory>
 
-RewriteEngine On
-Include @@RULES_DIR@@/backend_secret.conf
-RequestHeader unset X-Dedalo-Backend
-ProxyPreserveHost On
-ProxyTimeout 300
-ProxyPass /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
-ProxyPass /api/v1/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/api/v1/
-ProxyPass /dedalo/core/api/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/api/
-ProxyPass /dedalo/lib/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/lib/
-ProxyPass /dedalo/tools/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/tools/
-ProxyPass /dedalo/core/tools_common/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/tools_common/
-ProxyPass /dedalo/install/import/ontology/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/ontology/
-ProxyPass /dedalo/install/code/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/code/
-ProxyPass /dedalo/install/import/hierarchy/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/hierarchy/
-ProxyPass /dedalo/install/seed_build/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/seed_build/
-ProxyPass /dedalo/ai_models/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/ai_models/
-ProxyPass /dedalo/upload_tmp/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/upload_tmp/
-ProxyPass /dedalo/core/component_text_area/tag/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/component_text_area/tag/
-ProxyPass /dedalo/export/artifact/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
-ProxyPassReverse /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
-ProxyPass /dedalo/media !
-# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).
-ProxyPassMatch "^(/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?)$" "unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost$1"
-ProxyPass /dedalo !
-RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
-RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
-RedirectMatch 302 "^/$" /dedalo/core/page/
-Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
-<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
-	AllowOverride None
-	Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
-	Require all granted
-	# The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh
-	# --apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);
-	# always included — with the gate off it is the OFF render (RCY-058).
-	Include @@RULES_DIR@@/media_protection.conf
-</Directory>
-Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
-<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
-	Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
-	AllowOverride None
-	Require all granted
-	Header set Cache-Control "no-cache"
-</Directory>
+# THE WORK SITE — the first vhost is the default: every Host but the one below.
+<VirtualHost 127.0.0.1:@@BACKEND_PORT@@>
+	DocumentRoot /var/www/empty
+	RewriteEngine On
+	Include @@RULES_DIR@@/backend_secret.conf
+	RequestHeader unset X-Dedalo-Backend
+	ProxyPreserveHost On
+	ProxyTimeout 300
+	ProxyPass /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
+	ProxyPass /api/v1/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/api/v1/
+	ProxyPass /dedalo/core/api/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/api/
+	ProxyPass /dedalo/lib/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/lib/
+	ProxyPass /dedalo/tools/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/tools/
+	ProxyPass /dedalo/core/tools_common/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/tools_common/
+	ProxyPass /dedalo/install/import/ontology/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/ontology/
+	ProxyPass /dedalo/install/code/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/code/
+	ProxyPass /dedalo/install/import/hierarchy/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/import/hierarchy/
+	ProxyPass /dedalo/install/seed_build/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/install/seed_build/
+	ProxyPass /dedalo/ai_models/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/ai_models/
+	ProxyPass /dedalo/upload_tmp/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/upload_tmp/
+	ProxyPass /dedalo/core/component_text_area/tag/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/core/component_text_area/tag/
+	ProxyPass /dedalo/export/artifact/ unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
+	ProxyPassReverse /health unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost/health
+	ProxyPass /dedalo/media !
+	# The app page and every HTML document: the engine (its Content-Security-Policy — RCY-057).
+	ProxyPassMatch "^(/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?)$" "unix:/run/dedalo-@@INSTANCE@@/dedalo_ts.sock|http://localhost$1"
+	ProxyPass /dedalo !
+	RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
+	RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
+	RedirectMatch 302 "^/$" /dedalo/core/page/
+	Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
+	<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
+		AllowOverride None
+		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
+		Require all granted
+		# The media gate: root's own render of the engine's .htaccess (deploy/dedalo-media-rules.sh
+		# --apache — RCX-245). The instance's own .htaccess is never read (AllowOverride None);
+		# always included — with the gate off it is the OFF render (RCY-058).
+		Include @@RULES_DIR@@/media_protection.conf
+	</Directory>
+	Alias /dedalo /srv/dedalo/@@INSTANCE@@/client/dedalo
+	<Directory /srv/dedalo/@@INSTANCE@@/client/dedalo>
+		Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
+		AllowOverride None
+		Require all granted
+		Header set Cache-Control "no-cache"
+	</Directory>
+</VirtualHost>
+
+# THE PUBLICATION SITE'S MEDIA (a one-machine publication host, `shared` mode): only the
+# reserved Host its vhost sets; Rule B alone, from the publication agent's pushed include —
+# absent until the first push, and then nothing is served. No secret: published media only.
+<VirtualHost 127.0.0.1:@@BACKEND_PORT@@>
+	ServerName publication-media.dedalo.invalid
+	DocumentRoot /var/www/empty
+	RequestHeader unset X-Dedalo-Backend
+	RedirectMatch 404 "^(?!/dedalo/media/)"
+	IncludeOptional @@RULES_DIR@@/publication/dedalo_media_publication.apache.conf
+</VirtualHost>
 EOF
 ```
 

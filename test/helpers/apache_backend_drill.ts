@@ -41,12 +41,12 @@ import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 /** The drills' proxy secret (64 hex digits, never a host's). */
 export const DRILL_BACKEND_SECRET = 'd1'.repeat(32);
 
-/** Replace `from` by `to` — `from` must occur exactly once. */
-function swapOnce(text: string, from: string, to: string): string {
-	const at = text.indexOf(from);
-	if (at < 0 || text.indexOf(from, at + 1) >= 0)
-		throw new Error(`backend drill: "${from}" is not in the render exactly once`);
-	return `${text.slice(0, at)}${to}${text.slice(at + from.length)}`;
+/** Replace `from` by `to` — `from` must occur exactly `times` times (default once). */
+function swapOnce(text: string, from: string, to: string, times = 1): string {
+	const parts = text.split(from);
+	if (parts.length !== times + 1)
+		throw new Error(`backend drill: "${from}" is not in the render exactly ${times}×`);
+	return parts.join(to);
 }
 
 /** The types the drills serve (the main conf's list — web_server_harness apacheMainConf). */
@@ -74,7 +74,7 @@ export function localBackend(dir: string, instance: string, port: number): Apach
 /**
  * A backend configuration (the render, or the shipped reference made to name
  * `backend`'s files) made runnable as the caller: the six swaps of the header,
- * each EXACTLY once.
+ * each EXACTLY once — the empty document root once per vhost (work + publication).
  */
 export function runnableBackendConf(conf: string, backend: ApacheBackend): string {
 	const run = join(backend.dir, 'run');
@@ -87,7 +87,7 @@ export function runnableBackendConf(conf: string, backend: ApacheBackend): strin
 	out = swapOnce(out, `PidFile ${runtime}/httpd.pid\n`, `PidFile ${run}/httpd.pid\n`);
 	out = swapOnce(out, `Mutex file:${runtime} default\n`, `Mutex file:${run} default\n`);
 	out = swapOnce(out, 'TypesConfig /etc/mime.types\n', `${DRILL_TYPES}\n`);
-	out = swapOnce(out, `DocumentRoot ${APACHE_EMPTY_ROOT}\n`, `DocumentRoot ${empty}\n`);
+	out = swapOnce(out, `\tDocumentRoot ${APACHE_EMPTY_ROOT}\n`, `\tDocumentRoot ${empty}\n`, 2);
 	return swapOnce(
 		out,
 		'ErrorLog syslog:daemon\n',
