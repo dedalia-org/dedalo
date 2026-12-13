@@ -609,32 +609,41 @@ function stripServerOnlyKeysRecursive(
 		return value.map((entry) => stripServerOnlyKeysRecursive(entry, depth + 1, counter));
 	}
 	if (value !== null && typeof value === 'object') {
-		const cleaned: Record<string, unknown> = {};
-		for (const [key, entry] of Object.entries(value)) {
-			// A JSON own key `__proto__` ASSIGNED to `cleaned` would set its
-			// PROTOTYPE, not a key: every own-key reader (the term budget, the
-			// referenced_by walk, conformFilter) misses it while zod reads an
-			// operator THROUGH it and emits it as an own key — the rendered tree
-			// then holds a subtree nothing counted (RCY-037 bypass, review of
-			// 2fd943d48e). No SQO key has that name: refused, never dropped.
-			if (key === '__proto__') {
-				throw new DedaloError('search.invalid_sqo', {
-					message: "sqo: a '__proto__' key is not an SQO key",
-					publicMessage: "The search holds a key named '__proto__', which is not allowed",
-				});
-			}
-			// Case-INSENSITIVE strip (INJ-03): the server-only keys are lowercase,
-			// but a smuggled `TABLE`/`COLUMN_SQL` must not survive on the off chance
-			// a future consumer reads a key case-insensitively. Inert today, cheap
-			// defense-in-depth.
-			if (SERVER_ONLY_SQO_KEYS.includes(key.toLowerCase())) {
-				continue;
-			}
-			cleaned[key] = stripServerOnlyKeysRecursive(entry, depth + 1, counter);
-		}
-		return cleaned;
+		return stripObjectKeys(value, depth, counter);
 	}
 	return value;
+}
+
+/** One object node of {@link stripServerOnlyKeysRecursive}: its keys, refused / stripped / recursed. */
+function stripObjectKeys(
+	value: object,
+	depth: number,
+	counter: { nodes: number },
+): Record<string, unknown> {
+	const cleaned: Record<string, unknown> = {};
+	for (const [key, entry] of Object.entries(value)) {
+		// A JSON own key `__proto__` ASSIGNED to `cleaned` would set its
+		// PROTOTYPE, not a key: every own-key reader (the term budget, the
+		// referenced_by walk, conformFilter) misses it while zod reads an
+		// operator THROUGH it and emits it as an own key — the rendered tree
+		// then holds a subtree nothing counted (RCY-037 bypass, review of
+		// 2fd943d48e). No SQO key has that name: refused, never dropped.
+		if (key === '__proto__') {
+			throw new DedaloError('search.invalid_sqo', {
+				message: "sqo: a '__proto__' key is not an SQO key",
+				publicMessage: "The search holds a key named '__proto__', which is not allowed",
+			});
+		}
+		// Case-INSENSITIVE strip (INJ-03): the server-only keys are lowercase,
+		// but a smuggled `TABLE`/`COLUMN_SQL` must not survive on the off chance
+		// a future consumer reads a key case-insensitively. Inert today, cheap
+		// defense-in-depth.
+		if (SERVER_ONLY_SQO_KEYS.includes(key.toLowerCase())) {
+			continue;
+		}
+		cleaned[key] = stripServerOnlyKeysRecursive(entry, depth + 1, counter);
+	}
+	return cleaned;
 }
 
 /**
