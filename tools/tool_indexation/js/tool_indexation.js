@@ -880,8 +880,13 @@ tool_indexation.prototype.update_active_values = function(values) {
 *   Step 1 — Delete the tag span in the component_text_area for ALL languages.
 *             Calls `self.transcription_component.delete_tag(tag_id, 'index')`.
 *             The second argument 'index' identifies the tag type so the component
-*             knows which markup class to remove.  Errors are caught and displayed
-*             via `alert` but do NOT abort step 2.
+*             knows which markup class to remove.  A failure (a failed envelope or
+*             a thrown transport error) is displayed via `alert` and STOPS here:
+*             the server delete is all-or-nothing (RCY-391), so a refused delete
+*             left the tag in every language, and deleting its locator would drop
+*             the indexation of a live tag. On a transport error the outcome is
+*             unknown; keeping the locator is the recoverable side (retry).
+*             The response then carries `delete_locator: null`.
 *
 *   Step 2 — Delete the corresponding index locator from the component_relation_index
 *             (indexing_component / component_portal).
@@ -942,6 +947,11 @@ tool_indexation.prototype.delete_tag = async function(tag_id) {
 				(self.get_tool_label('error_delete_tag') || 'Error on delete tag')
 				+ '\n' + error_text(api_response_delete_tag.error)
 			)
+			// stop: the tag is (or may be) still there — its locator stays too
+			return {
+				'delete_tag'		: api_response_delete_tag,
+				'delete_locator'	: null
+			}
 		}
 
 	// delete_locator (component_portal)

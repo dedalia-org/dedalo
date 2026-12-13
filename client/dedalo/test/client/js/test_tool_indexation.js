@@ -585,29 +585,38 @@ describe('TOOL_INDEXATION BEHAVIOUR', function() {
 	})
 
 
-	it('delete_tag survives a THROWN text_area failure and still deletes the locator', async function() {
+	it('delete_tag STOPS after a failed or THROWN text_area delete: the locator is kept, nothing refreshed', async function() {
 
-		const calls		= []
-		const alerts	= []
-		const tool		= make_tool({
-			transcription_component	: { delete_tag: async () => { throw new Error('editor exploded') } },
-			indexing_component		: {
-				delete_locator	: async () => { calls.push('delete_locator'); return { ok:true } },
-				refresh			: () => calls.push('refresh')
-			}
-		})
+		// RCY-391: the server delete is all-or-nothing — a refused delete left the
+		// tag in every language, so deleting its locator would drop the indexation
+		// of a live tag. A thrown transport failure has an unknown outcome: keep
+		// the locator (recoverable — the editor retries).
+		const failures = [
+			async () => failed_envelope('save refused'),
+			async () => { throw new Error('editor exploded') }
+		]
+		for (const failure of failures) {
+			const calls		= []
+			const alerts	= []
+			const tool		= make_tool({
+				transcription_component	: { delete_tag: failure },
+				indexing_component		: {
+					delete_locator	: async () => { calls.push('delete_locator'); return { ok:true } },
+					refresh			: () => calls.push('refresh')
+				}
+			})
 
-		let response = null
-		await with_dialogs({ confirms:[true, true], on_alert:(msg) => alerts.push(msg) }, async () => {
-			response = await tool.delete_tag('42')
-		})
+			let response = null
+			await with_dialogs({ confirms:[true, true], on_alert:(msg) => alerts.push(msg) }, async () => {
+				response = await tool.delete_tag('42')
+			})
 
-		// step 1 failed, but step 2 is documented to run anyway: the locator must not
-		// outlive the tag it points at
-		assert.deepEqual(calls, ['delete_locator','refresh'], 'step 2 still ran')
-		assert.equal(response.delete_tag.ok, false, 'the throw became THE client error model (envelope v2)')
-		assert.ok(response.delete_tag.error instanceof ApiError, 'an ApiError, not a raw Error')
-		assert.equal(alerts.length, 1, 'and the editor was told about step 1')
+			assert.deepEqual(calls, [], 'the locator is NOT deleted and nothing is refreshed')
+			assert.equal(response.delete_tag.ok, false, 'the failure is returned under delete_tag (envelope v2)')
+			assert.ok(response.delete_tag.error instanceof ApiError, 'an ApiError, not a raw Error')
+			assert.strictEqual(response.delete_locator, null, 'no locator answer: step 2 never ran')
+			assert.equal(alerts.length, 1, 'and the editor was told about step 1')
+		}
 	})
 
 
