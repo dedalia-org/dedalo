@@ -76,6 +76,15 @@
  *     region: the undo log's no-op law writes nothing, the counter does not
  *     move.
  *
+ *  5. JUDGES THE LAYER IDS (RCY-290). `lib_data[].layer_id` is the key the map
+ *     client files a layer's features under AND the name it shows in Leaflet's
+ *     layer control, which writes it as markup — so it is an IDENTIFIER, never
+ *     text: a non-negative integer, or its decimal-digit string (the form
+ *     older records may hold). Anything else — markup, a word, a float, an
+ *     object — is refused `request.invalid_data` like any other gate refusal;
+ *     every writer of the component meets it (the import's conform step only
+ *     asks that the id be present; the append merge renumbers integers).
+ *
  * REPLACE SEMANTICS. The save of an entry replaces the entry (monovalue update):
  * a value sent without `sources` stores no sources. The client always sends the
  * whole entry it loaded; a writer that builds a value from scratch deletes what
@@ -315,7 +324,28 @@ function gateLegend(entry: Entry, known: StoredSiblings): Checked<true> {
 	return pass(true);
 }
 
+/** A layer id: a non-negative safe integer, or its decimal-digit string (header, 5). */
+function isLayerId(id: unknown): boolean {
+	if (typeof id === 'number') return Number.isSafeInteger(id) && id >= 0;
+	return typeof id === 'string' && /^\d{1,15}$/.test(id);
+}
+
+/**
+ * Every layer of `lib_data` names an identifier as its `layer_id` (header, 5).
+ * The reason names the position, never the value (checked.ts: a refusal does
+ * not echo what it refused).
+ */
+function gateLayerIds(entry: Entry): Checked<true> {
+	if (!Array.isArray(entry.lib_data)) return pass(true);
+	const index = entry.lib_data.findIndex((layer) => !isRecord(layer) || !isLayerId(layer.layer_id));
+	return index === -1
+		? pass(true)
+		: fail(`lib_data[${index}].layer_id: a layer id is a non-negative integer`);
+}
+
 function gateEntry(entry: Entry, kept: readonly (number | null)[], run: GateRun): Checked<true> {
+	const layers = gateLayerIds(entry);
+	if (!layers.ok) return layers;
 	const sources = gateSources(entry, kept, run);
 	return sources.ok ? gateLegend(entry, run.known) : sources;
 }
