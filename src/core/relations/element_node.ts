@@ -117,6 +117,7 @@ import type {
 	ElementNode,
 	ElementNodeRegistry,
 	EmitScope,
+	ServerDerivedChildren,
 } from './element_registry.ts';
 import {
 	type CallerEngineChildren,
@@ -129,7 +130,7 @@ import {
 } from './request_config/caller_injection.ts';
 import type { JudgedConfig } from './request_config/client_config.ts';
 import { engineOf, selectLocalConfigItem } from './request_config/engine_select.ts';
-import { partitionDeepSelfDdos } from './request_config/self_depth.ts';
+import { isSelfSectionTipoEntry, partitionDeepSelfDdos } from './request_config/self_depth.ts';
 
 /** What one element occurrence is resolved from. */
 export interface ResolveElementInput {
@@ -407,6 +408,9 @@ function childOriginOf(
 	return 'ontology';
 }
 
+/** A node whose children the server derives none of (a root pseudo node). */
+const NO_SERVER_CHILDREN: ServerDerivedChildren = { byTipo: new Map(), targets: [] };
+
 /** Every slot ddo of a config — stage 1's "inherited" set (from_rqo.ts READ GRANT). */
 function everySlotDdo(config: readonly InjectableConfigItem[]): Record<string, unknown>[] {
 	return config.flatMap((item) => CONFIG_SLOTS.flatMap((slot) => slotDdos(item[slot])));
@@ -502,6 +506,8 @@ interface ResolvedConfig {
 	readonly configSource: ElementConfigSource;
 	/** The slots the caller replaced (module header, INJECTED SLOTS). */
 	readonly injectedSlots: readonly ConfigSlot[];
+	/** What the SERVER derives (ElementNode.serverChildren): never a client map's children. */
+	readonly serverConfig: readonly InjectableConfigItem[];
 }
 
 /** The DATA slots — what `node.children` is built from (show + hide). */
@@ -540,6 +546,7 @@ function injectedConfig(
 		const item = config[0];
 		return {
 			config,
+			serverConfig: serverBaseOf(parentNode, config, base),
 			configSource: 'caller',
 			injectedSlots:
 				item === undefined
@@ -550,6 +557,7 @@ function injectedConfig(
 	const config = injectCallerChildren(base, children);
 	return {
 		config,
+		serverConfig: serverBaseOf(parentNode, config, base),
 		configSource: input.useOwnConfig === false ? 'caller' : 'own',
 		// injectCallerChildren replaces exactly the items and slots it injected
 		// into (an engine the element lacks, an empty caller slot, stay untouched).
@@ -581,6 +589,7 @@ async function resolveConfig(
 		// the client's page — from_rqo.ts module header).
 		return {
 			config: withoutDeepSelf(input.ddo.tipo, stageOne, notices),
+			serverConfig: injected.serverConfig,
 			configSource: 'rqo',
 			injectedSlots: [],
 		};
@@ -588,6 +597,7 @@ async function resolveConfig(
 	const merged = mergeComponentStageOne(injected.config, stageOne);
 	return {
 		config: withoutDeepSelf(input.ddo.tipo, merged.config, notices),
+		serverConfig: injected.serverConfig,
 		configSource: 'rqo',
 		injectedSlots: injected.injectedSlots.filter((slot) => !merged.replacedSlots.includes(slot)),
 	};
@@ -686,7 +696,11 @@ export async function resolveElement(input: ResolveElementInput): Promise<Elemen
 
 	return registry.memo(key, async () => {
 		const notices: ApiNotice[] = [];
-		const { config, configSource, injectedSlots } = await resolveConfig(input, model, notices);
+		const { config, configSource, injectedSlots, serverConfig } = await resolveConfig(
+			input,
+			model,
+			notices,
+		);
 		const dataChildrenInjected = injectedSlots.some((slot) => DATA_SLOTS.includes(slot));
 		registry.addNotices(notices);
 		const effectiveConfig = withGoverningLimit(config, limit);
@@ -708,9 +722,65 @@ export async function resolveElement(input: ResolveElementInput): Promise<Elemen
 			dataChildrenInjected,
 			childOrigin: childOriginOf(configSource, dataChildrenInjected, parentNode),
 			children: nodeDataChildren(input, effectiveConfig, model),
+			serverChildren: await serverDerivedChildren(serverConfig),
 			oneLevel: input.useOwnConfig === false,
 		};
 	});
+}
+
+/**
+ * The base the SERVER derives an element's children from (ElementNode.serverChildren):
+ * the injected config when the caller's map is the ontology's, the element's own
+ * base when the caller's map is the client's — a client map's injection is never
+ * the server's word (from_rqo.ts READ GRANT: only server-derivable children inherit).
+ */
+function serverBaseOf(
+	parentNode: ElementNode | null,
+	injected: readonly InjectableConfigItem[],
+	base: readonly InjectableConfigItem[],
+): readonly InjectableConfigItem[] {
+	return parentNode?.childOrigin === 'client' ? base : injected;
+}
+
+/**
+ * A server config as ElementNode.serverChildren: every slot ddo's tipo → its plain
+ * declared sections (null for an undeclared / 'self' / non-string one), plus the
+ * config's own target sections (what null stands for).
+ */
+export async function serverDerivedChildren(
+	serverConfig: readonly InjectableConfigItem[],
+): Promise<ServerDerivedChildren> {
+	const { extractSqoSectionTipos } = await import('./request_config/explicit.ts');
+	const byTipo = new Map<string, readonly string[] | null>();
+	for (const ddo of everySlotDdo(serverConfig)) {
+		byTipo.set(String(ddo.tipo), mergedServerSections(byTipo.get(String(ddo.tipo)), ddo));
+	}
+	const targets = serverConfig.flatMap((item) =>
+		extractSqoSectionTipos(item as unknown as Parameters<typeof extractSqoSectionTipos>[0]),
+	);
+	return { byTipo, targets: [...new Set(targets)] };
+}
+
+/** One more server ddo of a tipo merged into its sections (undeclared anywhere = null). */
+function mergedServerSections(
+	held: readonly string[] | null | undefined,
+	ddo: Record<string, unknown>,
+): readonly string[] | null {
+	const sections = plainDeclaredSections(ddo.section_tipo);
+	if (held === null || sections === null) return null;
+	return held === undefined ? sections : [...new Set([...held, ...sections])];
+}
+
+/** The plain sections a server ddo declares, or null (undeclared / 'self' / a non-string entry). */
+function plainDeclaredSections(declared: unknown): string[] | null {
+	const entries: unknown[] = Array.isArray(declared) ? declared : [declared];
+	if (entries.length === 0 || !entries.every(isPlainSectionEntry)) return null;
+	return entries as string[];
+}
+
+/** One section_tipo entry naming a real section (not '', not 'self' in any spelling). */
+function isPlainSectionEntry(entry: unknown): entry is string {
+	return typeof entry === 'string' && entry !== '' && !isSelfSectionTipoEntry(entry);
 }
 
 /**
@@ -779,6 +849,9 @@ export function rootNodeFor(
 			// No empty-map warning: a read with no caller map (a component get_data)
 			// has an empty root by construction.
 			children: directDataChildren(callerTipo, effectiveConfig, false),
+			// A root's children are the read's direct columns (judged by the column
+			// gate at the row sections), never a nested emission's: none derived.
+			serverChildren: NO_SERVER_CHILDREN,
 			oneLevel: false,
 		};
 	};

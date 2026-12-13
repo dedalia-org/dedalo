@@ -109,6 +109,16 @@ export interface ElementNode {
 	/** The direct children the data path expands (show + hide of effectiveConfig, flattened). */
 	readonly children: readonly Readonly<Record<string, unknown>>[];
 	/**
+	 * THE DECISION-(d) BASIS (relations/nested_admission.ts): the children the
+	 * SERVER derives for this element — its own config plus what an ONTOLOGY
+	 * caller injects; never a client map's (a client caller's injection, a
+	 * client root) — each with the sections the server declares it at. A nested
+	 * child the server derives is raised to read at those sections
+	 * (inheritSubdatumPermission); any other child is judged at the section its
+	 * data is read from.
+	 */
+	readonly serverChildren: ServerDerivedChildren;
+	/**
 	 * True for a ONE-LEVEL expansion (element_node.ts ResolveElementInput
 	 * useOwnConfig false — relation_index related_list children, component_filter
 	 * outside list/edit/search): its own slots were EMPTIED so the data path does
@@ -117,6 +127,17 @@ export interface ElementNode {
 	 * for it (structure_context.ts OWN_CONTEXT_REASONS 'one-level-expansion').
 	 */
 	readonly oneLevel: boolean;
+}
+
+/**
+ * What the server derives as an element's children (ElementNode.serverChildren):
+ * tipo → the plain sections the server ddo declares, or null for an undeclared /
+ * 'self' one (= the element's own configured `targets`).
+ */
+export interface ServerDerivedChildren {
+	readonly byTipo: ReadonlyMap<string, readonly string[] | null>;
+	/** The element's own configured target sections (the server config's sqo). */
+	readonly targets: readonly string[];
 }
 
 /**

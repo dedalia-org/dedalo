@@ -66,6 +66,7 @@ import {
 	type EmitScope,
 } from '../relations/element_registry.ts';
 import type { ChildrenWithholding } from '../relations/models/relation_children.ts';
+import { assertNestedEmissionJudged } from '../relations/nested_admission.ts';
 import { emitDataframeItem, expandPortal } from '../relations/relation_core.ts';
 import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type {
@@ -1076,7 +1077,7 @@ async function unscopedColumnReadable(
 	}
 	if (frame.clientMap && namesNoPlainSection(ddo.section_tipo)) {
 		refuseMixedSelfDeclaration(ddo);
-		return nestedTargetsAdmit(principal, ddo, frame.ddoMap, readSection);
+		return nestedTargetsAdmit(principal, ddo, frame, readSection);
 	}
 	return ddoIsAuthorized(principal, ddoGateSection(ddo, readSection), ddo.tipo);
 }
@@ -1139,13 +1140,13 @@ async function rowSectionsAdmit(
 async function nestedTargetsAdmit(
 	principal: Principal,
 	ddo: Ddo,
-	ddoMap: readonly Ddo[],
+	frame: UnscopedColumnFrame,
 	readSection: string,
 ): Promise<boolean> {
-	const parent = ddoMap.find((candidate) => candidate.tipo === ddo.parent);
+	const parent = frame.ddoMap.find((candidate) => candidate.tipo === ddo.parent);
 	// an orphan (its parent is not in the map) is never expanded: the read section
 	if (parent === undefined) return ddoIsAuthorized(principal, readSection, ddo.tipo);
-	const targets = await parentConfiguredTargets(parent, readSection);
+	const targets = await parentConfiguredTargets(parent, frame, new Set());
 	if (targets.length === 0) return false;
 	for (const target of targets) {
 		if (!(await ddoIsAuthorized(principal, target, ddo.tipo))) return false;
@@ -1153,13 +1154,41 @@ async function nestedTargetsAdmit(
 	return true;
 }
 
-/** A map parent's OWN configured targets — at its declared plain section, else the read's. */
-async function parentConfiguredTargets(parent: Ddo, readSection: string): Promise<string[]> {
-	const declared = parent.section_tipo as unknown;
-	const parentSection =
-		typeof declared === 'string' && declared !== 'self' ? declared : readSection;
+/**
+ * A map parent's OWN configured targets, computed at every section the parent
+ * is READ from (RCY-007) — never at the section it DECLARES: a direct column is
+ * read from each ROW's record (the row sections), a nested one from its own
+ * parent's targets. A self-referencing portal declared at the rule-granted
+ * dd1324 resolved 'self' to dd1324 and had its children judged there while they
+ * were read from the rows' linked records. A parent chain that loops (or no
+ * parent in the map) resolves nothing.
+ */
+async function parentConfiguredTargets(
+	parent: Ddo,
+	frame: UnscopedColumnFrame,
+	chain: ReadonlySet<string>,
+): Promise<string[]> {
+	if (chain.has(parent.tipo)) return [];
+	const readFrom = await parentReadSections(parent, frame, new Set(chain).add(parent.tipo));
 	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
-	return getElementTargetSectionTipos(parent.tipo, parentSection, 'list');
+	const targets = new Set<string>();
+	for (const section of readFrom) {
+		for (const target of await getElementTargetSectionTipos(parent.tipo, section, 'list')) {
+			targets.add(target);
+		}
+	}
+	return [...targets];
+}
+
+/** The sections a map parent is READ from (parentConfiguredTargets). */
+async function parentReadSections(
+	parent: Ddo,
+	frame: UnscopedColumnFrame,
+	chain: ReadonlySet<string>,
+): Promise<readonly string[]> {
+	if (isDirectColumn(parent, frame.callerTipo)) return frame.rowSections;
+	const grandparent = frame.ddoMap.find((candidate) => candidate.tipo === parent.parent);
+	return grandparent === undefined ? [] : parentConfiguredTargets(grandparent, frame, chain);
 }
 
 /**
@@ -1176,9 +1205,18 @@ function plainSqoSections(sqo: unknown, readSection: string): string[] {
 	return plain.length > 0 ? [...new Set(plain)] : [readSection];
 }
 
-/** Whose map a read's ROOT is: the client's (a sent show map) or the ontology's. */
+/**
+ * Whose map a read's ROOT is: the client's (a sent show map, or a sent
+ * `get_ddo_map` directive — client input too, RCY-005) or the ontology's.
+ */
 function rootMapOrigin(rqo: Rqo): 'client' | 'ontology' {
-	return clientShowDdoMap(rqo) !== null ? 'client' : 'ontology';
+	if (clientShowDdoMap(rqo) !== null) return 'client';
+	return clientGetDdoMapDirective(rqo) !== undefined ? 'client' : 'ontology';
+}
+
+/** The rqo's `show.get_ddo_map` directive as sent (undefined = none) — the one read of it. */
+function clientGetDdoMapDirective(rqo: Rqo): unknown {
+	return (rqo.show as { get_ddo_map?: unknown } | undefined)?.get_ddo_map;
 }
 
 /** The element's model when it is a COMPONENT (the elements that have a node), else null. */
@@ -3656,7 +3694,7 @@ async function resolveServerSectionColumnDdoMap(
 	mode: string,
 	notices: ApiNotice[],
 ): Promise<Ddo[]> {
-	const directive = (rqo.show as { get_ddo_map?: unknown } | undefined)?.get_ddo_map;
+	const directive = clientGetDdoMapDirective(rqo);
 	if (directive !== undefined) {
 		const { resolveSectionMapGetDdoMap } = await import('../relations/request_config/explicit.ts');
 		const raw = await resolveSectionMapGetDdoMap(callerTipo, sectionTipo, directive);
@@ -4210,6 +4248,12 @@ export async function emitDdoData(
 	depth = 0,
 	scope?: EmitScope,
 ): Promise<void> {
+	// THE JudgedSections INVARIANT (relations/nested_admission.ts, RCY-005/007/009):
+	// a CLIENT map's nested value passes here only at a section the nested-emission
+	// door judged for this emission (armed in tests / dev, inert in production).
+	if (depth > 0) {
+		await assertNestedEmissionJudged(emission, scope?.parentNode, row.section_tipo, ddo.tipo);
+	}
 	const before = emission.items.length;
 	// A scoped read expands relation elements one level only (EmissionContext.callerChildrenOnly).
 	const ownChildren = allowOwnConfigChildren && !emission.callerChildrenOnly;

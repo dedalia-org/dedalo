@@ -771,6 +771,7 @@ function parentWithItems(items: Record<string, unknown>[]): ElementNode {
 		injected: false,
 		injectedSlots: [],
 		dataChildrenInjected: false,
+		serverChildren: { byTipo: new Map(), targets: [] },
 		oneLevel: false,
 		childOrigin: 'ontology',
 		children: [],

@@ -894,20 +894,38 @@ async function judgedParentTargets(
 	return targets.size > 0 ? [...targets] : null;
 }
 
-/** The sections a judged parent ddo stands at (its section_tipo entries, each resolved). */
+/**
+ * The sections a judged parent ddo is READ from — where its configured targets
+ * are computed (RCY-007): a SECTION element's DIRECT child is emitted from each
+ * row's own record (read_source.ts emitRow), so it is read from the element's
+ * section WHATEVER it declares — a self-referencing portal declared at the
+ * rule-granted dd1324 resolved 'self' to dd1324 and judged its children there;
+ * anything else at its section_tipo entries, each resolved.
+ */
 async function admittedSectionsOf(
 	ddo: ConsolidatedDdo,
 	scope: ParentJudgeScope,
 	ownParentTargets: ParentTargets,
 ): Promise<readonly string[]> {
 	const isDirectChild = isDirectChildParent(ddo.parent, scope.requestedSourceTipo, scope.element);
+	if (isDirectChild && scope.element.kind === 'section') return [scope.element.tipo];
 	const nested = await nestedTargetsOf(ddo, scope.element, isDirectChild, ownParentTargets);
+	return declaredJudgedSections(ddo, scope.element, isDirectChild, nested);
+}
+
+/** Every section a ddo's section_tipo entries name for the grant (admittedSectionsOf). */
+function declaredJudgedSections(
+	ddo: ConsolidatedDdo,
+	element: RqoElement,
+	isDirectChild: boolean,
+	nested: readonly string[] | null,
+): string[] {
 	const entries: readonly unknown[] = Array.isArray(ddo.section_tipo)
 		? ddo.section_tipo
 		: [ddo.section_tipo];
 	const sections = new Set<string>();
 	for (const entry of entries) {
-		for (const section of judgedSectionsOf(entry, scope.element, isDirectChild, nested) ?? []) {
+		for (const section of judgedSectionsOf(entry, element, isDirectChild, nested) ?? []) {
 			sections.add(section);
 		}
 	}

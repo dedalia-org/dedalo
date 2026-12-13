@@ -146,7 +146,11 @@ Standing spec for the relation family, companion to `engineering/REWRITE_SPEC.md
 >    literal or relation, at any depth, own-config or injected alike — is
 >    raised to read (1) and capped at read under a read-only caller
 >    (`inheritSubdatumPermission`, PHP :2564-2571); only a SECTION caller's ddos
->    are dropped without a grant (STEP 11). (f) The search read floor is
+>    are dropped without a grant (STEP 11). The raise covers what the SERVER
+>    derives: a child of a CLIENT map is emitted at a section only when the
+>    server derives it there or the reader holds a grant on it there — judged by
+>    the emitter (`relations/nested_admission.ts`,
+>    `WC-2026-12-13-nested-emission-judged`). (f) The search read floor is
 >    computed from the effective config through the verified chain. (h) An
 >    autocomplete WRITER may search an ungranted target only through its
 >    verified chain, scoped to its config's columns

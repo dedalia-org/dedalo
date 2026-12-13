@@ -43,6 +43,7 @@ import {
 	rootNodeFor,
 } from './element_node.ts';
 import type { ElementNode, EmitScope } from './element_registry.ts';
+import { admitNestedChild } from './nested_admission.ts';
 import {
 	assertViewOrder,
 	rankByViewColumn,
@@ -926,6 +927,23 @@ function skipsPortalChild(
 }
 
 /**
+ * Is a frame child emitted at its paired target? Only a DERIVED child
+ * (component_external) on a non-address target (no stored row), and — the
+ * nested-emission door (relations/nested_admission.ts) — only when admitted at
+ * the TARGET's section, where its value is read from.
+ */
+async function frameChildEmits(
+	emission: EmissionContext,
+	frameScope: EmitScope,
+	child: Ddo,
+	targetSection: string,
+	isAddress: boolean,
+): Promise<boolean> {
+	if (!isAddress && (await getModelByTipo(child.tipo)) !== 'component_external') return false;
+	return admitNestedChild(emission, frameScope.parentNode, child, targetSection);
+}
+
+/**
  * The key a frame pairs with on a RELATION main (PHP get_subdatum dataframe
  * branch, class.common.php ~2425-2440: `$locator->id ?? $locator->section_id`):
  * the stored item's `id`, the legacy target section_id for an id-less item.
@@ -959,6 +977,12 @@ async function emitPortalChild(
 		return;
 	}
 	const { emission, portalDdo, portalMode, row, callerTipo, childrenLang, depth } = expansion;
+	// THE NESTED-EMISSION DOOR (relations/nested_admission.ts, RCY-005/007/009):
+	// the child is judged at the section its value is READ from — a frame at the
+	// MAIN record's, every other child at the locator target's — never at a
+	// section a builder judged it on.
+	const readFrom = childModel === 'component_dataframe' ? row.section_tipo : targetSectionTipo;
+	if (!(await admitNestedChild(emission, childScope.parentNode, childDdo, readFrom))) return;
 	// component_dataframe ddos pair with the MAIN record (never the
 	// locator target): route to the frame emitter (PHP get_subdatum's
 	// dataframe branch — section_id = the caller's record, id_key = the
@@ -1380,7 +1404,9 @@ export async function emitDataframeItem(
 				: await loadRecordCached(emission, table, targetSection, frameTargetId as number);
 		if (targetRecord === null) continue;
 		for (const child of frameChildren) {
-			if (!isAddress && (await getModelByTipo(child.tipo)) !== 'component_external') continue;
+			if (!(await frameChildEmits(emission, frameScope, child as Ddo, targetSection, isAddress))) {
+				continue;
+			}
 			// Frame config children default to LIST mode (dd1715); declared modes
 			// pass through (rsc1246 edit).
 			const childMode = child.mode ?? 'list';

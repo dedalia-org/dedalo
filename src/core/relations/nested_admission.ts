@@ -1,0 +1,127 @@
+/**
+ * THE NESTED-EMISSION DOOR — a nested child cell is admitted at the section its
+ * data is READ from (RC delta re-audit C1: RCY-005 / RCY-007 / RCY-009;
+ * REMEDIATION §0.3 "judge where you emit").
+ *
+ * THE DEFECT CLASS. A nested element (a portal's child column, a frame's slot)
+ * was admitted by a judgement made at a section OTHER than the one its value is
+ * read from: the parent's DECLARED section (a self-referencing portal declared at
+ * the rule-granted dd1324 made its children "readable at dd1324" while they were
+ * read from the linked rows' section — RCY-007), the portal's configured targets
+ * while a client chip pointed elsewhere (resolve_data — RCY-009), or no judgement
+ * at all (a get_ddo_map directive skipped stage 1 — RCY-005). The builders judged;
+ * the emitter — the only place that knows where the value really comes from —
+ * trusted them.
+ *
+ * THE RULE (one door, the emitter holds it): a child emitted at section T under a
+ * parent node N is admitted when
+ *   - N's children are the ONTOLOGY's (node.childOrigin 'ontology'): decision (d),
+ *     exact PHP — a component caller's server-derived children are raised to read
+ *     (section/node_permissions.ts); nothing to judge here;
+ *   - otherwise (a CLIENT map) the child is one the SERVER derives for N at T
+ *     (ElementNode.serverChildren: its own config plus an ontology caller's
+ *     injection, at the sections the server declares — an undeclared one at N's
+ *     own configured targets): decision (d) again, the client merely repeated it
+ *     (page 2 of tch197's rsc1400 keeps the read-only columns page 1 showed);
+ *   - or the principal's OWN grant on (T, child) is ≥ 1 (ddoIsAuthorized).
+ * Anything else is not emitted — no value, no context (the emitter skips it, as
+ * every other column-gate drop). No principal (an internal read) = admitted.
+ *
+ * BY CONSTRUCTION (the JudgedSections invariant). Every verdict this door gives is
+ * recorded on the emission; section/read.ts emitDdoData — the one function every
+ * nested value passes — refuses (internal.invariant) a client-map child at a
+ * section this door never judged for this emission. ARMED in a test process / dev
+ * server (scope_ledger.scopeGuardArmed), inert in production: a door added later
+ * that emits client children without asking here goes red in every gate run,
+ * never in front of a user. Gate: test/unit/nested_emission_judged_native.test.ts.
+ */
+
+import type { Ddo } from '../concepts/ddo.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
+import type { EmissionContext } from '../resolve/component_data.ts';
+import type { ElementNode } from './element_registry.ts';
+
+/** The emission scratch slot of this door's verdicts (EmissionContext.scratch). */
+const VERDICTS = Symbol('nested_admission.verdicts');
+
+/** One emission's verdicts: `${parentKey}|${tipo}|${section}` → admitted; plus every judged `${section}|${tipo}`. */
+interface VerdictBook {
+	readonly byKey: Map<string, Promise<boolean>>;
+	readonly judged: Set<string>;
+}
+
+function verdictBook(emission: EmissionContext): VerdictBook {
+	const held = emission.scratch.get(VERDICTS) as VerdictBook | undefined;
+	if (held !== undefined) return held;
+	const book: VerdictBook = { byKey: new Map(), judged: new Set() };
+	emission.scratch.set(VERDICTS, book);
+	return book;
+}
+
+/** The judged-set key of a (section, tipo) pair. */
+function judgedKey(sectionTipo: string, tipo: string): string {
+	return `${sectionTipo}|${tipo}`;
+}
+
+/**
+ * THE DOOR (module header): may `child`, a child of `parentNode`, be emitted at
+ * `emittedSection` — the section its value is read from? Memoised per emission.
+ */
+export async function admitNestedChild(
+	emission: EmissionContext,
+	parentNode: ElementNode,
+	child: Ddo,
+	emittedSection: string,
+): Promise<boolean> {
+	const book = verdictBook(emission);
+	book.judged.add(judgedKey(emittedSection, child.tipo));
+	if (parentNode.childOrigin !== 'client') return true;
+	const key = `${parentNode.key}|${child.tipo}|${emittedSection}`;
+	const held = book.byKey.get(key);
+	if (held !== undefined) return held;
+	const verdict = clientChildAdmitted(parentNode, child.tipo, emittedSection);
+	book.byKey.set(key, verdict);
+	return verdict;
+}
+
+/** A CLIENT-map child: server-derived at the section, or the principal's own grant there. */
+async function clientChildAdmitted(
+	parentNode: ElementNode,
+	tipo: string,
+	emittedSection: string,
+): Promise<boolean> {
+	if (serverDerivesAt(parentNode, tipo, emittedSection)) return true;
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const { ddoIsAuthorized } = await import('../security/permissions.ts');
+	return ddoIsAuthorized(currentPrincipal(), emittedSection, tipo);
+}
+
+/** Does the SERVER derive `tipo` as a child of the node at `section` (ElementNode.serverChildren)? */
+export function serverDerivesAt(parentNode: ElementNode, tipo: string, section: string): boolean {
+	const { byTipo, targets } = parentNode.serverChildren;
+	if (!byTipo.has(tipo)) return false;
+	const sections = byTipo.get(tipo) ?? null;
+	return (sections ?? targets).includes(section);
+}
+
+/**
+ * The JudgedSections invariant (module header): a nested value of a CLIENT map,
+ * emitted at `sectionTipo`, must have been judged by admitNestedChild in this
+ * emission. Called by section/read.ts emitDdoData for every nested (depth > 0)
+ * emission with a scope; a no-op unless armed.
+ */
+export async function assertNestedEmissionJudged(
+	emission: EmissionContext,
+	parentNode: ElementNode | undefined,
+	sectionTipo: string,
+	tipo: string,
+): Promise<void> {
+	if (parentNode === undefined || parentNode.childOrigin !== 'client') return;
+	const { scopeGuardArmed } = await import('../security/scope_ledger.ts');
+	if (!scopeGuardArmed()) return;
+	if (verdictBook(emission).judged.has(judgedKey(sectionTipo, tipo))) return;
+	throw new DedaloError('internal.invariant', {
+		message: `nested emission of '${tipo}' at section '${sectionTipo}' (client map under '${parentNode.tipo}') was never judged by relations/nested_admission.ts admitNestedChild — every door that emits a client map's child must ask it`,
+		coordinates: { tipo, section_tipo: sectionTipo },
+	});
+}

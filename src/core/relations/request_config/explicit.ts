@@ -1095,6 +1095,7 @@ async function resolveGetDdoMap(
 	targetSections: string[],
 	getDdoMap: unknown,
 	context: RequestConfigContext,
+	admitsExtra: (key: string) => boolean = ontologyColumnExtra,
 ): Promise<Record<string, unknown>[]> {
 	if (getDdoMap === false || getDdoMap === null || getDdoMap === undefined) return [];
 	const directive = getDdoMap as { model?: unknown; columns?: unknown[] };
@@ -1116,7 +1117,14 @@ async function resolveGetDdoMap(
 			if (value === null || value === undefined || value === '') continue;
 			for (const componentTipo of Array.isArray(value) ? value : [value]) {
 				if (typeof componentTipo !== 'string') continue;
-				mergeGetDdoMapEntry(byTipo, componentTipo, currentSection, column, context.ownerTipo);
+				mergeGetDdoMapEntry(
+					byTipo,
+					componentTipo,
+					currentSection,
+					column,
+					context.ownerTipo,
+					admitsExtra,
+				);
 			}
 		}
 	}
@@ -1165,6 +1173,7 @@ function mergeGetDdoMapEntry(
 	section: string,
 	column: Record<string, unknown>,
 	ownerTipo: string,
+	admitsExtra: (key: string) => boolean,
 ): void {
 	const held = byTipo.get(componentTipo);
 	if (held !== undefined) {
@@ -1177,10 +1186,29 @@ function mergeGetDdoMapEntry(
 		parent: ownerTipo,
 	};
 	for (const [key, extra] of Object.entries(column)) {
-		if (key === 'path') continue;
-		ddo[key] = extra;
+		if (admitsExtra(key)) ddo[key] = extra;
 	}
 	byTipo.set(componentTipo, { ddo, sections: new Set([section]) });
+}
+
+/**
+ * The column keys that are the RESOLVED ddo's identity — what the directive
+ * computes (`tipo` from the section_map, `section_tipo` from the section it was
+ * found in, `parent` the owner) plus the build-time `path`. No column extra ever
+ * overwrites them, whoever wrote the directive (RCY-005: a client column's
+ * `section_tipo: ['dd1324', R]` / `parent: P` turned a direct section_map column
+ * into a nested child judged at the rule-granted dd1324).
+ */
+const DIRECTIVE_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+	'path',
+	'tipo',
+	'section_tipo',
+	'parent',
+]);
+
+/** An ONTOLOGY directive's column extra (mode, label, …): anything but the identity. */
+function ontologyColumnExtra(key: string): boolean {
+	return !DIRECTIVE_IDENTITY_KEYS.has(key);
 }
 
 /**
@@ -1196,12 +1224,16 @@ export async function resolveSectionMapGetDdoMap(
 	ownerSectionTipo: string,
 	directive: unknown,
 ): Promise<Record<string, unknown>[]> {
-	return resolveGetDdoMap([ownerTipo], directive, {
-		ownerTipo,
-		ownerSectionTipo,
-		mode: 'list',
-		ownerIsSection: true,
-	});
+	// A CALLER-sent directive is CLIENT input (RCY-005): its column extras are the
+	// client's presentation keys only — never tipo / section_tipo / parent (the
+	// identity the server resolved), limit, permissions or properties.
+	const { DDO_PRESENTATION_KEYS } = await import('./client_config.ts');
+	return resolveGetDdoMap(
+		[ownerTipo],
+		directive,
+		{ ownerTipo, ownerSectionTipo, mode: 'list', ownerIsSection: true },
+		(key) => DDO_PRESENTATION_KEYS.has(key),
+	);
 }
 
 /** Parse one block (show/search/choose/hide) — ddo_map processing + passthrough. */
