@@ -65,3 +65,21 @@ Gates: `test/unit/recovery_email_change_native.test.ts` (A–I),
 `test/unit/account_revocation_native.test.ts` (the dd134 transition row),
 `test/unit/dd128_write_census_tripwire.test.ts` (the set),
 client suite `test_current_password`.
+
+## Addendum 2026-12-13 (review fold) — the proof on the client: never printed, never kept
+
+Two client paths held the password beyond its one send. The SHOW_DEBUG request line
+(`data_manager.js debug_redacted`) masked `body.options` only, and the proof is a
+TOP-LEVEL RQO field, so a root session (the only one with SHOW_DEBUG, and the one whose
+own dd134 change needs root's password) printed it to the console. And the replay
+handle of an outcome-unknown save froze the sent bytes, proof included, on the instance,
+and a replay sent it again. Now `debug_redacted` masks `current_password` too, and a
+call that carried a proof keeps no replay handle (the user saves again and is asked
+again). Gate: client `test_current_password` (f) and (g), with a no-proof control.
+Both red under the mutant.
+
+Open, by design: this file's threat ("an attacker holding a live session of U") can
+still change **dd133** (the password itself) with no proof. dd133 is in
+`SELF_EDITABLE_COMPONENTS` and `ACCOUNT_TRANSITION_COMPONENTS` ("acting session kept").
+Gating dd134 alone closes the recovery-email route, not the takeover class. That is an
+owner question, reported in the C2 hand-over.

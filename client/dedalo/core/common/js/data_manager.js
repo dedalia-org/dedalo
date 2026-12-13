@@ -449,21 +449,31 @@ const resend_handle = function(handle, extra) {
 * sends `code` / `new_password` / `reset_id`, the publication-host pairing a
 * `passphrase` and a sealed `package_base64` — and a list of names rots the day
 * a new form ships (it had: `auth` was missing). A rule with no list cannot.
-* Gate: test_api_error.js "the SHOW_DEBUG request line" (an unlisted key's value
-* never appears).
+* ONE secret rides OUTSIDE options: the RQO's top-level `current_password` (the
+* recovery-credential proof, RCY-160 — the server takes it out at dispatch's first
+* line), masked here too.
+* Gates: test_api_error.js "the SHOW_DEBUG request line" (an unlisted key's value
+* never appears); test_current_password.js (f) (the proof never appears).
 * @param {Object} merged_options
 * @return {Object}
 */
 export const debug_redacted = function(merged_options) {
-	const options = merged_options?.body?.options
-	if (!options || typeof options!=='object') {
+	const body = merged_options?.body
+	if (!body || typeof body!=='object') {
 		return merged_options
 	}
-	const redacted = {}
-	for (const key of Object.keys(options)) {
-		redacted[key] = '[redacted]'
+	const shown = { ...body }
+	if (body.options && typeof body.options==='object') {
+		const redacted = {}
+		for (const key of Object.keys(body.options)) {
+			redacted[key] = '[redacted]'
+		}
+		shown.options = redacted
 	}
-	return { ...merged_options, body: { ...merged_options.body, options: redacted } }
+	if (Object.hasOwn(body, 'current_password')) {
+		shown.current_password = '[redacted]'
+	}
+	return { ...merged_options, body: shown }
 }//end debug_redacted
 
 const in_flight_requests = new Map()
@@ -1007,7 +1017,12 @@ const execute_request = async function(options) {
 		// answer, or its own unknown). The caller gets that resend as an opaque,
 		// frozen handle (non-enumerable: never serialized, never cached) for
 		// data_manager.replay — it never holds or passes a key itself.
-		if (idempotency_key && typeof request_body === 'string') {
+		// A call that carried the current-password proof (RCY-160) keeps NO handle: the
+		// handle holds the very bytes sent, so the password would stay on the instance
+		// and travel again on a replay. Unreplayable, the user saves again — and is
+		// asked again (component_common recover_save_error).
+		const carries_proof = body && typeof body==='object' && Object.hasOwn(body, 'current_password')
+		if (idempotency_key && typeof request_body === 'string' && !carries_proof) {
 			Object.defineProperty(envelope, 'replay', {
 				value : Object.freeze({
 					idempotency_key	: idempotency_key,

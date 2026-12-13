@@ -27,7 +27,7 @@
 
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {CURRENT_PASSWORD_REQUIRED} from '../../../core/common/js/current_password.js'
-import {data_manager} from '../../../core/common/js/data_manager.js'
+import {data_manager, debug_redacted} from '../../../core/common/js/data_manager.js'
 import {resolve_error_policy} from '../../../core/common/js/error_policy.js'
 import {reset_unsaved_data} from '../../../core/common/js/events.js'
 import {get_instance} from '../../../core/common/js/instances.js'
@@ -186,6 +186,43 @@ describe('CURRENT_PASSWORD — a refused credential save asks and resends once',
 			assert.isFalse(Object.hasOwn(s.bodies[2], 'current_password'), 'a later save carries no proof')
 		} finally {
 			await teardown(s)
+		}
+	})
+
+	// Review fold: the proof rode a top-level RQO field the SHOW_DEBUG line printed
+	// verbatim (debug_redacted masked options only), and the replay handle of an
+	// outcome-unknown save froze the sent bytes — password included.
+	it('(f) the debug request line masks the proof; the option key names stay', function() {
+		const shown = debug_redacted({
+			method	: 'POST',
+			body	: {action: 'save', current_password: 'typed-password-f', options: {lang: 'lg-eng'}}
+		})
+		assert.notInclude(JSON.stringify(shown), 'typed-password-f')
+		assert.strictEqual(shown.body.current_password, '[redacted]')
+		assert.strictEqual(shown.body.action, 'save')
+		assert.deepEqual(Object.keys(shown.body.options), ['lang'])
+	})
+
+	it('(g) an outcome-unknown save that carried the proof keeps no replay handle', async function() {
+		const original_fetch = window.fetch
+		window.fetch = () => Promise.reject(new TypeError('network down'))
+		try {
+			const api_response = await data_manager.request({
+				body			: {action: 'save', dd_api: 'dd_core_api', current_password: 'typed-password-g'},
+				retries			: 2, // a stamped call (retries > 1) is the one that gets a handle
+				timeout			: 1000
+			})
+			assert.isFalse(api_response.ok)
+			assert.isUndefined(api_response.replay, 'no handle holds the sent proof')
+			// control: the same failure without a proof IS replayable
+			const control = await data_manager.request({
+				body			: {action: 'save', dd_api: 'dd_core_api'},
+				retries			: 2, // a stamped call (retries > 1) is the one that gets a handle
+				timeout			: 1000
+			})
+			assert.isObject(control.replay)
+		} finally {
+			window.fetch = original_fetch
 		}
 	})
 })
