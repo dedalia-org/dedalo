@@ -63,6 +63,7 @@ import {
 	writableRootsRefusal,
 	writableRootsViolations,
 } from '../../src/config/writable_roots.ts';
+import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { HostCommand, HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { sha256Text } from '../../src/core/install/host/fs.ts';
 import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
@@ -107,6 +108,8 @@ import {
 	backendFiles,
 	privilegedPortProblem,
 	renderBackendDropin,
+	renderBackendSecret,
+	renderFrontendSecret,
 } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
@@ -1416,4 +1419,34 @@ describe('owner ruling E4: the backend unit — one capability, one port', () =>
 		expect(privilegedPortProblem(BACKEND_PORT_LAST, BACKEND_PORT_LAST)).not.toBeNull();
 		expect(privilegedPortProblem(null, BACKEND_PORT_FIRST)).not.toBeNull();
 	});
+});
+
+describe('owner ruling E4: a proxy secret that is not 64 hex digits is refused, typed', () => {
+	const good = 'a'.repeat(64);
+	for (const [name, render] of [
+		['host side', renderFrontendSecret],
+		['backend side', renderBackendSecret],
+	] as const) {
+		test(`${name}: install.invalid_input, the value never echoed; a 64-hex secret renders`, () => {
+			expect(render(good)).toContain(good);
+			for (const bad of [
+				'',
+				'A'.repeat(64),
+				'a'.repeat(63),
+				`${'a'.repeat(64)}\n`,
+				'zz'.repeat(32),
+			]) {
+				let caught: unknown = null;
+				try {
+					render(bad);
+				} catch (error) {
+					caught = error;
+				}
+				expect(isDedaloError(caught), JSON.stringify(bad)).toBe(true);
+				if (!isDedaloError(caught)) continue;
+				expect(caught.code).toBe('install.invalid_input');
+				if (bad.length > 0) expect(caught.message).not.toContain(bad);
+			}
+		});
+	}
 });

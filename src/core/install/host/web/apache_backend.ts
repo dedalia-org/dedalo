@@ -66,6 +66,7 @@
  */
 
 import type { InstallAnswers } from '../../install_plan.ts';
+import { hostRefuse } from '../refuse.ts';
 import { APACHE_EMPTY_ROOT, apacheBackendRoutes } from './apache.ts';
 import type { SiteInput } from './site.ts';
 
@@ -234,8 +235,11 @@ export function secretOf(frontend: string | null): string | null {
 	return found?.[1] ?? null;
 }
 
+/** A secret that is not 64 hex digits is refused (typed; never echoing the value). */
 function assertSecret(secret: string): void {
-	if (!BACKEND_SECRET_PATTERN.test(secret)) throw new Error('backend secret: not 64 hex digits');
+	if (!BACKEND_SECRET_PATTERN.test(secret)) {
+		hostRefuse('install.invalid_input', "the backend's proxy secret is not 64 hex digits");
+	}
 }
 
 /** The module lines (guarded). */

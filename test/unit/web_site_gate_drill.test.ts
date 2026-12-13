@@ -46,7 +46,7 @@
  * Elsewhere a missing server is a skip with its reason.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { derive } from '../../publication/host_agent/src/provision/layout.ts';
@@ -77,8 +77,12 @@ import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { buildHtaccess, buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
 import { buildPublicationHostApacheConf } from '../../src/core/media/publication_host_rules.ts';
 import {
+	assertDrillScratch,
+	containerBackendFiles,
 	DRILL_BACKEND_SECRET,
 	localBackend,
+	runnableBackendConf,
+	spawnApacheBackend,
 	startLocalApacheBackend,
 	waitBackend,
 } from '../helpers/apache_backend_drill.ts';
@@ -792,3 +796,49 @@ describe.skipIf(apacheMissing && !LINUX)(
 		}, 60_000);
 	},
 );
+
+describe('the backend drill writes only under the OS temp dir (test_db_marker_tripwire exemption)', () => {
+	/** A backend whose files sit in `dir` (no apxs needed: no writer reaches the module dir). */
+	const backendIn = (dir: string): ApacheBackend => ({
+		instance: 'zzgate',
+		port: 1,
+		files: backendFiles(dir),
+		dir,
+		moduleDir: '/nonexistent',
+	});
+	// outside every temp root: a path under / and a symlink out of DIR to / — both unwritable to
+	// this uid, so a broken guard fails on the write instead of planting files anywhere real
+	const outside = '/zz_backend_drill_never_written';
+	const plant = mkdtempSync(join(DIR, 'scratch_law_'));
+	symlinkSync('/', join(plant, 'out'));
+	const escapes = {
+		'a path under /': outside,
+		'a symlink out of the scratch': join(plant, 'out', 'zz_x'),
+	};
+	for (const [label, dir] of Object.entries(escapes)) {
+		test(`${label}: every writer refuses, nothing written`, () => {
+			const input = siteInput(
+				mkdtempSync(join(DIR, 'law_')),
+				1,
+				'/nonexistent.sock',
+				true,
+				'absent',
+			);
+			const backend = backendIn(dir);
+			expect(() => runnableBackendConf('', backend)).toThrow('runnableBackendConf: REFUSED');
+			expect(() => spawnApacheBackend('', backend)).toThrow('spawnApacheBackend: REFUSED');
+			expect(() => startLocalApacheBackend(input, backend)).toThrow('runnableBackendConf: REFUSED');
+			expect(() => containerBackendFiles(dir, input, backendIn(plant))).toThrow(
+				'containerBackendFiles: REFUSED',
+			);
+			expect(existsSync(dir)).toBe(false);
+		});
+	}
+	test('inside the scratch: the container files are written; the temp root itself is refused', () => {
+		const dir = mkdtempSync(join(DIR, 'law_ok_'));
+		const input = siteInput(mkdtempSync(join(DIR, 'law_')), 1, '/nonexistent.sock', true, 'absent');
+		containerBackendFiles(dir, input, backendIn(dir));
+		expect(existsSync(join(dir, 'backend_secret.conf'))).toBe(true);
+		expect(() => assertDrillScratch('probe', tmpdir())).toThrow('probe: REFUSED');
+	});
+});

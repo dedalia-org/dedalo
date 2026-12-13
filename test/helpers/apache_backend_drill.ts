@@ -20,10 +20,17 @@
  *
  * One fixed drill secret (never a host's): the host include sends it, the
  * backend include requires it.
+ *
+ * WHERE IT WRITES: only under the OS temp dir (or /tmp) — the caller's own mkdtemp
+ * scratch. Every writer asks `assertDrillScratch` before its first write and refuses
+ * (writing nothing) any other path: the render names host paths (/etc/apache2/…), so a
+ * caller that handed a container `backend` to a local writer must fail, never write
+ * there. No database, no media root (test_db_marker_tripwire EXEMPT_WRITERS).
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { Subprocess } from 'bun';
 import { apacheBinary, sh } from '../../scripts/lib/web_server_harness.ts';
 import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
@@ -40,6 +47,28 @@ import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 
 /** The drills' proxy secret (64 hex digits, never a host's). */
 export const DRILL_BACKEND_SECRET = 'd1'.repeat(32);
+
+/** The real OS temp roots a drill may write under. */
+function tempRoots(): string[] {
+	return [...new Set([tmpdir(), '/tmp'].filter(existsSync).map((root) => realpathSync(root)))];
+}
+
+/**
+ * Refuse (throw, nothing written) a target that is not strictly inside an OS temp root —
+ * judged on the real path of its nearest existing ancestor, so a symlink out is refused.
+ */
+export function assertDrillScratch(door: string, ...targets: string[]): void {
+	const roots = tempRoots();
+	for (const target of targets) {
+		let probe = resolve(target);
+		while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
+		const real = realpathSync(probe);
+		if (!roots.some((root) => real.startsWith(root + sep)))
+			throw new Error(
+				`${door}: REFUSED '${target}' — not inside the OS temp dir; a backend drill writes only to its caller's scratch. NOTHING WAS WRITTEN.`,
+			);
+	}
+}
 
 /** Replace `from` by `to` — `from` must occur exactly `times` times (default once). */
 function swapOnce(text: string, from: string, to: string, times = 1): string {
@@ -79,6 +108,7 @@ export function localBackend(dir: string, instance: string, port: number): Apach
 export function runnableBackendConf(conf: string, backend: ApacheBackend): string {
 	const run = join(backend.dir, 'run');
 	const empty = join(backend.dir, 'empty');
+	assertDrillScratch('runnableBackendConf', run, empty);
 	mkdirSync(run, { recursive: true });
 	mkdirSync(empty, { recursive: true });
 	const runtime = backendRuntimeDir(backend.instance);
@@ -97,6 +127,8 @@ export function runnableBackendConf(conf: string, backend: ApacheBackend): strin
 
 /** Write `conf` (already runnable) and both drill secret includes, and start the backend. */
 export function spawnApacheBackend(conf: string, backend: ApacheBackend): Subprocess {
+	const { files } = backend;
+	assertDrillScratch('spawnApacheBackend', files.conf, files.frontendSecret, files.backendSecret);
 	writeFileSync(backend.files.conf, conf);
 	writeFileSync(backend.files.frontendSecret, renderFrontendSecret(DRILL_BACKEND_SECRET));
 	writeFileSync(backend.files.backendSecret, renderBackendSecret(DRILL_BACKEND_SECRET));
@@ -157,6 +189,7 @@ export function containerApacheBackend(ctx: HostPlanCtx, backend: ApacheBackend)
 
 /** The files `containerApacheBackend` copies, written into the mounted dir. */
 export function containerBackendFiles(dir: string, input: SiteInput, backend: ApacheBackend): void {
+	assertDrillScratch('containerBackendFiles', dir);
 	writeFileSync(join(dir, 'backend.conf'), renderApacheBackend(input, backend));
 	writeFileSync(join(dir, 'frontend_secret.conf'), renderFrontendSecret(DRILL_BACKEND_SECRET));
 	writeFileSync(join(dir, 'backend_secret.conf'), renderBackendSecret(DRILL_BACKEND_SECRET));

@@ -243,6 +243,8 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 		'WRITES NO DATABASE DATA — the phase-3 publication-host helper (the ONLY one: the transport, mock-agent and pair-CLI gates import it). It creates a mkdtemp scratch base under the OS temp dir and plants `.dedalo_test_publication_hosts` in it (the only directory overridePublicationHostsBaseForTests accepts), and mints a throwaway PKI with the openssl CLI in a second mkdtemp dir it removes before returning. No database connection, no media root, never the live <private>.',
 	'test/helpers/media_copy_mock_agent.ts':
 		"WRITES NO DATABASE DATA — the phase-5 stateful mock copy agent: it keeps the agent's files and markers IN MEMORY, binds a unix socket in a 0700 mkdtemp dir under /tmp, and writes host records, tokens and runtime rows only through the publication-host stores while they resolve under the scratch base publication_host_fixtures.ts declares (useScratchMediaCopyStores arms it, plus a mkdtemp sha-cache dir). No database connection, no media root, never the live <private>.",
+	'test/helpers/apache_backend_drill.ts':
+		"WRITES NO DATA — the Apache drills' instance backend: it writes Apache config files (the backend render, the two drill-secret includes) and makes the runtime/empty dirs under the CALLER's own mkdtemp scratch, which the calling gate removes. Every writer asks assertDrillScratch first and REFUSES, writing nothing, a path outside the OS temp dir (real path, so a symlink out is refused) — the render names host paths (/etc/apache2/…). No database connection, no media root. Its refusal is gated in test/unit/web_site_gate_drill.test.ts.",
 	'test/preload/session_db.ts':
 		"WRITES NO DATA — the session/state isolation preload: it makes ONE mkdtemp scratch dir under the OS temp dir for the run's session store and state file and removes it at the run's end (test/helpers/run_end.ts). It sets environment seams and holds no database connection; the sqlite store it points at is that scratch dir's.",
 	'test/helpers/media_index_union_race_child.ts':
@@ -252,7 +254,7 @@ const EXEMPT_WRITERS: Readonly<Record<string, string>> = {
 };
 
 /** PINNED, EXACT: a row added or removed edits this literal in the same commit. */
-const EXEMPT_WRITERS_COUNT = 24;
+const EXEMPT_WRITERS_COUNT = 25;
 
 /**
  * Files whose DATABASE writes are not test data, each with the reason — the `db`
