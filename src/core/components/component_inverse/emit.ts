@@ -26,11 +26,13 @@
  * null; `[]` when nothing points here).
  */
 
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { buildDataItem } from '../../resolve/component_data.ts';
 import {
-	countInverseReferenceLocators,
 	findInverseReferenceLocators,
+	findInverseReferenceLocatorsBounded,
 	type InverseReferenceLocatorHit,
+	inverseLocatorsExceed,
 } from '../../search/search_related.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
@@ -43,9 +45,23 @@ export type InverseEntry = Record<string, unknown> & {
 };
 
 /**
- * The backlinks of one record (PHP section_record::get_inverse_references).
- * Order: section_id ASC — PHP's default related-search order
- * (build_sql_query_order_default), with the breakdown's total tiebreak.
+ * The most backlinks a WHOLE-SET reader (the export cells: dedalo_raw grid and
+ * the atoms walk) takes from ONE record (RC deep audit RCY-158). Those readers
+ * need every backlink — a cut cell would pass for the record's real value — so
+ * past this they REFUSE (`export.record_too_large`) before reading any: a hub
+ * (a project, a thesaurus term, a mint pointed at by 10^5-10^6 records) loaded
+ * every locator into the Bun heap. The owner carrier's own bound
+ * (search_related BREAKDOWN_OWNER_CAP), so an accepted read stays on the
+ * carrier plan.
+ */
+export const INVERSE_EXPORT_CEILING = 10_000;
+
+/**
+ * The backlinks of one record (PHP section_record::get_inverse_references), the
+ * WHOLE set — for the export readers. Order: section_id ASC — PHP's default
+ * related-search order (build_sql_query_order_default), with the breakdown's
+ * total tiebreak. More than INVERSE_EXPORT_CEILING referencing locators →
+ * `export.record_too_large`, decided by the index probe before any row is read.
  */
 export async function resolveInverseEntries(
 	sectionTipo: string,
@@ -57,24 +73,24 @@ export async function resolveInverseEntries(
 	 * (a global-admin run carries no frontier principal, and its ALS admin
 	 * principal reads every owner anyway), so a door that forgets to thread its
 	 * principal never exports unscoped while a non-admin is in the ALS. Absent
-	 * (the edit view, every request-path reader) = the ALS principal too.
+	 * (every request-path reader) = the ALS principal too.
 	 */
 	scope?: { principal: Principal | undefined },
 ): Promise<InverseEntry[]> {
 	if (!sectionId) return [];
-	return await scopedEntries(await scanBacklinks(sectionTipo, sectionId, undefined), scope);
-}
-
-/** The referencing locators of one record, section_id order; `limit` = the first N only. */
-async function scanBacklinks(
-	sectionTipo: string,
-	sectionId: number,
-	limit: number | undefined,
-): Promise<InverseReferenceLocatorHit[]> {
-	return await findInverseReferenceLocators(
-		[{ section_tipo: sectionTipo, section_id: sectionId }],
-		limit === undefined ? { order: 'section_id' } : { order: 'section_id', limit },
-	);
+	const target = { section_tipo: sectionTipo, section_id: sectionId };
+	if (await inverseLocatorsExceed(target, INVERSE_EXPORT_CEILING)) {
+		throw new DedaloError('export.record_too_large', {
+			message: `component_inverse: record ${sectionTipo}/${sectionId} is pointed at by more than ${INVERSE_EXPORT_CEILING} locators — its backlinks are not exported whole (refused before reading; the Relations panel pages them)`,
+			details: { limit: INVERSE_EXPORT_CEILING, section_id: sectionId },
+			coordinates: { section_tipo: sectionTipo, record: sectionId },
+		});
+	}
+	const found = await findInverseReferenceLocators([target], {
+		order: 'section_id',
+		limit: INVERSE_EXPORT_CEILING,
+	});
+	return await scopedEntries(found, scope);
 }
 
 /**
@@ -109,29 +125,53 @@ async function scopedEntries(
  * thesaurus term, a mint) loaded the whole install's locators into one edit
  * response. Past the ceiling the item carries `entries_total` (every
  * referencing locator, never principal-scoped) and the client says so; the
- * paginated Relations panel (get_relation_list) walks the rest.
+ * paginated Relations panel (get_relation_list) walks the rest. On a hub (more
+ * than the breakdown owner cap) the total is a LOWER bound and the item adds
+ * `entries_total_capped: true` (RCY-158, WC-2026-11-30-inverse-emit-ceiling
+ * addendum 2026-12-13).
  */
 export const INVERSE_EMIT_CEILING = 500;
 
-/** The emitted page: the first ceiling's worth (scoped), and the full total when the scan was clamped (null = it was not). */
+/** A bounded page of backlinks and, when clamped, its total (null = not clamped). */
+export interface BoundedInverseEntries {
+	entries: InverseEntry[];
+	total: number | null;
+	/** The total is a LOWER bound (a hub: more than `total` locators point here). */
+	totalIsLowerBound: boolean;
+}
+
+/**
+ * The emitted page: the first `limit` backlinks (scoped) and, when the scan was
+ * clamped, the total — ONE bounded source for every page reader (the edit /
+ * list emission, the relation_list flat cell): DB work stays bounded on a hub
+ * (search_related findInverseReferenceLocatorsBounded — RCY-158), where the
+ * total is a lower bound.
+ */
 export async function boundedInverseEntries(
 	sectionTipo: string,
 	sectionId: number,
-): Promise<{ entries: InverseEntry[]; total: number | null }> {
-	if (!sectionId) return { entries: [], total: null };
-	const found = await scanBacklinks(sectionTipo, sectionId, INVERSE_EMIT_CEILING + 1);
-	const clamped = found.length > INVERSE_EMIT_CEILING;
-	const entries = await scopedEntries(found.slice(0, INVERSE_EMIT_CEILING), undefined);
-	const total = clamped
-		? await countInverseReferenceLocators([{ section_tipo: sectionTipo, section_id: sectionId }])
-		: null;
-	return { entries, total };
+	limit: number = INVERSE_EMIT_CEILING,
+): Promise<BoundedInverseEntries> {
+	if (!sectionId) return { entries: [], total: null, totalIsLowerBound: false };
+	const page = await findInverseReferenceLocatorsBounded(
+		{ section_tipo: sectionTipo, section_id: sectionId },
+		limit,
+	);
+	const clamped = page.totalIsLowerBound || page.total > page.hits.length;
+	return {
+		entries: await scopedEntries(page.hits, undefined),
+		total: clamped ? page.total : null,
+		totalIsLowerBound: page.totalIsLowerBound,
+	};
 }
 
 export const inverseEmitHook: ComponentEmitHook = {
 	async emitItem(context: EmitHookContext): Promise<void> {
 		const { ddo, row, ddoMode, callerTipo, emission } = context;
-		const { entries, total } = await boundedInverseEntries(row.section_tipo, row.section_id);
+		const { entries, total, totalIsLowerBound } = await boundedInverseEntries(
+			row.section_tipo,
+			row.section_id,
+		);
 		const item = buildDataItem(
 			ddo.tipo,
 			row.section_tipo,
@@ -141,6 +181,8 @@ export const inverseEmitHook: ComponentEmitHook = {
 			entries,
 		);
 		if (total !== null) item.entries_total = total;
+		// A hub: `entries_total` is a lower bound — the client says "N+".
+		if (totalIsLowerBound) item.entries_total_capped = true;
 		item.row_section_id = row.section_id;
 		item.parent_tipo = callerTipo;
 		emission.items.push(item);

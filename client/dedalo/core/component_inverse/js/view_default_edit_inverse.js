@@ -142,12 +142,14 @@ const get_content_data = function(self) {
 
 		// clamped emission (RCX-045): the server sends at most its ceiling of
 		// backlinks plus `entries_total`; say how many exist (the Relations
-		// panel pages through all of them)
+		// panel pages through all of them). On a hub the server stops counting
+		// (RCY-158): `entries_total_capped` = the total is a lower bound → 'N+'
 		if (data.entries_total > entries.length) {
+			const total_text = data.entries_total + (data.entries_total_capped === true ? '+' : '')
 			ui.create_dom_element({
 				element_type	: 'div',
 				class_name		: 'content_value inverse_total',
-				text_node		: (get_label.total || 'Total') + ': ' + data.entries_total,
+				text_node		: (get_label.total || 'Total') + ': ' + total_text,
 				parent			: content_data
 			})
 		}

@@ -35,7 +35,7 @@ import {
 	computeInfoOutputs,
 	infoOutputValueString,
 } from '../components/component_info/widgets/registry.ts';
-import { resolveInverseEntries } from '../components/component_inverse/emit.ts';
+import { boundedInverseEntries } from '../components/component_inverse/emit.ts';
 import { type IriLabelFrame, resolveIriTitles } from '../components/component_iri/resolve_title.ts';
 import { getFlatValueFamily } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
@@ -958,6 +958,26 @@ export async function resolveCellValue(
 }
 
 /**
+ * A component_inverse cell (resolveCellItems): the bounded page's owner ids,
+ * then — when the page was clamped — one closing part `… (N)` / `… (N+)` with
+ * the total (a lower bound on a hub), so a shortened list says so.
+ */
+async function inverseCellItems(sectionTipo: string, address: number): Promise<string[] | null> {
+	const { entries, total, totalIsLowerBound } = await boundedInverseEntries(sectionTipo, address);
+	const parts = entries
+		.filter(
+			(entry) =>
+				typeof entry.from_section_tipo === 'string' &&
+				entry.from_section_tipo !== '' &&
+				typeof entry.from_component_tipo === 'string' &&
+				entry.from_component_tipo !== '',
+		)
+		.map((entry) => String(entry.from_section_id));
+	if (total !== null) parts.push(`\u2026 (${total}${totalIsLowerBound ? '+' : ''})`);
+	return parts.length > 0 ? parts : null;
+}
+
+/**
  * {@link resolveCellValue} BEFORE the multi-item join: one string per data
  * item (empties dropped), null when nothing resolves. The export walk emits a
  * literal's items as ONE ATOM EACH (PHP component_common::get_export_value —
@@ -1013,19 +1033,10 @@ export async function resolveCellItems(
 	// under the edit view's scope: the ALS principal (this is the request-path
 	// flat reader), unreadable owners dropped (scopeInverseReferenceHits). A
 	// malformed backlink (no owner section / component) is skipped, as PHP
-	// component_inverse::get_export_value does.
-	if (getFlatValueFamily(model) === 'inverse') {
-		const parts = (await resolveInverseEntries(sectionTipo, address))
-			.filter(
-				(entry) =>
-					typeof entry.from_section_tipo === 'string' &&
-					entry.from_section_tipo !== '' &&
-					typeof entry.from_component_tipo === 'string' &&
-					entry.from_component_tipo !== '',
-			)
-			.map((entry) => String(entry.from_section_id));
-		return parts.length > 0 ? parts : null;
-	}
+	// component_inverse::get_export_value does. BOUNDED like the edit emission
+	// (RCY-158 — one source, boundedInverseEntries): a hub's cell lists its first
+	// INVERSE_EMIT_CEILING ids and then says how many exist, never silently cut.
+	if (getFlatValueFamily(model) === 'inverse') return await inverseCellItems(sectionTipo, address);
 
 	// INFO (component_info + aliases): DERIVED — the LIVE widget outputs, never
 	// the `misc` slot (WC-2026-09-03), so no record load. One item per output

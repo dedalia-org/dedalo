@@ -72,10 +72,10 @@ const SITES: Record<string, Row> = {
 		'children are a COMPLETE set by model (tree walk); bound owned by the tree lane (reported by C5)',
 	),
 	// scoped in SQL (rowScopeFor) — the window is the caller's option
-	'src/core/resolve/related_sections.ts buildRelatedSections': bounded,
-	'src/core/components/component_inverse/emit.ts scanBacklinks': unbounded(
-		'the RCX-045 emit passes CEILING+1, but resolveInverseEntries passes undefined = the FULL backlink set (relation_list flat reader on the request path; diffusion atoms/grid) — owner relations lane (reported by C5)',
-	),
+	'src/core/resolve/related_sections.ts scopedHits': bounded,
+	// RCY-158: the page readers go through findInverseReferenceLocatorsBounded;
+	// the whole-set (export) reader refuses past INVERSE_EXPORT_CEILING first
+	'src/core/components/component_inverse/emit.ts resolveInverseEntries': bounded,
 };
 
 const CALL = /\b(findInverseReferences|findInverseReferenceLocators)\(/g;

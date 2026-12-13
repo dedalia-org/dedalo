@@ -73,7 +73,7 @@
 **Storage shape.** This component has **no value to store**. Its defining behavior is to ignore any matrix value and instead resolve the inverse references live: build a minimal filter locator for the current `{section_tipo, section_id}` and run a `mode='related'` search over all matrix tables; each matching relation row is decoded and decorated with `from_section_tipo`, `from_section_id` (and it already carries `from_component_tipo`). If the section has no `section_id` yet (a brand-new, unsaved record), the result is an empty array.
 
 !!! note "Where the live compute happens"
-    The value is computed at emit time by the model's emit hook (`src/core/components/component_inverse/emit.ts`, `resolveInverseEntries`), which runs the related search of `src/core/search/search_related.ts` for the record and keeps only the callers the requesting user may read (section read grant + projects boundary). The `misc` slot named by the descriptor is never read. The export reads the same function, so the edit view and an export always list the same callers.
+    The value is computed at emit time by the model's emit hook (`src/core/components/component_inverse/emit.ts`, `boundedInverseEntries`), which runs the related search of `src/core/search/search_related.ts` for the record and keeps only the callers the requesting user may read (section read grant + projects boundary). The `misc` slot named by the descriptor is never read. One read emits at most 500 callers (section_id order); past that the item carries `entries_total`, and on a record pointed at by more than 10,000 locators the count stops there and the item adds `entries_total_capped: true` (the edit view shows "Total: N+"). A list column holding the field shows the same first 500 callers followed by `… (N)` or `… (N+)`. The export reads every caller (`resolveInverseEntries`) — the same callers, in the same order — up to 10,000; a record pointed at by more is refused with `export.record_too_large` rather than exported cut.
 
 Each computed inverse locator looks like this:
 
@@ -210,7 +210,7 @@ DOM (edit / default): `wrapper_component component_inverse <tipo> <mode>` → `l
 - **Breakdown** (`grid_value`): one column per calling field (*Relations | Informants*), and each caller is its own item — each column lists its callers one per row in the `default` and `rows` modes (as many rows as the busiest calling field), one `|n` column per caller in `columns`.
 - **Dédalo (Raw)** (`dedalo_raw`): the computed inverse locators wrapped as `{"dedalo_data": [...]}`; the import skips the column.
 
-Callers from records the requesting user may not read are omitted, as in the edit view. See [exporting data](../../using/exporting_data.md#what-a-backlinks-column-contains).
+Callers from records the requesting user may not read are omitted, as in the edit view. A record pointed at by more than 10,000 locators is refused (`export.record_too_large`) instead of exported with a cut caller list. See [exporting data](../../using/exporting_data.md#what-a-backlinks-column-contains).
 
 ## Notes
 

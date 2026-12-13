@@ -913,7 +913,8 @@ export async function findInverseReferenceLocators(
  */
 export async function countInverseReferenceLocators(
 	locators: RelatedLocatorFilter[],
-	options: { sectionTipos?: string[] | 'all' } = {},
+	/** `ownerCap`: findInverseReferenceLocators' downward-only test seam. */
+	options: { sectionTipos?: string[] | 'all'; ownerCap?: number } = {},
 ): Promise<number> {
 	if (locators.length === 0) {
 		throw new DedaloError('search.invalid_sqo', {
@@ -1115,19 +1116,7 @@ async function breakdownQuery(
 			// load-bearing: it makes fan-out impossible by SQL semantics rather than
 			// by trusting the JS dedupe above. The join columns are aliased t/i (never
 			// section_tipo/section_id) so ORDER BY can never become ambiguous.
-			const unionSql = tables
-				.map(
-					(table) =>
-						`SELECT m.section_tipo, m.section_id, '${table}' AS "table", locator_data
-					 FROM "${table}" m
-					 JOIN (SELECT DISTINCT o.t, o.i FROM unnest(${unionTipoParam}::text[], ${unionIdParam}::int[]) AS o(t,i)) u
-					   ON m.section_tipo = u.t AND m.section_id = u.i
-					 CROSS JOIN jsonb_path_query(m.relation, '$.*[*]') AS locator_data
-					 WHERE (${wherePerTable})`,
-				)
-				.join(' UNION ALL ');
-
-			return { sql: unionSql, params };
+			return { sql: carrierArmsSql(tables, unionTipoParam, unionIdParam, wherePerTable), params };
 		}
 	}
 
@@ -1166,6 +1155,171 @@ async function breakdownQuery(
 		.join(' UNION ALL ');
 
 	return { sql: union, params };
+}
+
+/**
+ * The OWNER-CARRIER union: one arm per relation table, the owner set entering
+ * through a JOIN (a nested loop into each table's (section_tipo, section_id)
+ * index — structural, not a costing accident); SELECT DISTINCT makes fan-out
+ * impossible by SQL semantics. Join columns aliased t/i so ORDER BY can never
+ * become ambiguous. Shared by breakdownQuery's carrier path and the bounded
+ * hub page ({@link findInverseReferenceLocatorsBounded}).
+ */
+function carrierArmsSql(
+	tables: string[],
+	ownerTipoParam: string,
+	ownerIdParam: string,
+	wherePerTable: string,
+): string {
+	return tables
+		.map(
+			(table) =>
+				`SELECT m.section_tipo, m.section_id, '${table}' AS "table", locator_data
+			 FROM "${table}" m
+			 JOIN (SELECT DISTINCT o.t, o.i FROM unnest(${ownerTipoParam}::text[], ${ownerIdParam}::int[]) AS o(t,i)) u
+			   ON m.section_tipo = u.t AND m.section_id = u.i
+			 CROSS JOIN jsonb_path_query(m.relation, '$.*[*]') AS locator_data
+			 WHERE (${wherePerTable})`,
+		)
+		.join(' UNION ALL ');
+}
+
+/** A bounded breakdown page: its rows, and the total (exact, or a LOWER bound past the cap). */
+export interface BoundedInverseBreakdown {
+	hits: InverseReferenceLocatorHit[];
+	total: number;
+	/** true = more than `total` locators point at the record (a hub): the count was capped. */
+	totalIsLowerBound: boolean;
+}
+
+/**
+ * The first `limit` breakdown rows of ONE record-targeted locator, in the
+ * section_id order, and their total — with DB work BOUNDED however many records
+ * point at the target (RC deep audit RCY-158).
+ *
+ * The bounded emission used to read `limit + 1` rows and then COUNT: on a hub
+ * (owners above BREAKDOWN_OWNER_CAP) both statements took the above-cap
+ * fallback — a UNION over every relation table with a jsonb cross join on
+ * every owner row, top-N sorted (measured on the 1,062,392-owner dd153/1: 3.6 s
+ * each, twice, every reload). Now:
+ *  - the owner probe (raw index rows, LIMIT cap + 1 — stops early) decides;
+ *  - at or under the cap: the existing carrier path (bounded by the cap) for
+ *    the page, and the exact count only when the page was clamped;
+ *  - above the cap (a hub): the page's OWNERS come from the index alone —
+ *    distinct owners in (section_id, section_tipo) order, LIMIT `limit` (every
+ *    owner holds at least one matching locator, so the first `limit` rows are
+ *    among them) — carried into the same arms; the total is the cap, flagged a
+ *    LOWER bound (the index holds one row per locator, so more than `cap` rows
+ *    = more than `cap` locators). No jsonb cross join over the hub, no count
+ *    over it. The owner ordering still reads the hub's index rows (no index
+ *    serves (target, section_id) — measured 1.5 s on dd153/1 against 2 × 3.6 s).
+ * `ownerCap` is the same downward-only TEST SEAM as findInverseReferenceLocators'.
+ */
+export async function findInverseReferenceLocatorsBounded(
+	locator: RelatedLocatorFilter,
+	limit: number,
+	options: { ownerCap?: number } = {},
+): Promise<BoundedInverseBreakdown> {
+	const tables = await getRelationTables();
+	await requireRelationIndex(tables);
+	const ownerCap = resolveBreakdownOwnerCap([locator], options.ownerCap);
+	if ((await probeOwnerRows(locator, ownerCap + 1)) <= ownerCap) {
+		return await underCapBreakdown(locator, limit, ownerCap);
+	}
+	const hits = await hubPage(locator, limit, tables);
+	// more than `ownerCap` locators exist; a page wider than the cap (never in
+	// production: INVERSE_EMIT_CEILING < cap) still never reports fewer than it shows
+	return { hits, total: Math.max(ownerCap, hits.length), totalIsLowerBound: true };
+}
+
+/**
+ * Do MORE than `ceiling` locators point at this record-targeted locator? One
+ * index probe that stops at `ceiling + 1` rows (the index holds one row per
+ * locator) — the whole-set readers' refusal test, asked before any row is read.
+ */
+export async function inverseLocatorsExceed(
+	locator: RelatedLocatorFilter,
+	ceiling: number,
+): Promise<boolean> {
+	return (await probeOwnerRows(locator, ceiling + 1)) > ceiling;
+}
+
+/** Raw index rows pointing at the locator, counted up to `ceiling` (stops early). */
+async function probeOwnerRows(locator: RelatedLocatorFilter, ceiling: number): Promise<number> {
+	const params: string[] = [];
+	const clause = locatorIndexClause(locator, (value) => {
+		params.push(value);
+		return `$${params.length}`;
+	});
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM (SELECT 1 FROM matrix_relation_index r WHERE ${clause} LIMIT ${ceiling}) probe`,
+		params,
+	)) as { n: number }[];
+	return Number(rows[0]?.n ?? 0);
+}
+
+/** At or under the owner cap: the carrier page, and the exact count only when clamped. */
+async function underCapBreakdown(
+	locator: RelatedLocatorFilter,
+	limit: number,
+	ownerCap: number,
+): Promise<BoundedInverseBreakdown> {
+	const found = await findInverseReferenceLocators([locator], {
+		order: 'section_id',
+		limit: limit + 1,
+		ownerCap,
+	});
+	if (found.length <= limit) return { hits: found, total: found.length, totalIsLowerBound: false };
+	const total = await countInverseReferenceLocators([locator], { ownerCap });
+	return { hits: found.slice(0, limit), total, totalIsLowerBound: false };
+}
+
+/** A hub's first `limit` breakdown rows: owners from the index, rows through the carrier. */
+async function hubPage(
+	locator: RelatedLocatorFilter,
+	limit: number,
+	tables: string[],
+): Promise<InverseReferenceLocatorHit[]> {
+	const window = Math.max(1, Math.floor(limit));
+	const owners = await hubPageOwners(locator, window);
+	if (owners.length === 0) return [];
+	const params: string[] = [];
+	const push = (value: string): string => {
+		params.push(value);
+		return `$${params.length}`;
+	};
+	const tipoParam = push(pgTextArrayLiteral(owners.map((owner) => owner.section_tipo)));
+	const idParam = push(pgIntArrayLiteral(owners.map((owner) => owner.section_id)));
+	const where = `(${locatorDataFieldClauses(locator, push).join(' AND ')})`;
+	const rows = (await sql.unsafe(
+		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${window}`,
+		params,
+	)) as InverseReferenceLocatorHit[];
+	return rows.map((row) => ({ ...row, section_id: Number(row.section_id) }));
+}
+
+/** The first `window` distinct owners of the locator, (section_id, section_tipo) order — index only. */
+async function hubPageOwners(
+	locator: RelatedLocatorFilter,
+	window: number,
+): Promise<BreakdownOwner[]> {
+	const params: string[] = [];
+	const clause = locatorIndexClause(locator, (value) => {
+		params.push(value);
+		return `$${params.length}`;
+	});
+	const rows = (await sql.unsafe(
+		`SELECT r.section_tipo, r.section_id FROM matrix_relation_index r
+		 WHERE ${clause}
+		 GROUP BY r.section_tipo, r.section_id
+		 ORDER BY r.section_id ASC, r.section_tipo ASC
+		 LIMIT ${window}`,
+		params,
+	)) as { section_tipo: string; section_id: number | string }[];
+	return rows.map((row) => ({
+		section_tipo: row.section_tipo,
+		section_id: Number(row.section_id),
+	}));
 }
 
 /**

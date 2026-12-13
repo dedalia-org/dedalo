@@ -395,6 +395,17 @@ describe(`COMPONENT_INVERSE CLAMPED TOTAL (RCX-045)`, function() {
 		await instance.destroy(true)
 	});
 
+	it(`a hub (entries_total_capped, RCY-158) renders "Total: N+" — a lower bound`, async function() {
+		const { instance, node } = await render_with(() => ({ entries_total: 10000, entries_total_capped: true }))
+		const total = node.querySelector('.inverse_total')
+		assert.isOk(total, '.inverse_total expected for a capped hub total')
+		assert.isOk(
+			total.textContent.endsWith(': 10000+'),
+			`total text expected to end with ": 10000+", got "${total.textContent}"`
+		)
+		await instance.destroy(true)
+	});
+
 	it(`control: a complete emission renders no total`, async function() {
 		const { instance, node } = await render_with((entries) => ({ entries_total: entries.length }))
 		assert.equal(node.querySelector('.inverse_total'), null, 'no .inverse_total expected')
