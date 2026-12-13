@@ -1663,7 +1663,6 @@ describe('New publication host on the panel: one machine first, then First use',
 		bun: '/opt/dedalo/bun/1.4.4/bun',
 		user: 'ded_1',
 		privateDir: '/home/ded_1/private',
-		release: '7.0.0-rc.1',
 	};
 	const oneMachine = (instance: string): PanelDraft => ({
 		instance,
@@ -1730,10 +1729,10 @@ describe('New publication host on the panel: one machine first, then First use',
 		expect(byName.museum_www).toMatchObject({ state: 'paired', paired_as: 'museum_www' });
 		expect(byName.archive_org).toMatchObject({ state: 'awaiting' });
 		const install = byName.museum_org?.install as Record<string, unknown>;
-		// RCX-078: the release named, the verb from its archive by "$URL"/"$SHA" — nothing of this tree run
+		// RCX-078: the verb from the operator's release archive by "$URL"/"$SHA" — nothing of this tree
+		// run, no release identity read (release_identity_separation_tripwire)
 		expect(install).toEqual({
 			draft_file: '/root/museum_org.draft.json',
-			release: '7.0.0-rc.1',
 			command: expect.any(String),
 		});
 		expect(install.command).toEndWith(

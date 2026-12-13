@@ -624,7 +624,6 @@ const SOURCE: InstallSource = {
 	bun: '/opt/dedalo/.bun/bin/bun',
 	user: 'dedalo',
 	privateDir: '/opt/dedalo/private',
-	release: '7.0.0-rc.1',
 };
 /** The block's last line for museum_org (RCX-078): the verb, from the release archive by "$URL"/"$SHA". */
 const VERB_LINE = publicationHostCommand('museum_org', '/root/museum_org.draft.json');
@@ -668,11 +667,9 @@ describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)'
 	test('the block: the draft as a root-only file, then the verb from the RELEASE ARCHIVE checked against its PUBLISHED sha — root runs nothing from this tree', () => {
 		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
 		// the wire shape, exactly (WC-2026-11-25 addendum RCX-078): no tree, no pin of the engine's own
-		expect(Object.keys(install).sort()).toEqual(['command', 'draft_file', 'release']);
-		expect(install).toMatchObject({
-			draft_file: '/root/museum_org.draft.json',
-			release: '7.0.0-rc.1',
-		});
+		// no release identity either: the operator names it (release_identity_separation_tripwire)
+		expect(Object.keys(install).sort()).toEqual(['command', 'draft_file']);
+		expect(install).toMatchObject({ draft_file: '/root/museum_org.draft.json' });
 		const lines = install.command.trimEnd().split('\n');
 		expect(lines.at(-1)).toBe(VERB_LINE);
 		expect(lines).toContain(
@@ -685,9 +682,9 @@ describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)'
 		expect(run.join('\n')).not.toContain('/opt/dedalo/master_dedalo');
 		expect(install.command).not.toMatch(/[0-9a-f]{64}/);
 		expect(install.command).not.toContain('--source');
-		// the release to fetch is NAMED, and where its sha comes from is said
+		// the release to fetch is the operator's: the block says where it, its URL and its sha come from
 		expect(lines).toContain(
-			'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs (7.0.0-rc.1),',
+			'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs,',
 		);
 		expect(lines).toContain(`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`);
 		// the heredoc carries EXACTLY the panel draft plus this work system's own `work` block
@@ -727,14 +724,11 @@ describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)'
 			{ user: 'john.doe' },
 			{ privateDir: '/srv/../private' },
 			{ privateDir: '/srv/x\nrm -rf /' },
-			{ release: '7.0.0\nrm -rf /' },
 		]) {
 			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, ...over });
 			const body = heredocBody(install.command);
-			if (!('release' in over)) {
-				expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
-				expect(install.command).toContain('# The draft names no work system (');
-			}
+			expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
+			expect(install.command).toContain('# The draft names no work system (');
 			// the agent's own parser accepts the draft the block writes
 			expect(() => parseDraft(JSON.parse(body), 'the block')).not.toThrow();
 			const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
@@ -1035,7 +1029,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 		const h = await harness({
 			installSource: async () => {
 				reads += 1;
-				return { ...SOURCE, release: '7.0.0-rc.2' };
+				return { ...SOURCE, privateDir: '/opt/dedalo/private_2' };
 			},
 		});
 		await h.actions.save_draft({ name: 'museum_org', draft: unixDraft() }, ROOT);
@@ -1056,7 +1050,10 @@ describe('the actions: root only, the store, the panel rows', () => {
 		const one = rows.drafts?.find((row) => row.name === 'museum_org');
 		const two = rows.drafts?.find((row) => row.name === 'archive_org');
 		expect(one?.install).toEqual(
-			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, release: '7.0.0-rc.2' }),
+			oneMachineInstall('museum_org', unixDraft(), {
+				...SOURCE,
+				privateDir: '/opt/dedalo/private_2',
+			}),
 		);
 		expect(two?.install).toBeNull();
 		expect(reads).toBe(1);

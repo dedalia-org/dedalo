@@ -1075,7 +1075,11 @@ export function draftFileJson(draft: PanelDraft, entity: string | null): string 
 /**
  * What the one-machine install block is built from: facts of THIS work system, read by the
  * panel (publication_host_setup.ts SetupDeps.installSource), never typed by anyone. None of
- * them is ever run by root: they fill the draft's `work` block and name the release to fetch.
+ * them is ever run by root: they fill the draft's `work` block. No release identity: the block
+ * never names which release to fetch — the operator takes it, its URL and its sha256 from the
+ * release's publication (UNITS_REFRESH_RECIPE), so the engine fills in nothing root decides by,
+ * and the panel (a DATA-version consumer) never reads the identity
+ * (release_identity_separation_tripwire).
  */
 export interface InstallSource {
 	/** The installed release tree the engine runs from: the draft's `work.checkout`. */
@@ -1088,20 +1092,12 @@ export interface InstallSource {
 	privateDir: string;
 	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
 	entity?: string | null;
-	/**
-	 * This work system's release identity (update/build_stamp.ts RELEASE_IDENTITY): which
-	 * release archive the operator downloads. NAMED in the block, never a URL or a sha256 it
-	 * fills in (RCX-078: the sha that decides is the PUBLISHED one).
-	 */
-	release: string;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */
 export interface OneMachineInstall {
 	/** Where the block writes the draft: root-only, as the agent's install.sh requires of `--draft`. */
 	draft_file: string;
-	/** The release whose archive the block installs from (InstallSource.release). */
-	release: string;
 	/** The block to paste into a root shell on THIS server. */
 	command: string;
 }
@@ -1170,7 +1166,7 @@ export function oneMachineInstall(
 		...json.replace(/\n$/, '').split('\n'),
 		DRAFT_HEREDOC_END,
 		...workMissingLines(source),
-		`# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs (${shellComment(source.release)}),`,
+		'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs,',
 		"#    verified against its PUBLISHED sha256 before any of it runs — never from this server's Dédalo tree,",
 		'#    which another account can write. The guided install shows the source digest and asks first.',
 		`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`,
@@ -1179,7 +1175,6 @@ export function oneMachineInstall(
 	];
 	return {
 		draft_file: draftFile,
-		release: source.release,
 		command: `${lines.join('\n')}\n`,
 	};
 }

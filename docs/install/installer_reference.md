@@ -1490,7 +1490,7 @@ It installs the publication host's agent on this server from the verified
 release, never from the work system's own tree, which the account that runs
 Dédalo can write. `URL` is the release archive of the version this Dédalo runs,
 and `SHA` the sha256 that release was published with, compared with the release
-listing on GitHub. The panel names the version and never fills in either value.
+listing on GitHub. The panel names no version and never fills in either value.
 
 `install.sh` hashes the archive and refuses it, before anything is extracted, when
 the sha256 differs or when `--release` or `--release-sha256` is empty (an unset

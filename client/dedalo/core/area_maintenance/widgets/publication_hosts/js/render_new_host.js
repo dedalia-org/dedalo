@@ -26,7 +26,7 @@ import { release_kind_text, release_text } from './render_api_lockstep.js';
  *   drafts       : Array<{name, created_at, draft, state:'awaiting'|'paired',
  *                  paired_as, kit:{name, instance, release, sha256, size,
  *                  built_at, file_name}|null,
- *                  install:{draft_file, release, command}|null}> | null
+ *                  install:{draft_file, command}|null}> | null
  *
  * ONE MACHINE FIRST (spec §1.1): the form asks where the public website runs —
  * on THIS server (another vhost: the default, a socket listener, init pairs it

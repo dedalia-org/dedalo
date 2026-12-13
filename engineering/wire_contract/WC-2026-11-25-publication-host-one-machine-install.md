@@ -120,3 +120,11 @@ tree.
   the floor passed and the dependencies installed, BEFORE the agent installer (a failed run
   still raises it). The panel's block is
   unchanged (it never adds the flag). Gate: `publication_host_verb_native` "root's release record".
+- 2026-12-13 (release identity separation): `release` REMOVED again — the draft row's `install`
+  is now exactly `{draft_file: string, command: string} | null`, and step 2's first comment no
+  longer names a release ("…of the version this work system runs,"). The publication-hosts widget
+  is a DATA-version consumer and reached `RELEASE_IDENTITY` through `loadDefaultSetupDeps`
+  (`installSource`); the block's release, `URL` and `SHA` are the operator's, from the release's
+  publication (`UNITS_REFRESH_RECIPE`) — the engine fills in nothing of them. The client never
+  read `install.release`. Gates: `release_identity_separation_tripwire` (data consumers),
+  `publication_host_setup_native` / `publication_host_widget_native` (exact wire keys).

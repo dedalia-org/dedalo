@@ -2043,7 +2043,7 @@ its instance (on TLS, at its address), `awaiting` otherwise. `remove_draft` drop
 its cached kit; a paired host stays paired.
 
 **One machine first (2026-11-25; root stage RCX-078, 2026-12-12).** Root's draft row of an
-AWAITING one-machine (`unix`) draft carries `install: {draft_file, release, command}`
+AWAITING one-machine (`unix`) draft carries `install: {draft_file, command}`
 (`drafts.ts` `oneMachineInstall`; null for a paired draft, a two-machine draft, or when the
 install source could not be read): ONE block to paste into a root shell on this server, two
 steps — (1) the draft written to `/root/<instance>.draft.json` as a root-only 0600 file through

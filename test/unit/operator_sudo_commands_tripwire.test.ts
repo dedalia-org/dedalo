@@ -2740,7 +2740,6 @@ function judgePublicationHostBlock(): string[] {
 		bun: '/home/ded_x/.bun/bin/bun',
 		user: 'ded_x',
 		privateDir: '/home/ded_x/private',
-		release: '7.0.0-rc.1',
 	};
 	const draft = {
 		instance: 'museum_org',

@@ -66,8 +66,9 @@ sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-hos
 nothing from the work system's own checkout: the account that runs Dédalo can write it, and
 [whoever can write the source can become root](publication_host_init.md). The publication
 host's code comes from the **release archive** of the version this Dédalo runs, checked
-against the sha256 that release was **published** with. The block names that version in a
-comment. In the same root shell, set the two values before you paste the block:
+against the sha256 that release was **published** with. The block does not name that version:
+the release, its archive and its sha256 are yours to take from the release listing, never
+filled in by the engine. In the same root shell, set the two values before you paste the block:
 
 ```bash
 # publication host (= the work host), as root
@@ -92,8 +93,8 @@ What happens then, in order:
    only from a release install.sh verified and staged as root: … is not a verified stage*).
    It also refuses a release OLDER than the one the agent was last installed from on this
    server, which root records in `/var/lib/dedalo-install/publication-host/.release` (*the
-   staged release … is OLDER than the one root last staged …*): the version the panel names
-   comes from this Dédalo's own files, which its account can change. To go back on purpose,
+   staged release … is OLDER than the one root last staged …*), so a wrong or stale archive
+   cannot take the agent back. To go back on purpose,
    add `--allow-downgrade` to the last line.
 3. It installs the agent's production dependencies into that copy, with the arguments the kit
    build uses: the release's lock file decides every package, and no package script runs. This

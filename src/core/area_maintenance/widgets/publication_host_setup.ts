@@ -272,8 +272,10 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			const { publicationTargetDatabases } = await import('../../../diffusion/api/info.ts');
 			return publicationTargetDatabases();
 		},
+		// No release identity here: this module is reached from the publication-hosts widget, a
+		// DATA-version consumer (release_identity_separation_tripwire). The block never names the
+		// release — the operator takes it, its URL and its sha from UNITS_REFRESH_RECIPE.
 		installSource: async () => {
-			const { RELEASE_IDENTITY } = await import('../../update/build_stamp.ts');
 			return {
 				// the draft's `work` block only: root runs nothing from this tree (RCX-078)
 				root: projectRoot,
@@ -283,8 +285,6 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 				privateDir,
 				// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
 				entity: config.entity,
-				// which release archive the block names (never a URL or sha256 it fills in)
-				release: RELEASE_IDENTITY.version,
 			};
 		},
 		oneMachineInstall: drafts.oneMachineInstall,
