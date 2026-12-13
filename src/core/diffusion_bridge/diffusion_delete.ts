@@ -771,6 +771,11 @@ export async function supersedeOwedUnpublishesOnPublish(
 	 * never one written after it — the runner's replay of a unit that could not
 	 * commit runs later, after another job may have ledgered fresh debt (review
 	 * round 2 #2). Absent → every owed row (the in-unit call: same lock, no gap).
+	 * Given → the RUNNER's rows only: they are written under the target lock, so an
+	 * id bound read under it is a commit bound for them; a delete door's dead-
+	 * generation row commits OUTSIDE that lock (its id may predate the bound and
+	 * commit after it), so a bounded call never settles one (review round 2 F5 —
+	 * left owed: over-withdrawal at worst, healed by the next publish).
 	 */
 	upToRowId?: number,
 ): Promise<number> {
@@ -792,7 +797,10 @@ export async function supersedeOwedUnpublishesOnPublish(
 		     AND relation->'dd1766'->0->>'section_id' = ${bind(String(canonicalizeStoredSectionId(parts.element_id as string)))})`,
 		)
 		.join(' OR ');
-	const deadGenerations = await deadGenerationClause(sectionTipo, sectionIds, bind, epochOf);
+	const deadGenerations =
+		upToRowId === undefined
+			? await deadGenerationClause(sectionTipo, sectionIds, bind, epochOf)
+			: '';
 	const upTo =
 		upToRowId === undefined ? '' : `\n\t\t   AND section_id <= ${bind(String(upToRowId))}`;
 	const rows = (await sql.unsafe(

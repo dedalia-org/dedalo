@@ -39,7 +39,7 @@
 
 import { config } from '../../config/config.ts';
 import { withholdRefusedTagAddresses } from '../../core/components/component_text_area/tag_html.ts';
-import { getFlatValueFamily } from '../../core/components/registry.ts';
+import { getComponentModel, getFlatValueFamily } from '../../core/components/registry.ts';
 import { mediaTypeOf } from '../../core/concepts/media.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
 import { DedaloError } from '../../core/errors/index.ts';
@@ -339,19 +339,38 @@ export async function publicPublicationValue(
 	ddoOptions?: Record<string, unknown>,
 ): Promise<MetaValueIR[]> {
 	const atoms = defaultPublicationValue(record, componentTipo, model, provenance, ddoOptions);
-	if (model !== 'component_text_area') return atoms;
+	// The CANONICAL model: an alias stored in the ontology (component_html_text,
+	// component_input_text_large) is a text_area too (review round 2 F2).
+	const canonical = getComponentModel(model)?.alias ?? model;
+	if (canonical !== 'component_text_area') return atoms;
 	const gated: MetaValueIR[] = [];
 	for (const atom of atoms) {
+		// EVERY string of the value — a legacy / imported item that is not a string
+		// (an object, an array) publishes its strings too (review round 2 F3).
 		gated.push(
-			atom.kind === 'scalar' && typeof atom.value === 'string'
-				? ({
-						...atom,
-						value: await withholdRefusedTagAddresses(atom.value, allowed),
-					} as MetaValueIR)
+			'value' in atom
+				? ({ ...atom, value: await withholdInStrings(atom.value, allowed) } as MetaValueIR)
 				: atom,
 		);
 	}
 	return gated;
+}
+
+/** `value` with every string in it (nested included) through withholdRefusedTagAddresses. */
+async function withholdInStrings(value: unknown, allowed: PublicTargetAllowed): Promise<unknown> {
+	if (typeof value === 'string') return withholdRefusedTagAddresses(value, allowed);
+	if (Array.isArray(value)) {
+		const out: unknown[] = [];
+		for (const entry of value) out.push(await withholdInStrings(entry, allowed));
+		return out;
+	}
+	if (value !== null && typeof value === 'object') {
+		const out: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(value))
+			out[key] = await withholdInStrings(entry, allowed);
+		return out;
+	}
+	return value;
 }
 
 /**

@@ -182,3 +182,15 @@ Mutation-verified per fsync. Wire shape unchanged; no fixture interaction.
     says which records the target holds"; `diffusion_resume_ledger_native` crash 1 (an obstacle
     DIRECTORY at the record's name is not held). Mutants: replay unbounded 1, failed write
     ledgers nothing 1, ledgers everything 2, sql holds = all 1, markdown holds = existsSync 1.
+- **Review round 2, second review fold (same day):**
+  - F1 — what a FAILED write left on the target (`holds`) is ledgered 'published' but NEVER settles
+    debt (`PublicationLedger.supersede: false`): the target may hold an EARLIER run's row/file
+    there (or a dead generation's), and settling would keep it public with nothing owed. Cost: a
+    lost-COMMIT republish keeps its debt, so the retry may withdraw the fresh copy — an
+    over-withdrawal the next publication heals.
+  - F5 — a BOUNDED supersede (the replay) settles the runner's rows only: a delete door's
+    dead-generation row commits outside the target lock, so no row-id bound read under the lock
+    orders it; it stays owed (over-withdrawal at worst).
+  - Gates: `diffusion_runner_native` "#3" ×3 (lost COMMIT, before COMMIT, before COMMIT over a
+    STALE row: 'published' as held, debt never settled) and "F5" (bounded 0, unbounded control
+    1). Mutants: held supersedes 2, bounded keeps dead generations 1.

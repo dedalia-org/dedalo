@@ -139,3 +139,16 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
   callers in src/ = the door only; outcome: every component fn of the dispatch run on a refused
   text_area holding every address mark publishes none). Mutants: door no-op 1, rdf sink bypass
   1, reference close verbatim 1, person/note verbatim 3.
+- **Review round 2 fold (same day):** the door gates EVERY string of a text_area value (a
+  legacy / imported item that is an object or array — F3) and keys on the CANONICAL model (an
+  alias — component_html_text, component_input_text_large — F2; today an alias descriptor stores
+  no column, so it publishes nothing: defence). parse_tag_to_html's decoded output passes the
+  raw-text door too, so a mark stored ENCODED (`&#91;…&#93;`) that the decode makes live is
+  blanked as on the default path (F4). Census: ANY reference to defaultPublicationValue outside
+  the door is red (aliased imports, value aliases, re-exports — F7); the fns that throw in the
+  census env are pinned (FN_CENSUS_THROWERS, empty). Gates: `diffusion_reached_target_frontier`
+  (alias + object legs in "every public text sink …", "review round 2 F4 …"). Mutants: non-string
+  ungated 1, no post-decode pass 1. OPEN: the mark scanner's `.` refuses `\r` / U+2028 / U+2029
+  in a payload while PHP PCRE consumers refuse only `\n` — such a mark is no mark to either
+  path here (published as text) but a PHP front-end would parse it; changing the grammar
+  touches every consumer of tr_mark_scan — owner question.

@@ -331,6 +331,14 @@ export interface PublicationLedger {
 	 * between this unit's rollback and its replay (review round 2 #2).
 	 */
 	debtUpTo: number;
+	/**
+	 * Settle the owed debt of these records (supersede). FALSE for what a FAILED write
+	 * left on the target (heldPublication): the target may hold an EARLIER run's row or
+	 * file there, never this publication — settling the debt would keep stale (or a
+	 * dead generation's) content public with nothing owed (review round 2 F1). Its
+	 * 'published' rows still say what the public tier holds.
+	 */
+	supersede: boolean;
 }
 
 /** One entry of a unit's target ledger (what its target phase committed apart from it). */
@@ -343,13 +351,14 @@ export type TargetLedger = RemovalLedger | PublicationLedger;
  * a unit that cannot commit replays it).
  */
 async function writePublicationLedger(ledger: PublicationLedger, bounded = false): Promise<void> {
-	await supersedeOwedUnpublishesOnPublish(
-		ledger.sectionTipo,
-		ledger.published,
-		ledger.elementTipo,
-		undefined,
-		bounded ? ledger.debtUpTo : undefined,
-	);
+	if (ledger.supersede)
+		await supersedeOwedUnpublishesOnPublish(
+			ledger.sectionTipo,
+			ledger.published,
+			ledger.elementTipo,
+			undefined,
+			bounded ? ledger.debtUpTo : undefined,
+		);
 	if (!ledger.logged) return;
 	for (const sectionId of ledger.published) {
 		await logDiffusionActivity({
@@ -384,7 +393,7 @@ async function heldPublication(
 			(await session.holds(section, publication.published)).map((sectionId) => String(sectionId)),
 		);
 		const published = publication.published.filter((sectionId) => held.has(String(sectionId)));
-		return published.length > 0 ? { ...publication, published } : null;
+		return published.length > 0 ? { ...publication, published, supersede: false } : null;
 	} catch (error) {
 		console.error(`${unknown}: the target could not be asked:`, error);
 		return null;
@@ -753,6 +762,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						.map((record) => Number(record.sectionId)),
 					logged: isPrimary,
 					debtUpTo: 0,
+					supersede: true,
 				};
 				if (publication.published.length > 0)
 					publication.debtUpTo = await latestDiffusionActivityRowId();

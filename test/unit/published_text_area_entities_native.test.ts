@@ -611,7 +611,7 @@ describe('every decodeHtmlEntities PRODUCER marks its atoms (RCY-248)', () => {
 	const PRODUCERS: Record<string, string> = {
 		"src/diffusion/resolve/default_value.ts :: const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);":
 			'MARKED — text_area branch, textMeta = markupSafeMeta(meta) (leg: the HTML atom keeps… and is marked markupSafe)',
-		'src/diffusion/resolve/ddo_fns.ts :: return decodeHtmlEntities(':
+		'src/diffusion/resolve/ddo_fns.ts :: const html = decodeHtmlEntities(':
 			'DELEGATES — parseTagValueToHtml itself; its callers below are the producers',
 		'src/diffusion/resolve/resolver.ts :: value: await parseTagValueToHtml(raw, env.svgTagPathMemo, {}, env.targetAllowed),':
 			'MARKED — parse_tag_to_html, htmlMeta = markupSafeMeta(meta) (leg: parse_tag_to_html: … is marked)',

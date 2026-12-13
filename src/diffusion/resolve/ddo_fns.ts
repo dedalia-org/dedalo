@@ -36,6 +36,7 @@ import {
 	type SvgTagPathMemo,
 	type SvgTagReachable,
 	type TagRenderOptions,
+	withholdRefusedTagAddresses,
 } from '../../core/components/component_text_area/tag_html.ts';
 import { decodeHtmlEntities } from './default_value.ts';
 import {
@@ -80,9 +81,13 @@ export async function parseTagValueToHtml(
 	// (T0-10). `memo` is the run's (RunContext.svgTagPathMemo) — a bare call gets
 	// a throwaway one. `reachable` = the run's DIFF-C frontier (RCY-242 class): a
 	// glyph record the run's principal may not read is never read, src="".
-	return decodeHtmlEntities(
+	const html = decodeHtmlEntities(
 		await renderTagsWithResolvedSvg(raw, 'published', memo, options, reachable),
 	);
+	// The decode can make an ENCODED mark (`&#91;person-…&#93;`) a live one the
+	// render never met: on the gated tier it passes the raw-text door too, the
+	// decision publicPublicationValue takes on decoded text (review round 2 F4).
+	return reachable === undefined ? html : withholdRefusedTagAddresses(html, reachable);
 }
 
 // ---------------------------------------------------------------------------

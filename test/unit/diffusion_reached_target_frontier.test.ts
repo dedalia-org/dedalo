@@ -70,6 +70,9 @@ const UNGATED_PIN = ['component_info', 'map_parent_to_norder'];
 const valueOf = (atom: unknown): string =>
 	String((atom as { value?: unknown } | undefined)?.value ?? '');
 
+/** The component fns that throw on a bare text_area in the census env (they publish nothing). */
+const FN_CENSUS_THROWERS: string[] = [];
+
 const TXT = 'zzrtf23';
 const REF = 'zzrtf24';
 const SVG_TAG =
@@ -252,10 +255,63 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(true)),
 		).toEqual(plain);
 		expect(valueOf(plain[0])).toContain('zzrtf26');
+		// Review round 2 F2: a text_area ALIAS model is a text_area — gated the same
+		// (today an alias descriptor stores no column, so it publishes nothing at all).
+		for (const alias of ['component_html_text', 'component_input_text_large']) {
+			const gated = JSON.stringify(
+				await publicPublicationValue(record, TXT, alias, provenance, verdict(false)),
+			);
+			for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
+				expect(gated, `${alias}: ${address} leaked`).not.toContain(address);
+		}
+		// Review round 2 F3: an item whose value is NOT a string publishes none of its strings' addresses.
+		const legacyObject = ownRecord({
+			string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: { text: marks[3], more: [marks[4]] } }] },
+		});
+		const objectValue = JSON.stringify(
+			await publicPublicationValue(
+				legacyObject,
+				TXT,
+				'component_text_area',
+				provenance,
+				verdict(false),
+			),
+		);
+		expect(objectValue).not.toContain('zzrtf26');
+		expect(objectValue).not.toContain('zzrtf28');
+		expect(objectValue).toContain('[note-a-2-n-data::data]');
 		const input = ownRecord({ string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: marks[3] }] } });
 		expect(
 			await publicPublicationValue(input, TXT, 'component_input_text', provenance, verdict(false)),
 		).toEqual(defaultPublicationValue(input, TXT, 'component_input_text', provenance));
+	});
+
+	test('review round 2 F4: a mark the entity decode makes LIVE (stored encoded) is gated in parse_tag_to_html too', async () => {
+		const encoded =
+			"&#91;person-a-1-Ana-data:{'section_tipo':'zzrtf26','section_id':'4'}:data&#93;";
+		const record = ownRecord({
+			string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: `<p>${encoded}</p>` }] },
+		});
+		const run = async (allowed: boolean) =>
+			valueOf(
+				(
+					await resolveComponentFnAtoms(
+						{
+							langs: ['lg-eng'],
+							pairedGeolocationTipo: async () => null,
+							targetSectionTableOf: () => null,
+							svgTagPathMemo: createSvgTagPathMemo(),
+							targetAllowed: async () => allowed,
+						},
+						record,
+						fnStep('parse_tag_to_html', TXT, 'component_text_area'),
+					)
+				)[0],
+			);
+		const refused = await run(false);
+		expect(refused).not.toContain('zzrtf26');
+		expect(refused).toContain('[person-a-1-Ana-data::data]');
+		expect(await run(true)).toContain('zzrtf26'); // control
 	});
 
 	test('every public text sink — census: defaultPublicationValue is called in src/ only by the door, and every component fn run on a refused text_area publishes no address', async () => {
@@ -276,11 +332,13 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 				.split('\n')
 				.filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
 				.join('\n');
-			const calls = [...code.matchAll(/\bdefaultPublicationValue\s*\(/g)].length;
-			if (calls > 0) callers.push(`${file.slice(root.length)}:${calls}`);
+			// ANY reference (a call, an import — aliased or not —, a value alias, a
+			// callback, a re-export): only the door may name it (review round 2 F7).
+			const references = [...code.matchAll(/\bdefaultPublicationValue\b/g)].length;
+			if (references > 0) callers.push(`${file.slice(root.length)}:${references}`);
 		}
-		// default_value.ts: the declaration + the door's one call.
-		expect(callers).toEqual(['diffusion/resolve/default_value.ts:2']);
+		// default_value.ts: the declaration, its own refusal message, the door's one call.
+		expect(callers).toEqual(['diffusion/resolve/default_value.ts:3']);
 
 		// (2) OUTCOME: every fn of the dispatch over a text_area holding every address mark.
 		const fnBody = RESOLVER_SOURCE.slice(
@@ -306,6 +364,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			(async () => '/svg/web/zzrtfglyph.svg') as never,
 		);
 		const emitted: string[] = [];
+		const threw: string[] = [];
 		try {
 			for (const fn of componentFns) {
 				const env: ComponentFnEnv = {
@@ -323,7 +382,8 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 						fnStep(fn, TXT, 'component_text_area'),
 					);
 				} catch {
-					continue; // a fn that refuses this input publishes nothing
+					threw.push(fn); // a fn that refuses this input publishes nothing — PINNED below
+					continue;
 				}
 				const json = JSON.stringify(published);
 				for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
@@ -335,6 +395,9 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			model.mockRestore();
 			resolveSvg.mockRestore();
 		}
+		// The fns that refuse this input, PINNED (review round 2 F7): a new fn that throws
+		// in this env would otherwise skip the census silently.
+		expect(threw).toEqual(FN_CENSUS_THROWERS);
 		// Non-degenerate: the tag producers did render the text.
 		expect(emitted).toEqual(
 			expect.arrayContaining(['parse_tag_to_html', 'get_diffusion_v5_references_html']),

@@ -838,6 +838,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			userId: OWNER,
 			published: [...PUBLISHABLE_IDS],
 			logged: true,
+			supersede: true,
 			debtUpTo: 0,
 		};
 		try {
@@ -881,6 +882,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 						published: [ZZDIF_PUBLISHABLE_ID],
 						logged: true,
 						debtUpTo,
+						supersede: true,
 					},
 				],
 				fence,
@@ -896,21 +898,59 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		}
 	}, 60_000);
 
+	test("the TARGET LEDGER, review round 2 F5: a BOUNDED supersede settles the runner's debt only — a delete door's dead-generation row commits outside the target lock, so no row-id bound covers it", async () => {
+		await sweepZzdifLedger();
+		try {
+			const dead = await logDiffusionActivity({
+				sectionTipo: ZZDIF_SECTION,
+				sectionId: ZZDIF_PUBLISHABLE_ID,
+				elementTipo: ZZDIF_ELEMENT,
+				action: DIFFUSION_ACTION.unpublishPending,
+				userId: OWNER,
+				epoch: 3,
+			});
+			const bound = await latestDiffusionActivityRowId();
+			const settle = (upTo?: number) =>
+				bridge.supersedeOwedUnpublishesOnPublish(
+					ZZDIF_SECTION,
+					[ZZDIF_PUBLISHABLE_ID],
+					ZZDIF_ELEMENT,
+					async () => 7,
+					upTo,
+				);
+			expect(await settle(bound)).toBe(0);
+			expect((await owedRow(dead)).stamp.superseded).toBeUndefined();
+			// Control: the in-unit (unbounded) supersede does settle it.
+			expect(await settle()).toBe(1);
+			expect((await owedRow(dead)).stamp.superseded).toBe(REPUBLISHED_REASON);
+		} finally {
+			await sweepZzdifLedger();
+		}
+	}, 60_000);
+
 	/**
 	 * Review round 2 #3: a write that THROWS may stand in part — here the MariaDB
 	 * COMMIT went through and its answer was lost. The ledger follows what the
 	 * target HOLDS (WriterSession.holds), asked after the throw: committed → the
-	 * 'published' rows + supersede are replayed; not committed → nothing.
+	 * 'published' rows are replayed; not committed → nothing. A held row NEVER settles
+	 * debt (review round 2 F1): the target may hold an EARLIER run's row there (the
+	 * 'stale' leg — published before, then the debt, then a write that never
+	 * committed), and settling would keep that stale row public with nothing owed.
 	 */
 	for (const leg of [
-		{ name: 'the COMMIT went through, its answer lost', commits: true },
-		{ name: 'the write failed before its COMMIT', commits: false },
+		{ name: 'the COMMIT went through, its answer lost', commits: true, stale: false },
+		{ name: 'the write failed before its COMMIT', commits: false, stale: false },
+		{ name: 'the write failed before its COMMIT over a STALE row', commits: false, stale: true },
 	]) {
 		test(`the TARGET LEDGER, review round 2 #3: a write that throws (${leg.name}) ledgers exactly what the target holds`, async () => {
 			const pool = getTargetPool(SQL_DATABASE);
 			sqlTablesCreated.add(SQL_PRIMARY_TABLE);
 			await pool.unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
 			await sweepZzdifLedger();
+			if (leg.stale) {
+				expect((await runSql()).state).toBe('completed'); // an EARLIER run's rows
+				await sweepZzdifLedger();
+			}
 			const owedId = await logDiffusionActivity({
 				sectionTipo: ZZDIF_SECTION,
 				sectionId: ZZDIF_PUBLISHABLE_ID,
@@ -943,17 +983,14 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 					lossy.mockRestore();
 				}
 				expect(run.state).toBe('failed');
-				if (leg.commits) {
-					expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
-					expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
-					expect((await owedRow(owedId)).stamp.superseded).toBe(REPUBLISHED_REASON);
-				} else {
-					expect(await publishedActivityIds()).toEqual([]);
-					expect(
-						(await owedRow(owedId)).stamp.superseded,
-						'a debt was settled by a publication the target does not hold',
-					).toBeUndefined();
-				}
+				// What the target holds is ledgered 'published' — and no debt is settled.
+				const held = leg.commits || leg.stale;
+				if (held) expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+				expect(await publishedActivityIds()).toEqual(held ? PUBLISHABLE_IDS : []);
+				expect(
+					(await owedRow(owedId)).stamp.superseded,
+					'a debt was settled by a failed write (the target may hold an earlier run there)',
+				).toBeUndefined();
 			} finally {
 				await sweepZzdifLedger();
 				await runSql().catch(() => undefined);
