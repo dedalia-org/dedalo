@@ -441,10 +441,10 @@ export interface PrimaryMoveOptions {
  * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
  * pushes their NEW ids onto `movedIds`.
  *
- * RCY-236 (OPEN): the pages bound the walk's own reads and writes, not the
- * obligations each moved row leaves until the file's COMMIT — the one statement
- * of that gap is lang.ts's header. `movedIds` is O(rows moved) too (the
- * provenance stamp's input and the cycle check's).
+ * RCY-236: the pages bound the walk's own reads and writes; what each moved
+ * row owes until the file's COMMIT is bounded by the write path — the one
+ * statement is lang.ts's header. `movedIds` is O(rows moved) (one number per
+ * row: the provenance stamp's input and the cycle check's).
  *
  * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
  * old address is gone and one at the new address is born. So each row is a

@@ -809,6 +809,10 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   nothing: the boot replays what a DEAD process left (high-water id read pre-listen,
   replay post-listen, logged `[boot] observer obligations a dead process left`),
   and graceful shutdown waits for the drains in flight inside the same grace.
+  A transaction holds at most 1,000 of its obligations in memory
+  (`LEDGER_MEMORY_ENTRIES`); past that they are the dd1604 rows alone, drained
+  from the table after COMMIT (RCY-236 — `WC-2026-12-13-obligation-ledger-spill`),
+  so a large update transform briefly holds that many Pending task rows.
   Several engines on one database (a rolling restart, a dedicated scheduler
   instance — §8) never re-drain each other's live work (RCY-144): every process
   holds a **liveness lease** for its lifetime (a session advisory lock on its boot

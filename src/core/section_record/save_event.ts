@@ -37,11 +37,15 @@
  * and each listener drops whatever entries derive from that section. Listeners
  * must be synchronous and cheap (cache eviction only). Inside a transaction the fan-out is deferred to
  * COMMIT/ROLLBACK (the S1-14 posture — clearing mid-tx invites repopulation
- * with about-to-be-stale or uncommitted state).
+ * with about-to-be-stale or uncommitted state), and queued ONCE per section per
+ * transaction (RCY-236): every invalidation is idempotent and runs after the
+ * transaction settles, so a bulk transaction holds one closure per section,
+ * not one per row.
  */
 
 import {
 	deferPostTransaction,
+	getTransactionMemo,
 	isInTransaction,
 	withSavepointIfInTransaction,
 } from '../db/postgres.ts';
@@ -208,6 +212,28 @@ function notifySectionDataListeners(sectionTipo: string): void {
 	}
 }
 
+/** Transaction-memo key of the sections whose save event this transaction already queued. */
+const FIRED_SECTIONS = Symbol('save_event.fired_sections');
+
+/**
+ * Has this transaction already queued `sectionTipo`'s save event? (Marks it
+ * when not.) Outside a transaction: never — the event runs inline every time.
+ * The deferred lane replays on COMMIT and on ROLLBACK alike and a savepoint
+ * rollback never truncates it, so one queued event per section is exact.
+ */
+function alreadyFiredInTransaction(sectionTipo: string): boolean {
+	const memo = getTransactionMemo();
+	if (memo === undefined) return false;
+	let fired = memo.get(FIRED_SECTIONS) as Set<string> | undefined;
+	if (fired === undefined) {
+		fired = new Set();
+		memo.set(FIRED_SECTIONS, fired);
+	}
+	if (fired.has(sectionTipo)) return true;
+	fired.add(sectionTipo);
+	return false;
+}
+
 /**
  * Invalidate the caches that depend on this section's content. Call after
  * every persistent write and after every record delete (the write chokepoint
@@ -216,6 +242,16 @@ function notifySectionDataListeners(sectionTipo: string): void {
  * ledgered above) and the Activity log.
  */
 export async function fireSaveEvent(sectionTipo: string): Promise<void> {
+	// ONCE per section per transaction (RCY-236): the invalidations are
+	// idempotent and all run after the transaction settles, so the first write's
+	// queue covers every later write of the section — a bulk transaction holds
+	// one closure per SECTION, not one per row.
+	if (alreadyFiredInTransaction(sectionTipo)) return;
+	await queueSaveEvent(sectionTipo);
+}
+
+/** {@link fireSaveEvent}'s invalidations, deferred past the ambient transaction (or inline). */
+async function queueSaveEvent(sectionTipo: string): Promise<void> {
 	// Data-derived caches (S1-11): per-section-tipo fan-out, deferred when
 	// inside a transaction (see module header).
 	if (!deferPostTransaction(() => notifySectionDataListeners(sectionTipo))) {

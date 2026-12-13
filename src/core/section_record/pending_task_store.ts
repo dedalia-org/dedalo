@@ -820,6 +820,58 @@ async function liveForeignOwners(owners: readonly (string | null)[]): Promise<Se
 	return live;
 }
 
+/** One page of a transaction's group listing ({@link listGroupTaskPage}). */
+export interface GroupTaskPage {
+	/** The task's kind. */
+	kind: string;
+	/** The payload `group` every listed row carries. */
+	group: string;
+	/** Rows with an id ABOVE this (the keyset cursor)… */
+	afterId: number;
+	/** …and at most this (the group's last id — the range the transaction wrote). */
+	lastId: number;
+	limit: number;
+	/** The top-level payload fields each row lists (as {@link listReplayableTasks}). */
+	fields: readonly string[];
+}
+
+/**
+ * ONE PAGE of a transaction's own rows of `kind` and `group`, in id order, by
+ * KEYSET over the id range the transaction wrote (RCY-236: the obligation
+ * ledger drains a spilled transaction's rows after its COMMIT). A range scan on
+ * the record key, never a whole-table filter: the rows of other transactions
+ * in the range are skipped by the group test. Pending / running rows only (a
+ * row a peer already settled is gone).
+ */
+export async function listGroupTaskPage(page: GroupTaskPage): Promise<ListedPendingTask[]> {
+	const t = PENDING_TASK_TIPOS;
+	const rows = (await sql.unsafe(
+		`SELECT section_id,
+		        (SELECT jsonb_object_agg(field.key, field.value)
+		           FROM jsonb_each(CASE WHEN jsonb_typeof(misc->'${t.payload}'->0->'value') = 'object'
+		                                THEN misc->'${t.payload}'->0->'value' ELSE '{}'::jsonb END) AS field
+		          WHERE field.key = ANY($6::text[])) AS fields
+		   FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = '${PENDING_TASK_SECTION_TIPO}' AND section_id > $2 AND section_id <= $3
+		    AND "string"->'${t.kind}'->0->>'value' = $1
+		    AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')
+		    AND misc->'${t.payload}'->0->'value'->>'group' = $4
+		  ORDER BY section_id LIMIT $5`,
+		[
+			page.kind,
+			page.afterId,
+			page.lastId,
+			page.group,
+			page.limit,
+			`{${page.fields.map((field) => `"${field.replace(/[^A-Za-z0-9_]/g, '')}"`).join(',')}}`,
+		],
+	)) as { section_id: number; fields: unknown }[];
+	return rows.map((row) => ({
+		sectionId: Number(row.section_id),
+		fields: isFieldRecord(row.fields) ? row.fields : {},
+	}));
+}
+
 /** A decoded jsonb object (the listing's field map). */
 function isFieldRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);

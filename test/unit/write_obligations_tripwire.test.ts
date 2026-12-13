@@ -757,7 +757,11 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// under the row's writer lock (liveColumnsLocked, all sections), and the
 	// row's COVERED slots are selfRecompute, never edges (wholeRowCoveredSlots) —
 	// still past persist*, so still PENDING (gate archive_restore_observers_native L/C).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '65d4300d0ebb7346' },
+	// RE-PINNED 2026-12-13 (RCY-098): every restored row now passes the
+	// chokepoint's image_id stem rules (judgeRestoredStems → record_write.ts
+	// assertColumnStemRules) — a JUDGE again, the bytes still past persist*, so
+	// still PENDING (gate archive_structural_sections_native S1/S2).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '08dd867132126e15' },
 };
 
 const bodyHash = (body: string): string =>
@@ -1456,7 +1460,9 @@ describe('C. cache invalidation is deferred past COMMIT on every branch (DATA-28
 	});
 
 	test('the tools branch, the listener fan-out and the ontology branch all ride deferPostTransaction', () => {
-		const fire = bodyOf(SAVE_EVENT, 'fireSaveEvent');
+		// fireSaveEvent = the once-per-transaction check + queueSaveEvent (RCY-236).
+		expect(bodyOf(SAVE_EVENT, 'fireSaveEvent')).toContain('await queueSaveEvent(sectionTipo)');
+		const fire = bodyOf(SAVE_EVENT, 'queueSaveEvent');
 		expect(everyCallDeferred(fire, 'invalidateAllToolCaches')).toBe(true);
 		expect(everyCallDeferred(fire, 'notifySectionDataListeners')).toBe(true);
 		// the ontology branch defers INSIDE its target

@@ -1,0 +1,55 @@
+# WC-2026-12-13-obligation-ledger-spill — one transaction's post-COMMIT obligations are bounded in memory
+
+- **Date:** 2026-12-13 (RC deep audit delta, Phase C lane C4 — RCY-236 S2; the design is the
+  Wave A hand-off from lane C8).
+- **Decision:** DEC-12 (gated: `test/unit/obligation_ledger_bounded_native.test.ts` A, B).
+- Code: `src/core/section_record/obligation_ledger.ts` (THE IN-TRANSACTION BUDGET:
+  `LEDGER_MEMORY_ENTRIES`, `spilledPastBudget`, `spillEntry`, `markSpilled`, `drainSpilled`),
+  `src/core/section_record/pending_task_store.ts` `listGroupTaskPage`,
+  `src/core/db/postgres.ts` `registerCommitActionOnce` + `pendingTransactionActions`,
+  `src/core/section_record/save_event.ts` `fireSaveEvent` (once per section per transaction),
+  `src/core/section/record/save_component.ts` `queueSecurityCacheClear` over
+  `src/core/security/permissions.ts` `writeTouchesSecurityCaches`.
+
+## Shape before
+
+Every record write in a transaction left, until COMMIT, one obligation-ledger entry in memory
+(its observed items and before-image, a commit-lane closure, guard marks), one section-data
+notification closure on the deferred lane, and — for every component save — one security-cache
+clear closure on the deferred lane (a no-op outside `dd234` / `dd128`). One transaction that
+writes a whole table (`move_lang`, `move_locator`, `move_to_portal` — paged reads, one
+transaction per file — or a bulk tool's loop under one wrap) held all three per row.
+
+## Shape after
+
+- Past `LEDGER_MEMORY_ENTRIES` (1,000) queued entries a transaction SPILLS: a further entry that
+  owes propagation is written ONLY to its dd1604 row (the same row every entry already had,
+  RCD-24), never queued in memory. The transaction keeps its group and the spilled id range.
+- After COMMIT, two once-per-transaction actions read the spilled rows back by keyset over that
+  range, page by page (`REPLAY_PAGE`): the MARKER, queued before the first in-memory drain,
+  marks every spilled row's slots on the transaction guard (as enqueue marks); the GROUP DRAIN,
+  queued at the first spill, drains and settles each row under that guard, as an in-memory entry
+  is drained (first attempt, fenced by its stored payload; no claim — the rows are this live
+  process's). A savepoint rollback that truncated either registration lets the next spill
+  register it again.
+- A spilled entry drains from its STORED payload (addresses and the `refresh_data` verdict, never
+  a value — the boot replay's input), stamped at drain time. Its receipt is not filled: a
+  receipt is read when its save returns, which inside a caller's transaction precedes every
+  drain anyway.
+- The section-data fan-out is queued once per section per transaction; the security-cache clear
+  only for a write to `dd234` / `dd128`.
+
+## Stated limits
+
+- What stays O(rows): the dd1604 rows (on disk, inside the transaction), and after COMMIT, while
+  the group drains, the shared guard's dedup sets (visited / recomputed / written — one short key
+  per target or slot; the DEDUP design's price, unchanged). The marks of a write owing no
+  propagation (an unobserved key) stay in memory before COMMIT: it has no row to spill to.
+- A receipt-carrying entry past the budget is spilled, so its order relative to an in-memory
+  entry queued after the first spill is not write order. First-order mirrors are
+  order-independent (the ledger's DEDUP statement).
+
+## Gate reconciliation
+
+No wire change: observer outcomes are the ones the in-memory drain produced. No parity fixture is
+touched.

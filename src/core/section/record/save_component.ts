@@ -1244,6 +1244,39 @@ export function applyUpdate(
 }
 
 /**
+ * The security-cache clear a successful save owes (see the caller): queued on
+ * the deferred lane under an ambient transaction, inline without one. ONLY for
+ * a write that CAN touch a security cache (dd234 / dd128 —
+ * permissions.ts writeTouchesSecurityCaches): every other save queued a no-op
+ * closure, one per row of a bulk transaction (RCY-236).
+ */
+async function queueSecurityCacheClear(request: SaveRequest): Promise<void> {
+	const { clearSecurityCachesForWrite, writeTouchesSecurityCaches } = await import(
+		'../../security/permissions.ts'
+	);
+	if (!writeTouchesSecurityCaches(request.sectionTipo)) return;
+	// The DATA tipo (alias hop applied) — grant/profile caches key on the
+	// real component the write landed on.
+	const invalidate = (): void =>
+		clearSecurityCachesForWrite(
+			request.sectionTipo,
+			request.componentTipo,
+			Number(request.sectionId),
+		);
+	// "Post-commit" is only true when this door OWNS the transaction. Under an
+	// ambient caller transaction (the import doors' per-record/per-row wrap)
+	// the line above returns with the transaction still OPEN, and clearing a
+	// shared cache there re-opens the S1-14 window: a concurrent request
+	// repopulates it from the state committed so far — which does NOT include
+	// this write — and the entry is stale from the moment the caller commits.
+	// `deferPostTransaction` is the house lane for exactly this (idempotent
+	// cache clears, replayed after the transaction settles, on rollback too);
+	// it returns false when there is no ambient transaction, which is the
+	// interactive path, and then the clear runs inline exactly as before.
+	if (!deferPostTransaction(invalidate)) invalidate();
+}
+
+/**
  * Save component data changes. AUTHORIZATION is the caller's responsibility —
  * dispatch enforces both the permission level (>= 2 on the component) AND the
  * per-record projects scope (isRecordInScope) with the request principal before
@@ -1437,26 +1470,7 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 		// anyway is the fail-OPEN shape this batch exists to remove; the REVOCATION is
 		// scheduled by the write chokepoint itself (section_record/record_write.ts) on
 		// the COMMIT-ONLY lane.
-		const { clearSecurityCachesForWrite } = await import('../../security/permissions.ts');
-		// The DATA tipo (alias hop applied) — grant/profile caches key on the
-		// real component the write landed on.
-		const invalidate = (): void =>
-			clearSecurityCachesForWrite(
-				effectiveRequest.sectionTipo,
-				effectiveRequest.componentTipo,
-				Number(effectiveRequest.sectionId),
-			);
-		// "Post-commit" is only true when this door OWNS the transaction. Under an
-		// ambient caller transaction (the import doors' per-record/per-row wrap)
-		// the line above returns with the transaction still OPEN, and clearing a
-		// shared cache there re-opens the S1-14 window: a concurrent request
-		// repopulates it from the state committed so far — which does NOT include
-		// this write — and the entry is stale from the moment the caller commits.
-		// `deferPostTransaction` is the house lane for exactly this (idempotent
-		// cache clears, replayed after the transaction settles, on rollback too);
-		// it returns false when there is no ambient transaction, which is the
-		// interactive path, and then the clear runs inline exactly as before.
-		if (!deferPostTransaction(invalidate)) invalidate();
+		await queueSecurityCacheClear(effectiveRequest);
 		// Server-side observers (PHP propagate_to_observers) are NOT fired here any
 		// more: the write chokepoint declares every key change to the obligation
 		// ledger (section_record/obligation_ledger.ts), which drains post-commit

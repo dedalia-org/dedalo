@@ -967,6 +967,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Large update transforms no longer grow the server's memory with every record they rewrite.**
+
+    A single transaction that rewrote many records, such as an ontology update's language or locator
+    move, kept the follow-up work for every record in the server's memory until it committed. Past
+    a fixed number of records that work is now kept only in the pending-task table and processed
+    from there after the commit, and cache invalidations are queued once per section instead of
+    once per record.
+
+    Wire contract: `WC-2026-12-13-obligation-ledger-spill`.
+
 - **A publication run that fails part-way no longer forgets the records it already withdrew or published.**
 
     When a publication run withdrew records from the public site and then failed before it could
@@ -1841,7 +1851,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 73 entries"
+??? note "Wire contract — 74 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1906,6 +1916,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-index-record-withholding`
     - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-nested-emission-judged`
+    - `WC-2026-12-13-obligation-ledger-spill`
     - `WC-2026-12-13-pin-reads-no-navigation`
     - `WC-2026-12-13-related-feed-bounded`
     - `WC-2026-12-13-relation-link-identity`

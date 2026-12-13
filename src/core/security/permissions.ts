@@ -356,6 +356,16 @@ export function invalidatePermissionsForWrite(
 }
 
 /**
+ * Can a component write to `sectionTipo` touch a security cache at all? The
+ * sections {@link clearSecurityCachesForWrite} acts on (a superset of its
+ * per-component cases) — a save door skips queueing the clear for any other
+ * (save_component.ts queueSecurityCacheClear, RCY-236).
+ */
+export function writeTouchesSecurityCaches(sectionTipo: string): boolean {
+	return sectionTipo === PROFILES_SECTION || sectionTipo === USERS_SECTION;
+}
+
+/**
  * The CACHE half of {@link invalidatePermissionsForWrite}, with no revocation.
  *
  * The lane decides which of the two a caller wants: cache clears are idempotent and
@@ -952,6 +962,11 @@ export function metadataComponentTipos(): readonly string[] {
  * WC-2026-10-12-ddengine-removed): the user's own value WINS over its profile's
  * (security/ai_spend.ts), so a user-manager writing it on their OWN record would
  * lift their own spend cap. Same self-elevation class, same downgrade.
+ *
+ * THE RULE (RCY-041): every dd128 component the engine reads as an AUTHORIZATION
+ * INPUT is here, or forced for everyone (dd244), or value-gated at its write (dd170,
+ * relations/save.ts refuseProjectOutsideMembership). Census-gated:
+ * user_self_record_permissions.test.ts derives the dd128 constants of src/core/security/.
  */
 const SELF_ELEVATION_GUARDED: ReadonlySet<string> = new Set([
 	PROFILE_SELECT_COMPONENT,
@@ -962,6 +977,10 @@ const SELF_ELEVATION_GUARDED: ReadonlySet<string> = new Set([
 	'dd693',
 	'dd694',
 	'dd695',
+	// the user's own record allow-list (FILTER_RECORDS_COMPONENT, filter_records.ts —
+	// RCY-041): the engine ENFORCES it (WC-2026-08-12-filter-records-enforced), so a
+	// user-manager writing it on their OWN record lifted their own record scope
+	'dd478',
 ]);
 /**
  * dd128 own-record components PHP forces to WRITE regardless of the matrix —

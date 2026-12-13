@@ -106,6 +106,8 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 	assertInstalledDataLang:
 		'the membership REFUSAL over isInstalledDataLang (review MED-3, 2026-11-22): throws request.invalid_options for a data language the installation does not declare, answers the lang otherwise. Reads config, writes nothing — the save door and change_lang call it BEFORE any write.',
 	ontologyTldRefusal: 'builds a refusal message from an ontology node; writes nothing.',
+	assertColumnStemRules:
+		'the chokepoint’s image_id stem JUDGE (§3i, RCY-098): reads the live stem holders and throws stem_in_use / stem_locked, answering the normalized columns IN A NEW BAG — the archive restore asks it before its own row write. It writes nothing.',
 	normalizeItemId: 'a value normalizer over an in-memory item; writes nothing.',
 	cloneItemCounters:
 		'the duplicate’s per-component item counters (RCX-309), computed IN MEMORY from the source meta and the copied items/frames; the duplicate primitive persists what it returns. Writes nothing.',

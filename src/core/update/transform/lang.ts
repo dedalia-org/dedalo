@@ -32,22 +32,22 @@
  * tail relabelled page by page — the walk itself never holds a whole table's
  * address set.
  *
- * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's). THE ONE
- * statement of this gap for every paged transform (move_lang here, move_locator
- * locators.ts, move_to_portal portalize.ts point at it; the open state itself is
- * the ledger row's, not a header's): the pages
- * bound the walk's OWN reads and writes, not the file's footprint. Every moved
- * row's post-write obligation stays in the server process until the file's
- * COMMIT — its ledger entry (with the before/after items), its commit-lane
- * closure and durable dd1604 row (section_record/obligation_ledger.ts
- * queueOnCommit), and a section-data fan-out closure per call
- * (section_record/save_event.ts fireSaveEvent) — so a file holds O(rows moved)
- * of them. The structural fix lives in the ledger: past a per-transaction
- * budget, entries are kept in dd1604 only and ONE commit action drains the
- * transaction's group from the store (the boot replay's path), and the
- * fan-out is coalesced per section_tipo per transaction. Not a per-page
- * commit: a half-applied move is not resumable (its offsets and rebases are
- * not idempotent), so the file stays one unit.
+ * RCY-236 (fixed 2026-12-13, WC-2026-12-13-obligation-ledger-spill). THE ONE
+ * statement for every paged transform (move_lang here, move_locator
+ * locators.ts, move_to_portal portalize.ts point at it): the pages bound the
+ * walk's OWN reads and writes; what each moved row OWES until the file's
+ * COMMIT is bounded by the write path, not by the walk. The obligation ledger
+ * keeps at most LEDGER_MEMORY_ENTRIES entries of one transaction in memory —
+ * past that an entry is its dd1604 row only, and after COMMIT one group drain
+ * reads the rows back page by page (section_record/obligation_ledger.ts, THE
+ * IN-TRANSACTION BUDGET); the section-data fan-out queues once per section per
+ * transaction (section_record/save_event.ts fireSaveEvent). What stays
+ * O(rows), stated: the dd1604 rows themselves (on disk, inside the file's
+ * transaction), and — after COMMIT, while the group drains — the shared
+ * guard's dedup sets (visited / recomputed / written: one short key per target
+ * or slot, the DEDUP design's price). Not a per-page commit: a half-applied
+ * move is not resumable (its offsets and rebases are not idempotent), so the
+ * file stays one unit.
  */
 
 import { config } from '../../../config/config.ts';

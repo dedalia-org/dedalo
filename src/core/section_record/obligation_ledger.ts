@@ -69,13 +69,36 @@
  * flight (awaitObligationDrains); what it cannot wait for stays in the table.
  * An entry with no transaction drains inline, its row autocommitted first.
  *
+ * THE IN-TRANSACTION BUDGET (RCY-236). One transaction may write a whole table
+ * (an update transform's move_lang / move_locator: keyset-PAGED reads, ONE
+ * transaction), and every entry queued in memory holds its item arrays, its
+ * closure and its guard marks until COMMIT — the heap grew with the table. Past
+ * LEDGER_MEMORY_ENTRIES queued entries a transaction SPILLS: a further entry
+ * that owes propagation is written ONLY to its dd1604 row, never queued;
+ * the transaction keeps O(1) of it (the group and its id range). After COMMIT
+ * two group actions (registerCommitActionOnce — re-registered after a
+ * savepoint rollback that truncated them) do what the boot replay does, from
+ * the store, page by page: the MARKER, queued before the transaction's first
+ * in-memory drain, marks every spilled row's slots on the transaction guard
+ * (so no drain clears a slot a spilled write wrote — as enqueue marks), and
+ * the GROUP DRAIN, queued at the first spill (write order kept), claims and
+ * settles each spilled row under that same guard. LIMIT, stated: the marks of
+ * a write that owes NO propagation (an unobserved key) are kept in memory —
+ * one short key per slot, no row to spill them to.
+ *
  * Dynamic imports only toward section/record/ (import_scc_tripwire): this module
  * is loaded by the chokepoint every write goes through.
  */
 
 import { incrementCounter } from '../api/counters.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
-import { getTransactionMemo, isInTransaction, registerCommitAction, sql } from '../db/postgres.ts';
+import {
+	getTransactionMemo,
+	isInTransaction,
+	registerCommitAction,
+	registerCommitActionOnce,
+	sql,
+} from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	currentApplicationLang,
@@ -97,6 +120,19 @@ import {
 	PENDING_TASK_MAX_ATTEMPTS,
 } from './pending_task_store.ts';
 import type { RecordWriteTarget } from './record_write.ts';
+
+/**
+ * Entries a transaction queues IN MEMORY before it spills (see THE
+ * IN-TRANSACTION BUDGET). A save door's transaction holds a handful; a bulk
+ * transaction past this keeps O(1) per further entry. Exported for the gate.
+ */
+export const LEDGER_MEMORY_ENTRIES = 1_000;
+
+/**
+ * Transaction-memo key a GATE sets to lower the budget for its transaction
+ * (no module state: the value dies with the transaction). Exported for the gate.
+ */
+export const LEDGER_MEMORY_BUDGET_KEY = Symbol('obligation_ledger.memory_budget');
 
 /** The dd1604 kind of a durable observer obligation (pending_task_store.ts). */
 export const OBSERVER_OBLIGATION_KIND = 'observer_obligation';
@@ -509,27 +545,34 @@ export async function enqueueObservedChange(
 	assertObservedDeclared(target, observed, 'enqueueObservedChange');
 	if (observed.kind === 'none' || observed.kind === 'cascade-owned') return;
 	const entry = await buildEntry(target, observed, receipt, touched);
-	// The guard is marked for EVERY declared write, propagating or not: a save of
-	// an unobserved slot (the milestone alone) must still shield that slot from
-	// a refresh_data clear drained later in the same transaction.
-	const inTransaction = isInTransaction();
+	if (isInTransaction()) {
+		// Past the budget: the row alone, marked and drained by the group (RCY-236).
+		if (!(await spilledPastBudget(entry))) await queueInTransaction(entry);
+		return;
+	}
 	const guard = markEntry(
 		entry,
-		inTransaction
-			? await transactionGuard()
-			: await rootGuard(`ledger:${target.sectionTipo}/${target.sectionId}`),
+		await rootGuard(`ledger:${target.sectionTipo}/${target.sectionId}`),
 	);
 	if (!owesPropagation(entry)) return;
-	if (inTransaction) {
-		// Registered FIRST (a closed lane refuses before any row is written), the
-		// row second: a failed insert throws into the caller's transaction, whose
-		// rollback discards the registration with it.
-		const durable: DurableTask = { taskId: undefined, attempts: 1 };
-		queueOnCommit(entry, guard, durable);
-		Object.assign(durable, await persistEntry(entry, await transactionGroup()));
-	} else {
-		await settleEntry(entry, guard, { ...(await persistInline(entry)), attempts: 1 });
-	}
+	await settleEntry(entry, guard, { ...(await persistInline(entry)), attempts: 1 });
+}
+
+/**
+ * An in-memory entry of the ambient transaction. The guard is marked for EVERY
+ * declared write, propagating or not: a save of an unobserved slot (the
+ * milestone alone) must still shield that slot from a refresh_data clear
+ * drained later in the same transaction. The drain is registered FIRST (a
+ * closed lane refuses before any row is written), the row second: a failed
+ * insert throws into the caller's transaction, whose rollback discards the
+ * registration with it.
+ */
+async function queueInTransaction(entry: LedgerEntry): Promise<void> {
+	const guard = markEntry(entry, await transactionGuard());
+	if (!owesPropagation(entry)) return;
+	const durable: DurableTask = { taskId: undefined, attempts: 1 };
+	queueOnCommit(entry, guard, durable);
+	Object.assign(durable, await persistEntry(entry, await transactionGroup()));
 }
 
 /** An entry with no observed change and no covered slot to recompute drains nothing. */
@@ -565,21 +608,30 @@ function markSlots(guard: CascadeGuard, marks: EntryMarks): CascadeGuard {
 /** Queue the entry's drain on the ambient transaction's commit-only lane. */
 function queueOnCommit(entry: LedgerEntry, guard: CascadeGuard, durable: DurableTask): void {
 	const target = entry.target;
-	if (!registerCommitAction(async () => void (await settleEntry(entry, guard, durable)))) {
-		// The ambient handle is present but its commit lane already settled: a
-		// LEAKED CONTINUATION (an unawaited write that outlived its
-		// withTransaction). Running the drain here would run it inside a
-		// transaction that no longer exists; dropping it would lose the obligation
-		// silently. Neither — the write is refused loudly.
-		throw new DedaloError('internal.invariant', {
-			message: `obligation ledger: the commit lane of the ambient transaction is closed — a write to ${target.sectionTipo}/${target.sectionId} ran after its withTransaction settled (a leaked continuation); its observer obligation cannot be queued`,
-			coordinates: {
-				table: target.table,
-				section_tipo: target.sectionTipo,
-				section_id: target.sectionId,
-			},
-		});
-	}
+	// The spill MARKER goes first, once per transaction (see the budget header).
+	const spill = spillState();
+	const queued =
+		registerCommitActionOnce(LEDGER_MARKER, () => markSpilled(guard, spill)) &&
+		registerCommitAction(async () => void (await settleEntry(entry, guard, durable)));
+	if (!queued) refuseClosedLane(target);
+}
+
+/**
+ * The ambient handle is present but its commit lane already settled: a LEAKED
+ * CONTINUATION (an unawaited write that outlived its withTransaction). Running
+ * the drain here would run it inside a transaction that no longer exists;
+ * dropping it would lose the obligation silently. Neither — the write is
+ * refused loudly.
+ */
+function refuseClosedLane(target: RecordWriteTarget): never {
+	throw new DedaloError('internal.invariant', {
+		message: `obligation ledger: the commit lane of the ambient transaction is closed — a write to ${target.sectionTipo}/${target.sectionId} ran after its withTransaction settled (a leaked continuation); its observer obligation cannot be queued`,
+		coordinates: {
+			table: target.table,
+			section_tipo: target.sectionTipo,
+			section_id: target.sectionId,
+		},
+	});
 }
 
 /**
@@ -1113,19 +1165,17 @@ function groupListedRows(rows: readonly ListedPendingTask[]): Map<string, Replay
 	return groups;
 }
 
+/** A replay outcome with every count at zero. */
+function emptyReplayOutcome(): ObligationReplayOutcome {
+	return { replayed: 0, failed: 0, unsettled: 0, unreadable: 0, stopped: 0, skipped: 0 };
+}
+
 /** {@link replayPendingObligations}' work. */
 async function replayAll(
 	highWater: number,
 	stopping: () => boolean,
 ): Promise<ObligationReplayOutcome> {
-	const outcome: ObligationReplayOutcome = {
-		replayed: 0,
-		failed: 0,
-		unsettled: 0,
-		unreadable: 0,
-		stopped: 0,
-		skipped: 0,
-	};
+	const outcome = emptyReplayOutcome();
 	const rows = await listReplayableTasks(OBSERVER_OBLIGATION_KIND, highWater, REPLAY_LIST_FIELDS);
 	for (const [key, group] of groupListedRows(rows)) {
 		if (stopping()) {
@@ -1275,4 +1325,142 @@ async function replayItem(
 		attempts: item.attempts + 1,
 		payload: item.payload,
 	});
+}
+
+// ---------------------------------------------------------------------------
+// THE IN-TRANSACTION BUDGET (RCY-236 — see the header)
+// ---------------------------------------------------------------------------
+
+/** Transaction-memo keys of the spill state and the two group actions. */
+const LEDGER_SPILL = Symbol('obligation_ledger.spill');
+const LEDGER_MARKER = Symbol('obligation_ledger.spill_marker');
+const LEDGER_GROUP_DRAIN = Symbol('obligation_ledger.spill_drain');
+
+/** What a transaction keeps of its spill: a count, its group and its id range — O(1). */
+interface SpillState {
+	/** Entries queued in memory so far (the budget's count). */
+	queued: number;
+	group?: string;
+	/** The first and the last spilled row (the group's id range). */
+	firstId?: number;
+	lastId?: number;
+}
+
+/** The ambient transaction's spill state (created on first use). */
+function spillState(): SpillState {
+	const memo = getTransactionMemo();
+	const known = memo?.get(LEDGER_SPILL) as SpillState | undefined;
+	if (known !== undefined) return known;
+	const fresh: SpillState = { queued: 0 };
+	memo?.set(LEDGER_SPILL, fresh);
+	return fresh;
+}
+
+/** The transaction's budget: the gate's override (LEDGER_MEMORY_BUDGET_KEY), else LEDGER_MEMORY_ENTRIES. */
+function memoryBudget(): number {
+	const override = getTransactionMemo()?.get(LEDGER_MEMORY_BUDGET_KEY);
+	return typeof override === 'number' ? override : LEDGER_MEMORY_ENTRIES;
+}
+
+/**
+ * COUNT a propagating entry against the budget, or SPILL it: true = the entry
+ * is recorded in its row only (never queued, never marked in memory). An entry
+ * owing nothing is never spilled (it has no row). A spilled entry's RECEIPT is
+ * not filled: a receipt is read when its save RETURNS (save_component.ts copies
+ * it), which inside a caller's transaction is before any drain — what that
+ * caller reads is empty either way; a save's OWN transaction holds one entry.
+ */
+async function spilledPastBudget(entry: LedgerEntry): Promise<boolean> {
+	if (!owesPropagation(entry)) return false;
+	const spill = spillState();
+	if (spill.queued < memoryBudget()) {
+		spill.queued += 1;
+		return false;
+	}
+	await spillEntry(entry, spill);
+	return true;
+}
+
+/**
+ * Record one spilled entry: the group actions registered FIRST (a closed lane
+ * refuses before any row is written, as queueOnCommit), the row second, its id
+ * widening the group's range.
+ */
+async function spillEntry(entry: LedgerEntry, spill: SpillState): Promise<void> {
+	const guard = await transactionGuard();
+	const queued =
+		registerCommitActionOnce(LEDGER_MARKER, () => markSpilled(guard, spill)) &&
+		registerCommitActionOnce(LEDGER_GROUP_DRAIN, () => drainSpilled(guard, spill));
+	if (!queued) refuseClosedLane(entry.target);
+	spill.group ??= await transactionGroup();
+	const { taskId } = await persistEntry(entry, spill.group);
+	spill.firstId ??= taskId;
+	spill.lastId = taskId;
+}
+
+/** The spilled group's id range, or null for a transaction that never spilled. */
+function spilledRange(
+	spill: SpillState,
+): { group: string; firstId: number; lastId: number } | null {
+	const { group, firstId, lastId } = spill;
+	if (group === undefined || firstId === undefined || lastId === undefined) return null;
+	return { group, firstId, lastId };
+}
+
+/** Every page of the spilled rows still pending, in id order: `visit` each (fields as asked). */
+async function eachSpilledPage(
+	spill: SpillState,
+	fields: readonly string[],
+	visit: (rows: readonly ListedPendingTask[]) => Promise<void>,
+): Promise<void> {
+	const range = spilledRange(spill);
+	if (range === null) return;
+	let afterId = range.firstId - 1;
+	for (;;) {
+		const rows = await store.listGroupTaskPage({
+			kind: OBSERVER_OBLIGATION_KIND,
+			group: range.group,
+			afterId,
+			lastId: range.lastId,
+			limit: REPLAY_PAGE,
+			fields,
+		});
+		const last = rows.at(-1);
+		if (last === undefined) return;
+		afterId = last.sectionId;
+		await visit(rows);
+	}
+}
+
+/**
+ * THE MARKER (after COMMIT, before the first in-memory drain): every spilled
+ * row's slots marked on the transaction guard, as enqueue marks an in-memory
+ * entry. A no-op for a transaction that never spilled.
+ */
+async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
+	await eachSpilledPage(spill, REPLAY_LIST_FIELDS, async (rows) => {
+		for (const row of rows) {
+			const marks = marksOf(row.fields);
+			if (marks !== null) markSlots(guard, marks);
+		}
+	});
+}
+
+/**
+ * THE GROUP DRAIN (after COMMIT, in write order after the in-memory entries
+ * queued before the first spill): each spilled row drained and settled under
+ * the transaction guard exactly as an in-memory entry is (its first attempt,
+ * fenced by its stored payload) — no claim: the rows are this LIVE process's,
+ * which a peer's replay never lists. Tracked as one unit (awaitObligationDrains).
+ */
+function drainSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
+	return tracked(
+		eachSpilledPage(spill, [], async (rows) => {
+			const ids = rows.map((row) => row.sectionId);
+			for (const item of await readReplayPage(ids, emptyReplayOutcome())) {
+				const durable = { taskId: item.taskId, attempts: 1, payload: item.payload };
+				await settleEntry(entryOfPayload(item.payload), guard, durable);
+			}
+		}),
+	);
 }

@@ -1327,6 +1327,44 @@ export function registerCommitAction(action: () => void | Promise<void>): boolea
 	return true;
 }
 
+/**
+ * {@link registerCommitAction}, at most ONCE per transaction for `key` — while
+ * that registration is still QUEUED: a savepoint rollback that truncated it
+ * (rollbackToSavepoint) lets the next call register again, so a group action
+ * never outlives, nor is lost with, the writes that asked for it. O(1): the
+ * transaction memo keeps the action and its queue position (RCY-236 — the
+ * obligation ledger's per-transaction group actions). Returns
+ * registerCommitAction's answer (false: no transaction, or a closed lane).
+ */
+export function registerCommitActionOnce(key: symbol, action: () => void | Promise<void>): boolean {
+	const queue = commitActionStore.getStore();
+	if (queue === undefined || queue.closed) return false;
+	const memo = getTransactionMemo();
+	const held = memo?.get(key) as QueuedOnce | undefined;
+	if (held !== undefined && queue.actions[held.index] === held.action) return true;
+	queue.actions.push(action);
+	memo?.set(key, { action, index: queue.actions.length - 1 } satisfies QueuedOnce);
+	return true;
+}
+
+/**
+ * How many actions the ambient transaction holds queued on each post-transaction
+ * lane — undefined outside one. A read for the gates that bound what a bulk
+ * transaction keeps in memory (RCY-236: obligation_ledger_bounded_native).
+ */
+export function pendingTransactionActions(): { commit: number; deferred: number } | undefined {
+	const commit = commitActionStore.getStore();
+	const deferred = deferredActionStore.getStore();
+	if (commit === undefined || deferred === undefined) return undefined;
+	return { commit: commit.actions.length, deferred: deferred.actions.length };
+}
+
+/** A once-registration's queued action and where it sits (registerCommitActionOnce). */
+interface QueuedOnce {
+	action: () => void | Promise<void>;
+	index: number;
+}
+
 /** The ambient tx handle, undefined when none; THROWS when it has expired (S2-14). */
 function activeTransaction(): TransactionHandle | undefined {
 	const handle = transactionStore.getStore();

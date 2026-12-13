@@ -1447,6 +1447,9 @@ describe('the post-save security-cache clear runs after the ambient transaction'
 			// CACHE half alone. `invalidatePermissionsForWrite` also ends the account's
 			// sessions, which must never replay on a rollback (P1-4), so the two were
 			// split and this door takes the pure one.
+			// The door queues the clear only for a section that can touch a security
+			// cache (RCY-236); this gate's section is ordinary, so it says it can.
+			writeTouchesSecurityCaches: (): boolean => true,
 			clearSecurityCachesForWrite: (): void => {
 				// true = a live deferred queue, i.e. an OPEN ambient transaction.
 				observed.insideTransaction = deferPostTransaction(() => {});
@@ -1479,6 +1482,7 @@ describe('the post-save security-cache clear runs after the ambient transaction'
 		let clears = 0;
 		mock.module('../../src/core/security/permissions.ts', () => ({
 			...REAL_PERMISSIONS,
+			writeTouchesSecurityCaches: (): boolean => true,
 			clearSecurityCachesForWrite: (): void => {
 				clears += 1;
 			},
