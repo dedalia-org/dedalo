@@ -262,8 +262,9 @@ export function rememberGridRecord(
 	records: Map<string, MatrixRecord | null>,
 	key: string,
 	record: MatrixRecord | null,
+	limit: number = RECORD_CACHE_LIMIT,
 ): void {
-	if (records.size >= RECORD_CACHE_LIMIT && !records.has(key)) records.clear();
+	if (records.size >= limit && !records.has(key)) records.clear();
 	records.set(key, record);
 }
 
@@ -296,24 +297,33 @@ export async function fetchExactPairRows(
 
 type GridTarget = { section_tipo: string; section_id: string };
 
-/** Batch-prefetch all top records per matrix table (one query per table, exact pairs). */
-async function prefetchRecords(ctx: GridContext, targets: GridTarget[]): Promise<void> {
-	const byTable = await groupTargetsByTable(ctx, targets);
-	for (const [table, list] of byTable) await prefetchTable(ctx, table, list);
+/**
+ * Batch-prefetch all top records per matrix table (one query per table, exact
+ * pairs) into a grid build's record map. `limit` = the map bound (a test seam;
+ * the engine passes nothing: RECORD_CACHE_LIMIT).
+ */
+export async function prefetchGridRecords(
+	records: Map<string, MatrixRecord | null>,
+	targets: GridTarget[],
+	limit: number = RECORD_CACHE_LIMIT,
+): Promise<void> {
+	const byTable = await groupTargetsByTable(records, targets, limit);
+	for (const [table, list] of byTable) await prefetchTable(records, table, list, limit);
 }
 
 /** The not-yet-read targets per matrix table; a section with no table is pinned unreadable. */
 async function groupTargetsByTable(
-	ctx: GridContext,
+	records: Map<string, MatrixRecord | null>,
 	targets: GridTarget[],
+	limit: number,
 ): Promise<Map<string, GridTarget[]>> {
 	const byTable = new Map<string, GridTarget[]>();
 	for (const target of targets) {
 		const key = `${target.section_tipo}_${target.section_id}`;
-		if (ctx.records.has(key)) continue;
+		if (records.has(key)) continue;
 		const table = await getMatrixTableFromTipo(target.section_tipo);
 		if (table === null) {
-			rememberGridRecord(ctx.records, key, null);
+			rememberGridRecord(records, key, null, limit);
 			continue;
 		}
 		const list = byTable.get(table) ?? [];
@@ -323,14 +333,27 @@ async function groupTargetsByTable(
 	return byTable;
 }
 
-/** One table's exact pairs pinned; misses stay unreadable → null (PHP renders empty cells). */
-async function prefetchTable(ctx: GridContext, table: string, list: GridTarget[]): Promise<void> {
+/**
+ * One table's exact pairs pinned; misses stay unreadable → null (PHP renders
+ * empty cells). A miss is a target the FETCH did not return — never one the
+ * map lacks: an overflow clear mid-batch evicts fetched rows, and reading the
+ * map then pinned existing records null (RCY-147 review).
+ */
+async function prefetchTable(
+	records: Map<string, MatrixRecord | null>,
+	table: string,
+	list: GridTarget[],
+	limit: number,
+): Promise<void> {
+	const fetched = new Set<string>();
 	for (const row of await fetchExactPairRows(table, list)) {
-		rememberGridRecord(ctx.records, `${row.section_tipo}_${row.section_id}`, gridRecordOf(row));
+		const key = `${row.section_tipo}_${row.section_id}`;
+		fetched.add(key);
+		rememberGridRecord(records, key, gridRecordOf(row), limit);
 	}
 	for (const target of list) {
 		const key = `${target.section_tipo}_${target.section_id}`;
-		if (!ctx.records.has(key)) rememberGridRecord(ctx.records, key, null);
+		if (!fetched.has(key)) rememberGridRecord(records, key, null, limit);
 	}
 }
 
@@ -2116,7 +2139,7 @@ export async function buildIndexationGrid(
 			prefetchTargets.push({ section_tipo: topTipo, section_id: topId });
 		}
 	}
-	await prefetchRecords(ctx, prefetchTargets);
+	await prefetchGridRecords(ctx.records, prefetchTargets);
 
 	for (const [topTipo, byId] of scopedGroups) {
 		// section caption column

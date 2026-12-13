@@ -16,12 +16,20 @@
  * Mutants (each red, then reverted):
  *  - fetchExactPairRows back to tipos IN × ids IN → 4 rows for 2 hits.
  *  - rememberGridRecord without the clear → the map outgrows the limit.
+ *  - (review fold) misses derived from the map instead of the fetched rows →
+ *    an overflow clear mid-prefetch pins EXISTING records null (empty cells).
+ *  - (review fold) prefetchTable back to an inline IN × IN → the driven
+ *    prefetch pins a non-hit row.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
-import { fetchExactPairRows, rememberGridRecord } from '../../src/core/section/indexation_grid.ts';
+import {
+	fetchExactPairRows,
+	prefetchGridRecords,
+	rememberGridRecord,
+} from '../../src/core/section/indexation_grid.ts';
 import { RECORD_CACHE_LIMIT } from '../../src/core/section/record_loader.ts';
 import {
 	dropSituation,
@@ -85,4 +93,31 @@ test("a grid build's record map never outgrows RECORD_CACHE_LIMIT", () => {
 	const size = records.size;
 	rememberGridRecord(records, `k${RECORD_CACHE_LIMIT + 49}`, null);
 	expect(records.size).toBe(size);
+});
+
+test('the driven prefetch pins every existing hit as its record (an overflow clear never pins one null)', async () => {
+	const records = new Map<string, MatrixRecord | null>();
+	const hits = [
+		{ section_tipo: T1, section_id: '1' },
+		{ section_tipo: T1, section_id: '2' },
+		{ section_tipo: T2, section_id: '1' },
+		{ section_tipo: T2, section_id: '2' },
+		{ section_tipo: T1, section_id: '999999' }, // a real miss → null
+	];
+	const LIMIT = 3; // the fetch returns 4 rows: the map clears mid-prefetch
+	await prefetchGridRecords(records, hits, LIMIT);
+	expect(records.size).toBeGreaterThan(0); // FLOOR
+	expect(records.size).toBeLessThanOrEqual(LIMIT);
+	for (const [key, record] of records) {
+		const exists = !key.endsWith('_999999');
+		expect({ key, pinned: record !== null }).toEqual({ key, pinned: exists });
+	}
+	// Exact pairs: a driven prefetch of two hits pins exactly those two.
+	const pairs = new Map<string, MatrixRecord | null>();
+	await prefetchGridRecords(pairs, [
+		{ section_tipo: T1, section_id: '1' },
+		{ section_tipo: T2, section_id: '2' },
+	]);
+	expect([...pairs.keys()].sort()).toEqual([`${T1}_1`, `${T2}_2`]);
+	expect([...pairs.values()].every((record) => record !== null)).toBe(true);
 });
