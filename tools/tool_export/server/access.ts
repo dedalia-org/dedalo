@@ -82,35 +82,40 @@ import { assertExportSqoSections } from './tool_export.ts';
  * The principal's RECORD SCOPE, fingerprinted: what decides WHICH records a
  * walk with this principal reaches beyond the grants (which are re-asked
  * separately). EXACTLY what the walk applies (src/diffusion/export/grid.ts
- * openExportGrid selects through buildSearchSql with the caller's principal,
- * and with NONE for a global admin) — a wider fingerprint would make the
- * re-check stricter than the build, a narrower one looser:
- *  - a global admin: the flag alone (the walk is unscoped);
+ * openExportGrid selects through buildSearchSql with the caller's principal —
+ * for a global admin the assembler applies their dd478 allow-list only) — a
+ * wider fingerprint would make the re-check stricter than the build, a
+ * narrower one looser:
+ *  - a global admin: the flag, and their own dd478 allow-list when they have
+ *    one (RCY-163 review fold: the list binds an admin's export too; an admin
+ *    with none keeps the flag-only fingerprint, byte for byte);
  *  - everyone else: their projects (dd170, the projects filter) AND their
  *    per-user record allow-list (dd478, security/filter_records.ts
  *    getUserFilterRecords — the assembler ANDs it into the selection).
  * Opaque; equal iff the scope is the same.
  */
 export async function exportRecordScope(principal: Principal): Promise<string> {
-	if (principal.isGlobalAdmin) {
-		return createHash('sha256')
-			.update(JSON.stringify({ global_admin: true }))
-			.digest('hex')
-			.slice(0, 32);
-	}
-	const allowList = await getUserFilterRecords(principal.userId);
-	const records = [...allowList.entries()]
+	const records = sortedAllowList(await getUserFilterRecords(principal.userId));
+	const scope = principal.isGlobalAdmin
+		? records.length === 0
+			? { global_admin: true }
+			: { global_admin: true, records }
+		: {
+				global_admin: false,
+				projects: [...new Set(await getUserProjects(principal.userId))].sort((a, b) => a - b),
+				records,
+			};
+	return createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
+}
+
+/** The dd478 allow-list in one canonical order (sections, then ids), for the fingerprint. */
+function sortedAllowList(allowList: ReadonlyMap<string, readonly number[]>): [string, number[]][] {
+	return [...allowList.entries()]
 		.map(([sectionTipo, ids]): [string, number[]] => [
 			sectionTipo,
 			[...new Set(ids)].sort((a, b) => a - b),
 		])
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-	const scope = {
-		global_admin: false,
-		projects: [...new Set(await getUserProjects(principal.userId))].sort((a, b) => a - b),
-		records,
-	};
-	return createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 32);
 }
 
 /**

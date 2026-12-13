@@ -157,3 +157,39 @@ Gates: `test/unit/admin_allow_list_doors_native.test.ts` (every door above
 against the list answer, control admin unrestricted; one mutant per door);
 `diffusion_frontier_scope_native` LAW 7 (frontier + hop target).
 
+
+## Addendum 2026-12-13 (review fold of RCY-163) — four doors still dropped the admin's list
+
+The class (an `isGlobalAdmin` shortcut ahead of a record-scope decision) had four
+more sites, each serving an admin a record their own list hides:
+
+- **Export selection** (`diffusion/export/grid.ts`): the selection ran with NO
+  principal for an admin, so the assembler applied no dd478 clause. It now passes
+  the caller's principal for every caller: for an admin, the assembler applies
+  only their list (no projects, no record ACL) — the rows their list shows.
+- **Export frontier** (same file): an admin's walk carried no frontier, so a stored
+  locator led out of the list. An admin whose OWN list restricts them now carries
+  the frontier (`frontierRecordAllowed` has the admin arm): a crossing to a record
+  outside the list is refused loudly, as for a reader. An unrestricted admin's walk
+  is unchanged, byte for byte. NOTE — that walk then takes the frontier's component
+  key too, which binds an admin by component grants exactly as the read form does,
+  while the export's declaration gate (Gate B) admits every component to an admin.
+  The split is reported for an owner ruling, not widened here.
+- **Export download re-check** (`tools/tool_export/server/access.ts
+  exportRecordScope`): an admin's fingerprint was the flag alone, so a list change
+  after the build never closed the export. It now includes the admin's list when
+  they have one; an admin with none keeps the flag-only fingerprint, byte for
+  byte (finished exports stay open).
+- **AI retrieval** (`ai/rag/retrieval.ts` record check) and the numisdata
+  acquisition's company pick (`tools/tool_numisdata_acquisition`): the principal
+  was dropped for an admin before the assembler / `isRecordInScope`.
+
+Gates: `admin_allow_list_doors_native` — export (selection = 1; the crossing to
+the record outside the list refused; control = the same admin with the list
+removed: both records, the crossed value present), RAG (listed record only;
+control both), download fingerprint (list ≠ no list = flag-only hash), and a census
+over `src/` + `tools/` of the two shortcut spellings. `tool_export_job_native` H2:
+the admin leg now asserts the ruled contract (a narrowed list closes the finished
+export; a new walk reaches the listed record only). Mutants red: selection
+principal dropped (1), frontier off for admins (1), RAG principal dropped (1),
+numisdata shortcut (census, 1), flag-only fingerprint (2).

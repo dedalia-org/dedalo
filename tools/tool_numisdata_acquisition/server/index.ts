@@ -1768,8 +1768,8 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 			: null;
 	const candidateEntityReadable =
 		candidateEntityId !== null &&
-		(context.principal.isGlobalAdmin ||
-			(await isRecordInScope(T().entitySection, candidateEntityId, context.principal)));
+		// no admin shortcut (RCY-163): isRecordInScope carries the admin's own dd478 arm
+		(await isRecordInScope(T().entitySection, candidateEntityId, context.principal));
 	let companySelection: CompanySelection;
 	if (candidateEntityId !== null && candidateEntityReadable) {
 		companySelection = { sectionId: candidateEntityId };

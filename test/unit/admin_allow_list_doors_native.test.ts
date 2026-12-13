@@ -18,6 +18,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Glob } from 'bun';
+import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
+import type { Candidate } from '../../src/ai/rag/types.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
@@ -34,7 +40,10 @@ import {
 } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { openExportGrid } from '../../src/diffusion/export/index.ts';
+import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import {
+	ACL_ADMIN_PROFILE_ID,
 	ACL_ADMIN_USER_ID,
 	ACL_GRANTED_SECTION,
 	clearAclIdentityCaches,
@@ -54,6 +63,67 @@ let table = 'matrix_test';
 let restricted: Principal;
 
 const at = (sectionId: number) => ({ section_tipo: SECTION, section_id: sectionId });
+/** test3's component_portal (targets test3) — the export walk's hop out of IN_LIST. */
+const HOP = 'test80';
+/** test3's non-translatable input_text — the value behind the hop. */
+const HOP_VALUE = 'test162';
+const OUTSIDE_VALUE = 'zz-rcy163-outside-the-list';
+
+/** Run `probe` as the SAME admin with their dd478 list removed (the control: same grants). */
+async function withoutList<T>(probe: () => Promise<T>): Promise<T> {
+	const saved = await sql.unsafe(
+		`SELECT misc->'dd478' AS list FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+		[ACL_ADMIN_USER_ID],
+	);
+	const list = (saved as { list: unknown }[])[0]?.list ?? null;
+	const setList = async (value: unknown) => {
+		await sql.unsafe(
+			`UPDATE matrix_users SET misc = jsonb_set(misc, '{dd478}', $2::text::jsonb)
+			 WHERE section_tipo = 'dd128' AND section_id = $1`,
+			[ACL_ADMIN_USER_ID, encodeForJsonb(value)],
+		);
+		clearUserFilterRecordsCache();
+	};
+	await setList([]);
+	try {
+		return await probe();
+	} finally {
+		await setList(list);
+	}
+}
+
+/** The export of both records through the hop: selection size + whether the outside value leaked. */
+async function exportAs(
+	principal: Principal,
+): Promise<{ total: number; leaked?: boolean; refused?: string }> {
+	const opened = await openExportGrid({
+		principal,
+		applicationLang: 'lg-eng',
+		options: {
+			section_tipo: SECTION,
+			lang: 'lg-eng',
+			data_format: 'value',
+			breakdown: 'default',
+			ar_ddo_to_export: [
+				{
+					path: [
+						{ section_tipo: SECTION, component_tipo: HOP },
+						{ section_tipo: SECTION, component_tipo: HOP_VALUE },
+					],
+				},
+			],
+			sqo: { section_tipo: [SECTION], filter_by_locators: [at(IN_LIST), at(OUT_OF_LIST)] },
+		} as never,
+	});
+	let bytes = '';
+	try {
+		for await (const line of opened.lines) bytes += JSON.stringify(line);
+	} catch (error) {
+		// the frontier refuses LOUDLY rather than emit a value the caller cannot read
+		return { total: Number(opened.meta.total), refused: String((error as Error).message) };
+	}
+	return { total: Number(opened.meta.total), leaked: bytes.includes(OUTSIDE_VALUE) };
+}
 
 async function sweepRecords(): Promise<void> {
 	await assertTestDatabase('admin_allow_list_doors sweep');
@@ -70,15 +140,58 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		table = (await getMatrixTableFromTipo(SECTION)) ?? table;
 		await sweepRecords();
 		for (const id of [IN_LIST, OUT_OF_LIST]) {
+			// IN_LIST points at OUT_OF_LIST through test3's portal (the export frontier's
+			// hop); OUT_OF_LIST holds a value an export through that hop would carry.
 			await sql.unsafe(
-				`INSERT INTO "${table}" (section_tipo, section_id, string) VALUES ($1, $2, $3::text::jsonb)`,
-				[SECTION, id, encodeForJsonb({})],
+				`INSERT INTO "${table}" (section_tipo, section_id, string, relation)
+				 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb)`,
+				[
+					SECTION,
+					id,
+					encodeForJsonb(
+						id === OUT_OF_LIST
+							? { [HOP_VALUE]: [{ id: 1, lang: 'lg-nolan', value: OUTSIDE_VALUE }] }
+							: {},
+					),
+					encodeForJsonb(
+						id === IN_LIST
+							? {
+									[HOP]: [
+										{
+											type: 'dd151',
+											section_tipo: SECTION,
+											section_id: OUT_OF_LIST,
+											from_component_tipo: HOP,
+										},
+									],
+								}
+							: {},
+					),
+				],
 			);
 		}
 		await sql.unsafe(
 			`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
 			 WHERE section_tipo = 'dd128' AND section_id = $1`,
 			[ACL_ADMIN_USER_ID, encodeForJsonb({ dd478: [{ id: 1, tipo: SECTION, value: [IN_LIST] }] })],
+		);
+		// The hop's value component, granted to the admin's profile (a global admin is
+		// still bound by component grants — only root is not): the export below is then
+		// refused or emptied by the RECORD frontier alone. Swept with the profile.
+		await sql.unsafe(
+			`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', (misc->'dd774') || $2::text::jsonb)
+			 WHERE section_tipo = 'dd234' AND section_id = $1`,
+			[
+				ACL_ADMIN_PROFILE_ID,
+				encodeForJsonb(
+					[HOP, HOP_VALUE].map((tipo, index) => ({
+						id: 900 + index,
+						tipo,
+						section_tipo: SECTION,
+						value: 2,
+					})),
+				),
+			],
 		);
 		clearUserFilterRecordsCache();
 		clearAclIdentityCaches();
@@ -187,5 +300,73 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			[SECTION, [IN_LIST, OUT_OF_LIST]],
 		)) as { n: number }[];
 		expect(kept[0]?.n).toBe(2);
+	});
+	// Review fold (RCY-163): three doors kept an `isGlobalAdmin` shortcut that skipped
+	// the admin's own list — the export selection + its frontier, the RAG record check
+	// and the numisdata acquisition's company pick (isRecordInScope, covered above).
+	test('the EXPORT selects only the listed record, and its walk does not cross the hop to the other', async () => {
+		const outcome = await exportAs(restricted);
+		expect(outcome.total).toBe(1);
+		expect(outcome.leaked).toBeUndefined();
+		expect(outcome.refused).toContain(
+			`no record access to ${SECTION}.${HOP_VALUE} (record ${OUT_OF_LIST})`,
+		);
+		// CONTROL: the same admin, list removed — both records, the hop's value included
+		expect(await withoutList(() => exportAs(restricted))).toEqual({ total: 2, leaked: true });
+	}, 60000);
+
+	test('the RAG record gate drops the record outside the list', async () => {
+		const candidate = (sectionId: number): Candidate => ({
+			sectionTipo: SECTION,
+			sectionId,
+			componentTipo: HOP_VALUE,
+			lang: '',
+			chunkIndex: 0,
+			sourceText: null,
+			sourceKind: null,
+			modality: null,
+			egressClass: null,
+			parentKey: null,
+			chunkMeta: null,
+		});
+		const both = [candidate(IN_LIST), candidate(OUT_OF_LIST)];
+		const ids = async (principal: Principal) =>
+			(await aclFilterCandidates(principal, both)).map((hit) => hit.sectionId);
+		expect(await ids(restricted)).toEqual([IN_LIST]);
+		expect(await withoutList(() => ids(restricted))).toEqual([IN_LIST, OUT_OF_LIST]);
+	});
+
+	test('the export DOWNLOAD re-check fingerprints the admin’s list (no list = the flag-only hash, unchanged)', async () => {
+		const flagOnly = createHash('sha256')
+			.update(JSON.stringify({ global_admin: true }))
+			.digest('hex')
+			.slice(0, 32);
+		const listed = await exportRecordScope(restricted);
+		expect(listed).not.toBe(flagOnly);
+		expect(await withoutList(() => exportRecordScope(restricted))).toBe(flagOnly);
+	});
+
+	// The two spellings the shortcut took, censused over every engine + tool source:
+	// a principal DROPPED for an admin before the assembler (it then applies no dd478
+	// clause), and an admin `||` ahead of a per-record scope door. The tool site
+	// (tool_numisdata_acquisition's company pick) needs a numisdata ontology to build,
+	// so the census is its guard; the outcome legs above cover the engine doors.
+	test('census: no source drops an admin principal before a scope decision', () => {
+		const shortcut = [
+			/isGlobalAdmin\s*\?\s*undefined\b/,
+			/isGlobalAdmin\s*\|\|\s*\(?\s*await\s+(?:isRecordInScope|principalCanAccessRecord|filterLocatorsInScope|scopeRecords)\b/,
+		];
+		const root = join(import.meta.dir, '..', '..');
+		const offenders: string[] = [];
+		let scanned = 0;
+		for (const dir of ['src', 'tools']) {
+			for (const file of new Glob('**/*.ts').scanSync({ cwd: join(root, dir) })) {
+				scanned += 1;
+				const text = readFileSync(join(root, dir, file), 'utf8');
+				if (shortcut.some((pattern) => pattern.test(text))) offenders.push(`${dir}/${file}`);
+			}
+		}
+		expect(scanned).toBeGreaterThan(500);
+		expect(offenders).toEqual([]);
 	});
 });

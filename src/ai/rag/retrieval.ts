@@ -367,9 +367,9 @@ async function recordVisibleToPrincipal(
 		filter_by_locators: [{ section_tipo: sectionTipo, section_id: sectionId }],
 		limit: 1,
 	});
-	const scopeQuery = await buildSearchSql(scopeSqo, {
-		principal: principal.isGlobalAdmin ? undefined : principal,
-	});
+	// The principal for EVERY caller (RCY-163 review fold): a global admin is scoped by
+	// their own dd478 allow-list only — the assembler's one admin clause.
+	const scopeQuery = await buildSearchSql(scopeSqo, { principal });
 	const rows = (await runSearch(scopeQuery)) as unknown[];
 	return rows.length > 0;
 }

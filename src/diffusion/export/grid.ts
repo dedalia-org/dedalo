@@ -70,6 +70,7 @@ import {
 	runWithRequestLangs,
 } from '../../core/resolve/request_lang.ts';
 import { buildSearchSql } from '../../core/search/sql_assembler.ts';
+import { globalAdminAllowList } from '../../core/security/filter_records.ts';
 import {
 	type FrontierRefusal,
 	type FrontierScope,
@@ -1448,10 +1449,11 @@ async function openExportGridInScope(
 	// DECLARED ddo path segments; this scope authorizes the RUNTIME records the
 	// walk actually reaches through stored locators — a locator may name another
 	// section entirely, and resolveRecordAtoms followed it with no principal at
-	// all until 2026-08-28. Global admins carry no scope (unscoped, as
-	// everywhere else in this tool); every internal user of the same walk passes
-	// no scope and is byte-unchanged.
-	if (!context.principal.isGlobalAdmin) {
+	// all until 2026-08-28. A global admin carries a scope only when their OWN
+	// dd478 allow-list restricts them (RCY-163 review fold — frontierRecordAllowed
+	// has the admin arm); an unrestricted admin and every internal user of the same
+	// walk pass no scope and are byte-unchanged.
+	if (await frontierScoped(context.principal)) {
 		run.atoms.frontier = {
 			principal: context.principal,
 			surface: 'export',
@@ -1473,8 +1475,11 @@ async function openExportGridInScope(
 	// export records it (OpenedExportGrid.frameColumns).
 	const declaration = await assertExportDeclarationReadable(context.principal, options);
 
+	// The caller's principal for EVERY caller (RCY-163 review fold): for a global
+	// admin the assembler applies only their own dd478 allow-list (no projects, no
+	// record ACL) — the same rows their list shows.
 	const builtSelection = await buildSearchSql(sqo, {
-		principal: context.principal.isGlobalAdmin ? undefined : context.principal,
+		principal: context.principal,
 		// The export reads only the selection identity here (per-record data
 		// loads ride the run cache) — skip the ten wide jsonb columns.
 		idsOnly: true,
@@ -2248,4 +2253,9 @@ async function columnNamedRefusal(
 		...(error.coordinates === undefined ? {} : { coordinates: error.coordinates }),
 		cause: error,
 	});
+}
+
+/** Does the export walk carry a record frontier: every non-admin, and an admin their own dd478 list restricts. */
+async function frontierScoped(principal: Principal): Promise<boolean> {
+	return (await globalAdminAllowList(principal))?.unrestricted !== true;
 }

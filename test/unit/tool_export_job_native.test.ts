@@ -1663,19 +1663,32 @@ describe('H2. the record scope includes the dd478 record allow-list — exactly 
 		}
 	});
 
-	test("a global admin's walk does not apply dd478, so its re-check does not either (never stricter than the build)", async () => {
+	// RCY-163 review fold (WC-2026-08-12-filter-records-enforced addendum): the list binds a
+	// global admin's walk too (grid.ts selects with the admin's principal — the assembler's
+	// one admin clause), so the re-check fingerprints it as well: same rule, same outcome.
+	test("a global admin's own allow-list binds their walk AND its re-check, as a reader's does", async () => {
 		try {
 			await setAllowList(null);
 			const admin: Principal = { ...(await resolvePrincipal(USER_ID)), isGlobalAdmin: true };
 			const store = scratchStore();
 			const summary = await runExportArtifact(jobRun(store, { principal: admin }));
-			await setAllowList([SOURCE_IDS[0] as number, TARGET_IDS[0] as number]);
-			// the build under the narrowed allow-list still reaches every record
-			// (grid.ts selects with no principal for a global admin) ...
-			const again = await runExportArtifact(jobRun(store, { principal: admin }));
-			expect(again.records).toBe(SOURCE_IDS.length);
-			// ... so the finished export was taken under the SAME scope: it stays open
+			expect(summary.records).toBe(SOURCE_IDS.length);
 			expect(await doors(store, admin, summary.job_id)).toEqual({
+				preview: 'open',
+				file: 'open',
+				listed: true,
+			});
+			await setAllowList([SOURCE_IDS[0] as number, TARGET_IDS[0] as number]);
+			// the export taken under the wider scope closes ...
+			expect(await doors(store, admin, summary.job_id)).toEqual({
+				preview: 'export.artifact_not_found',
+				file: 'export.artifact_not_found',
+				listed: false,
+			});
+			// ... and a walk under the new scope reaches exactly the listed record, and opens
+			const narrowed = await runExportArtifact(jobRun(store, { principal: admin }));
+			expect(narrowed.records).toBe(1);
+			expect(await doors(store, admin, narrowed.job_id)).toEqual({
 				preview: 'open',
 				file: 'open',
 				listed: true,

@@ -69,7 +69,7 @@ The DOM never holds more than one page (at most 200 records), whatever the size 
 - the manifest must name the caller and the requested `section_tipo`;
 - the build's own read gates are asked **again**, now, over the recorded options (`access.ts exportStillReadable`);
 - every runtime frontier grant the walk read under must still be held: a stored locator can land in a section the declared path never names, so the manifest records each (section, component) pair the walk's frontier allowed (`frontier_grants`) and each is asked again;
-- the caller's record scope (the global-admin flag; for anyone else the dd170 projects and the dd478 record allow-list, fingerprinted by `exportRecordScope`) must equal the `record_scope` the manifest recorded when the walk ran;
+- the caller's record scope (for a global admin the flag and their own dd478 record allow-list, when they have one; for anyone else the dd170 projects and the dd478 record allow-list; fingerprinted by `exportRecordScope`) must equal the `record_scope` the manifest recorded when the walk ran;
 - the export must be within its lifetime, end + TTL (`exportExpired`).
 
 Every refusal is `export.artifact_not_found` (404). The same answer covers absent, expired, not yours and access revoked, so no answer reveals whether a job exists.
