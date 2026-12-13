@@ -17,7 +17,16 @@
 // section" coordinate is now `test2` — test3 itself IS external in this gate (it carries
 // the component_external test215).
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from 'bun:test';
 import {
 	deriveExternalValue,
 	EXTERNAL_STATE_LABEL_KEY,
@@ -32,6 +41,7 @@ import {
 import { getEmitHook } from '../../src/core/components/emit_hooks.ts';
 import type { Ddo } from '../../src/core/concepts/ddo.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { type DataItem, EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
@@ -252,6 +262,39 @@ describe('each state, end to end through the derivation', () => {
 		});
 		expect(derived.entries).toEqual([]);
 		expect(derived.source_status).toMatchObject({ state: 'unavailable', retryable: true });
+	});
+
+	// Review fold (W2 of RCY-255): a STOPPED job's record read is dropped by the door, and
+	// the derivation read the missing view as an engine bug — an untyped throw, logged
+	// "unexpected failure" once per record of the stopping export.
+	test("a stopped job's read degrades QUIETLY to 'unavailable' — no fetch, no unexpected-failure line", async () => {
+		const stop = new AbortController();
+		stop.abort();
+		let fetched = 0;
+		const errors = spyOn(console, 'error').mockImplementation(() => undefined);
+		try {
+			const derived = await runWithJobSignal(stop.signal, () =>
+				deriveExternalValue(COMPONENT, SECTION, `${REMOTE_ID}9`, {
+					emission: emissionWith((emission) => {
+						setExternalTransportDepsForTests(
+							emission,
+							deps(async () => {
+								fetched += 1;
+								return new Response('{}', { status: 200 });
+							}),
+						);
+					}),
+				}),
+			);
+			expect(fetched).toBe(0);
+			expect(derived.entries).toEqual([]);
+			expect(derived.source_status).toMatchObject({ state: 'unavailable' });
+			expect(
+				errors.mock.calls.filter((call) => String(call[0]).includes('unexpected failure')),
+			).toEqual([]);
+		} finally {
+			errors.mockRestore();
+		}
 	});
 
 	test("'disabled' — the operator's master switch (a REAL transport run)", async () => {

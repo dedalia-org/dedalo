@@ -338,6 +338,9 @@ export async function deriveExternalValue(
 		// one is loud here (CONVENTIONS §1) and still degrades rather than throws.
 		const kind = (error as { kind?: ExternalErrorKind } | null)?.kind;
 		if (kind === undefined) {
+			// A STOPPED job's read (review fold W2): the caller is leaving — the row is
+			// simply unavailable, never an "unexpected failure" line per record.
+			if (await callerStopped()) return statusOnly(service, 'unavailable');
 			console.error(
 				`[external:${service}] unexpected failure deriving ${componentTipo} of ${sectionTipo}/${remoteId}`,
 				error,
@@ -414,6 +417,12 @@ function parkedViewFields(
 	return coverage.get(sectionTipo) ?? new Set<string>();
 }
 
+/** Is the running job stopping (the signal fetchExternalRows reads by default)? */
+async function callerStopped(): Promise<boolean> {
+	const { currentJobSignal } = await import('../../media/job_scope.ts');
+	return currentJobSignal()?.aborted === true;
+}
+
 /** The FALLBACK: no caller prefetched this row, so fetch it (coalesced + cached). */
 async function fetchOwnRow(
 	api: typeof import('../../../external/api/index.ts'),
@@ -431,14 +440,19 @@ async function fetchOwnRow(
 		},
 	);
 	const view = views.get(api.externalRowViewKey(sectionTipo, remoteId));
-	if (view === undefined) {
-		// fetchExternalRows answers every target it is given; a missing view would
-		// be an engine bug, not a remote failure. Loud, and still degraded.
-		throw new Error(
-			`deriveExternalValue: no row view for ${sectionTipo}/${remoteId} (facade contract broken)`,
-		);
+	if (view !== undefined) return view;
+	// fetchExternalRows answers every target it is given — UNLESS its caller is stopping
+	// (RCY-255: a stopped job's targets are dropped, never started or left in the air).
+	// That absence is the stop, typed as every external wait types it; any other is an
+	// engine bug. Both still degrade (the catch below).
+	if (await callerStopped()) {
+		const { jobStoppedError } = await import('../../harvest/abort.ts');
+		throw jobStoppedError('external_record');
 	}
-	return view;
+	const { DedaloError } = await import('../../errors/dedalo_error.ts');
+	throw new DedaloError('internal.invariant', {
+		message: `deriveExternalValue: no row view for ${sectionTipo}/${remoteId} (facade contract broken)`,
+	});
 }
 
 /** Map the subsystem's row status + error kind onto the wire state. */

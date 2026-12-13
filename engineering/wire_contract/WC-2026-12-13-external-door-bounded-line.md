@@ -32,3 +32,15 @@
   through the handler's failure mapper `searchFailed`, the weight refusal rethrown, every
   bound of the line). No parity fixture records a full line or an over-long search URL → no
   fixture change, no re-harvest.
+
+## Addendum 2026-12-13 (review fold) — a stopped job's record read is not an engine bug
+
+A stopped job's targets are dropped by `fetchExternalRows` (never started, or left in the
+air). The component derivation (`component_external/value.ts fetchOwnRow`) read that absent
+view as a broken facade contract — an untyped throw, logged "unexpected failure" once per
+record of the stopping export. Now the absence under a stopped job is the typed stop every
+external wait raises (`jobStoppedError('external_record')`) and the read degrades quietly to
+`unavailable`; an absence with no stop is `internal.invariant` (still degraded, still loud).
+Gate: `external_degradation_native` "a stopped job's read degrades QUIETLY" (no fetch, no
+unexpected-failure line); mutant (quiet arm off) red. The file's untyped-throw entry leaves
+the error_throw ratchet (1 → 0).

@@ -16,7 +16,6 @@
 		"src/core/area_maintenance/widgets/move_common.ts": 1,
 		"src/core/area_maintenance/widgets/site_builder_status.ts": 1,
 		"src/core/components/component_date/date_value.ts": 1,
-		"src/core/components/component_external/value.ts": 1,
 		"src/core/components/registry.ts": 3,
 		"src/core/diffusion_bridge/diffusion_delete.ts": 1,
 		"src/core/error_report/store.ts": 1,
@@ -65,7 +64,7 @@
 		"src/server.ts": 1
 	},
 	"summary": {
-		"files": 61,
-		"total": 116
+		"files": 60,
+		"total": 115
 	}
 }
