@@ -442,6 +442,23 @@ export const ERROR_REGISTRY = {
 		hint: 'The first attempt was accepted. Reload the record instead of re-sending it.',
 	},
 
+	// A PROBE (`idempotency_probe`, WC-2026-12-13-idempotency-probe) found no
+	// trace of the key: the first attempt never reached this ledger. The key is
+	// now CLOSED — the original, should it still arrive, is refused with this
+	// same code and never runs — so the creation it asked for did not happen and
+	// never will. Definite, not ambiguous: the client clears its hold and the
+	// operator's next action creates anew.
+	'idempotency.abandoned': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_idempotency_abandoned',
+		message: 'The first attempt never arrived; it was closed and will not run',
+		severity: 'info',
+		disclosure: 'operator',
+		retryable: false,
+		hint: 'Nothing was applied. Repeat the action to apply it.',
+	},
+
 	// ── rate limit ──────────────────────────────────────────────────────────
 	'rate.limited': {
 		category: 'limit',

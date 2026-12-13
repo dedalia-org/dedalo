@@ -646,7 +646,10 @@ type ReplayableRest = Omit<ApiResult, 'body' | 'stream'>;
 type StoredResult =
 	| { readonly rest: ReplayableRest; readonly body: string }
 	| { readonly unavailable: true }
-	| { readonly ambiguous: { readonly code: string; readonly requestId: string } };
+	| { readonly ambiguous: { readonly code: string; readonly requestId: string } }
+	// A PROBE found the key unknown and CLOSED it (WC-2026-12-13-idempotency-probe):
+	// the original never ran here and, should it still arrive, never will.
+	| { readonly abandoned: { readonly requestId: string } };
 
 interface LedgerEntry {
 	/** sha256 of the request MINUS its key and csrf token — see requestFingerprint. */
@@ -861,6 +864,7 @@ function requestFingerprint(rqo: Rqo): string | null {
 	const {
 		idempotency_key: _key,
 		idempotency_generation: _generation,
+		idempotency_probe: _probe,
 		csrf_token: _token,
 		...rest
 	} = rqo;
@@ -928,6 +932,7 @@ function serializeForLedger(result: ApiResult): StoredResult {
  * record before doing anything else.
  */
 function replayStoredResult(stored: StoredResult, actionKey: string): ApiResult {
+	if ('abandoned' in stored) throw abandonedRefusal(stored.abandoned.requestId, actionKey);
 	if ('ambiguous' in stored) {
 		throw new DedaloError('idempotency.outcome_unknown', {
 			message:
@@ -948,6 +953,14 @@ function replayStoredResult(stored: StoredResult, actionKey: string): ApiResult 
 	// csrf_token over the stored one on the way out.
 	(body as unknown as Record<string, unknown>).idempotent_replay = true;
 	return { ...stored.rest, body };
+}
+
+/** The answer for a key a probe CLOSED (closeProbedKey): definite, nothing ran. */
+function abandonedRefusal(probeRequestId: string, actionKey: string): DedaloError {
+	return new DedaloError('idempotency.abandoned', {
+		message: `The key of this '${actionKey}' was closed by a probe (request_id ${probeRequestId}) before any attempt reached the server; it is not executed.`,
+		coordinates: { action: actionKey, probe_request_id: probeRequestId },
+	});
 }
 
 /**
@@ -1152,7 +1165,12 @@ async function withIdempotency(
 	run: () => Promise<ApiResult>,
 ): Promise<ApiResult> {
 	const admission = await ledgerAdmission(rqo, context, actionKey);
-	if (admission === null) return run();
+	if (admission === null) {
+		// A probe NEVER runs the handler: one the ledger cannot answer (unkeyed,
+		// anonymous, an idempotent action, a read-only tool call) is refused.
+		if (rqo.idempotency_probe === true) refuseUnanswerableProbe(actionKey, 'not_ledgered');
+		return run();
+	}
 	const { ledgerKey, principalKey, fingerprint } = admission;
 	// THE TTL IS ENFORCED HERE, on the path requests actually take. Sweeping only
 	// from the leader's success path (the first draft) made the documented window
@@ -1174,7 +1192,53 @@ async function withIdempotency(
 	// run there — refused, never led (RCX-035). A key this ledger DOES hold was
 	// answered above whatever generation the resend names.
 	refuseReplayFromAnotherLedger(rqo, actionKey);
+	if (rqo.idempotency_probe === true) {
+		return closeProbedKey(rqo, ledgerKey, principalKey, fingerprint, context.requestId, actionKey);
+	}
 	return runIdempotentLeader(ledgerKey, principalKey, fingerprint, context.requestId, run);
+}
+
+/**
+ * A probe this ledger cannot answer: refused, never executed. Typed as the
+ * replay it stands in for (`idempotency.replay_unavailable`): the client keeps
+ * its hold pinned and the operator reloads and checks.
+ */
+function refuseUnanswerableProbe(actionKey: string, reason: string): never {
+	throw new DedaloError('idempotency.replay_unavailable', {
+		message: `The probe of '${actionKey}' cannot be answered by the idempotency ledger (${reason}); nothing was executed.`,
+		coordinates: { action: actionKey, reason },
+	});
+}
+
+/**
+ * THE PROBE OF A KEY THIS LEDGER NEVER SAW (WC-2026-12-13-idempotency-probe).
+ * The first attempt never reached this process: nothing ran under the key. The
+ * key is CLOSED — a tombstone with the ledger's bounds and TTL, inserted
+ * synchronously like a reservation — so the original, still in transit, is
+ * answered `idempotency.abandoned` instead of executing after the client has
+ * already settled its hold as "nothing created". A probe must be FENCED (carry
+ * the generation it was sent to): an unfenced one cannot tell "never arrived"
+ * from "ran in a process that is gone", so it is refused.
+ */
+function closeProbedKey(
+	rqo: Rqo,
+	ledgerKey: string,
+	principalKey: string,
+	fingerprint: string,
+	requestId: string,
+	actionKey: string,
+): never {
+	if (rqo.idempotency_generation === undefined) refuseUnanswerableProbe(actionKey, 'unfenced');
+	idempotencyLedger.set(ledgerKey, {
+		fingerprint,
+		principalKey,
+		createdAt: Date.now(),
+		pending: null,
+		stored: { abandoned: { requestId } },
+		bytes: 0,
+	});
+	sweepPrincipalEntries(principalKey);
+	throw abandonedRefusal(requestId, actionKey);
 }
 
 /**

@@ -571,7 +571,15 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				instance.status_panel = { report: (r) => reports.push(r) }
 				asked.length = 0
 				answer = false
+				// the second decline is said as what it is, in the user's language:
+				// never 'Transcription error', never an English-only sentence
+				const labels_asked = []
+				instance.get_tool_label = (name, ...args) => { labels_asked.push(name); return `[${name}${args.length ? ':' + args.join(',') : ''}]` }
 				assert.isFalse(await apply_declined_run(instance), 'declined again: nothing written')
+				assert.strictEqual(reports.at(-1)?.message, '[run_result_kept]', 'a deliberate decline is not an error')
+				assert.match(reports.at(-1)?.detail, /^\[run_result_kept_detail:/, 'the detail is a tool label (translated), with the language')
+				assert.notInclude(labels_asked, 'transcription_error')
+				instance.get_tool_label = () => null
 				assert.equal(asked.length, 1, 'asked again before writing')
 				assert.equal(calls.length, 0)
 				assert.deepEqual(instance.declined_run, error.run_result, 'still kept')

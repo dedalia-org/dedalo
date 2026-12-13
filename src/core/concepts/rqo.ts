@@ -371,6 +371,16 @@ export const rqoSchema = z
 			.regex(/^[A-Za-z0-9-]+$/)
 			.optional(),
 		/**
+		 * A PROBE of a held key (RCY-288 owner ruling, WC-2026-12-13-idempotency-probe):
+		 * the client's automatic settle of a create whose answer was lost. Sent
+		 * with the original's bytes, key and generation; it NEVER runs the
+		 * handler — the ledger answers what it holds for the key, and a key it
+		 * never saw is CLOSED (`idempotency.abandoned`) so the original, should it
+		 * still arrive, is refused too. Only `true`; excluded from the fingerprint,
+		 * like the key and the generation.
+		 */
+		idempotency_probe: z.literal(true).optional(),
+		/**
 		 * INERT, AND MECHANICALLY HELD INERT — a retired PHP fossil, not a feature.
 		 *
 		 * In PHP this gated `session_write_close()` before long queries: a

@@ -274,7 +274,10 @@ export const load_layout = async function(options) {
 * @param {Object} options.self   - The tool_print instance
 * @param {string} options.name   - Human-readable template name
 * @param {Object} options.layout - The v2 document-flow layout blob to persist
-* @returns {Promise<string|boolean>} The new section_id string, or false on API error
+* @returns {Promise<string|boolean|null>} The new section_id string, false on API
+*   error, or null when the answer is the EARLIER attempt's record (RCY-288: this
+*   gesture created nothing and the notice already said so — the caller shows no
+*   error of its own)
 */
 export const create_new_layout = async function(options) {
 
@@ -308,7 +311,7 @@ export const create_new_layout = async function(options) {
 
 		// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
 		if (is_earlier_creation(api_response)) {
-			return false
+			return null
 		}
 		const new_section_id = response_data(api_response)
 		if (!new_section_id || new_section_id <= 0) {

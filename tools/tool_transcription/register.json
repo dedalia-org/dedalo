@@ -5360,6 +5360,116 @@
                     },
                     {
                         "lang": "lg-ara",
+                        "name": "run_result_kept",
+                        "value": "نتيجة التشغيل محفوظة"
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "run_result_kept",
+                        "value": "El resultat de l'execució es conserva"
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "run_result_kept",
+                        "value": "Das Ergebnis des Durchlaufs bleibt erhalten"
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "run_result_kept",
+                        "value": "Το αποτέλεσμα της εκτέλεσης διατηρείται"
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "run_result_kept",
+                        "value": "The run's result is kept"
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "run_result_kept",
+                        "value": "Exekuzioaren emaitza gordeta dago"
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "run_result_kept",
+                        "value": "Le résultat de l'exécution est conservé"
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "run_result_kept",
+                        "value": "Il risultato dell'esecuzione è conservato"
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "run_result_kept",
+                        "value": "चलाइको नतिजा राखिएको छ"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "run_result_kept",
+                        "value": "O resultado da execução é mantido"
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "run_result_kept",
+                        "value": "El resultado de la ejecución se conserva"
+                    },
+                    {
+                        "lang": "lg-ara",
+                        "name": "run_result_kept_detail",
+                        "value": "تم الاحتفاظ بنصك ({0})؛ ولا تزال نتيجة التشغيل محفوظة."
+                    },
+                    {
+                        "lang": "lg-cat",
+                        "name": "run_result_kept_detail",
+                        "value": "S'ha conservat el vostre text ({0}); el resultat de l'execució també es conserva."
+                    },
+                    {
+                        "lang": "lg-deu",
+                        "name": "run_result_kept_detail",
+                        "value": "Ihr Text ({0}) wurde beibehalten; das Ergebnis des Durchlaufs bleibt ebenfalls erhalten."
+                    },
+                    {
+                        "lang": "lg-ell",
+                        "name": "run_result_kept_detail",
+                        "value": "Το κείμενό σας ({0}) διατηρήθηκε· το αποτέλεσμα της εκτέλεσης διατηρείται επίσης."
+                    },
+                    {
+                        "lang": "lg-eng",
+                        "name": "run_result_kept_detail",
+                        "value": "Your text ({0}) was kept; the run's result is still kept."
+                    },
+                    {
+                        "lang": "lg-eus",
+                        "name": "run_result_kept_detail",
+                        "value": "Zure testua ({0}) gorde da; exekuzioaren emaitza ere gordeta dago."
+                    },
+                    {
+                        "lang": "lg-fra",
+                        "name": "run_result_kept_detail",
+                        "value": "Votre texte ({0}) a été conservé ; le résultat de l'exécution est toujours conservé."
+                    },
+                    {
+                        "lang": "lg-ita",
+                        "name": "run_result_kept_detail",
+                        "value": "Il tuo testo ({0}) è stato conservato; anche il risultato dell'esecuzione è ancora conservato."
+                    },
+                    {
+                        "lang": "lg-nep",
+                        "name": "run_result_kept_detail",
+                        "value": "तपाईंको पाठ ({0}) राखियो; चलाइको नतिजा पनि राखिएको छ।"
+                    },
+                    {
+                        "lang": "lg-por",
+                        "name": "run_result_kept_detail",
+                        "value": "O seu texto ({0}) foi mantido; o resultado da execução continua guardado."
+                    },
+                    {
+                        "lang": "lg-spa",
+                        "name": "run_result_kept_detail",
+                        "value": "Se ha conservado su texto ({0}); el resultado de la ejecución también se conserva."
+                    },
+                    {
+                        "lang": "lg-ara",
                         "name": "saved_reload_to_see",
                         "value": "تم حفظ النسخ، لكن تعذر تحديث المحرر؛ أعد تحميل الصفحة لعرضه."
                     },

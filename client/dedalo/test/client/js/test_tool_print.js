@@ -21,6 +21,7 @@
 import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
 import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
+import {create_feedback} from '../../../tools/tool_print/js/render_tool_print.js'
 
 
 
@@ -102,6 +103,10 @@ describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written int
 		window.fetch = async (url, init) => {
 			const body = parse(init)
 			if (body?.action==='create' && body?.source?.section_tipo===LAYOUTS_SECTION_TIPO) {
+				// the automatic settle's probe: still running, the hold stays
+				if (body.idempotency_probe===true) {
+					return envelope(409, {ok: false, request_id: 'rq-lp', ledger_generation: 'gen-l', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+				}
 				creates.push(body)
 				return creates.length===1
 					? envelope(409, {ok: false, request_id: 'rq-l1', ledger_generation: 'gen-l', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
@@ -120,7 +125,7 @@ describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written int
 		}
 		try {
 			assert.isFalse(await create_new_layout({ self: fake_self, name: 'rcy288 earlier', layout: {} }), 'unknown outcome: held')
-			assert.isFalse(await create_new_layout({ self: fake_self, name: 'rcy288 later', layout: {} }), 'the earlier record is not this gesture\'s')
+			assert.isNull(await create_new_layout({ self: fake_self, name: 'rcy288 later', layout: {} }), 'the earlier record is not this gesture\'s: null, not the false of a failure (no \u2715 Error)')
 			assert.lengthOf(creates, 2)
 			assert.strictEqual(creates[1].idempotency_key, creates[0].idempotency_key, 'replayed under its key')
 			assert.deepEqual(writes, [], 'nothing read for, or written into, the earlier record')
@@ -128,6 +133,12 @@ describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written int
 			window.fetch = original_fetch
 			clear_create_holds()
 		}
+	})
+
+	it('the Save button says nothing for the earlier record (the page notice does), an error for a failure, saved for a record', function() {
+		assert.strictEqual(create_feedback(null), 'none', 'no \u2715 Error beside the earlier-record notice')
+		assert.strictEqual(create_feedback(false), 'error')
+		assert.strictEqual(create_feedback('876543'), 'ok')
 	})
 
 	it('CONTROL: a fresh creation writes its layout into its own record', async function() {

@@ -3101,11 +3101,13 @@ export const apply_declined_run = async function(self) {
 	// still kept after a second decline or a refused write: OFFERED again (the
 	// pressed button disabled itself — without a new offer nothing on screen
 	// could apply the result that "stays kept")
-	const offer_again = function(severity, detail) {
+	// a second decline is the archivist's choice, not an error: said as what
+	// it is (run_result_kept), in the user's language; a refused write is one
+	const offer_again = function(severity, message, detail) {
 		self.status_panel?.report({
 			phase		: 'done',
 			severity	: severity,
-			message		: self.get_tool_label('transcription_error') || 'Transcription error',
+			message		: message,
 			detail		: detail,
 			action		: action_label(self, 'action_apply_run_result'),
 			action_key	: 'action_apply_run_result'
@@ -3113,14 +3115,23 @@ export const apply_declined_run = async function(self) {
 	}
 	const accepted = await confirm_replace_edited(self, kept.lang)
 	if (accepted!==true) {
-		offer_again('warning', `Your ${kept.lang} text was kept; the run's result is still kept.`)
+		const lang_label = get_lang_label(kept.lang) || kept.lang
+		offer_again(
+			'warning',
+			self.get_tool_label('run_result_kept') || 'The run\'s result is kept',
+			self.get_tool_label('run_result_kept_detail', lang_label) || `Your text (${lang_label}) was kept; the run's result is still kept.`
+		)
 		return false
 	}
 	try {
 		await self.save_transcription( kept.html, kept.lang )
 	} catch (error) {
 		console.error('[tool_transcription] the kept run result could not be saved:', error);
-		offer_again('error', (error && error.message) ? error.message : String(error))
+		offer_again(
+			'error',
+			self.get_tool_label('transcription_error') || 'Transcription error',
+			(error && error.message) ? error.message : String(error)
+		)
 		return false
 	}
 	if (self.declined_run===kept) {

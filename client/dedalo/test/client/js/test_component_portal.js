@@ -646,10 +646,17 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			}
 			const original_fetch = window.fetch
 			const sent = []
+			const probes = []
 			window.fetch = async (url, init) => {
 				let body = null
 				try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
 				if (body?.action==='save' && body?.data?.changed_data?.[0]?.action==='add_new_element') {
+					// the automatic settle's probe: the original still running, so the
+					// hold stays for the '+' that acts before the settle completes
+					if (body.idempotency_probe===true) {
+						probes.push(body)
+						return envelope(409, {ok: false, request_id: 'rq-pp', ledger_generation: 'gen-p', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+					}
 					sent.push(body)
 					return sent.length===1
 						? envelope(409, {ok: false, request_id: 'rq-p1', ledger_generation: 'gen-p', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
@@ -665,6 +672,7 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 				assert.isTrue(await instance.add_new_element(portal_section), 'the replay answers the earlier record')
 				assert.strictEqual(sent.length, 2)
 				assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'replayed under its key')
+				assert.lengthOf(probes, 1, 'the automatic settle asked once, with no click')
 				assert.strictEqual(String(instance.created_section_id), '987654', 'the earlier record is the one opened')
 				assert.lengthOf(refreshes, 1)
 				assert.isNull(refreshes[0].tmp_api_response, 'the stored (stale) answer is NOT rendered: the field re-reads')

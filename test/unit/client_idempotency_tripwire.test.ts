@@ -2448,6 +2448,117 @@ describe('E2 — a resend is fenced to the ledger generation it was sent to (RCX
 });
 
 // ---------------------------------------------------------------------------
+// E3 — the PROBE: the client's automatic settle of a lost create (RCY-288
+// owner ruling, WC-2026-12-13-idempotency-probe). It asks the ledger what
+// happened under the key and NEVER runs the handler: a key held is answered;
+// a key never seen is CLOSED, so the original, should it still arrive, is
+// refused too.
+// ---------------------------------------------------------------------------
+
+const KEY_P = 'idemgatekeyppppppppppppppppppppP';
+const KEY_Q = 'idemgatekeyqqqqqqqqqqqqqqqqqqqqQ';
+
+/** The create rqo as data_manager.probe sends it: same body + key + generation + the flag. */
+async function dispatchProbe(
+	key: string | null,
+	generation: string | null,
+	extra: Record<string, unknown> = {},
+): Promise<ApiResult> {
+	const ctx = context();
+	ctx.principal = await resolvePrincipal(USER_ID);
+	const rqo = rqoSchema.parse({
+		...JSON.parse(JSON.stringify(createRqo(key))),
+		...(generation === null ? {} : { idempotency_generation: generation }),
+		idempotency_probe: true,
+		...extra,
+	});
+	const result = await dispatchRqo(rqo, ctx);
+	const created = (result.body as { data?: unknown }).data;
+	if (typeof created === 'number') minted.push(created);
+	return result;
+}
+
+const codeOf = (result: ApiResult): unknown =>
+	(result.body as { error?: { code?: unknown } }).error?.code;
+
+describe('E3 — a probe asks the ledger and never executes', () => {
+	test('a key the ledger HOLDS is answered with the original answer (the record exists), nothing runs', async () => {
+		resetIdempotencyLedgerForTests();
+		const original = await dispatchCreate(KEY_P);
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_P, ledgerGenerationForTests());
+		expect((probe.body as Record<string, unknown>).idempotent_replay).toBe(true);
+		expect((probe.body as { data?: unknown }).data).toEqual(
+			(original.body as { data?: unknown }).data,
+		);
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('a key the ledger NEVER SAW is closed: idempotency.abandoned, and the late original is refused too — no record ever', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_Q, ledgerGenerationForTests());
+		expect((probe.body as { ok?: unknown }).ok).toBe(false);
+		expect(codeOf(probe)).toBe('idempotency.abandoned');
+		expect(probe.status).toBe(409);
+		expect(await recordCount()).toBe(before);
+		// the original attempt, still in transit, arrives AFTER the probe
+		const late = await dispatchCreate(KEY_Q);
+		expect(codeOf(late)).toBe('idempotency.abandoned');
+		expect(await recordCount()).toBe(before);
+		// and a second probe answers the same (definite)
+		expect(codeOf(await dispatchProbe(KEY_Q, ledgerGenerationForTests()))).toBe(
+			'idempotency.abandoned',
+		);
+	}, 60000);
+
+	test('POSITIVE CONTROL: the same request WITHOUT the probe flag, on a fresh key, executes', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const run = await dispatchReplay(KEY_Q, ledgerGenerationForTests());
+		expect((run.body as { ok?: unknown }).ok).toBe(true);
+		expect(await recordCount()).toBe(before + 1);
+	}, 60000);
+
+	test('an UNFENCED probe (no generation) cannot tell "never arrived" from "ran in a dead process": refused, nothing closed or run', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_Q, null);
+		expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
+		expect(idempotencyLedgerStats().entries).toBe(0);
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('a probe fenced to a DEAD ledger is refused (RCX-035), nothing closed or run', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_Q, DEAD_GENERATION);
+		expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
+		expect(idempotencyLedgerStats().entries).toBe(0);
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('a probe the ledger cannot answer (no key) is refused, NEVER run', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		const probe = await dispatchProbe(null, ledgerGenerationForTests());
+		expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test('a probe whose bytes differ from the original is key_reused (the fingerprint ignores only the flag)', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_P);
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_P, ledgerGenerationForTests(), {
+			source: { model: 'section', tipo: SECTION, section_tipo: SECTION, other: 1 },
+		});
+		expect(codeOf(probe)).toBe('idempotency.key_reused');
+		expect(await recordCount()).toBe(before);
+	}, 60000);
+});
+
+// ---------------------------------------------------------------------------
 // H — tool_request is classified by the NESTED action
 // ---------------------------------------------------------------------------
 

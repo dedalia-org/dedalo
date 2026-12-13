@@ -20,7 +20,8 @@
  *    request_once below. A creation re-executed is a second heritage record
  *    that nobody asked for, found and deleted by hand.
  *
- * Gates: test/unit/client_unknown_outcome_save.test.ts (window < server TTL,
+ * Gates: test/unit/client_idempotency_tripwire.test.ts §E3 (the probe never
+ * executes; a key never seen is closed), test/unit/client_unknown_outcome_save.test.ts (window < server TTL,
  * codes ⊂ classifier, every creating door goes through request_once, every door
  * rendering its answer as state reads `earlier_creation`),
  * client/dedalo/test/client/js/test_unsaved_guard.js ('UNKNOWN-OUTCOME': the
@@ -83,12 +84,23 @@ export const is_replayable = function (held, now = Date.now()) {
 
 /**
  * CREATE_HOLDS
- * door_key → {replay, error}: the record-creating calls whose outcome is
- * unknown, page-wide (a door may be re-rendered, or its instance rebuilt,
- * between the failure and the operator's re-click: the hold must outlive it).
- * Bounded by the doors a page offers; an entry leaves on a known answer.
+ * door_key → hold {replay, error, settling, timer, taken, outcome}: the
+ * record-creating calls whose outcome is unknown, page-wide (a door may be
+ * re-rendered, or its instance rebuilt, between the failure and the operator's
+ * re-click: the hold must outlive it). Bounded by the doors a page offers; an
+ * entry leaves on a known answer — usually the AUTOMATIC SETTLE's (settle_hold).
  */
 const create_holds = new Map();
+
+/**
+ * SETTLE_DELAYS_MS
+ * When the automatic settle asks the ledger again after an answer that does not
+ * settle the hold (the original still running — `in_progress` —, the probe
+ * itself lost): the first probe goes out AT ONCE, the next ones after these
+ * delays (the last repeats), for as long as the hold is replayable (the replay
+ * window, inside the ledger TTL).
+ */
+export const SETTLE_DELAYS_MS = Object.freeze([2000, 5000, 15000, 30000, 60000]);
 
 /**
  * REQUEST_ONCE
@@ -97,7 +109,15 @@ const create_holds = new Map();
  *    above 1, so it carries an idempotency key and gets a replay handle; a
  *    transport resend is the same operation, answered by the ledger). An
  *    outcome-unknown failure is HELD under `door_key`.
- *  - A hold for `door_key`: nothing new is sent. A replayable hold is replayed
+ *  - THE HOLD SETTLES ITSELF (RCY-288 owner ruling 2026-12-13): at once, with no
+ *    click, the client asks the ledger what became of it (start_settle,
+ *    data_manager.probe — never executes) and releases it: the earlier attempt
+ *    created record N, or created nothing (the probe closed the key). So a later
+ *    deliberate gesture normally finds NO hold and creates a new record.
+ *  - A hold for `door_key` (the operator acted before the settle completed): a
+ *    probe in flight is awaited and its answer is this gesture's (the earlier
+ *    record, marked below; or nothing created, and this gesture creates).
+ *    Otherwise nothing new is sent. A replayable hold is replayed
  *    VERBATIM under its key (data_manager.replay) and its answer returned as
  *    this call's — the ledger answers the original's outcome (the record it
  *    created), or runs it once if it never landed. A pinned hold (the ledger
@@ -149,6 +169,16 @@ const create_holds = new Map();
 export const request_once = async function (door_key, options) {
 	const held = create_holds.get(door_key);
 	if (held) {
+		// the operator acts: the automatic settle stops here (a probe in flight
+		// is awaited — its answer is this gesture's — and no later one is sent)
+		take_hold(held);
+		if (held.settling) await held.settling;
+		if (held.outcome?.state === 'created') {
+			// the settle found the earlier record while the operator acted
+			return mark_earlier_creation(held, held.outcome.api_response);
+		}
+	}
+	if (held && held.outcome?.state !== 'none') {
 		if (!is_replayable(held)) {
 			create_holds.delete(door_key);
 			console.warn(
@@ -160,8 +190,13 @@ export const request_once = async function (door_key, options) {
 			return { ok: false, error: held.error, held_unknown_outcome: true };
 		}
 		const api_response = await data_manager.replay(held.replay);
-		settle_hold(door_key, held, api_response);
-		return mark_earlier_creation(held, api_response);
+		if (api_response?.error?.code !== ABANDONED_CODE) {
+			settle_hold(door_key, held, api_response);
+			return mark_earlier_creation(held, api_response);
+		}
+		// a probe closed the key before: the earlier attempt created nothing,
+		// so this gesture creates (below, under a NEW key)
+		create_holds.delete(door_key);
 	}
 
 	// stamped: a door asking ONE attempt (retries:1 — no key, no replay handle,
@@ -256,7 +291,10 @@ const settle_hold = function (door_key, held, api_response) {
 	if (outcome_unknown(api_response.error)) {
 		const replay = held ? held.replay : api_response.replay || null;
 		if (replay) {
-			create_holds.set(door_key, { replay, error: api_response.error });
+			const hold = { replay, error: api_response.error, settling: null, timer: null, taken: false, outcome: null };
+			create_holds.set(door_key, hold);
+			// RESOLVED AT ONCE (RCY-288 owner ruling 2026-12-13): no click needed
+			start_settle(door_key, hold, 0);
 		}
 		return;
 	}
@@ -264,6 +302,147 @@ const settle_hold = function (door_key, held, api_response) {
 		create_holds.delete(door_key);
 	}
 }; //end settle_hold
+
+/**
+ * ABANDONED_CODE
+ * The ledger's answer for a key a probe CLOSED: the original never ran and
+ * never will (WC-2026-12-13-idempotency-probe).
+ */
+const ABANDONED_CODE = 'idempotency.abandoned';
+
+/**
+ * TAKE_HOLD
+ * The operator acts on a held door: the automatic settle sends nothing more for
+ * this hold, and says nothing (the gesture's own answer does).
+ * @param {Object} hold
+ * @returns {void}
+ */
+const take_hold = function (hold) {
+	hold.taken = true;
+	if (hold.timer !== null) {
+		clearTimeout(hold.timer);
+		hold.timer = null;
+	}
+}; //end take_hold
+
+/**
+ * START_SETTLE
+ * THE AUTOMATIC SETTLE of a lost creation (RCY-288 owner ruling 2026-12-13):
+ * the client asks the server's ledger what became of the held call
+ * (data_manager.probe — it never runs anything) and settles the hold on the
+ * answer, with no click, so a later deliberate New always creates a new record:
+ *  - the ledger holds the original's answer → it DID create record N: the hold
+ *    is released and the operator told (earlier_creation_settled);
+ *  - the ledger never saw the key → the probe CLOSED it (`idempotency.abandoned`):
+ *    nothing was created, nor will be; released and told (earlier_creation_none);
+ *  - a non-replayable answer (the original threw after it may have written, a
+ *    restarted ledger) → the hold is PINNED: the next gesture says
+ *    reload-and-check once and releases it (request_once);
+ *  - anything else (the original still running, the probe's own answer lost) →
+ *    asked again after SETTLE_DELAYS_MS, while the hold is replayable.
+ * An operator who acts before the settle completes takes the hold (take_hold):
+ * the probe in flight is awaited and its answer becomes the gesture's — the
+ * earlier record, marked and told by mark_earlier_creation — and no later probe
+ * is sent (the gesture's replay settles it).
+ * @param {string} door_key
+ * @param {Object} hold
+ * @param {number} attempt - 0 for the first probe (sent at once)
+ * @returns {void}
+ */
+const start_settle = function (door_key, hold, attempt) {
+	const run = () => {
+		hold.timer = null;
+		if (hold.taken || create_holds.get(door_key) !== hold || !is_replayable(hold)) return;
+		hold.settling = settle_once(door_key, hold, attempt).finally(() => {
+			hold.settling = null;
+		});
+	};
+	if (attempt === 0) {
+		run();
+		return;
+	}
+	const delay = SETTLE_DELAYS_MS[Math.min(attempt, SETTLE_DELAYS_MS.length) - 1];
+	hold.timer = setTimeout(run, delay);
+}; //end start_settle
+
+/**
+ * SETTLE_ONCE
+ * One probe of `hold` and what its answer does (see start_settle).
+ * @param {string} door_key
+ * @param {Object} hold
+ * @param {number} attempt
+ * @returns {Promise<void>}
+ */
+const settle_once = async function (door_key, hold, attempt) {
+	let api_response;
+	try {
+		api_response = await data_manager.probe(hold.replay);
+	} catch (error) {
+		console.warn('[unknown_outcome] automatic settle: the probe threw', { door_key, error });
+		api_response = null;
+	}
+	if (create_holds.get(door_key) !== hold) return;
+	if (api_response && !request_failed(api_response)) {
+		// the ledger's own answer: the earlier attempt created this record
+		create_holds.delete(door_key);
+		hold.outcome = { state: 'created', api_response };
+		if (!hold.taken) tell_settled('earlier_creation_settled', hold);
+		return;
+	}
+	const code = api_response?.error?.code;
+	if (code === ABANDONED_CODE) {
+		create_holds.delete(door_key);
+		hold.outcome = { state: 'none' };
+		if (!hold.taken) tell_settled('earlier_creation_none', hold);
+		return;
+	}
+	if (NON_REPLAYABLE_CODES.has(code)) {
+		// pinned: the next gesture says reload-and-check once (request_once)
+		hold.error = api_response.error;
+		return;
+	}
+	if (!hold.taken) start_settle(door_key, hold, attempt + 1);
+}; //end settle_once
+
+/**
+ * TELL_SETTLED
+ * What the automatic settle found, said once: the earlier attempt DID create a
+ * record (its answer had been lost), or it created nothing. Either way a new
+ * action now creates a new record.
+ * @param {string} label_key - earlier_creation_settled | earlier_creation_none
+ * @param {Object} hold
+ * @returns {Object} the published payload
+ */
+const tell_settled = function (label_key, hold) {
+	const created = hold.replay?.created;
+	const time =
+		typeof created === 'number'
+			? new Date(created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+			: '?';
+	const fallback =
+		label_key === 'earlier_creation_settled'
+			? 'Your earlier attempt (at ${time}) did create a record: its answer had been lost and has now been confirmed. A new action creates a new record.'
+			: 'Your earlier attempt (at ${time}) created nothing: it never reached the server. Repeat the action to create the record.';
+	const template = (typeof get_label !== 'undefined' && get_label?.[label_key]) || fallback;
+	const payload = {
+		msg: format_label(template, { time }),
+		type: 'warning',
+		remove_time: EARLIER_CREATION_REMOVE_MS,
+	};
+	event_manager.publish('notification', payload);
+	return payload;
+}; //end tell_settled
+
+/**
+ * SETTLE_PENDING
+ * Test seam: the automatic settle in flight for `door_key` (a promise), or null.
+ * Never called by the application.
+ * @param {string} door_key
+ * @returns {Promise<void>|null}
+ */
+export const settle_pending = function (door_key) {
+	return create_holds.get(door_key)?.settling ?? null;
+}; //end settle_pending
 
 /**
  * HAS_CREATE_HOLD
@@ -283,6 +462,7 @@ export const has_create_hold = function (door_key) {
  * @returns {void}
  */
 export const clear_create_holds = function () {
+	for (const hold of create_holds.values()) take_hold(hold);
 	create_holds.clear();
 }; //end clear_create_holds
 

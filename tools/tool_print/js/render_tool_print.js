@@ -1344,6 +1344,9 @@ const do_save = async function(self) {
 		ok = !!(res && !request_failed(res))
 	} else {
 		const new_id = await create_new_layout({ self, name: self.layout.name, layout: serialize_layout(self) })
+		// the earlier attempt's record (RCY-288): the page notice says so — no
+		// '✕ Error' beside it, and the layout stays unsaved (dirty)
+		if (create_feedback(new_id) === 'none') return
 		if (new_id) {
 			self.current_template_id = new_id
 			await refresh_template_picker(self)
@@ -1380,6 +1383,8 @@ const do_save_as = async function(self) {
 	self.layout.name = base + ' copy'
 	if (self.name_input) self.name_input.value = self.layout.name
 	const new_id = await create_new_layout({ self, name: self.layout.name, layout: serialize_layout(self) })
+	// the earlier attempt's record (RCY-288): the notice says so, no error flash
+	if (create_feedback(new_id) === 'none') return
 	if (new_id) {
 		self.current_template_id = new_id
 		self.dirty = false
@@ -1390,6 +1395,22 @@ const do_save_as = async function(self) {
 		flash_saved(self, true)
 	}
 }//end do_save_as
+
+
+
+/**
+* CREATE_FEEDBACK
+* What the Save button says for a create_new_layout answer: 'ok' for a new
+* record, 'error' for a failure (false), 'none' for the EARLIER attempt's record
+* (null, RCY-288): the page notice already says it, and a '✕ Error' beside it
+* would contradict it. Gate: test_tool_print.js.
+* @param {string|number|boolean|null} new_id
+* @returns {string} 'ok' | 'error' | 'none'
+*/
+export const create_feedback = function(new_id) {
+	if (new_id === null) return 'none'
+	return new_id ? 'ok' : 'error'
+}//end create_feedback
 
 
 

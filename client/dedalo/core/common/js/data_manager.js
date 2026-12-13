@@ -361,17 +361,64 @@ data_manager.request = async function(options) {
 */
 data_manager.replay = async function(handle) {
 
-	// the stored body minus its own key and generation: request re-stamps both
+	return resend_handle(handle, {})
+}//end replay
+
+
+
+/**
+* PROBE
+* Asks the server's ledger, WITHOUT running anything, what became of a stamped
+* call whose outcome was unknown (WC-2026-12-13-idempotency-probe): the replay
+* handle's own bytes, key and generation plus `idempotency_probe: true` (outside
+* the fingerprint). The ledger answers the original's stored answer
+* (`idempotent_replay: true` — the record it created), its own unknown
+* (outcome_unknown / in_progress), a refusal for a restarted ledger
+* (replay_unavailable) — or, for a key it never saw, CLOSES the key and answers
+* `idempotency.abandoned`: the original never ran and, should it still arrive,
+* never will. The automatic settle of a lost creation (unknown_outcome.js) is
+* its one caller. A background call: it feeds no busy cue and announces no
+* failure (the caller reads its answer).
+* @param {Object} handle - an envelope's `replay` (frozen, from `request`)
+* @returns {Promise<Object>} the envelope, like `request`
+*/
+data_manager.probe = async function(handle) {
+
+	return resend_handle(handle, {
+		probe		: true,
+		busy_notice	: false,
+		silent_error: () => true
+	})
+}//end probe
+
+
+
+/**
+* RESEND_HANDLE
+* The ONE call site that passes a key (replay and probe): the handle's own,
+* minted by request for this very body (client_idempotency_tripwire names it).
+* The body is the stored one minus its own key and generation — request
+* re-stamps both — plus, for a probe, the probe flag.
+* @param {Object} handle - an envelope's `replay`
+* @param {Object} extra - {probe?, busy_notice?, silent_error?}
+* @returns {Promise<Object>}
+*/
+const resend_handle = function(handle, extra) {
+
 	const {
 		idempotency_key			: _stored_key,
 		idempotency_generation	: _stored_generation,
-		...body
+		idempotency_probe		: _stored_probe,
+		...stored_body
 	} = JSON.parse(handle.body)
+	const { probe, ...request_extra } = extra
+	const body = probe===true
+		? {...stored_body, idempotency_probe: true}
+		: stored_body
 
-	// the ONE call site that passes a key: the handle's own, minted by request
-	// for this very body (client_idempotency_tripwire names it)
 	return data_manager.request({
 		...handle.options,
+		...request_extra,
 		body				: body,
 		idempotency_key		: handle.idempotency_key,
 		// every attempt of a replay is a resend, fenced to the handle's ledger
@@ -379,7 +426,7 @@ data_manager.replay = async function(handle) {
 		// …and to the original's send time (the handle's `created`)
 		_resend_sent_at		: handle.created
 	})
-}//end replay
+}//end resend_handle
 
 
 
