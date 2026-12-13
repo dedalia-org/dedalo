@@ -901,7 +901,11 @@ describe('client gate inventory — the page wiring the verdict reads', () => {
 		expect(stripped).toMatch(
 			/function conclude\(scraped: ScrapedRun\): never \{\s*process\.exit\(report\(observeRun\(scraped\)\)\);\s*\}/,
 		);
-		expect(stripped).toMatch(/main\(\)\.then\(conclude,/);
+		// the fulfilment ends in conclude(run); the ONE thing allowed before it is
+		// yielding to a signal's sweep, which owns the exit status (armSignalSweep)
+		expect(stripped).toMatch(
+			/main\(\)\.then\(\s*\(run\)\s*=>\s*\{\s*if \(runSignal\?\.signalling\(\)\)\s*return;\s*conclude\(run\);\s*\},/,
+		);
 		expect(stripped).toMatch(/conclude\(JSON\.parse\(readFileSync\(replayFile/);
 		// `report(` is CALLED exactly once (inside conclude); no other tail exists.
 		const reportCalls = stripped.match(/(?<!function )\breport\(/g) ?? [];
