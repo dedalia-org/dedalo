@@ -573,6 +573,8 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-export-record-tally`.
 
+    Wire contract: `WC-2026-12-13-export-record-tally`.
+
 - **Imports are bounded by how many records and values they hold, not only by file size, and a tool can no longer be asked to check an endless list of targets.**
 
     A 64 MB file of blank lines, of empty Zotero items or of tiny MARC21 records held tens of millions
@@ -585,6 +587,8 @@ Merged since the last release; these ship with the next one.
     at a time, checks each distinct target once and refuses a list that is too long. The import files
     tool's processor action now always works on the user's own uploaded file. See
     [importing data](./using/importing_data.md).
+
+    Wire contract: `WC-2026-12-13-import-ceiling`.
 
     Wire contract: `WC-2026-12-13-import-ceiling`.
 
