@@ -391,47 +391,44 @@ export type ChildrenIndex = ReadonlyMap<string, readonly AddressLocator[]>;
 
 type AddressLocator = { section_tipo?: unknown; section_id?: unknown };
 
-/** The {@link ChildrenIndex} key of a thesaurus row (its OWN fields). */
+/**
+ * The {@link ChildrenIndex} key of a thesaurus row (its OWN fields) — the SAME
+ * text as relations/children.ts subtreeNodeKey, the key the computed adjacency
+ * files children under (pinned by coins_by_period_computed_children_native).
+ */
 export function childrenKey(row: { section_tipo: unknown; section_id: unknown }): string {
-	return pathKey(row.section_tipo, row.section_id);
-}
-
-/** The one engine of a term's children: relations/children.ts getChildren. */
-async function readComputedChildren(row: ThesaurusRow): Promise<AddressLocator[]> {
-	const { getChildren } = await import('../../../../relations/children.ts');
-	const children = await getChildren(row.section_id as number | string, row.section_tipo);
-	return children.map((child) => ({
-		section_tipo: child.section_tipo,
-		section_id: child.section_id,
-	}));
+	// a numeric id in its canonical int text ('05' and 5 are one node); any other
+	// id verbatim (never collapsed to NaN)
+	const id = Number(row.section_id);
+	return `${String(row.section_tipo)}_${Number.isFinite(id) ? id : String(row.section_id)}`;
 }
 
 /**
- * The CHILDREN of every term reachable from `roots` (breadth-first, each term
- * read once), keyed by {@link childrenKey}. RCY-166 / RCX-178: the walk used to
- * read each term's STORED `relation.hierarchy49`; component_relation_children
- * is DERIVED in v7 (computed per read from "who declares me as parent",
- * relations/children.ts — RELATIONS_SPEC §6.3), so on v7 data no term below a
- * root was expanded and every coin filed under one was counted under '?'. The
- * children now come from getChildren, the read's own engine (its order: the
- * section_map thesaurus.order component, else the sibling order).
- * `readChildren` is the seam a pure gate substitutes.
+ * The ORDERED children of every term below `roots` (those `tsRows` holds),
+ * keyed by {@link childrenKey}. RCY-166 / RCX-178: the walk used to read each
+ * term's STORED `relation.hierarchy49`; component_relation_children is DERIVED
+ * in v7 (computed per read from "who declares me as parent", relations/children.ts
+ * — RELATIONS_SPEC §6.3), so on v7 data no term below a root was expanded and
+ * every coin filed under one was counted under '?'. The children now come from
+ * the children engine's own subtree adjacency (getSubtreeAdjacency: one edge
+ * fetch + one order read per group whatever the thesaurus size — never one
+ * query per term; its order is the tree's: section_map thesaurus.order, else
+ * the sibling order; past the subtree caps it refuses loudly).
  */
 export async function loadComputedChildren(
-	tsRows: ThesaurusRow[],
+	tsRows: readonly ThesaurusRow[],
 	roots: readonly AddressLocator[],
-	readChildren: (row: ThesaurusRow) => Promise<AddressLocator[]> = readComputedChildren,
-): Promise<Map<string, AddressLocator[]>> {
-	const index = new Map<string, AddressLocator[]>();
-	const queue: AddressLocator[] = [...roots];
-	for (let locator = queue.shift(); locator !== undefined; locator = queue.shift()) {
-		const row = tsRows.find((el) => sameAddress(el, locator as AddressLocator));
-		if (row === undefined || index.has(childrenKey(row))) continue;
-		const children = await readChildren(row);
-		index.set(childrenKey(row), children);
-		queue.push(...children);
-	}
-	return index;
+): Promise<ChildrenIndex> {
+	const held = new Set(tsRows.map(childrenKey));
+	const walkRoots = roots
+		.filter((root) => root.section_tipo !== undefined && root.section_id !== undefined)
+		.map((root) => ({
+			section_tipo: String(root.section_tipo),
+			section_id: Number(root.section_id),
+		}))
+		.filter((root) => held.has(childrenKey(root)));
+	const { getSubtreeAdjacency } = await import('../../../../relations/children.ts');
+	return getSubtreeAdjacency(walkRoots);
 }
 
 /**

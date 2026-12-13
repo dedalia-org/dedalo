@@ -1153,6 +1153,31 @@ export async function getChildrenRecursiveBatch(
 	);
 }
 
+/** The key a {@link getSubtreeAdjacency} map files a node's children under. */
+export function subtreeNodeKey(sectionTipo: string, sectionId: number): string {
+	return nodeKey(sectionTipo, sectionId);
+}
+
+/**
+ * The ORDERED children of every node below `roots` (and of the roots), as ONE
+ * adjacency keyed by {@link subtreeNodeKey} — for a reader that needs the TREE,
+ * not the flat descendant list (the coins-by-period widget, RCY-166 review).
+ * Same fetch, same bounds and refusals as {@link getChildrenRecursiveBatch}
+ * (PERF-6: a fixed number of statements whatever the tree's size; the replay
+ * refuses `relation.subtree_too_large` past the caps), never one query per node.
+ */
+export async function getSubtreeAdjacency(
+	roots: readonly { section_id: number; section_tipo: string }[],
+	componentTipo?: string | null,
+): Promise<ReadonlyMap<string, readonly ChildLocator[]>> {
+	if (roots.length === 0) return new Map();
+	const maxNodes = CHILDREN_RECURSIVE_MAX_NODES;
+	const cap = maxNodes + roots.length + 1;
+	const { childrenOf, saturated } = await buildSubtreeAdjacency(roots, componentTipo ?? null, cap);
+	replaySubtree(roots, childrenOf, saturated, maxNodes);
+	return childrenOf;
+}
+
 /**
  * @internal TEST SEAM (named exemption, DEC-12): the batch walk under a LOWER
  * node bound, so a gate drives the node refusal and a saturated edge fetch

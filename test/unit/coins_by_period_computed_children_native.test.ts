@@ -15,17 +15,24 @@
  * walk source, default reader = getChildren) + expandHierarchyChildren then
  * flatten it depth-first with direct-parent stamps.
  *
- * MUTANT (red here, recorded in the commit): readComputedChildren reading the
- * row's stored relation.hierarchy49 instead of getChildren → only [R].
+ * The index is the children engine's own subtree adjacency
+ * (relations/children.ts getSubtreeAdjacency — one edge fetch, not one query
+ * per term).
+ *
+ * MUTANTS (red here, recorded in the commits): the walk reading the row's
+ * stored relation.hierarchy49 → only [R]; loadComputedChildren answering an
+ * empty index → only [R]; childrenKey drifting from subtreeNodeKey → red.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import {
+	childrenKey,
 	expandHierarchyChildren,
 	loadComputedChildren,
 	type ThesaurusRow,
 } from '../../src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { subtreeNodeKey } from '../../src/core/relations/children.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal, SUPERUSER_ID } from '../../src/core/security/permissions.ts';
@@ -97,6 +104,10 @@ test('the period tree below a root is the COMPUTED children (engine-built, no hi
 	for (const row of tsRows) expect(row.relation?.hierarchy49).toBeUndefined();
 	expect(tsRows.some((row) => (row.relation?.[CHILDREN_TIPO] ?? []).length > 0)).toBe(false);
 
+	// the widget's index key IS the children engine's adjacency key
+	expect(childrenKey({ section_tipo: SECTION, section_id: String(a) })).toBe(
+		subtreeNodeKey(SECTION, a),
+	);
 	const rootLocator = { section_tipo: SECTION, section_id: root };
 	const index = await loadComputedChildren(tsRows, [rootLocator]);
 	const ordered: ThesaurusRow[] = [];
