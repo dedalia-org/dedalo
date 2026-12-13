@@ -201,7 +201,7 @@ describe.if(DB_READY)('census — every registry model stores a value in the sit
 });
 
 describe.if(DB_READY)('the artifact is complete and self-describing', () => {
-	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', () => {
+	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', async () => {
 		expect(manifest.engine_version).toMatch(/^\d+\.\d+\.\d+/);
 		expect(
 			manifest.sections.map((x) => [
@@ -223,7 +223,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(manifest.not_archived).toEqual([...NOT_ARCHIVED]);
 		// readManifest re-verifies every digest; verifyArchive parses everything.
 		expect(readManifest(ARCHIVE).ontology.sha256).toBe(manifest.ontology.sha256);
-		expect(verifyArchive(ARCHIVE).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
+		expect((await verifyArchive(ARCHIVE)).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
 		// SELF-DESCRIPTION over the whole set: no record column key without a definition.
 		expect(undefinedColumnKeys(ARCHIVE, manifest)).toEqual([]);
 	});
@@ -269,7 +269,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 			);
 			const cutText = JSON.stringify(cut);
 			writeFileSync(ontologyPath, cutText);
-			expect(() => verifyArchive(VIRTUAL_ALONE)).toThrow(/sha256 mismatch/);
+			await expect(verifyArchive(VIRTUAL_ALONE)).rejects.toThrow(/sha256 mismatch/);
 			const restamped = JSON.parse(originalManifest) as ArchiveManifest;
 			restamped.ontology.sha256 = sha256Hex(cutText);
 			restamped.ontology.digest = ontologyDigest(cut.subtree);
@@ -277,12 +277,12 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 			expect(undefinedColumnKeys(VIRTUAL_ALONE, restamped)).toEqual([
 				`${ZZARC_VIRTUAL}/1.string:${ZZARC_TARGET_CHILD}`,
 			]);
-			expect(() => verifyArchive(VIRTUAL_ALONE)).toThrow(/not self-describing.*zzarc10/);
+			await expect(verifyArchive(VIRTUAL_ALONE)).rejects.toThrow(/not self-describing.*zzarc10/);
 		} finally {
 			writeFileSync(ontologyPath, originalOntology);
 			writeFileSync(manifestPath, originalManifest);
 		}
-		expect(verifyArchive(VIRTUAL_ALONE).sections.length).toBe(1);
+		expect((await verifyArchive(VIRTUAL_ALONE)).sections.length).toBe(1);
 	});
 
 	test('records carry the RAW jsonb text: the 1.10 numeric survives, the <br> markup survives, the geo item id survives', () => {
@@ -315,7 +315,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		expect(sha256File(file)).toBe((manifest.sections[0] as { sha256: string }).sha256);
 	});
 
-	test('a manifest naming a file OUTSIDE the archive is refused before it is read (read-side traversal gate)', () => {
+	test('a manifest naming a file OUTSIDE the archive is refused before it is read (read-side traversal gate)', async () => {
 		// A planted host file with a known digest: a reader without the gate would
 		// hash it and report a clean verify over a path it had no business opening.
 		const outside = join(SCRATCH, 'outside.ndjson');
@@ -328,7 +328,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		section.sha256 = sha256File(outside);
 		writeFileSync(manifestPath, JSON.stringify(edited));
 		try {
-			expect(() => verifyArchive(ARCHIVE)).toThrow(/escapes the archive/);
+			await expect(verifyArchive(ARCHIVE)).rejects.toThrow(/escapes the archive/);
 			const media = JSON.parse(original) as ArchiveManifest;
 			(media.media.files[0] as { path: string }).path = '/../../outside.ndjson';
 			writeFileSync(manifestPath, JSON.stringify(media));
@@ -336,7 +336,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		} finally {
 			writeFileSync(manifestPath, original);
 		}
-		expect(verifyArchive(ARCHIVE).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
+		expect((await verifyArchive(ARCHIVE)).sections.length).toBe(ZZARC_ARCHIVED_SECTIONS.length);
 	});
 });
 

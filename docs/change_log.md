@@ -904,6 +904,18 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Restoring a large archive no longer runs out of memory, and a stopped restore can be resumed.**
+
+    Archive extraction, verification and restore used to load a section's whole records file — and
+    restore wrote every record in one database transaction — so a catalogue-scale section could exhaust
+    the server's memory. Files are now read a line at a time, and records are written in batches of 500
+    that are committed one by one (the Users and Profiles sections still in one go). If a restore stops
+    while writing records — because a record is refused, or the process ends — the batches already
+    written stay and the command says so: fix the cause and run the same restore again, and it carries
+    on where it stopped.
+
+    Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
+
 - **The first boot of a database migrated from v6 no longer builds the time-machine indexes before it serves.**
 
     A database migrated from v6 reached its first v7 boot with four time-machine and
@@ -1859,7 +1871,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 74 entries"
+??? note "Wire contract — 75 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1914,6 +1926,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-add-new-element-link-law`
+    - `WC-2026-12-13-archive-restore-chunked-resumable`
     - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-csrf-exempt-json-only`

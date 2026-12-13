@@ -76,7 +76,7 @@ try {
 		case 'verify': {
 			const dir = argValue('--archive');
 			if (dir === null) usage('verify needs --archive');
-			const m = verifyArchive(dir);
+			const m = await verifyArchive(dir);
 			console.log(
 				`ok: ${m.format} v${m.format_version} from engine ${m.engine_version}, ${m.sections.length} section(s), ${m.media.file_count} media file(s), every digest matches`,
 			);

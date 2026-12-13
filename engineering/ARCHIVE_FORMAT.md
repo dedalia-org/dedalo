@@ -142,7 +142,8 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
 8. **Every row passes the image_id stem rules** (record_write §3i — `media.stem_in_use`: a stem
    another live record of the section holds, or another record's address; `media.stem_locked`: a
    stem changed while files exist under it), judged against the destination under the row's lock,
-   inside the rows' transaction: a refusal writes no row and copies no file. An archived record
+   inside the row's transaction: a refusal rolls back that transaction's rows and copies no file
+   (rows of earlier transactions stay — see *Transactions and resume* below). An archived record
    cannot claim a live record's media address (the ownership check of 6 derives paths from this
    very stem).
 
@@ -153,14 +154,33 @@ nodes this installation derives from source records (`<tld>0` holds records here
 carries rows, not their sources, so such a row would be an orphan or a clobbered node the tld's next
 rebuild removes or reverts. Remedy: install or update that ontology so it defines the nodes, then
 restore (they are found unchanged, or named as a conflict). A tld with no source records here
-restores as before (gate: `archive_restore_projection_native`). Then the rows are written (one transaction —
-`insertMatrixRecordWithExplicitId`, which raises the section counter, then the eleven columns bound
+restores as before (gate: `archive_restore_projection_native`). Then the rows are written (in the
+transactions described below — `insertMatrixRecordWithExplicitId`, which raises the section counter, then the eleven columns bound
 verbatim through `updateMatrixRecord{rawTextPassthrough}`), one whole-record Time Machine row per
 record is stamped (`tipo = section_tipo`, `lg-nolan`, the delete door's shape — the restore is
 visible in history without pretending to be a per-component save), and the media files are copied
 through the media-root chokepoint (so the test-media guard and the traversal gate apply). Ontology
 before rows is load-bearing: resolver caches serve committed state, so a section node written in
 the same transaction as its rows would resolve to no table. The ontology commit is re-runnable.
+
+**Streaming.** No file of the archive is read whole: every records file is read a line at a time
+(`manifest.ts archiveRecordLines` — the verify pass, the locator census, the media ownership check
+and the write each stream it), and every digest is computed in 1 MiB steps. What a restore keeps
+across passes is the archived ids (one number per record), the distinct addresses outside the
+archive, and the manifest's own lists. The extraction writes and hashes each records file a batch
+at a time and copies each record's media in its batch.
+
+**Transactions and resume** (RCX-182, owner ruling 2026-12-10 (b); RCY-308). An ordinary section
+commits every 500 rows (`RESTORE_CHUNK_ROWS`); a section stored in `matrix_users` /
+`matrix_profiles` commits whole, in one transaction (the Users username rule is judged on the
+section's final image). Each transaction also advances the **resume marker** — a dd1604 Pending task
+of kind `archive_restore`, keyed by the sha256 of `manifest.json`, recording how many lines of which
+section are committed. A restore that stops inside the rows (a row refusal, a crash) keeps the
+committed transactions and the marker, and says so; restoring the SAME archive again resumes after
+them (its committed rows are not "existing records") and re-plans everything else. A run that stopped
+before committing any row leaves no marker. The marker is deleted once the media copy completes. A
+marker whose writing process is still alive refuses a second run of that archive (`archive.refused`).
+Gate: `archive_structural_sections_native` C1–C3.
 
 Every restored row DECLARES the engine's post-write obligations through `afterRecordWrite` (the
 same hook the create and duplicate doors end in): the save event that drops data-derived caches,

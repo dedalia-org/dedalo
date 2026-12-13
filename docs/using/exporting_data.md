@@ -413,12 +413,19 @@ The Activity log and the ontology's own records (`dd0`, `rsc0`, `ontology35` and
 like) are never restored from an archive, whatever the flags: the activity log is
 only ever appended by Dédalo, and ontology arrives through an ontology install or
 update. A restored record whose image takes its file name from another field may
-not take a name another record already uses (the same rule as a save); the whole
-restore is then refused and nothing is written.
+not take a name another record already uses (the same rule as a save), and the
+restore stops there.
+Rows are written in batches of 500, each committed on its own (the Users and
+Profiles sections are each written in one go). A restore that stops while writing
+rows — a refusal like the one above, or a crash — keeps the batches already
+written and says so; fix the cause and run the **same** restore again: it carries
+on after them instead of finding those records "already existing". Nothing else
+needs to be undone, and a large archive is read a line at a time, never loaded
+whole.
 A restored Users record keeps the two rules every save keeps, and has no override:
 its login name may not be one another account already holds, and root's record is
 never restored with a password other than its current one — either refusal writes
-no record of the archive. Every restored record receives one whole-record Time Machine row, so the restore
+no record of the Users section. Every restored record receives one whole-record Time Machine row, so the restore
 is visible in its history. Archive the sections that link to each other
 **together** and no locator is external.
 

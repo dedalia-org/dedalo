@@ -37,8 +37,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import type { DdOntologyRow } from '../db/dd_ontology.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
@@ -145,8 +146,22 @@ export function sha256Hex(bytes: Uint8Array | string): string {
 	return createHash('sha256').update(bytes).digest('hex');
 }
 
+/** Bytes read per step of {@link sha256File} — a file is never held whole (RCY-308). */
+const HASH_CHUNK_BYTES = 1 << 20;
+
+/** The sha256 of a file, read in {@link HASH_CHUNK_BYTES} steps (media reach the gigabyte). */
 export function sha256File(absolutePath: string): string {
-	return sha256Hex(readFileSync(absolutePath));
+	const hash = createHash('sha256');
+	const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+	const fd = openSync(absolutePath, 'r');
+	try {
+		for (let read = readSync(fd, buffer); read > 0; read = readSync(fd, buffer)) {
+			hash.update(buffer.subarray(0, read));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	return hash.digest('hex');
 }
 
 /**
@@ -320,7 +335,48 @@ export function assertSectionsDescribed(
 	}
 }
 
-/** Parse one section's NDJSON records file. */
+/**
+ * STREAM one section's NDJSON records file, a line at a time (RCY-308: a
+ * catalogue-scale section is gigabytes — the restore never holds a file, nor
+ * its parsed lines, whole). Every line parsed and shape-checked as it is read;
+ * the count is checked against the manifest when the file ends, so a consumer
+ * that ran to the end has read a whole, well-formed section. `skip` lines are
+ * read (and counted) but not yielded — a resumed restore's done prefix.
+ */
+export async function* archiveRecordLines(
+	archiveDir: string,
+	section: ArchiveSection,
+	skip = 0,
+): AsyncGenerator<ArchiveRecordLine> {
+	const input = createReadStream(archiveFilePath(archiveDir, section.file), { encoding: 'utf8' });
+	const reader = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
+	let count = 0;
+	try {
+		for await (const raw of reader) {
+			if (raw === '') continue;
+			const line = parseRecordLine(raw, section.file);
+			count += 1;
+			if (count > skip) yield line;
+		}
+	} finally {
+		reader.close();
+		input.destroy();
+	}
+	assertRecordCount(section, count);
+}
+
+/** The manifest's count for a records file, or refused. */
+function assertRecordCount(section: ArchiveSection, count: number): void {
+	if (count === section.record_count) return;
+	invalidArchive(`${section.file} holds ${count} records, manifest says ${section.record_count}`, {
+		file: section.file,
+	});
+}
+
+/**
+ * Parse one section's NDJSON records file WHOLE — for inspection and the gates
+ * over small fixtures only; the restore streams ({@link archiveRecordLines}).
+ */
 export function readArchiveRecords(
 	archiveDir: string,
 	section: ArchiveSection,
@@ -330,14 +386,7 @@ export function readArchiveRecords(
 	for (const raw of text.split('\n')) {
 		if (raw !== '') lines.push(parseRecordLine(raw, section.file));
 	}
-	if (lines.length !== section.record_count) {
-		invalidArchive(
-			`${section.file} holds ${lines.length} records, manifest says ${section.record_count}`,
-			{
-				file: section.file,
-			},
-		);
-	}
+	assertRecordCount(section, lines.length);
 	return lines;
 }
 

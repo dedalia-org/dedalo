@@ -27,6 +27,20 @@
  * committed); the after-ontology call dropped (S6); matrix_ontology off the
  * never-restored tables (S5).
  *
+ * RCY-308 / RCX-182 (owner ruling 2026-12-10 (b)) — the restore STREAMS and
+ * commits per chunk, resumably:
+ *   C1 a refusal in the THIRD row of chunks of 2 → rows 1–2 committed, 3–5
+ *      absent, the resume marker records 2 lines; the cause fixed, the SAME
+ *      archive resumes after them (rows 1–2 not rewritten: one history row
+ *      each), the marker deleted;
+ *   C2 a marker whose writing process is ALIVE refuses a second run; once that
+ *      process is gone, the run takes the marker over and resumes;
+ *   C3 verify / restore read a records file a line at a time: verifying an
+ *      archive with a ~100 MB records file holds a small fraction of it.
+ * Mutants (each red): one transaction for all rows (C1), the marker ignored
+ * (C1, C2), the live-owner refusal dropped (C2), the records file read whole
+ * (C3).
+ *
  * Situation: TLD `zzasr` (one image section with an image_id sibling, in
  * matrix_test), records created at runtime; archives are an extract of that
  * section, CRAFTED per leg (digests rewritten so they verify). Swept.
@@ -44,13 +58,21 @@ import {
 	ontologyDigest,
 	sha256File,
 } from '../../src/core/archive/manifest.ts';
-import { restoreArchive } from '../../src/core/archive/restore.ts';
+import {
+	ARCHIVE_RESTORE_KIND,
+	restoreArchive,
+	verifyArchive,
+} from '../../src/core/archive/restore.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { PROCESS_LIVENESS_LOCK_CLASS, sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	deletePendingTask,
+	listPendingTasksOfKind,
+} from '../../src/core/section_record/pending_task_store.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -91,6 +113,7 @@ let mediaRoot = '';
 let crafted = 0;
 let holder = 0; // live record holding stem A
 let subject = 0; // the archived record
+const chunked: number[] = []; // RCY-308: five records restored in chunks of 2
 const stemA = `${RUN}_a`;
 const stemB = `${RUN}_b`;
 
@@ -213,8 +236,34 @@ async function refusal(run: () => Promise<unknown>): Promise<{ code: string; mes
 	throw new Error('expected a refusal, but the restore resolved');
 }
 
-const restore = (archiveDir: string, onExistingRecord: 'refuse' | 'overwrite' = 'refuse') =>
-	restoreArchive({ archiveDir, userId: USER_ID, mediaRoot, onExistingRecord });
+const restore = (
+	archiveDir: string,
+	onExistingRecord: 'refuse' | 'overwrite' = 'refuse',
+	chunkRows?: number,
+) => restoreArchive({ archiveDir, userId: USER_ID, mediaRoot, onExistingRecord, chunkRows });
+
+/** The resume markers this database holds (dd1604, kind archive_restore). */
+const markers = () => listPendingTasksOfKind(ARCHIVE_RESTORE_KIND);
+
+/** An archive of the five chunked records (their lines in id order), `edit` applied per line. */
+const chunkedArchive = (edit: (line: ArchiveRecordLine) => ArchiveRecordLine = (line) => line) =>
+	craftArchive((craft) => {
+		craft.lines = chunked.map((id) =>
+			edit(
+				mustGet(
+					craft.lines.find((line) => line.section_id === id),
+					`line ${id}`,
+				),
+			),
+		);
+	});
+
+/** A line with its stem replaced. */
+function withStem(line: ArchiveRecordLine, stem: string): ArchiveRecordLine {
+	const string = JSON.parse(line.columns.string ?? '{}') as Record<string, unknown>;
+	string[STEM_SIBLING] = [{ id: 1, lang: 'lg-nolan', value: stem }];
+	return { ...line, columns: { ...line.columns, string: JSON.stringify(string) } };
+}
 
 beforeAll(async () => {
 	await assertTestDatabase('archive_structural_sections_native');
@@ -225,10 +274,16 @@ beforeAll(async () => {
 	await setStem(holder, stemA);
 	subject = await createSectionRecord(SECTION, USER_ID);
 	await setStem(subject, stemB);
+	for (let index = 1; index <= 5; index++) {
+		const id = await createSectionRecord(SECTION, USER_ID);
+		await setStem(id, `${RUN}_c${index}`);
+		chunked.push(id);
+	}
 	await extractArchive({ sectionTipos: [SECTION], outDir: FULL, mediaRoot });
 }, 60_000);
 
 afterAll(async () => {
+	for (const marker of await markers()) await deletePendingTask(marker.sectionId);
 	await ensureRecordGenerationTable();
 	await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = ANY($1::text[])', [
 		[SECTION, BROUGHT],
@@ -317,3 +372,135 @@ describe('RCY-309 / RCY-353: structural sections are judged by their TABLE', () 
 		expect(rows[0]?.n).toBe(0);
 	}, 60_000);
 });
+
+describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
+	test('C1 a refusal mid-archive keeps the committed chunks; the same archive resumes after them', async () => {
+		const [c1, c2, c3, c4, c5] = chunked as [number, number, number, number, number];
+		// c3 (the first row of the SECOND chunk) claims the holder's stem.
+		const archive = chunkedArchive((line) =>
+			line.section_id === c3 ? withStem(line, stemA) : line,
+		);
+		for (const id of chunked) await deleteRow(id);
+		const tmBefore = await tmRows(SECTION, c1);
+		expect((await refusal(() => restore(archive, 'refuse', 2))).code).toBe('media.stem_in_use');
+		expect(await storedString(c1)).not.toBeNull();
+		expect(await storedString(c2)).not.toBeNull();
+		for (const id of [c3, c4, c5]) expect(await storedString(id), `row ${id}`).toBeNull();
+		const [marker] = await markers();
+		expect(marker?.payload).toMatchObject({ section_index: 0, lines_done: 2 });
+		// the cause fixed: the holder moves off the stem; the SAME archive again
+		await setStem(holder, `${RUN}_moved`);
+		try {
+			const outcome = await restore(archive, 'refuse', 2);
+			expect(outcome.resumed).toEqual({ section_index: 0, lines_done: 2 });
+			expect(outcome.records.inserted).toBe(3);
+			for (const id of chunked) expect(await storedString(id), `row ${id}`).not.toBeNull();
+			// rows 1–2 were not written again: one restore audit row each
+			expect(await tmRows(SECTION, c1)).toBe(tmBefore + 1);
+			expect(await markers()).toEqual([]);
+		} finally {
+			// c3 gives the stem back before the holder takes it again (S1/S2's state)
+			if ((await storedString(c3)) !== null) await setStem(c3, `${RUN}_c3`);
+			await setStem(holder, stemA);
+		}
+	}, 120_000);
+
+	test('C2 a marker whose process is ALIVE refuses; once it is gone the run takes it over', async () => {
+		const archive = chunkedArchive();
+		const [c1] = chunked as [number];
+		const ghost = `c4-ghost-${RUN}`;
+		// a stopped run that committed the first line, owned by a LIVE process
+		const reserved = await sql.reserve();
+		try {
+			await reserved.unsafe('SELECT pg_advisory_lock($1::int, hashtext($2))', [
+				PROCESS_LIVENESS_LOCK_CLASS,
+				ghost,
+			]);
+			const planted = await plantMarker(archive, ghost, 1);
+			const result = await refusal(() => restore(archive, 'overwrite'));
+			expect(result.code).toBe('archive.refused');
+			expect(result.message).toContain('running in another process');
+			expect((await markers()).map((m) => m.sectionId)).toEqual([planted]);
+			await reserved.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
+				PROCESS_LIVENESS_LOCK_CLASS,
+				ghost,
+			]);
+			const outcome = await restore(archive, 'overwrite');
+			expect(outcome.resumed).toEqual({ section_index: 0, lines_done: 1 });
+			expect(outcome.records.overwritten).toBe(chunked.length - 1);
+			expect(await markers()).toEqual([]);
+			expect(await storedString(c1)).not.toBeNull();
+		} finally {
+			reserved.release();
+		}
+	}, 120_000);
+
+	test('C3 verify streams the records file: a ~100 MB file is never held whole', async () => {
+		const archive = chunkedArchive();
+		const manifestPath = join(archive, MANIFEST_FILE);
+		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+		const section = mustGet(manifest.sections[0], 'the section');
+		const recordsFile = join(archive, section.file);
+		const template = withStem(
+			mustGet(readArchiveLines(recordsFile)[0], 'a line'),
+			'x'.repeat(2_000),
+		);
+		const LINES = 32_000;
+		const body: string[] = [];
+		for (let index = 1; index <= LINES; index++)
+			body.push(JSON.stringify({ ...template, section_id: index }));
+		writeFileSync(recordsFile, `${body.join('\n')}\n`);
+		body.length = 0;
+		section.record_count = LINES;
+		section.sha256 = sha256File(recordsFile);
+		writeFileSync(manifestPath, JSON.stringify(manifest, null, '\t'));
+		const bytes = Bun.file(recordsFile).size;
+		expect(bytes, 'FLOOR: the file is large').toBeGreaterThan(60_000_000);
+		Bun.gc(true);
+		const base = process.memoryUsage().heapUsed;
+		let peak = base;
+		const sampler = setInterval(() => {
+			peak = Math.max(peak, process.memoryUsage().heapUsed);
+		}, 1);
+		try {
+			expect((await verifyArchive(archive)).sections[0]?.record_count).toBe(LINES);
+		} finally {
+			clearInterval(sampler);
+		}
+		peak = Math.max(peak, process.memoryUsage().heapUsed);
+		expect(peak - base, `peak heap growth ${peak - base} for a ${bytes}-byte file`).toBeLessThan(
+			bytes / 4,
+		);
+	}, 120_000);
+});
+
+/** A records file's lines, parsed (small files only). */
+function readArchiveLines(file: string): ArchiveRecordLine[] {
+	return readFileSync(file, 'utf8')
+		.split('\n')
+		.filter((raw) => raw !== '')
+		.map((raw) => JSON.parse(raw) as ArchiveRecordLine);
+}
+
+/** A resume marker for `archive` at `linesDone` of its section, stamped as owned by `owner`. */
+async function plantMarker(archive: string, owner: string, linesDone: number): Promise<number> {
+	const { insertPendingTask } = await import('../../src/core/section_record/pending_task_store.ts');
+	const id = await insertPendingTask({
+		kind: ARCHIVE_RESTORE_KIND,
+		target: { sectionTipo: SECTION, sectionId: 0 },
+		payload: {
+			v: 1,
+			manifest_sha256: sha256File(join(archive, MANIFEST_FILE)),
+			section_index: 0,
+			lines_done: linesDone,
+		},
+		actor: USER_ID,
+		now: new Date(),
+	});
+	await sql.unsafe(
+		`UPDATE matrix_pending_task SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{owner_boot}', to_jsonb($2::text))
+		  WHERE section_tipo = 'dd1604' AND section_id = $1`,
+		[id, owner],
+	);
+	return id;
+}

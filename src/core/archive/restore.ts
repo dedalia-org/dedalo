@@ -118,7 +118,12 @@ import {
 	SEQUENCE_ID_MATRIX_TABLES,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
-import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
+import {
+	acquireValueClaimLock,
+	isProcessAlive,
+	processBootId,
+	withTransaction,
+} from '../db/postgres.ts';
 import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -130,6 +135,13 @@ import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
+import {
+	deletePendingTask,
+	insertPendingTask,
+	type KindTask,
+	listPendingTasksOfKind,
+	rewritePendingTaskPayload,
+} from '../section_record/pending_task_store.ts';
 import {
 	afterRecordWrite,
 	assertColumnStemRules,
@@ -152,16 +164,18 @@ import {
 import {
 	type ArchiveAddress,
 	type ArchiveManifest,
+	type ArchiveMediaFile,
 	type ArchiveRecordLine,
 	type ArchiveSection,
 	addressesOf,
 	addressKey,
 	archiveFilePath,
+	archiveRecordLines,
 	assertSectionsDescribed,
+	MANIFEST_FILE,
 	mediaArchivePath,
 	ontologyRowsEqual,
 	readArchiveOntology,
-	readArchiveRecords,
 	readManifest,
 	sha256File,
 } from './manifest.ts';
@@ -188,6 +202,8 @@ export interface RestoreOptions {
 	securitySections?: readonly string[];
 	/** Scratch-root seam (gates); production omits it. */
 	mediaRoot?: string;
+	/** Rows per transaction of an ordinary section (gate seam); production: RESTORE_CHUNK_ROWS. */
+	chunkRows?: number;
 }
 
 export interface RestoreOutcome {
@@ -201,6 +217,8 @@ export interface RestoreOutcome {
 		/** Written dangling because `allowExternal` was set. */
 		dangling: ArchiveAddress[];
 	};
+	/** Where this run took over a run that stopped (its resume marker), or null. */
+	resumed: RestoreProgress | null;
 }
 
 /** A refusal: the plan found something; NOTHING was written. */
@@ -216,28 +234,65 @@ function refuse(message: string, coordinates: Record<string, string | number> = 
  * digest, the ontology digest, every records file parseable and of the stated
  * count. The CLI's `verify` and the first step of every restore.
  */
-export function verifyArchive(archiveDir: string): ArchiveManifest {
+export async function verifyArchive(archiveDir: string): Promise<ArchiveManifest> {
 	const manifest = readManifest(archiveDir);
 	assertSectionsDescribed(manifest, readArchiveOntology(archiveDir, manifest));
-	for (const section of manifest.sections) readArchiveRecords(archiveDir, section);
+	await indexArchive(archiveDir, manifest);
 	return manifest;
 }
 
-type RecordsBySection = Map<string, ArchiveRecordLine[]>;
-
-function readAllRecords(archiveDir: string, manifest: ArchiveManifest): RecordsBySection {
-	const recordsBySection: RecordsBySection = new Map();
-	for (const section of manifest.sections) {
-		recordsBySection.set(section.section_tipo, readArchiveRecords(archiveDir, section));
-	}
-	return recordsBySection;
+/**
+ * THE STREAMED ARCHIVE (RCY-308). A records file is never held whole: every
+ * pass reads it a line at a time (manifest.ts archiveRecordLines) — the index
+ * (which also verifies every line parses and the counts), the locator census,
+ * the media ownership check, the write. What a restore keeps across passes is
+ * this index — the archived ids, one number per record — and the census's
+ * distinct addresses outside the archive.
+ */
+interface ArchiveIndex {
+	/** Per section, the ids in FILE ORDER (a resume marker counts lines of it). */
+	ordered: Map<string, number[]>;
+	/** Per section, the same ids for membership. */
+	sets: Map<string, Set<number>>;
 }
 
+async function indexArchive(archiveDir: string, manifest: ArchiveManifest): Promise<ArchiveIndex> {
+	const index: ArchiveIndex = { ordered: new Map(), sets: new Map() };
+	for (const section of manifest.sections) {
+		const ids: number[] = [];
+		for await (const line of archiveRecordLines(archiveDir, section)) ids.push(line.section_id);
+		index.ordered.set(section.section_tipo, ids);
+		index.sets.set(section.section_tipo, new Set(ids));
+	}
+	return index;
+}
+
+/** Every archived line, section by section in manifest order, streamed into `visit`. */
+async function eachArchivedLine(
+	archiveDir: string,
+	manifest: ArchiveManifest,
+	visit: (tipo: string, line: ArchiveRecordLine) => void | Promise<void>,
+): Promise<void> {
+	for (const section of manifest.sections) {
+		for await (const line of archiveRecordLines(archiveDir, section)) {
+			await visit(section.section_tipo, line);
+		}
+	}
+}
+
+/** Ids per existence probe (one bound array per query, never a section's whole id list). */
+const EXISTENCE_PROBE_IDS = 10_000;
+
 /** The ids the destination holds among `ids` of `tipo` — none when the section resolves to no table. */
-async function existingInDestination(tipo: string, ids: number[]): Promise<Set<number>> {
+async function existingInDestination(tipo: string, ids: readonly number[]): Promise<Set<number>> {
 	const table = await getMatrixTableFromTipo(tipo);
-	if (table === null) return new Set<number>();
-	return readExistingSectionIds(table, tipo, ids);
+	const present = new Set<number>();
+	if (table === null) return present;
+	for (let start = 0; start < ids.length; start += EXISTENCE_PROBE_IDS) {
+		const page = ids.slice(start, start + EXISTENCE_PROBE_IDS);
+		for (const id of await readExistingSectionIds(table, tipo, page)) present.add(id);
+	}
+	return present;
 }
 
 // ── plan: ontology ──────────────────────────────────────────────────────────
@@ -391,59 +446,40 @@ function parseColumn(text: string | null | undefined): unknown {
 	return text === null || text === undefined ? null : JSON.parse(text);
 }
 
+/** The locator census of one streamed pass: internal locators counted, the rest by distinct address. */
+interface LocatorCensus {
+	internal: number;
+	/** Target section → address key → the stored address and its holders. */
+	toCheck: Map<string, Map<string, StoredAddress>>;
+}
+
 /**
- * One entry per distinct address stored by any archived record, counting its
- * holders — the same census the manifest carries (`references.internal` counts
- * locators, not targets). Walked over `relation` AND `relation_search`.
+ * Take one archived line into the census — every address its `relation` AND
+ * `relation_search` store (the same census the manifest carries:
+ * `references.internal` counts locators, not targets).
  */
-function storedAddresses(recordsBySection: RecordsBySection): Map<string, StoredAddress> {
-	const stored = new Map<string, StoredAddress>();
-	for (const [tipo, lines] of recordsBySection) {
-		for (const line of lines) {
-			const parsed = {
-				relation: parseColumn(line.columns.relation),
-				relation_search: parseColumn(line.columns.relation_search),
-			};
-			for (const address of addressesOf(parsed)) {
-				const key = addressKey(address);
-				const entry = stored.get(key) ?? {
-					address,
-					holder: `${tipo}/${line.section_id}`,
-					holders: 0,
-				};
-				entry.holders += 1;
-				stored.set(key, entry);
-			}
-		}
-	}
-	return stored;
-}
-
-function archivedIdsOf(recordsBySection: RecordsBySection): Map<string, Set<number>> {
-	const archived = new Map<string, Set<number>>();
-	for (const [tipo, lines] of recordsBySection) {
-		archived.set(tipo, new Set(lines.map((line) => line.section_id)));
-	}
-	return archived;
-}
-
-/** Internal (the target is archived) vs. to-be-checked, grouped by target section. */
-function splitInternal(
-	stored: Map<string, StoredAddress>,
-	archived: Map<string, Set<number>>,
-): { internal: number; toCheck: Map<string, StoredAddress[]> } {
-	let internal = 0;
-	const toCheck = new Map<string, StoredAddress[]>();
-	for (const entry of stored.values()) {
-		if (archived.get(entry.address.section_tipo)?.has(entry.address.section_id)) {
-			internal += entry.holders;
+function censusLine(
+	tipo: string,
+	line: ArchiveRecordLine,
+	archived: ArchiveIndex['sets'],
+	census: LocatorCensus,
+): void {
+	const parsed = {
+		relation: parseColumn(line.columns.relation),
+		relation_search: parseColumn(line.columns.relation_search),
+	};
+	for (const address of addressesOf(parsed)) {
+		if (archived.get(address.section_tipo)?.has(address.section_id)) {
+			census.internal += 1;
 			continue;
 		}
-		const list = toCheck.get(entry.address.section_tipo) ?? [];
-		list.push(entry);
-		toCheck.set(entry.address.section_tipo, list);
+		const byKey = census.toCheck.get(address.section_tipo) ?? new Map<string, StoredAddress>();
+		census.toCheck.set(address.section_tipo, byKey);
+		const key = addressKey(address);
+		const entry = byKey.get(key) ?? { address, holder: `${tipo}/${line.section_id}`, holders: 0 };
+		entry.holders += 1;
+		byKey.set(key, entry);
 	}
-	return { internal, toCheck };
 }
 
 /**
@@ -451,15 +487,22 @@ function splitInternal(
  * destination ontology as it stands NOW — a section this restore is about to
  * create is already internal, so the pre-write resolution is the right one.
  */
-async function planLocators(recordsBySection: RecordsBySection): Promise<LocatorPlan> {
-	const { internal, toCheck } = splitInternal(
-		storedAddresses(recordsBySection),
-		archivedIdsOf(recordsBySection),
+async function planLocators(
+	archiveDir: string,
+	manifest: ArchiveManifest,
+	index: ArchiveIndex,
+): Promise<LocatorPlan> {
+	const census: LocatorCensus = { internal: 0, toCheck: new Map() };
+	await eachArchivedLine(archiveDir, manifest, (tipo, line) =>
+		censusLine(tipo, line, index.sets, census),
 	);
-	const plan: LocatorPlan = { internal, resolvedInDestination: 0, dangling: [] };
-	for (const [tipo, entries] of toCheck) {
-		const ids = entries.map((e) => e.address.section_id);
-		const present = await existingInDestination(tipo, ids);
+	const plan: LocatorPlan = { internal: census.internal, resolvedInDestination: 0, dangling: [] };
+	for (const [tipo, byKey] of census.toCheck) {
+		const entries = [...byKey.values()];
+		const present = await existingInDestination(
+			tipo,
+			entries.map((e) => e.address.section_id),
+		);
 		for (const entry of entries) {
 			if (present.has(entry.address.section_id)) plan.resolvedInDestination += 1;
 			else plan.dangling.push(entry);
@@ -561,11 +604,7 @@ async function refuseStructuralSections(
  * carries. The full ownership check needs the restored ontology and runs right
  * after it ({@link refuseUnderivedMediaPaths}).
  */
-function refuseUnownedMediaClaims(
-	manifest: ArchiveManifest,
-	recordsBySection: RecordsBySection,
-): void {
-	const archived = archivedIdsOf(recordsBySection);
+function refuseUnownedMediaClaims(manifest: ArchiveManifest, archived: ArchiveIndex['sets']): void {
 	for (const file of manifest.media.files) {
 		const segments = file.path.split('/').filter((segment) => segment !== '');
 		if (segments.length < 2 || segments.some((segment) => segment.startsWith('.'))) {
@@ -592,39 +631,52 @@ function refuseUnownedMediaClaims(
  * which may arrive with the archive) and BEFORE any row or file is written.
  */
 async function refuseUnderivedMediaPaths(
+	archiveDir: string,
 	manifest: ArchiveManifest,
-	recordsBySection: RecordsBySection,
 	mediaRoot: string | undefined,
 ): Promise<void> {
-	const derivedByOwner = new Map<string, Set<string>>();
-	// One index of the archived lines (never a scan per owner: an archive holds ~10^6 records).
-	const lineByOwner = new Map<string, ArchiveRecordLine>();
-	for (const [tipo, lines] of recordsBySection) {
-		for (const line of lines) lineByOwner.set(`${tipo}/${String(line.section_id)}`, line);
-	}
+	// Every media owner is an archived record (refuseUnownedMediaClaims), so one
+	// streamed pass meets each owner's line exactly once.
+	const filesByOwner = new Map<string, ArchiveMediaFile[]>();
 	for (const file of manifest.media.files) {
 		const owner = `${file.section_tipo}/${String(file.section_id)}`;
-		let derived = derivedByOwner.get(owner);
-		if (derived === undefined) {
-			derived = await derivedPathsOf(file, lineByOwner.get(owner), mediaRoot);
-			derivedByOwner.set(owner, derived);
-		}
-		if (!derived.has(absoluteFromRelative(file.path, mediaRoot))) {
-			refuseAfterOntology(
-				`media path ${JSON.stringify(file.path)} is not a path the media grammar derives for its record ${owner}`,
-				{ path: file.path.slice(0, 200), owner },
-			);
-		}
+		filesByOwner.set(owner, [...(filesByOwner.get(owner) ?? []), file]);
+	}
+	await eachArchivedLine(archiveDir, manifest, async (tipo, line) => {
+		const files = filesByOwner.get(`${tipo}/${String(line.section_id)}`);
+		if (files !== undefined) await refuseUnderivedFiles(tipo, line, files, mediaRoot);
+	});
+}
+
+/** One owner's manifest files, each a path the grammar derives for the owner's archived line. */
+async function refuseUnderivedFiles(
+	tipo: string,
+	line: ArchiveRecordLine,
+	files: readonly ArchiveMediaFile[],
+	mediaRoot: string | undefined,
+): Promise<void> {
+	const owner = `${tipo}/${String(line.section_id)}`;
+	const derived = await derivedPathsOf(
+		{ section_tipo: tipo, section_id: line.section_id },
+		line,
+		mediaRoot,
+	);
+	for (const file of files) {
+		if (derived.has(absoluteFromRelative(file.path, mediaRoot))) continue;
+		refuseAfterOntology(
+			`media path ${JSON.stringify(file.path)} is not a path the media grammar derives for its record ${owner}`,
+			{ path: file.path.slice(0, 200), owner },
+		);
 	}
 }
 
 /** The derived media paths of one archived record (its own columns as the snapshot). */
 async function derivedPathsOf(
 	file: { section_tipo: string; section_id: number },
-	line: ArchiveRecordLine | undefined,
+	line: ArchiveRecordLine,
 	mediaRoot: string | undefined,
 ): Promise<Set<string>> {
-	const snapshot = line === undefined ? {} : snapshotOf(line.columns);
+	const snapshot = snapshotOf(line.columns);
 	const outcome = await deriveSectionMediaPaths(
 		file.section_tipo,
 		file.section_id,
@@ -682,18 +734,20 @@ function planMedia(
  * Records the destination already holds, per section — resolved BEFORE the
  * ontology write: a section whose node is absent here cannot hold records, and
  * one whose node exists is asked now, so the refusal happens with nothing
- * written rather than inside the transaction.
+ * written rather than inside a transaction. A resumed run asks only for the
+ * lines the stopped run did not commit (its own rows are not "existing").
  */
 async function planExistingRecords(
 	manifest: ArchiveManifest,
-	recordsBySection: RecordsBySection,
+	index: ArchiveIndex,
+	resume: RestoreProgress | null,
 	onExistingRecord: RestoreOptions['onExistingRecord'],
 ): Promise<Map<string, Set<number>>> {
 	const existingBySection = new Map<string, Set<number>>();
-	for (const section of manifest.sections) {
-		const lines = recordsBySection.get(section.section_tipo) ?? [];
-		const ids = lines.map((line) => line.section_id);
-		const existing = await existingInDestination(section.section_tipo, ids);
+	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		const ids = index.ordered.get(section.section_tipo) ?? [];
+		const pending = ids.slice(doneLines(resume, sectionIndex, ids.length));
+		const existing = await existingInDestination(section.section_tipo, pending);
 		if (existing.size > 0 && onExistingRecord !== 'overwrite') {
 			refuse(
 				`${existing.size} record(s) of '${section.section_tipo}' already exist in the destination — first: ${section.section_tipo}/${[...existing][0]} (pass onExistingRecord:'overwrite' to replace their columns)`,
@@ -1012,30 +1066,220 @@ function passwordOf(columns: Record<string, unknown>): string {
 	return JSON.stringify(bag?.[ROOT_PASSWORD_COMPONENT] ?? null);
 }
 
+// ── write: transactions and the resume marker (RCX-182 ruling (b), RCY-308) ──
+
 /**
- * The table resolves through the destination ontology, which now holds the
- * section node; the manifest's table is the SOURCE's and is compared, not
- * trusted — a section may legitimately store elsewhere here.
+ * THE TRANSACTION GRANULARITY (owner ruling 2026-12-10, (b)). One transaction
+ * over every row of an archive held row locks and WAL for the whole restore and
+ * could not survive a process that died near its end. Now an ORDINARY section
+ * commits every RESTORE_CHUNK_ROWS rows, and a SECURITY-table section (accounts,
+ * grants — dd128's §3l username rule is judged on the section's FINAL image)
+ * commits whole, in one transaction. Each transaction advances the RESUME
+ * MARKER in the same commit: a dd1604 Pending task of kind `archive_restore`
+ * (pending_task_store.ts, the generic durable store — no new table, no new
+ * node), keyed by the manifest's sha256, carrying how many lines of which
+ * section are committed. A restore that stops — a refusal inside a chunk (the
+ * stem rules, §3l), a crash — leaves the committed chunks and the marker; the
+ * SAME archive restored again resumes after them (its own rows are not
+ * "existing records"), re-planning everything else. The marker is deleted when
+ * the media copy completes. A marker whose writing process is ALIVE (another
+ * restore of the archive is running) refuses the second run.
  */
-async function writeSectionRows(
-	section: ArchiveSection,
-	lines: ArchiveRecordLine[],
-	ctx: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims'>,
+export const RESTORE_CHUNK_ROWS = 500;
+
+/** The dd1604 kind of a restore's resume marker. */
+export const ARCHIVE_RESTORE_KIND = 'archive_restore';
+
+/** How far a restore got: `lines_done` lines of section `section_index` (all before it: whole). */
+export interface RestoreProgress {
+	section_index: number;
+	lines_done: number;
+}
+
+/** The marker's payload (a dd1604 record is read back by the section read: addresses and counts only). */
+interface MarkerPayload extends RestoreProgress {
+	v: 1;
+	manifest_sha256: string;
+}
+
+/** Lines of section `sectionIndex` (of `count`) a stopped run committed. */
+function doneLines(resume: RestoreProgress | null, sectionIndex: number, count: number): number {
+	if (resume === null || sectionIndex > resume.section_index) return 0;
+	return sectionIndex < resume.section_index ? count : resume.lines_done;
+}
+
+/** The sha256 of the archive's manifest — it names every file's digest, so it names the archive. */
+function manifestSha(archiveDir: string): string {
+	return sha256File(archiveFilePath(archiveDir, MANIFEST_FILE));
+}
+
+/** This archive's marker, if a run left one. */
+async function findMarker(sha: string): Promise<KindTask | undefined> {
+	const tasks = await listPendingTasksOfKind(ARCHIVE_RESTORE_KIND);
+	return tasks.find((task) => (task.payload as Partial<MarkerPayload>)?.manifest_sha256 === sha);
+}
+
+/** A marker another LIVE process holds: that restore is running — refused. */
+async function refuseLiveMarker(marker: KindTask): Promise<void> {
+	if (marker.owner === null || marker.owner === processBootId()) return;
+	if (!(await isProcessAlive(marker.owner))) return;
+	refuse(
+		`a restore of this archive is running in another process (pending task ${marker.sectionId}) — wait for it, or for its process to end, then run again to resume`,
+		{ task: marker.sectionId },
+	);
+}
+
+/** Where a stopped run of this archive got to (refused while that run's process lives), or null. */
+async function resumePoint(sha: string): Promise<RestoreProgress | null> {
+	const marker = await findMarker(sha);
+	if (marker === undefined) return null;
+	await refuseLiveMarker(marker);
+	const payload = marker.payload as MarkerPayload;
+	return { section_index: payload.section_index, lines_done: payload.lines_done };
+}
+
+/** The marker this run advances: the stopped run's (taken over) or a new one — serialized per archive. */
+async function claimMarker(
+	sha: string,
+	manifest: ArchiveManifest,
+	userId: number,
+): Promise<number> {
+	return withTransaction(async () => {
+		await acquireValueClaimLock('dd1604', ARCHIVE_RESTORE_KIND, sha);
+		const marker = await findMarker(sha);
+		if (marker !== undefined) {
+			await refuseLiveMarker(marker);
+			await rewritePendingTaskPayload(marker.sectionId, marker.payload);
+			return marker.sectionId;
+		}
+		const payload: MarkerPayload = { v: 1, manifest_sha256: sha, section_index: 0, lines_done: 0 };
+		return insertPendingTask({
+			kind: ARCHIVE_RESTORE_KIND,
+			target: { sectionTipo: manifest.sections[0]?.section_tipo ?? 'dd1604', sectionId: 0 },
+			payload,
+			actor: userId,
+			now: new Date(),
+		});
+	});
+}
+
+/** One run's write state. */
+interface WriteRun {
+	archiveDir: string;
+	tables: Map<string, string>;
+	marker: { taskId: number; sha: string };
+	resume: RestoreProgress | null;
+	chunkRows: number;
+	row: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims' | 'existing'>;
+	existingBySection: Map<string, Set<number>>;
+	/** Rows this run has COMMITTED (a stopped run with none leaves no marker). */
+	committed: number;
+}
+
+/** One section being written. */
+interface SectionWrite {
+	section: ArchiveSection;
+	sectionIndex: number;
+	table: string;
+	skip: number;
+}
+
+/** Advance the marker to `linesDone` lines of the section, inside the ambient (chunk) transaction. */
+async function advanceMarker(
+	run: WriteRun,
+	sectionIndex: number,
+	linesDone: number,
 ): Promise<void> {
-	const table = await getMatrixTableFromTipo(section.section_tipo);
-	if (table === null) {
-		refuse(
-			`section '${section.section_tipo}' resolves to no matrix table after the ontology restore`,
-			{
-				section_tipo: section.section_tipo,
-			},
-		);
+	const payload: MarkerPayload = {
+		v: 1,
+		manifest_sha256: run.marker.sha,
+		section_index: sectionIndex,
+		lines_done: linesDone,
+	};
+	await rewritePendingTaskPayload(run.marker.taskId, payload);
+}
+
+/**
+ * Every section's table, resolved through the destination ontology (which now
+ * holds the section nodes) BEFORE the first row — so a section that resolves
+ * nowhere refuses with no row committed. The manifest's table is the SOURCE's,
+ * compared, not trusted.
+ */
+async function resolveWriteTables(manifest: ArchiveManifest): Promise<Map<string, string>> {
+	const tables = new Map<string, string>();
+	for (const section of manifest.sections) {
+		const table = await getMatrixTableFromTipo(section.section_tipo);
+		if (table === null) {
+			refuseAfterOntology(
+				`section '${section.section_tipo}' resolves to no matrix table after the ontology restore`,
+				{ section_tipo: section.section_tipo },
+			);
+		}
+		tables.set(section.section_tipo, table);
 	}
-	const claims: UsernameClaim[] = [];
-	for (const line of lines) {
-		await writeRecordRow(line, { ...ctx, table, sectionTipo: section.section_tipo, claims });
+	return tables;
+}
+
+/** The row context of one section's rows. */
+function rowContext(run: WriteRun, write: SectionWrite, claims: UsernameClaim[]): RowWriteContext {
+	const tipo = write.section.section_tipo;
+	const existing = run.existingBySection.get(tipo) ?? new Set<number>();
+	return { ...run.row, table: write.table, sectionTipo: tipo, existing, claims };
+}
+
+/** Write every section not yet committed, in manifest order. */
+async function writeSections(manifest: ArchiveManifest, run: WriteRun): Promise<void> {
+	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		const skip = doneLines(run.resume, sectionIndex, section.record_count);
+		if (skip >= section.record_count) continue;
+		const table = run.tables.get(section.section_tipo) as string;
+		const write: SectionWrite = { section, sectionIndex, table, skip };
+		if (SECURITY_TABLES.includes(table)) await writeWholeSection(run, write);
+		else await writeSectionInChunks(run, write);
 	}
-	await assertFinalUsernamesFree(claims);
+}
+
+/** A security section: every row, the §3l final-image judgment and the marker, ONE transaction. */
+async function writeWholeSection(run: WriteRun, write: SectionWrite): Promise<void> {
+	await withTransaction(async () => {
+		const claims: UsernameClaim[] = [];
+		const context = rowContext(run, write, claims);
+		for await (const line of archiveRecordLines(run.archiveDir, write.section, write.skip)) {
+			await writeRecordRow(line, context);
+		}
+		await assertFinalUsernamesFree(claims);
+		await advanceMarker(run, write.sectionIndex, write.section.record_count);
+	});
+	run.committed += write.section.record_count - write.skip;
+}
+
+/** An ordinary section: a transaction (rows + marker) per `chunkRows` streamed lines. */
+async function writeSectionInChunks(run: WriteRun, write: SectionWrite): Promise<void> {
+	let chunk: ArchiveRecordLine[] = [];
+	let done = write.skip;
+	for await (const line of archiveRecordLines(run.archiveDir, write.section, write.skip)) {
+		chunk.push(line);
+		if (chunk.length < run.chunkRows) continue;
+		done = await commitChunk(run, write, chunk, done);
+		chunk = [];
+	}
+	if (chunk.length > 0) await commitChunk(run, write, chunk, done);
+}
+
+/** One chunk's rows and the marker's advance, one transaction; answers the lines now done. */
+async function commitChunk(
+	run: WriteRun,
+	write: SectionWrite,
+	chunk: readonly ArchiveRecordLine[],
+	done: number,
+): Promise<number> {
+	await withTransaction(async () => {
+		const context = rowContext(run, write, []);
+		for (const line of chunk) await writeRecordRow(line, context);
+		await advanceMarker(run, write.sectionIndex, done + chunk.length);
+	});
+	run.committed += chunk.length;
+	return done + chunk.length;
 }
 
 function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): void {
@@ -1051,24 +1295,86 @@ function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): void {
 
 export async function restoreArchive(options: RestoreOptions): Promise<RestoreOutcome> {
 	const { archiveDir } = options;
-	const manifest = verifyArchive(archiveDir);
+	const manifest = readManifest(archiveDir);
 	const ontology = readArchiveOntology(archiveDir, manifest);
-	const recordsBySection = readAllRecords(archiveDir, manifest);
+	assertSectionsDescribed(manifest, ontology);
+	const index = await indexArchive(archiveDir, manifest);
+	const sha = manifestSha(archiveDir);
+	const resume = await resumePoint(sha);
 
 	// ── plan (nothing written yet) ──
 	await refuseStructuralSections(manifest, options, refuse);
-	refuseUnownedMediaClaims(manifest, recordsBySection);
+	refuseUnownedMediaClaims(manifest, index.sets);
 	const ontologyPlan = await planOntology(ontology.subtree, options.onOntologyConflict);
-	const locators = await planLocators(recordsBySection);
+	const locators = await planLocators(archiveDir, manifest, index);
 	refuseDangling(locators.dangling, options.allowExternal);
 	const media = planMedia(manifest, options);
 	const existingBySection = await planExistingRecords(
 		manifest,
-		recordsBySection,
+		index,
+		resume,
 		options.onExistingRecord,
 	);
+	const outcome = initialOutcome(manifest, ontologyPlan, media.unchanged, locators, resume);
 
-	const outcome: RestoreOutcome = {
+	// ── write: ontology, then rows ──
+	// The ontology commits FIRST, in its own transaction, and the order is
+	// load-bearing: the resolver caches serve COMMITTED state and are
+	// invalidated only after a transaction settles (S1-14), so a section node
+	// upserted in the same transaction as its rows would still resolve to NO
+	// table. The ontology commit is re-runnable (a second pass finds every node
+	// 'unchanged'), and definitions without records are inert — the harmful
+	// half-state, rows without their definitions, cannot occur. The rows follow
+	// in their own transactions (THE TRANSACTION GRANULARITY above).
+	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
+	await clearOntologyDerivedCaches();
+	await refuseStructuralSections(manifest, options, refuseAfterOntology);
+	await refuseUnderivedMediaPaths(archiveDir, manifest, options.mediaRoot);
+	const run: WriteRun = {
+		archiveDir,
+		tables: await resolveWriteTables(manifest),
+		marker: { taskId: await claimMarker(sha, manifest, options.userId), sha },
+		resume,
+		chunkRows: options.chunkRows ?? RESTORE_CHUNK_ROWS,
+		row: { userId: options.userId, timestamp: dbTimestamp(), outcome },
+		existingBySection,
+		committed: 0,
+	};
+	await writeSections(manifest, run).catch((error: unknown) => settleStoppedRun(run, error));
+	await clearOntologyDerivedCaches();
+
+	// ── write: media, after the rows; the marker goes with the last file ──
+	copyMedia(media.copies, outcome);
+	await deletePendingTask(run.marker.taskId);
+	return outcome;
+}
+
+/**
+ * A run that stopped inside the rows. Nothing committed by it, and not itself a
+ * resume: its marker records nothing and is deleted — the refusal reads as
+ * before (no row written). Otherwise the committed chunks stay with the marker,
+ * said once, loudly, beside the refusal it rethrows.
+ */
+async function settleStoppedRun(run: WriteRun, error: unknown): Promise<never> {
+	if (run.committed === 0 && run.resume === null) {
+		await deletePendingTask(run.marker.taskId);
+		throw error;
+	}
+	console.error(
+		`[archive restore] stopped while writing rows after committing ${run.committed} row(s): they stay, and the resume marker (dd1604 Pending task ${run.marker.taskId}, kind archive_restore) records them — fix the cause and run the SAME restore again to resume after them.`,
+	);
+	throw error;
+}
+
+/** The outcome as planned (rows and media copies are counted as they land). */
+function initialOutcome(
+	manifest: ArchiveManifest,
+	ontologyPlan: OntologyPlan,
+	mediaUnchanged: number,
+	locators: LocatorPlan,
+	resumed: RestoreProgress | null,
+): RestoreOutcome {
+	return {
 		manifest,
 		ontology: {
 			inserted: ontologyPlan.insert.length,
@@ -1076,40 +1382,12 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 			overwritten: ontologyPlan.overwrite.length,
 		},
 		records: { inserted: 0, overwritten: 0 },
-		media: { copied: 0, unchanged: media.unchanged, overwritten: 0 },
+		media: { copied: 0, unchanged: mediaUnchanged, overwritten: 0 },
 		locators: {
 			internal: locators.internal,
 			resolved_in_destination: locators.resolvedInDestination,
 			dangling: locators.dangling.map((d) => d.address),
 		},
+		resumed,
 	};
-
-	// ── write: ontology, then rows ──
-	// TWO transactions, ontology first, and the order is load-bearing: the
-	// resolver caches serve COMMITTED state and are invalidated only after a
-	// transaction settles (S1-14), so a section node upserted in the same
-	// transaction as its rows would still resolve to NO table. The ontology
-	// commit is re-runnable (a second pass finds every node 'unchanged'), and
-	// definitions without records are inert — the harmful half-state, rows
-	// without their definitions, cannot occur.
-	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
-	await clearOntologyDerivedCaches();
-	await refuseStructuralSections(manifest, options, refuseAfterOntology);
-	await refuseUnderivedMediaPaths(manifest, recordsBySection, options.mediaRoot);
-	const timestamp = dbTimestamp();
-	await withTransaction(async () => {
-		for (const section of manifest.sections) {
-			await writeSectionRows(section, recordsBySection.get(section.section_tipo) ?? [], {
-				existing: existingBySection.get(section.section_tipo) ?? new Set<number>(),
-				userId: options.userId,
-				timestamp,
-				outcome,
-			});
-		}
-	});
-	await clearOntologyDerivedCaches();
-
-	// ── write: media, after the commit ──
-	copyMedia(media.copies, outcome);
-	return outcome;
 }

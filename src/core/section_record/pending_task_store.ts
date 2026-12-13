@@ -820,6 +820,52 @@ async function liveForeignOwners(owners: readonly (string | null)[]): Promise<Se
 	return live;
 }
 
+/** A task of a kind with few rows, as {@link listPendingTasksOfKind} reads it. */
+export interface KindTask extends PendingTaskRow {
+	/** The boot id of the process that wrote or last re-stamped it (PENDING_TASK_OWNER_KEY). */
+	owner: string | null;
+}
+
+/**
+ * Every pending / running task of `kind`, whole, in id order — for a kind that
+ * holds a handful of rows (the archive restore's resume markers, RCY-308);
+ * never for `observer_obligation`, which is listed by group and page.
+ */
+export async function listPendingTasksOfKind(kind: string): Promise<KindTask[]> {
+	const t = PENDING_TASK_TIPOS;
+	const rows = (await sql.unsafe(
+		`SELECT section_id, "string", "number", misc, data->>'${PENDING_TASK_OWNER_KEY}' AS owner
+		   FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = $1 AND "string"->'${t.kind}'->0->>'value' = $2
+		    AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')
+		  ORDER BY section_id`,
+		[PENDING_TASK_SECTION_TIPO, kind],
+	)) as {
+		section_id: number;
+		string: unknown;
+		number: unknown;
+		misc: unknown;
+		owner: string | null;
+	}[];
+	return rows.map((row) => ({ ...rowOf(row), owner: row.owner }));
+}
+
+/**
+ * REWRITE a task's payload and stamp THIS process as its owner (inside the
+ * ambient transaction, when there is one — the archive restore advances its
+ * resume marker in each chunk's own transaction, RCY-308).
+ */
+export async function rewritePendingTaskPayload(
+	sectionId: number,
+	payload: unknown,
+): Promise<void> {
+	await holdProcessLiveness();
+	await writeTaskRow(sectionId, [
+		{ column: 'misc', key: PENDING_TASK_TIPOS.payload, value: [{ id: 1, value: payload }] },
+		{ column: 'data', key: PENDING_TASK_OWNER_KEY, value: processBootId() },
+	]);
+}
+
 /** One page of a transaction's group listing ({@link listGroupTaskPage}). */
 export interface GroupTaskPage {
 	/** The task's kind. */

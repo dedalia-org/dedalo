@@ -27,7 +27,16 @@
  * the complexity ratchet (crap_complexity_ratchet) can cap at 6.
  */
 
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	closeSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	writeFileSync,
+	writeSync,
+} from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { type DdOntologyRow, readDdOntologyRow } from '../db/dd_ontology.ts';
 import {
@@ -169,8 +178,11 @@ function referencedBySubtree(subtree: Map<string, DdOntologyRow>): Set<string> {
 interface AddressCensus {
 	/** One entry per distinct address, with how many stored locators name it. */
 	holders: Map<string, { address: ArchiveAddress; holders: number }>;
-	/** The media columns seen (their files are enumerated after the rows). */
-	mediaColumns: { sectionTipo: string; sectionId: number; media: Record<string, unknown[]> }[];
+	/**
+	 * The media files copied so far — each record's files are enumerated and
+	 * copied in its own batch (RCY-308: a media column is never kept past it).
+	 */
+	mediaFiles: ArchiveMediaFile[];
 }
 
 /** The NDJSON line of one record: section_id + all eleven columns as raw text. */
@@ -180,59 +192,69 @@ function recordLineOf(id: number, row: MatrixRecord): ArchiveRecordLine {
 	return { section_id: id, columns };
 }
 
-/** Take one row into the census: its addresses (from the parsed twin) and its media column. */
-function censusRow(
-	sectionTipo: string,
-	id: number,
-	row: MatrixRecord,
-	census: AddressCensus,
-): void {
+/** Take one row into the census: its addresses (from the parsed twin). */
+function censusRow(row: MatrixRecord, census: AddressCensus): void {
 	for (const address of addressesOf(row.columns)) {
 		const key = addressKey(address);
 		const entry = census.holders.get(key) ?? { address, holders: 0 };
 		entry.holders += 1;
 		census.holders.set(key, entry);
 	}
-	const media = row.columns.media;
-	if (media !== null && media !== undefined && typeof media === 'object') {
-		census.mediaColumns.push({
-			sectionTipo,
-			sectionId: id,
-			media: media as Record<string, unknown[]>,
-		});
-	}
 }
 
-/** Write records/<tipo>.ndjson for one section; returns its manifest entry. */
+/**
+ * Write records/<tipo>.ndjson for one section, a batch at a time — APPENDED and
+ * HASHED as it goes (RCY-308: a catalogue-scale section is never one string) —
+ * copying each record's media in its batch; returns its manifest entry.
+ */
 async function extractSectionRecords(
 	section: { tipo: string; table: string; realTipo: string },
 	ids: readonly number[],
-	options: { outDir: string; batchSize: number },
+	options: { outDir: string; batchSize: number; mediaRoot: string | undefined },
 	census: AddressCensus,
 ): Promise<ArchiveSection> {
 	const { tipo, table } = section;
 	const file = `${RECORDS_DIR}/${tipo}.ndjson`;
-	const chunks: string[] = [];
-	for (let start = 0; start < ids.length; start += options.batchSize) {
-		const batch = ids.slice(start, start + options.batchSize);
-		const rows = await readMatrixRecordBatch(table, tipo, batch);
-		for (const id of batch) {
-			const row = rows.get(id);
-			if (row === undefined) refuse(`record ${tipo}/${id} vanished during extraction`);
-			chunks.push(JSON.stringify(recordLineOf(id, row)));
-			censusRow(tipo, id, row, census);
+	const hash = createHash('sha256');
+	const fd = openSync(join(options.outDir, file), 'w');
+	try {
+		for (let start = 0; start < ids.length; start += options.batchSize) {
+			const batch = ids.slice(start, start + options.batchSize);
+			const rows = await readMatrixRecordBatch(table, tipo, batch);
+			const text = await extractBatch(tipo, batch, rows, options, census);
+			hash.update(text);
+			writeSync(fd, text);
 		}
+	} finally {
+		closeSync(fd);
 	}
-	const text = chunks.length === 0 ? '' : `${chunks.join('\n')}\n`;
-	writeFileSync(join(options.outDir, file), text);
 	return {
 		section_tipo: tipo,
 		real_section_tipo: section.realTipo === tipo ? null : section.realTipo,
 		matrix_table: table,
 		record_count: ids.length,
 		file,
-		sha256: sha256Hex(text),
+		sha256: hash.digest('hex'),
 	};
+}
+
+/** One batch's NDJSON text (a line per record, each newline-terminated); its census and media taken. */
+async function extractBatch(
+	tipo: string,
+	batch: readonly number[],
+	rows: Map<number, MatrixRecord>,
+	options: { outDir: string; mediaRoot: string | undefined },
+	census: AddressCensus,
+): Promise<string> {
+	let text = '';
+	for (const id of batch) {
+		const row = rows.get(id);
+		if (row === undefined) refuse(`record ${tipo}/${id} vanished during extraction`);
+		text += `${JSON.stringify(recordLineOf(id, row))}\n`;
+		censusRow(row, census);
+		await copyRecordMedia(tipo, id, row, options, census);
+	}
+	return text;
 }
 
 /** Split the census into internal locators (count) and distinct external references. */
@@ -315,41 +337,50 @@ function copyMediaFile(
 }
 
 /**
- * Every file the records OWN as the engine's own path grammar resolves it
- * (every quality × extension + the AV posterframe; files_info never consulted).
+ * Every file ONE record owns as the engine's own path grammar resolves it
+ * (every quality × extension + the AV posterframe; files_info never
+ * consulted), copied now — while its batch is in hand.
  */
-async function copySectionMedia(
+async function copyRecordMedia(
+	sectionTipo: string,
+	sectionId: number,
+	row: MatrixRecord,
+	options: { outDir: string; mediaRoot: string | undefined },
 	census: AddressCensus,
-	options: ExtractOptions,
-): Promise<ArchiveMediaFile[]> {
-	const roots = { mediaRoot: requireMediaRoot(options.mediaRoot), outDir: options.outDir };
-	const files: ArchiveMediaFile[] = [];
-	for (const { sectionTipo, sectionId, media } of census.mediaColumns) {
-		const outcome = await listSectionMediaFiles(sectionTipo, sectionId, media, {
+): Promise<void> {
+	const media = row.columns.media;
+	if (media === null || media === undefined || typeof media !== 'object') return;
+	const outcome = await listSectionMediaFiles(
+		sectionTipo,
+		sectionId,
+		media as Record<string, unknown[]>,
+		{
 			mediaRoot: options.mediaRoot,
-		});
-		if (outcome.errors.length > 0) {
-			refuse(
-				`media of ${sectionTipo}/${sectionId} could not be enumerated: ${outcome.errors.join('; ')}`,
-				{ section_tipo: sectionTipo, section_id: sectionId },
-			);
-		}
-		for (const absolutePath of outcome.files) {
-			files.push(copyMediaFile(absolutePath, { sectionTipo, sectionId }, roots));
-		}
+		},
+	);
+	if (outcome.errors.length > 0) {
+		refuse(
+			`media of ${sectionTipo}/${sectionId} could not be enumerated: ${outcome.errors.join('; ')}`,
+			{ section_tipo: sectionTipo, section_id: sectionId },
+		);
 	}
-	files.sort((a, b) => (a.path < b.path ? -1 : 1));
-	return files;
+	const roots = { mediaRoot: requireMediaRoot(options.mediaRoot), outDir: options.outDir };
+	for (const absolutePath of outcome.files) {
+		census.mediaFiles.push(copyMediaFile(absolutePath, { sectionTipo, sectionId }, roots));
+	}
 }
 
 // ── orchestrator ────────────────────────────────────────────────────────────
 
 /**
- * Extract `sectionTipos` into `outDir`. Order of work: ontology (so the
- * artifact is readable even if a later step fails and the operator inspects
- * it), records (with the locator census taken from the parsed twin of each row
- * while the RAW text is what gets written), media, then the manifest LAST —
- * a directory without a manifest is by definition not an archive.
+ * Extract `sectionTipos` into `outDir`. Order of work: records, a batch at a
+ * time (the locator census taken from the parsed twin of each row while the
+ * RAW text is what gets written; each record's media copied in its batch —
+ * RCY-308: neither a section's text nor its media columns are held whole),
+ * then the ontology, then the manifest LAST — a directory without a manifest
+ * is by definition not an archive. What the run keeps in memory: the archived
+ * ids per section, the distinct addresses of the census, the media file list
+ * (the manifest's own lists).
  */
 export async function extractArchive(options: ExtractOptions): Promise<ExtractOutcome> {
 	const sectionTipos = [...new Set(options.sectionTipos)];
@@ -363,10 +394,14 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 	const { subtree, realOf } = await readSubtree(sectionTipos);
 	const referencedTipos = referencedBySubtree(subtree);
 
-	const census: AddressCensus = { holders: new Map(), mediaColumns: [] };
+	const census: AddressCensus = { holders: new Map(), mediaFiles: [] };
 	const archivedIds = new Map<string, Set<number>>();
 	const sections: ArchiveSection[] = [];
-	const batch = { outDir: options.outDir, batchSize: options.batchSize ?? DEFAULT_BATCH };
+	const batch = {
+		outDir: options.outDir,
+		batchSize: options.batchSize ?? DEFAULT_BATCH,
+		mediaRoot: options.mediaRoot,
+	};
 	for (const tipo of sectionTipos) {
 		const table = tables.get(tipo) as string;
 		const ids = await readSectionIdsOfSection(table, tipo);
@@ -380,7 +415,7 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 	for (const reference of references.external) referencedTipos.add(reference.section_tipo);
 
 	const ontology = await writeOntologyFile(options.outDir, subtree, referencedTipos);
-	const mediaFiles = await copySectionMedia(census, options);
+	const mediaFiles = census.mediaFiles.sort((a, b) => (a.path < b.path ? -1 : 1));
 
 	const manifest: ArchiveManifest = {
 		format: ARCHIVE_FORMAT,
