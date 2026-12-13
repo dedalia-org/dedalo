@@ -988,14 +988,27 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 
 	// Not json: a bare scalar ('42', 'true') decodes to its native type; anything
 	// else stays the raw string. Either way it is one monovalue.
-	let scalar: unknown = value;
-	try {
-		scalar = JSON.parse(value);
-	} catch {
-		scalar = value;
-	}
-	return ok([{ value: scalar }]);
+	return ok([{ value: bareScalarOf(value, ctx.literal === true) }]);
 };
+
+/**
+ * A non-json cell's value: a bare JSON scalar ('42', 'true', 'null') decodes to
+ * its native type, anything else stays the string. A cell that OPENS like an
+ * array or object and still was not json (decodeCell) already failed that very
+ * parse — it is not parsed a second time (a 60 MB malformed cell cost a full
+ * failed parse each time, RCY-018 follow-up). A LITERAL value (MARC21) was never
+ * decoded, so it keeps the one parse it always had.
+ */
+function bareScalarOf(value: string, literal: boolean): unknown {
+	// A LITERAL value was never offered to decodeCell, so it keeps its one parse.
+	const start = value.trimStart();
+	if (!literal && (start.startsWith('[') || start.startsWith('{'))) return value;
+	try {
+		return JSON.parse(value) as unknown;
+	} catch {
+		return value;
+	}
+}
 
 // ---------------------------------------------------------------------------
 // component_relation_common (PHP core/component_relation_common :3550-3736)

@@ -268,7 +268,8 @@ export async function readSectionIdsByFoldedValue(
  * constant; the basename is bound. A first item that is not a plain string value
  * (a number, a nested value) cannot be judged here and is always a candidate. Ids and that one item only — never the record's other
  * columns. At most `limit` rows (the caller asks one more than it accepts and
- * refuses a full window: truncation is not an answer).
+ * refuses a full window: truncation is not an answer) — of the rows `scope`
+ * admits: the window is taken AFTER the read scope, never before.
  */
 export async function readFirstItemBasenameCandidates(
 	tableName: string,
@@ -277,6 +278,7 @@ export async function readFirstItemBasenameCandidates(
 	componentTipo: string,
 	basename: string,
 	limit: number,
+	scope: CandidateRowScope,
 ): Promise<{ section_id: number; item: unknown }[]> {
 	assertMatrixTable(tableName);
 	if (!(MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) {
@@ -285,9 +287,48 @@ export async function readFirstItemBasenameCandidates(
 			coordinates: { table: tableName },
 		});
 	}
-	// Table + column are allowlist-validated identifiers; every value is bound.
+	// The read scope is IN the statement (RCY-382 review fold): the window below
+	// counts only records the caller may read, so its refusal ("more than N
+	// records may hold this name") is no threshold oracle over records outside it.
+	const scoped = await scope(
+		basenameCandidateRows(tableName, sectionTipo, column, componentTipo, basename),
+	);
 	const rows = (await sql.unsafe(
-		`SELECT m.section_id, f.item
+		`SELECT candidates.section_id, candidates.item
+		   FROM (${scoped.sql}) AS candidates
+		  ORDER BY candidates.section_id
+		  LIMIT $${scoped.params.length + 1}`,
+		[...scoped.params, limit] as (string | number | null)[],
+	)) as { section_id: number; item: unknown }[];
+	return rows.map((row) => ({ section_id: Number(row.section_id), item: row.item }));
+}
+
+/**
+ * The read scope a caller of {@link readFirstItemBasenameCandidates} applies to its
+ * candidate rows — security/record_scope.ts `rowScopeFor(principal)` (the record
+ * store stays free of the security layer): a bound SELECT of the rows of `rows`
+ * the principal may read, same columns.
+ */
+export type CandidateRowScope = (rows: {
+	readonly sql: string;
+	readonly params: readonly unknown[];
+}) => Promise<{ readonly sql: string; readonly params: readonly unknown[] }>;
+
+/**
+ * The UNSCOPED, unwindowed candidate rows of {@link readFirstItemBasenameCandidates}
+ * as a bound SELECT of `(section_tipo, section_id, item)` — the shape the scope
+ * wraps. Table + column are allowlist-validated identifiers (the caller checked);
+ * every value is bound.
+ */
+function basenameCandidateRows(
+	tableName: string,
+	sectionTipo: string,
+	column: MatrixJsonbColumn,
+	componentTipo: string,
+	basename: string,
+): { sql: string; params: unknown[] } {
+	return {
+		sql: `SELECT m.section_tipo, m.section_id, f.item
 		   FROM "${tableName}" AS m
 		   CROSS JOIN LATERAL (
 		     SELECT e.item,
@@ -310,12 +351,9 @@ export async function readFirstItemBasenameCandidates(
 		    AND (f.text IS NULL
 		         OR s.seg = $3
 		         OR (left(s.seg, length($3) + 1) = $3 || '.'
-		             AND strpos(substr(s.seg, length($3) + 2), '.') = 0))
-		  ORDER BY m.section_id
-		  LIMIT $4`,
-		[sectionTipo, componentTipo, basename, limit],
-	)) as { section_id: number; item: unknown }[];
-	return rows.map((row) => ({ section_id: Number(row.section_id), item: row.item }));
+		             AND strpos(substr(s.seg, length($3) + 2), '.') = 0))`,
+		params: [sectionTipo, componentTipo, basename],
+	};
 }
 
 /**

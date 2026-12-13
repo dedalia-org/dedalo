@@ -597,6 +597,13 @@ describe('request weight budget — E2', () => {
 			'src/core/components/component_text_area/tags_info.ts tags_info.notes',
 			'src/core/resolve/related_sections.ts related_sections.cells',
 			'tools/tool_posterframe/server/index.ts tool_posterframe.identifying_hits',
+			// C10 (delta re-audit 2026-12-13): the tool targets door, the CSV
+			// column map and the export's declared columns
+			'src/core/tools/security.ts tool_request.targets',
+			'tools/tool_import_dedalo_csv/server/index.ts tool_import_dedalo_csv.column_map',
+			'src/diffusion/export/grid.ts tool_export.ar_ddo_to_export',
+			'tools/tool_import_rdf/server/rdf_import_run.ts tool_import_rdf.linked_lookup',
+			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

@@ -73,6 +73,11 @@ import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts'
 import { getToolConfig } from '../../../src/core/tools/config.ts';
 import { parseCslJson } from '../../../src/core/tools/csl_json.ts';
 import {
+	type ImportCeiling,
+	openImportCeiling,
+	weighJsonArray,
+} from '../../../src/core/tools/import_ceiling.ts';
+import {
 	type CodedRecord,
 	resolveMappedCodesInWholeSection,
 } from '../../../src/core/tools/import_code_lookup.ts';
@@ -238,6 +243,8 @@ export interface ReadBatch {
 	/** The exports read (consumed after the run — PHP unlink :680). */
 	consumed: string[];
 	names: string[];
+	/** THE IMPORT CEILING of the batch (import_ceiling.ts): items + JSON values, charged before the parse. */
+	ceiling: ImportCeiling;
 }
 
 /**
@@ -388,6 +395,12 @@ function mapExport(
 		batch.errors.push(`${file.name}: ${error.publicMessage ?? error.code}`);
 		return;
 	}
+	// THE IMPORT CEILING (RCY-017): the export's items and values are counted on
+	// the TEXT, before JSON.parse builds them and mapCslItem multiplies them — a
+	// 64 MB `[{},{},…]` is 21 M items. The batch is held whole before the first
+	// write, so a batch over the ceiling is refused WHOLE (it throws out of the
+	// read, before any write): nothing of it is imported.
+	weighJsonArray(text, batch.ceiling, file.name);
 	const parsed = parseCslJson(text);
 	if (parsed.error !== null) {
 		batch.errors.push(`${file.name}: ${parsed.error}`);
@@ -399,8 +412,19 @@ function mapExport(
 }
 
 /** An empty read batch. */
-function emptyBatch(errors: string[] = []): ReadBatch {
-	return { mapped: [], errors, refusals: refusalLedger(), notices: [], consumed: [], names: [] };
+function emptyBatch(
+	errors: string[] = [],
+	ceiling: ImportCeiling = openImportCeiling(),
+): ReadBatch {
+	return {
+		mapped: [],
+		errors,
+		refusals: refusalLedger(),
+		notices: [],
+		consumed: [],
+		names: [],
+		ceiling,
+	};
 }
 
 /**
@@ -413,8 +437,10 @@ export async function readStagedExports(
 	cfg: ZoteroConfig,
 	kindOf: ReadonlyMap<string, TargetKind>,
 	errors: string[] = [],
+	/** The batch's import ceiling (a gate passes its own bounds). */
+	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<ReadBatch> {
-	const batch = emptyBatch(errors);
+	const batch = emptyBatch(errors, ceiling);
 	let budget = ZOTERO_BATCH_MAX_BYTES;
 	for (const file of staged) budget -= await readExport(file, budget, cfg, kindOf, batch);
 	return batch;
@@ -540,7 +566,8 @@ interface AttachmentScope {
 	sectionTipo: string;
 	dir: string;
 	keyDir: string;
-	filesData: readonly FileEntry[];
+	/** The uploaded files by display name (filesByDisplayName). */
+	filesByName: ReadonlyMap<string, FileEntry>;
 	/** The run the attachments' media write-backs join (the records' own run). */
 	bulkProcessId: number | null;
 }
@@ -715,6 +742,20 @@ async function importCover(
 	}
 }
 
+/**
+ * The uploaded files by display name (the FIRST of a name kept — `find`'s
+ * answer), built once per run: a scan per committed item cost items ×
+ * files_data, both caller-sized (review 2026-12-13).
+ */
+function filesByDisplayName(filesData: readonly FileEntry[]): ReadonlyMap<string, FileEntry> {
+	const index = new Map<string, FileEntry>();
+	for (const file of filesData) {
+		const key = displayName(file);
+		if (!index.has(key)) index.set(key, file);
+	}
+	return index;
+}
+
 /** One record's `archive` PDF (+ its cover), as report lines. */
 async function importArchive(
 	scope: AttachmentScope,
@@ -725,7 +766,7 @@ async function importArchive(
 	if (pdfTipo === undefined) {
 		return [`${archive}: not imported — the Zotero config 'main' names no 'pdf' component`];
 	}
-	const entry = scope.filesData.find((file) => displayName(file) === archive);
+	const entry = scope.filesByName.get(archive);
 	if (entry === undefined) {
 		return [`${archive}: not imported — the file was not uploaded with the export`];
 	}
@@ -832,7 +873,15 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
 	const attachments = await importAttachments(
-		{ ctx, cfg, sectionTipo, dir, keyDir, filesData, bulkProcessId: report.bulkProcessId },
+		{
+			ctx,
+			cfg,
+			sectionTipo,
+			dir,
+			keyDir,
+			filesByName: filesByDisplayName(filesData),
+			bulkProcessId: report.bulkProcessId,
+		},
 		items.map((item) => item.mapped),
 		report.records,
 	);

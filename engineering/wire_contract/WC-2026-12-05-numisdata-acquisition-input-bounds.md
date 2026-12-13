@@ -24,3 +24,13 @@
 - **Gates:** `test/unit/numisdata_parser_linear_native.test.ts` — T (N vs 4N through the real
   adapters' parseLots), D (differential against the retired regexes kept verbatim), B1 (price cap
   at/over the bound), B2 (preview_html oversize refused by UTF-8 bytes; at the bound admitted).
+
+## Addendum 2026-12-13 — the two bounds did NOT cap what one request costs (RCY-016)
+
+The sentence "these two bounds cap what one request or one cell can cost at all" held for the
+regexes only. The DOM walk the parsers wrap was still super-linear on NESTED markup: a 128 KB
+pasted page of `<i>` nested under a biddr `.lot-bidding` held the serving loop ~190 s, well inside
+the 20 MiB byte cap. What bounds a request's cost now is the page's WEIGHT at load — node count,
+depth and a per-page work budget in `src/core/harvest/html_selection.ts` — plus linear parser walks
+(outermost cards, one-pass labels): `WC-2026-12-13-harvest-page-weight-bounds`. The byte cap stays
+as the first, cheapest refusal.

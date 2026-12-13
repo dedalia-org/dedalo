@@ -14,28 +14,46 @@
  * CSV_INGEST_MAX_BYTES (bytes on disk) before buffering it (T1-S18).
  */
 
+import { isDedaloError } from '../../../src/core/errors/index.ts';
+import {
+	type ImportCeilingLimits,
+	openImportCeiling,
+} from '../../../src/core/tools/import_ceiling.ts';
 import { analyzeCsv, parseCsvDetailed } from '../../../src/core/tools/import_csv.ts';
 
 declare let self: Worker;
 
 self.onmessage = (event: MessageEvent) => {
-	const { text, delimiter, analyze } = event.data as {
+	const { text, delimiter, analyze, limits, label, keepRows } = event.data as {
 		text: string;
 		delimiter?: string;
 		analyze?: boolean;
+		/** Keep only this many rows (the header included) — every row is still read and judged. */
+		keepRows?: number;
+		/** THE IMPORT CEILING the parse charges (the main thread's configured bounds). */
+		limits: ImportCeilingLimits;
+		label: string;
 	};
+	const ceiling = openImportCeiling(limits);
 	try {
 		if (analyze === true) {
-			postMessage({ analysis: analyzeCsv(text, delimiter) });
+			postMessage({ analysis: analyzeCsv(text, delimiter, ceiling, label) });
 		} else {
 			// The full parse RESULT, not just the rows: the ingest door refuses a file
 			// whose enclosure never closes (DATA-04), and that diagnostic exists only
 			// inside the parse — recomputing it on the main thread would put the whole
 			// CPU-bound parse back on the serving loop, which is what this worker exists
 			// to prevent (audit S3-42).
-			postMessage({ result: parseCsvDetailed(text, delimiter) });
+			postMessage({ result: parseCsvDetailed(text, delimiter, ceiling, label, { keepRows }) });
 		}
 	} catch (error) {
+		// A typed refusal with an operator sentence (the import ceiling) crosses the
+		// thread boundary AS a refusal: the main thread re-raises it typed, so the
+		// operator reads the sentence, never an engine-fault message.
+		if (isDedaloError(error) && error.publicMessage !== undefined) {
+			postMessage({ refusal: error.publicMessage });
+			return;
+		}
 		postMessage({ error: error instanceof Error ? error.message : String(error) });
 	}
 };

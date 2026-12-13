@@ -218,14 +218,31 @@ async function mediaPairs(request: ImportFilesMemberRequest): Promise<WritePair[
 	return request.importMode === 'section' ? portalMediaPairs(request, mediaTipo) : [];
 }
 
-/** section → the tipos written there (pairs naming no section or tipo are refused elsewhere). */
-function bySection(pairs: readonly WritePair[]): Map<string, string[]> {
-	const grouped = new Map<string, string[]>();
+/**
+ * section → the DISTINCT tipos written there (pairs naming no section or tipo
+ * are refused elsewhere). RCY-054 sibling (delta re-audit 2026-12): the list
+ * was rebuilt by spread per pair (`[...list, tipo]`) — the whole array copied
+ * per ddo_map entry, Θ(n²) in a client-sent ddo_map (100k entries ≈ 9 s). One
+ * Set per section now: O(1) per pair, and the membership check reads each tipo
+ * once (it deduplicated them anyway).
+ */
+function bySection(pairs: readonly WritePair[]): Map<string, Set<string>> {
+	const grouped = new Map<string, Set<string>>();
 	for (const { section, tipo } of pairs) {
 		if (section === '' || tipo === '') continue;
-		grouped.set(section, [...(grouped.get(section) ?? []), tipo]);
+		sectionTipos(grouped, section).add(tipo);
 	}
 	return grouped;
+}
+
+/** The section's tipo set in `grouped`, created empty on first use. */
+function sectionTipos(grouped: Map<string, Set<string>>, section: string): Set<string> {
+	let tipos = grouped.get(section);
+	if (tipos === undefined) {
+		tipos = new Set();
+		grouped.set(section, tipos);
+	}
+	return tipos;
 }
 
 /**

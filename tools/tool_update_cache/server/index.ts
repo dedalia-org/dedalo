@@ -124,15 +124,37 @@ async function getComponentList(ctx: ToolActionContext): Promise<ToolResponse> {
  * additionally need a file-derivative rebuild; that runs only where the media
  * files are present (ledgered on file-less boxes), so it is reported, not faked.
  */
+/** One entry of `components_selection`: the component to re-save and its options. */
+interface SelectedComponent {
+	tipo?: string;
+	regenerate_options?: unknown;
+}
+
+/**
+ * The selection the handler acts on: one entry per tipo, the FIRST kept. The
+ * gate (updateCacheTargets) judges each DISTINCT target once, so N copies of
+ * one tipo pass it as one — re-saving every matched row N times in a
+ * background job outside any request budget (review 2026-12-13). Linear.
+ */
+export function distinctSelection(requested: readonly SelectedComponent[]): SelectedComponent[] {
+	const seen = new Set<string>();
+	const distinct: SelectedComponent[] = [];
+	for (const entry of requested) {
+		const tipo = String(entry?.tipo ?? '');
+		if (seen.has(tipo)) continue;
+		seen.add(tipo);
+		distinct.push(entry);
+	}
+	return distinct;
+}
+
 async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
-	const selection = (ctx.options.components_selection ?? []) as {
-		tipo?: string;
-		regenerate_options?: unknown;
-	}[];
-	if (sectionTipo === '' || !Array.isArray(selection) || selection.length === 0) {
+	const requested = (ctx.options.components_selection ?? []) as SelectedComponent[];
+	if (sectionTipo === '' || !Array.isArray(requested) || requested.length === 0) {
 		throw invalidRequest('section_tipo and a non-empty components_selection are required');
 	}
+	const selection = distinctSelection(requested);
 	const { sanitizeClientSqo } = await import('../../../src/core/concepts/sqo.ts');
 	const { buildSearchSql } = await import('../../../src/core/search/sql_assembler.ts');
 	const { runSearch } = await import('../../../src/core/search/search_statement.ts');
@@ -943,23 +965,22 @@ function componentListSectionTipos(options: Record<string, unknown>): unknown[] 
  * A gate declared on that sibling field was satisfied by any section the caller
  * held write on (dd655 — which everyone holds) while the SQO named `es1` and
  * 69,148 rows were re-saved. Read off the SAME keys the handler reads; an SQO
- * naming no section, or an empty selection, yields [] and the gate refuses.
+ * naming no section, or an empty selection, yields nothing and the gate refuses.
+ *
+ * A GENERATOR (RCY-072): the pairs are a PRODUCT of two client arrays, so they
+ * are yielded one at a time and the door (security.ts extractorTargets) charges,
+ * dedupes and bounds them as it pulls — the product is never built whole.
  */
-export function updateCacheTargets(options: Record<string, unknown>): WriteTarget[] {
+export function* updateCacheTargets(options: Record<string, unknown>): Generator<WriteTarget> {
 	const sqo = options.sqo as { section_tipo?: unknown } | null | undefined;
 	const raw = sqo !== null && typeof sqo === 'object' ? sqo.section_tipo : undefined;
 	const sectionTipos = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
 	const selection = Array.isArray(options.components_selection) ? options.components_selection : [];
-	const targets: WriteTarget[] = [];
 	for (const sectionTipo of sectionTipos) {
 		for (const selected of selection) {
-			targets.push({
-				section_tipo: sectionTipo,
-				tipo: (selected as { tipo?: unknown } | null)?.tipo,
-			});
+			yield { section_tipo: sectionTipo, tipo: (selected as { tipo?: unknown } | null)?.tipo };
 		}
 	}
-	return targets;
 }
 
 export const tool: ToolServerModule = {

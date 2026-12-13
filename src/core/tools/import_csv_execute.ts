@@ -5,7 +5,9 @@
  * transaction, and asks the DB "does this record exist?" once per row. This
  * executor keeps the semantics and changes the shape:
  *
- *   - ONE existence query per FILE (`readExistingSectionIds`), not one per row;
+ *   - ONE existence query per plan CHUNK (`readExistingSectionIds`), not one per
+ *     row — the plan arrives in chunks (RCY-018), and a key an earlier chunk
+ *     created is the database's answer (its row committed);
  *   - ONE transaction per ROW (withTransaction JOINS an ambient transaction, so
  *     every saveComponentData inside a row shares it). A row is therefore
  *     ALL-OR-NOTHING: a crash mid-row cannot leave half a record written. For a
@@ -69,7 +71,7 @@ import {
 	authorizeSectionTarget,
 	type FrameOf,
 } from '../security/write_door.ts';
-import type { PlannedColumn, PlannedRecord } from './import_csv.ts';
+import type { CsvPlanChunk, CsvPlanSource, PlannedColumn, PlannedRecord } from './import_csv.ts';
 import { groupItemsByLang } from './import_data.ts';
 import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
@@ -112,7 +114,11 @@ async function saveOrRefuse(request: Parameters<typeof saveComponentData>[0]): P
 }
 
 export interface CsvExecuteRequest {
-	plan: PlannedRecord[];
+	/**
+	 * The file's plan, produced chunk by chunk (import_csv.ts csvPlanSource) —
+	 * never held whole (RCY-018).
+	 */
+	plan: CsvPlanSource;
 	sectionTipo: string;
 	/**
 	 * The importing PRINCIPAL (closure Step 3 req 10): every row's create and
@@ -1472,223 +1478,376 @@ function hasLegacyFrames(column: PlannedColumn): boolean {
 }
 
 /**
+ * THE REPORT'S ROW LINES (RCY-018). A row the executor SKIPS for its key (no
+ * section_id, or one that is not a record id) used to cost one `errors` line
+ * each, unbounded — a 200 000-row file without a key column answered with
+ * 200 000 sentences on the wire and in the job's pfile. The report lists the
+ * FIRST this-many, then one line with the count of the rest: enough to find and
+ * fix the pattern, bounded whatever the file.
+ */
+export const CSV_REPORT_ROW_LINES_MAX = 100;
+
+/** Everything one file's run accumulates across its plan chunks. */
+interface CsvRun {
+	readonly request: CsvExecuteRequest;
+	readonly table: string;
+	readonly startedAt: number;
+	readonly created: number[];
+	readonly updated: number[];
+	readonly failed: ImportRowIssue[];
+	readonly warnings: ImportRowIssue[];
+	readonly errors: string[];
+	/** Rows SKIPPED for their key — the first CSV_REPORT_ROW_LINES_MAX are listed in `errors`. */
+	skippedRows: number;
+	/** Blank rows the planner never planned (import_csv.ts isBlankCsvRow). */
+	blankRows: number;
+	/** The throttled progress tick (force: publish even inside the throttle window). */
+	readonly publish: (record: PlannedRecord, componentTipo: string | null, force: boolean) => void;
+}
+
+/**
+ * BACKSTOP for the column resolver (tool_import_dedalo_csv refuses first): a
+ * DERIVED component owns no stored value, so no imported column may write it —
+ * for component_relation_children a replace would re-parent records.
+ *
+ * Asked of EVERY chunk before the chunk writes. That is still "before any
+ * write of the file": every planned record carries every mapped column (the
+ * plan's columns are the file's, row-independent), so the first planned record
+ * of the file already names a derived column, and no write precedes it.
+ */
+function assertNoDerivedColumn(records: readonly PlannedRecord[], sectionTipo: string): void {
+	const derivedColumn = records
+		.flatMap((record) => record.columns)
+		.find((column) => isDerivedModel(column.model));
+	if (derivedColumn === undefined) return;
+	throw new DedaloError('request.invalid_data', {
+		message: `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`,
+		coordinates: { section_tipo: sectionTipo, tipo: derivedColumn.tipo },
+	});
+}
+
+/** The section's matrix table, or the refusal. */
+async function matrixTableOf(sectionTipo: string): Promise<string> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table !== null) return table;
+	throw new DedaloError('request.invalid_tipo', {
+		message: `no matrix table for section '${sectionTipo}'`,
+		coordinates: { section_tipo: sectionTipo },
+	});
+}
+
+/** A fresh run: empty channels, the throttled progress publisher. */
+function openCsvRun(request: CsvExecuteRequest, table: string): CsvRun {
+	const { progress } = request;
+	let lastPublish = 0;
+	const run: CsvRun = {
+		request,
+		table,
+		startedAt: performance.now(),
+		created: [],
+		updated: [],
+		failed: [],
+		warnings: [],
+		errors: [...request.errors],
+		skippedRows: 0,
+		blankRows: 0,
+		publish: (record, componentTipo, force) => {
+			const now = performance.now();
+			if (!force && now - lastPublish < PROGRESS_THROTTLE_MS) return;
+			lastPublish = now;
+			progress.publish({
+				phase: 'importing',
+				file: progress.file,
+				file_index: progress.fileIndex,
+				files_total: progress.filesTotal,
+				row: record.row - 1, // the header is row 1; row N of the data is N-1
+				rows_total: request.plan.rowsTotal,
+				section_id: record.sectionId,
+				component_label:
+					componentTipo === null ? null : (progress.labels.get(componentTipo) ?? componentTipo),
+				created: run.created.length,
+				updated: run.updated.length,
+				failed: run.failed.length,
+				warnings: run.warnings.length,
+			});
+		},
+	};
+	return run;
+}
+
+/** A SKIPPED row's line — listed while under CSV_REPORT_ROW_LINES_MAX, always counted. */
+function reportSkippedRow(run: CsvRun, line: string): void {
+	if (run.skippedRows < CSV_REPORT_ROW_LINES_MAX) run.errors.push(line);
+	run.skippedRows++;
+}
+
+/**
+ * The row's record id, or null when the row is SKIPPED (reported). DATA-22: a
+ * key that was PRESENT and unreadable is named exactly, so the operator sees
+ * which cell to fix instead of "missing or not a number" for a cell that
+ * plainly holds something.
+ */
+function keyedSectionId(record: PlannedRecord, run: CsvRun): number | null {
+	if (record.keyError !== null) {
+		reportSkippedRow(run, `Row ${record.row}: SKIPPED — ${record.keyError}`);
+		return null;
+	}
+	if (record.sectionId === null || record.sectionId <= 0) {
+		reportSkippedRow(
+			run,
+			`Row ${record.row}: SKIPPED — the mandatory section_id is missing or not a number`,
+		);
+		return null;
+	}
+	return record.sectionId;
+}
+
+/** The write context of one keyed row (the row runs in ONE transaction). */
+function newRowContext(
+	record: PlannedRecord,
+	sectionId: number,
+	run: CsvRun,
+	isNew: boolean,
+): RowWriteContext {
+	const { request } = run;
+	return {
+		failed: run.failed,
+		table: run.table,
+		sectionTipo: request.sectionTipo,
+		sectionId,
+		userId: request.principal.userId,
+		principal: request.principal,
+		isNew,
+		bulkProcessId: request.bulkProcessId,
+		skipModifiedStamp: false,
+		columnsWritten: 0,
+		row: record.row,
+		warnings: run.warnings,
+		deferredWarnings: [],
+		labelLocks: new Map(),
+		appendedIds: new Map(),
+		appendMains: appendMainsOf(record),
+		skipped: new Map(),
+	};
+}
+
+/**
+ * The CREATE half of a new row, inside its transaction: the write door, the
+ * counter headroom, the conflict-tolerant insert — then the row is new only if
+ * it really created its record.
+ */
+async function createRowRecord(ctx: RowWriteContext, request: CsvExecuteRequest): Promise<void> {
+	// THE WRITE DOOR (req 10): a create at the section level — refused,
+	// the row rolls back and is reported like any row failure.
+	await authorizeSectionTarget(
+		request.principal,
+		{ section_tipo: ctx.sectionTipo },
+		{ level: 2, door: 'import_csv.create' },
+	);
+	// RCX-079: the key is USER INPUT — it may not raise the section's
+	// counter past the headroom (explicit_id_guard.ts, W5's door).
+	await assertExplicitIdHeadroom(ctx.table, ctx.sectionTipo, ctx.sectionId, {
+		door: 'import_csv.create',
+		confirmedLargeRaise: request.largeRaiseConfirmed,
+	});
+	// conflictTolerant: a concurrent writer may have taken the id since the
+	// existence read; the insert is then a no-op. bulkProcessId: a REAL
+	// insert writes the run's birth marker (tm_role 3), so a revert knows
+	// this run created the record (decision D2); the no-op writes none.
+	await createSectionRecord(ctx.sectionTipo, ctx.userId, new Date(), ctx.sectionId, {
+		conflictTolerant: true,
+		bulkProcessId: request.bulkProcessId,
+	});
+	// THE ROW IS NEW ONLY IF IT CREATED ITS RECORD (refuter-surviving S2,
+	// 2026-10-01). The read said the id was free; a concurrent create
+	// that took it made the insert a no-op, and the record is SOMEONE
+	// ELSE'S — outside the importer's scope, perhaps a dd128 account. A
+	// section-target grant authorizes a create only; from here every
+	// column is asked as a write to THAT record (scope + the dd128-aware
+	// pair), and the row is reported updated, never created.
+	ctx.isNew = await bornInCurrentTransaction(ctx.table, ctx.sectionTipo, ctx.sectionId);
+}
+
+/** ONE transaction for the row: create + every component + its frames + the metadata twin. */
+async function writeCsvRow(
+	record: PlannedRecord,
+	ctx: RowWriteContext,
+	run: CsvRun,
+): Promise<void> {
+	assertRowModesCompatible(record);
+	const metadata: RowMetadata = {};
+	const publishColumn = (tipo: string): void => run.publish(record, tipo, false);
+	await withTransaction(async () => {
+		// FIRST, before any other lock or write of the row: every iri label
+		// lock of the row, once, in sorted fold order (no crossed-order deadlock).
+		ctx.labelLocks = await lockLabelTexts(rowLabelledItems(record));
+		if (ctx.isNew) await createRowRecord(ctx, run.request);
+
+		const deferredModified: PlannedColumn[] = [];
+		const secondPass = await writeRowPassOne(
+			record,
+			ctx,
+			metadata,
+			publishColumn,
+			deferredModified,
+		);
+		await writeRowPassTwo(secondPass, ctx, publishColumn);
+		await writeDeferredModified(deferredModified, ctx, publishColumn);
+
+		// The `data`-column twin of dd199/dd200 (see record_metadata.ts): without
+		// it the edit view says 1998 and every list says "created today".
+		if (metadata.createdDate !== undefined || metadata.createdByUserId !== undefined) {
+			await setRecordMetadata(ctx.sectionTipo, ctx.sectionId, metadata);
+		}
+	});
+}
+
+/** A COMMITTED row's verdict: its deferred warnings, then created / updated / not updated. */
+function settleCommittedRow(
+	record: PlannedRecord,
+	ctx: RowWriteContext,
+	run: CsvRun,
+	existing: Set<number>,
+): void {
+	// Duplicates an append skipped — reported only now the row COMMITTED
+	// (a rolled-back row reports its failure, not what it would have skipped).
+	for (const [componentTipo, count] of ctx.skipped) {
+		run.warnings.push({
+			section_id: ctx.sectionId,
+			component_tipo: componentTipo,
+			msg: `${count} already present, not added`,
+			data: null,
+			row: record.row,
+		});
+	}
+	run.warnings.push(...ctx.deferredWarnings);
+	if (ctx.isNew) {
+		run.created.push(ctx.sectionId);
+		// DATA-21: a file carrying the same section_id twice must not report TWO
+		// records created where one exists — the record exists from here on, and a
+		// later row with this id is an update. (An APPEND column ACCUMULATES
+		// instead: each repeat adds its values.) This chunk's set learns it here; a
+		// later chunk reads it from the database (the row committed).
+		existing.add(ctx.sectionId);
+	} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
+		// RCX-232: nothing of the row reached the record (every column refused
+		// or skipped, reported above) — it was NOT updated, whatever committed.
+		run.failed.push(
+			rowIssue(
+				ctx,
+				'',
+				`IGNORED: no column of this row was written — record ${ctx.sectionId} was not updated`,
+			),
+		);
+	} else run.updated.push(ctx.sectionId);
+}
+
+/** One planned row: skipped for its key, or written in its own transaction and settled. */
+async function executeCsvRecord(
+	record: PlannedRecord,
+	run: CsvRun,
+	existing: Set<number>,
+): Promise<void> {
+	const sectionId = keyedSectionId(record, run);
+	if (sectionId === null) return;
+	const ctx = newRowContext(record, sectionId, run, !existing.has(sectionId));
+	try {
+		await writeCsvRow(record, ctx, run);
+		settleCommittedRow(record, ctx, run, existing);
+	} catch (error) {
+		// The row's transaction rolled back: the record is exactly as it was.
+		run.failed.push({
+			section_id: sectionId,
+			component_tipo: '',
+			msg: `IGNORED: the row was rolled back — ${(error as Error).message}`,
+			data: null,
+			row: record.row,
+		});
+	}
+	run.publish(record, null, false);
+}
+
+/**
+ * One plan chunk: the backstop, ONE existence query for the chunk's keys, then
+ * row by row. The existence of a key a PREVIOUS chunk created is the database's
+ * answer (each row commits its own transaction), so no set of the file's ids is
+ * carried between chunks.
+ */
+async function executeCsvChunk(chunk: CsvPlanChunk, run: CsvRun): Promise<void> {
+	const { sectionTipo } = run.request;
+	assertNoDerivedColumn(chunk.records, sectionTipo);
+	run.blankRows += chunk.blankRows;
+	const candidateIds = chunk.records
+		.map((record) => record.sectionId)
+		.filter((id): id is number => id !== null && id > 0);
+	const existing = await readExistingSectionIds(run.table, sectionTipo, candidateIds);
+	for (const record of chunk.records) await executeCsvRecord(record, run, existing);
+}
+
+/** The file's report: the channels, plus the two aggregate lines (skipped overflow, blank rows). */
+function closeCsvRun(run: CsvRun): ImportFileReport {
+	const { request } = run;
+	const unlisted = run.skippedRows - CSV_REPORT_ROW_LINES_MAX;
+	if (unlisted > 0) {
+		run.errors.push(
+			`${unlisted} more rows were SKIPPED for a missing or unreadable section_id — only the first ${CSV_REPORT_ROW_LINES_MAX} are listed above`,
+		);
+	}
+	const notices = [...request.notices];
+	if (run.blankRows > 0) {
+		notices.push(`${run.blankRows} blank rows (no cell holds a value) were skipped`);
+	}
+	return {
+		ok: true,
+		file: request.progress.file,
+		section_tipo: request.sectionTipo,
+		bulk_process_id: request.bulkProcessId,
+		created: run.created,
+		updated: run.updated,
+		failed: run.failed,
+		warnings: run.warnings,
+		errors: run.errors,
+		notices,
+		rows_total: request.plan.rowsTotal,
+		ms: Math.round(performance.now() - run.startedAt),
+	};
+}
+
+/**
+ * THE VALIDATION PASS (RCY-018): every slot / main the file's FRAMES name
+ * (frameNamedTipos), walking the plan chunk by chunk and keeping only the tipo
+ * names — never a planned value. The import door judges the set BEFORE its
+ * dd800 mint (RCX-235: a foreign frame refuses the file whole), then walks the
+ * plan a second time to write it. The second walk re-plans each chunk: the
+ * conform runs twice per cell, which is the price of holding O(chunk) instead
+ * of O(file) — and both walks run the ONE planner, so the frames judged are
+ * exactly the frames written.
+ */
+export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<Set<string>> {
+	const named = new Set<string>();
+	for await (const chunk of plan.chunks()) {
+		for (const tipo of frameNamedTipos(chunk.records)) named.add(tipo);
+	}
+	return named;
+}
+
+/**
  * Execute one file's plan. Record identity is the CSV's own section_id column: a
  * row without one is SKIPPED (never created under a fresh counter id), and an id
  * not yet in the DB is INSERTED with that id — preserving the source system's ids
  * and the relations that point at them.
+ *
+ * CHUNKED (RCY-018): the plan arrives one chunk at a time (import_csv.ts
+ * csvPlanSource) — planned, written, dropped — so the run holds one chunk of
+ * plan whatever the file's length, and the event loop turns between chunks.
+ * The write semantics are the per-ROW ones they always were: each row is one
+ * transaction (all-or-nothing per row, never per file), so writing chunk by
+ * chunk changes no row's outcome. The file-WHOLE refusals (columns, frames) are
+ * the caller's, taken over the whole file before this runs and before the dd800
+ * record exists (tool_import_dedalo_csv importFiles).
  */
 export async function executeCsvImport(request: CsvExecuteRequest): Promise<ImportFileReport> {
-	const { plan, sectionTipo, principal, bulkProcessId, progress } = request;
-	const userId = principal.userId;
-	const startedAt = performance.now();
-
-	const created: number[] = [];
-	const updated: number[] = [];
-	const failed: ImportRowIssue[] = [];
-	const warnings: ImportRowIssue[] = [];
-	const errors: string[] = [...request.errors];
-
-	// BACKSTOP for the column resolver (tool_import_dedalo_csv refuses first): a
-	// DERIVED component owns no stored value, so no imported column may write it
-	// — for component_relation_children a replace would re-parent records.
-	const derivedColumn = plan
-		.flatMap((record) => record.columns)
-		.find((column) => isDerivedModel(column.model));
-	if (derivedColumn !== undefined) {
-		throw new DedaloError('request.invalid_data', {
-			message: `CSV import refused: column '${derivedColumn.tipo}' (${derivedColumn.model}) is derived — computed, nothing stored to import`,
-			coordinates: { section_tipo: sectionTipo, tipo: derivedColumn.tipo },
-		});
-	}
-
-	// ONE existence query for the whole file (see the header).
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			message: `no matrix table for section '${sectionTipo}'`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const candidateIds = plan
-		.map((record) => record.sectionId)
-		.filter((id): id is number => id !== null && id > 0);
-	const existing = await readExistingSectionIds(table, sectionTipo, candidateIds);
-
-	let lastPublish = 0;
-	const publish = (record: PlannedRecord, componentTipo: string | null, force: boolean): void => {
-		const now = performance.now();
-		if (!force && now - lastPublish < PROGRESS_THROTTLE_MS) return;
-		lastPublish = now;
-		progress.publish({
-			phase: 'importing',
-			file: progress.file,
-			file_index: progress.fileIndex,
-			files_total: progress.filesTotal,
-			row: record.row - 1, // the header is row 1; row N of the data is N-1
-			rows_total: plan.length,
-			section_id: record.sectionId,
-			component_label:
-				componentTipo === null ? null : (progress.labels.get(componentTipo) ?? componentTipo),
-			created: created.length,
-			updated: updated.length,
-			failed: failed.length,
-			warnings: warnings.length,
-		});
-	};
-
-	for (const record of plan) {
-		const sectionId = record.sectionId;
-		// DATA-22: a key that was PRESENT and unreadable is named exactly, so the
-		// operator sees which cell to fix instead of "missing or not a number" for a
-		// cell that plainly holds something.
-		if (record.keyError !== null) {
-			errors.push(`Row ${record.row}: SKIPPED — ${record.keyError}`);
-			continue;
-		}
-		if (sectionId === null || sectionId <= 0) {
-			errors.push(
-				`Row ${record.row}: SKIPPED — the mandatory section_id is missing or not a number`,
-			);
-			continue;
-		}
-
-		const isNew = !existing.has(sectionId);
-		const ctx: RowWriteContext = {
-			failed,
-			table,
-			sectionTipo,
-			sectionId,
-			userId,
-			principal,
-			isNew,
-			bulkProcessId,
-			skipModifiedStamp: false,
-			columnsWritten: 0,
-			row: record.row,
-			warnings,
-			deferredWarnings: [],
-			labelLocks: new Map(),
-			appendedIds: new Map(),
-			appendMains: appendMainsOf(record),
-			skipped: new Map(),
-		};
-		try {
-			assertRowModesCompatible(record);
-			const metadata: RowMetadata = {};
-			const publishColumn = (tipo: string): void => publish(record, tipo, false);
-			// ONE transaction for the row: create + every component + its frames.
-			await withTransaction(async () => {
-				// FIRST, before any other lock or write of the row: every iri label
-				// lock of the row, once, in sorted fold order (no crossed-order deadlock).
-				ctx.labelLocks = await lockLabelTexts(rowLabelledItems(record));
-				if (isNew) {
-					// THE WRITE DOOR (req 10): a create at the section level — refused,
-					// the row rolls back and is reported like any row failure.
-					await authorizeSectionTarget(
-						principal,
-						{ section_tipo: sectionTipo },
-						{ level: 2, door: 'import_csv.create' },
-					);
-					// RCX-079: the key is USER INPUT — it may not raise the section's
-					// counter past the headroom (explicit_id_guard.ts, W5's door).
-					await assertExplicitIdHeadroom(table, sectionTipo, sectionId, {
-						door: 'import_csv.create',
-						confirmedLargeRaise: request.largeRaiseConfirmed,
-					});
-					// conflictTolerant: a concurrent writer may have taken the id since the
-					// existence snapshot; the insert is then a no-op. bulkProcessId: a REAL
-					// insert writes the run's birth marker (tm_role 3), so a revert knows
-					// this run created the record (decision D2); the no-op writes none.
-					await createSectionRecord(sectionTipo, userId, new Date(), sectionId, {
-						conflictTolerant: true,
-						bulkProcessId,
-					});
-					// THE ROW IS NEW ONLY IF IT CREATED ITS RECORD (refuter-surviving S2,
-					// 2026-10-01). The snapshot said the id was free; a concurrent create
-					// that took it made the insert a no-op, and the record is SOMEONE
-					// ELSE'S — outside the importer's scope, perhaps a dd128 account. A
-					// section-target grant authorizes a create only; from here every
-					// column is asked as a write to THAT record (scope + the dd128-aware
-					// pair), and the row is reported updated, never created.
-					ctx.isNew = await bornInCurrentTransaction(table, sectionTipo, sectionId);
-				}
-
-				const deferredModified: PlannedColumn[] = [];
-				const secondPass = await writeRowPassOne(
-					record,
-					ctx,
-					metadata,
-					publishColumn,
-					deferredModified,
-				);
-				await writeRowPassTwo(secondPass, ctx, publishColumn);
-				await writeDeferredModified(deferredModified, ctx, publishColumn);
-
-				// The `data`-column twin of dd199/dd200 (see record_metadata.ts): without
-				// it the edit view says 1998 and every list says "created today".
-				if (metadata.createdDate !== undefined || metadata.createdByUserId !== undefined) {
-					await setRecordMetadata(sectionTipo, sectionId, metadata);
-				}
-			});
-
-			// Duplicates an append skipped — reported only now the row COMMITTED
-			// (a rolled-back row reports its failure, not what it would have skipped).
-			for (const [componentTipo, count] of ctx.skipped) {
-				warnings.push({
-					section_id: sectionId,
-					component_tipo: componentTipo,
-					msg: `${count} already present, not added`,
-					data: null,
-					row: record.row,
-				});
-			}
-			warnings.push(...ctx.deferredWarnings);
-
-			if (ctx.isNew) {
-				created.push(sectionId);
-				// DATA-21: the existence set was read ONCE before the loop and never
-				// added to, so a file carrying the same section_id twice reported TWO
-				// records created where one exists — the second row's values silently
-				// REPLACED the first row's. The record exists from here on; a later row
-				// with this id is an update, and the report says so. (An APPEND column
-				// ACCUMULATES instead: each repeat adds its values.)
-				existing.add(sectionId);
-			} else if (ctx.columnsWritten === 0 && record.columns.length > 0) {
-				// RCX-232: nothing of the row reached the record (every column refused
-				// or skipped, reported above) — it was NOT updated, whatever committed.
-				failed.push({
-					section_id: sectionId,
-					component_tipo: '',
-					msg: `IGNORED: no column of this row was written — record ${sectionId} was not updated`,
-					data: null,
-					row: record.row,
-				});
-			} else updated.push(sectionId);
-		} catch (error) {
-			// The row's transaction rolled back: the record is exactly as it was.
-			failed.push({
-				section_id: sectionId,
-				component_tipo: '',
-				msg: `IGNORED: the row was rolled back — ${(error as Error).message}`,
-				data: null,
-				row: record.row,
-			});
-		}
-		publish(record, null, false);
-	}
-
-	return {
-		ok: true,
-		file: progress.file,
-		section_tipo: sectionTipo,
-		bulk_process_id: bulkProcessId,
-		created,
-		updated,
-		failed,
-		warnings,
-		errors,
-		notices: [...request.notices],
-		rows_total: plan.length,
-		ms: Math.round(performance.now() - startedAt),
-	};
+	const run = openCsvRun(request, await matrixTableOf(request.sectionTipo));
+	for await (const chunk of request.plan.chunks()) await executeCsvChunk(chunk, run);
+	return closeCsvRun(run);
 }

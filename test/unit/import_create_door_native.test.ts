@@ -60,7 +60,7 @@ import {
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { getPermissions, type Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { planCsvImport } from '../../src/core/tools/import_csv.ts';
+import { planCsvImport, plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords, type RecordAddress } from '../../src/core/tools/import_execute.ts';
 import {
@@ -239,7 +239,7 @@ async function importCsvRow(principal: Principal, sectionId: number, cell: strin
 	const bulkProcessId = await createSectionRecord('dd800', -1);
 	runIds.add(bulkProcessId);
 	const report = await executeCsvImport({
-		plan,
+		plan: plannedCsvSource(plan),
 		sectionTipo: AUTHZ_SECTION,
 		principal,
 		bulkProcessId,
@@ -632,13 +632,18 @@ describe.if(DB_READY)(
 
 		test("MAPPED, a record matched IN the caller's own lookup (no unscopedMatch): the record door is NOT asked as a whole — the per-field door alone speaks (every other mapped door, unchanged)", async () => {
 			// The contrast that pins the flag: the same foreign record WITHOUT it keeps
-			// the matched posture — "updated", each field an IGNORED line. A scoped
-			// lookup never produces this record; the flag exists because an unscoped one does.
+			// the matched posture — each field an IGNORED line, no record refusal. A
+			// scoped lookup never produces this record; the flag exists because an
+			// unscoped one does. Since RCY-176 a matched record with NO field written
+			// is not "updated": it is reported not written (the row verdict), its
+			// field lines kept — still never the record door's whole-record refusal.
 			const sectionId = await createDoorRecord(AUTHZ_SECTION, AUTHZ_PROJECT_Q);
 			const report = await importMatched(ids.control, sectionId, 'zzmatch unflagged', false);
-			expect(report.records).toEqual([{ index: 0, sectionId, created: false }]);
+			expect(report.records).toEqual([{ index: 0, sectionId: null, created: false }]);
+			expect(report.updated).toBe(0);
 			expect(report.failed.map((failure) => String(failure.msg))).toEqual([
 				expect.stringMatching(REFUSED),
+				`IGNORED: no field of this record was written — record ${sectionId} was not updated`,
 			]);
 			expect((await recordColumns(sectionId))?.text ?? null).toBeNull();
 		});

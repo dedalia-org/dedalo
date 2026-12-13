@@ -35,6 +35,7 @@
  * call's own.
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
@@ -59,6 +60,7 @@ import {
 import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	emittedKeys,
+	planBoundsRefusal,
 	planRdfImport,
 	planRdfResource,
 	type RdfFindOrCreateOp,
@@ -314,11 +316,25 @@ async function resolveLinkedTerms(
 	for (let index = 0; index < ops.length; index += 1) {
 		const op = ops[index];
 		if (needsFetch(op)) {
-			recordOutcome(ops, index, await linkedOutcome(op, ops, env, walk), walk);
+			const outcome = await linkedOutcome(op, ops, env, walk);
+			recordOutcome(ops, index, outcome, walk);
+			if (outcome.kind === 'keep' && outcome.ops.length > 0) assertPlanBounds(ops);
 		}
 	}
 	const { kept, removed } = withoutKey(ops, walk.dropped);
 	return { plan: { ...plan, ops: kept }, skipped: walkSkips(walk, removed) };
+}
+
+/**
+ * The IRI's op list, linked terms spliced in, held to the plan's bounds
+ * (rdf_import_plan.ts rdfPlanMaxWeight / rdfPlanMaxIntermediates —
+ * RCY-052): each fetched term's own plan is bounded when it is built, and the
+ * SUM is checked as each is appended — the IRI is refused before the next term
+ * is looked up, and long before anything is written.
+ */
+function assertPlanBounds(ops: readonly RdfImportOp[]): void {
+	const refusal = planBoundsRefusal(ops);
+	if (refusal !== null) throw refusal;
 }
 
 async function linkedOutcome(
@@ -329,6 +345,8 @@ async function linkedOutcome(
 ): Promise<LinkedOutcome> {
 	if (walk.lookups >= RDF_MAX_LINKED_LOOKUPS) return { kind: 'drop', reason: RDF_TOO_MANY_LINKED };
 	walk.lookups += 1;
+	// each lookup is a search, charged to the request before it runs (C3 budget)
+	chargeRequestBudget(1, 'tool_import_rdf.linked_lookup');
 	// Known (or ambiguous — the executor reports that): linked as it is, never fetched.
 	if ((await env.lookup(op, env.principal)) !== null) return KEEP;
 	const budget = env.deadline - env.clock();

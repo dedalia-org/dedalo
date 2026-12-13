@@ -36,6 +36,28 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **CSV import checks no longer let one cell, one row or one file name exhaust memory**
+
+    A CSV cell holding JSON now counts every value inside it towards the import limit
+    (`DEDALO_IMPORT_MAX_UNITS`), so a single huge JSON cell is refused before it is read instead of
+    using gigabytes. Reading a file costs far less memory than before. Checking a file reads only the
+    rows the preview shows, the preview never returns more than about one million characters (a cell
+    that is cut ends in "…"), and a file named more than once in one request is checked or imported
+    once, with a note saying so. Column headers that cannot be an ontology code are left unmapped.
+
+    Wire contract: `WC-2026-12-13-csv-door-bounds`.
+
+- **A large CSV import no longer exhausts the server's memory**
+
+    The CSV import prepared every row of a file before writing the first one, so a big file — or
+    one made of millions of blank lines — could use several gigabytes and stop the server for
+    every user. It now prepares and writes the rows a small batch at a time, letting other
+    requests run between batches, and still refuses a file whose problems concern the whole file
+    before anything is written. Blank rows are skipped and counted in one note, and the report
+    lists the first 100 rows skipped for a missing or unreadable `section_id`, then how many more.
+
+    Wire contract: `WC-2026-12-13-csv-plan-chunked-report-bounded`.
+
 - **A map layer's id must be a number**
 
     A geolocation field's layers carry an id, which the map shows as the layer's name. Any
@@ -44,6 +66,16 @@ Merged since the last release; these ship with the next one.
     other value is refused and nothing is written.
 
     Wire contract: `WC-2026-12-13-geo-layer-id-identifier`.
+
+- **Media import: matching a file name never reveals a record you cannot see, and a refused file leaves nothing behind**
+
+    The media import's two matching modes (by the source record's links, and by free file name) now compare a file name only against records you are allowed to read. Before, a name that matched a record of another project answered that record's number — in the per-file error of an import, or in the link-driven match — so guessing file names could reveal which records existed elsewhere and what their stored file names were. A record outside your scope now reads exactly like no record: "no target record matched". The refusal "more than N records may hold this file name" now counts only records you may read, so it says nothing about records elsewhere either. An administrator still matches every record.
+
+    A matched file is also checked completely before anything is written: every target record, its media field and every field the import form fills — including the values themselves, which are tried against the same rules a save applies and then discarded. If any of them is refused, the file is reported as failed and nothing of it lands — before, the image could already sit on the first matched record, and importing the file again put it there twice. One consequence: in a "resource section" import that matches by file name, a file-name field configured on the calling section needs the tool to be opened from a record; opened from the list, such a file is now refused before anything is imported.
+
+    An import whose tool configuration declares more fields than one request may carry (the server's request array limit) is refused before anything is imported.
+
+    Wire contract: `WC-2026-12-13-import-files-matchers-scoped`.
 
 - **An index field shows a record you may not open as its name and number only, everywhere.**
 
@@ -211,9 +243,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-external-door-bounded-line`.
 
+- **Previewing an auction or journal page can no longer freeze the server; a page too large or too deeply nested is refused with a message instead.**
+
+    The coin acquisition and bibliography acquisition tools read the auction or journal page you paste or point them at. A page whose elements were nested inside one another could keep the whole server busy for minutes, for every user, from one preview of a page of a few hundred kilobytes. Each page is now weighed as it is read: a page with more than 200 000 elements, elements nested more than 128 levels deep, or a structure that would take too much work to read is refused with a message saying why, and nothing else waits on it. A card nested inside another card is no longer read as a second lot. The bibliography tool's pasted-page preview now refuses a page over 20 MiB, as the coin tool already did, and both of its previews show at most 200 publications (the most one import accepts), saying how many more the page held. A real catalogue or journal page is far below every limit; an administrator can raise them (`DEDALO_HARVEST_HTML_MAX_NODES`, `DEDALO_HARVEST_HTML_MAX_DEPTH`, `DEDALO_HARVEST_HTML_WORK_FACTOR`).
+
+    Wire contract: `WC-2026-12-13-harvest-page-weight-bounds`.
+
 - **Opening a record that very many records point at no longer stalls the server.**
 
     The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export refuses a record pointed at by more than 10,000 records instead of reading them all; use the Relations panel to page through them.
+
+- **MARC21 and Zotero imports no longer report a record as updated when none of its fields was written**
+
+    When a MARC21 or Zotero import found an existing record but could write none of its fields — your profile does not allow editing them, or every value was rejected — the record was still counted as "updated". It is now reported as not updated, with one line per refused field and the line "no field of this record was written — record N was not updated", the same verdict the CSV import gives. Zotero no longer lists such a record among the records updated at their call-number, and does not attach the item's PDF to it.
+
+    Wire contract: `WC-2026-12-13-mapped-import-row-verdict`.
 
 - **The assistant's record reader always reads the record it asks for.**
 
@@ -499,6 +543,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-export-record-tally`.
 
+- **Imports are bounded by how many records and values they hold, not only by file size, and a tool can no longer be asked to check an endless list of targets.**
+
+    A 64 MB file of blank lines, of empty Zotero items or of tiny MARC21 records held tens of millions
+    of records in memory before anything was checked. CSV, Zotero and MARC21 imports now count records
+    and values as they read them, and refuse an import over `DEDALO_IMPORT_MAX_RECORDS` or
+    `DEDALO_IMPORT_MAX_UNITS` with a message that tells you to split the file; nothing is imported. A CSV
+    whose header is wider than `DEDALO_TABLE_MAX_COLUMNS` is refused before its columns are looked up.
+    MARC21 files are read one record at a time, and a record longer than the 99 999 bytes the format
+    allows is reported on its own. The permission check of a tool request reads its list of targets one
+    at a time, checks each distinct target once and refuses a list that is too long. The import files
+    tool's processor action now always works on the user's own uploaded file. See
+    [importing data](./using/importing_data.md).
+
+    Wire contract: `WC-2026-12-13-import-ceiling`.
+
 - **Under maintenance, refused logins from one address are limited again.**
 
     While the system was in maintenance mode, a refused login gave back its place in the per-address login limit, yet each refusal still cost a full password check. One address could therefore send unlimited logins and hold up the administrator's own login, the one that ends maintenance. A refused attempt now still counts against its address. It does not count against the account, so earlier failures stay as they were.
@@ -518,6 +577,19 @@ Merged since the last release; these ship with the next one.
     A preset with no owner is no longer visible to everyone. It is shared only if it is marked public. **Check before updating:** if your users rely on ownerless presets that everybody used to see, mark them public (the "Public" field) as an administrator, or they will be visible only to administrators and to the user who created them.
 
     Wire contract: `WC-2026-12-13-search-preset-ownership`.
+
+- **RDF import refuses oversized documents and plans before working on them**
+
+    A remote RDF document could make one import request do work far out of proportion to what it
+    imports: thousands of namespace declarations in one tag, or thousands of linked resources under
+    one property, each costing a pass over all the others. The importer now gives a document's
+    attributes their own size limit, accepts at most 16 384 namespace prefixes, and limits what one IRI
+    may plan (256 intermediate records, a weight of 16 384 operations and values). A document past
+    any of these is refused as too large before anything is written, so the work it causes stays in
+    proportion to its size. The file importer's field check likewise no longer slows down with
+    the number of fields a request names.
+
+    Wire contract: `WC-2026-12-13-rdf-namespace-and-plan-bounds`.
 
 - **A related search over many host records no longer makes one database round trip per host.**
 
@@ -1887,7 +1959,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 77 entries"
+??? note "Wire contract — 84 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1946,17 +2018,24 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-csrf-exempt-json-only`
+    - `WC-2026-12-13-csv-door-bounds`
+    - `WC-2026-12-13-csv-plan-chunked-report-bounded`
     - `WC-2026-12-13-export-record-tally`
     - `WC-2026-12-13-external-door-bounded-line`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`
+    - `WC-2026-12-13-harvest-page-weight-bounds`
     - `WC-2026-12-13-idempotency-probe`
+    - `WC-2026-12-13-import-ceiling`
+    - `WC-2026-12-13-import-files-matchers-scoped`
     - `WC-2026-12-13-index-record-withholding`
     - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-log-ids-bigint`
+    - `WC-2026-12-13-mapped-import-row-verdict`
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-obligation-ledger-spill`
     - `WC-2026-12-13-pin-reads-no-navigation`
+    - `WC-2026-12-13-rdf-namespace-and-plan-bounds`
     - `WC-2026-12-13-related-feed-bounded`
     - `WC-2026-12-13-relation-link-identity`
     - `WC-2026-12-13-rule-grant-containment`

@@ -101,13 +101,13 @@ describe('tool_dev_template exemplar — contract coverage', () => {
 			expect(typeof spec.targets, `${name} must declare targets`).toBe('function');
 			// The exemplar's extractor derives the (sqo section × selected component)
 			// pairs — the shape a scaffolded batch tool copies.
-			expect(
-				spec.targets!({
+			expect([
+				...spec.targets!({
 					sqo: { section_tipo: ['test3'] },
 					components_selection: [{ tipo: 'test52' }],
 				}),
-			).toEqual([{ section_tipo: 'test3', tipo: 'test52' }]);
-			expect(spec.targets!({})).toEqual([]);
+			]).toEqual([{ section_tipo: 'test3', tipo: 'test52' }]);
+			expect([...spec.targets!({})]).toEqual([]);
 		}
 	});
 

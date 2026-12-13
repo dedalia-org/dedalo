@@ -216,20 +216,21 @@ export const tool: ToolServerModule = {
 			// the handler reads. Every entry is gated at minLevel — the (section,
 			// tipo) PAIR when a tipo is named, the record scope when a section_id
 			// is — and an empty list, a malformed entry or a throwing extractor is
-			// a DENIAL (fail-closed).
-			targets: (options) => {
+			// a DENIAL (fail-closed). A PRODUCT of two client arrays is YIELDED
+			// (a generator): the door charges, dedupes and bounds the entries as it
+			// pulls them, so the product is never built whole (RCY-072).
+			targets: function* (options) {
 				const sqo = options.sqo as { section_tipo?: unknown } | undefined;
 				const raw = sqo?.section_tipo;
 				const sections = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
 				const selection = Array.isArray(options.components_selection)
 					? options.components_selection
 					: [];
-				return sections.flatMap((section_tipo) =>
-					selection.map((item) => ({
-						section_tipo,
-						tipo: (item as { tipo?: unknown })?.tipo,
-					})),
-				);
+				for (const section_tipo of sections) {
+					for (const item of selection) {
+						yield { section_tipo, tipo: (item as { tipo?: unknown })?.tipo };
+					}
+				}
 			},
 			handler: scopedBatchDemo,
 		},

@@ -1,0 +1,415 @@
+/**
+ * GATE (behavioural, suite DB + suite media root) — tool_import_files asks for
+ * EVERY write a file will cause BEFORE the first one lands (RCY-177).
+ *
+ * The finding: in the match modes the media was ingested into a matched record
+ * BEFORE that target's role writes (setComponentsData) were authorized. A role
+ * write then refused — a caller-section role with no caller record (a
+ * list-level launch, which the match modes allow), a role component that is no
+ * member of its section, a pair the profile denies — reported the file as
+ * FAILED while its media (and a dd800 run) already sat on the first target and
+ * the other targets got nothing; a retry imported it twice. Inside
+ * setComponentsData the same order held role by role: the map's first role was
+ * SAVED before the second was refused.
+ *
+ * LEGS (every refused run: nothing written, no media, no dd800, staged file kept)
+ *   P1 match_freename launched with no caller record + a caller-section
+ *      target_filename role (the finding's reproduction): refused, no media.
+ *   P2 two matched targets + a third-section role: refused before the FIRST
+ *      target's ingest — neither target holds media, the caller record keeps
+ *      no filename.
+ *   P3 control: the same two-target run without the bad role imports into BOTH
+ *      (the ingest really runs here — P1/P2 are not vacuous).
+ *   R1 setComponentsData (pre-matched, non-match mode): a refused SECOND role
+ *      leaves the FIRST role unwritten (two phases: authorize all, then write).
+ *   R2 control: the same map without the bad role writes the first role.
+ *   P4 (review fold) two matched targets + a form VALUE the save door refuses
+ *      (a bare scalar for a number): refused before the FIRST ingest — the role
+ *      values are judged by the save door in a rolled-back rehearsal.
+ *   P5 control: a value the door stores — both targets imported, the value
+ *      saved, every Time Machine row of the roles carries the run (the
+ *      rehearsal left no trace).
+ *   D1 (review fold) a ddo_map of maxArray+1 entries: request.invalid_options,
+ *      nothing written. D2 control: exactly the bound runs.
+ *
+ * SITUATION: the generic `test` TLD — test3 records created at runtime (root,
+ * a global admin: no permission noise; the refusals here are ROUTING, which
+ * binds every caller — the run-level membership check cannot see them), a 2x2 JPEG staged under the SUITE media
+ * root (`stagingDir`, marked by the suite). Everything this file creates — the
+ * records, their TM rows, any dd800 run, the media files, the staging dir — is
+ * swept in afterAll.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { requestStructureLimits } from '../../src/core/api/request_budget.ts';
+import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { requireMediaRoot } from '../../src/core/media/path.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import type { ToolActionContext } from '../../src/core/tools/module.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { refusalOf } from '../helpers/refusal.ts';
+
+const SECTION = 'test3';
+/** test3's component_image — the media target. */
+const MEDIA = 'test99';
+/** test3's component_input_text — the stored filename the matcher compares. */
+const FILENAME = 'test52';
+/**
+ * A section that is neither the caller's nor the target's. A role declared there
+ * passes the run-level membership check (test159 IS a member of test65) and is
+ * refused only at the file, by the destination routing (audit CARRY-08: an id
+ * of the target section addresses nothing in a third one).
+ */
+const THIRD_SECTION = 'test65';
+/** test65's component_input_text (a member of the third section). */
+const THIRD_COMPONENT = 'test159';
+const USER_ID = -1;
+const KEY_DIR = 'zzirp';
+const TOKEN = `zzirp${process.pid}`;
+
+/** A valid 2x2 JPEG (the fill-when-empty gate's). */
+const BASE_JPEG = Uint8Array.from(
+	atob(
+		'/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkI' +
+			'CQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQ' +
+			'EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAACAAIDAREA' +
+			'AhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEB' +
+			'AAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==',
+	),
+	(char) => char.charCodeAt(0),
+);
+
+let root: Principal;
+/** test3 records this file created (swept in afterAll). */
+const scratchIds: number[] = [];
+/** dd800 runs a control minted (swept in afterAll). */
+const runIds: number[] = [];
+
+/** A fresh test3 record, optionally holding `fileName` as its stored filename. */
+async function scratchRecord(fileName?: string): Promise<number> {
+	const sectionId = await createSectionRecord(SECTION, USER_ID);
+	scratchIds.push(sectionId);
+	if (fileName !== undefined) {
+		const saved = await saveComponentData({
+			componentTipo: FILENAME,
+			sectionTipo: SECTION,
+			sectionId,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'set_data', id: null, value: [{ value: fileName }] }],
+			userId: USER_ID,
+		});
+		expect(saved.ok).toBe(true);
+	}
+	return sectionId;
+}
+
+/** Stage the JPEG under the suite media root as `tmpName` (the upload the run consumes). */
+function stage(tmpName: string): string {
+	const dir = stagingDir(USER_ID, KEY_DIR);
+	mkdirSync(dir, { recursive: true });
+	const path = join(dir, tmpName);
+	writeFileSync(path, BASE_JPEG);
+	return path;
+}
+
+/** The record's stored media of the image component (null: no ingest landed). */
+async function mediaOf(sectionId: number): Promise<unknown> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const media = (record?.columns.media ?? null) as Record<string, unknown> | null;
+	return media?.[MEDIA] ?? null;
+}
+
+/** The record's stored filename items (empty: never written). */
+async function filenameOf(sectionId: number): Promise<unknown[]> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const data = (record?.columns.string ?? {}) as Record<string, unknown[]>;
+	return data[FILENAME] ?? [];
+}
+
+/** The record's stored number items (empty: never written). */
+async function numberOf(sectionId: number): Promise<unknown[]> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const data = (record?.columns.number ?? {}) as Record<string, unknown[]>;
+	return data[NUMBER] ?? [];
+}
+
+interface ImportData {
+	errors: string[];
+	imported: number;
+	bulk_process_id: number | null;
+}
+
+/** Run import_files as root with `options`; notes any dd800 for the sweep. */
+async function runImport(options: Record<string, unknown>): Promise<ImportData> {
+	const loaded = await getLoadedTool('tool_import_files');
+	const importFiles = mustGet(loaded?.module.apiActions.import_files, 'import_files');
+	const response = await importFiles.handler({
+		principal: root,
+		userId: USER_ID,
+		background: false,
+		options,
+	} as unknown as ToolActionContext);
+	const data = response.data as ImportData;
+	if (data.bulk_process_id !== null) runIds.push(data.bulk_process_id);
+	return data;
+}
+
+/** A match_freename request (section_resource): the media + filename roles, plus `extra`. */
+function matchRequest(
+	fileName: string,
+	tmpName: string,
+	options: { callerId?: number; extra?: Record<string, unknown>[] } = {},
+): Record<string, unknown> {
+	return {
+		section_tipo: SECTION,
+		...(options.callerId === undefined ? {} : { section_id: options.callerId }),
+		tipo: MEDIA,
+		key_dir: KEY_DIR,
+		tool_config: {
+			import_mode: 'section_resource',
+			import_file_name_mode: 'match_freename',
+			ddo_map: [
+				{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+				{ role: 'target_filename', tipo: FILENAME, section_tipo: SECTION },
+				...(options.extra ?? []),
+			],
+		},
+		files_data: [{ name: fileName, tmp_name: tmpName }],
+	};
+}
+
+/** test3's component_number: a section member root may write, whose VALUE the save judges. */
+const NUMBER = 'test211';
+/** An input_component role on the number (section_resource: it writes the caller record). */
+const VALUE_ROLE = { role: 'input_component', tipo: NUMBER, section_tipo: SECTION };
+
+/** A role in a third section — refused per file, by the destination routing. */
+const THIRD_ROLE = { role: 'input_component', tipo: THIRD_COMPONENT, section_tipo: THIRD_SECTION };
+
+/** Every file under `dir` whose name matches `needle`. */
+function filesNamed(dir: string, needle: RegExp): string[] {
+	if (!existsSync(dir)) return [];
+	const found: string[] = [];
+	for (const entry of readdirSync(dir)) {
+		const full = join(dir, entry);
+		if (statSync(full).isDirectory()) found.push(...filesNamed(full, needle));
+		else if (needle.test(entry)) found.push(full);
+	}
+	return found;
+}
+
+describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file first', () => {
+	beforeAll(async () => {
+		await assertTestDatabase('import_files_role_preflight_native');
+		root = await resolvePrincipal(USER_ID);
+		expect(root.isGlobalAdmin).toBe(true);
+	});
+
+	afterAll(async () => {
+		const failures: string[] = [];
+		for (const id of scratchIds) {
+			try {
+				await deleteSectionRecord(SECTION, id, USER_ID);
+			} catch (error) {
+				failures.push(`${SECTION}/${id}: ${(error as Error).message}`);
+			}
+		}
+		for (const id of runIds) {
+			await deleteSectionRecord(BULK_PROCESS_TIPOS.section, id, USER_ID).catch(() => undefined);
+		}
+		// AFTER the deletes (which move a record's media to `deleted/`): this file's
+		// media out of the marked SUITE root, live and deleted copies alike.
+		for (const id of scratchIds) {
+			const own = new RegExp(`^${MEDIA}_${SECTION}_${id}[._]`);
+			for (const file of filesNamed(requireMediaRoot(), own)) rmSync(file, { force: true });
+			await sql.unsafe(
+				'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+				[SECTION, id],
+			);
+		}
+		rmSync(stagingDir(USER_ID, KEY_DIR), { recursive: true, force: true });
+		if (failures.length > 0) throw new Error(`scratch cleanup failed: ${failures.join('; ')}`);
+	});
+
+	test('P1 match_freename, no caller record, a caller-section role: refused BEFORE the ingest — no media, no run, the upload kept', async () => {
+		const fileName = `${TOKEN}-p1.jpg`;
+		const target = await scratchRecord(fileName);
+		const staged = stage(`${TOKEN}-p1.jpg`);
+		const result = await runImport(matchRequest(fileName, `${TOKEN}-p1.jpg`));
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain('no caller section_id was provided');
+		expect(await mediaOf(target)).toBeNull();
+		expect(result.bulk_process_id).toBeNull();
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('P2 two matched targets, a third-section role: refused before the FIRST ingest — neither target holds media', async () => {
+		const fileName = `${TOKEN}-p2.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		const staged = stage(`${TOKEN}-p2.jpg`);
+		const result = await runImport(
+			matchRequest(fileName, `${TOKEN}-p2.jpg`, { callerId: caller, extra: [THIRD_ROLE] }),
+		);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(`lives in '${THIRD_SECTION}'`);
+		expect(await mediaOf(first)).toBeNull();
+		expect(await mediaOf(second)).toBeNull();
+		// the caller-section filename role (asked before the third one) wrote nothing
+		expect(await filenameOf(caller)).toEqual([]);
+		expect(result.bulk_process_id).toBeNull();
+		expect(existsSync(staged)).toBe(true);
+		// no suffixed copy was left behind for the first target either
+		expect(existsSync(join(stagingDir(USER_ID, KEY_DIR), `${TOKEN}-p2_${first}.jpg`))).toBe(false);
+	}, 60_000);
+
+	test('P3 control: the same two-target run without the bad role imports into BOTH', async () => {
+		const fileName = `${TOKEN}-p3.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		stage(`${TOKEN}-p3.jpg`);
+		const result = await runImport(matchRequest(fileName, `${TOKEN}-p3.jpg`, { callerId: caller }));
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(first)).not.toBeNull();
+		expect(await mediaOf(second)).not.toBeNull();
+		expect(result.bulk_process_id).not.toBeNull();
+	}, 120_000);
+
+	test('P4 two matched targets, a form VALUE the save door refuses: refused before the FIRST ingest — neither target holds media, nothing saved (review fold)', async () => {
+		// Authorization passes (a member of the section, root writes it); the VALUE
+		// is what the save refuses — a bare scalar for a number column. The save
+		// door used to say so AFTER target 1's ingest.
+		const fileName = `${TOKEN}-p4.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		const staged = stage(`${TOKEN}-p4.jpg`);
+		const request = matchRequest(fileName, `${TOKEN}-p4.jpg`, {
+			callerId: caller,
+			extra: [VALUE_ROLE],
+		});
+		request.components_temp_data = [{ ...VALUE_ROLE, entries: ['not an item'] }];
+		const result = await runImport(request);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(fileName);
+		expect(await mediaOf(first)).toBeNull();
+		expect(await mediaOf(second)).toBeNull();
+		// the rehearsal rolled back: the caller-section filename role it ran first is gone
+		expect(await filenameOf(caller)).toHaveLength(0);
+		expect(await numberOf(caller)).toHaveLength(0);
+		expect(result.bulk_process_id).toBeNull();
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('P5 control: the same run with a value the door stores imports into BOTH and saves the value once', async () => {
+		const fileName = `${TOKEN}-p5.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		stage(`${TOKEN}-p5.jpg`);
+		const request = matchRequest(fileName, `${TOKEN}-p5.jpg`, {
+			callerId: caller,
+			extra: [VALUE_ROLE],
+		});
+		request.components_temp_data = [{ ...VALUE_ROLE, entries: [{ value: 7 }] }];
+		const result = await runImport(request);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toHaveLength(0);
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(first)).not.toBeNull();
+		expect(await mediaOf(second)).not.toBeNull();
+		const numbers = (await numberOf(caller)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+		expect(result.bulk_process_id).not.toBeNull();
+		// The rehearsal left NO trace: every Time Machine row of the caller's role
+		// components belongs to the run (a committed rehearsal would add rows the
+		// run's revert never undoes).
+		const audit = (await sql.unsafe(
+			`SELECT bulk_process_id FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND section_id = $2 AND tipo = ANY($3::text[])`,
+			[SECTION, caller, [NUMBER, FILENAME]],
+		)) as { bulk_process_id: number | null }[];
+		expect(audit.length).toBeGreaterThan(0);
+		for (const row of audit) expect(row.bulk_process_id).toBe(result.bulk_process_id);
+	}, 120_000);
+
+	test('D1 a ddo_map longer than one request array may be: refused whole, before anything (request.invalid_options)', async () => {
+		const target = await scratchRecord();
+		const staged = stage(`${TOKEN}-d1.jpg`);
+		const limit = requestStructureLimits().maxArray;
+		const filler = Array.from({ length: limit }, () => ({}));
+		const refusal = await refusalOf(
+			runImport(preMatched(target, `${TOKEN}-d1.jpg`, [filenameRole, ...filler])),
+		);
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(refusal.message).toContain(`at most ${limit}`);
+		expect(await filenameOf(target)).toHaveLength(0);
+		expect(await mediaOf(target)).toBeNull();
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('D2 control: a ddo_map of exactly the bound runs (the bound is not one short)', async () => {
+		const target = await scratchRecord();
+		stage(`${TOKEN}-d2.jpg`);
+		const limit = requestStructureLimits().maxArray;
+		const filler = Array.from({ length: limit - 2 }, () => ({}));
+		const result = await runImport(
+			preMatched(target, `${TOKEN}-d2.jpg`, [filenameRole, ...filler]),
+		);
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(target)).not.toBeNull();
+	}, 120_000);
+
+	/** A pre-matched, non-match (section_resource) request into `target` with `roles`. */
+	const preMatched = (target: number, tmpName: string, roles: Record<string, unknown>[]) => ({
+		section_tipo: SECTION,
+		tipo: MEDIA,
+		key_dir: KEY_DIR,
+		tool_config: {
+			import_mode: 'section_resource',
+			ddo_map: [{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION }, ...roles],
+		},
+		files_data: [{ name: tmpName, tmp_name: tmpName, section_id: target }],
+	});
+	const filenameRole = { role: 'target_filename', tipo: FILENAME, section_tipo: SECTION };
+
+	test('R1 setComponentsData: a refused SECOND role leaves the FIRST unwritten (authorize all, then write)', async () => {
+		const target = await scratchRecord();
+		stage(`${TOKEN}-r1.jpg`);
+		const result = await runImport(
+			preMatched(target, `${TOKEN}-r1.jpg`, [filenameRole, THIRD_ROLE]),
+		);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(`lives in '${THIRD_SECTION}'`);
+		expect(await filenameOf(target)).toEqual([]);
+		expect(await mediaOf(target)).toBeNull();
+		expect(result.bulk_process_id).toBeNull();
+	}, 60_000);
+
+	test('R2 control: the same map without the bad role writes the filename role', async () => {
+		const target = await scratchRecord();
+		stage(`${TOKEN}-r2.jpg`);
+		const result = await runImport(preMatched(target, `${TOKEN}-r2.jpg`, [filenameRole]));
+		expect(result.imported).toBe(1);
+		const names = (await filenameOf(target)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([`${TOKEN}-r2.jpg`]);
+		expect(await mediaOf(target)).not.toBeNull();
+	}, 120_000);
+});

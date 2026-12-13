@@ -39,6 +39,13 @@ Key behaviours to know:
   `context.signal?.aborted` at the top of each publication's loop iteration and **breaks** (not
   throws) — the response's `stopped: true` plus `publications_total` lets the client report
   "stopped after N of M" rather than silently truncating.
+- **A commit is ONE revertable bulk run.** Every create and save of every publication (and of the
+  Series and authors it creates) carries one `bulk_process_id`, so the run is listed and undone as
+  a whole through `tool_time_machine`'s `bulk_revert_process` (see
+  [Time Machine](../../../core/system/tm_record.md#the-bulk-undo-log)). The `dd800` bulk-process
+  record is minted at the batch's **first write** (`withRunMintedOnFirstWrite` +
+  `createBulkProcessRecord`): a re-commit whose every publication is already imported writes
+  nothing and answers `data.bulk_process_id: null`, leaving no empty run behind.
 
 ## How it works
 
@@ -58,13 +65,19 @@ Key behaviours to know:
    `adapter.parsePublications`. A read-only `findExistingSeries` lookup (byte-exact name match) lets the
    review screen show "will link" vs "will create" before the operator commits to anything. Returns
    `{series, publications, series_status, article_failures, publications_truncated_by}`.
+   Both previews return at most `MAX_PUBLICATIONS` (200 — what one `commit_publications` batch
+   accepts) publications; the rest are counted into `publications_truncated_by` (for `preview_url`,
+   added to the listing's own article truncation).
 2. **`preview_html(context)`.** The fallback for a source that blocks automated retrieval (confirmed
    live: some OJS journal landing pages sit behind a Cloudflare challenge that returns a plain HTTP
    200, not a status code this tool's own fetch logic can key off). Takes `options.url` **and**
    `options.html` — content the operator's own browser already retrieved (an OAI-PMH response, or
    HTML), parsed in memory and never written to disk. Single-page only (no live fetch here to drive
    `resumptionToken` pagination). Still validates the URL is `https://` even though nothing is
-   fetched, and runs the same `findExistingSeries` lookup as `preview_url`.
+   fetched, and runs the same `findExistingSeries` lookup as `preview_url`. Bounded like the coin
+   tool's: an `html` over `MAX_PREVIEW_HTML_BYTES` (20 MiB, UTF-8 — what `preview_url` would fetch
+   at most) is refused with `request.invalid_options` before any parsing; the page is then
+   weighed as it is parsed (see *Page weight bounds* below).
 3. **`commit_publications(context)`.** Reads `options.publications` (the curated array from a
    preview response, capped at `MAX_PUBLICATIONS` — 200, mirroring `acquireArticleSet`'s own
    `MAX_ARTICLES` — refusing a larger batch outright rather than silently trimming a write action).
@@ -280,6 +293,20 @@ would otherwise trip the weak patterns. The root check is a single linear scan (
 whitespace, processing instructions and comments, each up to its FIRST terminator), never a regex
 over the prolog: a backtracking pattern there is a denial of service any public OAI host could
 trigger with one response.
+
+### Page weight bounds
+
+Every page a source parser reads — fetched by `preview_url` or pasted into `preview_html` — loads
+through `src/core/harvest/html_selection.ts`, which weighs it while the tree is built: more than
+`DEDALO_HARVEST_HTML_MAX_NODES` (200 000) nodes, or elements nested deeper than
+`DEDALO_HARVEST_HTML_MAX_DEPTH` (128), refuses the page with `request.invalid_options` and a
+sentence saying why, before the tree exists whole. Each loaded page then carries a work budget of
+`DEDALO_HARVEST_HTML_WORK_FACTOR` (32) times its size, charged by every selector search and text
+read before it runs and by the selector engine for every step it takes while matching (a
+descendant selector over deeply nested markup re-walks the ancestors of each candidate), so one
+page costs at most that budget, whatever the parser or selector does, before it is refused. The parsers read
+their card / record lists outermost — a `<record>` nested inside a `<record>` is not a second record — and find short labels in one pass. A real page
+sits far below every bound.
 
 ## Examples
 

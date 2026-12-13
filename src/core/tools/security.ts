@@ -19,6 +19,12 @@
  * envelope's legacy (msg, token) pair (`toCheck`), so the wire is unchanged.
  */
 
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+	requestWorkUnits,
+} from '../api/request_budget.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import { assertValidTipo } from '../search/identifier_gate.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
@@ -337,23 +343,149 @@ function writeTargetPair(target: WriteTarget): { sectionTipo: string; tipo: stri
 
 /**
  * Run a spec's target extractor over the options. A missing extractor, a
- * non-array result, or a THROW (the extractor reads a client payload of any
+ * non-iterable result, or a THROW (the extractor reads a client payload of any
  * shape) all yield null — which every caller treats as a denial. A throw must
  * not escape: it would surface as an internal error instead of the refusal it
  * is, and on a background request it would do so after the gate's ORDER
  * invariant had already been judged.
+ *
+ * BOUNDED BY WEIGHT, BEFORE THE WORK (RCY-072). An extractor's result is
+ * client-sized: update_cache's is the product sqo.section_tipo ×
+ * components_selection, which a 150 KB body made 4.4e8 entries before the
+ * first was judged. So the result is CONSUMED, never trusted whole: every raw
+ * entry is charged to the request budget (request_budget.ts) as it is pulled,
+ * entries are DEDUPED (one verdict per distinct target — a repeated pair is
+ * judged once), and more DISTINCT targets than the longest array a request may
+ * carry (SERVER_REQUEST_MAX_ARRAY) refuse the request (`request.budget_exceeded`
+ * {bound:'array'}). An extractor that builds a product is a GENERATOR
+ * (`function*`), so the product is never materialized past the bound.
  */
 function extractorTargets<T>(
-	extractor: ((options: Record<string, unknown>) => T[]) | undefined,
+	extractor: ((options: Record<string, unknown>) => Iterable<T>) | undefined,
 	options: Record<string, unknown>,
 ): T[] | null {
 	if (extractor === undefined) return null;
+	let produced: Iterable<T>;
 	try {
-		const targets = extractor(options);
-		return Array.isArray(targets) ? targets : null;
+		produced = extractor(options);
 	} catch {
 		return null;
 	}
+	if (!isIterable(produced)) return null;
+	return consumeTargets(produced);
+}
+
+function isIterable(value: unknown): value is Iterable<unknown> {
+	return (
+		value !== null &&
+		typeof value === 'object' &&
+		typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function'
+	);
+}
+
+/**
+ * Pull an extractor's entries, charged + deduped + bounded (see
+ * {@link extractorTargets}). A throw while pulling (a generator reading a
+ * malformed payload) is a denial; the budget refusal is NOT swallowed — it is
+ * the typed answer the caller gets.
+ */
+function consumeTargets<T>(produced: Iterable<T>): T[] | null {
+	try {
+		return pullDistinctTargets(produced);
+	} catch (error) {
+		if (isDedaloError(error) && error.code === 'request.budget_exceeded') throw error;
+		return null;
+	}
+}
+
+/** The pull itself: null on a malformed entry; the budget refusals throw. */
+function pullDistinctTargets<T>(produced: Iterable<T>): T[] | null {
+	const maxTargets = requestStructureLimits().maxArray;
+	// The door's OWN pull ceiling: one request's whole work budget. The ambient
+	// charge refuses first inside a request; this one holds where there is no
+	// request (a background job, an in-process caller), so no caller of the
+	// door pulls an unbounded extractor.
+	const maxPulls = requestWorkUnits();
+	const distinct = new DistinctTargets<T>();
+	let pulled = 0;
+	for (const target of produced) {
+		pulled += 1;
+		if (pulled > maxPulls) throw requestBudgetExceeded('work', maxPulls, 'tool_request.targets');
+		chargeRequestBudget(1, 'tool_request.targets');
+		if (!distinct.add(target)) return null;
+		if (distinct.size > maxTargets)
+			throw requestBudgetExceeded('array', maxTargets, 'tool_request.targets');
+	}
+	return distinct.values;
+}
+
+/** Path markers no field name can equal: a scalar target's root, every target's end. */
+const TARGET_SCALAR = Symbol('scalar target');
+const TARGET_END = Symbol('target end');
+
+/** The most fields one extracted target may carry (a WriteTarget has three). */
+const TARGET_MAX_FIELDS = 8;
+
+/**
+ * The distinct extracted targets, keyed by their SCALAR fields through nested
+ * maps — O(fields) per entry whatever a field holds. A JSON key cost the
+ * target's whole size, so an extractor repeating one large client value across
+ * every entry made the dedupe quadratic (a 50 000-entry files_data under a
+ * 50 000-element section_tipo: 76 s). A target is a scalar or a flat object
+ * of scalars; any other shape is malformed — `add` answers false, a denial,
+ * which is the verdict the judge would reach (a tipo or an id is a scalar).
+ */
+export class DistinctTargets<T> {
+	readonly values: T[] = [];
+	private readonly root = new Map<unknown, unknown>();
+	private readonly paths = new WeakMap<object, unknown[] | null>();
+
+	get size(): number {
+		return this.values.length;
+	}
+
+	add(target: T): boolean {
+		const path = this.pathOf(target);
+		if (path === null) return false;
+		let level = this.root;
+		for (const step of path) {
+			let next = level.get(step);
+			if (!(next instanceof Map)) {
+				next = new Map<unknown, unknown>();
+				level.set(step, next);
+			}
+			level = next as Map<unknown, unknown>;
+		}
+		// The END marker, not "the walk found a node": a target that is a PREFIX of
+		// one already seen ({a:1} after {a:1,b:2}) is new, and must be judged.
+		if (!level.has(TARGET_END)) {
+			level.set(TARGET_END, true);
+			this.values.push(target);
+		}
+		return true;
+	}
+
+	/** [key, value, key, value, …] of a flat target, memoised per object (a reused object is walked once). */
+	private pathOf(target: unknown): unknown[] | null {
+		if (target === null || typeof target !== 'object') return [TARGET_SCALAR, target];
+		const known = this.paths.get(target);
+		if (known !== undefined) return known;
+		const path = flatScalarPath(target);
+		this.paths.set(target, path);
+		return path;
+	}
+}
+
+function flatScalarPath(target: object): unknown[] | null {
+	if (Array.isArray(target)) return null;
+	const path: unknown[] = [];
+	for (const key in target) {
+		if (path.length >= TARGET_MAX_FIELDS * 2) return null;
+		const value = (target as Record<string, unknown>)[key];
+		if (value !== null && typeof value === 'object') return null;
+		path.push(key, value);
+	}
+	return path;
 }
 
 /**

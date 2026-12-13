@@ -1,0 +1,260 @@
+/**
+ * GATE (behavioural, suite DB) — THE MAPPED EXECUTOR'S ROW VERDICT (RCY-176,
+ * the RCX-232 sibling): a record the mapped import FOUND (matched, or living at
+ * its address) of which NO field was written is NOT "updated".
+ *
+ * The finding: the CSV door counts an existing row with no column written as a
+ * failure ("no column of this row was written — record N was not updated",
+ * RCX-232), but the ONE mapped executor (src/core/tools/import_execute.ts —
+ * MARC21, Zotero) committed such a record as `wasCreated:false` and counted it
+ * in `updated`. An operator profile that denies the mapped components, or a
+ * file whose every value fails conform, wrote nothing and still read "updated
+ * N"; the two doors disagreed on one situation.
+ *
+ * LEGS
+ *   V1 a PAIR-DENIED field (the caller holds the section, 0 on the component):
+ *      not updated, the field's IGNORED line + the CSV door's row line, the
+ *      record untouched, `records[0].sectionId` null.
+ *   V2 every field refused by the MAPPER and by CONFORM (root — no permission
+ *      in play): not updated, the same row line.
+ *   V3 control: one refused field and one written field — updated, no row line.
+ *   V4 the Zotero door (call-number address) on a record whose every field is
+ *      refused: Zotero's own `addressOutcome` lists it in NO updated_at_id.
+ *   V5 control: a record this run CREATED with every field refused stays
+ *      created (its birth is a write; the verdict is for FOUND records).
+ *
+ * SITUATION: the generic `test` TLD — the scope-binding fixture's user A
+ * (test3 = 2, test3.test52 = 2, NOTHING on test3.test91), test3 records created
+ * at runtime and stamped into A's project. Swept in afterAll: the records, their
+ * TM rows, every dd800 run the gate minted, the fixture.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
+import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import {
+	getPermissions,
+	type Principal,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
+import { isRecordInScope } from '../../src/core/security/record_scope.ts';
+import { type ImportReport, importMappedRecords } from '../../src/core/tools/import_execute.ts';
+import {
+	type AddressedItem,
+	addressOutcome,
+	refusalLedger,
+} from '../../tools/tool_import_zotero/server/call_number_address.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
+
+const SECTION = 'test3';
+/** test3's component_input_text — A writes it (the control's written field). */
+const TEXT = 'test52';
+/** test3's component_select — A holds NOTHING on it (the pair-denied field). */
+const DENIED = 'test91';
+/** test3's component_geolocation — a malformed cell fails conform. */
+const GEO = 'test100';
+const ZOTERO_DOOR = 'tool_import_zotero.import_files';
+
+/** The CSV door's row line, as the mapped executor now writes it. */
+const rowLine = (sectionId: number): string =>
+	`IGNORED: no field of this record was written — record ${sectionId} was not updated`;
+
+const sb = scopeBindingSlot();
+let A: Principal;
+let root: Principal;
+const scratchIds: number[] = [];
+const runIds: number[] = [];
+
+/** A test3 record in A's project (test3 stamps no birth project: dd675 on test101). */
+async function recordOfA(): Promise<number> {
+	const sectionId = await createSectionRecord(SECTION, sb.userA);
+	scratchIds.push(sectionId);
+	await sql.unsafe(
+		`UPDATE matrix_test SET relation = coalesce(relation, '{}'::jsonb) || $3::text::jsonb
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			SECTION,
+			sectionId,
+			encodeForJsonb({
+				test101: [
+					{
+						id: 1,
+						type: 'dd675',
+						section_id: sb.projectOfA,
+						section_tipo: config.features.filterSectionTipo,
+						from_component_tipo: 'test101',
+					},
+				],
+			}),
+		],
+	);
+	return sectionId;
+}
+
+/** The record's data columns as stored (string + relation + geo), for an untouched check. */
+async function storedColumns(sectionId: number): Promise<string> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const columns = record?.columns ?? {};
+	return JSON.stringify([columns.string ?? null, columns.relation ?? null, columns.geo ?? null]);
+}
+
+/** Note the run for the sweep, and hand the report back. */
+function noted(report: ImportReport): ImportReport {
+	if (typeof report.bulkProcessId === 'number') runIds.push(report.bulkProcessId);
+	for (const id of report.createdIds) scratchIds.push(id);
+	return report;
+}
+
+describe.if(DB_READY)('RCY-176 — a found record with no field written is not "updated"', () => {
+	beforeAll(async () => {
+		await sb.install();
+		A = await resolvePrincipal(sb.userA);
+		root = await resolvePrincipal(-1);
+		// the fixture is non-degenerate: A writes the section and TEXT, nothing on DENIED
+		expect(A.isGlobalAdmin).toBe(false);
+		expect(await getPermissions(A, SECTION, SECTION)).toBe(2);
+		expect(await getPermissions(A, SECTION, TEXT)).toBe(2);
+		expect(await getPermissions(A, SECTION, DENIED)).toBe(0);
+	});
+
+	afterAll(async () => {
+		try {
+			for (const id of scratchIds) {
+				await deleteSectionRecord(SECTION, id, -1).catch(() => undefined);
+				await sql.unsafe(
+					'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+					[SECTION, id],
+				);
+			}
+			for (const id of runIds) {
+				await deleteSectionRecord(BULK_PROCESS_TIPOS.section, id, -1).catch(() => undefined);
+			}
+		} finally {
+			await sb.release();
+		}
+	});
+
+	test('V1 a pair-denied field: not updated — its IGNORED line and the row line, the record untouched', async () => {
+		const sectionId = await recordOfA();
+		expect(await isRecordInScope(SECTION, sectionId, A)).toBe(true);
+		const before = await storedColumns(sectionId);
+		const report = noted(
+			await importMappedRecords(
+				[{ sectionId, fields: [{ component_tipo: DENIED, values: ['1'] }] }],
+				SECTION,
+				A,
+			),
+		);
+		expect(report.updated).toBe(0);
+		expect(report.created).toBe(0);
+		expect(report.records).toEqual([{ index: 0, sectionId: null, created: false }]);
+		expect(report.failed.map((line) => line.msg)).toEqual([
+			expect.stringContaining('IGNORED: not writable by the importer (perm.'),
+			rowLine(sectionId),
+		]);
+		expect(report.failed[1]?.section_id).toBe(sectionId);
+		expect(await storedColumns(sectionId)).toBe(before);
+	});
+
+	test('V2 every field refused by the mapper and by conform: not updated, the row line', async () => {
+		const sectionId = await recordOfA();
+		const before = await storedColumns(sectionId);
+		const report = noted(
+			await importMappedRecords(
+				[
+					{
+						sectionId,
+						fields: [
+							{ component_tipo: TEXT, values: ['x'], refusal: 'the transform produced nothing' },
+							{ component_tipo: GEO, values: ['[{"latitude":41.3,"longitude":2.1}]'] },
+						],
+					},
+				],
+				SECTION,
+				root,
+			),
+		);
+		expect(report.updated).toBe(0);
+		expect(report.records[0]?.sectionId).toBeNull();
+		const lines = report.failed.map((line) => line.msg);
+		expect(lines.at(-1)).toBe(rowLine(sectionId));
+		expect(lines).toContain('IGNORED: the transform produced nothing — the field was NOT written');
+		expect(await storedColumns(sectionId)).toBe(before);
+	});
+
+	test('V3 control: one refused field and one written — updated, no row line', async () => {
+		const sectionId = await recordOfA();
+		const report = noted(
+			await importMappedRecords(
+				[
+					{
+						sectionId,
+						fields: [
+							{ component_tipo: DENIED, values: ['1'] },
+							{ component_tipo: TEXT, values: ['zzmrv written'] },
+						],
+					},
+				],
+				SECTION,
+				A,
+			),
+		);
+		expect(report.updated).toBe(1);
+		expect(report.records).toEqual([{ index: 0, sectionId, created: false }]);
+		expect(report.failed.map((line) => line.component_tipo)).toEqual([DENIED]);
+		expect(await storedColumns(sectionId)).toContain('zzmrv written');
+	});
+
+	test("V4 the Zotero door: an addressed record with every field refused is in no updated_at_id (Zotero's own addressOutcome)", async () => {
+		const sectionId = await recordOfA();
+		const report = noted(
+			await importMappedRecords(
+				[
+					{
+						sectionId: null,
+						address: { sectionId },
+						fields: [{ component_tipo: DENIED, values: ['1'] }],
+					},
+				],
+				SECTION,
+				A,
+				{ addressDoor: ZOTERO_DOOR },
+			),
+		);
+		expect(report.updated).toBe(0);
+		expect(report.failed.at(-1)?.msg).toBe(rowLine(sectionId));
+		const item = { who: 'zzmrv', mapped: {}, address: sectionId, found: null } as AddressedItem;
+		const outcome = addressOutcome(
+			[item],
+			report,
+			{ variable: 'call-number', idTarget: undefined },
+			refusalLedger(),
+		);
+		expect(outcome).toEqual({ createdAtId: [], updatedAtId: [], takenOverAtId: [] });
+	});
+
+	test('V5 control: a record this run CREATED with every field refused stays created', async () => {
+		const report = noted(
+			await importMappedRecords(
+				[
+					{
+						sectionId: null,
+						fields: [{ component_tipo: TEXT, values: ['x'], refusal: 'nothing storable' }],
+					},
+				],
+				SECTION,
+				root,
+			),
+		);
+		expect(report.created).toBe(1);
+		expect(report.updated).toBe(0);
+		expect(report.records[0]?.created).toBe(true);
+		expect(report.failed.map((line) => line.msg)).not.toContain(rowLine(report.createdIds[0] ?? 0));
+	});
+});

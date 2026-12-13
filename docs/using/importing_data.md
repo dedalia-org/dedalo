@@ -139,9 +139,22 @@ To import the component `Key` [numisdata81](https://dedalo.dev/ontology/numisdat
 
     But it will not match and you will need to set the component tipo inside the import tool.
 
+!!! note "Rows without a record id, and blank rows"
+
+    A row whose `section_id` cell is empty or is not a record id is **skipped**, and the run's report names it (`Row 12: SKIPPED — …`). The report lists the first 100 such rows and then one line with how many more were skipped, so a file without a usable `section_id` column does not produce one line per row. A blank row — an empty line, or a row whose cells are all empty — names no record and holds no value: it is skipped too, and the report counts all blank rows in a single note instead of listing them.
+
 !!! warning "The header must match the mapped column exactly"
 
     During the import, every CSV header is compared with its mapped column name and they must match **exactly**, including suffixes as `tch56_dmy` (date format) or `tch191_rsc723` (relation target). Columns whose header does not match are **silently skipped** — no data is imported for them and no error is reported. Review the column mapping in the import tool before launching the import.
+
+    A header is matched to a component only when it has the shape of an ontology code: letters followed by digits, optionally followed by `_` suffixes made of letters and digits, and at most 64 characters. Any other header (`Notes`, `Column A`, `test52_my notes`) is left unmapped; map it by hand in the import tool if it holds data to import.
+
+!!! note "Limits that protect the server"
+
+    - A cell that holds JSON counts **every value inside it** towards the import limit (`DEDALO_IMPORT_MAX_UNITS`, two million values by default, counted per CSV file), not as one cell. A file whose JSON cells hold more values than that is refused before anything is read into records or imported; split it.
+    - Checking a file before importing reads the whole file, so a problem in its last row is still reported, but only the preview rows are kept.
+    - The preview of a file never shows more than about one million characters. A value too long to show whole is cut, and the cut value ends in `…`. The file itself is not changed: the import reads every value whole.
+    - A file listed more than once in the same request is checked, or imported, **once**, with the first listing's section and column mapping, and the report says so.
 
 You can know the ontology tipo of the component picking one component and Dédalo will show it inside the info part of the inspector:
 

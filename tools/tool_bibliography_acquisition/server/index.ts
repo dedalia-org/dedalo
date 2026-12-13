@@ -15,7 +15,7 @@ import {
 	toDedaloError,
 	toErrorBody,
 } from '../../../src/core/errors/index.ts';
-import { harvestFetch } from '../../../src/core/harvest/harvest.ts';
+import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
 import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
@@ -45,6 +45,7 @@ import {
 	type AbstractSkip,
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
+import type { ExtractedPublication } from './lib/domain/publication.ts';
 import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
 import { bibliographyHarvestDeps, bibliographyTargets as T } from './lib/domain/targets.ts';
 import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
@@ -72,7 +73,45 @@ const ADAPTERS = [ojsOaiAdapter];
 // fetches, so a normal client never sends more than this; this is defense in depth against a
 // malformed/adversarial commit_publications payload, same reasoning as commit_lots's own cap in
 // tool_numisdata_acquisition.
-const MAX_PUBLICATIONS = 200;
+export const MAX_PUBLICATIONS = 200;
+
+/**
+ * Largest pasted page preview_html parses (RCY-015, the twin of tool_numisdata_acquisition's
+ * RCX-007 bound): the live path's own page ceiling (HARVEST_DEFAULT_MAX_BYTES, what preview_url's
+ * harvesting door would fetch at most), so pasting admits no more than fetching would. The parse
+ * runs on the serving loop (preview_html is not backgroundRunnable); what a page under this costs
+ * to parse is bounded by its weight at load (src/core/harvest/html_selection.ts: nodes, depth,
+ * work).
+ */
+export const MAX_PREVIEW_HTML_BYTES = HARVEST_DEFAULT_MAX_BYTES;
+
+/** Refuse a pasted page over MAX_PREVIEW_HTML_BYTES (UTF-8) before any parsing. */
+function assertPreviewHtmlSize(html: string): void {
+	// A UTF-16 length over the cap is over it in UTF-8 too (no unit encodes to fewer bytes), so
+	// the byte count is only taken for a string that might fit.
+	const tooLarge =
+		html.length > MAX_PREVIEW_HTML_BYTES ||
+		Buffer.byteLength(html, 'utf8') > MAX_PREVIEW_HTML_BYTES;
+	if (tooLarge) {
+		throw new DedaloError('request.invalid_options', {
+			message: `preview_html: "html" exceeds ${MAX_PREVIEW_HTML_BYTES} bytes.`,
+			publicMessage: 'The pasted page is too large to preview; save a single journal page.',
+		});
+	}
+}
+
+/**
+ * The publications a preview SHOWS: at most MAX_PUBLICATIONS (what commit_publications accepts in
+ * one batch), the rest only counted. A pasted page — or one hostile GetRecord answer — may hold
+ * any number of records; the review screen never receives more than one batch can commit.
+ */
+function previewSlice(
+	found: ExtractedPublication[],
+	alreadyTruncated: number,
+): { publications: ExtractedPublication[]; truncatedBy: number } {
+	const publications = found.slice(0, MAX_PUBLICATIONS);
+	return { publications, truncatedBy: alreadyTruncated + found.length - publications.length };
+}
 
 /** How many look-alike candidates a find-by-name reads back for the byte-exact compare
  * (import_code_lookup.ts's reasoning: a real look-alike cluster must fit inside the window, or the
@@ -126,7 +165,10 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	}
 
 	const series = adapter.parseSeries(firstPage, url);
-	const publications = acquisition.pages.flatMap((page) => adapter.parsePublications(page, url));
+	const { publications, truncatedBy } = previewSlice(
+		acquisition.pages.flatMap((page) => adapter.parsePublications(page, url)),
+		acquisition.truncatedBy ?? 0,
+	);
 
 	const seriesName = series.name?.trim() ?? '';
 	const existingSeriesSectionId =
@@ -143,7 +185,7 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 			// One {article_id, error} per article whose metadata could not be fetched; `error` is the
 			// whole error wire body (the client renders its label/message).
 			article_failures: acquisition.failures ?? [],
-			publications_truncated_by: acquisition.truncatedBy ?? 0,
+			publications_truncated_by: truncatedBy,
 		},
 		{ requestId: toolRequestId(context) },
 	);
@@ -164,6 +206,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 			publicMessage: "Paste or upload the saved page's content first.",
 		});
 	}
+	assertPreviewHtmlSize(html);
 
 	const adapter = findAdapterOrThrow(url);
 	// No live fetch happens on this path (the operator supplies the HTML), so there is nothing here
@@ -178,7 +221,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 
 	const page: RawSource = { html, finalUrl: url, httpStatus: 200, contentType: 'text/xml' };
 	const series = adapter.parseSeries(page, url);
-	const publications = adapter.parsePublications(page, url);
+	const { publications, truncatedBy } = previewSlice(adapter.parsePublications(page, url), 0);
 
 	const seriesName = series.name?.trim() ?? '';
 	const existingSeriesSectionId =
@@ -192,6 +235,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 				exists: existingSeriesSectionId !== null,
 				section_id: existingSeriesSectionId,
 			},
+			publications_truncated_by: truncatedBy,
 		},
 		{ requestId: toolRequestId(context) },
 	);

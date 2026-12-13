@@ -115,6 +115,43 @@ async function stampProject(sectionId: number, projectId: number): Promise<void>
 	);
 }
 
+/**
+ * Give a test3 record test80 portal locators to `targetIds` (the stored shape —
+ * the relation-driven matcher walks exactly this column).
+ */
+async function linkTargets(sectionId: number, targetIds: readonly number[]): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_test SET relation = coalesce(relation, '{}'::jsonb) || $3::text::jsonb
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[
+			SB_GRANTED_SECTION,
+			sectionId,
+			encodeForJsonb({
+				test80: targetIds.map((targetId, index) => ({
+					id: index + 1,
+					type: 'dd151',
+					section_id: targetId,
+					section_tipo: SB_GRANTED_SECTION,
+					from_component_tipo: 'test80',
+				})),
+			}),
+		],
+	);
+}
+
+/** Store `fileName` as a test3 record's test52 filename value (as `userId`). */
+async function storeFilename(sectionId: number, fileName: string, userId: number): Promise<void> {
+	const stored = await saveComponentData({
+		componentTipo: SB_GRANTED_COMPONENT,
+		sectionTipo: SB_GRANTED_SECTION,
+		sectionId,
+		lang: 'lg-eng',
+		changedData: [{ action: 'set_data', id: null, value: [{ value: fileName, lang: 'lg-eng' }] }],
+		userId,
+	});
+	expect(stored.ok).toBe(true);
+}
+
 /** A test3 id no row holds now (MAX+1 — swept by the probe that takes it). */
 async function freeTest3Id(): Promise<number> {
 	const rows = (await sql.unsafe(
@@ -535,12 +572,13 @@ describe.if(DB_READY)(
 			}
 		}, 30000);
 
-		test('the RECORD half IN-HANDLER (match_freename): a matcher hit outside the scope is refused; the wire matcher reports it only to a reader in scope', async () => {
-			// The import loop's free-name matcher searches ACROSS projects (PHP
-			// skip_projects_filter parity), so it HANDS the handler a record the
-			// caller cannot reach; the handler must refuse the hit, not trust the
-			// matcher. The standalone wire READ (get_media_section_match) is scoped
-			// (RCX-233): it was an exact-filename existence oracle across projects.
+		test('the RECORD half IN-HANDLER (match_freename): an out-of-scope record is never a hit — the wire matcher and the import loop alike, and no refusal names it (RCX-233, RCY-382)', async () => {
+			// BOTH callers of the free-name matcher are scoped. The import loop used
+			// to match ACROSS projects (PHP skip_projects_filter) and let the record
+			// probe refuse the hit — whose sentence named B's section_id in A's
+			// per-file error, with no upload needed: a cross-project existence + id
+			// oracle from a guessed filename (RCY-382). Now A's guess at B's record
+			// reads EXACTLY like a guess at no record.
 			const stored = await saveComponentData({
 				componentTipo: SB_GRANTED_COMPONENT,
 				sectionTipo: SB_GRANTED_SECTION,
@@ -568,8 +606,9 @@ describe.if(DB_READY)(
 			expect(await matchAs(B)).toEqual([recordOfB]); // B's own record: reported…
 			expect(await matchAs(A)).toHaveLength(0); // …never to A (RCX-233)
 
-			const request = {
+			const requestFor = (fileName: string, callerId?: number) => ({
 				section_tipo: SB_GRANTED_SECTION,
+				...(callerId === undefined ? {} : { section_id: callerId }),
 				tipo: SB_MEDIA_COMPONENT,
 				key_dir: 'zzsb_match',
 				tool_config: {
@@ -588,19 +627,172 @@ describe.if(DB_READY)(
 						},
 					],
 				},
-				files_data: [{ name: MATCH_FILENAME }],
-			};
-			const asA = await runImport(request, A); // the loop's matcher still finds it; the handler refuses.
+				files_data: [{ name: fileName }],
+			});
+			// A's guess at B's record: no hit, nothing written, and the sentence
+			// names neither the record nor its section.
+			const asA = await runImport(requestFor(MATCH_FILENAME), A);
 			expect(asA.imported).toBe(0);
-			expect(asA.errors).toHaveLength(1);
-			expect(asA.errors[0]).toContain(
-				`${SB_GRANTED_SECTION}/${recordOfB} is outside the caller's scope`,
-			);
+			expect(asA.errors).toEqual([`${MATCH_FILENAME}: no target record matched`]);
+			expect(asA.errors[0]).not.toContain(`/${recordOfB}`);
+			expect(asA.errors[0]).not.toContain('outside the caller');
 			expect(await mediaOfRecordOfB()).toBeNull();
-			const asB = await runImport(request, B);
+			// …the SAME sentence a guess at no record at all gets (no oracle).
+			const miss = 'zzsb-no-such-file.jpg';
+			expect((await runImport(requestFor(miss), A)).errors).toEqual([
+				`${miss}: no target record matched`,
+			]);
+			// Control: B, in scope, MATCHES its record (the run then fails at the
+			// staging lookup — nothing was uploaded — never at the scope). B opens
+			// the tool from its own record: the caller-section target_filename role
+			// writes there (PHP routing), and is proven before any ingest (RCY-177).
+			const asB = await runImport(requestFor(MATCH_FILENAME, recordOfB), B);
 			expect(asB.errors).toHaveLength(1);
 			expect(asB.errors[0]).toContain('Staged upload not found');
 			expect(asB.errors[0]).not.toContain('outside the caller');
+		});
+
+		test('the RECORD half IN-HANDLER (match, relation-driven): a SOURCE locator into an out-of-scope record is never compared nor reported — the wire matcher and the import loop alike (RCY-338)', async () => {
+			// A's OWN source record (in A's project, so A reads it) carries a test80
+			// locator to B's record; B's record stores the filename A guesses. The
+			// relation-driven matcher used to read every target its source pointed
+			// at, unscoped, and answer B's id to A.
+			const sourceOfA = await createSectionRecord(SB_GRANTED_SECTION, sb.userA);
+			const sourceOfB = await createSectionRecord(SB_GRANTED_SECTION, sb.userB);
+			const targetOfA = await createSectionRecord(SB_GRANTED_SECTION, sb.userA);
+			try {
+				await stampProject(sourceOfA, sb.projectOfA);
+				await stampProject(targetOfA, sb.projectOfA);
+				await stampProject(sourceOfB, config.features.defaultProject);
+				await linkTargets(sourceOfA, [recordOfB]);
+				// B's source also points at a record A owns: the SOURCE axis.
+				await linkTargets(sourceOfB, [recordOfB, targetOfA]);
+				expect(await isRecordInScope(SB_GRANTED_SECTION, sourceOfA, A)).toBe(true);
+				expect(await isRecordInScope(SB_GRANTED_SECTION, targetOfA, A)).toBe(true);
+				expect(await isRecordInScope(SB_GRANTED_SECTION, sourceOfB, A)).toBe(false);
+				expect(await isRecordInScope(SB_GRANTED_SECTION, recordOfB, A)).toBe(false);
+				const guess = `${sourceOfA}-zzsb-source.jpg`;
+				await storeFilename(recordOfB, guess, sb.userB);
+
+				// The wire read: A's source names B's record — the stored filename is
+				// B's content, so the hit is withheld from A…
+				const matcher = await spec('tool_import_files', 'get_media_section_match_from_souce');
+				const fromSourceAs = async (principal: Principal, sourceId: number, fullName: string) =>
+					(
+						await matcher.handler(
+							contextOf(
+								{
+									section_tipo: SB_GRANTED_SECTION,
+									section_id: sourceId,
+									target_section_tipo: SB_GRANTED_SECTION,
+									target_filename: { tipo: SB_GRANTED_COMPONENT },
+									full_name: fullName,
+								},
+								principal,
+							),
+						)
+					).data;
+				expect(await fromSourceAs(A, sourceOfA, guess)).toEqual([]);
+				// …and reported to B, who reads both (the control).
+				expect(await fromSourceAs(B, sourceOfB, guess)).toEqual([recordOfB]);
+
+				// The import loop ('match': the filename's numeric prefix names the
+				// source): A's guess reads like no record, and names none.
+				const requestFor = (fileName: string, callerId?: number) => ({
+					section_tipo: SB_GRANTED_SECTION,
+					...(callerId === undefined ? {} : { section_id: callerId }),
+					tipo: SB_MEDIA_COMPONENT,
+					key_dir: 'zzsb_match_source',
+					tool_config: {
+						import_mode: 'section_resource',
+						import_file_name_mode: 'match',
+						ddo_map: [
+							{
+								role: 'target_component',
+								tipo: SB_MEDIA_COMPONENT,
+								section_tipo: SB_GRANTED_SECTION,
+							},
+							{
+								role: 'target_filename',
+								tipo: SB_GRANTED_COMPONENT,
+								section_tipo: SB_GRANTED_SECTION,
+							},
+						],
+					},
+					files_data: [{ name: fileName }],
+				});
+				const asA = await runImport(requestFor(guess), A);
+				expect(asA.imported).toBe(0);
+				expect(asA.errors).toEqual([`${guess}: no target record matched`]);
+				expect(await mediaOfRecordOfB()).toBeNull();
+
+				// THE SOURCE AXIS: an unreadable source is not walked at all — B's
+				// source names A's OWN record, which holds the guessed name, yet A
+				// gets nothing from it (its locators are B's content)…
+				const viaB = `${sourceOfB}-zzsb-source.jpg`;
+				await storeFilename(targetOfA, viaB, sb.userA);
+				expect(await fromSourceAs(A, sourceOfB, viaB)).toEqual([]);
+				expect((await runImport(requestFor(viaB), A)).errors).toEqual([
+					`${viaB}: no target record matched`,
+				]);
+				// …while B, who reads its source, matches A's record through it (the
+				// control: the walk itself works). B cannot read A's record, so
+				// nothing is reported — and the in-scope twin from A's own source
+				// matches.
+				expect(await fromSourceAs(B, sourceOfB, viaB)).toEqual([]);
+				await linkTargets(sourceOfA, [recordOfB, targetOfA]);
+				const viaA = `${sourceOfA}-zzsb-own.jpg`;
+				await storeFilename(targetOfA, viaA, sb.userA);
+				expect(await fromSourceAs(A, sourceOfA, viaA)).toEqual([targetOfA]);
+				// (A opens the tool from its own source record: the caller-section
+				// target_filename role writes there, proven before any ingest.)
+				const ownRun = await runImport(requestFor(viaA, sourceOfA), A);
+				expect(ownRun.errors).toHaveLength(1);
+				expect(ownRun.errors[0]).toContain('Staged upload not found'); // matched, then no upload
+			} finally {
+				for (const id of [sourceOfA, sourceOfB, targetOfA]) {
+					await deleteSectionRecord(SB_GRANTED_SECTION, id, -1).catch(() => undefined);
+				}
+			}
+		});
+
+		test('the RECORD half IN-HANDLER (match_freename window): the candidate window counts only records the caller may read — "more than N may hold this name" is no threshold oracle (RCY-382 review fold)', async () => {
+			// The free-name matcher reads a bounded candidate window and REFUSES a full
+			// one (resource.conflict: a truncated set is no answer). Counted over every
+			// record, that refusal told A whether more than N records OUTSIDE A's scope
+			// hold a guessed name. The read scope now rides IN the candidate statement.
+			const { freeNameCandidates } = await import('../../tools/tool_import_files/server/index.ts');
+			const name = `zzsb-window-${process.pid}.jpg`;
+			const candidatesAs = (principal: Principal, cap: number) =>
+				freeNameCandidates(name, SB_GRANTED_COMPONENT, SB_GRANTED_SECTION, principal, cap);
+			// What each reader's window already holds for this name (the always-
+			// candidates: records whose first filename item is not a plain string).
+			const baseA = (await candidatesAs(A, 1000)).length;
+			const baseB = (await candidatesAs(B, 1000)).length;
+			const cap = Math.max(baseA, baseB) + 2;
+			const holders: number[] = [];
+			try {
+				// Enough holders in B's scope to overflow B's window by one.
+				for (let k = baseB; k <= cap; k++) {
+					const holder = await createSectionRecord(SB_GRANTED_SECTION, sb.userB);
+					holders.push(holder);
+					await stampProject(holder, config.features.defaultProject);
+					await storeFilename(holder, name, sb.userB);
+				}
+				expect(await isRecordInScope(SB_GRANTED_SECTION, mustGet(holders[0], 'holder'), A)).toBe(
+					false,
+				);
+				// B, who reads them: the full window is refused, as before (the control).
+				expect((await refusalOf(candidatesAs(B, cap))).code).toBe('resource.conflict');
+				// A, who reads none of them: no refusal, and no holder among the candidates.
+				const seenByA = (await candidatesAs(A, cap)).map((row) => row.section_id);
+				expect(seenByA).toHaveLength(baseA);
+				for (const holder of holders) expect(seenByA).not.toContain(holder);
+			} finally {
+				for (const id of holders) {
+					await deleteSectionRecord(SB_GRANTED_SECTION, id, -1).catch(() => undefined);
+				}
+			}
 		});
 
 		test('the RECORD half IN-HANDLER (portal chain, import_mode section): the resolved caller record is proven BEFORE the portal link is written', async () => {

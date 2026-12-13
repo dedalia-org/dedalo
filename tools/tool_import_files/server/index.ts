@@ -39,6 +39,7 @@
 
 import { copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { requestStructureLimits } from '../../../src/core/api/request_budget.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
@@ -50,7 +51,7 @@ import {
 	readMatrixRecord,
 } from '../../../src/core/db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
-import { withTransaction } from '../../../src/core/db/postgres.ts';
+import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
 import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
@@ -78,10 +79,12 @@ import { getPermissions, type Principal } from '../../../src/core/security/permi
 import {
 	assertRecordWriteTarget,
 	principalCanAccessRecord,
+	rowScopeFor,
 } from '../../../src/core/security/record_scope.ts';
 import {
 	authorizeRecordAccess,
 	authorizeSectionTarget,
+	type RecordGrant,
 } from '../../../src/core/security/write_door.ts';
 import {
 	type FirstWriteRun,
@@ -132,6 +135,23 @@ registerFileProcessor('crop_50', cropCoinPair);
  */
 function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
+}
+
+/**
+ * The import door's bound on `tool_config.ddo_map` (C10 review fold): a declared
+ * role list longer than one request array may be (request_budget.ts
+ * `requestStructureLimits().maxArray`) is refused whole — `request.invalid_options`,
+ * before membership, before any file. The targets gate bounds the DISTINCT write
+ * targets only, so a map that repeats one role N times passed it and then cost N
+ * authorizations and N saves PER FILE (and per matched target).
+ */
+function assertDdoMapBounded(ddoMap: readonly unknown[]): void {
+	const limit = requestStructureLimits().maxArray;
+	if (ddoMap.length > limit) {
+		throw invalidRequest(
+			`tool_config.ddo_map declares ${ddoMap.length} entries; at most ${limit} are accepted`,
+		);
+	}
 }
 
 /** A role write the save layer refused. The engine sentence stays log-only. */
@@ -239,37 +259,75 @@ async function readFilenameValue(
  * Relation-driven match (PHP get_media_section_match_from_souce :1391): walk
  * the SOURCE record's relation locators to the target section and compare the
  * stored filename basenames against the uploaded name.
+ *
+ * SCOPED, LIKE EVERY MATCHER (RCY-338, the RCX-233 sibling): a matcher compares
+ * a GUESSED name against stored filename values, so an answer about a record
+ * the caller cannot read is that record's content. The source record is walked
+ * only when `principal` may read it (an unreadable source answers nothing — its
+ * locators are its content too), and a target record is COMPARED only when
+ * `principal` may read it: an out-of-scope target is never read, never
+ * reported. The same function serves the wire read and the import loop, so
+ * neither can answer past the caller's scope.
  */
 async function matchFromSource(
-	sectionTipo: string,
-	sectionId: number,
+	source: { sectionTipo: string; sectionId: number },
 	targetSectionTipo: string,
 	fullName: string,
 	filenameTipo: string,
-): Promise<(number | string)[]> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	principal: Principal,
+): Promise<number[]> {
+	const relationColumn = await readableSourceRelations(source, principal);
+	const matches: number[] = [];
+	for (const targetId of targetLocatorIds(relationColumn, targetSectionTipo)) {
+		if (!(await reportable(targetSectionTipo, targetId, principal))) continue;
+		const value = await readFilenameValue(targetSectionTipo, targetId, filenameTipo);
+		if (basenamesMatch(value, fullName)) matches.push(targetId);
+	}
+	return matches;
+}
+
+/**
+ * The SOURCE record's relation column — empty when the record does not exist
+ * or `principal` may not read it (RCY-338: nothing of an unreadable source is
+ * walked, so a match can never be derived from its locators).
+ */
+async function readableSourceRelations(
+	source: { sectionTipo: string; sectionId: number },
+	principal: Principal,
+): Promise<Record<string, Locator[]>> {
+	const table = await getMatrixTableFromTipo(source.sectionTipo);
 	if (table === null) {
 		throw new DedaloError('request.invalid_tipo', {
 			message: 'no matrix table for source section',
-			coordinates: { section_tipo: sectionTipo },
+			coordinates: { section_tipo: source.sectionTipo },
 		});
 	}
-	const record = await readMatrixRecord(table, sectionTipo, sectionId);
-	const relationColumn = (record?.columns.relation ?? {}) as Record<string, Locator[]>;
+	// A source id that is no record number (a match-mode filename without a numeric
+	// prefix) addresses no record: nothing to walk.
+	if (!Number.isInteger(source.sectionId)) return {};
+	if (!(await reportable(source.sectionTipo, source.sectionId, principal))) return {};
+	const record = await readMatrixRecord(table, source.sectionTipo, source.sectionId);
+	return (record?.columns.relation ?? {}) as Record<string, Locator[]>;
+}
 
-	const matches: (number | string)[] = [];
+/**
+ * Every distinct record id the source's locators name in the target section, in
+ * locator order (a stored legacy string id is read as its number; a locator
+ * that names no positive id is skipped — it addresses no record).
+ */
+function targetLocatorIds(
+	relationColumn: Record<string, Locator[]>,
+	targetSectionTipo: string,
+): number[] {
+	const ids = new Set<number>();
 	for (const locators of Object.values(relationColumn)) {
 		for (const locator of locators) {
-			if (locator.section_tipo !== targetSectionTipo || locator.section_id == null) continue;
-			const value = await readFilenameValue(
-				targetSectionTipo,
-				Number(locator.section_id),
-				filenameTipo,
-			);
-			if (basenamesMatch(value, fullName)) matches.push(locator.section_id);
+			if (locator.section_tipo !== targetSectionTipo) continue;
+			const id = Number(locator.section_id);
+			if (Number.isInteger(id) && id > 0) ids.add(id);
 		}
 	}
-	return matches;
+	return [...ids];
 }
 
 /**
@@ -287,18 +345,22 @@ async function matchFromSource(
  * because a truncated candidate set is no answer — the exact holder could lie
  * outside it.
  *
- * Unscoped by design for the IMPORT loop (PHP skip_projects_filter: imports
- * match across projects; every hit is then proven writable by
- * assertWritableRecord). The standalone wire READ passes `principal` (RCX-233):
- * a hit outside the reader's scope is not reported.
+ * SCOPED FOR EVERY CALLER (RCX-233 for the wire read, RCY-382 for the import
+ * loop): a hit outside `principal`'s scope is not a hit. The import loop used to
+ * match ACROSS projects (PHP skip_projects_filter) and let assertWritableRecord
+ * refuse the hit — whose refusal named the foreign record's section_id in the
+ * file's error: a cross-project existence + id oracle from a guessed filename,
+ * with no upload needed. Now an out-of-scope record reads exactly like no
+ * record ("no target record matched"); a global admin still matches everything.
+ * A hit in scope is still proven WRITABLE per record by the loop.
  */
 async function matchFreeName(
 	fullName: string,
 	filenameTipo: string,
 	targetSectionTipo: string,
-	principal?: Principal,
+	principal: Principal,
 ): Promise<number[]> {
-	const candidates = await freeNameCandidates(fullName, filenameTipo, targetSectionTipo);
+	const candidates = await freeNameCandidates(fullName, filenameTipo, targetSectionTipo, principal);
 	const matches: number[] = [];
 	for (const candidate of candidates) {
 		if (!basenamesMatch(firstItemText(candidate.item), fullName)) continue;
@@ -313,11 +375,20 @@ async function matchFreeName(
  * The bounded candidate window of {@link matchFreeName}; a full window is refused.
  * `cap` is CLIENT_MAX_LIMIT on every door (exported with it for the gate, which pins
  * a small window instead of minting the host's DEDALO_SEARCH_CLIENT_MAX_LIMIT + 1).
+ *
+ * The window holds only records `principal` may READ (RCY-382 review fold): the
+ * read scope rides IN the candidate statement (record_scope.ts rowScopeFor → the
+ * assembler's own per-record predicate), so the refusal below counts readable
+ * records only. Counted over every record, it told a confined caller whether
+ * more than `cap` records OUTSIDE its scope hold a guessed name — a threshold
+ * oracle the per-hit `reportable` filter, applied after the window, could not
+ * close.
  */
 export async function freeNameCandidates(
 	fullName: string,
 	filenameTipo: string,
 	targetSectionTipo: string,
+	principal: Principal,
 	cap: number = CLIENT_MAX_LIMIT,
 ): Promise<{ section_id: number; item: unknown }[]> {
 	const table = await getMatrixTableFromTipo(targetSectionTipo);
@@ -332,6 +403,7 @@ export async function freeNameCandidates(
 		dataTipo,
 		fileBasename(fullName),
 		cap + 1,
+		rowScopeFor(principal),
 	);
 	if (candidates.length <= cap) return candidates;
 	const sentence = `${fullName}: more than ${cap} records of ${targetSectionTipo} may hold this file name, so the match cannot be trusted either way. Nothing was matched.`;
@@ -349,13 +421,17 @@ function firstItemText(item: unknown): string {
 		: String(item);
 }
 
-/** Whether a hit may be reported: always to the import loop, to a wire reader only in scope. */
+/**
+ * Whether a matcher may look at / report a record: only one `principal` may
+ * READ (a global admin: every positive id). The ONE scope rule of both matchers
+ * and of both their callers (the wire reads and the import loop).
+ */
 async function reportable(
 	sectionTipo: string,
 	sectionId: number,
-	principal: Principal | undefined,
+	principal: Principal,
 ): Promise<boolean> {
-	return principal === undefined || principalCanAccessRecord(sectionTipo, sectionId, principal);
+	return principalCanAccessRecord(sectionTipo, sectionId, principal);
 }
 
 /**
@@ -417,12 +493,15 @@ async function getMediaSectionMatchFromSource(ctx: ToolActionContext): Promise<T
 	) {
 		throw invalidRequest('Missing required parameters');
 	}
+	// RCY-338: a READ — only target records inside the reader's scope are compared
+	// and reported (the targets gate proved the SOURCE record and the target PAIR,
+	// never a target record).
 	const matches = await matchFromSource(
-		sectionTipo,
-		sectionId,
+		{ sectionTipo, sectionId },
 		targetSectionTipo,
 		fullName,
 		filenameTipo,
+		ctx.principal,
 	);
 	return ok(matches, { requestId: toolRequestId(ctx) });
 }
@@ -451,12 +530,11 @@ async function getMediaSectionMatch(ctx: ToolActionContext): Promise<ToolRespons
  * cannot remove is left for the staging sweeper; the refusal is the point.
  */
 function removeStagedProcessorOutputs(
-	options: Record<string, unknown>,
+	userId: number,
+	keyDir: string,
 	outputs: FileProcessorOutput[],
 ): void {
-	const userId = Number(options.user_id);
-	const keyDir = String(options.key_dir ?? '');
-	if (!Number.isInteger(userId) || keyDir === '') return;
+	if (keyDir === '') return;
 	try {
 		const dir = stagingDir(userId, keyDir);
 		for (const output of outputs) {
@@ -466,6 +544,35 @@ function removeStagedProcessorOutputs(
 		// A staging dir/file we could not reach is the sweeper's job, not this
 		// refusal's.
 	}
+}
+
+/**
+ * The standalone action's processor input (RCY-175). The staged source is
+ * addressed by the two client segments the upload answered (`key_dir`,
+ * `tmp_name`), each sanitized, under the SESSION user's staging dir; the user
+ * id is the session's. Only the keys a registered processor reads are
+ * copied, by name, never spread — a client `file_path` / `user_id` has no way in.
+ */
+export function processorInputFor(ctx: ToolActionContext): Record<string, unknown> {
+	const options = ctx.options;
+	const rawKeyDir = String(options.key_dir ?? '');
+	const rawTmpName = String(options.tmp_name ?? '');
+	if (rawKeyDir === '' || rawTmpName === '') {
+		throw invalidRequest('file_processor needs the key_dir and tmp_name of a staged upload');
+	}
+	const keyDir = sanitizeSegment(rawKeyDir);
+	const tmpName = sanitizeSegment(rawTmpName);
+	return {
+		file_name: String(options.file_name ?? tmpName),
+		file_path: join(stagingDir(ctx.userId, keyDir), tmpName),
+		user_id: ctx.userId,
+		key_dir: keyDir,
+		// the processor's own descriptor (its custom_arguments): what a
+		// registered processor reads besides the staged file. No record target
+		// and no nested client map travel — this action writes no record (a
+		// split is refused below), so none is the processor's to address.
+		file_processor_properties: options.file_processor_properties ?? [],
+	};
 }
 
 /** file_processor: run a REGISTERED named processor (SEC-053 allowlist — crop_50 is the first ported entry, registered at module load). */
@@ -480,9 +587,13 @@ async function fileProcessor(ctx: ToolActionContext): Promise<ToolResponse> {
 			coordinates: { file_processor: name },
 		});
 	}
+	// RCY-175: the processor input is BUILT here from the session and sanitized
+	// segments, never the client's options object — `file_path` and `user_id` on
+	// the wire would otherwise pick any server path and any user's staging dir.
+	const input = processorInputFor(ctx);
 	// The processor answers with its own internal outcome object; a false one is a
 	// failed operation, not a body.
-	const outcome = await processor(ctx.options);
+	const outcome = await processor(input);
 	if (!outcome.ok) {
 		throw new DedaloError('tool.action_failed', {
 			coordinates: { tool: 'tool_import_files', file_processor: name },
@@ -496,7 +607,7 @@ async function fileProcessor(ctx: ToolActionContext): Promise<ToolResponse> {
 	// nothing behind but two records-less staged files. Refuse, after removing
 	// what the processor just produced.
 	if (outcome.outputs !== undefined && outcome.outputs.length > 0) {
-		removeStagedProcessorOutputs(ctx.options, outcome.outputs);
+		removeStagedProcessorOutputs(ctx.userId, String(input.key_dir), outcome.outputs);
 		throw new DedaloError('tool.unsupported_target', {
 			publicMessage:
 				`file_processor '${name}' splits one upload into output files; run it through the ` +
@@ -649,216 +760,402 @@ export interface SetComponentsDataOptions {
 	bulkProcessId?: number | null | (() => Promise<number | null>);
 }
 
+/** What deciding a file's role writes needs — the write itself is not part of it. */
+export type RoleWriteScope = Pick<
+	SetComponentsDataOptions,
+	| 'ddoMap'
+	| 'sectionTipo'
+	| 'sectionId'
+	| 'targetSectionTipo'
+	| 'targetSectionId'
+	| 'principal'
+	| 'dataLang'
+	| 'memberMemo'
+>;
+
+/** The three ddo_map roles that WRITE data (target_component / component_option never do). */
+type DataRole = 'target_filename' | 'target_date' | 'input_component';
+
+/** One role write, AUTHORIZED: where it lands, in which lang, and the door's grant for it. */
+export interface AuthorizedRoleWrite {
+	role: DataRole;
+	ddo: DdoMapEntry;
+	/** The component written (the ddo's tipo). */
+	tipo: string;
+	/** The section the destination record lives in (the ddo's section). */
+	ddoSectionTipo: string;
+	/** The component is translatable (its form items keep their own lang slices). */
+	translatable: boolean;
+	/** lg-nolan, or the request data lang for a translatable component. */
+	lang: string;
+	/** The write door's grant for (ddoSectionTipo, tipo, destination record) — it addresses the save. */
+	grant: RecordGrant;
+}
+
+/**
+ * The data role a ddo_map entry WRITES, or null for one that writes nothing:
+ * component_option drives import routing and target_component receives the
+ * media file itself — neither is a role data write (PHP :1624 + default); an
+ * entry naming no tipo or no section addresses nothing.
+ */
+function dataRoleOf(ddo: DdoMapEntry): DataRole | null {
+	if (!namesTipoAndSection(ddo)) return null;
+	return DATA_ROLES.find((role) => role === ddo.role) ?? null;
+}
+
+/** The roles that write data, in no particular order. */
+const DATA_ROLES: readonly DataRole[] = ['target_filename', 'target_date', 'input_component'];
+
+/** True when a ddo_map entry names both its component and its section. */
+function namesTipoAndSection(ddo: DdoMapEntry): boolean {
+	return String(ddo.tipo ?? '') !== '' && String(ddo.section_tipo ?? '') !== '';
+}
+
+/**
+ * ASK THE DOOR FOR ONE ROLE WRITE, writing nothing (RCY-177). The destination is
+ * EITHER the caller record OR the target record — there is no third: an id
+ * resolved in the target section addresses nothing in any other section, so a
+ * ddo declared there would write a record of a third section that happens to
+ * share the number (audit CARRY-08, the record axis) — refused, never silently
+ * routed. Then THE MEMBERSHIP LAW (RCD-50: the component must be one of the
+ * destination section's), the destination record (`destinationSectionIdFor`
+ * refuses a caller-section write with no caller record) and THE WRITE DOOR for
+ * the whole triple (closure Step 3 req 10): grammar, section floor, the
+ * dd128-aware pair (the own-record downgrade needs the record), the write scope.
+ * The declarative 'targets' gate proved the PAIR with no record named; the
+ * record is only known here.
+ */
+async function authorizeRoleWrite(
+	ddo: DdoMapEntry,
+	role: DataRole,
+	scope: RoleWriteScope,
+): Promise<AuthorizedRoleWrite> {
+	const tipo = String(ddo.tipo ?? '');
+	const ddoSectionTipo = String(ddo.section_tipo ?? '');
+	if (ddoSectionTipo !== scope.sectionTipo && ddoSectionTipo !== scope.targetSectionTipo) {
+		throw invalidRequest(
+			`ddo_map '${ddo.role}' entry '${tipo}' lives in '${ddoSectionTipo}', which is neither the caller section '${scope.sectionTipo}' nor the target section '${scope.targetSectionTipo}'`,
+		);
+	}
+	const door = `tool_import_files.import_files.${role}`;
+	await assertImportedComponentMember(
+		ddoSectionTipo,
+		tipo,
+		scope.principal,
+		door,
+		scope.memberMemo,
+	);
+	const destinationSectionId = destinationSectionIdFor(
+		ddoSectionTipo,
+		scope.sectionTipo,
+		scope.sectionId,
+		scope.targetSectionId,
+	);
+	const grant = await authorizeRecordAccess(
+		scope.principal,
+		{ section_tipo: ddoSectionTipo, component_tipo: tipo, section_id: destinationSectionId },
+		{ mode: 'write', level: 2, sectionFloor: 1, door },
+	);
+	// PHP :1630: translatable → the request data lang (threaded by importFiles from
+	// request scope — SetComponentsDataOptions.dataLang), else lg-nolan.
+	const translatable = await getTranslatableByTipo(tipo);
+	const lang = translatable ? scope.dataLang : 'lg-nolan';
+	return { role, ddo, tipo, ddoSectionTipo, translatable, lang, grant };
+}
+
+/**
+ * EVERY role write of ONE file into ONE target, authorized BEFORE ANY of them is
+ * written (RCY-177). A file is imported whole or not at all: a refusal of the
+ * map's third entry used to land after the first two had saved. The caller that
+ * writes media (the match modes) asks this for EVERY target before the first
+ * copy or ingest, so a refused role leaves no media behind either. Writes
+ * nothing, mints no run.
+ */
+export async function authorizeRoleWrites(scope: RoleWriteScope): Promise<AuthorizedRoleWrite[]> {
+	const writes: AuthorizedRoleWrite[] = [];
+	for (const ddo of scope.ddoMap) {
+		const role = dataRoleOf(ddo);
+		if (role !== null) writes.push(await authorizeRoleWrite(ddo, role, scope));
+	}
+	return writes;
+}
+
 /**
  * PHP tool_import_files::set_components_data (:1592) — iterate the ddo_map and
  * persist the import-related role data into the target/caller records. Every
  * write goes through saveComponentData (tx + TM audit).
+ *
+ * TWO PHASES (RCY-177): every role write is authorized first
+ * (`authorizeRoleWrites`), THEN written — never a refusal after a save.
  */
 export async function setComponentsData(options: SetComponentsDataOptions): Promise<void> {
-	const {
-		ddoMap,
-		sectionTipo,
-		sectionId,
-		targetSectionTipo,
-		targetSectionId,
-		currentFileName,
-		mediaFilePath,
-		targetComponentModel,
-		componentsTempData,
-		userId,
-		principal,
-		dataLang,
-		memberMemo,
-		bulkProcessId: runOption = null,
-	} = options;
-	const runFor = async (): Promise<number | null> =>
-		typeof runOption === 'function' ? await runOption() : runOption;
-
-	// Index components_temp_data by [tipo][section_tipo] (PHP :1610).
-	const indexedTempData = new Map<string, TempDataEntry>();
-	for (const item of componentsTempData) {
-		if (item?.tipo && item?.section_tipo) {
-			indexedTempData.set(`${item.tipo}\0${item.section_tipo}`, item);
-		}
+	const writes = await authorizeRoleWrites(options);
+	const context = roleWriteContext(options);
+	for (const write of writes) {
+		await persistRoleWrite(write, context);
 	}
+}
 
-	for (const ddo of ddoMap) {
-		const role = ddo.role ?? '';
-		// component_option drives import routing; target_component receives the
-		// media file itself — neither is a role data write (PHP :1624 + default).
-		if (role !== 'target_filename' && role !== 'target_date' && role !== 'input_component') {
-			continue;
-		}
-		const tipo = String(ddo.tipo ?? '');
-		const ddoSectionTipo = String(ddo.section_tipo ?? '');
-		if (tipo === '' || ddoSectionTipo === '') continue;
-		// The destination is EITHER the caller record OR the target record —
-		// there is no third: an id resolved in the target section addresses
-		// nothing in any other section, so a ddo declared there would write a
-		// record of a third section that happens to share the number (audit
-		// CARRY-08, the record axis). Refused per file, never silently routed.
-		if (ddoSectionTipo !== sectionTipo && ddoSectionTipo !== targetSectionTipo) {
-			throw invalidRequest(
-				`ddo_map '${ddo.role}' entry '${tipo}' lives in '${ddoSectionTipo}', which is neither the caller section '${sectionTipo}' nor the target section '${targetSectionTipo}'`,
+/** What the role saves share: the file, the form, the actor and the run. */
+interface RoleWriteContext {
+	currentFileName: string;
+	mediaFilePath: string | null;
+	targetComponentModel: string;
+	/** components_temp_data indexed by `${tipo}\0${section_tipo}` (PHP :1610). */
+	tempData: ReadonlyMap<string, TempDataEntry>;
+	userId: number;
+	/** The run's id, asked right before a save that will happen (outside its transaction). */
+	runFor: () => Promise<number | null>;
+}
+
+/** What one file's role saves read besides the authorized writes themselves. */
+export type RoleWriteInputs = Pick<
+	SetComponentsDataOptions,
+	| 'currentFileName'
+	| 'mediaFilePath'
+	| 'targetComponentModel'
+	| 'componentsTempData'
+	| 'userId'
+	| 'bulkProcessId'
+>;
+
+/** The role saves' shared context: the form indexed once, the run made lazy. */
+function roleWriteContext(options: RoleWriteInputs): RoleWriteContext {
+	const runOption = options.bulkProcessId ?? null;
+	const tempData = new Map<string, TempDataEntry>();
+	for (const item of options.componentsTempData) {
+		if (item?.tipo && item?.section_tipo) tempData.set(`${item.tipo}\0${item.section_tipo}`, item);
+	}
+	return {
+		currentFileName: options.currentFileName,
+		mediaFilePath: options.mediaFilePath,
+		targetComponentModel: options.targetComponentModel,
+		tempData,
+		userId: options.userId,
+		runFor: async () => (typeof runOption === 'function' ? await runOption() : runOption),
+	};
+}
+
+/** One target's authorized role writes and what their saves read. */
+export interface RoleRehearsal {
+	writes: readonly AuthorizedRoleWrite[];
+	inputs: RoleWriteInputs;
+}
+
+/**
+ * JUDGE THE ROLE VALUES BEFORE ANY MEDIA LANDS (RCY-177 review fold): every
+ * role save of every target of ONE file is run through THE SAVE DOOR ITSELF
+ * (`persistRoleWrite` → saveComponentData: the value-shape law, the item-id law,
+ * the model's value gates, the locked fill-when-empty decision) inside ONE
+ * transaction that is then rolled back — so nothing of it stays: no value, no
+ * Time Machine row, no counter, no commit-only obligation (those drain on
+ * COMMIT only). A value the door refuses (a form entry the model does not
+ * store) refuses the file HERE, before its first copy or ingest.
+ *
+ * WHY A REHEARSAL, not a reorder: the media ingest is disk work + its own
+ * audited persist, and it consumes the staged original; it cannot join one
+ * transaction with the role saves (the run is minted outside any transaction,
+ * the derivative build would hold the record locks for its whole duration, and
+ * a rollback would leave the written files behind). And WHY NOT A COPY of the
+ * save's checks: a second statement of the law drifts — the rehearsal asks the
+ * law that will write. The run is not asked (`bulkProcessId` null): nothing is
+ * committed, so no run is minted for a refused file.
+ *
+ * Must open its OWN transaction (a joined one could not be rolled back alone).
+ */
+export async function rehearseRoleWrites(rehearsals: readonly RoleRehearsal[]): Promise<void> {
+	if (rehearsals.every((rehearsal) => rehearsal.writes.length === 0)) return;
+	if (isInTransaction()) {
+		throw new DedaloError('internal.invariant', {
+			message: 'rehearseRoleWrites: called inside a transaction — it could not roll back alone',
+		});
+	}
+	const rolledBack = new DedaloError('internal.invariant', {
+		message: 'tool_import_files: role-write rehearsal rolled back (never surfaces)',
+	});
+	try {
+		await withTransaction(async () => {
+			await persistEveryRehearsal(rehearsals);
+			throw rolledBack;
+		});
+	} catch (error) {
+		if (error !== rolledBack) throw error;
+	}
+}
+
+/** Every rehearsal's role saves, in order, with no run. */
+async function persistEveryRehearsal(rehearsals: readonly RoleRehearsal[]): Promise<void> {
+	for (const { writes, inputs } of rehearsals) {
+		const context = roleWriteContext({ ...inputs, bulkProcessId: null });
+		for (const write of writes) await persistRoleWrite(write, context);
+	}
+}
+
+/** Write ONE authorized role. */
+async function persistRoleWrite(
+	write: AuthorizedRoleWrite,
+	context: RoleWriteContext,
+): Promise<void> {
+	if (write.role === 'target_filename') await writeTargetFilename(write, context);
+	else if (write.role === 'target_date') await writeTargetDate(write, context);
+	else await writeInputComponent(write, context);
+}
+
+/**
+ * Save `value` into an EMPTY role component — the fill-when-empty decision taken
+ * on the LOCKED row, in the save's transaction (RCD-40 twin): a curator save
+ * committed meanwhile is SEEN and wins. A refused save rolls back (saveRefused).
+ */
+async function saveIntoEmpty(
+	write: AuthorizedRoleWrite,
+	value: unknown[],
+	save: { userId: number; bulkProcessId: number | null },
+): Promise<void> {
+	const { grant } = write;
+	await withTransaction(async () => {
+		if ((await readLockedStoredItems(grant)).length > 0) return;
+		const outcome = await saveComponentData({
+			componentTipo: grant.componentTipo,
+			sectionTipo: grant.sectionTipo,
+			sectionId: grant.sectionId,
+			lang: write.lang,
+			changedData: [{ action: 'set_data', id: null, value }],
+			userId: save.userId,
+			bulkProcessId: save.bulkProcessId,
+		});
+		if (!outcome.ok) {
+			throw saveRefused(
+				`${write.role} save failed on '${write.tipo}': ${outcome.message}`,
+				write.tipo,
 			);
 		}
+	});
+}
 
-		// THE MEMBERSHIP LAW (RCD-50): the role write lands in a record of
-		// `ddoSectionTipo`, so its component must be one of that section's.
-		await assertImportedComponentMember(
-			ddoSectionTipo,
-			tipo,
-			principal,
-			`tool_import_files.import_files.${role}`,
-			memberMemo,
-		);
-		const translatable = await getTranslatableByTipo(tipo);
-		// PHP :1630: translatable → DEDALO_DATA_LANG (threaded by importFiles from
-		// request scope — see SetComponentsDataOptions.dataLang), else lg-nolan.
-		const lang = translatable ? dataLang : 'lg-nolan';
-		const destinationSectionId = destinationSectionIdFor(
-			ddoSectionTipo,
-			sectionTipo,
-			sectionId,
-			targetSectionId,
-		);
-		// THE WRITE DOOR, at the write (closure Step 3 req 10): the declarative
-		// 'targets' gate proved the (section, component) PAIR with no record named;
-		// the record it lands in is only known here, so the door is asked for the
-		// whole triple — grammar, section floor, the dd128-aware pair (the
-		// own-record downgrade needs the record), the write scope. Its grant
-		// addresses the save.
-		const grant = await authorizeRecordAccess(
-			principal,
-			{ section_tipo: ddoSectionTipo, component_tipo: tipo, section_id: destinationSectionId },
-			{ mode: 'write', level: 2, sectionFloor: 1, door: `tool_import_files.import_files.${role}` },
-		);
+/** The stored items of the role's destination component (the unlocked pre-read). */
+async function storedRoleItems(write: AuthorizedRoleWrite): Promise<unknown[]> {
+	return readStoredItems(write.ddoSectionTipo, write.grant.sectionId, write.tipo);
+}
 
-		switch (role) {
-			case 'target_filename': {
-				// Fill ONLY when the component is currently empty (PHP :1653-1654) —
-				// re-importing never overwrites a manually edited value. The check is
-				// across ALL langs (readComponentItems raw items): more conservative
-				// than PHP's instance-lang get_data, same protective intent. ONE
-				// transaction from the locked check to the save (RCD-40 twin): the
-				// save JOINS it, so a curator save committed meanwhile is SEEN. The
-				// unlocked read before it only spares the run's mint on a filled record
-				// (review fold ba5db4eb54..cc70e0e665 #4: a re-import into it left an
-				// EMPTY dd800); the locked re-check stays the authority.
-				if ((await readStoredItems(ddoSectionTipo, destinationSectionId, tipo)).length > 0) break;
-				const value = filenameValueFor(currentFileName, ddo.only_basename === true);
-				const bulkProcessId = await runFor();
-				await withTransaction(async () => {
-					if ((await readLockedStoredItems(grant)).length > 0) return;
-					const save = await saveComponentData({
-						componentTipo: grant.componentTipo,
-						sectionTipo: grant.sectionTipo,
-						sectionId: grant.sectionId,
-						lang,
-						changedData: [{ action: 'set_data', id: null, value: [{ value, lang }] }],
-						userId,
-						bulkProcessId,
-					});
-					if (!save.ok) {
-						throw saveRefused(`target_filename save failed on '${tipo}': ${save.message}`, tipo);
-					}
-				});
-				break;
-			}
+/**
+ * target_filename: fill ONLY when the component is currently empty (PHP
+ * :1653-1654) — re-importing never overwrites a manually edited value. The check
+ * is across ALL langs (readComponentItems raw items): more conservative than
+ * PHP's instance-lang get_data, same protective intent. The unlocked read only
+ * spares the run's mint on a filled record (review fold ba5db4eb54..cc70e0e665
+ * #4: a re-import into it left an EMPTY dd800); the locked re-check in
+ * `saveIntoEmpty` stays the authority.
+ */
+async function writeTargetFilename(
+	write: AuthorizedRoleWrite,
+	context: RoleWriteContext,
+): Promise<void> {
+	if ((await storedRoleItems(write)).length > 0) return;
+	const value = filenameValueFor(context.currentFileName, write.ddo.only_basename === true);
+	const bulkProcessId = await context.runFor();
+	await saveIntoEmpty(write, [{ value, lang: write.lang }], {
+		userId: context.userId,
+		bulkProcessId,
+	});
+}
 
-			case 'target_date': {
-				// PHP (:1674-1688 + get_media_file_date :421): extract the staged
-				// file's EXIF/container/PDF capture date and fill the component ONLY
-				// when it is currently empty; no readable date SILENTLY SKIPS. The
-				// unlocked read only spares the date extraction on a filled record;
-				// the DECISION is re-taken on the locked row, in the save's
-				// transaction (RCD-40 twin) — the extraction itself runs unlocked.
-				const existing = await readStoredItems(ddoSectionTipo, destinationSectionId, tipo);
-				if (existing.length > 0) break;
-				const mediaDate =
-					mediaFilePath === null
-						? null
-						: await getMediaFileDate(mediaFilePath, targetComponentModel);
-				if (mediaDate === null) break; // PHP skip-when-empty
-				const bulkProcessId = await runFor();
-				// Persisted shape (PHP :1683-1686 + component_date::save add_time):
-				// one data element {start: dd_date} with the server-computed 'time'.
-				await withTransaction(async () => {
-					if ((await readLockedStoredItems(grant)).length > 0) return;
-					const save = await saveComponentData({
-						componentTipo: grant.componentTipo,
-						sectionTipo: grant.sectionTipo,
-						sectionId: grant.sectionId,
-						lang,
-						changedData: [
-							{ action: 'set_data', id: null, value: [{ start: withDedaloTime(mediaDate) }] },
-						],
-						userId,
-						bulkProcessId,
-					});
-					if (!save.ok) {
-						throw saveRefused(`target_date save failed on '${tipo}': ${save.message}`, tipo);
-					}
-				});
-				break;
-			}
+/**
+ * target_date (PHP :1674-1688 + get_media_file_date :421): the staged file's
+ * EXIF/container/PDF capture date, filled ONLY when the component is currently
+ * empty; no readable date SILENTLY SKIPS. The unlocked read only spares the date
+ * extraction on a filled record; the DECISION is re-taken on the locked row
+ * (`saveIntoEmpty`) — the extraction itself runs unlocked. Persisted shape (PHP
+ * :1683-1686 + component_date::save add_time): one {start: dd_date} element
+ * with the server-computed 'time'.
+ */
+async function writeTargetDate(
+	write: AuthorizedRoleWrite,
+	context: RoleWriteContext,
+): Promise<void> {
+	if ((await storedRoleItems(write)).length > 0) return;
+	const mediaDate =
+		context.mediaFilePath === null
+			? null
+			: await getMediaFileDate(context.mediaFilePath, context.targetComponentModel);
+	if (mediaDate === null) return; // PHP skip-when-empty
+	const bulkProcessId = await context.runFor();
+	await saveIntoEmpty(write, [{ start: withDedaloTime(mediaDate) }], {
+		userId: context.userId,
+		bulkProcessId,
+	});
+}
 
-			case 'input_component': {
-				// The client ships the full component payload in components_temp_data;
-				// extract the value and save it (PHP :1698-1705). WC-001: the engine's
-				// wire key is `entries` — `value` is the PHP-era fallback only.
-				// PHP !empty guard; null/'' holes are dropped (never persist [null]) —
-				// the ONE reading of a form entry, shared with the mapped doors.
-				const rawItems = formValueItems(indexedTempData.get(`${tipo}\0${ddoSectionTipo}`));
-				if (rawItems.length === 0) break;
-				const bulkProcessId = await runFor();
-				// PHP set_data auto-assigns the instance lang to lang-less items —
-				// stamp the component lang here so the stored dato matches.
-				const items = rawItems.map((entry) =>
-					entry !== null && typeof entry === 'object' && (entry as { lang?: string }).lang == null
-						? { ...(entry as Record<string, unknown>), lang }
-						: entry,
-				);
-				// TRANSLATABLE components are stored as per-language SLICES:
-				// applySaveComponentData writes exactly ONE lang per call (its
-				// effectiveLang). PHP reached all languages by copying a
-				// session-backed temp component; the TS client instead ships every
-				// entry it holds, each already carrying its own `lang`. So group by
-				// lang and issue one save per group — which reaches the same
-				// languages the operator actually filled in, without a temp-session
-				// twin. This used to THROW (and a pre-flight check refused the whole
-				// batch), making the tool unusable with any translatable field on the
-				// import form — the shipped configuration.
-				// Non-translatable components ignore lang entirely (they are stored
-				// under 'lg-nolan'), so the single group below is the previous path.
-				const groups = new Map<string, unknown[]>();
-				for (const entry of items) {
-					const entryLang =
-						translatable && entry !== null && typeof entry === 'object'
-							? ((entry as { lang?: string }).lang ?? lang)
-							: lang;
-					const bucket = groups.get(entryLang);
-					if (bucket === undefined) groups.set(entryLang, [entry]);
-					else bucket.push(entry);
-				}
-				for (const [groupLang, groupItems] of groups) {
-					const save = await saveComponentData({
-						componentTipo: grant.componentTipo,
-						sectionTipo: grant.sectionTipo,
-						sectionId: grant.sectionId,
-						lang: groupLang,
-						changedData: [{ action: 'set_data', id: null, value: groupItems }],
-						userId,
-						bulkProcessId,
-					});
-					if (!save.ok) {
-						throw saveRefused(`input_component save failed on '${tipo}': ${save.message}`, tipo);
-					}
-				}
-				break;
-			}
+/**
+ * input_component: the client ships the full component payload in
+ * components_temp_data; extract the value and save it (PHP :1698-1705). WC-001:
+ * the engine's wire key is `entries` — `value` is the PHP-era fallback only. PHP
+ * !empty guard; null/'' holes are dropped (never persist [null]) — the ONE
+ * reading of a form entry, shared with the mapped doors.
+ */
+async function writeInputComponent(
+	write: AuthorizedRoleWrite,
+	context: RoleWriteContext,
+): Promise<void> {
+	const rawItems = formValueItems(context.tempData.get(`${write.tipo}\0${write.ddoSectionTipo}`));
+	if (rawItems.length === 0) return;
+	const bulkProcessId = await context.runFor();
+	for (const [groupLang, groupItems] of inputItemsByLang(write, rawItems)) {
+		const save = await saveComponentData({
+			componentTipo: write.grant.componentTipo,
+			sectionTipo: write.grant.sectionTipo,
+			sectionId: write.grant.sectionId,
+			lang: groupLang,
+			changedData: [{ action: 'set_data', id: null, value: groupItems }],
+			userId: context.userId,
+			bulkProcessId,
+		});
+		if (!save.ok) {
+			throw saveRefused(
+				`input_component save failed on '${write.tipo}': ${save.message}`,
+				write.tipo,
+			);
 		}
 	}
+}
+
+/**
+ * The form items of an input_component, one group per lang SLICE.
+ *
+ * PHP set_data auto-assigns the instance lang to lang-less items — the
+ * component lang is stamped here so the stored data matches. TRANSLATABLE
+ * components are stored as per-language slices: applySaveComponentData writes
+ * exactly ONE lang per call, so the items are grouped by their own `lang` and
+ * saved one group at a time — reaching the languages the operator actually
+ * filled in, without PHP's temp-session twin. (This used to THROW, making the
+ * tool unusable with any translatable field on the import form — the shipped
+ * configuration.) A non-translatable component (lg-nolan) is one group.
+ */
+function inputItemsByLang(
+	write: AuthorizedRoleWrite,
+	rawItems: readonly unknown[],
+): Map<string, unknown[]> {
+	const groups = new Map<string, unknown[]>();
+	for (const raw of rawItems) {
+		const item = withItemLang(raw, write.lang);
+		const itemLang = write.translatable ? itemLangOf(item, write.lang) : write.lang;
+		const bucket = groups.get(itemLang);
+		if (bucket === undefined) groups.set(itemLang, [item]);
+		else bucket.push(item);
+	}
+	return groups;
+}
+
+/** A lang-less object item stamped with `lang`; anything else unchanged. */
+function withItemLang(entry: unknown, lang: string): unknown {
+	if (entry === null || typeof entry !== 'object') return entry;
+	if ((entry as { lang?: string }).lang != null) return entry;
+	return { ...(entry as Record<string, unknown>), lang };
+}
+
+/** An item's own `lang` (an object's), else `fallback`. */
+function itemLangOf(item: unknown, fallback: string): string {
+	if (item === null || typeof item !== 'object') return fallback;
+	return (item as { lang?: string }).lang ?? fallback;
 }
 
 interface ImportFileData {
@@ -915,6 +1212,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const importMode = String(toolConfig.import_mode ?? 'default');
 	const nameMode = String(toolConfig.import_file_name_mode ?? 'default');
 	const ddoMap = Array.isArray(toolConfig.ddo_map) ? toolConfig.ddo_map : [];
+	assertDdoMapBounded(ddoMap);
 	const sectionTipo = String(o.section_tipo ?? '');
 	const componentTipo = String(o.tipo ?? '');
 	// NEVER `?? 0`: 0 is a real, structurally-valid section_id elsewhere in this
@@ -1632,6 +1930,82 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		return 'imported';
 	};
 
+	/**
+	 * The records ONE file matches in the match modes: the id the client
+	 * pre-matched (through the matcher actions), else the matcher's hits —
+	 * relation-driven from the source record its numeric prefix names ('match'),
+	 * or by free name ('match_freename'). Both matchers are SCOPED to the caller
+	 * (RCY-338 / RCY-382): an out-of-scope record is never a hit, so its id can
+	 * never reach a refusal sentence. A client-named id is the client's own
+	 * input: it is proven writable like every hit, by `authorizeMatchedFile`.
+	 */
+	const matchedTargetIds = async (
+		preMatched: number | string | null | undefined,
+		match: {
+			parsedSectionId: string | null | undefined;
+			fileName: string;
+			targetSectionTipo: string;
+			filenameTipo: string;
+		},
+	): Promise<number[]> => {
+		if (preMatched != null) return [Number(preMatched)];
+		const { fileName, targetSectionTipo, filenameTipo } = match;
+		if (nameMode === 'match') {
+			const source = { sectionTipo, sectionId: Number(match.parsedSectionId) };
+			return matchFromSource(source, targetSectionTipo, fileName, filenameTipo, ctx.principal);
+		}
+		return matchFreeName(fileName, filenameTipo, targetSectionTipo, ctx.principal);
+	};
+
+	/**
+	 * EVERY WRITE ONE MATCHED FILE WILL CAUSE, asked before its first copy or
+	 * ingest (RCY-177) — per target: the record (scope, assertWritableRecord),
+	 * the media component the ingest writes (the door's triple,
+	 * assertWritableComponent) and EVERY role write of the ddo_map
+	 * (`authorizeRoleWrites`: section routing, membership, the caller record
+	 * the caller-section roles need, the door's triple). Then the role VALUES,
+	 * every target's, judged by the save door in a rolled-back rehearsal
+	 * (`rehearseRoleWrites`, review fold): a form value the model refuses used
+	 * to be refused by the save AFTER target 1's ingest. The media used to be
+	 * ingested into target 1 before target 1's role writes were asked; a refused
+	 * role then reported the file as failed with its media and a dd800 run already
+	 * on target 1 — and a retry imported it twice. Writes nothing, mints no run.
+	 */
+	const authorizeMatchedFile = async (
+		plan: readonly MultiMatchCopyStep[],
+		targetSectionTipo: string,
+		stagedOriginalPath: string,
+	): Promise<void> => {
+		const rehearsals: RoleRehearsal[] = [];
+		for (const step of plan) {
+			const { targetSectionId } = step;
+			await assertWritableRecord(targetSectionTipo, targetSectionId);
+			await assertWritableComponent(targetSectionTipo, targetSectionId, targetComponentTipo);
+			const writes = await authorizeRoleWrites({
+				ddoMap,
+				sectionTipo,
+				sectionId: callerSectionId,
+				targetSectionTipo,
+				targetSectionId,
+				principal: ctx.principal,
+				dataLang,
+				memberMemo,
+			});
+			rehearsals.push({ writes, inputs: matchedRoleInputs(step.fileName, stagedOriginalPath) });
+		}
+		await rehearseRoleWrites(rehearsals);
+	};
+
+	/** What one matched target's role saves read (the rehearsal's and the real one's). */
+	const matchedRoleInputs = (fileName: string, stagedOriginalPath: string): RoleWriteInputs => ({
+		currentFileName: fileName,
+		mediaFilePath: stagedOriginalPath,
+		targetComponentModel: targetComponentModel ?? '',
+		componentsTempData,
+		userId: ctx.userId,
+		bulkProcessId: runId,
+	});
+
 	// Live progress + cooperative cancellation. `import_files` runs under the
 	// background executor (backgroundRunnable below), which supplies both
 	// publishProgress and signal; a direct call has neither, so both are
@@ -1814,44 +2188,30 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				) {
 					// NO caller-record guard here. Matching resolves its target BY
 					// FILENAME, so the mode runs without an open record — and the
-					// record-scope probe on every hit below is what must speak first,
-					// before any write and before any other complaint (a caller the
-					// operator cannot reach is a refusal, not a configuration note).
-					// A caller-section role write with no caller record is refused where
-					// it is actually attempted: destinationSectionIdFor.
+					// record-scope probe on every hit is what must speak first, before
+					// any write and before any other complaint (a caller the operator
+					// cannot reach is a refusal, not a configuration note). A
+					// caller-section role write with no caller record is refused by
+					// destinationSectionIdFor — in the preflight below, before any write.
 					const targetSectionTipo = String(targetDdoComponent.section_tipo ?? '');
 					const targetFilenameDdo = ddoMap.find(
 						(ddo) => ddo.role === 'target_filename' && ddo.section_tipo === targetSectionTipo,
 					);
 					const filenameTipo = String(targetFilenameDdo?.tipo ?? '');
-					let matches: number[];
-					if (file.section_id != null) {
-						// Pre-matched by the client via the matcher actions.
-						matches = [Number(file.section_id)];
-					} else if (nameMode === 'match') {
-						matches = (
-							await matchFromSource(
-								sectionTipo,
-								Number(parsed.section_id),
-								targetSectionTipo,
-								fileName,
-								filenameTipo,
-							)
-						).map(Number);
-					} else {
-						matches = await matchFreeName(fileName, filenameTipo, targetSectionTipo);
-					}
-
-					// Every matched record is proven writable BEFORE the first copy or
-					// ingest: a file is imported whole or not at all, so one out-of-scope
-					// match refuses the whole file rather than half its targets.
-					// (matchFreeName deliberately searches ACROSS projects, exactly as
-					// PHP; this is where the caller's scope is imposed on its hits.)
-					for (const matchedId of matches) {
-						await assertWritableRecord(targetSectionTipo, matchedId);
-					}
-
+					const matches = await matchedTargetIds(file.section_id, {
+						parsedSectionId: parsed.section_id,
+						fileName,
+						targetSectionTipo,
+						filenameTipo,
+					});
 					const plan = buildMultiMatchCopyPlan(matches, fileName, tmpName);
+					// EVERY WRITE THE FILE WILL CAUSE, ASKED BEFORE THE FIRST COPY OR
+					// INGEST (RCY-177): a file is imported whole or not at all, so one
+					// refused target — its record, its media component, any of its role
+					// writes — refuses the whole file before anything of it lands.
+					const stagedOriginalPath = join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName));
+					await authorizeMatchedFile(plan, targetSectionTipo, stagedOriginalPath);
+
 					for (const step of plan) {
 						if (!step.isLast) {
 							// Copy the staged file so the original survives for the next
@@ -1876,18 +2236,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 							sectionId: callerSectionId,
 							targetSectionTipo,
 							targetSectionId: step.targetSectionId,
-							currentFileName: step.fileName,
 							// PHP file_data['file_path'] stays the ORIGINAL staged file for
 							// every target; on the LAST step the ingest above has already
 							// consumed it → the date read skips (PHP-identical ordering).
-							mediaFilePath: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
-							targetComponentModel: targetComponentModel ?? '',
-							componentsTempData,
-							userId: ctx.userId,
+							...matchedRoleInputs(step.fileName, stagedOriginalPath),
 							principal: ctx.principal,
 							dataLang,
 							memberMemo,
-							bulkProcessId: runId,
 						});
 					}
 					// A zero-match file ingests nothing (plan is empty): report it as a

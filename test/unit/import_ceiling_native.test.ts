@@ -1,0 +1,449 @@
+/**
+ * THE IMPORT CEILING gate (import_ceiling.ts; RCY-017 Zotero, RCY-018/055 CSV,
+ * RCY-051 MARC21, RCY-053 CSV header width) and the bounded `targets` door
+ * (security.ts extractorTargets; RCY-072).
+ *
+ * The class: every file-import door was bounded in BYTES only, and a byte is not
+ * a unit of memory — 64 MB of blank lines is 64 M rows, 64 MB of `[{},{},…]` is
+ * 21 M items, 64 MB of `\x1fa` is 32 M subfields, each tens of GB once parsed,
+ * planned or mapped. The law: RECORDS and VALUES are charged BEFORE the work they
+ * measure, at ONE ceiling per import (per file for CSV, per batch for Zotero /
+ * MARC21), and the first charge past a bound refuses the import whole.
+ *
+ * Every leg is an OUTCOME at the real door with the CONFIGURED bounds (a file one
+ * record over DEDALO_IMPORT_MAX_RECORDS is cheap to build: blank lines, `{}`
+ * items, 25-byte records), plus a bounded-heap / linear-time leg that a mutant
+ * which charges AFTER the work (or not at all) cannot pass.
+ *
+ * Scratch surfaces only: a disposable user's import dir and a scratch dir under
+ * the suite media root, removed in afterAll. No record is written (every import
+ * here is refused before its dd800 run exists — asserted by the report's null).
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { config } from '../../src/config/config.ts';
+import {
+	RequestBudget,
+	requestStructureLimits,
+	requestWorkUnits,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
+import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	type ImportCeiling,
+	importCeilingLimits,
+	openImportCeiling,
+	weighJsonArray,
+} from '../../src/core/tools/import_ceiling.ts';
+import { parseCsvDetailed } from '../../src/core/tools/import_csv.ts';
+import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
+import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
+import { MARC_RECORD_MAX_BYTES } from '../../src/core/tools/marc21.ts';
+import type {
+	ToolActionContext,
+	ToolActionSpec,
+	ToolResponse,
+} from '../../src/core/tools/module.ts';
+import { assertActionPermission, DistinctTargets } from '../../src/core/tools/security.ts';
+import { readZoteroConfig } from '../../src/core/tools/zotero_map.ts';
+import { readMarcBatch } from '../../tools/tool_import_marc21/server/index.ts';
+import { readStagedExports } from '../../tools/tool_import_zotero/server/index.ts';
+import { distinctSelection } from '../../tools/tool_update_cache/server/index.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { assertLinear } from '../helpers/linear_timing.ts';
+import { refusalOf } from '../helpers/refusal.ts';
+
+const SCRATCH_USER = 987711;
+const root = config.media.rootPath ?? '';
+const userDir = resolve(root, 'import/files', String(SCRATCH_USER));
+const scratchDir = resolve(root, 'import/import_ceiling_scratch');
+const LIMITS = importCeilingLimits();
+const OVER_RECORDS = LIMITS.maxRecords + 1;
+
+/** RSS growth while `work` runs, in MB (after a forced GC on both sides). */
+async function heapGrowthMb(work: () => Promise<unknown>): Promise<number> {
+	Bun.gc(true);
+	const before = process.memoryUsage().rss;
+	let peak = before;
+	const sampler = setInterval(() => {
+		peak = Math.max(peak, process.memoryUsage().rss);
+	}, 5);
+	try {
+		await work().catch(() => undefined);
+	} finally {
+		clearInterval(sampler);
+	}
+	peak = Math.max(peak, process.memoryUsage().rss);
+	return (peak - before) / 1024 / 1024;
+}
+
+/** The refusal sentence names the file and the bound that broke. */
+function expectCeilingSentence(sentence: string | undefined, file: string, what: string): void {
+	expect(sentence).toBeString();
+	expect(sentence).toContain(file);
+	expect(sentence).toContain(
+		`more than ${what === 'records' ? LIMITS.maxRecords : LIMITS.maxUnits} ${what}`,
+	);
+	expect(sentence).toContain('Nothing was imported');
+}
+
+async function runCsv(action: string, options: Record<string, unknown>): Promise<ToolResponse> {
+	const loaded = await getLoadedTool('tool_import_dedalo_csv');
+	const spec = mustGet(loaded?.module.apiActions[action], action);
+	return spec.handler({
+		principal: await resolvePrincipal(-1),
+		userId: SCRATCH_USER,
+		background: false,
+		options,
+	} as ToolActionContext);
+}
+
+beforeAll(() => {
+	mkdirSync(userDir, { recursive: true });
+	mkdirSync(scratchDir, { recursive: true });
+	// One mapped column, then one blank line more than the records bound.
+	writeFileSync(
+		resolve(userDir, 'blank_lines.csv'),
+		`section_id;test52\n${'\n'.repeat(OVER_RECORDS)}`,
+	);
+	// A header one column wider than the table width law.
+	const wide = Array.from({ length: config.ops.tableMaxColumns + 1 }, (_, i) => `x${i}`);
+	writeFileSync(resolve(userDir, 'wide_header.csv'), `${wide.join(';')}\n`);
+});
+afterAll(() => {
+	rmSync(userDir, { recursive: true, force: true });
+	rmSync(scratchDir, { recursive: true, force: true });
+});
+
+describe('the JSON weigher counts what JSON.parse would build, linearly, without parsing', () => {
+	test('A exact item and value counts', () => {
+		const cases: [string, number, number][] = [
+			['[]', 0, 1],
+			['[{}]', 1, 2],
+			['[{},{},{}]', 3, 4],
+			['[{"a":1,"b":"x\\"y","c":[1,2,{"d":null}]}, {"e":true}]', 2, 11],
+			[' [ 1 , -2.5e3 , "s:" ] ', 3, 4],
+			['[{"k:":"v,]"}]', 1, 3],
+		];
+		for (const [text, items, values] of cases) {
+			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 1e9 });
+			weighJsonArray(text, ceiling, 'f.json');
+			expect([text, ceiling.records, ceiling.units]).toEqual([text, items, values]);
+			// the oracle: what JSON.parse builds
+			expect(Array.isArray(JSON.parse(text)) ? JSON.parse(text).length : -1).toBe(items);
+		}
+	});
+
+	test('B linear in the document size', () => {
+		const make = (n: number): string => `[${'{"a":[1,"x"]},'.repeat(n)}{}]`;
+		assertLinear(
+			'weighJsonArray',
+			make,
+			(text) => weighJsonArray(text, openImportCeiling({ maxRecords: 1e12, maxUnits: 1e12 }), 'f'),
+			1 << 14,
+		);
+	});
+});
+
+describe('CSV: rows and cells are charged AS the parser builds them', () => {
+	test('C a blank-line file over the bound is refused having built at most the bound', async () => {
+		// 8 M blank lines; a ceiling of 1000 rows. A parser that charged after the
+		// parse (or never) would build 8 M rows (~640 MB) first.
+		const text = `section_id;a\n${'\n'.repeat(8_000_000)}`;
+		const ceiling: ImportCeiling = openImportCeiling({ maxRecords: 1000, maxUnits: 1e9 });
+		let refused = false;
+		const growth = await heapGrowthMb(async () => {
+			try {
+				parseCsvDetailed(text, ';', ceiling, 'x.csv');
+			} catch (error) {
+				refused = isDedaloError(error) && error.code === 'request.invalid_data';
+			}
+		});
+		expect(refused).toBe(true);
+		expect(ceiling.records).toBe(1001);
+		expect(growth).toBeLessThan(64);
+	});
+
+	test('D every CSV door refuses a file one row over DEDALO_IMPORT_MAX_RECORDS, before a write', async () => {
+		const preview = (await runCsv('get_csv_files', {})).data as {
+			files: { name: string; read_error?: string }[];
+			errors: string[];
+		};
+		const listed = preview.files.find((file) => file.name === 'blank_lines.csv');
+		expectCeilingSentence(listed?.read_error, 'blank_lines.csv', 'records');
+
+		// validate_import reports per file: the file's own line carries the sentence, ok:false.
+		const validate = (
+			(
+				await runCsv('validate_import', {
+					files: [{ file: 'blank_lines.csv', section_tipo: 'test3' }],
+				})
+			).data as { files: { ok: boolean; errors: string[] }[] }
+		).files;
+		expect(validate[0]?.ok).toBe(false);
+		expectCeilingSentence(validate[0]?.errors[0], 'blank_lines.csv', 'records');
+
+		const imported = (
+			await runCsv('import_files', {
+				files: [
+					{
+						file: 'blank_lines.csv',
+						section_tipo: 'test3',
+						ar_columns_map: [{ checked: true, tipo: 'section_id', map_to: 'section_id' }, null],
+					},
+				],
+			})
+		).data as { files: ImportFileReport[] };
+		const report = imported.files[0] as ImportFileReport;
+		expect(report.ok).toBe(false);
+		expect(report.bulk_process_id).toBeNull();
+		expectCeilingSentence(report.errors[0], 'blank_lines.csv', 'records');
+	});
+
+	test('E a header wider than DEDALO_TABLE_MAX_COLUMNS is refused before any column lookup', async () => {
+		const preview = (await runCsv('get_csv_files', {})).data as {
+			files: { name: string; read_error?: string; ar_columns_map?: unknown }[];
+		};
+		const listed = preview.files.find((file) => file.name === 'wide_header.csv');
+		expect(listed?.ar_columns_map).toBeUndefined();
+		expect(listed?.read_error).toContain(`more than the ${config.ops.tableMaxColumns}`);
+		expect(listed?.read_error).toContain('DEDALO_TABLE_MAX_COLUMNS');
+	});
+});
+
+describe('Zotero: items and values are charged on the TEXT, before JSON.parse and the map', () => {
+	test('F an export of empty items one over the bound is refused whole, with a bounded heap', async () => {
+		const path = resolve(scratchDir, 'empty_items.json');
+		writeFileSync(path, `[${'{},'.repeat(OVER_RECORDS - 1)}{}]`);
+		const cfg = readZoteroConfig({
+			map: [
+				{ name: 'id', ddo_map: [{ tipo: 'test162', section_tipo: 'test3' }] },
+				{ name: 'title', ddo_map: [{ tipo: 'test52', section_tipo: 'test3' }] },
+			],
+			main: [{ name: 'section', tipo: 'test3' }],
+		});
+		let caught: unknown = null;
+		const growth = await heapGrowthMb(async () => {
+			caught = await refusalOf(
+				readStagedExports([{ name: 'empty_items.json', path, size: 1 }], cfg, new Map()),
+			);
+		});
+		expect(isDedaloError(caught)).toBe(true);
+		expectCeilingSentence(
+			(caught as { publicMessage?: string }).publicMessage,
+			'empty_items.json',
+			'records',
+		);
+		// mapCslItem builds ~800 B per item: mapping these 200 001 items is ~160 MB
+		expect(growth).toBeLessThan(64);
+	});
+});
+
+describe('MARC21: records and subfields are charged on the bytes, before the parse', () => {
+	const RT = '\x1d';
+	/** A minimal 25-byte-plus record (leader only, no directory). */
+	const tiny = `${'00025nam a2200025   4500'}${RT}`;
+
+	test('G a file one record over the bound is refused whole', async () => {
+		const path = resolve(scratchDir, 'many.mrc');
+		writeFileSync(path, tiny.repeat(OVER_RECORDS));
+		const caught = await refusalOf(
+			readMarcBatch([{ name: 'many.mrc', path, size: 1 }], [], undefined, []),
+		);
+		expectCeilingSentence(caught.publicMessage, 'many.mrc', 'records');
+	});
+
+	test('H subfields count as values: a file over DEDALO_IMPORT_MAX_UNITS is refused', async () => {
+		// records of ~99 KB of `\x1fa` (~33 000 subfields each), enough of them to pass the units bound
+		const body = '\x1fa'.repeat(33_000);
+		const record = `${'00000nam a2200025   4500'}${body}${RT}`;
+		const count = Math.ceil(LIMITS.maxUnits / 33_000) + 1;
+		const path = resolve(scratchDir, 'subfields.mrc');
+		writeFileSync(path, record.repeat(count));
+		const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: LIMITS.maxUnits });
+		const caught = await refusalOf(
+			readMarcBatch([{ name: 'subfields.mrc', path, size: 1 }], [], undefined, [], ceiling),
+		);
+		expectCeilingSentence(caught.publicMessage, 'subfields.mrc', 'values');
+	});
+
+	test('I a "record" longer than ISO 2709 allows is refused as malformed, the rest read', async () => {
+		const path = resolve(scratchDir, 'long.mrc');
+		const long = `${'00000nam a2200025   4500'}${'a'.repeat(MARC_RECORD_MAX_BYTES)}${RT}`;
+		writeFileSync(path, long + tiny);
+		const errors: string[] = [];
+		const mapped = await readMarcBatch(
+			[{ name: 'long.mrc', path, size: 1 }],
+			[],
+			undefined,
+			errors,
+		);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain(`longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows`);
+		expect(mapped).toHaveLength(1);
+	});
+});
+
+describe('the targets door consumes an extractor bounded (RCY-072)', () => {
+	async function updateCacheSpec(): Promise<ToolActionSpec> {
+		const loaded = await getLoadedTool('tool_update_cache');
+		return mustGet(loaded?.module.apiActions.update_cache, 'update_cache');
+	}
+
+	test('J a product of two client arrays is refused at SERVER_REQUEST_MAX_ARRAY distinct pairs, never built', async () => {
+		const spec = await updateCacheSpec();
+		const n = 3000; // 9 M pairs
+		const options = {
+			sqo: { section_tipo: Array.from({ length: n }, (_, i) => `test${i + 1}`) },
+			components_selection: Array.from({ length: n }, (_, i) => ({ tipo: `test${i + 1}` })),
+		};
+		const principal = await resolvePrincipal(-1);
+		let caught: unknown = null;
+		const started = performance.now();
+		const growth = await heapGrowthMb(async () => {
+			caught = await refusalOf(assertActionPermission(spec, options, principal));
+		});
+		expect(performance.now() - started).toBeLessThan(2000);
+		expect(isDedaloError(caught) && caught.code).toBe('request.budget_exceeded');
+		expect((caught as { details?: Record<string, unknown> }).details).toEqual({
+			bound: 'array',
+			limit: requestStructureLimits().maxArray,
+		});
+		expect(growth).toBeLessThan(64);
+	});
+
+	test('K every pulled entry is charged to the request budget: duplicates past it are refused', async () => {
+		const spec = await updateCacheSpec();
+		// ONE distinct pair, repeated 2 000 × 2 000 = 4 M times: dedupe keeps the
+		// distinct count at 1, so only the work budget can stop the pull.
+		const options = {
+			sqo: { section_tipo: Array(2000).fill('test3') },
+			components_selection: Array(2000).fill({ tipo: 'test52' }),
+		};
+		const principal = await resolvePrincipal(-1);
+		const caught = await refusalOf(
+			runWithRequestBudget(new RequestBudget(100_000), () =>
+				assertActionPermission(spec, options, principal),
+			),
+		);
+		expect(caught.code).toBe('request.budget_exceeded');
+		// the REQUEST's budget answered (its limit), not the door's own ceiling
+		expect((caught as { details?: Record<string, unknown> }).details).toEqual({
+			bound: 'work',
+			limit: 100_000,
+		});
+	});
+
+	test("K2 outside a request the door holds its own pull ceiling (one request's work budget)", async () => {
+		const spec = await updateCacheSpec();
+		const options = {
+			sqo: { section_tipo: Array(2000).fill('test3') },
+			components_selection: Array(2000).fill({ tipo: 'test52' }),
+		};
+		const caught = await refusalOf(
+			assertActionPermission(spec, options, await resolvePrincipal(-1)),
+		);
+		expect(caught.code).toBe('request.budget_exceeded');
+		expect((caught as { details?: Record<string, unknown> }).details).toEqual({
+			bound: 'work',
+			limit: requestWorkUnits(),
+		});
+	});
+
+	test('L dedupe: a repeated pair is judged once (served for root)', async () => {
+		const spec = await updateCacheSpec();
+		const options = {
+			sqo: { section_tipo: Array(50).fill('test3') },
+			components_selection: Array(50).fill({ tipo: 'test52' }),
+		};
+		const check = await assertActionPermission(spec, options, await resolvePrincipal(-1));
+		expect(check).toEqual({ ok: true });
+	});
+
+	test('M every loaded targets / section_list extractor, fed hostile arrays, answers in bounded time', async () => {
+		const tools = await loadToolModules();
+		const principal = await resolvePrincipal(-1);
+		const big = 50_000;
+		const element = { tipo: 'test52', section_tipo: 'test3', section_id: 1 };
+		// every key a hostile client could send as an array, nested in the shapes extractors read
+		const hostile: Record<string, unknown> = new Proxy(
+			{},
+			{
+				get: (_target, key) =>
+					key === 'sqo' ? { section_tipo: Array(big).fill('test3') } : Array(big).fill(element),
+				has: () => true,
+			},
+		);
+		let probed = 0;
+		for (const [name, tool] of tools) {
+			for (const [action, spec] of Object.entries(tool.module.apiActions)) {
+				if (spec.permission !== 'targets' && spec.permission !== 'section_list') continue;
+				probed += 1;
+				const started = performance.now();
+				const outcome = await assertActionPermission(spec, hostile, principal).catch(
+					(error: unknown) => error,
+				);
+				const ms = performance.now() - started;
+				expect([`${name}.${action}`, ms < 3000]).toEqual([`${name}.${action}`, true]);
+				if (!(outcome as { ok?: boolean }).ok && isDedaloError(outcome)) {
+					expect(outcome.code).toBe('request.budget_exceeded');
+				}
+			}
+		}
+		expect(probed).toBeGreaterThanOrEqual(8);
+	}, 120_000);
+
+	test('N dedupe keeps every distinct target — a PREFIX of one already seen is new', () => {
+		const distinct = new DistinctTargets<unknown>();
+		const entries: unknown[] = [
+			{ section_tipo: 'test3', tipo: 'test52', section_id: 1 },
+			{ section_tipo: 'test3', tipo: 'test52' },
+			{ section_tipo: 'test3' },
+			{ section_tipo: 'test3', tipo: 'test52', section_id: 1 },
+			{},
+			'test3',
+			{ section_tipo: 'test3', tipo: 'test52' },
+		];
+		for (const entry of entries) expect(distinct.add(entry)).toBe(true);
+		expect(distinct.values).toEqual([entries[0], entries[1], entries[2], entries[4], entries[5]]);
+		// a nested value is malformed: a denial, never a key
+		expect(distinct.add({ section_tipo: ['test3'] })).toBe(false);
+	});
+
+	test('P update_cache acts on one entry per tipo (the gate judged the distinct ones), linearly', () => {
+		const selection = [
+			{ tipo: 'test52', regenerate_options: 1 },
+			{ tipo: 'test52' },
+			{ tipo: 'test99' },
+		];
+		expect(distinctSelection(selection)).toEqual([
+			{ tipo: 'test52', regenerate_options: 1 },
+			{ tipo: 'test99' },
+		]);
+		assertLinear(
+			'update_cache distinct selection',
+			(n) => Array.from({ length: n }, (_, i) => ({ tipo: `test${i % 7}` })),
+			(entries) => distinctSelection(entries),
+			20_000,
+			80_000,
+		);
+	});
+
+	test('O the dedupe key costs the fields, not a large value repeated in every target', () => {
+		assertLinear(
+			'DistinctTargets.add',
+			(n) => {
+				const shared = 'x'.repeat(n);
+				return Array.from({ length: n }, (_, id) => ({ section_tipo: shared, section_id: id }));
+			},
+			(entries) => {
+				const distinct = new DistinctTargets<unknown>();
+				for (const entry of entries) distinct.add(entry);
+			},
+			1 << 12,
+		);
+	});
+});

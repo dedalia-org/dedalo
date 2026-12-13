@@ -46,7 +46,7 @@
  */
 
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { FileProcessor, FileProcessorOutput } from '../../tools/import_files_match.ts';
 import { tempSibling } from '../atomic.ts';
 import {
@@ -132,18 +132,37 @@ function deriveCropNames(fileName: string): CropNames {
 }
 
 /**
+ * RCY-175 (defence in depth): the source must be a file directly in the user's
+ * own staging dir — a path elsewhere never reaches ImageMagick.
+ */
+function isDirectlyIn(path: string, dir: string): boolean {
+	return dirname(resolve(path)) === dir;
+}
+
+/** The four required processor fields, or null when any is missing. */
+function requiredCropFields(
+	input: Record<string, unknown>,
+): { sourcePath: string; fileName: string; userId: number; keyDir: string } | null {
+	const sourcePath = stringField(input.file_path);
+	const fileName = stringField(input.file_name);
+	const userId = Number(input.user_id);
+	const keyDir = stringField(input.key_dir);
+	const complete =
+		sourcePath !== '' && fileName !== '' && Number.isInteger(userId) && keyDir !== '';
+	return complete ? { sourcePath, fileName, userId, keyDir } : null;
+}
+
+/**
  * Validate the processor input: the four required fields, then exactly the two
  * destination portal tipos a coin split needs. Fails with the operator-facing
  * message; never guesses a destination.
  */
 function parseCropRequest(input: Record<string, unknown>): ParsedCropRequest {
-	const sourcePath = stringField(input.file_path);
-	const fileName = stringField(input.file_name);
-	const userId = Number(input.user_id);
-	const keyDir = stringField(input.key_dir);
-	if (sourcePath === '' || fileName === '' || !Number.isInteger(userId) || keyDir === '') {
+	const fields = requiredCropFields(input);
+	if (fields === null) {
 		return { ok: false, message: 'crop_50: missing file_path/file_name/user_id/key_dir' };
 	}
+	const { sourcePath, fileName, userId, keyDir } = fields;
 
 	const destinations = destinationPortalTipos(input.file_processor_properties);
 	if (destinations.length !== 2) {
@@ -157,6 +176,9 @@ function parseCropRequest(input: Record<string, unknown>): ParsedCropRequest {
 	}
 
 	const dir = stagingDir(userId, keyDir);
+	if (!isDirectlyIn(sourcePath, dir)) {
+		return { ok: false, message: "crop_50: file_path is not in the caller's staging dir" };
+	}
 	return {
 		ok: true,
 		request: { sourcePath, fileName, dir, destinations, names: deriveCropNames(fileName) },

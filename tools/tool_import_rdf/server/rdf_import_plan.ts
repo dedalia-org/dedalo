@@ -69,7 +69,9 @@
  *     fallback keeps the import working.
  */
 
+import { config } from '../../../src/config/config.ts';
 import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
+import { DedaloError } from '../../../src/core/errors/index.ts';
 import { nameOrLabelOf } from '../../../src/core/ontology/labels.ts';
 import { PHP_NUMERIC } from '../../../src/core/section/record/value_shape.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
@@ -289,6 +291,87 @@ export interface RdfImportPlan {
 /** How deep a path / linked-resource walk may go before it is reported as `depth_limit`. */
 export const RDF_PLAN_MAX_DEPTH = 8;
 
+/**
+ * THE PLAN'S OWN BOUNDS (RCY-052, delta re-audit 2026-12). The term-claim bounds
+ * (rdf_import_execute.ts RDF_MAX_IRI_CLAIMS) count find_or_create identifiers
+ * only; an `intermediate` (creators → person → URI) claims nothing, so one
+ * remote document naming N distinct resources under a ddo_map property planned
+ * N intermediates — and the executor did per-intermediate work that grew with
+ * the ones before it. The plan is now bounded where it is BUILT, in WEIGHT, not
+ * only in op count (remediation rule 2): an op past either bound refuses the
+ * IRI (`tool.rdf_graph_too_large`, bound `plan_weight` / `intermediates`)
+ * before anything is pruned, looked up, fetched or written; the run re-checks
+ * the IRI's whole list once its linked terms are spliced in, and the executor
+ * re-checks any plan handed to it (`planBoundsRefusal`).
+ *
+ * THE WEIGHT of an op (`opWeight`): 1, plus per value item 1 + one unit per
+ * PLAN_WEIGHT_BYTES of its text — a `set` op carries every literal (or IRI) of
+ * its predicate, and a literal child under N intermediates repeats them N
+ * times, so a count of ops alone would let a few ops hold the document many
+ * times over.
+ *
+ * rdfPlanMaxWeight() — config key `DEDALO_RDF_PLAN_MAX_WEIGHT`. A
+ * live Nomisma coin type plans tens of ops, its linked terms (≤ 32 fetched)
+ * tens each; 16 384 units is ~16k ops/items or ~16 MiB of text, the largest
+ * IRI one request applies.
+ */
+export function rdfPlanMaxWeight(): number {
+	return config.ops.rdfPlanMaxWeight;
+}
+/** The text bytes one weight unit stands for (see rdfPlanMaxWeight). */
+export const PLAN_WEIGHT_BYTES = 1024;
+/**
+ * rdfPlanMaxIntermediates() — config key
+ * `DEDALO_RDF_PLAN_MAX_INTERMEDIATES` (256). The ddo_map records one IRI may plan
+ * (a coin type names a handful of creators/issuers/authorities); each is a
+ * record the executor finds or creates and links.
+ */
+export function rdfPlanMaxIntermediates(): number {
+	return config.ops.rdfPlanMaxIntermediates;
+}
+
+/** The bound a plan passed: its name (log-only coordinate) and its value. */
+function planTooLarge(bound: 'plan_weight' | 'intermediates', limit: number): DedaloError {
+	return new DedaloError('tool.rdf_graph_too_large', {
+		message: `tool_import_rdf: the IRI's plan is past its ${bound} bound (${limit})`,
+		details: { limit },
+		coordinates: { bound },
+	});
+}
+
+/** The text an item carries (its value and its IRI), in UTF-16 units. */
+function itemTextLength(item: RdfPlanItem): number {
+	const value = typeof item.value === 'string' ? item.value.length : 0;
+	return value + (typeof item.iri === 'string' ? item.iri.length : 0);
+}
+
+/** An op's weight: 1, plus 1 per value item and 1 per PLAN_WEIGHT_BYTES of its text. */
+export function opWeight(op: RdfImportOp): number {
+	if (op.op !== 'set') return 1;
+	let weight = 1;
+	for (const item of op.value) weight += 1 + Math.floor(itemTextLength(item) / PLAN_WEIGHT_BYTES);
+	return weight;
+}
+
+/**
+ * The refusal of an op list past the plan's bounds, or null. One counting pass
+ * (nothing materialized): the run's check after the linked terms are spliced
+ * in, and the executor's on a plan handed to it directly.
+ */
+export function planBoundsRefusal(ops: readonly RdfImportOp[]): DedaloError | null {
+	let weight = 0;
+	let intermediates = 0;
+	for (const op of ops) {
+		weight += opWeight(op);
+		if (op.op === 'intermediate') intermediates += 1;
+	}
+	if (weight > rdfPlanMaxWeight()) return planTooLarge('plan_weight', rdfPlanMaxWeight());
+	if (intermediates > rdfPlanMaxIntermediates()) {
+		return planTooLarge('intermediates', rdfPlanMaxIntermediates());
+	}
+	return null;
+}
+
 /** The language of untranslatable data. */
 const NOLAN = 'lg-nolan';
 const OWL_CLASS = 'owl:Class';
@@ -467,10 +550,20 @@ interface Walk {
 	readonly graph: RdfGraph;
 	readonly langs: RdfPlanLangs;
 	readonly ops: RdfImportOp[];
+	/** The weight of `ops` and how many are intermediates (counted as pushed — RCY-052). */
+	weight: number;
+	intermediates: number;
 	/** Keys already emitted (a record is found or created, and walked, once). */
 	readonly keys: Set<string>;
 	/** The subjects the graph describes. */
 	readonly described: ReadonlySet<string>;
+	/**
+	 * The walk's graph reads, each computed ONCE (RCY-052): a child of an
+	 * intermediate re-read the whole object list of its predicate to find its
+	 * one pinned resource — N intermediates × N objects. Keyed by read kind +
+	 * subject + predicate (+ lang); the call's own, dropped with it.
+	 */
+	readonly reads: Map<string, unknown>;
 }
 
 /** Where the walk stands: the subject read, the record written. */
@@ -521,7 +614,25 @@ const UNKNOWN_TIPO: RdfTipoInfo = Object.freeze({
 });
 
 function newWalk(ont: RdfImportOntology, graph: RdfGraph, langs: RdfPlanLangs): Walk {
-	return { ont, graph, langs, ops: [], keys: new Set(), described: new Set(graph.subjects()) };
+	return {
+		ont,
+		graph,
+		langs,
+		ops: [],
+		weight: 0,
+		intermediates: 0,
+		keys: new Set(),
+		described: new Set(graph.subjects()),
+		reads: new Map(),
+	};
+}
+
+/** The walk's memoized answer for `key` (see Walk.reads). */
+function memoRead<T>(walk: Walk, key: string, compute: () => T): T {
+	if (walk.reads.has(key)) return walk.reads.get(key) as T;
+	const value = compute();
+	walk.reads.set(key, value);
+	return value;
 }
 
 function infoOf(ont: RdfImportOntology, tipo: string): RdfTipoInfo {
@@ -575,12 +686,14 @@ function expansions(walk: Walk, name: string): string[] {
 	return [...new Set([walk.graph.expand(name, walk.ont.xmlns), walk.graph.expand(name)])];
 }
 
-/** The full IRI of `name` on `subject`: the first expansion the graph uses there. */
+/** The full IRI of `name` on `subject`: the first expansion the graph uses there (read once). */
 function predicateIri(walk: Walk, subject: string, name: string): string {
-	const candidates = expansions(walk, name);
-	return (
-		candidates.find((iri) => walk.graph.objects(subject, iri).length > 0) ?? candidates[0] ?? name
-	);
+	return memoRead(walk, `predicate\u0000${subject}\u0000${name}`, () => {
+		const candidates = expansions(walk, name);
+		return (
+			candidates.find((iri) => walk.graph.objects(subject, iri).length > 0) ?? candidates[0] ?? name
+		);
+	});
 }
 
 function sameName(walk: Walk, a: string, b: string): boolean {
@@ -588,7 +701,19 @@ function sameName(walk: Walk, a: string, b: string): boolean {
 	return expansions(walk, b).some((iri) => left.includes(iri));
 }
 
+/**
+ * Append one op — refused BEFORE it is stored past the plan's bounds (RCY-052):
+ * the walk stops at the first op over, never builds the rest of a hostile plan.
+ */
 function push(walk: Walk, op: RdfImportOp): void {
+	walk.weight += opWeight(op);
+	if (walk.weight > rdfPlanMaxWeight()) throw planTooLarge('plan_weight', rdfPlanMaxWeight());
+	if (op.op === 'intermediate') {
+		walk.intermediates += 1;
+		if (walk.intermediates > rdfPlanMaxIntermediates()) {
+			throw planTooLarge('intermediates', rdfPlanMaxIntermediates());
+		}
+	}
 	walk.ops.push(op);
 }
 
@@ -669,16 +794,24 @@ function walkProperty(walk: Walk, node: RdfOntologyNode, frame: Frame): void {
 	leafOps(walk, node, frame);
 }
 
+/** The distinct resources of (subject, iri), in document order, read once per walk. */
+function distinctResources(walk: Walk, subject: string, iri: string): ReadonlySet<string> {
+	return memoRead(
+		walk,
+		`resources\u0000${subject}\u0000${iri}`,
+		() => new Set(walk.graph.resources(subject, iri)),
+	);
+}
+
 /**
  * The distinct resources of `name` on the frame's subject (only the pinned one
- * under an intermediate), in document order.
+ * under an intermediate — a lookup, never a re-read of the list), in document
+ * order.
  */
-function resourcesOf(walk: Walk, frame: Frame, name: string): string[] {
-	const iri = predicateIri(walk, frame.subject, name);
-	const resources = walk.graph
-		.resources(frame.subject, iri)
-		.filter((resource) => frame.pin === null || resource === frame.pin);
-	return [...new Set(resources)];
+function resourcesOf(walk: Walk, frame: Frame, name: string): readonly string[] {
+	const resources = distinctResources(walk, frame.subject, predicateIri(walk, frame.subject, name));
+	if (frame.pin === null) return [...resources];
+	return resources.has(frame.pin) ? [frame.pin] : [];
 }
 
 function deeper(frame: Frame, change: Partial<Frame>): Frame {
@@ -859,9 +992,21 @@ function mappedValue(leaf: Leaf, raw: string): string | null {
 	return dataMapValue(map, source);
 }
 
-/** Literals of `iri` on `subject` in one language (`alpha2`), untagged ones (null), or all (undefined). */
-function literalsIn(walk: Walk, subject: string, iri: string, lang?: string | null): RdfLiteral[] {
-	return walk.graph.literals(subject, iri, { lang });
+/**
+ * Literals of `iri` on `subject` in one language (`alpha2`), untagged ones
+ * (null), or all (undefined) — read once per walk (a child of each intermediate
+ * asks again for the same predicate). Shared: never mutated by a caller.
+ */
+function literalsIn(
+	walk: Walk,
+	subject: string,
+	iri: string,
+	lang?: string | null,
+): readonly RdfLiteral[] {
+	const langKey = lang === undefined ? 'any' : lang === null ? 'none' : `tag:${lang}`;
+	return memoRead(walk, `literals\u0000${subject}\u0000${iri}\u0000${langKey}`, () =>
+		walk.graph.literals(subject, iri, { lang }),
+	);
 }
 
 function alpha2Of(walk: Walk, code: string): string | null {
@@ -887,7 +1032,23 @@ function nolanGroup(walk: Walk, subject: string, iri: string): LangGroup[] {
  * the install has; untagged literals go to the current language when it has
  * none of its own.
  */
-function langGroups(walk: Walk, subject: string, iri: string, translatable: boolean): LangGroup[] {
+function langGroups(
+	walk: Walk,
+	subject: string,
+	iri: string,
+	translatable: boolean,
+): readonly LangGroup[] {
+	// read once per walk: every intermediate's literal child asks again (RCY-052)
+	const key = `groups\u0000${subject}\u0000${iri}\u0000${translatable}`;
+	return memoRead(walk, key, () => computedLangGroups(walk, subject, iri, translatable));
+}
+
+function computedLangGroups(
+	walk: Walk,
+	subject: string,
+	iri: string,
+	translatable: boolean,
+): LangGroup[] {
 	if (!translatable) return nolanGroup(walk, subject, iri);
 	const groups = walk.langs.data
 		.map(({ code, alpha2 }) => ({ lang: code, literals: literalsIn(walk, subject, iri, alpha2) }))
@@ -906,7 +1067,12 @@ function langGroups(walk: Walk, subject: string, iri: string, translatable: bool
  * `language_not_installed`: a mapped predicate that is present is never dropped
  * silently. (Some installed among them: only those are written, no skip.)
  */
-function installedGroups(walk: Walk, leaf: Leaf, iri: string, translatable: boolean): LangGroup[] {
+function installedGroups(
+	walk: Walk,
+	leaf: Leaf,
+	iri: string,
+	translatable: boolean,
+): readonly LangGroup[] {
 	const groups = langGroups(walk, leaf.frame.subject, iri, translatable);
 	if (groups.length === 0 && literalsIn(walk, leaf.frame.subject, iri).length > 0) {
 		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'language_not_installed');
@@ -1224,10 +1390,15 @@ function formatOf(
 	return asString(entry?.[1]);
 }
 
-/** The first literal of the predicate `name` on `subject`, or null. */
+/** The first literal of the predicate `name` on `subject`, or null (read once per walk). */
 function literalAt(walk: Walk, subject: string, name: string | null): RdfLiteral | null {
 	if (name === null) return null;
-	return walk.graph.literal(subject, predicateIri(walk, subject, name)) ?? null;
+	const iri = predicateIri(walk, subject, name);
+	return memoRead(
+		walk,
+		`literal\u0000${subject}\u0000${iri}`,
+		() => walk.graph.literal(subject, iri) ?? null,
+	);
 }
 
 function dateItem(start: DdDate | null, end: DdDate | null): RdfPlanItem {

@@ -48,13 +48,28 @@ function writtenPair(
 	return { section: hostSection(op.target, op, callerSection), tipo: op.component_tipo };
 }
 
-/** section → the tipos the plan writes there. */
-function pairsBySection(ops: readonly RdfImportOp[], callerSection: string): Map<string, string[]> {
-	const bySection = new Map<string, string[]>();
+/**
+ * section → the DISTINCT tipos the plan writes there. RCY-054 (delta re-audit
+ * 2026-12): the list was rebuilt by spread for every op (`[...list, tipo]`) —
+ * the whole array copied per op, Θ(n²) in the op count, twice per IRI before
+ * any op bound — a 50k-link document held the event loop ~4.5 s per prune.
+ * Each section's tipos now go into ONE Set (the membership check dedups them
+ * anyway): O(1) per op.
+ */
+function pairsBySection(
+	ops: readonly RdfImportOp[],
+	callerSection: string,
+): Map<string, Set<string>> {
+	const bySection = new Map<string, Set<string>>();
 	for (const op of ops) {
 		const pair = writtenPair(op, callerSection);
 		if (pair === null) continue;
-		bySection.set(pair.section, [...(bySection.get(pair.section) ?? []), pair.tipo]);
+		let tipos = bySection.get(pair.section);
+		if (tipos === undefined) {
+			tipos = new Set();
+			bySection.set(pair.section, tipos);
+		}
+		tipos.add(pair.tipo);
 	}
 	return bySection;
 }

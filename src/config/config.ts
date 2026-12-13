@@ -750,6 +750,18 @@ export interface OpsConfig {
 	readonly importMaxRecords: number;
 	/** Most values (cells, fields, subfields) one import may hold, >= 10 000 (DEDALO_IMPORT_MAX_UNITS). */
 	readonly importMaxUnits: number;
+	/** Most distinct namespace prefixes one RDF/XML document may declare, >= 1 (DEDALO_RDF_GRAPH_MAX_NAMESPACES). */
+	readonly rdfGraphMaxNamespaces: number;
+	/** Weight bound of one IRI's RDF import plan, >= 1 (DEDALO_RDF_PLAN_MAX_WEIGHT). */
+	readonly rdfPlanMaxWeight: number;
+	/** Most intermediate records one IRI's RDF import plan may find or create, >= 1 (DEDALO_RDF_PLAN_MAX_INTERMEDIATES). */
+	readonly rdfPlanMaxIntermediates: number;
+	/** Most nodes one harvested/pasted acquisition page may hold, >= 1 000 (DEDALO_HARVEST_HTML_MAX_NODES). */
+	readonly harvestHtmlMaxNodes: number;
+	/** Deepest element nesting of such a page, >= 32 (DEDALO_HARVEST_HTML_MAX_DEPTH). */
+	readonly harvestHtmlMaxDepth: number;
+	/** Work budget of one such page, as a multiple of its size, >= 8 (DEDALO_HARVEST_HTML_WORK_FACTOR). */
+	readonly harvestHtmlWorkFactor: number;
 	/** Most entries a copy-mode publication host's media manifest may hold, >= 10 000 (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES). */
 	readonly mediaManifestMaxEntries: number;
 	/** Most path + checksum chars that manifest may hold in all, >= 16 Mi (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS). */
@@ -1446,6 +1458,12 @@ export const config: DedaloConfig = Object.freeze({
 		tableMaxColumns: readNumber('DEDALO_TABLE_MAX_COLUMNS'),
 		importMaxRecords: readNumber('DEDALO_IMPORT_MAX_RECORDS'),
 		importMaxUnits: readNumber('DEDALO_IMPORT_MAX_UNITS'),
+		rdfGraphMaxNamespaces: readNumber('DEDALO_RDF_GRAPH_MAX_NAMESPACES'),
+		rdfPlanMaxWeight: readNumber('DEDALO_RDF_PLAN_MAX_WEIGHT'),
+		rdfPlanMaxIntermediates: readNumber('DEDALO_RDF_PLAN_MAX_INTERMEDIATES'),
+		harvestHtmlMaxNodes: readNumber('DEDALO_HARVEST_HTML_MAX_NODES'),
+		harvestHtmlMaxDepth: readNumber('DEDALO_HARVEST_HTML_MAX_DEPTH'),
+		harvestHtmlWorkFactor: readNumber('DEDALO_HARVEST_HTML_WORK_FACTOR'),
 		mediaManifestMaxEntries: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES'),
 		mediaManifestMaxChars: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS'),
 	}),

@@ -155,7 +155,7 @@ export interface GatedToolActionSpec {
 	 * inside the handler — so the gate still runs BEFORE the background fork,
 	 * where a denial is still observable to the caller.
 	 */
-	sectionTipos?: (options: Record<string, unknown>) => unknown[];
+	sectionTipos?: (options: Record<string, unknown>) => Iterable<unknown>;
 	/**
 	 * REQUIRED for 'targets': derive the action's WRITE TARGETS from the request
 	 * options — the very (section, component, record) triples the handler will
@@ -168,8 +168,13 @@ export interface GatedToolActionSpec {
 	 * handler and named in the action_scope_binding gate's exemption prose.
 	 * Gate: test/unit/action_scope_binding_tripwire.test.ts binds every handler
 	 * that reads a scope off a nested key to this extractor.
+	 *
+	 * The result is CONSUMED by the door, bounded (security.ts extractorTargets:
+	 * every pulled entry charged to the request budget, deduped, at most
+	 * SERVER_REQUEST_MAX_ARRAY distinct): an extractor that multiplies client
+	 * arrays (a product) is a GENERATOR, so the product is never built whole.
 	 */
-	targets?: (options: Record<string, unknown>) => WriteTarget[];
+	targets?: (options: Record<string, unknown>) => Iterable<WriteTarget>;
 	/**
 	 * OPTIONAL ADMISSION: the tool's own policy on whether this request may run
 	 * NOW (a per-user cap on queued background jobs, say). Called AFTER the

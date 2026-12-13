@@ -23,6 +23,8 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { cropCoinPair } from '../../src/core/media/tools/crop_coin_pair.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -355,8 +357,61 @@ describe('tool_import_files module', () => {
 				options: { file_processor: 'crop_50' },
 			}),
 		);
-		expect(refusal.code).toBe('tool.action_failed');
-		expect(refusal.message).toContain('missing file_path/file_name/user_id/key_dir');
+		// RCY-175: the action builds the input from the staged upload's own
+		// key_dir + tmp_name, so a request without them is refused before the
+		// processor runs.
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(refusal.publicMessage).toContain('key_dir and tmp_name');
+	});
+
+	test('RCY-175: the processor input is built server-side — a client file_path / user_id never reaches it', async () => {
+		const captured: Record<string, unknown>[] = [];
+		registerFileProcessor('test_capture', async (input) => {
+			captured.push(input);
+			return { ok: true, message: 'captured' };
+		});
+		const loaded = await getLoadedTool('tool_import_files');
+		const principal = await resolvePrincipal(-1);
+		await mustGet(loaded!.module.apiActions.file_processor, 'file_processor').handler({
+			principal,
+			userId: -1,
+			background: false,
+			options: {
+				file_processor: 'test_capture',
+				file_path: '/etc/passwd',
+				user_id: 1,
+				key_dir: 'kd_rcy175',
+				tmp_name: 'staged.jpg',
+			},
+		});
+		expect(captured).toHaveLength(1);
+		expect(captured[0]?.file_path).toBe(join(stagingDir(-1, 'kd_rcy175'), 'staged.jpg'));
+		expect(captured[0]?.user_id).toBe(-1);
+		// A traversal segment is refused by the sanitizer, never joined.
+		const traversal = await refusalOf(
+			mustGet(loaded!.module.apiActions.file_processor, 'file_processor').handler({
+				principal,
+				userId: -1,
+				background: false,
+				options: { file_processor: 'test_capture', key_dir: 'kd', tmp_name: '../x.jpg' },
+			}),
+		);
+		expect(traversal.code).toBe('media.invalid_path');
+		expect(captured).toHaveLength(1);
+	});
+
+	test('RCY-175: crop_50 itself refuses a source outside the caller staging dir', async () => {
+		const outcome = await cropCoinPair({
+			file_path: '/etc/passwd',
+			file_name: 'coin.jpg',
+			user_id: -1,
+			key_dir: 'kd_rcy175',
+			file_processor_properties: [
+				{ function_name: 'crop_50', custom_arguments: { a: 'test1', b: 'test2' } },
+			],
+		});
+		expect(outcome.ok).toBe(false);
+		expect(outcome.message).toContain("not in the caller's staging dir");
 	});
 
 	test('file_processor action refuses a processor that REPORTS outputs (import_files only)', async () => {
@@ -378,8 +433,8 @@ describe('tool_import_files module', () => {
 				background: false,
 				options: {
 					file_processor: 'test_splitter',
-					user_id: -1,
 					key_dir: 'kd_splitter_refusal',
+					tmp_name: 'x.jpg',
 				},
 			}),
 		);

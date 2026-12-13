@@ -20,8 +20,9 @@
  * when it does not (`#` cannot occur in an NCName, so the two never collide).
  *
  * The answer is untrusted input: element nesting is bounded by `maxDepth` (the
- * reader recurses) and the statement count by `maxTriples`; past either it
- * throws `tool.rdf_graph_too_large`. Prefixed names in queries are expanded
+ * reader recurses), the statement count by `maxTriples` and the document's
+ * distinct prefixes by `maxNamespaces`; past any it throws
+ * `tool.rdf_graph_too_large`. Prefixed names in queries are expanded
  * through the CALLER's xmlns map first (the import ontology's own prefixes), then
  * the document's, then the rdf/rdfs/xsd/owl defaults — so a document that binds
  * `nm:` and an ontology that says `nmo:` for the same namespace still meet.
@@ -30,8 +31,15 @@
  * graph object `parseRdfGraph` returns.
  */
 
+import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
-import { parseXml, XML_MAX_DEPTH, XML_MAX_NODES, type XmlNode } from './rdf_xml.ts';
+import {
+	parseXml,
+	XML_MAX_ATTRIBUTES,
+	XML_MAX_DEPTH,
+	XML_MAX_NODES,
+	type XmlNode,
+} from './rdf_xml.ts';
 
 /** A prefix → namespace map (`{ nmo: 'http://nomisma.org/ontology#' }`). */
 export type XmlnsMap = Readonly<Record<string, string>>;
@@ -68,6 +76,8 @@ export interface RdfGraphOptions {
 	maxDepth?: number;
 	/** Most statements read (default RDF_GRAPH_MAX_TRIPLES). */
 	maxTriples?: number;
+	/** Most distinct prefixes the document may declare (default `rdfGraphMaxNamespaces()`). */
+	maxNamespaces?: number;
 }
 
 export interface RdfLiteralQuery {
@@ -123,6 +133,23 @@ export const RDF_DEFAULT_XMLNS: XmlnsMap = Object.freeze({
 export const RDF_GRAPH_MAX_DEPTH = 64;
 /** Default statement bound — one IRI's description is tens to hundreds. */
 export const RDF_GRAPH_MAX_TRIPLES = 50_000;
+/**
+ * Default bound on the DOCUMENT's distinct prefixes (RCY-050 / RCX-083, delta
+ * re-audit 2026-12) — config key `DEDALO_RDF_GRAPH_MAX_NAMESPACES` (16 384).
+ * A linked-data answer declares tens; every term a query shortens used to scan
+ * all of them, so ~1M `xmlns:aN` declarations in one 20 MiB document held the
+ * event loop for minutes. Shortening is now an indexed lookup (see
+ * {@link NamespaceIndex}), so this bound is WEIGHT, not the only defence: the
+ * index is built once per graph, O(K log K). Past it the document is refused,
+ * `tool.rdf_graph_too_large` bound `namespaces`, before any query runs.
+ */
+export function rdfGraphMaxNamespaces(): number {
+	return config.ops.rdfGraphMaxNamespaces;
+}
+/** Reader nodes allowed per statement when a raised `maxTriples` scales the reader's bound. */
+const XML_NODES_PER_TRIPLE = 4;
+/** Reader attributes allowed per statement, scaled the same way (RCY-050: their own budget). */
+const XML_ATTRIBUTES_PER_TRIPLE = 4;
 
 /** rdf: attribute names that are syntax, not property attributes. */
 const SYNTAX_NAMES = [
@@ -183,12 +210,15 @@ interface ParseState {
 	readonly namespaces: Record<string, string>;
 	readonly maxDepth: number;
 	readonly maxTriples: number;
+	readonly maxNamespaces: number;
+	/** How many distinct prefixes `namespaces` holds (counted, never re-measured). */
+	namespaceCount: number;
 	bnodes: number;
 }
 
 // --- bounds -----------------------------------------------------------------
 
-function tooLarge(bound: 'depth' | 'triples', limit: number): DedaloError {
+function tooLarge(bound: 'depth' | 'triples' | 'namespaces', limit: number): DedaloError {
 	return new DedaloError('tool.rdf_graph_too_large', {
 		details: { limit },
 		coordinates: { bound },
@@ -287,10 +317,20 @@ function namespaceDeclarations(attrs: Record<string, string>): Record<string, st
 	return decls;
 }
 
+/**
+ * Copy the element's declarations into the document map (the first declaration
+ * of a prefix wins). A NEW prefix past `maxNamespaces` refuses the document
+ * BEFORE it is stored — a re-declared prefix costs nothing here.
+ */
 function recordNamespaces(state: ParseState, decls: Record<string, string> | null): void {
 	if (decls === null) return;
 	for (const [prefix, ns] of Object.entries(decls)) {
-		if (prefix !== '' && !hasOwn(state.namespaces, prefix)) state.namespaces[prefix] = ns;
+		if (prefix === '' || hasOwn(state.namespaces, prefix)) continue;
+		if (state.namespaceCount >= state.maxNamespaces) {
+			throw tooLarge('namespaces', state.maxNamespaces);
+		}
+		state.namespaceCount += 1;
+		state.namespaces[prefix] = ns;
 	}
 }
 
@@ -503,23 +543,137 @@ function expandName(name: string, maps: readonly XmlnsMap[]): string {
 	return ns === undefined ? name : ns + name.slice(idx + 1);
 }
 
-function covers(iri: string, prefix: string, ns: string): boolean {
-	return prefix !== '' && ns !== '' && iri.startsWith(ns);
+// --- shortening: an INDEXED longest-namespace lookup (RCY-050) ----------------
+//
+// `shorten` answers the LONGEST namespace of a map that is a prefix of the IRI
+// (its first prefix in the map's entry order when several prefixes name that
+// namespace), as `prefix:local`. It used to scan every entry of the map per
+// call: O(K) per term, K the document's prefix count — chosen by the remote
+// document. The index below answers the same in O(log K):
+//
+//   - the distinct namespaces, SORTED by UTF-16 code units (the order
+//     `startsWith` and `<` agree on);
+//   - for each, its PARENT: the longest OTHER namespace that is a proper
+//     prefix of it (a stack walk over the sorted list, built once);
+//   - binary-lifting jumps over the parent chain (log K levels).
+//
+// The lookup: p = the greatest namespace <= the IRI. Every namespace that is
+// a prefix of the IRI sorts at or before the IRI, and the longest of them,
+// s, is also a prefix of p (anything between s and the IRI in that order
+// starts with s). So s is on p's parent chain — the first namespace on it no
+// longer than lcp(p, IRI) — found by the jumps without walking the chain.
+
+/** One map's namespaces, indexed for the longest-prefix lookup. */
+interface NamespaceIndex {
+	/** Distinct non-empty namespaces, sorted by code units. */
+	readonly sorted: readonly string[];
+	/** namespace → its first prefix in the map's entry order. */
+	readonly prefixOf: ReadonlyMap<string, string>;
+	/** jumps[k][i]: the 2^k-th ancestor of sorted[i] on the parent chain, -1 past the root. */
+	readonly jumps: readonly (readonly number[])[];
 }
 
-/** The longest namespace of `map` covering `iri`, as `prefix:local`; null when none does. */
-function shortenWith(iri: string, map: XmlnsMap): string | null {
-	let best: [string, string] | null = null;
+function byCodeUnits(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** namespace → first prefix (entry order); an empty prefix or namespace never shortens. */
+function firstPrefixes(map: XmlnsMap): Map<string, string> {
+	const prefixOf = new Map<string, string>();
 	for (const [prefix, ns] of Object.entries(map)) {
-		if (covers(iri, prefix, ns) && (best === null || ns.length > best[1].length))
-			best = [prefix, ns];
+		if (prefix !== '' && ns !== '' && !prefixOf.has(ns)) prefixOf.set(ns, prefix);
 	}
-	return best === null ? null : `${best[0]}:${iri.slice(best[1].length)}`;
+	return prefixOf;
 }
 
-function shortenName(iri: string, maps: readonly XmlnsMap[]): string {
-	for (const map of maps) {
-		const short = shortenWith(iri, map);
+/** Each sorted namespace's longest proper-prefix namespace (-1: none) — one stack walk. */
+function prefixParents(sorted: readonly string[]): number[] {
+	const parents: number[] = [];
+	const chain: number[] = [];
+	for (const [index, ns] of sorted.entries()) {
+		while (chain.length > 0 && !ns.startsWith(sorted[chain.at(-1) as number] as string))
+			chain.pop();
+		parents.push(chain.at(-1) ?? -1);
+		chain.push(index);
+	}
+	return parents;
+}
+
+/** The binary-lifting table over `parents`: level k jumps 2^k ancestors. */
+function liftingJumps(parents: readonly number[]): number[][] {
+	const jumps: number[][] = [[...parents]];
+	for (let span = 2; span <= parents.length; span *= 2) {
+		const below = jumps.at(-1) as number[];
+		jumps.push(below.map((ancestor) => (ancestor < 0 ? -1 : (below[ancestor] as number))));
+	}
+	return jumps;
+}
+
+function namespaceIndex(map: XmlnsMap): NamespaceIndex {
+	const prefixOf = firstPrefixes(map);
+	const sorted = [...prefixOf.keys()].sort(byCodeUnits);
+	return { sorted, prefixOf, jumps: liftingJumps(prefixParents(sorted)) };
+}
+
+/** Index of the greatest namespace <= `iri`, -1 when every namespace sorts after it. */
+function predecessorOf(sorted: readonly string[], iri: string): number {
+	let low = 0;
+	let high = sorted.length - 1;
+	let found = -1;
+	while (low <= high) {
+		const middle = (low + high) >> 1;
+		if ((sorted[middle] as string) <= iri) {
+			found = middle;
+			low = middle + 1;
+		} else {
+			high = middle - 1;
+		}
+	}
+	return found;
+}
+
+function commonPrefixLength(a: string, b: string): number {
+	const limit = Math.min(a.length, b.length);
+	let index = 0;
+	while (index < limit && a.charCodeAt(index) === b.charCodeAt(index)) index += 1;
+	return index;
+}
+
+/** Is the namespace at `at` longer than `limit` (so it cannot be a prefix of the IRI)? */
+function longerThan(index: NamespaceIndex, at: number, limit: number): boolean {
+	return (index.sorted[at] as string).length > limit;
+}
+
+/** Where `at` jumps at `level` when the target is still too long; `at` itself otherwise. */
+function liftWhileTooLong(index: NamespaceIndex, at: number, level: number, limit: number): number {
+	const jump = index.jumps[level]?.[at] ?? -1;
+	return jump >= 0 && longerThan(index, jump, limit) ? jump : at;
+}
+
+/** The first namespace on `start`'s chain (itself included) no longer than `limit`; -1 when none. */
+function ancestorWithin(index: NamespaceIndex, start: number, limit: number): number {
+	if (!longerThan(index, start, limit)) return start;
+	let at = start;
+	for (let level = index.jumps.length - 1; level >= 0; level -= 1) {
+		at = liftWhileTooLong(index, at, level, limit);
+	}
+	return index.jumps[0]?.[at] ?? -1;
+}
+
+/** The longest namespace of the index covering `iri`, as `prefix:local`; null when none does. */
+function shortenWith(iri: string, index: NamespaceIndex): string | null {
+	const nearest = predecessorOf(index.sorted, iri);
+	if (nearest < 0) return null;
+	const limit = commonPrefixLength(index.sorted[nearest] as string, iri);
+	const hit = ancestorWithin(index, nearest, limit);
+	if (hit < 0) return null;
+	const ns = index.sorted[hit] as string;
+	return `${index.prefixOf.get(ns) as string}:${iri.slice(ns.length)}`;
+}
+
+function shortenName(iri: string, indexes: readonly NamespaceIndex[]): string {
+	for (const index of indexes) {
+		const short = shortenWith(iri, index);
 		if (short !== null) return short;
 	}
 	return iri;
@@ -572,12 +726,32 @@ function indexTriples(triples: readonly RdfTriple[]): Map<string, Map<string, Rd
 	return index;
 }
 
+/**
+ * The shortening indexes of a graph: the document's and the defaults', built
+ * once; a CALLER map's, built on first use and kept for the graph's life
+ * (keyed by the map object — the import ontology passes one frozen map).
+ */
+function shortenIndexes(namespaces: XmlnsMap): (xmlns?: XmlnsMap) => NamespaceIndex[] {
+	const fixed = [namespaceIndex(namespaces), namespaceIndex(RDF_DEFAULT_XMLNS)];
+	const callers = new WeakMap<XmlnsMap, NamespaceIndex>();
+	return (xmlns) => {
+		if (xmlns === undefined) return fixed;
+		let caller = callers.get(xmlns);
+		if (caller === undefined) {
+			caller = namespaceIndex(xmlns);
+			callers.set(xmlns, caller);
+		}
+		return [caller, ...fixed];
+	};
+}
+
 function buildGraph(state: ParseState): RdfGraph {
 	const index = indexTriples(state.triples);
 	const namespaces: XmlnsMap = Object.freeze({ ...state.namespaces });
 	const maps = (xmlns?: XmlnsMap): XmlnsMap[] => [xmlns ?? {}, namespaces, RDF_DEFAULT_XMLNS];
+	const indexesFor = shortenIndexes(namespaces);
 	const expand = (name: string, xmlns?: XmlnsMap): string => expandName(name, maps(xmlns));
-	const shorten = (iri: string, xmlns?: XmlnsMap): string => shortenName(iri, maps(xmlns));
+	const shorten = (iri: string, xmlns?: XmlnsMap): string => shortenName(iri, indexesFor(xmlns));
 	const subjectKey = (s: string, xmlns?: XmlnsMap): string => (index.has(s) ? s : expand(s, xmlns));
 	const objects = (s: string, p: string, xmlns?: XmlnsMap): RdfTerm[] => [
 		...(index.get(subjectKey(s, xmlns))?.get(expand(p, xmlns)) ?? []),
@@ -627,12 +801,16 @@ export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfG
 		namespaces: {},
 		maxDepth: options.maxDepth ?? RDF_GRAPH_MAX_DEPTH,
 		maxTriples: options.maxTriples ?? RDF_GRAPH_MAX_TRIPLES,
+		maxNamespaces: options.maxNamespaces ?? rdfGraphMaxNamespaces(),
+		namespaceCount: 0,
 		bnodes: 0,
 	};
 	// the reader's own bounds (RCX-081) stay above this graph's, scaled with them
+	// (attributes on their own budget, scaled the same way — RCY-050)
 	const xml = parseXml(text, {
 		maxDepth: Math.max(XML_MAX_DEPTH, state.maxDepth + 2),
-		maxNodes: Math.max(XML_MAX_NODES, 4 * state.maxTriples),
+		maxNodes: Math.max(XML_MAX_NODES, XML_NODES_PER_TRIPLE * state.maxTriples),
+		maxAttributes: Math.max(XML_MAX_ATTRIBUTES, XML_ATTRIBUTES_PER_TRIPLE * state.maxTriples),
 	});
 	const top = elementChildren(xml)[0];
 	const scope: Scope = {

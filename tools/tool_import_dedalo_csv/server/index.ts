@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:f
 import { resolve, sep } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import { envSnapshot } from '../../../src/config/env.ts';
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { getImportAppendPolicy, isDerivedModel } from '../../../src/core/components/registry.ts';
 import type { ImportAppendPolicy } from '../../../src/core/components/types.ts';
 import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/section.ts';
@@ -37,16 +38,23 @@ import { createSectionRecord } from '../../../src/core/section/record/create_rec
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { withLiveBulkRun } from '../../../src/core/tools/bulk_run_registry.ts';
+import { importCeilingLimits } from '../../../src/core/tools/import_ceiling.ts';
 import {
+	assertCsvHeaderWidth,
 	assertCsvStructure,
 	CSV_INGEST_MAX_BYTES,
 	type CsvAnalysis,
 	type CsvColumn,
 	type CsvParseResult,
+	csvPlanSource,
 	type ImportMode,
 	planCsvImport,
 } from '../../../src/core/tools/import_csv.ts';
-import { executeCsvImport, frameNamedTipos } from '../../../src/core/tools/import_csv_execute.ts';
+import {
+	csvPlanFrameTipos,
+	executeCsvImport,
+	frameNamedTipos,
+} from '../../../src/core/tools/import_csv_execute.ts';
 import {
 	foreignComponentTipos,
 	importSectionComponents,
@@ -110,24 +118,60 @@ function newCsvWorker(): Worker {
 	return new Worker(new URL('./csv_worker.ts', import.meta.url).href, { env } as WorkerOptions);
 }
 
+/** What a CSV worker answers: one of a result, an operator refusal, or an engine fault. */
+interface CsvWorkerReply<T> {
+	result?: T;
+	analysis?: T;
+	refusal?: string;
+	error?: string;
+}
+
 /**
- * Parse CSV text OFF the serving event loop (audit S3-42): a fresh worker per
- * call (startup is milliseconds against multi-second parses; no idle thread
- * lingers) running the identical pure parser — see csv_worker.ts.
+ * Run ONE CSV parse in a fresh worker (audit S3-42): startup is milliseconds
+ * against multi-second parses, and no idle thread lingers. The parse charges
+ * THE IMPORT CEILING (import_ceiling.ts) with this process's configured bounds;
+ * a refusal comes back typed (request.invalid_data, the operator's sentence).
  */
-function parseCsvOffLoop(text: string, delimiter?: string): Promise<CsvParseResult> {
+function runCsvWorker<T>(
+	message: {
+		text: string;
+		delimiter?: string;
+		analyze?: boolean;
+		label: string;
+		keepRows?: number;
+	},
+	pick: (reply: CsvWorkerReply<T>) => T,
+): Promise<T> {
 	const worker = newCsvWorker();
-	return new Promise<CsvParseResult>((resolvePromise, rejectPromise) => {
+	return new Promise<T>((resolvePromise, rejectPromise) => {
 		worker.onmessage = (event: MessageEvent) => {
-			const data = event.data as { result?: CsvParseResult; error?: string };
-			if (data.error !== undefined) rejectPromise(new Error(data.error));
-			else resolvePromise(data.result ?? { rows: [], unterminatedEnclosureRow: null });
+			const reply = event.data as CsvWorkerReply<T>;
+			if (reply.refusal !== undefined) rejectPromise(csvRefusal(reply.refusal));
+			else if (reply.error !== undefined) rejectPromise(new Error(reply.error));
+			else resolvePromise(pick(reply));
 		};
 		worker.onerror = (event: ErrorEvent) => {
 			rejectPromise(new Error(String(event.message ?? 'csv worker failed')));
 		};
-		worker.postMessage({ text, delimiter });
+		worker.postMessage({ ...message, limits: importCeilingLimits() });
 	}).finally(() => worker.terminate());
+}
+
+/** The worker's operator refusal, re-raised typed on this thread. */
+function csvRefusal(sentence: string): DedaloError {
+	return new DedaloError('request.invalid_data', { message: sentence, publicMessage: sentence });
+}
+
+/**
+ * Parse CSV text OFF the serving event loop — the full result (import_files needs
+ * the rows), or only the first `keepRows` of them (validate_import's sample: the
+ * whole file is still read and judged in the worker, only the prefix crosses).
+ */
+function parseCsvOffLoop(text: string, label: string, keepRows?: number): Promise<CsvParseResult> {
+	return runCsvWorker<CsvParseResult>(
+		{ text, label, keepRows },
+		(reply) => reply.result ?? { rows: [], unterminatedEnclosureRow: null },
+	);
 }
 
 /**
@@ -135,19 +179,15 @@ function parseCsvOffLoop(text: string, delimiter?: string): Promise<CsvParseResu
  * worker does the full parse AND the per-row malformed-JSON scan and returns only
  * the bounded summary — the full row set never crosses the thread boundary.
  */
-function analyzeCsvOffLoop(text: string, delimiter?: string): Promise<CsvAnalysis | null> {
-	const worker = newCsvWorker();
-	return new Promise<CsvAnalysis | null>((resolvePromise, rejectPromise) => {
-		worker.onmessage = (event: MessageEvent) => {
-			const data = event.data as { analysis?: CsvAnalysis | null; error?: string };
-			if (data.error !== undefined) rejectPromise(new Error(data.error));
-			else resolvePromise(data.analysis ?? null);
-		};
-		worker.onerror = (event: ErrorEvent) => {
-			rejectPromise(new Error(String(event.message ?? 'csv worker failed')));
-		};
-		worker.postMessage({ text, delimiter, analyze: true });
-	}).finally(() => worker.terminate());
+function analyzeCsvOffLoop(
+	text: string,
+	label: string,
+	delimiter?: string,
+): Promise<CsvAnalysis | null> {
+	return runCsvWorker<CsvAnalysis | null>(
+		{ text, delimiter, analyze: true, label },
+		(reply) => reply.analysis ?? null,
+	);
 }
 
 /** The per-user CSV import dir (PHP DEDALO_TOOL_IMPORT_DEDALO_CSV_FOLDER_PATH/<user>). */
@@ -225,18 +265,19 @@ async function assertImportableColumns(
 }
 
 /**
- * Every slot / main a plan's FRAMES name must be a component of `sectionTipo`
+ * Every slot / main a file's FRAMES name must be a component of `sectionTipo`
  * (RCX-235 — RCD-50's membership law, past the column tipo): a legacy envelope
  * or a slot column carried over from another section's export would otherwise
  * store frames under a foreign slot key, paired to a main this section does not
  * have. Refused whole, before the dd800 mint (a refusal leaves no trace).
+ * `frameTipos` is the WHOLE file's set (csvPlanFrameTipos, the validation pass).
  */
 async function assertFrameMembers(
-	plan: Parameters<typeof frameNamedTipos>[0],
+	frameTipos: ReadonlySet<string>,
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<void> {
-	const sentences = await foreignFrameErrors(plan, sectionTipo, principal);
+	const sentences = await foreignFrameErrors(frameTipos, sectionTipo, principal);
 	if (sentences.length === 0) return;
 	throw invalidRequest(`${sentences.join('; ')} — nothing was written`);
 }
@@ -247,11 +288,11 @@ async function assertFrameMembers(
  * file the import then refused).
  */
 async function foreignFrameErrors(
-	plan: Parameters<typeof frameNamedTipos>[0],
+	frameTipos: ReadonlySet<string>,
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<string[]> {
-	const foreign = await foreignComponentTipos(frameNamedTipos(plan), sectionTipo, principal);
+	const foreign = await foreignComponentTipos(frameTipos, sectionTipo, principal);
 	return foreign.map(
 		(tipo) =>
 			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,
@@ -368,13 +409,35 @@ async function getSectionComponentsList(ctx: ToolActionContext): Promise<ToolRes
 	return ok({ components, label }, { requestId: toolRequestId(ctx) });
 }
 
+/** The longest header cell the column mapper looks up (a tipo plus its suffix is a few dozen characters). */
+const HEADER_CELL_MAX_CHARS = 64;
+
+/**
+ * The SHAPE of a mappable header cell: a tipo (PHP safe_tipo, `[a-z]+[0-9]+`),
+ * optionally followed by the documented `_<suffix>` parts — the date order
+ * (`test145_dmy`) or the relation target (`test80_test3`).
+ */
+const MAPPABLE_HEADER = /^[a-z]+[0-9]+(?:_[A-Za-z0-9]+)*$/;
+
+/**
+ * May this header cell be LOOKED UP in the ontology (RCY-018 follow-up)? Every
+ * lookup of an unknown tipo is a cached miss in the resolver's node cache
+ * (10 000 entries): a header of thousands of distinct made-up cells flushed it
+ * and pinned their keys. A cell that is not tipo-shaped, or longer than any tipo
+ * plus suffix, names no component — it is unmapped without a lookup (also when
+ * its text before the first `_` is a tipo: `test52_my notes` names no column).
+ */
+export function isMappableHeaderCell(header: string): boolean {
+	return header.length <= HEADER_CELL_MAX_CHARS && MAPPABLE_HEADER.test(header);
+}
+
 /** One column of the CSV header → its component map ({tipo,label,model}) or null. */
 async function resolveColumnMap(
 	header: string,
 ): Promise<{ tipo: string; label: string; model: string } | null> {
-	if (header === '') return null;
 	if (header === 'section_id')
 		return { tipo: 'section_id', label: 'Section ID', model: 'section_id' };
+	if (!isMappableHeaderCell(header)) return null;
 	// The lookup uses the BASE tipo (strip a date/relation suffix), but the returned
 	// `tipo` keeps the full header so import matches the CSV column exactly (PHP parity).
 	const base = header.includes('_') ? header.slice(0, header.indexOf('_')) : header;
@@ -382,6 +445,32 @@ async function resolveColumnMap(
 	if (model === null) return null;
 	const label = await termByTipo(base, currentApplicationLang());
 	return { tipo: header, label, model };
+}
+
+/** How many header lookups run at once (each is an ontology read; the pool is shared). */
+const COLUMN_MAP_CONCURRENCY = 8;
+
+/**
+ * The column map of a header (RCY-053): the width law first (a header wider
+ * than DEDALO_TABLE_MAX_COLUMNS is refused before any lookup), the work charged
+ * to the request budget (one unit per DISTINCT cell — a repeated cell is looked
+ * up once), and the lookups run a few at a time, never one promise per cell at
+ * once on the shared pool.
+ */
+async function resolveHeaderColumnMaps(
+	header: readonly string[],
+	fileName: string,
+): Promise<({ tipo: string; label: string; model: string } | null)[]> {
+	assertCsvHeaderWidth(header, fileName);
+	const distinct = [...new Set(header)];
+	chargeRequestBudget(distinct.length, 'tool_import_dedalo_csv.column_map');
+	const resolved = new Map<string, { tipo: string; label: string; model: string } | null>();
+	for (let from = 0; from < distinct.length; from += COLUMN_MAP_CONCURRENCY) {
+		const slice = distinct.slice(from, from + COLUMN_MAP_CONCURRENCY);
+		const maps = await Promise.all(slice.map((cell) => resolveColumnMap(cell)));
+		for (const [index, cell] of slice.entries()) resolved.set(cell, maps[index] ?? null);
+	}
+	return header.map((cell) => resolved.get(cell) ?? null);
 }
 
 /**
@@ -408,13 +497,13 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// validate_import / import_files, so what previews here will import.
 			const decoded = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
 			if (decoded.notice !== null) notices.push(decoded.notice);
-			const analysis = await analyzeCsvOffLoop(decoded.text);
+			const analysis = await analyzeCsvOffLoop(decoded.text, name);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
 				filesInfo.push({ dir, name, read_error: `error reading file: ${name}` });
 				continue;
 			}
-			const arColumnsMap = await Promise.all(analysis.header.map((cell) => resolveColumnMap(cell)));
+			const arColumnsMap = await resolveHeaderColumnMaps(analysis.header, name);
 			filesInfo.push({
 				dir,
 				name,
@@ -588,6 +677,38 @@ interface CsvImportFile {
 	section_tipo?: unknown;
 	ar_columns_map?: unknown;
 	bulk_process_label?: unknown;
+}
+
+/** One file of a batch, and how many times the request listed it. */
+interface DistinctImportFile {
+	entry: CsvImportFile;
+	listed: number;
+}
+
+/**
+ * The batch, ONE ENTRY PER FILE NAME, in first-seen order (RCY-018 follow-up).
+ * N copies of one {file, section_tipo} are ONE distinct target to the
+ * 'section_list' gate, so they used to cost N full reads and parses — or N
+ * imports of the same rows. A repeated file is read once, with its FIRST entry
+ * (section, column map); the report says so (repeatedFileNotice).
+ */
+function distinctImportFiles(files: readonly CsvImportFile[]): DistinctImportFile[] {
+	const byName = new Map<string, DistinctImportFile>();
+	for (const entry of files) {
+		const name = String(entry?.file ?? '');
+		const seen = byName.get(name);
+		if (seen === undefined) byName.set(name, { entry, listed: 1 });
+		else seen.listed += 1;
+	}
+	return [...byName.values()];
+}
+
+/** The report's notice for a file the request listed more than once (none for a single listing). */
+function repeatedFileNotice(file: DistinctImportFile, done: 'validated' | 'imported'): string[] {
+	if (file.listed < 2) return [];
+	return [
+		`${String(file.entry?.file ?? '')}: listed ${file.listed} times in this request — ${done} once, with its first entry's section and column map`,
+	];
 }
 
 /** The section targets of an import batch — the 'section_list' gate reads these. */
@@ -767,7 +888,9 @@ async function createBulkProcessRecord(
 async function readCsvRows(
 	userId: number,
 	fileName: string,
-): Promise<{ rows: string[][]; notices: string[] }> {
+	/** Keep only this many rows (the header included); absent = all. */
+	keepRows?: number,
+): Promise<{ rows: string[][]; notices: string[]; rowsTotal: number }> {
 	const target = safeImportFile(importDir(userId), fileName);
 	if (!existsSync(target)) {
 		throw new DedaloError('tool.target_not_found', {
@@ -776,13 +899,21 @@ async function readCsvRows(
 		});
 	}
 	// T1-S18: the ceiling holds HERE, before the read — this door parses the
-	// whole file and clones every row back to this thread.
+	// whole file and clones the rows it keeps back to this thread (all of them for
+	// import_files; validate_import keeps its sample — keepRows).
 	const decoded = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
-	const parsed = await parseCsvOffLoop(decoded.text);
+	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows);
+	assertCsvHeaderWidth(parsed.rows[0] ?? [], fileName);
 	assertCsvStructure(parsed, fileName);
 	const rows = parsed.rows;
-	if (rows[0] === undefined || rows.length < 2) throw invalidRequest('CSV has no data rows');
-	return { rows, notices: decoded.notice === null ? [] : [decoded.notice] };
+	const rowsTotal = dataRowsOf(parsed);
+	if (rows[0] === undefined || rowsTotal < 1) throw invalidRequest('CSV has no data rows');
+	return { rows, notices: decoded.notice === null ? [] : [decoded.notice], rowsTotal };
+}
+
+/** The file's DATA rows (the header excluded) — every row read, the kept prefix or not. */
+function dataRowsOf(parsed: CsvParseResult): number {
+	return (parsed.rowCount ?? parsed.rows.length) - 1;
 }
 
 /** The component labels a progress tick may need, resolved ONCE per file. */
@@ -825,13 +956,22 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	if (files.length === 0) throw invalidRequest('Missing files');
 
 	const result: Record<string, unknown>[] = [];
-	for (const current of files) {
+	for (const distinct of distinctImportFiles(files)) {
+		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
 		const sectionTipo = String(current.section_tipo ?? '');
 		try {
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
-			const { rows, notices } = await readCsvRows(ctx.userId, fileName);
+			// Only the rows the sample needs cross from the worker (RCY-018 follow-up):
+			// the worker still reads and judges the WHOLE file (structure, the import
+			// ceiling, the row count), so the preflight refuses what the import would.
+			const { rows, notices, rowsTotal } = await readCsvRows(
+				ctx.userId,
+				fileName,
+				1 + VALIDATE_SAMPLE_ROWS,
+			);
+			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
 
 			const errors: string[] = [];
@@ -858,7 +998,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			const sample = rows.slice(1, 1 + VALIDATE_SAMPLE_ROWS);
 			const plan = await planCsvImport(sample, columns, sectionTipo);
 			// Frame membership (RCX-235) over the sampled rows — what import_files refuses whole.
-			errors.push(...(await foreignFrameErrors(plan, sectionTipo, ctx.principal)));
+			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
 			const issues = plan.flatMap((record) =>
 				record.columns.flatMap((column) =>
 					column.conform.errors.map((error) => ({ ...error, row: record.row })),
@@ -892,7 +1032,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				ok: errors.length === 0 && failed.length === 0,
 				file: fileName,
 				section_tipo: sectionTipo,
-				rows_total: rows.length - 1,
+				rows_total: rowsTotal,
 				rows_sampled: sample.length,
 				errors,
 				notices,
@@ -910,7 +1050,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				file: fileName,
 				section_tipo: sectionTipo,
 				errors: [(error as Error).message],
-				notices: [],
+				notices: repeatedFileNotice(distinct, 'validated'),
 				failed: [],
 				warnings: [],
 				columns: [],
@@ -954,7 +1094,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const publish = ctx.publishProgress ?? ((): void => {});
 
 	const report: ImportFileReport[] = [];
-	for (const [index, current] of files.entries()) {
+	const batch = distinctImportFiles(files);
+	for (const [index, distinct] of batch.entries()) {
+		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
 		const sectionTipo = String(current.section_tipo ?? '');
 		// The run's dd800 id once minted. The catch reports IT, never a blanket
@@ -970,7 +1112,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				phase: 'reading',
 				file: fileName,
 				file_index: index + 1,
-				files_total: files.length,
+				files_total: batch.length,
 				row: 0,
 				rows_total: 0,
 				section_id: null,
@@ -982,6 +1124,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			} satisfies ImportProgressFrame);
 
 			const { rows, notices } = await readCsvRows(ctx.userId, fileName);
+			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 
 			// `errors` starts EMPTY: the read's notices ride the report's NOTICE
@@ -996,10 +1139,17 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			const { columns, refusals } = await resolveMappedColumns(header, columnsMap, errors);
 			// Refused HERE — before the dd800 record below exists.
 			await assertImportableColumns(columns, refusals, sectionTipo, ctx.principal);
-			const plan = await planCsvImport(rows.slice(1), columns, sectionTipo);
-			// RCX-235: the frames' slots and mains are members too — refused whole,
-			// still before the dd800 record exists.
-			await assertFrameMembers(plan, sectionTipo, ctx.principal);
+			// THE PLAN IS NEVER HELD WHOLE (RCY-018). The source plans the parsed
+			// rows one chunk at a time, on demand, yielding the event loop between
+			// chunks; it is walked TWICE:
+			//   1. the VALIDATION pass — the whole file, keeping only the frames'
+			//      tipo names: RCX-235 (the frames' slots and mains are members
+			//      too) refuses the file WHOLE, still before the dd800 record
+			//      exists, whichever row the foreign frame sits in;
+			//   2. the WRITE pass (executeCsvImport) — each chunk planned, written,
+			//      dropped. Rows commit one by one, as they always did.
+			const plan = csvPlanSource(rows, columns, sectionTipo);
+			await assertFrameMembers(await csvPlanFrameTipos(plan), sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(
 				fileName,
@@ -1025,7 +1175,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					progress: {
 						file: fileName,
 						fileIndex: index + 1,
-						filesTotal: files.length,
+						filesTotal: batch.length,
 						labels,
 						publish,
 					},
@@ -1044,8 +1194,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				warnings: [],
 				errors: [(error as Error).message],
 				// A file refused at the door (unreadable bytes, a shape we cannot map)
-				// never reached a read notice.
-				notices: [],
+				// never reached a read notice — only the batch's own (a repeated listing).
+				notices: repeatedFileNotice(distinct, 'imported'),
 				rows_total: 0,
 				ms: 0,
 			});

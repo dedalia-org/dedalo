@@ -12,6 +12,11 @@
 
 import { open, stat } from 'node:fs/promises';
 import { DedaloError } from '../../../src/core/errors/index.ts';
+import {
+	importCeilingLimits,
+	openImportCeiling,
+	weighJsonArray,
+} from '../../../src/core/tools/import_ceiling.ts';
 
 /** The component_json upload ceiling, in BYTES on disk. */
 export const JSON_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
@@ -66,12 +71,29 @@ export async function readStagedJsonValue(
 	path: string,
 	label: string,
 	maxBytes: number = JSON_UPLOAD_MAX_BYTES,
+	maxValues: number = importCeilingLimits().maxUnits,
 ): Promise<unknown> {
 	const { size } = await stat(path);
 	if (size > maxBytes) throw tooLarge(label, size, maxBytes);
 	const bytes = await readBounded(path, label, maxBytes);
+	let text: string;
 	try {
-		return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} catch {
+		throw notJson(label);
+	}
+	// Bytes do not bound the parse: 64 MB of `[{},{},…]` is ~21M values and
+	// ~1.6 GB of heap. The text is WEIGHED first (one linear scan, nothing
+	// allocated per value) against the import ceiling's values bound —
+	// `request.invalid_data` naming DEDALO_IMPORT_MAX_UNITS (review 2026-12-13,
+	// the RCY-017 class at the component_json upload door).
+	weighJsonArray(
+		text,
+		openImportCeiling({ maxRecords: Number.MAX_SAFE_INTEGER, maxUnits: maxValues }),
+		label,
+	);
+	try {
+		return JSON.parse(text);
 	} catch {
 		throw notJson(label);
 	}

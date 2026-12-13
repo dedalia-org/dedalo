@@ -1,0 +1,39 @@
+# WC-2026-12-13-csv-door-bounds — CSV doors: json cells weighed, preview capped, one read per file
+
+- **Date:** 2026-12-13 (RC deep delta re-audit RCY-018 follow-up — adversarial review of the C10
+  import family, lane C10).
+- **Decision:** REMEDIATION §0 — bound what one request holds by the work, not by the bytes;
+  the import ceiling (`src/core/tools/import_ceiling.ts`) counts what the doors actually build.
+- **Shape before:**
+  - a json cell was ONE cell to the ceiling whatever it held: a 60 MB `[{},{},…]` cell passed,
+    then cost ~1.6 GB per `JSON.parse`, parsed four times per plan pass;
+  - `validate_import` cloned every parsed row of the file to keep its 20-row sample; a file
+    listed N times in `files[]` was read (and by `import_files`, imported) N times, one report
+    entry each;
+  - `analyze_csv`'s `sample_data` / `sample_data_errors` checked `SAMPLE_MAX_CHARS` (1 Mi chars)
+    after adding a row: one 20 Mi-char row came back whole;
+  - every non-empty header cell was looked up in the ontology by its text before the first
+    `_` (`test52_my notes` mapped to `test52`).
+- **Shape after (TS):**
+  - the values inside a cell that opens like json (`[` or `{` after PHP's trim) are charged to the
+    FILE's ceiling as units (`DEDALO_IMPORT_MAX_UNITS`), before anything parses it; over it, the
+    file is refused with the ceiling's own sentence (`… more than <n> values …`); the planner
+    parses each cell once;
+  - `validate_import`: `rows_total` still counts every data row of the file and the structure
+    checks (width, enclosure, ceiling) still judge every row — only the sample crosses from the
+    parse worker;
+  - `files[]` is read ONE ENTRY PER FILE NAME (its first entry's `section_tipo` and column map),
+    in `validate_import` and `import_files`: the report has one entry per distinct file, and that
+    entry's `notices` gains `<file>: listed <n> times in this request — validated|imported once,
+    with its first entry's section and column map`; `files_total` (progress) counts distinct files;
+  - `sample_data` / `sample_data_errors` never pass `SAMPLE_MAX_CHARS` characters: the row that
+    would pass it is CUT — its width kept, the cell that overflows truncated to the room left and
+    ending in `…` (U+2026), later cells `''` — and ends the list;
+  - a header cell is looked up only when it is tipo-shaped — `[a-z]+[0-9]+`, optionally
+    `_<suffix>` parts of `[A-Za-z0-9]` (date order, relation target) — and at most 64 characters;
+    any other cell is unmapped (`null` in `ar_columns_map`) without a lookup.
+- **Reason:** each was a request whose memory or work grew with what the client chose, not what
+  the ceiling admitted (and the header lookups flushed the resolver's 10 000-entry node cache).
+- **Gate reconciliation:** `test/unit/import_csv_door_bounds_native.test.ts` (legs J, V, P, S, H).
+  `test/unit/import_data.test.ts`: `unwrapDedaloData` results carry the decoded `cell` (internal,
+  not on the wire). No parity fixture records these replies → no fixture change.

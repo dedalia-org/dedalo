@@ -465,13 +465,12 @@ DEDALO_TABLE_MAX_COLUMNS=16384
 		heading: 'Defining the most records one import may hold',
 		typeLabel: 'int',
 		doc: `This parameter defines the most records one import may bring in: the rows of a CSV file (blank lines
-included), the items of a Zotero export or the records of a MARC21 file — counted over all the files
-of one import.
+included), the items of a Zotero export or the records of a MARC21 file. A CSV file is counted per
+file; a Zotero or MARC21 import is counted over all the files of the batch.
 
-The files are read and checked before anything is written, so the size of an import is the memory it
-needs. A file over the limit is refused before it is read into records, with a message that says how
-many it holds; nothing is imported, and the file can be split and imported in parts. 200 000 by
-default; at least 1 000. See also \`DEDALO_IMPORT_MAX_UNITS\`.
+An import over the limit is refused as soon as the count passes the limit, before the file is
+imported, with a message that says so; nothing is imported, and the file can be split and imported
+in parts. 200 000 by default; at least 1 000. See also \`DEDALO_IMPORT_MAX_UNITS\`.
 
 \`\`\`bash
 DEDALO_IMPORT_MAX_RECORDS=200000
@@ -485,16 +484,115 @@ DEDALO_IMPORT_MAX_RECORDS=200000
 		heading: 'Defining the largest import',
 		typeLabel: 'int',
 		doc: `This parameter defines how much one import may hold, counted in VALUES: the cells of a CSV file
-(rows × columns), the values of a Zotero export (every field, name and date part), the subfields of a
-MARC21 file — over all the files of one import.
+(rows × columns) plus every value inside a JSON cell, the values of a Zotero export (every field,
+name and date part), the subfields of a MARC21 file. A CSV file is counted per file; a Zotero or
+MARC21 import is counted over all the files of the batch.
 
-A few large records and very many small ones cost about the same memory per value, so this bound,
-not the file size, is what keeps an import within the server's memory. A file over the limit is
-refused before it is read into records, with a message that says so; nothing is imported. 2 000 000
-by default; at least 10 000. Raise it only together with the memory of the server.
+It bounds the number of values an import brings in, one of the things that size its memory: the
+size of the file (64 MB at most for a CSV) bounds the rest. An import over the limit is
+refused as soon as the count passes the limit, before the file is imported, with a message that says
+so; nothing is imported. 2 000 000 by default; at least 10 000. Raise it only together with the
+memory of the server.
 
 \`\`\`bash
 DEDALO_IMPORT_MAX_UNITS=2000000
+\`\`\``,
+	},
+	DEDALO_RDF_GRAPH_MAX_NAMESPACES: {
+		type: 'number',
+		scope: 'operator',
+		default: 16_384,
+		clamp: { min: 1 },
+		heading: 'Defining the most namespaces one linked-data document may declare',
+		typeLabel: 'int',
+		doc: `This parameter defines how many distinct namespace prefixes (\`xmlns:…\`) one RDF/XML document
+read by the RDF import may declare. A linked-data answer declares tens; a document that declares more
+is refused with a message that says so, before any of it is imported. A prefix declared again is not
+counted twice. 16 384 by default; at least 1.
+
+\`\`\`bash
+DEDALO_RDF_GRAPH_MAX_NAMESPACES=16384
+\`\`\``,
+	},
+	DEDALO_RDF_PLAN_MAX_WEIGHT: {
+		type: 'number',
+		scope: 'operator',
+		default: 16_384,
+		clamp: { min: 1 },
+		heading: 'Defining the largest linked-data record the RDF import applies',
+		typeLabel: 'int',
+		doc: `This parameter bounds what the RDF import may write for ONE linked-data address (IRI): 1 per
+operation, plus 1 per value and 1 per KiB of value text. A coin type and its linked terms need tens to
+hundreds; an address whose description is larger is refused with a message that says so, before any
+record is looked up or written. 16 384 by default; at least 1.
+
+\`\`\`bash
+DEDALO_RDF_PLAN_MAX_WEIGHT=16384
+\`\`\``,
+	},
+	DEDALO_RDF_PLAN_MAX_INTERMEDIATES: {
+		type: 'number',
+		scope: 'operator',
+		default: 256,
+		clamp: { min: 1 },
+		heading: 'Defining the most linked records one RDF import address may create',
+		typeLabel: 'int',
+		doc: `This parameter defines how many intermediate records (the people, places or authorities a
+linked-data description names) the RDF import may find or create for ONE address (IRI). A coin type
+names a handful; an address that names more is refused with a message that says so, before any record
+is looked up or written. 256 by default; at least 1.
+
+\`\`\`bash
+DEDALO_RDF_PLAN_MAX_INTERMEDIATES=256
+\`\`\``,
+	},
+	DEDALO_HARVEST_HTML_MAX_NODES: {
+		type: 'number',
+		scope: 'operator',
+		default: 200_000,
+		clamp: { min: 1_000 },
+		heading: 'Defining the largest catalogue page an acquisition tool reads',
+		typeLabel: 'int',
+		doc: `This parameter defines the most nodes (elements, text runs, comments) one harvested or pasted page
+may hold when an acquisition tool reads it (the URL and HTML previews of the numismatic and
+bibliographic acquisition tools). Nodes are counted while the page is parsed, so a page over the limit
+is refused, with a message that says so, before it is held whole. A real catalogue page holds a few
+thousand. 200 000 by default; at least 1 000.
+
+\`\`\`bash
+DEDALO_HARVEST_HTML_MAX_NODES=200000
+\`\`\``,
+	},
+	DEDALO_HARVEST_HTML_MAX_DEPTH: {
+		type: 'number',
+		scope: 'operator',
+		default: 128,
+		clamp: { min: 32 },
+		heading: 'Defining the deepest catalogue page an acquisition tool reads',
+		typeLabel: 'int',
+		doc: `This parameter defines the deepest element nesting such a page may have (the document itself is
+level 0). It is counted while the page is parsed; a deeper page is refused with a message that says
+so. Real pages nest under 40 levels; browsers stop at 512. 128 by default; at least 32.
+
+\`\`\`bash
+DEDALO_HARVEST_HTML_MAX_DEPTH=128
+\`\`\``,
+	},
+	DEDALO_HARVEST_HTML_WORK_FACTOR: {
+		type: 'number',
+		scope: 'operator',
+		default: 32,
+		clamp: { min: 8 },
+		heading: 'Defining how much work reading one catalogue page may take',
+		typeLabel: 'int',
+		doc: `This parameter defines the work budget of one page an acquisition tool reads, as a multiple of the
+page's size: every search and text read the tool's page reader makes is counted before it runs, up to
+this many times the page's nodes and text characters. A page that would need more is refused as too
+complex, with a message that says so. The readers use at most about 11 times on real pages. 32 by
+default; at least 8.
+
+\`\`\`bash
+DEDALO_HARVEST_HTML_WORK_FACTOR=32
 \`\`\``,
 	},
 	DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES: {

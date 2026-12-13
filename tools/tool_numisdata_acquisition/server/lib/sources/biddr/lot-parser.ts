@@ -20,6 +20,33 @@ import {
  */
 export const BIDDR_TITLE_PREFIX = /^biddr\.com\s*-.*?,\s*lot\s*\d+\.\s*/i;
 
+/**
+ * Longest text a bidding-block LABEL ("Estimate") may have, whitespace included: a label is a
+ * word in a span, indented in the page source at most; anything longer is a block, never the
+ * label (html_selection.ts findWhereText reads only texts this short, which keeps the search
+ * linear).
+ */
+const LABEL_TEXT_MAX_CHARS = 256;
+
+/**
+ * The first element, in document order, among the descendants of `blocks` whose text passes a
+ * CONTAINS-style `test` (one that a text passes whenever a part of it does). Such a test is
+ * monotone — an element failing it has no descendant passing it — so the first match in
+ * document order is always a CHILD of a block: each child's text is read once, never a
+ * descendant's again. `blocks` must be outermost (see its caller).
+ */
+function firstChildWhoseText(
+	blocks: HtmlSelection,
+	test: (text: string) => boolean,
+): HtmlSelection {
+	const children = blocks.children();
+	for (let index = 0; index < children.length; index += 1) {
+		const child = children.eq(index);
+		if (test(child.text())) return child;
+	}
+	return children.eq(-1);
+}
+
 function absoluteUrl(href: string | undefined | null, base: string): string | null {
 	if (!href) return null;
 	try {
@@ -147,10 +174,14 @@ export function parseLotListing(html: string, sourceUrl: string): ExtractedLot[]
 	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 
-	$(".catalog-grid > [id^='lot']").each((_, el) => {
-		const lot = parseLotCard($(el), sourceUrl);
-		if (lot) lots.push(lot);
-	});
+	// Outermost: a lot container nested inside another (a grid inside a card) is not a second
+	// lot, and parsing it would re-walk the same subtree once per enclosing lot (RCY-016).
+	$(".catalog-grid > [id^='lot']")
+		.outermost()
+		.each((_, el) => {
+			const lot = parseLotCard($(el), sourceUrl);
+			if (lot) lots.push(lot);
+		});
 
 	return lots;
 }
@@ -233,17 +264,20 @@ export function parseLotDetail(html: string, sourceUrl: string): ExtractedLot | 
 	);
 	const startingPrice = parsePrice(startingPriceText)?.amount ?? null;
 
-	const estimateLabel = $('.lot-bidding')
-		.find('*')
-		.filter((_, el) => /^Estimate$/i.test($(el).text().trim()));
+	// The bidding block's labels are found in ONE pass each (RCY-016): the retired
+	// `.find('*').filter(text)` re-read every element's whole text once per ancestor — 32 KB of
+	// nested tags held the serving loop ~4 s, 128 KB ~190 s.
+	const biddingBlocks = $('.lot-bidding').outermost();
+	const estimateLabel = biddingBlocks.findWhereText(
+		(text) => /^Estimate$/i.test(text.trim()),
+		LABEL_TEXT_MAX_CHARS,
+	);
 	const estimateText = cleanText(
 		estimateLabel.first().parent().find('.highlight-u, b').first().text(),
 	);
 	const estimateRange = parsePriceRange(estimateText);
 
-	const realizedLabel = $('.lot-bidding')
-		.find('*')
-		.filter((_, el) => /price realized/i.test($(el).text()));
+	const realizedLabel = firstChildWhoseText(biddingBlocks, (text) => /price realized/i.test(text));
 	const realizedText = cleanText(
 		realizedLabel.first().closest('.hstack').find('.highlight-u, b').last().text(),
 	);

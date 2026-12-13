@@ -31,7 +31,11 @@ import { config } from '../../src/config/config.ts';
 import { INT4_MAX } from '../../src/core/concepts/section_id.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
-import { readFirstItemBasenameCandidates, readMatrixRecord } from '../../src/core/db/matrix.ts';
+import {
+	type CandidateRowScope,
+	readFirstItemBasenameCandidates,
+	readMatrixRecord,
+} from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
@@ -215,12 +219,22 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 	 * 17be5efb3e..79bfb54068 #9).
 	 */
 	let baseline: number[] = [];
+	/** The store's narrowing ALONE (no read scope): what this describe measures. */
+	const unscoped: CandidateRowScope = async (rows) => rows;
 	const ascending = (ids: number[]) => [...ids].sort((a, b) => a - b);
 	const candidateIds = async (basename: string) =>
 		ascending(
-			(await readFirstItemBasenameCandidates(TABLE, SECTION, 'string', FILENAME, basename, 50)).map(
-				(row) => row.section_id,
-			),
+			(
+				await readFirstItemBasenameCandidates(
+					TABLE,
+					SECTION,
+					'string',
+					FILENAME,
+					basename,
+					50,
+					unscoped,
+				)
+			).map((row) => row.section_id),
 		);
 
 	beforeAll(async () => {
@@ -260,6 +274,7 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 			FILENAME,
 			`${base}`,
 			50,
+			unscoped,
 		).then((rows) => rows.filter((row) => row.section_id === holder));
 		expect(first?.item).toEqual({ value: `${base}.jpg`, lang: 'lg-nolan' });
 	});
@@ -293,7 +308,7 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 			for (let k = 0; k <= CAP; k++) await mint([{ value: `${shared}.jpg` }]);
 			let code = '';
 			try {
-				await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, CAP);
+				await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, root, CAP);
 			} catch (error) {
 				code = (error as { code?: string }).code ?? '';
 			}
@@ -301,7 +316,9 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 			// control: a window that fits them all (the shared holders + the always-candidates)
 			// answers them all.
 			const fits = CAP + 1 + always.length;
-			expect(await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, fits)).toHaveLength(fits);
+			expect(await freeNameCandidates(`${shared}.jpg`, FILENAME, SECTION, root, fits)).toHaveLength(
+				fits,
+			);
 		},
 		SLOW,
 	);
@@ -314,7 +331,7 @@ describe('RCX-080: the free-name matcher narrows exactly, whatever the basename'
 				await mint([{ value: `scans/${name}_${String(k).padStart(4, '0')}.jpg` }]);
 			}
 			const exact = await mint([{ value: `${name}.jpg` }]);
-			const found = await freeNameCandidates(`${name}.jpg`, FILENAME, SECTION, CAP);
+			const found = await freeNameCandidates(`${name}.jpg`, FILENAME, SECTION, root, CAP);
 			expect(found.map((row) => row.section_id)).toContain(exact);
 		},
 		SLOW,

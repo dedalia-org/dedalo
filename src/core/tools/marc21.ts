@@ -36,19 +36,47 @@ export interface MarcRecord {
 	fields: MarcField[];
 }
 
-/** Split a raw MARC21 stream into individual record byte-strings (record terminator). */
-export function splitMarcRecords(bytes: Uint8Array): Uint8Array[] {
-	const records: Uint8Array[] = [];
+/**
+ * The records of a raw MARC21 stream, ONE AT A TIME (record terminator; a
+ * fragment of 24 bytes or less is no record). A generator, so a caller that
+ * charges each record before parsing it (the import ceiling) never holds a view
+ * per record of a file it is about to refuse.
+ */
+export function* iterateMarcRecords(bytes: Uint8Array): Generator<Uint8Array> {
 	let start = 0;
 	for (let i = 0; i < bytes.length; i++) {
-		if (bytes[i] === RECORD_TERMINATOR) {
-			records.push(bytes.subarray(start, i + 1));
-			start = i + 1;
-		}
+		if (bytes[i] !== RECORD_TERMINATOR) continue;
+		if (i + 1 - start > 24) yield bytes.subarray(start, i + 1);
+		start = i + 1;
 	}
-	if (start < bytes.length) records.push(bytes.subarray(start));
-	return records.filter((r) => r.length > 24);
+	if (bytes.length - start > 24) yield bytes.subarray(start);
 }
+
+/** Split a raw MARC21 stream into individual record byte-strings (record terminator). */
+export function splitMarcRecords(bytes: Uint8Array): Uint8Array[] {
+	return [...iterateMarcRecords(bytes)];
+}
+
+/**
+ * The import-ceiling UNITS of one raw record (import_ceiling.ts): its subfields
+ * (each delimiter becomes one {code, value} object) plus its fields (each
+ * terminator one field) — counted on the bytes, before the parse builds them.
+ */
+export function marcRecordUnits(record: Uint8Array): number {
+	let units = 1;
+	for (const byte of record) {
+		if (byte === SUBFIELD_DELIMITER || byte === FIELD_TERMINATOR) units += 1;
+	}
+	return units;
+}
+
+/**
+ * ISO 2709's record length is five digits: a record is at most 99 999 bytes.
+ * The per-record decode bounds (RCX-006,
+ * WC-2026-12-05-import-parser-decode-bounds) rely on it, so the parser
+ * ENFORCES it (RCY-051) — a longer "record" is refused like any malformed one.
+ */
+export const MARC_RECORD_MAX_BYTES = 99_999;
 
 /**
  * The leader is ASCII by the standard; windows-1252 is the total single-byte
@@ -198,13 +226,23 @@ function readDirectoryEntry(
 	return to > bytes.length ? null : { tag, from, to };
 }
 
-/** Parse one ISO 2709 record into its leader + fields. Throws on a malformed record. */
-export function parseMarcRecord(bytes: Uint8Array): MarcRecord {
-	if (bytes.length < 24) {
+/** A record holds at least its 24-byte leader and at most ISO 2709's 99 999 bytes. */
+function assertRecordLength(length: number): void {
+	if (length < 24) {
 		throw new DedaloError('request.invalid_data', {
 			message: 'MARC record shorter than the 24-byte leader',
 		});
 	}
+	if (length > MARC_RECORD_MAX_BYTES) {
+		throw new DedaloError('request.invalid_data', {
+			message: `MARC record of ${length} bytes, longer than the ${MARC_RECORD_MAX_BYTES} bytes ISO 2709 allows`,
+		});
+	}
+}
+
+/** Parse one ISO 2709 record into its leader + fields. Throws on a malformed record. */
+export function parseMarcRecord(bytes: Uint8Array): MarcRecord {
+	assertRecordLength(bytes.length);
 	const leader = leaderDecoder.decode(bytes.subarray(0, 24));
 	const decode = decodeRecordBytes(bytes, leader);
 	const baseAddress = baseAddressOf(leader, bytes.length);
@@ -632,12 +670,31 @@ export function applyMarcMap(
 export function parseMarc(bytes: Uint8Array): { records: MarcRecord[]; errors: string[] } {
 	const records: MarcRecord[] = [];
 	const errors: string[] = [];
-	for (const [index, raw] of splitMarcRecords(bytes).entries()) {
-		try {
-			records.push(parseMarcRecord(raw));
-		} catch (error) {
-			errors.push(`record ${index}: ${(error as Error).message}`);
-		}
+	let index = -1;
+	for (const raw of iterateMarcRecords(bytes)) {
+		index += 1;
+		const record = parseMarcRecordOrNote(raw, `record ${index}`, errors);
+		if (record !== null) records.push(record);
 	}
 	return { records, errors };
+}
+
+/**
+ * ONE record parsed, or null with its refusal noted under `label` — a malformed
+ * record is skipped, the rest read (parseMarc's rule; the MARC21 tool reads
+ * record by record through the same door). The parser's refusals are its own
+ * operator sentences (record length, data area, subfields): the one
+ * enumerated admin-report site of this file.
+ */
+export function parseMarcRecordOrNote(
+	raw: Uint8Array,
+	label: string,
+	errors: string[],
+): MarcRecord | null {
+	try {
+		return parseMarcRecord(raw);
+	} catch (error) {
+		errors.push(`${label}: ${(error as Error).message}`);
+		return null;
+	}
 }

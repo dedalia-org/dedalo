@@ -53,16 +53,18 @@ backgroundRunnable: ['update_cache'],
 
 | Action | Permission gate | Background | Reads from `options` |
 | --- | --- | --- | --- |
-| `get_component_list` | declarative: `section` @ level 1 (read) | no | `ar_section_tipo`, `use_real_sections`, `ar_components_exclude` |
-| `update_cache` | declarative: `section` @ level 2 (write) | yes (`backgroundRunnable`; client sends `background_running:true`) | `section_tipo`, `components_selection`, `sqo` |
+| `get_component_list` | declarative: `section_list` @ level 1 (read) on every section in `ar_section_tipo` | no | `ar_section_tipo`, `use_real_sections`, `ar_components_exclude` |
+| `update_cache` | declarative: `targets` @ level 2 (write) on every `(sqo.section_tipo × components_selection[].tipo)` pair, then the write door per matched row | yes (`backgroundRunnable`; client sends `background_running:true`) | `section_tipo`, `components_selection`, `sqo` |
+
+The `update_cache` gate reads the **same keys the handler acts on** (`updateCacheTargets`): every section the `sqo` names, crossed with every selected component tipo, each pair needing write (level 2). `options.section_tipo` is not a target — it only labels the bulk-process record. An `sqo` naming no section, or an empty selection, yields no target and the gate refuses. The number of `(section, component)` pairs is capped; an oversized selection is refused before the run starts. Then, for every matched row and component, the handler asks the write door (`authorizeRecordAccess`: section floor 1, the pair at level 2, the row in write scope, the component stored by the row's section); a refused row/component is reported in `errors` and not written.
 
 Key options read by `update_cache`:
 
 | Option | Type | Meaning |
 | --- | --- | --- |
-| `section_tipo` | string (req.) | Target section. Required; missing it fails with `invalid_request`. |
-| `components_selection` | array (req.) | The components to regenerate, `[{ tipo, regenerate_options }, …]`. Non-empty required. Only `tipo` is read. |
-| `sqo` | object (req.) | The selection to act on — REQUIRED (WC-043, no whole-section default; absent ⇒ `invalid_request`). Server forces the full result set (`limit=null`, `offset=0`). The client sends the caller list's live sqo (cloned). |
+| `section_tipo` | string (req.) | Labels the bulk-process record only; the write targets come from `sqo.section_tipo`. Missing → `request.invalid_options`. |
+| `components_selection` | array (req.) | The components to regenerate, `[{ tipo, regenerate_options }, …]`. Non-empty required. Each `tipo` is gated as a write target with every `sqo.section_tipo`. |
+| `sqo` | object (req.) | The selection to act on — REQUIRED (WC-043, no whole-section default; absent ⇒ `request.invalid_options`). Its `section_tipo` (string or array) names the sections gated and searched. Server forces the full result set (`limit=null`, `offset=0`). The client sends the caller list's live sqo (cloned). |
 | `background_running` | bool | Set `true` by the client to run detached (`scheduleBackground`). |
 
 Response `data`: `{ summary, errors, regenerated, records, processed, stopped, bulk_process_id, media_errors, companion_errors, media_held, vanished, locked, external_refreshed, external_withheld, transcriptions_filled, transcriptions_kept, transcriptions_no_text, transcription_errors }` — `regenerated` is the number of component writes (media and non-media), `records` the number of matched records, `processed` how many were fully processed (`< records` only after a stop), `stopped` whether the run ended by cooperative cancellation, `media_errors` the count of media derivative rebuilds that failed (each detailed in `errors`; the files_info refresh still landed for them), `companion_errors` the AV durations that could not be measured or written (each detailed in `errors`, nothing written), `media_held` the count of stored media indexes kept because the rescan found fewer files than stored (shrink guard, judged on the items read under the lock), `vanished` the records deleted while the run was working on them (nothing written), `locked` the records whose row stayed locked past the per-record lock bound (nothing written; re-run to pick them up), `external_refreshed` the external portals recomputed by their law (wrote, or already right), `external_withheld` the ones the law/host preconditions or a freeze/degraded value held back (each detailed in `errors`, nothing written). The four `transcription*` counters cover `component_pdf` only: `transcriptions_filled` empty transcriptions written, `transcriptions_kept` non-empty ones left as they were, `transcriptions_no_text` PDFs without a text layer (nothing written), `transcription_errors` failures (each detailed in `errors`, nothing written). Any non-zero one adds a sentence to `summary`, for example `3 empty transcription(s) filled from the PDF text; 1 transcription(s) kept (not empty — never overwritten).`
@@ -90,10 +92,11 @@ const rqo = {
     source  : create_source(self, 'update_cache'), // → tool_update_cache::update_cache
     options : {
         background_running   : true,
-        section_tipo         : 'rsc167',           // Coins section
+        section_tipo         : 'rsc170',           // Image section (labels the bulk record)
         components_selection : [
-            { tipo: 'rsc167-mint', regenerate_options: null }
+            { tipo: 'rsc29', regenerate_options: null }  // Image (component_image)
         ],
+        sqo                  : { section_tipo: ['rsc170'] }, // write targets: rsc170 × rsc29
         lang                 : page_globals.dedalo_application_lang
     }
 }

@@ -45,6 +45,13 @@ Key behaviours to know:
   `context.signal?.aborted` at the top of each lot's loop iteration and **breaks** (not throws) —
   the lot already in flight finishes or rolls back cleanly, and the response's `stopped: true` plus
   `lots_total` lets the client report "stopped after N of M" rather than silently truncating.
+- **A commit is ONE revertable bulk run.** Every create, save and delete of every lot (and of the
+  Auctions and Entities it creates) carries one `bulk_process_id`, so the run is listed and undone
+  as a whole through `tool_time_machine`'s `bulk_revert_process` (see
+  [Time Machine](../../../core/system/tm_record.md#the-bulk-undo-log)). The `dd800` bulk-process
+  record is minted at the batch's **first write** (`withRunMintedOnFirstWrite` +
+  `createBulkProcessRecord`): a re-commit whose every lot is already imported writes nothing and
+  answers `data.bulk_process_id: null`, leaving no empty run behind.
 
 ## How it works
 
@@ -284,6 +291,20 @@ size; a weaker set (`"captcha"`, `"access denied"`, `"forbidden"`) is trusted on
 response body is 15,000 characters or less, since those words can appear incidentally inside a real,
 large page. A match throws, surfacing the same "use `preview_html` instead" guidance numisbids/sixbid
 give unconditionally.
+
+### Page weight bounds
+
+Every page a source parser reads — fetched by `preview_url` or pasted into `preview_html` — loads
+through `src/core/harvest/html_selection.ts`, which weighs it while the tree is built: more than
+`DEDALO_HARVEST_HTML_MAX_NODES` (200 000) nodes, or elements nested deeper than
+`DEDALO_HARVEST_HTML_MAX_DEPTH` (128), refuses the page with `request.invalid_options` and a
+sentence saying why, before the tree exists whole. Each loaded page then carries a work budget of
+`DEDALO_HARVEST_HTML_WORK_FACTOR` (32) times its size, charged by every selector search and text
+read before it runs and by the selector engine for every step it takes while matching (a
+descendant selector over deeply nested markup re-walks the ancestors of each candidate), so one
+page costs at most that budget, whatever the parser or selector does, before it is refused. The parsers read
+their card / record lists outermost — a card nested inside a card is not a second lot — and find short labels in one pass. A real page
+sits far below every bound. `preview_html` refuses an `html` over 20 MiB (UTF-8, what `preview_url` would fetch at most) before any parsing.
 
 ## Examples
 

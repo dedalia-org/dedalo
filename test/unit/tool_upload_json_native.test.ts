@@ -160,6 +160,21 @@ describe('readStagedJsonValue — the bounded read (RCD-16)', () => {
 		);
 	});
 
+	test('values are weighed before the parse: one past the bound refused, at it parsed', async () => {
+		// 4 values: the array, two objects, one number
+		const content = '[{},{"k":1}]';
+		const path = file('values.json', content);
+		expect(await readStagedJsonValue(path, 'values.json', content.length, 4)).toEqual([
+			{},
+			{ k: 1 },
+		]);
+		const refusal = (await readStagedJsonValue(path, 'values.json', content.length, 3).catch(
+			(error: unknown) => error,
+		)) as { code?: string; publicMessage?: string } | undefined;
+		expect(refusal?.code).toBe('request.invalid_data');
+		expect(refusal?.publicMessage).toContain('DEDALO_IMPORT_MAX_UNITS');
+	});
+
 	test('the whole file is read (multi-byte UTF-8, no truncation)', async () => {
 		const value = { s: 'ñ€𝄞'.repeat(5000) };
 		const path = file('wide.json', JSON.stringify(value));

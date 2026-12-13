@@ -80,9 +80,14 @@
  * never taken from the plan.
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { getComponentModel, getImportAppendPolicy } from '../../../src/core/components/registry.ts';
 import { compareLocators, type Locator } from '../../../src/core/concepts/locator.ts';
-import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
+import {
+	type MatrixJsonbColumn,
+	type MatrixRecord,
+	readMatrixRecord,
+} from '../../../src/core/db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import {
 	acquireNodeLock,
@@ -123,6 +128,7 @@ import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.
 import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	isWebIri,
+	planBoundsRefusal,
 	RDF_GEO_TAG,
 	type RdfDdoStep,
 	type RdfFindOrCreateOp,
@@ -271,12 +277,96 @@ interface IriRun {
 	principal: Principal;
 	bulk: LazyBulk;
 	/** Keyed by {@link refName}: the caller, and every find_or_create / intermediate key bound so far. */
-	refs: Map<string, BoundRecord>;
+	readonly refs: Map<string, BoundRecord>;
 	/** Keyed by {@link keyName}: the intermediates waiting for the op that completes their path. */
-	pending: Map<string, PendingIntermediate>;
+	readonly pending: Map<string, PendingIntermediate>;
 	/** Key → the refusal code of its op (rolled back to its savepoint): what names it is skipped. */
 	failed: Map<string, string>;
 	report: RdfIriReport;
+	/**
+	 * The rows this IRI's transaction has read, by {@link rowKey} (RCY-052): finding
+	 * an intermediate walks the target's links and each candidate's ddo_map path,
+	 * and N intermediates re-read the same growing link list N times — N² record
+	 * reads in one request. A row is read once and FORGOTTEN by every write into
+	 * it ({@link forgetRow}), so a read still sees this transaction's own writes;
+	 * a savepoint rollback restores the map with the rest of the run.
+	 */
+	readonly rows: Map<string, MatrixRecord | null>;
+	/**
+	 * The terms THIS IRI created, by `${section}\0${component}\0${identifier}` →
+	 * their ids ({@link bornMatch}): looked up per identifier instead of a scan of
+	 * every bound record per term.
+	 */
+	readonly born: Map<string, readonly number[]>;
+	/**
+	 * THE UNDO LOG (RCY-052): every change to `refs`, `pending`, a pending entry's
+	 * `deferred`, `rows` and `born` pushes the step that reverts it. A savepoint's
+	 * snapshot is the log's LENGTH; its restore replays the steps above it
+	 * backwards. (It used to COPY refs and every pending list per op — the run's
+	 * whole state once per op, N² for N ops.) Emptied after each top-level op:
+	 * no savepoint encloses it any more.
+	 */
+	readonly undo: (() => void)[];
+}
+
+// ---------------------------------------------------------------------------
+// Run state changes, journaled (see IriRun.undo)
+// ---------------------------------------------------------------------------
+
+/** Set `key` in one of the run's maps, journaling the value it replaces. */
+function journalSet<V>(run: IriRun, map: Map<string, V>, key: string, value: V): void {
+	const had = map.has(key);
+	const previous = map.get(key) as V;
+	map.set(key, value);
+	run.undo.push(() => {
+		if (had) map.set(key, previous);
+		else map.delete(key);
+	});
+}
+
+/** Delete `key` from one of the run's maps, journaling the value it held. */
+function journalDelete<V>(run: IriRun, map: Map<string, V>, key: string): void {
+	if (!map.has(key)) return;
+	const previous = map.get(key) as V;
+	map.delete(key);
+	run.undo.push(() => map.set(key, previous));
+}
+
+/** Bind a ref (journaled). */
+function bindRef(run: IriRun, name: string, record: BoundRecord): void {
+	journalSet(run, run.refs, name, record);
+}
+
+/** An op waits for its pending intermediate (journaled: the list is cut back on restore). */
+function deferOp(run: IriRun, pending: PendingIntermediate, op: RdfSetOp | RdfLinkOp): void {
+	const length = pending.deferred.length;
+	pending.deferred.push(op);
+	run.undo.push(() => {
+		pending.deferred.length = length;
+	});
+}
+
+function rowKey(record: { section_tipo: string; section_id: number }): string {
+	return `${record.section_tipo}\u0000${record.section_id}`;
+}
+
+/** The record's row as this transaction sees it — read once, until a write forgets it. */
+async function cachedRow(
+	run: IriRun,
+	record: { section_tipo: string; section_id: number },
+): Promise<MatrixRecord | null> {
+	const key = rowKey(record);
+	if (run.rows.has(key)) return run.rows.get(key) ?? null;
+	const table = await getMatrixTableFromTipo(record.section_tipo);
+	const row =
+		table === null ? null : await readMatrixRecord(table, record.section_tipo, record.section_id);
+	journalSet(run, run.rows, key, row);
+	return row;
+}
+
+/** A write into the record: its cached row is stale (journaled — a rollback makes it right again). */
+function forgetRow(run: IriRun, record: { section_tipo: string; section_id: number }): void {
+	journalDelete(run, run.rows, rowKey(record));
 }
 
 /** The door name every grant/log line of this executor carries. */
@@ -417,15 +507,17 @@ async function createRefusal(
 // Never overwrite: what of the incoming items may still be written
 // ---------------------------------------------------------------------------
 
-/** The component's stored items on the record (empty when the record or key is absent). */
+/**
+ * The component's stored items on the record (empty when the record or key is
+ * absent), through the IRI's row cache ({@link cachedRow}).
+ */
 async function storedItems(
+	run: IriRun,
 	record: { section_tipo: string; section_id: number },
 	componentTipo: string,
 	model: string,
 ): Promise<unknown[]> {
-	const table = await getMatrixTableFromTipo(record.section_tipo);
-	if (table === null) return [];
-	const row = await readMatrixRecord(table, record.section_tipo, record.section_id);
+	const row = await cachedRow(run, record);
 	if (row === null) return [];
 	return readComponentItems(row, componentTipo, model) ?? [];
 }
@@ -519,6 +611,7 @@ async function literalWritePlan(
  * reads as empty: the save that follows refuses it.
  */
 async function lockedStoredItems(
+	run: IriRun,
 	record: { section_tipo: string; section_id: number },
 	componentTipo: string,
 	model: string,
@@ -538,17 +631,20 @@ async function lockedStoredItems(
 		componentTipo,
 	);
 	if (locked === null) return [];
-	return storedItems(record, componentTipo, model);
+	// AFTER the lock: the committed version, never a row cached before it
+	forgetRow(run, record);
+	return storedItems(run, record, componentTipo, model);
 }
 
 async function writePlanFor(
+	run: IriRun,
 	record: BoundRecord,
 	componentTipo: string,
 	model: string,
 	lang: string,
 	items: RdfPlanItem[],
 ): Promise<WritePlan> {
-	const stored = await lockedStoredItems(record, componentTipo, model);
+	const stored = await lockedStoredItems(run, record, componentTipo, model);
 	if (getColumnNameByModel(model) === 'relation') return relationWritePlan(model, stored, items);
 	if (model === 'component_iri') return iriWritePlan(stored, items);
 	return literalWritePlan(componentTipo, model, lang, stored, items);
@@ -668,6 +764,7 @@ async function saveItems(
 		bulkProcessId: await bulkId(run),
 		...(append ? { appendImport: true as const } : {}),
 	});
+	forgetRow(run, record);
 	if (outcome.ok === false) {
 		throw new DedaloError('record.save_failed', {
 			message: `tool_import_rdf: ${record.section_tipo}/${record.section_id} ${componentTipo} refused: ${outcome.message}`,
@@ -691,7 +788,7 @@ async function writeItems(
 		tagRefusal(items) ??
 		(await writeRefusal(run.principal, record, componentTipo));
 	if (unwritable !== null) return skip(run, componentTipo, unwritable, record);
-	const plan = await writePlanFor(record, componentTipo, model as string, lang, [...items]);
+	const plan = await writePlanFor(run, record, componentTipo, model as string, lang, [...items]);
 	if (plan.reason !== null) return skip(run, componentTipo, plan.reason, record);
 	const duplicates = await saveItems(run, record, componentTipo, lang, plan.items, model as string);
 	if (duplicates >= plan.items.length) return skip(run, componentTipo, 'already present', record);
@@ -723,7 +820,8 @@ async function bornRecord(
 		{ bulkProcessId: await bulkId(run) },
 	);
 	const record: BoundRecord = { section_tipo: sectionTipo, section_id: sectionId, born: true };
-	run.refs.set(keyName(key), record);
+	forgetRow(run, record);
+	bindRef(run, keyName(key), record);
 	run.report.created.push({ section_tipo: sectionTipo, section_id: sectionId, label });
 	return record;
 }
@@ -928,17 +1026,33 @@ function identityOf(op: TermLookupOp): string[] {
 	return [op.match_value.trim(), ...equivalentValues(op)];
 }
 
-/** The records THIS IRI created whose identity shares one of `op`'s identifiers. */
+function bornKey(sectionTipo: string, componentTipo: string, value: string): string {
+	return `${sectionTipo}\u0000${componentTipo}\u0000${value}`;
+}
+
+/**
+ * The records THIS IRI created whose identity shares one of `op`'s identifiers
+ * — looked up per identifier in `run.born` (RCY-052: it scanned every bound
+ * record per term).
+ */
 function bornMatch(run: IriRun, op: RdfFindOrCreateOp): TermMatch {
-	const wanted = new Set(identityOf(op));
 	const ids = new Set<number>();
-	for (const record of run.refs.values()) {
-		const identity = record.identity;
-		if (identity?.component_tipo !== op.match_component_tipo) continue;
-		if (record.section_tipo !== op.section_tipo) continue;
-		if (identity.values.some((value) => wanted.has(value))) ids.add(record.section_id);
+	for (const value of identityOf(op)) {
+		for (const id of run.born.get(bornKey(op.section_tipo, op.match_component_tipo, value)) ?? []) {
+			ids.add(id);
+		}
 	}
 	return matchOfRecords(op, ids);
+}
+
+/** Index a born term by every identifier of its identity (journaled). */
+function indexBorn(run: IriRun, record: BoundRecord): void {
+	const identity = record.identity;
+	if (identity === undefined) return;
+	for (const value of new Set(identity.values)) {
+		const key = bornKey(record.section_tipo, identity.component_tipo, value);
+		journalSet(run, run.born, key, [...(run.born.get(key) ?? []), record.section_id]);
+	}
 }
 
 /** One identifier a term of the plan claims: `value` in `component_tipo` of `section_tipo`. */
@@ -1071,7 +1185,7 @@ async function bindMatch(
 		born: false,
 	};
 	if (match.kind === 'equivalent') record.byEquivalent = true;
-	run.refs.set(keyName(op.key), record);
+	bindRef(run, keyName(op.key), record);
 	if (match.kind === 'equivalent') {
 		await writeItems(run, record, op.match_component_tipo, op.match_lang, [op.match_item]);
 	}
@@ -1084,7 +1198,8 @@ async function createTerm(run: IriRun, op: RdfFindOrCreateOp): Promise<void> {
 	const born = await bornRecord(run, op.section_tipo, op.key, op.match_value);
 	const identity = { component_tipo: op.match_component_tipo, values: identityOf(op) };
 	const record: BoundRecord = { ...born, identity };
-	run.refs.set(keyName(op.key), record);
+	bindRef(run, keyName(op.key), record);
+	indexBorn(run, record);
 	await writeIdentity(run, () =>
 		writeItems(run, record, op.match_component_tipo, op.match_lang, [op.match_item]),
 	);
@@ -1132,6 +1247,7 @@ function holdsIdentifier(model: string, items: readonly unknown[], wanted: strin
  * item's value or IRI). Each step is consumed once, so a path can never loop.
  */
 async function pathLeadsTo(
+	run: IriRun,
 	record: { section_tipo: string; section_id: number },
 	step: RdfDdoStep,
 	remaining: readonly RdfDdoStep[],
@@ -1139,12 +1255,12 @@ async function pathLeadsTo(
 ): Promise<boolean> {
 	const model = await getModelByTipo(step.component_tipo);
 	if (model === null) return false;
-	const items = await storedItems(record, step.component_tipo, model);
+	const items = await storedItems(run, record, step.component_tipo, model);
 	const child = remaining.find((candidate) => candidate.parent === step.component_tipo);
 	if (child === undefined) return holdsIdentifier(model, items, wanted);
 	const rest = remaining.filter((candidate) => candidate !== child);
 	for (const target of linkedIn(items, child.section_tipo)) {
-		if (await pathLeadsTo(target, child, rest, wanted)) return true;
+		if (await pathLeadsTo(run, target, child, rest, wanted)) return true;
 	}
 	return false;
 }
@@ -1164,16 +1280,20 @@ function linkedIn(
 
 /** The intermediate record `from` already links to whose path holds the identifier, or null. */
 async function linkedIntermediate(
+	run: IriRun,
 	from: BoundRecord,
 	op: RdfIntermediateOp,
 ): Promise<number | null> {
 	const model = await getModelByTipo(op.component_tipo);
 	const next = op.path.find((step) => step.parent === op.component_tipo);
 	if (model === null || next === undefined) return null;
-	const linked = linkedIn(await storedItems(from, op.component_tipo, model), next.section_tipo);
+	const linked = linkedIn(
+		await storedItems(run, from, op.component_tipo, model),
+		next.section_tipo,
+	);
 	const rest = op.path.filter((step) => step !== next);
 	for (const candidate of linked) {
-		if (await pathLeadsTo(candidate, next, rest, op.match_value.trim())) {
+		if (await pathLeadsTo(run, candidate, next, rest, op.match_value.trim())) {
 			return candidate.section_id;
 		}
 	}
@@ -1212,20 +1332,20 @@ function isKnownKey(run: IriRun, key: string): boolean {
 async function applyIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	if (isKnownKey(run, op.key)) return;
 	if (run.pending.has(refName(op.target))) {
-		run.pending.set(keyName(op.key), { op, deferred: [] });
+		journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
 		return;
 	}
 	const from = writableTarget(run, op.target, op.component_tipo);
 	if (from === null) return;
-	const found = await linkedIntermediate(from, op);
+	const found = await linkedIntermediate(run, from, op);
 	if (found !== null) {
 		const record = { section_tipo: op.intermediate_section_tipo, section_id: found, born: false };
-		run.refs.set(keyName(op.key), record);
+		bindRef(run, keyName(op.key), record);
 		return;
 	}
 	const refused = await intermediateRefusal(run, from, op);
 	if (refused !== null) return skip(run, op.component_tipo, refused, from);
-	run.pending.set(keyName(op.key), { op, deferred: [] });
+	journalSet(run, run.pending, keyName(op.key), { op, deferred: [] });
 }
 
 /**
@@ -1256,6 +1376,7 @@ async function stepCompletes(
 	const to = run.refs.get(refName(op.to));
 	if (child === undefined || to?.section_tipo !== child.section_tipo) return false;
 	return pathLeadsTo(
+		run,
 		to,
 		child,
 		rest.filter((candidate) => candidate !== child),
@@ -1277,7 +1398,7 @@ async function throughPending(run: IriRun, op: RdfSetOp | RdfLinkOp): Promise<bo
 	const pending = run.pending.get(refName(op.target));
 	if (pending === undefined) return false;
 	if (!(await completesPath(run, pending.op, op))) {
-		pending.deferred.push(op);
+		deferOp(run, pending, op);
 		return true;
 	}
 	// Realized (created and linked — or THROWN, see createIntermediate): the op is
@@ -1296,7 +1417,7 @@ async function throughPending(run: IriRun, op: RdfSetOp | RdfLinkOp): Promise<bo
  */
 async function realize(run: IriRun, pending: PendingIntermediate): Promise<void> {
 	const { op } = pending;
-	run.pending.delete(keyName(op.key));
+	journalDelete(run, run.pending, keyName(op.key));
 	const ancestor = run.pending.get(refName(op.target));
 	if (ancestor !== undefined) await realize(run, ancestor);
 	await createIntermediate(run, op);
@@ -1452,31 +1573,28 @@ function opComponent(op: RdfImportOp): string {
 	return op.op === 'find_or_create' ? op.match_component_tipo : (op.component_tipo ?? '');
 }
 
-/** What an op may change of the run, taken before its savepoint. */
+/**
+ * What an op may change of the run, taken before its savepoint: O(1) — the
+ * undo log's length and the report's lengths (RCY-052).
+ */
 interface OpSnapshot {
-	refs: Map<string, BoundRecord>;
-	pending: Map<string, PendingIntermediate>;
+	undo: number;
 	lengths: [number, number, number];
 	bulk: number | null;
 }
 
 function snapshotOf(run: IriRun): OpSnapshot {
-	const pending = new Map<string, PendingIntermediate>();
-	for (const [key, entry] of run.pending)
-		pending.set(key, { op: entry.op, deferred: [...entry.deferred] });
 	const { written, created, skipped } = run.report;
 	return {
-		refs: new Map(run.refs),
-		pending,
+		undo: run.undo.length,
 		lengths: [written.length, created.length, skipped.length],
 		bulk: run.bulk.id,
 	};
 }
 
-/** The run as it was before the op whose savepoint was just rolled back. */
+/** The run as it was before the op whose savepoint was just rolled back: its journal replayed backwards. */
 function restore(run: IriRun, snapshot: OpSnapshot): void {
-	run.refs = snapshot.refs;
-	run.pending = snapshot.pending;
+	while (run.undo.length > snapshot.undo) (run.undo.pop() as () => void)();
 	const [written, created, skipped] = snapshot.lengths;
 	run.report.written.length = written;
 	run.report.created.length = created;
@@ -1498,7 +1616,7 @@ function failPending(run: IriRun, key: string, code: string): void {
 	const pending = run.pending.get(keyName(key));
 	if (pending === undefined) return;
 	run.failed.set(key, code);
-	run.pending.delete(keyName(key));
+	journalDelete(run, run.pending, keyName(key));
 	for (const waiting of pending.deferred) {
 		skip(run, waiting.component_tipo, dependsOn(key), undefined, code);
 	}
@@ -1555,17 +1673,26 @@ async function runIri(
 	bulk: LazyBulk,
 ): Promise<RdfIriReport> {
 	const report = emptyIriReport(plan.subject);
+	// THE PLAN'S BOUNDS first (RCY-052): a plan handed here directly is held to
+	// the bounds the run's plans were built under — refused before any prune,
+	// claim or write, as a failed IRI.
+	const refusal = planBoundsRefusal(plan.ops);
+	if (refusal !== null) return failedReport(report, refusal);
+	// each op is a find, a write or a create: the request pays for them first (C3)
+	chargeRequestBudget(plan.ops.length, 'tool_import_rdf.execute_ops');
 	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
 	report.skipped.push(...onTarget.skipped);
-	const callerRecord: BoundRecord = { ...caller, born: false };
-	const refs = new Map<string, BoundRecord>([[refName({ kind: 'caller' }), callerRecord]]);
-	const run: IriRun = { principal, bulk, refs, pending: new Map(), failed: new Map(), report };
+	const run = newIriRun(caller, principal, bulk, report);
 	const mintedBefore = bulk.id;
 	try {
 		await withTransaction(async () => {
 			await claimCaller(caller, onTarget.ops);
 			await claimTermIdentifiers(onTarget.ops);
-			for (const op of onTarget.ops) await applyIsolated(run, op);
+			for (const op of onTarget.ops) {
+				await applyIsolated(run, op);
+				// no savepoint encloses a top-level op once it is done: its undo steps are dead
+				run.undo.length = 0;
+			}
 			reportUnrealized(run);
 		});
 	} catch (error) {
@@ -1573,12 +1700,38 @@ async function runIri(
 		// present was inside the rolled-back transaction — a dd800 it minted too.
 		// The error says why.
 		forgetMint(bulk, mintedBefore);
-		report.written = [];
-		report.created = [];
-		report.skipped = [];
-		report.error = error instanceof Error ? error.message : String(error);
-		report.failure = error;
+		return failedReport(report, error);
 	}
+	return report;
+}
+
+function newIriRun(
+	caller: RdfCallerLocator,
+	principal: Principal,
+	bulk: LazyBulk,
+	report: RdfIriReport,
+): IriRun {
+	const callerRecord: BoundRecord = { ...caller, born: false };
+	return {
+		principal,
+		bulk,
+		refs: new Map([[refName({ kind: 'caller' }), callerRecord]]),
+		pending: new Map(),
+		failed: new Map(),
+		report,
+		rows: new Map(),
+		born: new Map(),
+		undo: [],
+	};
+}
+
+/** The report of an IRI of which nothing happened, and why. */
+function failedReport(report: RdfIriReport, error: unknown): RdfIriReport {
+	report.written = [];
+	report.created = [];
+	report.skipped = [];
+	report.error = error instanceof Error ? error.message : String(error);
+	report.failure = error;
 	return report;
 }
 

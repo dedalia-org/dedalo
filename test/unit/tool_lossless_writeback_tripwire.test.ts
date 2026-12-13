@@ -977,13 +977,23 @@ else {
 					},
 				},
 			},
-		'tools/tool_import_files/server/index.ts :: setComponentsData': {
+		// setComponentsData's role saves, split per role (RCY-177: authorized first,
+		// then written) — the verdict is unchanged.
+		'tools/tool_import_files/server/index.ts :: saveIntoEmpty': {
 			doors: {
 				saveComponentData: {
 					verdict: 'operator-value',
-					sites: 3,
 					reason:
-						'writes the values the import run itself carries — target_filename, target_date and the operator-declared input-component mapping — into the destination record. The written value comes from the imported file and the mapping, never from the destination value it replaces.',
+						'writes the values the import run itself carries — target_filename (the imported file name) and target_date (the imported file capture date) — into an EMPTY destination component, decided on the locked row. The written value comes from the imported file, never from the destination value it fills.',
+				},
+			},
+		},
+		'tools/tool_import_files/server/index.ts :: writeInputComponent': {
+			doors: {
+				saveComponentData: {
+					verdict: 'operator-value',
+					reason:
+						'writes the operator-declared input-component mapping (the import form values the client ships) into the destination record, one lang slice per save. The written value comes from the form, never from the destination value it replaces.',
 				},
 			},
 		},

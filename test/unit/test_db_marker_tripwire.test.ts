@@ -838,8 +838,10 @@ async function refusalOf(door: () => Promise<unknown>): Promise<string | null> {
 const PROBED_IN_A_CHILD: Readonly<Record<string, string>> = {
 	'test/helpers/hierarchy_import_memory_probe.ts':
 		"A child script (`bun run … import <tld> …`): its import mode calls assertTestDatabase('hierarchy_import_memory_probe') before importHierarchyRows, in a process that inherits the suite pin. Spawned by the hierarchy import memory gate; the guard is the same door every in-process probe here exercises.",
+	'test/helpers/import_csv_plan_heap_child.ts':
+		"A child script (`bun run … <rows> <sampleEvery>`): measureCsvPlanHeap calls assertTestDatabase('import_csv_plan_heap_child') before it walks the CSV plan through csvPlanFrameTipos + executeCsvImport (every row keyless, so no row is written), in a process that inherits the suite pin. Spawned by import_csv_chunked_plan_native leg A; the guard is the same door every in-process probe here exercises.",
 };
-const PROBED_IN_A_CHILD_COUNT = 1;
+const PROBED_IN_A_CHILD_COUNT = 2;
 
 /** Guard sites whose door is a VARIABLE, by file, each with the gate that proves it — EXACTLY the files the scan finds. */
 const DYNAMIC_GUARD_SITES: Readonly<Record<string, string>> = {

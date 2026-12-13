@@ -51,6 +51,7 @@ import {
 	SUPERUSER_ID,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
@@ -690,7 +691,7 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 		const parent = await newRecord();
 		const code = await codeOf(
 			executeCsvImport({
-				plan: [
+				plan: plannedCsvSource([
 					{
 						sectionId: parent,
 						keyError: null,
@@ -707,7 +708,7 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 							},
 						],
 					},
-				],
+				] as never),
 				sectionTipo: SECTION,
 				principal,
 				bulkProcessId: 0,

@@ -186,59 +186,63 @@ export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLo
 	const lots: ExtractedLot[] = [];
 	const auctionNumber = parseJesusvicoAuctionNumber(sourceUrl) ?? '';
 
-	$('.lot-card').each((_, el) => {
-		const card = $(el);
-		const lotUrl = absoluteUrl(card.find('a.stretched-link').first().attr('href'), sourceUrl);
+	// Outermost: a card nested inside a card is not a second lot, and parsing it would re-walk
+	// the same subtree once per enclosing card (RCY-016).
+	$('.lot-card')
+		.outermost()
+		.each((_, el) => {
+			const card = $(el);
+			const lotUrl = absoluteUrl(card.find('a.stretched-link').first().attr('href'), sourceUrl);
 
-		const lotNumberText = cleanText(card.find('.card-lot-title').first().text());
-		// "Lot 215" (English) or "Lote 215" (Spanish) - both matched literally.
-		const lotNumberMatch = lotNumberText?.match(/Lote?\s+(\S+)/i);
-		const lotNumber = lotNumberMatch?.[1] ?? null;
-		if (!lotNumber) return;
+			const lotNumberText = cleanText(card.find('.card-lot-title').first().text());
+			// "Lot 215" (English) or "Lote 215" (Spanish) - both matched literally.
+			const lotNumberMatch = lotNumberText?.match(/Lote?\s+(\S+)/i);
+			const lotNumber = lotNumberMatch?.[1] ?? null;
+			if (!lotNumber) return;
 
-		const title = cleanText(card.find('.card-title').first().text());
+			const title = cleanText(card.find('.card-title').first().text());
 
-		const startingPriceText = cleanText(card.find('.lot-salida-price-value').first().text());
-		const startingPrice = parseEuropeanPrice(startingPriceText);
+			const startingPriceText = cleanText(card.find('.lot-salida-price-value').first().text());
+			const startingPrice = parseEuropeanPrice(startingPriceText);
 
-		const realizedEl = card.find('.lot-buy-to-value').first();
-		const realizedPrice =
-			realizedEl.length > 0 ? parseEuropeanPrice(cleanText(realizedEl.text())) : null;
+			const realizedEl = card.find('.lot-buy-to-value').first();
+			const realizedPrice =
+				realizedEl.length > 0 ? parseEuropeanPrice(cleanText(realizedEl.text())) : null;
 
-		const rawImageUrl = absoluteUrl(card.find('.card-img-top').first().attr('src'), sourceUrl);
-		const imageUrl = rawImageUrl ? toFullResolutionUrl(rawImageUrl) : null;
-		const images: ExtractedImage[] = [];
-		if (imageUrl) images.push({ sourceUrl: imageUrl, order: 0, width: null, height: null });
+			const rawImageUrl = absoluteUrl(card.find('.card-img-top').first().attr('src'), sourceUrl);
+			const imageUrl = rawImageUrl ? toFullResolutionUrl(rawImageUrl) : null;
+			const images: ExtractedImage[] = [];
+			if (imageUrl) images.push({ sourceUrl: imageUrl, order: 0, width: null, height: null });
 
-		const { ruler, datePeriod } = extractRulerAndDate(title);
+			const { ruler, datePeriod } = extractRulerAndDate(title);
 
-		lots.push({
-			sourceUrl: lotUrl,
-			lotIdentifier: `jesusvico:${auctionNumber}:${lotNumber}`,
-			lotNumber,
-			title,
-			description: title,
-			descriptionHtml: null,
-			category: null,
-			estimateLow: null,
-			estimateHigh: null,
-			startingPrice: startingPrice?.amount ?? null,
-			realizedPrice: realizedPrice?.amount ?? null,
-			currency: realizedPrice?.currency ?? startingPrice?.currency ?? null,
-			weight: extractJesusvicoWeight(title),
-			diameter: extractJesusvicoDiameter(title),
-			material: extractMaterial(title),
-			mint: null,
-			ruler,
-			denomination: extractDenomination(title),
-			datePeriod,
-			condition: null,
-			referenceNumber: null,
-			detailFetched: false,
-			images,
-			raw: {},
+			lots.push({
+				sourceUrl: lotUrl,
+				lotIdentifier: `jesusvico:${auctionNumber}:${lotNumber}`,
+				lotNumber,
+				title,
+				description: title,
+				descriptionHtml: null,
+				category: null,
+				estimateLow: null,
+				estimateHigh: null,
+				startingPrice: startingPrice?.amount ?? null,
+				realizedPrice: realizedPrice?.amount ?? null,
+				currency: realizedPrice?.currency ?? startingPrice?.currency ?? null,
+				weight: extractJesusvicoWeight(title),
+				diameter: extractJesusvicoDiameter(title),
+				material: extractMaterial(title),
+				mint: null,
+				ruler,
+				denomination: extractDenomination(title),
+				datePeriod,
+				condition: null,
+				referenceNumber: null,
+				detailFetched: false,
+				images,
+				raw: {},
+			});
 		});
-	});
 
 	return lots;
 }

@@ -55,20 +55,28 @@ export const VALUE_PROPERTY_MODELS: ReadonlySet<string> = new Set(
  * branch ever sees a number at all.
  */
 export function isJson(value: string): boolean {
-	const trimmed = value.trimStart();
-	if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return false;
-	try {
-		const decoded = JSON.parse(value);
-		return decoded !== null && typeof decoded === 'object';
-	} catch {
-		return false;
-	}
+	return decodeCell(value).isJson;
 }
 
-/** Decode a cell once: {isJson, decoded} — the shape every facet receives. */
+/** The answer for a cell that is not json (shared: it is never mutated). */
+const NOT_JSON: JsonCell = Object.freeze({ isJson: false, decoded: null }) as JsonCell;
+
+/**
+ * Decode a cell ONCE: {isJson, decoded} — the shape every facet receives. ONE
+ * JSON.parse per call (isJson's verdict and the value come from the same parse;
+ * this used to parse twice), and the planner hands the result on through
+ * {@link UnwrapResult.cell} so a cell is parsed once per plan pass, not four
+ * times (RCY-018 follow-up: a 60 MB json cell cost ~1.6 GB per parse).
+ */
 export function decodeCell(value: string): JsonCell {
-	if (!isJson(value)) return { isJson: false, decoded: null };
-	return { isJson: true, decoded: JSON.parse(value) as unknown };
+	const trimmed = value.trimStart();
+	if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return NOT_JSON;
+	try {
+		const decoded: unknown = JSON.parse(value);
+		return decoded !== null && typeof decoded === 'object' ? { isJson: true, decoded } : NOT_JSON;
+	} catch {
+		return NOT_JSON;
+	}
 }
 
 export interface UnwrapResult {
@@ -84,6 +92,18 @@ export interface UnwrapResult {
 	 * the frames are written. Distinct from an empty value, which CLEARS.
 	 */
 	hasData: boolean;
+	/**
+	 * `value` ALREADY DECODED (what decodeCell(value) answers), so the conform
+	 * does not parse the cell again (ConformInput.cell). For a wrapped cell it is
+	 * the inner value of the one parse, which is what decoding its re-encoding
+	 * gives (JSON in, JSON out — `-0` alone reads back as `0`).
+	 */
+	cell: JsonCell;
+}
+
+/** The decoded form of an unwrapped inner value (an object or array is json; a scalar is not). */
+function innerCell(inner: unknown): JsonCell {
+	return inner !== null && typeof inner === 'object' ? { isJson: true, decoded: inner } : NOT_JSON;
 }
 
 /**
@@ -122,21 +142,17 @@ function splitLegacyFrameEnvelope(
  * inside it, if any, is split out by splitLegacyFrameEnvelope.
  */
 export function unwrapDedaloData(importValue: string): UnwrapResult {
+	const cell = decodeCell(importValue);
 	const result: UnwrapResult = {
 		value: importValue,
 		wrapped: false,
 		dataframe: null,
 		hasData: true,
+		cell,
 	};
-	if (!isJson(importValue)) return result;
-	let decoded: unknown;
-	try {
-		decoded = JSON.parse(importValue);
-	} catch {
-		return result;
-	}
-	if (decoded === null || typeof decoded !== 'object' || Array.isArray(decoded)) return result;
-	const keys = Object.keys(decoded);
+	const decoded = cell.decoded;
+	if (!cell.isJson || Array.isArray(decoded)) return result;
+	const keys = Object.keys(decoded as object);
 	if (keys.length !== 1 || keys[0] !== 'dedalo_data') return result;
 
 	let inner = (decoded as { dedalo_data: unknown }).dedalo_data;
@@ -146,6 +162,7 @@ export function unwrapDedaloData(importValue: string): UnwrapResult {
 		result.dataframe = legacy.dataframe;
 		result.hasData = legacy.hasData;
 	}
+	result.cell = innerCell(inner);
 	if (inner === null) {
 		result.value = '';
 		result.wrapped = false;
@@ -273,11 +290,17 @@ export interface ConformInput {
 	 * a '[1987]' stays the text '[1987]'). The facet's flat branch owns it.
 	 */
 	literal?: boolean;
+	/**
+	 * `importValue` already decoded by the caller (unwrapDedaloData's `cell`) —
+	 * the cell is then not parsed again. Absent: decoded here.
+	 */
+	cell?: JsonCell;
 }
 
 /** The decoded cell — a LITERAL value is text and is never JSON-decoded. */
 function cellOf(input: ConformInput): JsonCell {
-	return input.literal === true ? { isJson: false, decoded: null } : decodeCell(input.importValue);
+	if (input.literal === true) return NOT_JSON;
+	return input.cell ?? decodeCell(input.importValue);
 }
 
 /**

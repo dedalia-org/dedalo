@@ -56,6 +56,11 @@ import { stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { getToolConfig } from '../../../src/core/tools/config.ts';
 import {
+	chargeImport,
+	type ImportCeiling,
+	openImportCeiling,
+} from '../../../src/core/tools/import_ceiling.ts';
+import {
 	type ImportCodeTarget,
 	resolveMappedCodes,
 } from '../../../src/core/tools/import_code_lookup.ts';
@@ -76,11 +81,13 @@ import {
 } from '../../../src/core/tools/ingest_encoding.ts';
 import {
 	applyMarcMap,
+	iterateMarcRecords,
 	type MarcMapEntry,
 	type MarcMappedRecord,
 	type MarcValueSpec,
+	marcRecordUnits,
 	marcSpecLabel,
-	parseMarc,
+	parseMarcRecordOrNote,
 } from '../../../src/core/tools/marc21.ts';
 import {
 	type ToolActionContext,
@@ -503,6 +510,8 @@ export async function readMarcBatch(
 	entries: readonly MarcMapEntry[],
 	idSpec: MarcValueSpec | undefined,
 	errors: string[],
+	/** The batch's import ceiling (a gate passes its own bounds). */
+	ceiling: ImportCeiling = openImportCeiling(),
 ): Promise<MarcMappedRecord[]> {
 	const mapped: MarcMappedRecord[] = [];
 	let budget = MARC21_BATCH_MAX_BYTES;
@@ -510,9 +519,33 @@ export async function readMarcBatch(
 		const bytes = await readStagedMarc(file, budget, errors);
 		if (bytes === null) continue;
 		budget -= bytes.length;
-		const { records, errors: parseErrors } = parseMarc(bytes);
-		errors.push(...parseErrors.map((e) => `${file.name}: ${e}`));
-		for (const record of records) mapped.push(applyMarcMap(record, entries, idSpec));
+		mapped.push(...mapMarcFile(file.name, bytes, entries, idSpec, errors, ceiling));
+	}
+	return mapped;
+}
+
+/**
+ * ONE file, record by record: charge the record to the import ceiling (RCY-051 —
+ * a record and its subfields counted on the bytes, before the parse builds
+ * them), parse it, map it, drop the parse. Only the MAPPED record is kept — the
+ * batch never holds every parsed record at once. A batch over the ceiling throws
+ * out of the read, before any write: nothing of it is imported.
+ */
+function mapMarcFile(
+	name: string,
+	bytes: Uint8Array,
+	entries: readonly MarcMapEntry[],
+	idSpec: MarcValueSpec | undefined,
+	errors: string[],
+	ceiling: ImportCeiling,
+): MarcMappedRecord[] {
+	const mapped: MarcMappedRecord[] = [];
+	let index = -1;
+	for (const raw of iterateMarcRecords(bytes)) {
+		index += 1;
+		chargeImport(ceiling, name, 1, marcRecordUnits(raw));
+		const record = parseMarcRecordOrNote(raw, `${name}: record ${index}`, errors);
+		if (record !== null) mapped.push(applyMarcMap(record, entries, idSpec));
 	}
 	return mapped;
 }

@@ -98,12 +98,18 @@ describe('a REFUSED cell never touches the stored value', () => {
 		// {latitude, longitude} — a wrong-named pair: refused, never a silent clear.
 		const report = await runImport(['[{"latitude":41.3,"longitude":2.1}]']);
 
-		expect(report.failed).toHaveLength(1);
+		// The field's refusal line, then the RECORD's (RCY-176 — the CSV door's
+		// row line): nothing of it was written, so it is not `updated`.
+		expect(report.failed).toHaveLength(2);
+		expect(report.failed[1]?.msg).toBe(
+			`IGNORED: no field of this record was written — record ${ID} was not updated`,
+		);
 		expect(report.failed[0]).toMatchObject({
 			section_id: ID,
 			component_tipo: GEO,
 			msg: expect.stringContaining('IGNORED: malformed data.'),
 		});
+		expect(report.updated).toBe(0);
 		// The whole point: the record is byte-for-byte as it was.
 		expect(await storedGeo()).toEqual(before);
 	});
@@ -113,6 +119,7 @@ describe('a REFUSED cell never touches the stored value', () => {
 		const before = await seedGeo();
 		const report = await runImport(['north, 2.1']);
 		expect(report.failed[0]?.msg).toContain('Non numeric value');
+		expect(report.updated).toBe(0);
 		expect(await storedGeo()).toEqual(before);
 	});
 
@@ -124,10 +131,11 @@ describe('a REFUSED cell never touches the stored value', () => {
 		// set_data is a whole-value replacement, so a partial group is a value the
 		// source never expressed. The field is skipped — and the drop is reported.
 		expect(await storedGeo()).toEqual(before);
-		expect(report.failed).toHaveLength(2);
+		expect(report.failed).toHaveLength(3); // the field's two lines + the record's verdict
 		expect(report.failed.map((f) => f.msg).join('\n')).toContain(
 			'the field was NOT written — one of its values was refused',
 		);
+		expect(report.updated).toBe(0);
 	});
 });
 

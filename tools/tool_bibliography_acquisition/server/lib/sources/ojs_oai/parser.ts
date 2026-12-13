@@ -60,44 +60,62 @@ function collectTextWithLang(
 	return values;
 }
 
+/**
+ * The `dc:<name>` elements of one record's metadata, outermost only: a `dc:creator` nested in a
+ * `dc:creator` is not a second creator (oai_dc never nests them), and reading each nested one
+ * would re-read the same text once per enclosing element (RCY-015).
+ */
+function dcElements(metadata: HtmlSelection, name: string): HtmlSelection {
+	return metadata.find(`dc\\:${name}`).outermost();
+}
+
+/**
+ * Every `<record>` of an OAI-PMH response. The page is bounded at load (html_selection.ts:
+ * nodes, depth, work); the walk itself is linear: records are read OUTERMOST — a `<record>`
+ * nested inside a `<record>` is not a second record (OAI-PMH never nests them), and searching
+ * each nested one re-walked the same subtree once per enclosing record (RCY-015: 68 KB of
+ * nested records held the event loop ~4 s, 270 KB for minutes).
+ */
 function parseOaiRecords(xml: string): OaiRecord[] {
 	const $ = loadXml(xml);
 	const records: OaiRecord[] = [];
 
-	$('record').each((_, recordEl) => {
-		const record = $(recordEl);
-		const header = record.find('header').first();
-		if (header.attr('status') === 'deleted') return;
+	$('record')
+		.outermost()
+		.each((_, recordEl) => {
+			const record = $(recordEl);
+			const header = record.find('header').first();
+			if (header.attr('status') === 'deleted') return;
 
-		const identifier = cleanText(header.find('identifier').first().text());
-		if (!identifier) return;
+			const identifier = cleanText(header.find('identifier').first().text());
+			if (!identifier) return;
 
-		const metadata = record.find('metadata').first();
-		const title = pickPreferredText($, metadata.find('dc\\:title'));
-		const creators = collectText($, metadata.find('dc\\:creator'));
-		const abstractEls = metadata.find('dc\\:description');
-		const abstract = pickPreferredText($, abstractEls);
-		const abstractVariants = collectTextWithLang($, abstractEls);
-		const publisher = cleanText(metadata.find('dc\\:publisher').first().text());
-		const date = cleanText(metadata.find('dc\\:date').first().text());
-		const types = collectText($, metadata.find('dc\\:type'));
-		const sourceValues = collectText($, metadata.find('dc\\:source'));
-		const identifierValues = collectText($, metadata.find('dc\\:identifier'));
-		const landingPageUrl = identifierValues.find((v) => /^https?:\/\//i.test(v)) ?? null;
+			const metadata = record.find('metadata').first();
+			const title = pickPreferredText($, dcElements(metadata, 'title'));
+			const creators = collectText($, dcElements(metadata, 'creator'));
+			const abstractEls = dcElements(metadata, 'description');
+			const abstract = pickPreferredText($, abstractEls);
+			const abstractVariants = collectTextWithLang($, abstractEls);
+			const publisher = cleanText(dcElements(metadata, 'publisher').first().text());
+			const date = cleanText(dcElements(metadata, 'date').first().text());
+			const types = collectText($, dcElements(metadata, 'type'));
+			const sourceValues = collectText($, dcElements(metadata, 'source'));
+			const identifierValues = collectText($, dcElements(metadata, 'identifier'));
+			const landingPageUrl = identifierValues.find((v) => /^https?:\/\//i.test(v)) ?? null;
 
-		records.push({
-			identifier,
-			title,
-			creators,
-			abstract,
-			abstractVariants,
-			publisher,
-			date,
-			types,
-			sourceValues,
-			landingPageUrl,
+			records.push({
+				identifier,
+				title,
+				creators,
+				abstract,
+				abstractVariants,
+				publisher,
+				date,
+				types,
+				sourceValues,
+				landingPageUrl,
+			});
 		});
-	});
 
 	return records;
 }

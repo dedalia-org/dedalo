@@ -102,7 +102,19 @@ function decodedLength(record: ReturnType<typeof parseMarcRecord>): number {
 
 describe('RCX-006 MARC21 decode is bounded by the record', () => {
 	test('the audit record (8331 entries over one ~10 KB field) is refused, not decoded 8331×', () => {
+		// 8331 entries are ~100 KB of directory alone: past ISO 2709's 99 999 bytes,
+		// so the record-length law (RCY-051) refuses it before any decode.
 		const bytes = overlappingRecord(8331, 9999);
+		expect(bytes.length).toBeGreaterThan(99_999);
+		const { records, errors } = parseMarc(bytes);
+		expect(records).toHaveLength(0);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toContain('longer than the 99999 bytes');
+	});
+
+	test('the same attack WITHIN the record length is refused by the data-area bound', () => {
+		const bytes = overlappingRecord(7000, 9999);
+		expect(bytes.length).toBeLessThanOrEqual(99_999);
 		const { records, errors } = parseMarc(bytes);
 		expect(records).toHaveLength(0);
 		expect(errors).toHaveLength(1);
@@ -185,10 +197,15 @@ describe('RCX-006 MARC21 decode is bounded by the record', () => {
 				),
 				denseField.repeat(count),
 			);
-		// 10 disjoint fields = 49,980 subfields: admitted.
-		expect(parseMarcRecord(recordOf(10)).fields).toHaveLength(10);
-		// 11 = 54,978: refused.
-		expect(() => parseMarcRecord(recordOf(11))).toThrow('subfields');
+		// 9 disjoint fields = 44,982 subfields: admitted.
+		expect(recordOf(9).length).toBeLessThanOrEqual(99_999);
+		expect(parseMarcRecord(recordOf(9)).fields).toHaveLength(9);
+		// 10 (49,980) and 11 (54,978) are past 99 999 bytes: since RCY-051 the
+		// record-length law answers first — a subfield is at least 2 bytes, so a
+		// legal record cannot reach the cap's 50 000; the cap stays as the
+		// per-record bound should the length law ever move.
+		expect(() => parseMarcRecord(recordOf(10))).toThrow('longer than the 99999 bytes');
+		expect(() => parseMarcRecord(recordOf(11))).toThrow('longer than the 99999 bytes');
 	});
 });
 

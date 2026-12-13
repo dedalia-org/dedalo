@@ -47,7 +47,7 @@ import {
 	sourceComponentLevel,
 } from '../../src/core/security/write_door.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { planCsvImport } from '../../src/core/tools/import_csv.ts';
+import { planCsvImport, plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
@@ -589,7 +589,7 @@ describe('fix 2 — CSV import of an IRI column carrying dd560 label frames', ()
 		bulkIds.push(bulkProcessId);
 		clearAuthzDoorCaches();
 		return executeCsvImport({
-			plan,
+			plan: plannedCsvSource(plan),
 			sectionTipo: AUTHZ_SECTION,
 			principal,
 			bulkProcessId,
@@ -653,7 +653,7 @@ describe('fix 2 — CSV import of an IRI column carrying dd560 label frames', ()
 		expect(await storedFrames()).toEqual([]);
 	});
 
-	test('the mapped-record importer (MARC21/Zotero/RDF): a field naming the fixed slot is IGNORED, the record not rolled back', async () => {
+	test('the mapped-record importer (MARC21/Zotero/RDF): a field naming the fixed slot is IGNORED, never a record rollback — and the record is not updated (RCY-176)', async () => {
 		clearAuthzDoorCaches();
 		const report = await importMappedRecords(
 			[{ sectionId: record, fields: [{ component_tipo: FRAME, values: ['x'] }] }],
@@ -662,12 +662,19 @@ describe('fix 2 — CSV import of an IRI column carrying dd560 label frames', ()
 		);
 		if (typeof report.bulkProcessId === 'number') bulkIds.push(report.bulkProcessId);
 		// The FIELD is refused (its own report line, component_tipo = the slot) —
-		// never the RECORD rolled back ("the record was not written").
-		expect(report.updated).toBe(1);
-		expect(report.failed.length).toBe(1);
+		// never the RECORD rolled back ("the record was not written"). It was the
+		// record's only field, so the record was NOT updated: the CSV door's row
+		// line follows (RCY-176, the CSV twin above).
+		expect(report.updated).toBe(0);
+		expect(report.failed.length).toBe(2);
 		expect(report.failed[0]?.component_tipo).toBe(FRAME);
 		expect(String(report.failed[0]?.msg)).toContain('IGNORED');
-		expect(String(report.failed[0]?.msg)).not.toContain('the record was not written');
+		expect(String(report.failed[1]?.msg)).toBe(
+			`IGNORED: no field of this record was written — record ${record} was not updated`,
+		);
+		for (const failure of report.failed) {
+			expect(String(failure.msg)).not.toContain('the record was not written');
+		}
 		expect(await storedFrames()).toEqual([]);
 	});
 });

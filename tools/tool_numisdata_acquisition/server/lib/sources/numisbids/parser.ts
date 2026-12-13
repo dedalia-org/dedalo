@@ -256,10 +256,14 @@ export function parseNumisbidsLots(html: string, sourceUrl: string): ExtractedLo
 	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 
-	$('.browse').each((_, el) => {
-		const lot = parseNumisbidsLotCard($(el), sourceUrl);
-		if (lot) lots.push(lot);
-	});
+	// Outermost: a card nested inside a card is not a second lot, and parsing it would re-walk
+	// the same subtree once per enclosing card (RCY-016).
+	$('.browse')
+		.outermost()
+		.each((_, el) => {
+			const lot = parseNumisbidsLotCard($(el), sourceUrl);
+			if (lot) lots.push(lot);
+		});
 
 	return lots;
 }

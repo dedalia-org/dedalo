@@ -329,10 +329,10 @@ const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 			reason:
 				'the mapped importer’s NEW record, in a section DERIVED from the user’s import mapping: the import tool’s permission kind, then authorizeSectionTarget (section level 2) on the import’s target section before the create. NOTE: section ≥ 2 only — not the button_new half of the create predicate.',
 		},
-		'src/core/tools/import_csv_execute.ts#executeCsvImport': {
+		'src/core/tools/import_csv_execute.ts#createRowRecord': {
 			verdict: 'tool-gated',
 			binding: 'derived',
-			sectionArgs: ['sectionTipo'],
+			sectionArgs: ['ctx.sectionTipo'],
 			evidence: [
 				{
 					file: 'test/unit/import_create_door_native.test.ts',

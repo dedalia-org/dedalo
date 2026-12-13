@@ -112,8 +112,17 @@ function attributeAt(
  * A tag's attribute text → its attributes, entities decoded; a later duplicate
  * wins. Linear (RCX-008); the same answer as the retired regex loop, which the
  * gate keeps verbatim as its differential oracle.
+ *
+ * `charge` (RCY-050) is called once per attribute BEFORE it is stored — the
+ * reader passes its ATTRIBUTE budget here, so one start tag carrying a million
+ * `xmlns:aN="x"` declarations is refused at the budget instead of becoming a
+ * million-key object. Absent (a caller reading one known tag), nothing is
+ * charged.
  */
-export function parseXmlAttributes(attrText: string): Record<string, string> {
+export function parseXmlAttributes(
+	attrText: string,
+	charge: () => void = noCharge,
+): Record<string, string> {
 	const attrs: Record<string, string> = {};
 	let index = 0;
 	while (index < attrText.length) {
@@ -127,17 +136,24 @@ export function parseXmlAttributes(attrText: string): Record<string, string> {
 			index = nameEnd;
 			continue;
 		}
+		charge();
 		attrs[attribute.name] = decodeEntities(attribute.value);
 		index = attribute.next;
 	}
 	return attrs;
 }
 
-function parseTag(content: string): { tag: string; attrs: Record<string, string> } {
+/** The charge of a caller that bounds nothing (see parseXmlAttributes). */
+function noCharge(): void {}
+
+function parseTag(
+	content: string,
+	charge: () => void,
+): { tag: string; attrs: Record<string, string> } {
 	const trimmed = content.trim();
 	const spaceIdx = trimmed.search(/\s/);
 	const tag = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-	const attrs = spaceIdx === -1 ? {} : parseXmlAttributes(trimmed.slice(spaceIdx));
+	const attrs = spaceIdx === -1 ? {} : parseXmlAttributes(trimmed.slice(spaceIdx), charge);
 	return { tag, attrs };
 }
 
@@ -169,14 +185,33 @@ function skippedMarkupEnd(text: string, i: number): number {
  * after the top element — count here too, so such a document may be refused by
  * the reader although the graph alone would accept it. That refusal is
  * deliberate (fail closed; gate: rdf_graph.test.ts 'bounds and hostile input').
+ *
+ * Attributes are NOT nodes: they have their own budget, {@link XML_MAX_ATTRIBUTES}.
  */
 export const XML_MAX_NODES = 200_000;
+/**
+ * Most attributes the reader builds, across the whole document (RCY-050, delta
+ * re-audit 2026-12). The node budget counted elements and text runs only, so
+ * one start tag could carry ~1M attributes (`xmlns:aN="x"` fits 20 MiB) — an
+ * unbounded attrs object per tag, and a namespace map the graph then scanned
+ * once per term. Every attribute is now charged to THIS budget before it is
+ * stored (parseXmlAttributes' `charge`); past it the document is refused,
+ * `tool.rdf_graph_too_large` bound `attributes`. Its own budget, not the node
+ * one, so no document may build more elements and text than before. A
+ * statement carries at most ~3 attributes (`rdf:about`, `xml:lang`,
+ * `rdf:datatype` / `rdf:resource`), so 4 per statement at
+ * RDF_GRAPH_MAX_TRIPLES is the same headroom the node budget has. Gate:
+ * rdf_graph_namespace_bound_native.
+ */
+export const XML_MAX_ATTRIBUTES = 200_000;
 /** Deepest element nesting the reader builds (the walkers over the tree recurse). */
 export const XML_MAX_DEPTH = 256;
 
 export interface XmlBounds {
 	/** Most nodes (elements + text runs) built. */
 	readonly maxNodes?: number;
+	/** Most attributes built, across the document. */
+	readonly maxAttributes?: number;
 	/** Deepest element nesting. */
 	readonly maxDepth?: number;
 }
@@ -185,15 +220,25 @@ interface ReaderState {
 	readonly root: XmlNode;
 	readonly stack: XmlNode[];
 	readonly maxNodes: number;
+	readonly maxAttributes: number;
 	readonly maxDepth: number;
 	nodes: number;
+	attributes: number;
 }
 
-function readerTooLarge(bound: 'nodes' | 'depth', limit: number): DedaloError {
+function readerTooLarge(bound: 'nodes' | 'attributes' | 'depth', limit: number): DedaloError {
 	return new DedaloError('tool.rdf_graph_too_large', {
 		details: { limit },
 		coordinates: { bound },
 	});
+}
+
+/** Count one attribute against its own budget, BEFORE it is stored. */
+function chargeAttribute(state: ReaderState): void {
+	if (state.attributes >= state.maxAttributes) {
+		throw readerTooLarge('attributes', state.maxAttributes);
+	}
+	state.attributes += 1;
 }
 
 /** Append one node to the innermost open element, counting it against the bound. */
@@ -212,7 +257,7 @@ function applyTag(text: string, i: number, end: number, state: ReaderState): voi
 	let inner = text.slice(i + 1, end);
 	const selfClose = inner.trimEnd().endsWith('/');
 	if (selfClose) inner = inner.trimEnd().slice(0, -1);
-	const { tag, attrs } = parseTag(inner);
+	const { tag, attrs } = parseTag(inner, () => chargeAttribute(state));
 	const node: XmlNode = { tag, attrs, children: [] };
 	appendNode(state, node);
 	if (selfClose) return;
@@ -262,8 +307,10 @@ function readerState(bounds: XmlBounds): ReaderState {
 		root,
 		stack: [root],
 		maxNodes: bounds.maxNodes ?? XML_MAX_NODES,
+		maxAttributes: bounds.maxAttributes ?? XML_MAX_ATTRIBUTES,
 		maxDepth: bounds.maxDepth ?? XML_MAX_DEPTH,
 		nodes: 0,
+		attributes: 0,
 	};
 }
 

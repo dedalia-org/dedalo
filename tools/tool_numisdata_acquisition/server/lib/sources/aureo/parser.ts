@@ -155,10 +155,14 @@ function parseAureoLotCard(card: HtmlSelection, pageUrl: string): ExtractedLot |
 export function parseAureoLots(html: string, sourceUrl: string): ExtractedLot[] {
 	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
-	$('.card.lot-item').each((_, el) => {
-		const lot = parseAureoLotCard($(el), sourceUrl);
-		if (lot) lots.push(lot);
-	});
+	// Outermost: a card nested inside a card is not a second lot, and parsing it would re-walk
+	// the same subtree once per enclosing card (RCY-016: 132 KB of nested cards ~4 s).
+	$('.card.lot-item')
+		.outermost()
+		.each((_, el) => {
+			const lot = parseAureoLotCard($(el), sourceUrl);
+			if (lot) lots.push(lot);
+		});
 	return lots;
 }
 

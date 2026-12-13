@@ -398,6 +398,12 @@ interface RecordIssues {
 	failed: ConformFailure[];
 	/** Set when the existing record refused the write (`livingRecordRefusal`, `matchedTarget`). */
 	refusal: RecordRefusal | null;
+	/**
+	 * Set (to the record's id) when a FOUND record had NO field written — the
+	 * RCY-176 row verdict (`writeMappedRecord`): reported with the CSV door's row
+	 * line, never as a rollback of something.
+	 */
+	nothingWrittenInto: number | null;
 }
 
 /** THE WRITE DOOR for a create: the section level, consultation-capped. A refusal throws. */
@@ -686,6 +692,16 @@ async function refusedField(
  * Write ONE mapped record. Runs inside the caller's per-record transaction, so
  * everything it does — the record create and every component save — commits or
  * rolls back together.
+ *
+ * THE ROW VERDICT (RCY-176 — the CSV door's RCX-232 rule, in the ONE mapped
+ * executor): a record this write FOUND (matched, or living at its address) of
+ * which NO field was written was not updated — every field refused by the
+ * door, by the mapper, by conform or by the save. It is not counted in
+ * `updated` (its `RecordResult.sectionId` is null): every field's refusal line,
+ * then the CSV door's row line "no field of this record was written — record N
+ * was not updated". Its transaction is rolled back (nothing of it was written;
+ * a link-name record a refused link created goes too). A record this write
+ * CREATED stays created (its birth is a write).
  */
 async function writeMappedRecord(
 	record: MappedRecord,
@@ -707,9 +723,7 @@ async function writeMappedRecord(
 	await lockRecordLinks(claimed);
 	const written = await recordTargetFor(claimed, sectionTipo, principal, bulkProcessId, issues);
 	const { sectionId, matchedId } = written;
-	const wasCreated = matchedId === null;
-	const userId = principal.userId;
-	const linkFields = await recordLinkFields(record, {
+	const scope: FieldWriteScope = {
 		principal,
 		sectionTipo,
 		sectionId,
@@ -717,118 +731,185 @@ async function writeMappedRecord(
 		bulkProcessId,
 		dataLang,
 		failed,
-	});
-
+		locks,
+	};
+	const linkFields = await recordLinkFields(record, scope);
+	let fieldsWritten = 0;
 	for (const field of [...record.fields, ...linkFields]) {
-		if (await refusedField(principal, sectionTipo, field, matchedId, sectionId, failed)) {
-			continue;
-		}
-		const model = await getModelByTipo(field.component_tipo);
-		if (model === null) {
-			failed.push({
-				section_id: sectionId,
-				data: '',
-				component_tipo: field.component_tipo,
-				msg: 'IGNORED: unknown component tipo',
-			});
-			continue;
-		}
-		const translatable = await getTranslatableByTipo(field.component_tipo);
-		// THE REQUEST's data language, not the install default (audit DATA-01).
-		const componentLang = translatable ? dataLang : 'lg-nolan';
-		// Group by lang across ALL of the field's values: a lang-keyed conform
-		// result (a translatable export) or v7 raw items carrying their own lang
-		// must be saved ONE LANG AT A TIME — set_data is lang-sliced (PHP
-		// set_data_lang), and a flat merged save would lose translations (the
-		// old code even pushed a lang-keyed OBJECT as a single item).
-		const groups = new Map<string, unknown[]>();
-		// A REFUSED cell and an EXPLICIT EMPTY are opposite intents and must not
-		// share a write. `set_data []` below is the import's CLEAR — the source
-		// said "no value". A conform error says the cell was never readable, and
-		// the refusal message promises the stored value was left untouched; so a
-		// field with ANY refused value is not written at all. Same per-column
-		// all-or-nothing the CSV executor applies (import_csv_execute.ts: an
-		// errored column is skipped before any saveComponentData).
-		let refused = false;
-		// T0-12: the iri label intents of every value, as item references.
-		const labelled: LabelledIriItem[] = [];
-		for (const value of field.values) {
-			const conform = await conformImportData({
-				model,
-				importValue: value,
-				columnName: field.component_tipo,
-				sectionTipo,
-				sectionId,
-				componentTipo: field.component_tipo,
-				lang: componentLang,
-				literal: field.literal,
-			});
-			if (conform.errors.length > 0) {
-				failed.push(...conform.errors);
-				refused = true;
-				continue;
-			}
-			labelled.push(...labelledItemsOf(conform.result, conform.derivedFrames));
-			for (const [lang, items] of groupItemsByLang(conform.result, componentLang)) {
-				const group = groups.get(lang);
-				if (group === undefined) groups.set(lang, [...items]);
-				else group.push(...items);
-			}
-		}
-		if (refused) {
-			// The dropped-siblings line: a multi-occurrence field whose other
-			// values DID conform is still not written, so say so — silence here
-			// would read as "only the bad one was skipped".
-			if (groups.size > 0) {
-				failed.push({
-					section_id: sectionId,
-					data: field.values,
-					component_tipo: field.component_tipo,
-					msg: 'IGNORED: the field was NOT written — one of its values was refused, so the record keeps its stored value',
-				});
-			}
-			continue;
-		}
-		if (groups.size === 0) groups.set(componentLang, []);
-		const labels = await prepareFieldLabels(
-			{
-				principal,
-				sectionTipo,
-				sectionId,
-				matchedId,
-				bulkProcessId,
-				field,
-				locks,
-			},
-			groups,
-			labelled,
-		);
-		if (labels.refusal !== null) {
-			failed.push({
-				section_id: sectionId,
-				data: field.values,
-				component_tipo: field.component_tipo,
-				msg: labels.refusal,
-			});
-			continue;
-		}
-		const mainRefusals = await saveFieldGroups(labels.groups, {
-			field,
-			sectionTipo,
-			sectionId,
-			userId,
-			bulkProcessId,
-			failed,
-		});
-		// A refused main save of a LABELLED field throws inside: the record rolls back.
-		await writeFieldLabelFrames(labels, mainRefusals, {
-			sectionTipo,
-			sectionId,
-			bulkProcessId,
-			principal,
-		});
+		if (await writeMappedField(field, scope)) fieldsWritten++;
 	}
-	return { sectionId, wasCreated, failed };
+	if (matchedId !== null && fieldsWritten === 0) {
+		issues.nothingWrittenInto = sectionId;
+		throw nothingWrittenInto(sectionTipo, sectionId);
+	}
+	return { sectionId, wasCreated: matchedId === null, failed };
+}
+
+/** What every field write of one record needs. */
+interface FieldWriteScope {
+	principal: Principal;
+	sectionTipo: string;
+	sectionId: number;
+	/** The record this write found (null = a record this write CREATED). */
+	matchedId: number | null;
+	bulkProcessId: number;
+	dataLang: string;
+	/** The record's report lines (kept outside its transaction). */
+	failed: ConformFailure[];
+	/** The record's iri label locks, taken before its first write. */
+	locks: LabelLocks;
+}
+
+/**
+ * The RCY-176 verdict as the throw that ends the record's transaction: a found
+ * record of which no field was written. Rolled back rather than committed, so a
+ * link-name record a refused link field created goes with it — nothing of the
+ * item is written. Reported from `issues.nothingWrittenInto`
+ * (`reportNothingWritten`), never as a rollback line.
+ */
+function nothingWrittenInto(sectionTipo: string, sectionId: number): DedaloError {
+	return new DedaloError('record.save_failed', {
+		message: `no field of record ${sectionId} was written — not updated`,
+		coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+	});
+}
+
+/**
+ * Write ONE mapped field into the record; true when it was WRITTEN (at least one
+ * lang slice saved — an explicit empty is a written clear). Every refusal — the
+ * door's, the mapper's, an unknown tipo, conform, the label step, the save — is
+ * a report line and answers false.
+ */
+async function writeMappedField(field: MappedField, scope: FieldWriteScope): Promise<boolean> {
+	const { principal, sectionTipo, sectionId, matchedId, failed } = scope;
+	if (await refusedField(principal, sectionTipo, field, matchedId, sectionId, failed)) {
+		return false;
+	}
+	const model = await getModelByTipo(field.component_tipo);
+	if (model === null) {
+		failed.push({
+			section_id: sectionId,
+			data: '',
+			component_tipo: field.component_tipo,
+			msg: 'IGNORED: unknown component tipo',
+		});
+		return false;
+	}
+	const conformed = await conformFieldValues(field, model, scope);
+	if (conformed === null) return false;
+	const labels = await prepareFieldLabels(
+		{ ...scope, field },
+		conformed.groups,
+		conformed.labelled,
+	);
+	if (labels.refusal !== null) {
+		failed.push({
+			section_id: sectionId,
+			data: field.values,
+			component_tipo: field.component_tipo,
+			msg: labels.refusal,
+		});
+		return false;
+	}
+	const mainRefusals = await saveFieldGroups(labels.groups, {
+		field,
+		sectionTipo,
+		sectionId,
+		userId: principal.userId,
+		bulkProcessId: scope.bulkProcessId,
+		failed,
+	});
+	// A refused main save of a LABELLED field throws inside: the record rolls back.
+	await writeFieldLabelFrames(labels, mainRefusals, { ...scope });
+	return mainRefusals.length < labels.groups.size;
+}
+
+/**
+ * Conform every value of one field, grouped by lang — or null when the field is
+ * REFUSED (its lines pushed).
+ *
+ * Group by lang across ALL of the field's values: a lang-keyed conform result
+ * (a translatable export) or v7 raw items carrying their own lang must be saved
+ * ONE LANG AT A TIME — set_data is lang-sliced (PHP set_data_lang), and a flat
+ * merged save would lose translations.
+ *
+ * A REFUSED cell and an EXPLICIT EMPTY are opposite intents and must not share a
+ * write. `set_data []` is the import's CLEAR — the source said "no value". A
+ * conform error says the cell was never readable, and the refusal message
+ * promises the stored value was left untouched; so a field with ANY refused
+ * value is not written at all. Same per-column all-or-nothing the CSV executor
+ * applies (import_csv_execute.ts: an errored column is skipped before any
+ * saveComponentData).
+ */
+async function conformFieldValues(
+	field: MappedField,
+	model: string,
+	scope: FieldWriteScope,
+): Promise<{ groups: Map<string, unknown[]>; labelled: LabelledIriItem[] } | null> {
+	// THE REQUEST's data language, not the install default (audit DATA-01).
+	const translatable = await getTranslatableByTipo(field.component_tipo);
+	const componentLang = translatable ? scope.dataLang : 'lg-nolan';
+	const groups = new Map<string, unknown[]>();
+	// T0-12: the iri label intents of every value, as item references.
+	const labelled: LabelledIriItem[] = [];
+	let refused = false;
+	for (const value of field.values) {
+		const conform = await conformImportData({
+			model,
+			importValue: value,
+			columnName: field.component_tipo,
+			sectionTipo: scope.sectionTipo,
+			sectionId: scope.sectionId,
+			componentTipo: field.component_tipo,
+			lang: componentLang,
+			literal: field.literal,
+		});
+		if (conform.errors.length > 0) {
+			scope.failed.push(...conform.errors);
+			refused = true;
+			continue;
+		}
+		labelled.push(...labelledItemsOf(conform.result, conform.derivedFrames));
+		mergeLangGroups(groups, conform.result, componentLang);
+	}
+	if (refused) {
+		reportDroppedSiblings(field, groups, scope);
+		return null;
+	}
+	if (groups.size === 0) groups.set(componentLang, []);
+	return { groups, labelled };
+}
+
+/** Add one conformed value's items to the field's per-lang groups. */
+function mergeLangGroups(
+	groups: Map<string, unknown[]>,
+	result: unknown,
+	componentLang: string,
+): void {
+	for (const [lang, items] of groupItemsByLang(result, componentLang)) {
+		const group = groups.get(lang);
+		if (group === undefined) groups.set(lang, [...items]);
+		else group.push(...items);
+	}
+}
+
+/**
+ * The dropped-siblings line: a multi-occurrence field whose other values DID
+ * conform is still not written, so say so — silence here would read as "only
+ * the bad one was skipped".
+ */
+function reportDroppedSiblings(
+	field: MappedField,
+	groups: ReadonlyMap<string, unknown[]>,
+	scope: FieldWriteScope,
+): void {
+	if (groups.size === 0) return;
+	scope.failed.push({
+		section_id: scope.sectionId,
+		data: field.values,
+		component_tipo: field.component_tipo,
+		msg: 'IGNORED: the field was NOT written — one of its values was refused, so the record keeps its stored value',
+	});
 }
 
 /**
@@ -1280,7 +1361,29 @@ function reportUnwrittenRecord(
 		result.refusal = issues.refusal;
 		return;
 	}
+	if (issues.nothingWrittenInto !== null) {
+		reportNothingWritten(failed, issues.nothingWrittenInto, issues.failed);
+		return;
+	}
 	reportRolledBackRecord(failed, record, sectionTipo, error, issues.failed);
+}
+
+/**
+ * THE ROW VERDICT's lines (RCY-176), the CSV door's shape exactly
+ * (import_csv_execute.ts, RCX-232): every field's refusal line, then ONE row
+ * line naming the record that was not updated.
+ */
+function reportNothingWritten(
+	failed: ConformFailure[],
+	sectionId: number,
+	fieldLines: readonly ConformFailure[],
+): void {
+	failed.push(...fieldLines, {
+		section_id: sectionId,
+		data: null,
+		component_tipo: '',
+		msg: `IGNORED: no field of this record was written — record ${sectionId} was not updated`,
+	});
 }
 
 /** What every record of one run is written with. */
@@ -1339,7 +1442,7 @@ async function writeInOwnTransaction(
 ): Promise<WrittenRecord> {
 	// The record's issues, kept OUTSIDE its transaction: a rolled-back record
 	// still reports them next to the rollback line.
-	const issues: RecordIssues = { failed: [], refusal: null };
+	const issues: RecordIssues = { failed: [], refusal: null, nothingWrittenInto: null };
 	const result: RecordResult = { index, sectionId: null, created: false };
 	const failed: ConformFailure[] = [];
 	const { sectionTipo, principal, bulkProcessId, dataLang } = run;

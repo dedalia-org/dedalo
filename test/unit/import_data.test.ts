@@ -168,7 +168,14 @@ describe('unwrapDedaloData', () => {
 	});
 	test('null inner → empty value, not wrapped (behaves as empty cell)', () => {
 		const out = unwrapDedaloData('{"dedalo_data":null}');
-		expect(out).toEqual({ value: '', wrapped: false, dataframe: null, hasData: true });
+		expect(out).toEqual({
+			value: '',
+			wrapped: false,
+			dataframe: null,
+			hasData: true,
+			// the decoded value handed on to the conform (null inner: not json)
+			cell: { isJson: false, decoded: null },
+		});
 	});
 	test('{dato, dataframe} envelope splits out the dataframe', () => {
 		const out = unwrapDedaloData(
@@ -192,6 +199,7 @@ describe('unwrapDedaloData', () => {
 			wrapped: false,
 			dataframe: null,
 			hasData: true,
+			cell: { isJson: false, decoded: null },
 		});
 	});
 });
