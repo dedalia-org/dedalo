@@ -34,7 +34,7 @@
  * matcher over-deleted (stored '7' vs sent 7) against the oracle.
  */
 
-import { getComponentModel, isMonovalueModel } from '../components/registry.ts';
+import { getComponentModel, isLangSlicedKey, isMonovalueModel } from '../components/registry.ts';
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -657,8 +657,12 @@ async function addedTargetFilter(
  *    component_relation_related, forced `from_component_tipo`, `lang` on a
  *    translatable relation, the int address, and the dedup over the held set.
  *  - MONOVALUE (the `monovalue` descriptor facet, isMonovalueModel): the link
- *    REPLACES the held one (in its lang lane for a translatable relation), as
- *    the save door's monovalue insert does — only element 0 is ever read.
+ *    REPLACES the held one, exactly as the save door's monovalue insert does:
+ *    other lang lanes are kept only for a LANE-SLICED key (isLangSlicedKey —
+ *    never a relation model today), so a translatable select's '+' replaces
+ *    every held link and the new one is element 0, the one that is read.
+ *    OPEN (shared with that insert): the replaced link's paired frames are not
+ *    cascaded (no appliedRemoves entry).
  *  - THE SELECTION CAP (`properties.data_limit`, gate 4's law, one helper
  *    {@link selectionLimitRefusal}) — judged on the held set IN HAND, before
  *    the create; `relation.insert_refused` 400 when the link would grow the
@@ -687,9 +691,17 @@ async function addNewElementLinkLaw(
 				context,
 				[],
 			);
-			// Only a duplicate can come back (a fresh record is neither bad-formed
-			// nor the host): the held set already links it — unchanged.
-			if (normalized.value === undefined) return [...items];
+			// A duplicate: the held set already links it (a dangling locator to the
+			// fresh id) — unchanged. Any other refusal (an autoreference: the
+			// temporal sentinel host id colliding with the fresh id of a
+			// self-targeting portal) must not leave the new record silently
+			// unlinked — it throws, and the save's transaction drops the record.
+			if (normalized.value === undefined) {
+				if (normalized.code === 'duplicate') return [...items];
+				throw new DedaloError('internal.invariant', {
+					message: `add_new_element: the link to the new record was refused (${normalized.code})`,
+				});
+			}
 			return monovalue
 				? [...items.filter((item) => isOtherLangLink(item, context)), normalized.value]
 				: [...items, normalized.value];
@@ -751,9 +763,10 @@ async function assertLinkWithinCap(
 	);
 }
 
-/** A held link a MONOVALUE replace keeps: another lang lane of a translatable relation. */
+/** A held link a MONOVALUE replace keeps: another lang lane of a LANE-SLICED key (the save door's rule). */
 function isOtherLangLink(item: unknown, context: RelationInsertContext): boolean {
-	if (!context.translatable || item === null || typeof item !== 'object') return false;
+	if (!isLangSlicedKey(context.model, context.translatable)) return false;
+	if (item === null || typeof item !== 'object') return false;
 	return (item as { lang?: unknown }).lang !== context.lang;
 }
 
@@ -1113,8 +1126,10 @@ export interface RelationInsertBatchResult {
  *     `is_indexable` component has no selectability contract at all.
  *  4. THE SELECTION CAP — `properties.data_limit`, re-resolved server-side.
  *
- * The constraint is resolved ONCE for the whole batch: it is a property of the
- * caller ddo and the host record, neither of which varies across the array.
+ * The constraint is resolved ONCE per CAP SCOPE for the whole batch: the slot,
+ * or — for a frame — the main item it extends (the caller's pairing, else the
+ * frame's own main_component_tipo + id_key: an import frame has no caller
+ * pairing, yet its `data_limit` is still per item, RCY-170 review).
  */
 export async function validateRelationInserts(
 	rawValues: Record<string, unknown>[],
@@ -1125,9 +1140,9 @@ export async function validateRelationInserts(
 		return { outcomes, total: context.existingItems.length };
 	}
 
-	// Resolved LAZILY, on the first locator that actually needs judging, and
-	// then reused for the rest of the call. It is a property of the caller ddo
-	// and the host record, so it cannot vary across the array.
+	// Resolved LAZILY, on the first locator of a CAP SCOPE that actually needs
+	// judging, and then reused for the rest of the call. It is a property of the
+	// caller ddo, the host record and the scope (capScopeOf), nothing else.
 	//
 	// WHY LAZY. The length-1 door is what production uses, so a `set_data` of N
 	// locators enters here N times; resolving eagerly cost N `readMatrixRecord`s
@@ -1135,16 +1150,21 @@ export async function validateRelationInserts(
 	// read on exactly the door a CSV import drives hardest. A re-persist needs no
 	// constraint at all (every value is already stored), so the common bulk path
 	// now resolves it ZERO times.
-	let constraint: PickerConstraint | null = null;
-	const constraintFor = async (): Promise<PickerConstraint> => {
-		constraint ??= await resolvePickerConstraint(
-			context.componentTipo,
-			context.hostSectionTipo,
-			context.hostSectionId,
+	const constraints = new Map<string, PickerConstraint>();
+	const constraintFor = async (scope: DataframePairing | null): Promise<PickerConstraint> => {
+		const key = scope === null ? '' : `${scope.mainComponentTipo}|${String(scope.idKey)}`;
+		let constraint = constraints.get(key);
+		if (constraint === undefined) {
 			// The cap scope: for a frame the constraint counts the main item's
 			// frames (`held`), the same scope resultingCountInCapScope uses.
-			context.pairing ?? null,
-		);
+			constraint = await resolvePickerConstraint(
+				context.componentTipo,
+				context.hostSectionTipo,
+				context.hostSectionId,
+				scope,
+			);
+			constraints.set(key, constraint);
+		}
 		return constraint;
 	};
 	// The actor: the principal the caller THREADED, else the request-context ALS
@@ -1176,10 +1196,11 @@ export async function validateRelationInserts(
 			outcomes.push({ locator: rawValue, status: 'accepted', value: normalized.value });
 			continue;
 		}
+		const scope = capScopeOf(normalized.value, context);
 		const refusal = await refuseByPickerConstraint(
 			normalized.value,
 			context,
-			await constraintFor(),
+			await constraintFor(scope),
 			actor,
 			// The size the CAP SCOPE would reach if this locator lands: the
 			// component's own baseline for THIS save plus everything accepted
@@ -1188,7 +1209,7 @@ export async function validateRelationInserts(
 			// caller's baseline excludes the item being rewritten, so this lands
 			// back on the same count — an update never grows the set and never
 			// trips the cap.
-			resultingCountInCapScope([...context.existingItems, ...accepted], context),
+			resultingCountInCapScope([...context.existingItems, ...accepted], scope),
 		);
 		if (refusal !== null) {
 			outcomes.push({ locator: rawValue, status: 'refused', ...refusal });
@@ -1583,6 +1604,31 @@ function selectionLimitRefusal(
 }
 
 /**
+ * The CAP SCOPE of a locator: the caller's pairing when it states one; else, for
+ * a frame carrying its own main_component_tipo + id_key (an import or
+ * maintenance frame, no caller pairing), THAT item; else the slot (null).
+ * `data_limit` on a dataframe slot is per main item whoever writes the frame:
+ * counting the slot let a shared target (a rating on two items) refuse the
+ * second item's frame once gate 0 stopped waving through address-equal frames.
+ */
+function capScopeOf(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+): DataframePairing | null {
+	if (context.pairing !== undefined && context.pairing !== null) return context.pairing;
+	return isDataframeEntry(value) ? framesOwnScope(value, context.componentTipo) : null;
+}
+
+/** A pairing-less frame's own main item (main_component_tipo + id_key), or null (legacy: no id_key). */
+function framesOwnScope(frame: Record<string, unknown>, slotTipo: string): DataframePairing | null {
+	const main = frame.main_component_tipo;
+	const idKey = frame.id_key;
+	if (typeof main !== 'string' || main === '') return null;
+	if (typeof idKey !== 'number' && typeof idKey !== 'string') return null;
+	return { frameTipo: slotTipo, mainComponentTipo: main, idKey };
+}
+
+/**
  * How many rows would the CAP SCOPE hold if this locator lands?
  *
  * The scope is the slot for an ordinary relation component, and the MAIN ITEM
@@ -1593,16 +1639,16 @@ function selectionLimitRefusal(
  * whole-array re-persist of a multi-item record.
  *
  * @param baseline items already in the set for this save (stored or accepted).
- * @param context  carries the pairing that defines the scope, when there is one.
+ * @param scope    the cap scope (capScopeOf): the main item, or null for the slot.
  */
 function resultingCountInCapScope(
 	baseline: readonly unknown[],
-	context: RelationInsertContext,
+	scope: DataframePairing | null,
 ): number {
 	// One scope predicate — `picker_constraint.inCapScope` — so the count the
 	// resolver makes for `held` and the count made here for `resulting` are
 	// the SAME filter, never two.
-	return inCapScope(baseline, context.pairing ?? null).length + 1;
+	return inCapScope(baseline, scope).length + 1;
 }
 
 /**

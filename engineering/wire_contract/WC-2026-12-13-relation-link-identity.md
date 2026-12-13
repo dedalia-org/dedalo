@@ -25,3 +25,13 @@
   The id-adoption twin keeps its gates (save_set_data_relation_native,
   relations_save_dataframe_identity_native). No parity fixture replays such a set_data
   → no fixture change.
+
+## Addendum 2026-12-13 — review fold: a pairing-less frame is capped per ITS main item
+
+- A frame that arrives without caller pairing (import, maintenance) is now judged in the cap
+  scope of its own `main_component_tipo` + `id_key` (the caller's pairing still wins when
+  given; a legacy frame with no `id_key` falls back to the slot). Before, such a frame was
+  counted against the whole slot: once gate 0 stopped waving address-equal frames through,
+  a CSV `set_data` giving item 2 the same rating target item 1 already holds was refused
+  `selection_limit` on a `data_limit: 1` slot. It is accepted now; a second frame for an item
+  that already holds one is still refused. Gate: `relation_link_law_native` leg F.

@@ -29,3 +29,16 @@
 - **Gate reconciliation:** `test/unit/relation_link_law_native.test.ts` legs A–D. No
   parity fixture records an add_new_element on a non-dd151, capped, monovalue or
   translatable component → no fixture change.
+
+## Addendum 2026-12-13 — review fold: monovalue lanes as the save door; a refused link throws
+
+- MONOVALUE keeps other lang lanes only for a LANE-SLICED key (`isLangSlicedKey`, the save
+  door's monovalue rule) — never a relation model today: a translatable `component_select`'s
+  '+' replaces every held link (the earlier text "in its lang lane" was wrong: the kept
+  other-lang link stayed element 0 and the new record was invisible).
+- A link to the new record refused for any reason but a duplicate (an autoreference: the
+  temporal sentinel host id equal to a self-targeting portal's fresh id) answers
+  `internal.invariant` and the save's transaction drops the record — never a silently
+  unlinked record.
+- OPEN (shared with the save door's monovalue insert): the replaced link's paired frames are
+  not cascaded.

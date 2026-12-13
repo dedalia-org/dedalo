@@ -14,6 +14,9 @@
  *   B  data_limit 1 holding 1: refused relation.insert_refused 400, NO target
  *      record created, host bytes unchanged; control (empty host) links.
  *   C  monovalue (component_select): the new link REPLACES the held one.
+ *   C′ the same on a TRANSLATABLE select holding another lang's link: still
+ *      replaced (a relation key is not lane-sliced — the save door's rule), so
+ *      the new link is element 0, the one that is read.
  *   D  translatable relation: the link carries the save's lang.
  *
  * RCY-170 — the set_data re-persist short-circuit (gate 0) compared the
@@ -23,8 +26,13 @@
  *   E  set_data [X, X+tag_id] on a data_limit-1 portal holding X → refused 400,
  *      stored unchanged; controls: [X] re-persists; [X, Y] held over a limit
  *      tightened after the fact re-persists (no data loss).
- *   F  the batch door, import shape (pairing null): a frame for ANOTHER main
- *      item of a stored target is net-new → judged → refused at the cap.
+ *      E′ a stored link a re-judgement WOULD refuse (off its target sections),
+ *      replayed with a string section_id → accepted, bytes kept (gate 0 holds).
+ *   F  the batch door, import shape (pairing null), data_limit 1 PER MAIN ITEM:
+ *      a frame sharing a stored frame's target but for an item that already
+ *      holds another frame is net-new → judged → refused; a frame for an item
+ *      that holds none is accepted even when its target is shared (the cap
+ *      scope is the frame's own main item, not the slot — review of RCY-170).
  *
  * MUTANTS (each red here, recorded in the commit):
  *   M1 withLinkTo stores `{type:'dd151', …}` raw (old builder)        → A
@@ -32,6 +40,9 @@
  *   M3 monovalue branch appends                                       → C
  *   M4 save door stops passing `lang` (falls to the request data lang) → D
  *   M5 isAlreadyStored back to address-only                           → E, F
+ *   M6 isAlreadyStored always false (no re-persist exemption)         → E′
+ *   M8 monovalue keeps other-lang links whenever translatable       → C′
+ *   M7 cap scope = the slot for a pairing-less frame (capScopeOf → null) → F
  *
  * SITUATION: zz scratch caller nodes (TLD zzanl) box-parked under test3's
  * test34 (stored keys of test3 records, reached by no section walk), host +
@@ -40,6 +51,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -65,11 +77,16 @@ const MONO = 'zzanl3';
 const TRANSLATABLE = 'zzanl4';
 /** A frame slot (component_dataframe), data_limit 1, targets test3. */
 const FRAMED = 'zzanl5';
+/** component_select (monovalue), is_translatable, targets test3. */
+const MONO_TRANSLATABLE = 'zzanl6';
 
 const HOST = 'test3';
 const HOST_ID = 926601;
 const TARGETS = [926602, 926603];
-const SAVE_LANG = 'lg-cat';
+/** Never an install default data lang, so leg D cannot pass by falling back to one. */
+const SAVE_LANG = ['lg-cat', 'lg-ita', 'lg-fra'].find(
+	(lang) => lang !== config.menu.dataLang && lang !== config.lang.dataLangDefault,
+) as string;
 
 /** Target records the run's add_new_element saves created (swept). */
 const created: number[] = [];
@@ -210,6 +227,7 @@ beforeAll(async () => {
 	await buildNode(MONO, 'component_select', { source: targetConfig });
 	await buildNode(TRANSLATABLE, 'component_portal', { source: targetConfig }, true);
 	await buildNode(FRAMED, 'component_dataframe', { data_limit: 1, source: targetConfig });
+	await buildNode(MONO_TRANSLATABLE, 'component_select', { source: targetConfig }, true);
 	await clearOntologyDerivedCaches();
 	for (const id of TARGETS) await createScratchRecord(HOST, id);
 }, 60000);
@@ -259,6 +277,16 @@ describe('RCY-045 — the add_new_element link is a relation insert', () => {
 		const outcome = await save(MONO, 'component_select', addNew);
 		expect(outcome.code).toBeNull();
 		const links = await stored(MONO);
+		expect(links.map((item) => Number(item.section_id))).toEqual([outcome.createdId as number]);
+	}, 60000);
+
+	test('C′: a TRANSLATABLE monovalue relation replaces every held link (not lane-sliced)', async () => {
+		await resetHost({
+			[MONO_TRANSLATABLE]: [link(MONO_TRANSLATABLE, TARGETS[0] as number, 1, { lang: 'lg-spa' })],
+		});
+		const outcome = await save(MONO_TRANSLATABLE, 'component_select', addNew, SAVE_LANG);
+		expect(outcome.code).toBeNull();
+		const links = await stored(MONO_TRANSLATABLE);
 		expect(links.map((item) => Number(item.section_id))).toEqual([outcome.createdId as number]);
 	}, 60000);
 
@@ -312,10 +340,22 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 		expect((await stored(CAPPED)).map((item) => Number(item.section_id))).toEqual([X, Y]);
 	}, 60000);
 
-	test('F: an import frame for ANOTHER main item of a stored target is judged (cap)', async () => {
-		const frame = (idKey: number) => ({
+	test('E′: a stored link a re-judgement would refuse is re-persisted, string section_id and all', async () => {
+		// test0 is not among CAPPED's target sections: gate 1 refuses it as net-new
+		const offTarget = { ...link(CAPPED, 5, 1), section_tipo: 'test0' };
+		await resetHost({ [CAPPED]: [offTarget] });
+		const bytes = JSON.stringify(await stored(CAPPED));
+		const replay = await save(CAPPED, 'component_portal', [
+			{ action: 'set_data', id: null, value: [{ ...offTarget, section_id: '5' }] },
+		]);
+		expect(replay.code).toBeNull();
+		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
+	}, 60000);
+
+	test('F: an import frame is judged in ITS main item’s cap scope', async () => {
+		const frame = (idKey: number, target: number = X) => ({
 			type: 'dd490',
-			section_id: X,
+			section_id: target,
 			section_tipo: HOST,
 			from_component_tipo: FRAMED,
 			main_component_tipo: CAPPED,
@@ -328,17 +368,30 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 			hostSectionId: HOST_ID,
 			translatable: false,
 			lang: 'lg-nolan',
-			existingItems: [frame(1)],
-			storedItems: [frame(1)],
+			// item 1 holds a frame to Y, item 2 a frame to X
+			existingItems: [frame(1, Y), frame(2)],
+			storedItems: [frame(1, Y), frame(2)],
 			pairing: null,
 		};
-		await resetHost({ [FRAMED]: [{ id: 1, ...frame(1) }] });
-		const result = await validateRelationInserts([frame(2)], context);
-		expect(result.outcomes.map((outcome) => [outcome.status, outcome.code ?? null])).toEqual([
-			['refused', 'selection_limit'],
+		await resetHost({
+			[FRAMED]: [
+				{ id: 1, ...frame(1, Y) },
+				{ id: 2, ...frame(2) },
+			],
+		});
+		const statuses = async (values: Record<string, unknown>[], over = {}) =>
+			(await validateRelationInserts(values, { ...context, ...over })).outcomes.map((outcome) => [
+				outcome.status,
+				outcome.code ?? null,
+			]);
+		// a second frame for item 1 (target X is stored, but for item 2): judged → refused
+		expect(await statuses([frame(1)])).toEqual([['refused', 'selection_limit']]);
+		// item 3 holds no frame: its frame to the shared target X is accepted
+		expect(await statuses([frame(3)])).toEqual([['accepted', null]]);
+		// control: the stored frames themselves re-persist unjudged
+		expect(await statuses([frame(1, Y), frame(2)], { existingItems: [] })).toEqual([
+			['accepted', null],
+			['accepted', null],
 		]);
-		// control: the stored frame itself is a re-persist — accepted unjudged
-		const replay = await validateRelationInserts([frame(1)], { ...context, existingItems: [] });
-		expect(replay.outcomes.map((outcome) => outcome.status)).toEqual(['accepted']);
 	}, 60000);
 });
