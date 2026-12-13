@@ -122,6 +122,16 @@ export interface WriterSession {
 	/** Remove published records (unpublish + delete propagation). */
 	removeRecords(section: SectionPlan, sectionIds: (number | string)[]): Promise<WriteBatchResult>;
 	/**
+	 * Which of these records the target HOLDS now (a row of the section's table, a
+	 * per-record file) — asked by the runner only after a writeRows / writeGraphs
+	 * that THREW, whose effect may stand in part (a per-record file written before
+	 * the failing one, a COMMIT whose answer was lost, a marker mirror failing after
+	 * the commit): its dd1758 ledger follows what the target holds (review round 2
+	 * #3). Throws when the target cannot be asked. Absent → the runner cannot know
+	 * and ledgers nothing (loudly).
+	 */
+	holds?(section: SectionPlan, sectionIds: (number | string)[]): Promise<(number | string)[]>;
+	/**
 	 * File writers (rdf / xml / markdown): CARRY the records this run held back on
 	 * an external OUTAGE (owner C49, ResolvedBatch.skipped) into the run's artifact
 	 * manifest — a held record writes no file, so without this it was ABSENT from

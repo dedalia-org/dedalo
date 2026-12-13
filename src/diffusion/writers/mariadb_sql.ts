@@ -66,6 +66,7 @@ import {
 	generateDelete,
 	generateKeysQuery,
 	generatePublicationSchemaStatements,
+	generateSelectHeld,
 	liveTableKeys,
 	mergePublicationSchema,
 	PUBLICATION_SCHEMA_TABLE,
@@ -424,6 +425,31 @@ class MariadbWriterSession implements WriterSession {
 			);
 		}
 		return { written: 0, deleted: progress.rows };
+	}
+
+	/**
+	 * The records the section's table holds (WriterSession.holds): a missing table or
+	 * database holds none; any other failure throws (the target cannot be asked).
+	 */
+	async holds(section: SectionPlan, sectionIds: (number | string)[]): Promise<(number | string)[]> {
+		const held = new Set<string>();
+		for (let offset = 0; offset < sectionIds.length; offset += DELETE_BATCH_IDS) {
+			const statement = generateSelectHeld(
+				section.tableName,
+				sectionIds.slice(offset, offset + DELETE_BATCH_IDS),
+			);
+			try {
+				const rows = (await getTargetPool(this.database).unsafe(
+					boundSqlTargetStatement(statement.sql),
+					statement.params,
+				)) as { section_id: unknown }[];
+				for (const row of rows) held.add(String(row.section_id));
+			} catch (error) {
+				if (isMissingTableError(error) || isMissingDatabaseError(error)) return [];
+				throw error;
+			}
+		}
+		return sectionIds.filter((sectionId) => held.has(String(sectionId)));
 	}
 
 	/**

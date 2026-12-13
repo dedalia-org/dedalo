@@ -35,7 +35,7 @@
  * a crashed PHP per-record save loop — and it never consolidates.
  */
 
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, statSync, unlinkSync } from 'node:fs';
 import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
@@ -238,6 +238,14 @@ class MarkdownWriterSession implements WriterSession {
 		}
 		this.log.countersFor(section.tableName).records_affected += deleted;
 		return { written: 0, deleted };
+	}
+
+	/** The records whose per-record FILE stands — a regular file, never whatever else holds the name (WriterSession.holds). */
+	async holds(section: SectionPlan, sectionIds: (number | string)[]): Promise<(number | string)[]> {
+		return sectionIds.filter(
+			(sectionId) =>
+				statSync(this.recordPath(section, sectionId), { throwIfNoEntry: false })?.isFile() === true,
+		);
 	}
 
 	/** C49: the held-back records whose previous file still stands join the manifest (WriterSession.keepPublished). */

@@ -84,6 +84,7 @@ import {
 	activityTable,
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
+	latestDiffusionActivityRowId,
 	logDiffusionActivity,
 	REPUBLISHED_REASON,
 	registerNativeDiffusionSqlDelete,
@@ -109,6 +110,7 @@ import { readRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
+import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
@@ -836,6 +838,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			userId: OWNER,
 			published: [...PUBLISHABLE_IDS],
 			logged: true,
+			debtUpTo: 0,
 		};
 		try {
 			const [gone, ...kept] = PUBLISHABLE_IDS;
@@ -846,6 +849,118 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			await sweepZzdifLedger();
 		}
 	}, 60_000);
+
+	test('the TARGET LEDGER, review round 2 #2: a replay supersedes only the debt that existed when the unit wrote — never one ledgered in the gap before the replay', async () => {
+		await sweepZzdifLedger();
+		const owed = async () =>
+			logDiffusionActivity({
+				sectionTipo: ZZDIF_SECTION,
+				sectionId: ZZDIF_PUBLISHABLE_ID,
+				elementTipo: ZZDIF_ELEMENT,
+				action: DIFFUSION_ACTION.unpublishPending,
+				userId: OWNER,
+				decidedBy: DECIDED_BY_RUNNER,
+			});
+		const fence = async (work: () => Promise<void>) => {
+			await work();
+			return { acquired: true };
+		};
+		try {
+			const outran = await owed();
+			const debtUpTo = await latestDiffusionActivityRowId();
+			// Another job's unpublish of the same record, in the gap between the
+			// failed unit's rollback and its replay.
+			const fresh = await owed();
+			await replayTargetLedgers(
+				[
+					{
+						kind: 'publication',
+						sectionTipo: ZZDIF_SECTION,
+						elementTipo: ZZDIF_ELEMENT,
+						userId: OWNER,
+						published: [ZZDIF_PUBLISHABLE_ID],
+						logged: true,
+						debtUpTo,
+					},
+				],
+				fence,
+				async (_tipo, ids) => new Set(ids.map(String)),
+			);
+			expect((await owedRow(outran)).stamp.superseded).toBe(REPUBLISHED_REASON);
+			expect(
+				(await owedRow(fresh)).stamp.superseded,
+				'the replay settled a debt written after its publication',
+			).toBeUndefined();
+		} finally {
+			await sweepZzdifLedger();
+		}
+	}, 60_000);
+
+	/**
+	 * Review round 2 #3: a write that THROWS may stand in part — here the MariaDB
+	 * COMMIT went through and its answer was lost. The ledger follows what the
+	 * target HOLDS (WriterSession.holds), asked after the throw: committed → the
+	 * 'published' rows + supersede are replayed; not committed → nothing.
+	 */
+	for (const leg of [
+		{ name: 'the COMMIT went through, its answer lost', commits: true },
+		{ name: 'the write failed before its COMMIT', commits: false },
+	]) {
+		test(`the TARGET LEDGER, review round 2 #3: a write that throws (${leg.name}) ledgers exactly what the target holds`, async () => {
+			const pool = getTargetPool(SQL_DATABASE);
+			sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
+			await sweepZzdifLedger();
+			const owedId = await logDiffusionActivity({
+				sectionTipo: ZZDIF_SECTION,
+				sectionId: ZZDIF_PUBLISHABLE_ID,
+				elementTipo: ZZDIF_ELEMENT,
+				action: DIFFUSION_ACTION.unpublishPending,
+				userId: OWNER,
+				decidedBy: DECIDED_BY_RUNNER,
+			});
+			const original = targetDb.getTargetPool;
+			const lossy = spyOn(targetDb, 'getTargetPool').mockImplementation((database) => {
+				const real = original(database);
+				return new Proxy(real, {
+					get(target, key) {
+						if (key === 'begin') {
+							return async (work: (transaction: unknown) => Promise<unknown>) => {
+								if (leg.commits) await target.begin(work as never);
+								throw new Error('injected: the COMMIT answer was lost');
+							};
+						}
+						const value = Reflect.get(target, key);
+						return typeof value === 'function' ? value.bind(target) : value;
+					},
+				});
+			});
+			try {
+				let run: DiffusionJobRow;
+				try {
+					run = await runSql();
+				} finally {
+					lossy.mockRestore();
+				}
+				expect(run.state).toBe('failed');
+				if (leg.commits) {
+					expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+					expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
+					expect((await owedRow(owedId)).stamp.superseded).toBe(REPUBLISHED_REASON);
+				} else {
+					expect(await publishedActivityIds()).toEqual([]);
+					expect(
+						(await owedRow(owedId)).stamp.superseded,
+						'a debt was settled by a publication the target does not hold',
+					).toBeUndefined();
+				}
+			} finally {
+				await sweepZzdifLedger();
+				await runSql().catch(() => undefined);
+				await sweepZzdifLedger();
+			}
+		}, 120_000);
+	}
 
 	test("the TARGET LEDGER follows the target (owner 2026-12-13): a unit whose tail fails AFTER writeRows still commits the 'published' rows and the supersede of what it published — and a later delete removes the record", async () => {
 		const pool = getTargetPool(SQL_DATABASE);

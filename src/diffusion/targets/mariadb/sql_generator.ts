@@ -584,6 +584,24 @@ export function generateBatchUpsert(
 }
 
 /**
+ * The published section_ids among `sectionIds` (any lang row) — the writer's
+ * holds() probe after a failed write (WriterSession.holds).
+ */
+export function generateSelectHeld(
+	tableName: string,
+	sectionIds: (number | string)[],
+): SqlStatement {
+	if (sectionIds.length === 0)
+		throw new Error('generateSelectHeld requires at least one section_id');
+	const safeTable = escapeSqlIdentifier(tableName);
+	const placeholders = sectionIds.map(() => '?').join(', ');
+	return {
+		sql: `SELECT DISTINCT section_id FROM ${safeTable} WHERE section_id IN (${placeholders})`,
+		params: sectionIds.map((id) => String(id)),
+	};
+}
+
+/**
  * Batched removal of published records — all lang variants of each
  * section_id go (composite key). Ids are stringified like the oracle
  * (generate_delete:313) so numeric and composite string ids bind alike.

@@ -67,6 +67,7 @@ import {
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
+	latestDiffusionActivityRowId,
 	ledgerConfirmedWithdrawals,
 	logDiffusionActivity,
 	supersedeOwedUnpublishesOnPublish,
@@ -324,6 +325,12 @@ export interface PublicationLedger {
 	published: number[];
 	/** A PRIMARY batch: one 'published' row per record (linked records ride their primary's). */
 	logged: boolean;
+	/**
+	 * The newest dd1758 row when the target was written (under the lock): a REPLAY
+	 * supersedes only debt up to it — never one another job ledgered in the gap
+	 * between this unit's rollback and its replay (review round 2 #2).
+	 */
+	debtUpTo: number;
 }
 
 /** One entry of a unit's target ledger (what its target phase committed apart from it). */
@@ -335,8 +342,14 @@ export type TargetLedger = RemovalLedger | PublicationLedger;
  * then one 'published' row per primary record. FATAL on failure (the unit fails;
  * a unit that cannot commit replays it).
  */
-async function writePublicationLedger(ledger: PublicationLedger): Promise<void> {
-	await supersedeOwedUnpublishesOnPublish(ledger.sectionTipo, ledger.published, ledger.elementTipo);
+async function writePublicationLedger(ledger: PublicationLedger, bounded = false): Promise<void> {
+	await supersedeOwedUnpublishesOnPublish(
+		ledger.sectionTipo,
+		ledger.published,
+		ledger.elementTipo,
+		undefined,
+		bounded ? ledger.debtUpTo : undefined,
+	);
 	if (!ledger.logged) return;
 	for (const sectionId of ledger.published) {
 		await logDiffusionActivity({
@@ -346,6 +359,35 @@ async function writePublicationLedger(ledger: PublicationLedger): Promise<void> 
 			action: DIFFUSION_ACTION.published,
 			userId: ledger.userId,
 		});
+	}
+}
+
+/**
+ * The part of `publication` the target HOLDS after a write that threw
+ * (WriterSession.holds) — null when it holds none, or when the writer cannot be
+ * asked / the probe fails: then the ledger stays silent, LOUDLY (never a
+ * 'published' row, never a supersede, for a record the target may not hold).
+ */
+async function heldPublication(
+	session: Pick<WriterSession, 'holds'>,
+	section: SectionPlan,
+	publication: PublicationLedger,
+): Promise<PublicationLedger | null> {
+	if (publication.published.length === 0) return null;
+	const unknown = `[diffusion runner] a failed write's partial effect on ${section.sectionTipo} is NOT ledgered (${publication.published.length} record(s))`;
+	if (session.holds === undefined) {
+		console.error(`${unknown}: the writer cannot say what the target holds`);
+		return null;
+	}
+	try {
+		const held = new Set(
+			(await session.holds(section, publication.published)).map((sectionId) => String(sectionId)),
+		);
+		const published = publication.published.filter((sectionId) => held.has(String(sectionId)));
+		return published.length > 0 ? { ...publication, published } : null;
+	} catch (error) {
+		console.error(`${unknown}: the target could not be asked:`, error);
+		return null;
 	}
 }
 
@@ -412,7 +454,7 @@ export async function replayTargetLedgers(
 				}
 				const present = await stillPresent(ledger.sectionTipo, ledger.published);
 				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
-				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept });
+				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
 			}
 		});
 		if (!outcome.acquired)
@@ -687,22 +729,20 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 							rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
 					}
 				}
-				if (rows.length > 0) await session.writeRows(batch.section, rows);
 				// rdf: one document per published record (ResolvedBatch.graphs), the
 				// same vanished-record filter as rows.
 				const documents = (batch.graphs ?? []).filter(
 					(document) => !vanished.has(String(document.sectionId)),
 				);
-				if (documents.length > 0) {
-					if (session.writeGraphs === undefined) {
-						throw new DedaloError('internal.invariant', {
-							message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
-						});
-					}
-					await session.writeGraphs(batch.section, documents);
+				const writeGraphs = session.writeGraphs?.bind(session);
+				if (documents.length > 0 && writeGraphs === undefined) {
+					throw new DedaloError('internal.invariant', {
+						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
+					});
 				}
-				// What the target now holds is kept BEFORE anything else can fail (the
-				// removal below included): a unit that cannot commit replays it.
+				// THE PUBLICATION LEDGER of what the target holds (PublicationLedger). Its
+				// debt bound is read BEFORE the target is touched, under the lock: debt
+				// written after it is never this publication's to settle (review round 2 #2).
 				const publication: PublicationLedger = {
 					kind: 'publication',
 					sectionTipo: batch.section.sectionTipo,
@@ -712,7 +752,27 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						.filter((record) => !vanished.has(String(record.sectionId)))
 						.map((record) => Number(record.sectionId)),
 					logged: isPrimary,
+					debtUpTo: 0,
 				};
+				if (publication.published.length > 0)
+					publication.debtUpTo = await latestDiffusionActivityRowId();
+				// A write that THROWS may stand in part (a per-record file before the
+				// failing one, a lost COMMIT answer, the marker mirror after the commit):
+				// the target is asked what it holds, and that is ledgered (review round 2 #3).
+				const write = async (attempt: () => Promise<unknown>): Promise<void> => {
+					try {
+						await attempt();
+					} catch (error) {
+						const held = await heldPublication(session, batch.section, publication);
+						if (held !== null) survivors.push(held);
+						throw error;
+					}
+				};
+				if (rows.length > 0) await write(() => session.writeRows(batch.section, rows));
+				if (documents.length > 0 && writeGraphs !== undefined)
+					await write(() => writeGraphs(batch.section, documents));
+				// What the target now holds is kept BEFORE anything else can fail (the
+				// removal below included): a unit that cannot commit replays it.
 				if (publication.published.length > 0) survivors.push(publication);
 				if (unpublishIds.length > 0) {
 					await removeOrLedgerDebt(session, batch.section, unpublishIds, {

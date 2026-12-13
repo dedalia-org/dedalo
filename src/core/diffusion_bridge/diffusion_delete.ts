@@ -765,6 +765,14 @@ export async function supersedeOwedUnpublishesOnPublish(
 	sectionIds: readonly number[],
 	elementTipo: string,
 	epochOf: (sectionTipo: string, sectionId: number) => Promise<number> = recordEpoch,
+	/**
+	 * Settle only rows up to this dd1758 row id (latestDiffusionActivityRowId, read
+	 * when the publication was WRITTEN): a publication settles the debt it outran,
+	 * never one written after it — the runner's replay of a unit that could not
+	 * commit runs later, after another job may have ledgered fresh debt (review
+	 * round 2 #2). Absent → every owed row (the in-unit call: same lock, no gap).
+	 */
+	upToRowId?: number,
 ): Promise<number> {
 	const elements = (await elementsSharingArtifacts(sectionTipo, elementTipo))
 		.map((tipo) => elementLocatorParts(tipo))
@@ -785,6 +793,8 @@ export async function supersedeOwedUnpublishesOnPublish(
 		)
 		.join(' OR ');
 	const deadGenerations = await deadGenerationClause(sectionTipo, sectionIds, bind, epochOf);
+	const upTo =
+		upToRowId === undefined ? '' : `\n\t\t   AND section_id <= ${bind(String(upToRowId))}`;
 	const rows = (await sql.unsafe(
 		`UPDATE "${activityTable()}"
 		 SET misc = jsonb_set(
@@ -797,11 +807,25 @@ export async function supersedeOwedUnpublishesOnPublish(
 		   AND (misc->>'${DECIDED_BY_KEY}' = ${bind(DECIDED_BY_RUNNER)}${deadGenerations})
 		   AND relation->'dd1763'->0->>'section_tipo' = ${bind(sectionTipo)}
 		   AND relation->'dd1763'->0->>'section_id' IN (${ids})
-		   AND (${elementMatch})
+		   AND (${elementMatch})${upTo}
 		 RETURNING section_id`,
 		params,
 	)) as { section_id: number }[];
 	return rows.length;
+}
+
+/**
+ * The newest dd1758 row id (0 for none) — the bound a publication's later
+ * supersede may reach (supersedeOwedUnpublishesOnPublish `upToRowId`). Row ids
+ * come from one sequence, so every row written after this read is above it.
+ */
+export async function latestDiffusionActivityRowId(): Promise<number> {
+	await ensureDiffusionActivityTable();
+	const rows = (await sql.unsafe(
+		`SELECT COALESCE(max(section_id), 0)::int AS id FROM "${activityTable()}" WHERE section_tipo = 'dd1758'`,
+		[],
+	)) as { id: number }[];
+	return Number(rows[0]?.id ?? 0);
 }
 
 /**

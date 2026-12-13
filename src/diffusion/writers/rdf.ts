@@ -41,6 +41,7 @@ import {
 	readdirSync,
 	readSync,
 	renameSync,
+	statSync,
 	unlinkSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
@@ -537,6 +538,14 @@ class RdfWriterSession implements WriterSession {
 		}
 		this.log.countersFor(section.tableName).records_affected += deleted;
 		return { written: 0, deleted };
+	}
+
+	/** The records whose per-record FILE stands — a regular file, never whatever else holds the name (WriterSession.holds). */
+	async holds(section: SectionPlan, sectionIds: (number | string)[]): Promise<(number | string)[]> {
+		return sectionIds.filter(
+			(sectionId) =>
+				statSync(this.recordPath(section, sectionId), { throwIfNoEntry: false })?.isFile() === true,
+		);
 	}
 
 	/** C49: the held-back records whose previous file still stands join the manifest (WriterSession.keepPublished). */

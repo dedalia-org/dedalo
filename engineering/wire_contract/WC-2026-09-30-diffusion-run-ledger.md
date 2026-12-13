@@ -164,3 +164,21 @@ Mutation-verified per fsync. Wire shape unchanged; no fixture interaction.
   and "… ledgers only the records still present". Mutants: publication not kept 1, presence
   ignored 1. The 'failing dd1758 insert … nothing of it commits' leg of the resume gate still
   holds: the replay meets the same refused insert, is logged, and commits nothing.
+- **Review round 2 fold (same day):**
+  - #2 — a replay supersedes only the debt that existed when the unit wrote: the unit reads
+    `latestDiffusionActivityRowId()` under the lock BEFORE touching the target
+    (`PublicationLedger.debtUpTo`); the replay passes it as `supersedeOwedUnpublishesOnPublish`
+    `upToRowId`, so a runner debt another job ledgered in the gap between the rollback and the
+    replay stays owed. The in-unit supersede stays unbounded (same lock, no gap).
+  - #3 — a write that THROWS (writeRows / writeGraphs) may stand in part (a per-record file
+    before the failing one, a COMMIT whose answer was lost): the runner asks the writer what the
+    target HOLDS (`WriterSession.holds` — MariaDB `SELECT DISTINCT section_id`, file writers a
+    regular per-record file) and ledgers exactly that (replayed after the rollback). A writer
+    that cannot be asked, or a probe that fails, ledgers nothing, loudly — never a 'published'
+    row or a supersede for a record the target may not hold.
+  - Gates: `diffusion_runner_native` "review round 2 #2" (debt before the bound superseded, the
+    gap's debt still owed) and "#3" ×2 (lost COMMIT answer → rows + 'published' + supersede;
+    failure before COMMIT → nothing); `diffusion_consolidated_withdrawn_native` "a file writer
+    says which records the target holds"; `diffusion_resume_ledger_native` crash 1 (an obstacle
+    DIRECTORY at the record's name is not held). Mutants: replay unbounded 1, failed write
+    ledgers nothing 1, ledgers everything 2, sql holds = all 1, markdown holds = existsSync 1.

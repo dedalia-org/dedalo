@@ -262,3 +262,35 @@ describe('a run that HOLDS records on an outage keeps their previous files in th
 		});
 	}
 });
+
+/**
+ * Review round 2 #3: after a write that THREW, the runner asks the writer what the
+ * target HOLDS (WriterSession.holds) and ledgers only that. A per-record file writer
+ * answers from the files themselves — no artifact event, nothing written.
+ */
+describe('a file writer says which records the target holds (WriterSession.holds)', () => {
+	for (const c of CASES) {
+		test(`${c.format}: published 1,2 → holds [1,2] of [1,2,3]; 1 removed → holds [2]`, async () => {
+			const dir = `${ROOT}/${c.dir}`;
+			rmSync(dir, { recursive: true, force: true });
+			const session = await openRun(c);
+			if (c.format === 'rdf') {
+				await session.writeGraphs?.(c.section, [
+					testRdfDocument(1, [['one', 'en']]),
+					testRdfDocument(2, [['two', 'en']]),
+				]);
+			} else {
+				await session.writeRows(c.section, [row(1, c.column, 'one'), row(2, c.column, 'two')]);
+			}
+			session.takeArtifacts();
+			expect(await session.holds?.(c.section, [1, 2, 3])).toEqual([1, 2]);
+			await session.removeRecords(c.section, [1]);
+			expect(await session.holds?.(c.section, [1, 2, 3])).toEqual([2]);
+			// A probe: it notes nothing.
+			session.takeArtifacts();
+			await session.holds?.(c.section, [2]);
+			expect(session.takeArtifacts()).toEqual([]);
+			await session.abort();
+		});
+	}
+});
