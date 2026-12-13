@@ -837,6 +837,7 @@ async function iriTitlesByItemId(
 		iriTipo,
 		iriFrameLabelReader({
 			allowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+			textAllowed: textLinkVerdictOf(ctx),
 			loadRecord: async (sectionTipo, sectionId) =>
 				(await loadRecords(ctx, sectionTipo, [sectionId])).get(
 					RECORD_KEY(sectionTipo, sectionId),
@@ -847,7 +848,10 @@ async function iriTitlesByItemId(
 
 /** The reads an iri label frame needs (iriTitlesByItemId wires the run's). */
 export interface IriFrameLabelDeps {
+	/** The DIFF-C frontier for the frame TARGET (a reached record). */
 	allowed: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
+	/** The verdict for a record the label TEXT addresses (textLinkVerdictOf — RCY-063). */
+	textAllowed: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
 	loadRecord: (sectionTipo: string, sectionId: number | string) => Promise<MatrixRecord | null>;
 }
 
@@ -881,7 +885,7 @@ export function iriFrameLabelReader(
 				labelTipo,
 				model,
 				{ sourceId: frame.frameTipo, tipo: labelTipo },
-				deps.allowed,
+				deps.textAllowed,
 				{ __via_label: true },
 			);
 			// v6 loads the frame in DEDALO_DATA_NOLAN (:534), so a nolan value wins
@@ -1034,8 +1038,9 @@ export interface ComponentFnEnv {
 	/** The run's svg tag path memo (parse_tag_to_html — RunContext.svgTagPathMemo). */
 	svgTagPathMemo: SvgTagPathMemo;
 	/**
-	 * The run's DIFF-C frontier for a record a fn REACHES (frontierTargetAllowed):
-	 * parse_tag_to_html's svg glyph record, a v5 reference tag's locator target.
+	 * The run's verdict for a record a published TEXT addresses (textLinkVerdictOf:
+	 * the DIFF-C frontier AND the record is published — RCY-063): parse_tag_to_html's
+	 * svg glyph record, a v5 reference tag's locator target, every address mark.
 	 * Refused = contributes nothing. Absent (a bare env: no principal) = allowed.
 	 */
 	targetAllowed?: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
@@ -1124,7 +1129,7 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
 		langs: ctx.plan.langPolicy.langs,
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
-		targetAllowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+		targetAllowed: textLinkVerdictOf(ctx),
 		targetSectionTableOf: (sectionTipo) => targetSectionTableOf(ctx.plan, sectionTipo),
 		siblingOrderMemo: ctx.siblingOrderMemo,
 	};
@@ -1170,8 +1175,8 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 		reach: 'frontier',
 		reason:
 			"an svg tag's glyph MEDIA PATH reads the svg RECORD (its additional_path shapes the URL): " +
-			'the record is asked of frontierTargetAllowed first (env.targetAllowed → core ' +
-			'renderTagsWithResolvedSvg `reachable`); refused = never read, src="".',
+			'the record is asked of frontierTargetAllowed first (env.targetAllowed = textLinkVerdictOf → core ' +
+			'renderTagsWithResolvedSvg `reachable`); refused = never read, src=""; an unpublished one is blanked too (RCY-063).',
 		gate: 'diffusion_reached_target_frontier.test.ts › parse_tag_to_html + v5 references: a refused svg glyph record',
 	},
 	get_diffusion_v5_references_html: {
@@ -2333,7 +2338,7 @@ async function walkChainLevel(
 					sourceId: step.ddoId,
 					tipo: step.tipo,
 				},
-				(sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+				textLinkVerdictOf(ctx),
 				stepOptions,
 			);
 			// ONLY on the diffusion-VALUE path. v6 resolves the label inside
@@ -3006,6 +3011,46 @@ async function frontierTargetAllowed(
 }
 
 /**
+ * THE VERDICT FOR A RECORD A PUBLISHED TEXT ADDRESSES (RCY-063; owner 2026-12-13,
+ * "Drop the link"). An address mark in a public text sink (svg glyph, reference,
+ * person, note) keeps its address only when the run's frontier admits the record
+ * (DIFF-C, RCY-242) AND the record is published. An unpublished target is blanked
+ * exactly like a refused one (withholdRefusedTagAddresses, the v5 reference
+ * withholding): the public page shows nothing for a link it cannot follow. Every
+ * public text sink of the run takes its verdict from here: componentFnEnvOf, the
+ * value step, the iri label frame, the rdf subject IRI. Gate:
+ * diffusion_text_link_published_native.
+ */
+export function textLinkVerdictOf(
+	ctx: RunContext,
+): (sectionTipo: string, sectionId: number | string) => Promise<boolean> {
+	return async (sectionTipo, sectionId) =>
+		(await frontierTargetAllowed(ctx, sectionTipo, sectionId)) &&
+		(await linkedRecordPublished(ctx, sectionTipo, sectionId));
+}
+
+/**
+ * Is the record a published text links to published? The run's own rule, in its
+ * order: a run that skips the state check publishes every record, so every link
+ * stays; the table node's is_publishable override decides a whole section; else
+ * the record's own publication flag (isRecordPublishable). A record that does not
+ * exist, or an id that is no record address, is not published (fail closed).
+ */
+async function linkedRecordPublished(
+	ctx: RunContext,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	if (ctx.options.skipPublicationStateCheck === true) return true;
+	const override = ctx.sectionPublishableOverride.get(sectionTipo);
+	if (override !== null && override !== undefined) return override;
+	const record =
+		(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
+		null;
+	return record !== null && (await isRecordPublishable(ctx, record));
+}
+
+/**
  * The run's frontier as a {@link CellFrontier}, for a flat read that may cross
  * into other records (a term label naming a relation): every crossing is a
  * reached target (frontierTargetAllowed — refusal skips, ledgered), every
@@ -3076,6 +3121,7 @@ export function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 			return isRecordPublishable(ctx, record);
 		},
 		linkAllowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+		textLinkAllowed: textLinkVerdictOf(ctx),
 		iriTitles: (record, iriTipo) => iriTitlesByItemId(ctx, record, iriTipo),
 		baseMemo: ctx.rdfBaseMemo,
 		maxLinkItems: ctx.maxLevels,

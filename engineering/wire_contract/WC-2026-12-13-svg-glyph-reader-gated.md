@@ -30,3 +30,10 @@
   emit root / reader without the pair / no principal, memo never answers for a refused reader);
   the list-read legs of `text_area_svg_tag_path_native` and `text_area_svg_split_origin` now run
   as root (they read without a principal before). No parity fixture renders an svg glyph.
+
+## Addendum 2026-12-13 — published glyphs of unpublished records (owner: "Drop the link", RCY-063)
+
+"PUBLISHED cells are unchanged" no longer holds. A published glyph also needs its record to be
+PUBLISHED. An unpublished one renders `src=""` like a frontier refusal, global-admin runs and
+runs with no principal included (unless the run skips the publication state check):
+WC-2026-12-11-diffusion-hop-target-frontier addendum (4).

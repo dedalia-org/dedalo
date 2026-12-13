@@ -112,11 +112,19 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			loads.push(`${sectionTipo}/${sectionId}`);
 			return null as MatrixRecord | null;
 		};
-		const refused = iriFrameLabelReader({ allowed: async () => false, loadRecord });
+		const refused = iriFrameLabelReader({
+			allowed: async () => false,
+			textAllowed: async () => true,
+			loadRecord,
+		});
 		expect(await refused(frame)).toBeNull();
 		expect(loads).toEqual([]);
 		// Control: an admitted frame IS loaded (the guard, not the fixture, decides).
-		const admitted = iriFrameLabelReader({ allowed: async () => true, loadRecord });
+		const admitted = iriFrameLabelReader({
+			allowed: async () => true,
+			textAllowed: async () => true,
+			loadRecord,
+		});
 		await admitted(frame);
 		expect(loads).toEqual(['zzrtf3/9']);
 	});
@@ -552,6 +560,12 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			plan: { langPolicy: { langs: ['lg-eng'] } },
 			options: { principal: { isGlobalAdmin: false } },
 			frontierTargetMemo,
+			// both sections publishable by override: the frontier alone decides here
+			// (the publication half — RCY-063 — is diffusion_text_link_published)
+			sectionPublishableOverride: new Map([
+				['zzrtf20', true],
+				['zzrtf22', true],
+			]),
 		} as never);
 		expect(await env.targetAllowed?.('zzrtf20', 7)).toBe(false);
 		expect(await env.targetAllowed?.('zzrtf22', 3)).toBe(true);

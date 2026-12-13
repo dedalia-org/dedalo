@@ -76,6 +76,7 @@ function envOf(
 		},
 		isPublishable: async () => true,
 		linkAllowed: async () => true,
+		textLinkAllowed: async () => true,
 		iriTitles: async () => new Map<string, string>(),
 		baseMemo: new Map<string, string | null>([['zzrdlbase|self', BASE]]),
 		maxLinkItems: levels.items,

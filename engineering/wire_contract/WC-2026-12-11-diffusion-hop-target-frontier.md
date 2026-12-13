@@ -167,3 +167,38 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
   parse_tag_to_html, refused and allowed, a U+2028 / U+2029 inside a JSON string read and asked,
   `\n` control). Mutant: the old terminator set in
   `tr_mark_scan.ts` → red (38 tests across this gate and `tr_mark_scan_native`).
+
+## Addendum 2026-12-13 (4) — a link to an UNPUBLISHED record is dropped too (owner: "Drop the link", RCY-063)
+
+- **Shape before:** the blanking above asked only the run's frontier (may the run's principal
+  read the target?). A global-admin run, a run with no principal, or a scoped run that could read
+  the target published every address mark as stored, even when the target record itself was
+  unpublished: the svg glyph's `image_id` / `additional_path` path, a reference's legacy inline
+  data, a person / note payload of a record the public site never shows.
+- **Shape after:** every public text sink asks ONE verdict, resolver `textLinkVerdictOf`:
+  the frontier (unchanged, asked first) AND the target is published, by the run's own rule in
+  its order. A run with `skipPublicationStateCheck` keeps every link. Otherwise the table node's
+  `is_publishable` override decides the whole section, and failing that the record's own
+  component_publication flag (`isRecordPublishable`). A record that does not exist, or an id
+  that is no record address, is not published (fail closed). An unpublished target is blanked
+  exactly like a refused one: the mark is kept, its data emptied, the svg glyph `src=""`. The
+  sinks:
+  - `componentFnEnvOf.targetAllowed` (parse_tag_to_html, get_diffusion_v5_references_html);
+  - the value step's `publicPublicationValue`;
+  - the iri label frame TEXT (`IriFrameLabelDeps.textAllowed`; the frame TARGET itself is still
+    asked of the frontier alone, as a reached record);
+  - the rdf subject IRI (`RdfGraphEnv.textLinkAllowed`; an rdf link's inlining keeps
+    `linkAllowed` + its own publishable check).
+- **Unchanged:** the relation hops' own unpublishable-locator skip (chain_processor parity), the
+  served audience (no hook).
+- **Gate:** `test/unit/diffusion_text_link_published.test.ts`:
+  - verdict: flag yes/no/none, missing, non-address, both overrides beating the flag, skip, and
+    a frontier refusal winning;
+  - sinks: componentFnEnvOf + rdfGraphEnvOf blank a person mark to an unpublished record and keep
+    the published control;
+  - census: every `publicPublicationValue` call passes a text-link verdict.
+
+  Mutants red: publication half dropped (2), fn env / rdf / value step / iri text wired to the
+  bare frontier (1 each), missing record published (1), override ignored (1), skip ignored (1).
+  `diffusion_reached_target_frontier`'s componentFnEnvOf leg now pins both sections publishable,
+  so the frontier alone decides there.

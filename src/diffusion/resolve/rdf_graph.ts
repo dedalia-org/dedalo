@@ -83,6 +83,12 @@ export interface RdfGraphEnv {
 	 * DROPPED with a ledger line (never loaded, never unpublished), the run goes on.
 	 */
 	linkAllowed(sectionTipo: string, sectionId: number | string): Promise<boolean>;
+	/**
+	 * The verdict for a record a published TEXT addresses (a subject IRI built from a
+	 * text value): the frontier AND the record is published (resolver
+	 * textLinkVerdictOf — RCY-063). A refused or unpublished target's address mark is blanked.
+	 */
+	textLinkAllowed(sectionTipo: string, sectionId: number | string): Promise<boolean>;
 	/** component_iri item id → resolved (label-frame) title. */
 	iriTitles(record: MatrixRecord, iriTipo: string): Promise<Map<string, string>>;
 	/** Run-scoped memo of resolved base IRIs ('' key parts → null = unresolvable). */
@@ -305,7 +311,7 @@ async function subjectIri(
 				componentTipo,
 				model,
 				{ tipo: componentTipo },
-				env.linkAllowed,
+				env.textLinkAllowed,
 			);
 			const mainLang = env.plan.langPolicy.mainLang;
 			const atom =
