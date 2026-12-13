@@ -1043,7 +1043,66 @@ async function buildRequestedMap(
 		if (!('why' in outcome)) built.push(outcome.ddo);
 	}
 	reportMapIssues(element.tipo, mapType, dropped, clamped);
-	return built;
+	return element.kind === 'section' ? withDeclaredModes(built, element) : built;
+}
+
+/**
+ * The modes a client may NOT invent (RCY-032 — the D1 rule: `mode` is not a
+ * presentation key, client_config.ts DDO_PRESENTATION_KEYS). A ddo's mode
+ * decides what each of its items carries — in any mode but 'list' a select
+ * ships its WHOLE option datalist, a related column its references page — so a
+ * column flipped from 'list' to 'edit' in a 1000-row list multiplied the
+ * response by the option count while the emission budget counted items. A
+ * SECTION element's client COLUMN (a direct child — consolidated to parent =
+ * the section) keeps its mode only when it is the element's own, 'list'
+ * (labels: the lightest any model emits), or a mode the section's OWN config
+ * declares for that tipo (a curator's `mode: 'edit'` column in a
+ * section_list); any other mode is the element's. A deeper ddo keeps its mode
+ * (a portal's children may legitimately differ — its own config declares
+ * them); its weight is bounded by the emission budget. The section's config is
+ * built only when some ddo asks for another mode. A coerced ddo is a COPY
+ * (a target-independent outcome is shared across targets, sharedOrBuiltOutcome).
+ */
+async function withDeclaredModes(
+	built: ConsolidatedDdo[],
+	element: RqoElement & { kind: 'section' },
+): Promise<ConsolidatedDdo[]> {
+	let declared: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+	const out: ConsolidatedDdo[] = [];
+	for (const ddo of built) {
+		if (ddo.parent !== element.tipo || ddo.mode === element.mode || ddo.mode === 'list') {
+			out.push(ddo);
+			continue;
+		}
+		declared ??= await sectionDeclaredModes(element);
+		out.push(declared.get(ddo.tipo)?.has(ddo.mode) === true ? ddo : { ...ddo, mode: element.mode });
+	}
+	return out;
+}
+
+/** Every mode the section's OWN config (for the element's mode) declares, per ddo tipo. */
+async function sectionDeclaredModes(
+	element: RqoElement & { kind: 'section' },
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+	const { resolveOwnRequestConfig } = await import('./own_config.ts');
+	const items = await resolveOwnRequestConfig({
+		tipo: element.tipo,
+		sectionTipo: element.tipo,
+		mode: element.mode,
+		model: 'section',
+	});
+	const modes = new Map<string, Set<string>>();
+	for (const item of items) {
+		const maps = [item.show?.ddo_map, item.search?.ddo_map];
+		for (const ddo of maps.flatMap((map) => (Array.isArray(map) ? map : []))) {
+			const { tipo, mode } = ddo as { tipo?: unknown; mode?: unknown };
+			if (typeof tipo !== 'string' || typeof mode !== 'string') continue;
+			let set = modes.get(tipo);
+			if (set === undefined) modes.set(tipo, (set = new Set()));
+			set.add(mode);
+		}
+	}
+	return modes;
 }
 
 /** A target-independent ddo's outcome from `outcomes` when built already; else built (and kept when shareable). */

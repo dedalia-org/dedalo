@@ -1,0 +1,12 @@
+---
+title: A list request can no longer make every row carry a field's full option list.
+type: security
+audience: developer
+date: 2026-12-13
+breaking: false
+wc: WC-2026-12-13-client-column-mode
+---
+A hand-built list request could ask for a column in edit mode, so that each row carried the
+column's complete list of options; a large list could then exhaust the server's memory. A column
+of a section read now keeps only the request's own mode, the list mode, or a mode the section's
+own configuration gives it.
