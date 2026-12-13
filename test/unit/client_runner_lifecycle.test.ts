@@ -32,14 +32,31 @@ import { join } from 'node:path';
 const REPO = join(import.meta.dir, '..', '..');
 const SERVER_MODULE = join(REPO, 'scripts', 'client_test_server.ts');
 
+/**
+ * Whether a process still RUNS. `kill(pid, 0)` alone also answers true for a
+ * ZOMBIE — a process that is dead but not yet reaped. In a container whose PID 1
+ * reaps nothing (the CI image: PID 1 is bun), a killed child whose owner left
+ * stays a zombie forever. So where /proc exists (Linux), state `Z` is dead.
+ */
 const alive = (pid: number): boolean => {
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch {
 		return false;
 	}
+	return !isZombie(pid);
 };
+
+function isZombie(pid: number): boolean {
+	let stat: string;
+	try {
+		stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+	} catch {
+		return false; // no /proc (macOS): kill(0) is the answer
+	}
+	// "<pid> (<comm>) <state> …" — comm may hold spaces or parens: read after the LAST ')'
+	return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+}
 
 /** Run a script that owns a `sleep` child, leaves through process.exit; answer the child's pid. */
 async function childPidAfterExit(
