@@ -1006,8 +1006,21 @@ describe.if(DB_READY)('AV reads — the component read grant + the record scope'
 					);
 					expect({ action, who, code: refusal.code }).toEqual({ action, who, code });
 				}
-				// The control passes the SAME door (the media effect itself needs a file
-				// and ffmpeg — the door is what this gate is about).
+				// The control through the SAME handler call (RCY-426: a door refusing
+				// everyone stayed green while only the context resolver was asked).
+				let served: unknown;
+				try {
+					served = await (handler as NonNullable<typeof handler>)(rqo, ctxFor(avIds.control));
+				} catch (error) {
+					served = { thrown: (error as { code?: string }).code ?? String(error) };
+				}
+				if (action === 'get_media_streams') {
+					// the file-less scratch record: served, nothing to probe
+					expect(served).toMatchObject({ status: 200, body: { ok: true, data: null } });
+				} else {
+					// past the door: the missing file/fragment is the refusal, never a perm.*
+					expect(served).toEqual({ thrown: 'media.action_failed' });
+				}
 				const passed = await resolveMediaActionContext(
 					rqo,
 					ctxFor(avIds.control),
