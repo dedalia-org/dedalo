@@ -30,3 +30,16 @@
 
   Mutants red: judge unwired, ddo always readable, no descendants, one-level walk, filter names
   unjudged, plain / source section names unjudged, empty applied.
+
+## Addendum 2026-12-13 (review fold, class vs instance)
+
+- The judge now also reads the names a preset carries under other keys:
+  - a `component_data` fixed_filter's `q` and its `ddo_map[].tipo` (each at its own section);
+  - a `hierarchy_terms` fixed_filter's term sections.
+
+  An unreadable one means the preset is not applied. These keys are inert today: a section-owned
+  build passes no owner record id. They were open as soon as a build gains one.
+- The `hide` slot is judged like show, search and choose (explicit.ts parses all four).
+- New gate legs: order path; fixed_filter sources (`q`, `ddo_map`, `hierarchy_terms`, with the
+  root control); `hide` with a descendant; a multi-section ddo (every section). Mutants red: no
+  `hide`, no fixed_filter pairs, no `ddo_map`, no `hierarchy_terms`.

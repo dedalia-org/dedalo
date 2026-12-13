@@ -16,9 +16,11 @@
  *   resolve downstream. When names were given and none is left, the preset
  *   does not apply;
  * - a component any other sqo key names (`fixed_filter`, `filter_by_list`, a
- *   filter or order path: every `{section_tipo, component_tipo}`) that the user
- *   may not read makes the preset NOT APPLY. A filter is never applied with a
- *   name removed: removing a restriction widens the result.
+ *   filter or order path: every `{section_tipo, component_tipo}`; a
+ *   `component_data` fixed_filter's `q` and `ddo_map` tipos — filters.ts) that the
+ *   user may not read, or a `hierarchy_terms` term section they may not read,
+ *   makes the preset NOT APPLY. A filter is never applied with a name removed:
+ *   removing a restriction widens the result.
  *
  * "Not applied" = the section falls back to its ontology map, exactly what a
  * user with no preset sees. No principal (an internal build) = no filter, the
@@ -29,8 +31,8 @@
 
 import type { Principal } from '../../security/permissions.ts';
 
-/** The ddo-map slots of a request_config item (client_config.ts DDO_SLOTS). */
-const DDO_SLOTS = ['show', 'search', 'choose'] as const;
+/** The ddo-map slots of a request_config item (explicit.ts parseBlock: show, search, choose, hide). */
+const DDO_SLOTS = ['show', 'search', 'choose', 'hide'] as const;
 
 /** A preset name the applying user may not have: the preset does not apply. */
 const NOT_APPLIED = Symbol('preset not applied');
@@ -181,14 +183,32 @@ async function judgeSqo(
 ): Promise<Judged<unknown>> {
 	if (!isRecord(sqo)) return sqo;
 	const { section_tipo: declared, ...rest } = sqo;
-	for (const pair of componentPairs(rest, owner)) {
-		if (!(await componentReadableAt(principal, [pair.sectionTipo], pair.componentTipo))) {
-			return NOT_APPLIED;
-		}
-	}
+	if (!(await filterNamesReadable(rest, owner, principal))) return NOT_APPLIED;
 	if (declared === undefined) return { ...sqo };
 	const sections = await narrowSections(declared, principal);
 	return sections === NOT_APPLIED ? NOT_APPLIED : { ...sqo, section_tipo: sections };
+}
+
+/**
+ * Every name the sqo's filters / order / fixed_filter carry is readable: a
+ * component pair (any depth, plus a component_data fixed_filter's `q` and
+ * ddo_map), a hierarchy_terms term section.
+ */
+async function filterNamesReadable(
+	rest: Record<string, unknown>,
+	owner: string,
+	principal: Principal,
+): Promise<boolean> {
+	const named = [...componentPairs(rest, owner), ...fixedFilterPairs(rest.fixed_filter, owner)];
+	for (const pair of named) {
+		if (!(await componentReadableAt(principal, [pair.sectionTipo], pair.componentTipo))) {
+			return false;
+		}
+	}
+	for (const sectionTipo of hierarchyTermSections(rest.fixed_filter)) {
+		if (!(await sectionReadable(principal, sectionTipo))) return false;
+	}
+	return true;
 }
 
 /** Every `{section_tipo?, component_tipo}` an sqo value carries, at any depth. */
@@ -211,6 +231,51 @@ function componentPairs(
 	};
 	visit(value);
 	return pairs;
+}
+
+/** A fixed_filter descriptor's entries of one `source` (filters.ts expandFixedFilter grammar). */
+function descriptorValues(fixedFilter: unknown, source: string): Record<string, unknown>[] {
+	if (!Array.isArray(fixedFilter)) return [];
+	return fixedFilter
+		.filter((descriptor) => isRecord(descriptor) && descriptor.source === source)
+		.flatMap((descriptor) => (Array.isArray(descriptor.value) ? descriptor.value : []))
+		.filter(isRecord);
+}
+
+/**
+ * The components a `component_data` fixed_filter reads (filters.ts): `q` (in the
+ * owner's section when no ddo_map) and every ddo_map tipo at its own section.
+ * They name components under keys componentPairs does not read.
+ */
+function fixedFilterPairs(
+	fixedFilter: unknown,
+	owner: string,
+): { sectionTipo: unknown; componentTipo: string }[] {
+	return descriptorValues(fixedFilter, 'component_data').flatMap((value) => [
+		...(typeof value.q === 'string' ? [{ sectionTipo: owner, componentTipo: value.q }] : []),
+		...ddoMapPairs(value.ddo_map, owner),
+	]);
+}
+
+/** Each `{tipo, section_tipo}` of a component_data ddo_map, at its own section. */
+function ddoMapPairs(
+	ddoMap: unknown,
+	owner: string,
+): { sectionTipo: unknown; componentTipo: string }[] {
+	if (!Array.isArray(ddoMap)) return [];
+	return ddoMap
+		.filter((ddo): ddo is Record<string, unknown> => isRecord(ddo) && typeof ddo.tipo === 'string')
+		.map((ddo) => ({
+			sectionTipo: namedSections(ddo.section_tipo, owner)[0],
+			componentTipo: ddo.tipo as string,
+		}));
+}
+
+/** The term sections a `hierarchy_terms` fixed_filter walks (filters.ts). */
+function hierarchyTermSections(fixedFilter: unknown): string[] {
+	return descriptorValues(fixedFilter, 'hierarchy_terms')
+		.map((term) => term.section_tipo)
+		.filter((sectionTipo): sectionTipo is string => typeof sectionTipo === 'string');
 }
 
 /**

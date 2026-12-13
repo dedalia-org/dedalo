@@ -202,3 +202,16 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
   bare frontier (1 each), missing record published (1), override ignored (1), skip ignored (1).
   `diffusion_reached_target_frontier`'s componentFnEnvOf leg now pins both sections publishable,
   so the frontier alone decides there.
+
+## Addendum 2026-12-13 (5): RCY-063 review fold
+
+- The iri label TEXT sink is gated by its outcome. The deps are built by the exported
+  `iriFrameLabelDepsOf(ctx)`, and the sink leg of `diffusion_text_link_published` blanks an
+  unpublished person mark through it. Mutant (text judged by frontier only): red.
+- The census reads EVERY file under `src/diffusion`, and checks that every place filling
+  `textAllowed`, `textLinkAllowed` or `targetAllowed` fills it with `textLinkVerdictOf(ctx)`.
+- OPEN, not wire:
+  - Liveness. A text's links are judged when the LINKING record is published. A later
+    publish-state change of the target does not re-diffuse its referrers, and the hop walk has
+    the same property.
+  - A field-level `is_publishable` override is honoured by hops but not by text links.

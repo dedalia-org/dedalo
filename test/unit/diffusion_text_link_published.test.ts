@@ -31,6 +31,7 @@ import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { recordKey } from '../../src/diffusion/resolve/frontier_ledger.ts';
 import {
 	componentFnEnvOf,
+	iriFrameLabelDepsOf,
 	rdfGraphEnvOf,
 	textLinkVerdictOf,
 } from '../../src/diffusion/resolve/resolver.ts';
@@ -134,6 +135,7 @@ describe('RCY-063: a published text drops the link to an unpublished record', ()
 		const sinks = {
 			componentFn: componentFnEnvOf(ctx).targetAllowed,
 			rdfSubject: rdfGraphEnvOf(ctx).textLinkAllowed,
+			iriLabelText: iriFrameLabelDepsOf(ctx).textAllowed,
 		};
 		for (const [name, sink] of Object.entries(sinks)) {
 			expect(sink, name).toBeDefined();
@@ -149,9 +151,11 @@ describe('RCY-063: a published text drops the link to an unpublished record', ()
 	});
 
 	test('census: every publicPublicationValue call in src/diffusion takes a text-link verdict', () => {
-		const files = ['resolver.ts', 'rdf_graph.ts'].map((file) => [
+		// EVERY file under src/diffusion (review fold: a caller in a new file must not escape)
+		const root = new URL('../../src/diffusion/', import.meta.url);
+		const files = [...new Bun.Glob('**/*.ts').scanSync(root.pathname)].map((file) => [
 			file,
-			readFileSync(new URL(`../../src/diffusion/resolve/${file}`, import.meta.url), 'utf8'),
+			readFileSync(new URL(file, root), 'utf8'),
 		]);
 		/** The verdicts a call may pass — each one IS textLinkVerdictOf (wired above / in the source). */
 		const TEXT_LINK_VERDICTS = new Set([
@@ -170,5 +174,19 @@ describe('RCY-063: a published text drops the link to an unpublished record', ()
 			}
 		}
 		expect(calls).toBeGreaterThanOrEqual(3);
+		// `deps.textAllowed` / `env.textLinkAllowed` are verdicts only because every
+		// place that FILLS them fills them with textLinkVerdictOf(ctx).
+		let fills = 0;
+		for (const [file, source] of files) {
+			for (const match of (source as string).matchAll(
+				/\b(textAllowed|textLinkAllowed|targetAllowed)\??:\s*([^\n]*[^;\s])\s*$/gm,
+			)) {
+				// a type annotation (`ComponentFnEnv['…']`, `(sectionTipo: string…`) is not a fill
+				if (/^(?:[A-Z]|\(\w+: )/.test(match[2] ?? '')) continue;
+				fills++;
+				expect(match[2]?.trim(), `${file}: ${match[1]}`).toBe('textLinkVerdictOf(ctx),');
+			}
+		}
+		expect(fills).toBeGreaterThanOrEqual(3);
 	});
 });

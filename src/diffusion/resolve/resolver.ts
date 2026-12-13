@@ -832,18 +832,22 @@ async function iriTitlesByItemId(
 	record: MatrixRecord,
 	iriTipo: string,
 ): Promise<Map<string, string>> {
-	return resolveIriTitles(
-		record,
-		iriTipo,
-		iriFrameLabelReader({
-			allowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
-			textAllowed: textLinkVerdictOf(ctx),
-			loadRecord: async (sectionTipo, sectionId) =>
-				(await loadRecords(ctx, sectionTipo, [sectionId])).get(
-					RECORD_KEY(sectionTipo, sectionId),
-				) ?? null,
-		}),
-	);
+	return resolveIriTitles(record, iriTipo, iriFrameLabelReader(iriFrameLabelDepsOf(ctx)));
+}
+
+/**
+ * The run's iri label reads: the frame TARGET judged by the frontier, the label
+ * TEXT's addresses by the text-link verdict (RCY-063). Exported so the gate
+ * reads the verdict this sink really holds (diffusion_text_link_published).
+ */
+export function iriFrameLabelDepsOf(ctx: RunContext): IriFrameLabelDeps {
+	return {
+		allowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+		textAllowed: textLinkVerdictOf(ctx),
+		loadRecord: async (sectionTipo, sectionId) =>
+			(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
+			null,
+	};
 }
 
 /** The reads an iri label frame needs (iriTitlesByItemId wires the run's). */

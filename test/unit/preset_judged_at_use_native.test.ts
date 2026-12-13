@@ -187,6 +187,70 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 				READER,
 			),
 		).toBeNull();
+		// an order path names a component
+		const ordered = (componentTipo: string) => [
+			{
+				sqo: {
+					order: [
+						{ direction: 'ASC', path: [{ section_tipo: SECTION, component_tipo: componentTipo }] },
+					],
+				},
+			},
+		];
+		expect(await judgePresetAtUse(ordered(DENIED), SECTION, READER)).toBeNull();
+		expect(await judgePresetAtUse(ordered(GRANTED), SECTION, READER)).toEqual(ordered(GRANTED));
+	});
+
+	// Review fold: a component_data fixed_filter names its component by `q` and
+	// its ddo_map `tipo` (filters.ts), a hierarchy_terms one names term SECTIONS —
+	// keys the `{component_tipo}` walk does not read.
+	test('fixed_filter sources: component_data q / ddo_map and hierarchy_terms sections are judged', async () => {
+		const componentData = (value: Record<string, unknown>) => [
+			{ sqo: { fixed_filter: [{ source: 'component_data', value: [value] }] } },
+		];
+		expect(await judgePresetAtUse(componentData({ q: DENIED }), SECTION, READER)).toBeNull();
+		expect(await judgePresetAtUse(componentData({ q: GRANTED }), SECTION, READER)).toEqual(
+			componentData({ q: GRANTED }),
+		);
+		const walked = componentData({
+			q: GRANTED,
+			ddo_map: [
+				{ tipo: DENIED, parent: 'self', section_tipo: SECTION },
+				{ tipo: GRANTED, parent: DENIED, section_tipo: SECTION },
+			],
+		});
+		expect(await judgePresetAtUse(walked, SECTION, READER)).toBeNull();
+		expect(await judgePresetAtUse(walked, SECTION, ROOT)).toEqual(walked);
+		const terms = (sectionTipo: string) => [
+			{
+				sqo: {
+					fixed_filter: [
+						{ source: 'hierarchy_terms', value: [{ section_tipo: sectionTipo, section_id: 1 }] },
+					],
+				},
+			},
+		];
+		expect(await judgePresetAtUse(terms(FOREIGN_SECTION), SECTION, READER)).toBeNull();
+		expect(await judgePresetAtUse(terms(SECTION), SECTION, READER)).toEqual(terms(SECTION));
+		expect(await judgePresetAtUse(terms(FOREIGN_SECTION), SECTION, ROOT)).toEqual(
+			terms(FOREIGN_SECTION),
+		);
+	});
+
+	test('the hide slot and a multi-section ddo are judged like show (every section, descendants)', async () => {
+		const hidden = [{ hide: { ddo_map: [column(DENIED), column(GRANTED, { parent: DENIED })] } }];
+		const hideTipos = (data: unknown[] | null) =>
+			(
+				(data?.[0] as { hide?: { ddo_map?: { tipo: string }[] } } | undefined)?.hide?.ddo_map ?? []
+			).map((ddo) => ddo.tipo);
+		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, READER))).toEqual([]);
+		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, ROOT))).toEqual([DENIED, GRANTED]);
+		// a ddo naming several sections needs the component at EVERY one
+		const multi = [
+			{ show: { ddo_map: [column(GRANTED, { section_tipo: [SECTION, FOREIGN_SECTION] })] } },
+		];
+		expect(tiposOf(await judgePresetAtUse(multi, SECTION, READER))).toEqual([]);
+		expect(tiposOf(await judgePresetAtUse(multi, SECTION, ROOT))).toEqual([GRANTED]);
 	});
 
 	test('end to end: a public active dd1244 record is judged against the reader applying it', async () => {
