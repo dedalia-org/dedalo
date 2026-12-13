@@ -43,7 +43,7 @@ export function isExcluded(path: string, patterns: string[]): boolean {
 }
 
 /**
- * The page FILES the site publishes, relative to the repo (`docs/a/b.md`),
+ * The page FILES the site publishes, relative to the repo (`docs/<area>/<page>.md`),
  * excluded pages left out — the walk publishedPagePaths and the doc example
  * census share. (Gates judging every tracked doc file, symlinks and dotfiles
  * included, walk through test/helpers/docs_corpus.ts instead.)

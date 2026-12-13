@@ -1855,7 +1855,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				"import * as P from './core/zz_planted_slot.ts';",
 				"import { registerReexported } from './core/zz_planted_index.ts';",
 				'export const seams = { record: recordVerdictSink };',
-				"process.once('beforeExit', () => registerViaListener(() => {}));",
+				"setTimeout(() => registerViaListener(() => {}), 0);",
 				'export async function bootPlanted(): Promise<void> {',
 				'  wire(() => {}); addPlantedSink(() => {}); registerArrow(() => {}); setHookProp(() => {}); setOnce(() => {});',
 				'  setExported({ fn: () => {} }); addTableEntry(() => {}); PlantedRegistry.register(() => {}); P.registerNs(() => {});',
@@ -1884,7 +1884,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		const shared = 'src/core/db/postgres.ts';
 		planted.set(
 			shared,
-			`${sources.get(shared)}\nimport { registerInClosure, registerDeferredInLoad, registerGuardedAtLoad, registerInBlock } from '../zz_planted_slot.ts';\nimport { TypeWireCfg } from '../../zz_planted_typewire.ts';\nimport { registerEarlyReturn } from '../zz_planted_slot.ts';\nfunction wireEarly(): void { if (!process.env.ZZ_PLANTED) return; registerEarlyReturn(() => {}); }\nwireEarly();\nimport { zzSpreadList } from '../zz_planted_spread.ts';\nexport const zzSpreadAll = [...zzSpreadList];\nimport { zzAndFlag } from '../zz_planted_and.ts';\nexport const zzAnd = process.env.ZZ_PLANTED !== undefined && zzAndFlag;\nimport { TupleCfg } from '../zz_planted_tuple.ts';\nexport let zzTuple: [TupleCfg, number] | null = null;\n/**\n * re-exported here with its siblings\n */\nexport { zzCommented } from '../zz_planted_commented.ts';\nexport function zzTypeUse(config: TypeWireCfg): TypeWireCfg { return config; }\nif (process.env.ZZ_PLANTED) registerGuardedAtLoad(() => {});\nfunction wireMaybe(): void { if (process.env.ZZ_PLANTED) { registerInBlock(() => {}); } }\nwireMaybe();\nregisterInClosure(() => {});\nfunction wireWhenServing(): void { process.once('beforeExit', () => registerDeferredInLoad(() => {})); }\nwireWhenServing();\n`,
+			`${sources.get(shared)}\nimport { registerInClosure, registerDeferredInLoad, registerGuardedAtLoad, registerInBlock } from '../zz_planted_slot.ts';\nimport { TypeWireCfg } from '../../zz_planted_typewire.ts';\nimport { registerEarlyReturn } from '../zz_planted_slot.ts';\nfunction wireEarly(): void { if (!process.env.ZZ_PLANTED) return; registerEarlyReturn(() => {}); }\nwireEarly();\nimport { zzSpreadList } from '../zz_planted_spread.ts';\nexport const zzSpreadAll = [...zzSpreadList];\nimport { zzAndFlag } from '../zz_planted_and.ts';\nexport const zzAnd = process.env.ZZ_PLANTED !== undefined && zzAndFlag;\nimport { TupleCfg } from '../zz_planted_tuple.ts';\nexport let zzTuple: [TupleCfg, number] | null = null;\n/**\n * re-exported here with its siblings\n */\nexport { zzCommented } from '../zz_planted_commented.ts';\nexport function zzTypeUse(config: TypeWireCfg): TypeWireCfg { return config; }\nif (process.env.ZZ_PLANTED) registerGuardedAtLoad(() => {});\nfunction wireMaybe(): void { if (process.env.ZZ_PLANTED) { registerInBlock(() => {}); } }\nwireMaybe();\nregisterInClosure(() => {});\nfunction wireWhenServing(): void { setTimeout(() => registerDeferredInLoad(() => {}), 0); }\nwireWhenServing();\n`,
 		);
 		// a class in its own module (singletons of it live elsewhere), a frozen default singleton, and a
 		// wiring module the shared module imports for a TYPE only (Bun erases that import: never loaded)
