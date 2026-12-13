@@ -3,6 +3,7 @@ title: Imports are bounded by how many records and values they hold, not only by
 type: security
 audience: admin
 date: 2026-12-13
+wc: WC-2026-12-13-import-ceiling
 ---
 A 64 MB file of blank lines, of empty Zotero items or of tiny MARC21 records held tens of millions
 of records in memory before anything was checked. CSV, Zotero and MARC21 imports now count records

@@ -3,6 +3,7 @@ title: An export can no longer grow without limit from one record, a repeated co
 type: security
 audience: admin
 date: 2026-12-13
+wc: WC-2026-12-13-export-record-tally
 ---
 Everything one record builds in an export, in every format, now counts towards
 `DEDALO_EXPORT_RECORD_MAX_CHARS`: each step through a relation, each value with its separators,
