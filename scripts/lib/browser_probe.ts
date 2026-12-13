@@ -35,8 +35,8 @@ export function onConsoleError(page: Page, sink: (text: string, where: string) =
 
 /**
  * Every JSON API answer with `ok:false`, named by its action and target. NOT
- * exported: a consumer holds the ApiFailureLog (watchApiFailures), whose reads
- * drain first — a raw sink would let a call site read before the drain again.
+ * exported: a consumer holds the ApiFailureLog (watchApiFailures), whose read
+ * drains first — a raw sink would let a call site read before the drain again.
  */
 function onApiFailure(
 	page: Page,
@@ -79,17 +79,25 @@ export interface ApiFailure {
 }
 
 /**
- * A page's API failures behind ONE door. The list is private: the only reads are
- * `settled` and `take`, and each first drains every body read already started
- * (onApiFailure's drain). A judge therefore cannot read the list early — the race
- * where an expected code, filtered before its body landed, came back as a finding
- * (and a late failure was lost) cannot be written at a call site.
+ * A page's API failures behind ONE door with ONE read: `take` drains every body read
+ * already started (onApiFailure's drain), then empties the log and returns what it
+ * held. A judge therefore cannot read the list early — the race where an expected
+ * code, filtered before its body landed, came back as a finding (and a late failure
+ * was lost) cannot be written at a call site — and a page is judged from ONE list
+ * (review of 436a158738: a second, peeking read beside `take` let a call site swap
+ * the two and empty the log before the report).
  */
 export interface ApiFailureLog {
-	/** Every failure so far (drained first); the log keeps them. */
-	settled(): Promise<readonly ApiFailure[]>;
-	/** Drain, empty the log, return what it held minus the codes `expected` accepts. */
-	take(expected?: (code: string) => boolean): Promise<ApiFailure[]>;
+	/** Drain, empty the log, return everything it held. */
+	take(): Promise<ApiFailure[]>;
+}
+
+/** The failures of `taken` that `expected` does not accept (filter AFTER the take's drain). */
+export function unexpectedFailures(
+	taken: readonly ApiFailure[],
+	expected?: (code: string) => boolean,
+): ApiFailure[] {
+	return expected === undefined ? [...taken] : taken.filter((f) => !expected(f.code));
 }
 
 /** Watch `page`'s API answers into an ApiFailureLog (see onApiFailure). */
@@ -97,15 +105,11 @@ export function watchApiFailures(page: Page, origin: string): ApiFailureLog {
 	let failures: ApiFailure[] = [];
 	const drain = onApiFailure(page, origin, (failure) => failures.push(failure));
 	return {
-		async settled() {
-			await drain();
-			return [...failures];
-		},
-		async take(expected) {
+		async take() {
 			await drain();
 			const held = failures;
 			failures = [];
-			return expected === undefined ? held : held.filter((f) => !expected(f.code));
+			return held;
 		},
 	};
 }

@@ -85,11 +85,13 @@ import {
 	suiteServerPaths,
 } from './client_test_server.ts';
 import {
+	type ApiFailure,
 	type ApiFailureLog,
 	guardDialogs,
 	onConsoleError,
 	onPageError,
 	settle,
+	unexpectedFailures,
 	watchApiFailures,
 } from './lib/browser_probe.ts';
 import { renderCrawlReport } from './lib/crawl_report.ts';
@@ -721,7 +723,11 @@ async function expectRefused(
 				isLocatorInArray({ section_id: sectionId } as never, [i as never], ['section_id']),
 		).length,
 	};
-	const permAnswer = (await signals.api.settled()).some((e) => e.code.startsWith('perm.'));
+	// ONE read of the page's API answers: the report takes them, the verdict reads the same list
+	const taken = await reportSignals(signals, who, tipo, `oracle_${check}`, page, true, (code) =>
+		code.startsWith('perm.'),
+	);
+	const permAnswer = taken.some((e) => e.code.startsWith('perm.'));
 	if (state.shown > 0)
 		add(
 			who,
@@ -733,9 +739,6 @@ async function expectRefused(
 		);
 	else if (!state.refusal && !permAnswer)
 		add(who, tipo, 'oracle', check, 'no refusal shown (no .no_access and no perm.* answer)', page);
-	await reportSignals(signals, who, tipo, `oracle_${check}`, page, true, (code) =>
-		code.startsWith('perm.'),
-	);
 	await closePage(page);
 }
 
@@ -1357,9 +1360,10 @@ async function reportSignals(
 	refusalExpected: boolean,
 	/** API codes this page is expected to answer (dropped after the drain, never before). */
 	expected?: (code: string) => boolean,
-): Promise<void> {
+): Promise<ApiFailure[]> {
 	checksRun++;
-	const apiErrors = await signals.api.take(expected);
+	const taken = await signals.api.take();
+	const apiErrors = unexpectedFailures(taken, expected);
 	const captured = await page
 		.evaluate(() => {
 			// biome-ignore lint/suspicious/noExplicitAny: client error buffer
@@ -1385,6 +1389,7 @@ async function reportSignals(
 	if (!refusalExpected && !apiErrors.length)
 		for (const p of captured.panels) add(who, tipo, mode, 'error_panel', p, page);
 	signals.problems = [];
+	return taken;
 }
 
 function add(

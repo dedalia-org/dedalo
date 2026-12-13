@@ -23,8 +23,9 @@
  *     counts; a new rule or an overrun is red, banking only lowers.
  *  8. API FAILURES ARE READ ONLY AFTER A DRAIN (scripts/lib/browser_probe.ts
  *     watchApiFailures): a failure reaches the log only after its body is read;
- *     the log's ONLY reads (`settled`, `take`) settle every read already started
- *     first. The crawl holds no other handle on the list (the raw listener is not
+ *     the log's ONE read (`take`) settles every read already started first — in a
+ *     loop, so one that starts during the drain is waited for too — and the oracle's
+ *     verdict and its report judge that same list. The crawl holds no other handle on the list (the raw listener is not
  *     exported), so every judging site — journey, tool deep link, oracle refusal,
  *     page report — drops an expected code only after its body landed and never
  *     loses a late failure; no call-site drain exists to delete.
@@ -40,7 +41,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { watchApiFailures } from '../../scripts/lib/browser_probe.ts';
+import { unexpectedFailures, watchApiFailures } from '../../scripts/lib/browser_probe.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
 import {
 	bankCrawlInventory,
@@ -396,34 +397,52 @@ describe('API failures are read only after a drain (browser_probe watchApiFailur
 	};
 	const codes = (list: readonly { code: string }[]) => list.map((f) => f.code);
 
-	test('take: a late EXPECTED code is dropped, a late unexpected one reported, the log emptied', async () => {
+	test('take: late bodies are in the list (expected filtered AFTER), the log emptied', async () => {
 		const { page, respond } = latePage();
 		const log = watchApiFailures(page as never, 'http://suite');
 		const expectedLate = respond('perm.denied');
 		const unexpectedLate = respond('internal.unexpected');
 		// the race the crawl lost: both bodies land only after the judge started reading
-		const taken = log.take((code) => code.startsWith('perm.'));
+		const taken = log.take();
 		setTimeout(expectedLate, 20);
 		setTimeout(unexpectedLate, 30);
-		expect(codes(await taken)).toEqual(['internal.unexpected']);
+		const all = await taken;
+		// the verdict's list holds the expected code (a refusal's perm.* answer) …
+		expect(codes(all)).toEqual(['perm.denied', 'internal.unexpected']);
+		// … and the report drops it, only after the drain
+		expect(codes(unexpectedFailures(all, (code) => code.startsWith('perm.')))).toEqual([
+			'internal.unexpected',
+		]);
+		expect(codes(unexpectedFailures(all))).toEqual(['perm.denied', 'internal.unexpected']);
 		expect(await log.take()).toEqual([]);
 	});
 
-	test('settled: a late failure is in the snapshot, and the log keeps it for take', async () => {
+	test('take: an answer that STARTS while the drain waits is drained too (loop, not one pass)', async () => {
 		const { page, respond } = latePage();
 		const log = watchApiFailures(page as never, 'http://suite');
-		const late = respond('perm.denied');
-		const snapshot = log.settled();
-		setTimeout(late, 20);
-		expect(codes(await snapshot)).toEqual(['perm.denied']);
-		expect(codes(await log.take())).toEqual(['perm.denied']);
+		const first = respond('internal.first');
+		const taken = log.take();
+		let second: () => void = () => {};
+		// the second answer's event arrives while the drain is waiting on the first
+		setTimeout(() => {
+			second = respond('internal.second');
+		}, 10);
+		setTimeout(() => first(), 20);
+		setTimeout(() => second(), 40);
+		expect(codes(await taken)).toEqual(['internal.first', 'internal.second']);
 	});
 
-	test('control: nothing in flight → both reads resolve at once, empty', async () => {
+	test('control: nothing in flight → take resolves at once, empty', async () => {
 		const { page } = latePage();
 		const log = watchApiFailures(page as never, 'http://suite');
-		expect(await log.settled()).toEqual([]);
 		expect(await log.take()).toEqual([]);
+	});
+
+	// the oracle's verdict and its report read ONE take (a peek beside the take let a call
+	// site swap them and empty the log before the report): the log has no other read
+	test('the log has ONE read: take', () => {
+		const { page } = latePage();
+		expect(Object.keys(watchApiFailures(page as never, 'http://suite'))).toEqual(['take']);
 	});
 });
 
