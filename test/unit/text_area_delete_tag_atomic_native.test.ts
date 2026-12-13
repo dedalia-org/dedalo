@@ -16,8 +16,8 @@
  *      language's save. Through the HANDLER: the answer is the save's own code
  *      (`request.invalid_data`), never `request.invalid_options`; the committed
  *      row is byte-identical (lg-eng still holds the tag); no TM row.
- *   R. REFUSAL leg (an `ok:false` save on the 2nd language, through the module's
- *      save seam; the 1st language goes through the REAL save): the call throws
+ *   R. REFUSAL leg (an `ok:false` save on the 2nd language, the save door spied;
+ *      the 1st language goes through the REAL save): the call throws
  *      `record.save_failed`; the 1st language's write is rolled back.
  *   C. CONTROL: the same seeds without a failing language strip both languages
  *      (the legs above are red for the failure, not for a broken fixture).
@@ -31,14 +31,14 @@
  * component_text_area; records created at runtime; residue asserted 0.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { componentTextAreaApiActions } from '../../src/core/api/handlers/dd_component_text_area_api.ts';
 import { deleteTagFromAllLangs } from '../../src/core/components/component_text_area/tag_delete.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -153,24 +153,30 @@ describe('RCY-391 — delete_tag is all or nothing', () => {
 	test('R. an ok:false save on lang 2 throws record.save_failed; lang 1 rolled back', async () => {
 		const id = await seeded([ENG, SPA]);
 		const tmBefore = await tmRows(id);
-		const langsSaved: string[] = [];
-		const failure = await thrownBy(
-			deleteTagFromAllLangs(
-				{
+		const real = saveComponentModule.saveComponentData;
+		const save = spyOn(saveComponentModule, 'saveComponentData').mockImplementation(
+			async (request) =>
+				request.lang === 'lg-spa'
+					? ({ ok: false, message: 'planted refusal' } as never)
+					: real(request),
+		);
+		let failure: DedaloError;
+		let langsSaved: string[];
+		try {
+			failure = await thrownBy(
+				deleteTagFromAllLangs({
 					componentTipo: TEXT,
 					sectionTipo: SECTION,
 					sectionId: id,
 					tagId: '7',
 					tagType: 'index',
 					userId: SUPERUSER_ID,
-				},
-				async (request) => {
-					langsSaved.push(request.lang);
-					if (request.lang === 'lg-spa') return { ok: false, message: 'planted refusal' };
-					return saveComponentData(request);
-				},
-			),
-		);
+				}),
+			);
+		} finally {
+			langsSaved = save.mock.calls.map(([request]) => String(request.lang));
+			save.mockRestore();
+		}
 		expect(langsSaved, 'FLOOR: lang 1 went through the real save first').toEqual([
 			'lg-eng',
 			'lg-spa',

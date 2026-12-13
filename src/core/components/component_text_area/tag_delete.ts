@@ -63,9 +63,6 @@ export interface DeleteTagResult {
 	removedCount: number;
 }
 
-/** The one save door a language slice goes through (the gate's seam: a refusing save). */
-export type DeleteTagSave = typeof saveComponentData;
-
 /**
  * Remove every mark of `tagId` from every language slice that holds data.
  *
@@ -75,10 +72,7 @@ export type DeleteTagSave = typeof saveComponentData;
  * that hold text. Iterating every project lang instead would read (and
  * potentially write) slices that do not exist.
  */
-export async function deleteTagFromAllLangs(
-	request: DeleteTagRequest,
-	save: DeleteTagSave = saveComponentData,
-): Promise<DeleteTagResult> {
+export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<DeleteTagResult> {
 	// Throws on a bad type/id BEFORE any read — the validation is the guard.
 	const shape = markShapeById(request.tagType, request.tagId);
 	const target = await deleteTagTarget(request);
@@ -95,7 +89,15 @@ export async function deleteTagFromAllLangs(
 			// ONE save for the whole slice (PHP set_dato + Save per lang). 'set_data'
 			// is lang-sliced for translation-supporting literals, so the sibling
 			// languages are untouched; the data write + TM row land in the one tx.
-			await saveSliceOrThrow(request, lang, slice, save);
+			const saved = await saveComponentData({
+				componentTipo: request.componentTipo,
+				sectionTipo: request.sectionTipo,
+				sectionId: request.sectionId,
+				lang,
+				changedData: [{ action: 'set_data', value: slice }],
+				userId: request.userId,
+			});
+			assertSliceSaved(saved, request, lang);
 			result.langsChanged.push(lang);
 			result.removedCount += removed;
 		}
@@ -103,21 +105,12 @@ export async function deleteTagFromAllLangs(
 	});
 }
 
-/** One language's slice saved — or a `record.save_failed` throw that rolls the whole delete back. */
-async function saveSliceOrThrow(
+/** A language's save answered ok — or a `record.save_failed` throw that rolls the whole delete back. */
+function assertSliceSaved(
+	saved: { ok: boolean; message?: string },
 	request: DeleteTagRequest,
 	lang: string,
-	slice: unknown[],
-	save: DeleteTagSave,
-): Promise<void> {
-	const saved = await save({
-		componentTipo: request.componentTipo,
-		sectionTipo: request.sectionTipo,
-		sectionId: request.sectionId,
-		lang,
-		changedData: [{ action: 'set_data', value: slice }],
-		userId: request.userId,
-	});
+): void {
 	if (saved.ok) return;
 	throw new DedaloError('record.save_failed', {
 		message: `delete_tag: save refused for lang '${lang}', nothing written: ${saved.message ?? 'unknown error'}`,
