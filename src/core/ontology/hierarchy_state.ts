@@ -77,7 +77,12 @@
 import { compareLocators } from '../concepts/locator.ts';
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
 import { counterTableFor, updateMatrixKeyData } from '../db/matrix_write.ts';
-import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
+import {
+	isInTransaction,
+	sql,
+	withSavepointIfInTransaction,
+	withTransaction,
+} from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { getParentTipo } from '../relations/children.ts';
@@ -1419,19 +1424,48 @@ function principalRootNameWriter(principal: Principal, door: string): RootNameWr
 			if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
 			return `the acting user may not write ${target.sectionTipo}/${target.sectionId} ${target.termTipo} (${error.code})`;
 		}
-		for (const [lang, items] of itemsByLang(target.items)) {
-			const result = await saveComponentData({
-				componentTipo: target.termTipo,
-				sectionTipo: target.sectionTipo,
-				sectionId: target.sectionId,
-				lang,
-				userId: principal.userId,
-				changedData: [{ action: 'set_data', value: items }],
-			} as never);
-			if (result.ok !== true) return `the name was refused by the save door (${result.message})`;
+		try {
+			// ALL LANGUAGES OR NONE (RCY-391 review): one save per language, under a
+			// savepoint of the ensure transaction (or a transaction of its own) — a
+			// refused later language rolls back the ones already saved, TM rows
+			// included. The saves JOIN that transaction, so their own refusal
+			// rollback no longer applies; the refusal throws and maps back here.
+			await withSavepointIfInTransaction(() =>
+				withTransaction(() => saveRootNameLangs(principal, target)),
+			);
+		} catch (error) {
+			if (error instanceof RootNameRefused) return error.refusal;
+			throw error;
 		}
 		return null;
 	};
+}
+
+/** A root-name save that answered ok:false inside the naming savepoint; carries the refusal. */
+class RootNameRefused extends Error {
+	constructor(readonly refusal: string) {
+		super(refusal);
+	}
+}
+
+/** Save the name one language per save; the first refusal THROWS (see principalRootNameWriter). */
+async function saveRootNameLangs(
+	principal: Principal,
+	target: Parameters<RootNameWriter>[0],
+): Promise<void> {
+	for (const [lang, items] of itemsByLang(target.items)) {
+		const result = await saveComponentData({
+			componentTipo: target.termTipo,
+			sectionTipo: target.sectionTipo,
+			sectionId: target.sectionId,
+			lang,
+			userId: principal.userId,
+			changedData: [{ action: 'set_data', value: items }],
+		} as never);
+		if (result.ok !== true) {
+			throw new RootNameRefused(`the name was refused by the save door (${result.message})`);
+		}
+	}
 }
 
 /** Name items grouped by their language, in first-seen order. */

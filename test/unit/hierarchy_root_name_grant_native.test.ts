@@ -39,6 +39,10 @@
  *   C. the maintenance reconcile apply (reconcile_status.run_reconcile), pressed
  *      by the non-admin: ensure runs AS THEM — no grant → untouched; level 2 →
  *      named, and the TM row names them, never the superuser (RCY-070).
+ *   P. ALL LANGUAGES OR NONE (RCY-391 review): a name whose SECOND language the
+ *      save door refuses leaves the term EMPTY — the first language's save and
+ *      its TM row roll back with it — and the outcome names the refusal.
+ *      Mutant (the per-language loop un-wrapped, refusal returned) → P red.
  *
  * Situation: a scratch registry row (hierarchy1/900020, TLD `zzhn`), its
  * provisioned zzhn0/1/2, and the scratch `zzhrn` section (records in
@@ -47,7 +51,7 @@
  * non-admin. All swept after.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { widget as reconcileStatusWidget } from '../../src/core/area_maintenance/widgets/reconcile_status.ts';
@@ -57,6 +61,7 @@ import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invali
 import { ensureHierarchy, inspectHierarchy } from '../../src/core/ontology/hierarchy_state.ts';
 import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
 import {
@@ -452,6 +457,44 @@ describe('ensure names a foreign root only under the actor’s write grant (RCX-
 			expect.objectContaining({ lang: 'lg-eng', value: 'ZZHN Scratch' }),
 		]);
 		expect(await termTmRows()).toBeGreaterThan(0);
+	}, 60_000);
+
+	test('P. a name refused in its second language writes NO language (all or none)', async () => {
+		await sql.unsafe(
+			`UPDATE "${REGISTRY_TABLE}" SET string = string || $3::text::jsonb
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REGISTRY,
+				SCRATCH_ID,
+				JSON.stringify({
+					hierarchy5: [
+						{ id: 1, lang: 'lg-eng', value: 'ZZHN Scratch' },
+						{ id: 2, lang: 'lg-spa', value: 'ZZHN Prueba' },
+					],
+				}),
+			],
+		);
+		await clearOntologyDerivedCaches();
+		// The save door refuses (ok:false) the SECOND language only; the first is
+		// the real save (its row + TM row must roll back with the refusal).
+		const real = saveComponentModule.saveComponentData;
+		const save = spyOn(saveComponentModule, 'saveComponentData').mockImplementation((request) =>
+			request.lang === 'lg-spa'
+				? Promise.resolve({ ok: false, message: 'zz refused', data: [] } as never)
+				: real(request),
+		);
+		let outcome: Awaited<ReturnType<typeof ensureHierarchy>>;
+		let saves: string[];
+		try {
+			outcome = await ensureHierarchy(SCRATCH_ID, -1);
+		} finally {
+			saves = save.mock.calls.map(([request]) => String(request.lang));
+			save.mockRestore();
+		}
+		expect(saves).toEqual(['lg-eng', 'lg-spa']); // non-vacuity: lg-eng saved, lg-spa refused
+		expect(JSON.stringify(outcome)).toContain('refused by the save door (zz refused)');
+		expect(await termOfRoot()).toEqual([]);
+		expect(await termTmRows()).toBe(0);
 	}, 60_000);
 
 	test('I. inspect AS a non-admin without a grant: nothing about the section is disclosed', async () => {

@@ -19,3 +19,13 @@
 - **Gate reconciliation:** writer-closure / write-obligation / tree census rows renamed
   `#nameRootTerm` → `#writeProvisionedRootName`; dd128 census row for `hierarchy_state.ts`
   (`not-dd128`). No fixture change.
+
+## Addendum 2026-12-13 (RCY-391 review) — all languages or none
+
+The principal writer saves the name one language per save. Those saves join the ensure
+transaction, so a save that answers `ok:false` no longer rolls back its own work, and a
+refusal in a LATER language left the earlier languages, and their TM rows, committed.
+Now the per-language saves run under a savepoint (or in their own transaction when no
+ensure transaction is open). A refusal throws inside it, rolls back every language
+already saved, and is mapped back to the same "root left unnamed (… refused by the
+save door …)" outcome. Gate: `hierarchy_root_name_grant_native` P.
