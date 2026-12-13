@@ -5,7 +5,11 @@
  * lazy `-data:(.*?):data` regexes: one long line of unterminated openers made
  * each door O(n²) (measured 256 KB ≈ 1.4–4 s, red on the regex doors). Now one
  * scanner, one shape per family.
- *  - Part A: each retired regex, VERBATIM, is the oracle of its shape — same
+ *  - THE PAYLOAD GRAMMAR IS PHP PCRE's (owner 2026-12-13, "match PHP: only \n
+ *    ends"): every retired regex below reads its `.` as `[^\n]` — `\r`, U+2028,
+ *    U+2029 are payload bytes, only `\n` ends one. The JS `.` (refusing all four)
+ *    was the grammar until then; a scanner back on it is red here.
+ *  - Part A: each retired regex, VERBATIM save that `.`, is the oracle of its shape — same
  *    match list (start, end, every capture incl. `undefined`) on 20 000 seeded
  *    texts per entry, non-vacuous per entry;
  *  - Part B: each door's retired BODY (kept below as the oracle) vs the door
@@ -252,7 +256,7 @@ interface OracleEntry {
 	project: Projection;
 }
 
-const SVG_L = /\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g;
+const SVG_L = /\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g;
 const GRID_LABEL_THEN = (type: string, min: 0 | 1) =>
 	markShape({
 		types: [type],
@@ -265,19 +269,19 @@ const GRID_LABEL_THEN = (type: string, min: 0 | 1) =>
 const ORACLES: OracleEntry[] = [
 	{
 		name: 'tr_marks INDEX_IN_PATTERN :21 / tag_html :278',
-		regex: /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+		regex: /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 		shape: INDEX_IN_SHAPE,
 		project: jointOuter,
 	},
 	{
 		name: 'tr_marks INDEX_OUT_PATTERN :25 / tag_html :294',
-		regex: /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+		regex: /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 		shape: INDEX_OUT_SHAPE,
 		project: jointOuter,
 	},
 	{
 		name: 'DELETE_PATTERNS index / subtitles :57',
-		regex: /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
+		regex: /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
 		shape: INDEX_SHAPE,
 		project: joint,
 	},
@@ -289,116 +293,116 @@ const ORACLES: OracleEntry[] = [
 	},
 	{
 		name: 'DELETE_PATTERNS draw',
-		regex: /\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+		regex: /\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
 		shape: DRAW_SHAPE,
 		project: labelOptional,
 	},
 	{
 		name: 'DELETE_PATTERNS geo / babel :53',
-		regex: /\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+		regex: /\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
 		shape: GEO_SHAPE,
 		project: labelOptional,
 	},
 	{
 		name: 'DELETE_PATTERNS page / babel :54',
-		regex: /\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
+		regex: /\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
 		shape: PAGE_SHAPE,
 		project: joint,
 	},
 	{
 		name: 'DELETE_PATTERNS person / babel :55',
-		regex: /\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g,
+		regex: /\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\]/g,
 		shape: PERSON_SHAPE,
 		project: person,
 	},
 	{
 		name: 'tr_marks NOTE_PATTERN :82 / DELETE_PATTERNS note',
-		regex: /\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+		regex: /\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
 		shape: NOTE_SHAPE,
 		project: labelOptional,
 	},
 	{
 		name: 'DELETE_PATTERNS reference / babel :58 / resolver :1140',
-		regex: /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
+		regex: /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
 		shape: REFERENCE_SHAPE,
 		project: joint,
 	},
 	{
 		name: 'DELETE_PATTERNS lang',
-		regex: /\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+		regex: /\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
 		shape: LANG_SHAPE,
 		project: labelOptional,
 	},
 	{
 		name: 'tag_html reference in :310',
-		regex: /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+		regex: /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 		shape: REFERENCE_IN_SHAPE,
 		project: jointOuter,
 	},
 	{
 		name: 'tag_html reference out :319',
-		regex: /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+		regex: /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 		shape: REFERENCE_OUT_SHAPE,
 		project: jointOuter,
 	},
 	{
 		name: 'tag_html SVG_MARK_PATTERN :80',
-		regex: /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
+		regex: /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
 		shape: SVG_SHAPE,
 		project: labelOptionalOuter,
 	},
 	{
 		name: 'tag_html page :383',
-		regex: /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+		regex: /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 		shape: PAGE_SHAPE,
 		project: jointOuter,
 	},
 	{
 		name: 'tag_html person :399',
-		regex: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g,
+		regex: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])/g,
 		shape: PERSON_SHAPE,
 		project: personOuter,
 	},
 	{
 		name: 'tag_html note :414',
-		regex: /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
+		regex: /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
 		shape: NOTE_SHAPE,
 		project: labelOptionalOuter,
 	},
 	{
 		name: 'tr_marks markPatternById(index, 7) :65',
-		regex: /\[\/{0,1}index-[a-z]-7(-[^-]{0,22}-data:.*?:data)?\]/g,
+		regex: /\[\/{0,1}index-[a-z]-7(-[^-]{0,22}-data:[^\n]*?:data)?\]/g,
 		shape: markShapeById('index', '7'),
 		project: (m) => [grp(m)],
 	},
 	{
 		name: 'tr_marks markPatternById(reference, 3) :65',
-		regex: /\[\/{0,1}reference-[a-z]-3(-[^-]{0,22}-data:.*?:data)?\]/g,
+		regex: /\[\/{0,1}reference-[a-z]-3(-[^-]{0,22}-data:[^\n]*?:data)?\]/g,
 		shape: markShapeById('reference', '3'),
 		project: (m) => [grp(m)],
 	},
 	{
 		name: "tr_marks indexStatePattern('d') :71",
-		regex: /\[\/{0,1}(index)-d-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
+		regex: /\[\/{0,1}(index)-d-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
 		shape: markShape({ types: ['index'], slash: 'optional', state: 'd', tail: 'group' }),
 		project: (m) => [m.type, m.id, grp(m), m.label, m.payload],
 	},
 	{
 		name: "tr_marks noteStatePattern('a') :86",
-		regex: /(\[(note)-(a)-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
+		regex: /(\[(note)-(a)-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
 		shape: markShape({ types: ['note'], slash: 'none', state: 'a', tail: 'labelOptional' }),
 		project: labelOptionalOuter,
 	},
 	{
 		name: 'tag_grammar dataMarkerPattern(page) :321',
-		regex: /\[page-[a-z]-[0-9]{1,6}-[^-]{0,22}-data:(.*?):data\]/g,
+		regex: /\[page-[a-z]-[0-9]{1,6}-[^-]{0,22}-data:([^\n]*?):data\]/g,
 		shape: markShape({ types: ['page'], slash: 'none', tail: 'labelRequired' }),
 		project: (m) => [m.payload],
 	},
 	{
 		name: 'indexation_grid deleteMarks :832 (index|geo|page|note|draw|reference)',
 		regex:
-			/\[\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g,
+			/\[\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:[^\n]*?:data)?\]/g,
 		shape: markShape({
 			types: ['index', 'geo', 'page', 'note', 'draw', 'reference'],
 			slash: 'optional',
@@ -408,19 +412,19 @@ const ORACLES: OracleEntry[] = [
 	},
 	{
 		name: 'indexation_grid deleteMarks :835 person',
-		regex: /\[\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:.*?:data)?\]/g,
+		regex: /\[\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:[^\n]*?:data)?\]/g,
 		shape: GRID_LABEL_THEN('person', 0),
 		project: (m) => [payGrp(m)],
 	},
 	{
 		name: 'indexation_grid deleteMarks :836 lang',
-		regex: /\[\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:.*?:data)?\]/g,
+		regex: /\[\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:[^\n]*?:data)?\]/g,
 		shape: GRID_LABEL_THEN('lang', 1),
 		project: (m) => [payGrp(m)],
 	},
 	{
 		name: 'indexation_grid deleteMarks :837 svg',
-		regex: /\[\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g,
+		regex: /\[\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:[^\n]*?:data)?\]/g,
 		shape: markShape({ types: ['svg'], slash: 'optional', tail: 'bothOptional' }),
 		project: (m) => [lblGrp(m), payGrp(m)],
 	},
@@ -494,15 +498,15 @@ describe('Part A — each shape is match-identical to the regex it retired', () 
 /** The retired tr_marks DELETE_PATTERNS, verbatim. */
 const OLD_DELETE_PATTERNS: RegExp[] = [
 	/\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g,
-	/\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g,
-	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
+	/\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\]/g,
+	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	/\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
 ];
 
 function oldDeleteMarks(text: string, keepTimecodes = false): string {
@@ -532,17 +536,20 @@ function oldTagStatistics(rawText: string): unknown {
 		if (previous !== null && seconds < previous) arTcWrong.push(match[1] ?? '');
 		previous = seconds;
 	}
-	const indexIn = all(/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
-	const indexOut = all(/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+	const indexIn = all(/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
+	const indexOut = all(/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 	const inStates = indexIn.map((m) => m[3] ?? '');
 	const outStates = indexOut.map((m) => m[3] ?? '');
 	const missingIn = indexOut.filter((m) => !inStates.includes(m[3] ?? ''));
 	const missingOut = indexIn.filter((m) => !outStates.includes(m[3] ?? ''));
 	const ids = new Set([...indexIn, ...indexOut].map((m) => m[4] ?? ''));
 	const state = (letter: string) =>
-		new RegExp(`\\[\\/{0,1}(index)-${letter}-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\\]`, 'g');
+		new RegExp(
+			`\\[\\/{0,1}(index)-${letter}-([0-9]{1,6})(-([^-]{0,22})-data:([^\\n]*?):data)?\\]`,
+			'g',
+		);
 	const note = (letter: string) =>
-		new RegExp(`(\\[(note)-(${letter})-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\\])`, 'g');
+		new RegExp(`(\\[(note)-(${letter})-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\\n]*?):data\\])`, 'g');
 	const deleted = new Set(all(state('d')).map((m) => m[2] ?? ''));
 	const toReview = new Set(all(state('r')).map((m) => m[1] ?? ''));
 	let clean = oldDeleteMarks(rawText.trim());
@@ -563,15 +570,15 @@ function oldTagStatistics(rawText: string): unknown {
 
 /** The retired babel BABEL_PROTECTED_PATTERNS, verbatim, in order. */
 const OLD_BABEL_PATTERNS: RegExp[] = [
-	/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
+	/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
 	/\[TC_([0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?)_TC\]/g,
-	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\]/g,
-	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\]/g,
-	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
+	/\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	/\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\]/g,
+	/\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\]/g,
+	/\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
 ];
 
 function oldBabel(text: string): string {
@@ -589,7 +596,7 @@ function oldTagPayloadHits(
 	const hits: { at: number; payload: string }[] = [];
 	for (const type of tags) {
 		const label = type === 'page' ? '-[^-]{0,22}' : '(?:-[^-]{0,22})?';
-		const pattern = new RegExp(`\\[${type}-[a-z]-[0-9]{1,6}${label}-data:(.*?):data\\]`, 'g');
+		const pattern = new RegExp(`\\[${type}-[a-z]-[0-9]{1,6}${label}-data:([^\\n]*?):data\\]`, 'g');
 		for (const match of text.matchAll(pattern)) {
 			hits.push({ at: match.index ?? 0, payload: match[1] ?? '' });
 		}
@@ -601,19 +608,19 @@ function oldGridDeleteMarks(text: string): string {
 	return text
 		.replace(/\[TC_[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}(\.[0-9]{1,3})?_TC\]/g, '')
 		.replace(
-			/\[\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g,
+			/\[\/?(index|geo|page|note|draw|reference)-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:[^\n]*?:data)?\]/g,
 			'',
 		)
-		.replace(/\[\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:.*?:data)?\]/g, '')
-		.replace(/\[\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:.*?:data)?\]/g, '')
-		.replace(/\[\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:.*?:data)?\]/g, '');
+		.replace(/\[\/?person-[a-z]-[0-9]{0,6}-[^-]{0,22}(-data:[^\n]*?:data)?\]/g, '')
+		.replace(/\[\/?lang-[a-z]-[0-9]{1,6}-[^-]{0,22}(-data:[^\n]*?:data)?\]/g, '')
+		.replace(/\[\/?svg-[a-z]-[0-9]{1,6}(-[^-]{0,22})?(-data:[^\n]*?:data)?\]/g, '');
 }
 
 function oldFragmentFromTag(tagId: string, rawText: string): unknown {
 	if (tagId === '' || rawText === '') return null;
 	const escaped = tagId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const pattern = new RegExp(
-		`(\\[index-[a-z]-${escaped}(-[^-]{0,22}-data:.*?:data)?\\])(.*)(\\[\\/index-[a-z]-${escaped}(-[^-]{0,22}-data:.*?:data)?\\])`,
+		`(\\[index-[a-z]-${escaped}(-[^-]{0,22}-data:[^\\n]*?:data)?\\])([^\\n]*)(\\[\\/index-[a-z]-${escaped}(-[^-]{0,22}-data:[^\\n]*?:data)?\\])`,
 	);
 	const match = pattern.exec(rawText);
 	if (match === null || match[3] === undefined) return null;
@@ -651,26 +658,26 @@ function oldTagFamilies(svgUrl: (locator: { section_id?: unknown }) => string): 
 		};
 	return [
 		[
-			/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			/(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/y,
 			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
 				const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
 				return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexIn" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
 			},
 		],
 		[
-			/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			/(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/y,
 			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6?: string, g7?: string) => {
 				const id = `[/${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]`;
 				return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="indexOut" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`;
 			},
 		],
 		[
-			/(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			/(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/y,
 			(_m, _g1, _g2, g3: string, g4: string, _g5, g6?: string, g7?: string) =>
 				`<reference id="reference_${e(g4)}" class="reference" data-type="reference" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(g7)}">`,
 		],
 		[
-			/(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y,
+			/(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/y,
 			() => '</reference>',
 		],
 		[
@@ -679,7 +686,7 @@ function oldTagFamilies(svgUrl: (locator: { section_id?: unknown }) => string): 
 				`<img id="${e(g1)}" src="${tagUrl}${e(g1)}" class="tc" data-type="tc" data-tag_id="${e(g1)}" data-state="n" data-label="${e(g2)}" data-data="${e(g2)}">`,
 		],
 		[
-			/(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y,
+			/(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/y,
 			(_m, _g1, g2: string, g3: string, g4: string, _g5, g6: string | undefined, g7: string) => {
 				let locator: { section_id?: unknown } | null = null;
 				try {
@@ -696,18 +703,18 @@ function oldTagFamilies(svgUrl: (locator: { section_id?: unknown }) => string): 
 				return `<img id="[${e(g2)}-${e(g3)}-${e(g4)}-${e(g6)}]" src="${e(svgUrl(locator))}" class="svg" data-type="svg" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g6)}" data-data="${e(data)}">`;
 			},
 		],
-		[/(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('draw')],
-		[/(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('geo')],
-		[/(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/y, sprite('page')],
+		[/(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/y, sprite('draw')],
+		[/(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/y, sprite('geo')],
+		[/(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/y, sprite('page')],
 		[
-			/(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/y,
+			/(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])/y,
 			(_m, _g1, g2: string, g3: string, g4: string, g5: string, g6: string) => {
 				const id = `[${e(g2)}-${e(g3)}-${e(g4)}-${e(g5)}]`;
 				return `<img id="${id}" src="${tagUrl}${id}" class="person" data-type="person" data-tag_id="${e(g4)}" data-state="${e(g3)}" data-label="${e(g5)}" data-data="${e(g6)}">`;
 			},
 		],
-		[/(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('note')],
-		[/(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/y, sprite('lang')],
+		[/(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/y, sprite('note')],
+		[/(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/y, sprite('lang')],
 	];
 }
 
@@ -781,7 +788,7 @@ const DOOR_DIFFERENTIALS: [string, (text: string) => unknown, (text: string) => 
 			return [scanMarks(t, shape).length, stripMarks(t, shape)];
 		},
 		(t) => {
-			const pattern = /\[\/{0,1}index-[a-z]-7(-[^-]{0,22}-data:.*?:data)?\]/g;
+			const pattern = /\[\/{0,1}index-[a-z]-7(-[^-]{0,22}-data:[^\n]*?:data)?\]/g;
 			return [t.match(pattern)?.length ?? 0, t.replace(pattern, '')];
 		},
 	],
@@ -859,7 +866,29 @@ function hostileTexts(): [string, string][] {
 	}
 	out.push(['mixed', repeatTo(mixed, HOSTILE_BYTES)]);
 	out.push(['mixed + \\n:data] at the end', `${repeatTo(mixed, HOSTILE_BYTES)}\n:data]`]);
-	out.push(['mixed + \\r:data] at the end', `${repeatTo(mixed, HOSTILE_BYTES)}\r:data]`]);
+	// since 2026-12-13 only `\n` refuses: `\r` U+2028 U+2029 (and nothing) before
+	// the one closer let EVERY opener reach it — the scan must stay linear
+	for (const [label, gap] of [
+		['\\r', '\r'],
+		['U+2028', '\u2028'],
+		['U+2029', '\u2029'],
+		['nothing', ''],
+	]) {
+		for (const opener of OPENERS) {
+			out.push([
+				`${opener} + ${label}:data] at the end`,
+				`${repeatTo(opener, HOSTILE_BYTES)}${gap}:data]`,
+			]);
+		}
+		out.push([
+			`mixed + ${label}:data] at the end`,
+			`${repeatTo(mixed, HOSTILE_BYTES)}${gap}:data]`,
+		]);
+		out.push([
+			`[index-a-1] + mixed + ${label}:data] + [/index-a-1], one line`,
+			`[index-a-1]${repeatTo(mixed, HOSTILE_BYTES)}${gap}:data][/index-a-1]`,
+		]);
+	}
 	// the indexation-grid composite: opens whose close never comes
 	out.push(['bare index opens', repeatTo('[index-a-1]x', HOSTILE_BYTES)]);
 	out.push([

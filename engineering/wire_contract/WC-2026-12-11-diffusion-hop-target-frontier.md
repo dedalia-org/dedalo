@@ -148,7 +148,22 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
   the door is red (aliased imports, value aliases, re-exports — F7); the fns that throw in the
   census env are pinned (FN_CENSUS_THROWERS, empty). Gates: `diffusion_reached_target_frontier`
   (alias + object legs in "every public text sink …", "review round 2 F4 …"). Mutants: non-string
-  ungated 1, no post-decode pass 1. OPEN: the mark scanner's `.` refuses `\r` / U+2028 / U+2029
-  in a payload while PHP PCRE consumers refuse only `\n` — such a mark is no mark to either
-  path here (published as text) but a PHP front-end would parse it; changing the grammar
-  touches every consumer of tr_mark_scan — owner question.
+  ungated 1, no post-decode pass 1. OPEN (closed below): the mark scanner's `.` refused `\r` /
+  U+2028 / U+2029 in a payload while PHP PCRE consumers refuse only `\n`.
+
+## Addendum 2026-12-13 — a payload holding `\r` / U+2028 / U+2029 is a mark (owner: "match PHP: only \n ends")
+
+- **Shape before (TS):** such a mark was no mark to the scanner, so the door published it as
+  stored text with its address — while a PHP front-end reading the published text parses it as
+  a live tag (PCRE `.` refuses `\n` alone).
+- **Shape after:** the one payload grammar refuses `\n` only (`WC-2026-11-30-tag-html-one-pass`
+  addendum of the same day). The door sees the mark: refused → kept with its data emptied; a
+  payload that is no readable locator cannot be checked and is emptied even when the run could
+  read its target — U+2028 / U+2029 BETWEEN JSON tokens are no JSON whitespace (inside a JSON
+  string they are legal: such a locator is read, asked, and published as stored when allowed);
+  `\r` is JSON whitespace — a locator, published as stored when allowed. A payload holding `\n` is still no mark, to PHP
+  and here alike.
+- **Gate:** `diffusion_reached_target_frontier` ("owner 2026-12-13 … only \n ends": door +
+  parse_tag_to_html, refused and allowed, a U+2028 / U+2029 inside a JSON string read and asked,
+  `\n` control). Mutant: the old terminator set in
+  `tr_mark_scan.ts` → red (38 tests across this gate and `tr_mark_scan_native`).

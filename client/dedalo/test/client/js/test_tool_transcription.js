@@ -33,8 +33,9 @@ import * as transcription_module from '../../../tools/tool_transcription/js/tool
 
 const {tool_transcription} = transcription_module
 
-// the retired inline scan, verbatim (assign_speakers before the linear mark)
-const OLD_TAG_RE_SOURCE = /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g
+// the retired inline scan, verbatim (assign_speakers before the linear mark) save
+// the payload `.`, read as PHP PCRE's `[^\n]` (owner 2026-12-13: only `\n` ends)
+const OLD_TAG_RE_SOURCE = /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:([^\n]*?):data\]/g
 
 // the retired loop, verbatim, over the oracle regex
 const old_collect = function( value ) {
@@ -90,6 +91,9 @@ const PIECES = [
 	"[",
 	"]",
 	"\n",
+	"\r",
+	"\u2028",
+	"[person-a-3-R-data:a\rb\u2029c:data]",
 ]
 const seeded_texts = (seed, count) => {
 	const random = mulberry32(seed)

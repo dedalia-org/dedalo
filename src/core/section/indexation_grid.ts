@@ -777,7 +777,7 @@ async function atomsCell(
  *   `(\\[index-[a-z]-ID(-[^-]{0,22}-data:.*?:data)?\\])(.*)(\\[\\/index-[a-z]-ID(-[^-]{0,22}-data:.*?:data)?\\])`
  * Linear here (RCD-02b; the regex was O(n²) on a line of opens with no close):
  * the open candidates are tried left to right, each one's middle `(.*)` runs to
- * the end of ITS line (JS `.`), and the greedy middle makes the close the LAST
+ * the end of ITS line (PCRE `.`: `\n` only, since 2026-12-13), and the greedy middle makes the close the LAST
  * one starting in `[openEnd, lineEnd]` — found by binary search over the close
  * positions collected once. A later payload closer of the same open only
  * shrinks that window (same line), so the open's first success decides.

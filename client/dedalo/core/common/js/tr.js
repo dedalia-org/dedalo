@@ -11,7 +11,7 @@ import {mark_regexp, mark_shape} from './tr_mark_scan.js'
 /**
 * MARK_SHAPES
 * The linear-scanner shape of every mark whose regex ends in the lazy
-* `-data:(.*?):data` payload (O(n²) on unterminated openers — a stored hostile
+* `-data:([^\n]*?):data` payload (O(n²) on unterminated openers — a stored hostile
 * text_area froze the tab). Each shape reproduces its regex below exactly;
 * gate: test/client/js/test_tr_mark_scan.js (the verbatim regexes are its oracle).
 */
@@ -178,73 +178,73 @@ export const tr = {
 
 			// INDEX
 			case 'index' :
-				reg_ex = linear('index', /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g);
+				reg_ex = linear('index', /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g);
 				break;
 
 			case 'indexIn' :
-				reg_ex = linear('indexIn', /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+				reg_ex = linear('indexIn', /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 				break;
 
 			case 'indexOut':
-				reg_ex = linear('indexOut', /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+				reg_ex = linear('indexOut', /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 				break;
 
 			// REFERENCE
 			case 'reference' :
-				reg_ex = linear('reference', /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g);
+				reg_ex = linear('reference', /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g);
 				break;
 
 			case 'referenceIn' :
-				reg_ex = linear('referenceIn', /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+				reg_ex = linear('referenceIn', /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 				break;
 
 			case 'referenceOut' :
-				reg_ex = linear('referenceOut', /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+				reg_ex = linear('referenceOut', /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 				break;
 
 			// SVG (From now 18-05-2018 v4.9.0, will be used to manage tags from the component component_svg)
 			case 'svg' :
-				reg_ex = linear('svg', /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
+				reg_ex = linear('svg', /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g);
 				break;
 
 			// DRAW (Old svg renamed 18-05-2018. Pre 4.9.0 . Until 01-02-2024 manage images over draws js paper data. now only layer id is referred)
 			case 'draw' :
-				reg_ex = linear('draw', /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
+				reg_ex = linear('draw', /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g);
 				break;
 
 			// GEO
 			case 'geo' :
-				reg_ex = linear('geo', /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
+				reg_ex = linear('geo', /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g);
 				break;
 
 			// GEO_FULL . Select complete tag
 			case 'geo_full' :
-				reg_ex = linear('geo_full', /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])/g);
+				reg_ex = linear('geo_full', /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:([^\n]*?):data\])/g);
 				break;
 
 			// PAGE (pdf) [page-n-1--1-data:[1]:data]
 			case 'page' :
-				reg_ex = linear('page', /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g);
+				reg_ex = linear('page', /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g);
 				break;
 
 			// PERSON (transcription spoken person) like [person-a-number-data:{"section_tipo":"dd15","section_id":"5"}:data]
 			case 'person' :
-				reg_ex = linear('person', /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g);
+				reg_ex = linear('person', /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])/g);
 				break;
 
 			// PERSON_TAG (strict: id 1-6 digits; groups state/id/label/data) — tool_transcription assign_speakers
 			case 'person_tag' :
-				reg_ex = linear('person_tag', /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g);
+				reg_ex = linear('person_tag', /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:([^\n]*?):data\]/g);
 				break;
 
 			// NOTE (transcription annotations) like [note-n-number-data:{"section_tipo":"dd15","section_id":"5"}:data]
 			case 'note' :
-				reg_ex = linear('note', /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
+				reg_ex = linear('note', /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g);
 				break;
 
 			// LANG (transcription languages) like [lang-n-number-data:"lg-spa":data]
 			case 'lang' :
-				reg_ex = linear('lang', /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g);
+				reg_ex = linear('lang', /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g);
 				break;
 
 			// OTHERS
@@ -306,7 +306,7 @@ export const tr = {
 	*
 	* Server-side equivalent: TR::add_tag_img_on_the_fly() in shared/class.TR.php.
 	*
-	* SEC-028: capture groups (label `[^-]{0,22}`, data `(.*?)`) can carry `"`,
+	* SEC-028: capture groups (label `[^-]{0,22}`, data `([^\n]*?)`) can carry `"`,
 	* `<`, `>`, `&` and other attribute-breaking characters originating from
 	* CKEditor content or direct API writes. Interpolating them raw into template
 	* strings allows stored XSS via attribute injection, e.g.:
@@ -423,7 +423,7 @@ export const tr = {
 				return `<img id="${id}" alt="${id}" src="${badge_src(id)}" width="38" height="15" loading="lazy" class="page" data-type="page" data-tag_id="${esc(g4)}" data-state="${esc(g3)}" data-label="${esc(g6)}" data-data="${esc(g7)}">`
 			}],
 
-		// PERSON. pattern: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/
+		// PERSON. pattern: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])/
 		// captures: 1=full, 2=type, 3=state, 4=tag_id, 5=label, 6=data
 			[tr.get_mark_pattern('person'), (_m, _g1, g2, g3, g4, g5, g6) => {
 				const id = `[${esc(g2)}-${esc(g3)}-${esc(g4)}-${esc(g5)}]`

@@ -4,7 +4,7 @@
 
 /**
  * TEST_TR_MARK_SCAN
- * tr.get_mark_pattern's `-data:(.*?):data` marks run the LINEAR scanner
+ * tr.get_mark_pattern's `-data:([^\n]*?):data` marks run the LINEAR scanner
  * (core/common/js/tr_mark_scan.js), not the lazy regex that was O(n²) on an
  * unterminated opener — a stored hostile text_area froze the tab of anyone who
  * opened the record (RC delta audit, residual of RCD-02b).
@@ -23,24 +23,26 @@
 import { tr } from '../../../core/common/js/tr.js';
 import { mark_regexp } from '../../../core/common/js/tr_mark_scan.js';
 
-// the retired grammar, verbatim (tr.js before the scanner)
+// the retired grammar, verbatim (tr.js before the scanner) save the payload `.`,
+// read as PHP PCRE's: `[^\n]` — only `\n` ends one (owner 2026-12-13, "match
+// PHP: only \n ends"); `\r` U+2028 U+2029 are payload bytes
 const ORACLE = Object.freeze({
-	index: /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	indexIn: /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	indexOut: /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	reference: /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]/g,
-	referenceIn: /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	referenceOut: /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	svg: /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-	draw: /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-	geo: /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-	geo_full: /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])/g,
-	page: /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])/g,
-	person: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])/g,
+	index: /\[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	indexIn: /(\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	indexOut: /(\[\/(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	reference: /\[\/{0,1}(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]/g,
+	referenceIn: /(\[(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	referenceOut: /(\[\/(reference)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	svg: /(\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
+	draw: /(\[(draw)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
+	geo: /(\[(geo)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
+	geo_full: /(\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:([^\n]*?):data\])/g,
+	page: /(\[(page)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])/g,
+	person: /(\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])/g,
 	// tool_transcription assign_speakers' own scan (was inline there, lazy payload)
-	person_tag: /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\]/g,
-	note: /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
-	lang: /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])/g,
+	person_tag: /\[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:([^\n]*?):data\]/g,
+	note: /(\[(note)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
+	lang: /(\[(lang)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])/g,
 });
 const KEYS = Object.keys(ORACLE);
 
@@ -297,6 +299,25 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 				BOUND_MS,
 				`${key}: matchAll took ${Math.round(elapsed)} ms on ${hostile.length} chars`,
 			);
+		}
+	});
+
+	// since 2026-12-13 only `\n` ends a payload: a `\r` U+2028 U+2029 (or nothing)
+	// before ONE closer at the end lets every opener reach it — still linear
+	it('hostile openers reaching one closer across \\r / U+2028 / U+2029 stay linear', () => {
+		const BOUND_MS = 300;
+		for (const gap of ['\r', '\u2028', '\u2029', '']) {
+			for (const key of KEYS) {
+				const type = key.replace(/(In|Out|_full|_tag)$/, '');
+				const slash = key.endsWith('Out') ? '/' : '';
+				const hostile = `${`[${slash}${type}-n-1-a-data:`.repeat(10000)}${gap}:data]`;
+				const started = performance.now();
+				const found = [...hostile.matchAll(tr.get_mark_pattern(key))].length;
+				tr.add_tag_img_on_the_fly(hostile);
+				const elapsed = performance.now() - started;
+				assert.strictEqual(found, 1, `${key} ${JSON.stringify(gap)}: the openers reach the one closer`);
+				assert.isBelow(elapsed, BOUND_MS, `${key} ${JSON.stringify(gap)}: ${Math.round(elapsed)} ms`);
+			}
 		}
 	});
 

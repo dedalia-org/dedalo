@@ -21,10 +21,15 @@
  *  - the LABEL (`[^-]{0,22}`) is a bounded scan, its lengths tried in the
  *    regex's backtracking order (≤ 23 candidates);
  *  - the PAYLOAD end is the FIRST `:data]` at or after the payload start —
- *    a binary search over the closers collected ONCE per text — and, JS `.`
- *    without the `s` flag, no line terminator (`\n` `\r` U+2028 U+2029) may
- *    come before it (a later closer would cross the same terminator, so the
- *    first one decides);
+ *    a binary search over the closers collected ONCE per text — and no `\n`
+ *    may come before it (a later closer would cross the same `\n`, so the
+ *    first one decides). ONLY `\n` (owner 2026-12-13, "match PHP: only \n
+ *    ends"): PHP PCRE's `.` — the grammar's origin, and what a PHP front-end
+ *    reading a published text runs — refuses `\n` alone, so `\r`, U+2028 and
+ *    U+2029 are payload bytes: every mark such a reader sees as live is a mark
+ *    here too, and passes the same doors (the diffusion frontier above all).
+ *    The retired JS regexes (`.` also refusing `\r` U+2028 U+2029) are the
+ *    oracle with `.` read as `[^\n]`;
  *  - iteration is the `g`-regex one: candidates are the `[` positions, a failed
  *    attempt moves one char on, a match resumes at its end (non-overlapping).
  *
@@ -32,8 +37,8 @@
  * PASS PER FAMILY in its historical order: a combined pass would change which
  * of two overlapping marks wins — a behaviour change, not an optimisation.
  *
- * `tag_integrity.ts` is NOT built on this: its oracle is PHP PCRE, whose `.`
- * excludes only `\n` (this module mirrors the JS regexes the TS doors ran).
+ * `tag_integrity.ts` is NOT built on this; its oracle is PHP PCRE too (`.`
+ * excludes only `\n`), the same payload grammar since 2026-12-13.
  *
  * Pure: no imports, no module state (the sticky head regex of a shape is reset
  * before every use, synchronously).
@@ -151,11 +156,12 @@ export function lastIndexAtOrBefore(sorted: readonly number[], to: number): numb
 	return low - 1;
 }
 
+/** The one payload terminator: `\n` (PHP PCRE `.`, no `s` modifier). */
 function isLineTerminator(code: number): boolean {
-	return code === 10 || code === 13 || code === 0x2028 || code === 0x2029;
+	return code === 10;
 }
 
-/** The positions JS `.` (no `s` flag) refuses, ascending. */
+/** The positions PCRE `.` refuses (`\n` only), ascending. */
 function lineTerminatorPositions(text: string): number[] {
 	const positions: number[] = [];
 	for (let at = 0; at < text.length; at++) {

@@ -67,7 +67,7 @@ const RESOLVER_SOURCE = readFileSync(
 const UNGATED_PIN = ['component_info', 'map_parent_to_norder'];
 
 /** A scalar atom's text ('' for none or another kind). */
-const valueOf = (atom: unknown): string =>
+const atomText = (atom: unknown): string =>
 	String((atom as { value?: unknown } | undefined)?.value ?? '');
 
 /** The component fns that throw on a bare text_area in the census env (they publish nothing). */
@@ -177,8 +177,8 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 					fnStep('get_diffusion_v5_references_html', TXT, 'component_text_area'),
 				);
 				return {
-					tags: valueOf(tags[0]),
-					v5: valueOf(v5[0]),
+					tags: atomText(tags[0]),
+					v5: atomText(v5[0]),
 					asked,
 					memo: env.svgTagPathMemo,
 				};
@@ -235,7 +235,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			asked.push(`${sectionTipo}/${sectionId}`);
 			return allowed;
 		};
-		const refused = valueOf(
+		const refused = atomText(
 			(
 				await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(false))
 			)[0],
@@ -254,7 +254,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 		expect(
 			await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(true)),
 		).toEqual(plain);
-		expect(valueOf(plain[0])).toContain('zzrtf26');
+		expect(atomText(plain[0])).toContain('zzrtf26');
 		// Review round 2 F2: a text_area ALIAS model is a text_area — gated the same
 		// (today an alias descriptor stores no column, so it publishes nothing at all).
 		for (const alias of ['component_html_text', 'component_input_text_large']) {
@@ -286,6 +286,125 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 		).toEqual(defaultPublicationValue(input, TXT, 'component_input_text', provenance));
 	});
 
+	test('owner 2026-12-13 "match PHP: only \\n ends": a payload holding \\r / U+2028 / U+2029 is a LIVE mark (a PHP reader renders it) — the door and parse_tag_to_html blank it when refused', async () => {
+		const breaks = ['\r', '\u2028', '\u2029', '\r\u2028\u2029'];
+		const marks = breaks.flatMap((gap, at) => [
+			`[person-a-${at + 1}-Ana-data:{'section_tipo':'zzrtf26',${gap}'section_id':'4'}:data]`,
+			`[note-a-${at + 1}-n-data:{'section_tipo':'zzrtf28','section_id':'5'${gap}}:data]`,
+			`[reference-n-${at + 1}-r1-data:[{'section_tipo':'zzrtf22',${gap}'section_id':'3'}]:data]`,
+		]);
+		const text = `<p>${marks.join(' ')}</p>`;
+		const record = ownRecord({ string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: text }] } });
+		const provenance = { tipo: TXT };
+		const verdict = (allowed: boolean) => async () => allowed;
+		const refused = atomText(
+			(
+				await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(false))
+			)[0],
+		);
+		for (const address of ['zzrtf22', 'zzrtf26', 'zzrtf28'])
+			expect(refused, `${address} leaked`).not.toContain(address);
+		// every mark kept with its data emptied — the line breaks went with the payload
+		expect(refused).toBe(
+			`<p>${breaks
+				.flatMap((_, at) => [
+					`[person-a-${at + 1}-Ana-data::data]`,
+					`[note-a-${at + 1}-n-data::data]`,
+					`[reference-n-${at + 1}-r1-data::data]`,
+				])
+				.join(' ')}</p>`,
+		);
+		// allowed control: a `\r` payload is a locator (JSON whitespace) and publishes
+		// as stored; U+2028 / U+2029 BETWEEN tokens are not JSON whitespace — the locator cannot be
+		// read, the target cannot be checked, so the door withholds it even then
+		const allowed = atomText(
+			(
+				await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(true))
+			)[0],
+		);
+		expect(allowed).toBe(
+			`<p>${[
+				...marks.slice(0, 3),
+				...breaks
+					.slice(1)
+					.flatMap((_, at) => [
+						`[person-a-${at + 2}-Ana-data::data]`,
+						`[note-a-${at + 2}-n-data::data]`,
+						`[reference-n-${at + 2}-r1-data::data]`,
+					]),
+			].join(' ')}</p>`,
+		);
+		// parse_tag_to_html blanks the same marks
+		const html = async (allowed: boolean) =>
+			atomText(
+				(
+					await resolveComponentFnAtoms(
+						{
+							langs: ['lg-eng'],
+							pairedGeolocationTipo: async () => null,
+							targetSectionTableOf: () => null,
+							svgTagPathMemo: createSvgTagPathMemo(),
+							targetAllowed: async () => allowed,
+						},
+						record,
+						fnStep('parse_tag_to_html', TXT, 'component_text_area'),
+					)
+				)[0],
+			);
+		const refusedHtml = await html(false);
+		for (const address of ['zzrtf22', 'zzrtf26', 'zzrtf28'])
+			expect(refusedHtml, `parse_tag_to_html: ${address} leaked`).not.toContain(address);
+		expect(await html(true)).toContain('zzrtf26'); // control
+		// U+2028 / U+2029 INSIDE a JSON string: a readable locator — asked, blanked when
+		// refused, published as stored when allowed
+		const inString = ownRecord({
+			string: {
+				[TXT]: [
+					{
+						id: 1,
+						lang: 'lg-eng',
+						value:
+							"[note-a-8-n-data:{'section_tipo':'zzrtf28','section_id':'5','label':'a\u2028b\u2029c'}:data]",
+					},
+				],
+			},
+		});
+		const askedInString: string[] = [];
+		const inStringRun = async (allowed: boolean) =>
+			atomText(
+				(
+					await publicPublicationValue(
+						inString,
+						TXT,
+						'component_text_area',
+						provenance,
+						async (sectionTipo: string, sectionId: number) => {
+							askedInString.push(`${sectionTipo}/${sectionId}`);
+							return allowed;
+						},
+					)
+				)[0],
+			);
+		expect(await inStringRun(false)).toBe('[note-a-8-n-data::data]');
+		expect(await inStringRun(true)).toContain('zzrtf28');
+		expect(askedInString).toEqual(['zzrtf28/5', 'zzrtf28/5']);
+		// `\n` still ends a payload (PHP PCRE `.`): no mark, no reader renders one
+		const split = ownRecord({
+			string: {
+				[TXT]: [
+					{
+						id: 1,
+						lang: 'lg-eng',
+						value: "[note-a-9-n-data:{'section_tipo':'zzrtf28',\n'section_id':'5'}:data]",
+					},
+				],
+			},
+		});
+		expect(
+			await publicPublicationValue(split, TXT, 'component_text_area', provenance, verdict(false)),
+		).toEqual(defaultPublicationValue(split, TXT, 'component_text_area', provenance));
+	});
+
 	test('review round 2 F4: a mark the entity decode makes LIVE (stored encoded) is gated in parse_tag_to_html too', async () => {
 		const encoded =
 			"&#91;person-a-1-Ana-data:{'section_tipo':'zzrtf26','section_id':'4'}:data&#93;";
@@ -293,7 +412,7 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: `<p>${encoded}</p>` }] },
 		});
 		const run = async (allowed: boolean) =>
-			valueOf(
+			atomText(
 				(
 					await resolveComponentFnAtoms(
 						{

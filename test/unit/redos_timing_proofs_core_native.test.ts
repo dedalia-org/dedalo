@@ -505,14 +505,15 @@ describe('media_zip.ts — withoutQueryOrFragment = replace(/[?#].*$/, "")', () 
 // ---------------------------------------------------------------------------
 
 describe('tag_grammar.ts — per-type mark parsers = their retired regexes', () => {
+	// The payload `.` read as PHP PCRE's (`[^\n]`: only `\n` ends — owner 2026-12-13).
 	const ORACLES: Record<keyof typeof MARK_TAG_PATTERNS_FOR_TEST, RegExp> = {
-		index: /^\[(\/?)index-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:.*:data)?\]$/,
-		geo: /^\[geo-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:.*:data)?\]$/,
-		page: /^\[page-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:.*:data)?\]$/,
-		person: /^\[person-([a-z])-([0-9]{0,6})-([^-]{0,22})(?:-data:.*:data)?\]$/,
-		note: /^\[note-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:.*:data)?\]$/,
-		lang: /^\[lang-([a-z])-([0-9]{1,6})-([^-]{0,22})(?:-data:.*:data)?\]$/,
-		draw: /^\[draw-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:.*:data)?\]$/,
+		index: /^\[(\/?)index-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:[^\n]*:data)?\]$/,
+		geo: /^\[geo-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:[^\n]*:data)?\]$/,
+		page: /^\[page-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:[^\n]*:data)?\]$/,
+		person: /^\[person-([a-z])-([0-9]{0,6})-([^-]{0,22})(?:-data:[^\n]*:data)?\]$/,
+		note: /^\[note-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:[^\n]*:data)?\]$/,
+		lang: /^\[lang-([a-z])-([0-9]{1,6})-([^-]{0,22})(?:-data:[^\n]*:data)?\]$/,
+		draw: /^\[draw-([a-z])-([0-9]{1,6})(?:-([^-]{0,22}))?(?:-data:[^\n]*:data)?\]$/,
 	};
 
 	/** `[` + slash? + name + `-` + state + `-` + digits + a random tail. */
@@ -530,6 +531,9 @@ describe('tag_grammar.ts — per-type mark parsers = their retired regexes', () 
 				':data]',
 				'data:',
 				'\n',
+				'\r',
+				'\u2028',
+				'\u2029',
 				' ',
 				' ',
 				'x'.repeat(11),
@@ -560,6 +564,20 @@ describe('tag_grammar.ts — per-type mark parsers = their retired regexes', () 
 			expect(disagreements(inputs, (s) => matchMarkTagForTest(s, pattern), oracle)).toEqual([]);
 		});
 	}
+
+	test('owner 2026-12-13 "match PHP: only \\n ends": \\r / U+2028 / U+2029 in a payload parse, \\n refuses', () => {
+		for (const [type, pattern] of Object.entries(MARK_TAG_PATTERNS_FOR_TEST)) {
+			const oracleRegex = ORACLES[type as keyof typeof ORACLES];
+			const head = `[${pattern.name}-a-1-L`;
+			for (const gap of ['\r', '\u2028', '\u2029']) {
+				const mark = `${head}-data:x${gap}y:data]`;
+				const parsed = matchMarkTagForTest(mark, pattern);
+				expect(parsed, `${type} ${JSON.stringify(gap)}`).not.toBeNull();
+				expect(parsed).toEqual([...(oracleRegex.exec(mark) ?? [])]);
+			}
+			expect(matchMarkTagForTest(`${head}-data:x\ny:data]`, pattern)).toBeNull();
+		}
+	});
 
 	test('linear on long payloads', () => {
 		const index = MARK_TAG_PATTERNS_FOR_TEST.index;

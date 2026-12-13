@@ -203,8 +203,12 @@ const MARK_DRAW: MarkTagPattern = {
 
 /** The longest label `[^-]{0,22}` admits. */
 const MARK_LABEL_MAX = 22;
-/** What a regex `.` does not match. */
-const LINE_TERMINATORS = '\n\r\u2028\u2029';
+/**
+ * What the grammar's `.` does not match: `\n` ONLY — PHP PCRE's `.` (owner
+ * 2026-12-13, "match PHP: only \n ends"; the one payload grammar of
+ * core/resolve/tr_mark_scan.ts).
+ */
+const LINE_TERMINATORS = '\n';
 
 /** End of the ASCII digit run of `text` at `from`. */
 function digitRunEnd(text: string, from: number): number {
@@ -215,7 +219,7 @@ function digitRunEnd(text: string, from: number): number {
 
 /**
  * Does `tail` from `from` read `.*:data]` to its end? The `.` run holds no
- * line terminator; `:data]` is the literal end.
+ * `\n`; `:data]` is the literal end.
  */
 function isDataPayloadEnd(tail: string, from: number): boolean {
 	if (tail.length - from < 6 || !tail.endsWith(':data]')) return false;

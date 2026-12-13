@@ -8,7 +8,7 @@
  * import from src/ (the client is plain ES modules).
  *
  * Why: every structured mark regex of tr.get_mark_pattern ends in a lazy
- * `-data:(.*?):data` payload. On an UNTERMINATED opener the lazy body scans to
+ * `-data:([^\n]*?):data` payload. On an UNTERMINATED opener the lazy body scans to
  * the line end before giving up, and the `g` iteration retries at the next `[`:
  * one long line of openers is O(n²). A stored hostile text_area therefore froze
  * the tab of anyone who opened the record (tr.add_tag_img_on_the_fly runs on
@@ -25,8 +25,12 @@
  *  - the HEAD (`[`, `/`, type, state, id) is a bounded sticky regex;
  *  - the LABEL (`[^-]{0,22}`) is tried in the regex's backtracking order;
  *  - the PAYLOAD end is the FIRST `:data]` at or after the payload start (a
- *    binary search over the closers collected once per text) with no line
- *    terminator (`\n` `\r` U+2028 U+2029) before it — JS `.` without `s`.
+ *    binary search over the closers collected once per text) with no `\n`
+ *    before it — the regexes spell the payload `([^\n]*?)`: PHP PCRE's `.`,
+ *    which refuses `\n` alone (owner 2026-12-13, "match PHP: only \n ends").
+ *    `\r`, U+2028, U+2029 are payload bytes, as on the server
+ *    (src/core/resolve/tr_mark_scan.ts) — the editor and the engine see the
+ *    same marks.
  */
 
 /** The payload delimiters and the label cap of the grammar. */
@@ -79,7 +83,7 @@ export const first_at_or_after = (sorted, from) => {
 
 /**
  * LINE_TERMINATOR_POSITIONS
- * The positions JS `.` (no `s` flag) refuses, ascending.
+ * The positions the payload `[^\n]` refuses (`\n` only), ascending.
  * @param {string} text
  * @returns {number[]}
  */
@@ -87,7 +91,7 @@ const line_terminator_positions = (text) => {
 	const positions = [];
 	for (let at = 0; at < text.length; at++) {
 		const code = text.charCodeAt(at);
-		if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) {
+		if (code === 10) {
 			positions.push(at);
 		}
 	}
@@ -119,8 +123,8 @@ export const create_mark_index = (text) => {
 
 /**
  * PAYLOAD_AT
- * `-data:(.*?):data\]` at `at`: the FIRST closer >= the payload start, no
- * line terminator before it.
+ * `-data:([^\n]*?):data\]` at `at`: the FIRST closer >= the payload start, no
+ * `\n` before it.
  * @param {object} index
  * @param {number} at
  * @returns {{end:number, payload:string}|null}
@@ -222,17 +226,17 @@ const label_capture = (m) => (m.label === undefined ? undefined : `-${m.label}`)
  * The capture list (groups 1..n) each family's regex produces.
  */
 const LAYOUTS = Object.freeze({
-	// \[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\]
+	// \[\/{0,1}(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\]
 	bare_group: (m) => [m.type, m.state, m.id, group_capture(m), m.label, m.payload],
-	// (\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:(.*?):data)?\])
+	// (\[(index)-([a-z])-([0-9]{1,6})(-([^-]{0,22})-data:([^\n]*?):data)?\])
 	wrapped_group: (m) => [m.mark, m.type, m.state, m.id, group_capture(m), m.label, m.payload],
-	// (\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:(.*?):data\])
+	// (\[(svg)-([a-z])-([0-9]{1,6})(-([^-]{0,22}))?-data:([^\n]*?):data\])
 	wrapped_label: (m) => [m.mark, m.type, m.state, m.id, label_capture(m), m.label, m.payload],
-	// (\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:(.*?):data\])
+	// (\[geo-[a-z]-[0-9]{1,6}(-[^-]{0,22})?-data:([^\n]*?):data\])
 	full_label: (m) => [m.mark, label_capture(m), m.payload],
-	// (\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:(.*?):data\])
+	// (\[(person)-([a-z])-([0-9]{0,6})-([^-]{0,22})-data:([^\n]*?):data\])
 	wrapped_person: (m) => [m.mark, m.type, m.state, m.id, m.label, m.payload],
-	// \[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:(.*?):data\] (lazy label = the whole run: `-` follows)
+	// \[person-([a-z])-([0-9]{1,6})-([^-]{0,22}?)-data:([^\n]*?):data\] (lazy label = the whole run: `-` follows)
 	bare_person: (m) => [m.state, m.id, m.label, m.payload],
 });
 
