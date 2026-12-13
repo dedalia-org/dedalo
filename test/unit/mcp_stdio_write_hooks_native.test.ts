@@ -223,9 +223,10 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
  * family admits any new load-time caller (a wiring module that registers a
  * foreign hook through it passes); REACH is a
  * textual call graph (a reference in a dead branch or an arrow nobody calls
- * counts), which the stdio entry backstops with the outcome leg and
- * `startServer` does not, until it calls `registerWriteProcessHooks` (C2,
- * server-boot follow-up).
+ * counts), which the stdio entry backstops with the outcome leg; `startServer`
+ * reaches the doors THROUGH `registerWriteProcessHooks` (C2, 2026-12-13 — its
+ * inline twins removed), proven by the positive control that drops a
+ * registration from the one list.
  */
 const ROOT = join(import.meta.dir, '../..');
 /** The corpus: every non-test module of the engine, its tools, scripts and installer. */
@@ -1596,7 +1597,7 @@ const callableOf = (sources: Map<string, string>, file: string, exported: string
  * reaches it. A call graph from the ENTRY function, so a helper that still names
  * the door but is no longer used does not count. TEXTUAL: a reference in a dead
  * branch or an arrow nobody calls counts (the stdio entry is backstopped by the
- * outcome leg; `startServer` is not, until it calls `registerWriteProcessHooks`).
+ * outcome leg; `startServer` reaches them through `registerWriteProcessHooks`).
  */
 function reaches(
 	sources: Map<string, string>,
@@ -1752,7 +1753,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		}
 	}, 60_000);
 
-	test('both write processes REACH every write-side door (stdio list and its startServer twin)', () => {
+	test('both write processes REACH every write-side door (the one list, and startServer through it)', () => {
 		for (const [file, fn] of [
 			['src/write_process_boot.ts', 'registerWriteProcessHooks'],
 			['src/server.ts', 'startServer'],
@@ -2005,11 +2006,14 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		).toBe('import_time');
 	}, 60_000);
 
-	test('POSITIVE CONTROL: startServer losing one write-side registration is not reached', () => {
-		const server = sources.get('src/server.ts') as string;
-		expect(server).toMatch(/\binitRagHooks\(\);/);
+	// THE ONE LIST: a registration dropped from write_process_boot.ts leaves
+	// startServer unreached — so startServer holds no twin of its own (an inline
+	// registration there would still reach the door and turn this red).
+	test('POSITIVE CONTROL: a registration dropped from the ONE list leaves startServer unreached', () => {
+		const list = sources.get('src/write_process_boot.ts') as string;
+		expect(list).toMatch(/\binitRagHooks\(\);/);
 		const planted = new Map(sources);
-		planted.set('src/server.ts', server.replace(/\binitRagHooks\(\);/g, ''));
+		planted.set('src/write_process_boot.ts', list.replace(/\binitRagHooks\(\);/g, ''));
 		expect(
 			reaches(
 				planted,

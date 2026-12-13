@@ -33,7 +33,6 @@ import { stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { Glob } from 'bun';
 import { startOnlineMigrations, stopOnlineMigrations } from '../install/db/migrate.ts';
-import { initRagHooks } from './ai/rag/bootstrap.ts';
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { recordOntologyDataIoDefault } from './config/catalog/maintenance.ts';
 import { config } from './config/config.ts';
@@ -148,6 +147,7 @@ import {
 	serverBootConfirmationPlan,
 } from './core/update/run/boot.ts';
 import { productionBootSchemaSeams } from './core/update/run/boot_schema_seams.ts';
+import { registerWriteProcessHooks } from './write_process_boot.ts';
 
 /**
  * CLIENT_ROOT canonicalised once. The symlink-escape check in serveClientAsset
@@ -2262,9 +2262,17 @@ export async function startServer() {
 			);
 			await refreshLegacyPasswordNotice(countLegacyPasswordAccounts);
 		}
-		// Register the RAG save/delete → index-queue hook (no-op when
-		// DEDALO_RAG_ENABLED is off). Must run before serving so writes are captured.
-		initRagHooks();
+		// THE WRITE-SIDE HOOKS (write_process_boot.ts — the ONE list the stdio MCP
+		// server registers too, RCY-239): the RAG save/delete → index-queue hook
+		// (no-op when DEDALO_RAG_ENABLED is off), the native SQL delete executor
+		// (DIFFUSION_SPEC §4.2) and the media-index marker-store ops (S2-31). AWAITED
+		// before serving and INDEPENDENT of the fire-and-forget diffusion schema chain
+		// below (S2-30: riding that chain, a transient DB error silently skipped the
+		// delete registration and every record delete went pending for the process
+		// lifetime). Pure in-memory wiring; a failure is logged LOUDLY with its
+		// operational consequence. The media_index boot reconcile itself runs through
+		// the RECONCILE REGISTRY (core/reconcile, audit S-10).
+		await registerWriteProcessHooks();
 
 		// EXPIRED-SESSION SWEEPER (SEC-09, 2026-08-28). An expired session's media
 		// marker used to be collected only when the dead token was REPLAYED, or when an
@@ -2336,62 +2344,9 @@ export async function startServer() {
 		// DEDALO_DIFFUSION_SCHEDULER_ENABLED=false skips ONLY the claim/sweep
 		// cadences (deployments that run the scheduler elsewhere, and the ops smoke
 		// tests — an ephemeral instance must never claim the live queue's jobs);
-		// the delete-propagation executor registers either way.
+		// the delete-propagation executor registers either way (above, with the
+		// write-side hooks).
 		const schedulerEnabled = readString('DEDALO_DIFFUSION_SCHEDULER_ENABLED') !== 'false';
-
-		// Native in-process SQL delete propagation (DIFFUSION_SPEC §4.2):
-		// registration seam — core never imports src/diffusion statically. AWAITED
-		// SYNCHRONOUSLY at boot, BEFORE serving and INDEPENDENT of the fire-and-forget
-		// schema chain below (audit S2-30: when the registration rode that chain, a
-		// transient DB error in ensureDiffusionJobTables silently skipped it and
-		// every record delete went pending for the process lifetime). The
-		// registration itself is pure in-memory wiring (no DB). If it
-		// still fails, log LOUDLY with the operational consequence — never silently.
-		try {
-			const { executeSqlDeleteTargets } = await import(
-				'./diffusion/targets/mariadb/delete_record.ts'
-			);
-			const { registerNativeDiffusionSqlDelete } = await import(
-				'./core/diffusion_bridge/diffusion_delete.ts'
-			);
-			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
-		} catch (error) {
-			console.error(
-				'[diffusion] FATAL-FOR-DELETES: native SQL delete executor NOT registered — ' +
-					'record deletes will go to dd1758 pending rows (DEC-19; no fallback since ' +
-					'the 2026-07-11 cutover) for this entire process life. Fix and restart. Cause:',
-				error,
-			);
-		}
-
-		// Native media-index (S2-31): register the marker-store ops through the
-		// same seam (the ONLY rebuild/status source since the 2026-07-11
-		// cutover), then reconcile pub/ from the dbs/ ground truth to heal crash
-		// drift (oracle boot posture, old engine index.ts:1183-1190). Reconcile
-		// is pure filesystem hygiene — fire-and-forget, never blocks serving.
-		try {
-			const { rebuildMediaIndexStore, getMediaIndexStatus, reconcileMediaIndex } = await import(
-				'./diffusion/targets/mediastore/media_index.ts'
-			);
-			const { registerNativeMediaIndex } = await import(
-				'./core/diffusion_bridge/diffusion_delete.ts'
-			);
-			registerNativeMediaIndex({
-				rebuild: (targets) => rebuildMediaIndexStore(targets),
-				getStatus: getMediaIndexStatus,
-				reconcile: reconcileMediaIndex,
-			});
-			// The boot reconcile itself now runs through the RECONCILE REGISTRY
-			// (core/reconcile — audit S-10): `media_index` is its one boot-class,
-			// auto-apply definition, so the scheduler below fires it.
-		} catch (error) {
-			console.error(
-				'[media_index] DEC-19: native media-index NOT registered — publication markers ' +
-					'will not be maintained (no fallback since the 2026-07-11 cutover). ' +
-					'Fix and restart. Cause:',
-				error,
-			);
-		}
 
 		// RECONCILE REGISTRY (audit 2026-08-26 S-10): every cross-store reconcile
 		// in ONE shape — listed and run by the reconcile_status widget,

@@ -42,6 +42,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-geo-layer-id-identifier`.
 
+- **Children lists check access only for the page shown, and never sort hidden children by their content.**
+
+    A children field checked the user's access to every child of a term each time it was shown, which
+    was slow on terms with many children; it now checks only the children on the page shown. When a
+    children list was sorted by a column, children the user may not open were placed by their hidden
+    values, which revealed something of those values; they are now listed after the others, in their
+    stored order.
+
+    Wire contract: `WC-2026-12-13-inverse-scope-page`.
+
 - **Saved search presets are now private to their owner unless marked public, and a public preset can be changed only by its owner.**
 
     Any user who could open the search presets could also list, load, overwrite or delete every other user's saved searches; only the search panel's own "public" filter hid private presets, and the server did not enforce it. Now a preset is listed and loaded for its owner, for the user who created it, and — when marked public — for everyone; saving over a preset or deleting it is refused for anyone but its owner (a global administrator can still manage all presets). The same applies to the owner field: a preset can only be assigned to the user who saves it. See [security](./core/system/security.md).
@@ -166,6 +176,10 @@ Merged since the last release; these ship with the next one.
 - **Deleting an index tag is now all or nothing across the transcription's languages.**
 
     When removing a tag from a transcription failed in one language, the languages before it could stay cleaned while the editor reported a success, or the failure was reported as a malformed tag id. Now a failure in any language leaves the text unchanged in every language, the editor keeps its tag, and the error names what actually failed. Re-issuing the delete is safe. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
+
+- **Opening a record that very many records point at no longer stalls the server.**
+
+    The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export refuses a record pointed at by more than 10,000 records instead of reading them all; use the Relations panel to page through them.
 
 - **Opening a heavily referenced transcription no longer reads every referencing record.**
 
@@ -832,6 +846,12 @@ Merged since the last release; these ship with the next one.
 - **Manual corrections — maintenance refusals, stored password hashes, the diffusion pending-deletions count, menu visibility, the media cookie.**
 
     Several pages described behaviour the server no longer has. Maintenance mode answers open sessions with `auth.maintenance` and a toast, not the re-login window ([maintenance status](./administration/maintenance_status.md)). A stored password hash is kept as is only at the server's own Argon2id parameters; any other `$argon2…` value is refused, never stored unhashed ([component_password](./core/components/component_password.md)). The diffusion tool's badge count uses the read-only `count_pending_deletions` action; `retry_pending_deletions` always runs a real retry ([tool_diffusion](./development/tools/reference/tool_diffusion.md)). The menu shows Maintenance and Ontology only with their profile grant, even to administrators, and only an administrator who is also a developer skips the area filter ([menu](./core/ui/menu.md)). The media cookie has one value per session, removed when the session ends — not a daily value.
+
+- **The stand-alone MCP server now applies the same per-request work limit as the web API.**
+
+    Every web request runs under one work limit (`SERVER_REQUEST_WORK_UNITS`): a request that would fan out over too many records, columns or terms is refused before the work starts, with `request.budget_exceeded`. A tool call made through the stand-alone MCP server (`bun run src/ai/mcp/server.ts`) ran without that limit, so one oversized search could tie the process up. Each MCP tool call now has its own limit and is refused the same way.
+
+    Wire contract: `WC-2026-12-11-request-weight-budget`.
 
 - **A record move (move_locator) no longer points a reference with an empty or zero record id at the newest record of the destination.**
 
@@ -1533,6 +1553,15 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A list request can no longer make every row carry a field's full option list.**
+
+    A hand-built list request could ask for a column in edit mode, so that each row carried the
+    column's complete list of options; a large list could then exhaust the server's memory. A column
+    of a section read now keeps only the request's own mode, the list mode, or a mode the section's
+    own configuration gives it.
+
+    Wire contract: `WC-2026-12-13-client-column-mode`.
+
 - **A tool's temporary field or a search field can no longer reveal data of a record the user may not open.**
 
     A temporary (tool) field and a search field address no record, but a hand-built request naming a
@@ -1644,7 +1673,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 64 entries"
+??? note "Wire contract — 66 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1699,9 +1728,11 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-add-new-element-link-law`
+    - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`
     - `WC-2026-12-13-idempotency-probe`
+    - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-related-feed-bounded`
     - `WC-2026-12-13-relation-link-identity`

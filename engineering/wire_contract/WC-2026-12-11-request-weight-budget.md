@@ -123,3 +123,15 @@ outcome leg (memo: 50 leaves cost one key; a budget under the mains refuses befo
 read). `request_budget_native` 5e: the memo census is per call site, covers the method doors, and
 has a planted control. `rqo_scalar_bound_tripwire`: untyped keys are found by behaviour (probe
 set), not by wrapper spelling.
+
+### Addendum 2026-12-13 (C2, Wave A hand-off) — every request entry is budgeted
+
+The budget was opened by ONE door (server.ts `handleRequest`, around the parse). Every other entry
+ran its fan-out unbudgeted, because a charge outside a budget is a no-op: an in-process
+`dispatchRqo`, and every stdio MCP tool call (no HTTP door in front of it). Now `dispatchRqo`
+opens a budget when none is open, and keeps the HTTP door's budget when one is. The stdio MCP
+`runToolCall` opens one budget per tool call. Wire: a stdio MCP tool call whose fan-out passes
+`SERVER_REQUEST_WORK_UNITS` answers `request.budget_exceeded` (`bound: 'work'`) before the work,
+as the HTTP door already did; nothing changes for the web client. Gate:
+`request_budget_every_entry_native` (dispatch without an outer budget is charged; inside the door's
+budget the door's budget is charged, never replaced; an MCP tool call is charged).

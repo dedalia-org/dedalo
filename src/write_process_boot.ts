@@ -9,14 +9,13 @@
  * those doors with none of them registered — an edit or redaction never reached
  * the RAG queue and the old text stayed retrievable.
  *
- * The list for a write process that is NOT the web server: the stdio MCP entry
- * (`src/ai/mcp/server.ts` `prepareStdioMcp`). NOT yet the one list:
- * `src/server.ts` startServer still makes the same three registrations inline
- * (its own boot order), so the two are hand-kept twins until startServer calls
- * this — an open follow-up owned by the server-boot workstream. Until then the
+ * THE ONE LIST for every write process: the web server (`src/server.ts`
+ * startServer, awaited before serving — C2, 2026-12-13: its inline twins are
+ * gone) and the stdio MCP entry (`src/ai/mcp/server.ts` `prepareStdioMcp`). The
  * gate below DERIVES the write-side slots from their shape (a module binding an
- * exported door fills, booted from inside a function) and requires both entry
- * functions to reach every one. Each registration is
+ * exported door fills, booted from inside a function), requires both entry
+ * functions to reach every one, and proves startServer reaches them THROUGH this
+ * list (a registration dropped here leaves startServer unreached). Each registration is
  * pure in-memory wiring; a failure is logged LOUDLY with its operational
  * consequence, never silently.
  *

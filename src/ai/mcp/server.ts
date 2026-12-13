@@ -43,6 +43,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { readEnv } from '../../config/env.ts';
 import { readOptionalList } from '../../config/readers.ts';
 import { UNKNOWN_ACTIVITY_HOST } from '../../core/api/handlers/activity_log.ts';
+import { RequestBudget, runWithRequestBudget } from '../../core/api/request_budget.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import {
@@ -176,8 +177,12 @@ async function runToolCall(
 		// The one surface the media import drop-box serves (RCX-032).
 		surface: 'mcp_stdio' as const,
 	};
-	return runWithRequestContext(context, async () =>
-		asToolResult(await runTool(spec, current, args, gates)),
+	// E2 — one request budget per TOOL CALL (the stdio transport has no HTTP door
+	// to open it; C2 hand-off of Wave A): every fan-out a tool runs charges it.
+	return runWithRequestBudget(new RequestBudget(), () =>
+		runWithRequestContext(context, async () =>
+			asToolResult(await runTool(spec, current, args, gates)),
+		),
 	);
 }
 

@@ -71,6 +71,7 @@ import { mcpApiActions } from './handlers/dd_mcp_api.ts';
 import { toolsApiActions } from './handlers/dd_tools_api.ts';
 import { tsApiActions } from './handlers/dd_ts_api.ts';
 import { utilsApiActions } from './handlers/dd_utils_api.ts';
+import { currentRequestBudget, RequestBudget, runWithRequestBudget } from './request_budget.ts';
 import type { ApiResult } from './response.ts';
 
 export type { ApiRequestContext } from './handler_context.ts';
@@ -231,7 +232,14 @@ export function actionTableFor(apiClass: string): Record<string, ActionHandler> 
  */
 export async function dispatchRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResult> {
 	const startedAt = context.startedAt ?? performance.now();
-	const result = await executeRqo(rqo, context);
+	// E2 — EVERY dispatch runs inside ONE request budget: the HTTP door opens it
+	// before the parse (server.ts handleRequest) and keeps it; any other caller
+	// (an in-process dispatch, a gate) gets its own here, so no request entry is
+	// unbounded by construction (C2 hand-off of Wave A).
+	const result =
+		currentRequestBudget() === undefined
+			? await runWithRequestBudget(new RequestBudget(), () => executeRqo(rqo, context))
+			: await executeRqo(rqo, context);
 	logApiAccess({
 		requestId: context.requestId,
 		userId: context.session?.userId ?? null,
