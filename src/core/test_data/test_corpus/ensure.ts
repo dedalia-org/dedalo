@@ -649,7 +649,9 @@ export async function dropTestCorpus(scope?: string | readonly string[]): Promis
 	// would leave them behind.
 	const tmIds = tmIdsInScope(wanted);
 	if (tmIds.length > 0) {
-		await sql.unsafe('DELETE FROM matrix_time_machine WHERE id = ANY($1::int[])', [idArray(tmIds)]);
+		await sql.unsafe('DELETE FROM matrix_time_machine WHERE id = ANY($1::bigint[])', [
+			idArray(tmIds),
+		]);
 	}
 	const registryIds = registryIdsInScope(wanted);
 	if (registryIds.length > 0) {
@@ -732,7 +734,7 @@ export async function testCorpusResidue(scope?: string | readonly string[]): Pro
 	}
 	const tmIds = tmIdsInScope(wanted);
 	if (tmIds.length > 0) {
-		total += await countRows('matrix_time_machine', 'id = ANY($1::int[])', [idArray(tmIds)]);
+		total += await countRows('matrix_time_machine', 'id = ANY($1::bigint[])', [idArray(tmIds)]);
 	}
 	const registryIds = registryIdsInScope(wanted);
 	if (registryIds.length > 0) {

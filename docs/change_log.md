@@ -1881,7 +1881,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 75 entries"
+??? note "Wire contract — 76 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1946,6 +1946,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-idempotency-probe`
     - `WC-2026-12-13-index-record-withholding`
     - `WC-2026-12-13-inverse-scope-page`
+    - `WC-2026-12-13-log-ids-bigint`
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-obligation-ledger-spill`
     - `WC-2026-12-13-pin-reads-no-navigation`

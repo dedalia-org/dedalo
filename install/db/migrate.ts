@@ -117,6 +117,7 @@ import {
 	ensureTmRoleColumn,
 } from '../../src/core/db/record_generation.ts';
 import { compareVersionArrays, parseVersionString } from '../../src/core/update/version.ts';
+import { widenIdColumn } from './id_widening.ts';
 import {
 	ledgerMismatch,
 	type MigrationLedger,
@@ -620,7 +621,7 @@ async function runOnlineMigrationsAs(
 				const { file } = record;
 				for (const statement of statements) {
 					if (run.stopping) throw new OnlineRunStopped(`online run stopped before ${file}`);
-					await runOnlineStatement(reserved, file, statement);
+					await runOnlineStatement(reserved, file, statement, run);
 				}
 				if (run.stopping) throw new OnlineRunStopped(`online run stopped before recording ${file}`);
 				await reserved.unsafe(
@@ -644,9 +645,19 @@ async function runOnlineStatement(
 	reserved: typeof sql,
 	file: string,
 	statement: OnlineStatement,
+	run: OnlineRun,
 ): Promise<void> {
 	if (statement.kind === 'analyze') {
 		await reserved.unsafe(statement.sql, []);
+		return;
+	}
+	if (statement.kind === 'widen_id') {
+		await widenIdColumn(reserved, statement, {
+			// the shutdown's latch, between backfill batches (the cancel covers one in flight)
+			afterBatch: () => {
+				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
+			},
+		});
 		return;
 	}
 	if ((await indexValidity(reserved, statement.indexName)) === false) {

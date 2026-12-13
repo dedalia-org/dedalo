@@ -690,8 +690,9 @@ async function queryTmRows(
 	const useBarrier = rangeFilter && orderColumn === 'id';
 	if (useBarrier) {
 		const barrierParams = [...scopeParams, limit, offset];
-		const rows = (await sql.unsafe(
-			`SELECT tm.id, tm.section_id, tm.section_tipo, tm.tipo, tm.lang, tm.timestamp::text AS timestamp, tm.user_id, tm.bulk_process_id, tm.data
+		const rows = (
+			(await sql.unsafe(
+				`SELECT tm.id, tm.section_id, tm.section_tipo, tm.tipo, tm.lang, tm.timestamp::text AS timestamp, tm.user_id, tm.bulk_process_id, tm.data
 			 FROM matrix_time_machine tm
 			 JOIN (SELECT id FROM (SELECT id FROM matrix_time_machine
 			                       WHERE ${withTmHistory(whereSql)}
@@ -699,8 +700,9 @@ async function queryTmRows(
 			       ORDER BY id ${direction}
 			       LIMIT $${barrierParams.length - 1} OFFSET $${barrierParams.length}) page ON page.id = tm.id
 			 ORDER BY tm.id ${direction}`,
-			barrierParams,
-		)) as TmRow[];
+				barrierParams,
+			)) as RawTmRow[]
+		).map(tmRowOf);
 		return { rows, isRecordList };
 	}
 
@@ -721,24 +723,36 @@ async function queryTmRows(
 			reverse = true;
 		}
 		const lateParams = [...scopeParams, effLimit, effOffset];
-		const rows = (await sql.unsafe(
-			tmLatePageSql(whereSql, effDirection, lateParams.length),
-			lateParams,
-		)) as TmRow[];
+		const rows = (
+			(await sql.unsafe(
+				tmLatePageSql(whereSql, effDirection, lateParams.length),
+				lateParams,
+			)) as RawTmRow[]
+		).map(tmRowOf);
 		// The flip fetched the page in the opposite order; restore the requested one.
 		if (reverse) rows.reverse();
 		return { rows, isRecordList };
 	}
 
-	const rows = (await sql.unsafe(
-		`SELECT id, section_id, section_tipo, tipo, lang, timestamp::text AS timestamp, user_id, bulk_process_id, data
+	const rows = (
+		(await sql.unsafe(
+			`SELECT id, section_id, section_tipo, tipo, lang, timestamp::text AS timestamp, user_id, bulk_process_id, data
 		 FROM matrix_time_machine tm
 		 WHERE ${withTmHistory(whereSql, 'tm')}
 		 ORDER BY ${orderSql}
 		 LIMIT $${params.length - 1} OFFSET $${params.length}`,
-		params,
-	)) as TmRow[];
+			params,
+		)) as RawTmRow[]
+	).map(tmRowOf);
 	return { rows, isRecordList };
+}
+
+/** A TM row as the driver returns it: `id` is a string once the column is int8 (E9). */
+type RawTmRow = Omit<TmRow, 'id'> & { id: number | string };
+
+/** One TM row with its id a number (every TM id fits 2^53; the wire emits numbers). */
+function tmRowOf(row: RawTmRow): TmRow {
+	return { ...row, id: Number(row.id) };
 }
 
 /**

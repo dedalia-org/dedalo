@@ -59,7 +59,7 @@ async function plainPageIds(offset: number): Promise<number[]> {
 		`SELECT id FROM matrix_time_machine WHERE ${visibleWhere()} ORDER BY id DESC LIMIT $1 OFFSET $2`,
 		[LIMIT, offset],
 	)) as { id: number }[];
-	return rows.map((r) => r.id);
+	return rows.map((r) => Number(r.id)); // int8 on a widened install: a string
 }
 
 async function acquiredPageIds(offset: number): Promise<number[]> {
@@ -146,7 +146,7 @@ describe('TM deep-page order-flip equivalence (real DB)', () => {
 				`SELECT id FROM matrix_time_machine WHERE ${visibleWhere()} ORDER BY id ASC LIMIT $1 OFFSET $2`,
 				[LIMIT, offset],
 			)) as { id: number }[]
-		).map((r) => r.id);
+		).map((r) => Number(r.id));
 		expect(acquired).toEqual(ground);
 	}, 60000);
 });

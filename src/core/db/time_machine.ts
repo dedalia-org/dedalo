@@ -94,7 +94,9 @@ export interface TimeMachineRow {
 
 function rowFromDb(row: Record<string, unknown>): TimeMachineRow {
 	return {
-		id: row.id as number,
+		// Number(): the id may be int8 (E9 widening — the driver returns int8 as a
+		// string); every TM id fits 2^53, and every consumer compares numbers
+		id: Number(row.id),
 		section_id: row.section_id as number,
 		section_tipo: row.section_tipo as string,
 		tipo: row.tipo as string,

@@ -26,9 +26,17 @@
  * migration_shared_row_tripwire): after `--` comments are stripped, the file is
  * `;`-separated statements, each either
  *   - `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON …`, or
- *   - `ANALYZE …`.
+ *   - `ANALYZE …`, or
+ *   - `SELECT dedalo_widen_id_column('<table>', '<column>')` — an ID WIDENING
+ *     (E9, 2026-12-13): an append-only log's `integer` row id becomes `bigint`
+ *     online (install/db/id_widening.ts: twin column + trigger, batched
+ *     backfill, validated NOT NULL, CONCURRENT index twins, one short catalogue
+ *     swap). A DIRECTIVE, never sent to Postgres (no such function exists:
+ *     psql running the file fails loudly), and closed to WIDEN_ID_TARGETS.
+ *     It is the one online statement that writes rows — each row's own id
+ *     into its twin column, meaning unchanged.
  * No transaction control, no `SET` (the runner sets the session bounds on its
- * reserved connection), nothing that writes a row.
+ * reserved connection), nothing else that writes a row.
  *
  * PURE: no DB import, so the hermetic tripwire can read it.
  */
@@ -39,7 +47,22 @@ export const ONLINE_MIGRATION_TAG = '-- ONLINE MIGRATION:';
 /** One statement of an online migration. */
 export type OnlineStatement =
 	| { kind: 'create_index'; indexName: string; sql: string }
-	| { kind: 'analyze'; sql: string };
+	| { kind: 'analyze'; sql: string }
+	| { kind: 'widen_id'; table: string; column: string; sql: string };
+
+/**
+ * The columns an ID WIDENING may name — the append-only logs whose row id
+ * grows by one per audited action (E9). Closed: a record table's `section_id`
+ * is a record address, not a log row id, and is not this class.
+ */
+export const WIDEN_ID_TARGETS: readonly string[] = Object.freeze([
+	'matrix_time_machine.id',
+	'matrix_activity.id',
+	'matrix_activity_diffusion.id',
+]);
+
+const WIDEN_ID =
+	/^SELECT\s+dedalo_widen_id_column\(\s*'([a-z_][a-z0-9_]*)'\s*,\s*'([a-z_][a-z0-9_]*)'\s*\)$/i;
 
 const CREATE_INDEX_CONCURRENTLY =
 	/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+/i;
@@ -63,18 +86,35 @@ export function parseOnlineMigration(file: string, content: string): OnlineState
 	const statements: OnlineStatement[] = [];
 	for (const raw of stripSqlComments(content).split(';')) {
 		const text = raw.trim();
-		if (text === '') continue;
-		const index = CREATE_INDEX_CONCURRENTLY.exec(text);
-		if (index !== null) {
-			statements.push({ kind: 'create_index', indexName: index[1] as string, sql: text });
-		} else if (ANALYZE.test(text)) {
-			statements.push({ kind: 'analyze', sql: text });
-		} else {
-			throw new Error(
-				`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE): ${text.slice(0, 120)}`,
-			);
-		}
+		if (text !== '') statements.push(parseOnlineStatement(file, text));
 	}
 	if (statements.length === 0) throw new Error(`online migration ${file}: no statement`);
 	return statements;
+}
+
+/** One statement of the closed grammar, or a refusal naming it. */
+function parseOnlineStatement(file: string, text: string): OnlineStatement {
+	const widen = WIDEN_ID.exec(text);
+	if (widen !== null) return widenStatement(file, widen[1] as string, widen[2] as string, text);
+	const index = CREATE_INDEX_CONCURRENTLY.exec(text);
+	if (index !== null) return { kind: 'create_index', indexName: index[1] as string, sql: text };
+	if (ANALYZE.test(text)) return { kind: 'analyze', sql: text };
+	throw new Error(
+		`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE | SELECT dedalo_widen_id_column): ${text.slice(0, 120)}`,
+	);
+}
+
+/** A widening directive, refused unless it names a WIDEN_ID_TARGETS column. */
+function widenStatement(
+	file: string,
+	table: string,
+	column: string,
+	text: string,
+): OnlineStatement {
+	if (!WIDEN_ID_TARGETS.includes(`${table}.${column}`)) {
+		throw new Error(
+			`online migration ${file}: ${table}.${column} is not an append-only log id (WIDEN_ID_TARGETS)`,
+		);
+	}
+	return { kind: 'widen_id', table, column, sql: text };
 }

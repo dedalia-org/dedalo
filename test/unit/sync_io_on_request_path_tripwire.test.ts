@@ -106,6 +106,9 @@ const ENGINE_CORPUS = writePathSourceFiles();
  * else is a failure and not a wider census.
  */
 const REACHABLE_OUTSIDE_CORPUS = [
+	// The online id widening the runner calls for a `widen_id` directive (E9): SQL over the
+	// reserved connection only, no filesystem.
+	'install/db/id_widening.ts',
 	'install/db/migrate.ts',
 	// The frozen migration ledger the runner verifies against (U-23): async readFile only.
 	'install/db/migration_ledger.ts',

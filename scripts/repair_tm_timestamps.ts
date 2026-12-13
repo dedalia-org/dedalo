@@ -183,7 +183,7 @@ const CANDIDATE_SQL = `
  */
 const RANGE_CANDIDATE_SQL = `
 	WITH ranges AS (
-		SELECT split_part(pair, '-', 1)::int AS s, split_part(pair, '-', 2)::int AS e
+		SELECT split_part(pair, '-', 1)::bigint AS s, split_part(pair, '-', 2)::bigint AS e
 		FROM unnest(string_to_array($1, ',')) AS pair
 	),
 	bounds AS (
@@ -295,7 +295,7 @@ async function main(): Promise<void> {
 		await sql.unsafe(
 			`UPDATE matrix_time_machine
 			 SET timestamp = timestamp AT TIME ZONE 'UTC' AT TIME ZONE $2
-			 WHERE id = ANY(string_to_array($1, ',')::int[])`,
+			 WHERE id = ANY(string_to_array($1, ',')::bigint[])`,
 			[ids.join(','), zone],
 		);
 	});

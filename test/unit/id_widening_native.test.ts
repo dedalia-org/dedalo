@@ -1,0 +1,211 @@
+/**
+ * E9 — THE ONLINE ID WIDENING (install/db/id_widening.ts): an append-only
+ * log's `id integer` becomes `bigint` with the table serving throughout.
+ *
+ * THE UPGRADE PATH, on a scratch twin of the time machine's shape (a table
+ * LIKE matrix_time_machine INCLUDING ALL, with its own int4 id, sequence and
+ * every index the TM declares) in the marked suite DB:
+ *   W1 widened: the id is bigint, every row keeps its id, the index set is the
+ *      same (names and definitions, `id` now the wide column), the primary key
+ *      is back, the default draws from the sequence, an id past 2^31 inserts;
+ *   W2 rows written DURING the backfill (between batches) carry their twin and
+ *      survive the swap;
+ *   W3 a run stopped before the swap resumes: twins reused, the swap lands;
+ *   W4 a re-run on a wide column changes nothing ('already_wide');
+ *   W5 the grammar: the directive parses only for a WIDEN_ID_TARGETS column;
+ *      twinDefinition keeps a quoted 'id' and a longer identifier (section_id).
+ * Mutants (each red): the trigger dropped (W2), the backfill dropped (W1 —
+ * VALIDATE refuses), a twin missed (W1 index set), the swap not idempotent
+ * (W4), the allow-list dropped (W5).
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { twinDefinition, widenIdColumn } from '../../install/db/id_widening.ts';
+import { parseOnlineMigration } from '../../install/db/online_migration.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+const TABLE = 'zz_e9_widen_drill';
+const SEQUENCE = `${TABLE}_id_seq`;
+
+type Reserved = typeof sql;
+
+/** The index set as the catalogue states it: name → definition. */
+async function indexSet(table: string): Promise<Record<string, string>> {
+	const rows = (await sql.unsafe(
+		`SELECT c.relname AS name, pg_get_indexdef(i.indexrelid) AS definition
+		   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+		  WHERE i.indrelid = to_regclass($1) ORDER BY c.relname`,
+		[`public.${table}`],
+	)) as { name: string; definition: string }[];
+	return Object.fromEntries(rows.map((row) => [row.name, row.definition]));
+}
+
+async function idType(): Promise<string> {
+	const rows = (await sql.unsafe(
+		`SELECT format_type(atttypid, atttypmod) AS t FROM pg_attribute
+		  WHERE attrelid = to_regclass($1) AND attname = 'id' AND NOT attisdropped`,
+		[`public.${TABLE}`],
+	)) as { t: string }[];
+	return rows[0]?.t ?? 'absent';
+}
+
+/** Drop and rebuild the scratch table: the TM's columns and indexes, an int4 id, `rows` rows. */
+async function buildDrillTable(rows: number): Promise<void> {
+	await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+	await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SEQUENCE}"`, []);
+	await sql.unsafe(`CREATE SEQUENCE "${SEQUENCE}" MINVALUE 0 NO MAXVALUE`, []);
+	await sql.unsafe(
+		`CREATE TABLE "${TABLE}" (LIKE matrix_time_machine INCLUDING DEFAULTS EXCLUDING INDEXES)`,
+		[],
+	);
+	await sql.unsafe(`ALTER TABLE "${TABLE}" ALTER COLUMN id TYPE integer`, []);
+	await sql.unsafe(
+		`ALTER TABLE "${TABLE}" ALTER COLUMN id SET DEFAULT nextval('${SEQUENCE}'::regclass)`,
+		[],
+	);
+	await sql.unsafe(`ALTER SEQUENCE "${SEQUENCE}" OWNED BY "${TABLE}".id`, []);
+	await sql.unsafe(`ALTER TABLE "${TABLE}" ADD CONSTRAINT "${TABLE}_pkey" PRIMARY KEY (id)`, []);
+	// every TM index, re-aimed at the drill table under the drill's own names
+	for (const [name, definition] of Object.entries(await indexSet('matrix_time_machine'))) {
+		if (name === 'matrix_time_machine_pkey') continue;
+		const own = name.replace('matrix_time_machine', TABLE);
+		await sql.unsafe(
+			definition.replace(
+				`INDEX ${name} ON public.matrix_time_machine`,
+				`INDEX ${own} ON public."${TABLE}"`,
+			),
+			[],
+		);
+	}
+	await sql.unsafe(
+		`INSERT INTO "${TABLE}" (section_tipo, section_id, tipo, lang, "timestamp", data)
+		 SELECT 'zzdrill', g % 97, 'zzdrill1', 'lg-nolan', now(), jsonb_build_object('n', g)
+		   FROM generate_series(1, $1) g`,
+		[rows],
+	);
+}
+
+/** id → data.n, the whole table (the drill is small). */
+async function rowsById(): Promise<Map<number, number>> {
+	const rows = (await sql.unsafe(`SELECT id, (data->>'n')::int AS n FROM "${TABLE}"`, [])) as {
+		id: number | string;
+		n: number;
+	}[];
+	return new Map(rows.map((row) => [Number(row.id), row.n]));
+}
+
+/** Run the widening on a reserved connection, as the online runner does. */
+async function widen(hooks: Parameters<typeof widenIdColumn>[2] = {}) {
+	const reserved = (await sql.reserve()) as unknown as Reserved & { release(): void };
+	try {
+		await reserved.unsafe('SET statement_timeout = 0', []);
+		return await widenIdColumn(reserved, { table: TABLE, column: 'id' }, hooks);
+	} finally {
+		await reserved.unsafe('RESET statement_timeout', []);
+		reserved.release();
+	}
+}
+
+beforeAll(async () => {
+	await assertTestDatabase('id_widening_native');
+});
+
+afterAll(async () => {
+	await sql.unsafe(`DROP TABLE IF EXISTS "${TABLE}"`, []);
+	await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SEQUENCE}"`, []);
+	await sql.unsafe(`DROP FUNCTION IF EXISTS "dedalo_${TABLE}_id_wide_sync"()`, []);
+});
+
+describe('E9: an int4 log id widens online', () => {
+	test('W1 + W2 widened in place; rows written during the backfill survive', async () => {
+		await buildDrillTable(45_000);
+		const before = await rowsById();
+		const indexesBefore = await indexSet(TABLE);
+		expect(await idType()).toBe('integer');
+		const during: number[] = [];
+		const outcome = await widen({
+			afterBatch: async () => {
+				const [row] = (await sql.unsafe(
+					`INSERT INTO "${TABLE}" (section_tipo, section_id, data) VALUES ('zzdrill', 1, '{"n": -1}') RETURNING id`,
+					[],
+				)) as { id: number }[];
+				during.push(Number(row?.id));
+			},
+		});
+		expect(outcome).toBe('widened');
+		expect(await idType()).toBe('bigint');
+		const after = await rowsById();
+		expect(during.length, 'FLOOR: rows were written during the backfill').toBeGreaterThan(1);
+		for (const id of during) expect(after.get(id), `row ${id} written mid-backfill`).toBe(-1);
+		for (const [id, n] of before) expect(after.get(id)).toBe(n);
+		expect(after.size).toBe(before.size + during.length);
+		// the SAME index set: names and definitions (the column keeps its name)
+		expect(await indexSet(TABLE)).toEqual(indexesBefore);
+		// the default still draws from the (owned, now bigint) sequence; 2^31 fits
+		await sql.unsafe(`SELECT setval('${SEQUENCE}', 3000000000)`, []);
+		const [big] = (await sql.unsafe(
+			`INSERT INTO "${TABLE}" (section_tipo, section_id) VALUES ('zzdrill', 1) RETURNING id`,
+			[],
+		)) as { id: string }[];
+		expect(Number(big?.id)).toBe(3_000_000_001);
+		const [owned] = (await sql.unsafe(`SELECT pg_get_serial_sequence($1, 'id') AS s`, [
+			`public.${TABLE}`,
+		])) as { s: string | null }[];
+		expect(owned?.s).toBe(`public.${SEQUENCE}`);
+		// W4 a re-run changes nothing
+		expect(await widen()).toBe('already_wide');
+		expect(await indexSet(TABLE)).toEqual(indexesBefore);
+	}, 300_000);
+
+	test('W3 a run stopped before the swap resumes', async () => {
+		await buildDrillTable(5_000);
+		const indexesBefore = await indexSet(TABLE);
+		expect(await widen({ stopBeforeSwap: () => true })).toBe('stopped_before_swap');
+		expect(await idType()).toBe('integer');
+		// rows written while stopped still get their twin (the trigger stays)
+		await sql.unsafe(
+			`INSERT INTO "${TABLE}" (section_tipo, section_id, data) VALUES ('zzdrill', 1, '{"n": -2}')`,
+			[],
+		);
+		expect(await widen()).toBe('widened');
+		expect(await idType()).toBe('bigint');
+		expect(await indexSet(TABLE)).toEqual(indexesBefore);
+		const [orphans] = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM pg_class WHERE relname LIKE $1`,
+			[`${TABLE}%_wide%`],
+		)) as { n: number }[];
+		expect(orphans?.n, 'no twin index or column left').toBe(0);
+	}, 300_000);
+});
+
+describe('E9: the grammar', () => {
+	test('W5 the directive is closed to the append-only log ids', () => {
+		const ok = parseOnlineMigration(
+			'x.sql',
+			"-- ONLINE MIGRATION: t\nSELECT dedalo_widen_id_column('matrix_time_machine', 'id');",
+		);
+		expect(ok).toEqual([
+			{
+				kind: 'widen_id',
+				table: 'matrix_time_machine',
+				column: 'id',
+				sql: "SELECT dedalo_widen_id_column('matrix_time_machine', 'id')",
+			},
+		]);
+		expect(() =>
+			parseOnlineMigration('x.sql', "SELECT dedalo_widen_id_column('matrix', 'section_id')"),
+		).toThrow(/not an append-only log id/);
+		expect(
+			twinDefinition(
+				"CREATE INDEX a_idx ON public.t USING btree (section_id, id DESC) WHERE ((data ->> 'id'::text) IS NOT NULL)",
+				'a_idx',
+				'a_idx_wide',
+				'id',
+				'id_wide',
+			),
+		).toBe(
+			`CREATE INDEX CONCURRENTLY "a_idx_wide" ON public.t USING btree (section_id, "id_wide" DESC) WHERE ((data ->> 'id'::text) IS NOT NULL)`,
+		);
+	});
+});

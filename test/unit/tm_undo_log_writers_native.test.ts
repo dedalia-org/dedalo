@@ -54,12 +54,15 @@ interface UndoRowRead {
 }
 
 async function rowsOf(sectionId: number): Promise<UndoRowRead[]> {
-	return (await sql.unsafe(
-		`SELECT id, tipo, lang, timestamp::text AS timestamp, user_id, bulk_process_id, tm_role, data,
-		        ${TM_IMAGE_ABSENT_COLUMN}
-		   FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 ORDER BY id ASC`,
-		[SECTION, sectionId],
-	)) as UndoRowRead[];
+	// Number(): a TM id is int8 on a widened install (the driver returns a string)
+	return (
+		(await sql.unsafe(
+			`SELECT id, tipo, lang, timestamp::text AS timestamp, user_id, bulk_process_id, tm_role, data,
+			        ${TM_IMAGE_ABSENT_COLUMN}
+			   FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 ORDER BY id ASC`,
+			[SECTION, sectionId],
+		)) as UndoRowRead[]
+	).map((row) => ({ ...row, id: Number(row.id) }));
 }
 
 async function sweep(): Promise<void> {

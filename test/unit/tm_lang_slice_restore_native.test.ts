@@ -215,11 +215,14 @@ async function tmRows(
 	sectionId: number,
 	tipo: string,
 ): Promise<{ id: number; lang: string | null; data: unknown }[]> {
-	return (await sql.unsafe(
-		`SELECT id, lang, data FROM matrix_time_machine
-		 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id ASC`,
-		[SECTION, sectionId, tipo],
-	)) as { id: number; lang: string | null; data: unknown }[];
+	// Number(): a TM id is int8 on a widened install (the driver returns a string)
+	return (
+		(await sql.unsafe(
+			`SELECT id, lang, data FROM matrix_time_machine
+			 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id ASC`,
+			[SECTION, sectionId, tipo],
+		)) as { id: number | string; lang: string | null; data: unknown }[]
+	).map((row) => ({ ...row, id: Number(row.id) }));
 }
 
 /** Apply one TM row back onto the live record through the real tool door. */
