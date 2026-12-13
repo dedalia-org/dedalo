@@ -65,7 +65,7 @@
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {JSON_parse_safely} from '../../../core/common/js/utils/index.js'
-	import {request_once} from '../../../core/common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {when_in_viewport} from '../../../core/common/js/events.js'
@@ -221,6 +221,11 @@ tag_note.prototype.render_empty_note = function(tag) {
 		.then(async function(new_section_id) {
 
 			// check received value
+				// false: the door's create answered the EARLIER attempt's record — this
+				// gesture created nothing and the notice already said so (no alert)
+				if (new_section_id===false) {
+					return
+				}
 				if(!new_section_id) {
 					console.error('Failed to create note. tag, section_tipo, new_section_id:', tag, section_tipo, new_section_id);
 					alert("Failed to create note");
@@ -384,7 +389,7 @@ tag_note.prototype.render_note = async function(options) {
 * @param {string} section_tipo - Ontology tipo of the note section (rsc377).
 * @param {string} door_scope - the text_area field the tag lives in: with the
 *   tag_id it names ONE creation for request_once (RCY-288)
-* @returns {Promise<number|null>} Resolves to the new section_id (positive integer)
+* @returns {Promise<number|null|false>} false: the answer was an EARLIER attempt's record (nothing created now). Else resolves to the new section_id (positive integer)
 *   or null if creation failed.
 */
 const new_tag_note = async function(tag, section_tipo, door_scope) {
@@ -410,6 +415,10 @@ const new_tag_note = async function(tag, section_tipo, door_scope) {
 	// dispatcher picks the surface and the renderer emits TEXT (never alert(),
 	// which shows raw, unlocalised server strings). A response that succeeded but
 	// carries no usable id has no ApiError behind it — the caller reports that one.
+		// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+		if (is_earlier_creation(api_response)) {
+			return false;
+		}
 		const new_record = response_data(api_response)
 		if (request_failed(api_response) || !new_record || new_record<1) {
 			console.error('new_tag_note failed. tag, api_response:', tag, api_response);

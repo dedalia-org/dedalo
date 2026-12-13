@@ -128,7 +128,7 @@
 	"drop_field_here": "Feld hierher ziehen",
 	"duplicate": "Duplikat",
 	"duplicated": "Dupliziert",
-	"earlier_creation_replayed": "Dies ist der Datensatz, den Ihr früherer Versuch um ${time} angelegt hat: Seine Antwort war verloren gegangen. Es wurde nichts Neues angelegt – wiederholen Sie die Aktion, um einen weiteren anzulegen.",
+	"earlier_creation_replayed": "Ihr früherer Versuch (um ${time}) hatte bereits einen Datensatz angelegt: Seine Antwort war verloren gegangen. Diese Aktion hat nichts Neues angelegt – wiederholen Sie sie, um einen weiteren anzulegen.",
 	"edit": "Bearbeiten",
 	"email": "E-Mail",
 	"email_limit_explanation": "Die zum Versand ausgewählten E-Mails überschreiten das maximale Limit Ihres Betriebssystems, daher wurden Pakete erstellt, die dieses Maximum nicht überschreiten. Klicken Sie auf die folgenden Schaltflächen, um die E-Mails zu erstellen.",

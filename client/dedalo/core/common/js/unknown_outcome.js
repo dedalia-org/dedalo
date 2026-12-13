@@ -121,8 +121,18 @@ const create_holds = new Map();
  * new was created, repeat the action for another (the hold is gone: the next
  * gesture is a new operation). A door that renders the answer's payload as
  * current state reads the mark and re-reads instead (component_portal /
- * component_select add_new_element). A replay that EXECUTES (the original never
- * landed) is this gesture's own creation: not marked.
+ * component_select add_new_element). A door that goes on to WRITE this
+ * gesture's data into or around the created record (graph nexus, drop
+ * cataloguing, presets, print layouts, notes/references, dataframe frames, tag
+ * notes) STOPS on the mark (is_earlier_creation): the earlier record may be one
+ * the operator has since catalogued, and this gesture created nothing — the
+ * notice says so, and the repeat creates anew. Gate: the request_once census in
+ * client_unknown_outcome_save.test.ts (every door reads the mark, or is a named
+ * show-only door). A replay that EXECUTES (the original never landed) is this
+ * gesture's own creation: not marked. One case stays ambiguous: a replay that
+ * executes, loses ITS answer and is answered by its own same-key retry reads as
+ * a ledger answer — marked, though the record carries the very operation the
+ * earlier attempt sent (its time is the earlier call's send time).
  *
  * The hold is released by a success, or by a failure the LEDGER itself answered
  * (`idempotent_replay`: the original's own definite outcome — it did not run).
@@ -168,6 +178,18 @@ export const request_once = async function (door_key, options) {
 }; //end request_once
 
 /**
+ * IS_EARLIER_CREATION
+ * Whether a request_once answer is the EARLIER attempt's record (marked by
+ * mark_earlier_creation): a door that writes this gesture's data into the
+ * created record stops on it — this gesture created nothing.
+ * @param {Object} api_response
+ * @returns {boolean}
+ */
+export const is_earlier_creation = function (api_response) {
+	return api_response?.earlier_creation !== undefined && api_response?.earlier_creation !== null;
+}; //end is_earlier_creation
+
+/**
  * EARLIER_CREATION_REMOVE_MS
  * How long the "this is the earlier record" notice stays: long enough to be
  * read after the door navigated or opened the record.
@@ -208,7 +230,7 @@ const tell_earlier_creation = function (created) {
 			: '?';
 	const template =
 		(typeof get_label !== 'undefined' && get_label?.earlier_creation_replayed) ||
-		'This is the record your earlier attempt created at ${time}: its answer had been lost. Nothing new was created — repeat the action to create another.';
+		'Your earlier attempt (at ${time}) had already created a record: its answer had been lost. This action created nothing new — repeat it to create another.';
 	const payload = {
 		msg: format_label(template, { time }),
 		type: 'warning',

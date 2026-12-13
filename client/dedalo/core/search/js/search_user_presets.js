@@ -30,7 +30,7 @@
 
 // import
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
@@ -718,6 +718,10 @@ export const create_new_search_preset = async function(options) {
 		body : rqo
 	})
 
+	// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+	if (is_earlier_creation(api_response)) {
+		return false
+	}
 	const new_section_id = response_data(api_response)
 	if (!new_section_id || new_section_id <= 0) {
 		console.error('Error on create new preset section. api_response:', api_response);

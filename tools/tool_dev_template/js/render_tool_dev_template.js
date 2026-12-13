@@ -12,7 +12,7 @@
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
-	import {request_once} from '../../../core/common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 
 
@@ -351,8 +351,9 @@ const get_content_data = async function(self) {
 					const api_response = await request_once('dev_template.create|' + section_resources_image_tipo, {
 						body : rqo
 					})
-					// `create` answers with the new section_id as the payload
-					const new_section_id = response_data(api_response)
+					// `create` answers with the new section_id as the payload — unless
+					// it is the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+					const new_section_id = is_earlier_creation(api_response) ? null : response_data(api_response)
 					if (new_section_id && new_section_id>0) {
 
 						const section_id = new_section_id

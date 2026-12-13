@@ -39,6 +39,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {find_up_tag} from '../../common/js/utils/util.js'
 	import {response_data} from '../../common/js/api_error.js'
+	import {is_earlier_creation} from '../../common/js/unknown_outcome.js'
 
 
 
@@ -386,6 +387,14 @@ export const on_drop = async function(self, event, wrap_ts_object) {
 						})
 					}
 				)
+
+				// the term is the EARLIER attempt's (a replayed '+' hold, RCY-288
+				// review): shown above, but the drop's locator is never written into
+				// it — the operator may have catalogued it since. The notice said
+				// this action created nothing; the repeated drop creates anew.
+				if (is_earlier_creation(response)) {
+					return false;
+				}
 
 				const caller_name	= data_transfer_json.caller
 				const locator		= data_transfer_json.locator

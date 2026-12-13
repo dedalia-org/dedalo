@@ -49,7 +49,7 @@
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
 	import {create_source} from '../../common/js/common.js'
 	import {open_window, url_vars_to_object, object_to_url_vars} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
@@ -668,7 +668,8 @@ const get_graph = async function(options) {
 						body : rqo
 					})
 					// if the server response is ok, it will send the new section_id
-					const section_id = response_data(api_response)
+					// — unless it is the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+					const section_id = is_earlier_creation(api_response) ? null : response_data(api_response)
 					if (section_id && section_id>0) {
 
 						// source

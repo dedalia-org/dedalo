@@ -223,3 +223,62 @@ describe('a creation answer rendered as state re-reads when it is the earlier re
 		expect(offenders).toEqual([]);
 	});
 });
+
+// RCY-288 review: a door that goes on to WRITE this gesture's data into the
+// created record (graph nexus, presets, layouts, notes, frames, tag notes) wrote
+// it into the EARLIER record — one the operator may have catalogued since —
+// under a notice saying nothing new was created. Every request_once door reads
+// the mark (is_earlier_creation / earlier_creation) between its call and its
+// function's end, or is a SHOW door named here with its reason: it only opens or
+// shows the record, which the notice names as the earlier attempt's.
+const SHOW_ONLY_DOORS: Readonly<Record<string, string>> = {
+	'section.create':
+		'opens the record; the notice says it is the earlier attempt’s and nothing new was created',
+	'section.duplicate': 'opens the duplicate; same notice',
+	'ts.add_child':
+		'shows the term under its parent; its one writing caller (drag_and_drop on_drop → cataloguing) reads the mark itself (leg below)',
+};
+
+describe('no door writes into an earlier creation', () => {
+	test('every request_once door reads the mark, or is a named show-only door', () => {
+		const offenders: string[] = [];
+		const seenShow = new Set<string>();
+		let doors = 0;
+		for (const file of browserJsFiles()) {
+			const source = readFileSync(file, 'utf8');
+			let from = 0;
+			for (;;) {
+				const at = source.indexOf('await request_once(', from);
+				if (at < 0) break;
+				from = at + 1;
+				doors++;
+				const key = source.slice(at).match(/^await request_once\(\s*'([a-z_.]+)\|/)?.[1] ?? '?';
+				const end = source.indexOf('//end ', at);
+				const door = source.slice(at, end < 0 ? undefined : end);
+				if (/\bis_earlier_creation\(|\bearlier_creation\b/.test(door)) continue;
+				if (key in SHOW_ONLY_DOORS) {
+					seenShow.add(key);
+					continue;
+				}
+				offenders.push(
+					`${relative(REPO_ROOT, file)}:${source.slice(0, at).split('\n').length} ${key}`,
+				);
+			}
+		}
+		// not vacuous: every creating door of the client (14 at the time of writing)
+		expect(doors).toBeGreaterThanOrEqual(14);
+		expect(offenders).toEqual([]);
+		// the exemptions are exact: a show door that starts reading the mark (or
+		// disappears) leaves the list
+		expect([...seenShow].sort()).toEqual(Object.keys(SHOW_ONLY_DOORS).sort());
+	});
+
+	test('the thesaurus drop reads the mark BEFORE it hands the term to the cataloguing write', () => {
+		const dnd = read('client/dedalo/core/ts_object/js/drag_and_drop.js');
+		const body = dnd.slice(dnd.indexOf('await self.add_child('), dnd.indexOf('//end on_drop'));
+		const guard = body.indexOf('is_earlier_creation(response)');
+		const publish = body.indexOf('event_manager.publish(`ts_add_child_');
+		expect(guard).toBeGreaterThan(-1);
+		expect(publish).toBeGreaterThan(guard);
+	});
+});

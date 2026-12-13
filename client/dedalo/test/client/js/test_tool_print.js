@@ -19,6 +19,8 @@
  */
 
 import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
+import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
+import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 
 
 
@@ -73,6 +75,85 @@ describe('TOOL_PRINT CLIENT TEST', function() {
 		assert.equal(typeof tool_print.prototype.on_close_actions, 'function', 'expected on_close_actions defined')
 	})
 
+})
+
+
+
+// RCY-288 review: a creating door that goes on to WRITE this gesture's data
+// into the created record must never write it into an EARLIER attempt's record
+// (a replayed hold, answered by the ledger): the operator may have used that
+// record since, and the notice says this action created nothing. The print
+// layout door stands for the class (census: client_unknown_outcome_save).
+describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written into', function() {
+
+	this.timeout(15000)
+
+	const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+	const parse = (init) => {
+		try { return JSON.parse(init?.body ?? 'null') } catch (_e) { return null }
+	}
+	const fake_self = { target_section_tipo : ['test3'] }
+
+	it('a replay the ledger answers from the earlier call writes NOTHING into that record', async function() {
+
+		const original_fetch = window.fetch
+		const creates = []
+		const writes = []
+		window.fetch = async (url, init) => {
+			const body = parse(init)
+			if (body?.action==='create' && body?.source?.section_tipo===LAYOUTS_SECTION_TIPO) {
+				creates.push(body)
+				return creates.length===1
+					? envelope(409, {ok: false, request_id: 'rq-l1', ledger_generation: 'gen-l', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+					: envelope(200, {ok: true, request_id: 'rq-l2', ledger_generation: 'gen-l', idempotent_replay: true, data: 987654})
+			}
+			if (body?.action==='save') {
+				writes.push(body)
+				return envelope(200, {ok: true, request_id: 'rq-lw', data: null})
+			}
+			// a read of the earlier record (the door building its component) is
+			// recorded and served for real, as the CONTROL's read is
+			if (JSON.stringify(body ?? '').includes('987654')) {
+				writes.push(body)
+			}
+			return original_fetch(url, init)
+		}
+		try {
+			assert.isFalse(await create_new_layout({ self: fake_self, name: 'rcy288 earlier', layout: {} }), 'unknown outcome: held')
+			assert.isFalse(await create_new_layout({ self: fake_self, name: 'rcy288 later', layout: {} }), 'the earlier record is not this gesture\'s')
+			assert.lengthOf(creates, 2)
+			assert.strictEqual(creates[1].idempotency_key, creates[0].idempotency_key, 'replayed under its key')
+			assert.deepEqual(writes, [], 'nothing read for, or written into, the earlier record')
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+		}
+	})
+
+	it('CONTROL: a fresh creation writes its layout into its own record', async function() {
+
+		const original_fetch = window.fetch
+		const writes = []
+		window.fetch = async (url, init) => {
+			const body = parse(init)
+			if (body?.action==='create' && body?.source?.section_tipo===LAYOUTS_SECTION_TIPO) {
+				return envelope(200, {ok: true, request_id: 'rq-l3', ledger_generation: 'gen-l', data: 876543})
+			}
+			if (body?.action==='save') {
+				writes.push(body)
+				return envelope(200, {ok: true, request_id: 'rq-l4', data: null})
+			}
+			return original_fetch(url, init)
+		}
+		try {
+			assert.strictEqual(await create_new_layout({ self: fake_self, name: 'rcy288 fresh', layout: {} }), 876543)
+			assert.lengthOf(writes, 1, 'the layout blob is saved')
+			assert.include(JSON.stringify(writes[0]), '876543', 'into its own record')
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+		}
+	})
 })
 
 // @license-end

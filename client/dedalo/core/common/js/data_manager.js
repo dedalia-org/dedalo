@@ -257,6 +257,9 @@ const client_failure = (api_error) => ({
 * @param {string|null} [options._resend_generation] - Internal (RCX-035); set by
 *   the CSRF resend and data_manager.replay: the call is a RESEND from its first
 *   attempt, fenced to this ledger generation. Callers never set it.
+* @param {number} [options._resend_sent_at] - Internal (RCY-288 review); set
+*   with `_resend_generation`: when the FIRST attempt was sent (ms epoch), so a
+*   replay handle's `created` stays the original call's, never a resend's.
 * @returns {Promise<Object>} The API envelope. Always an object; on failure it
 *   carries `error` (an ApiError) — test with `request_failed(api_response)`.
 */
@@ -372,7 +375,9 @@ data_manager.replay = async function(handle) {
 		body				: body,
 		idempotency_key		: handle.idempotency_key,
 		// every attempt of a replay is a resend, fenced to the handle's ledger
-		_resend_generation	: handle.generation
+		_resend_generation	: handle.generation,
+		// …and to the original's send time (the handle's `created`)
+		_resend_sent_at		: handle.created
 	})
 }//end replay
 
@@ -713,6 +718,11 @@ const execute_request = async function(options) {
 	const sent_generation	= idempotency_key
 		? (is_resend_call ? options._resend_generation : ledger_state.generation)
 		: null
+	// when this logical call was SENT (a resend keeps its first attempt's): the
+	// replay handle's `created` — what the "earlier attempt at …" notice names
+	const sent_at = (is_resend_call && typeof options._resend_sent_at==='number')
+		? options._resend_sent_at
+		: Date.now()
 
 	// SEC-008: attach the CSRF token captured from the previous API response
 	// (or `null` on the very first call). The server requires the
@@ -921,7 +931,8 @@ const execute_request = async function(options) {
 				_end_wait			: end_wait,
 				idempotency_key		: idempotency_key || options.idempotency_key,
 				// a resend from its first attempt, fenced to THIS call's snapshot
-				_resend_generation	: sent_generation
+				_resend_generation	: sent_generation,
+				_resend_sent_at		: sent_at
 			});
 		} finally {
 			if (end_wait) end_wait()
@@ -970,7 +981,9 @@ const execute_request = async function(options) {
 					generation		: (json && typeof json.ledger_generation==='string' && json.ledger_generation.length > 0)
 						? json.ledger_generation
 						: sent_generation,
-					created			: Date.now()
+					// when the ORIGINAL call was sent — not when it failed (all its
+					// attempts can take tens of seconds), nor a resend's own time
+					created			: sent_at
 				}),
 				enumerable		: false,
 				configurable	: true

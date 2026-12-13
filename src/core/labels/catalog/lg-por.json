@@ -128,7 +128,7 @@
 	"drop_field_here": "Arraste um campo para aqui",
 	"duplicate": "Duplicar",
 	"duplicated": "Duplicado",
-	"earlier_creation_replayed": "Este é o registo criado pela sua tentativa anterior às ${time}: a resposta tinha-se perdido. Não foi criado nada de novo; repita a ação para criar outro.",
+	"earlier_creation_replayed": "A sua tentativa anterior (às ${time}) já tinha criado um registo: a sua resposta tinha-se perdido. Esta ação não criou nada de novo — repita-a para criar outro.",
 	"edit": "Editar",
 	"email": "e-mail",
 	"email_limit_explanation": "Os e-mails selecionados para envio excedem o limite máximo do seu sistema operacional, por isso foram criados pacotes que não excedem esse máximo. Clique nos botões abaixo para criar e-mails.",

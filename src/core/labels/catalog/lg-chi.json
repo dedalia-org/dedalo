@@ -128,7 +128,7 @@
 	"drop_field_here": "将字段拖到此处",
 	"duplicate": "复制",
 	"duplicated": "已复制",
-	"earlier_creation_replayed": "这是您之前在 ${time} 的尝试所创建的记录：当时的响应已丢失。没有创建任何新内容——重复该操作即可再创建一条。",
+	"earlier_creation_replayed": "您之前的尝试（${time}）已创建了一条记录：其响应已丢失。此操作未创建任何新内容——请重复操作以创建另一条。",
 	"edit": "编辑",
 	"email": "电子邮件",
 	"email_limit_explanation": "选择发送的邮件已超出操作系统的最大限制，我们已创建不超过此最大值的邮件包。请点击以下按钮创建邮件。",

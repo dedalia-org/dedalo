@@ -48,7 +48,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
 	import {dd_console} from '../../common/js/utils/index.js'
 	import {common} from '../../common/js/common.js'
 	import {tr} from '../../common/js/tr.js'
@@ -1765,7 +1765,8 @@ component_text_area.prototype.build_tag = function(options) {
 			const api_response = await request_once('text_area.note|' + self.id_base + '|' + notes_section_tipo, {
 				body : rqo
 			})
-			const note_section_id = response_data(api_response) || null;
+			// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+			const note_section_id = is_earlier_creation(api_response) ? null : (response_data(api_response) || null);
 
 
 		return note_section_id;
@@ -1867,7 +1868,8 @@ component_text_area.prototype.build_tag = function(options) {
 			const api_response = await request_once('text_area.reference|' + self.id_base + '|' + references_section_tipo, {
 				body : rqo
 			})
-			const note_section_id = response_data(api_response) || null;
+			// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+			const note_section_id = is_earlier_creation(api_response) ? null : (response_data(api_response) || null);
 
 
 		return note_section_id;

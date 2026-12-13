@@ -38,7 +38,7 @@
 // imports
 	import {component_portal} from '../../component_portal/js/component_portal.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, is_earlier_creation} from '../../common/js/unknown_outcome.js'
 	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
 	import {same_section_id} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
@@ -127,7 +127,11 @@ component_dataframe.prototype.create_new_section = async function(options) {
 		body : rqo
 	})
 
-	// if the server response is OK, it will send the new section_id
+	// if the server response is OK, it will send the new section_id — unless it
+	// is the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
+	if (is_earlier_creation(api_response)) {
+		return false
+	}
 	const section_id = response_data(api_response)
 	if (section_id && section_id>0) {
 

@@ -828,18 +828,26 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door replays, ne
 		const is_earlier_notice = (n) => n?.type==='warning' && (
 			(typeof get_label!=='undefined' && get_label.earlier_creation_replayed
 				&& n.msg.startsWith(get_label.earlier_creation_replayed.split('${time}')[0]))
-			|| /earlier attempt created at/.test(String(n?.msg))
+			|| /earlier attempt \(at /.test(String(n?.msg))
 		)
 		try {
 			// 1) answered from the earlier call (idempotent_replay)
-			await with_creates((n) => n === 1 ? in_progress() : created(n === 2 ? 77 : 78, n === 2 ? {idempotent_replay: true} : {}), async (sent) => {
+			// the earlier call's answer is SLOW (600 ms) before it is lost: the time
+			// the notice names is when that call was SENT, not when it failed
+			const SLOW_MS = 600
+			await with_creates((n) => n === 1
+				? new Promise((resolve) => setTimeout(() => resolve(in_progress()), SLOW_MS))
+				: created(n === 2 ? 77 : 78, n === 2 ? {idempotent_replay: true} : {}), async (sent) => {
 				const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
 				const before = Date.now()
 				await request_once('rcy288|earlier', {body})
 				const replayed = await request_once('rcy288|earlier', {body})
 				assert.strictEqual(replayed.data, 77)
 				assert.isObject(replayed.earlier_creation, 'marked: the record is the EARLIER attempt\'s')
-				assert.isTrue(replayed.earlier_creation.created >= before && replayed.earlier_creation.created <= Date.now(), 'when the earlier call was sent')
+				assert.isTrue(
+					replayed.earlier_creation.created >= before && replayed.earlier_creation.created < before + SLOW_MS / 2,
+					`when the earlier call was SENT, not when it failed (${replayed.earlier_creation.created - before} ms after)`
+				)
 				assert.lengthOf(notices.filter(is_earlier_notice), 1, 'said, once')
 				const fresh = await request_once('rcy288|earlier', {body})
 				assert.notStrictEqual(sent[2].idempotency_key, sent[0].idempotency_key)

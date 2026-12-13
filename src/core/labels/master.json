@@ -128,7 +128,7 @@
 	"drop_field_here": "Drag a field here",
 	"duplicate": "Duplicate",
 	"duplicated": "Duplicated",
-	"earlier_creation_replayed": "This is the record your earlier attempt created at ${time}: its answer had been lost. Nothing new was created — repeat the action to create another.",
+	"earlier_creation_replayed": "Your earlier attempt (at ${time}) had already created a record: its answer had been lost. This action created nothing new — repeat it to create another.",
 	"edit": "Edit",
 	"email": "E-mail",
 	"email_limit_explanation": "The emails selected to send exceed the maximum limit of your operating system, so we have proceeded to create packages that do not exceed this maximum. Click on the following buttons to create the emails.",

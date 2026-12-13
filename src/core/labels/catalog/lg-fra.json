@@ -128,7 +128,7 @@
 	"drop_field_here": "Faites glisser un champ ici",
 	"duplicate": "Dupliquer",
 	"duplicated": "Dupliqué",
-	"earlier_creation_replayed": "Voici l'enregistrement créé par votre tentative précédente à ${time} : sa réponse avait été perdue. Rien de nouveau n'a été créé ; répétez l'action pour en créer un autre.",
+	"earlier_creation_replayed": "Votre tentative précédente (à ${time}) avait déjà créé un enregistrement : sa réponse avait été perdue. Cette action n'a rien créé de nouveau — répétez-la pour en créer un autre.",
 	"edit": "Modifier",
 	"email": "E-mail",
 	"email_limit_explanation": "Les mails sélectionnés pour l'envoi dépassent la limite maximale de votre système d'exploitation, nous avons donc procédé à la création de dossiers qui ne dépassent pas ce maximum. Cliquez sur les boutons suivants pour créer les courriers.",
