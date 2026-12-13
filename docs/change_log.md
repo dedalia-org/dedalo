@@ -19,6 +19,7 @@ Merged since the last release; these ship with the next one.
 
     - Another website can no longer sign your browser in to someone else's account.
     - Export presets, layout presets and layout templates are private to their owner unless marked public.
+    - Installs already on v7 run a one-time command so presets with no owner stay shared.
     - A misconfigured proxy setting can no longer lock every account out at once.
     - On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.
     - Large photographs for object identification and the assistant go through the upload, not inside the request.
@@ -1005,6 +1006,12 @@ Merged since the last release; these ship with the next one.
     on where it stopped.
 
     Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
+
+- **Installs already on v7 run a one-time command so presets with no owner stay shared.** *(action needed)*
+
+    Presets now belong to their owner. This covers saved searches, export presets, layout-map presets and layout templates. Other users see a preset only when it is marked public, and a preset with no owner is no longer public by that alone. Before, every preset was readable by everyone, so presets with no owner were shared in practice. If your install was upgraded to v7 before this release, run `bun scripts/share_ownerless_presets.ts --user <global admin id>` once, check its list, then run it again with `--apply`. Those presets are marked public and stay visible to everyone. Each change is recorded in the Time Machine. Users' editing presets are never touched. Installs migrated from v6 after this release don't need the command. See *Upgrading → One-time data update — presets with no owner*.
+
+    Wire contract: `WC-2026-12-13-search-preset-ownership`.
 
 - **The first boot of a database migrated from v6 no longer builds the time-machine indexes before it serves.**
 

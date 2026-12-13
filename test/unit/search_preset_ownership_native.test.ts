@@ -361,6 +361,7 @@ describe.if(DB_READY)(
 		>();
 		let A2: Principal;
 		let B2: Principal;
+		const dd655Rows = { publicOfB: 0, ownerlessPublic: 0 };
 
 		beforeAll(async () => {
 			await assertTestDatabase('search_preset_ownership_native class leg');
@@ -388,6 +389,19 @@ describe.if(DB_READY)(
 			await sb.install([[SEARCH_PRESET_SECTION, SEARCH_PRESET_SECTION]]);
 			A2 = await resolvePrincipal(sb.userA);
 			B2 = await resolvePrincipal(sb.userB);
+			// dd655 (owner ruling 2026-12-13): owner-only, a copied dd640 is IGNORED
+			dd655Rows.publicOfB = await insertPreset(
+				TEMP_PRESET_SECTION,
+				sb.userB,
+				true,
+				'zzspo dd655 public B',
+			);
+			dd655Rows.ownerlessPublic = await insertPreset(
+				TEMP_PRESET_SECTION,
+				null,
+				true,
+				'zzspo dd655 ownerless public',
+			);
 			for (const sectionTipo of census) {
 				if (sectionTipo === TEMP_PRESET_SECTION) continue;
 				rows.set(sectionTipo, {
@@ -453,6 +467,28 @@ describe.if(DB_READY)(
 					scopeOwnerlessPublic: true,
 				});
 			}
+		});
+
+		test('dd655 (in the census) is owner-only: a dd640 = yes row stays unreadable to others, owned or ownerless', async () => {
+			expect(census).toContain(TEMP_PRESET_SECTION);
+			const seen = await visibleIds(A2, TEMP_PRESET_SECTION);
+			expect({
+				publicOfB: seen.includes(dd655Rows.publicOfB),
+				ownerlessPublic: seen.includes(dd655Rows.ownerlessPublic),
+				scopePublicOfB: await isRecordInScope(TEMP_PRESET_SECTION, dd655Rows.publicOfB, A2),
+				scopeOwnerlessPublic: await isRecordInScope(
+					TEMP_PRESET_SECTION,
+					dd655Rows.ownerlessPublic,
+					A2,
+				),
+				ownerSees: (await visibleIds(B2, TEMP_PRESET_SECTION)).includes(dd655Rows.publicOfB),
+			}).toEqual({
+				publicOfB: false,
+				ownerlessPublic: false,
+				scopePublicOfB: false,
+				scopeOwnerlessPublic: false,
+				ownerSees: true,
+			});
 		});
 
 		test('WRITE: a public or ownerless row is no stranger’s write target; the owner’s own is; an admin writes all', async () => {

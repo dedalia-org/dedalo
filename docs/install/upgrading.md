@@ -227,6 +227,40 @@ users only. Two entries of **Maintenance → Reconcile status** bring the old da
 From the command line: `bun scripts/reconcile.ts run rich_text_images` (add `--apply` to
 apply). On nginx, reload it once after this update so the new public folder takes effect.
 
+## One-time data update — presets with no owner
+
+Since this release a preset belongs to its owner. This covers saved searches (`dd623`) and every
+section built on them: export presets (`dd1781`), layout-map presets (`dd1244`) and layout
+templates (`dd25`). Other users read a preset only when it is marked public (`dd640` = yes),
+and a preset with no owner (`dd654` empty) is no longer public by that alone. Before, every
+preset was readable by every user, so the presets with no owner were in fact shared. An install
+that was already upgraded to v7 before this release runs this command once to keep them shared:
+
+```shell
+# 1. dry-run — read-only; lists every preset with no owner that is not public yet
+bun scripts/share_ownerless_presets.ts --user <your global admin dd128 user id>
+
+# 2. apply — marks each one public
+bun scripts/share_ownerless_presets.ts --user <your global admin dd128 user id> --apply
+
+# 3. a repeated dry-run must now list nothing
+```
+
+- **Each change is a normal save**, with a Time Machine entry attributed to `--user`. The
+  modified-by / modified-date stamp does not move: marking old presets public is not an edit
+  of them. `--user` must be a global admin, the only user allowed to change a preset with no
+  owner.
+- **A preset with no owner that says "not public" is marked public too.** Before this release
+  that flag hid nothing. The dry-run lists those presets apart (`dd640 holds no:
+  overridden`), so you can see them first.
+- **The editing presets (`dd655`) are never touched.** Each one is a user's working copy of a
+  search, and it stays private to that user.
+- **It is idempotent.** A preset that gained an owner or became public since the dry-run is
+  skipped and reported as `changed`. An interrupted run is simply run again.
+
+An install migrated from v6 after this release does not need it: the v6 → v7 upgrade marks
+these presets public itself.
+
 ## Verify
 
 ```shell

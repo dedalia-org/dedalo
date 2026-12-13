@@ -61,3 +61,24 @@ the C2 hand-over. Gate: `search_preset_ownership_native` CLASS leg (derived cens
 sections plus a planted scratch virtual `zzpsv1`; per section: a stranger lists/reads only
 dd640-public rows, an ownerless non-public row is out of read scope, a public or ownerless row is
 no stranger's write target, the owner writes their own, an admin writes all).
+
+### Addendum (2) 2026-12-13 (owner ruling) — carrying shared ownerless rows forward; dd655 ignores dd640
+
+Closes the open data question above. The rule — set dd640 = yes (dd64/1) on every row of a preset
+section except dd655 whose dd654 holds no locator and whose dd640 is not already yes; an explicit
+"no" is overridden, since before the rule it hid nothing — belongs to the v6→v7 upgrade (PHP-era
+data; outside this repo). An install already upgraded runs the one-time ops command
+`scripts/share_ownerless_presets.ts` (dry-run by default, `--apply` to write; section set from
+`isPresetSection` + `presetPublicReadArm`; each row re-judged under its row lock and saved through
+`saveComponentData` as a global admin `--user`, TM-audited, no modified stamp; idempotent). No
+migration class, no data rung. Wire after `--apply`: those rows are listed and read by every user,
+as they were before the rule. Gate: `share_ownerless_presets_native` (plan = ownerless not-yet-public
+rows of dd623 and dd1781, dd655 excluded; non-admin `--user` refused before any write; a row that
+gains an owner between plan and apply is skipped; apply shares, a stranger reads, the newest TM row
+holds yes; a second plan is empty). Mutants red: dd655 exclusion off, ownerless test off, locked
+re-judgement off.
+dd655 stays owner-only (owner ruling 2026-12-13): a dd640 flag on a dd655 row — copied from the
+preset it was loaded from — is IGNORED, owned or ownerless. Gate: `search_preset_ownership_native`
+CLASS leg "dd655 (in the census) is owner-only" (an owned and an ownerless dd655 row with dd640 = yes
+are out of a stranger's list and read scope; the owner lists theirs). Mutant (public arm on dd655)
+red there and in the dd623 leg.
