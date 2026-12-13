@@ -27,7 +27,7 @@
  *     learn anything new from a term it already visited, so returning null on
  *     a loop is safe: under use_parent that null routes the coin to '?',
  *     exactly like a term with no matching-model ancestor.
- * Before both guards a curator-made loop in hierarchy49 / the parent chain was
+ * Before both guards a curator-made loop in the children / the parent chain was
  * an unbounded recursion (stack overflow, 500).
  *
  * LOCATOR LAW (T1-11, WC-2026-11-12-numisdata-widgets-locator-law). Every
@@ -50,7 +50,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	buildPeriodValue,
+	type ChildrenIndex,
 	type CoinRow,
+	childrenKey,
 	expandHierarchyChildren,
 	findParentWithModel,
 	type HierarchyEntry,
@@ -94,17 +96,29 @@ function coin(
 	return { section_id: sectionId, relation };
 }
 
-/** A raw thesaurus row with hierarchy49 children. */
+/** The children each pure-case row declares (the computed-children seam's answer). */
+const DECLARED_CHILDREN = new WeakMap<ThesaurusRow, Locator[]>();
+
+type Locator = { section_tipo?: unknown; section_id?: unknown };
+
+/**
+ * A raw thesaurus row and the children the seam answers for it. NOT a stored
+ * hierarchy49 bag (RCY-166: v7 never stores one) — the pure cases hand the walk
+ * a ChildrenIndex, exactly what loadComputedChildren builds from getChildren.
+ */
 function tsRow(
 	sectionId: unknown,
-	children: unknown[] = [],
+	children: Locator[] = [],
 	sectionTipo = 'test1026',
 ): ThesaurusRow {
-	return {
-		section_id: sectionId,
-		section_tipo: sectionTipo,
-		relation: children.length > 0 ? { hierarchy49: children } : {},
-	};
+	const row: ThesaurusRow = { section_id: sectionId, section_tipo: sectionTipo, relation: {} };
+	DECLARED_CHILDREN.set(row, children);
+	return row;
+}
+
+/** The ChildrenIndex of the pure rows (keyed as the module keys it). */
+function index(rows: ThesaurusRow[]): ChildrenIndex {
+	return new Map(rows.map((row) => [childrenKey(row), DECLARED_CHILDREN.get(row) ?? []]));
 }
 
 const loc = (sectionId: unknown, sectionTipo = 'test1026') => ({
@@ -289,7 +303,7 @@ describe('expandHierarchyChildren — DFS flatten + parent stamps', () => {
 			tsRow('200'),
 		];
 		const out: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('10'), null, out);
+		expandHierarchyChildren(rows, loc('10'), null, out, index(rows));
 		expect(out.map((el) => el.section_id)).toEqual(['10', '187', '900', '200']);
 		expect(out.map((el) => el.parent?.section_id ?? null)).toEqual([null, '10', '187', '10']);
 	});
@@ -297,26 +311,26 @@ describe('expandHierarchyChildren — DFS flatten + parent stamps', () => {
 	test('unknown locator → no-op; childless row → itself only', () => {
 		const rows = [tsRow('10')];
 		const missing: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('404'), null, missing);
+		expandHierarchyChildren(rows, loc('404'), null, missing, index(rows));
 		expect(missing).toEqual([]);
 
 		const childless: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('10'), null, childless);
+		expandHierarchyChildren(rows, loc('10'), null, childless, index(rows));
 		expect(childless.map((el) => el.section_id)).toEqual(['10']);
 	});
 
 	test('a CYCLE terminates (10 → 187 → 10)', () => {
 		const rows = [tsRow('10', [loc('187')]), tsRow('187', [loc('10')])];
 		const out: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('10'), null, out);
+		expandHierarchyChildren(rows, loc('10'), null, out, index(rows));
 		expect(out.map((el) => el.section_id)).toEqual(['10', '187']);
 	});
 
 	test('DIAMOND, two roots: test1026/187 is emitted TWICE (the guard is NOT a de-duplicator)', () => {
 		const rows = [tsRow('A', [loc('187')]), tsRow('B', [loc('187')]), tsRow('187')];
 		const out: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('A'), null, out);
-		expandHierarchyChildren(rows, loc('B'), null, out);
+		expandHierarchyChildren(rows, loc('A'), null, out, index(rows));
+		expandHierarchyChildren(rows, loc('B'), null, out, index(rows));
 		expect(out.map((el) => el.section_id)).toEqual(['A', '187', 'B', '187']);
 	});
 
@@ -330,7 +344,7 @@ describe('expandHierarchyChildren — DFS flatten + parent stamps', () => {
 			tsRow('187'),
 		];
 		const out: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc('R'), null, out);
+		expandHierarchyChildren(rows, loc('R'), null, out, index(rows));
 		expect(out.map((el) => el.section_id)).toEqual(['R', 'A', '187', 'B', '187']);
 		// quirk: pinned, not fixed — the SAME row object is pushed twice and its
 		// `parent` stamp is last-write-wins ('B' here, not 'A').
@@ -355,7 +369,7 @@ describe('expandHierarchyChildren — locator law on the tree walk', () => {
 		];
 		for (const rows of [stringRows, intRows]) {
 			const out: ThesaurusRow[] = [];
-			expandHierarchyChildren(rows, loc(10), null, out);
+			expandHierarchyChildren(rows, loc(10), null, out, index(rows));
 			expect(out.map((el) => Number(el.section_id))).toEqual([10, 187, 900, 200]);
 			expect(out.map((el) => (el.parent ? Number(el.parent.section_id) : null))).toEqual([
 				null,
@@ -369,7 +383,7 @@ describe('expandHierarchyChildren — locator law on the tree walk', () => {
 	test('a mixed-type CYCLE still terminates (10 → "187" → 10)', () => {
 		const rows = [tsRow(10, [loc('187')]), tsRow(187, [loc(10)])];
 		const out: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows, loc(10), null, out);
+		expandHierarchyChildren(rows, loc(10), null, out, index(rows));
 		expect(out.map((el) => el.section_id)).toEqual([10, 187]);
 	});
 });
@@ -437,16 +451,11 @@ describe('resolveModelSectionId — the use_parent model (v6: first hierarchy27 
 	});
 
 	test('chain: an array-stored model ancestor receives the rolled-up count', () => {
-		const rows = [
-			tsRow(10, [loc(187)]),
-			{ ...tsRow(187), relation: { hierarchy27: [loc(9, 'test1027')] } },
-		];
-		rows[0] = {
-			...rows[0],
-			relation: { ...rows[0]?.relation, hierarchy27: [loc(1, 'test1027')] },
-		} as ThesaurusRow;
+		const rows = [tsRow(10, [loc(187)]), tsRow(187)];
+		(rows[0] as ThesaurusRow).relation = { hierarchy27: [loc(1, 'test1027')] };
+		(rows[1] as ThesaurusRow).relation = { hierarchy27: [loc(9, 'test1027')] };
 		const ordered: ThesaurusRow[] = [];
-		expandHierarchyChildren(rows as ThesaurusRow[], loc(10), null, ordered);
+		expandHierarchyChildren(rows, loc(10), null, ordered, index(rows));
 		const terms: HierarchyEntry[] = ordered.map((row) =>
 			entry(row.section_id, {
 				parent: row.parent ?? null,
@@ -493,5 +502,9 @@ describe('rewire proof — the inline copies are GONE from computeGetCoinsByPeri
 		expect(source.split('isFlagSet(').length - 1).toBe(1);
 		expect(body).toContain('resolveModelSectionId(');
 		expect(body).not.toContain('isObjectModel');
+		// RCY-166: the tree is walked over the COMPUTED children, never a stored
+		// hierarchy49 (the outcome is gated in coins_by_period_computed_children_native).
+		expect(body).toContain('loadComputedChildren(tsRows, roots)');
+		expect(source).not.toContain("'hierarchy49'");
 	});
 });

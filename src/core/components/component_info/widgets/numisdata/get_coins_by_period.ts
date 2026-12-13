@@ -3,7 +3,9 @@
  *
  * Grouped coin count per chronological period. The thesaurus target_sections
  * load whole; roots come from the hierarchy1 registry records pointing at
- * them; terms flatten depth-first with parent locator stamps; each qualifying
+ * them; terms flatten depth-first — over the COMPUTED children
+ * (relations/children.ts getChildren, RCY-166: never a stored hierarchy49) —
+ * with parent locator stamps; each qualifying
  * coin routes its period locator to the matching term. EVERY locator match
  * (coin period → term, tree child → row, parent stamp → term) is the locator
  * law — compareLocators on section_tipo (strict) + section_id (loose: int 187
@@ -52,8 +54,33 @@ export interface HierarchyEntry {
 const HIERARCHY_SECTION = 'hierarchy1';
 const HIERARCHY_TARGET_SECTION = 'hierarchy53';
 const HIERARCHY_CHILDREN = 'hierarchy45';
-const TS_CHILDREN = 'hierarchy49';
 const TS_MODEL = 'hierarchy27';
+
+/** The `period` input of a block (ontology-authored widget config). */
+type PeriodInput = TypedInput & {
+	target_sections?: string[];
+	// KEPT UNION: ontology-authored widget config (properties.widgets[].ipo),
+	// where the shipped bytes are strings; compared numerically only.
+	target_model_section_id?: number | string;
+	use_parent?: boolean;
+};
+
+/** One ipo block's inputs, or null when a required one is missing. */
+interface CoinsByPeriodInputs {
+	source: TypedInput;
+	period: PeriodInput;
+	duplicated: TypedInput;
+	coinSection: string;
+}
+
+function readInputs(input: unknown[]): CoinsByPeriodInputs | null {
+	const source = findTyped(input, 'source');
+	const period = findTyped(input, 'period') as PeriodInput | undefined;
+	const duplicated = findTyped(input, 'duplicated');
+	if (duplicated === undefined || source === undefined || period === undefined) return null;
+	const coinSection = findTyped(input, 'target_component_section_id')?.section_tipo ?? '';
+	return { source, period, duplicated, coinSection };
+}
 
 async function computeGetCoinsByPeriod(
 	ipo: unknown[],
@@ -61,126 +88,162 @@ async function computeGetCoinsByPeriod(
 ): Promise<WidgetItem[]> {
 	const data: WidgetItem[] = [];
 	for (const [key, entry] of ipo.entries()) {
-		const block = entry as { input?: unknown[]; output?: { id?: string }[] };
-		const input = Array.isArray(block.input) ? block.input : [];
-		const output = Array.isArray(block.output) ? block.output : [];
-
-		const source = findTyped(input, 'source');
-		const period = findTyped(input, 'period') as
-			| (TypedInput & {
-					target_sections?: string[];
-					// KEPT UNION: ontology-authored widget config (properties.widgets[].ipo),
-					// where the shipped bytes are strings; compared numerically only.
-					target_model_section_id?: number | string;
-					use_parent?: boolean;
-			  })
-			| undefined;
-		const duplicated = findTyped(input, 'duplicated');
-		if (duplicated === undefined || source === undefined || period === undefined) continue;
-		const targetSections = period.target_sections ?? [];
-		const targetModelSectionId = period.target_model_section_id ?? 0;
-		const useParent = period.use_parent === true;
-
-		// thesaurus rows (all records of every target section)
-		const tsRows: {
-			section_id: unknown;
-			section_tipo: string;
-			relation: Record<string, unknown[]> | null;
-			parent?: { section_tipo?: unknown; section_id?: unknown } | null;
-		}[] = [];
-		for (const tsSection of targetSections) {
-			const table = await getMatrixTableFromTipo(tsSection);
-			if (table === null) continue;
-			// section_id is the INT record address (emitted as such, WC-2026-08-10);
-			// the matching below is the locator law, so string locators still match.
-			const rows = (await sql.unsafe(
-				`SELECT section_id, section_tipo, relation FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
-				[tsSection],
-			)) as {
-				section_id: unknown;
-				section_tipo: string;
-				relation: Record<string, unknown[]> | null;
-			}[];
-			tsRows.push(...rows);
-		}
-
-		// hierarchy roots: registry records whose hierarchy53 references a target section
-		const orderedHierarchy: typeof tsRows = [];
-		for (const tsSection of targetSections) {
-			const roots = (await sql.unsafe(
-				`SELECT relation->$2 AS children FROM matrix_hierarchy_main
-				 WHERE section_tipo = $1
-				   AND COALESCE(data->$3, string->$3)->0->>'value' = $4`,
-				[HIERARCHY_SECTION, HIERARCHY_CHILDREN, HIERARCHY_TARGET_SECTION, tsSection],
-			)) as { children: { section_tipo?: unknown; section_id?: unknown }[] | null }[];
-			for (const root of roots) {
-				for (const locator of root.children ?? []) {
-					expandHierarchyChildren(tsRows, locator, null, orderedHierarchy);
-				}
-			}
-		}
-
-		// project to hierarchy entries with label + model
-		const { buildDdInfoChain } = await import('../../../../resolve/dd_info.ts');
-		void buildDdInfoChain; // (term resolution below is section_map-free: thesaurus term slice)
-		const arHierarchies: HierarchyEntry[] = [];
-		for (const section of orderedHierarchy) {
-			arHierarchies.push({
-				section_id: section.section_id,
-				section_tipo: section.section_tipo,
-				parent: section.parent ?? null,
-				label: await resolveThesaurusTerm(section.section_tipo, section.section_id, context.lang),
-				count: null,
-				model_section_id: resolveModelSectionId(section.relation, targetModelSectionId),
-			});
-		}
-
-		// source portal → coin id list → bulk rows
-		if (source.component_tipo === undefined) continue;
-		const portalData = (await readWidgetComponentData(
-			source.section_tipo ?? context.sectionTipo,
-			context.sectionId,
-			source.component_tipo,
-		)) as { section_id?: unknown }[];
-		if (portalData.length === 0) return [];
-
-		const targetComponentSectionId = findTyped(input, 'target_component_section_id');
-		const coinSection = targetComponentSectionId?.section_tipo ?? '';
-		const coinTable = (await getMatrixTableFromTipo(coinSection)) ?? 'matrix';
-		const idList = portalData
-			.map((item) => Number(item.section_id))
-			.filter((id) => Number.isFinite(id));
-		const coinRows = (await sql.unsafe(
-			`SELECT section_id, relation FROM "${coinTable}"
-			 WHERE section_tipo = $1 AND section_id = ANY($2::int[])
-			 ORDER BY section_id`,
-			[coinSection, `{${idList.join(',')}}`],
-		)) as { section_id: unknown; relation: Record<string, unknown[]> | null }[];
-
-		// route each coin (counts are stamped onto arHierarchies in place)
-		const emptyPeriodCount = routeCoinsToPeriods(
-			arHierarchies,
-			coinRows,
-			period.component_tipo ?? '',
-			duplicated.component_tipo ?? '',
-			useParent,
-			targetModelSectionId,
-		);
-
-		const computed: Record<string, unknown> = {
-			period: buildPeriodValue(arHierarchies, emptyPeriodCount),
-		};
-		for (const dataMap of output) {
-			const id = dataMap.id ?? '';
-			data.push({
-				widget: 'get_coins_by_period',
-				key,
-				widget_id: id,
-				value: computed[id] ?? null,
-			});
-		}
+		const block = entry as { input?: unknown; output?: unknown };
+		const inputs = readInputs(Array.isArray(block.input) ? block.input : []);
+		if (inputs === null) continue;
+		const value = await computePeriodValue(inputs, context);
+		if (value === SKIP_BLOCK) continue;
+		if (value === EMPTY_SOURCE) return [];
+		data.push(...periodItems(key, block.output, value));
 	}
 	return data;
+}
+
+/** The widget items of one block: each declared output id, `period` valued. */
+function periodItems(key: number, output: unknown, value: unknown): WidgetItem[] {
+	const outputs = (Array.isArray(output) ? output : []) as { id?: string }[];
+	return outputs.map((dataMap) => {
+		const id = dataMap.id ?? '';
+		return {
+			widget: 'get_coins_by_period',
+			key,
+			widget_id: id,
+			value: id === 'period' ? value : null,
+		};
+	});
+}
+
+/** computePeriodValue: the block declares no source component (skipped). */
+const SKIP_BLOCK: unique symbol = Symbol('get_coins_by_period.skip_block');
+/** computePeriodValue: the source portal is empty (the widget answers []). */
+const EMPTY_SOURCE: unique symbol = Symbol('get_coins_by_period.empty_source');
+
+/** One block's `period` value, or one of the two early outcomes above. */
+async function computePeriodValue(
+	inputs: CoinsByPeriodInputs,
+	context: WidgetContext,
+): Promise<unknown> {
+	const { period } = inputs;
+	const targetSections = period.target_sections ?? [];
+	const targetModelSectionId = period.target_model_section_id ?? 0;
+	const tsRows = await loadThesaurusRows(targetSections);
+	const orderedHierarchy = await loadOrderedHierarchy(targetSections, tsRows);
+	const arHierarchies = await projectHierarchy(
+		orderedHierarchy,
+		targetModelSectionId,
+		context.lang,
+	);
+
+	const coinRows = await readSourceCoins(inputs, context);
+	if (typeof coinRows === 'symbol') return coinRows;
+
+	// route each coin (counts are stamped onto arHierarchies in place)
+	const emptyPeriodCount = routeCoinsToPeriods(
+		arHierarchies,
+		coinRows,
+		period.component_tipo ?? '',
+		inputs.duplicated.component_tipo ?? '',
+		period.use_parent === true,
+		targetModelSectionId,
+	);
+	return buildPeriodValue(arHierarchies, emptyPeriodCount);
+}
+
+/** source portal → coin id list → bulk rows (or the early outcome). */
+async function readSourceCoins(
+	inputs: CoinsByPeriodInputs,
+	context: WidgetContext,
+): Promise<CoinRow[] | typeof SKIP_BLOCK | typeof EMPTY_SOURCE> {
+	const { source } = inputs;
+	if (source.component_tipo === undefined) return SKIP_BLOCK;
+	const portalData = (await readWidgetComponentData(
+		source.section_tipo ?? context.sectionTipo,
+		context.sectionId,
+		source.component_tipo,
+	)) as { section_id?: unknown }[];
+	if (portalData.length === 0) return EMPTY_SOURCE;
+	return await loadCoinRows(inputs.coinSection, portalData);
+}
+
+/** Every record of every target thesaurus section (section_id order). */
+async function loadThesaurusRows(targetSections: readonly string[]): Promise<ThesaurusRow[]> {
+	const tsRows: ThesaurusRow[] = [];
+	for (const tsSection of targetSections) {
+		const table = await getMatrixTableFromTipo(tsSection);
+		if (table === null) continue;
+		// section_id is the INT record address (emitted as such, WC-2026-08-10);
+		// the matching below is the locator law, so string locators still match.
+		const rows = (await sql.unsafe(
+			`SELECT section_id, section_tipo, relation FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id`,
+			[tsSection],
+		)) as ThesaurusRow[];
+		tsRows.push(...rows);
+	}
+	return tsRows;
+}
+
+/**
+ * The terms, depth-first from the roots of the hierarchy1 registry records
+ * whose hierarchy53 names a target section — over the COMPUTED children
+ * (RCY-166: never a stored hierarchy49, which v7 does not hold).
+ */
+async function loadOrderedHierarchy(
+	targetSections: readonly string[],
+	tsRows: ThesaurusRow[],
+): Promise<ThesaurusRow[]> {
+	const roots: AddressLocator[] = [];
+	for (const tsSection of targetSections) {
+		const registry = (await sql.unsafe(
+			`SELECT relation->$2 AS children FROM matrix_hierarchy_main
+			 WHERE section_tipo = $1
+			   AND COALESCE(data->$3, string->$3)->0->>'value' = $4`,
+			[HIERARCHY_SECTION, HIERARCHY_CHILDREN, HIERARCHY_TARGET_SECTION, tsSection],
+		)) as { children: AddressLocator[] | null }[];
+		for (const root of registry) roots.push(...(root.children ?? []));
+	}
+	const childrenIndex = await loadComputedChildren(tsRows, roots);
+	const orderedHierarchy: ThesaurusRow[] = [];
+	for (const locator of roots) {
+		expandHierarchyChildren(tsRows, locator, null, orderedHierarchy, childrenIndex);
+	}
+	return orderedHierarchy;
+}
+
+/** Project the flattened terms to hierarchy entries with label + model. */
+async function projectHierarchy(
+	orderedHierarchy: readonly ThesaurusRow[],
+	targetModelSectionId: number | string,
+	lang: string,
+): Promise<HierarchyEntry[]> {
+	const arHierarchies: HierarchyEntry[] = [];
+	for (const section of orderedHierarchy) {
+		arHierarchies.push({
+			section_id: section.section_id,
+			section_tipo: section.section_tipo,
+			parent: section.parent ?? null,
+			label: await resolveThesaurusTerm(section.section_tipo, section.section_id, lang),
+			count: null,
+			model_section_id: resolveModelSectionId(section.relation, targetModelSectionId),
+		});
+	}
+	return arHierarchies;
+}
+
+/** The coin rows the source portal lists, in one bulk read. */
+async function loadCoinRows(
+	coinSection: string,
+	portalData: readonly { section_id?: unknown }[],
+): Promise<CoinRow[]> {
+	const coinTable = (await getMatrixTableFromTipo(coinSection)) ?? 'matrix';
+	const idList = portalData
+		.map((item) => Number(item.section_id))
+		.filter((id) => Number.isFinite(id));
+	return (await sql.unsafe(
+		`SELECT section_id, relation FROM "${coinTable}"
+		 WHERE section_tipo = $1 AND section_id = ANY($2::int[])
+		 ORDER BY section_id`,
+		[coinSection, `{${idList.join(',')}}`],
+	)) as CoinRow[];
 }
 
 /** A thesaurus row as loaded from the target sections (pre-projection). */
@@ -323,8 +386,58 @@ export function buildPeriodValue(
 	return asObject;
 }
 
+/** A term's children, keyed by {@link childrenKey} of the term's row. */
+export type ChildrenIndex = ReadonlyMap<string, readonly AddressLocator[]>;
+
+type AddressLocator = { section_tipo?: unknown; section_id?: unknown };
+
+/** The {@link ChildrenIndex} key of a thesaurus row (its OWN fields). */
+export function childrenKey(row: { section_tipo: unknown; section_id: unknown }): string {
+	return pathKey(row.section_tipo, row.section_id);
+}
+
+/** The one engine of a term's children: relations/children.ts getChildren. */
+async function readComputedChildren(row: ThesaurusRow): Promise<AddressLocator[]> {
+	const { getChildren } = await import('../../../../relations/children.ts');
+	const children = await getChildren(row.section_id as number | string, row.section_tipo);
+	return children.map((child) => ({
+		section_tipo: child.section_tipo,
+		section_id: child.section_id,
+	}));
+}
+
 /**
- * Depth-first flatten of one locator's subtree, stamping direct parents.
+ * The CHILDREN of every term reachable from `roots` (breadth-first, each term
+ * read once), keyed by {@link childrenKey}. RCY-166 / RCX-178: the walk used to
+ * read each term's STORED `relation.hierarchy49`; component_relation_children
+ * is DERIVED in v7 (computed per read from "who declares me as parent",
+ * relations/children.ts — RELATIONS_SPEC §6.3), so on v7 data no term below a
+ * root was expanded and every coin filed under one was counted under '?'. The
+ * children now come from getChildren, the read's own engine (its order: the
+ * section_map thesaurus.order component, else the sibling order).
+ * `readChildren` is the seam a pure gate substitutes.
+ */
+export async function loadComputedChildren(
+	tsRows: ThesaurusRow[],
+	roots: readonly AddressLocator[],
+	readChildren: (row: ThesaurusRow) => Promise<AddressLocator[]> = readComputedChildren,
+): Promise<Map<string, AddressLocator[]>> {
+	const index = new Map<string, AddressLocator[]>();
+	const queue: AddressLocator[] = [...roots];
+	for (let locator = queue.shift(); locator !== undefined; locator = queue.shift()) {
+		const row = tsRows.find((el) => sameAddress(el, locator as AddressLocator));
+		if (row === undefined || index.has(childrenKey(row))) continue;
+		const children = await readChildren(row);
+		index.set(childrenKey(row), children);
+		queue.push(...children);
+	}
+	return index;
+}
+
+/**
+ * Depth-first flatten of one locator's subtree, stamping direct parents. The
+ * children of a term are `childrenIndex`'s (the COMPUTED children,
+ * {@link loadComputedChildren}).
  *
  * CYCLE GUARD (behaviour change, 2026-08-08): `seen` is PATH-SCOPED — a key is
  * added before descending and DELETED on the way back up. It stops a term that
@@ -335,24 +448,21 @@ export function buildPeriodValue(
  */
 export function expandHierarchyChildren(
 	tsRows: ThesaurusRow[],
-	locator: { section_tipo?: unknown; section_id?: unknown },
-	parent: { section_tipo?: unknown; section_id?: unknown } | null,
+	locator: AddressLocator,
+	parent: AddressLocator | null,
 	out: ThesaurusRow[],
+	childrenIndex: ChildrenIndex,
 	seen: Set<string> = new Set<string>(),
 ): void {
 	const row = tsRows.find((el) => sameAddress(el, locator));
 	if (row === undefined) return;
-	const key = pathKey(row.section_tipo, row.section_id);
+	const key = childrenKey(row);
 	if (seen.has(key)) return; // already on THIS path → the edge closes a cycle
 	row.parent = parent;
 	out.push(row);
-	const children = (row.relation?.[TS_CHILDREN] ?? []) as {
-		section_tipo?: unknown;
-		section_id?: unknown;
-	}[];
 	seen.add(key);
-	for (const child of children) {
-		expandHierarchyChildren(tsRows, child, locator, out, seen);
+	for (const child of childrenIndex.get(key) ?? []) {
+		expandHierarchyChildren(tsRows, child, locator, out, childrenIndex, seen);
 	}
 	seen.delete(key);
 }
