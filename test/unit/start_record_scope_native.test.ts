@@ -475,6 +475,51 @@ describe.if(DB_READY)('start: a section deep link is record-scope gated', () => 
 		expect(answers).toEqual([200, 200, 200, 403, 403, 403]);
 	});
 
+	test('a NON-POSITIVE host is a record address on both doors — even for a global admin (C1 hand-off, 4d1e506480 class)', async () => {
+		// the admin bypass must sit AFTER the non-positive refusal: root's own dd128/-1
+		// is a record, and "who points at it" is not answered by the section grant
+		const verdict = async (
+			sectionTipo: string,
+			sectionId: unknown,
+			route: 'count' | 'related_search',
+		) => {
+			const answer = await dispatchRqo(
+				{
+					action: route === 'count' ? 'count' : 'read',
+					dd_api: 'dd_core_api',
+					source:
+						route === 'count'
+							? { section_tipo: sectionTipo, mode: 'list', model: 'section' }
+							: { section_tipo: sectionTipo, tipo: sectionTipo, action: 'related_search' },
+					sqo: {
+						mode: 'related',
+						section_tipo: ['all'],
+						filter_by_locators: [{ section_tipo: sectionTipo, section_id: sectionId }],
+					},
+				} as never,
+				(await contextFor(-1, true)) as never,
+			);
+			return answer.status;
+		};
+		for (const sectionTipo of ['dd128', SECTION]) {
+			for (const id of [-1, '-1', 0, '0']) {
+				for (const route of ['count', 'related_search'] as const) {
+					expect([sectionTipo, id, route, await verdict(sectionTipo, id, route)]).toEqual([
+						sectionTipo,
+						id,
+						route,
+						403,
+					]);
+				}
+			}
+		}
+		// controls: a blank id names no record (the section grant answers); a positive id is answered
+		for (const route of ['count', 'related_search'] as const) {
+			expect(await verdict(SECTION, '', route)).toBe(200);
+			expect(await verdict(SECTION, IN_SCOPE_ID, route)).toBe(200);
+		}
+	});
+
 	test('untouched by the check: id 0', async () => {
 		const zero = await start(USER_ID, { tipo: SECTION, id: '0' });
 		expect(zero.status).toBe(200);
