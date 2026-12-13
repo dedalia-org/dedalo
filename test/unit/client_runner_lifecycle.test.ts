@@ -12,12 +12,20 @@
  *     included (a real subprocess exits through process.exit; its real child
  *     must be gone). Its release removes the hook (stop() already killed it).
  *     startClientTestServer arms it for its server.
+ *     The hook also removes the server's scratch (session store, state file,
+ *     update dirs) — stop() cannot run on that path.
  *  2. THE RUNNER LEAVES THROUGH `finally` — main() holds no process.exit (an
  *     exit skips finally: no sweep, no stop); the signal handler stops the
  *     server and closes the browser it owns.
+ *  3. THE RUNNER OWNS ITS SIGNALS (review of the C11 fix) — puppeteer's launch
+ *     defaults install their own SIGINT/SIGTERM/SIGHUP handlers that exit at
+ *     once, so the runner's async sweep never got past its first await. OUTCOME:
+ *     armSignalSweep runs its sweep to the end, once, then exits with the
+ *     signal's status; the runner launches with SUITE_BROWSER_SIGNALS (all
+ *     false) and its `finally` yields to a running sweep.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,7 +42,11 @@ const alive = (pid: number): boolean => {
 };
 
 /** Run a script that owns a `sleep` child, leaves through process.exit; answer the child's pid. */
-async function childPidAfterExit(armHook: boolean, releaseFirst = false): Promise<number> {
+async function childPidAfterExit(
+	armHook: boolean,
+	releaseFirst = false,
+	scratchFile: string | null = null,
+): Promise<number> {
 	const dir = mkdtempSync(join(tmpdir(), 'dd-runner-lifecycle-'));
 	try {
 		const script = join(dir, 'owner.ts');
@@ -42,7 +54,7 @@ async function childPidAfterExit(armHook: boolean, releaseFirst = false): Promis
 			script,
 			`import { killChildOnExit } from ${JSON.stringify(SERVER_MODULE)};
 const child = Bun.spawn(['sleep', '30'], { stdio: ['ignore', 'ignore', 'ignore'] });
-${armHook ? `const release = killChildOnExit(child);${releaseFirst ? ' release();' : ''}` : ''}
+${armHook ? `const release = killChildOnExit(child${scratchFile === null ? '' : `, () => require('node:fs').rmSync(${JSON.stringify(scratchFile)}, { force: true })`});${releaseFirst ? ' release();' : ''}` : ''}
 console.log(String(child.pid));
 setTimeout(() => process.exit(1), 100);
 `,
@@ -90,10 +102,23 @@ describe('a runner never outlives its own server (killChildOnExit)', () => {
 		}
 	});
 
+	test('the hook removes the child’s scratch too (stop() cannot run on that path)', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'dd-runner-scratch-'));
+		try {
+			const scratch = join(dir, 'sessions.sqlite');
+			writeFileSync(scratch, 'x');
+			const pid = await childPidAfterExit(true, false, scratch);
+			if (!(await gone(pid))) process.kill(pid, 'SIGKILL');
+			expect(existsSync(scratch)).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('startClientTestServer arms the hook for its server and stop() releases it', () => {
 		const src = readFileSync(SERVER_MODULE, 'utf8');
 		const start = src.slice(src.indexOf('export async function startClientTestServer'));
-		expect(start).toMatch(/const releaseExitHook = killChildOnExit\(child\);/);
+		expect(start).toMatch(/const releaseExitHook = killChildOnExit\(child, removeScratch\);/);
 		const stop = start.slice(start.indexOf('const stop = async'), start.indexOf('const deadline'));
 		expect(stop).toMatch(/releaseExitHook\(\);/);
 	});
@@ -129,5 +154,83 @@ describe('the client runner leaves through finally', () => {
 		expect(handler).toMatch(/await signalOwned\.browser\?\.close\(\)/);
 		expect(runner).toMatch(/signalOwned\.server = server;/);
 		expect(runner).toMatch(/browser = signalOwned\.browser = await puppeteer\.launch\(/);
+	});
+});
+
+describe('the runner owns its signals (armSignalSweep, SUITE_BROWSER_SIGNALS)', () => {
+	/** Arm a sweep that marks its start, awaits, marks its end; signal it twice; answer exit code + lines. */
+	async function signalledSweep(
+		signal: 'SIGINT' | 'SIGTERM',
+	): Promise<{ code: number; lines: string[] }> {
+		const dir = mkdtempSync(join(tmpdir(), 'dd-runner-signal-'));
+		try {
+			const marker = join(dir, 'swept.txt');
+			const script = join(dir, 'owner.ts');
+			writeFileSync(
+				script,
+				`import { appendFileSync } from 'node:fs';
+import { armSignalSweep } from ${JSON.stringify(SERVER_MODULE)};
+armSignalSweep(async (signal) => {
+	appendFileSync(${JSON.stringify(marker)}, 'start ' + signal + '\\n');
+	await Bun.sleep(300);
+	appendFileSync(${JSON.stringify(marker)}, 'end ' + signal + '\\n');
+});
+console.log('ready');
+setInterval(() => {}, 1000);
+`,
+			);
+			const owner = Bun.spawn(['bun', script], { cwd: REPO, stdout: 'pipe', stderr: 'inherit' });
+			const reader = owner.stdout.getReader();
+			const first = await reader.read();
+			expect(new TextDecoder().decode(first.value)).toContain('ready');
+			owner.kill(signal);
+			await Bun.sleep(50);
+			owner.kill(signal); // a second signal while the sweep runs: ignored
+			const code = await owner.exited;
+			const lines = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n') : [];
+			return { code, lines };
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test('SIGINT: the sweep runs PAST its await, once, then the run exits 130', async () => {
+		const { code, lines } = await signalledSweep('SIGINT');
+		expect(lines).toEqual(['start SIGINT', 'end SIGINT']);
+		expect(code).toBe(130);
+	});
+
+	test('SIGTERM: the same, exit 143', async () => {
+		const { code, lines } = await signalledSweep('SIGTERM');
+		expect(lines).toEqual(['start SIGTERM', 'end SIGTERM']);
+		expect(code).toBe(143);
+	});
+
+	test('the browser is launched with puppeteer’s own signal handlers OFF', async () => {
+		const { SUITE_BROWSER_SIGNALS } = await import(SERVER_MODULE);
+		expect(SUITE_BROWSER_SIGNALS).toEqual({
+			handleSIGINT: false,
+			handleSIGTERM: false,
+			handleSIGHUP: false,
+		});
+		const runner = readFileSync(join(REPO, 'scripts', 'client_test_runner.ts'), 'utf8');
+		const launch = runner.slice(runner.indexOf('await puppeteer.launch({'));
+		expect(launch.slice(0, launch.indexOf('});'))).toContain('...SUITE_BROWSER_SIGNALS,');
+	});
+
+	test('the run’s finally and its rejection yield to a running sweep (no race, no exit 1 over the signal)', () => {
+		const runner = readFileSync(join(REPO, 'scripts', 'client_test_runner.ts'), 'utf8');
+		const fin = runner.slice(
+			runner.indexOf('} finally {', runner.indexOf('async function main(): Promise<ScrapedRun> {')),
+		);
+		const firstStatement = fin.slice('} finally {'.length).replace(/^\s*(\/\/[^\n]*\n\s*)*/, '');
+		expect(
+			firstStatement.startsWith('if (runSignal?.signalling()) await new Promise<never>(() => {});'),
+		).toBe(true);
+		const rejection = runner.slice(runner.indexOf('main().then(conclude, (err: Error) => {'));
+		expect(rejection.slice(0, rejection.indexOf('process.exit(1)'))).toContain(
+			'if (runSignal?.signalling()) return;',
+		);
+		expect(runner).toMatch(/runSignal = armSignalSweep\(/);
 	});
 });

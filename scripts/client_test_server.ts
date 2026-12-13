@@ -447,10 +447,14 @@ export async function findFreePort(preferred: number, attempts = 50): Promise<nu
  * removes the hook once it has stopped the child itself).
  * Gate: test/unit/client_runner_lifecycle.test.ts.
  */
-export function killChildOnExit(child: {
-	readonly exitCode: number | null;
-	kill(): void;
-}): () => void {
+export function killChildOnExit(
+	child: {
+		readonly exitCode: number | null;
+		kill(): void;
+	},
+	/** Synchronous removal of the child's scratch (stop() cannot run here). */
+	removeScratch?: () => void,
+): () => void {
 	const onExit = (): void => {
 		if (child.exitCode === null) {
 			try {
@@ -459,11 +463,61 @@ export function killChildOnExit(child: {
 				// already gone
 			}
 		}
+		try {
+			removeScratch?.();
+		} catch {
+			// best effort: the process is leaving
+		}
 	};
 	process.on('exit', onExit);
 	return () => {
 		process.off('exit', onExit);
 	};
+}
+
+/**
+ * Puppeteer's launch defaults install ITS OWN SIGINT/SIGTERM/SIGHUP handlers:
+ * kill Chrome, then process.exit at once — registered after the runner's, they
+ * ended the process at the runner's first `await`, so its signal sweep (the
+ * fixtures, the browser, its own server) never ran. A suite runner launches
+ * with these, and owns its signals (armSignalSweep).
+ * Gate: test/unit/client_runner_lifecycle.test.ts.
+ */
+export const SUITE_BROWSER_SIGNALS = Object.freeze({
+	handleSIGINT: false,
+	handleSIGTERM: false,
+	handleSIGHUP: false,
+});
+
+/** The exit status a signal ends a runner with (128 + its number). */
+const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+
+/**
+ * The runner's ONE signal path: on SIGINT/SIGTERM/SIGHUP, run `sweep` to its
+ * end (once — a second signal while it runs is ignored), then exit with the
+ * signal's status. `signalling()` tells the run's own `finally` that the sweep
+ * owns the ending (it must not race it: repeat the sweeps, start a reseed the
+ * exit would cut off, or exit 1 over the signal).
+ * Gate: test/unit/client_runner_lifecycle.test.ts.
+ */
+export function armSignalSweep(sweep: (signal: keyof typeof SIGNAL_EXIT_CODES) => Promise<void>): {
+	signalling: () => boolean;
+} {
+	let active = false;
+	for (const signal of Object.keys(SIGNAL_EXIT_CODES) as (keyof typeof SIGNAL_EXIT_CODES)[]) {
+		process.on(signal, () => {
+			if (active) return;
+			active = true;
+			void (async () => {
+				try {
+					await sweep(signal);
+				} finally {
+					process.exit(SIGNAL_EXIT_CODES[signal]);
+				}
+			})();
+		});
+	}
+	return { signalling: () => active };
 }
 
 export interface ClientTestServer {
@@ -519,15 +573,10 @@ export async function startClientTestServer(options: {
 	// A Bun.spawn child OUTLIVES its parent: a runner that leaves through
 	// process.exit (a timeout, a refused login, a signal handler) without
 	// reaching stop() orphaned a server holding the port and the suite database.
-	const releaseExitHook = killChildOnExit(child);
-
-	const origin = `http://localhost:${options.port}`;
-	const stop = async (): Promise<void> => {
-		releaseExitHook();
-		if (!child.killed) child.kill();
-		await child.exited;
-		// Per-run scratch: the server unlinks its own socket on shutdown, the
-		// session store is ours to remove (it holds this run's session rows).
+	// Per-run scratch: the server unlinks its own socket on shutdown, the
+	// session store is ours to remove (it holds this run's session rows) — by
+	// stop(), and by the exit hook when the runner leaves without stop().
+	const removeScratch = (): void => {
 		for (const path of [
 			sessionDbPath,
 			`${sessionDbPath}-wal`,
@@ -538,6 +587,15 @@ export async function startClientTestServer(options: {
 		}
 		for (const dir of [imageUpdateDir, updateRunsDir])
 			rmSync(dir, { recursive: true, force: true });
+	};
+	const releaseExitHook = killChildOnExit(child, removeScratch);
+
+	const origin = `http://localhost:${options.port}`;
+	const stop = async (): Promise<void> => {
+		releaseExitHook();
+		if (!child.killed) child.kill();
+		await child.exited;
+		removeScratch();
 	};
 
 	const deadline = performance.now() + (options.bootTimeoutMs ?? 60_000);

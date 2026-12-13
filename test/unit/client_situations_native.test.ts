@@ -340,11 +340,23 @@ describe('client run — the run-created sweep is wired', () => {
 			"runCreatedSweeper = await armRunCreatedSweep();\n\tawait reseedCanonicalTest3('pre-run');",
 		);
 		expect(runCreatedWiringDefects(earlyArmed).join('\n')).toMatch(/BEFORE the pre-run reseed/);
+		// one call deleted BY POSITION, never by indentation (a reformat moved the
+		// signal sweep into armSignalSweep's callback): the signal handler's call
+		// comes first in the file, main's finally's last
+		const SWEEP_CALL = 'await sweepRunCreatedRecords();';
+		const dropCall = (at: number): string => {
+			expect(at).toBeGreaterThan(-1);
+			return real.slice(0, at) + real.slice(at + SWEEP_CALL.length);
+		};
+		expect(real.indexOf(SWEEP_CALL)).toBeGreaterThan(real.indexOf('function sweepOnSignal'));
+		expect(real.lastIndexOf(SWEEP_CALL)).toBeGreaterThan(
+			real.indexOf('async function main(): Promise<ScrapedRun>'),
+		);
 		// the finally sweep deleted
-		const finallyGone = mutate(/try \{\n\t\t\tawait sweepRunCreatedRecords\(\);/, 'try {');
+		const finallyGone = dropCall(real.lastIndexOf(SWEEP_CALL));
 		expect(runCreatedWiringDefects(finallyGone).join('\n')).toMatch(/finally does not sweep/);
 		// the signal sweep deleted
-		const signalGone = mutate(/try \{\n\t\t\t\t\tawait sweepRunCreatedRecords\(\);/, 'try {');
+		const signalGone = dropCall(real.indexOf(SWEEP_CALL));
 		expect(runCreatedWiringDefects(signalGone).join('\n')).toMatch(/signal handler/);
 		// never armed
 		const neverArmed = mutate('await armRunCreatedSweep()', 'null');

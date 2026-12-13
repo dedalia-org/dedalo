@@ -97,6 +97,7 @@ import type { RunCreatedSweeper } from '../src/core/test_data/run_created_record
 import { gatedCardCount, staticCensusTotals } from '../test/helpers/client_suite_census.ts';
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
 import {
+	armSignalSweep,
 	assertServedDatabase,
 	type ClientTestServer,
 	findFreePort,
@@ -105,6 +106,7 @@ import {
 	probeServedDatabase,
 	repointProcessToSuiteDatabase,
 	resolveSuiteDatabase,
+	SUITE_BROWSER_SIGNALS,
 	SUITE_DIFFUSION_DOMAIN,
 	startClientTestServer,
 	suiteServerPaths,
@@ -548,56 +550,55 @@ async function sweepRunCreatedRecords(): Promise<void> {
 	);
 }
 
+/** The run's one signal path (armSignalSweep): null until main() arms it. */
+let runSignal: { signalling: () => boolean } | null = null;
+
 function sweepOnSignal(): void {
-	for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-		process.on(signal, () => {
-			void (async () => {
-				error(`${signal} — sweeping scratch fixtures before exit.`);
-				// The pointer is a test3 row at or below the run's mark: swept by its
-				// own door (the run-created sweep never reaches it).
-				if (indexPointerFixtureInstalled) {
-					try {
-						await removeSuiteIndexPointerFixture();
-					} catch (err) {
-						error(`relation index pointer sweep on ${signal} failed: ${(err as Error).message}`);
-					}
-				}
-				try {
-					await sweepRunCreatedRecords();
-				} catch (err) {
-					error(`run-created sweep on ${signal} failed: ${(err as Error).message}`);
-				}
-				if (projectsFixtureInstalled) {
-					try {
-						await removeSuiteProjectsFixture();
-					} catch (err) {
-						error(`sweep on ${signal} failed: ${(err as Error).message}`);
-					}
-				}
-				if (nestedPortalFixtureInstalled) {
-					try {
-						await removeNestedPortalFixture();
-					} catch (err) {
-						error(`nested portal sweep on ${signal} failed: ${(err as Error).message}`);
-					}
-				}
-				// the browser and the run's own server end with the run (a signal —
-				// a CI step timeout, a `timeout` wrapper — left both running; the
-				// server's exit hook kills it, stop() also removes its scratch)
-				try {
-					await signalOwned.browser?.close();
-				} catch (err) {
-					error(`closing the browser on ${signal} failed: ${(err as Error).message}`);
-				}
-				try {
-					await signalOwned.server?.stop();
-				} catch (err) {
-					error(`stopping the client-test server on ${signal} failed: ${(err as Error).message}`);
-				}
-				process.exit(signal === 'SIGINT' ? 130 : 143);
-			})();
-		});
-	}
+	runSignal = armSignalSweep(async (signal) => {
+		error(`${signal} — sweeping scratch fixtures before exit.`);
+		// The pointer is a test3 row at or below the run's mark: swept by its
+		// own door (the run-created sweep never reaches it).
+		if (indexPointerFixtureInstalled) {
+			try {
+				await removeSuiteIndexPointerFixture();
+			} catch (err) {
+				error(`relation index pointer sweep on ${signal} failed: ${(err as Error).message}`);
+			}
+		}
+		try {
+			await sweepRunCreatedRecords();
+		} catch (err) {
+			error(`run-created sweep on ${signal} failed: ${(err as Error).message}`);
+		}
+		if (projectsFixtureInstalled) {
+			try {
+				await removeSuiteProjectsFixture();
+			} catch (err) {
+				error(`sweep on ${signal} failed: ${(err as Error).message}`);
+			}
+		}
+		if (nestedPortalFixtureInstalled) {
+			try {
+				await removeNestedPortalFixture();
+			} catch (err) {
+				error(`nested portal sweep on ${signal} failed: ${(err as Error).message}`);
+			}
+		}
+		// the browser and the run's own server end with the run (a signal —
+		// a CI step timeout, a `timeout` wrapper — left both running; the
+		// server's exit hook kills it, stop() also removes its scratch)
+		try {
+			await signalOwned.browser?.close();
+		} catch (err) {
+			error(`closing the browser on ${signal} failed: ${(err as Error).message}`);
+		}
+		try {
+			await signalOwned.server?.stop();
+		} catch (err) {
+			error(`stopping the client-test server on ${signal} failed: ${(err as Error).message}`);
+		}
+		// armSignalSweep exits with the signal's status
+	});
 }
 
 /**
@@ -859,6 +860,9 @@ async function main(): Promise<ScrapedRun> {
 		// bundled-Chromium download (kept out of install to stay lightweight/CI-friendly).
 		const executablePath = readEnv('PUPPETEER_EXECUTABLE_PATH');
 		browser = signalOwned.browser = await puppeteer.launch({
+			// the run OWNS its signals: puppeteer's own handlers exit at once
+			// and the signal sweep above never ran (SUITE_BROWSER_SIGNALS)
+			...SUITE_BROWSER_SIGNALS,
 			headless,
 			args: ['--no-sandbox', '--disable-setuid-sandbox'],
 			...(executablePath ? { executablePath } : { channel: 'chrome' as const }),
@@ -1000,6 +1004,10 @@ async function main(): Promise<ScrapedRun> {
 
 		return scraped;
 	} finally {
+		// A signal's sweep owns the ending (armSignalSweep): racing it here
+		// repeated its sweeps, started a reseed its exit cut off, or exited 1
+		// over the signal. Park: the sweep exits the process.
+		if (runSignal?.signalling()) await new Promise<never>(() => {});
 		if (browser) {
 			await browser.close();
 		}
@@ -1287,6 +1295,8 @@ if (args.includes('--check') && args.includes('--json')) {
 	conclude(JSON.parse(readFileSync(replayFile, 'utf8')) as ScrapedRun);
 } else {
 	main().then(conclude, (err: Error) => {
+		// a signal's sweep owns the exit status (armSignalSweep)
+		if (runSignal?.signalling()) return;
 		error(`Unexpected error: ${err.message}`);
 		if (err.stack) error(err.stack);
 		process.exit(1);
