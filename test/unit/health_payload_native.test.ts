@@ -73,7 +73,9 @@ describe('buildHealthPayload', () => {
 		const ok = buildHealthPayload({ ...BASE, dbOk: true, bootSchema: 'ok' });
 		expect(ok.result).toBe('ok');
 		expect('no_rollback' in ok).toBe(false);
-		expect('no_rollback' in buildHealthPayload({ ...BASE, dbOk: false, bootSchema: 'failed' })).toBe(false);
+		expect(
+			'no_rollback' in buildHealthPayload({ ...BASE, dbOk: false, bootSchema: 'failed' }),
+		).toBe(false);
 	});
 
 	test('the test-database fingerprint is included only when one is given', () => {
