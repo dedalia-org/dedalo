@@ -592,7 +592,10 @@ export function generateSelectHeld(
 	sectionIds: (number | string)[],
 ): SqlStatement {
 	if (sectionIds.length === 0)
-		throw new Error('generateSelectHeld requires at least one section_id');
+		throw new DedaloError('internal.invariant', {
+			message: 'generateSelectHeld requires at least one section_id',
+			coordinates: { table: tableName },
+		});
 	const safeTable = escapeSqlIdentifier(tableName);
 	const placeholders = sectionIds.map(() => '?').join(', ');
 	return {
