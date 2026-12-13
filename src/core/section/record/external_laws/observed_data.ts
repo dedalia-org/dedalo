@@ -27,9 +27,15 @@
  * included, but leaves the text (and its tag) alone — without the rule the
  * next recompute (a text save, a refresh, a reconcile) wrote the dead locator
  * back. Existence is read in ONE query per target table (no per-tag round
- * trip), FOR SHARE under the kernel's lock (the target row is locked first —
- * the order), so a concurrent delete waits for the recompute's COMMIT and then
- * strips. A tag naming a section with no matrix table is unanswerable — a
+ * trip), under the T1-19 LOCK LAW (section_record/locator_targets.ts — RCY-143):
+ * a tag record the mirror does NOT yet hold is ADDED and is read `FOR KEY
+ * SHARE` (a concurrent delete either waits for the recompute's COMMIT — its
+ * inverse search then sees the new locator and strips it — or goes first, and
+ * the tag is gone); a tag record the mirror ALREADY holds is KEPT and is read
+ * unlocked — the delete strips it itself, after waiting for the mirror's row,
+ * and a lock on it taken after that row is the inverted order that deadlocked
+ * (40P01) against the delete. KEY SHARE never waits on a save of the tag
+ * record (FOR NO KEY UPDATE). A tag naming a section with no matrix table is unanswerable — a
  * defect (drops withheld), never silently "gone". `copy` is untouched: its
  * input is a relation bag, which the delete door strips itself.
  *
@@ -305,8 +311,8 @@ async function groupLocatorsByTable(
 
 /**
  * The existence keys (recordKey) of the probed records present in one table.
- * Ids that are not int4 integers can match no row and are left out; `lock` takes FOR SHARE on
- * the rows found (a concurrent delete waits for the recompute's COMMIT).
+ * Ids that are not int4 integers can match no row and are left out; `lock` takes FOR KEY SHARE
+ * on the rows found — ADDED tags only (see the header: the T1-19 lock law).
  */
 async function existingKeysInTable(
 	table: string,
@@ -320,7 +326,7 @@ async function existingKeysInTable(
 	const rows = (await sql.unsafe(
 		`SELECT section_tipo, section_id FROM "${table}"
 		 WHERE section_tipo = ANY($1::text[]) AND section_id = ANY($2::int[])
-		 ORDER BY section_tipo, section_id${lock ? ' FOR SHARE' : ''}`,
+		 ORDER BY section_tipo, section_id${lock ? ' FOR KEY SHARE' : ''}`,
 		[`{${[...tipos].join(',')}}`, `{${intIds.join(',')}}`],
 	)) as { section_tipo: string; section_id: number }[];
 	return rows.map((row) => recordKey(row.section_tipo, row.section_id));
@@ -335,19 +341,39 @@ async function existingKeysInTable(
 async function keepExistingRecords(
 	locators: readonly DesiredLocator[],
 	lock: boolean,
+	held: readonly StoredLocator[] | null,
 ): Promise<{ kept: DesiredLocator[]; defects: string[] }> {
-	const { byTable, defects } = await groupLocatorsByTable(locators);
+	const { defects } = await groupLocatorsByTable(locators);
 	if (defects.length > 0) return { kept: [], defects };
-	const existing = new Set<string>();
-	for (const [table, probe] of byTable) {
-		for (const key of await existingKeysInTable(table, probe, lock)) existing.add(key);
-	}
+	const heldKeys = new Set(
+		(held ?? []).map((locator) => recordKey(locator.section_tipo, locator.section_id)),
+	);
+	const isHeld = (locator: DesiredLocator) =>
+		heldKeys.has(recordKey(locator.section_tipo, locator.section_id));
+	// KEPT tags unlocked, ADDED tags under KEY SHARE (the T1-19 lock law — header).
+	const existing = new Set([
+		...(await existingKeys(locators.filter(isHeld), false)),
+		...(await existingKeys(
+			locators.filter((locator) => !isHeld(locator)),
+			lock,
+		)),
+	]);
 	return {
 		kept: locators.filter((locator) =>
 			existing.has(recordKey(locator.section_tipo, locator.section_id)),
 		),
 		defects: [],
 	};
+}
+
+/** The existence keys of `locators` (one query per table), `lock` = FOR KEY SHARE. */
+async function existingKeys(locators: readonly DesiredLocator[], lock: boolean): Promise<string[]> {
+	if (locators.length === 0) return [];
+	const { byTable } = await groupLocatorsByTable(locators);
+	const keys: string[] = [];
+	for (const [table, probe] of byTable)
+		keys.push(...(await existingKeysInTable(table, probe, lock)));
+	return keys;
 }
 
 /** The tag locators the mirror may hold (see {@link keepDeclaredTargets}); the rest logged and counted. */
@@ -410,7 +436,7 @@ async function computeObservedData(
 	const sourced = desiredFromSource(law, row.src);
 	if (law.fn === 'copy' || sourced.length === 0) return answer(sourced);
 	const desired = await targetedTagLocators(law, context, sourced);
-	const { kept, defects } = await keepExistingRecords(desired, context.lock);
+	const { kept, defects } = await keepExistingRecords(desired, context.lock, row.bag);
 	if (defects.length > 0) {
 		console.error(
 			`observer '${law.observerTipo}' @ ${targetSection}/${targetId}: a tag names a section without a matrix table (${defects.join(', ')}) — drops withheld`,

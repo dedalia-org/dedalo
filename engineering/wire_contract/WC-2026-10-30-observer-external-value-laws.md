@@ -183,3 +183,14 @@ Corpus note (dry run on `dedalo_mib_v7`, `write: false`): `numisdata679` and
 `numisdata965` now sweep `numisdata651`, `numisdata665`, `numisdata691` and
 `numisdatacatalog1`; `numisdata563` 4,180 candidates, 0 drifted. Nothing was applied
 (no data repair).
+
+## Addendum 2026-12-13 — the copy laws obey the T1-19 lock law (RCY-143)
+
+`source_overwrite` reads the pointed source row UNLOCKED (was `FOR SHARE`); `observed_data`'s
+gone-record existence probe reads tag records the mirror ALREADY holds unlocked and tag records it
+would ADD `FOR KEY SHARE` (was `FOR SHARE` on all). A lock on a record the owner already references,
+taken after the owner row, inverted the order of the delete door (target `FOR UPDATE`, then each
+holder row) and deadlocked (40P01). Convergence is unchanged: the delete strips a kept reference
+after the owner row commits; an added one is either seen by the delete's inverse search or found
+gone. A save of a tagged record no longer waits on a recompute (KEY SHARE vs NO KEY UPDATE). No wire
+change. Gate: `test/unit/copy_law_lock_order_native.test.ts`.

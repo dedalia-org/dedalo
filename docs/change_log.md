@@ -174,6 +174,15 @@ Merged since the last release; these ship with the next one.
     coin filed under a sub-period was counted under "?". The summary now walks the
     children the thesaurus actually shows.
 
+- **Deleting a record that a coin legend's symbols or a catalogue term's linked type points to no longer fails at random.**
+
+    Two automatic lists copy their content from another record: the symbols a legend's text
+    tags, and the coins a catalogue term takes from its linked type. When one of these lists
+    was being recomputed at the very moment someone deleted the record it points to, the
+    database could stop one of the two as a deadlock: the delete failed with an internal
+    error, or the recompute was left pending until the next restart. The recompute now takes
+    its locks in the same order as the delete, so the two simply wait for each other.
+
 - **Deleting an index tag is now all or nothing across the transcription's languages.**
 
     When removing a tag from a transcription failed in one language, the languages before it could stay cleaned while the editor reported a success, or the failure was reported as a malformed tag id. Now a failure in any language leaves the text unchanged in every language, the editor keeps its tag, and the error names what actually failed. Re-issuing the delete is safe. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).

@@ -169,8 +169,11 @@ export interface LawComputeContext {
 	table: string;
 	/**
 	 * `true` inside the kernel's write transaction: the target row is read
-	 * FOR UPDATE and any source row FOR SHARE (lock order: target, then
-	 * source — always). `false` = the lock-free dry run.
+	 * FOR NO KEY UPDATE; a record it already references is read UNLOCKED and a
+	 * record it is about to ADD a locator to FOR KEY SHARE — the T1-19 lock law
+	 * (section_record/locator_targets.ts; RCY-143: a lock on a kept target
+	 * after the owner row deadlocked against a delete). `false` = the
+	 * lock-free dry run.
 	 */
 	lock: boolean;
 }

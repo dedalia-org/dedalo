@@ -13,17 +13,22 @@
  *
  * THE LAW, inside the kernel's transaction:
  *   1. ONE read of the target row — the mirror, its `_hi` index AND the
- *      pointer — FOR UPDATE: the pointer is adjudicated under the same lock
+ *      pointer — FOR NO KEY UPDATE: the pointer is adjudicated under the same lock
  *      as the bag it decides.
  *   2. The FIRST pointer locator, in stored order, whose section DECLARES
  *      `dataFromField` (the one section census, declaredSectionComponents —
  *      virtual-aware: a term stored under a virtual section, a type under
  *      its real one). PHP took the first locator BLINDLY, so a term whose
  *      first link was a mint or a period copied nothing (WC-ledgered).
- *   3. The source row's `relation->dataFromField`, FOR SHARE. LOCK ORDER is
- *      always target, then source; a source writer reaches the target only
- *      after its own COMMIT (the obligation ledger), so the two cannot
- *      deadlock, and whichever commits last converges.
+ *   3. The source row's `relation->dataFromField`, read UNLOCKED (RCY-143).
+ *      The pointer is a locator the target row ALREADY holds — KEPT, under
+ *      the T1-19 lock law (section_record/locator_targets.ts): a delete of the
+ *      source strips it itself, after waiting for the target's row, and a lock
+ *      on the source taken after that row (the former FOR SHARE) was the
+ *      inverted order that deadlocked (40P01) against that delete. A source
+ *      writer reaches the target only after its own COMMIT (the obligation
+ *      ledger), and a delete's strip re-propagates: whichever commits last
+ *      converges.
  *   4. Outcomes:
  *        - the source bag                → desired, order 'desired' (the
  *          order is the value: "ordered coins"), no freeze (PHP had none on
@@ -124,15 +129,14 @@ async function readSourceOverwriteRow(
 }
 
 /**
- * Step 3: the pointed record's `dataFromField` bag under FOR SHARE (the target
- * is already locked — the order). A pointed record that is gone copies nothing
+ * Step 3: the pointed record's `dataFromField` bag, UNLOCKED (the pointer is
+ * kept — see the header, step 3). A pointed record that is gone copies nothing
  * (PHP parity, owner ruling Q3); a pointed section without a matrix table is an
  * unanswerable copy (a defect: drops withheld).
  */
 async function copyPointedBag(
 	law: SourceOverwriteLaw,
 	source: { section_tipo: string; section_id: number },
-	lock: boolean,
 	where: string,
 ): Promise<{ desired: DesiredLocator[]; defects: string[] }> {
 	const sourceTable = await getMatrixTableFromTipo(source.section_tipo);
@@ -144,7 +148,7 @@ async function copyPointedBag(
 		return { desired: [], defects: [`source_table_unresolved:${source.section_tipo}`] };
 	}
 	const sourceRows = (await sql.unsafe(
-		`SELECT relation->$3 AS bag FROM "${sourceTable}" WHERE section_tipo = $1 AND section_id = $2${lock ? ' FOR SHARE' : ''}`,
+		`SELECT relation->$3 AS bag FROM "${sourceTable}" WHERE section_tipo = $1 AND section_id = $2`,
 		[source.section_tipo, source.section_id, law.dataFromField],
 	)) as { bag: unknown }[];
 	return { desired: bagOf(sourceRows[0]?.bag) as DesiredLocator[], defects: [] };
@@ -154,7 +158,7 @@ async function computeSourceOverwrite(
 	law: SourceOverwriteLaw,
 	context: LawComputeContext,
 ): Promise<LawComputeResult> {
-	const { targetSection, targetId, lock } = context;
+	const { targetSection, targetId } = context;
 	const where = `${targetSection}/${targetId}`;
 	const { getRelationTypeByTipo } = await import('../../../relations/save.ts');
 	const base = {
@@ -194,7 +198,7 @@ async function computeSourceOverwrite(
 	// Step 2: the first qualifying pointer locator; none = nothing to copy.
 	const source = await firstQualifyingPointer(law, row.pointer, where);
 	if (source === undefined) return answer([]);
-	const copy = await copyPointedBag(law, source, lock, where);
+	const copy = await copyPointedBag(law, source, where);
 	return answer(copy.desired, copy.defects);
 }
 
