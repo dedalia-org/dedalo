@@ -90,12 +90,12 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
-import { DB_READY } from '../helpers/db_ready.ts';
 import {
 	activityMark,
 	exportActivityRowsSince,
 	sweepSeenActivityRows,
 } from '../helpers/activity_rows.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
 /** The suite section the ACL fixture grants (`test3`) and its matrix table. */
