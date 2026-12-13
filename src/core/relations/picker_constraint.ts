@@ -151,7 +151,7 @@ export async function resolvePickerConstraint(
  * answer, so there is no third behaviour to pick between — the operator fixes
  * the node.
  */
-async function resolveSelectionLimit(callerTipo: string): Promise<number | null> {
+export async function resolveSelectionLimit(callerTipo: string): Promise<number | null> {
 	const properties = (await getNode(callerTipo))?.properties as
 		| { data_limit?: unknown }
 		| null

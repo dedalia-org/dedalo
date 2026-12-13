@@ -1705,7 +1705,6 @@ async function replaceRelationItems(
 	}
 	return adoptStoredLocatorIds(validatedItems, stored, {
 		translatable: context.translatable === true,
-		pairing: context.pairing != null,
 	});
 }
 
@@ -1780,12 +1779,10 @@ async function mergeAppendForSave(
  *
  * (!) NO `storedItems`. That is the re-persist baseline of a REPLACE, whose
  * whole array is replayed through the door; append hands the law only
- * INCOMING items, every one of them a candidate for growth. The baseline's
- * gate-0 short-circuit compares ADDRESS ONLY (no id_key when pairing is null,
- * no tag_id, no type), so passing it let a net-new locator that merely shared
- * a stored target record — a new tag_id on an already-indexed record, a new
- * frame for another main item — skip every constraint gate, the data_limit
- * cap included.
+ * INCOMING items, every one of them a candidate for growth. (Gate 0 now asks
+ * the full link identity — relations/save.ts sameRelationLink, RCY-170 — so
+ * the baseline no longer lets an address-sharing variant skip the gates; an
+ * append still has no re-persist to protect, so it passes none.)
  */
 async function relationAppendValidator(
 	context: AppendSaveContext,
@@ -2309,6 +2306,8 @@ async function applySaveComponentData(
 					},
 					// the new target is born into the save's run (bulk revert removes it)
 					bulkProcessId: request.bulkProcessId,
+					// a translatable relation's link carries the save's lang (RCY-045)
+					lang: effectiveLang,
 				},
 			);
 			if (outcome === null) {

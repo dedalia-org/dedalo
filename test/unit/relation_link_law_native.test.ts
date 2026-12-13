@@ -1,0 +1,344 @@
+/**
+ * THE RELATION LINK LAW — two classes, one gate file.
+ *
+ * RCY-045 — an add_new_element link was built by hand (`{type: 'dd151', …}`),
+ * skipping the one relation normalizer. On a component whose
+ * `config_relation.relation_type` names another type (the dd96 indexation
+ * portals) the '+' link was invisible to every type-keyed reader; a
+ * translatable relation's link carried no lang; the cap (`data_limit`) and the
+ * monovalue law were never asked. Now relations/save.ts addNewElementLinkLaw
+ * routes the link through normalizeRelationInsert, replaces on a monovalue
+ * model and judges the cap BEFORE the record is created.
+ *   A  dd96 portal: stored `type` is dd96 AND the inverse reader
+ *      (findInverseReferences, type dd96) finds the host.
+ *   B  data_limit 1 holding 1: refused relation.insert_refused 400, NO target
+ *      record created, host bytes unchanged; control (empty host) links.
+ *   C  monovalue (component_select): the new link REPLACES the held one.
+ *   D  translatable relation: the link carries the save's lang.
+ *
+ * RCY-170 — the set_data re-persist short-circuit (gate 0) compared the
+ * ADDRESS only, so a net-new locator sharing a stored target skipped every
+ * constraint gate, data_limit included. Gate 0 and the dedup now ask ONE
+ * predicate (sameRelationLink: type, tag_id, lang, frame id_key).
+ *   E  set_data [X, X+tag_id] on a data_limit-1 portal holding X → refused 400,
+ *      stored unchanged; controls: [X] re-persists; [X, Y] held over a limit
+ *      tightened after the fact re-persists (no data loss).
+ *   F  the batch door, import shape (pairing null): a frame for ANOTHER main
+ *      item of a stored target is net-new → judged → refused at the cap.
+ *
+ * MUTANTS (each red here, recorded in the commit):
+ *   M1 withLinkTo stores `{type:'dd151', …}` raw (old builder)        → A
+ *   M2 assertLinkWithinCap skipped                                    → B
+ *   M3 monovalue branch appends                                       → C
+ *   M4 save door stops passing `lang` (falls to the request data lang) → D
+ *   M5 isAlreadyStored back to address-only                           → E, F
+ *
+ * SITUATION: zz scratch caller nodes (TLD zzanl) box-parked under test3's
+ * test34 (stored keys of test3 records, reached by no section walk), host +
+ * targets are scratch test3 rows; every node, row, TM/activity row the run
+ * creates is swept in afterAll.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { validateRelationInserts } from '../../src/core/relations/save.ts';
+import { findInverseReferences } from '../../src/core/search/search_related.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
+
+registerSessionCleanup();
+
+const TLD = 'zzanl';
+/** component_portal, config_relation.relation_type dd96, targets test3. */
+const INDEX_PORTAL = 'zzanl1';
+/** component_portal, data_limit 1, targets test3. */
+const CAPPED = 'zzanl2';
+/** component_select (monovalue), targets test3. */
+const MONO = 'zzanl3';
+/** component_portal, is_translatable, targets test3. */
+const TRANSLATABLE = 'zzanl4';
+/** A frame slot (component_dataframe), data_limit 1, targets test3. */
+const FRAMED = 'zzanl5';
+
+const HOST = 'test3';
+const HOST_ID = 926601;
+const TARGETS = [926602, 926603];
+const SAVE_LANG = 'lg-cat';
+
+/** Target records the run's add_new_element saves created (swept). */
+const created: number[] = [];
+
+const targetConfig = {
+	request_config: [{ sqo: { section_tipo: [{ value: [HOST], source: 'section' }] } }],
+};
+
+async function buildNode(
+	tipo: string,
+	model: string,
+	properties: Record<string, unknown>,
+	translatable = false,
+): Promise<void> {
+	await sql.unsafe(
+		`INSERT INTO dd_ontology (tipo, parent, model, tld, term, is_model, is_translatable, is_main, properties)
+		 VALUES ($1, 'test34', $2, $3, $4::text::jsonb, false, $5, false, $6::text::jsonb)`,
+		[
+			tipo,
+			model,
+			TLD,
+			JSON.stringify({ 'lg-spa': `scratch link-law caller ${tipo}` }),
+			translatable,
+			JSON.stringify(properties),
+		],
+	);
+}
+
+function link(
+	componentTipo: string,
+	sectionId: number,
+	id: number,
+	extra: Record<string, unknown> = {},
+) {
+	return {
+		id,
+		type: 'dd151',
+		section_id: sectionId,
+		section_tipo: HOST,
+		from_component_tipo: componentTipo,
+		...extra,
+	};
+}
+
+async function resetHost(relation: Record<string, unknown[]> = {}): Promise<void> {
+	await cleanScratchRecord(HOST, HOST_ID);
+	await createScratchRecord(HOST, HOST_ID, { relation });
+}
+
+async function stored(componentTipo: string): Promise<Record<string, unknown>[]> {
+	const record = await readMatrixRecord('matrix_test', HOST, HOST_ID);
+	return ((record?.columns.relation as Record<string, unknown[]> | null)?.[componentTipo] ??
+		[]) as Record<string, unknown>[];
+}
+
+async function test3RowCount(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_test WHERE section_tipo = $1`,
+		[HOST],
+	)) as { n: number }[];
+	return rows[0]?.n ?? 0;
+}
+
+/** The real save door, as root. Answers the wire status, error code and created id. */
+async function save(
+	componentTipo: string,
+	model: string,
+	changedData: Record<string, unknown>[],
+	lang = 'lg-nolan',
+): Promise<{ status: number; code: string | null; createdId: number | null }> {
+	const token = createSession(-1, 'root', true);
+	const session = getSession(token);
+	const dispatched = await dispatchRqo(
+		{
+			action: 'save',
+			dd_api: 'dd_core_api',
+			prevent_lock: true,
+			source: {
+				typo: 'source',
+				type: 'component',
+				model,
+				tipo: componentTipo,
+				section_tipo: HOST,
+				section_id: HOST_ID,
+				mode: 'edit',
+				lang,
+				action: null,
+			},
+			data: {
+				section_id: HOST_ID,
+				section_tipo: HOST,
+				tipo: componentTipo,
+				lang,
+				changed_data: changedData,
+			},
+		} as never,
+		{
+			requestId: 'relation_link_law_gate',
+			clientIp: '127.0.0.1',
+			session,
+			csrfCandidate: session?.csrfToken ?? null,
+			principal: await resolvePrincipal(-1),
+		} as never,
+	);
+	const body = dispatched.body as {
+		error?: { code?: string };
+		data?: { created_section_id?: unknown };
+	};
+	const createdRaw = body.data?.created_section_id;
+	const createdId = createdRaw === undefined || createdRaw === null ? null : Number(createdRaw);
+	if (createdId !== null) created.push(createdId);
+	return { status: dispatched.status, code: body.error?.code ?? null, createdId };
+}
+
+const addNew = [{ action: 'add_new_element', id: null, value: HOST }];
+
+async function purge(): Promise<void> {
+	await sql.unsafe('DELETE FROM dd_ontology WHERE tld = $1', [TLD]);
+	for (const id of [...created, ...TARGETS, HOST_ID]) await cleanScratchRecord(HOST, id);
+	await sql.unsafe(
+		`DELETE FROM matrix_activity
+		 WHERE section_tipo = 'dd542'
+		   AND misc->'dd551'->0->'value'->>'section_tipo' = $1
+		   AND (misc->'dd551'->0->'value'->>'section_id')::int = ANY($2::int[])`,
+		[HOST, [...created, ...TARGETS, HOST_ID]],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+beforeAll(async () => {
+	await assertTestDatabase('relation_link_law_native');
+	await purge();
+	await buildNode(INDEX_PORTAL, 'component_portal', {
+		config_relation: { relation_type: 'dd96' },
+		source: targetConfig,
+	});
+	await buildNode(CAPPED, 'component_portal', { data_limit: 1, source: targetConfig });
+	await buildNode(MONO, 'component_select', { source: targetConfig });
+	await buildNode(TRANSLATABLE, 'component_portal', { source: targetConfig }, true);
+	await buildNode(FRAMED, 'component_dataframe', { data_limit: 1, source: targetConfig });
+	await clearOntologyDerivedCaches();
+	for (const id of TARGETS) await createScratchRecord(HOST, id);
+}, 60000);
+
+afterAll(async () => {
+	await purge();
+}, 60000);
+
+describe('RCY-045 — the add_new_element link is a relation insert', () => {
+	test('A: a dd96 portal stores type dd96, and the inverse reader sees the link', async () => {
+		await resetHost();
+		const outcome = await save(INDEX_PORTAL, 'component_portal', addNew);
+		expect(outcome.code).toBeNull();
+		expect(outcome.createdId).not.toBeNull();
+		const links = await stored(INDEX_PORTAL);
+		expect(links.length).toBe(1);
+		expect(links[0]?.type).toBe('dd96');
+		expect(links[0]?.from_component_tipo).toBe(INDEX_PORTAL);
+		expect(Number(links[0]?.section_id)).toBe(outcome.createdId as number);
+		const hits = await findInverseReferences(
+			[{ section_tipo: HOST, section_id: outcome.createdId as number, type: 'dd96' }],
+			{ limit: false },
+		);
+		expect(hits.map((hit) => [hit.section_tipo, Number(hit.section_id)])).toContainEqual([
+			HOST,
+			HOST_ID,
+		]);
+	}, 60000);
+
+	test('B: the cap refuses BEFORE the create; an empty host links (control)', async () => {
+		await resetHost({ [CAPPED]: [link(CAPPED, TARGETS[0] as number, 1)] });
+		const before = await test3RowCount();
+		const bytes = JSON.stringify(await stored(CAPPED));
+		const refused = await save(CAPPED, 'component_portal', addNew);
+		expect([refused.status, refused.code]).toEqual([400, 'relation.insert_refused']);
+		expect(await test3RowCount()).toBe(before);
+		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
+
+		await resetHost();
+		const granted = await save(CAPPED, 'component_portal', addNew);
+		expect(granted.code).toBeNull();
+		expect((await stored(CAPPED)).length).toBe(1);
+	}, 60000);
+
+	test('C: a monovalue model REPLACES the held link', async () => {
+		await resetHost({ [MONO]: [link(MONO, TARGETS[0] as number, 1)] });
+		const outcome = await save(MONO, 'component_select', addNew);
+		expect(outcome.code).toBeNull();
+		const links = await stored(MONO);
+		expect(links.map((item) => Number(item.section_id))).toEqual([outcome.createdId as number]);
+	}, 60000);
+
+	test("D: a translatable relation's link carries the save lang", async () => {
+		await resetHost();
+		const outcome = await save(TRANSLATABLE, 'component_portal', addNew, SAVE_LANG);
+		expect(outcome.code).toBeNull();
+		const links = await stored(TRANSLATABLE);
+		expect(links.length).toBe(1);
+		expect(links[0]?.lang).toBe(SAVE_LANG);
+	}, 60000);
+});
+
+describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
+	const X = TARGETS[0] as number;
+	const Y = TARGETS[1] as number;
+
+	test('E: set_data growing a capped portal through an address-sharing variant is refused', async () => {
+		await resetHost({ [CAPPED]: [link(CAPPED, X, 1)] });
+		const bytes = JSON.stringify(await stored(CAPPED));
+		const refused = await save(CAPPED, 'component_portal', [
+			{
+				action: 'set_data',
+				id: null,
+				value: [link(CAPPED, X, 1), link(CAPPED, X, 2, { tag_id: '1' })],
+			},
+		]);
+		expect([refused.status, refused.code]).toEqual([400, 'relation.insert_refused']);
+		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
+	}, 60000);
+
+	test('E control: a pure re-persist passes, even over a limit tightened after the fact', async () => {
+		await resetHost({ [CAPPED]: [link(CAPPED, X, 1)] });
+		const same = await save(CAPPED, 'component_portal', [
+			{ action: 'set_data', id: null, value: [link(CAPPED, X, 1)] },
+		]);
+		expect(same.code).toBeNull();
+		expect((await stored(CAPPED)).length).toBe(1);
+
+		const over = [link(CAPPED, X, 1), link(CAPPED, Y, 2)];
+		await resetHost({ [CAPPED]: over });
+		// a string-shaped address IS the same record (the locator law's loose section_id)
+		const replay = await save(CAPPED, 'component_portal', [
+			{
+				action: 'set_data',
+				id: null,
+				value: [link(CAPPED, X, 1), { ...link(CAPPED, Y, 2), section_id: String(Y) }],
+			},
+		]);
+		expect(replay.code).toBeNull();
+		expect((await stored(CAPPED)).map((item) => Number(item.section_id))).toEqual([X, Y]);
+	}, 60000);
+
+	test('F: an import frame for ANOTHER main item of a stored target is judged (cap)', async () => {
+		const frame = (idKey: number) => ({
+			type: 'dd490',
+			section_id: X,
+			section_tipo: HOST,
+			from_component_tipo: FRAMED,
+			main_component_tipo: CAPPED,
+			id_key: idKey,
+		});
+		const context = {
+			componentTipo: FRAMED,
+			model: 'component_dataframe',
+			hostSectionTipo: HOST,
+			hostSectionId: HOST_ID,
+			translatable: false,
+			lang: 'lg-nolan',
+			existingItems: [frame(1)],
+			storedItems: [frame(1)],
+			pairing: null,
+		};
+		await resetHost({ [FRAMED]: [{ id: 1, ...frame(1) }] });
+		const result = await validateRelationInserts([frame(2)], context);
+		expect(result.outcomes.map((outcome) => [outcome.status, outcome.code ?? null])).toEqual([
+			['refused', 'selection_limit'],
+		]);
+		// control: the stored frame itself is a re-persist — accepted unjudged
+		const replay = await validateRelationInserts([frame(1)], { ...context, existingItems: [] });
+		expect(replay.outcomes.map((outcome) => outcome.status)).toEqual(['accepted']);
+	}, 60000);
+});

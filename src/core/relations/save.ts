@@ -34,7 +34,7 @@
  * matcher over-deleted (stored '7' vs sent 7) against the oracle.
  */
 
-import { getComponentModel } from '../components/registry.ts';
+import { getComponentModel, isMonovalueModel } from '../components/registry.ts';
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -541,17 +541,70 @@ export async function applyAddNewElement(
 		 * creations — it never stays behind as an orphan.
 		 */
 		bulkProcessId?: number | null;
+		/**
+		 * The data lang of the SAVE (saveComponentData's effective lang): what a
+		 * TRANSLATABLE relation stamps on the new link, exactly as its insert
+		 * does. Absent = the request's data lang.
+		 */
+		lang?: string;
 	},
 ): Promise<{ items: unknown[]; sectionId: number } | null> {
 	if (targetSectionTipo === '') return null;
-	const { createSectionRecord } = await import('../section/record/create_record.ts');
 	const access: AddNewElementAccess = options?.access ?? {
 		mode: 'create',
 		membership: 'target_sections',
 	};
 	const principal = await addNewElementActor(access);
-	const userId = principal.userId;
+	await authorizeAddNewElement(access, principal, {
+		targetSectionTipo,
+		componentTipo,
+		sectionTipo,
+	});
 
+	// THE LINK LAW (RCY-045), judged BEFORE the create: a refused link must not
+	// leave a record behind (the temporal door runs outside any transaction).
+	const link = await addNewElementLinkLaw(
+		items,
+		{ targetSectionTipo, componentTipo, sectionTipo, sectionId },
+		{ principal, lang: options?.lang },
+	);
+
+	// ONE insert carries the host's project filter (PHP passes it as
+	// create_record's `values`), so the record is never momentarily outside the
+	// projects ACL.
+	const { createSectionRecord } = await import('../section/record/create_record.ts');
+	const filterData = await addedTargetFilter(sectionTipo, sectionId, {
+		userId: principal.userId,
+		skipHostFilterRead: options?.skipHostFilterRead === true,
+	});
+	const newSectionId = await createSectionRecord(
+		targetSectionTipo,
+		principal.userId,
+		new Date(),
+		undefined,
+		{ filterData, bulkProcessId: options?.bulkProcessId ?? null },
+	);
+	if (!newSectionId) return null;
+
+	// The 'NEW' activity row is appended by createSectionRecord itself (P1-8 /
+	// DATA-19, 2026-09-03 — PHP logged it at the engine, section::create_record
+	// step 7, which add_new_element reaches like every other create door).
+	return {
+		items: await link.withLinkTo(newSectionId),
+		sectionId: newSectionId,
+	};
+}
+
+/**
+ * THE CREATE GATE of {@link applyAddNewElement} (see its header): the rule the
+ * `access` names, then the membership it declares. `system` asks neither.
+ */
+async function authorizeAddNewElement(
+	access: AddNewElementAccess,
+	principal: Principal,
+	where: { targetSectionTipo: string; componentTipo: string; sectionTipo: string },
+): Promise<void> {
+	const { targetSectionTipo, componentTipo, sectionTipo } = where;
 	if (access.mode === 'create') {
 		// 1. THE NEW-BUTTON PREDICATE on the TARGET (perm.denied 403) — first.
 		const { authorizeRecordCreate } = await import('../security/write_door.ts');
@@ -560,62 +613,148 @@ export async function applyAddNewElement(
 		if (access.membership === 'target_sections') {
 			await assertDeclaredTargetSection(targetSectionTipo, componentTipo, sectionTipo);
 		}
-	} else if (access.mode === 'tool') {
-		// A TOOL's server code (D3 REVISED): the SECTION-LEVEL create, then the
-		// target_sections membership — no New-button half. Minted server-side only.
-		assertMintedToolAccess(access);
-		const { authorizeSectionCreate } = await import('../security/write_door.ts');
-		await authorizeSectionCreate(principal, targetSectionTipo, {
-			door: `${access.tool}.add_new_element`,
-		});
-		await assertDeclaredTargetSection(targetSectionTipo, componentTipo, sectionTipo);
+		return;
 	}
-
-	// Host project filter. EMPTY (no intersection, no host filter, or the
-	// temporal door) → PHP's own DEDALO_DEFAULT_PROJECT branch, NOT the create
-	// door's per-user cascade (:3798-3813 — see defaultProjectFilterData).
-	const inherited =
-		options?.skipHostFilterRead === true
-			? []
-			: await inheritedHostFilterData(sectionTipo, sectionId, userId);
-	const filterData = inherited.length > 0 ? inherited : await defaultProjectFilterData();
-
-	// ONE insert carries the inherited filter (PHP passes it as create_record's
-	// `values`), so the record is never momentarily outside the projects ACL.
-	const newSectionId = await createSectionRecord(targetSectionTipo, userId, new Date(), undefined, {
-		filterData,
-		bulkProcessId: options?.bulkProcessId ?? null,
+	if (access.mode !== 'tool') return;
+	// A TOOL's server code (D3 REVISED): the SECTION-LEVEL create, then the
+	// target_sections membership — no New-button half. Minted server-side only.
+	assertMintedToolAccess(access);
+	const { authorizeSectionCreate } = await import('../security/write_door.ts');
+	await authorizeSectionCreate(principal, targetSectionTipo, {
+		door: `${access.tool}.add_new_element`,
 	});
-	if (!newSectionId) return null;
+	await assertDeclaredTargetSection(targetSectionTipo, componentTipo, sectionTipo);
+}
 
-	// The 'NEW' activity row is appended by createSectionRecord itself (P1-8 /
-	// DATA-19, 2026-09-03 — PHP logged it at the engine, section::create_record
-	// step 7, which add_new_element reaches like every other create door).
+/**
+ * The project filter of an add_new_element's target: the host's. EMPTY (no
+ * intersection, no host filter, or the temporal door) → PHP's own
+ * DEDALO_DEFAULT_PROJECT branch, NOT the create door's per-user cascade
+ * (:3798-3813 — see defaultProjectFilterData).
+ */
+async function addedTargetFilter(
+	sectionTipo: string,
+	sectionId: number,
+	options: { userId: number; skipHostFilterRead: boolean },
+): Promise<Record<string, unknown>[]> {
+	const inherited = options.skipHostFilterRead
+		? []
+		: await inheritedHostFilterData(sectionTipo, sectionId, options.userId);
+	return inherited.length > 0 ? inherited : await defaultProjectFilterData();
+}
 
-	// append the link locator (dedup like PHP add_locator_to_data). NO item id
-	// here (RCX-306, item_id_law.ts): the save door's safety net mints it from the
-	// component's counter, which never goes back. `max(stored id) + 1` reused the
-	// id of a removed item, and its orphaned dataframe frames (paired by id_key)
-	// re-attached to the new link.
-	const locator = {
-		type: 'dd151',
-		// WC-2026-08-10-section-id-int-canonical: createSectionRecord already
-		// returns the int address — minting it as text was the old string law.
-		section_id: newSectionId,
-		section_tipo: targetSectionTipo,
-		from_component_tipo: componentTipo,
-	};
-	// Locator law (S2-04/DEC-21): key-based membership over the target pair —
-	// stringified matching like the previous inline check, via the canonical
-	// in_array_locator twin instead of a hand-rolled comparison.
-	const exists = isLocatorInArray(locator as never, items as never[], [
-		'section_tipo',
-		'section_id',
-	]);
+/**
+ * THE LINK an add_new_element appends is a relation insert like any other
+ * (RCY-045). It used to be built by hand as `{type: 'dd151', …}`: on a
+ * component whose `config_relation.relation_type` names another type (the dd96
+ * indexation portals) the '+' link was invisible to every type-keyed reader
+ * (relation_index, the tree's indexation badge, the 'indexed' search), was not
+ * matched by the type-keyed removal and id-adoption doors, and a translatable
+ * relation's link carried no `lang`. Now:
+ *
+ *  - SHAPE: the ONE normalizer, {@link normalizeRelationInsert} — `type` from
+ *    the component (getRelationTypeByTipo), `type_rel` for
+ *    component_relation_related, forced `from_component_tipo`, `lang` on a
+ *    translatable relation, the int address, and the dedup over the held set.
+ *  - MONOVALUE (the `monovalue` descriptor facet, isMonovalueModel): the link
+ *    REPLACES the held one (in its lang lane for a translatable relation), as
+ *    the save door's monovalue insert does — only element 0 is ever read.
+ *  - THE SELECTION CAP (`properties.data_limit`, gate 4's law, one helper
+ *    {@link selectionLimitRefusal}) — judged on the held set IN HAND, before
+ *    the create; `relation.insert_refused` 400 when the link would grow the
+ *    component past it. A monovalue link never grows the set.
+ *
+ * Gates 1–3 (target, project membership, term selectability) judge a record
+ * the caller PICKED; this record is minted by the door under the create rule
+ * its `access` names (the target membership included), so there is nothing
+ * else to judge on it.
+ *
+ * NO item id (RCX-306, item_id_law.ts): the save door's safety net mints it
+ * from the component's counter, which never goes back.
+ */
+async function addNewElementLinkLaw(
+	items: unknown[],
+	where: AddNewElementSite,
+	options: { principal: Principal; lang: string | undefined },
+): Promise<{ withLinkTo: (newSectionId: number) => Promise<unknown[]> }> {
+	const context = await addNewElementInsertContext(items, where, options);
+	const monovalue = isMonovalueModel(context.model);
+	if (!monovalue) await assertLinkWithinCap(items, context, where.targetSectionTipo);
 	return {
-		items: exists ? [...items] : [...items, locator],
-		sectionId: newSectionId,
+		withLinkTo: async (newSectionId) => {
+			const normalized = await normalizeRelationInsert(
+				{ section_id: newSectionId, section_tipo: where.targetSectionTipo },
+				context,
+				[],
+			);
+			// Only a duplicate can come back (a fresh record is neither bad-formed
+			// nor the host): the held set already links it — unchanged.
+			if (normalized.value === undefined) return [...items];
+			return monovalue
+				? [...items.filter((item) => isOtherLangLink(item, context)), normalized.value]
+				: [...items, normalized.value];
+		},
 	};
+}
+
+/** Where an add_new_element links: the host component and the target it creates in. */
+interface AddNewElementSite {
+	targetSectionTipo: string;
+	componentTipo: string;
+	sectionTipo: string;
+	sectionId: number;
+}
+
+/** The insert context of an add_new_element link — the component's own facts. */
+async function addNewElementInsertContext(
+	items: unknown[],
+	where: AddNewElementSite,
+	options: { principal: Principal; lang: string | undefined },
+): Promise<RelationInsertContext> {
+	const { getModelByTipo, getTranslatableByTipo } = await import('../ontology/resolver.ts');
+	const { currentDataLang } = await import('../resolve/request_lang.ts');
+	return {
+		componentTipo: where.componentTipo,
+		model: (await getModelByTipo(where.componentTipo)) ?? '',
+		hostSectionTipo: where.sectionTipo,
+		hostSectionId: where.sectionId,
+		translatable: await getTranslatableByTipo(where.componentTipo),
+		lang: options.lang ?? currentDataLang(),
+		existingItems: items,
+		principal: options.principal,
+		attributedUserId: options.principal.userId,
+	};
+}
+
+/**
+ * Gate 4 for an add_new_element link, on the held set IN HAND (never a DB
+ * re-read: the temporal door's `sectionId` is a sentinel naming a stranger's
+ * record). Throws the typed refusal; returns otherwise.
+ */
+async function assertLinkWithinCap(
+	items: readonly unknown[],
+	context: RelationInsertContext,
+	targetSectionTipo: string,
+): Promise<void> {
+	const { resolveSelectionLimit } = await import('./picker_constraint.ts');
+	const limit = await resolveSelectionLimit(context.componentTipo);
+	const held = inCapScope(items, null).length;
+	const refusal = selectionLimitRefusal(
+		{ selection_limit: limit, remaining: limit === null ? null : limit - held, targets: [] },
+		held + 1,
+		context.componentTipo,
+	);
+	if (refusal === null) return;
+	throw refusalToError(
+		{ locator: { section_tipo: targetSectionTipo }, status: 'refused', ...refusal },
+		context,
+	);
+}
+
+/** A held link a MONOVALUE replace keeps: another lang lane of a translatable relation. */
+function isOtherLangLink(item: unknown, context: RelationInsertContext): boolean {
+	if (!context.translatable || item === null || typeof item !== 'object') return false;
+	return (item as { lang?: unknown }).lang !== context.lang;
 }
 
 /**
@@ -1078,9 +1217,10 @@ function stripClientOnlyLocatorKeys(value: Record<string, unknown>): void {
 
 /**
  * PHP validate_data_element proper — normalization + the three drops that
- * predate the constraint gates. Byte-identical to what this module has always
- * done; the split exists so the batch door can run the set-scoped constraints
- * AFTER the dedup, on the row set that actually results.
+ * predate the constraint gates. The split exists so the batch door can run the
+ * set-scoped constraints AFTER the dedup, on the row set that actually results.
+ * The dedup asks THE link identity ({@link sameRelationLink}, RCY-170), the
+ * predicate gate 0 asks too.
  *
  * `batchAccepted` are the locators accepted EARLIER IN THE SAME BATCH: they are
  * part of the dedup scope (PHP resets its lookup map once per set_data call,
@@ -1097,17 +1237,49 @@ async function normalizeRelationInsert(
 	reason?: string;
 	duplicateOf?: unknown;
 }> {
+	const value: Record<string, unknown> = { ...rawValue };
+	const malformed = malformedOrSelfLink(value, context);
+	if (malformed !== null) return malformed;
+	await stampRelationLinkFields(value, context);
+
+	// DATAFRAME normalization. The pairing fields are stamped from the SERVER's
+	// caller context (overriding whatever the client sent for `type`, `id_key`
+	// and `main_component_tipo`).
+	//
+	// A frame arriving with NO caller pairing — import, and every maintenance
+	// door — is STILL a frame, and its identity is still id_key-scoped
+	// (WC-2026-08-09-dataframe-import-id-key-identity): nothing is normalized
+	// (with no caller context there is nothing authoritative to stamp, so the
+	// entry's OWN `id_key`/`main_component_tipo` — carried in the file, written
+	// by the export — are the identity; that is what makes a raw export round
+	// trip), and {@link sameRelationLink} compares it as a frame.
+	const candidate =
+		context.pairing !== undefined && context.pairing !== null
+			? normalizeDataframeEntry(value, context.pairing)
+			: value;
+
+	// Duplicate rejection over THE link identity (sameRelationLink) — the same
+	// predicate gate 0 asks, so "already linked" and "already stored" are one
+	// question (RCY-170).
 	const existingItems =
 		batchAccepted.length === 0
 			? context.existingItems
 			: [...context.existingItems, ...batchAccepted];
-	const value: Record<string, unknown> = { ...rawValue };
-	if (
-		value.section_id === undefined ||
-		value.section_id === null ||
-		value.section_tipo === undefined ||
-		value.section_tipo === null
-	) {
+	const duplicateOf = existingItems.find((item) =>
+		sameRelationLink(item, candidate, context.translatable),
+	);
+	if (duplicateOf !== undefined) {
+		return { code: 'duplicate', reason: duplicateReason(candidate, context), duplicateOf };
+	}
+	return { value: candidate };
+}
+
+/** The two PHP-era drops that need no lookup: a bad-formed locator, a self-link. */
+function malformedOrSelfLink(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+): { code: RelationInsertRefusalCode; reason: string } | null {
+	if (isAbsent(value.section_id) || isAbsent(value.section_tipo)) {
 		// bad-formed locator — ignored
 		return { code: 'bad_form', reason: 'the locator carries no section_tipo + section_id' };
 	}
@@ -1121,94 +1293,109 @@ async function normalizeRelationInsert(
 		// autoreference — avoid the infinite loop (locator law: loose section_id)
 		return { code: 'autoreference', reason: 'a record cannot link to itself' };
 	}
-	if (value.type === undefined || value.type === null || value.type === '') {
+	return null;
+}
+
+function isAbsent(raw: unknown): boolean {
+	return raw === undefined || raw === null;
+}
+
+/**
+ * The server-derived link fields, stamped IN PLACE: `type` from the component
+ * when absent, `type_rel` for component_relation_related, the forced
+ * `from_component_tipo`, the request `lang` on a translatable relation, the
+ * client-only keys stripped and the canonical stored address
+ * (WC-2026-08-10-section-id-int-canonical: int for a record, verbatim for an
+ * external remote id — never Number() blindly).
+ */
+async function stampRelationLinkFields(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+): Promise<void> {
+	if (isAbsent(value.type) || value.type === '') {
 		value.type = await getRelationTypeByTipo(context.componentTipo);
 	}
-	if (context.model === 'component_relation_related' && value.type_rel === undefined) {
-		const { getNode } = await import('../ontology/resolver.ts');
-		const { getRelationTypeRel } = await import('./related.ts');
-		value.type_rel = getRelationTypeRel((await getNode(context.componentTipo))?.properties ?? null);
-	}
+	await stampTypeRel(value, context);
 	value.from_component_tipo = context.componentTipo;
-	if (context.translatable) {
-		value.lang = context.lang;
-	}
+	if (context.translatable) value.lang = context.lang;
 	// client UI keys must be ABSENT in persisted data
 	stripClientOnlyLocatorKeys(value);
-	// Canonical stored address (WC-2026-08-10-section-id-int-canonical): int for
-	// a record, verbatim for an external remote id. Never Number() blindly.
 	value.section_id = canonicalizeStoredSectionId(value.section_id);
+}
 
-	// DATAFRAME normalization + dedup. The pairing fields are stamped from the
-	// SERVER's caller context (overriding whatever the client sent for `type`,
-	// `id_key` and `main_component_tipo`), and identity is compared over
-	// test_equal_properties — which includes id_key, so the same target record
-	// may legitimately be framed from two different main items, while the SAME
-	// frame twice is dropped.
-	if (context.pairing !== undefined && context.pairing !== null) {
-		const normalized = normalizeDataframeEntry(value, context.pairing);
-		for (const item of existingItems) {
-			if (dataframeEntriesEqual(item, normalized)) {
-				// already framed — ignored
-				return {
-					code: 'duplicate',
-					reason: 'this record is already framed from that item',
-					duplicateOf: item,
-				};
-			}
-		}
-		return { value: normalized };
-	}
+/** component_relation_related's `type_rel`, from the node, when the value names none. */
+async function stampTypeRel(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+): Promise<void> {
+	if (context.model !== 'component_relation_related' || value.type_rel !== undefined) return;
+	const { getNode } = await import('../ontology/resolver.ts');
+	const { getRelationTypeRel } = await import('./related.ts');
+	value.type_rel = getRelationTypeRel((await getNode(context.componentTipo))?.properties ?? null);
+}
 
-	/**
-	 * A frame arriving with NO caller pairing — import, and every maintenance
-	 * door — is STILL a frame, and frame identity is still id_key-scoped.
-	 *
-	 * WC-2026-08-09-dataframe-import-id-key-identity. Without this arm the entry
-	 * fell to the generic relation dedup below, whose key is
-	 * [section_id, section_tipo, type, tag_id] — `id_key` is absent from it, so
-	 * two frames pointing at the SAME target record from DIFFERENT main items
-	 * hashed identically and the second was silently dropped as "already
-	 * linked". That is the precise mistake `dataframeEntriesEqual`'s own header
-	 * warns against; it was simply unreachable when `pairing` was null, which is
-	 * exactly the case on every CSV import (`dataframePairingOf` needs a caller
-	 * ddo, and an import has none).
-	 *
-	 * Nothing is normalized here: with no caller context there is nothing
-	 * authoritative to stamp, so the entry's OWN `id_key`/`main_component_tipo`
-	 * — carried in the file, written by the export — are the identity. That is
-	 * what makes a raw export round trip.
-	 */
-	if (isDataframeEntry(value)) {
-		for (const item of existingItems) {
-			if (dataframeEntriesEqual(item, value)) {
-				// the same frame twice — ignored
-				return { code: 'duplicate', reason: 'the same frame is already stored', duplicateOf: item };
-			}
-		}
-		return { value };
-	}
+/** The duplicate drop's reason, per link kind (log text only). */
+function duplicateReason(
+	candidate: Record<string, unknown>,
+	context: RelationInsertContext,
+): string {
+	if (!isDataframeEntry(candidate)) return 'that record is already linked here';
+	return context.pairing !== undefined && context.pairing !== null
+		? 'this record is already framed from that item'
+		: 'the same frame is already stored';
+}
 
-	// Duplicate rejection (hash-key equality like PHP build_locator_lookup_key;
-	// String() casts give the loose section_id the locator law requires).
-	const props = context.translatable
-		? ['section_id', 'section_tipo', 'type', 'tag_id', 'lang']
-		: ['section_id', 'section_tipo', 'type', 'tag_id'];
-	const lookupKey = (item: unknown): string =>
-		props
-			.map((prop) => {
-				const raw = (item as Record<string, unknown> | null)?.[prop];
-				return raw === undefined || raw === null ? '' : String(raw);
-			})
-			.join('|');
-	const valueKey = lookupKey(value);
-	for (const item of existingItems) {
-		if (lookupKey(item) === valueKey) {
-			// already linked — ignored
-			return { code: 'duplicate', reason: 'that record is already linked here', duplicateOf: item };
-		}
-	}
-	return { value };
+/**
+ * THE RELATION LINK IDENTITY — the ONE predicate for "is `a` the same link as
+ * `b`", asked by the dedup ({@link normalizeRelationInsert}), the re-persist
+ * short-circuit (gate 0, {@link isAlreadyStored}) and the id adoption of a
+ * replace ({@link adoptStoredLocatorIds}). RCY-170: gate 0 used to answer on the
+ * ADDRESS alone while the dedup keyed on type / tag_id / lang / id_key, so a
+ * net-new locator that merely shared a stored target (a new tag_id on an
+ * already-indexed record, another type, a frame for another main item) was
+ * "already stored" — it skipped every constraint gate, the data_limit cap
+ * included, on the set_data replace door.
+ *
+ *  - A FRAME (either side typed dd490): `dataframeEntriesEqual` — type,
+ *    address, slot, main component and `id_key`, String-loose. Pairing or not:
+ *    an import frame's own `id_key` is its identity.
+ *  - Any other link: the address through `compareLocators` (the locator
+ *    equality law — section_id LOOSE-NUMERIC, tipo strict) plus `type`,
+ *    `tag_id` and, on a translatable relation, `lang`; absent ≡ null ≡ ''
+ *    (PHP build_locator_lookup_key's String() key).
+ *
+ * `id`, `from_component_tipo` (forced by the normalizer) and any other carried
+ * key are NOT identity: a re-persist legitimately rewrites them.
+ */
+export function sameRelationLink(a: unknown, b: unknown, translatable: boolean): boolean {
+	if (!isRecord(a) || !isRecord(b)) return false;
+	if (isDataframeEntry(a) || isDataframeEntry(b)) return dataframeEntriesEqual(a, b);
+	return (
+		compareLocators(a as never, b as never, ['section_tipo', 'section_id']) &&
+		sameLinkScalars(a, b, translatable)
+	);
+}
+
+/** `type`, `tag_id` (+ `lang` when translatable) — absent ≡ null ≡ ''. */
+function sameLinkScalars(
+	a: Record<string, unknown>,
+	b: Record<string, unknown>,
+	translatable: boolean,
+): boolean {
+	const scalars = translatable ? LINK_SCALARS_TRANSLATABLE : LINK_SCALARS;
+	return scalars.every((key) => linkScalar(a[key]) === linkScalar(b[key]));
+}
+
+/** The link fields beside the address (sameRelationLink). */
+const LINK_SCALARS = ['type', 'tag_id'] as const;
+const LINK_SCALARS_TRANSLATABLE = [...LINK_SCALARS, 'lang'] as const;
+
+function linkScalar(raw: unknown): string {
+	return isAbsent(raw) ? '' : String(raw);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object';
 }
 
 /**
@@ -1372,17 +1559,27 @@ async function refuseByPickerConstraint(
 	// not the slot's. A slot-wide `held` against a per-item `resultingCount`
 	// let a `data_limit:1` slot grow item A to two frames as long as the OTHER
 	// items' frames outnumbered two — the growth clause never fired.
-	if (constraint.selection_limit !== null && constraint.remaining !== null) {
-		const held = constraint.selection_limit - constraint.remaining;
-		if (resultingCount > constraint.selection_limit && resultingCount > held) {
-			return {
-				code: 'selection_limit',
-				reason: `'${context.componentTipo}' accepts at most ${constraint.selection_limit} linked record(s)`,
-			};
-		}
-	}
+	return selectionLimitRefusal(constraint, resultingCount, context.componentTipo);
+}
 
-	return null;
+/**
+ * GATE 4's law — the ONE selection-cap test (also asked by an add_new_element
+ * link, {@link assertLinkWithinCap}): refused when the resulting count exceeds
+ * the declared limit AND grows past what the scope already held (a component
+ * over a limit tightened after the fact may be re-saved, never grown).
+ */
+function selectionLimitRefusal(
+	constraint: PickerConstraint,
+	resultingCount: number,
+	componentTipo: string,
+): { code: RelationInsertRefusalCode; reason: string } | null {
+	if (constraint.selection_limit === null || constraint.remaining === null) return null;
+	const held = constraint.selection_limit - constraint.remaining;
+	if (resultingCount <= constraint.selection_limit || resultingCount <= held) return null;
+	return {
+		code: 'selection_limit',
+		reason: `'${componentTipo}' accepts at most ${constraint.selection_limit} linked record(s)`,
+	};
 }
 
 /**
@@ -1412,46 +1609,21 @@ function resultingCountInCapScope(
  * Is this locator ALREADY STORED on the component — i.e. is this save writing
  * it back rather than introducing it?
  *
- * Compared on the ADDRESS ONLY (`section_tipo` + `section_id`), deliberately.
- * A re-persist legitimately rewrites the mutable fields of a stored link — the
- * server re-derives `type`, `from_component_tipo`, and for a frame the whole
- * pairing block — so a full-shape equality would answer "new" for a locator
- * that is plainly the same link, and hand it back to the gates this exists to
- * keep it away from. Identity here is "does the component already point at this
- * record"; the dedup key (which DOES include `type` and `tag_id`) is a
- * different question, asked by `normalizeRelationInsert`, and stays untouched.
- *
- * A frame additionally has to match its MAIN ITEM: one slot tipo stores frames
- * for every item of the main component, so "already stored" for a frame means
- * "already stored against this same main item".
+ * THE LINK IDENTITY ({@link sameRelationLink}) — the dedup's own predicate
+ * (RCY-170). It used to compare the ADDRESS ONLY (plus the pairing block for a
+ * caller-paired frame), so a net-new locator sharing a stored target — another
+ * tag_id, another type, an import frame for another main item — read as a
+ * re-persist and skipped every constraint gate, the data_limit cap included.
+ * Only a locator EQUAL to a stored link is written back unjudged now; the
+ * fields a re-persist legitimately rewrites (`id`, the forced
+ * `from_component_tipo`) are not identity, and the address keeps the locator
+ * law's loose section_id (a stored '05' IS record 5 — the int-vs-string
+ * pre-sweep case), so a genuine re-persist is never handed to the gates.
  */
 function isAlreadyStored(value: Record<string, unknown>, context: RelationInsertContext): boolean {
 	const stored = context.storedItems;
 	if (stored === undefined || stored.length === 0) return false;
-
-	// The ADDRESS is compared through `compareLocators` — the locator equality
-	// law (concepts/locator.ts): section_id LOOSE-NUMERIC (a stored '05' IS the
-	// same record as 5, and int-vs-string is the ordinary pre-sweep case), the
-	// tipo strict. NOT `isLocatorInArray`: that is KEY-STRING equality
-	// (buildLocatorLookupKey stringifies, so '05' ≠ '5'), which would read such a
-	// re-persist as net-new and hand it to the gates this function exists to
-	// keep it away from. A frame additionally has to match its MAIN ITEM,
-	// compared the way `dataframeEntriesEqual` compares the pairing fields —
-	// String()-loose, because `id_key` is stamped as an int by the normalizer
-	// but a PHP-era or imported frame may carry it as a string.
-	const pairing = context.pairing ?? null;
-	return stored.some((item) => {
-		if (item === null || typeof item !== 'object') return false;
-		const candidate = item as Record<string, unknown>;
-		if (!compareLocators(value as never, candidate as never, ['section_tipo', 'section_id'])) {
-			return false;
-		}
-		if (pairing === null) return true;
-		return (
-			String(candidate.main_component_tipo) === String(value.main_component_tipo) &&
-			String(candidate.id_key) === String(value.id_key)
-		);
-	});
+	return stored.some((item) => sameRelationLink(item, value, context.translatable));
 }
 
 /**
@@ -1963,9 +2135,6 @@ function removalResponse(
 	return { removed, msg };
 }
 
-/** The locator fields a replace must match for an id-less locator to keep a stored twin's id. */
-const LOCATOR_IDENTITY = ['section_tipo', 'section_id', 'type', 'tag_id'] as const;
-
 /**
  * `validated` (a relation `set_data` replace, already through the insert door)
  * with each ID-LESS locator given the id of the stored locator it IS — a copy,
@@ -1976,9 +2145,8 @@ const LOCATOR_IDENTITY = ['section_tipo', 'section_id', 'type', 'tag_id'] as con
  * a visible row and (b) left every paired dataframe frame keyed (`id_key`) to
  * the OLD id — unpaired (review 2026-09-28).
  *
- * The same LINK: `compareLocators` on section_tipo / section_id (loose) / type /
- * tag_id, plus `lang` for a translatable component and the pairing block for a
- * frame (String-loose, as `isAlreadyStored` compares it). The stored twin at the
+ * The same LINK: THE link identity ({@link sameRelationLink} — the dedup's and
+ * gate 0's predicate, RCY-170). The stored twin at the
  * SAME position wins (a repeated target keeps its own id); otherwise the first
  * unclaimed match. No stored id is ever adopted twice, nor one an incoming
  * locator already names.
@@ -1986,16 +2154,10 @@ const LOCATOR_IDENTITY = ['section_tipo', 'section_id', 'type', 'tag_id'] as con
 export function adoptStoredLocatorIds(
 	validated: readonly Record<string, unknown>[],
 	stored: readonly unknown[],
-	options: { translatable: boolean; pairing: boolean },
+	options: { translatable: boolean },
 ): Record<string, unknown>[] {
-	const fields: readonly string[] = options.translatable
-		? [...LOCATOR_IDENTITY, 'lang']
-		: LOCATOR_IDENTITY;
 	const sameLink = (a: Record<string, unknown>, b: Record<string, unknown>): boolean =>
-		compareLocators(a as never, b as never, fields) &&
-		(!options.pairing ||
-			(String(a.main_component_tipo) === String(b.main_component_tipo) &&
-				String(a.id_key) === String(b.id_key)));
+		sameRelationLink(a, b, options.translatable);
 	const storedLocators = stored.map((item) =>
 		item !== null && typeof item === 'object' && !lacksId(item as Record<string, unknown>)
 			? (item as Record<string, unknown>)

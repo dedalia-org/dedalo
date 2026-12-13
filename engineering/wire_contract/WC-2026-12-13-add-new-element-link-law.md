@@ -1,0 +1,31 @@
+# WC-2026-12-13-add-new-element-link-law — the '+' link is a relation insert (type, lang, monovalue, cap)
+
+- **Date:** 2026-12-13 (RC deep delta re-audit RCY-045, lane C1).
+- **Decision:** REMEDIATION §0 rule 1 (class, not instance) — one relation normalizer.
+- **Shape before:** `add_new_element` (save door, temporal door, children door,
+  hierarchy root mint) appended a hand-built `{type: 'dd151', section_id,
+  section_tipo, from_component_tipo}` — whatever the component's
+  `config_relation.relation_type`, with no `lang` on a translatable relation, APPENDED
+  on a monovalue model, and never judged against `properties.data_limit`. On the dd96
+  indexation portals the link was invisible to every type-keyed reader
+  (relation_index, the tree's indexation badge, the 'indexed' search) and unmatched by
+  `delete_locator`'s type default and the replace's id adoption.
+- **Shape after (TS):** the link goes through the ONE normalizer
+  (`relations/save.ts` normalizeRelationInsert): `type` from the component
+  (config_relation, else the model default), `type_rel` for
+  component_relation_related, forced `from_component_tipo`, `lang` = the save's data
+  lang on a translatable relation, int address, dedup over the held set. A monovalue
+  model (`component_select`, …) REPLACES the held link (in its lang lane), as the save
+  door's monovalue insert does. The cap is judged on the held set BEFORE the target
+  record is created: a link that would grow the component past `data_limit` answers
+  `relation.insert_refused` (400, `details.constraint: 'selection_limit'`) and creates
+  no record. Gates 1–3 (target, project membership, selectability) are not re-asked:
+  the target is minted by the door under its create rule.
+- **Reason:** the client's '+' on an indexation portal must store the link every
+  index reader looks for; a capped portal must not grow past its cap through '+' when
+  insert/append already refuse it.
+- **Data note:** links already stored as `dd151` by the old builder are TS-era data
+  (v7 beta) — not migrated (owner rule: only PHP-era data needs support).
+- **Gate reconciliation:** `test/unit/relation_link_law_native.test.ts` legs A–D. No
+  parity fixture records an add_new_element on a non-dd151, capped, monovalue or
+  translatable component → no fixture change.
