@@ -48,7 +48,6 @@ import { LOGIN_COST_UPGRADE_SCOPE, runWithoutAccountRevocation } from './revocat
 import { endUserSessions } from './session_media.ts';
 import {
 	buildAccountThrottleKey,
-	buildSourceThrottleKey,
 	buildThrottleKey,
 	clearAttempts,
 	createSessionAtEpoch,
@@ -58,6 +57,7 @@ import {
 	LOGIN_SOURCE_MAX_ATTEMPTS,
 	releaseAttempt,
 	reserveAttempts,
+	sourceThrottleKey,
 } from './session_store.ts';
 
 const USERS_SECTION_TIPO = 'dd128';
@@ -476,7 +476,11 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 }
 
 /** A lockout on ANY of the three login throttle dimensions (see `login`). */
-function reserveLoginAttempt(throttleKey: string, accountKey: string, sourceKey: string): boolean {
+function reserveLoginAttempt(
+	throttleKey: string,
+	accountKey: string,
+	sourceKey: string | null,
+): boolean {
 	return reserveAttempts([
 		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
 		{ key: accountKey, max: LOGIN_ACCOUNT_MAX_ATTEMPTS },
@@ -489,7 +493,11 @@ function reserveLoginAttempt(throttleKey: string, accountKey: string, sourceKey:
  * unlock (PHP: a successful login clears them); the source-global bucket returns
  * the one slot this attempt took.
  */
-function releaseLoginAttempt(throttleKey: string, accountKey: string, sourceKey: string): void {
+function releaseLoginAttempt(
+	throttleKey: string,
+	accountKey: string,
+	sourceKey: string | null,
+): void {
 	clearAttempts(throttleKey);
 	clearAttempts(accountKey);
 	releaseAttempt(sourceKey);
@@ -527,7 +535,7 @@ async function resolveLoginCandidate(request: {
 	clientIp: string;
 	throttleKey: string;
 	accountKey: string;
-	sourceKey: string;
+	sourceKey: string | null;
 }): Promise<
 	| { user: null; refusal: LoginResult; reserved: boolean }
 	| {
@@ -698,7 +706,7 @@ export async function login(
 	// ambiguous message.
 	const throttleKey = buildThrottleKey('login', username, clientIp);
 	const accountKey = buildAccountThrottleKey('login', username);
-	const sourceKey = buildSourceThrottleKey('login', clientIp);
+	const sourceKey = sourceThrottleKey('login', clientIp); // null: no address (RCY-161)
 	// THE REVOCATION EPOCH, read BEFORE the account (RCX-050): the session is minted
 	// only if no revocation ran since (mintLoginSession).
 	const epoch = currentRevocationEpoch();
@@ -765,7 +773,12 @@ function isDeactivatedNonRoot(user: {
  */
 async function refuseHeldLogin(
 	candidate: { user: unknown; reserved: boolean },
-	attempt: { username: string; password: string; clientIp: string; keys: [string, string, string] },
+	attempt: {
+		username: string;
+		password: string;
+		clientIp: string;
+		keys: [string, string, string | null];
+	},
 ): Promise<LoginResult> {
 	if (candidate.user !== null) await normalizeTiming(attempt.password);
 	if (candidate.reserved) returnAccountSlots(attempt.keys[0], attempt.keys[1]);

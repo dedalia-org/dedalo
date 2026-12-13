@@ -18,6 +18,7 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - Export presets, layout presets and layout templates are private to their owner unless marked public.
+    - A misconfigured proxy setting can no longer lock every account out at once.
     - On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.
     - Large photographs for object identification and the assistant go through the upload, not inside the request.
     - Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.
@@ -478,6 +479,12 @@ Merged since the last release; these ship with the next one.
     Every user can read the tools register and the public value lists and keep their own editing preset without a profile grant. A request that named one of those sections together with a field of an unrelated section was judged at that built-in level, so a crafted request could read values of records the user's profile does not grant. The built-in grant now covers only the section's own fields and its standard record information; anything else needs a real profile grant. Normal use of the application is unchanged. See [security](./core/system/security.md).
 
     Wire contract: `WC-2026-12-13-rule-grant-containment`.
+
+- **A misconfigured proxy setting can no longer lock every account out at once.** *(action needed)*
+
+    When the server could not tell a client's address, it counted every such client against one shared login limit. That happens when `TRUSTED_PROXY_TRANSPORT=none` is set on the unix socket, or when `TRUSTED_PROXY_HOPS` is higher than the number of proxies in front. A hundred wrong passwords from anyone then locked every account, administrator included, and password recovery with them. Such clients are now limited per account only.
+
+    `TRUSTED_PROXY_TRANSPORT` must now be `socket`, `tcp` or `none`. Any other value stops the server at start-up and names the setting, where a misspelt value used to be accepted silently.
 
 - **A Time Machine restore can no longer put a record, or a user, back into a project the restoring user is not a member of.**
 

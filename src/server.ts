@@ -340,8 +340,8 @@ function trustedProxyHops(): number {
  * disables XFF entirely.
  */
 function trustedProxyTransport(): string {
-	const value = readString('TRUSTED_PROXY_TRANSPORT');
-	return value === undefined || value === '' ? 'socket' : value;
+	// the catalog's closed set, checked at boot (assertChoiceConfigValues; RCY-161)
+	return readString('TRUSTED_PROXY_TRANSPORT');
 }
 
 /**
@@ -395,11 +395,10 @@ export function clientIpFromRequest(request: Request, context?: RequestContext):
  * hop count and whose transport has no peer address to fall back on.
  *
  * A distinct token rather than 'local': it must never satisfy a loopback check,
- * and it must be visible to an operator reading an audit row. It cannot amplify
- * into an install-wide lockout, because a login throttle key carries the USERNAME
- * as well (`buildThrottleKey`), so a misconfigured hop count degrades to one
- * bucket per account rather than one bucket for everybody. The exception worth
- * knowing is the password-reset VERIFY throttle, which is keyed by reset id.
+ * and it must be visible to an operator reading an audit row. Like 'local', it is
+ * ONE value for every caller it stands for, so it keys no SOURCE-GLOBAL bucket
+ * (`sourceThrottleKey` answers none for a token — RCY-161: keyed on it, 100 bad
+ * logins locked every account install-wide); such a caller is bounded per account.
  */
 const PROXY_MALFORMED_IP = 'proxy-malformed';
 

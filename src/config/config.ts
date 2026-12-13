@@ -41,6 +41,7 @@ import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
 import {
 	assertBooleanConfigValues,
+	assertChoiceConfigValues,
 	readBool,
 	readJsonArray,
 	readList,
@@ -1049,6 +1050,7 @@ if (retiredKeyRefusal !== null) throw new Error(retiredKeyRefusal);
 // compared the raw string — so one value could switch a feature on in one place
 // and off in another. Any other spelling refuses the boot, naming the key.
 assertBooleanConfigValues();
+assertChoiceConfigValues();
 
 /**
  * Build the config once at import time and freeze it. A boot failure here is a

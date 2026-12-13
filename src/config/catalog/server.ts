@@ -602,6 +602,9 @@ SERVER_UNIX_SOCKET="/run/dedalo/dedalo_ts.sock"
 		type: 'string',
 		scope: 'operator',
 		default: 'socket',
+		choices: ['socket', 'tcp', 'none'],
+		// empty = the default (socket), as it always read
+		emptyIsUnset: true,
 		heading: 'Defining which transport may be believed about the client address',
 		typeLabel: 'socket | tcp | none',
 		doc: `Which of this engine's listeners sits behind the reverse proxy, and therefore
@@ -617,7 +620,11 @@ address is used instead.
 * \`tcp\` — a proxy really does stand in front of \`SERVER_TCP_PORT\`. Set this ONLY when
   that is true: on a port a browser reaches directly, it lets any client choose its own
   address.
-* \`none\` — never read the header. Every request is attributed to its peer address.
+* \`none\` — never read the header. Every request is attributed to its peer address. The
+  unix socket has none: there, every request is \`local\`, which is no address, so the
+  per-address login and recovery limits do not apply to it (the per-account ones still do).
+
+Any other value refuses to start the server.
 
 Until 2026-08-24 the header was read on every listener, so on the direct TCP port a client
 could pick the address used for the login throttle (a fresh brute-force bucket per
@@ -647,7 +654,9 @@ default \`1\` matches the standard single web server in front. Both mistakes hur
 
 * **Too high** — you start trusting an entry the caller wrote. An attacker sends a new forged
   address on every attempt, gets a fresh login-throttle bucket each time, and the brute-force
-  protection is gone.
+  protection is gone. A request whose header has fewer entries than this count (every honest
+  browser, behind one proxy) has no address at all: the per-address login and recovery limits
+  do not apply to it, only the per-account ones.
 * **Too low** — every request appears to come from your own proxy. All users share one throttle
   bucket, so one person's wrong passwords lock out everybody.
 

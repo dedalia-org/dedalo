@@ -224,6 +224,19 @@ export function assertBooleanConfigValues(
 	}
 }
 
+/**
+ * EVERY key with a closed `choices` set is checked ONCE, at config build (i.e. at
+ * boot), exactly as `readString` judges it: a value outside the set refuses the boot
+ * (ConfigValueRefusal) instead of throwing on the first request that reads it
+ * (RCY-161 — TRUSTED_PROXY_TRANSPORT was read per request, so a typo there served,
+ * attributing every socket caller to one address).
+ */
+export function assertChoiceConfigValues(): void {
+	for (const [key, entry] of Object.entries(CONFIG_CATALOG)) {
+		if ((entry as CatalogEntry).choices !== undefined) readString(key);
+	}
+}
+
 export function readBool(key: string): boolean {
 	const configured = raw(key);
 	if (configured === undefined) return defaultOf(key) === true;

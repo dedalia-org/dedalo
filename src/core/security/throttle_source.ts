@@ -79,6 +79,16 @@ function ipv6Network(bytes: Uint8Array): string {
 	return `v6:${hextets.join(':')}::/${THROTTLE_IPV6_PREFIX_BITS}`;
 }
 
+/**
+ * Is `source` a caller ADDRESS (any spelling `throttleSource` canonicalizes), as opposed
+ * to a fallback token (`local`, `proxy-malformed`) or a malformed forwarded hop? Only an
+ * address may key a SOURCE-GLOBAL bucket (RCY-161): a token is one constant for every
+ * caller it stands for, so a bucket on it is one bucket for everybody.
+ */
+export function isAddressSource(source: string): boolean {
+	return packAddress(stripDecorations(source)) !== null;
+}
+
 /** The canonical throttle source for one caller address (see the module header). */
 export function throttleSource(source: string): string {
 	const bytes = packAddress(stripDecorations(source));

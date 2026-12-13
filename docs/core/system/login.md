@@ -237,6 +237,15 @@ IPv4-mapped `::ffff:a.b.c.d` and NAT64 `64:ff9b::a.b.c.d` included, a forwarded
 a fresh bucket per attempt; any other text verbatim. The account-global
 (`buildAccountThrottleKey`) and source-global (`buildSourceThrottleKey`, same
 canonical source) keys are the other two dimensions.
+
+A source-global bucket is keyed on an ADDRESS only (`sourceThrottleKey`). A
+request with no address gets a placeholder instead: `local` on the unix socket
+without a forwarded hop, `proxy-malformed` when the header is shorter than
+`TRUSTED_PROXY_HOPS`, or a hop that is not an address. A placeholder is one
+value for every caller it stands for, so a bucket on it would lock every account
+at once. Such a caller has no source-global bucket and is bounded by its
+per-account buckets only. The same rule holds for the password-recovery request
+and verify throttles.
 Defaults (env-overridable via `../private/.env`): `LOGIN_MAX_ATTEMPTS` = 10,
 `LOGIN_ATTEMPT_WINDOW` = 900s, `LOGIN_LOCKOUT_SECONDS` = 900s. `isThrottled()`
 locks the key when the count over the sliding window is reached; a locked login

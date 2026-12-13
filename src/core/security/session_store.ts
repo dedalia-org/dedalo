@@ -35,7 +35,7 @@ import { privateDir, readEnv } from '../../config/env.ts';
 import { readNumber } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { dropAuthMarker } from '../media/protection.ts';
-import { throttleSource } from './throttle_source.ts';
+import { isAddressSource, throttleSource } from './throttle_source.ts';
 
 /** Session cookie name — TS-native, distinct from any PHP cookie. */
 export const SESSION_COOKIE = 'dedalo_ts_session';
@@ -859,6 +859,22 @@ export function buildSourceThrottleKey(namespace: string, ip: string): string {
 }
 
 /**
+ * THE source-global bucket of a caller as the doors use it — or NONE (null) when the
+ * caller has no address (RCY-161). A request with no address is answered with a
+ * fallback TOKEN (`local`: the unix socket with no forwarded hop, or
+ * TRUSTED_PROXY_TRANSPORT=none there; `proxy-malformed`: a header shorter than
+ * TRUSTED_PROXY_HOPS) or a hop that is no address at all. A token is ONE value for
+ * every such caller, so a bucket keyed on it was one bucket for everybody: 100 bad
+ * logins locked every account, install-wide, and recovery with it. Such a caller is
+ * bounded by its per-account buckets only. A correctly configured proxy never yields
+ * one (it appends the peer it saw); the doors' only way here is a misconfiguration,
+ * or a local tool on the socket.
+ */
+export function sourceThrottleKey(namespace: string, ip: string): string | null {
+	return isAddressSource(ip) ? buildSourceThrottleKey(namespace, ip) : null;
+}
+
+/**
  * True when this key is currently locked out (sliding window). `maxAttempts`
  * defaults to the per-IP threshold; the account-global caller passes the higher
  * LOGIN_ACCOUNT_MAX_ATTEMPTS.
@@ -900,15 +916,20 @@ export function recordFailedAttempt(attemptKey: string): void {
  * attempt turns out good gives its slots back (`clearAttempts` /
  * `releaseAttempt`); a refusal keeps them — the attempt is already counted.
  */
-export function reserveAttempts(buckets: readonly { key: string; max: number }[]): boolean {
-	if (buckets.some((bucket) => isThrottled(bucket.key, bucket.max))) return false;
-	for (const bucket of buckets) recordFailedAttempt(bucket.key);
+export function reserveAttempts(buckets: readonly { key: string | null; max: number }[]): boolean {
+	// a null key is a dimension the caller does not have (sourceThrottleKey): skipped
+	const present = buckets.filter(
+		(bucket): bucket is { key: string; max: number } => bucket.key !== null,
+	);
+	if (present.some((bucket) => isThrottled(bucket.key, bucket.max))) return false;
+	for (const bucket of present) recordFailedAttempt(bucket.key);
 	return true;
 }
 
 /** Give back the newest attempt of `attemptKey` (a reserved slot whose action
  * delivered nothing). No-op when the key has no attempt. */
-export function releaseAttempt(attemptKey: string): void {
+export function releaseAttempt(attemptKey: string | null): void {
+	if (attemptKey === null) return; // a dimension never reserved (sourceThrottleKey)
 	database
 		.query(
 			'DELETE FROM login_attempts WHERE rowid = (SELECT rowid FROM login_attempts WHERE attempt_key = ? ORDER BY attempted_at DESC LIMIT 1)',

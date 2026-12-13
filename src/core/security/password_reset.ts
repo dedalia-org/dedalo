@@ -53,7 +53,6 @@ import { verifyStoredPassword } from './password_hash.ts';
 import { passwordPolicyFailure } from './password_policy.ts';
 import { revokeAccountAccess } from './revocation.ts';
 import {
-	buildSourceThrottleKey,
 	buildThrottleKey,
 	clearAttempts,
 	consumePasswordReset,
@@ -65,6 +64,7 @@ import {
 	releaseAttempt,
 	reserveAttempts,
 	reservePasswordResetAttempt,
+	sourceThrottleKey,
 	storePasswordReset,
 } from './session_store.ts';
 
@@ -246,7 +246,7 @@ export async function requestPasswordReset(
 	// nothing about any account.
 	if (
 		!reserveAttempts([
-			{ key: buildSourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
+			{ key: sourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
 		])
 	) {
 		console.error('[password_reset] request throttled (source)');
@@ -441,9 +441,9 @@ async function verifyReservedCode(
 	resetId: string,
 	code: string,
 	clientIp: string,
-): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string }> {
+): Promise<{ entry: PasswordResetEntry; throttleKey: string; sourceKey: string | null }> {
 	const throttleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
-	const sourceKey = buildSourceThrottleKey('pwreset_verify', clientIp);
+	const sourceKey = sourceThrottleKey('pwreset_verify', clientIp); // null: no address (RCY-161)
 	const reserved = reserveAttempts([
 		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
 		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
