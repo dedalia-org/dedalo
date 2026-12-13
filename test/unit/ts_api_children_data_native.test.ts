@@ -24,7 +24,8 @@
  *   DELEGATE
  *         7. children_tipo whose model is not component_relation_children →
  *            'Wrong model', with the CALCULATED model in the message.
- *         8. pagination absent → {limit: defaultLimit, offset: 0}.
+ *         8. pagination absent → {limit: defaultLimit, offset: 0}; a pagination
+ *            naming no limit is paged by the default and ECHOES it (RCY-224).
  *         9. total absent → counted; usePagination = limit > 0 (since audit
  *            P2-31 / CLI-30: a client total never switches paging off, and the
  *            door clamps limit 0 / >ceiling to CLIENT_MAX_LIMIT —
@@ -240,6 +241,23 @@ describe('get_children_data — mode A (resolve the children ourselves)', () => 
 			SUPERUSER,
 		);
 		expect(resultOf(response).ar_children_data).toHaveLength(1); // the 3rd child
+	});
+
+	// RCY-224 review: a search-cut level's Show more (and its reload) names NO
+	// page size — the door pages by its own default; the echo must SAY that page
+	// size, or the client reads none and loses its pager after the first page.
+	test('a pagination with NO limit is paged by the default AND echoes it', async () => {
+		const response = await getChildrenData(
+			{
+				dd_api: 'dd_ts_api',
+				action: 'get_children_data',
+				source: { section_tipo: TIPO, section_id: PARENT, children_tipo: CHILDREN_TIPO },
+				options: { pagination: { total: 3, offset: 1 } },
+			} as never,
+			SUPERUSER,
+		);
+		expect(resultOf(response).ar_children_data).toHaveLength(2); // from the 2nd child
+		expect(resultOf(response).pagination).toEqual({ limit: 300, offset: 1, total: 3 });
 	});
 
 	test('a limit EQUAL to the total returns every child', async () => {

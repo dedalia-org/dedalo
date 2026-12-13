@@ -651,7 +651,8 @@ export const has_more_children = function(pagination) {
 * A SEARCH-CUT level asks NO page size — its limit counts the positions the
 * search answer covered (1, 7, 0 …), not a page: the children door then
 * serves its own default page (300, ts_api clampChildrenPagination) from the
-* first position not covered, and the door's answer is a normal page again.
+* first position not covered, and ECHOES the page size it served — its answer
+* is a normal page again (WC-2026-09-04-client-limit-bound addendum, RCY-224).
 * Built by value: the received object is the cached children_data.pagination.
 * @param {Object} pagination
 * @returns {Object}

@@ -1448,6 +1448,11 @@ export async function getChildrenData(
 	const limit = Number(currentPagination.limit ?? defaultLimit);
 	const offset = Number(currentPagination.offset ?? 0);
 	const usePagination = limit > 0;
+	// The echo states the page it SERVED: a request that named no page size
+	// (a search-cut level's Show more / reload, RCY-224) gets the default it was
+	// paged by — without it the client reads no page size and loses its pager
+	// after the first page (WC-2026-09-04-client-limit-bound addendum).
+	if (currentPagination.limit === undefined) currentPagination.limit = limit;
 	const children = usePagination
 		? await getChildren(sectionId, sectionTipo, childrenTipo, limit, offset)
 		: await getChildren(sectionId, sectionTipo, childrenTipo);

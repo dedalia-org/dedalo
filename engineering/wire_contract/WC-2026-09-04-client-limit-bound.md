@@ -137,3 +137,16 @@ page the server already bounds by the ceiling (N ≤ `max_page_limit()`), so the
 rewritten for the record window), `test/unit/client_row_dom_tripwire.test.ts`
 (the row invariant per adopted view), and the browser suites `test_render_budget`
 and `test_row_invariant`.
+
+## Addendum 2026-12-13 — the children door's echo states the page it served (RCY-224 review)
+
+`ts_object.getChildrenData`: a request `pagination` that names NO `limit`
+(the search-cut level's Show more `{total, offset}` and its reload
+`{offset: 0}` — the client has no page size to send: a cut level's received
+`limit` counts the positions the search answer covered) is paged by the door's
+default (300, unchanged) and the response `pagination.limit` now ECHOES that
+default. Before, the echo carried no `limit` and the client, reading no page
+size, lost its Show more after the first page of a cut level. ADDITIVE: an
+echo key, only for requests that named no limit; a request naming a limit is
+echoed as before (clamped). Gate: `test/unit/ts_api_children_data_native.test.ts`
+('a pagination with NO limit is paged by the default AND echoes it').
