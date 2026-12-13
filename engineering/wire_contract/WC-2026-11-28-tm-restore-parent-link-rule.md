@@ -33,3 +33,12 @@
   gained the `component_relation_children` a thesaurus has (`zzot40`): its undelete legs
   restore parent links the rule now judges. Client unchanged: a refused restore already
   renders its error.
+
+## Addendum 2026-12-13 — one restore entry for every relation-insert law (RCY-073)
+
+The restore doors' entry `assertRestoredParentLinksAllowed` is now
+`src/core/relations/restored_relation_rule.ts` `assertRestoredRelationKeysAllowed`: the same
+parent-link judgement (same codes, same order, same locked live read), plus the
+added-relation-locators rule (`WC-2026-12-13-tm-restore-added-locators`). The wiring census
+(`parent_link_rule_doors_native` leg G) counts the new entry. The duplication keeps
+`assertBornParentLinksAllowed` (parent links only).

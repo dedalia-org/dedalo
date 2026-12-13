@@ -19,12 +19,14 @@
  * removedLocators); this module keeps only the stored-items reader.
  *
  * WHAT THE BYPASS MUST STILL ASK (RCD-21 sibling, WC-2026-11-28-tm-restore-parent-link-rule):
- * the save door's PARENT-LINK RULE — a principal judgement the chokepoint cannot
- * make. Every restore write of these doors (each `persistRestoredKeys` key write,
- * the whole-record `persistRecordColumns` / `persistRecordBirth` of
- * tool_time_machine.ts) is preceded, in its transaction, by
- * relations/parent_link_rule.ts assertRestoredParentLinksAllowed with the keys it
- * puts back (gate test/unit/parent_link_rule_doors_native.test.ts, whose census
+ * the relation insert door's ADDED-LINK laws — principal judgements the
+ * chokepoint cannot make: the PARENT-LINK RULE and (RCY-073,
+ * WC-2026-12-13-tm-restore-added-locators) the ADDED-RELATION-LOCATORS RULE
+ * (project membership, preset owner). Every restore write of these doors (each
+ * `persistRestoredKeys` key write, the whole-record `persistRecordColumns` /
+ * `persistRecordBirth` of tool_time_machine.ts) is preceded, in its transaction,
+ * by relations/restored_relation_rule.ts assertRestoredRelationKeysAllowed with
+ * the keys it puts back (gate test/unit/parent_link_rule_doors_native.test.ts, whose census
  * counts one judgement per restore write).
  *
  * AND THE SAVE DOOR'S SECTION-MEMBERSHIP LAW (RCD-50 TM twin,

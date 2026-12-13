@@ -87,7 +87,7 @@ import {
 	NOLAN,
 	restoreLane,
 } from '../../../src/core/relations/main_lanes.ts';
-import { assertRestoredParentLinksAllowed } from '../../../src/core/relations/parent_link_rule.ts';
+import { assertRestoredRelationKeysAllowed } from '../../../src/core/relations/restored_relation_rule.ts';
 import {
 	isMetadataTwinned,
 	metadataPatchFromAuditValue,
@@ -511,8 +511,8 @@ async function writeRevertedKey(
 	const savePath = [
 		{ column: target.column, key: key.tipo, value: value === undefined ? null : value },
 	];
-	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
-	await assertRestoredParentLinksAllowed(context, writeTarget, savePath);
+	// THE RESTORE RELATION RULE (relations/restored_relation_rule.ts: parent links RCD-21 + added locators RCY-073) — under the unit's lock.
+	await assertRestoredRelationKeysAllowed(context, writeTarget, savePath);
 	// THE SECTION-MEMBERSHIP LAW (restore_common.ts, RCD-50 TM twin) — a refusal rolls the unit back.
 	await assertRestoredKeysStored(writeTarget, savePath);
 	await persistRestoredKeys(writeTarget, savePath, stamp, { actor: context.userId });
@@ -664,8 +664,8 @@ export async function writeComposedUnit(
 			key: write.tipo,
 			value: write.after ?? null,
 		}));
-		// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the unit's lock.
-		await assertRestoredParentLinksAllowed(context, target, savePath);
+		// THE RESTORE RELATION RULE (relations/restored_relation_rule.ts: parent links RCD-21 + added locators RCY-073) — under the unit's lock.
+		await assertRestoredRelationKeysAllowed(context, target, savePath);
 		// THE SECTION-MEMBERSHIP LAW (restore_common.ts, RCD-50 TM twin) — every key the unit writes.
 		await assertRestoredKeysStored(target, savePath);
 		await persistRestoredKeys(

@@ -435,6 +435,18 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-rule-grant-containment`.
 
+- **A Time Machine restore can no longer put a record, or a user, back into a project the restoring user is not a member of.**
+
+    Saving a project assignment already refused a project the saving user does not belong to.
+    Applying an older Time Machine version, undeleting a record or reverting a bulk process
+    skipped that check: a user could put a record back into a project an administrator had
+    removed it from, or give themselves back a project that had been taken away. These restores
+    now ask the same question as a save and are refused with the same message; projects the
+    record already has are not re-checked, and global administrators are not affected. The same
+    applies to the owner of a saved search preset.
+
+    Wire contract: `WC-2026-12-13-tm-restore-added-locators`.
+
 - **A Time Machine Value search or sort can no longer be used to guess a stored password hash.**
 
     Searching the Time Machine Value column compared the raw stored snapshots, so an administrator could find out a user's stored password hash, root's included, one character at a time from how many rows matched. Sorting by Value also placed a stored hash among known ones. Rows that hold a password (or a deleted user record that contains one) are now never compared: a Value search does not match them and a Value sort keeps them together in the order they were saved.
@@ -1696,7 +1708,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 67 entries"
+??? note "Wire contract — 68 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1764,6 +1776,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-search-preset-ownership`
     - `WC-2026-12-13-svg-glyph-reader-gated`
     - `WC-2026-12-13-tag-marks-data-state-only`
+    - `WC-2026-12-13-tm-restore-added-locators`
     - `WC-2026-12-13-tm-value-filter-secret-free`
 
 ## 7.0.0-beta.10 — 2026-12-08

@@ -10,11 +10,13 @@
  *    {@link requireParentSectionWrite} + {@link assertParentRendersChild};
  *  - the Time Machine restore doors (apply_value component + section restore,
  *    the bulk revert / undo key writes, the undelete — they bypass
- *    save_component) → {@link assertRestoredParentLinksAllowed}, in the
- *    restore's transaction with the live key read under the row lock as
- *    `before` (a birth: nothing) and the restored key as `after`. A stale
- *    history row (before a regraft, a grant change) is judged like a save.
- *    The key writes go through the tool's one judged write
+ *    save_component) → relations/restored_relation_rule.ts
+ *    assertRestoredRelationKeysAllowed, which asks
+ *    {@link assertAddedParentLinksAllowed} (and the added-relation-locators
+ *    rule, RCY-073) in the restore's transaction with the live key read under
+ *    the row lock as `before` (a birth: nothing) and the restored key as
+ *    `after`. A stale history row (before a regraft, a grant change) is judged
+ *    like a save. The key writes go through the tool's one judged write
  *    (restore_common.ts persistJudgedRestoredKeys: same target + savePath);
  *  - the record DUPLICATION (section/record/duplicate_record.ts — a birth that
  *    copies the source's parent key) → {@link assertBornParentLinksAllowed},
@@ -43,7 +45,6 @@
  * forward references, ruling C27; a DELETED one is refused, relation.target_deleted).
  */
 
-import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { addedLocatorTargets } from '../section_record/locator_targets.ts';
@@ -146,7 +147,8 @@ export async function assertAddedParentLinksAllowed(save: ParentKeySave): Promis
 }
 
 // ---------------------------------------------------------------------------
-// THE RESTORE DOORS' ENTRY (RCD-21 sibling, WC-2026-11-28-tm-restore-parent-link-rule).
+// THE RESTORE / BIRTH DOORS' SHAPES (RCD-21 sibling, WC-2026-11-28-tm-restore-parent-link-rule;
+// the restore entry: restored_relation_rule.ts).
 // ---------------------------------------------------------------------------
 
 /** Who a restore door writes as: its threaded principal, else the request's, else the user. */
@@ -170,69 +172,20 @@ export interface RestoredKey {
 }
 
 /** A stored key value as items (`null`/absent = none, a scalar = one). */
-function itemsOf(value: unknown): unknown[] {
+export function relationKeyItems(value: unknown): unknown[] {
 	if (value === null || value === undefined) return [];
 	return Array.isArray(value) ? value : [value];
-}
-
-/** The live key under the row lock (FOR NO KEY UPDATE, the caller's transaction); a birth has none. */
-async function liveKeyItems(
-	target: RestoreTarget,
-	key: string,
-	birth: boolean,
-): Promise<unknown[]> {
-	if (birth) return [];
-	const live = await readMatrixKeyForUpdate(
-		target.table,
-		target.sectionTipo,
-		target.sectionId,
-		'relation',
-		key,
-	);
-	return live ?? [];
 }
 
 /**
  * Every RELATION-column key of a whole-record image (a section snapshot) as
  * restored keys — what a whole-record restore door hands
- * {@link assertRestoredParentLinksAllowed}.
+ * restored_relation_rule.ts assertRestoredRelationKeysAllowed.
  */
 export function restoredRelationKeys(columns: Readonly<Record<string, unknown>>): RestoredKey[] {
 	const bag = columns.relation;
 	if (bag === null || typeof bag !== 'object' || Array.isArray(bag)) return [];
 	return Object.entries(bag).map(([key, value]) => ({ column: 'relation', key, value }));
-}
-
-/**
- * THE RESTORE DOORS' ENTRY: every component_relation_parent key a Time Machine
- * restore puts back is judged like a save of it — every link it ADDS over the
- * live key (read under the row lock, so a concurrent writer cannot move it
- * between the judgement and the write) passes the grant and the render check;
- * a kept link is never re-judged. `birth`: the record is absent (an undelete),
- * so every link is added. Runs inside the caller's transaction (the locked read
- * refuses outside one); one refusal throws and the restore rolls back.
- */
-export async function assertRestoredParentLinksAllowed(
-	judge: RestoreJudge,
-	target: RestoreTarget,
-	keys: readonly RestoredKey[],
-	birth = false,
-): Promise<void> {
-	for (const item of keys) {
-		if (item.column !== 'relation') continue;
-		const model = await getModelByTipo(item.key);
-		if (model !== 'component_relation_parent') continue;
-		await assertAddedParentLinksAllowed({
-			model,
-			componentTipo: item.key,
-			sectionTipo: target.sectionTipo,
-			sectionId: target.sectionId,
-			principal: judge.principal,
-			userId: judge.userId,
-			before: await liveKeyItems(target, item.key, birth),
-			after: itemsOf(item.value),
-		});
-	}
 }
 
 /**
@@ -248,5 +201,17 @@ export async function assertBornParentLinksAllowed(
 	target: RestoreTarget,
 	columns: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-	await assertRestoredParentLinksAllowed(judge, target, restoredRelationKeys(columns), true);
+	for (const item of restoredRelationKeys(columns)) {
+		const model = (await getModelByTipo(item.key)) ?? '';
+		await assertAddedParentLinksAllowed({
+			model,
+			componentTipo: item.key,
+			sectionTipo: target.sectionTipo,
+			sectionId: target.sectionId,
+			principal: judge.principal,
+			userId: judge.userId,
+			before: [],
+			after: relationKeyItems(item.value),
+		});
+	}
 }

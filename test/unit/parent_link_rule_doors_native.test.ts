@@ -760,7 +760,7 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 			if (writes > 0) {
 				census[name] = {
 					writes,
-					judged: calls(source, 'assertRestoredParentLinksAllowed'),
+					judged: calls(source, 'assertRestoredRelationKeysAllowed'),
 					fenced: calls(source, 'assertWritesDataframeSlotsOnly'),
 				};
 			}

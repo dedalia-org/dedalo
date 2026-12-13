@@ -135,7 +135,7 @@ import {
 	type SlotImages,
 	splitComposed,
 } from '../../../src/core/relations/dataframe_slots.ts';
-import { assertRestoredParentLinksAllowed } from '../../../src/core/relations/parent_link_rule.ts';
+import { assertRestoredRelationKeysAllowed } from '../../../src/core/relations/restored_relation_rule.ts';
 import { findInverseReferenceLocators } from '../../../src/core/search/search_related.ts';
 import {
 	CREATED_BY_USER,
@@ -1201,8 +1201,8 @@ export async function writeWipedKey(
 	// drains it after the unit's COMMIT; a covered observer slot is never
 	// propagated, it is recomputed from truth (record_write.ts persistRestoredKeys).
 	const savePath = [{ column: key.column, key: key.tipo, value: written }];
-	// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling) — under the record's lock.
-	await assertRestoredParentLinksAllowed(context, target, savePath);
+	// THE RESTORE RELATION RULE (relations/restored_relation_rule.ts: parent links RCD-21 + added locators RCY-073) — under the record's lock.
+	await assertRestoredRelationKeysAllowed(context, target, savePath);
 	await persistRestoredKeys(target, savePath, stampsOf(marker, context), {
 		actor: context.userId,
 	});

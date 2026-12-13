@@ -102,10 +102,8 @@ import {
 	rowSlotTipos,
 } from '../../../src/core/relations/dataframe_slots.ts';
 import { NOLAN } from '../../../src/core/relations/main_lanes.ts';
-import {
-	assertRestoredParentLinksAllowed,
-	restoredRelationKeys,
-} from '../../../src/core/relations/parent_link_rule.ts';
+import { restoredRelationKeys } from '../../../src/core/relations/parent_link_rule.ts';
+import { assertRestoredRelationKeysAllowed } from '../../../src/core/relations/restored_relation_rule.ts';
 import {
 	gateOrCollect,
 	gateReplayedColumns,
@@ -164,8 +162,9 @@ import { assertRestoredKeysStored } from './restore_common.ts';
  * the restore back). apply_value passes the dd128-aware one; an engine caller
  * that already authorized the whole record passes none.
  *
- * `principal`: who the PARENT-LINK RULE judges (relations/parent_link_rule.ts —
- * every parent link the image adds over the live row; RCD-21 sibling). Absent:
+ * `principal`: who the RESTORE RELATION RULE judges (relations/restored_relation_rule.ts —
+ * every parent link (RCD-21 sibling) and every project / preset-owner locator
+ * (RCY-073) the image adds over the live row). Absent:
  * the request's, else `userId` — never skipped.
  */
 export async function restoreSection(
@@ -284,9 +283,10 @@ export async function restoreSectionRow(
 	// by the chokepoint under the row lock. Inert on every other record.
 	const target = { table: image.table, sectionTipo, sectionId };
 	await withTransaction(async () => {
-		// THE PARENT-LINK RULE (RCD-21 sibling): every parent link the image adds
-		// over the live row — read under its lock, in this transaction.
-		await assertRestoredParentLinksAllowed(
+		// THE RESTORE RELATION RULE (RCD-21 sibling + RCY-073): every parent link /
+		// project / preset owner the image adds over the live row — read under its
+		// lock, in this transaction.
+		await assertRestoredRelationKeysAllowed(
 			{ principal, userId },
 			target,
 			restoredRelationKeys(columns),
@@ -338,9 +338,10 @@ export async function restoreSectionRow(
  * the record's edges declared to the observer ledger — every target's mirror
  * lists the record again (CORE-1). Answers the columns AS WRITTEN.
  *
- * THE PARENT-LINK RULE (RCD-21 sibling): every parent link the image carries is
- * ADDED by the birth and judged for `principal` (absent: the request's, else
- * `actor`) — a refusal is one more collected refusal under a verdict.
+ * THE RESTORE RELATION RULE (RCD-21 sibling + RCY-073): every parent link and
+ * every project / preset-owner locator the image carries is ADDED by the birth
+ * and judged for `principal` (absent: the request's, else `actor`) — a refusal
+ * is one more collected refusal under a verdict.
  */
 export async function restoreAbsentSectionRow(
 	snapshot: unknown,
@@ -355,10 +356,10 @@ export async function restoreAbsentSectionRow(
 	const insert = async (refusals?: DedaloError[]) => {
 		const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId, refusals);
 		const columns = await gateReplayedColumns(image.columns, refusals);
-		// THE PARENT-LINK RULE (RCD-21 sibling): a birth adds every link it carries.
+		// THE RESTORE RELATION RULE (RCD-21 sibling + RCY-073): a birth adds every link it carries.
 		await collectOrThrow(
 			() =>
-				assertRestoredParentLinksAllowed(
+				assertRestoredRelationKeysAllowed(
 					{ principal, userId: actor },
 					{ table: image.table, sectionTipo, sectionId },
 					restoredRelationKeys(columns),
@@ -993,9 +994,10 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		// and the slot converges on truth after COMMIT — a referencer that left
 		// since is never written back as a phantom (record_write §3e).
 		const savePath = [{ column: column as MatrixJsonbColumn, key: tipo, value: restoredValue }];
-		// THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 sibling): every parent link the restore adds over the
+		// THE RESTORE RELATION RULE (relations/restored_relation_rule.ts — parent
+		// links RCD-21, added locators RCY-073): every link the restore adds over the
 		// locked live key — a stale row (before a regraft, a grant change) is judged.
-		await assertRestoredParentLinksAllowed(
+		await assertRestoredRelationKeysAllowed(
 			{ principal: context.principal, userId },
 			writeTarget,
 			savePath,
