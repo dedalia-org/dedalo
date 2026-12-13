@@ -116,7 +116,11 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 	test('parse_tag_to_html + v5 references: a refused svg glyph record is never read (src=""), a refused reference target is published with NO data; the allowed control resolves both', async () => {
 		// The reference tag as a LEGACY text stores it: its target inline in the tag data.
 		const legacy = "[{'section_tipo':'zzrtf22','section_id':'3'}]";
-		const text = `<p>${SVG_TAG}[reference-n-1-r1-data:${legacy}:data]cita[/reference-n-1-r1-data:${legacy}:data]</p>`;
+		// person / note payloads are record addresses too (owner 2026-12-13: blanked in both producers).
+		const person =
+			"[person-a-1-Ana-data:{'section_tipo':'zzrtf26','section_id':'4','component_tipo':'zzrtf27'}:data]";
+		const note = "[note-a-2-n-data:{'section_tipo':'zzrtf28','section_id':'5'}:data]";
+		const text = `<p>${SVG_TAG}[reference-n-1-r1-data:${legacy}:data]cita[/reference-n-1-r1-data:${legacy}:data]${person}${note}</p>`;
 		const record = ownRecord({
 			string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: text }] },
 			relation: {
@@ -180,14 +184,25 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			for (const value of [refused.tags, refused.v5]) {
 				expect(value).toContain('src=""');
 				expect(value).not.toContain('zzrtfglyph');
+				// No refused target's ADDRESS reaches either producer's text; every tag is kept.
+				for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
+					expect(value, `${address} leaked`).not.toContain(address);
+				expect(value).toContain('data-type="svg"');
+				expect(value).toContain('data-type="person"');
+				expect(value).toContain('data-type="note"');
 			}
-			expect(refused.v5).not.toContain('zzrtf22');
+			expect(refused.tags).toContain('data-type="reference"');
 			expect(refused.v5).toContain('reference 1');
+			expect(refused.asked).toContain('zzrtf26/4');
+			expect(refused.asked).toContain('zzrtf28/5');
 
 			const allowed = await run(true);
 			expect(resolveSvg).toHaveBeenCalled();
-			for (const value of [allowed.tags, allowed.v5]) expect(value).toContain('zzrtfglyph.svg');
-			expect(allowed.v5).toContain('zzrtf22');
+			for (const value of [allowed.tags, allowed.v5]) {
+				expect(value).toContain('zzrtfglyph.svg');
+				for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
+					expect(value, `${address} missing from the allowed control`).toContain(address);
+			}
 		} finally {
 			properties.mockRestore();
 			model.mockRestore();

@@ -250,8 +250,11 @@ export async function renderTagsWithResolvedSvg(
 ): Promise<string> {
 	const local = await resolveTextLocators(text, memo, reachable);
 	const base = svgTagBase(audience);
+	const withheld =
+		reachable === undefined ? undefined : await withheldPayloads(text, options, reachable);
 	return addTagImgOnTheFly(text, {
 		...options,
+		...(withheld === undefined ? {} : { withheldPayload: (payload) => withheld.has(payload) }),
 		svgUrl: (locator) => {
 			const key = svgTagMemoKey(locator);
 			if (key === null) return null;
@@ -273,7 +276,66 @@ export async function renderTagsWithResolvedSvg(
 	});
 }
 
+/**
+ * THE ADDRESS OF A REFUSED TARGET IS BLANKED (owner, 2026-12-13: "Blank in both"). On
+ * the frontier-gated (public) tier a tag whose payload names a record the run may not
+ * reach — an svg glyph, a reference with legacy inline data, a person, a note — keeps
+ * the tag and renders `data-data=""`, as the v5 references path does. The marks are
+ * those the render itself meets (a first pass collects their payloads — one scanner,
+ * one precedence), every locator in a payload is asked, one refusal withholds it.
+ */
+async function withheldPayloads(
+	text: string,
+	options: Omit<TagRenderOptions, 'svgUrl'>,
+	reachable: SvgTagReachable,
+): Promise<Set<string>> {
+	const payloads = new Set<string>();
+	addTagImgOnTheFly(text, {
+		...options,
+		svgUrl: () => null,
+		onAddressPayload: (payload) => payloads.add(payload),
+	});
+	const withheld = new Set<string>();
+	for (const payload of payloads) {
+		for (const target of payloadTargets(payload)) {
+			if (!(await reachable(target.sectionTipo, target.sectionId))) {
+				withheld.add(payload);
+				break;
+			}
+		}
+	}
+	return withheld;
+}
+
+/** The record addresses a tag payload names (single-quoted JSON, an object or an array); unparseable → none. */
+function payloadTargets(payload: string): { sectionTipo: string; sectionId: number }[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(payload.replace(/'/g, '"'));
+	} catch {
+		return [];
+	}
+	const targets: { sectionTipo: string; sectionId: number }[] = [];
+	for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
+		const record = entry as { section_tipo?: unknown; section_id?: unknown } | null;
+		if (record === null || typeof record !== 'object') continue;
+		const sectionId = Number(record.section_id);
+		if (typeof record.section_tipo !== 'string' || !Number.isInteger(sectionId)) continue;
+		targets.push({ sectionTipo: record.section_tipo, sectionId });
+	}
+	return targets;
+}
+
+/** The sprite families whose payload is a record ADDRESS (withheldPayloads). */
+function isAddressSprite(kind: string): boolean {
+	return kind === 'person' || kind === 'note';
+}
+
 export interface TagRenderOptions {
+	/** Each ADDRESS payload the render meets (svg, reference open, person, note) — withheldPayloads' first pass. */
+	onAddressPayload?: (payload: string) => void;
+	/** An address payload of a refused target: rendered `data-data=""`, the tag kept. */
+	withheldPayload?: (payload: string) => boolean;
 	/** PHP $options->tag_url default '../component_text_area/tag'. */
 	tagUrl?: string;
 	/**
@@ -315,15 +377,23 @@ function indexImg(match: MarkMatch, tagUrl: string, dataType: string, slash: str
 	return `<img id="${id}" src="${tagUrl}${id}" class="index" data-type="${dataType}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
 
+/** The payload an address-carrying mark renders: '' when its target is withheld (recorded on the collect pass). */
+function addressPayload(payload: string, options: TagRenderOptions): string {
+	options.onAddressPayload?.(payload);
+	return options.withheldPayload?.(payload) === true ? '' : payload;
+}
+
 /** A sprite badge (draw, geo, page, person, note, lang). */
-function spriteImg(match: MarkMatch, tagUrl: string, kind: string): string {
-	const [e2, e3, e4, e6, e7] = escapeAll(
-		match.type,
-		match.state,
-		match.id,
-		match.label,
-		match.payload,
-	);
+function spriteImg(
+	match: MarkMatch,
+	tagUrl: string,
+	kind: string,
+	options: TagRenderOptions,
+): string {
+	const payload = isAddressSprite(kind)
+		? addressPayload(match.payload ?? '', options)
+		: match.payload;
+	const [e2, e3, e4, e6, e7] = escapeAll(match.type, match.state, match.id, match.label, payload);
 	const id = `[${e2}-${e3}-${e4}-${e6}]`;
 	return `<img id="${id}" src="${tagUrl}${id}" class="${kind}" data-type="${kind}" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
@@ -366,20 +436,25 @@ function tcAt(tagUrl: string): FamilyAt {
 }
 
 /** SVG — the data is a locator with single quotes; on parse failure PHP's callback returned null and the tag is removed. */
-function svgImg(match: MarkMatch, svgUrl: (locator: SvgTagLocator) => string | null): string {
+function svgImg(
+	match: MarkMatch,
+	svgUrl: (locator: SvgTagLocator) => string | null,
+	options: TagRenderOptions,
+): string {
 	const payload = match.payload ?? '';
 	const locator = parseSvgTagLocator(payload);
 	if (locator === null) return '';
 	const url = svgUrl(locator);
 	// PHP: $data = str_replace('"','\'',$_7) — safe single-quote form.
-	const data = payload.replace(/"/g, "'");
+	const data = addressPayload(payload, options).replace(/"/g, "'");
 	const [e2, e3, e4, e6] = escapeAll(match.type, match.state, match.id, match.label);
 	return `<img id="[${e2}-${e3}-${e4}-${e6}]" src="${escapeHtml(url ?? '')}" class="svg" data-type="svg" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${escapeHtml(data)}">`;
 }
 
 /** A reference open (its close is a bare `</reference>`). */
-function referenceOpen(match: MarkMatch): string {
-	const [e3, e4, e6, e7] = escapeAll(match.state, match.id, match.label, match.payload);
+function referenceOpen(match: MarkMatch, options: TagRenderOptions): string {
+	const payload = addressPayload(match.payload ?? '', options);
+	const [e3, e4, e6, e7] = escapeAll(match.state, match.id, match.label, payload);
 	return `<reference id="reference_${e4}" class="reference" data-type="reference" data-tag_id="${e4}" data-state="${e3}" data-label="${e6}" data-data="${e7}">`;
 }
 
@@ -390,12 +465,12 @@ function tagFamilies(options: TagRenderOptions): FamilyAt[] {
 	return [
 		shapeAt(INDEX_IN_SHAPE, (match) => indexImg(match, tagUrl, 'indexIn', '')),
 		shapeAt(INDEX_OUT_SHAPE, (match) => indexImg(match, tagUrl, 'indexOut', '/')),
-		shapeAt(REFERENCE_IN_SHAPE, referenceOpen),
+		shapeAt(REFERENCE_IN_SHAPE, (match) => referenceOpen(match, options)),
 		shapeAt(REFERENCE_OUT_SHAPE, () => '</reference>'),
 		tcAt(tagUrl),
-		shapeAt(SVG_SHAPE, (match) => svgImg(match, svgUrl)),
+		shapeAt(SVG_SHAPE, (match) => svgImg(match, svgUrl, options)),
 		...SPRITE_FAMILIES.map(([shape, kind]) =>
-			shapeAt(shape, (match) => spriteImg(match, tagUrl, kind)),
+			shapeAt(shape, (match) => spriteImg(match, tagUrl, kind, options)),
 		),
 	];
 }

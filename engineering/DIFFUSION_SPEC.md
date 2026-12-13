@@ -947,7 +947,10 @@ gates. The standing rule: no third resolution walker may ever be written.
    component_info; since 2026-12-13 parse_tag_to_html / v5 references are
    `frontier` — the svg glyph RECORD is asked before it is read (refused →
    `src=""`, core `renderTagsWithResolvedSvg` `reachable`), a refused v5
-   reference target publishes its tag with NO data) and
+   reference target publishes its tag with NO data; and (owner 2026-12-13,
+   "blank in both") in plain parse_tag_to_html too, every svg / reference /
+   person / note tag whose payload names a refused record keeps the tag and
+   renders `data-data=""`) and
    PINNED shrink-only by `diffusion_reached_target_frontier` (which also runs
    every `own` component fn on an in-memory owner and checks each `frontier`
    producer names its gate). A field that

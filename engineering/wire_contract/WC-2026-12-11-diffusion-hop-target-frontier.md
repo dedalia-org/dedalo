@@ -97,3 +97,17 @@ references" (refused: resolver never called, memo empty, `src=""`, no target add
 text even from legacy inline data; allowed control) + "componentFnEnvOf binds targetAllowed".
 Mutants: core hook off, parse_tag_to_html unhooked, v5 unfiltered, withheld not blanked, env
 unbound → each red.
+
+## Addendum 2026-12-13 (2) — a refused target's ADDRESS is blanked in both producers (owner)
+
+Owner decision ("Blank in both"): on the frontier-gated (public) tier a tag whose data payload
+names a record the run may not reach keeps the tag and renders `data-data=""` in plain
+`parse_tag_to_html` too, not only in the v5 references path: an svg glyph locator, a reference
+carrying legacy inline data, a person, a note (`tag_html.ts` `withheldPayloads`: a first render
+pass collects the address payloads the render meets — one scanner, one precedence — each
+locator in a payload is asked through the same `reachable` hook, one refusal withholds it). The
+previous addendum's "the svg tag's own `data-data` … is unchanged" no longer holds. Served
+audience (no hook), a global admin and a run with no principal: byte-identical. Gate:
+`diffusion_reached_target_frontier` "parse_tag_to_html + v5 references" — refused: no address
+(zzrtf20/22/26/28) in either producer's text, every tag kept; allowed control: every address
+present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
