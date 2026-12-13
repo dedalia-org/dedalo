@@ -30,10 +30,12 @@
  */
 
 import type { StoredSectionId } from '../concepts/locator.ts';
+import { isValidTipo } from '../concepts/ontology.ts';
 import { hostRecordId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
 import { globalAdminAllowList } from './filter_records.ts';
@@ -494,16 +496,32 @@ export async function scopedRows(
 			`SELECT DISTINCT scoped_rows.section_tipo FROM (${sectionsFrom.sql}) AS scoped_rows`,
 			sectionsFrom.params as (string | number | null)[],
 		)) as { section_tipo: string | null }[]
-	).map((row) => ({ section_tipo: String(row.section_tipo), section_id: 0 }));
-	// a global admin with a dd478 list: every section, the list only (RCY-163) —
-	// buildRowsInScopeSql applies no grant / ACL leg to an admin, the list to all
+	).map((row) => ({ section_tipo: row.section_tipo ?? '', section_id: 0 }));
+	// a global admin with a dd478 list: every INSTALLED section, the list only (RCY-163)
+	// — buildRowsInScopeSql applies no grant / ACL leg to an admin, the list to all. A
+	// row naming no section, or one this install has no table for, names no record: the
+	// grant leg drops it for anyone else, and so does this arm (it threw before).
 	const granted =
-		admin !== null ? sections : (await hitsWithSectionGrant(sections, principal)).granted;
+		admin !== null
+			? await sectionsWithRecordTable(sections)
+			: (await hitsWithSectionGrant(sections, principal)).granted;
 	return buildRowsInScopeSql(
 		rows,
 		granted.map((hit) => hit.section_tipo),
 		principal,
 	);
+}
+
+/** The sections that can hold a record here: a valid tipo with a matrix table. */
+async function sectionsWithRecordTable<T extends { section_tipo: string }>(
+	sections: readonly T[],
+): Promise<T[]> {
+	const kept: T[] = [];
+	for (const section of sections) {
+		if (!isValidTipo(section.section_tipo)) continue;
+		if ((await getMatrixTableFromTipo(section.section_tipo)) !== null) kept.push(section);
+	}
+	return kept;
 }
 
 /**

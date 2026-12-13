@@ -251,6 +251,18 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		};
 		expect(await idsOf(restricted)).toEqual([IN_LIST]);
 		expect(await idsOf(CONTROL)).toEqual([IN_LIST, OUT_OF_LIST]);
+		// Review fold (A2): a row naming NO section, or an uninstalled one, names no
+		// record — dropped by the admin arm as the grant leg drops it for anyone else
+		// (the arm threw request.invalid_tipo and took the whole answer down)
+		const strayRows = {
+			sql: `SELECT v.section_tipo, v.section_id FROM (VALUES ($1::text, $2::int), (NULL::text, $2::int), ('zzrcy163none1'::text, $2::int)) AS v(section_tipo, section_id)`,
+			params: [SECTION, IN_LIST],
+		};
+		const strayScoped = await scopeRecords(restricted, strayRows);
+		const stray = (await sql.unsafe(strayScoped.sql, strayScoped.params as never)) as {
+			section_tipo: string | null;
+		}[];
+		expect(stray.map((row) => row.section_tipo)).toEqual([SECTION]);
 	});
 
 	test('the host gate and the frontier refuse the record outside the list', async () => {
