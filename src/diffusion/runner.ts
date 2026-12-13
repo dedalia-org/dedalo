@@ -743,8 +743,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 				const documents = (batch.graphs ?? []).filter(
 					(document) => !vanished.has(String(document.sectionId)),
 				);
-				const writeGraphs = session.writeGraphs?.bind(session);
-				if (documents.length > 0 && writeGraphs === undefined) {
+				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
 					});
@@ -779,8 +778,13 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					}
 				};
 				if (rows.length > 0) await write(() => session.writeRows(batch.section, rows));
-				if (documents.length > 0 && writeGraphs !== undefined)
-					await write(() => writeGraphs(batch.section, documents));
+				// a DIRECT member call (never a bound reference): the target-lock census
+				// follows calls by member name, so this sink stays visibly fenced
+				if (documents.length > 0)
+					await write(async () => {
+						if (session.writeGraphs !== undefined)
+							await session.writeGraphs(batch.section, documents);
+					});
 				// What the target now holds is kept BEFORE anything else can fail (the
 				// removal below included): a unit that cannot commit replays it.
 				if (publication.published.length > 0) survivors.push(publication);

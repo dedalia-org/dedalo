@@ -184,22 +184,38 @@ async function resolveTextLocators(
 	const fresh = new Map<string, string | null>();
 	let overCap = 0;
 	for (const [key, locator] of distinctSvgLocators(text)) {
-		if (reachable !== undefined && !(await isReachable(locator, reachable))) {
-			local.set(key, null); // refused: never read, never cached
-		} else if (memo.paths.has(key)) {
-			local.set(key, memo.paths.get(key) ?? null);
-		} else if (fresh.size >= SVG_TAG_RESOLUTIONS_PER_TEXT) {
-			local.set(key, null);
-			overCap++;
-		} else {
-			const path = await resolveOne(key, locator, memo);
-			local.set(key, path);
-			fresh.set(key, path);
-		}
+		const path = await textLocatorPath(key, locator, { memo, fresh, reachable });
+		if (path === OVER_CAP) overCap++;
+		local.set(key, path === OVER_CAP ? null : path);
 	}
 	reportOverCap(overCap, fresh.size);
 	writeBack(memo, fresh);
 	return local;
+}
+
+/** A distinct locator past the per-text resolution bound: rendered src="". */
+const OVER_CAP = Symbol('svg locator over the per-text bound');
+
+/**
+ * ONE distinct locator of a text: refused → null (never read, never cached);
+ * memoised → the memo's path; past the per-text bound → OVER_CAP; else resolved
+ * once and recorded in `fresh` (written back between texts).
+ */
+async function textLocatorPath(
+	key: string,
+	locator: SvgTagLocator,
+	text: {
+		memo: SvgTagPathMemo;
+		fresh: Map<string, string | null>;
+		reachable: SvgTagReachable | undefined;
+	},
+): Promise<string | null | typeof OVER_CAP> {
+	if (text.reachable !== undefined && !(await isReachable(locator, text.reachable))) return null;
+	if (text.memo.paths.has(key)) return text.memo.paths.get(key) ?? null;
+	if (text.fresh.size >= SVG_TAG_RESOLUTIONS_PER_TEXT) return OVER_CAP;
+	const path = await resolveOne(key, locator, text.memo);
+	text.fresh.set(key, path);
+	return path;
 }
 
 /** The reachable hook over a shape-valid locator (distinctSvgLocators keeps only those). */
@@ -350,26 +366,38 @@ const ADDRESS_MARK_HEAD = /\[\/?(?:svg|reference|person|note)-/;
  */
 function payloadTargets(payload: string): { sectionTipo: string; sectionId: number }[] | null {
 	if (payload.trim() === '') return [];
-	let parsed: unknown;
+	const parsed = parsedPayload(payload);
+	if (parsed === undefined) return null;
+	const targets: { sectionTipo: string; sectionId: number }[] = [];
+	for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
+		const target = payloadTarget(entry);
+		if (target === null) return null;
+		targets.push(target);
+	}
+	return targets;
+}
+
+/** The payload as JSON (single quotes and their entities read as `"`), or undefined when unparseable. */
+function parsedPayload(payload: string): unknown {
 	try {
-		parsed = JSON.parse(
+		return JSON.parse(
 			payload
 				.replace(/&(?:#0*39|apos);/g, "'")
 				.replace(/&(?:#0*34|quot);/g, '"')
 				.replace(/'/g, '"'),
 		);
 	} catch {
-		return null;
+		return undefined;
 	}
-	const targets: { sectionTipo: string; sectionId: number }[] = [];
-	for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
-		const record = entry as { section_tipo?: unknown; section_id?: unknown } | null;
-		if (record === null || typeof record !== 'object') return null;
-		const sectionId = Number(record.section_id);
-		if (typeof record.section_tipo !== 'string' || !Number.isInteger(sectionId)) return null;
-		targets.push({ sectionTipo: record.section_tipo, sectionId });
-	}
-	return targets;
+}
+
+/** One parsed locator's target, or null when it is not `{section_tipo: string, section_id: integer}`. */
+function payloadTarget(entry: unknown): { sectionTipo: string; sectionId: number } | null {
+	const record = entry as { section_tipo?: unknown; section_id?: unknown } | null;
+	if (record === null || typeof record !== 'object') return null;
+	const sectionId = Number(record.section_id);
+	if (typeof record.section_tipo !== 'string' || !Number.isInteger(sectionId)) return null;
+	return { sectionTipo: record.section_tipo, sectionId };
 }
 
 /** The sprite families whose payload is a record ADDRESS (withheldPayloads). */

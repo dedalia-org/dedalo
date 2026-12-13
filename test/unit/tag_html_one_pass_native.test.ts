@@ -104,7 +104,7 @@ describe('the tag renderer never re-scans its own output (RCX-041)', () => {
 });
 
 describe('a refused target ADDRESS is blanked on the gated tier (owner 2026-12-13 "blank in both"; review B1-B3)', () => {
-	const refused = new Set(['zzw1/1']);
+	const refused = new Set(['zzthp1/1']);
 	const asked: string[] = [];
 	const reachable = async (sectionTipo: string, sectionId: number) => {
 		asked.push(`${sectionTipo}/${sectionId}`);
@@ -118,36 +118,36 @@ describe('a refused target ADDRESS is blanked on the gated tier (owner 2026-12-1
 	test('a reference array mixing an allowed and a refused locator: one refusal withholds it', async () => {
 		const html = await render(
 			reference(
-				"[{'section_tipo':'zzw2','section_id':'2'},{'section_tipo':'zzw1','section_id':'1'}]",
+				"[{'section_tipo':'zzthp2','section_id':'2'},{'section_tipo':'zzthp1','section_id':'1'}]",
 			),
 		);
 		expect(html).toContain('data-type="reference"');
 		expect(html).toContain('data-data=""');
-		expect(html).not.toContain('zzw2');
-		expect(html).not.toContain('zzw1');
+		expect(html).not.toContain('zzthp2');
+		expect(html).not.toContain('zzthp1');
 	});
 
 	test('an allowed payload is kept, entity-encoded quotes included', async () => {
 		const html = await render(
-			'[person-a-1-Ana-data:{&#39;section_tipo&#39;:&#39;zzw2&#39;,&#39;section_id&#39;:&#39;2&#39;}:data]',
+			'[person-a-1-Ana-data:{&#39;section_tipo&#39;:&#39;zzthp2&#39;,&#39;section_id&#39;:&#39;2&#39;}:data]',
 		);
-		expect(html).toContain('zzw2');
+		expect(html).toContain('zzthp2');
 		const refusedHtml = await render(
-			'[note-a-2-n-data:{&quot;section_tipo&quot;:&quot;zzw1&quot;,&quot;section_id&quot;:&quot;1&quot;}:data]',
+			'[note-a-2-n-data:{&quot;section_tipo&quot;:&quot;zzthp1&quot;,&quot;section_id&quot;:&quot;1&quot;}:data]',
 		);
 		expect(refusedHtml).toContain('data-type="note"');
-		expect(refusedHtml).not.toContain('zzw1');
+		expect(refusedHtml).not.toContain('zzthp1');
 	});
 
 	test('FAILS CLOSED: a payload that cannot be asked (unparseable, misshapen) is withheld; an empty one is not asked', async () => {
 		for (const payload of [
-			"{'section_tipo':'zzw3','section_id':'it's'}",
-			"{'section_tipo':'zzw3'}",
-			"[{'section_tipo':'zzw2','section_id':'2'},'zzw3']",
+			"{'section_tipo':'zzthp3','section_id':'it's'}",
+			"{'section_tipo':'zzthp3'}",
+			"[{'section_tipo':'zzthp2','section_id':'2'},'zzthp3']",
 		]) {
 			const html = await render(`[person-a-1-Ana-data:${payload}:data]`);
 			expect(html, payload).toContain('data-type="person"');
-			expect(html, payload).not.toContain('zzw3');
+			expect(html, payload).not.toContain('zzthp3');
 		}
 		asked.length = 0;
 		expect(await render('[note-a-2-n-data::data]')).toContain('data-type="note"');
