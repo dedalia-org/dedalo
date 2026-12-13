@@ -58,7 +58,11 @@ import {
 } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
-import { getColumnNameByModel, getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	getColumnNameByModel,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+} from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { isSectionStoredTipo } from '../../src/core/section/record/stored_members.ts';
@@ -348,7 +352,7 @@ describe('the Time Machine key restores refuse a component its section does not 
 	}, 60_000);
 
 	test('T7 an alias door: a key reached only through a member alias is restored', async () => {
-		const ALIAS = `${TLD}3`;
+		const ALIAS = `${TLD}5`; // its own tipo: zztmm3 is FOREIGN_SLOT (T10's dataframe)
 		await upsertDdOntologyNode({
 			tipo: ALIAS,
 			parent: 'test34', // box-parked under test3: the alias is a stored member of its records
@@ -432,6 +436,10 @@ describe('the Time Machine key restores refuse a component its section does not 
 	}, 60_000);
 
 	test('T10 a dataframe slot the section does not store: frames refused, its removal served', async () => {
+		// The situation stated: the slot IS a dataframe — a node of another model is refused
+		// by the slot fence before membership is ever asked (an earlier leg once reused
+		// zztmm3 and deleted it, so this leg tested a missing node).
+		expect(await getModelByTipo(FOREIGN_SLOT)).toBe('component_dataframe');
 		const column = getColumnNameByModel('component_dataframe') as string;
 		const frame = {
 			id: 1,
