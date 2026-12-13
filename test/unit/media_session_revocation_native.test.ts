@@ -23,7 +23,7 @@
  * old design unrevokable in the first place.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ import {
 	overrideMediaProtectionPathsForTests,
 	reconcileAuthMarkers,
 } from '../../src/core/media/protection.ts';
-import { setServerState } from '../../src/core/resolve/server_state.ts';
+import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
 import { setMaintenanceMode } from '../../src/core/security/maintenance_mode.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import {
@@ -273,16 +273,36 @@ describe('RCY-164 — the lazy re-key never leaves a credential without a row', 
 		const before = markersOnDisk();
 		destroySession(token); // the revocation commit ran while the request was in flight
 
-		expect(claimMissingSessionMediaKey(token)).toBeNull();
+		expect(claimMissingSessionMediaKey(token, 103)).toBeNull();
 		expect(markersOnDisk()).toEqual(before);
+	});
+
+	// Review fold of RCY-339: another process flipped maintenance on (its reconcile already
+	// ran) between this response's Gate 2b check and the lay — the re-key is judged AFTER.
+	test('a re-key that lands after a maintenance flip is withheld at once; lifting re-lays it', () => {
+		const token = legacySession(105);
+		const before = markersOnDisk();
+		setServerState({ maintenance_mode: true }); // the peer's flip: state first, reconcile done
+		try {
+			expect(claimMissingSessionMediaKey(token, 105)).toBeNull();
+			expect(markersOnDisk()).toEqual(before);
+			const key = sessionMediaKeyOf(token);
+			expect(key, 'the row keeps its key (withheld, not lost)').not.toBeNull();
+			// root is never withheld
+			expect(claimMissingSessionMediaKey(legacySession(SUPERUSER_ID), SUPERUSER_ID)).not.toBeNull();
+			setMaintenanceMode(false);
+			expect(existsSync(join(authDir, key as string))).toBe(true);
+		} finally {
+			setMaintenanceMode(false);
+		}
 	});
 
 	test('two first requests of one session converge on ONE key and ONE marker', () => {
 		const token = legacySession(104);
 		const before = markersOnDisk();
 
-		const first = claimMissingSessionMediaKey(token);
-		const twin = claimMissingSessionMediaKey(token);
+		const first = claimMissingSessionMediaKey(token, 104);
+		const twin = claimMissingSessionMediaKey(token, 104);
 
 		expect(first).not.toBeNull();
 		expect(twin).toBe(first);
@@ -369,6 +389,27 @@ describe('RCY-339 / RCY-420 / E7 — maintenance withholds every non-root media 
 		expect(existsSync(join(authDir, editor.key))).toBe(false);
 		await handler({ value: false }, {} as never);
 		expect(existsSync(join(authDir, editor.key))).toBe(true);
+	});
+
+	// Review fold: the reconcile runs AFTER the state write, so a media-tree fault there
+	// threw with the flag already flipped — aborting the caller (an update run's rollback).
+	test('a reconcile failure after the state write is logged, never thrown — the state stands', async () => {
+		const sessionMedia = await import('../../src/core/security/session_media.ts');
+		const failing = spyOn(sessionMedia, 'reconcileStoreMarkers').mockImplementation(() => {
+			throw new Error('EROFS: injected media-tree fault');
+		});
+		const errors = spyOn(console, 'error').mockImplementation(() => undefined);
+		try {
+			expect(() => setMaintenanceMode(true)).not.toThrow();
+			expect(getServerState().maintenance_mode).toBe(true);
+			expect(errors.mock.calls.some((call) => String(call[0]).startsWith('[maintenance]'))).toBe(
+				true,
+			);
+		} finally {
+			failing.mockRestore();
+			errors.mockRestore();
+			setMaintenanceMode(false);
+		}
 	});
 
 	test('no other src/ file writes maintenance_mode (every setServerState patch is a plain literal without it)', () => {

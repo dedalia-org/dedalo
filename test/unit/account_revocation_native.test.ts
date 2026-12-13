@@ -49,12 +49,22 @@
 // dd128/dd131/dd133/dd244/dd64 tipos are seed-shipped (every installation has them) and
 // have no `test` twin.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	utimesSync,
@@ -83,6 +93,7 @@ import { saveComponentData } from '../../src/core/section/record/save_component.
 import { persistRecordKeys } from '../../src/core/section_record/index.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { login } from '../../src/core/security/auth.ts';
+import { setMaintenanceMode } from '../../src/core/security/maintenance_mode.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -100,6 +111,7 @@ import {
 	stopExpiredSessionSweeper,
 	sweepExpiredSessions,
 } from '../../src/core/security/session_media.ts';
+import * as sessionStore from '../../src/core/security/session_store.ts';
 import {
 	ageSessionForTests,
 	createSession,
@@ -1282,5 +1294,39 @@ describe('a deleted account is revoked on ITS record commit, whatever happens af
 		expect(await userRowExists(user.id)).toBe(true);
 		expect(liveCredentials(user.session)).toEqual({ session: true, marker: true });
 		expect(loadPasswordReset(user.resetId)).not.toBeNull();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Review fold of RCY-339 (owner ruling E7): Gate 2b was read ONCE, before the verify.
+// Maintenance turned on while a login was in flight could not withhold a marker laid
+// after the flip's reconcile — the login answered a live media cookie.
+// ---------------------------------------------------------------------------
+
+describe('maintenance turned on DURING a login: the new session is withheld, no media cookie', () => {
+	test('flip between the gate read and the session insert → ok, no cookie, no marker; lifting re-lays it', async () => {
+		const username = nextUsername();
+		await insertUser({ username, active: YES });
+		const before = new Set(existsSync(authDir) ? readdirSync(authDir) : []);
+		const insert = sessionStore.createSessionAtEpoch;
+		const flip = spyOn(sessionStore, 'createSessionAtEpoch').mockImplementation((...args) => {
+			const token = insert(...args);
+			setMaintenanceMode(true); // another request's flip, after the login's gate read
+			return token;
+		});
+		try {
+			const result = await login(username, PASSPHRASE, '127.0.0.1');
+			expect(result.ok).toBe(true);
+			expect(result.mediaAuthCookieValue).toBeUndefined();
+			const key = sessionStore.sessionMediaKeyOf(result.sessionToken as string);
+			expect(key, 'the session keeps its key (withheld, not lost)').toMatch(/^[a-f0-9]{128}$/);
+			expect(existsSync(join(authDir, key as string))).toBe(false);
+			expect(readdirSync(authDir).filter((file) => !before.has(file))).toEqual([]);
+			setMaintenanceMode(false);
+			expect(existsSync(join(authDir, key as string))).toBe(true);
+		} finally {
+			flip.mockRestore();
+			setMaintenanceMode(false);
+		}
 	});
 });

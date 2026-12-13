@@ -15,8 +15,14 @@
  * cookie instead of re-issuing it (server.ts appendSessionMediaCookie).
  *
  * Every writer of `maintenance_mode` goes through here — the check_config widget, the
- * restore door's stamp, the update run. Gate: maintenance_media_revocation_native (the
+ * restore door's stamp, the update run. Gate: media_session_revocation_native (the
  * outcome, and that no other src/ file writes the flag).
+ *
+ * The STATE is the authority: a reconcile that fails after it was written (the media
+ * tree unwritable — EACCES / EROFS / ENOSPC) is logged loudly and never thrown. The flag
+ * is already flipped, so a throw would only abort the caller's own bookkeeping (an
+ * update run's rollback, the widget's answer); Gate 2b holds inside the engine
+ * regardless, and the hourly sweep retries the markers.
  */
 
 import { type ServerState, setServerState } from '../resolve/server_state.ts';
@@ -25,6 +31,13 @@ import { reconcileStoreMarkers } from './session_media.ts';
 /** Turn maintenance on or off, and bring the media credentials in line with it. */
 export function setMaintenanceMode(on: boolean): ServerState {
 	const state = setServerState({ maintenance_mode: on });
-	reconcileStoreMarkers();
+	try {
+		reconcileStoreMarkers();
+	} catch (error) {
+		console.error(
+			`[maintenance] maintenance_mode=${on} is set, but reconciling the media markers failed — the hourly sweep retries; until then the web server's media credentials may not match it:`,
+			error,
+		);
+	}
 	return state;
 }

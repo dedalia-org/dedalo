@@ -39,3 +39,20 @@
 Gate: `test/unit/media_session_revocation_native.test.ts` (RCY-164 and RCY-339 / RCY-420 / E7
 legs: withheld + re-laid, the sweep under maintenance, the cleared cookie through
 `handleRequest`, the check_config door, no other `src/` writer of the flag).
+
+## Addendum 2026-12-13 (review fold) — a credential laid AFTER the flip; a reconcile that fails
+
+Gate 2b was read once per path BEFORE the marker was laid: a login (read before the verify) and
+the lazy re-key (read before the claim) racing a flip — the flip's reconcile running before the
+marker or the row key existed — answered a live media cookie under maintenance until the hourly
+sweep. Both are judged again once the credential exists (`session_media.ts honouredAfterLaying`):
+withheld at once (marker dropped, key kept in the row, re-laid when maintenance lifts), no media
+cookie on the login answer. The flip writes its state BEFORE it reconciles, so either its
+reconcile sees the key or the late read sees the state. And `setMaintenanceMode` no longer throws
+when the reconcile fails after the state write (an unwritable media tree): the state stands, the
+failure is logged loudly, the hourly sweep retries — a throw only aborted the caller (an update
+run's rollback). Gates: `account_revocation_native` "maintenance turned on DURING a login"
+(flip inside the session insert → ok, no cookie, no marker; lifting re-lays it);
+`media_session_revocation_native` "a re-key that lands after a maintenance flip is withheld"
+(root control) and "a reconcile failure … never thrown". Mutants red: no late check (2), login
+skips it (1), reconcile un-caught (1).

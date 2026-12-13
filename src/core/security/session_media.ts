@@ -173,12 +173,27 @@ function honouredMediaKeys(): { honoured: string[]; withheld: Set<string> } {
  * marker is dropped at once — never left as a credential with no row behind it — and
  * the row's own key (the twin's, or null) is the answer.
  */
-export function claimMissingSessionMediaKey(rawToken: string): string | null {
+export function claimMissingSessionMediaKey(rawToken: string, userId: number): string | null {
 	const minted = mintAuthCookieValue();
 	layAuthMarker(minted);
-	if (claimSessionMediaKey(rawToken, minted)) return minted;
+	if (claimSessionMediaKey(rawToken, minted)) return honouredAfterLaying(minted, userId);
 	dropAuthMarker(minted);
 	return sessionMediaKeyOf(rawToken);
+}
+
+/**
+ * A marker just laid for `userId`'s session, judged by Gate 2b AFTER it exists (review
+ * fold of RCY-339): maintenance turned on between the caller's check and the lay
+ * (another process's flip — its reconcile could not see a marker not yet laid, nor a
+ * key not yet in the row) would leave a live credential under maintenance until the
+ * hourly sweep. Withheld at once instead: the marker goes, the key stays in the row
+ * (re-laid when maintenance lifts). The flip writes its state BEFORE it reconciles,
+ * so either its reconcile sees this key or this read sees its state. Null = withheld.
+ */
+export function honouredAfterLaying(key: string, userId: number): string | null {
+	if (exemptFromMaintenance(userId) || !maintenanceModeHeld()) return key;
+	dropAuthMarker(key);
+	return null;
 }
 
 /**

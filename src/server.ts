@@ -1179,7 +1179,7 @@ function bootHoldFor(
  * doing it on the authenticated hot path would rewrite the whole gate under load.
  */
 function sessionMediaKeyFor(
-	session: { mediaKey?: string | null } | null,
+	session: { userId: number; mediaKey?: string | null } | null,
 	cookieHeader: string,
 ): string | null {
 	if (session === null) return null;
@@ -1187,7 +1187,7 @@ function sessionMediaKeyFor(
 	if (resolveMediaAccessMode() === false) return null;
 	const rawToken = readCookie(cookieHeader, SESSION_COOKIE);
 	if (rawToken === undefined) return null;
-	return claimMissingSessionMediaKey(rawToken);
+	return claimMissingSessionMediaKey(rawToken, session.userId);
 }
 
 /**

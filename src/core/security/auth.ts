@@ -835,6 +835,13 @@ async function openLoginSession(login: VerifiedLogin): Promise<LoginResult> {
 		await logLoginActivity('deny', 'Account revoked during login', username, clientIp);
 		return { ok: false, message: LOGIN_FAILED_MESSAGE };
 	}
+	// MAINTENANCE TURNED ON DURING THE LOGIN (review fold of RCY-339, E7): the gate was
+	// read before the verify; a flip since could not withhold a marker laid after its
+	// reconcile. Judged again now the session exists: withheld, no media cookie.
+	const mediaKey =
+		mediaAuthCookieValue === null
+			? null
+			: await honouredMediaKeyAfterLogin(mediaAuthCookieValue, user.section_id);
 	// AUTHZ-04 single-session policy (opt-in, DEDALO_SINGLE_SESSION): evict every
 	// OTHER session of this user (endUserSessions, so their media markers go too).
 	if (config.features.singleSession) endUserSessions(user.section_id, sessionToken);
@@ -851,8 +858,14 @@ async function openLoginSession(login: VerifiedLogin): Promise<LoginResult> {
 		message: 'ok',
 		sessionToken,
 		userId: user.section_id,
-		...(mediaAuthCookieValue !== null ? { mediaAuthCookieValue } : {}),
+		...(mediaKey !== null ? { mediaAuthCookieValue: mediaKey } : {}),
 	};
+}
+
+/** session_media.ts honouredAfterLaying (dynamic: session_media reaches back to auth). */
+async function honouredMediaKeyAfterLogin(key: string, userId: number): Promise<string | null> {
+	const { honouredAfterLaying } = await import('./session_media.ts');
+	return honouredAfterLaying(key, userId);
 }
 
 /**
