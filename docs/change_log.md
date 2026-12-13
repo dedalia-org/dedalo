@@ -44,6 +44,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-geo-layer-id-identifier`.
 
+- **An index field shows a record you may not open as its name and number only, everywhere.**
+
+    An index field listing the records that point at this one already showed a record from a section
+    you may not read as its section name and number only. A record in a section you can read but
+    outside your projects showed its full columns in the edit form, the panels and exports. It is now
+    shown the same way as the others — section name and number, no content — while the list still
+    counts every record that points here.
+
+    Wire contract: `WC-2026-12-13-index-record-withholding`.
+
 - **Children lists check access only for the page shown, and never sort hidden children by their content.**
 
     A children field checked the user's access to every child of a term each time it was shown, which
@@ -208,13 +218,13 @@ Merged since the last release; these ship with the next one.
 
 - **Opening a heavily referenced transcription no longer reads every referencing record.**
 
-    The persons list of a transcription (edit view and print view) read every record referencing it, however many there were, and a note marked many times in the text was looked up and listed once per mark. The persons list now reads at most one page of referencing records (the configured client search limit) and says so with a notice when there are more; each note is read and listed once. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
+    The persons list of a transcription (edit view and print view) read every record referencing it, however many there were, and a note marked many times in the text was looked up and listed once per mark. The persons list now reads at most one page of referencing records (the configured client search limit) and says so with a notice when there are more; each note is read and listed once. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md). In the thesaurus tree, a term referenced as an equivalent by many others now looks up only the first 100 of them to show its icon.
 
     Wire contract: `WC-2026-12-13-related-feed-bounded`.
 
 - **A list whose records are linked into one large related group no longer recomputes the whole group for every row.**
 
-    When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own.
+    When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own. A record's own related terms are no longer repeated among its computed references, which used to depend on the order the terms were stored in.
 
 - **The related-terms back-reference list says how many exist and no longer offers to open records you cannot read.**
 
@@ -451,6 +461,22 @@ Merged since the last release; these ship with the next one.
     working sessions and their media access. Each account's access now ends the moment its own
     deletion is saved, whichever tool deleted it, and an account whose deletion is cancelled
     keeps its access.
+
+- **An export can no longer grow without limit from one record, a repeated column, a wide breakdown or a large one-answer request, and TSV downloads no longer let a quoted formula through.**
+
+    Everything one record builds in an export, in every format, now counts towards
+    `DEDALO_EXPORT_RECORD_MAX_CHARS`: each step through a relation, each value with its separators,
+    each raw cell, each repeated row copy and the parents column. Before, only two of those were
+    counted, so relations that share their targets could multiply one record into gigabytes. A column
+    chosen twice now exports once. A breakdown that would create more than `DEDALO_TABLE_MAX_COLUMNS`
+    columns, and an export answered in one response that would hold more than
+    `DEDALO_EXPORT_BUFFERED_MAX_CHARS` characters, are refused with a message that says so. A caller's
+    oversized separator and a `fill_the_gaps` that is not true or false are refused before the export
+    starts. A streamed export stops at its one-hour lifetime on the next record. A TSV field that starts
+    with a quote is written quoted, so a spreadsheet import can no longer read it as a formula. See
+    [tool_export](./development/tools/reference/tool_export.md).
+
+    Wire contract: `WC-2026-12-13-export-record-tally`.
 
 - **Under maintenance, refused logins from one address are limited again.**
 
@@ -980,6 +1006,10 @@ Merged since the last release; these ship with the next one.
     When a semantic search, a passage retrieval or a text-to-image search took more than a few seconds (for example while the embedding model was loading), the browser sent the same request again, up to five times. Each copy was charged against the user's daily AI limit and sent the query to the embedding service again. The server now runs such a request once and answers the repeated copies with the first answer.
 
     Wire contract: `WC-2026-08-28-idempotency-key`.
+
+- **A login or recovery request with an invisible null character no longer causes a server error.**
+
+    A login, a password-recovery request, a uniqueness check or a search whose text held a null character or a broken Unicode sequence failed with a generic server error and wrote a database error to the server log. A login now gets the usual failed-login answer and a recovery request the usual neutral answer. Other requests are refused as invalid data.
 
 - **The media access panel no longer says protection is "off" when no mode is configured.**
 
@@ -1802,7 +1832,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 70 entries"
+??? note "Wire contract — 72 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1859,9 +1889,11 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-add-new-element-link-law`
     - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
+    - `WC-2026-12-13-export-record-tally`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`
     - `WC-2026-12-13-idempotency-probe`
+    - `WC-2026-12-13-index-record-withholding`
     - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-pin-reads-no-navigation`

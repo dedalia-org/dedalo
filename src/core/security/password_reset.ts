@@ -44,6 +44,7 @@
 
 import { readNumber } from '../../config/readers.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
+import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
@@ -178,6 +179,9 @@ function isCanonicalRecoveryIdentifier(identifier: string): boolean {
 async function resolveSingleTarget(
 	identifier: string,
 ): Promise<{ userId: number; email: string } | null> {
+	// RCY-416: no stored username or address holds text jsonb cannot hold — no match
+	// (the generic answer), never the probe's 500
+	if (!isJsonbStorableText(identifier)) return null;
 	// Username lookup (jsonb containment, parameterized — the auth.ts pattern,
 	// but ALL matches so a duplicate-username situation is detected and refused).
 	const byName = (await sql.unsafe(USER_ROW_SELECT, [

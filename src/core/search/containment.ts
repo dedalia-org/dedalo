@@ -39,6 +39,7 @@
  */
 
 import { isConvertibleSectionIdString } from '../concepts/section_id.ts';
+import { encodeForJsonb } from '../db/json_codec.ts';
 
 /**
  * The typed variants of ONE locator: the locator as given plus (when its
@@ -57,9 +58,13 @@ export function sectionIdTypeVariants(locator: Record<string, unknown>): Record<
 	return [locator];
 }
 
-/** JSON text of each typed variant (stable input order: as-given first). */
+/**
+ * JSON text of each typed variant (stable input order: as-given first). Through the
+ * codec (RCY-416): a locator value jsonb cannot hold is request.invalid_data, never
+ * the containment bind's untyped database error.
+ */
 export function locatorJsonVariants(locator: Record<string, unknown>): string[] {
-	return sectionIdTypeVariants(locator).map((variant) => JSON.stringify(variant));
+	return sectionIdTypeVariants(locator).map((variant) => encodeForJsonb(variant));
 }
 
 /**

@@ -34,6 +34,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
 import { ARGON2_OPTIONS, needsPasswordRehash } from './argon2_params.ts';
 import { MIGRATE_PASSWORDS_COMMAND } from './legacy_password_command.ts';
@@ -301,6 +302,9 @@ interface UsernameHolder {
 async function findUserByUsername(
 	username: string,
 ): Promise<UsernameHolder | { ambiguous: number[] } | null> {
+	// RCY-416: no stored username holds text jsonb cannot hold — no such user (the
+	// unknown-user path: decoy, throttle, the ambiguous answer), never the probe's 500
+	if (!isJsonbStorableText(username)) return null;
 	const rows = (await sql.unsafe(
 		`SELECT section_id, string, relation FROM matrix_users
 		 WHERE section_tipo = $1

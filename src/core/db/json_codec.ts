@@ -61,6 +61,17 @@ export function asRawJsonText(jsonText: string): RawJsonText {
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /**
+ * Can jsonb hold this text (RCY-416)? A LOOKUP by text it cannot hold matches nothing
+ * by definition — no stored row holds it — so an identity door (login, recovery)
+ * answers it as its own no-match BEFORE the probe, instead of letting the probe's
+ * bind die as an untyped database error. Any other probe binds through
+ * `encodeForJsonb`, which refuses it as request.invalid_data.
+ */
+export function isJsonbStorableText(value: string): boolean {
+	return !value.includes('\u0000') && !LONE_SURROGATE.test(value);
+}
+
+/**
  * A string jsonb cannot hold (RCX-192): U+0000 (jsonb refuses it, 22P05) or a
  * non-well-formed UTF-16 string (a lone surrogate, which JSON.stringify writes
  * as an escape Postgres refuses, 22P02). Refused HERE as a request-level error
@@ -68,7 +79,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * KEYS are judged too: they reach jsonb the same way.
  */
 function assertJsonbString(value: string, path: string): void {
-	if (!value.includes('\u0000') && !LONE_SURROGATE.test(value)) return;
+	if (isJsonbStorableText(value)) return;
 	throw new DedaloError('request.invalid_data', {
 		message: `json_codec: a string at ${path} holds ${value.includes('\u0000') ? 'a NUL character (U+0000)' : 'an unpaired surrogate'} — not storable in jsonb`,
 		coordinates: { path },

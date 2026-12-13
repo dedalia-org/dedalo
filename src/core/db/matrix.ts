@@ -24,6 +24,7 @@
 
 import { MATCH_TRIM_PATTERN } from '../concepts/match_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { encodeForJsonb } from './json_codec.ts';
 import { sql } from './postgres.ts';
 
 /** JSONB data columns of a v7 matrix table (mirrors search trait.utils allowlist). */
@@ -355,8 +356,10 @@ export async function readOtherSectionIdsHoldingValue(
 		});
 	}
 	// Table + column are allowlist-validated identifiers; the probe is bound as
-	// text and cast server-side (never a Bun-encoded object: ::text::jsonb).
-	const probe = JSON.stringify({ [componentTipo]: [{ value }] });
+	// text and cast server-side (never a Bun-encoded object: ::text::jsonb). Through
+	// the codec (RCY-416): a value jsonb cannot hold is request.invalid_data here,
+	// never the bind's untyped 22P05.
+	const probe = encodeForJsonb({ [componentTipo]: [{ value }] });
 	const rows = (await sql.unsafe(
 		`SELECT m.section_id
 		   FROM "${tableName}" AS m
