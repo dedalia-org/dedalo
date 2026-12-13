@@ -272,12 +272,55 @@ describe('RCX-291 — another account claiming the same email cannot disable rec
 			const byUsername = await requestPasswordReset(ownerName, IP);
 			expect(sentMails).toHaveLength(1);
 			expect(loadPasswordReset(byUsername.reset_id)?.userId).toBe(ownerId);
-
-			// Without a username match the address alone is ambiguous: nothing is sent.
-			sentMails.length = 0;
-			await requestPasswordReset(ownerName.toUpperCase(), '203.0.113.10');
-			expect(sentMails).toHaveLength(0);
 		} finally {
+			await cleanupScratchUser(ownerId);
+			await cleanupScratchUser(claimantId);
+		}
+	});
+
+	// RCY-424: the ambiguity leg used to send an UPPERCASED address, which matches no
+	// row at all — the two-holders branch never ran. Here the owner's username is NOT
+	// the address, so the exact address reaches the email lookup and finds two holders.
+	test('the bare address held by two accounts sends nothing and names both; one holder sends', async () => {
+		const shared = `${RUN_TAG}_shared@example.test`;
+		const hash = await Bun.password.hash(OLD_PASSWORD, { algorithm: 'argon2id' });
+		const owner = userColumns(`${RUN_TAG}_owner2`, shared, '1');
+		(owner.string.dd133[0] as { value: string }).value = hash;
+		const claimant = userColumns(`${RUN_TAG}_claimant2`, shared, '1');
+		(claimant.string.dd133[0] as { value: string }).value = hash;
+		const ownerId = await insertMatrixRecordWithCounter(USERS_TABLE, USERS_SECTION_TIPO, owner);
+		const claimantId = await insertMatrixRecordWithCounter(
+			USERS_TABLE,
+			USERS_SECTION_TIPO,
+			claimant,
+		);
+		const warned: string[] = [];
+		const realWarn = console.warn;
+		console.warn = (...args: unknown[]) => {
+			warned.push(args.map(String).join(' '));
+		};
+		try {
+			sentMails.length = 0;
+			await requestPasswordReset(shared, '203.0.113.10');
+			expect(sentMails).toHaveLength(0);
+			const line = warned.find((text) => text.includes('matches 2 accounts'));
+			expect(line).toContain(`dd128/${ownerId}`);
+			expect(line).toContain(`dd128/${claimantId}`);
+
+			// control: the claimant gives the address back → the one holder gets the code
+			await sql.unsafe(
+				`UPDATE matrix_users SET string = jsonb_set(string, '{dd134,0,value}', to_jsonb($2::text))
+				  WHERE section_tipo = $1 AND section_id = $3`,
+				[USERS_SECTION_TIPO, `${RUN_TAG}_other@example.test`, claimantId],
+			);
+			resetSessionStoreForTests();
+			sentMails.length = 0;
+			const answer = await requestPasswordReset(shared, '203.0.113.11');
+			expect(sentMails).toHaveLength(1);
+			expect(sentMails[0]?.to).toBe(shared);
+			expect(loadPasswordReset(answer.reset_id)?.userId).toBe(ownerId);
+		} finally {
+			console.warn = realWarn;
 			await cleanupScratchUser(ownerId);
 			await cleanupScratchUser(claimantId);
 		}
