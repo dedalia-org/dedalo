@@ -153,45 +153,64 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
 
 /**
  * THE CENSUS IS DERIVED FROM THE SLOTS, not from the names a boot file happens
- * to call (RCY-239; review fold of e23d00f8dc). A SLOT is a module-scope binding
- * of `src/` or `tools/` (let/const/var, exported or not, or a class) that an
- * EXPORTED callable — a function declaration, an arrow or function expression,
- * a static method, or a name exported through `export { a as b }` — fills from
- * a parameter that can hold something CALLABLE: the binding assigned (`=`,
- * `??=`, `||=`, `&&=`), a property or index of it assigned, or a value put into
- * it (`.set/.add/.push/.unshift/.splice(…)`), with the parameter anywhere in
- * the stored expression (`{ fn: h }` too). "Callable" is read from the
- * parameter's type, resolved through the file's own declarations and imports:
- * a function type, a method, a class, `typeof`, `any`/`unknown`, or a name the
- * derivation cannot resolve (a type parameter, a package type) counts; an
- * untyped parameter counts unless its default is a primitive literal. Data
- * state (a counter, a tile cache, boot facts) holds nothing to call and is not
- * a slot. Its REFERENCES decide what it is:
+ * to call (RCY-239; review folds of e23d00f8dc). A SLOT is a module-scope
+ * binding of `src/` or `tools/` (every declarator of a let/const/var, exported
+ * or not, or a class) that an EXPORTED callable fills — a function declaration
+ * (`export default` too), an arrow or function expression, a static method, a
+ * method of a module-scope object literal or class singleton (`this` = the
+ * binding; private methods are no door), or a name exported through
+ * `export { a as b }` — from a value that can hold something CALLABLE: a
+ * parameter, or a local that carries one (`const guarded = (x) => next(x)`,
+ * `for (const h of hooks)`, `const { onSave } = opts` — the value itself, not a
+ * member of it, not a result computed by calling it). Filled = the binding
+ * assigned (`=`, `??=`, `||=`, `&&=`), a property or index of it assigned, the
+ * value handed to a storing method of it (`set` — the value, not the key —
+ * `add/push/unshift/splice/on/once/addListener/subscribe/register/…`), or the
+ * binding the target of `Object.assign`/`defineProperty`/`Reflect.set`.
+ * "Callable" is read from the parameter's type, resolved through the file's own
+ * declarations and imports: a function type, a method, a class, `typeof`,
+ * `any`/`unknown`, or a name the derivation cannot resolve (a type parameter, a
+ * package type) counts; an untyped parameter counts unless its default is a
+ * primitive literal. Data state (a counter, a tile cache, boot facts) holds
+ * nothing to call and is not a slot. Its REFERENCES decide what it is:
  *
- * - every reference is a CALL at module scope (not inside an arrow or a
- *   function of its statement), or inside a named callable whose own
- *   references all are: IMPORT-TIME — any process that loads the module holds
- *   it, nothing to boot;
+ * - every reference is a CALL made at module load — at module scope, not inside
+ *   an arrow or function of its statement, or inside a named callable (not in a
+ *   deferred arrow of it) whose own references all are — in a module that BOTH
+ *   write processes load at start (the static import closure of
+ *   `src/ai/mcp/server.ts` and of `src/server.ts`): IMPORT-TIME, nothing to
+ *   boot. A load-time call in a module only one entry imports (a side-effect
+ *   wiring module) fills the slot in that process alone — that is RCY-239
+ *   itself, so it is NOT import-time;
  * - no production reference: a test seam;
- * - otherwise a BOOT slot — including a door passed as a VALUE (stored in a
- *   seam object, handed to a listener): when it runs, nobody knows. Each boot
- *   slot is WRITE_SIDE (a record/media write fires into it, so the stdio list
- *   must fill it — proven by outcome above) or NOT_WRITE_SIDE with its reason.
- *   A boot slot in neither is RED: a new hook nobody decided about is the
- *   RCY-239 defect again, whichever file registers it.
+ * - otherwise a BOOT slot — including a door passed as a VALUE (a seam object,
+ *   a listener): when it runs, nobody knows. Each boot slot is WRITE_SIDE (a
+ *   record/media write fires into it, so the stdio list must fill it — proven
+ *   by outcome above), SELF_REGISTERED (every reference is a load-time call in
+ *   some module, which registers its OWN state — checked mechanically, the
+ *   ownership by the reason), or NOT_WRITE_SIDE with its reason. A boot slot in
+ *   none is RED: a new hook nobody decided about is the RCY-239 defect again,
+ *   whichever file registers it.
  *
  * Identity is the slot (`file#door`). References resolve through each file's
- * own bindings — named, aliased and dynamic imports, `import * as ns` members,
- * named and star re-exports — never by a bare name. The source is read by a
- * character lexer (comments, strings, nested template literals, regex literals)
- * that closes every file of the corpus at brace depth 0 (asserted).
+ * own bindings — named, default, aliased and dynamic imports (destructured,
+ * `.then(({ door }) =>`), `import * as ns` members, named and star re-exports;
+ * a file that dynamic-imports the owner in any other shape
+ * (`(await import(spec)).door`) counts every `.door` it mentions — never by a
+ * bare name. The source is read by a character lexer (comments, strings, nested
+ * template literals, regex literals) that closes every file of the corpus at
+ * brace depth 0 (asserted).
  *
  * KNOWN LIMITS (stated, not hidden): the reading is textual — a store through
- * an alias of the binding (`const m = map; m.set(k, h)`) or a binding filled
- * by a callable that is not exported is not derived; REACH is a textual call
- * graph (a reference in a dead branch or an arrow nobody calls counts), which
- * the stdio entry backstops with the outcome leg and `startServer` does not,
- * until it calls `registerWriteProcessHooks` (C2, server-boot follow-up).
+ * an alias of the BINDING (`const m = map; m.set(k, h)`), through a storing
+ * method outside the list above, or of a member read off a held value
+ * (`slot = opts.onSave`) is not derived, nor a binding filled by a callable that
+ * is not exported; a SELF_REGISTERED family admits any new load-time caller (a
+ * wiring module that registers a foreign hook through it passes); REACH is a
+ * textual call graph (a reference in a dead branch or an arrow nobody calls
+ * counts), which the stdio entry backstops with the outcome leg and
+ * `startServer` does not, until it calls `registerWriteProcessHooks` (C2,
+ * server-boot follow-up).
  */
 const ROOT = join(import.meta.dir, '../..');
 /** The corpus: every non-test module of the engine, its tools, scripts and installer. */
@@ -439,9 +458,26 @@ function fileInfo(file: string, raw: string): FileInfo {
 
 	const bindings = new Map<string, number>();
 	for (const m of code.matchAll(
-		/(?<![\w$.])(?:export\s+)?(?:declare\s+)?(?:(?:let|const|var)|(?:abstract\s+)?class)\s+([\w$]+)/g,
+		/(?<![\w$.])(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?class\s+([\w$]+)/g,
 	))
 		if (depth[m.index as number] === 0) bindings.set(m[1] as string, m.index as number);
+	// every declarator of a module-scope `let a = …, b = …;` statement
+	for (const m of code.matchAll(/(?<![\w$.])(?:export\s+)?(?:declare\s+)?(?:let|const|var)\s+/g)) {
+		const at = m.index as number;
+		if (depth[at] !== 0) continue;
+		const from = at + m[0].length;
+		let end = from;
+		for (let level = 0; end < code.length; end++) {
+			const ch = code[end] as string;
+			if ('([{'.includes(ch)) level++;
+			else if (')]}'.includes(ch)) level--;
+			else if (ch === ';' && level === 0) break;
+		}
+		for (const piece of splitTop(code.slice(from, end), ',')) {
+			const name = /^\s*([\w$]+)/.exec(piece)?.[1];
+			if (name !== undefined) bindings.set(name, at);
+		}
+	}
 
 	// names exported through `export { a, b as c }` (no `from`)
 	const listed = new Map<string, string[]>();
@@ -478,14 +514,17 @@ function fileInfo(file: string, raw: string): FileInfo {
 	};
 	// function declarations (any depth: an enclosing function of a call site)
 	for (const m of code.matchAll(
-		/(?<![\w$.])(export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*(?:<[^(]*?>)?\s*\(/g,
-	))
-		add(
-			m[2] as string,
-			m[1] !== undefined && depth[m.index as number] === 0,
-			(m.index as number) + m[0].length - 1,
-			false,
-		);
+		/(?<![\w$.])(export\s+(default\s+)?)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*(?:<[^(]*?>)?\s*\(/g,
+	)) {
+		const exported = m[1] !== undefined && depth[m.index as number] === 0;
+		add(m[3] as string, exported, (m.index as number) + m[0].length - 1, false);
+		// `export default function f` is imported as `default`, never as `f`
+		if (exported && m[2] !== undefined)
+			(callables.at(-1) as Callable).exportedAs = [
+				'default',
+				...(listed.get(m[3] as string) ?? []),
+			];
+	}
 	// const/let/var NAME = (async) arrow | function expression
 	for (const m of code.matchAll(
 		/(?<![\w$.])(export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]*?)?=\s*(?:async\s+)?(?:function\s*\*?\s*[\w$]*\s*(?:<[^(]*?>)?\s*(\()|(?:<[^(=]*?>\s*)?(\()|([\w$]+)\s*=>)/g,
@@ -542,6 +581,73 @@ function fileInfo(file: string, raw: string): FileInfo {
 			});
 		}
 	}
+	// methods of a module-scope object literal (`export const hooks = { register(h) {…}, set: (h) => … }`)
+	// and of a class singleton (`export const registry = new Registry()`): `binding.method`, `this` = the binding
+	const isArrowParams = (open: number) => {
+		const close = matchClose(code, open, '(', ')');
+		return /^\s*(?::[^;{]*?)?=>/.test(code.slice(close, close + 400).replace(/\{[^{}]*\}/g, 'T'));
+	};
+	const KEYWORDS =
+		/^(?:if|for|while|switch|catch|return|function|constructor|super|new|typeof|await|get|set)$/;
+	for (const m of code.matchAll(
+		/(?<![\w$.])(export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]*?)?=\s*(?:(\{)|new\s+([\w$]+)\s*\()/g,
+	)) {
+		if (depth[m.index as number] !== 0) continue;
+		const binding = m[2] as string;
+		const exported = m[1] !== undefined || listed.has(binding);
+		let open: number;
+		let close: number;
+		if (m[3] !== undefined) {
+			open = (m.index as number) + m[0].length - 1;
+			close = matchClose(code, open, '{', '}');
+		} else {
+			const cls = new RegExp(`(?<![\\w$.])class\\s+${m[4]}\\b[^{]*\\{`).exec(code);
+			if (cls === null || depth[cls.index] !== 0) continue;
+			open = cls.index + cls[0].length - 1;
+			close = matchClose(code, open, '{', '}');
+		}
+		const inner = code.slice(open, close);
+		const member = (name: string, paramsOpen: number, arrow: boolean) =>
+			add(`${binding}.${name}`, exported, paramsOpen, arrow, { staticOf: binding });
+		for (const s of inner.matchAll(
+			/([{,;}]\s*)((?:(?:public|private|protected|readonly|override|async)\s+)*)(?:\*\s*)?(#?[\w$]+)\s*(?:<[^(]*?>)?\s*\(/g,
+		)) {
+			const at = open + (s.index as number) + (s[1] as string).length;
+			const name = s[3] as string;
+			if (depth[at] !== 1 || KEYWORDS.test(name) || /static\s*$/.test(code.slice(at - 10, at)))
+				continue;
+			const paramsOpen = open + (s.index as number) + s[0].length - 1;
+			const close2 = matchClose(code, paramsOpen, '(', ')');
+			if (!/^\s*(?::[^;{]*?)?\{|^\s*:/.test(code.slice(close2, close2 + 200))) continue; // a call, not a method
+			member(name, paramsOpen, false);
+			// a private method is no door: nothing outside the class can call it
+			if (/\b(?:private|protected)\b/.test(s[2] as string) || name.startsWith('#'))
+				(callables.at(-1) as Callable).exportedAs = [];
+		}
+		for (const s of inner.matchAll(
+			/([{,;}]\s*)([\w$]+)\s*(?::|=(?!=))\s*(?:async\s+)?(?:function\s*\*?\s*[\w$]*\s*(\()|(\()|([\w$]+)\s*=>)/g,
+		)) {
+			const at = open + (s.index as number) + (s[1] as string).length;
+			if (depth[at] !== 1) continue;
+			const name = s[2] as string;
+			const paramsOpen = open + (s.index as number) + s[0].length - 1;
+			if (s[3] !== undefined) member(name, paramsOpen, false);
+			else if (s[4] !== undefined && isArrowParams(paramsOpen)) member(name, paramsOpen, true);
+			else if (s[5] !== undefined) {
+				let k = paramsOpen + 1;
+				while (/\s/.test(code[k] ?? '')) k++;
+				const end = code[k] === '{' ? matchClose(code, k, '{', '}') : expressionEnd(code, k);
+				callables.push({
+					name: `${binding}.${name}`,
+					exportedAs: exported ? [`${binding}.${name}`] : [],
+					params: s[5],
+					start: k,
+					end,
+					staticOf: binding,
+				});
+			}
+		}
+	}
 	const info: FileInfo = { file, raw, code, depth, stmt, bindings, callables };
 	infoMemo.set(memoKey, info);
 	return info;
@@ -560,7 +666,7 @@ const resolveSpec = (sources: Map<string, string>, from: string, spec: string): 
 };
 
 /** Where `name` exported by `file` is DEFINED (named and star re-exports followed). */
-const exportMemo = new Map<string, Target | null>();
+const exportMemos = new WeakMap<Map<string, string>, Map<string, Target | null>>();
 function definitionOf(
 	sources: Map<string, string>,
 	file: string,
@@ -568,6 +674,8 @@ function definitionOf(
 	seen = new Set<string>(),
 ): Target | null {
 	const key = `${file}#${name}`;
+	const exportMemo = exportMemos.get(sources) ?? new Map<string, Target | null>();
+	exportMemos.set(sources, exportMemo);
 	if (exportMemo.has(key)) return exportMemo.get(key) as Target | null;
 	if (seen.has(key)) return null;
 	seen.add(key);
@@ -610,9 +718,11 @@ function definitionOf(
 }
 
 type Imports = { named: Map<string, Target>; namespaces: Map<string, string> };
-const importMemo = new Map<string, Imports>();
+const importMemos = new WeakMap<Map<string, string>, Map<string, Imports>>();
 /** An importer's own bindings: named (aliased, dynamic) → definition; namespace → file. */
 function importsOf(sources: Map<string, string>, file: string, raw: string): Imports {
+	const importMemo = importMemos.get(sources) ?? new Map<string, Imports>();
+	importMemos.set(sources, importMemo);
 	const memoKey = `${file}\u0000${raw}`;
 	const hit = importMemo.get(memoKey);
 	if (hit !== undefined) return hit;
@@ -638,6 +748,17 @@ function importsOf(sources: Map<string, string>, file: string, raw: string): Imp
 		/(?:const|let)\s*(\{[^}]*\})\s*=\s*await\s+import\(\s*['"]([^'"]+)['"]\s*\)/g,
 	))
 		bind(m[1] as string, resolveSpec(sources, file, m[2] as string));
+	for (const m of raw.matchAll(
+		/import\s+(?!type\b)([\w$]+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"]([^'"]+)['"]/g,
+	)) {
+		const target = resolveSpec(sources, file, m[2] as string);
+		const definition = target === null ? null : definitionOf(sources, target, 'default');
+		if (definition !== null) named.set(m[1] as string, definition);
+	}
+	for (const m of raw.matchAll(
+		/import\(\s*['"]([^'"]+)['"]\s*\)\s*\.then\(\s*(?:async\s*)?\(\s*(\{[^}]*\})/g,
+	))
+		bind(m[2] as string, resolveSpec(sources, file, m[1] as string));
 	for (const m of raw.matchAll(/import\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"]+)['"]/g)) {
 		const target = resolveSpec(sources, file, m[2] as string);
 		if (target !== null) namespaces.set(m[1] as string, target);
@@ -724,9 +845,25 @@ function referencesIn(
 				if (t === owner)
 					spellings.push(`${esc(ns)}\\s*\\.\\s*${esc(cls)}\\s*\\.\\s*${esc(member)}`);
 		}
+		// a file that dynamic-imports the owner (`(await import(spec)).door`, any shape):
+		// every mention of the door's name is a reference (a call or a value)
+		const loose = [...raw.matchAll(/import\(\s*['"]([^'"]+)['"]\s*\)/g)].some((d) => {
+			const target = resolveSpec(sources, file, d[1] as string);
+			if (
+				target === null ||
+				info.code.slice(d.index as number, (d.index as number) + 6) !== 'import'
+			)
+				return false;
+			const definition = definitionOf(sources, target, cls ?? name);
+			return definition !== null && definition.file === owner;
+		});
+		if (loose && file !== owner) spellings.push(`(?<=\\.\\s*)${esc(cls === null ? name : member)}`);
 		if (spellings.length === 0) return sites;
 		const clauses = clauseRanges(info);
-		const pattern = new RegExp(`(?<![\\w$.])(?:${spellings.join('|')})(?![\\w$])`, 'g');
+		const pattern = new RegExp(
+			`(?:${spellings.map((spelling) => (spelling.startsWith('(?<=') ? spelling : `(?<![\\w$.])${spelling}`)).join('|')})(?![\\w$])`,
+			'g',
+		);
 		for (const m of info.code.matchAll(pattern)) {
 			const at = m.index as number;
 			const after = info.code.slice(at + m[0].length, at + m[0].length + 200);
@@ -735,6 +872,12 @@ function referencesIn(
 			if (/(?:function\s*\*?|(?:const|let|var|class)|typeof|static(?:\s+async)?)\s*$/.test(before))
 				continue;
 			if (/^\s*\??:(?!:)/.test(after) && /[{,]\s*$/.test(before)) continue; // object key / param annotation
+			if (
+				/^\s*[,}]/.test(after) &&
+				/[{,]\s*$/.test(before) &&
+				/^[^;]*?\}\s*\)?\s*(?:=\s*await\s+import\(|=>|\)\s*=>)/.test(after)
+			)
+				continue; // a destructuring pattern
 			if (cls === null && file === owner) {
 				// a method or property of the same name elsewhere is not this function
 				if (
@@ -816,7 +959,7 @@ const INERT_TYPES = new Set(
 		' ',
 	),
 );
-const typeMemo = new Map<string, boolean>();
+const typeMemo = new WeakMap<Map<string, string>, Map<string, boolean>>();
 /**
  * Can a value of this type be CALLED, or carry something callable (a function
  * type, a method, a class instance, `typeof` a value, an unresolved name)?
@@ -833,19 +976,28 @@ function typeHoldsCallable(
 	if (/[\w$\]]\s*\??\s*(?:<[^<>]*>)?\s*\([^()]*\)\s*:/.test(type)) return true; // a method signature
 	const raw = sources.get(file) as string;
 	const info = fileInfo(file, raw);
-	for (const m of type.matchAll(/(?<![\w$.'"])([A-Za-z_$][\w$]*)(?![\w$])(?!\s*\??:)/g)) {
+	const memo = typeMemo.get(sources) ?? new Map<string, boolean>();
+	typeMemo.set(sources, memo);
+	for (const m of type.matchAll(/(?<![\w$.'"])([A-Za-z_$][\w$]*)(?![\w$])/g)) {
 		const name = m[1] as string;
 		if (INERT_TYPES.has(name)) continue;
+		// a property KEY (`{ readonly fn: X }`) is not a type; `C ? Handler : null` is
+		const at = m.index as number;
+		if (
+			/^\s*\??:/.test(type.slice(at + name.length)) &&
+			/(?:^|[{;,]|\breadonly)\s*$/.test(type.slice(0, at))
+		)
+			continue;
 		const key = `${file}#${name}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		if (typeMemo.has(key)) {
-			if (typeMemo.get(key)) return true;
-			continue;
-		}
+		if (memo.get(key) === true) return true;
+		// only a TRUE verdict is memoized: a false one reached while a cycle was cut is order-dependent
 		const verdict = namedTypeHoldsCallable(sources, info, name, seen);
-		typeMemo.set(key, verdict);
-		if (verdict) return true;
+		if (verdict) {
+			memo.set(key, true);
+			return true;
+		}
 	}
 	return false;
 }
@@ -904,6 +1056,10 @@ const namedTypeHoldsCallable = (
 	return true; // a type parameter or a package type: assume it can be called
 };
 
+/** Methods that STORE their argument in what they are called on (collections, emitters, registries). */
+const STORES =
+	'set|add|push|unshift|splice|on|once|addListener|prependListener|prependOnceListener|addEventListener|subscribe|register|append|insert|put|store|enqueue|attach|use';
+
 type Slot = { key: string; file: string; door: string; binding: string; shape: string };
 
 function deriveSlots(sources: Map<string, string>, roots = ['src/', 'tools/']): Slot[] {
@@ -917,12 +1073,63 @@ function deriveSlots(sources: Map<string, string>, roots = ['src/', 'tools/']): 
 			const params = storableParams(fn.params, (type) => typeHoldsCallable(sources, file, type));
 			if (params.length === 0) continue;
 			const body = info.code.slice(fn.start, fn.end);
-			const holds = new RegExp(`(?<![\\w$.])(?:${params.map(esc).join('|')})(?![\\w$])`);
+			// a local that takes a held value (`const guarded = (x) => next(x)`, `for (const h of hooks)`, `const { onSave } = opts`) holds it too
+			const held = new Set(params);
+			const mentionsHeld = (text: string) =>
+				new RegExp(`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])`).test(text);
+			for (let grew = true; grew; ) {
+				grew = false;
+				for (const m of body.matchAll(
+					/(?<![\w$.])(?:(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s*(?::[^=;]*?)?=(?![=>])|for\s*\(\s*(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s+of\b)/g,
+				)) {
+					const from = (m.index as number) + m[0].length;
+					const init = body.slice(from, expressionEnd(body, from));
+					// a wrapper function around a held value holds it; a value COMPUTED by calling one does not
+					const wrapper =
+						/^\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)/.test(init);
+					// carried = the held value itself, outside any call's parentheses (`opts`, `{ fn: next }`,
+					// `[next]`, `next ?? noop`) — not a member of it, not an argument of a computation
+					const carried = [
+						...init.matchAll(
+							new RegExp(
+								`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])(?!\\s*(?:\\?\\.|!?\\.|\\[|\\())`,
+								'g',
+							),
+						),
+					].some((h) => {
+						let parens = 0;
+						for (let k = 0; k < (h.index as number); k++)
+							if (init[k] === '(') parens++;
+							else if (init[k] === ')') parens--;
+						return parens === 0;
+					});
+					if (!(wrapper ? mentionsHeld(init) : carried)) continue;
+					for (const id of ((m[1] ?? m[2]) as string).matchAll(/[\w$]+/g))
+						if (!held.has(id[0])) {
+							held.add(id[0]);
+							grew = true;
+						}
+				}
+			}
+			const holds = new RegExp(`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])`);
+			// calls whose arguments put a held value next to a binding (`Object.assign(hooks, next)`)
+			const pairedCalls = [
+				...body.matchAll(
+					/(?<![\w$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties)|Reflect\s*\.\s*(?:set|defineProperty))\s*\(/g,
+				),
+			]
+				.map((m) => {
+					const open = (m.index as number) + m[0].length - 1;
+					return splitTop(body.slice(open + 1, matchClose(body, open, '(', ')') - 1), ',').map(
+						(a) => a.trim(),
+					);
+				})
+				.filter((args) => args.some((a) => holds.test(a)));
 			const locals = new Set([
 				...[...body.matchAll(/(?<![\w$.])(?:const|let|var)\s+([\w$]+)/g)].map(
 					(m) => m[1] as string,
 				),
-				...params,
+				...held,
 			]);
 			const bases: Array<[string, string]> = [...info.bindings.keys()]
 				.filter((b) => !locals.has(b))
@@ -938,20 +1145,33 @@ function deriveSlots(sources: Map<string, string>, roots = ['src/', 'tools/']): 
 							'g',
 						),
 					],
+					// a storing method takes the value in (a collection, an emitter, a registry object)
 					[
 						'collection',
 						new RegExp(
-							`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])*\\??\\.(?:set|add|push|unshift|splice)\\s*\\(`,
+							`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])*\\??\\.(?:${STORES})\\s*\\(`,
 							'g',
 						),
 					],
 				];
+				const whole = new RegExp(`^${base}(?:\\??\\.[\\w$]+)*$`);
+				if (pairedCalls.some((args) => whole.test(args[0] ?? ''))) {
+					for (const door of fn.exportedAs) {
+						const key = `${file}#${door}`;
+						if (!slots.has(key)) slots.set(key, { key, file, door, binding, shape: 'argument' });
+					}
+				}
 				for (const [shape, re] of shapes)
 					for (const m of body.matchAll(re)) {
 						const from = (m.index as number) + m[0].length;
+						const args =
+							shape === 'collection'
+								? splitTop(body.slice(from, matchClose(body, from - 1, '(', ')') - 1), ',')
+								: [];
+						// `.set(key, value)`: the key is not what is stored
 						const rhs =
 							shape === 'collection'
-								? body.slice(from, matchClose(body, from - 1, '(', ')') - 1)
+								? (/\.set\s*\($/.test(m[0]) ? args.slice(1) : args).join(',')
 								: body.slice(from, expressionEnd(body, from));
 						if (!holds.test(rhs)) continue;
 						for (const door of fn.exportedAs) {
@@ -967,10 +1187,70 @@ function deriveSlots(sources: Map<string, string>, roots = ['src/', 'tools/']): 
 
 // ───────────────────────── kinds ─────────────────────────
 
-/** A reference at module scope that is not inside a function of its statement. */
+/** Is `index` inside an arrow or function expression that starts after `from` (deferred: runs when called, not now)? */
+const deferredWithin = (code: string, from: number, index: number): boolean => {
+	for (const m of code.slice(from, index).matchAll(/=>|(?<![\w$.])function\b/g)) {
+		const at = from + (m.index as number);
+		let start: number;
+		let end: number;
+		if (m[0] === '=>') {
+			start = at + 2;
+			while (/\s/.test(code[start] ?? '')) start++;
+			end = code[start] === '{' ? matchClose(code, start, '{', '}') : expressionEnd(code, start);
+		} else {
+			const open = code.indexOf('(', at);
+			const body = bodyAfter(code, matchClose(code, open, '(', ')'), false);
+			start = body.start;
+			end = body.end;
+		}
+		if (start <= index && index < end) return true;
+	}
+	return false;
+};
+
+/** A reference at module scope, not inside a function of its statement. */
 const atLoad = (info: FileInfo, index: number): boolean =>
-	info.depth[index] === 0 &&
-	!/=>|(?<![\w$.])function\b/.test(info.code.slice(info.stmt[index], index));
+	info.depth[index] === 0 && !deferredWithin(info.code, info.stmt[index] ?? 0, index);
+
+/** Modules a process loads at start: the static import closure of its entry (type-only imports erased). */
+const closureMemo = new WeakMap<Map<string, string>, Map<string, Set<string>>>();
+function loadClosure(sources: Map<string, string>, entry: string): Set<string> {
+	const perSources = closureMemo.get(sources) ?? new Map<string, Set<string>>();
+	closureMemo.set(sources, perSources);
+	const hit = perSources.get(entry);
+	if (hit !== undefined) return hit;
+	const seen = new Set<string>();
+	const queue = [entry];
+	while (queue.length > 0) {
+		const file = queue.pop() as string;
+		const raw = sources.get(file);
+		if (raw === undefined || seen.has(file)) continue;
+		seen.add(file);
+		const code = fileInfo(file, raw).code;
+		for (const m of raw.matchAll(
+			/(?<![\w$.])(import|export)\s*(type\b)?([^;'"()]*?)['"]([^'"]+)['"]/g,
+		)) {
+			if (code.slice(m.index as number, (m.index as number) + 6) !== m[1]) continue; // in a comment or string
+			const clause = (m[3] as string).trim();
+			if (m[2] !== undefined) continue; // type-only
+			if (clause !== '' && !/\bfrom$/.test(clause)) continue;
+			if (m[1] === 'export' && clause === '') continue;
+			const specifiers = /^\{([^}]*)\}\s*from$/.exec(clause)?.[1];
+			if (
+				specifiers !== undefined &&
+				specifiers.trim() !== '' &&
+				specifiers.split(',').every((x) => x.trim() === '' || /^type\b/.test(x.trim()))
+			)
+				continue;
+			const target = resolveSpec(sources, file, m[4] as string);
+			if (target !== null && !seen.has(target)) queue.push(target);
+		}
+	}
+	perSources.set(entry, seen);
+	return seen;
+}
+/** Both write processes: the stdio MCP entry and the web server. */
+const WRITE_ENTRIES = ['src/ai/mcp/server.ts', 'src/server.ts'];
 
 /** The innermost NAMED callable whose body holds `index`. */
 const enclosingOf = (info: FileInfo, index: number): Callable | undefined =>
@@ -983,6 +1263,7 @@ function importTime(
 	owner: string,
 	name: string,
 	path = new Set<string>(),
+	anyModule = false,
 ): boolean {
 	const key = `${owner}#${name}`;
 	if (path.has(key)) return false;
@@ -993,10 +1274,17 @@ function importTime(
 		sites.every((site) => {
 			if (!site.call) return false; // a value reference: called when, nobody knows
 			const info = fileInfo(site.file, sources.get(site.file) as string);
-			if (atLoad(info, site.index)) return true;
+			// at load: only where EVERY write process loads the calling module (a side-effect wiring
+			// module imported by one entry fills the slot in that process alone — RCY-239 itself)
+			if (atLoad(info, site.index))
+				return (
+					anyModule || WRITE_ENTRIES.every((entry) => loadClosure(sources, entry).has(site.file))
+				);
 			const enclosing = enclosingOf(info, site.index);
+			if (enclosing === undefined || deferredWithin(info.code, enclosing.start, site.index))
+				return false;
 			// a static method's caller is `Class.method`
-			return enclosing !== undefined && importTime(sources, site.file, enclosing.name, onPath);
+			return importTime(sources, site.file, enclosing.name, onPath, anyModule);
 		})
 	);
 }
@@ -1088,17 +1376,40 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		'src/diffusion/targets/mediastore/pub_transitions.ts#registerPubTransitionSink':
 			'LATENCY only: forwards a pub/ marker flip to copy-mode publication hosts; a process with no sink (a CLI, the stdio MCP) emits into nothing and the media_copy reconcile recomputes from ground truth (pub_transitions.ts header) — but only where the reconcile scheduler runs (DEDALO_RECONCILE_SCHEDULER_ENABLED): with it off, an unpublish made through the stdio MCP stays on a copy-mode host until a reconcile is run by hand (server.ts warns at boot)',
 		'src/core/reconcile/registry.ts#registerReconcile':
-			'the maintenance reconcile catalog — every door that runs one calls registerAllReconciles itself',
+			'the maintenance reconcile catalog — every door that runs a reconcile registers the catalog first (registerAllReconciles, or its own definition: declared_order_reconcile.ts)',
 		'src/core/update/boot_state.ts#refreshLegacyPasswordNotice':
 			'the boot’s legacy-password counter, re-run by /health’s recount (web server only); a record write never reads it',
+		'src/core/media/jobs.ts#mediaJobs.submit':
+			'a job worker the SUBMITTING request hands over and the manager runs at once — filled by the caller that needs it, never at boot',
+		'src/core/retention/registry.ts#registerRetention':
+			'the retention catalog: prune.ts registers it at its own load, and its only runner (retention/scheduler.ts, web server) imports prune.ts first; a record write reads no retention definition',
+	};
+	/**
+	 * Families where EVERY reference is a load-time call in some module (checked
+	 * below, any module) that registers the invalidation or processors of its OWN
+	 * state (the reason): a process that never loaded the module holds no state
+	 * of it to keep — so the stdio list has nothing to fill.
+	 */
+	const SELF_REGISTERED: Record<string, string> = {
+		'src/core/ontology/cache_invalidation.ts#registerOntologyCacheClearer':
+			'each module registers the clearer of its own ontology cache (directly, or through the cache factories) when it loads',
+		'src/core/section_record/save_event.ts#registerSectionDataListener':
+			'each module registers the invalidation of its own section-data cache when it loads',
+		'src/core/ontology/model_section.ts#registerPairingChangeListener':
+			'datalist.ts registers the invalidation of its own pairing-derived cache when it loads',
+		'src/core/tools/import_files_match.ts#registerFileProcessor':
+			'tool_import_files registers its processors when its server module loads, and only that module asks for them (getFileProcessor)',
 	};
 
 	const sources = readSources();
 	const slots = deriveSlots(sources);
 	const kinds = new Map(slots.map((slot) => [slot.key, kindOf(sources, slot)]));
 	const boot = slots.filter((slot) => kinds.get(slot.key) === 'boot').map((slot) => slot.key);
-	const unclassified = (bootKeys: string[]) =>
-		bootKeys.filter((key) => !WRITE_SIDE.includes(key) && NOT_WRITE_SIDE[key] === undefined).sort();
+	const decided = (key: string) =>
+		WRITE_SIDE.includes(key) ||
+		NOT_WRITE_SIDE[key] !== undefined ||
+		SELF_REGISTERED[key] !== undefined;
+	const unclassified = (bootKeys: string[]) => bootKeys.filter((key) => !decided(key)).sort();
 
 	test('anti-vacuity: the lexer closes every file, the derivation sees the slot shapes and partitions them', () => {
 		expect(sources.size).toBeGreaterThanOrEqual(1000);
@@ -1112,27 +1423,50 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		const keys = slots.map((slot) => slot.key);
 		for (const key of WRITE_SIDE) expect(keys).toContain(key);
 		expect(slots.length).toBeGreaterThanOrEqual(15);
+		// both write processes load a real module graph
+		for (const entry of WRITE_ENTRIES)
+			expect(loadClosure(sources, entry).size).toBeGreaterThanOrEqual(300);
 		const byKind = (kind: string) =>
 			slots.filter((slot) => kinds.get(slot.key) === kind).map((slot) => slot.key);
-		// controls of the partition: a module-scope listener family (one called
-		// inside a cache factory the modules call at load), a test-only seam
+		// controls of the partition: a lookup the resolver's own closure fills at
+		// load, a test-only seam, a self-registered family that is NOT import-time
+		// (some of its modules load in one process only)
 		expect(byKind('import_time')).toContain(
-			'src/core/ontology/cache_invalidation.ts#registerOntologyCacheClearer',
-		);
-		expect(byKind('import_time')).toContain(
-			'src/core/section_record/save_event.ts#registerSectionDataListener',
+			'src/core/ontology/resolver.ts#registerComponentModelFieldsLookup',
 		);
 		expect(byKind('test_seam')).toContain(
 			'src/core/install/dev_trust.ts#useScratchTrustEnvironment',
 		);
-	});
+		expect(byKind('boot')).toContain(
+			'src/core/ontology/cache_invalidation.ts#registerOntologyCacheClearer',
+		);
+	}, 60_000);
 
 	test('every BOOT slot is classified; every classification is a live boot slot', () => {
 		expect(unclassified(boot)).toEqual([]);
-		for (const key of [...WRITE_SIDE, ...Object.keys(NOT_WRITE_SIDE)])
+		const lists = [WRITE_SIDE, Object.keys(NOT_WRITE_SIDE), Object.keys(SELF_REGISTERED)];
+		for (const key of lists.flat()) {
 			expect({ key, boot: boot.includes(key) }).toEqual({ key, boot: true });
-		for (const key of WRITE_SIDE) expect(NOT_WRITE_SIDE[key]).toBeUndefined();
+			expect({ key, lists: lists.filter((list) => list.includes(key)).length }).toEqual({
+				key,
+				lists: 1,
+			});
+		}
 	});
+
+	test('a SELF_REGISTERED family is only ever called at some module’s load', () => {
+		for (const key of Object.keys(SELF_REGISTERED)) {
+			const [owner, door] = key.split('#') as [string, string];
+			const loadOnly = importTime(
+				sources,
+				owner,
+				callableOf(sources, owner, door),
+				new Set(),
+				true,
+			);
+			expect({ key, loadOnly }).toEqual({ key, loadOnly: true });
+		}
+	}, 60_000);
 
 	test('both write processes REACH every write-side door (stdio list and its startServer twin)', () => {
 		for (const [file, fn] of [
@@ -1147,20 +1481,26 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 			}
 	});
 
-	test('POSITIVE CONTROL: every shape of a new boot slot is unclassified; data state and a load-time call are not', () => {
+	test('POSITIVE CONTROL: every shape of a new boot slot is unclassified; data state and a load-time call in both closures are not', () => {
 		const planted = new Map(sources);
+		const S = 'src/core/zz_planted_slot.ts';
 		planted.set(
-			'src/core/zz_planted_slot.ts',
+			S,
 			[
 				'type Relay = (x: unknown) => void;',
 				'type Row = { readonly id: number; readonly label: string };',
+				'type Cyc = { next: Cyc2 }; type Cyc2 = { back: Cyc; fn: Relay };',
+				'type Pick2<C> = C extends true ? Relay : null;',
 				'let relay: Relay | null = null;',
+				'let first = null, second: Relay | null = null;',
 				'const sinks: Relay[] = [];',
 				'export let exported: Relay | null = null;',
 				'const hooks: { fn: Relay | null } = { fn: null };',
 				'let once: Relay | undefined;',
 				'const table = new Map<string, { fn: Relay }>();',
 				'const rows = new Map<string, Row>();',
+				'const merged: { onSave?: Relay } = {};',
+				'const bus = { on(_e: string, _h: Relay): void {} };',
 				'export function registerObserverRelay(next: Relay | null): void { relay = next; }',
 				'export function addPlantedSink(sink: Relay): void { sinks.push(sink); }',
 				'export const registerArrow = (next: Relay): { ok: true } => { relay = next; return { ok: true }; };',
@@ -1174,9 +1514,26 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				'export function registerNs(next: Relay): void { relay = next; }',
 				'export function registerViaListener(next: Relay): void { relay = next; }',
 				'export function registerReexported(next: Relay): void { relay = next; }',
-				'export function registerAtLoad(next: Relay): void { relay = next; }',
+				'export function registerWired(next: Relay): void { relay = next; }',
+				'export function registerInClosure(next: Relay): void { relay = next; }',
+				'export function registerDeferredInLoad(next: Relay): void { relay = next; }',
+				'export function registerDynamic(next: Relay): void { relay = next; }',
+				'export function registerThen(next: Relay): void { relay = next; }',
+				'export function registerGuarded(next: Relay): void { const guarded: Relay = (x) => { try { next(x); } catch {} }; relay = guarded; }',
+				'export function registerEach(list: readonly Relay[]): void { for (const h of list) sinks.push(h); }',
+				'export function registerDestructured(options: { onSave: Relay }): void { const { onSave } = options; relay = onSave; }',
+				'export function configureMerged(next: Partial<{ onSave: Relay }>): void { Object.assign(merged, next); }',
+				"export function onPlantedWrite(h: Relay): void { bus.on('write', h); }",
+				'export const plantedHooks = { register(next: Relay): void { relay = next; } };',
+				'class PlantedReg { private h: Relay | null = null; register(next: Relay): void { this.h = next; } private keep(next: Relay): void { this.h = next; } }',
+				'export const plantedReg = new PlantedReg();',
+				'export function registerSecond(next: Relay): void { second = next; }',
+				'export function judgeCyc2(next: Cyc2): void { exported = next as never; }', // judged FIRST: the cycle is cut at Cyc
+				'export function registerCyclic(next: Cyc): void { relay = next.next.fn; exported = next as never; }',
+				'export function registerConditional(next: Pick2<true>): void { relay = next; }',
+				'export default function registerDefault(next: Relay): void { relay = next; }',
 				'export function rememberRow(key: string, row: Row, weight = 1): void { rows.set(key, row); }',
-				'export function fire(): void { relay?.(1); for (const s of sinks) s(1); hooks.fn?.(1); once?.(1); exported?.(1); table.get(`k`)?.fn(1); PlantedRegistry.hook?.(1); }',
+				'export function fire(): void { relay?.(1); for (const s of sinks) s(1); hooks.fn?.(1); once?.(1); exported?.(1); table.get(`k`)?.fn(1); PlantedRegistry.hook?.(1); second?.(1); merged.onSave?.(1); }',
 			].join('\n'),
 		);
 		planted.set(
@@ -1186,14 +1543,38 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		planted.set(
 			'src/zz_planted_boot.ts',
 			[
-				"import { registerObserverRelay as wire, addPlantedSink, registerArrow, setHookProp, setOnce, setExported, addTableEntry, PlantedRegistry, recordVerdictSink, registerViaListener, registerAtLoad, rememberRow } from './core/zz_planted_slot.ts';",
+				"import registerDefault, { registerObserverRelay as wire, addPlantedSink, registerArrow, setHookProp, setOnce, setExported, addTableEntry, PlantedRegistry, recordVerdictSink, registerViaListener, registerGuarded, registerEach, registerDestructured, configureMerged, onPlantedWrite, plantedHooks, plantedReg, registerSecond, registerCyclic, registerConditional, rememberRow } from './core/zz_planted_slot.ts';",
 				"import * as P from './core/zz_planted_slot.ts';",
 				"import { registerReexported } from './core/zz_planted_index.ts';",
 				'export const seams = { record: recordVerdictSink };',
 				"process.once('beforeExit', () => registerViaListener(() => {}));",
-				'registerAtLoad(() => {});',
-				'export function bootPlanted(): void { wire(() => {}); addPlantedSink(() => {}); registerArrow(() => {}); setHookProp(() => {}); setOnce(() => {}); setExported({ fn: () => {} }); addTableEntry(() => {}); PlantedRegistry.register(() => {}); P.registerNs(() => {}); registerReexported(() => {}); rememberRow(`k`, { id: 1, label: `x` }); }',
+				'export async function bootPlanted(): Promise<void> {',
+				'  wire(() => {}); addPlantedSink(() => {}); registerArrow(() => {}); setHookProp(() => {}); setOnce(() => {});',
+				'  setExported({ fn: () => {} }); addTableEntry(() => {}); PlantedRegistry.register(() => {}); P.registerNs(() => {});',
+				'  registerReexported(() => {}); registerGuarded(() => {}); registerEach([() => {}]); registerDestructured({ onSave: () => {} });',
+				'  configureMerged({ onSave: () => {} }); onPlantedWrite(() => {}); plantedHooks.register(() => {}); plantedReg.register(() => {});',
+				'  registerSecond(() => {}); registerCyclic({} as never); registerConditional(() => {}); registerDefault(() => {});',
+				"  (await import('./core/zz_planted_slot.ts')).registerDynamic(() => {});",
+				"  void import('./core/zz_planted_slot.ts').then(({ registerThen }) => registerThen(() => {}));",
+				'  rememberRow(`k`, { id: 1, label: `x` });',
+				'}',
 			].join('\n'),
+		);
+		// a side-effect wiring module only the web server imports: fills the slot there alone
+		planted.set(
+			'src/zz_planted_wiring.ts',
+			"import { registerWired } from './core/zz_planted_slot.ts';\nregisterWired(() => {});",
+		);
+		planted.set(
+			'src/server.ts',
+			`${sources.get('src/server.ts')}\nimport './zz_planted_wiring.ts';\n`,
+		);
+		// a load-time call in a module BOTH write processes load: import-time — and a deferred
+		// arrow inside a load-time function of that same module: not
+		const shared = 'src/core/db/postgres.ts';
+		planted.set(
+			shared,
+			`${sources.get(shared)}\nimport { registerInClosure, registerDeferredInLoad } from '../zz_planted_slot.ts';\nregisterInClosure(() => {});\nfunction wireWhenServing(): void { process.once('beforeExit', () => registerDeferredInLoad(() => {})); }\nwireWhenServing();\n`,
 		);
 		planted.set(
 			'tools/tool_zz/server/zz_slot.ts',
@@ -1216,30 +1597,46 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		const freshBoot = fresh
 			.filter((slot) => kindOf(planted, slot) === 'boot')
 			.map((slot) => slot.key);
-		const S = 'src/core/zz_planted_slot.ts#';
+		const door = (name: string) => `${S}#${name}`;
 		expect(unclassified(freshBoot)).toEqual(
 			[
-				`${S}PlantedRegistry.register`, // class static, `this.hook = next`
-				`${S}addPlantedSink`, // collection
-				`${S}addTableEntry`, // `export { hiddenDoor as addTableEntry }`, `.set(k, { fn })`
-				`${S}recordVerdictSink`, // passed as a VALUE at load
-				`${S}registerArrow`, // arrow export with an object return type
-				`${S}registerNs`, // called through `import * as P`
-				`${S}registerObserverRelay`, // aliased import
-				`${S}registerReexported`, // reached through a re-export
-				`${S}registerViaListener`, // inside a module-scope arrow
-				`${S}setExported`, // destructured parameter, `export let`
-				`${S}setHookProp`, // untyped parameter, property store
-				`${S}setOnce`, // `??=`
+				door('PlantedRegistry.register'), // class static, `this.hook = next`
+				door('addPlantedSink'), // collection
+				door('addTableEntry'), // `export { hiddenDoor as addTableEntry }`, `.set(k, { fn })`
+				door('configureMerged'), // `Object.assign(merged, next)`
+				door('default'), // `export default function`, default import
+				door('onPlantedWrite'), // `bus.on('write', h)`
+				door('plantedHooks.register'), // method of an exported object literal
+				door('plantedReg.register'), // method of a class singleton, `this.h = next`
+				door('recordVerdictSink'), // passed as a VALUE at load
+				door('registerArrow'), // arrow export with an object return type
+				door('registerConditional'), // conditional type `C ? Relay : null`
+				door('registerCyclic'), // cyclic types (judged after another door used them)
+				door('registerDeferredInLoad'), // deferred arrow inside a load-time function
+				door('registerDestructured'), // `const { onSave } = options`
+				door('registerDynamic'), // `(await import(spec)).door`
+				door('registerEach'), // `for (const h of list) sinks.push(h)`
+				door('registerGuarded'), // wrapped in a local guard before it is stored
+				door('registerNs'), // called through `import * as P`
+				door('registerObserverRelay'), // aliased import
+				door('registerReexported'), // reached through a re-export
+				door('registerSecond'), // second declarator of `let a = …, b = …`
+				door('registerThen'), // `import(spec).then(({ door }) => …)`
+				door('registerViaListener'), // inside a module-scope arrow
+				door('registerWired'), // load-time call in a module only the web server imports
+				door('setExported'), // destructured parameter, `export let`
+				door('setHookProp'), // untyped parameter, property store
+				door('setOnce'), // `??=`
 				'tools/tool_zz/server/zz_slot.ts#registerToolRelay', // tools/
 			].sort(),
 		);
 		const freshKeys = fresh.map((slot) => slot.key);
-		expect(freshKeys).not.toContain(`${S}rememberRow`); // data: holds nothing to call
-		expect(kindOf(planted, fresh.find((slot) => slot.key === `${S}registerAtLoad`) as Slot)).toBe(
-			'import_time',
-		);
-	});
+		expect(freshKeys).not.toContain(door('rememberRow')); // data: holds nothing to call
+		expect(freshKeys).not.toContain(door('plantedReg.keep')); // a private method is no door
+		expect(
+			kindOf(planted, fresh.find((slot) => slot.key === door('registerInClosure')) as Slot),
+		).toBe('import_time');
+	}, 60_000);
 
 	test('POSITIVE CONTROL: startServer losing one write-side registration is not reached', () => {
 		const server = sources.get('src/server.ts') as string;
