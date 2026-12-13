@@ -698,6 +698,9 @@ function renderMarks(text: string, families: readonly FamilyAt[]): string {
 const RAW_TEXT_ELEMENTS =
 	'script, style, textarea, title, xmp, iframe, noembed, noframes, noscript, plaintext';
 
+/** Foreign-content roots: from one, the rest of the text is withheld (not modelled). */
+const FOREIGN_ROOTS = 'svg, math';
+
 /**
  * `render` over every DATA-STATE text node of `html` — the tokenizer's text, as
  * stored (entities not decoded); tags, attribute values, comments and raw-text
@@ -707,19 +710,36 @@ const RAW_TEXT_ELEMENTS =
 export function mapDataText(html: string, render: (text: string) => string): string {
 	if (!html.includes('<')) return render(html);
 	let rawDepth = 0;
+	let foreign = false;
 	let pending = '';
 	return new HTMLRewriter()
+		.on(FOREIGN_ROOTS, {
+			element() {
+				// From here to the end NOTHING is data: inside foreign content the
+				// raw-text names are ordinary elements, CDATA is text, and an HTML end
+				// tag can leave it implicitly — which the rewriter does not always
+				// track (`<b><svg></b>`). Withholds more, never less (client twin too).
+				foreign = true;
+			},
+		})
 		.on(RAW_TEXT_ELEMENTS, {
 			element(element) {
+				if (foreign) return;
 				rawDepth++;
-				element.onEndTag(() => {
-					rawDepth--;
-				});
+				// An element the rewriter says has no content (a raw-text name inside
+				// foreign content) has no end tag — onEndTag would throw "No end tag"
+				// and fail the read; the body never closes, the rest stays withheld.
+				// (HTML `<style/>` still opens raw text: the `/` is ignored.)
+				if (element.canHaveContent) {
+					element.onEndTag(() => {
+						rawDepth--;
+					});
+				}
 			},
 		})
 		.onDocument({
 			text(chunk) {
-				if (rawDepth > 0) return;
+				if (foreign || rawDepth > 0) return;
 				// A text node may arrive in several chunks: gather it whole (a mark
 				// must never be cut at a chunk edge), emit it once, at its last chunk.
 				pending += chunk.text;

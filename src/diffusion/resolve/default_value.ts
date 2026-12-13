@@ -38,7 +38,10 @@
  */
 
 import { config } from '../../config/config.ts';
-import { withholdRefusedTagAddresses } from '../../core/components/component_text_area/tag_html.ts';
+import {
+	mapDataText,
+	withholdRefusedTagAddresses,
+} from '../../core/components/component_text_area/tag_html.ts';
 import { getComponentModel, getFlatValueFamily } from '../../core/components/registry.ts';
 import { mediaTypeOf } from '../../core/concepts/media.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
@@ -151,6 +154,19 @@ function decodeCodePoint(code: number, full: string): string {
  * RangeError and aborted the publication).
  */
 export function decodeHtmlEntities(input: string): string {
+	return mapDataText(input, decodeTextEntities);
+}
+
+/**
+ * The decode of ONE data-state text run. ONLY text runs are decoded
+ * (RCY-024 review, WC-2026-12-13-tag-marks-data-state-only addendum): inside an
+ * UNQUOTED attribute value a decoded `&#x9;` / `&#10;` / `&#32;` ends the value
+ * and the rest becomes an attribute of the editor's choosing (`alt=a&#x9;onerror=…`
+ * passes the save sanitizer — the browser reads it as one value). Attribute
+ * values, comments and raw-text bodies keep their bytes; the browser decodes
+ * an attribute's references itself, so the published page reads the same.
+ */
+function decodeTextEntities(input: string): string {
 	const named: Record<string, string> = {
 		amp: '&',
 		lt: '<',

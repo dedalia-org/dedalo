@@ -28,3 +28,21 @@
   attribute alt/title/data-x × double/single/unquoted + `>` inside quoted values, both renderers,
   judged by HTMLRewriter; comments + raw-text bodies; client tokenizer == server tokenizer
   differential). No parity fixture holds a mark inside an attribute.
+
+## Addendum 2026-12-13 (self-review) — foreign content withheld; the published decode reads text only
+
+- **Foreign content:** from an `<svg>`/`<math>` start tag to the END of the text nothing is data,
+  on both sides (server `mapDataText` flag, client `map_data_text` FOREIGN_ROOTS). Inside foreign
+  content the raw-text names are ordinary elements, `<![CDATA[` runs to `]]>`, and an HTML end tag
+  can leave it implicitly (`<b><svg></b>`), which neither tokenizer modelled — a raw-text end tag
+  inside an attribute made the rest look like data. Withholding to the end is the safe direction;
+  the save sanitizer strips both roots, so only unsanitized legacy HTML is affected (marks after
+  the root stay literal). A raw-text name inside foreign content no longer throws ("No end tag").
+- **Published entity decode** (`decodeHtmlEntities`, `parse_tag_to_html` and the text_area
+  default value — amends WC-2026-12-06-published-text-area-entities): only DATA-STATE text runs are
+  decoded. Attribute values, comments and raw-text bodies keep their bytes. Before, a
+  sanitizer-kept unquoted value `alt=a&#x9;onerror=alert(1)` (one value to the browser) was
+  published as `alt=a<TAB>onerror=alert(1)` — a live `onerror` on the public site. The browser
+  decodes an attribute's references itself, so the page reads the same.
+- **Gate:** `tag_marks_data_state_native` legs F (foreign, both renderers + differential) and P
+  (sanitizer-kept inputs through `parseTagValueToHtml` add no attribute; text still decodes).

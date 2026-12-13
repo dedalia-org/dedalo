@@ -27,6 +27,12 @@
 * (`<!…>`, `<?…>`, `</…>` not starting with a letter) and the raw-text bodies.
 * An unterminated tag, comment or raw-text body keeps the rest out of the data
 * state — as the browser does.
+*
+* FOREIGN CONTENT (`<svg>`, `<math>`) is NOT modelled: inside it the raw-text
+* names are ordinary elements and `<![CDATA[` runs to `]]>`, and an HTML end tag
+* can leave it implicitly. So from a foreign root's start tag to the END of the
+* text nothing is data (withholds more, never less). The save sanitizer strips
+* both roots; only unsanitized legacy HTML carries one.
 */
 
 
@@ -35,6 +41,9 @@
 const RAW_TEXT_ELEMENTS = new Set([
 	'script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'
 ])
+
+/** Foreign-content roots: from one, the rest of the text is withheld. */
+const FOREIGN_ROOTS = new Set(['svg', 'math'])
 
 /** ASCII letter (a tag name's first character). */
 const is_alpha = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -103,7 +112,8 @@ const markup_at = (html, at) => {
 	}
 	if (next !== undefined && is_alpha(next)) {
 		const tag = tag_end(html, at + 1)
-		return { end: tag.end, raw_text: RAW_TEXT_ELEMENTS.has(tag.name) ? tag.name : null }
+		const withheld = RAW_TEXT_ELEMENTS.has(tag.name) || FOREIGN_ROOTS.has(tag.name)
+		return { end: tag.end, raw_text: withheld ? tag.name : null }
 	}
 
 	return null
@@ -227,11 +237,12 @@ const attribute_end = (html, start) => {
 /**
 * RAW_TEXT_END
 * Where a raw-text body ends: at its `</name` followed by whitespace, '/' or '>'
-* (any case). `plaintext` and an unclosed body run to the end of the text.
+* (any case). `plaintext`, a foreign root and an unclosed body run to the end
+* of the text.
 */
 const raw_text_end = (html, from, name) => {
 
-	if (name === 'plaintext') {
+	if (name === 'plaintext' || FOREIGN_ROOTS.has(name)) {
 		return html.length
 	}
 	const lower = html.toLowerCase()

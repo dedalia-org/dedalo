@@ -63,8 +63,9 @@ export {
 /**
  * The full parse_tag_to_html value transform for ONE stored text value: tags
  * to HTML, then the component_text_area get_diffusion_data override's
- * html_entity_decode (class.component_text_area.php :2441-2453) over the whole
- * string — MARKUP-SAFE since RCX-041 (decodeHtmlEntities): `& < > " '` keep
+ * html_entity_decode (class.component_text_area.php :2441-2453) over its TEXT
+ * runs (RCY-024 review: never inside an attribute value) — MARKUP-SAFE since
+ * RCX-041 (decodeHtmlEntities): `& < > " '` keep
  * their entity, so the decode can no longer undo the SEC-028 attribute
  * escaping (PHP's could: a payload's `"` ended data-data and opened an
  * attribute of the editor's choosing on the public site) nor turn stored

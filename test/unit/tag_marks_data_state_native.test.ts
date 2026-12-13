@@ -19,13 +19,25 @@
  *   D. DIFFERENTIAL: the client's hand tokenizer (html_data_state.js) yields the
  *      same data-state runs as the server's (mapDataText) over the corpus and
  *      the tokenizer edge cases.
+ *   F. FOREIGN CONTENT (review 2026-12-13): from `<svg>`/`<math>` to the end
+ *      nothing renders — raw-text names inside it, CDATA, an implicit exit
+ *      (`<b><svg></b>`), a self-closing `<style/>` (the server threw "No end
+ *      tag") — while a mark BEFORE the root still renders.
+ *   P. PUBLISHED DECODE (review 2026-12-13): parse_tag_to_html's entity decode
+ *      runs on text runs only — a sanitizer-kept `alt=a&#x9;onerror=…` (one
+ *      unquoted value) publishes no `onerror`; text entities still decode.
  *
  * Mutants (each red, run 2026-12-13):
  *   - server renders over the whole text (mapDataText bypassed) → H red (server);
  *   - client renders over the whole text (map_data_text bypassed) → H red (client);
  *   - server raw-text elements not excluded → C (server) + D red;
  *   - client attribute values ignored (quote not honoured) → H + D red;
- *   - client comment end ignored → C + D red.
+ *   - client comment end ignored → C + D red;
+ *   - client foreign roots not withheld → F (client) + D red;
+ *   - server foreign roots not withheld → F (server) + D red;
+ *   - server raw-text handler unguarded (no foreign stop, onEndTag on a
+ *     content-less element) → F (server) + D red (`<svg><style/>` throws "No end tag");
+ *   - decodeHtmlEntities over the whole value → P red.
  * Pure: no database.
  */
 
@@ -133,6 +145,21 @@ const RENDERERS: Record<string, (text: string) => string> = {
 /** The badge elements a renderer emits (img + reference), by class. */
 const BADGE = /<(?:img|reference) [^>]*class="/g;
 
+/** Foreign content: from its root to the end of the text nothing is data. */
+const FOREIGN: ((mark: string) => string)[] = [
+	(m) => `<svg><style><a title="</style>${m}">`,
+	(m) => `<svg><script><a title="</script>${m}">`,
+	(m) => `<svg><title><a title="</title>${m}">`,
+	(m) => `<svg><textarea><a title="</textarea>${m}">`,
+	(m) => `<math><style><a title="</style>${m}">`,
+	(m) => `<svg><![CDATA[ > <!-- ]]><img alt="--> ${m}">`,
+	(m) => `<b><svg></b><![CDATA[ > <img alt="]]>${m}">`,
+	(m) => `<i><math></i><![CDATA[ > <img alt="]]>${m}">`,
+	(m) => `<svg><style/>x ${m}`,
+	(m) => `<math><script/>${m}`,
+	(m) => `<svg/>${m}`,
+];
+
 describe('RCY-024 — a tag mark renders only in the data state', () => {
 	for (const [renderer, render] of Object.entries(RENDERERS)) {
 		for (const [family, mark] of Object.entries(FAMILIES)) {
@@ -177,6 +204,44 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 		});
 	}
 
+	for (const [renderer, render] of Object.entries(RENDERERS)) {
+		test(`F. ${renderer} · foreign content: nothing from its root on renders; before it does`, () => {
+			const mark = FAMILIES.geo?.(1, LABEL) as string;
+			for (const wrap of FOREIGN) {
+				const foreign = wrap(mark);
+				expect(render(foreign), foreign).toBe(foreign);
+				const out = render(`<p>${mark}</p>${foreign}`);
+				expect(out.endsWith(`</p>${foreign}`), foreign).toBe(true);
+				expect(out.match(BADGE)?.length, foreign).toBe(1);
+			}
+		});
+	}
+
+	test('P. the published decode runs on text only: a sanitizer-kept unquoted attribute stays one value', async () => {
+		const { sanitizeRichText } = await import('../../src/core/security/html_sanitize.ts');
+		const { parseTagValueToHtml } = await import('../../src/diffusion/resolve/ddo_fns.ts');
+		for (const stored of [
+			'<p><img src="x.jpg" alt=a&#x9;onerror=alert(1)>t</p>',
+			'<p><img src="x.jpg" alt=a&#10;onmouseover=alert(1)>t</p>',
+			'<p><img src="x.jpg" alt=a&#xC;onerror=alert(1)>t</p>',
+			'<p><a href="#" title=a&#32;style=color:red>z</a></p>',
+			'<p><a href="#" title=a&#13;onclick=alert(1)>z</a></p>',
+		]) {
+			// The input is what the save door keeps: byte for byte.
+			expect(sanitizeRichText(stored), stored).toBe(stored);
+			const published = await parseTagValueToHtml(stored);
+			const before = new Set(elements(stored).flatMap((e) => e.attributes));
+			const added = elements(published)
+				.flatMap((e) => e.attributes)
+				.filter((name) => !before.has(name));
+			expect(added, `${stored} → ${published}`).toEqual([]);
+		}
+		// Control: a text run's references still decode.
+		expect(await parseTagValueToHtml('<p title="a&#233;">caf&#233; &amp; t</p>')).toBe(
+			'<p title="a&#233;">café &amp; t</p>',
+		);
+	});
+
 	test('D. the client tokenizer yields the server tokenizer’s data-state runs', () => {
 		const corpus = [
 			...Object.values(HOSTS).flatMap(([wrap, label]) =>
@@ -215,6 +280,9 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 			'<iframe>i</iframe>f',
 			'<p>a</p\n>b',
 			'<br/>c<hr / >d',
+			'<style/>x</style>y',
+			'<script/>a</script>b',
+			...FOREIGN.map((wrap) => `a ${wrap(FAMILIES.geo?.(1, LABEL) as string)}`),
 		];
 		const serverRuns = (html: string) => dataTextRuns(html).filter((run) => run !== '');
 		const clientRuns = (html: string) => {
