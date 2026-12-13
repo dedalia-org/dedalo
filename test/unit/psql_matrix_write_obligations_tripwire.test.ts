@@ -23,7 +23,9 @@
  * THE DECLARATION per file — either
  *  - `declaredBy`: the module EXPORTS a record { obligation → reason } of what it
  *    skips; with `fires` it must cover OBLIGATIONS exactly (an obligation neither fired
- *    nor reasoned is red). Its outcome is gated natively (`gate`).
+ *    nor reasoned is red). Its outcome is gated natively (`gate`); a fired obligation
+ *    whose outcome another native gate measures names it in `firedGates` (that gate
+ *    must exist, and the obligation must be fired — never a skipped one "gated").
  *  - `reason`: why no obligation applies (scratch databases, install-time, not a
  *    matrix table) — or a named OPEN gap with its owner.
  */
@@ -47,15 +49,26 @@ const OBLIGATIONS = [
 	'diffusion',
 ] as const;
 
+type Obligation = (typeof OBLIGATIONS)[number];
+
 type Entry =
-	| { declaredBy: string; fires: readonly (typeof OBLIGATIONS)[number][]; gate: string }
+	| {
+			declaredBy: string;
+			fires: readonly Obligation[];
+			gate: string;
+			/** A fired obligation whose outcome another gate measures (its own native gate). */
+			firedGates?: Partial<Record<Obligation, string>>;
+	  }
 	| { reason: string };
 
 const PSQL_MATRIX_WRITERS: Readonly<Record<string, Entry>> = {
 	'src/core/install/hierarchy_import.ts': {
 		declaredBy: 'HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS',
-		fires: ['section_data_caches'],
+		// diffusion is FIRED: an import publishes nothing new; a reset owes and runs the
+		// unpublish of what it removes (hierarchy_reset_debt.ts, RCY-056)
+		fires: ['section_data_caches', 'diffusion'],
 		gate: 'test/unit/hierarchy_import_obligations_native.test.ts',
+		firedGates: { diffusion: 'test/unit/hierarchy_reset_unpublish_debt_native.test.ts' },
 	},
 	'src/core/install/root_pw.ts': {
 		reason:
@@ -169,6 +182,13 @@ describe('psql writers of matrix tables declare their record-write obligations',
 			).toEqual([]);
 			expect([...skipped, ...entry.fires].sort(), file).toEqual([...OBLIGATIONS].sort());
 			expect(existsSync(join(REPO_ROOT, entry.gate)), entry.gate).toBe(true);
+			for (const [obligation, gate] of Object.entries(entry.firedGates ?? {})) {
+				expect(
+					entry.fires.includes(obligation as Obligation),
+					`${file}: ${obligation} gated but not fired`,
+				).toBe(true);
+				expect(existsSync(join(REPO_ROOT, gate)), gate).toBe(true);
+			}
 		}
 	});
 });

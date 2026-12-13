@@ -82,12 +82,20 @@
  * remedies, in HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS (censused by
  * psql_matrix_write_obligations_tripwire). Gate: hierarchy_import_obligations_native.
  *
- * A RESET OWES THE PUBLIC TIER (RCY-056). A term the reset removes and does not
+ * A RESET OWES THE PUBLIC TIER (RCY-056) — the diffusion obligation is FIRED, not
+ * skipped. An IMPORT publishes nothing: a copied term reaches the public tier on its
+ * next publication run, as any new record does. A term the reset removes and does not
  * re-create, in a section the diffusion map publishes, is owed its unpublish exactly
- * as the delete door owes it: dd1758 unpublish_pending rows through the ledger's one
- * writer, written BEFORE the unit, a guard inside the unit that refuses to COMMIT a
- * removal without its owed row, the rows settled after it (./hierarchy_reset_debt.ts).
- * Gate: hierarchy_reset_unpublish_debt_native.
+ * as the delete door owes it: one dd1758 unpublish_pending row per publication element
+ * through the ledger's one writer (ledgerUnpublishIntent; this file may not hold the
+ * pool), written BEFORE the unit; the unit holds the dd1758 drain's lock (so no retry
+ * pass supersedes a row on a stale "live" read while it is open), captures what its
+ * DELETE removes and refuses to COMMIT a removal without its owed row
+ * (resetDebtUnitSql); the rows are settled after it (settleUnpublishIntent) or left
+ * pending for the retry queue / public_tier reconcile (./hierarchy_reset_debt.ts). A
+ * re-created term keeps its old published values until the thesaurus is re-published.
+ * Gate: hierarchy_reset_unpublish_debt_native (named as the diffusion `firedGates`
+ * entry of psql_matrix_write_obligations_tripwire).
  *
  * The installer runs it as the audited actor -1; the add_hierarchy widget behind the
  * maintenance area's session gate. Selecting no optional hierarchy is valid (the seed already carries
@@ -548,7 +556,7 @@ function anonymousResetRefusal(actorId: number | undefined): ImportOutcome | nul
  * its reason and the operator's remedy. The import writes through psql, outside
  * the write chokepoint (section_record/record_write.ts afterRecordWrite) — what it
  * DOES owe and run is the record-data fan-out (announceChangedSections) and, on a
- * reset, the unpublish debt (hierarchy_reset_debt.ts). Censused,
+ * reset, the unpublish debt (hierarchy_reset_debt.ts — the module header). Censused,
  * with every other psql writer of a matrix table, by
  * psql_matrix_write_obligations_tripwire.
  */
@@ -559,8 +567,6 @@ export const HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS: Readonly<Record<string, strin
 		rag: 'one COPY lands up to ~10^6 rows; enqueuing them one by one is the RAG reconcile’s job — for a RAG-embedded thesaurus run `bun run src/ai/rag/cli/rag_drain.ts --reconcile <tld>1` (and <tld>2) after an import or reset',
 		observers:
 			'a reset deletes terms outside the delete door, so the observers of a deleted operator-added term are not told — run the observer_mirrors reconcile after a reset (Maintenance › Reconcile, or scripts/observer_reconcile.ts)',
-		diffusion:
-			'an IMPORT publishes nothing: a copied term reaches the public tier on its next publication run, as any new record does. A RESET owes the unpublish of every term it removes and does not re-create, in a section the diffusion map publishes — the delete door’s own debt: one dd1758 unpublish_pending row per publication element, written BEFORE the unit through the ledger’s one writer (ledgerUnpublishIntent; this file may not hold the pool), the unit holding the dd1758 drain’s lock (so no retry pass can supersede a row on a stale “live” read while the unit is open), capturing what its DELETE removes and refusing to COMMIT a removal without its owed row (resetDebtUnitSql), the rows settled after it (settleUnpublishIntent) or left pending for the retry queue / public_tier reconcile (hierarchy_reset_debt.ts, RCY-056). A re-created term keeps its old published values until the thesaurus is re-published',
 		revocation:
 			'thesaurus terms are not accounts: no users (dd128) record is written, so no session has access to revoke',
 	},

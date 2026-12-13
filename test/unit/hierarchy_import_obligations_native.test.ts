@@ -25,7 +25,7 @@
  *      COMMIT — a reset's DELETE, already sent, rolls back with it: the operator's rows
  *      are intact.
  * The obligations an import deliberately does NOT run (RAG, observer mirrors,
- * diffusion, Time Machine) are declared next to the code
+ * Time Machine) are declared next to the code
  * (hierarchy_import.ts HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS) and censused by
  * psql_matrix_write_obligations_tripwire.
  *
