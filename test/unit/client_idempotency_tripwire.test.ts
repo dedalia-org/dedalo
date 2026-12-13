@@ -2651,7 +2651,7 @@ describe('E3 — a probe asks the ledger and never executes', () => {
 		// the process-wide backstop pushes the (oldest) create entry out
 		seedIdempotencyLedgerForTests(idempotencyLedgerStats().maxEntries + 1, 8);
 		sweepIdempotencyLedgerForTests(Date.now());
-		expect(evictionMemoryForTests(ledgerKey ?? undefined).has, 'remembered').toBe(true);
+		expect(evictionMemoryForTests(ledgerKey ?? '').has, 'remembered').toBe(true);
 		const before = await recordCount();
 		const probe = await dispatchProbe(KEY_P, ledgerGenerationForTests());
 		expect(codeOf(probe), 'not abandoned: it RAN').toBe('idempotency.replay_unavailable');
@@ -2670,23 +2670,52 @@ describe('E3 — a probe asks the ledger and never executes', () => {
 		seedIdempotencyLedgerForTests(idempotencyLedgerStats().maxEntries + 1, 8);
 		sweepIdempotencyLedgerForTests(Date.now());
 		const late = await dispatchCreate(KEY_Q);
-		expect((late.body as { ok?: unknown }).ok).toBe(false);
+		expect(codeOf(late), 'refused as evicted, never run').toBe('idempotency.replay_unavailable');
 		expect(await recordCount()).toBe(before);
 		resetIdempotencyLedgerForTests();
 	}, 60000);
 
-	test('when the eviction memory itself OVERFLOWED, a probe of an unknown key is not definite: refused, nothing closed', async () => {
+	test("when a principal's eviction memory OVERFLOWED, its resend claims of an unknown key are refused (probe AND resend) — and ONLY its own", async () => {
+		resetIdempotencyLedgerForTests();
+		const mine = String(USER_ID);
+		const stats = idempotencyLedgerStats();
+		// this principal's own entries pushed out by the backstop, more than its memory holds
+		seedIdempotencyLedgerForTests(stats.maxEntries + 4 * stats.maxEntriesPerPrincipal + 1, 8, mine);
+		sweepIdempotencyLedgerForTests(Date.now());
+		const myKey =
+			idempotencyLedgerKey(parsedCreateRqo(KEY_Q), context(), 'dd_core_api:create') ?? '';
+		expect(evictionMemoryForTests(myKey).overflowAt).not.toBeNull();
+		const before = await recordCount();
+		expect(codeOf(await dispatchProbe(KEY_Q, ledgerGenerationForTests()))).toBe(
+			'idempotency.replay_unavailable',
+		);
+		expect(
+			codeOf(await dispatchReplay(KEY_Q, ledgerGenerationForTests())),
+			'a fenced resend too',
+		).toBe('idempotency.replay_unavailable');
+		expect(evictionMemoryForTests(myKey).has, 'nothing closed').toBe(false);
+		expect(await recordCount()).toBe(before);
+		// another principal's memory is untouched by this load
+		expect(
+			evictionMemoryForTests(`${USER_ID + 987654}\u0000dd_core_api:create\u0000${KEY_Q}`)
+				.overflowAt,
+		).toBeNull();
+		resetIdempotencyLedgerForTests();
+	}, 60000);
+
+	test("POSITIVE CONTROL: the overflowing load of ANOTHER principal leaves this one's probe definite", async () => {
 		resetIdempotencyLedgerForTests();
 		const stats = idempotencyLedgerStats();
-		seedIdempotencyLedgerForTests(stats.maxEntries * 5 + 1, 8);
+		seedIdempotencyLedgerForTests(
+			stats.maxEntries + 4 * stats.maxEntriesPerPrincipal + 1,
+			8,
+			'seed-flooder',
+		);
 		sweepIdempotencyLedgerForTests(Date.now());
-		expect(evictionMemoryForTests().overflowAt).not.toBeNull();
-		const before = await recordCount();
-		const probe = await dispatchProbe(KEY_Q, ledgerGenerationForTests());
-		expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
-		const ledgerKey = idempotencyLedgerKey(parsedCreateRqo(KEY_Q), context(), 'dd_core_api:create');
-		expect(evictionMemoryForTests(ledgerKey ?? undefined).has).toBe(false);
-		expect(await recordCount()).toBe(before);
+		expect(evictionMemoryForTests('seed-flooder\u0000x\u0000y').overflowAt).not.toBeNull();
+		expect(codeOf(await dispatchProbe(KEY_Q, ledgerGenerationForTests()))).toBe(
+			'idempotency.abandoned',
+		);
 		resetIdempotencyLedgerForTests();
 	}, 60000);
 });

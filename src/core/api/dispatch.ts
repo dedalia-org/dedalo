@@ -676,27 +676,31 @@ interface LedgerEntry {
 const idempotencyLedger = new Map<string, LedgerEntry>();
 
 /**
- * THE EVICTION MEMORY (RCY-288 review of WC-2026-12-13-idempotency-probe): the
- * ledger keys dropped for CAPACITY (per-principal or process-wide) while still
- * inside the TTL, mapped to the dropped entry's createdAt. Such a key RAN here —
- * only its answer is gone — so a probe must not call it "never arrived"
- * (`abandoned` would tell the client nothing was created and the next New would
- * make a second record), and a resend must not execute it again (residual (b)).
- * Both are refused `idempotency.replay_unavailable` (refuseEvictedKey): the hold
- * is pinned, the operator reloads and checks. Key strings only, no answer bytes;
- * dropped at the TTL, bounded by IDEMPOTENCY_MAX_EVICTED_KEYS.
+ * THE EVICTION MEMORY (RCY-288 review of WC-2026-12-13-idempotency-probe), PER
+ * PRINCIPAL: the ledger keys dropped for CAPACITY (per-principal or
+ * process-wide) while still inside the TTL, mapped to the dropped entry's
+ * createdAt. Such a key RAN here — only its answer is gone — so a probe must not
+ * call it "never arrived" (`abandoned` would tell the client nothing was created
+ * and the next New would make a second record), and a resend must not execute it
+ * again (residual (b)). Both are refused `idempotency.replay_unavailable`
+ * (refuseEvictedKey): the operator reloads and checks.
+ *
+ * Partitioned by principal, like the ledger's own bounds: one principal's load
+ * can only ever fill or overflow ITS memory, never forget another's keys or block
+ * another's probes. Each holds at most IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL
+ * keys (strings only, no answer bytes); `overflowAt` marks when it last forgot a
+ * key still inside the TTL — for one TTL after, that principal's RESEND claims
+ * (fenced requests, probes included) of a key not held are refused, since the
+ * key may be one that ran. A principal's memory is dropped once empty.
  */
-const evictedLedgerKeys = new Map<string, number>();
+interface EvictionMemory {
+	readonly keys: Map<string, number>;
+	overflowAt: number | null;
+}
+const evictionMemory = new Map<string, EvictionMemory>();
 
-/** The eviction memory's own bound: keys only, so generous against the entry cap. */
-const IDEMPOTENCY_MAX_EVICTED_KEYS = 4 * IDEMPOTENCY_MAX_ENTRIES;
-
-/**
- * When the eviction memory last OVERFLOWED (forgot a key still inside the TTL),
- * or null. Until a TTL has passed since, a probe of an unknown key cannot be
- * definite: it is refused instead of closing the key (closeProbedKey).
- */
-let evictionMemoryOverflowAt: number | null = null;
+/** One principal's eviction-memory bound: keys only, so generous against its entry cap. */
+const IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL = 4 * IDEMPOTENCY_MAX_ENTRIES_PER_PRINCIPAL;
 
 /**
  * THE LEDGER'S GENERATION (RCX-035): one opaque id per process life, i.e. per
@@ -724,23 +728,23 @@ let idempotencyLedgerBytes = 0;
 export function resetIdempotencyLedgerForTests(): void {
 	idempotencyLedger.clear();
 	idempotencyLedgerBytes = 0;
-	evictedLedgerKeys.clear();
-	evictionMemoryOverflowAt = null;
+	evictionMemory.clear();
 }
 
 /**
- * TEST SEAM (same gate): what the eviction memory holds — the keys remembered
- * (their count, and whether one ledger key is among them) and the overflow mark.
+ * TEST SEAM (same gate): what the eviction memory of a ledger key's PRINCIPAL
+ * holds — its key count, whether this key is among them, its overflow mark.
  */
-export function evictionMemoryForTests(ledgerKey?: string): {
+export function evictionMemoryForTests(ledgerKey: string): {
 	keys: number;
 	has: boolean;
 	overflowAt: number | null;
 } {
+	const memory = evictionMemory.get(ledgerKey.split('\u0000')[0] as string);
 	return {
-		keys: evictedLedgerKeys.size,
-		has: ledgerKey !== undefined && evictedLedgerKeys.has(ledgerKey),
-		overflowAt: evictionMemoryOverflowAt,
+		keys: memory?.keys.size ?? 0,
+		has: memory?.keys.has(ledgerKey) ?? false,
+		overflowAt: memory?.overflowAt ?? null,
 	};
 }
 
@@ -830,23 +834,31 @@ function dropLedgerEntry(key: string, entry: LedgerEntry): void {
 }
 
 /**
- * Drop one entry for CAPACITY while it is still inside the TTL: remember its key
- * (see evictedLedgerKeys). Entries remembered past the TTL are forgotten first;
- * at the bound the oldest is forgotten and the overflow marked.
+ * Drop one entry for CAPACITY: a key still inside the TTL is REMEMBERED in its
+ * principal's eviction memory (see evictionMemory); an expired one is simply
+ * dropped. At the bound the memory first forgets what aged past the TTL (by
+ * createdAt — its order is eviction order, not age), and only then its oldest
+ * live key, marking the overflow.
  */
 function evictLedgerEntry(key: string, entry: LedgerEntry, now: number): void {
 	dropLedgerEntry(key, entry);
-	for (const [rememberedKey, createdAt] of evictedLedgerKeys) {
-		if (now - createdAt <= IDEMPOTENCY_TTL_MS) break;
-		evictedLedgerKeys.delete(rememberedKey);
+	if (isExpiredEntry(entry, now)) return;
+	let memory = evictionMemory.get(entry.principalKey);
+	if (memory === undefined) {
+		memory = { keys: new Map(), overflowAt: null };
+		evictionMemory.set(entry.principalKey, memory);
 	}
-	evictedLedgerKeys.delete(key);
-	while (evictedLedgerKeys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS) {
-		const oldest = evictedLedgerKeys.keys().next().value as string;
-		evictedLedgerKeys.delete(oldest);
-		evictionMemoryOverflowAt = now;
+	memory.keys.delete(key);
+	if (memory.keys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL) {
+		for (const [rememberedKey, createdAt] of memory.keys) {
+			if (now - createdAt > IDEMPOTENCY_TTL_MS) memory.keys.delete(rememberedKey);
+		}
 	}
-	evictedLedgerKeys.set(key, entry.createdAt);
+	while (memory.keys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL) {
+		memory.keys.delete(memory.keys.keys().next().value as string);
+		memory.overflowAt = now;
+	}
+	memory.keys.set(key, entry.createdAt);
 }
 
 /**
@@ -1252,7 +1264,7 @@ async function withIdempotency(
 	}
 	// A key dropped for CAPACITY inside the TTL ran here, its answer is gone:
 	// refused, never led again, never called "abandoned" by a probe.
-	refuseEvictedKey(ledgerKey, actionKey, now);
+	refuseEvictedKey(rqo, ledgerKey, principalKey, actionKey, now);
 	// No entry here: a RESEND fenced to another ledger generation may already have
 	// run there — refused, never led (RCX-035). A key this ledger DOES hold was
 	// answered above whatever generation the resend names.
@@ -1264,23 +1276,47 @@ async function withIdempotency(
 }
 
 /**
- * A probe this ledger cannot answer: refused, never executed. Typed as the
- * replay it stands in for (`idempotency.replay_unavailable`): the client keeps
- * its hold pinned and the operator reloads and checks.
+ * A key this principal's eviction memory holds (it RAN, its answer was dropped
+ * for capacity) is refused, never run again nor called abandoned. While the
+ * memory has OVERFLOWED (forgot a key inside the TTL), any resend claim — a
+ * fenced request, probes included — of a key not held is refused too: it may be
+ * one of the forgotten. The principal's memory is dropped once empty.
  */
-function refuseEvictedKey(ledgerKey: string, actionKey: string, now: number): void {
-	const createdAt = evictedLedgerKeys.get(ledgerKey);
-	if (createdAt === undefined) return;
-	if (now - createdAt > IDEMPOTENCY_TTL_MS) {
-		evictedLedgerKeys.delete(ledgerKey);
-		return;
+function refuseEvictedKey(
+	rqo: Rqo,
+	ledgerKey: string,
+	principalKey: string,
+	actionKey: string,
+	now: number,
+): void {
+	const memory = evictionMemory.get(principalKey);
+	if (memory === undefined) return;
+	const createdAt = memory.keys.get(ledgerKey);
+	if (createdAt !== undefined && now - createdAt > IDEMPOTENCY_TTL_MS) {
+		memory.keys.delete(ledgerKey);
+	} else if (createdAt !== undefined) {
+		throw new DedaloError('idempotency.replay_unavailable', {
+			message: `The answer of this '${actionKey}' was dropped from the idempotency ledger for capacity; it ran, and is not executed again.`,
+			coordinates: { action: actionKey, reason: 'evicted' },
+		});
 	}
-	throw new DedaloError('idempotency.replay_unavailable', {
-		message: `The answer of this '${actionKey}' was dropped from the idempotency ledger for capacity; it ran, and is not executed again.`,
-		coordinates: { action: actionKey, reason: 'evicted' },
-	});
+	if (memory.overflowAt !== null && now - memory.overflowAt > IDEMPOTENCY_TTL_MS) {
+		memory.overflowAt = null;
+	}
+	if (memory.overflowAt !== null && rqo.idempotency_generation !== undefined) {
+		throw new DedaloError('idempotency.replay_unavailable', {
+			message: `This resend of '${actionKey}' names a key the idempotency ledger may have forgotten under load; it is not executed.`,
+			coordinates: { action: actionKey, reason: 'eviction_memory_overflow' },
+		});
+	}
+	if (memory.keys.size === 0 && memory.overflowAt === null) evictionMemory.delete(principalKey);
 }
 
+/**
+ * A probe this ledger cannot answer: refused, never executed. Typed as the
+ * replay it stands in for (`idempotency.replay_unavailable`): the client
+ * releases its hold with a reload-and-check notice.
+ */
 function refuseUnanswerableProbe(actionKey: string, reason: string): never {
 	throw new DedaloError('idempotency.replay_unavailable', {
 		message: `The probe of '${actionKey}' cannot be answered by the idempotency ledger (${reason}); nothing was executed.`,
@@ -1307,14 +1343,8 @@ function closeProbedKey(
 	actionKey: string,
 ): never {
 	if (rqo.idempotency_generation === undefined) refuseUnanswerableProbe(actionKey, 'unfenced');
-	// the eviction memory forgot keys inside the TTL: an unknown key may be one
-	// that RAN — no definite "never arrived" until that window has passed
-	if (
-		evictionMemoryOverflowAt !== null &&
-		Date.now() - evictionMemoryOverflowAt <= IDEMPOTENCY_TTL_MS
-	) {
-		refuseUnanswerableProbe(actionKey, 'eviction_memory_overflow');
-	}
+	// (a principal whose eviction memory overflowed never gets here: its fenced
+	// probes were refused by refuseEvictedKey)
 	idempotencyLedger.set(ledgerKey, {
 		fingerprint,
 		principalKey,

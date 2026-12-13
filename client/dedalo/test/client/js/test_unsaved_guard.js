@@ -939,8 +939,14 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 			await request_once('rcy288|replay', {body})
 			await settle_pending('rcy288|replay')
 			assert.isTrue(has_create_hold('rcy288|replay'))
-			const replayed = await request_once('rcy288|replay', {body})
-			assert.lengthOf(sent, 2)
+			// a double-click: ONE replay, the earlier record said once
+			const [replayed, doubled] = await Promise.all([
+				request_once('rcy288|replay', {body}),
+				request_once('rcy288|replay', {body})
+			])
+			assert.strictEqual(doubled.data, 77)
+			assert.lengthOf(said_earlier(), 1, 'said once for the double-click')
+			assert.lengthOf(sent, 2, 'one replay for both gestures')
 			assert.strictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'replayed under the SAME key')
 			assert.isUndefined(sent[1].idempotency_probe, 'a replay, not a probe')
 			assert.isObject(replayed.earlier_creation)

@@ -302,9 +302,10 @@ describe('a door showing its creation in place refreshes when the settle finds i
 			const source = read(file);
 			const at = source.indexOf(`'${key}|`);
 			expect(at, `${key} door found`).toBeGreaterThan(-1);
-			const call = source.slice(source.lastIndexOf('request_once(', at), source.indexOf('\n\t\t)', at) + 4);
-			const options = source.slice(at, source.indexOf('})', at) + 2);
-			expect(`${call}${options}`).toMatch(/\bon_settled\s*:/);
+			// the door's options object follows its key: a FUNCTION, never null
+			const options = source.slice(at, at + 800);
+			expect(source.lastIndexOf('request_once(', at)).toBeGreaterThan(at - 200);
+			expect(options).toMatch(/\bon_settled\s*:\s*\(\)\s*=>/);
 		});
 	}
 });

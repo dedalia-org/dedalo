@@ -54,15 +54,19 @@ pinned, the real section New door).
 
 ## Addendum 2026-12-13 — review fold (eviction memory, release, door refresh)
 
-- **Eviction memory (server).** A ledger entry dropped for CAPACITY (per-principal or
-  process-wide) while inside the TTL leaves its key in `evictedLedgerKeys` (key → createdAt,
-  pruned at the TTL, bounded at 4 × the entry cap). Such a key RAN here, so any request under it
-  — a probe or a resend — is refused `idempotency.replay_unavailable`: a probe never answers
-  `abandoned` for it (the client would say "created nothing" and the next New would make a
-  second record), and a resend never executes it again (this closes the eviction half of the
-  ledger's documented residual (b)). If the memory itself overflows, probes of unknown keys are
-  refused for one TTL instead of closing them. A swept tombstone is remembered the same way, so
-  the late original stays refused.
+- **Eviction memory (server), per principal.** A ledger entry dropped for CAPACITY
+  (per-principal or process-wide) while inside the TTL leaves its key in its PRINCIPAL's eviction
+  memory (key → createdAt, pruned at the TTL, bounded at 4 × the per-principal entry cap). Such a
+  key RAN here, so any request under it (a probe or a resend) is refused
+  `idempotency.replay_unavailable`. A probe never answers `abandoned` for it: the client would say
+  "created nothing" and the next New would make a second record. A resend never executes it again.
+  If a principal's memory overflows (forgets a live key), then for one TTL every RESEND CLAIM of
+  that principal (a fenced request, probes included) whose key is not held is refused instead of
+  run or closed. A swept tombstone is remembered the same way, so the late original stays refused.
+  Partitioning by principal confines load to the principal that causes it: one principal can
+  neither forget another's keys nor block another's probes. Residual: an unfenced resend (no
+  generation) of a key that was evicted and then forgotten still executes. That is the pre-probe
+  residual (b), now bounded to an overflow of that principal's own memory.
 - **Release (client).** A hold the probe cannot settle (`outcome_unknown`, `replay_unavailable`)
   or whose replay window closes is released with one notice (`earlier_creation_unknown`:
   reload and check) — the next deliberate New creates. A failure the LEDGER answered
@@ -71,12 +75,17 @@ pinned, the real section New door).
 - **Door refresh (client).** `request_once(door_key, {on_settled})`: when the automatic settle
   finds the record, the portal/select field re-reads (`refresh_after_settle`) and the thesaurus
   parent re-reads its children (`ts_object.reload_children_after_add`, also the '+' button's
-  own reload). A gesture waiting on a probe in flight shows the page's busy cue; a double-click
-  then gets the earlier record twice, said once.
+  own reload). A gesture waiting on a probe in flight shows the page's busy cue. Concurrent
+  gestures on one hold share ONE replay (or the probe in flight): both get the earlier record,
+  said once. On an `abandoned` replay both fall through to create, which is the same as a door
+  with no hold.
 
 Gates added: `client_idempotency_tripwire` §E3 (probe joins an in-flight leader; probe of an
 ambiguous entry; idempotent action refused; evicted key → probe and resend refused; swept
-tombstone still refuses; memory overflow → probe refused), `client_unknown_outcome_save`
-(refreshing doors pass `on_settled`), `test_unsaved_guard` (released pinned hold, waited gesture
+tombstone still refuses `replay_unavailable`; a principal's memory overflow → its probe AND fenced
+resend refused, another principal's memory untouched; positive control: another principal's
+overflow leaves this one's probe definite), `client_unknown_outcome_save`
+(refreshing doors pass an `on_settled` FUNCTION), `test_unsaved_guard` (released pinned hold, waited gesture
 on a pinned probe, stored failure, on_settled, busy cue, double-click, silent probe failures),
-`test_component_portal` (field re-reads by itself), `test_ts_object` (children re-read).
+`test_component_portal` (field re-reads by itself), `test_ts_object` (children re-read;
+`reload_children_after_add` itself: page by value, cut level, no answer).

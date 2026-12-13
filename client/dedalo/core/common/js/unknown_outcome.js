@@ -205,10 +205,14 @@ export const request_once = async function (door_key, request_options) {
 			);
 			return { ok: false, error: held.error, held_unknown_outcome: true };
 		}
-		const api_response = await data_manager.replay(held.replay);
+		// ONE replay per hold: a double-click while it is in flight shares its
+		// answer — settled and said by the first gesture only
+		const first = !held.replaying;
+		if (first) held.replaying = data_manager.replay(held.replay);
+		const api_response = await held.replaying;
 		if (api_response?.error?.code !== ABANDONED_CODE) {
-			settle_hold(door_key, held, api_response, on_settled);
-			return mark_earlier_creation(held, api_response);
+			if (first) settle_hold(door_key, held, api_response, on_settled);
+			return mark_earlier_creation(held, api_response, first);
 		}
 		// a probe closed the key before: the earlier attempt created nothing,
 		// so this gesture creates (below, under a NEW key)
@@ -362,8 +366,11 @@ const take_hold = function (hold) {
  *  - the ledger never saw the key → the probe CLOSED it (`idempotency.abandoned`):
  *    nothing was created, nor will be; released and told (earlier_creation_none);
  *  - a non-replayable answer (the original threw after it may have written, a
- *    restarted ledger) → the hold is PINNED: the next gesture says
- *    reload-and-check once and releases it (request_once);
+ *    restarted ledger) → the outcome cannot be learned: the operator is told to
+ *    reload and check (earlier_creation_unknown) and the hold is RELEASED, so the
+ *    next gesture creates (release_unknown; the same when the replay window
+ *    closes). Only a gesture that had already TAKEN the hold gets the
+ *    reload-and-check answer itself (`held_unknown_outcome`, request_once);
  *  - anything else (the original still running, the probe's own answer lost) →
  *    asked again after SETTLE_DELAYS_MS, while the hold is replayable.
  * An operator who acts before the settle completes takes the hold (take_hold):

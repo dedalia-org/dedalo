@@ -1383,22 +1383,21 @@ const do_save_as = async function(self) {
 	self.layout.name = base + ' copy'
 	if (self.name_input) self.name_input.value = self.layout.name
 	const new_id = await create_new_layout({ self, name: self.layout.name, layout: serialize_layout(self) })
-	// the earlier attempt's record (RCY-288): the notice says so, no error flash;
-	// the name goes back to what it was, so a repeat is not 'X copy copy'
-	if (create_feedback(new_id) === 'none') {
+	// nothing new was created (the earlier attempt's record — the notice says so,
+	// no error flash — or a failure): the name goes back to what it was, so a
+	// repeat is not 'X copy copy' and a plain Save does not rename the original
+	const feedback = create_feedback(new_id)
+	if (feedback !== 'ok') {
 		self.layout.name = base
 		if (self.name_input) self.name_input.value = base
+		if (feedback === 'error') flash_saved(self, true)
 		return
 	}
-	if (new_id) {
-		self.current_template_id = new_id
-		self.dirty = false
-		await refresh_template_picker(self)
-		if (self.template_picker) self.template_picker.value = '' + new_id
-		flash_saved(self)
-	} else {
-		flash_saved(self, true)
-	}
+	self.current_template_id = new_id
+	self.dirty = false
+	await refresh_template_picker(self)
+	if (self.template_picker) self.template_picker.value = '' + new_id
+	flash_saved(self)
 }//end do_save_as
 
 
