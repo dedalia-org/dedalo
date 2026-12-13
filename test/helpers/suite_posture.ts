@@ -19,6 +19,21 @@
 export const SUITE_MEDIA_EXPORT_BASE = 'http://localhost:8080/dedalo/media';
 
 /**
+ * THE INSTALL CONFIG THE FROZEN PARITY FIXTURES EMBED, compared EXACTLY:
+ * environment_differential (entity id, upload chunk size) and
+ * component_image_context_differential (the two image extension lists).
+ * Inherited from a developer's ../private/.env (or the catalog defaults) they
+ * red both gates on every machine but the hosted tier. Pinned to
+ * scripts/ci/hosted_env.sh's defaults, held equal by media_export_base.test.ts.
+ */
+export const SUITE_FIXTURE_CONFIG: Readonly<Record<string, string>> = Object.freeze({
+	DEDALO_ENTITY_ID: '10',
+	DEDALO_UPLOAD_SERVICE_CHUNK_FILES: '5',
+	DEDALO_IMAGE_EXTENSIONS_SUPPORTED: 'jpg,jpeg,png,tif,tiff,bmp,psd,raw,heic',
+	DEDALO_IMAGE_ALTERNATIVE_EXTENSIONS: 'avif',
+});
+
+/**
  * THE SUITE'S LANGUAGES (install campaign 3, C3-40). The declared data-language
  * set (`INSTALLED_DATA_LANGS`, src/config/config.ts) is derived from these keys,
  * and the save chokepoint refuses a write in any other language. Inherited from

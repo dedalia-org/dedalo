@@ -33,7 +33,12 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SUITE_LANGS, SUITE_MEDIA_EXPORT_BASE, suiteLangPins } from '../helpers/suite_posture.ts';
+import {
+	SUITE_FIXTURE_CONFIG,
+	SUITE_LANGS,
+	SUITE_MEDIA_EXPORT_BASE,
+	suiteLangPins,
+} from '../helpers/suite_posture.ts';
 
 const ROOT = `${import.meta.dir}/../..`;
 const READ_EXPORT_BASE =
@@ -77,6 +82,13 @@ describe('the suite posture (test/helpers/suite_posture.ts)', () => {
 		const match = /^: "\$\{DEDALO_MEDIA_EXPORT_BASE:=([^}]*)\}"$/m.exec(hosted);
 		expect(match?.[1], 'hosted_env.sh no longer defaults DEDALO_MEDIA_EXPORT_BASE').toBeDefined();
 		expect(match?.[1]).toBe(SUITE_MEDIA_EXPORT_BASE);
+	});
+
+	test('the local suite and the hosted CI tier default to the SAME fixture config', () => {
+		const hosted = readFileSync(`${ROOT}/scripts/ci/hosted_env.sh`, 'utf8');
+		for (const [key, value] of Object.entries(SUITE_FIXTURE_CONFIG)) {
+			expect(hostedDefault(hosted, key), `hosted_env.sh default of ${key}`).toBe(value);
+		}
 	});
 
 	test('this run actually carries it (the preload pinned it, or the shell chose one)', async () => {
