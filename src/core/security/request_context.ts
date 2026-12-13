@@ -95,6 +95,15 @@ export interface RequestContext {
 	 * Gate: test/unit/mcp_stdio_surface_tripwire.test.ts (one setter).
 	 */
 	readonly surface?: 'mcp_stdio';
+	/**
+	 * The dispatched action is classified `idempotent` (api/dispatch.ts
+	 * ACTION_IDEMPOTENCY): it runs OFF the idempotency ledger, so a transport
+	 * resend EXECUTES it again. Set by the dispatch door only. A door whose work
+	 * must not repeat on a resend asks it and refuses — the AI spend door
+	 * (security/ai_spend.ts, RCY-125: a resend re-charged the budget and re-sent
+	 * the query to the model). Absent outside a dispatched request.
+	 */
+	readonly resendReexecutes?: boolean;
 }
 
 /**

@@ -41,6 +41,10 @@
  *      every action is driven once and a model call that moved no ledger is RED;
  *      every door MEASURED spending an embedding gets embed limit 1 — the
  *      second call is 429 with no embedding made.
+ *   D2. RCY-125 — every door the census MEASURED spending is classified
+ *      `mutating` (a resend replays, never re-charges); the spend door refuses
+ *      a spend inside an action classified idempotent (internal.invariant,
+ *      nothing charged, no model call) — planted by flipping one map entry.
  *   E. NOT SELF-WRITABLE — a user-manager granted level 2 on the user limits
  *      cannot raise its OWN (the dd128 own-record guard, every door), only
  *      another user's.
@@ -58,7 +62,7 @@ import { setField } from '../../src/ai/mcp/tools/fields_write.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
 import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
-import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { ACTION_IDEMPOTENCY, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { coreApiActions } from '../../src/core/api/handlers/dd_core_api.ts';
 import {
@@ -1273,6 +1277,66 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 						ledger: 1,
 					});
 				}
+			} finally {
+				disarmSidecars();
+			}
+		});
+
+		// ── RCY-125 (the RCX-163 class): a door that SPENDS is never `idempotent` ──
+		// An idempotent action runs off the idempotency ledger: a transport resend
+		// executes it again — charges again, re-sends the query to the model. The
+		// set is DERIVED from the census above (the doors MEASURED moving the
+		// ledger), never a hand list.
+		test('RCY-125: every dd_rag_api door the census measured SPENDING is classified mutating', () => {
+			const spending = [...measured]
+				.filter(([, row]) => row.embeds > 0 || row.runs > 0 || row.tokens > 0)
+				.map(([action]) => action);
+			expect(spending.length).toBeGreaterThanOrEqual(5);
+			const unledgered = spending.filter(
+				(action) => ACTION_IDEMPOTENCY.get(`dd_rag_api:${action}`) !== 'mutating',
+			);
+			expect(unledgered).toEqual([]);
+		});
+
+		test('RCY-125: a spend inside an action CLASSIFIED idempotent is refused at the spend door — nothing charged, no model asked', async () => {
+			const key = 'dd_rag_api:semantic_search';
+			const map = ACTION_IDEMPOTENCY as Map<string, string>;
+			const kept = map.get(key) as string;
+			const principal = RAG_DOORS.semantic_search.who();
+			await budgets({});
+			armSidecars();
+			map.set(key, 'idempotent');
+			try {
+				await sweepAiSpendLedger([principal.userId]);
+				const before = embedCalls;
+				const result = await call(
+					'dd_rag_api',
+					'semantic_search',
+					RAG_DOORS.semantic_search.options(),
+					principal,
+				);
+				expect({
+					status: result.status,
+					code: errorCode(result.body),
+					embeds: embedCalls - before,
+					ledger: (await readAiSpend(principal)).embeds,
+				}).toEqual({ status: 500, code: 'internal.invariant', embeds: 0, ledger: 0 });
+			} finally {
+				map.set(key, kept);
+				disarmSidecars();
+			}
+			// control: the real classification serves and charges
+			await sweepAiSpendLedger([principal.userId]);
+			armSidecars();
+			try {
+				const served = await call(
+					'dd_rag_api',
+					'semantic_search',
+					RAG_DOORS.semantic_search.options(),
+					principal,
+				);
+				expect(served.status).toBe(200);
+				expect((await readAiSpend(principal)).embeds).toBe(1);
 			} finally {
 				disarmSidecars();
 			}

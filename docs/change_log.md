@@ -893,6 +893,12 @@ Merged since the last release; these ship with the next one.
 
     Since each Apache instance runs its own web backend, the server's Apache account can no longer read an instance's media, so a publication site on the same machine sharing that media directory could not serve it. Now the instance's backend has a second, publication-only part, reached only under the reserved name `publication-media.dedalo.invalid`, which serves nothing but the media rules the publication agent applies there (published files, public qualities). `provision init` finds the backend in the installer's records and declares it as `media.backend`: the site's include sends `/dedalo/media/` to it, the agent writes its rules into `/etc/apache2/dedalo/<i>/publication/` (`/etc/httpd/` on the RHEL family), tests that backend's configuration and reloads `dedalo-web@<i>`. No account joins the instance's group. See [Media on Apache, served by the work system's own backend](./install/publication_host_one_machine.md#media-through-the-work-backend).
 
+- **A slow semantic search is no longer charged several times against the daily AI limit.**
+
+    When a semantic search, a passage retrieval or a text-to-image search took more than a few seconds (for example while the embedding model was loading), the browser sent the same request again, up to five times. Each copy was charged against the user's daily AI limit and sent the query to the embedding service again. The server now runs such a request once and answers the repeated copies with the first answer.
+
+    Wire contract: `WC-2026-08-28-idempotency-key`.
+
 - **The media access panel no longer says protection is "off" when no mode is configured.**
 
     In Maintenance → media access control, the option to use the configuration file's value read *(off)* on an installation that sets no `DEDALO_MEDIA_ACCESS_MODE`, while the fail-closed default (`publication`) was in force. It now reads *unconfigured — fail-closed default: publication*, names the legacy key when that decided the mode, and shows the configured mode otherwise. See [media protection](./administration/configuration/media_protection.md).

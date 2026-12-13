@@ -66,6 +66,7 @@ import { getTldFromTipo } from '../ontology/tld.ts';
 import { auditUserLocator, createSectionRecord } from '../section/record/create_record.ts';
 import { persistRecordKeys, type SavePathItem } from '../section_record/record_write.ts';
 import { PROFILES_SECTION, type Principal, resolveProfileId } from './permissions.ts';
+import { currentRequestContext } from './request_context.ts';
 
 /** The four spend kinds. */
 export type AiSpendKind = 'runs' | 'tokens' | 'embeds' | 'vision';
@@ -496,6 +497,23 @@ async function adjust(
 }
 
 /**
+ * A spend inside an action the dispatcher runs OFF the idempotency ledger (one
+ * classified `idempotent` in ACTION_IDEMPOTENCY) is a CLASSIFICATION defect: a
+ * transport resend would execute it again — charge the budget again and send the
+ * query (or the photograph) to the model again (RCY-125, the RCX-163 class).
+ * Judged HERE, at the one door every spend passes, so a new spending door
+ * misclassified fails loudly on its first call instead of charging twice
+ * quietly. Refused before anything is charged.
+ */
+function refuseSpendOffLedger(door: string): void {
+	if (currentRequestContext()?.resendReexecutes !== true) return;
+	throw new DedaloError('internal.invariant', {
+		message: `ai_spend: ${door} spends inside an action classified idempotent — a resend would spend again (classify it mutating in ACTION_IDEMPOTENCY)`,
+		coordinates: { door },
+	});
+}
+
+/**
  * RESERVE a spend: THROWS `ai.budget_exhausted` when any requested kind would
  * pass its limit (nothing charged), `ai.budget_unavailable` when the ledger or
  * the limits cannot be used. On success the request is charged and the
@@ -506,6 +524,7 @@ export async function reserveAiSpend(
 	request: AiSpendRequest,
 	options: AiSpendOptions = {},
 ): Promise<AiSpendReservation> {
+	refuseSpendOffLedger(request.door);
 	const now = options.now ?? new Date();
 	const asked = requested(request);
 	let ledger: Readonly<AiSpendLedger> = AI_SPEND_LEDGER;

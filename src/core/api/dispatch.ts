@@ -566,13 +566,19 @@ export const ACTION_IDEMPOTENCY: ReadonlyMap<string, ActionIdempotency> = new Ma
 	// first answer is both cheaper and more truthful than a second one.
 	['dd_rag_api:ask', 'mutating'],
 	['dd_rag_api:characterize_object', 'mutating'],
-	['dd_rag_api:retrieve', 'idempotent'],
-	['dd_rag_api:semantic_search', 'idempotent'],
-	['dd_rag_api:search_by_text_image', 'idempotent'],
+	// RCY-125 (the RCX-163 class): every door that CHARGES the AI budget and
+	// embeds the query is `mutating` — a resend must replay the answer, never
+	// charge and re-send the query (or the photograph) to the model again. The
+	// spend door refuses a spend inside an `idempotent` action (ai_spend.ts
+	// refuseSpendOffLedger); ai_spend_budget_native derives the set from the
+	// doors it MEASURES spending.
+	['dd_rag_api:retrieve', 'mutating'],
+	['dd_rag_api:semantic_search', 'mutating'],
+	['dd_rag_api:search_by_text_image', 'mutating'],
+	['dd_rag_api:get_agent_context', 'mutating'],
 	['dd_rag_api:similar_objects', 'idempotent'],
 	['dd_rag_api:similar_to', 'idempotent'],
 	['dd_rag_api:embed_groups', 'idempotent'],
-	['dd_rag_api:get_agent_context', 'idempotent'],
 	// ── dd_identify_api ────────────────────────────────────────────────────
 	['dd_identify_api:identify_by_image', 'mutating'],
 	['dd_identify_api:find_matches', 'idempotent'],
@@ -1587,7 +1593,7 @@ async function runGatesAndHandler(rqo: Rqo, context: ApiRequestContext): Promise
 	// Gate 4 — IDEMPOTENCY. It wraps the handler (not the gates): a refusal above
 	// executed nothing, so it must stay freely retryable. See the gate block above.
 	const result = await withIdempotency(rqo, context, actionKey, () =>
-		runHandlerScoped(rqo, context, handler),
+		runHandlerScoped(rqo, context, handler, ACTION_IDEMPOTENCY.get(actionKey) === 'idempotent'),
 	);
 	assertEnvelopeBody(result, String(apiClass), String(action));
 	return result;
@@ -1611,6 +1617,7 @@ async function runHandlerScoped(
 	rqo: Rqo,
 	context: ApiRequestContext,
 	handler: ActionHandler,
+	resendReexecutes: boolean,
 ): Promise<ApiResult> {
 	const { runWithRequestContext } = await import('../security/request_context.ts');
 	const { runWithRequestLangs, seedRequestLangs } = await import('../resolve/request_lang.ts');
@@ -1626,6 +1633,7 @@ async function runHandlerScoped(
 			clientIp: context.clientIp,
 			recordScope,
 			stagedConfig,
+			resendReexecutes,
 		},
 		() =>
 			runWithRequestLangs(

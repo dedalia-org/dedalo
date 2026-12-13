@@ -452,3 +452,19 @@ the retry loop read that value. Behaviour for a valid `retries` is unchanged
 
 **Gate reconciliation.** No parity gate: the divergence is within the TS engine's own
 ledger and adds no response field, no error code and no label.
+
+### Addendum 2026-12-13 (RCY-125, the RCX-163 class) — a door that SPENDS is never `idempotent`
+
+RCX-163 flipped only `dd_identify_api:get_proposals`. The sibling RAG doors that charge the AI
+budget and embed the query (`dd_rag_api:retrieve`, `semantic_search`, `search_by_text_image`,
+`get_agent_context`) stayed `idempotent`, so a client resend of a slow search charged the budget
+and re-sent the query (or, for `search_by_text_image`, the text into the image space) to the model
+up to five times. They are now `mutating`: a keyed resend replays the first answer. The class is
+judged at the ONE door every spend passes: `ai_spend.ts reserveAiSpend` refuses with
+`internal.invariant` (before anything is charged) when the dispatched action is classified
+`idempotent` (`RequestContext.resendReexecutes`, set by `dispatch.ts runHandlerScoped`), so a new
+spending door that is misclassified fails loudly on its first call. Wire: those four actions'
+resends are answered from the ledger; nothing else changes. IDEMPOTENT_CEILING shrinks by four.
+Gate: `ai_spend_budget_native` D2 (the set of doors the census MEASURES spending is all `mutating`;
+a planted `idempotent` classification is refused at the spend door with nothing charged and no
+model call; the real classification serves and charges once).
