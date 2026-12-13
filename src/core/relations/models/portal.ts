@@ -223,9 +223,9 @@ export const portalResolver: RelationModelResolver = {
 				...(context.existenceOnlyTargets === undefined
 					? {}
 					: { existenceOnlyTargets: context.existenceOnlyTargets }),
-				...(context.existenceOnlyRecords === undefined
+				...(context.withheldRecords === undefined
 					? {}
-					: { existenceOnlyRecords: context.existenceOnlyRecords }),
+					: { withheldRecords: context.withheldRecords }),
 			},
 		);
 	},

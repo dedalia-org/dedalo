@@ -386,6 +386,14 @@ for flat output. See [exporting data](../../using/exporting_data.md).
   bounded — one inverse-index search plus one batched order read per section
   group — and so is the recursive walk's, whatever the subtree size; both are
   asserted by `test/unit/read_query_budget_native.test.ts`.
+- **Children the user may not open.** Every computed child stays listed and
+  counted (inverse relations are always complete), but a child outside the
+  user's projects or record access is shown by its section and id only: its
+  columns stay empty and it cannot be opened (`existence_only: true` on its
+  locator). Access is checked for the page shown, not for every child. When the
+  list is sorted by a column, such children are not ranked by their hidden
+  values: they follow the others in stored order
+  (`WC-2026-12-13-inverse-scope-page`).
 - **Search.** The dedicated inverse-parent SQL builder (`src/core/search/builders/builder_relation_children.ts`)
   is a correlated `(NOT) EXISTS` scan over the child rows' `relation` column, keyed by
   the paired `component_relation_parent` tipo. Two documented gaps: a multi-locator `q`

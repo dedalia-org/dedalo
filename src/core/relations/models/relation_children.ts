@@ -21,7 +21,7 @@
 import { type ChildLocator, getChildren } from '../children.ts';
 import type { ElementNode, ElementNodeRegistry } from '../element_registry.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
-import { existenceRecordKey } from '../relation_core.ts';
+import { currentRecordWithholding, type RecordWithholding } from '../relation_core.ts';
 import { portalResolver } from './portal.ts';
 import { emittedIndexNode, withholdUnreadableSections } from './relation_index.ts';
 
@@ -83,7 +83,7 @@ export const relationChildrenResolver: RelationModelResolver = {
 /** What a withheld children set adds to the portal expansion's options. */
 export interface ChildrenWithholding {
 	existenceOnlyTargets?: ReadonlySet<string>;
-	existenceOnlyRecords?: ReadonlySet<string>;
+	withheldRecords?: RecordWithholding;
 }
 
 /**
@@ -92,40 +92,26 @@ export interface ChildrenWithholding {
  * resolver in a section read, section/read.ts readComponentData in a direct
  * get_data): every computed child stays an entry (inverse relations are always
  * complete: locators + total), but a child the viewer's record scope does not
- * admit (security/record_scope.ts scopeRecords: section grant + projects +
+ * admit (relation_core.ts currentRecordWithholding: section grant + projects +
  * record ACL) expands no child cell, and an unreadable child SECTION ships
- * existence only in the node's sqo. Global admins and internal reads (no
- * principal) are unscoped.
+ * existence only in the node's sqo. The record scope is asked of the EMITTED
+ * PAGE only (expandPortal — RCY-151: never ceil(children/200) statements per
+ * emission). Global admins and internal reads (no principal) are unscoped.
  */
 export async function withheldChildren(
 	computed: readonly ChildLocator[],
 	nodes: ElementNodeRegistry,
 	node: () => Promise<ElementNode>,
 ): Promise<ChildrenWithholding> {
-	const { currentPrincipal } = await import('../../security/request_context.ts');
-	const principal = currentPrincipal();
-	if (principal === undefined || principal.isGlobalAdmin) return {};
-	// CONVENTIONS §2 rationale 1 (cycle): record_scope reaches the search
-	// assembler, which reaches this relation family.
-	const { scopeRecords } = await import('../../security/record_scope.ts');
-	const admitted = new Set(
-		(await scopeRecords(principal, computed)).map((hit) =>
-			existenceRecordKey(hit.section_tipo, hit.section_id),
-		),
-	);
-	const withheld = new Set(
-		computed
-			.map((child) => existenceRecordKey(child.section_tipo, child.section_id))
-			.filter((key) => !admitted.has(key)),
-	);
-	if (withheld.size === 0) return {};
+	const withheldRecords = await currentRecordWithholding();
+	if (withheldRecords === undefined) return {};
 	const unreadable = await withholdUnreadableSections(
 		nodes,
 		node,
-		computed.map((child) => child.section_tipo),
+		new Set(computed.map((child) => child.section_tipo)),
 	);
 	return {
-		existenceOnlyRecords: withheld,
+		withheldRecords,
 		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
 	};
 }

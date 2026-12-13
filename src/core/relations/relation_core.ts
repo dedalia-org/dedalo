@@ -439,12 +439,110 @@ export interface ExpandPortalOptions {
 	 * read shows name + id only; RelationEmitContext.existenceOnlyTargets).
 	 */
 	existenceOnlyTargets?: ReadonlySet<string>;
-	/** Target records (`<section_tipo>/<section_id>`) kept as entries, never expanded (RelationEmitContext.existenceOnlyRecords). */
+	/**
+	 * THE RECORD-SCOPE BOUNDARY of an inverse engine (RCX-274 class,
+	 * RelationEmitContext.withheldRecords): which of the given locators' records
+	 * the viewer's scope withholds. expandPortal asks it of the PAGE only
+	 * (RCY-151) — of the whole list only under a client view order, which never
+	 * ranks a withheld record by its content (RCY-149).
+	 */
+	withheldRecords?: RecordWithholding;
+	/**
+	 * Target records (`<section_tipo>/<section_id>`) kept as entries, never
+	 * expanded — set by expandPortal from `withheldRecords` for its own page.
+	 */
 	existenceOnlyRecords?: ReadonlySet<string>;
 }
 
+/**
+ * The record-scope withholding of an inverse expansion: the existenceRecordKey
+ * of every locator (of those given) whose record the viewer may not read.
+ */
+export type RecordWithholding = (
+	locators: readonly Record<string, unknown>[],
+) => Promise<ReadonlySet<string>>;
+
+/** Nothing withheld. */
+const NONE_WITHHELD: ReadonlySet<string> = new Set();
+
+/**
+ * The CURRENT principal's record withholding (security/record_scope.ts
+ * scopeRecords: section grant + projects + record ACL), or undefined for a
+ * global admin and an internal read (no principal) — both unscoped. Shared by
+ * every inverse engine that withholds records: one boundary, never re-derived.
+ */
+export async function currentRecordWithholding(): Promise<RecordWithholding | undefined> {
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal === undefined || principal.isGlobalAdmin) return undefined;
+	return async (locators) => {
+		if (locators.length === 0) return NONE_WITHHELD;
+		// CONVENTIONS §2 rationale 1 (cycle): record_scope reaches the search
+		// assembler, which reaches this relation family.
+		const { scopeRecords } = await import('../security/record_scope.ts');
+		const admitted = new Set(
+			(await scopeRecords(principal, locators as never)).map((hit) =>
+				existenceRecordKey(hit.section_tipo, hit.section_id),
+			),
+		);
+		const keys = locators.map((locator) =>
+			existenceRecordKey(String(locator.section_tipo), locator.section_id),
+		);
+		return new Set(keys.filter((key) => !admitted.has(key)));
+	};
+}
+
+/**
+ * The emitted page and the records of it the viewer's scope withholds
+ * (RCX-274 class). Without a view order only the PAGE is scoped — one scope
+ * probe per page, never per child set (RCY-151). Under a client view order the
+ * withheld are never ranked by their content (RCY-149): the admitted locators
+ * are ranked, the withheld follow them in stored order.
+ */
+export async function scopedPortalPage(
+	locators: Record<string, unknown>[],
+	viewOrder: ValidViewOrder | null,
+	pageOffset: number,
+	limit: number,
+	withhold: RecordWithholding | undefined,
+	/** The view ranker — rankedForView; injectable so a gate observes what is ranked. */
+	rank: ViewRanker = rankedForView,
+): Promise<{ page: Record<string, unknown>[]; withheld: ReadonlySet<string> }> {
+	if (withhold === undefined) {
+		const ordered = await rank(locators, viewOrder);
+		return { page: paginateLocators(locators, ordered, pageOffset, limit), withheld: NONE_WITHHELD };
+	}
+	if (viewOrder === null) {
+		const page = paginateLocators(locators, locators, pageOffset, limit);
+		return { page, withheld: await withhold(page) };
+	}
+	const withheld = await withhold(locators);
+	const ordered = await rankedAdmittedFirst(locators, viewOrder, withheld, rank);
+	return { page: paginateLocators(locators, ordered, pageOffset, limit), withheld };
+}
+
+/** The view order over the ADMITTED locators, the withheld appended in stored order. */
+async function rankedAdmittedFirst(
+	locators: Record<string, unknown>[],
+	viewOrder: ValidViewOrder,
+	withheld: ReadonlySet<string>,
+	rank: ViewRanker,
+): Promise<Record<string, unknown>[]> {
+	if (withheld.size === 0) return rank(locators, viewOrder);
+	const isWithheld = (locator: Record<string, unknown>) =>
+		withheld.has(existenceRecordKey(String(locator.section_tipo), locator.section_id));
+	const admitted = locators.filter((locator) => !isWithheld(locator));
+	return [...(await rank(admitted, viewOrder)), ...locators.filter(isWithheld)];
+}
+
+/** Ranks locators by a validated view order (rankedForView's shape). */
+type ViewRanker = (
+	locators: Record<string, unknown>[],
+	viewOrder: ValidViewOrder | null,
+) => Promise<Record<string, unknown>[]>;
+
 /** A validated view order: the request's column + its wire direction. */
-interface ValidViewOrder {
+export interface ValidViewOrder {
 	tipo: string;
 	direction: 'ASC' | 'DESC';
 }
@@ -585,12 +683,20 @@ export async function expandPortal(
 	// `sort_by_column` column — honoured on a declared-order portal too): over
 	// the FULL locator list before paginating, never written, through the same
 	// ranking function (order_locators.ts) the write uses.
-	// (validated above, before the empty short-circuit; ranked here).
-	const orderedLocators = await rankedForView(locators, viewOrder);
-
+	// (validated above, before the empty short-circuit; ranked here — the
+	// record-scope boundary applied to what is ranked and paged, scopedPortalPage).
 	// The get_data pagination rqo pages with sqo.offset (paginated_key: paginateLocators).
 	const pageOffset = options.offset ?? 0;
-	const page = paginateLocators(locators, orderedLocators, pageOffset, limit);
+	const scoped = await scopedPortalPage(
+		locators,
+		viewOrder,
+		pageOffset,
+		limit,
+		options.withheldRecords,
+	);
+	const page = scoped.page;
+	const pageOptions: ExpandPortalOptions =
+		scoped.withheld.size > 0 ? { ...options, existenceOnlyRecords: scoped.withheld } : options;
 
 	// The portal's own data item: paginated locators + pagination info.
 	// PHP re-stamps portal-descendant items in the OUTER section subdatum
@@ -602,7 +708,7 @@ export async function expandPortal(
 		row.section_id,
 		portalMode,
 		'lg-nolan', // relation components are not translatable
-		markedExistenceEntries(page, options.existenceOnlyRecords),
+		markedExistenceEntries(page, pageOptions.existenceOnlyRecords),
 	);
 	portalItem.pagination = { total: locators.length, limit, offset: pageOffset };
 	portalItem.parent_tipo = callerTipo;
@@ -631,7 +737,7 @@ export async function expandPortal(
 		callerTipo,
 		emission,
 		emitDdo,
-		options,
+		options: pageOptions,
 		storedModel,
 		childrenLang: options.childrenLang ?? portalLang,
 		depth: options.depth ?? 0,

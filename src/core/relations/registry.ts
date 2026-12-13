@@ -36,6 +36,7 @@ import { relationChildrenResolver } from './models/relation_children.ts';
 import { relationIndexResolver } from './models/relation_index.ts';
 import { relationRelatedResolver } from './models/relation_related.ts';
 import { selectFamilyResolver } from './models/select_family.ts';
+import type { RecordWithholding } from './relation_core.ts';
 
 /** The response data array emitters append DataItems to (envelope at [0] on section reads). */
 export type ResponseData = (SectionsEnvelope | DataItem)[];
@@ -116,12 +117,14 @@ export interface RelationEmitContext {
 	 */
 	existenceOnlyTargets?: ReadonlySet<string>;
 	/**
-	 * Target RECORDS (`<section_tipo>/<section_id>`) whose locators are emitted
-	 * as entries but NOT expanded — the computed children the viewer's record
-	 * scope does not admit (RCX-274, relations/models/relation_children.ts):
-	 * the inverse set stays complete, its content is withheld.
+	 * The record-scope boundary of an INVERSE engine (RCX-274 class —
+	 * relation_core.ts currentRecordWithholding; set by relation_children):
+	 * every locator stays an entry, a record the viewer's scope
+	 * does not admit is marked existence-only and NOT expanded. expandPortal asks
+	 * it of the emitted page (RCY-151; the whole list only under a view order,
+	 * which never ranks the withheld — RCY-149).
 	 */
-	existenceOnlyRecords?: ReadonlySet<string>;
+	withheldRecords?: RecordWithholding;
 }
 
 /**
