@@ -353,12 +353,6 @@ async function deepLinkRecordInScope(
 }
 
 /**
- * The URL's `session_save` read the way the client reads it (page.js
- * instantiate_page_element: `JSON.parse` when present), so both sides agree on
- * an opted-out window: `false`, `0`, `null` opt out; absent or unparseable
- * does not.
- */
-/**
  * The deep link's `locator` URL var (RCY-127): absent → null; a JSON object
  * (URL vars arrive as strings) or an object a programmatic caller sent → that
  * object. Anything else — a truncated or mail-mangled link that is not JSON, or
@@ -386,6 +380,12 @@ function deepLinkLocator(value: unknown): Record<string, unknown> | null {
 	});
 }
 
+/**
+ * The URL's `session_save` read the way the client reads it (page.js
+ * instantiate_page_element: `JSON.parse` when present), so both sides agree on
+ * an opted-out window: `false`, `0`, `null` opt out; absent or unparseable
+ * does not.
+ */
 function sessionSaveOptedOut(value: unknown): boolean {
 	// URL vars arrive as strings; a programmatic caller may send a boolean.
 	if (typeof value !== 'string') return value === false;
