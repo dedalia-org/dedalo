@@ -203,6 +203,10 @@ function judgeGrouper(
 	if (grouper === undefined || tipo === undefined || !isVendored(grouper)) return [];
 	const node = nodes.get(grouper);
 	if (node === undefined) return [];
+	// The engine's own default: an element's parent_grouper IS its ontology
+	// parent (structure_context) — an area for a section, the portal for a
+	// portal's child, the dataframe root for a frame's field. Always valid.
+	if (nodes.get(tipo)?.parent === grouper) return [];
 	if (!isGrouperModel(node.model)) {
 		return [{ problem: 'wrong_grouper', detail: `${grouper} is ${node.model}, not a grouper` }];
 	}

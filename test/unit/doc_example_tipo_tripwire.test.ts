@@ -204,5 +204,14 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		expect(ddo(owner)).toEqual([]);
 		expect(ddo(filter.tipo)).toEqual(['wrong_grouper']);
 		expect(ddo(foreignGroup.tipo)).toEqual(['wrong_grouper']);
+		// the engine's default grouper — the node's ontology parent — is always valid,
+		// whatever its model (a portal for a portal's child, an area for a section)
+		const portalChild = pick(
+			(node) => node.parent !== null && nodes.get(node.parent)?.model === 'component_portal',
+			'child of a component_portal',
+		);
+		expect(
+			judge(`{ "tipo": "${portalChild.tipo}", "parent_grouper": "${portalChild.parent}" }`),
+		).toEqual([]);
 	});
 });
