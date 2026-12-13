@@ -36,7 +36,10 @@ Recovery works only when all of the following hold:
 4. **The identifier matches exactly one account.** The user may type either
    their username or their email address. If two accounts share the same email
    address, the match is ambiguous and the request is silently ignored —
-   fix the duplicate from the Users section.
+   fix the duplicate from the Users section. The address must be typed bare:
+   with a display name (`Ana <ana@museum.org>`) or a line break inside, the
+   request is ignored as well. Each spelling of one address would otherwise get
+   its own request limit, and the account's mailbox could be flooded.
 
 ## The user's steps
 

@@ -21,6 +21,7 @@ import * as realMailerModule from '../../src/core/mailer/mailer.ts';
 import {
 	createSession,
 	getSession,
+	LOGIN_MAX_ATTEMPTS,
 	loadPasswordReset,
 	resetSessionStoreForTests,
 	storePasswordReset,
@@ -227,6 +228,28 @@ describe('happy path', () => {
 		expect(sentMails).toHaveLength(1);
 		expect(sentMails[0]?.to).toBe(EMAIL);
 	});
+});
+
+describe('RCY-162 — one address, many spellings: ONE account bucket', () => {
+	test('LOGIN_MAX_ATTEMPTS + 3 spellings of the email, from rotating sources: at most the cap in mails (the spellings: none)', async () => {
+		const spellings = [
+			...Array.from({ length: LOGIN_MAX_ATTEMPTS + 1 }, (_, n) => `n${n} <${EMAIL}>`),
+			EMAIL.replace('@', '\u0000@'),
+			`${EMAIL.slice(0, 3)}\r\n${EMAIL.slice(3)}`,
+		];
+		for (const [n, spelling] of spellings.entries())
+			await requestPasswordReset(spelling, `198.51.100.${(n % 200) + 20}`);
+		expect(sentMails.length).toBeLessThanOrEqual(LOGIN_MAX_ATTEMPTS);
+		expect(sentMails).toHaveLength(0);
+	}, 60_000);
+
+	test('control: the address itself, after them, still sends (the spellings spent no account slot)', async () => {
+		for (let n = 0; n < LOGIN_MAX_ATTEMPTS + 1; n++)
+			await requestPasswordReset(`n${n} <${EMAIL}>`, `198.51.100.${n + 20}`);
+		await requestPasswordReset(EMAIL, IP);
+		expect(sentMails).toHaveLength(1);
+		expect(sentMails[0]?.to).toBe(EMAIL);
+	}, 60_000);
 });
 
 describe('RCX-291 — another account claiming the same email cannot disable recovery', () => {

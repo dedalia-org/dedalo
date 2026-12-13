@@ -468,6 +468,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-search-preset-ownership`.
 
+- **Password recovery accepts only the bare address, so one mailbox can no longer be flooded.**
+
+    The recovery limit counts requests per account, but it counted each spelling of an address separately. Adding a display name (`n <ana@museum.org>`) or a hidden control character still reached the same account, so anyone could send that account an unlimited number of recovery codes. A request must now give the username or the bare address. Any other spelling is ignored with the usual neutral answer.
+
 - **Built-in grants no longer reach other sections through alias fields, and a public search preset can no longer be locked by someone else.**
 
     The built-in grants on a few system sections (the tools register, the editing preset, the public value lists) cover only the section's own fields. An alias field that shows a field of another section is now judged on both sides, so it can no longer carry that grant across. Opening a public search preset someone else made no longer lets you lock it for editing against its owner. A project assignment can be added only as a project of the user's own, even when another field of the record already held it. Normal use is unchanged. See [security](./core/system/security.md).

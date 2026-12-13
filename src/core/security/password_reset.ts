@@ -159,6 +159,18 @@ function userEmail(row: UserRow): string | null {
 }
 
 /**
+ * Is `identifier` its own ONE spelling (RCY-162)? The email lookup reads
+ * `cleanEmail(identifier)`: it strips CR/LF/NUL anywhere and takes the address inside
+ * a trailing `<…>`, so `a <v@x.org>`, `b <v@x.org>` and `v@x.o\0rg` all resolved to
+ * one account while the throttle — keyed on the text as sent — gave each its own
+ * bucket. A spelling the cleaner would change is refused instead (the generic
+ * answer, no lookup): what the buckets key on IS what the lookup reads.
+ */
+function isCanonicalRecoveryIdentifier(identifier: string): boolean {
+	return cleanEmail(identifier) === identifier;
+}
+
+/**
  * Resolve a username-or-email identifier to exactly ONE active user (id > 0)
  * with a valid email. Zero, multiple, inactive, or email-less matches all
  * return null so the caller treats them as an indistinguishable no-op.
@@ -175,16 +187,15 @@ async function resolveSingleTarget(
 	])) as UserRow[];
 
 	// Email lookup, when the identifier is itself a valid address (PHP
-	// get_users_with_email matches the lang-stamped item shape).
-	const asEmail = cleanEmail(identifier);
-	const byEmail =
-		asEmail !== '' && isValidEmail(asEmail)
-			? ((await sql.unsafe(USER_ROW_SELECT, [
-					USERS_SECTION_TIPO,
-					EMAIL_COMPONENT,
-					JSON.stringify([{ value: asEmail }]),
-				])) as UserRow[])
-			: [];
+	// get_users_with_email matches the lang-stamped item shape). The identifier is
+	// already canonical (isCanonicalRecoveryIdentifier): no second spelling here.
+	const byEmail = isValidEmail(identifier)
+		? ((await sql.unsafe(USER_ROW_SELECT, [
+				USERS_SECTION_TIPO,
+				EMAIL_COMPONENT,
+				JSON.stringify([{ value: identifier }]),
+			])) as UserRow[])
+		: [];
 
 	// THE USERNAME WINS (RC deep RCX-291). dd134 is self-editable and carries no
 	// uniqueness rule, so any user could set THEIR email to a colleague's and the
@@ -253,8 +264,11 @@ export async function requestPasswordReset(
 		return response;
 	}
 
-	// Too short to be a real username or email → no-op.
-	if (trimmed.length < 2) {
+	// Too short to be a real username or email → no-op. So is a spelling with no
+	// ONE canonical form (RCY-162): every bucket below and the lookup read the same
+	// string, or a display name / control character would mint a fresh "per-account"
+	// bucket per spelling of one address — the OPS-06 inbox cap gone.
+	if (trimmed.length < 2 || !isCanonicalRecoveryIdentifier(trimmed)) {
 		await normalizeTiming(trimmed);
 		return response;
 	}
