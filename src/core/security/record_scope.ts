@@ -197,6 +197,83 @@ export async function assertHostRecordReadable(
 }
 
 /**
+ * THE BATCHED HOST-RECORD DOORS (RCY-022) — {@link assertHostRecordReadable} and
+ * {@link principalCanAccessRecord} for a whole host LIST: the related search's
+ * `filter_by_locators` is a wire list (up to the schema's bound), and judging it one
+ * entry at a time ran one assembler + one statement per entry — a single reader's
+ * request made thousands of sequential probes. Same predicate, same refusal (the
+ * first refused host → `perm.denied`): entries are deduped per section, a
+ * non-positive id is refused before any probe (as principalCanAccessRecord), and the
+ * scope is asked once per section per chunk ({@link visibleSectionIds}).
+ */
+export async function assertHostRecordsInScope(
+	principal: Principal,
+	hosts: readonly { readonly section_tipo: string; readonly section_id: number }[],
+	door: string,
+): Promise<void> {
+	noteScopeConsulted();
+	for (const [sectionTipo, ids] of distinctIdsBySection(hosts)) {
+		const refused = await firstRefusedHostId(sectionTipo, ids, principal);
+		if (refused === null) continue;
+		throw new DedaloError('perm.denied', {
+			message: `${door}: host ${sectionTipo}/${refused} is outside the caller's record scope`,
+			coordinates: { section_tipo: sectionTipo, section_id: refused },
+		});
+	}
+}
+
+/**
+ * {@link assertHostRecordReadable} for a list: the read grant on every distinct host
+ * section, then {@link assertHostRecordsInScope} on the entries that address a record
+ * of ours ({@link hostRecordId}; a remote id is judged by the section grant alone).
+ */
+export async function assertHostRecordsReadable(
+	principal: Principal,
+	hosts: readonly { readonly section_tipo: string; readonly section_id: unknown }[],
+	door: string,
+): Promise<void> {
+	for (const sectionTipo of new Set(hosts.map((host) => host.section_tipo))) {
+		if ((await getPermissions(principal, sectionTipo, sectionTipo)) >= 1) continue;
+		throw new DedaloError('perm.denied', {
+			message: `${door}: no read grant on host section '${sectionTipo}'`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
+	const records = hosts.flatMap((host) => {
+		const id = hostRecordId(host.section_id);
+		return id === null ? [] : [{ section_tipo: host.section_tipo, section_id: id }];
+	});
+	await assertHostRecordsInScope(principal, records, door);
+}
+
+/** Host ids grouped by section, each id once, in first-seen order. */
+function distinctIdsBySection(
+	hosts: readonly { readonly section_tipo: string; readonly section_id: number }[],
+): Map<string, number[]> {
+	const bySection = new Map<string, Set<number>>();
+	for (const host of hosts) {
+		const ids = bySection.get(host.section_tipo) ?? new Set<number>();
+		ids.add(host.section_id);
+		bySection.set(host.section_tipo, ids);
+	}
+	return new Map([...bySection].map(([tipo, ids]) => [tipo, [...ids]]));
+}
+
+/** The first of `ids` the principal may not open in `sectionTipo`, or null. */
+async function firstRefusedHostId(
+	sectionTipo: string,
+	ids: readonly number[],
+	principal: Principal,
+): Promise<number | null> {
+	// a non-positive id is never a record — before the admin bypass (principalCanAccessRecord)
+	const invalid = ids.find((id) => id < 1);
+	if (invalid !== undefined) return invalid;
+	if (principal.isGlobalAdmin) return null;
+	const visible = await visibleSectionIds(sectionTipo, ids, principal);
+	return ids.find((id) => !visible.has(id)) ?? null;
+}
+
+/**
  * THE WRITE-DOOR TARGET GATE (P1-2, closes SEC-05) — the throwing form of
  * {@link principalCanAccessRecord}, in the order that matters.
  *

@@ -298,10 +298,16 @@ function invalidGridLocators(reason: string): DedaloError {
  * (WC-2026-10-28-related-host-record-scope). A locator without an id names no record.
  */
 async function gateRelatedHostRecords(locators: unknown[], principal: Principal): Promise<void> {
-	for (const locator of locators as { section_tipo?: unknown; section_id?: unknown }[]) {
-		if (typeof locator?.section_tipo !== 'string' || locator.section_id == null) continue;
-		await assertHostRecordInScope(locator.section_tipo, Number(locator.section_id), principal);
-	}
+	const hosts = (locators as { section_tipo?: unknown; section_id?: unknown }[]).flatMap(
+		(locator) =>
+			typeof locator?.section_tipo !== 'string' || locator.section_id == null
+				? []
+				: [{ section_tipo: locator.section_tipo, section_id: Number(locator.section_id) }],
+	);
+	// BATCHED (RCY-022): deduped, one scope statement per section chunk — never one
+	// probe per wire entry
+	const { assertHostRecordsInScope } = await import('../../security/record_scope.ts');
+	await assertHostRecordsInScope(principal, hosts, 'related_host');
 }
 
 async function assertHostRecordInScope(

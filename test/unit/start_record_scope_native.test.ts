@@ -25,11 +25,12 @@
  * The persona (user + profile at explicit ids) is minted and swept.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as assembler from '../../src/core/search/sql_assembler.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -370,6 +371,66 @@ describe.if(DB_READY)('start: a section deep link is record-scope gated', () => 
 		expect((await grid(USER_ID, IN_SCOPE_ID)).status).toBe(200);
 		expect((await grid(-1, OUT_OF_SCOPE_ID)).status).toBe(200); // it exists: the refusal is scope
 	});
+
+	// RCY-022: the related host gate judged filter_by_locators ONE ENTRY AT A TIME — an
+	// assembler + a statement per wire entry. Batched now: deduped, one scope statement
+	// per section chunk; the verdict is unchanged (one out-of-scope host refuses all).
+	test('related host gates over 1,500 host locators: one batched judgement, same verdict', async () => {
+		const related = async (hosts: number[], route: 'count' | 'related_search') => {
+			// every scope probe is one assembler run (record_scope visibleSectionIds)
+			const statements = spyOn(assembler, 'buildSearchSql');
+			try {
+				const answer = await dispatchRqo(
+					{
+						action: route === 'count' ? 'count' : 'read',
+						dd_api: 'dd_core_api',
+						source:
+							route === 'count'
+								? { section_tipo: SECTION, mode: 'list', model: 'section' }
+								: { section_tipo: SECTION, tipo: SECTION, action: 'related_search' },
+						sqo: {
+							mode: 'related',
+							section_tipo: ['all'],
+							filter_by_locators: hosts.map((id) => ({ section_tipo: SECTION, section_id: id })),
+						},
+					} as never,
+					(await contextFor(USER_ID, false)) as never,
+				);
+				return {
+					status: answer.status,
+					code: codeOf(answer.body),
+					statements: statements.mock.calls.length,
+				};
+			} finally {
+				statements.mockRestore();
+			}
+		};
+		// 300 DISTINCT in-scope hosts (the request memo already collapses repeats, so
+		// distinct ids are what cost one probe each), each named five times
+		const extra = Array.from({ length: 300 }, (_, i) => 960000 + i);
+		const { getMatrixTableFromTipo } = await import('../../src/core/ontology/resolver.ts');
+		const table = (await getMatrixTableFromTipo(SECTION)) ?? 'matrix';
+		for (const id of extra)
+			await insertRow(table, SECTION, id, scopedRecord(id, IN_PROJECT_ID).columns);
+		try {
+			const hosts = Array.from({ length: 5 }, () => [IN_SCOPE_ID, ...extra]).flat();
+			// both related-host doors: count's sqo gate (dd_core_api) and the
+			// related_search route (read_facade)
+			for (const route of ['count', 'related_search'] as const) {
+				const inScope = await related(hosts, route);
+				expect([route, inScope.status]).toEqual([route, 200]);
+				expect([route, inScope.statements < 60]).toEqual([route, true]);
+				const mixed = await related([...hosts, OUT_OF_SCOPE_ID], route);
+				expect([route, mixed.status, mixed.code]).toEqual([route, 403, 'perm.denied']);
+				expect([route, mixed.statements < 60]).toEqual([route, true]);
+			}
+		} finally {
+			await sql.unsafe(
+				`DELETE FROM "${table}" WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+				[SECTION, extra],
+			);
+		}
+	}, 60_000);
 
 	test('untouched by the check: id 0', async () => {
 		const zero = await start(USER_ID, { tipo: SECTION, id: '0' });

@@ -507,6 +507,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-search-preset-ownership`.
 
+- **A related search over many host records no longer makes one database round trip per host.**
+
+    The related search ("which records point at these") checks every host record the request names against the caller's projects. It used to check them one at a time, so a single request naming a couple of thousand hosts made a couple of thousand database queries. The hosts are now de-duplicated and checked in batches, a few queries per request. What a user may see is unchanged: a host outside their projects still refuses the whole request.
+
 - **Password recovery accepts only the bare address, so one mailbox can no longer be flooded.**
 
     The recovery limit counts requests per account, but it counted each spelling of an address separately. Adding a display name (`n <ana@museum.org>`) or a hidden control character still reached the same account, so anyone could send that account an unlimited number of recovery codes. A request must now give the username or the bare address. Any other spelling is ignored with the usual neutral answer.
@@ -1717,8 +1721,8 @@ Merged since the last release; these ship with the next one.
     column's complete list of options; a large list could then exhaust the server's memory. A column
     of a section read now keeps only the request's own mode, the list mode, or a mode the section's
     own configuration gives it. The same rule holds at every level: a field shown inside a
-    linked record keeps only its parent's mode, the list mode, or a mode the parent's own configuration
-    gives it.
+    linked record is shown in list form unless a configuration above it asks for another mode. The history (Time Machine) list now shows every field in list form too, and an edit request
+    for one record can no longer be made to return many.
 
     Wire contract: `WC-2026-12-13-client-column-mode`.
 

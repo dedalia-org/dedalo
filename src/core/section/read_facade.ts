@@ -349,9 +349,10 @@ async function readableRelatedHosts(
 			coordinates: { action: 'related_search' },
 		});
 	}
-	for (const locator of locators) {
-		await assertRelatedHostReadable(locator.section_tipo, locator.section_id, principal);
-	}
+	// BATCHED (RCY-022): one judgement for the whole host list — deduped, one scope
+	// statement per section chunk, never one probe per wire entry
+	const { assertHostRecordsReadable } = await import('../security/record_scope.ts');
+	await assertHostRecordsReadable(principal, locators, 'related_host');
 	return locators;
 }
 
