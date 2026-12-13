@@ -610,7 +610,7 @@ async function expandRelationTargets(
 			// subdatum floor, implicit ones per the frontier's component key (D1) —
 			// decided first, so the crossing can name what it reads there.
 			const existenceOnly =
-				perTarget && (await pointerIsExistenceOnly(componentTipo, targetSection));
+				perTarget && (await pointerIsExistenceOnly(componentTipo, targetSection, targetId));
 			const targetChildren = await readableChildren(
 				children === null || existenceOnly
 					? await relationTargetChildren(componentTipo, targetSection)

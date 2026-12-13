@@ -33,7 +33,12 @@ import type { RelatedListDdo } from '../../section/related_list.ts';
 import { depthBoundNotice, MAX_DDO_DEPTH } from '../element_node.ts';
 import type { ElementNode, ElementNodeRegistry } from '../element_registry.ts';
 import type { EmitDdoFn, RelationEmitContext, RelationModelResolver } from '../registry.ts';
-import { PORTAL_LIST_LIMIT } from '../relation_core.ts';
+import {
+	currentRecordWithholding,
+	existenceRecordKey,
+	markedExistenceEntries,
+	PORTAL_LIST_LIMIT,
+} from '../relation_core.ts';
 import type { InjectableConfigItem } from '../request_config/caller_injection.ts';
 import { portalResolver } from './portal.ts';
 
@@ -211,6 +216,7 @@ async function emitOwnConfigIndexData(
 		record: syntheticRecord,
 		ddo: { ...ddo, limit } as Ddo,
 		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
+		...(await indexRecordWithholding()),
 	});
 	const indexItem = findIndexItem(emission, before, ddo.tipo);
 	if (indexItem !== undefined) {
@@ -763,13 +769,16 @@ async function emitRelationIndexData(
 		groupBy: ['section_tipo'],
 	});
 
+	// RCY-033: the page's records the viewer's scope withholds stay entries
+	// (marked existence-only), never pool records (no related_list cells).
+	const withheld = await withheldPageRecords(page);
 	const item = buildDataItem(
 		ddo.tipo,
 		row.section_tipo,
 		row.section_id,
 		ddoMode,
 		'lg-nolan',
-		page.map(parseInverseEntry),
+		markedExistenceEntries(page.map(parseInverseEntry) as Record<string, unknown>[], withheld),
 	);
 	item.from_component_tipo = ddo.tipo;
 	item.row_section_id = row.section_id;
@@ -803,7 +812,7 @@ async function emitRelationIndexData(
 		const recordIds: number[] = [];
 		const seed = await contextSeedId(filter, pointingSection);
 		if (seed !== null) recordIds.push(seed);
-		for (const hit of page) {
+		for (const hit of admittedHits(page, withheld)) {
 			if (hit.section_tipo === pointingSection && !recordIds.includes(hit.section_id)) {
 				recordIds.push(hit.section_id);
 			}
@@ -887,13 +896,15 @@ export async function readRelationIndexData(
 	}
 
 	const emission = new EmissionContext([], nodes === undefined ? {} : { nodes });
+	// RCY-033: withheld page records stay entries (existence-only), never pool records.
+	const withheld = await withheldPageRecords(page);
 	const item = buildDataItem(
 		tipo,
 		sectionTipo,
 		sectionId, // the source's raw (string) id — PHP echoes it as given
 		mode,
 		'lg-nolan',
-		page.map(parseInverseEntry),
+		markedExistenceEntries(page.map(parseInverseEntry) as Record<string, unknown>[], withheld),
 	);
 	item.pagination = { total: counted.total, limit, offset };
 	item.parent_tipo = tipo;
@@ -923,7 +934,7 @@ export async function readRelationIndexData(
 			if (seed !== null) poolAdd(pointingSection, seed);
 		}
 	}
-	for (const hit of page) poolAdd(hit.section_tipo, hit.section_id);
+	for (const hit of admittedHits(page, withheld)) poolAdd(hit.section_tipo, hit.section_id);
 	// Each pool record ONCE, in pool order — PHP's LAST locator pass. PHP
 	// re-dumped the whole pool on every pass (its cached related_list section
 	// instance only grew: ≈N²/2 × columns items, N ≤ CLIENT_MAX_LIMIT); the
@@ -994,6 +1005,7 @@ async function readOwnConfigIndexData<Hit extends { section_tipo: string }>(
 		depth: 0,
 		emitDdo,
 		...(unreadable.size > 0 ? { existenceOnlyTargets: unreadable } : {}),
+		...(await indexRecordWithholding()),
 	});
 	const indexItem = findIndexItem(emission, 0, tipo);
 	if (indexItem !== undefined) {
@@ -1014,6 +1026,39 @@ async function markGetDataTargetExistenceOnly(
 	const targetNode = emission.nodes.targetFor(request.tipo, request.sectionTipo, request.mode);
 	if (targetNode === undefined) return;
 	await markExistenceOnlyInNode(emission.nodes, targetNode, unreadable);
+}
+
+/**
+ * THE INDEX'S RECORD BOUNDARY (RCY-033 — the RCX-274 rule on the index): every
+ * pointer stays an entry (inverse relations are always complete), but a pointer
+ * whose RECORD the viewer's scope does not admit (relation_core.ts
+ * currentRecordWithholding — the one boundary the children engine uses) is
+ * marked existence-only and its cells are never emitted — on the config-less
+ * pool (withheldPageRecords) and on the configured index's portal expansion
+ * (indexRecordWithholding). Only the PAGE is scoped.
+ */
+async function withheldPageRecords(
+	page: readonly { section_tipo: string; section_id: unknown }[],
+): Promise<ReadonlySet<string>> {
+	const withhold = await currentRecordWithholding();
+	return withhold === undefined ? new Set() : withhold(page as readonly Record<string, unknown>[]);
+}
+
+/** The page hits whose records are not withheld. */
+function admittedHits<Hit extends { section_tipo: string; section_id: unknown }>(
+	page: readonly Hit[],
+	withheld: ReadonlySet<string>,
+): Hit[] {
+	if (withheld.size === 0) return [...page];
+	return page.filter((hit) => !withheld.has(existenceRecordKey(hit.section_tipo, hit.section_id)));
+}
+
+/** The configured index's portal option: the record boundary, asked by expandPortal of its page. */
+async function indexRecordWithholding(): Promise<
+	Pick<RelationEmitContext, 'withheldRecords'>
+> {
+	const withheldRecords = await currentRecordWithholding();
+	return withheldRecords === undefined ? {} : { withheldRecords };
 }
 
 /** How many of a pointing section's first pointers {@link contextSeedId} asks the scope about. */

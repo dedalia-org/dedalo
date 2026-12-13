@@ -39,7 +39,9 @@
  * pointingSectionReadable — the edit form's own predicate) are the pointer's
  * ADDRESS alone (its section's
  * component_section_id): its columns stay blank, the pointer itself is never
- * dropped. Asked per call, AFTER the caches — {@link pointerIsExistenceOnly}.
+ * dropped. And — the pointer's id given — at a pointer whose RECORD the
+requester's record scope withholds (RCY-033). Asked per call, AFTER the caches
+— {@link pointerIsExistenceOnly}.
  *
  * Caches: ontology-derived and principal-free (createOntologyCache, hub
  * cleared). The CONSUMERS filter per call (above); the cached derivations read
@@ -137,18 +139,36 @@ export async function configChildrenArePerTarget(tipo: string): Promise<boolean>
 }
 
 /**
- * Is a pointer of `tipo` in `locatorSectionTipo` EXISTENCE ONLY for the
- * ambient requester (see the header)? Only a component_relation_index asks
- * (configured or config-less — D9); the predicate is THE one the edit form
- * calls too, locator_source.ts pointingSectionReadable.
+ * Is a pointer of `tipo` at `locatorSectionTipo`/`locatorSectionId` EXISTENCE
+ * ONLY for the ambient requester (see the header)? Only a
+ * component_relation_index asks (configured or config-less — D9). Two steps,
+ * THE edit form's own: the pointing SECTION (locator_source.ts
+ * pointingSectionReadable), then — given the id — the pointing RECORD
+ * (relation_core.ts currentRecordWithholding: projects + record ACL; RCY-033,
+ * owner ruling 2026-12-13: an unreadable record is label + id everywhere —
+ * edit form, index panels, export).
  */
 export async function pointerIsExistenceOnly(
 	tipo: string,
 	locatorSectionTipo: string,
+	locatorSectionId?: unknown,
 ): Promise<boolean> {
 	if (!(await configChildrenArePerTarget(tipo))) return false;
 	const { pointingSectionReadable } = await import('./locator_source.ts');
-	return !(await pointingSectionReadable(locatorSectionTipo));
+	if (!(await pointingSectionReadable(locatorSectionTipo))) return true;
+	return (
+		locatorSectionId !== undefined && pointingRecordWithheld(locatorSectionTipo, locatorSectionId)
+	);
+}
+
+/** Whether the ambient requester's record scope withholds this pointing record. */
+async function pointingRecordWithheld(sectionTipo: string, sectionId: unknown): Promise<boolean> {
+	// CONVENTIONS §2 rationale 1 (cycle): relation_core reaches this module
+	const { currentRecordWithholding } = await import('./relation_core.ts');
+	const withholding = await currentRecordWithholding();
+	if (withholding === undefined) return false;
+	const withheld = await withholding([{ section_tipo: sectionTipo, section_id: sectionId }]);
+	return withheld.size > 0;
 }
 
 /**

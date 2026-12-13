@@ -113,6 +113,15 @@ const LANG_POINTER_VALUE = 'relation_index translatable column value';
  * it through the index (root) and must NOT read it once test52 is revoked.
  */
 const PERSONA_COLUMN_VALUE = 'relation_index persona column value';
+/**
+ * RCY-033 — a host in the editor's project A pointed at by one test3 record IN
+ * project A and one OUTSIDE it (a readable section, an unreadable RECORD).
+ */
+const SCOPE_HOST_ID = 948371;
+const SCOPE_POINTER_IN = 948372;
+const SCOPE_POINTER_OUT = 948373;
+const SCOPE_IN_VALUE = 'relation_index scope in-project value';
+const SCOPE_OUT_VALUE = 'relation_index scope out-of-project value';
 
 interface ScratchRow {
 	readonly sectionTipo: string;
@@ -129,6 +138,9 @@ const scratchRows: ScratchRow[] = [
 	{ sectionTipo: HOST_SECTION, sectionId: TEST3_POINTER_TO_TEST3_ONLY },
 	{ sectionTipo: HOST_SECTION, sectionId: LANG_HOST_ID },
 	{ sectionTipo: HOST_SECTION, sectionId: LANG_POINTER_ID },
+	{ sectionTipo: HOST_SECTION, sectionId: SCOPE_HOST_ID },
+	{ sectionTipo: HOST_SECTION, sectionId: SCOPE_POINTER_IN },
+	{ sectionTipo: HOST_SECTION, sectionId: SCOPE_POINTER_OUT },
 	{ sectionTipo: SECOND_SECTION, sectionId: SECOND_POINTER_TO_MAIN },
 	{ sectionTipo: SECOND_SECTION, sectionId: SECOND_POINTER_TO_SOLE },
 	{ sectionTipo: SECOND_SECTION, sectionId: SECOND_POINTER_TO_PERSONA },
@@ -256,6 +268,15 @@ beforeAll(async () => {
 	await createScratchRecord(HOST_SECTION, LANG_POINTER_ID, {
 		relation: dd96Pointer(TEST3_POINTER_SLOT, LANG_HOST_ID),
 		string: { [TEST3_COLUMN]: [{ id: 1, lang: 'lg-spa', value: LANG_POINTER_VALUE }] },
+	});
+	await createScratchRecord(HOST_SECTION, SCOPE_HOST_ID, { relation: projectA() });
+	await createScratchRecord(HOST_SECTION, SCOPE_POINTER_IN, {
+		relation: { ...dd96Pointer(TEST3_POINTER_SLOT, SCOPE_HOST_ID), ...projectA() },
+		string: { [TEST3_COLUMN]: [{ id: 1, lang: 'lg-spa', value: SCOPE_IN_VALUE }] },
+	});
+	await createScratchRecord(HOST_SECTION, SCOPE_POINTER_OUT, {
+		relation: dd96Pointer(TEST3_POINTER_SLOT, SCOPE_HOST_ID),
+		string: { [TEST3_COLUMN]: [{ id: 1, lang: 'lg-spa', value: SCOPE_OUT_VALUE }] },
 	});
 }, 60000);
 
@@ -727,6 +748,40 @@ describe('relation_index (config-less) carries its related_list columns', () => 
 	});
 });
 
+describe('a pointer outside the reader\'s RECORD scope is an entry without content (RCY-033)', () => {
+	const scopeKeys = (answer: Answer) => {
+		const own = answer.data.find((item) => item.tipo === INDEX) as
+			| { entries?: Record<string, unknown>[] }
+			| undefined;
+		const entries = own?.entries ?? [];
+		return {
+			all: entries.map((entry) => Number(entry.section_id)).sort(),
+			marked: entries
+				.filter((entry) => entry.existence_only === true)
+				.map((entry) => Number(entry.section_id)),
+			text: JSON.stringify(answer.data),
+		};
+	};
+
+	for (const door of ['get_data', 'section edit'] as const) {
+		test(`${door}: the editor keeps both pointers, the out-of-project one marked and cell-less`, async () => {
+			const read = (as: typeof ROOT) =>
+				door === 'get_data'
+					? getData(SCOPE_HOST_ID, 'edit', { limit: 10, offset: 0 }, as)
+					: sectionEdit(SCOPE_HOST_ID, as);
+			const editor = scopeKeys(await read(EDITOR));
+			expect(editor.all).toEqual([SCOPE_POINTER_IN, SCOPE_POINTER_OUT]);
+			expect(editor.marked).toEqual([SCOPE_POINTER_OUT]);
+			expect(editor.text).toContain(SCOPE_IN_VALUE);
+			expect(editor.text).not.toContain(SCOPE_OUT_VALUE);
+			// control: root reads both pointers' cells, nothing marked
+			const root = scopeKeys(await read(ROOT));
+			expect(root.marked).toEqual([]);
+			expect(root.text).toContain(SCOPE_OUT_VALUE);
+		});
+	}
+});
+
 describe('the merged context is safe to page from (Gate B)', () => {
 	test('RULE: whoever reads the index sees ALL its inverse relations — an unreadable caller shows as section_id + section label, no content; page 2 admitted', async () => {
 		// Control: root sees BOTH pointing sections of the persona record, with content.
@@ -752,13 +807,20 @@ describe('the merged context is safe to page from (Gate B)', () => {
 		// locators and total are NEVER principal-scoped: the editor's equal root's
 		expect(editorOwn?.pagination?.total).toBe(3);
 		expect(editorOwn?.pagination?.total).toBe(rootOwn?.pagination?.total as number);
-		expect(editorOwn?.entries).toEqual(rootOwn?.entries as never);
+		// (the same locators — a withheld record's own carries the existence
+		// marker, RCY-033: the RCX-274 rule on the index)
+		const unmarked = (editorOwn?.entries ?? []).map((entry) => {
+			const { existence_only: _marker, ...locator } = entry as Record<string, unknown>;
+			return locator;
+		});
+		expect(unmarked).toEqual(rootOwn?.entries as never);
 		const unreadable = (editorOwn?.entries ?? []).filter(
 			(entry) => entry.section_tipo === SECOND_SECTION,
-		);
+		) as { section_id: unknown; existence_only?: boolean }[];
 		expect(unreadable.map((entry) => Number(entry.section_id))).toEqual([
 			SECOND_POINTER_TO_PERSONA,
 		]);
+		expect(unreadable.map((entry) => entry.existence_only)).toEqual([true]);
 
 		// EXISTENCE: per unreadable locator the client has its section_id (the
 		// entry above) AND its section's NAME — the sqo entry, stated grant 0 …

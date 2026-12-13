@@ -117,6 +117,14 @@ const SHARED_B_IN = 'ZZSRD_SHARED_B_INSIDE';
  */
 const SECTION_C = 'zzsrd18';
 const FILTER_C = 'zzsrd19';
+/**
+ * RCY-033: a CONFIGURED relation_index on SECTION (its own request_config, the
+ * portal-machinery strategy). Every child record also indexes HOST (dd96 in
+ * INDEX_SLOT), so HOST's index pointers are 4 (in) · 6 (in) · 7 (out of
+ * project) · DENIED_SECTION/8 (unreadable section).
+ */
+const CONF_INDEX = 'zzsrd20';
+const INDEX_SLOT = 'zzsrd_index_probe';
 const SHARED_C_IN = 'ZZSRD_SHARED_C_INSIDE';
 /** SECTION pointers through RELATED_B: to SECTION_B/1 (hidden twin), SECTION_B/3 (visible twin), SECTION_B/2 (the hidden record itself), SECTION_C/1 (visible twin). */
 const POINTER_B_ACROSS_ID = 10;
@@ -229,6 +237,7 @@ const childRecord = (
 		relation: {
 			[FILTER]: [filterLocator(projectId)],
 			[PARENT]: [{ ...relatedLocator(HOST_ID), from_component_tipo: PARENT }],
+			[INDEX_SLOT]: [{ ...relatedLocator(HOST_ID), type: 'dd96', from_component_tipo: INDEX_SLOT }],
 		},
 	},
 });
@@ -299,6 +308,27 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: INDEX, parent: SECTION, model: 'component_relation_index', order_number: 9 },
+		{
+			tipo: CONF_INDEX,
+			parent: SECTION,
+			model: 'component_relation_index',
+			order_number: 10,
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [SECTION, DENIED_SECTION], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{ tipo: TEXT, parent: CONF_INDEX, section_tipo: SECTION },
+									{ tipo: DENIED_TEXT, parent: CONF_INDEX, section_tipo: DENIED_SECTION },
+								],
+							},
+						},
+					],
+				},
+			},
+		},
 		{ tipo: DENIED_TEXT, parent: DENIED_SECTION, model: 'component_input_text', order_number: 1 },
 		{ tipo: SECTION_B, parent: AREA, model: 'section', term: { 'lg-eng': 'zzsrd second' } },
 		{
@@ -496,6 +526,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					{ id: 10, tipo: EDITABLE_B, section_tipo: SECTION, value: 1 },
 					{ id: 11, tipo: EDITABLE_B, section_tipo: EXEMPT_SECTION, value: 1 },
 					{ id: 12, tipo: EDITABLE_B, section_tipo: SECTION_C, value: 1 },
+					{ id: 13, tipo: CONF_INDEX, section_tipo: SECTION, value: 1 },
 				],
 			},
 		});
@@ -919,6 +950,102 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			for (const id of [CHILD_IN_ID, CHILD_OUT_ID, CHILD_DENIED_ID]) {
 				expect(root).toContain(`ZZSRD_CHILD_${id}`);
 			}
+		});
+	});
+
+	describe('B. a configured relation_index withholds out-of-scope pointers (RCY-033)', () => {
+		const indexRead = async (userId: number) => {
+			const result = await call(userId, {
+				action: 'read',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				options: {},
+				source: {
+					typo: 'source',
+					model: 'component_relation_index',
+					tipo: CONF_INDEX,
+					section_tipo: SECTION,
+					section_id: HOST_ID,
+					mode: 'edit',
+					lang: 'lg-eng',
+					action: 'get_data',
+				},
+				sqo: { section_tipo: [SECTION], limit: 10, offset: 0 },
+			});
+			expect((result.body as { error?: unknown }).error ?? null).toBeNull();
+			const body = (result.body as { data?: ReadPayload }).data ?? {};
+			const items = body.data ?? [];
+			const own = items.find((item) => item.tipo === CONF_INDEX) as { entries?: ChildEntry[] };
+			return {
+				entries: (own?.entries ?? []).map(entryKey).sort(),
+				marked: markedEntryKeys(own?.entries),
+				text: JSON.stringify(items),
+			};
+		};
+
+		test('every pointer an entry; the out-of-scope records marked and cell-less', async () => {
+			const scoped = await indexRead(USER_ID);
+			const root = await indexRead(-1);
+			expect(scoped.entries).toEqual(root.entries);
+			expect(scoped.entries).toContain(`${SECTION}/${CHILD_OUT_ID}`);
+			expect(scoped.marked).toEqual(
+				[`${SECTION}/${CHILD_OUT_ID}`, `${DENIED_SECTION}/${CHILD_DENIED_ID}`].sort(),
+			);
+			expect(scoped.text).toContain(`ZZSRD_CHILD_${CHILD_IN_ID}`);
+			expect(scoped.text).not.toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
+			expect(root.marked).toEqual([]);
+			expect(root.text).toContain(`ZZSRD_CHILD_${CHILD_OUT_ID}`);
+		});
+
+		test('the section edit read (the emit door) withholds the same pointers', async () => {
+			const sectionRead = async (userId: number) => {
+				const result = await call(userId, {
+					action: 'read',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					options: {},
+					source: {
+						typo: 'source',
+						model: 'section',
+						tipo: SECTION,
+						section_tipo: SECTION,
+						section_id: HOST_ID,
+						mode: 'edit',
+						lang: 'lg-eng',
+						action: 'search',
+					},
+					sqo: {
+						section_tipo: [SECTION],
+						limit: 1,
+						offset: 0,
+						filter_by_locators: [{ section_tipo: SECTION, section_id: HOST_ID }],
+					},
+				});
+				expect((result.body as { error?: unknown }).error ?? null).toBeNull();
+				const items = (result.body as { data?: ReadPayload }).data?.data ?? [];
+				const own = items.find((item) => item.tipo === CONF_INDEX) as
+					| { entries?: ChildEntry[] }
+					| undefined;
+				return {
+					entries: (own?.entries ?? []).map(entryKey).sort(),
+					marked: markedEntryKeys(own?.entries),
+					// the index's own cells: items emitted from the index
+					cells: items
+						.filter(
+							(item) => (item as { from_component_tipo?: string }).from_component_tipo === CONF_INDEX,
+						)
+						.map((item) => `${item.section_tipo}/${Number(item.section_id)}`),
+				};
+			};
+			const scoped = await sectionRead(USER_ID);
+			const root = await sectionRead(-1);
+			expect(scoped.entries).toEqual(root.entries);
+			expect(scoped.marked).toEqual(
+				[`${SECTION}/${CHILD_OUT_ID}`, `${DENIED_SECTION}/${CHILD_DENIED_ID}`].sort(),
+			);
+			expect(scoped.cells).not.toContain(`${SECTION}/${CHILD_OUT_ID}`);
+			expect(scoped.cells).toContain(`${SECTION}/${CHILD_IN_ID}`);
+			expect(root.cells).toContain(`${SECTION}/${CHILD_OUT_ID}`);
 		});
 	});
 

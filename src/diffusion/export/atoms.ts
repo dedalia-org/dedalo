@@ -1636,7 +1636,10 @@ async function fanOutRelation(
 	const perTarget = await configChildrenArePerTarget(relationTipo);
 
 	for (const locator of locators) {
-		if (perTarget && (await pointerIsExistenceOnly(relationTipo, locator.sectionTipo))) {
+		if (
+			perTarget &&
+			(await pointerIsExistenceOnly(relationTipo, locator.sectionTipo, locator.sectionId))
+		) {
 			await emitExistenceAtom(ctx, relationTipo, locator, baseSegments);
 			continue;
 		}

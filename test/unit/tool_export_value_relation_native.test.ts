@@ -2042,10 +2042,11 @@ describe.if(DB_READY)(
 		 * set is never filtered ("nobody points at it" is a delete decision). A
 		 * pointer in a section the requester may not read (B6 for the scoped
 		 * persona) shows its section NAME + section_id, its columns blank. The
-		 * predicate is the edit form's own, per pointing SECTION
-		 * (locator_source.ts pointingSectionReadable): A6#6 sits in another
-		 * project but in the readable section A6, so — exactly as the edit form —
-		 * its columns show.
+		 * predicate is the edit form's own: per pointing SECTION
+		 * (locator_source.ts pointingSectionReadable), then per pointing RECORD
+		 * (RCY-033, owner ruling 2026-12-13 — "same rule everywhere"): A6#6 sits
+		 * in the readable section A6 but in ANOTHER project, so it too is name +
+		 * id for the scoped persona — edit form, interactive cell and export alike.
 		 * D9: the same rule for a CONFIGURED index (explicit map), edit form included.
 		 * D8: the export carries the unreadable pointer's name + id — B6#8 (other
 		 * project too) no longer refuses the column; its content stays out.
@@ -2065,6 +2066,8 @@ describe.if(DB_READY)(
 		];
 		const EXISTENCE = `zz t09 frontier b ${INDEX_UNREADABLE}`;
 		const EXISTENCE_OTHER = `zz t09 frontier b ${INDEX_UNREADABLE_OTHER}`;
+		// RCY-033: a readable section's out-of-project record (A6#6) — name + id
+		const EXISTENCE_RECORD = `zz t09 frontier root ${INDEX_HIDDEN}`;
 		const INDEXES = [
 			{ name: 'config-less', tipo: INDEX6, column: 'zz t09 frontier index' },
 			{ name: 'configured (D9)', tipo: INDEX6C, column: 'zz t09 frontier index configured' },
@@ -2104,7 +2107,9 @@ describe.if(DB_READY)(
 					expect(admin).not.toContain(EXISTENCE);
 					const scoped = (await cell(identity.scoped)) ?? '';
 					expect(scoped).toContain('zzxv index visible');
-					expect(scoped).toContain('zzxv index hidden'); // readable SECTION — the edit form's rule
+					// RCY-033: A6#6's RECORD is out of scope — name + id, never its column
+					expect(scoped).not.toContain('zzxv index hidden');
+					expect(scoped).toContain(EXISTENCE_RECORD);
 					expect(scoped).toContain(EXISTENCE); // the hidden pointer's name + id
 					expect(scoped).toContain(EXISTENCE_OTHER); // ...whatever its project
 					expect(scoped).not.toContain(UNREADABLE_SENTINEL); // ...and nothing of its content
@@ -2156,9 +2161,12 @@ describe.if(DB_READY)(
 					expect(scoped.pointers).toEqual(FULL_SET);
 					// non-vacuity: the admin's edit form carries the B6 pointers' cells
 					expect(admin.cells).toContain(`${B6}#${INDEX_UNREADABLE}#${B6_LABEL}`);
-					// the scoped persona's: the A6 pointers' cells (other project
-					// included — section rule), and NO cell of the unreadable B6
-					expect(scoped.cells).toContain(`${A6}#${INDEX_HIDDEN}#${A7_LABEL}`);
+					// the scoped persona's: its own A6 pointer's cells, NONE of the
+					// out-of-project A6#6 (RCY-033 record rule — the admin has them),
+					// and NO cell of the unreadable B6
+					expect(admin.cells).toContain(`${A6}#${INDEX_HIDDEN}#${A7_LABEL}`);
+					expect(scoped.cells).toContain(`${A6}#${INDEX_VISIBLE}#${A7_LABEL}`);
+					expect(scoped.cells).not.toContain(`${A6}#${INDEX_HIDDEN}#${A7_LABEL}`);
 					expect(scoped.cells.filter((c) => c.startsWith(`${B6}#`))).toEqual([]);
 					// the client's existence cell (label + section_id) keys on the marker
 					expect(admin.b6ExistenceOnly).toEqual([false]);
@@ -2202,7 +2210,8 @@ describe.if(DB_READY)(
 						const scoped = await exportG6(identity.scoped, ddo, format, INDEX_TARGET);
 						expect(scoped.startsWith('OK:')).toBe(true);
 						expect(scoped).toContain('zzxv index visible');
-						expect(scoped).toContain('zzxv index hidden');
+						expect(scoped).not.toContain('zzxv index hidden'); // RCY-033
+						expect(scoped).toContain(EXISTENCE_RECORD);
 						expect(scoped).toContain(EXISTENCE);
 						expect(scoped).toContain(EXISTENCE_OTHER);
 						expect(scoped).not.toContain(UNREADABLE_SENTINEL);
@@ -2225,7 +2234,7 @@ describe.if(DB_READY)(
 						`${id(5)}zzxv index visible${secret} | ${id(6)}zzxv index hidden | ${id(7)}${UNREADABLE_SENTINEL} | ${id(8)}${UNREADABLE_SENTINEL} other`,
 					);
 					expect(await cellOf(identity.scoped)).toBe(
-						`${id(5)}zzxv index visible | ${id(6)}zzxv index hidden | ${EXISTENCE} | ${EXISTENCE_OTHER}`,
+						`${id(5)}zzxv index visible | ${EXISTENCE_RECORD} | ${EXISTENCE} | ${EXISTENCE_OTHER}`,
 					);
 				});
 			});

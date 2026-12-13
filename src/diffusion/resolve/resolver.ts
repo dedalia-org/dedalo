@@ -4204,7 +4204,11 @@ export async function resolveRecordAtoms(
 				// An EXISTENCE-ONLY relation_index pointer (D8) is crossed for its
 				// address alone — the projection emits it as name + id and reads
 				// nothing there (atoms.ts emitExistenceAtom).
-				const existence = await pointerIsExistenceOnly(step.tipo, locator.section_tipo);
+				const existence = await pointerIsExistenceOnly(
+					step.tipo,
+					locator.section_tipo,
+					locator.section_id,
+				);
 				await assertExportCrossing(run, locator.section_tipo, locator.section_id, undefined, {
 					reads: [],
 					...(existence ? { existenceOf: step.tipo } : {}),
