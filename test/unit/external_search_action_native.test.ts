@@ -500,10 +500,14 @@ describe('existence is decided BEFORE permission', () => {
 });
 
 describe('RCX-228: the caller component must BELONG to the named section (a rule-granted section is no bypass)', () => {
-	test('precondition: dd655 (temp presets) answers a rule grant for ANY tipo, before the profile is read', async () => {
-		expect(await getPermissions(NON_ADMIN as Principal, 'dd655', 'test61')).toBeGreaterThanOrEqual(
+	// E1 (owner ruling 2026-12-11): dd655's rule grant is CONTAINED to its own
+	// elements — the foreign tipo answers 0 at the grant too; the membership check
+	// below is the second wall, judged on its own.
+	test('precondition: dd655 (temp presets) answers its rule grant for its OWN elements only (E1)', async () => {
+		expect(await getPermissions(NON_ADMIN as Principal, 'dd655', 'dd624')).toBeGreaterThanOrEqual(
 			1,
 		);
+		expect(await getPermissions(NON_ADMIN as Principal, 'dd655', 'test61')).toBe(0);
 		expect(await getPermissions(NON_ADMIN as Principal, 'test65', 'test61')).toBe(0);
 	});
 

@@ -49,12 +49,12 @@ import { getUserFilterRecords } from '../security/filter_records.ts';
 import { FRONTIER_VISIBLE_TABLES, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import {
 	getUserProjects,
+	isPresetSection,
 	PRESET_OWNER_COMPONENT,
 	PRESET_PUBLIC_COMPONENT,
-	PRESET_SECTIONS,
 	PROFILES_SECTION,
 	type Principal,
-	SEARCH_PRESET_SECTION,
+	presetPublicReadArm,
 	FILTER_MASTER_COMPONENT as USERS_FILTER_MASTER_COMPONENT,
 } from '../security/permissions.ts';
 import { noteScopeConsulted } from '../security/scope_ledger.ts';
@@ -837,13 +837,18 @@ async function buildUsersProjectsFilter(
 }
 
 /**
- * THE SEARCH-PRESET OWNER RULE (dd655 editing presets — audit CARRY-07,
- * TOOLS-03; dd623 named presets — E3, owner ruling 2026-12-11, RCY-040), and
- * the ONLY statement of that rule in the engine:
+ * THE PRESET OWNER RULE (dd655 editing presets — audit CARRY-07, TOOLS-03;
+ * dd623 named presets — E3, owner ruling 2026-12-11, RCY-040; EVERY section
+ * whose real section is dd623 — dd1781, dd1244, dd25, ruling 2026-12-13,
+ * permissions.ts isPresetSection), and the ONLY statement of that rule in the
+ * engine:
  *
  *   section_id > 0 AND ( its dd654 owner locator IS me
  *                        OR I created it   (data.created_by_user_id = me)
- *                        OR [dd623, READ only] it is PUBLIC (dd640 → dd64/1) )
+ *                        OR [not dd655, READ only] it is PUBLIC (dd640 → dd64/1) )
+ *
+ * An OWNERLESS row (no dd654) is public ONLY through dd640 — its missing owner
+ * shares nothing — and writable by its creator / a global admin only.
  *
  * dd623 lives in matrix_list too, but it is user-owned: before E3 every
  * logged-in user listed every other user's PRIVATE presets (name, owner, the
@@ -888,7 +893,7 @@ function buildPresetOwnerFilter(
 		`${alias}.data @> ${bind(`{"created_by_user_id":${principal.userId}}`)}::text::jsonb`,
 		`${alias}.data @> ${bind(`{"created_by_user_id":"${principal.userId}"}`)}::text::jsonb`,
 	];
-	if (sectionTipo === SEARCH_PRESET_SECTION && intent === 'read') {
+	if (intent === 'read' && presetPublicReadArm(sectionTipo)) {
 		owner.push(
 			composeContains(
 				`${alias}.relation`,
@@ -909,8 +914,8 @@ function buildPresetOwnerFilter(
  * exemption is about shared vocabulary tables and dd655 merely happens to
  * live in one of them.
  */
-function sectionIsOwnerBound(sectionTipo: string): boolean {
-	return PRESET_SECTIONS.has(sectionTipo);
+function sectionIsOwnerBound(sectionTipo: string): Promise<boolean> {
+	return isPresetSection(sectionTipo);
 }
 
 /**
@@ -919,7 +924,7 @@ function sectionIsOwnerBound(sectionTipo: string): boolean {
  * vocabulary/infrastructure tables (PHP search::$ar_tables_skip_projects).
  */
 async function sectionNeedsRecordAcl(sectionTipo: string): Promise<boolean> {
-	if (sectionIsOwnerBound(sectionTipo)) return true;
+	if (await sectionIsOwnerBound(sectionTipo)) return true;
 	const sectionTable = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
 	return !PROJECTS_FILTER_EXEMPT_TABLES.has(sectionTable);
 }
@@ -937,7 +942,7 @@ async function buildRecordAclFilter(
 	params: ParamsCollector,
 	intent: RecordIntent = 'read',
 ): Promise<string> {
-	if (sectionIsOwnerBound(sectionTipo)) {
+	if (await sectionIsOwnerBound(sectionTipo)) {
 		return buildPresetOwnerFilter(sectionTipo, alias, principal, params, intent);
 	}
 	return buildProjectsFilter(sectionTipo, alias, principal, params);
@@ -1303,16 +1308,16 @@ async function projectsFilterIsSparse(
  * engine declares globally visible are each exempt, exactly as on the main
  * alias; anything else is gated.
  */
-function hopNeedsProjectsFilter(
+async function hopNeedsProjectsFilter(
 	principal: Principal | undefined,
 	skipProjectsFilter: boolean,
 	hopTable: string,
 	hopSection: string,
-): principal is Principal {
+): Promise<boolean> {
 	if (principal === undefined || principal.isGlobalAdmin) return false;
 	if (skipProjectsFilter) return false;
-	// Owner-bound BEFORE the table exemption (dd655 lives in an exempt table).
-	if (sectionIsOwnerBound(hopSection)) return true;
+	// Owner-bound BEFORE the table exemption (the presets live in an exempt table).
+	if (await sectionIsOwnerBound(hopSection)) return true;
 	return !PROJECTS_FILTER_EXEMPT_TABLES.has(hopTable);
 }
 
@@ -1340,7 +1345,10 @@ function buildPathScope(
 		...(readFloor === undefined ? {} : { readFloor }),
 		recordPredicate: async ({ sectionTipo: hopSection, table: hopTable, alias: hopAlias }) => {
 			const parts: string[] = [];
-			if (hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection)) {
+			if (
+				principal !== undefined &&
+				(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection))
+			) {
 				pushFragment(parts, await buildRecordAclFilter(hopSection, hopAlias, principal, params));
 			}
 			pushFragment(parts, await buildHopUserRecordsFilter(hopAlias, principal, params));

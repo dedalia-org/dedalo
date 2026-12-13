@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Export presets, layout presets and layout templates are private to their owner unless marked public.
     - On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.
     - Large photographs for object identification and the assistant go through the upload, not inside the request.
     - Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.
@@ -180,6 +181,14 @@ Merged since the last release; these ship with the next one.
 - **Opening a record that very many records point at no longer stalls the server.**
 
     The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export refuses a record pointed at by more than 10,000 records instead of reading them all; use the Relations panel to page through them.
+
+- **The assistant's record reader always reads the record it asks for.**
+
+    When the AI assistant (or the MCP record tool) read one record of a section, the server mixed in
+    the position and filter the user had last used in that section's list, so the read could come back
+    empty or show a different record. A read of a single record now ignores the saved list position.
+
+    Wire contract: `WC-2026-12-13-pin-reads-no-navigation`.
 
 - **Opening a heavily referenced transcription no longer reads every referencing record.**
 
@@ -405,6 +414,14 @@ Merged since the last release; these ship with the next one.
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
+
+- **Export presets, layout presets and layout templates are private to their owner unless marked public.** *(action needed)*
+
+    Saved search presets were already private to the user who owns them, unless marked public. The other presets built the same way — the export presets, the layout-map presets and the layout templates — were not: any user who could open them could list, open, change or delete another user's preset. They now follow the same rule: you see your own presets and the ones marked public, and only the owner (or a global administrator) can change or delete them.
+
+    A preset with no owner is no longer visible to everyone. It is shared only if it is marked public. **Check before updating:** if your users rely on ownerless presets that everybody used to see, mark them public (the "Public" field) as an administrator, or they will be visible only to administrators and to the user who created them.
+
+    Wire contract: `WC-2026-12-13-search-preset-ownership`.
 
 - **Built-in grants no longer reach other sections through alias fields, and a public search preset can no longer be locked by someone else.**
 
@@ -1673,7 +1690,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 66 entries"
+??? note "Wire contract — 67 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1734,6 +1751,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-idempotency-probe`
     - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-nested-emission-judged`
+    - `WC-2026-12-13-pin-reads-no-navigation`
     - `WC-2026-12-13-related-feed-bounded`
     - `WC-2026-12-13-relation-link-identity`
     - `WC-2026-12-13-rule-grant-containment`

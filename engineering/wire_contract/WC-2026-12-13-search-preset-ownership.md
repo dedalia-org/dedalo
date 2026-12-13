@@ -40,3 +40,24 @@ The other write doors that asked read intent now pass `'write'`: Time Machine `a
 save door below it already judged write), bulk revert's rewrite/undelete/unit gates (admin-only
 today, and an admin bypasses scope). Gate: `search_preset_ownership_native` LOCK leg. Mutant red:
 the lock door asks read intent for focus.
+
+### Addendum 2026-12-13 (owner ruling) — every dd623-built section; ownerless is not public
+
+Owner-bound is now a CLASS: dd623 and EVERY section whose real section is dd623
+(`permissions.ts isPresetSection`, via `getSectionRealTipo`): dd655, dd1781 (export presets),
+dd1244 (layout-map request-config presets) and dd25 (layout templates) today, and a future dd623
+virtual without a code change. All of them take the same predicate: read = owner/creator OR dd640
+public; write/delete/lock = owner/creator; a global admin reaches all. dd655 keeps no public arm
+(`presetPublicReadArm`): it is each user's transient editing copy, and its dd640 is copied, not a
+share decision. An OWNERLESS row (no dd654) is public ONLY through dd640, never by its missing
+owner, and is writable by its creator or a global admin only. Wire: on dd1781/dd1244/dd25 a
+non-admin no longer lists, reads, saves or deletes another user's private row by id, nor an
+ownerless row that is not dd640-public. The engine's own layout-map preset selection
+(`request_config/presets.ts`, an internal read) is unchanged: own preset first, then a dd640-public
+one. The export tool's client-side dd1781 filter is no longer the only guard. Data note: the 36 of
+54 dd623 rows on the dev copy with no owner are no longer readable to others unless dd640 says
+public; how pre-ruling shared rows are carried forward (a data step) is an open owner question in
+the C2 hand-over. Gate: `search_preset_ownership_native` CLASS leg (derived census of real-dd623
+sections plus a planted scratch virtual `zzpsv1`; per section: a stranger lists/reads only
+dd640-public rows, an ownerless non-public row is out of read scope, a public or ownerless row is
+no stranger's write target, the owner writes their own, an admin writes all).

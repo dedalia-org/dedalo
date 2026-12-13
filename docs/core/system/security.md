@@ -275,15 +275,22 @@ WHERE fragment for a gated section, or `''` when the section is not
 project-gated. A non-admin with **no** projects yields an impossible clause, so
 gated records return empty — never leaked.
 
-**Search presets are bound to their owner, not to projects.** The editing
-preset (`dd655`) and the saved search presets (`dd623`) live in a shared list
-table, so the projects filter does not apply to them; the same module applies an
-owner predicate instead (`buildPresetOwnerFilter`): a row belongs to the user its
-owner locator (`dd654`) names, or to the user who created it. On `dd623` a row
-marked public (`dd640` = yes) is also **readable** by everyone — listed and
-loaded — but only its owner may save over it, delete it or lock it for
-editing (a lock blocks the owner's writes, so it is judged as a write). A
-global admin reaches every row.
+**Presets are bound to their owner, not to projects.** Every preset section —
+the saved search presets (`dd623`) and every section built on it: the editing
+preset (`dd655`), the export presets (`dd1781`), the layout-map presets
+(`dd1244`) and the layout templates (`dd25`) — lives in a shared list table, so
+the projects filter does not apply to them; the same module applies an owner
+predicate instead (`buildPresetOwnerFilter`): a row belongs to the user its
+owner locator (`dd654`) names, or to the user who created it. Which sections
+are preset sections is decided by what they are built on (`dd623`), not by a
+list, so a new one is bound the moment it exists. A row marked public (`dd640` =
+yes) is also **readable** by everyone — listed and loaded — but only its owner
+may save over it, delete it or lock it for editing (a lock blocks the owner's
+writes, so it is judged as a write). A row with no owner is **not** public by
+that alone: only `dd640` makes it readable to others, and only a global admin
+(or its creator) may change it. The editing preset (`dd655`) never has a public
+side: it is each user's working copy of a search. A global admin reaches every
+row.
 
 ## How permissions are enforced
 

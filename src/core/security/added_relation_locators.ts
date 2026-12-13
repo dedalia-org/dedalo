@@ -44,8 +44,8 @@ import { compareLocators } from '../concepts/locator.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import {
+	isPresetSection,
 	PRESET_OWNER_COMPONENT,
-	PRESET_SECTIONS,
 	type Principal,
 	resolvePrincipal,
 } from './permissions.ts';
@@ -124,9 +124,11 @@ async function refuseProjectOutsideMembership(
 	return { code: 'project_not_member', reason: `the actor is not a member of project ${project}` };
 }
 
-/** The dd654 owner key of a saved search preset (dd655 / dd623). */
-function isPresetOwnerKey(host: AddedLocatorHost): boolean {
-	return host.componentTipo === PRESET_OWNER_COMPONENT && PRESET_SECTIONS.has(host.hostSectionTipo);
+/** The dd654 owner key of a preset (dd623 or any section whose real section is dd623). */
+async function isPresetOwnerKey(host: AddedLocatorHost): Promise<boolean> {
+	return (
+		host.componentTipo === PRESET_OWNER_COMPONENT && (await isPresetSection(host.hostSectionTipo))
+	);
 }
 
 /**
@@ -136,7 +138,7 @@ function isPresetOwnerKey(host: AddedLocatorHost): boolean {
  * the refusals ask — never a second list.
  */
 export async function addedLocatorRuleApplies(host: AddedLocatorHost): Promise<boolean> {
-	return isPresetOwnerKey(host) || (await isProjectsFilter(host));
+	return (await isPresetOwnerKey(host)) || (await isProjectsFilter(host));
 }
 
 /** Is `value` the dd128 (users) locator of `userId`? */
@@ -158,7 +160,7 @@ async function refusePresetOwnerOfAnother(
 	value: Record<string, unknown>,
 	host: AddedLocatorHost,
 ): Promise<AddedLocatorRefusal | null> {
-	if (!isPresetOwnerKey(host)) return null;
+	if (!(await isPresetOwnerKey(host))) return null;
 	const judge = await resolveJudge(host);
 	if (judge?.isGlobalAdmin === true) return null;
 	if (judge !== undefined && namesUser(value, judge.userId)) return null;

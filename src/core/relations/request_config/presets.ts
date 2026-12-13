@@ -50,7 +50,7 @@ export const REQUEST_CONFIG_PRESETS_SECTION_TIPO = 'dd1244';
  *   dd1242 Tipo (string)          — the layout tipo being configured
  *   dd642  Section tipo (string)  — the target section tipo
  *   dd1246 Mode (string)          — display mode ('edit' | 'list')
- *   dd654  User (relation)        — the owning user's section_id, null = public
+ *   dd654  User (relation)        — the owning user's section_id (none = no owner, NOT public)
  *   dd640  Public (relation→dd64) — section_id '1' = yes = shared fallback
  *   dd1566 Active (relation→dd64) — section_id '1' = yes = honored (SQL-filtered)
  *   dd625  Request config (JSON)  — the request_config_object[] payload

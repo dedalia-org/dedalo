@@ -44,6 +44,7 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
+	getSectionRealTipo,
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
 import { scheduleAccountTransitionRevocation } from './revocation.ts';
@@ -123,11 +124,29 @@ export const PRESET_OWNER_COMPONENT = 'dd654';
 export const SEARCH_PRESET_SECTION = 'dd623';
 /** dd640 — the "public" flag (→ dd64 yes/no) of a dd623 preset. */
 export const PRESET_PUBLIC_COMPONENT = 'dd640';
-/** Both preset sections: rows owned by their dd654 owner / creator (E3, CARRY-07). */
-export const PRESET_SECTIONS: ReadonlySet<string> = new Set([
-	TEMP_PRESET_SECTION_TIPO,
-	SEARCH_PRESET_SECTION,
-]);
+
+/**
+ * Is `sectionTipo` a PRESET section — dd623 itself, or ANY section whose REAL
+ * section is dd623 (E3 widened, owner ruling 2026-12-13): today dd655 (editing
+ * presets), dd1781 (export presets), dd1244 (layout-map request-config presets)
+ * and dd25 (layout templates); a future dd623 virtual is covered by class, never
+ * by a list. Its rows are owned by their dd654 owner / creator (E3, CARRY-07).
+ */
+export async function isPresetSection(sectionTipo: string): Promise<boolean> {
+	if (sectionTipo === SEARCH_PRESET_SECTION) return true;
+	return (await getSectionRealTipo(sectionTipo)) === SEARCH_PRESET_SECTION;
+}
+
+/**
+ * Does a preset section's dd640 PUBLIC arm admit READS? Every preset section
+ * but dd655 (owner ruling 2026-12-13): an ownerless row is public ONLY through
+ * dd640 — never by its missing owner. dd655 stays owner-only: it is each user's
+ * TRANSIENT editing copy of a search, whose dd640 is copied from the preset it
+ * was loaded from, not a decision to share the working search.
+ */
+export function presetPublicReadArm(sectionTipo: string): boolean {
+	return sectionTipo !== TEMP_PRESET_SECTION_TIPO;
+}
 const INVERSE_RELATIONS_COMPONENT = 'dd1596';
 /**
  * Sections whose list values are publicly readable when the matrix says 0.

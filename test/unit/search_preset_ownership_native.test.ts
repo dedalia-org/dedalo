@@ -26,17 +26,31 @@
  * LOCK leg (C2 review): acquiring a lock (`focus`) is a WRITE-intent question
  * (dd_utils_api lockRecordInScope) — a stranger polls a public row, never locks it.
  *
+ * CLASS leg (owner ruling 2026-12-13): owner-bound = EVERY section whose REAL
+ * section is dd623 (getSectionRealTipo — dd655, dd1781, dd1244, dd25 today) with
+ * the same rule; an ownerless row (no dd654) is public ONLY through dd640 and
+ * writable by a global admin only. The population is DERIVED from the ontology
+ * (every `section` node whose real section is dd623) plus a planted scratch
+ * virtual (zzpsv1 → dd623, torn down after) standing for a future one: each is
+ * judged by outcome — the list, the read scope and the write scope.
+ *
  * Mutants (each red): dd623 dropped from PRESET_SECTIONS; the public arm on the
  * write intent; the public arm dropped; the public arm on every preset section;
- * the lock door asks read intent for focus.
+ * the lock door asks read intent for focus; isPresetSection reverted to the
+ * dd623/dd655 list (class leg: dd1781/dd1244/dd25 + the scratch virtual); the
+ * public arm limited to dd623 (class leg: the virtuals' public rows); an
+ * ownerless row treated as public (class leg).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { SI_NO_YES, YES_NO_SECTION } from '../../src/core/ontology/ontology_tipos.ts';
+import { getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	PRESET_OWNER_COMPONENT,
 	PRESET_PUBLIC_COMPONENT,
@@ -77,15 +91,17 @@ const locator = (from: string, sectionTipo: string, sectionId: number) => ({
 	from_component_tipo: from,
 });
 
+/** A preset row; `ownerId` null = OWNERLESS (no dd654; created by root, never A or B). */
 async function insertPreset(
 	sectionTipo: string,
-	ownerId: number,
+	ownerId: number | null,
 	isPublic: boolean,
 	label: string,
 ): Promise<number> {
-	const relation: Record<string, unknown> = {
-		[PRESET_OWNER_COMPONENT]: [locator(PRESET_OWNER_COMPONENT, USERS_SECTION, ownerId)],
-	};
+	const relation: Record<string, unknown> =
+		ownerId === null
+			? {}
+			: { [PRESET_OWNER_COMPONENT]: [locator(PRESET_OWNER_COMPONENT, USERS_SECTION, ownerId)] };
 	if (isPublic) {
 		relation[PRESET_PUBLIC_COMPONENT] = [
 			locator(PRESET_PUBLIC_COMPONENT, YES_NO_SECTION, SI_NO_YES),
@@ -99,7 +115,7 @@ async function insertPreset(
 			section_id: null,
 			section_tipo: sectionTipo,
 			diffusion_info: null,
-			created_by_user_id: ownerId,
+			created_by_user_id: ownerId ?? -1,
 		},
 	});
 	written.push({ sectionTipo, sectionId });
@@ -331,3 +347,135 @@ describe.if(DB_READY)('search presets (dd623): read = owner OR public, write = o
 		expect([privateOfA, privateOfB, publicOfB].every((id) => seen.includes(id))).toBe(true);
 	});
 });
+
+describe.if(DB_READY)(
+	'CLASS: every section whose REAL section is dd623 is owner-bound (ruling 2026-12-13)',
+	() => {
+		/** A scratch dd623 virtual standing for a FUTURE one (zz TLD, torn down after). */
+		const SCRATCH_TLD = 'zzpsv';
+		const SCRATCH_VIRTUAL = `${SCRATCH_TLD}1`;
+		const census: string[] = [];
+		const rows = new Map<
+			string,
+			{ privateOfB: number; publicOfB: number; ownerless: number; ownerlessPublic: number }
+		>();
+		let A2: Principal;
+		let B2: Principal;
+
+		beforeAll(async () => {
+			await assertTestDatabase('search_preset_ownership_native class leg');
+			await deleteTldNodes(SCRATCH_TLD);
+			const [parent] = (await sql.unsafe('SELECT parent FROM dd_ontology WHERE tipo = $1', [
+				SEARCH_PRESET_SECTION,
+			])) as { parent: string }[];
+			await upsertDdOntologyNode({
+				tipo: SCRATCH_VIRTUAL,
+				parent: parent?.parent as string,
+				model: 'section',
+				tld: SCRATCH_TLD,
+				term: { 'lg-spa': 'scratch dd623 virtual' },
+				is_model: false,
+				is_translatable: false,
+				is_main: false,
+				relations: [{ tipo: SEARCH_PRESET_SECTION }],
+			} as never);
+			await clearOntologyDerivedCaches();
+			const sections = (await sql.unsafe(
+				"SELECT tipo FROM dd_ontology WHERE model = 'section' ORDER BY tipo",
+			)) as { tipo: string }[];
+			for (const { tipo } of sections)
+				if ((await getSectionRealTipo(tipo)) === SEARCH_PRESET_SECTION) census.push(tipo);
+			await sb.install([[SEARCH_PRESET_SECTION, SEARCH_PRESET_SECTION]]);
+			A2 = await resolvePrincipal(sb.userA);
+			B2 = await resolvePrincipal(sb.userB);
+			for (const sectionTipo of census) {
+				if (sectionTipo === TEMP_PRESET_SECTION) continue;
+				rows.set(sectionTipo, {
+					privateOfB: await insertPreset(sectionTipo, sb.userB, false, 'zzspo class private B'),
+					publicOfB: await insertPreset(sectionTipo, sb.userB, true, 'zzspo class public B'),
+					ownerless: await insertPreset(sectionTipo, null, false, 'zzspo class ownerless'),
+					ownerlessPublic: await insertPreset(
+						sectionTipo,
+						null,
+						true,
+						'zzspo class ownerless public',
+					),
+				});
+			}
+		});
+		afterAll(async () => {
+			try {
+				for (const row of written) {
+					await sql.unsafe(`DELETE FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`, [
+						row.sectionTipo,
+						row.sectionId,
+					]);
+				}
+				written.length = 0;
+			} finally {
+				await deleteTldNodes(SCRATCH_TLD);
+				await clearOntologyDerivedCaches();
+				await sb.release();
+			}
+		});
+
+		test('the census is derived and populous: dd623, its four virtuals and the planted one', () => {
+			for (const tipo of [
+				SEARCH_PRESET_SECTION,
+				TEMP_PRESET_SECTION,
+				'dd1781',
+				'dd1244',
+				'dd25',
+				SCRATCH_VIRTUAL,
+			])
+				expect(census, tipo).toContain(tipo);
+		});
+
+		test('LIST + READ: a stranger sees only dd640-public rows; an ownerless row is NOT public by itself', async () => {
+			for (const [sectionTipo, r] of rows) {
+				const seen = await visibleIds(A2, sectionTipo);
+				const verdict = {
+					sectionTipo,
+					privateOfB: seen.includes(r.privateOfB),
+					publicOfB: seen.includes(r.publicOfB),
+					ownerless: seen.includes(r.ownerless),
+					ownerlessPublic: seen.includes(r.ownerlessPublic),
+					scopeOwnerless: await isRecordInScope(sectionTipo, r.ownerless, A2),
+					scopeOwnerlessPublic: await isRecordInScope(sectionTipo, r.ownerlessPublic, A2),
+				};
+				expect(verdict).toEqual({
+					sectionTipo,
+					privateOfB: false,
+					publicOfB: true,
+					ownerless: false,
+					ownerlessPublic: true,
+					scopeOwnerless: false,
+					scopeOwnerlessPublic: true,
+				});
+			}
+		});
+
+		test('WRITE: a public or ownerless row is no stranger’s write target; the owner’s own is; an admin writes all', async () => {
+			const root = await resolvePrincipal(-1);
+			for (const [sectionTipo, r] of rows) {
+				const write = (id: number, p: Principal) =>
+					principalCanAccessRecord(sectionTipo, id, p, 'write');
+				expect({
+					sectionTipo,
+					publicOfB: await write(r.publicOfB, A2),
+					ownerlessPublic: await write(r.ownerlessPublic, A2),
+					ownerlessByB: await write(r.ownerlessPublic, B2),
+					ownByB: await write(r.privateOfB, B2),
+					admin: await write(r.ownerless, root),
+				}).toEqual({
+					sectionTipo,
+					publicOfB: false,
+					ownerlessPublic: false,
+					ownerlessByB: false,
+					ownByB: true,
+					admin: true,
+				});
+			}
+		});
+	},
+);
