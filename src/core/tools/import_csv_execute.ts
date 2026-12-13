@@ -488,28 +488,57 @@ function slotColumnFrames(column: PlannedColumn): PendingFrame[] {
  * file reused across sections stores frames under a foreign slot key, paired to
  * a main the section does not have: invisible keys no read serves.
  */
-export function frameNamedTipos(plan: readonly PlannedRecord[]): Set<string> {
-	const named = new Set<string>();
+export function frameNamedTipos(plan: readonly PlannedRecord[]): FrameNames {
+	const named: FrameNames = { slots: new Set(), mainSlots: new Map() };
 	for (const record of plan) {
-		for (const column of record.columns) {
-			for (const tipo of columnFrameTipos(column)) named.add(tipo);
-		}
+		for (const column of record.columns) addColumnFrameNames(named, column);
 	}
 	return named;
 }
 
-/** The slot + main tipos one column's frames name (see {@link frameNamedTipos}). */
-function columnFrameTipos(column: PlannedColumn): string[] {
-	const legacy = (column.dataframe ?? []).flatMap((frame) =>
-		isObject(frame) ? [frame.from_component_tipo, frame.main_component_tipo] : [],
-	);
-	const slotMains =
-		column.model === DATAFRAME_MODEL && column.hasData
-			? conformFrames(column).map((frame) => (isObject(frame) ? frame.main_component_tipo : null))
-			: [];
-	return [...legacy, ...slotMains].filter(
-		(tipo): tipo is string => typeof tipo === 'string' && tipo !== '',
-	);
+/**
+ * What a file's frames name, kept as PAIRS (review fold D3): each SLOT is judged as a
+ * member of the section, each MAIN against the slot it pairs with — by the save door's
+ * own predicate (dataframe_slots.ts isFrameMainOfSlot), so the preflight refuses exactly
+ * the files the door would refuse row by row. A frame naming no main ('' / absent) names
+ * none, as the door reads it.
+ */
+export interface FrameNames {
+	readonly slots: Set<string>;
+	/** main → the slots it is named against. */
+	readonly mainSlots: Map<string, Set<string>>;
+}
+
+/** Fold `more` into `into` (csvPlanFrameTipos, chunk by chunk). */
+export function mergeFrameNames(into: FrameNames, more: FrameNames): void {
+	for (const slot of more.slots) into.slots.add(slot);
+	for (const [main, slots] of more.mainSlots) {
+		for (const slot of slots) addMainSlot(into, main, slot);
+	}
+}
+
+/** The (slot, main) pairs one column's frames name (see {@link frameNamedTipos}). */
+function addColumnFrameNames(named: FrameNames, column: PlannedColumn): void {
+	for (const frame of column.dataframe ?? []) {
+		if (isObject(frame)) addFramePair(named, frame.from_component_tipo, frame.main_component_tipo);
+	}
+	if (column.model !== DATAFRAME_MODEL || !column.hasData) return;
+	for (const frame of conformFrames(column)) {
+		if (isObject(frame)) addFramePair(named, column.tipo, frame.main_component_tipo);
+	}
+}
+
+/** One frame's slot and (when it names one) main. */
+function addFramePair(named: FrameNames, slot: unknown, main: unknown): void {
+	if (typeof slot !== 'string' || slot === '') return;
+	named.slots.add(slot);
+	if (typeof main === 'string' && main !== '') addMainSlot(named, main, slot);
+}
+
+function addMainSlot(named: FrameNames, main: string, slot: string): void {
+	const slots = named.mainSlots.get(main);
+	if (slots === undefined) named.mainSlots.set(main, new Set([slot]));
+	else slots.add(slot);
 }
 
 /** One slot-column frame as a PendingFrame; a frame that cannot be paired refuses the row. */
@@ -1823,11 +1852,9 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
  * of O(file) — and both walks run the ONE planner, so the frames judged are
  * exactly the frames written.
  */
-export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<Set<string>> {
-	const named = new Set<string>();
-	for await (const chunk of plan.chunks()) {
-		for (const tipo of frameNamedTipos(chunk.records)) named.add(tipo);
-	}
+export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<FrameNames> {
+	const named: FrameNames = { slots: new Set(), mainSlots: new Map() };
+	for await (const chunk of plan.chunks()) mergeFrameNames(named, frameNamedTipos(chunk.records));
 	return named;
 }
 

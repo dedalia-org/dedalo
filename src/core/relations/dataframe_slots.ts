@@ -711,9 +711,11 @@ export async function assertFrameMainsInSection(
  * either a component of the record's section (THE SECTION CONTAINMENT LAW) or a main whose
  * own config ANCHORS this slot on this section — a SIBLING-anchored slot keeps its frames
  * on another section's record at the same id (stored_members.ts mainAnchorsSlotOn; the
- * read's door 3, read.ts siblingSlotServable).
+ * read's door 3, read.ts siblingSlotServable). Exported for the CSV import's file-level
+ * preflight (tool_import_dedalo_csv foreignFrameErrors), which judges each (slot, main) pair
+ * of a file by THIS predicate — the door and the preflight are one law (review fold D3).
  */
-async function isFrameMainOfSlot(
+export async function isFrameMainOfSlot(
 	mainTipo: string,
 	slotTipo: string,
 	sectionTipo: string,
@@ -722,17 +724,28 @@ async function isFrameMainOfSlot(
 	const storage = await mainStorage(mainTipo);
 	if (storage === null || getComponentModel(storage.model) === undefined) return false;
 	if (await tipoInSectionContainment(mainTipo, sectionTipo)) return true;
-	const { mainAnchorsSlotOn } = await import('../section/record/stored_members.ts');
+	// THE SAVE DOOR'S OWN MEMBER SET too (review fold D1): a main the record stores outside
+	// the containment walk — a composed-form member (the section's own show ddo_map names
+	// another node), a box-parked member — is the record's component as much as one under
+	// the section node, and the door that admits its value must admit its frames.
+	const { mainAnchorsSlotOn, sectionStoredTipos } = await import(
+		'../section/record/stored_members.ts'
+	);
+	if ((await sectionStoredTipos(sectionTipo)).has(mainTipo)) return true;
 	return mainAnchorsSlotOn(mainTipo, slotTipo, sectionTipo);
 }
 
-/** Every `main_component_tipo` the value-carrying changes name (a non-string one too: refused). */
+/**
+ * Every `main_component_tipo` the value-carrying changes name (a non-string one too:
+ * refused). An absent, null or EMPTY one names no main — an unstamped legacy frame, the
+ * same three spellings isOwnFrame reads as "names none" (review fold D5: '' was refused).
+ */
 function incomingFrameMains(changedData: readonly unknown[]): Set<string> {
 	const mains = new Set<string>();
 	for (const change of changedData) {
 		for (const entry of changeEntries(change)) {
 			const main = isFrameEntry(entry) ? entry.main_component_tipo : undefined;
-			if (main !== undefined && main !== null) mains.add(String(main));
+			if (main !== undefined && main !== null && main !== '') mains.add(String(main));
 		}
 	}
 	return mains;

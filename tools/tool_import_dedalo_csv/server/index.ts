@@ -33,6 +33,7 @@ import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts'
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
+import { isFrameMainOfSlot } from '../../../src/core/relations/dataframe_slots.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
@@ -53,6 +54,7 @@ import {
 import {
 	csvPlanFrameTipos,
 	executeCsvImport,
+	type FrameNames,
 	frameNamedTipos,
 } from '../../../src/core/tools/import_csv_execute.ts';
 import {
@@ -270,10 +272,11 @@ async function assertImportableColumns(
  * or a slot column carried over from another section's export would otherwise
  * store frames under a foreign slot key, paired to a main this section does not
  * have. Refused whole, before the dd800 mint (a refusal leaves no trace).
- * `frameTipos` is the WHOLE file's set (csvPlanFrameTipos, the validation pass).
+ * `frameTipos` is the WHOLE file's slots + (main, slot) pairs (csvPlanFrameTipos, the
+ * validation pass) — each main judged against its slot by the save door's own predicate.
  */
 async function assertFrameMembers(
-	frameTipos: ReadonlySet<string>,
+	frameTipos: FrameNames,
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<void> {
@@ -288,11 +291,20 @@ async function assertFrameMembers(
  * file the import then refused).
  */
 async function foreignFrameErrors(
-	frameTipos: ReadonlySet<string>,
+	frameTipos: FrameNames,
 	sectionTipo: string,
 	principal: Principal,
 ): Promise<string[]> {
-	const foreign = await foreignComponentTipos(frameTipos, sectionTipo, principal);
+	const foreign = await foreignComponentTipos(frameTipos.slots, sectionTipo, principal);
+	// each main against the slot it pairs with, by the save door's own predicate (D3)
+	for (const [main, slots] of frameTipos.mainSlots) {
+		if (foreign.includes(main)) continue;
+		for (const slot of slots) {
+			if (await isFrameMainOfSlot(main, slot, sectionTipo)) continue;
+			foreign.push(main);
+			break;
+		}
+	}
 	return foreign.map(
 		(tipo) =>
 			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,

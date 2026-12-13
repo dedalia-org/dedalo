@@ -25,9 +25,13 @@ import {
 	getMatrixTableFromTipo,
 	tipoInSectionContainment,
 } from '../../src/core/ontology/resolver.ts';
-import { mainStorage } from '../../src/core/relations/dataframe_slots.ts';
+import {
+	assertFrameMainsInSection,
+	mainStorage,
+} from '../../src/core/relations/dataframe_slots.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { sectionStoredTipos } from '../../src/core/section/record/stored_members.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -216,5 +220,37 @@ describe('RCY-171 — the write engine: a whole-slot write names only member mai
 				(frame) => frame.main_component_tipo === MAIN && Number(frame.section_id) === 505,
 			),
 		).toBe(true);
+	});
+});
+
+// Review fold (D1 / D5): the law's predicate, at the function the chokepoint calls.
+describe('RCY-171 review fold — a main the save door stores is a main; an empty main names none', () => {
+	/** test2's own show ddo_map names test52, a node parented under test3 (the composed form). */
+	const COMPOSED_SECTION = 'test2';
+	const COMPOSED_MAIN = 'test52';
+
+	const verdict = (sectionTipo: string, callerMain: string | null, changes: unknown[] = []) =>
+		assertFrameMainsInSection(FRAME, sectionTipo, callerMain, changes).then(
+			() => 'admitted',
+			(error: unknown) => (error as { code?: string }).code ?? 'thrown',
+		);
+
+	test('a COMPOSED-FORM member (outside the containment walk) is admitted as a main', async () => {
+		// the situation: stored by the save door, NOT under the section node
+		expect((await sectionStoredTipos(COMPOSED_SECTION)).has(COMPOSED_MAIN)).toBe(true);
+		expect(await tipoInSectionContainment(COMPOSED_MAIN, COMPOSED_SECTION)).toBe(false);
+		expect(await verdict(COMPOSED_SECTION, COMPOSED_MAIN)).toBe('admitted');
+		// control: a component neither stored nor anchoring stays refused
+		expect(await verdict(COMPOSED_SECTION, FOREIGN_MAIN)).toBe('request.invalid_source');
+	});
+
+	test('a whole-slot frame with an EMPTY main names none (an unstamped legacy frame), as isOwnFrame reads it', async () => {
+		const frame = (main: unknown) => ({
+			value: [{ type: 'dd151', section_tipo: 'rsc1242', section_id: 1, main_component_tipo: main }],
+		});
+		expect(await verdict(HOST_SECTION, null, [frame('')])).toBe('admitted');
+		expect(await verdict(HOST_SECTION, null, [frame(null)])).toBe('admitted');
+		// control: a foreign main in the same shape is refused
+		expect(await verdict(HOST_SECTION, null, [frame(FOREIGN_MAIN)])).toBe('request.invalid_source');
 	});
 });
