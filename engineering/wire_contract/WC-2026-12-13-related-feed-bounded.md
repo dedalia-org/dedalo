@@ -42,7 +42,9 @@
   node per paint) are the FIRST 100 (`RELATED_REFERENCES_PAGE`) by section_id, no longer every
   referencing record. The EQ/BI icon (presence) is unchanged; a non-icon element over a hub
   carries the first page only.
-- **Not covered here:** `buildRelationList` (the `relation_list` read through
-  `read_facade`) still charges no cells — its file is held by another lane; reported.
-- **Gate:** `related_feed_bounded_native` B (spied, three feeds) +
+- **Relation-list grid** (`buildRelationList`, the `relation_list` read through
+  `read_facade`): charged like the related cells — records × authorized columns × 10 units
+  — after the columns are known (ontology only) and BEFORE the hit prefetch and every cell
+  resolution. Past the budget: `request.budget_exceeded`, nothing read.
+- **Gate:** `related_feed_bounded_native` B (spied: notes, related cells, relation-list grid, persons) +
   `ts_object_related_inverse_icon_native` 7 (hub of 101 referrers → page of 100, icon shown).

@@ -48,6 +48,8 @@ import type { Principal } from '../security/permissions.ts';
 import {
 	authorizedRelationListColumns,
 	positiveWindowLimit,
+	RELATED_CELL_UNITS,
+	relationListCellCount,
 	resolveCellValue,
 } from './relation_list.ts';
 import { currentDataLang } from './request_lang.ts';
@@ -97,8 +99,8 @@ export interface RelatedRecord {
  */
 export const RELATED_FEED_CEILING = CLIENT_MAX_LIMIT;
 
-/** One relation-list cell's weight on the request budget: a record read + a value resolve. */
-export const RELATED_CELL_UNITS = 10;
+/** One relation-list cell's weight on the request budget (one constant for both grids). */
+export { RELATED_CELL_UNITS };
 
 /** The related payload of one bounded window (the related_search door's page). */
 export async function buildRelatedSections(
@@ -200,7 +202,7 @@ async function relatedPayload(
 	const lang = options.lang ?? currentDataLang();
 	const columnsBySection = await readableColumns(records);
 	chargeRequestBudget(
-		cellCount(records, columnsBySection) * RELATED_CELL_UNITS,
+		relationListCellCount(records, columnsBySection) * RELATED_CELL_UNITS,
 		'related_sections.cells',
 	);
 	const context = await sectionsContext(columnsBySection, lang);
@@ -228,13 +230,6 @@ async function readableColumns(records: RelatedRecord[]): Promise<Map<string, st
 		);
 	}
 	return columnsBySection;
-}
-
-/** How many cells the payload will resolve. */
-function cellCount(records: RelatedRecord[], columnsBySection: Map<string, string[]>): number {
-	let cells = 0;
-	for (const record of records) cells += columnsBySection.get(record.section_tipo)?.length ?? 0;
-	return cells;
 }
 
 /** Per referencing section: the SECTION context entry first, then one per column. */

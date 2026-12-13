@@ -25,6 +25,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import {
 	dateItemToValue,
 	dateModeOf,
@@ -1468,19 +1469,80 @@ export async function buildRelationList(
 		},
 	);
 
-	// PER-CALL record loader (the export-run seam this module already exposes
-	// as CellValueResolveOptions.loadRecord, never wired here until 2026-07-20):
-	// a heavily-referenced host (an image on 4,682 coins) resolved every cell
-	// with uncached single reads — tens of thousands of round-trips (~27 s).
-	// The hit records are batch-prefetched per section; relation TARGETS load
-	// lazily but dedup massively (thousands of coins share the same mint/author
-	// labels). Never module-scoped — request isolation.
+	// WEIGHED BEFORE THE WORK (RCY-130 review, D2): the columns are ontology
+	// state, so the cell count is known before any record is read — the hit
+	// prefetch and every cell resolution are charged first.
+	const columnsBySection = await relationListColumnsBySection(hits);
+	chargeRequestBudget(
+		relationListCellCount(hits, columnsBySection) * RELATED_CELL_UNITS,
+		'relation_list.cells',
+	);
+	const loadRecord = await prefetchedRecordLoader(hits);
+	return relationListGrid(hits, columnsBySection, lang, loadRecord);
+}
+
+/** Per referencing section, in first-sight order: its authorized grid columns. */
+async function relationListColumnsBySection(
+	hits: readonly { section_tipo: string }[],
+): Promise<Map<string, string[]>> {
+	const columnsBySection = new Map<string, string[]>();
+	for (const hit of hits) {
+		if (columnsBySection.has(hit.section_tipo)) continue;
+		columnsBySection.set(hit.section_tipo, await authorizedRelationListColumns(hit.section_tipo));
+	}
+	return columnsBySection;
+}
+
+/** How many value cells a grid over `records` resolves (the id cell is free). */
+export function relationListCellCount(
+	records: readonly { section_tipo: string }[],
+	columnsBySection: Map<string, string[]>,
+): number {
+	let cells = 0;
+	for (const record of records) cells += columnsBySection.get(record.section_tipo)?.length ?? 0;
+	return cells;
+}
+
+/** One relation-list cell's weight on the request budget: a record read + a value resolve. */
+export const RELATED_CELL_UNITS = 10;
+
+type RecordLoader = (
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+) => Promise<MatrixRecord | null>;
+
+/** The hit ids per section, in first-sight order (one batch read each). */
+function hitIdsBySection(
+	hits: readonly { section_tipo: string; section_id: number }[],
+): Map<string, number[]> {
+	const idsBySection = new Map<string, number[]>();
+	for (const hit of hits) {
+		const ids = idsBySection.get(hit.section_tipo);
+		if (ids === undefined) idsBySection.set(hit.section_tipo, [hit.section_id]);
+		else ids.push(hit.section_id);
+	}
+	return idsBySection;
+}
+
+/**
+ * PER-CALL record loader (the export-run seam this module already exposes as
+ * CellValueResolveOptions.loadRecord): a heavily-referenced host (an image on
+ * 4,682 coins) resolved every cell with uncached single reads — tens of
+ * thousands of round-trips (~27 s). The hit records are batch-prefetched per
+ * section; relation TARGETS load lazily but dedup massively (thousands of coins
+ * share the same mint/author labels). Never module-scoped — request isolation.
+ */
+async function prefetchedRecordLoader(
+	hits: readonly { section_tipo: string; section_id: number }[],
+): Promise<RecordLoader> {
 	const recordCache = new Map<string, MatrixRecord | null>();
-	const loadRecord = async (
-		tableName: string,
-		sectionTipo: string,
-		sectionId: number,
-	): Promise<MatrixRecord | null> => {
+	for (const [sectionTipo, ids] of hitIdsBySection(hits)) {
+		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
+		const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+		for (const id of ids) recordCache.set(`${sectionTipo}/${id}`, records.get(id) ?? null);
+	}
+	return async (tableName, sectionTipo, sectionId) => {
 		const key = `${sectionTipo}/${sectionId}`;
 		const hit = recordCache.get(key);
 		if (hit !== undefined) return hit;
@@ -1489,56 +1551,54 @@ export async function buildRelationList(
 		recordCache.set(key, record); // null too: a miss must not re-query
 		return record;
 	};
-	{
-		const idsBySection = new Map<string, number[]>();
-		for (const hit of hits) {
-			const ids = idsBySection.get(hit.section_tipo);
-			if (ids === undefined) idsBySection.set(hit.section_tipo, [hit.section_id]);
-			else ids.push(hit.section_id);
-		}
-		for (const [sectionTipo, ids] of idsBySection) {
-			const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-			const records = await readMatrixRecordBatch(table, sectionTipo, ids);
-			for (const id of ids) recordCache.set(`${sectionTipo}/${id}`, records.get(id) ?? null);
-		}
-	}
+}
 
+/** A section's context entries: the id column, then one per grid column. */
+async function relationListSectionContext(
+	sectionTipo: string,
+	columns: readonly string[],
+	lang: string,
+): Promise<Record<string, unknown>[]> {
+	const sectionLabel = await termByTipo(sectionTipo, lang);
+	const context: Record<string, unknown>[] = [
+		{
+			section_tipo: sectionTipo,
+			section_label: sectionLabel,
+			component_tipo: 'id',
+			component_label: 'id',
+		},
+	];
+	for (const columnTipo of columns) {
+		context.push({
+			section_tipo: sectionTipo,
+			section_label: sectionLabel,
+			component_tipo: columnTipo,
+			component_label: await termByTipo(columnTipo, lang),
+		});
+	}
+	return context;
+}
+
+/** The grid: per hit, its section's context at first sight, the id cell, a value cell per column. */
+async function relationListGrid(
+	hits: readonly { section_tipo: string; section_id: number }[],
+	columnsBySection: Map<string, string[]>,
+	lang: string,
+	loadRecord: RecordLoader,
+): Promise<RelationListResult> {
 	const context: Record<string, unknown>[] = [];
 	const data: Record<string, unknown>[] = [];
 	const unresolved: string[] = [];
-	const columnsBySection = new Map<string, string[]>();
-
+	const seen = new Set<string>();
 	for (const hit of hits) {
-		// First sight of a section: emit its context columns (id + grid columns).
-		let columns = columnsBySection.get(hit.section_tipo);
-		if (columns === undefined) {
-			columns = await authorizedRelationListColumns(hit.section_tipo);
-			columnsBySection.set(hit.section_tipo, columns);
-			const sectionLabel = await termByTipo(hit.section_tipo, lang);
-			context.push({
-				section_tipo: hit.section_tipo,
-				section_label: sectionLabel,
-				component_tipo: 'id',
-				component_label: 'id',
-			});
-			for (const columnTipo of columns) {
-				context.push({
-					section_tipo: hit.section_tipo,
-					section_label: sectionLabel,
-					component_tipo: columnTipo,
-					component_label: await termByTipo(columnTipo, lang),
-				});
-			}
+		const columns = columnsBySection.get(hit.section_tipo) ?? [];
+		if (!seen.has(hit.section_tipo)) {
+			seen.add(hit.section_tipo);
+			context.push(...(await relationListSectionContext(hit.section_tipo, columns, lang)));
 		}
-
-		// One row: the id cell (no value key) + a value cell per column.
-		// `hit.section_id` is already an int off the relation index — emit it
-		// as-is (WC-2026-08-10-section-id-int-canonical repeals the String()).
-		data.push({
-			section_tipo: hit.section_tipo,
-			section_id: hit.section_id,
-			component_tipo: 'id',
-		});
+		// `hit.section_id` is already an int off the relation index — emitted as-is
+		// (WC-2026-08-10-section-id-int-canonical repeals the String()).
+		data.push({ section_tipo: hit.section_tipo, section_id: hit.section_id, component_tipo: 'id' });
 		for (const columnTipo of columns) {
 			const cell: Record<string, unknown> = {
 				section_tipo: hit.section_tipo,
@@ -1558,6 +1618,5 @@ export async function buildRelationList(
 			data.push(cell);
 		}
 	}
-
 	return { context, data, unresolved };
 }

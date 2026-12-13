@@ -23,7 +23,7 @@
  *   N. NOTES: 40 copies of one note mark + one other note → TWO notes served,
  *      each once.
  *   B. BUDGET (D2 — weighed before the work): the note resolution, the
- *      related cells and the persons feed (owner reads, then labels) charge the
+ *      related cells, the relation-list grid and the persons feed (owner reads, then labels) charge the
  *      request budget BEFORE the work; a budget one unit short refuses with
  *      request.budget_exceeded having done NONE of the charged work (spied:
  *      note/owner record reads, cell resolutions, person labels = 0), the exact
@@ -38,7 +38,9 @@
  *   - (review fold) notes charge moved after the loop → B red (note reads > 0);
  *     cells charge moved after the loop → B red (cell resolutions > 0); persons
  *     owner charge after the reads → B red (owner reads > 0); persons label
- *     charge after the labels → B red (labels > 0).
+ *     charge after the labels → B red (labels > 0); buildRelationList charge
+ *     after the grid → B red (grid cells > 0), before the grid but after the
+ *     prefetch → B red (hit batches > 0), dropped → B red.
  *
  * SITUATION: the `zzrfb` scratch ontology (host section + text_area declaring
  * tags_persons/tags_notes, a referencing section with a persons portal, a title
@@ -231,8 +233,15 @@ else {
 	async function weighed(
 		units: number,
 		call: () => Promise<unknown>,
-	): Promise<{ outcome: string; refReads: number; cells: number; labels: number }> {
+	): Promise<{
+		outcome: string;
+		refReads: number;
+		refBatches: number;
+		cells: number;
+		labels: number;
+	}> {
 		const reads = spyOn(matrixModule, 'readMatrixRecord');
+		const batches = spyOn(matrixModule, 'readMatrixRecordBatch');
 		const cells = spyOn(relationListModule, 'resolveCellValue');
 		const labels = spyOn(termResolverModule, 'getTermTipos');
 		try {
@@ -240,11 +249,13 @@ else {
 			return {
 				outcome,
 				refReads: reads.mock.calls.filter((args) => args[1] === REF).length,
+				refBatches: batches.mock.calls.filter((args) => args[1] === REF).length,
 				cells: cells.mock.calls.length,
 				labels: labels.mock.calls.length,
 			};
 		} finally {
 			reads.mockRestore();
+			batches.mockRestore();
 			cells.mockRestore();
 			labels.mockRestore();
 		}
@@ -345,6 +356,18 @@ else {
 			const cellsExact = await weighed(cellsCost, cellsCall);
 			expect(cellsExact.outcome).toBe('served');
 			expect(cellsExact.cells, 'non-vacuity: every cell resolved').toBe(WHOLE_REFS.length);
+
+			// The relation-list grid (read_facade's door): the same cells, charged
+			// before the hit prefetch and the cell loop.
+			const gridCall = () => buildRelationList(HOST, HOST_WHOLE, { limit: 10 });
+			const gridShort = await weighed(cellsCost - 1, gridCall);
+			expect(gridShort.outcome).toBe('request.budget_exceeded');
+			expect(gridShort.cells, 'no grid cell resolved before the charge').toBe(0);
+			expect(gridShort.refBatches, 'no hit record prefetched before the charge').toBe(0);
+			const gridExact = await weighed(cellsCost, gridCall);
+			expect(gridExact.outcome).toBe('served');
+			expect(gridExact.cells, 'non-vacuity: every grid cell resolved').toBe(WHOLE_REFS.length);
+			expect(gridExact.refBatches, 'non-vacuity: the hits are prefetched').toBe(1);
 
 			// Persons: three owners (21-23) read, four distinct persons labelled
 			// (HOST/2 shared by all three, deduped, + 921/922/923).
