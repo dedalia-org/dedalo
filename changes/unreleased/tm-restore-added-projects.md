@@ -3,6 +3,7 @@ title: A Time Machine restore can no longer put a record, or a user, back into a
 type: security
 audience: admin
 date: 2026-12-13
+wc: WC-2026-12-13-tm-restore-added-locators
 ---
 Saving a project assignment already refused a project the saving user does not belong to.
 Applying an older Time Machine version, undeleting a record or reverting a bulk process

@@ -409,6 +409,12 @@ record it names (a file aimed at the media access-control store, the web-server
 rule files or another record's media), and the Users (`dd128`) or Profiles
 (`dd234`) section unless you name it with `--security-sections dd128,dd234` —
 an account or a permission grant is never a side effect of moving records.
+The Activity log and the ontology's own records (`dd0`, `rsc0`, `ontology35` and the
+like) are never restored from an archive, whatever the flags: the activity log is
+only ever appended by Dédalo, and ontology arrives through an ontology install or
+update. A restored record whose image takes its file name from another field may
+not take a name another record already uses (the same rule as a save); the whole
+restore is then refused and nothing is written.
 A restored Users record keeps the two rules every save keeps, and has no override:
 its login name may not be one another account already holds, and root's record is
 never restored with a password other than its current one — either refusal writes

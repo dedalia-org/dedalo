@@ -53,9 +53,13 @@
  * Refused with the rule's own typed error (`resource.conflict` /
  * `record.root_password_write_refused`) inside the rows' transaction: no row
  * is written. Gate: test/unit/archive_restore_username_rule_native.test.ts.
+ * The same holds for §3i, the image_id stem rules, on EVERY row (RCY-098 —
+ * {@link judgeRestoredStems}; gate test/unit/archive_structural_sections_native.test.ts).
  *
  * REFUSES BEFORE IT WRITES. Everything that can be checked is checked first —
- * digests, the security sections the operator did not name, the media paths
+ * digests, the structural sections (security sections the operator did not
+ * name; logs and ontology source records, never — by the table each resolves
+ * to), the media paths
  * that are no record's file, the ontology conflict set, the existing-record set,
  * the media target set, and every locator's resolution — and the refusal names
  * what it found. (One check runs at the head of the ontology transaction instead, under
@@ -111,6 +115,7 @@ import {
 	insertMatrixRecordWithExplicitId,
 	lockMatrixRowsForUpdate,
 	type MatrixWriteValues,
+	SEQUENCE_ID_MATRIX_TABLES,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
 import { acquireValueClaimLock, withTransaction } from '../db/postgres.ts';
@@ -127,6 +132,7 @@ import { getTldFromTipo } from '../ontology/tld.ts';
 import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
 import {
 	afterRecordWrite,
+	assertColumnStemRules,
 	pinCoveredObserverSlots,
 	rederiveHiIndex,
 	wholeRowCoveredSlots,
@@ -138,7 +144,6 @@ import {
 	usernameItemsOfColumns,
 	usernamesOf,
 } from '../section_record/username_rule.ts';
-import { PROFILES_SECTION_TIPO } from '../security/revocation.ts';
 import {
 	isRootUserRecord,
 	ROOT_PASSWORD_COMPONENT,
@@ -174,10 +179,11 @@ export interface RestoreOptions {
 	/** A media file that exists with different bytes: refuse (default) or overwrite. */
 	onExistingMedia?: 'refuse' | 'overwrite';
 	/**
-	 * The SECURITY sections (SECURITY_SECTIONS: users, profiles) this restore may
-	 * write, each named by the operator. An archive carrying one that is not named
-	 * is refused before anything is written (RCX-185): a users or profiles row is
-	 * an account or a grant, never a side effect of moving records.
+	 * The SECURITY sections (those stored in matrix_users / matrix_profiles —
+	 * SECURITY_TABLES) this restore may write, each named by the operator. An
+	 * archive carrying one that is not named is refused before anything is
+	 * written (RCX-185): a users or profiles row is an account or a grant, never
+	 * a side effect of moving records.
 	 */
 	securitySections?: readonly string[];
 	/** Scratch-root seam (gates); production omits it. */
@@ -480,27 +486,68 @@ interface MediaCopy {
 }
 
 /**
- * THE SECURITY SECTIONS (RCX-185): users (accounts, password hashes, profile
- * links) and profiles (grants). A restore writes every section its manifest
- * names, and the manifest is untrusted input — so these are written only when
- * the operator names them (`securitySections`, CLI `--security-sections`).
+ * THE STRUCTURAL SECTIONS, judged by the TABLE a section resolves to — never a
+ * literal tipo list (RCX-185 class; RCY-309, RCY-353): a virtual of users stores
+ * accounts as surely as dd128 does, and `rsc0` lands in
+ * matrix_ontology by the `<tld>0` rule before any node lookup. The manifest is
+ * untrusted input (engineering/ARCHIVE_FORMAT.md).
+ *
+ *  - SECURITY tables — accounts (password hashes, profile links) and grants:
+ *    written only when the operator names the section (`securitySections`, CLI
+ *    `--security-sections`).
+ *  - NEVER-RESTORED tables — no option writes them: the LOGS (Activity, the
+ *    diffusion log, every own-sequence table: an audit trail is appended by
+ *    the engine, never rewritten from an archive) and the ONTOLOGY SOURCE
+ *    records (matrix_ontology / _main: `<tld>0` such as `rsc0`, the tld
+ *    registry — ontology arrives through its own install / update door, and a
+ *    source record planted here would become a live definition at the tld's
+ *    next projection).
+ *
+ * Asked at plan time for every section the destination already resolves, and
+ * again after the ontology commit for every section (a node the archive brings
+ * resolves only then, and a conflict overwrite may have re-pointed a table) —
+ * before any row is written. Gate: test/unit/archive_structural_sections_native.test.ts.
  */
-export const SECURITY_SECTIONS: readonly string[] = Object.freeze([
-	USERS_SECTION_TIPO,
-	PROFILES_SECTION_TIPO,
-]);
+const SECURITY_TABLES: readonly string[] = Object.freeze(['matrix_users', 'matrix_profiles']);
 
-/** Refuse an archived security section the operator did not name. Plan time. */
-function refuseUnnamedSecuritySections(manifest: ArchiveManifest, options: RestoreOptions): void {
+const LOG_REASON = 'a log the engine appends, never rewritten from an archive';
+const ONTOLOGY_REASON =
+	'ontology source records, which arrive through the ontology install / update door, never as archived records';
+
+/** Table → why no restore writes it. */
+const NEVER_RESTORED_TABLES: Readonly<Record<string, string>> = Object.freeze({
+	...Object.fromEntries(SEQUENCE_ID_MATRIX_TABLES.map((table) => [table, LOG_REASON])),
+	matrix_activity_diffusion: LOG_REASON,
+	matrix_ontology: ONTOLOGY_REASON,
+	matrix_ontology_main: ONTOLOGY_REASON,
+});
+
+/** Why `tipo` (stored in `table`) is not written by this restore — undefined: it is. */
+function structuralRefusal(
+	table: string,
+	tipo: string,
+	named: ReadonlySet<string>,
+): string | undefined {
+	const never = NEVER_RESTORED_TABLES[table];
+	if (never !== undefined) {
+		return `the archive carries the section '${tipo}', stored in ${table}: ${never} — no option restores it`;
+	}
+	if (!SECURITY_TABLES.includes(table) || named.has(tipo)) return undefined;
+	return `the archive carries the security section '${tipo}' (${table}: accounts and grants) — restored only when named (pass securitySections:['${tipo}'], CLI --security-sections ${tipo})`;
+}
+
+/** Refuse every structural section (see above) the destination resolves now, through `refusal`. */
+async function refuseStructuralSections(
+	manifest: ArchiveManifest,
+	options: RestoreOptions,
+	refusal: (message: string, coordinates: Record<string, string | number>) => never,
+): Promise<void> {
 	const named = new Set(options.securitySections ?? []);
 	for (const section of manifest.sections) {
-		if (!SECURITY_SECTIONS.includes(section.section_tipo) || named.has(section.section_tipo)) {
-			continue;
-		}
-		refuse(
-			`the archive carries the security section '${section.section_tipo}' (users / profiles: accounts and grants) — restored only when named (pass securitySections:['${section.section_tipo}'], CLI --security-sections ${section.section_tipo})`,
-			{ section_tipo: section.section_tipo },
-		);
+		const table = await getMatrixTableFromTipo(section.section_tipo);
+		if (table === null) continue;
+		const reason = structuralRefusal(table, section.section_tipo, named);
+		if (reason !== undefined) refusal(reason, { section_tipo: section.section_tipo, table });
 	}
 }
 
@@ -724,6 +771,7 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 	const live = ctx.existing.has(line.section_id) ? await liveColumnsLocked(target) : null;
 	await judgeUsersRow(line, ctx, live ?? {});
 	const snapshot = snapshotOf(line.columns);
+	await judgeRestoredStems(target, values, snapshot);
 	const covered = await restoredCoveredSlots(ctx.sectionTipo, snapshot, live);
 	await keepLiveCoveredUnits(values, snapshot, live, covered);
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
@@ -749,6 +797,31 @@ async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Pr
 			observed: restoredObservation(snapshot, live, ctx.userId, covered),
 		},
 	);
+}
+
+/**
+ * §3i FOR THE ARCHIVED ROW (RCY-098): the image_id stem rules the chokepoint asks
+ * every whole-record write (record_write.ts assertColumnStemRules — C20 unique /
+ * address claim → `media.stem_in_use`, C22 locked while files exist →
+ * `media.stem_locked`), asked of the archived row against the DESTINATION, under
+ * the row's lock, before it lands: an archived record cannot claim a live
+ * record's media address (the ownership check derives paths from this very
+ * stem). A refusal rolls every row back; no media is copied. A stem the law
+ * stores trimmed is rebound in its trimmed form (that column alone stops being
+ * verbatim); the audit row records what is stored.
+ */
+async function judgeRestoredStems(
+	target: { table: string; sectionTipo: string; sectionId: number },
+	values: MatrixWriteValues,
+	snapshot: Record<string, unknown>,
+): Promise<void> {
+	const judged = { ...snapshot } as MatrixWriteValues;
+	const columns = await assertColumnStemRules(target, judged, 'restoreArchive');
+	for (const column of columns) {
+		if (judged[column] === snapshot[column]) continue;
+		values[column] = judged[column] ?? null;
+		snapshot[column] = judged[column] ?? null;
+	}
 }
 
 /** The archived row's columns, bound verbatim (the lossless passthrough); absent = SQL NULL. */
@@ -983,7 +1056,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	const recordsBySection = readAllRecords(archiveDir, manifest);
 
 	// ── plan (nothing written yet) ──
-	refuseUnnamedSecuritySections(manifest, options);
+	await refuseStructuralSections(manifest, options, refuse);
 	refuseUnownedMediaClaims(manifest, recordsBySection);
 	const ontologyPlan = await planOntology(ontology.subtree, options.onOntologyConflict);
 	const locators = await planLocators(recordsBySection);
@@ -1021,6 +1094,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	// without their definitions, cannot occur.
 	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
 	await clearOntologyDerivedCaches();
+	await refuseStructuralSections(manifest, options, refuseAfterOntology);
 	await refuseUnderivedMediaPaths(manifest, recordsBySection, options.mediaRoot);
 	const timestamp = dbTimestamp();
 	await withTransaction(async () => {

@@ -129,9 +129,22 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    × extension + the posterframe, against the destination's ontology) — checked right after the
    ontology commit (the grammar needs the nodes, which may arrive with the archive) and before any
    row or file is written. No override.
-7. **Security sections**: an archived `dd128` (users) or `dd234` (profiles) section is refused unless
-   the operator names it (`--security-sections dd128,dd234`; `securitySections`) — an account or a
-   grant is never a side effect of moving records. No override beyond naming it.
+7. **Structural sections, by the TABLE each resolves to** (never a tipo list — a virtual of users
+   stores accounts too): a section stored in `matrix_users` / `matrix_profiles` (accounts, grants)
+   is refused unless the operator names it (`--security-sections dd128,dd234`; `securitySections`)
+   — an account or a grant is never a side effect of moving records; a section stored in a LOG
+   table (`matrix_activity`, `matrix_activity_diffusion`, every own-sequence table) or in the
+   ontology SOURCE tables (`matrix_ontology`, `matrix_ontology_main`: `<tld>0` such as `rsc0`, `ontology35`,
+   the tld registry) is refused with no override — an audit trail is never rewritten from an
+   archive, and ontology arrives through its own install / update door. Judged at plan time for
+   every section the destination resolves, and again after the ontology commit for every section
+   (a section node the archive brings resolves only then) — before any row is written.
+8. **Every row passes the image_id stem rules** (record_write §3i — `media.stem_in_use`: a stem
+   another live record of the section holds, or another record's address; `media.stem_locked`: a
+   stem changed while files exist under it), judged against the destination under the row's lock,
+   inside the rows' transaction: a refusal writes no row and copies no file. An archived record
+   cannot claim a live record's media address (the ownership check of 6 derives paths from this
+   very stem).
 
 Then: the ontology subtree is written (one transaction, under the projection lock of every tld it
 writes — ordered against rebuild, teardown and the per-record and lifecycle doors). Under that lock,

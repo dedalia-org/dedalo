@@ -200,6 +200,10 @@ Merged since the last release; these ship with the next one.
 
     When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own.
 
+- **The related-terms back-reference list says how many exist and no longer offers to open records you cannot read.**
+
+    Under a related-terms field, the list of records that point back at the current one shows at most 100 entries; when there are more it now ends with "100 of N" instead of looking complete. A back-reference from a record you are not allowed to read is shown as its section name and number, without the button that used to open an empty, refused window.
+
 - **A broken record link now says it is invalid instead of showing a server failure.**
 
     Opening a record link whose address was cut short or damaged (for example by copying it from an email) showed a generic server failure and wrote an error to the server log. The page now reports that the link is invalid, as it already did for other malformed parts of a link.
@@ -404,6 +408,21 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **An archive restore no longer rewrites the activity log or ontology records, and no longer lets a restored record take another record's image file name.**
+
+    `bun scripts/archive.ts restore` treats an archive received from elsewhere as untrusted, but it
+    only kept the Users and Profiles sections out unless named. An archive could still overwrite
+    entries of the Activity log (with the overwrite option its own message suggests), or write the
+    ontology's own records, which a later ontology update would have turned into live definitions.
+    Both are now refused whatever the options, and so is any section that stores into those tables
+    (a virtual section of Users, for instance, counts as Users). A restored record whose image takes
+    its file name from another field also passes the same name checks as a save: a name another
+    record uses is refused, and nothing is written. See [exporting data](./using/exporting_data.md).
+
+    Wire contract: `WC-2026-12-13-archive-structural-tables`.
+
+    Wire contract: `WC-2026-12-13-archive-structural-tables`.
+
 - **A request can no longer tie up the server by naming a huge list of sections in a field's configuration.**
 
     A signed-in user could send a field configuration whose section list held hundreds of thousands of made-up names. The server looked every one of them up before refusing the request, holding a database connection for minutes, writing a log line per name and pushing real entries out of the shared ontology cache. Such a list is now refused before any lookup, and the configuration a request may carry has a size limit.
@@ -450,6 +469,8 @@ Merged since the last release; these ship with the next one.
     now ask the same question as a save and are refused with the same message; projects the
     record already has are not re-checked, and global administrators are not affected. The same
     applies to the owner of a saved search preset.
+
+    Wire contract: `WC-2026-12-13-tm-restore-added-locators`.
 
     Wire contract: `WC-2026-12-13-tm-restore-added-locators`.
 
@@ -1714,7 +1735,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 69 entries"
+??? note "Wire contract — 70 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1769,6 +1790,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-add-new-element-link-law`
+    - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`

@@ -1257,14 +1257,20 @@ async function stemRuledPath(
  * ruled; a sibling key absent from a carried column is written EMPTY (the column
  * is replaced), so it is ruled as `[]` — a restore that drops a stem while files
  * exist under it is C22 exactly as a save that empties it. The sibling's stored
- * form (trimmed — normalizeStemRuledItems) is written back into its bag in
- * place, so what is stored is what the probe reads. Columns the write does not
- * carry are not touched by it and are not ruled.
+ * form (trimmed — normalizeStemRuledItems) is written back as a NEW bag on
+ * `values` (never into the caller's bag object: the archive restore judges a
+ * shallow copy and rebinds only what changed), so what is stored is what the
+ * probe reads. Columns the write does not carry are not touched by it and are
+ * not ruled. Also asked by the archive restore (src/core/archive/restore.ts,
+ * RCY-098), whose verbatim row write never reaches a persist* entry.
  */
 async function columnStemRuledKeys(
 	target: RecordWriteTarget,
 	values: MatrixWriteValues,
-): Promise<import('../media/stem_rules.ts').StemRuledKey[]> {
+): Promise<{
+	ruled: import('../media/stem_rules.ts').StemRuledKey[];
+	columns: MatrixJsonbColumn[];
+}> {
 	const { imageIdSiblingsOf, imageIdBucketSiblingsOf } = await import(
 		'../media/image_id_siblings.ts'
 	);
@@ -1273,7 +1279,7 @@ async function columnStemRuledKeys(
 		...(await imageIdBucketSiblingsOf(target.sectionTipo)),
 	]);
 	const carried = [...siblings.values()].filter((sibling) => values[sibling.column] != null);
-	if (carried.length === 0) return [];
+	if (carried.length === 0) return { ruled: [], columns: [] };
 	const items = carried.map((sibling) => ({
 		key: sibling.tipo,
 		column: sibling.column,
@@ -1282,20 +1288,23 @@ async function columnStemRuledKeys(
 	const { normalizeStemRuledItems } = await import('../media/stem_rules.ts');
 	const { items: stored, ruled } = await normalizeStemRuledItems(target.sectionTipo, items);
 	for (const item of stored) {
-		const bag = values[item.column as MatrixJsonbColumn] as Record<string, unknown>;
-		if (bag[item.key] !== undefined) bag[item.key] = item.value;
+		const column = item.column as MatrixJsonbColumn;
+		const bag = values[column] as Record<string, unknown>;
+		if (bag[item.key] === undefined || Bun.deepEquals(bag[item.key], item.value)) continue;
+		values[column] = { ...bag, [item.key]: item.value };
 	}
-	return ruled;
+	return { ruled, columns: [...new Set(carried.map((sibling) => sibling.column))] };
 }
 
 /** §3i over a whole-column write, judged under the caller's row lock / claim locks (stem_rules.ts). */
-async function assertColumnStemRules(
+export async function assertColumnStemRules(
 	target: RecordWriteTarget,
 	values: MatrixWriteValues,
 	door: string,
-): Promise<void> {
-	const ruled = await columnStemRuledKeys(target, values);
+): Promise<readonly MatrixJsonbColumn[]> {
+	const { ruled, columns } = await columnStemRuledKeys(target, values);
 	if (ruled.length > 0) await assertStemRuledKeys(target, ruled, door);
+	return columns;
 }
 
 /**
