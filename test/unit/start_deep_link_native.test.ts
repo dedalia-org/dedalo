@@ -14,6 +14,9 @@
  * The component/area branches never forced (PHP switch, same file) — they keep
  * their requested mode, and the second case below pins that the force is
  * scoped to sections rather than applied to every deep link.
+ *
+ * RCY-127: a `locator` that is not a JSON object is request.invalid_source
+ * (mutant: unguarded JSON.parse → internal.unexpected 500, red).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -165,6 +168,43 @@ describe.if(DB_READY)('start: a section deep link with a record id is EDIT', () 
 				'request.invalid_source',
 			);
 		}
+	});
+
+	// RCY-127: a truncated / mail-mangled `locator` was an untyped SyntaxError →
+	// internal.unexpected 500; it is a caller fault like every other malformed part.
+	test('a deep-link locator that is not a JSON object is refused request.invalid_source, never internal.unexpected', async () => {
+		for (const bad of ['{"tipo":"test3"', '[1,2]', '42', 'null', '"test3"']) {
+			const outcome = await dispatchRqo(
+				{
+					action: 'start',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					options: { search_obj: { locator: bad }, menu: false },
+				} as Rqo,
+				context,
+			);
+			expect({
+				bad,
+				status: outcome.status,
+				code: (outcome.body.error as { code?: string } | undefined)?.code,
+			}).toEqual({
+				bad,
+				status: 400,
+				code: 'request.invalid_source',
+			});
+		}
+		// control: a well-formed locator opens its record in edit
+		const [entry] = await startPage(
+			{
+				locator: JSON.stringify({
+					tipo: SECTION,
+					section_tipo: SECTION,
+					section_id: String(recordId),
+				}),
+			},
+			context,
+		);
+		expect({ tipo: entry?.tipo, mode: entry?.mode }).toEqual({ tipo: SECTION, mode: 'edit' });
 	});
 
 	test('the force is scoped to sections: a component deep link keeps its mode', async () => {

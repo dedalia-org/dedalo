@@ -346,6 +346,34 @@ async function deepLinkRecordInScope(
  * an opted-out window: `false`, `0`, `null` opt out; absent or unparseable
  * does not.
  */
+/**
+ * The deep link's `locator` URL var (RCY-127): absent → null; a JSON object
+ * (URL vars arrive as strings) or an object a programmatic caller sent → that
+ * object. Anything else — a truncated or mail-mangled link that is not JSON, or
+ * JSON that is not an object — is the caller's fault and is refused like every
+ * other malformed deep-link part (request.invalid_source), never an untyped
+ * SyntaxError answered as internal.unexpected. The coordinates name the
+ * parameter, never its value.
+ */
+function deepLinkLocator(value: unknown): Record<string, unknown> | null {
+	if (value === undefined || value === null || value === '') return null;
+	let parsed: unknown = value;
+	if (typeof value === 'string') {
+		try {
+			parsed = JSON.parse(value);
+		} catch {
+			parsed = undefined;
+		}
+	}
+	if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+		return parsed as Record<string, unknown>;
+	}
+	throw new DedaloError('request.invalid_source', {
+		message: 'start: the deep link locator (search_obj.locator) is not a JSON object',
+		coordinates: { param: 'search_obj.locator' },
+	});
+}
+
 function sessionSaveOptedOut(value: unknown): boolean {
 	// URL vars arrive as strings; a programmatic caller may send a boolean.
 	if (typeof value !== 'string') return value === false;
@@ -1607,10 +1635,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 		// section in list mode.
 		const searchObj = ((rqo.options as { search_obj?: Record<string, unknown> } | undefined)
 			?.search_obj ?? {}) as Record<string, unknown>;
-		const locator =
-			typeof searchObj.locator === 'string'
-				? (JSON.parse(searchObj.locator) as Record<string, unknown>)
-				: ((searchObj.locator as Record<string, unknown>) ?? null);
+		const locator = deepLinkLocator(searchObj.locator);
 		const pick = (...values: unknown[]): string | null => {
 			for (const value of values) {
 				if (typeof value === 'string' && value !== '') return value;

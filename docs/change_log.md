@@ -200,6 +200,12 @@ Merged since the last release; these ship with the next one.
 
     When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own.
 
+- **A broken record link now says it is invalid instead of showing a server failure.**
+
+    Opening a record link whose address was cut short or damaged (for example by copying it from an email) showed a generic server failure and wrote an error to the server log. The page now reports that the link is invalid, as it already did for other malformed parts of a link.
+
+    Wire contract: `WC-2026-12-13-start-locator-invalid-source`.
+
 - **Restoring or undeleting a record can no longer make two records share an image's file name.**
 
     When an image takes its file name from another field of the record, saving that field
@@ -1708,7 +1714,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 68 entries"
+??? note "Wire contract — 69 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1774,6 +1780,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-relation-link-identity`
     - `WC-2026-12-13-rule-grant-containment`
     - `WC-2026-12-13-search-preset-ownership`
+    - `WC-2026-12-13-start-locator-invalid-source`
     - `WC-2026-12-13-svg-glyph-reader-gated`
     - `WC-2026-12-13-tag-marks-data-state-only`
     - `WC-2026-12-13-tm-restore-added-locators`
