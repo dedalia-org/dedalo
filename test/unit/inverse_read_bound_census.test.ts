@@ -59,9 +59,8 @@ const SITES: Record<string, Row> = {
 	'src/core/section/record/external_laws/resolvers.ts inverseHostTargets': unbounded(
 		'observer law: every host of an inverse mirror is recomputed (completeness); post-commit obligation, not a read window',
 	),
-	'src/core/relations/related.ts getReferences': unbounded(
-		'pre-existing related-component resolve (limit:false, one section); request-reachable — bound owned by the relations lane (reported by C5)',
-	),
+	// bounded by C1 1f2ae522cf (RCY-130 review fold): RELATED_REFERENCES_PAGE
+	'src/core/relations/related.ts getReferences': bounded,
 	'src/core/relations/locator_source.ts computedIndexLocators': unbounded(
 		'pre-existing computed index source (limit:false); request-reachable — bound owned by the relations lane (reported by C5)',
 	),
