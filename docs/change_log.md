@@ -127,9 +127,11 @@ Merged since the last release; these ship with the next one.
     list element, a new thesaurus child, a note, a preset or a print layout) was lost on the way back,
     a second click could create a second record. The second click now repeats the first request,
     and the server answers with the record it already created — and says so: a notice tells you that
-    the record shown is the one your earlier attempt created (at what time), that nothing new was
-    created, and that repeating the action creates another. A portal or list field re-reads its
-    current state instead of showing the earlier answer. An edit whose save had an unknown
+    your earlier attempt (at what time) had already created a record, that nothing new was created,
+    and that repeating the action creates another. A portal or list field re-reads its current state
+    instead of showing the earlier answer, and an action that would fill the new record (a graph link,
+    a thesaurus drop, a preset, a print layout, a note, a frame) writes nothing into the earlier one,
+    which you may have edited since. An edit whose save had an unknown
     outcome also now stays marked as unsaved until it is confirmed, even if the field is changed back.
 
     Wire contract: `WC-2026-12-06-client-unknown-outcome-replay`.
@@ -258,7 +260,7 @@ Merged since the last release; these ship with the next one.
     Text you saved or typed in the transcription while an automatic transcription was running
     was replaced by the result without asking. The tool now asks again before replacing it; if you
     keep your text, the run's result is not thrown away: "Replace with the run's result" writes it
-    later, after asking once more. An
+    later, after asking once more, and stays offered until it is written or a newer run replaces it. An
     interrupted transcription is resumed only in the language it was transcribing, and the readiness
     line names that language. Assigning speakers or rebuilding paragraphs while another language is
     still loading is refused instead of writing one language's text into the other. The values in
