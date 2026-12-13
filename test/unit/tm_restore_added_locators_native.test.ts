@@ -24,10 +24,13 @@
  *   E  SELF-ESCALATION: the scoped user (level 2 on dd128 + dd170) applies an
  *      older dd170 row of their OWN user record granting OTHER → refused, their
  *      projects unchanged.
+ *   F  the record DUPLICATION (owner ruling 2026-12-13, "same rule"): a source
+ *      carrying OTHER → SCOPED's duplicate refused, no clone row; ADMIN's
+ *      served with both; a source carrying MY only → SCOPED's served (control).
  *
- * Mutants (each red): the entry's added-locators call removed (A, B, C); the
- * applies-predicate answering false (A, B, C); `before` read as [] on a live
- * record (D).
+ * Mutants (each red): the entry's added-locators call removed (A, B, C, F); the
+ * applies-predicate answering false (A, B, C, F); `before` read as [] on a live
+ * record (D); the duplication back on the parent-link rule only (F).
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -38,6 +41,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
 import { getPermissions, type Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
@@ -223,6 +227,29 @@ describe('RCY-073: the Time Machine restores ask the added-relation-locators rul
 		const served = (await applyValue(identity.scoped, FILTER, row)) as { ok: boolean };
 		expect(served.ok).toBe(true);
 		expect(await projectsOf(record)).toEqual([identity.otherProject]);
+	}, 60_000);
+
+	test('F: a DUPLICATE carrying a project its author is not a member of is refused; the admin is served', async () => {
+		const rowsOfHost = async () =>
+			Number(
+				(
+					(await sql.unsafe(`SELECT count(*)::int AS n FROM "${table}" WHERE section_tipo = $1`, [
+						HOST,
+					])) as { n: number }[]
+				)[0]?.n,
+			);
+		await setFilter([my(), other()]);
+		const rows = await rowsOfHost();
+		expectNotMember(await refusal(duplicateSectionRecord(HOST, record, identity.scoped.userId)));
+		expect(await rowsOfHost()).toBe(rows);
+		const adminClone = await duplicateSectionRecord(HOST, record, identity.admin.userId);
+		created.push(adminClone);
+		expect(await projectsOf(adminClone)).toEqual([identity.myProject, identity.otherProject]);
+		// control: a source carrying only the author's own project duplicates
+		await setFilter([my()]);
+		const ownClone = await duplicateSectionRecord(HOST, record, identity.scoped.userId);
+		created.push(ownClone);
+		expect(await projectsOf(ownClone)).toEqual([identity.myProject]);
 	}, 60_000);
 
 	test('E: a user cannot re-grant THEMSELVES a project through an old dd170 row', async () => {

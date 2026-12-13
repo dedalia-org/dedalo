@@ -20,3 +20,12 @@
   is not a link its copy may add.
 - **Gate reconciliation:** no parity gate duplicates a record with a foreign or off-tree
   parent; no fixture change. Client unchanged: a refused duplicate already renders its error.
+
+## Addendum 2026-12-13 — the entry moved; the frame-target tree is pre-flighted
+
+`assertBornParentLinksAllowed` is removed. The duplication's birth judgement is
+`src/core/relations/restored_relation_rule.ts` `assertBornRelationKeysAllowed` (door `duplicate`):
+the same parent-link judgement (same codes, same coordinates), plus the added-relation-locators
+rule (`WC-2026-12-13-tm-restore-added-locators`). It is asked for the host AND, before the first
+frame-target mint, for every record of the re-mint tree (`prepareDuplicate`): a refusal anywhere
+leaves no stray target copy.

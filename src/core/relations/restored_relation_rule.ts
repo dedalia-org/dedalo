@@ -28,8 +28,12 @@
  * parent_link_rule_doors_native (parent links), tm_restore_added_locators_native
  * (projects / dd170).
  *
- * NOT here: the record DUPLICATION (a birth that copies the source's bags) asks
- * the parent-link rule only (parent_link_rule.ts assertBornParentLinksAllowed).
+ * THE BIRTH FORM ({@link assertBornRelationKeysAllowed}): the record
+ * DUPLICATION — a birth that copies the source's bags — asks BOTH rules on every
+ * relation key it copies, every locator added (owner ruling 2026-12-13, "same
+ * rule": a duplicate cannot hand a record to a project its author is not a
+ * member of, nor carry another user's preset ownership;
+ * WC-2026-12-13-tm-restore-added-locators). Gate: tm_restore_added_locators_native F.
  */
 
 import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
@@ -45,6 +49,7 @@ import {
 	type RestoreJudge,
 	type RestoreTarget,
 	relationKeyItems,
+	restoredRelationKeys,
 } from './parent_link_rule.ts';
 
 /** The live key under the row lock (FOR NO KEY UPDATE, the caller's transaction); a birth has none. */
@@ -74,6 +79,7 @@ async function judgeRestoredRelationKey(
 	target: RestoreTarget,
 	item: RestoredKey,
 	birth: boolean,
+	door: string,
 ): Promise<void> {
 	const model = (await getModelByTipo(item.key)) ?? '';
 	const host = {
@@ -101,7 +107,7 @@ async function judgeRestoredRelationKey(
 		...host,
 		before,
 		after,
-		door: 'tm_restore',
+		door,
 		hostSectionId: target.sectionId,
 	});
 }
@@ -120,6 +126,25 @@ export async function assertRestoredRelationKeysAllowed(
 ): Promise<void> {
 	for (const item of keys) {
 		if (item.column !== 'relation') continue;
-		await judgeRestoredRelationKey(judge, target, item, birth);
+		await judgeRestoredRelationKey(judge, target, item, birth, 'tm_restore');
+	}
+}
+
+/**
+ * THE BIRTH FORM (the duplication): every relation key of a whole-record image
+ * about to be BORN, judged by both rules — every locator it carries is added,
+ * so every one is judged. `target` names the record the image is judged for
+ * (the duplication names its SOURCE: the clone has no id before the insert,
+ * and the judgement must run before anything — re-minted frame targets
+ * included — is written). No row read, no transaction needed.
+ */
+export async function assertBornRelationKeysAllowed(
+	judge: RestoreJudge,
+	target: RestoreTarget,
+	columns: Readonly<Record<string, unknown>>,
+	door: string,
+): Promise<void> {
+	for (const item of restoredRelationKeys(columns)) {
+		await judgeRestoredRelationKey(judge, target, item, true, door);
 	}
 }

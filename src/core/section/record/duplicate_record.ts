@@ -153,7 +153,7 @@ import {
 } from '../../relations/dataframe_slots.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
 import { assertParentLinkKeysAcyclic, type ParentKeyWrite } from '../../relations/parent.ts';
-import { assertBornParentLinksAllowed } from '../../relations/parent_link_rule.ts';
+import { assertBornRelationKeysAllowed } from '../../relations/restored_relation_rule.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import {
 	afterRecordWrite,
@@ -455,71 +455,11 @@ export async function duplicateSectionRecord(
 	remintChain: ReadonlySet<string> = new Set(),
 	mediaOptions: DuplicateMediaOptions = {},
 ): Promise<number> {
-	const { table, source } = await readDuplicableSource(sectionTipo, sourceSectionId);
-
-	// 1. Copy component columns (audit tipos dropped — fresh stamps below;
-	//    covered-observer mirror slots dropped too — see copyComponentColumns;
-	//    media items copied WITHOUT their index — see the header). 1b: the FRAMES
-	//    of every covered mirror left out go with it (followRelationDrop).
-	const { values, copied, claimed, coveredMains } = await copyComponentColumns(source);
-	if (coveredMains.length > 0) {
-		await dropCoveredObserverUnits(values as MatrixWriteValues, coveredMains);
-		followRelationDrop(copied, (values.relation ?? {}) as Record<string, unknown>);
-	}
-	// 1c. The clone's `properties.image_id` SIBLING(S) are CLEARED (T1-10 OD-1,
-	//     owner ruling 2026-11-13 b): a component_image names its files by that
-	//     sibling's value, so a clone carrying the source's stem would address the
-	//     SOURCE's files — step 4b then copied a file onto itself (PHP) and a
-	//     later delete of either record took the other's media away. Cleared, the
-	//     clone's files land under its own identifier and the stem rules
-	//     (media/stem_rules.ts) never see a shared stem. Reported on the image
-	//     component's verdict (`clearedStemSibling`) and logged.
-	const clearedStems = await stripImageIdSiblings(sectionTipo, values as MatrixWriteValues);
-	if (clearedStems.length > 0) {
-		const clearedTipos = new Set(clearedStems.map((entry) => entry.siblingTipo));
-		copied.splice(
-			0,
-			copied.length,
-			...copied.filter((component) => !clearedTipos.has(component.tipo)),
-		);
-		for (const entry of clearedStems) {
-			console.info(
-				`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry the image_id sibling '${entry.siblingTipo}' (stem '${entry.stem}', images ${entry.imageTipos.join(',')}): its files are named by its own identifier`,
-			);
-		}
-	}
-
-	// 1d. A USER's login identity is never cloned (RCD-19,
-	//     WC-2026-11-28-user-duplicate-identity): see ACCOUNT_IDENTITY_TIPOS.
-	// 1e. Nor any component its author may not write (RCX-154): see
-	//     unwritableCopiedTipos — and no fixed-slot frame without a main to judge
-	//     it by (dropUnpairedFixedFrames).
-	await dropUnpairedFixedFrames(`${sectionTipo}/${sourceSectionId}`, values, copied);
-	const withheld = await unwritableCopiedTipos(sectionTipo, userId, copied);
-	if (withheld.size > 0) {
-		console.info(
-			`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry ${[...withheld].join(',')}: user ${userId} may not write them`,
-		);
-	}
-	const dropped = new Set([...accountIdentityTipos(sectionTipo), ...withheld]);
-	dropCopiedComponents(dropped, values, copied, claimed);
-
-	// 2. Fresh audit metadata: created AND modified stamps (stampDuplicateAudit).
-	await stampDuplicateAudit(values, sectionTipo, userId, now);
-	// 3. meta counters + the source's relation_search as the BASE (copyMetaAndIndexBase).
-	copyMetaAndIndexBase(values, source, copied);
-	// 3a. ...minus the dropped components' counters (steps 1d/1e, meta half).
-	dropComponentMeta(dropped, values);
-
-	// 3a'. THE PARENT-LINK RULE (relations/parent_link_rule.ts, RCD-21 birth
-	//     twin): the clone ADDS every parent link it copies — each must pass the
-	//     grant (level 2 on the parent's section, as the duplicating user) and
-	//     the render check, exactly as an undelete of the same image. Before 3b,
-	//     so a refusal writes nothing at all (no re-minted frame target either).
-	await assertBornParentLinksAllowed(
-		{ principal: undefined, userId },
-		{ table, sectionTipo, sectionId: sourceSectionId },
-		values as Record<string, unknown>,
+	const { table, source, values, copied, claimed, clearedStems } = await prepareDuplicate(
+		sectionTipo,
+		sourceSectionId,
+		userId,
+		now,
 	);
 
 	// 3b. Dataframe frame targets: RE-MINT or REFUSE, before the duplicate
@@ -668,6 +608,105 @@ export async function duplicateSectionRecord(
 	}
 
 	return newSectionId;
+}
+
+/** What {@link prepareDuplicate} hands the writes: the clone's columns as judged. */
+interface PreparedDuplicate {
+	table: string;
+	source: DuplicateSource;
+	values: ComponentCopy['values'];
+	copied: CopiedComponent[];
+	claimed: ComponentCopy['claimed'];
+	clearedStems: Awaited<ReturnType<typeof stripImageIdSiblings>>;
+}
+
+/**
+ * Steps 1–3a' of a duplication: the clone's columns built and JUDGED, nothing
+ * written (every step here transforms `values` or reads). The duplicate runs it
+ * once before its writes; the frame-target pre-flight runs the SAME function for
+ * every record of the re-mint tree before the first mint
+ * (preflightFrameTargetTree), so a refusal anywhere in the tree — the
+ * added-relation-locators rule included — leaves no stray copy behind.
+ */
+async function prepareDuplicate(
+	sectionTipo: string,
+	sourceSectionId: number,
+	userId: number,
+	now: Date,
+): Promise<PreparedDuplicate> {
+	const { table, source } = await readDuplicableSource(sectionTipo, sourceSectionId);
+
+	// 1. Copy component columns (audit tipos dropped — fresh stamps below;
+	//    covered-observer mirror slots dropped too — see copyComponentColumns;
+	//    media items copied WITHOUT their index — see the header). 1b: the FRAMES
+	//    of every covered mirror left out go with it (followRelationDrop).
+	const { values, copied, claimed, coveredMains } = await copyComponentColumns(source);
+	if (coveredMains.length > 0) {
+		await dropCoveredObserverUnits(values as MatrixWriteValues, coveredMains);
+		followRelationDrop(copied, (values.relation ?? {}) as Record<string, unknown>);
+	}
+	// 1c. The clone's `properties.image_id` SIBLING(S) are CLEARED (T1-10 OD-1,
+	//     owner ruling 2026-11-13 b): a component_image names its files by that
+	//     sibling's value, so a clone carrying the source's stem would address the
+	//     SOURCE's files — step 4b then copied a file onto itself (PHP) and a
+	//     later delete of either record took the other's media away. Cleared, the
+	//     clone's files land under its own identifier and the stem rules
+	//     (media/stem_rules.ts) never see a shared stem. Reported on the image
+	//     component's verdict (`clearedStemSibling`) and logged.
+	const clearedStems = await stripImageIdSiblings(sectionTipo, values as MatrixWriteValues);
+	if (clearedStems.length > 0) {
+		const clearedTipos = new Set(clearedStems.map((entry) => entry.siblingTipo));
+		copied.splice(
+			0,
+			copied.length,
+			...copied.filter((component) => !clearedTipos.has(component.tipo)),
+		);
+		for (const entry of clearedStems) {
+			console.info(
+				`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry the image_id sibling '${entry.siblingTipo}' (stem '${entry.stem}', images ${entry.imageTipos.join(',')}): its files are named by its own identifier`,
+			);
+		}
+	}
+
+	// 1d. A USER's login identity is never cloned (RCD-19,
+	//     WC-2026-11-28-user-duplicate-identity): see ACCOUNT_IDENTITY_TIPOS.
+	// 1e. Nor any component its author may not write (RCX-154): see
+	//     unwritableCopiedTipos — and no fixed-slot frame without a main to judge
+	//     it by (dropUnpairedFixedFrames).
+	await dropUnpairedFixedFrames(`${sectionTipo}/${sourceSectionId}`, values, copied);
+	const withheld = await unwritableCopiedTipos(sectionTipo, userId, copied);
+	if (withheld.size > 0) {
+		console.info(
+			`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry ${[...withheld].join(',')}: user ${userId} may not write them`,
+		);
+	}
+	const dropped = new Set([...accountIdentityTipos(sectionTipo), ...withheld]);
+	dropCopiedComponents(dropped, values, copied, claimed);
+
+	// 2. Fresh audit metadata: created AND modified stamps (stampDuplicateAudit).
+	await stampDuplicateAudit(values, sectionTipo, userId, now);
+	// 3. meta counters + the source's relation_search as the BASE (copyMetaAndIndexBase).
+	copyMetaAndIndexBase(values, source, copied);
+	// 3a. ...minus the dropped components' counters (steps 1d/1e, meta half).
+	dropComponentMeta(dropped, values);
+
+	// 3a'. THE RELATION RULES OF A BIRTH (relations/restored_relation_rule.ts
+	//     assertBornRelationKeysAllowed — the undelete's twin): the clone ADDS
+	//     every locator it copies. The PARENT-LINK RULE (RCD-21): each parent
+	//     link passes the grant (level 2 on the parent's section, as the
+	//     duplicating user) and the render check. The ADDED-RELATION-LOCATORS
+	//     RULE (owner ruling 2026-12-13, "same rule" as the TM restore): a
+	//     project on the copied filter is one the duplicating user is a member
+	//     of; a preset owner names them. Before 3b, so a refusal writes nothing
+	//     at all (no re-minted frame target either).
+	await assertBornRelationKeysAllowed(
+		{ principal: undefined, userId },
+		{ table, sectionTipo, sectionId: sourceSectionId },
+		values as Record<string, unknown>,
+		'duplicate',
+	);
+
+	return { table, source, values, copied, claimed, clearedStems };
 }
 
 /** The matrix record a duplication reads (never null past {@link readDuplicableSource}). */
@@ -1321,6 +1360,56 @@ async function assertFrameTargetDuplicable(
 }
 
 /**
+ * Every target of one record (and, recursively, every target of theirs) passes
+ * {@link assertFrameTargetDuplicable} and {@link prepareDuplicate} — the checks
+ * and the judgement its own duplication will meet — before the first mint. The
+ * chain grows per level, so the cycle guard stops the walk where it stops the
+ * mint. Reads only.
+ */
+async function preflightFrameTargets(
+	targets: ReadonlyMap<string, FrameTarget>,
+	sectionTipo: string,
+	sourceSectionId: number,
+	chain: ReadonlySet<string>,
+	actor: Principal,
+	userId: number,
+	now: Date,
+): Promise<void> {
+	for (const target of targets.values()) {
+		await assertFrameTargetDuplicable(target, sectionTipo, sourceSectionId, chain, actor);
+	}
+	for (const target of targets.values()) {
+		const { values } = await prepareDuplicate(target.sectionTipo, target.sectionId, userId, now);
+		const nested = distinctFrameTargets(values, target.sectionTipo, target.sectionId);
+		if (nested.size === 0) continue;
+		const deeper = new Set([...chain, recordKey(target.sectionTipo, target.sectionId)]);
+		await preflightFrameTargets(
+			nested,
+			target.sectionTipo,
+			target.sectionId,
+			deeper,
+			actor,
+			userId,
+			now,
+		);
+	}
+}
+
+/** The distinct record-address frame targets of `values`, keyed by target. */
+function distinctFrameTargets(
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+	sectionTipo: string,
+	sourceSectionId: number,
+): Map<string, FrameTarget> {
+	const distinct = new Map<string, FrameTarget>();
+	for (const frame of collectDataframeEntries(values)) {
+		const target = frameTargetAddress(frame, sectionTipo, sourceSectionId);
+		if (target !== null) distinct.set(target.key, target);
+	}
+	return distinct;
+}
+
+/**
  * RE-MINT every dataframe frame target of the copy, or refuse the duplicate
  * (DATA-05 / WC-2026-08-27-duplicate-reminted-dataframe-targets).
  *
@@ -1369,15 +1458,14 @@ async function remintDataframeTargets(
 	// decide where rows may be minted.
 	const { resolvePrincipal } = await import('../../security/permissions.ts');
 	const actor = await resolvePrincipal(userId);
-	// Pre-flight EVERY target of THIS record before minting any: a refusal must
-	// not leave half of this record's frames copied and the other half about to
-	// be shared. It is one level deep — a nested target carrying frames of its
-	// own is pre-flighted when the recursion reaches it, so a refusal raised
-	// there fires after this level's earlier targets were minted (a stray
-	// unreferenced copy: the leak the entry's residual section states).
-	for (const target of distinct.values()) {
-		await assertFrameTargetDuplicable(target, sectionTipo, sourceSectionId, chain, actor);
-	}
+	// Pre-flight the WHOLE re-mint tree before minting any: a refusal must not
+	// leave some frames copied and the rest about to be shared. Each target is
+	// asked the target checks, then built and judged exactly as its own
+	// duplication will (prepareDuplicate — the relation rules of a birth
+	// included, owner ruling 2026-12-13), and its own targets the same, down
+	// the tree. Before this, nested targets were pre-flighted only when the
+	// recursion reached them, after this level's earlier mints (stray copies).
+	await preflightFrameTargets(distinct, sectionTipo, sourceSectionId, chain, actor, userId, now);
 	const minted = new Map<string, number>();
 	for (const [key, target] of distinct) {
 		minted.set(

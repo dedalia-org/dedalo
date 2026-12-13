@@ -19,8 +19,8 @@
  *    like a save. The key writes go through the tool's one judged write
  *    (restore_common.ts persistJudgedRestoredKeys: same target + savePath);
  *  - the record DUPLICATION (section/record/duplicate_record.ts — a birth that
- *    copies the source's parent key) → {@link assertBornParentLinksAllowed},
- *    before anything is written: every copied link is ADDED (an undelete of the
+ *    copies the source's parent key) → restored_relation_rule.ts
+ *    assertBornRelationKeysAllowed (both rules, door 'duplicate'), before anything is written: every copied link is ADDED (an undelete of the
  *    same image is judged the same way). A link the source keeps legitimately
  *    under a parent the duplicating user only reads is NOT inherited by the copy.
  *
@@ -46,7 +46,7 @@
  */
 
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { addedLocatorTargets } from '../section_record/locator_targets.ts';
 import { getPermissions, type Principal, resolvePrincipal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
@@ -186,32 +186,4 @@ export function restoredRelationKeys(columns: Readonly<Record<string, unknown>>)
 	const bag = columns.relation;
 	if (bag === null || typeof bag !== 'object' || Array.isArray(bag)) return [];
 	return Object.entries(bag).map(([key, value]) => ({ column: 'relation', key, value }));
-}
-
-/**
- * THE BIRTH DOORS' ENTRY (the duplication): every component_relation_parent key
- * of a whole-record image about to be BORN — every link it carries is added, so
- * every link is judged. `target` names the record the image is judged for (the
- * duplication names its SOURCE: the clone has no id before the insert, and the
- * judgement must run before anything — re-minted frame targets included — is
- * written). No row read, no transaction needed.
- */
-export async function assertBornParentLinksAllowed(
-	judge: RestoreJudge,
-	target: RestoreTarget,
-	columns: Readonly<Record<string, unknown>>,
-): Promise<void> {
-	for (const item of restoredRelationKeys(columns)) {
-		const model = (await getModelByTipo(item.key)) ?? '';
-		await assertAddedParentLinksAllowed({
-			model,
-			componentTipo: item.key,
-			sectionTipo: target.sectionTipo,
-			sectionId: target.sectionId,
-			principal: judge.principal,
-			userId: judge.userId,
-			before: [],
-			after: relationKeyItems(item.value),
-		});
-	}
 }

@@ -75,6 +75,14 @@
  *    refused it and made such a record permanently unduplicable for no
  *    integrity gain.
  *
+ * ONE MORE, owner ruling 2026-12-13 ("same rule" — a duplication asks the
+ * added-relation-locators rule): THE TREE PRE-FLIGHT. Each target's own
+ * duplication asks that rule at its step 3a'; asked only when the mint loop
+ * reached it, a host whose SECOND target carries a project its curator is not
+ * a member of minted the FIRST and then refused. The pre-flight now builds and
+ * judges every record of the re-mint tree (prepareDuplicate) before the first
+ * mint. Mutant (tree pre-flight off) red.
+ *
  * The situation is BUILT, never found: a fresh host record in the generic
  * `test` TLD (test6099 / main test6117 / slot test6744), frame targets minted
  * at runtime in the slot's own declared target section, and every frame
@@ -115,6 +123,7 @@ import {
 	clearPermissionsCache,
 	clearPrincipalCache,
 	clearUserProjectsCache,
+	getPermissions,
 	getSectionPermissions,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
@@ -182,6 +191,7 @@ const CROSS_GRANTED = seed('rsc', 1370);
 const CROSS_DENIED = seed('rsc', 1379);
 /** A literal on the GRANTED target section, so its copies can be counted. */
 const CROSS_NOTE = seed('rsc', 1377); // component_input_text, translatable
+const CROSS_GRANTED_FILTER = seed('rsc', 1372); // component_filter of CROSS_GRANTED
 /** The identity rows this file owns, in sweep order. */
 const IDENTITY_ROWS: [string, string, number][] = [
 	['matrix_users', 'dd128', READER_USER_ID],
@@ -444,6 +454,16 @@ async function installReaderIdentity(): Promise<void> {
 				{ id: 8, tipo: CROSS_MAIN, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
 				{ id: 9, tipo: CROSS_FRAME_GRANTED, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
 				{ id: 10, tipo: CROSS_FRAME_DENIED, section_tipo: CROSS_HOST, value: READER_HOST_LEVEL },
+				// The writable target's project filter (the TREE PRE-FLIGHT test):
+				// written, so the clone carries it and the birth rule judges it.
+				{
+					id: 11,
+					tipo: CROSS_GRANTED_FILTER,
+					section_tipo: CROSS_GRANTED,
+					value: READER_HOST_LEVEL,
+				},
+				// ...and its note, so a stray copy carries the countable literal.
+				{ id: 12, tipo: CROSS_NOTE, section_tipo: CROSS_GRANTED, value: READER_HOST_LEVEL },
 			],
 		},
 	});
@@ -1094,6 +1114,71 @@ describe('duplicate × dataframe — the copy owns its frames, or the duplicate 
 		expect(rootFrames.map((frame) => frame.address).some((a) => frames[0]?.address === a)).toBe(
 			false,
 		);
+	});
+
+	test('TREE PRE-FLIGHT: a target the BIRTH RULE refuses leaves its sibling unminted', async () => {
+		// THE RELATION-RULE HALF-MINT (owner ruling 2026-12-13, "same rule"). A
+		// target's own duplication asks the added-relation-locators rule at its
+		// step 3a'. Asked only when the mint loop reached it, the FIRST target was
+		// already copied when the SECOND (carrying a project its curator is not a
+		// member of) refused: a stray copy. The pre-flight now builds and judges
+		// every target of the tree (prepareDuplicate) before the first mint.
+		const reader = await resolvePrincipal(READER_USER_ID);
+		expect(reader.isGlobalAdmin).toBe(false);
+		expect(await getPermissions(reader, CROSS_GRANTED, CROSS_GRANTED_FILTER)).toBe(2);
+		const first = await mintCrossGrantedTarget('dupdf-rule-first');
+		const second = await mintCrossGrantedTarget('dupdf-rule-second');
+		// A record is born with the default project: the FIRST target carries
+		// none (nothing to judge), only the SECOND carries one.
+		const setProjects = (id: number, projects: number[]) =>
+			sql.unsafe(
+				`UPDATE "${CROSS_GRANTED_TABLE}" SET relation = COALESCE(relation, '{}'::jsonb)
+					|| jsonb_build_object($1::text, $2::text::jsonb)
+				 WHERE section_tipo = $3 AND section_id = $4`,
+				[
+					CROSS_GRANTED_FILTER,
+					JSON.stringify(
+						projects.map((project, index) => ({
+							id: index + 1,
+							type: 'dd675',
+							section_id: project,
+							section_tipo: 'dd153',
+							from_component_tipo: CROSS_GRANTED_FILTER,
+						})),
+					),
+					CROSS_GRANTED,
+					id,
+				],
+			);
+		await setProjects(first, []);
+		await setProjects(second, [1]);
+		const host = await mintCrossHost();
+		// ORDER IS LOAD-BEARING: the unobjectionable target is framed FIRST.
+		await frameThroughEngine(host, 1, first, CROSS_GRANTED_SITUATION);
+		await frameThroughEngine(host, 2, second, CROSS_GRANTED_SITUATION);
+		const frames = censusFrames(await readRow(CROSS_HOST_TABLE, CROSS_HOST, host));
+		expect(frames.map((frame) => frame.address)).toEqual([
+			`${CROSS_GRANTED}/${first}`,
+			`${CROSS_GRANTED}/${second}`,
+		]);
+
+		const refusal = await duplicateSectionRecord(CROSS_HOST, host, READER_USER_ID).then(
+			async (id) => {
+				await trackDuplicate(id, CROSS_HOST, CROSS_HOST_TABLE);
+				return null;
+			},
+			(error: unknown) => error,
+		);
+		expect(refusal, 'a non-member copied a record of a project into a new frame').not.toBeNull();
+		expect((refusal as { code: string }).code).toBe('relation.insert_refused');
+		expect((refusal as { details: unknown }).details).toMatchObject({
+			constraint: 'project_not_member',
+		});
+		expect(String((refusal as Error).message)).toContain(`${CROSS_GRANTED}/${second}`);
+		// MEASURE, SWEEP, THEN assert (a half-mint's copy is unreferenced).
+		const copies = await countLiteral(grantedHome(), 'dupdf-rule-first');
+		await sweepExtraCopies('dupdf-rule-first', first, grantedHome());
+		expect(copies, 'the FIRST target was minted before the rule refused (half-mint)').toBe(1);
 	});
 
 	test('a CYCLE of frames is REFUSED, never recursed', async () => {

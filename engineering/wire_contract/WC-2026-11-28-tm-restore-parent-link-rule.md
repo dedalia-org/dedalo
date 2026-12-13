@@ -42,3 +42,9 @@ parent-link judgement (same codes, same order, same locked live read), plus the
 added-relation-locators rule (`WC-2026-12-13-tm-restore-added-locators`). The wiring census
 (`parent_link_rule_doors_native` leg G) counts the new entry. The duplication keeps
 `assertBornParentLinksAllowed` (parent links only).
+
+## Addendum 2026-12-13 (2) — the duplication moved too
+
+The sentence "The duplication keeps `assertBornParentLinksAllowed`" is superseded: that function is
+removed; the duplication asks `assertBornRelationKeysAllowed` (owner ruling "same rule",
+`WC-2026-12-13-tm-restore-added-locators`).

@@ -33,7 +33,10 @@
  * gates 2b + 2c — per locator, inside its batch), and every door that persists
  * a relation value WITHOUT that door — the Time Machine restores (C4,
  * RCY-073) call {@link assertAddedRelationLocatorsAllowed} with the live bag as
- * `before` and the restored bag as `after`.
+ * `before` and the restored bag as `after`; the record DUPLICATION (owner
+ * ruling 2026-12-13 "same rule") with an empty `before` (a birth: every copied
+ * locator is added), for the host and every frame target it re-mints — both
+ * through relations/restored_relation_rule.ts.
  *
  * Gate: test/unit/added_relation_locators_native.test.ts.
  */

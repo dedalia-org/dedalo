@@ -546,6 +546,17 @@ Merged since the last release; these ship with the next one.
     deletion is saved, whichever tool deleted it, and an account whose deletion is cancelled
     keeps its access.
 
+- **Duplicating a record can no longer place the copy in a project the duplicating user is not a member of.**
+
+    A duplicate copies the original's project assignments. A user could therefore duplicate a
+    record shared with another team's project and create a new record in that project, which
+    saving the assignment directly would refuse. Duplication now asks the same question as a save
+    or a Time Machine restore: when the original carries a project the user does not belong to,
+    the duplicate is refused with the same message and nothing is created. Global administrators
+    are not affected. The same applies to the owner of a saved search preset.
+
+    Wire contract: `WC-2026-12-13-tm-restore-added-locators`.
+
 - **An export can no longer grow without limit from one record, a repeated column, a wide breakdown or a large one-answer request, and TSV downloads no longer let a quoted formula through.**
 
     Everything one record builds in an export, in every format, now counts towards

@@ -41,3 +41,29 @@ is not this rule's question.
 
 No parity fixture replays a restore adding a foreign project; no fixture change. Client
 unchanged: a refused restore already renders its error.
+
+## Addendum 2026-12-13 — the duplication asks the same rule (owner ruling)
+
+Owner ruling 2026-12-13 on the question above: "Yes, same rule". `duplicateSectionRecord` now asks
+`assertBornRelationKeysAllowed` (`src/core/relations/restored_relation_rule.ts`, door `duplicate`)
+instead of the parent-link rule alone: every relation key the clone copies is judged as a birth
+(every locator ADDED) by the parent-link rule AND the added-relation-locators rule, before anything
+is written (no re-minted frame target, no row, no counter). A non-member duplicating a record that
+carries another project's assignment answers `400 relation.insert_refused`,
+`details.constraint: 'project_not_member'` — the copy does NOT silently drop the project; the
+duplicate is refused. Global admins are exempt (as at the insert door). The section "Unchanged,
+deliberately" above is superseded. `assertBornParentLinksAllowed` is removed (its one caller moved).
+Gate: `test/unit/tm_restore_added_locators_native.test.ts` F (refused + no row; admin served; own
+project control); mutant (duplication on the parent-link rule only) red.
+
+## Addendum 2026-12-13 (2) — the frame-target tree (review fold)
+
+A dataframe frame target is minted by the duplication itself (recursively), and each mint asked
+the rule only when the loop reached it: a host with two targets, the second carrying a foreign
+project, minted the first and then refused — a stray unreferenced copy. The duplication is now
+split into a write-free `prepareDuplicate` (steps 1–3a', the rule included) and its writes; the
+frame-target pre-flight runs `prepareDuplicate` for EVERY record of the re-mint tree before the
+first mint (`preflightFrameTargets`), so a refusal anywhere in the tree, by any check, writes
+nothing. Gate: `test/unit/duplicate_record_dataframe_native.test.ts` "TREE PRE-FLIGHT" (two
+writable targets, the second with a project the reader is not a member of → refused, the first
+not minted); mutant (tree pre-flight off) red.
