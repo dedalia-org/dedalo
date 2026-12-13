@@ -184,8 +184,10 @@ export interface FrontierScope {
 	 * per section") without a dd774 fixture standing between the assertion and
 	 * the rule, exactly as `identify/component_access.ts` ComponentGrant is
 	 * injected. Production omits it and gets `ddoIsAuthorized`'s own predicate
-	 * (`getPermissions >= 1`); an injected grant replaces ONLY the level read,
-	 * never the exemptions above it.
+	 * (`getPermissions >= 1`) — with ONE production user: a global admin's export
+	 * walk (diffusion/export/grid.ts adminExportComponentLevel), whose frontier is
+	 * record-only because the export's Gate B admits every component to an admin. An
+	 * injected grant replaces ONLY the level read, never the exemptions above it.
 	 */
 	readonly componentGrant?: (
 		principal: Principal,

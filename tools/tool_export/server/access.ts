@@ -208,8 +208,10 @@ function recordedFrameColumns(value: unknown): ExportFrameColumns[] | null {
  * (manifest `frontier_grants`)? The build's own predicate, on the same scope
  * shape the walk carried (grid.ts openExportGridInScope: surface 'export', door
  * 'tool_export') — never a mirror of it. Not a list, or a malformed entry:
- * false (fail closed). A global admin's walk carried no frontier, so there is
- * nothing to re-ask.
+ * false (fail closed). A global admin's walk asked no component key (Gate B admits
+ * every component to an admin; a restricted admin's frontier is record-only — grid.ts
+ * adminExportComponentLevel), so there is nothing to re-ask here: their record key
+ * is re-asked through the record-scope fingerprint (exportRecordScope).
  */
 async function runtimeFrontierGrantsHeld(principal: Principal, grants: unknown): Promise<boolean> {
 	if (!Array.isArray(grants)) return false;

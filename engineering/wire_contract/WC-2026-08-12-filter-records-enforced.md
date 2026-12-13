@@ -171,10 +171,11 @@ more sites, each serving an admin a record their own list hides:
   locator led out of the list. An admin whose OWN list restricts them now carries
   the frontier (`frontierRecordAllowed` has the admin arm): a crossing to a record
   outside the list is refused loudly, as for a reader. An unrestricted admin's walk
-  is unchanged, byte for byte. NOTE — that walk then takes the frontier's component
-  key too, which binds an admin by component grants exactly as the read form does,
-  while the export's declaration gate (Gate B) admits every component to an admin.
-  The split is reported for an owner ruling, not widened here.
+  is unchanged, byte for byte. That frontier is RECORD-ONLY (grid.ts
+  `adminExportComponentLevel`, the scope's injected component level): Gate B admits
+  every component to an admin, so the walk's component key answers the same (a first
+  cut of this fold armed the component key too and failed a restricted admin's export
+  on component grants that have nothing to do with dd478 — caught in review).
 - **Export download re-check** (`tools/tool_export/server/access.ts
   exportRecordScope`): an admin's fingerprint was the flag alone, so a list change
   after the build never closed the export. It now includes the admin's list when
@@ -192,4 +193,7 @@ over `src/` + `tools/` of the two shortcut spellings. `tool_export_job_native` H
 the admin leg now asserts the ruled contract (a narrowed list closes the finished
 export; a new walk reaches the listed record only). Mutants red: selection
 principal dropped (1), frontier off for admins (1), RAG principal dropped (1),
-numisdata shortcut (census, 1), flag-only fingerprint (2).
+numisdata shortcut (census, 1), flag-only fingerprint (2), component key armed
+for the admin (`admin_allow_list_doors_native` "crossing INSIDE their list is not
+refused on component grants" — neither the hop nor its value granted to the admin's
+profile; 2 red).

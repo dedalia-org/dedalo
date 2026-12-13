@@ -31,7 +31,11 @@ import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.t
 import { currentRecordWithholding } from '../../src/core/relations/relation_core.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
-import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import {
+	getPermissions,
+	type Principal,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
 import {
 	assertHostRecordsInScope,
 	filterLocatorsInScope,
@@ -43,8 +47,8 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { openExportGrid } from '../../src/diffusion/export/index.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import {
-	ACL_ADMIN_PROFILE_ID,
 	ACL_ADMIN_USER_ID,
+	ACL_GRANTED_COMPONENT,
 	ACL_GRANTED_SECTION,
 	clearAclIdentityCaches,
 	installAclIdentityFixture,
@@ -95,6 +99,7 @@ async function withoutList<T>(probe: () => Promise<T>): Promise<T> {
 /** The export of both records through the hop: selection size + whether the outside value leaked. */
 async function exportAs(
 	principal: Principal,
+	records = [at(IN_LIST), at(OUT_OF_LIST)],
 ): Promise<{ total: number; leaked?: boolean; refused?: string }> {
 	const opened = await openExportGrid({
 		principal,
@@ -112,7 +117,7 @@ async function exportAs(
 					],
 				},
 			],
-			sqo: { section_tipo: [SECTION], filter_by_locators: [at(IN_LIST), at(OUT_OF_LIST)] },
+			sqo: { section_tipo: [SECTION], filter_by_locators: records },
 		} as never,
 	});
 	let bytes = '';
@@ -174,24 +179,6 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
 			 WHERE section_tipo = 'dd128' AND section_id = $1`,
 			[ACL_ADMIN_USER_ID, encodeForJsonb({ dd478: [{ id: 1, tipo: SECTION, value: [IN_LIST] }] })],
-		);
-		// The hop's value component, granted to the admin's profile (a global admin is
-		// still bound by component grants — only root is not): the export below is then
-		// refused or emptied by the RECORD frontier alone. Swept with the profile.
-		await sql.unsafe(
-			`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', (misc->'dd774') || $2::text::jsonb)
-			 WHERE section_tipo = 'dd234' AND section_id = $1`,
-			[
-				ACL_ADMIN_PROFILE_ID,
-				encodeForJsonb(
-					[HOP, HOP_VALUE].map((tipo, index) => ({
-						id: 900 + index,
-						tipo,
-						section_tipo: SECTION,
-						value: 2,
-					})),
-				),
-			],
 		);
 		clearUserFilterRecordsCache();
 		clearAclIdentityCaches();
@@ -327,11 +314,46 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		expect(await withoutList(() => exportAs(restricted))).toEqual({ total: 2, leaked: true });
 	}, 60000);
 
+	// Review fold of 3c8e9394e3: the restricted admin's frontier is RECORD-ONLY. Neither
+	// the hop nor its value component is granted to the admin's profile (Gate B admits
+	// every component to an admin) — a walk that stays inside the list exports whole.
+	test('a restricted admin crossing INSIDE their list is not refused on component grants', async () => {
+		const setHop = (id: number) =>
+			sql.unsafe(
+				`UPDATE "${table}" SET relation = $3::text::jsonb, string = $4::text::jsonb
+				 WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					SECTION,
+					IN_LIST,
+					encodeForJsonb({
+						[HOP]: [
+							{ type: 'dd151', section_tipo: SECTION, section_id: id, from_component_tipo: HOP },
+						],
+					}),
+					encodeForJsonb(
+						id === IN_LIST
+							? { [HOP_VALUE]: [{ id: 1, lang: 'lg-nolan', value: OUTSIDE_VALUE }] }
+							: {},
+					),
+				],
+			);
+		await setHop(IN_LIST); // IN_LIST → itself, carrying the value
+		try {
+			expect(await getPermissions(restricted, SECTION, HOP_VALUE)).toBe(0); // ungranted
+			const outcome = await exportAs(restricted, [at(IN_LIST)]);
+			expect(outcome).toEqual({ total: 1, leaked: true });
+		} finally {
+			await setHop(OUT_OF_LIST);
+		}
+	}, 60000);
+
 	test('the RAG record gate drops the record outside the list', async () => {
 		const candidate = (sectionId: number): Candidate => ({
 			sectionTipo: SECTION,
 			sectionId,
-			componentTipo: HOP_VALUE,
+			// the component the fixture grants the admin's profile: the gate's component
+			// leg admits it, so the record leg is what is measured
+			componentTipo: ACL_GRANTED_COMPONENT,
 			lang: '',
 			chunkIndex: 0,
 			sourceText: null,

@@ -1451,13 +1451,16 @@ async function openExportGridInScope(
 	// section entirely, and resolveRecordAtoms followed it with no principal at
 	// all until 2026-08-28. A global admin carries a scope only when their OWN
 	// dd478 allow-list restricts them (RCY-163 review fold — frontierRecordAllowed
-	// has the admin arm); an unrestricted admin and every internal user of the same
-	// walk pass no scope and are byte-unchanged.
+	// has the admin arm), and that scope is RECORD-ONLY: Gate B admits every
+	// component to an admin (assertExportDeclarationReadable), so the walk's
+	// component key answers the same. An unrestricted admin and every internal user
+	// of the same walk pass no scope and are byte-unchanged.
 	if (await frontierScoped(context.principal)) {
 		run.atoms.frontier = {
 			principal: context.principal,
 			surface: 'export',
 			door: 'tool_export',
+			...(context.principal.isGlobalAdmin ? { componentGrant: adminExportComponentLevel } : {}),
 		};
 	}
 
@@ -2253,6 +2256,15 @@ async function columnNamedRefusal(
 		...(error.coordinates === undefined ? {} : { coordinates: error.coordinates }),
 		cause: error,
 	});
+}
+
+/**
+ * The component level an export walk's frontier reads for a GLOBAL ADMIN: every
+ * component, as Gate B admits every component to an admin — the admin's frontier
+ * exists only for their own dd478 list (the record key).
+ */
+async function adminExportComponentLevel(): Promise<number> {
+	return 3;
 }
 
 /** Does the export walk carry a record frontier: every non-admin, and an admin their own dd478 list restricts. */
