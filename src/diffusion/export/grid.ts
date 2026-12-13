@@ -127,7 +127,6 @@ import { ndjsonStream } from './ndjson_stream.ts';
 import {
 	chargeRecordOutput,
 	openRecordTally,
-	PATH_NODE_CHARS,
 	type RecordTally,
 } from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
