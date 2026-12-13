@@ -15,7 +15,7 @@ Use the tool from inside Dédalo to drive that daemon; a user builds a site and 
 
 **Server** (`tools/tool_sitebuilder/server/`), three files:
 
-- `index.ts` — the `ToolServerModule` with fourteen actions, all `permission: null`. The tool grant (dd1324 active + profile-granted, enforced by dispatch **before** these run) is the gate for building; `publish` and `get_audit` additionally require a developer or global admin, checked imperatively via `assertPublisher`. Each handler validates its untrusted inputs before they become a daemon URL segment — `requireSlug` (`^[a-z][a-z0-9-]{1,39}$`), `requireId` (bounded, path-safe), a 32 KiB cap on prompts/messages — then forwards through `proxy()`, which fails closed with `site_builder.unconfigured` when the pairing is missing. A daemon or transport failure is thrown as its registered `site_builder.*` `DedaloError` (`wire.ts`) and reaches the client as the `ok:false` envelope; a success carries the daemon's answer as `data`.
+- `index.ts` — the `ToolServerModule` with fourteen actions, all `permission: null`. Two imperative rules hold on top of the tool grant (dd1324 active + profile-granted, enforced by dispatch **before** these run): **every** action requires the publisher grant — `assertPublisher`, a developer **or** a global admin, refused with `site_builder.not_permitted` before any daemon call (the reads disclose the site inventory, unpublished preprod URLs, build logs and agent transcripts, and the engine has no per-site grant to express a narrower tier); and every action that addresses an existing session (`session_message`, `session_stop`, `session_stream`) also requires **ownership** — `assertSessionOwner` (`session_owner.ts`): the caller started the session, or is a global admin; any other case, an unrecorded owner included, is the one refusal `site_builder.not_session_owner`. `session_start` records the caller as the new session's owner. Each handler validates its untrusted inputs before they become a daemon URL segment — `requireSlug` (`^[a-z][a-z0-9-]{1,39}$`), `requireId` (bounded, path-safe), a 32 KiB cap on prompts/messages — then forwards through `proxy()`, which fails closed with `site_builder.unconfigured` when the pairing is missing. A daemon or transport failure is thrown as its registered `site_builder.*` `DedaloError` (`wire.ts`) and reaches the client as the `ok:false` envelope; a success carries the daemon's answer as `data`.
 - `daemon_client.ts` — the **only** place the engine talks HTTP to the daemon. `daemonJson` does the control calls (JSON, timeout via `AbortSignal.timeout`); `daemonStream` does the SSE leg (no overall timeout — a turn streams for minutes; cancellation wired to an `AbortSignal`). Both attach `Authorization: Bearer <token>`, `X-Dedalo-User-Id` and `X-Dedalo-Username` headers, and map every transport failure and daemon `problem+json` onto a stable registered `site_builder.*` error code, never leaking the token or daemon URL into a browser-facing message.
 - `wire.ts` — the wire vocabulary: the daemon problem shape, the map from every daemon `reason` to its registered `site_builder.*` code (control door and stream door), the engine's own refusal codes, and the stream relay (`relaySessionFrames`).
 
@@ -25,26 +25,26 @@ The one streaming action, `session_stream`, returns a `ReadableStream` (`stream`
 
 ## Actions & options
 
-All actions are `permission: null`; the **tool grant** is the base gate (dispatch), and `proxy()` fails every action closed with `site_builder_unconfigured` when the daemon is not configured.
+All actions are `permission: null`; the **tool grant** is the base gate (dispatch), every handler then asserts the **publisher grant** (developer or global admin, `site_builder.not_permitted`), and `proxy()` fails every action closed with `site_builder.unconfigured` when the daemon is not configured. The *Extra gate* column lists what each action asks beyond that.
 
 | Action | Daemon call | Extra gate | Key options |
 | --- | --- | --- | --- |
 | `get_status` | `GET /health` | none (answers even when down/unconfigured) | — |
 | `list_sites` | `GET /v1/sites` | none | — |
 | `create_site` | `POST /v1/sites` | none | `slug`, `name`, optional `template`, `driver` (`claude_code`/`opencode`/`pi`) |
-| `delete_site` | `DELETE /v1/sites/:slug` | none | `slug`, optional `purge_prod` (only when strictly `true`) |
-| `session_start` | `POST /v1/sites/:slug/sessions` | none | `slug`, `prompt` (req., ≤ 32 KiB), optional `driver` |
-| `session_message` | `POST /v1/sessions/:id/messages` | none | `session_id`, `message` (req., ≤ 32 KiB) |
-| `session_stop` | `POST /v1/sessions/:id/stop` | none | `session_id` |
-| `session_history` | `GET /v1/sites/:slug/sessions` | none | `slug` |
-| `session_stream` | `GET /v1/sessions/:id/events?after=N` | none | `session_id`, optional `after` (event cursor) |
+| `delete_site` | `DELETE /v1/sites/:slug` | `purge_prod` also needs `confirm === true` | `slug`, optional `purge_prod` (only when strictly `true`), `confirm` |
+| `session_start` | `POST /v1/sites/:slug/sessions` | none (records the caller as owner) | `slug`, `prompt` (req., ≤ 32 KiB), optional `driver` |
+| `session_message` | `POST /v1/sessions/:id/messages` | **session owner** or global admin | `session_id`, `message` (req., ≤ 32 KiB) |
+| `session_stop` | `POST /v1/sessions/:id/stop` | **session owner** or global admin | `session_id` |
+| `session_history` | `GET /v1/sites/:slug/sessions` | list **filtered to the caller's own sessions** (a global admin sees all) | `slug` |
+| `session_stream` | `GET /v1/sessions/:id/events?after=N` | **session owner** or global admin, before the upstream leg opens | `session_id`, optional `after` (event cursor) |
 | `build` | `POST /v1/sites/:slug/build` | none | `slug` |
 | `get_build` | `GET /v1/sites/:slug/builds/:id` | none | `slug`, `build_id` |
 | `preview` | `GET /v1/sites/:slug/preview` | none | `slug` |
-| `publish` | `POST /v1/sites/:slug/publish` | **developer or global admin** + `confirm === true` | `slug`, `confirm` (req. true), optional `note` |
-| `get_audit` | `GET /v1/audit` | **developer or global admin** | optional `slug` (filters to one site) |
+| `publish` | `POST /v1/sites/:slug/publish` | `confirm === true` | `slug`, `confirm` (req. true), optional `note` |
+| `get_audit` | `GET /v1/audit` | none | optional `slug` (filters to one site) |
 
-There is no `backgroundRunnable`; long agent turns are handled by the SSE stream, not a background job. `get_status` deliberately bypasses `proxy()` so the client can render the workspace-vs-empty state honestly even when the daemon is down (`{ configured, reachable, can_publish }`). `publish` is double-gated: the publisher check **and** an explicit `confirm` flag, so neither an under-privileged user nor an unconfirmed call can take a site live.
+There is no `backgroundRunnable`; long agent turns are handled by the SSE stream, not a background job. `get_status` deliberately bypasses `proxy()` so the client can render the workspace-vs-empty state honestly even when the daemon is down (`{ configured, reachable, can_publish }`; it is publisher-gated like every action, so `can_publish` is always `true` when it answers). `publish` and `delete_site` with `purge_prod` are double-gated: the publisher check **and** an explicit `confirm` flag, so neither an under-privileged user nor an unconfirmed call can take a site live or down. `session_history` drops every session the caller does not own (sessions with no recorded owner included), because the daemon answers with the whole site's list.
 
 `isAvailable: () => typeof config.siteBuilder.url === 'string' && typeof config.siteBuilder.token === 'string'` — a fast, pure, cacheable check that hides the whole tool when the daemon is not configured.
 

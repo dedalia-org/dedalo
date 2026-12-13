@@ -30,7 +30,7 @@ export const tool: ToolServerModule = {
 };
 ```
 
-Because it calls `runAutomaticTranslation(ctx, 'tool_lang')` (`src/core/tools/translation.ts`), the server behavior — the imperative `record`/2 permission gate, the source-value read, the target-value write, and the config resolution — is **identical** to `tool_lang`'s, and the engine list is read from `tool_lang`'s configuration (dd996 / dd1633), not from `tool_lang_multi`. `configFrom: 'tool_lang'` makes the client context carry the same engine list (`tool_lang`'s `client:true` config keys); without engines the translate buttons are not rendered. The "multi" is a **client-side affordance**: the browser fires one `automatic_translation` request per target language. See [tool_lang](tool_lang.md) for the full description of the core gate and provider seam.
+Because it calls `runAutomaticTranslation(ctx, 'tool_lang')` (`src/core/tools/translation.ts`), the server behavior — the write-door gate (section floor 1, the `(section_tipo, component_tipo)` pair at level 2, the record in write scope), the source-value read, the target-value write, and the config resolution (the stored config only; `options.config` is ignored) — is **identical** to `tool_lang`'s, and the engine list is read from `tool_lang`'s configuration (dd996 / dd1633), not from `tool_lang_multi`. `configFrom: 'tool_lang'` makes the client context carry the same engine list (`tool_lang`'s `client:true` config keys); without engines the translate buttons are not rendered. The "multi" is a **client-side affordance**: the browser fires one `automatic_translation` request per target language. See [tool_lang](tool_lang.md) for the full description of the core gate and provider seam.
 
 **Client** (`tools/tool_lang_multi/js/`):
 
@@ -43,7 +43,7 @@ Because it calls `runAutomaticTranslation(ctx, 'tool_lang')` (`src/core/tools/tr
 
 | Action | Permission gate | Background | Reads from `options` |
 | --- | --- | --- | --- |
-| `automatic_translation` | `permission: null` + imperative `record`/2 gate (section-level permission + record-in-scope) inside `runAutomaticTranslation`; refuses if `component_tipo`, `section_tipo` or `target_lang` missing | no | see below |
+| `automatic_translation` | `permission: null` + the write door inside `runAutomaticTranslation` (`authorizeRecordAccess`: section floor 1, the `(section_tipo, component_tipo)` pair at level 2, record in write scope); refuses if `component_tipo`, `section_tipo` or `target_lang` missing | no | see below |
 
 There is no `backgroundRunnable`. Each call runs synchronously with a long client timeout (3600 s, `retries: 1`). The browser engine and the per-column source tracking are client-only and reach no server action.
 
@@ -51,13 +51,13 @@ Options read by `automatic_translation` (same contract as `tool_lang`, one targe
 
 | Option | Type | Meaning |
 | --- | --- | --- |
-| `component_tipo` | string (req.) | The text component to translate. Missing → `invalid_request`. |
-| `section_tipo` | string (req.) | Section type of the component. Write-gated. Missing → `invalid_request`. |
-| `section_id` | int | Record id holding the component; adds the per-record scope assert. |
+| `component_tipo` | string (req.) | The text component to translate. Missing → `request.invalid_options`. Write-gated with `section_tipo` as a pair (level 2). |
+| `section_tipo` | string (req.) | Section type of the component. Section floor 1. Missing → `request.invalid_options`. |
+| `section_id` | int (req.) | Record id holding the component. Missing or not an integer → `request.invalid`; must be in the caller's write scope. |
 | `source_lang` | string | Source language code; defaults to `DEDALO_DATA_LANG`. |
 | `target_lang` | string | Target language code; the translated value is saved here. A declared data language of the installation, never `lg-nolan`; refused (`request.invalid_options`) on a non-translatable component — see [tool_lang](tool_lang.md). |
 | `translator` | string | Engine name resolved against the `tool_lang` config (`'babel'` default). |
-| `config` | object | Optional translator-config object from the client; the server prefers the stored config. |
+| `config` | object | Sent by the client but **ignored** by the server: the engine's `uri`/`key` come only from `tool_lang`'s stored config. |
 
 Response: the same as `tool_lang` (the shared core) — on success `{ ok: true, request_id, data: true, msg, count }` with `msg` and `count` as top-level extension keys; a refused language throws, and the client reads `response.error` (`request_failed(response)`).
 

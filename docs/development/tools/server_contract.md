@@ -105,6 +105,7 @@ The client sends this (built by the JS helper `this.tool_request()`):
 | `section_list` | whatever `sectionTipos(options)` returns | level ≥ `minLevel` on every returned section; an empty list or an invalid entry is a denial |
 | `targets` | whatever `targets(options)` returns | level ≥ `minLevel` on every `(section_tipo, tipo?)` — the PAIR when `tipo` is named — and, when `section_id` is named, a positive record inside the caller's scope; an empty list, a malformed entry or a throwing extractor is a denial |
 | `developer` | — | `principal.isDeveloper` |
+| `global_admin` | — | `principal.isGlobalAdmin` — level-free like `developer` (no section target, `minLevel` not consulted); e.g. `tool_time_machine`'s `bulk_revert_process` |
 | `null` | — | always passes here — the handler gates imperatively (defense in depth), e.g. `tool_export`'s `get_export_grid` (which must additionally assert read on every SQO target the grid touches, something the declarative gate cannot express) |
 
 `minLevel` defaults to `2` (write) when omitted. A missing or ill-typed required option field (e.g. no `section_tipo` for a `tipo` gate) is a **fail-closed denial**, never a pass — the request never reaches the handler. The dispatcher enforces the declarative spec before the handler runs.

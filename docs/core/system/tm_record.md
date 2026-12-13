@@ -54,7 +54,10 @@ instantiated and nothing is cached: one call is one function call.
     Outside a bulk run, `save_component.ts` records a row on every save — even
     when the new value equals the stored one — unless the caller passed
     `saveTm: false`. **Under a bulk id the law is different** (every CSV,
-    MARC21 or Zotero import, propagate, update cache and bulk revert save): the
+    MARC21 or Zotero import, every `tool_import_files` run, every acquisition
+    commit — `tool_numisdata_acquisition` `commit_lots`,
+    `tool_bibliography_acquisition` `commit_publications` —, propagate, update
+    cache and bulk revert save): the
     save writes its [undo pair](#the-bulk-undo-log) whatever `saveTm` says, and
     a save whose value did not change writes **nothing**. So re-importing an
     unchanged CSV file, in *Replace* or *Append* mode, leaves history untouched,

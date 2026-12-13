@@ -279,6 +279,10 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 	/\bpermissions_denied\b/, // the v1 refusal token (v2: 403 perm.denied)
 	/\berrors\s*:\s*\[\s*['"](?:not_logged|csrf_failed)['"]/, // v1 errors-array codes (v2: error.code)
 	/\brender_server_response_error\b/, // the deleted v1 client renderer (v2: render_api_error.js)
+	// RCY-410 — a fenced-JSON sample whose `"result":` key sits on its OWN line (the
+	// pretty-printed envelope: `{` on one line, `"result": [` on the next). The opening-brace
+	// pattern above only sees the one-line form, so a multi-line v1 body passed.
+	/^\s*"result"\s*:/,
 ];
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
@@ -329,6 +333,26 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 		reason:
 			"the standalone publication API v1 (a separate public server with its own frozen response shape), not the engine's API envelope",
 	},
+	// The same page's pretty-printed v1 bodies (RCY-410 multi-line pattern): every one is a
+	// publication API v1 response, never the engine envelope.
+	{
+		file: 'docs/diffusion/publication_api/publication_api.md',
+		line: '"result":  [',
+		reason:
+			"a pretty-printed publication API v1 response (its own frozen wire on a separate public server), not the engine's API envelope",
+	},
+	{
+		file: 'docs/diffusion/publication_api/publication_api.md',
+		line: '"result": [',
+		reason:
+			"a pretty-printed publication API v1 response (its own frozen wire on a separate public server), not the engine's API envelope",
+	},
+	{
+		file: 'docs/diffusion/publication_api/publication_api.md',
+		line: '"result": {',
+		reason:
+			"a pretty-printed publication API v1 response (its own frozen wire on a separate public server), not the engine's API envelope",
+	},
 	{
 		file: 'docs/development/tools/reference/tool_lang.md',
 		line: "the call resolves `{result: true, msg: 'OK. Translation saved with warnings'",
@@ -369,11 +393,20 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 const WHY_NO_LEGACY_ENVELOPE =
 	'The `result`/`msg`/`errors` envelope was removed (engineering/ERRORS_SPEC.md §3): a body is {ok, request_id, data} or {ok:false, request_id, error:{code,…}} with a non-2xx status, and `result` is a forbidden top-level key. Client code reads response_data(api_response) / request_failed(api_response) / api_response.error.code (client/dedalo/core/common/js/api_error.js). Rewrite the sample; a payload whose OWN field is named `result` goes in LEGACY_ENVELOPE_ALLOWED with a reason.';
 
+/** The 0-based indexes of the lines of `text` a legacy-envelope pattern matches (line by line). */
+function legacyEnvelopeLines(text: string): number[] {
+	const out: number[] = [];
+	text.split('\n').forEach((line, i) => {
+		if (LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(line))) out.push(i);
+	});
+	return out;
+}
+
 function legacyEnvelopeHits(file: string): string[] {
 	const lines = readFileSync(join(DOCS_DIR, file), 'utf8').split('\n');
 	const out: string[] = [];
 	lines.forEach((line, i) => {
-		if (!LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(line))) return;
+		if (legacyEnvelopeLines(line).length === 0) return;
 		const allowed = LEGACY_ENVELOPE_ALLOWED.some(
 			(entry) => entry.file === `docs/${file}` && line.includes(entry.line),
 		);
@@ -560,9 +593,23 @@ describe('docs current-engine tripwire', () => {
 				sample,
 			).toBe(true);
 		}
+		// A MULTI-LINE fenced v1 body, read the way the scan reads a page (line by line): the
+		// key line alone must be caught — no line of it opens with `{ "result"`.
+		const multiLine = [
+			'```json',
+			'{',
+			'  "result": [',
+			'    { "section_id": 1 }',
+			'  ],',
+			'  "msg": "OK"',
+			'}',
+			'```',
+		].join('\n');
+		expect(legacyEnvelopeLines(multiLine), multiLine).toEqual([2]);
 		for (const sample of [
 			'const data = response_data(api_response)',
 			"{ ok: false, request_id, error: { code: 'auth.forbidden' } }",
+			'  "ok": true,',
 		]) {
 			expect(
 				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),
