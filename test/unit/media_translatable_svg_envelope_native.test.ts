@@ -5,7 +5,7 @@
  *
  * Every envelope WRITER already names the file by the item's own language, the
  * identity of the raster it wraps (`<tipo>_<section>_<id>_<lang>.svg`: the layer
- * save persistSvgEnvelopesForKeys, the regenerate createDefaultSvgFile, the
+ * save prepareSvgEnvelopesForKeys, the regenerate createDefaultSvgFile, the
  * repair sweep, the duplicate clone). The READ (`base_svg_url`, the media emit)
  * asked for `lang: null` — the lang-less `<…>.svg` no translatable image has —
  * so a translatable image's edit view showed no envelope at all, and a stray

@@ -252,7 +252,7 @@ async function resolveExternalSource(
  * (WC-2026-12-06-translatable-image-svg-envelope): for a TRANSLATABLE image, the
  * own language of the item the client edits — entries[0], the view language's
  * item (viewLanguageFirst) — exactly the identity every envelope writer names the
- * file by (persistSvgEnvelopesForKeys, createDefaultSvgFile, repair, duplicate);
+ * file by (prepareSvgEnvelopesForKeys, createDefaultSvgFile, repair, duplicate);
  * an untagged item's is null (its files carry no language). A non-translatable
  * image's envelope is the lang-less one.
  */

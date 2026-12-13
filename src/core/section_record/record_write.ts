@@ -143,12 +143,21 @@
  *      and the INSERT doors' birth judge (assertBirthLocatorTargetsLive). Login
  *      fails closed on a shared name, so a collision written was a lockout.
  *      Gate: test/unit/username_unique_save_native.test.ts.
- *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write persists any
- *      `svg_file_data` its items carry to the .svg overlay file BEFORE the row
- *      write (PHP component_image::save → create_svg_file, which likewise
- *      precedes parent::save()). It is here, and not in one save door, because
- *      PHP's hook is on the component save every door funnels through; see
- *      media/svg_overlay.ts persistSvgEnvelopesForKeys.
+ *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write turns any
+ *      `svg_file_data` its items carry into the .svg overlay file (PHP
+ *      component_image::save → create_svg_file). It is here, and not in one
+ *      save door, because PHP's hook is on the component save every door
+ *      funnels through; see media/svg_overlay.ts prepareSvgEnvelopesForKeys.
+ *      TWO HALVES (RCX-049 / RCY-043, WC-2026-08-09-image-svg-envelope-preserved addendum 2026-12-13):
+ *      the VERDICT (every envelope refusal) runs BEFORE the row write, so a
+ *      refused payload fails it with nothing written; the FILE is written only
+ *      on the write's COMMIT (registerCommitAction), so a write that rolls back
+ *      — every Time Machine Apply dry run, a later refusal, a caller's rollback
+ *      — leaves the live overlay untouched. Every entry that writes a media bag
+ *      reaches it: the key entries (writeKeys), the atomic append
+ *      (persistAppendedKeyItems), the whole-record write (persistRecordColumns)
+ *      and the birth (persistRecordBirth).
+ *      Gate: test/unit/svg_envelope_on_commit_native.test.ts.
  *
  * The SQL itself stays in db/matrix_write.ts (updateMatrixKeysData /
  * updateMatrixRecord) — this module owns the contract, not the statements.
@@ -172,8 +181,9 @@ import {
 	updateMatrixKeysData,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
-import { withTransaction } from '../db/postgres.ts';
+import { registerCommitAction, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import type { PreparedSvgEnvelope } from '../media/svg_overlay.ts';
 import { machineNameScope } from '../ontology/machine_name_rules.ts';
 import { componentDeclaresOrder, sortByDeclaredOrder } from '../relations/order_locators.ts';
 import type { RelationSearchLaw } from '../relations/save.ts';
@@ -940,14 +950,65 @@ function assertSavePathNotEmpty(
 	});
 }
 
-/** The SVG envelope step of writeKeys (§4) — only a write carrying a media key. */
-async function persistSvgEnvelopes(
+/**
+ * §4 THE SVG ENVELOPE VERDICT — before the row write, only for a write carrying
+ * a media key: every envelope the write's items carry, judged and addressed,
+ * nothing on disk (media/svg_overlay.ts prepareSvgEnvelopesForKeys). A refused
+ * payload fails the write here, before anything is written. `record` = the
+ * columns a whole-record write leaves (the path's bucket sibling is read there).
+ */
+async function prepareSvgEnvelopes(
 	target: RecordWriteTarget,
-	savePath: readonly SavePathItem[],
+	items: readonly { column: string; key: string; value: unknown }[],
+	record?: Record<string, unknown>,
+): Promise<readonly PreparedSvgEnvelope[]> {
+	if (!items.some((item) => item.column === 'media')) return [];
+	const { prepareSvgEnvelopesForKeys } = await import('../media/svg_overlay.ts');
+	return prepareSvgEnvelopesForKeys(target, items, record);
+}
+
+/** A whole-record write's media bag as key items (the shape the envelope verdict reads). */
+function mediaItemsOfColumns(
+	columns: MatrixWriteValues,
+): { column: string; key: string; value: unknown }[] {
+	const bag = columns.media;
+	if (bag === null || typeof bag !== 'object' || Array.isArray(bag)) return [];
+	return Object.entries(bag as Record<string, unknown>).map(([key, value]) => ({
+		column: 'media',
+		key,
+		value,
+	}));
+}
+
+/**
+ * §4 THE SVG ENVELOPE PUBLICATION (RCX-049 / RCY-043) — the judged envelopes go
+ * to disk ONLY for a write that COMMITS: queued on the ambient transaction's
+ * commit-only lane (discarded on ROLLBACK — a Time Machine dry run, a refusal
+ * after the verdict, a caller's rollback), or written now when no transaction
+ * is ambient (the transaction-less UPDATE has already committed). Called AFTER
+ * the row write. A disk failure then is reported, never thrown: the row is
+ * committed, and failing the answer would tell the client its save did not
+ * happen (the commit lane's own rule).
+ */
+async function publishSvgEnvelopesOnCommit(
+	target: RecordWriteTarget,
+	envelopes: readonly PreparedSvgEnvelope[],
 ): Promise<void> {
-	if (!savePath.some((item) => item.column === 'media')) return;
-	const { persistSvgEnvelopesForKeys } = await import('../media/svg_overlay.ts');
-	await persistSvgEnvelopesForKeys(target, savePath);
+	if (envelopes.length === 0) return;
+	const publish = async (): Promise<void> => {
+		const { writePreparedSvgEnvelope } = await import('../media/svg_overlay.ts');
+		for (const envelope of envelopes) {
+			try {
+				await writePreparedSvgEnvelope(envelope);
+			} catch (error) {
+				console.error(
+					`[record_write] svg envelope of ${target.sectionTipo}/${String(target.sectionId)} not written after COMMIT (${envelope.absolutePath}):`,
+					error,
+				);
+			}
+		}
+	};
+	if (!registerCommitAction(publish)) await publish();
 }
 
 /**
@@ -1217,11 +1278,13 @@ async function writeKeys(
 	//    the annotation layers ("Capas de dibujo") existed in the database and
 	//    nowhere the image itself is shown. It hangs off THIS chokepoint, not off
 	//    one save door, because PHP's hook is on the component save that every door
-	//    reaches — and it runs BEFORE the row write exactly as PHP's does (a
-	//    refused payload must fail the save, not follow it).
-	//    Column-gated before the import so the hot path of every non-media write
-	//    pays nothing.
-	await persistSvgEnvelopes(target, savePath);
+	//    reaches. The VERDICT runs BEFORE the row write as PHP's whole hook did (a
+	//    refused payload must fail the save, not follow it); the FILE is written
+	//    only once the row write COMMITS (RCX-049 / RCY-043 — PHP's order let a
+	//    rolled-back write, e.g. every Time Machine Apply dry run, replace the
+	//    live overlay). Column-gated before the import so the hot path of every
+	//    non-media write pays nothing.
+	const envelopes = await prepareSvgEnvelopes(target, savePath);
 
 	const auditWrites = buildModifiedAuditWrites(target.sectionTipo, audit);
 	const touchedKeys = [...savePath, ...auditWrites].map((item) => item.key);
@@ -1244,6 +1307,7 @@ async function writeKeys(
 			[...storedPath, ...auditWrites],
 		);
 		assertRecordStillExists(affected, target, mode.door);
+		await publishSvgEnvelopesOnCommit(target, envelopes);
 		await afterRecordWrite(target, {
 			door: mode.door,
 			touchedKeys,
@@ -1277,6 +1341,7 @@ async function writeKeys(
 			[...storedPath, ...indexWrites, ...auditWrites],
 		);
 		assertRecordStillExists(affected, target, mode.door);
+		await publishSvgEnvelopesOnCommit(target, envelopes);
 		await afterRecordWrite(target, {
 			door: mode.door,
 			touchedKeys,
@@ -1334,7 +1399,11 @@ export async function persistAppendedKeyItems(
 	// §3k — an append ADDS: a covered observer slot is never appended to by hand.
 	await assertNotCoveredSlot(target, column, key, 'persistAppendedKeyItems');
 	await assertAppendableKey(target, column, key);
+	// §4 — the appended items' envelopes: judged now, written on the COMMIT.
+	const envelopes = await prepareSvgEnvelopes(target, [{ column, key, value: inserts }]);
 	await withTransaction(async () => {
+		// Commit-only lane: discarded with any rollback below.
+		await publishSvgEnvelopesOnCommit(target, envelopes);
 		// §3h — the inserts' targets locked FIRST, before anything locks the row.
 		const targeted = await lockAppendTargets(column, inserts);
 		// §3g — the machine-name rules over the stored value plus the inserts; the
@@ -2062,7 +2131,11 @@ export async function persistRecordColumns(
 			},
 		});
 	}
+	// §4 — the envelope verdict before the write, its file on the write's COMMIT.
+	const envelopes = await prepareSvgEnvelopes(target, mediaItemsOfColumns(columns), columns);
 	return withTransaction(async () => {
+		// Commit-only lane: discarded with any rollback below (dry run, refusal).
+		await publishSvgEnvelopesOnCommit(target, envelopes);
 		if ((await lockRecordRow(target)) === null) {
 			if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
 				return 'inserted';
@@ -2167,7 +2240,15 @@ export async function persistRecordBirth(
 	audit: AuditStamp,
 	derived: WriteDerivation,
 ): Promise<MatrixWriteValues | null> {
-	return withTransaction(() => writeBirth(target, columns, audit, derived, 'persistRecordBirth'));
+	// §4 — the envelope verdict before the write, its file on the write's COMMIT
+	// (an answer of null — a row already stands there — wrote nothing, so its
+	// envelopes are not published either).
+	const envelopes = await prepareSvgEnvelopes(target, mediaItemsOfColumns(columns), columns);
+	return withTransaction(async () => {
+		const written = await writeBirth(target, columns, audit, derived, 'persistRecordBirth');
+		if (written !== null) await publishSvgEnvelopesOnCommit(target, envelopes);
+		return written;
+	});
 }
 
 /**

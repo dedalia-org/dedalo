@@ -23,7 +23,7 @@ import { replaceFirstHtmlTag } from '../resolve/html_text.ts';
 import { writeAtomically } from './atomic.ts';
 import { getDimensions } from './engine/imagemagick.ts';
 import { managedFileSlots, moveToDeleted } from './file_ops.ts';
-import { resolveMediaPathOptions } from './ontology_path.ts';
+import { recordFromColumns, resolveMediaPathOptions } from './ontology_path.ts';
 import {
 	additionalPath,
 	assertInsideMediaRoot,
@@ -340,6 +340,10 @@ const MAX_ENVELOPE_BYTES = 8 * 1024 * 1024;
  * shown. This is that writer.
  *
  * Atomic, confined to the media root, and gated by ENVELOPE_REFUSALS above.
+ * The verdict and the disk write are two steps (prepareSvgEnvelope /
+ * writePreparedSvgEnvelope) so the save chokepoint can judge BEFORE its row
+ * write and publish only AFTER its COMMIT (RCX-049 / RCY-043); this one-shot
+ * form is for a caller with no transaction to follow.
  */
 export async function writeSvgEnvelope(
 	spec: MediaTypeSpec,
@@ -347,6 +351,27 @@ export async function writeSvgEnvelope(
 	pathOpts: MediaPathOptions,
 	svgString: string,
 ): Promise<string> {
+	return writePreparedSvgEnvelope(prepareSvgEnvelope(spec, identity, pathOpts, svgString));
+}
+
+/** An envelope JUDGED admissible and addressed, not yet on disk. */
+export interface PreparedSvgEnvelope {
+	readonly absolutePath: string;
+	readonly svgString: string;
+}
+
+/**
+ * THE ENVELOPE VERDICT — every refusal writeSvgEnvelope makes (model, empty,
+ * cap, root element, ENVELOPE_REFUSALS + the structural parse), and the path
+ * the file would take. Touches no file: a refused payload fails the save with
+ * nothing on disk and nothing in the row.
+ */
+export function prepareSvgEnvelope(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	svgString: string,
+): PreparedSvgEnvelope {
 	if (spec.model !== 'component_image') {
 		const reason = `svg envelope: only component_image has one (got ${spec.model})`;
 		throw new DedaloError('media.unsupported_operation', {
@@ -354,6 +379,12 @@ export async function writeSvgEnvelope(
 			publicMessage: reason,
 		});
 	}
+	assertEnvelopePayload(svgString);
+	return { absolutePath: svgOverlayLocation(spec, identity, pathOpts).absolutePath, svgString };
+}
+
+/** The payload refusals of prepareSvgEnvelope (shape, cap, root, active content). */
+function assertEnvelopePayload(svgString: string): void {
 	if (typeof svgString !== 'string' || svgString.trim() === '') {
 		throw new DedaloError('request.invalid_data', { message: 'svg envelope: empty payload' });
 	}
@@ -366,7 +397,11 @@ export async function writeSvgEnvelope(
 			message: 'svg envelope: payload does not start with an <svg> root element',
 		});
 	}
-	// The spelling table first (cheap), then THE structural law (RCX-095): the parse.
+	assertEnvelopeContent(svgString);
+}
+
+/** The active-content refusals: the spelling table first (cheap), then THE structural law (RCX-095): the parse. */
+function assertEnvelopeContent(svgString: string): void {
 	const spelled = ENVELOPE_REFUSALS.find(({ pattern }) => pattern.test(svgString))?.what;
 	const what = spelled ?? svgEnvelopeRefusal(svgString);
 	if (what != null) {
@@ -374,9 +409,12 @@ export async function writeSvgEnvelope(
 		const reason = `svg envelope: refused — the payload carries ${what}. An annotation overlay is drawing markup only; nothing was written and the layer data in lib_data is unchanged`;
 		throw new DedaloError('media.upload_rejected', { message: reason, publicMessage: reason });
 	}
-	const location = svgOverlayLocation(spec, identity, pathOpts);
-	return writeAtomically(location.absolutePath, async (temp) => {
-		writeFileSync(temp, svgString);
+}
+
+/** Put a judged envelope on disk (atomic temp + rename, confined to the media root). */
+export function writePreparedSvgEnvelope(envelope: PreparedSvgEnvelope): Promise<string> {
+	return writeAtomically(envelope.absolutePath, async (temp) => {
+		writeFileSync(temp, envelope.svgString);
 	});
 }
 
@@ -394,57 +432,83 @@ export function svgFileDataOf(item: unknown): string | null {
 }
 
 /**
- * THE SAVE-SIDE WIRING of the two functions above — called from the record-write
- * chokepoint (`section_record/record_write.ts persistRecordKeys`) for every key
- * write it performs, so EVERY save door reaches it: the client API, the MCP
- * tools, the agent change-plan, the CSV/media imports.
+ * THE SAVE-SIDE WIRING of the functions above — called from the record-write
+ * chokepoint (`section_record/record_write.ts`, §4) for every write it performs
+ * that carries a `media` bag, so EVERY save door reaches it: the client API,
+ * the MCP tools, the agent change-plan, the CSV/media imports, the Time Machine
+ * restores.
  *
  * It is the port of PHP `component_image::save()`
  * (class.component_image.php:119-133), which iterates the component's data and
  * calls `create_svg_file($data_item->svg_file_data)` for every item carrying the
- * key — on EVERY save of the component, not only when the drawing changed, and
- * BEFORE `parent::save()` writes the row. Both properties are kept: the hook runs
- * on the value being persisted, and it runs before the write, so a refused
- * payload fails the save instead of following it.
+ * key — on EVERY save of the component, not only when the drawing changed. PHP
+ * wrote the file BEFORE `parent::save()`; this engine splits the two halves
+ * (RCX-049 / RCY-043): the VERDICT runs here, before the row write, so a refused
+ * payload still fails the save with nothing written; the FILE is written by the
+ * caller only once the row write COMMITS (registerCommitAction). A write that
+ * rolls back — a Time Machine dry run, a refusal after this step, a caller's own
+ * rollback — never touches the overlay, which PHP's order (and this engine's
+ * until 2026-12-13) did: the old drawing replaced the live overlay while the row
+ * kept the live layers.
  *
  * A write of anything other than the `media` column, of a non-image media
- * component, or of items with no `svg_file_data`, is a no-op — which is the
- * overwhelming majority of writes, and why the caller checks the column before
- * importing this module at all.
+ * component, or of items with no `svg_file_data`, prepares nothing — which is
+ * the overwhelming majority of writes, and why the caller checks the column
+ * before importing this module at all.
  */
-export async function persistSvgEnvelopesForKeys(
+export async function prepareSvgEnvelopesForKeys(
 	target: { sectionTipo: string; sectionId: number },
 	writes: readonly { column: string; key: string; value: unknown }[],
-): Promise<void> {
+	record?: Record<string, unknown>,
+): Promise<PreparedSvgEnvelope[]> {
+	const prepared: PreparedSvgEnvelope[] = [];
 	for (const write of writes) {
 		if (write.column !== 'media' || !Array.isArray(write.value)) continue;
-		const model = await getModelByTipo(write.key);
-		if (model !== 'component_image') continue;
-		const spec = mediaTypeOf(model);
-		if (spec === null) continue;
-		let pathOpts: MediaPathOptions | null = null;
-		for (const item of write.value as unknown[]) {
-			const svgString = svgFileDataOf(item);
-			if (svgString === null) continue;
-			// Resolved once per component, and ONLY when there is something to write:
-			// it reads the ontology and (for `additional_path`) the record itself.
-			pathOpts ??= await resolveMediaPathOptions(write.key, target.sectionTipo, target.sectionId);
-			await writeSvgEnvelope(
-				spec,
-				{
-					componentTipo: write.key,
-					sectionTipo: target.sectionTipo,
-					sectionId: target.sectionId,
-					// A translatable media component stores one item per lang and each
-					// has its own identifier on disk (the same fan-out the delete walk
-					// makes); the envelope belongs to the item's own lang.
-					lang: (item as { lang?: string } | null)?.lang ?? null,
-				},
-				pathOpts,
-				svgString,
-			);
-		}
+		prepared.push(...(await prepareComponentEnvelopes(target, write.key, write.value, record)));
 	}
+	return prepared;
+}
+
+/** One media key's envelopes (a component_image's items carrying `svg_file_data`), judged. */
+async function prepareComponentEnvelopes(
+	target: { sectionTipo: string; sectionId: number },
+	componentTipo: string,
+	items: readonly unknown[],
+	record: Record<string, unknown> | undefined,
+): Promise<PreparedSvgEnvelope[]> {
+	const model = await getModelByTipo(componentTipo);
+	const spec = model === 'component_image' ? mediaTypeOf(model) : null;
+	if (spec === null) return [];
+	const drawn = items.filter((item) => svgFileDataOf(item) !== null);
+	if (drawn.length === 0) return [];
+	// Resolved once per component, and ONLY when there is something to write: it
+	// reads the ontology and (for `additional_path`) the record — the columns a
+	// whole-record write LEAVES when it names them (its bucket sibling may be one
+	// of them), else the stored row.
+	const pathOpts = await resolveMediaPathOptions(
+		componentTipo,
+		target.sectionTipo,
+		target.sectionId,
+		record === undefined
+			? {}
+			: { record: recordFromColumns(target.sectionTipo, target.sectionId, record) },
+	);
+	// A translatable media component stores one item per lang and each has its own
+	// identifier on disk (the same fan-out the delete walk makes); the envelope
+	// belongs to the item's own lang.
+	return drawn.map((item) =>
+		prepareSvgEnvelope(
+			spec,
+			{
+				componentTipo,
+				sectionTipo: target.sectionTipo,
+				sectionId: target.sectionId,
+				lang: (item as { lang?: string } | null)?.lang ?? null,
+			},
+			pathOpts,
+			svgFileDataOf(item) as string,
+		),
+	);
 }
 
 /**

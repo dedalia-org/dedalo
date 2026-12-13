@@ -6,8 +6,8 @@
 	"summary": {
 		"files": 1049,
 		"functions": 20191,
-		"functionsOverCap": 618,
-		"filesOverCap": 242
+		"functionsOverCap": 616,
+		"filesOverCap": 241
 	},
 	"ledger": [
 		{
@@ -333,8 +333,8 @@
 		},
 		{
 			"generated": "2026-12-13",
-			"functionsOverCap": 618,
-			"filesOverCap": 242
+			"functionsOverCap": 616,
+			"filesOverCap": 241
 		}
 	],
 	"files": {
@@ -452,7 +452,6 @@
 		"src/core/media/processing.ts": 17,
 		"src/core/media/protection.ts": 7,
 		"src/core/media/repair.ts": 30,
-		"src/core/media/svg_overlay.ts": 9,
 		"src/core/media/thumb.ts": 8,
 		"src/core/media/tool_support.ts": 11,
 		"src/core/media/tools/files_info_persist.ts": 9,

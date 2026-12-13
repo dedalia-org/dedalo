@@ -150,3 +150,33 @@ Gate: `test/unit/media_drawing_reset.test.ts` (DB + TM row), the pure
 **Amended 2026-11-12 (T1-22):** a DUPLICATE keeps the layers too — the clone's envelope is
 the source's (file, else `svg_file_data`) with only the raster href repointed at the clone
 (`WC-2026-11-12-duplicate-image-svg-envelope`).
+
+## Addendum 2026-12-13 — the file follows the COMMIT (RCX-049 / RCY-043)
+
+PHP's order (write the envelope, then `parent::save()`) was ported literally, so
+the file landed BEFORE the row write and outside its transaction: every write
+that then rolled back kept the new file and lost the row. The Time Machine client
+probes every Apply with `dry_run: true` (a rolled-back restore), so picking an
+old drawing and cancelling the confirm replaced the live overlay with the old
+drawing while `lib_data` kept the live layers.
+
+The hook is now TWO halves at the chokepoint (`record_write.ts` §4):
+
+- the VERDICT (`media/svg_overlay.ts prepareSvgEnvelopesForKeys` — every
+  envelope refusal, and the file's address) still runs BEFORE the row write, so
+  a refused payload fails the save with nothing written, as before;
+- the FILE (`writePreparedSvgEnvelope`) is written only once the row write
+  COMMITS — queued on the commit-only lane (`registerCommitAction`), written
+  inline only when no transaction is ambient (the transaction-less UPDATE has
+  already committed). A disk failure at that point is logged, not thrown: the row
+  is committed.
+
+Every chokepoint entry that writes a `media` bag reaches it: the key entries
+(`writeKeys` — persistRecordKeys, persistRestoredKeys, …), the atomic append
+(`persistAppendedKeyItems`), the whole-record write (`persistRecordColumns`) and
+the birth (`persistRecordBirth`). The last three wrote no envelope at all before,
+so a whole-record restore put back old layers under the live overlay.
+
+Wire shape unchanged. Gate: `test/unit/svg_envelope_on_commit_native.test.ts`
+(per entry: rolled back → overlay byte-identical; committed → published; the TM
+Apply dry run; a refused payload → nothing written).

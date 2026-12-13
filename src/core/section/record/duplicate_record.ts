@@ -1638,7 +1638,7 @@ async function cloneItemEnvelope(
 	item: Record<string, unknown>,
 	result: CloneEnvelopes,
 ): Promise<void> {
-	// One identifier on disk per lang — the same fan-out as persistSvgEnvelopesForKeys.
+	// One identifier on disk per lang — the same fan-out as prepareSvgEnvelopesForKeys.
 	const lang = (item.lang as string | null | undefined) ?? null;
 	const base = { componentTipo: rebuild.tipo, sectionTipo: input.sectionTipo, lang };
 	const svgFileData = svgFileDataOf(item);
