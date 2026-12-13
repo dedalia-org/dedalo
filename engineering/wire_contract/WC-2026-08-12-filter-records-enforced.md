@@ -132,3 +132,28 @@ principal).
 (no harvested interaction carries one) and no harvested search ran as a user
 with an allow-list, so no fixture response changes. The PHP shapes above are
 recorded from the frozen source as fossils.
+
+## Addendum 2026-12-13 — the global-admin arm at every per-record door (RCY-163)
+
+"Applies to global admins too" held for the LIST only. The assembler's clause has
+no admin arm, but every per-record scope door answered `true` for a global admin
+before any leg: `principalCanAccessRecord` (get_data, resolve_data targets, tool
+record doors), `scopeRecords` in all three shapes (inverse/related panels,
+indexation grid, the related row set), `filterLocatorsInScope`, the related-host
+gates, `frontierRecordAllowed`, the inverse withholding
+(`relation_core currentRecordWithholding`), the dataframe `delete_target` door and
+the diffusion frontier (`frontierTargetAllowed`). A global admin whose own list
+showed record 1 was served record 2 by any of them.
+
+**Now.** Each admin arm asks ONE predicate, `security/filter_records.ts
+globalAdminAllowList`: the same allow-list, the same `section_id IN (…)`
+membership. An admin with no datum (the normal case) is unaffected, byte for byte;
+an admin with one is refused at those doors exactly where the list hides the
+record (`perm.denied` / withheld / dropped, as each door answers a non-admin).
+Grants, projects and the record ACL still do not apply to an admin. The dispatch
+door's emission check (`scope_ledger`) still judges non-admin answers only.
+
+Gates: `test/unit/admin_allow_list_doors_native.test.ts` (every door above
+against the list answer, control admin unrestricted; one mutant per door);
+`diffusion_frontier_scope_native` LAW 7 (frontier + hop target).
+

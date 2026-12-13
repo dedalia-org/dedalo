@@ -52,6 +52,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -521,6 +522,89 @@ describe.if(DB_READY)(
 			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
 			expect(refusals.some((line) => line.includes(`user ${ACL_NON_ADMIN_USER_ID}`))).toBe(true);
 		}, 60_000);
+
+		test('LAW 7 — a global admin’s OWN dd478 list binds the frontier (RCY-163): the linked record outside it is dropped (never unpublished) and the hop projects nothing of it', async () => {
+			// A global admin is unscoped by grants and projects, NOT by their own
+			// dd478 (WC-2026-08-12): the frontier asked only isGlobalAdmin.
+			const LISTED_ADMIN_ID = 930171;
+			const listedAdmin: Principal = {
+				userId: LISTED_ADMIN_ID,
+				isGlobalAdmin: true,
+				isDeveloper: false,
+			};
+			const [kept] = ZZDIF_LINKED_IDS as readonly number[];
+			const portalFields = (
+				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
+			).filter(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			const portalCells = async (principal: Principal) => {
+				const values: string[] = [];
+				for await (const batch of resolvePublication(plan, {
+					sectionTipo: ZZDIF_SECTION,
+					runStartedAt: 1_751_700_000,
+					tree,
+					principal,
+					maxLevels: 0,
+					sqo: {
+						section_tipo: ZZDIF_SECTION,
+						filter_by_locators: [
+							{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+						],
+					},
+				})) {
+					for (const row of batch.rows) {
+						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+						for (const field of portalFields) {
+							values.push(
+								`${field.columnName}|${row.lang}=${JSON.stringify(row.columns[field.columnName] ?? null)}`,
+							);
+						}
+					}
+				}
+				return values.sort();
+			};
+			const listOn = async (ids: readonly number[]) => {
+				await sql.unsafe('DELETE FROM matrix_users WHERE section_tipo = $1 AND section_id = $2', [
+					'dd128',
+					LISTED_ADMIN_ID,
+				]);
+				await sql.unsafe(
+					'INSERT INTO matrix_users (section_tipo, section_id, misc) VALUES ($1, $2, $3::text::jsonb)',
+					[
+						'dd128',
+						LISTED_ADMIN_ID,
+						encodeForJsonb({ dd478: [{ id: 1, tipo: ZZDIF_LINKED_SECTION, value: [...ids] }] }),
+					],
+				);
+				clearUserFilterRecordsCache();
+			};
+			try {
+				await listOn([kept as number]);
+				const emitted = await run(listedAdmin);
+				const linkedOf = (records: Emitted[]) =>
+					records
+						.filter((record) => record.sectionTipo === ZZDIF_LINKED_SECTION)
+						.map((record) => record.sectionId)
+						.sort((a, b) => a - b);
+				// frontier: only the listed linked record — the other is not emitted at
+				// all (in particular not as 'unpublish')
+				expect(linkedOf(emitted)).toEqual([kept as number]);
+				expect(linkedOf(await run(ADMIN))).toEqual([...ZZDIF_LINKED_IDS].sort((a, b) => a - b));
+				// hop: the owner row loses what the unlisted target would project…
+				const admin = await portalCells(ADMIN);
+				expect(await portalCells(listedAdmin)).not.toEqual(admin);
+				// …and a list naming every linked record projects exactly the admin's row
+				await listOn(ZZDIF_LINKED_IDS);
+				expect(await portalCells(listedAdmin)).toEqual(admin);
+			} finally {
+				await sql.unsafe('DELETE FROM matrix_users WHERE section_tipo = $1 AND section_id = $2', [
+					'dd128',
+					LISTED_ADMIN_ID,
+				]);
+				clearUserFilterRecordsCache();
+			}
+		}, 120_000);
 
 		test('LAW 4 — a hop TARGET the scoped caller cannot read projects NO value into the owner row (RCY-242); ledgered', async () => {
 			const portalFields = (

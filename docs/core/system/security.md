@@ -115,7 +115,11 @@ dropped on any Users-section write). It is not a tier every request passes: it i
 data an administrator writes onto one account, absent for everyone else, and it has
 no flag and no client-settable escape hatch. Unlike the projects filter it also
 applies to global admins — an allow-list on an administrator's account restricts
-that administrator.
+that administrator, at every door: the list and search, and every per-record door
+(opening a record, related and inverse panels, links resolved inside a record,
+the diffusion frontier, the data-frame `delete_target` option). Those doors ask
+`globalAdminAllowList()` (same module) where they used to let an administrator
+through, so a record the list hides is never served by another way in.
 
 ```mermaid
 flowchart TD

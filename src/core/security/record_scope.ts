@@ -36,14 +36,17 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
+import { globalAdminAllowList } from './filter_records.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 
 /**
  * True when a principal-scoped existence search for `sectionTipo/sectionId`
- * returns the record — i.e. it is inside the caller's projects filter. Callers
- * that grant global admins unconditional access must check `isGlobalAdmin`
- * themselves before calling this.
+ * returns the record — i.e. it is inside the caller's projects filter. A door
+ * with a global-admin arm never answers `true` for an admin outright: it asks
+ * filter_records.ts globalAdminAllowList (the admin's own dd478 list binds them
+ * too — RCY-163, WC-2026-08-12-filter-records-enforced); {@link
+ * principalCanAccessRecord} is that door for one record.
  *
  * ONE RULE, TWO DOORS. Every section — the USERS section (dd128) included —
  * answers through the SAME predicate the list/search path applies, because this
@@ -162,7 +165,9 @@ export async function principalCanAccessRecord(
 	// to the root user dd128/-1 through get_data, MCP writes, change-plan).
 	noteScopeConsulted();
 	if (sectionId < 1) return false;
-	if (principal.isGlobalAdmin) return true;
+	// a global admin: unscoped by projects / ACL, NOT by their own dd478 (RCY-163)
+	const admin = await globalAdminAllowList(principal);
+	if (admin !== null) return admin.admits(sectionTipo, sectionId);
 	return isRecordInScope(sectionTipo, sectionId, principal, intent);
 }
 
@@ -268,7 +273,8 @@ async function firstRefusedHostId(
 	// a non-positive id is never a record — before the admin bypass (principalCanAccessRecord)
 	const invalid = ids.find((id) => id < 1);
 	if (invalid !== undefined) return invalid;
-	if (principal.isGlobalAdmin) return null;
+	const admin = await globalAdminAllowList(principal);
+	if (admin !== null) return ids.find((id) => !admin.admits(sectionTipo, id)) ?? null;
 	const visible = await visibleSectionIds(sectionTipo, ids, principal);
 	return ids.find((id) => !visible.has(id)) ?? null;
 }
@@ -416,7 +422,11 @@ export async function scopeInverseReferenceHits<
 	admittedSections: ReadonlySet<string> = NO_ADMITTED_SECTIONS,
 ): Promise<T[]> {
 	noteScopeConsulted();
-	if (principal.isGlobalAdmin) return hits;
+	// a global admin: no grant / projects / ACL leg — their dd478 only (RCY-163)
+	const admin = await globalAdminAllowList(principal);
+	if (admin !== null) {
+		return hits.filter((hit) => admin.admits(hit.section_tipo, Number(hit.section_id)));
+	}
 
 	// LEG 1 — the section read grant (or the door's own admission), per
 	// distinct section, in input order.
@@ -477,15 +487,18 @@ export async function scopedRows(
 	sectionsFrom: BoundRows = rows,
 ): Promise<BoundRows> {
 	noteScopeConsulted();
-	if (principal.isGlobalAdmin) return rows;
-	const sections = (await sql.unsafe(
-		`SELECT DISTINCT scoped_rows.section_tipo FROM (${sectionsFrom.sql}) AS scoped_rows`,
-		sectionsFrom.params as (string | number | null)[],
-	)) as { section_tipo: string | null }[];
-	const { granted } = await hitsWithSectionGrant(
-		sections.map((row) => ({ section_tipo: String(row.section_tipo), section_id: 0 })),
-		principal,
-	);
+	const admin = await globalAdminAllowList(principal);
+	if (admin?.unrestricted === true) return rows;
+	const sections = (
+		(await sql.unsafe(
+			`SELECT DISTINCT scoped_rows.section_tipo FROM (${sectionsFrom.sql}) AS scoped_rows`,
+			sectionsFrom.params as (string | number | null)[],
+		)) as { section_tipo: string | null }[]
+	).map((row) => ({ section_tipo: String(row.section_tipo), section_id: 0 }));
+	// a global admin with a dd478 list: every section, the list only (RCY-163) —
+	// buildRowsInScopeSql applies no grant / ACL leg to an admin, the list to all
+	const granted =
+		admin !== null ? sections : (await hitsWithSectionGrant(sections, principal)).granted;
 	return buildRowsInScopeSql(
 		rows,
 		granted.map((hit) => hit.section_tipo),
@@ -659,9 +672,8 @@ export async function filterLocatorsInScope<T extends Record<string, unknown>>(
 	principal: Principal | undefined,
 	usersSectionTipo: string,
 ): Promise<T[]> {
-	if (principal === undefined || principal.isGlobalAdmin || locators.length === 0) {
-		return [...locators];
-	}
+	if (principal === undefined || locators.length === 0) return [...locators];
+	if ((await globalAdminAllowList(principal))?.unrestricted === true) return [...locators];
 	const scoped: T[] = [];
 	for (const locator of locators) {
 		const locSectionTipo = locator.section_tipo;
@@ -678,7 +690,8 @@ export async function filterLocatorsInScope<T extends Record<string, unknown>>(
 			scoped.push(locator);
 			continue;
 		}
-		if (await isRecordInScope(locSectionTipo, Number(locSectionId), principal)) {
+		// the shared per-record door: a global admin's dd478 included (RCY-163)
+		if (await principalCanAccessRecord(locSectionTipo, Number(locSectionId), principal)) {
 			scoped.push(locator);
 		}
 	}

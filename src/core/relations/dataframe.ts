@@ -597,7 +597,10 @@ async function assertFrameTargetsInRecordScope(
 	sectionTipo: string,
 	targets: readonly DataframeTarget[],
 ): Promise<void> {
-	if (principal.isGlobalAdmin) return;
+	// a global admin is unscoped EXCEPT by their own dd478 list (RCY-163): with
+	// one, scopeRecords applies it
+	const { globalAdminAllowList } = await import('../security/filter_records.ts');
+	if ((await globalAdminAllowList(principal))?.unrestricted === true) return;
 	const ids = targets
 		.filter((target) => target.section_tipo === sectionTipo)
 		.map((target) => target.section_id);

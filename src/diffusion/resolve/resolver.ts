@@ -89,6 +89,7 @@ import {
 	findInverseReferences,
 	getRelationTables,
 } from '../../core/search/search_related.ts';
+import { globalAdminAllowList } from '../../core/security/filter_records.ts';
 import {
 	type FrontierScope,
 	frontierAllowedComponents,
@@ -2990,7 +2991,12 @@ async function frontierTargetAllowed(
 	sectionId: number | string,
 ): Promise<boolean> {
 	const runPrincipal = ctx.options.principal;
-	if (runPrincipal === undefined || runPrincipal.isGlobalAdmin) return true;
+	if (runPrincipal === undefined) return true;
+	// a global admin: no grant leg — their own dd478 list only (RCY-163). THE
+	// frontier gate: the one enqueue site (hop atoms) asks it, so processBatch's
+	// viaFrontier re-check below is a non-admin second layer only
+	const admin = await globalAdminAllowList(runPrincipal);
+	if (admin !== null) return admin.admits(sectionTipo, Number(sectionId));
 	const key = RECORD_KEY(sectionTipo, sectionId);
 	const known = getBoundedRunMemo(ctx.frontierTargetMemo, key);
 	if (known !== undefined) return known;

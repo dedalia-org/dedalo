@@ -494,7 +494,10 @@ export async function frontierRecordAllowed(
 	sectionId: number | string,
 ): Promise<boolean> {
 	if (scope.principal === undefined) return true; // internal resolution
-	if (scope.principal.isGlobalAdmin) return true;
+	// a global admin: unscoped EXCEPT by their own dd478 list (RCY-163)
+	const { globalAdminAllowList } = await import('./filter_records.ts');
+	const admin = await globalAdminAllowList(scope.principal);
+	if (admin !== null) return admin.admits(sectionTipo, Number(sectionId));
 	const reference = await frontierRecordReference(sectionTipo, sectionId);
 	// THE EXTERNAL-REFERENCE RULE (2026-09-24): a remote record has no LOCAL
 	// record, so the record key has nothing to evaluate — projects containment

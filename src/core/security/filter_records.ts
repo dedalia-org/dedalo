@@ -114,3 +114,38 @@ export async function getUserFilterRecords(userId: number): Promise<Map<string, 
 		return allowed;
 	});
 }
+
+/** The dd478 verdict for one record address, as {@link globalAdminAllowList} answers it. */
+export interface AllowListJudge {
+	/** No section of the admin's list restricts anything: every record passes. */
+	readonly unrestricted: boolean;
+	admits(sectionTipo: string, sectionId: number): boolean;
+}
+
+/**
+ * THE GLOBAL-ADMIN ARM of every per-record scope door (RCY-163,
+ * WC-2026-08-12-filter-records-enforced): a global admin is unscoped by section
+ * grants, projects and record ACL — NOT by their own dd478 allow-list. The
+ * assembler applies the list to every principal (sql_assembler.ts
+ * buildUserRecordsFilter has no admin arm), so a door that answered `true` for an
+ * admin served a record the same admin's list could not show. Each door's admin
+ * bypass asks THIS instead: the same list, the same `section_id IN (…)`
+ * membership, so the per-record answer equals the list answer.
+ *
+ * Null for anyone else — a non-admin's door applies its own full scope path,
+ * which already carries this list (the assembler's clause).
+ */
+export async function globalAdminAllowList(principal: {
+	readonly isGlobalAdmin: boolean;
+	readonly userId: number;
+}): Promise<AllowListJudge | null> {
+	if (!principal.isGlobalAdmin) return null;
+	const allowed = await getUserFilterRecords(principal.userId);
+	return {
+		unrestricted: allowed.size === 0,
+		admits: (sectionTipo, sectionId) => {
+			const ids = allowed.get(sectionTipo);
+			return ids === undefined || ids.includes(Number(sectionId));
+		},
+	};
+}
