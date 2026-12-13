@@ -24,7 +24,9 @@
  * close — is ONE unit (jobs/target_fence.ts withFencedBatch): one Postgres
  * transaction holding the target's advisory lock, THEN the lease re-read `FOR
  * KEY SHARE`, then the target I/O and the batch's tail (dd1758 rows, run
- * ledger, progress, checkpoint), committed together. A runner revoked while it
+ * ledger, progress, checkpoint), committed together — except that a failing
+ * run-state step never takes the dd1758 rows of what the target committed with
+ * it (the target ledger follows the target: RemovalLedger, owner 2026-12-13). A runner revoked while it
  * waited for a busy target writes nothing; the sweeper cannot revoke a runner
  * in the middle of its batch; a record deleted while its batch waited is
  * revalidated under the lock and unpublished, never written.
@@ -276,12 +278,14 @@ export function publishedRecordsOf(
  * itself) rolled the debt back while the removal stood, and the run ended
  * 'failed' — terminal, never resumed — with no row left for the retry drain to
  * re-run (RCY-244, residue of the RCX-065 class). Two halves:
- * - THE TAIL UNDER A SAVEPOINT. Once a unit has removed something, everything
- *   after the removal runs in a SAVEPOINT: a tail statement that fails rolls
- *   back to it, the unit COMMITS the removal's rows while it still holds the
- *   target lock, and the run then fails. Written under the lock, the rows are
- *   ordered before any later publish of the same record (whose
- *   supersedeOwedUnpublishesOnPublish then settles them).
+ * - THE TAIL UNDER A SAVEPOINT. Once a unit has written the target, its run
+ *   state (run ledger, progress, checkpoint) runs in a SAVEPOINT taken AFTER the
+ *   target ledger (these removal rows, and the 'published' rows + supersede of
+ *   what it published — the ledger follows the target, owner 2026-12-13): a tail
+ *   statement that fails rolls back to it, the unit COMMITS the target ledger
+ *   while it still holds the target lock, and the run then fails. Written under
+ *   the lock, the rows are ordered before any later publish of the same record
+ *   (whose supersedeOwedUnpublishesOnPublish then settles them).
  * - THE REPLAY, for a unit that cannot commit at all (the connection lost, the
  *   COMMIT refused, the ledger write itself failing): the runner kept each
  *   ledger and writes it again after the rollback IN ITS OWN FENCED UNIT
@@ -641,9 +645,41 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 						survivors,
 					});
 				}
-				// ── after the removal ── under a SAVEPOINT once something was removed:
-				// a tail that fails rolls back to it and the unit still COMMITS the
-				// removal's dd1758 rows under the target lock; the run fails after.
+				// ── TARGET LEDGER ── the dd1758 rows of what the target phase COMMITTED
+				// (MariaDB autocommit, files) — the ledger follows the target (owner,
+				// 2026-12-13): written BEFORE the savepoint below, so a failing tail never
+				// rolls them back while the publication stands. A requeued resume repeats
+				// the batch and may add a second 'published' row: accepted.
+				// dd1758 publication ledger: one 'published' row per PRIMARY record
+				// per element (PHP diffusion_activity_logger convention; linked
+				// frontier records ride their primary's trail). FATAL on failure: a
+				// published record without its row is never unpublished on delete.
+				// W7 review 2 #1: the records this unit published settle any unpublish
+				// still owed for them on this element — committed with the write, so a
+				// retry can never remove what this run just made public.
+				await supersedeOwedUnpublishesOnPublish(
+					batch.section.sectionTipo,
+					publishing
+						.filter((record) => !vanished.has(String(record.sectionId)))
+						.map((record) => Number(record.sectionId)),
+					job.spec.diffusion_element_tipo,
+				);
+				if (isPrimary) {
+					for (const record of publishing) {
+						if (vanished.has(String(record.sectionId))) continue;
+						await logDiffusionActivity({
+							sectionTipo: record.sectionTipo,
+							sectionId: Number(record.sectionId),
+							elementTipo: job.spec.diffusion_element_tipo,
+							action: 1, // published
+							userId: job.owner_user_id,
+						});
+					}
+				}
+				// ── TAIL ── (run ledger, progress, checkpoint) under a SAVEPOINT once the
+				// target was written: a tail that fails rolls back to it — nothing of the
+				// batch's RUN state commits (DIFF-1) — and the unit still COMMITS the target
+				// ledger (removal + publication rows) under the target lock; the run fails after.
 				const tail = async (): Promise<{ processed: number; linked: number } | null> => {
 					// Owner C49: a record held back on an external OUTAGE keeps its previous
 					// publication — for a file writer that publication is a per-record file
@@ -659,34 +695,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					const artifacts = session.takeArtifacts();
 					const writerCheckpoint = await session.checkpoint();
 
-					// ── TAIL ── committed with the target phase, or not at all.
-					// dd1758 publication ledger: one 'published' row per PRIMARY record
-					// per element (PHP diffusion_activity_logger convention; linked
-					// frontier records ride their primary's trail). FATAL on failure: a
-					// published record without its row is never unpublished on delete.
-					// W7 review 2 #1: the records this unit published settle any unpublish
-					// still owed for them on this element — committed with the write, so a
-					// retry can never remove what this run just made public.
-					await supersedeOwedUnpublishesOnPublish(
-						batch.section.sectionTipo,
-						publishing
-							.filter((record) => !vanished.has(String(record.sectionId)))
-							.map((record) => Number(record.sectionId)),
-						job.spec.diffusion_element_tipo,
-					);
 					let nextProcessed = processed;
-					if (isPrimary) {
-						for (const record of publishing) {
-							if (vanished.has(String(record.sectionId))) continue;
-							await logDiffusionActivity({
-								sectionTipo: record.sectionTipo,
-								sectionId: Number(record.sectionId),
-								elementTipo: job.spec.diffusion_element_tipo,
-								action: 1, // published
-								userId: job.owner_user_id,
-							});
-						}
-					}
 					// TWO PHASES, reported apart. The selection (primary batches) is what
 					// the estimate counted; the linked records (frontier: every record the
 					// selection points at, `levels` deep) come after and can be several
@@ -721,7 +730,8 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
 					return { processed: nextProcessed, linked: nextLinked };
 				};
-				if (survivors.length === 0) return tail();
+				const wroteTarget = rows.length > 0 || documents.length > 0 || unpublishIds.length > 0;
+				if (!wroteTarget) return tail();
 				try {
 					return await withSavepoint(tail);
 				} catch (error) {
@@ -729,7 +739,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					// The undo of the savepoint must have left a LIVE transaction: a fresh
 					// savepoint is refused in an aborted one (25P02), so the unit throws and
 					// the replay runs — never a COMMIT that Postgres silently turns into a
-					// ROLLBACK, losing the removal's rows.
+					// ROLLBACK, losing the target ledger.
 					await withSavepoint(async () => undefined);
 					return null;
 				}

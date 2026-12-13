@@ -132,3 +132,26 @@ see is never proven), asserting at each `checkpoint()` / close resolution that
 every event the ledger will commit, and every published artifact, survives —
 and that the partial is never unlinked before the snapshot replacing it is.
 Mutation-verified per fsync. Wire shape unchanged; no fixture interaction.
+
+## Addendum 2026-12-13 — the target ledger follows the target (owner decision)
+
+- **Shape before:** a batch's unit committed ALL or nothing: target I/O, dd1758 rows, run
+  ledger, progress, checkpoint. The target I/O itself commits apart (MariaDB autocommit, file
+  writes), so a tail crash after it rolled back the dd1758 rows of a publication / removal that
+  stood — a live record with no 'published' row, an owed runner debt never superseded, a removal
+  with no 'unpublished'/pending row — and a 'failed' job is resumed only by an admin requeue.
+- **Shape after (owner, 2026-12-13: "Yes, ledger follows target"):** once the unit wrote the
+  target, the dd1758 rows of what it committed (removal rows, 'published' rows,
+  supersedeOwedUnpublishesOnPublish) are written FIRST, then the run state (run ledger,
+  progress, checkpoint) runs under a SAVEPOINT. A failing run-state statement rolls back to it;
+  the unit commits the target ledger under the target lock; the run fails. The run state of
+  the crashed batch still commits NOTHING, so a requeued resume repeats the batch: its
+  'published' row may be written twice (accepted). A failing dd1758 insert (before the
+  savepoint) still fails the whole unit — nothing of the batch commits.
+- **Gates:** `diffusion_resume_ledger_native` "tail — a crash at the RUN-LEDGER append /
+  CHECKPOINT … commits nothing of its run state; its target ledger stands" (the crashed
+  batch's 'published' row present after the crash, present twice after the resume), "a
+  failing dd1758 insert … nothing of it commits" unchanged; `diffusion_runner_native` "the
+  TARGET LEDGER follows the target …" (sql: tail fails after writeRows → 'published' rows,
+  supersede done, a later delete settle removes the record). Mutants: ledger back in the tail
+  3 red, no savepoint 7 red.

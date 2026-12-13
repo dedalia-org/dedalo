@@ -536,7 +536,14 @@ to the computed sources. Ledger:
   the target is busy and writes the busy message to the job row once), THEN
   re-reads the lease `FOR KEY SHARE`, then does the target I/O and the batch's
   tail (dd1758 rows — fatal on failure, run ledger, progress, checkpoint),
-  committed together. A runner revoked while it waited writes nothing; the
+  committed together. THE TARGET LEDGER FOLLOWS THE TARGET (owner, 2026-12-13):
+  the dd1758 rows of what the target phase committed (removal rows, 'published'
+  rows + supersedeOwedUnpublishesOnPublish) are written before a SAVEPOINT that
+  holds the run state (run ledger, progress, checkpoint); a failing tail rolls
+  back to it, the unit commits the target ledger under the lock and the run
+  fails — a requeued resume repeats the batch and may add a second 'published'
+  row (accepted). A failing dd1758 insert itself still commits nothing of the
+  batch (WC-2026-09-30-diffusion-run-ledger addendum 2026-12-13). A runner revoked while it waited writes nothing; the
   sweep takes stale rows `FOR UPDATE SKIP LOCKED` and so can never revoke a
   runner mid-batch (heartbeat / progress / cancel are NO KEY UPDATE and never
   wait on it); a record deleted while its batch waited is revalidated under the

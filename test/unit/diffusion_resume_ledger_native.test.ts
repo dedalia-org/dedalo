@@ -434,15 +434,21 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 
 	/**
 	 * Crash inside the tail of 940003's batch (a PRIMARY with a dd1758 row, after
-	 * two committed batches), then resume. Nothing of the crashed batch may be
-	 * committed: were the ledger append, the checkpoint or the dd1758 row outside
-	 * the unit's transaction, the crash would leave that half behind (and the
-	 * resume would publish 940003's dd1758 row twice).
+	 * two committed batches), then resume. Nothing of the crashed batch's RUN state
+	 * may be committed: were the ledger append or the checkpoint outside the unit's
+	 * transaction, the crash would leave that half behind.
+	 *
+	 * THE TARGET LEDGER FOLLOWS THE TARGET (owner, 2026-12-13): the batch's dd1758
+	 * 'published' row records what the target phase already COMMITTED (the file is
+	 * written), so a crash AFTER it (run ledger, checkpoint) leaves it committed —
+	 * and the requeued resume, repeating the batch, adds a second one (accepted).
+	 * A crash AT that row (its insert fails) commits nothing of the batch.
 	 */
 	async function tailCrashAndResume(
 		table: string,
 		event: string,
 		condition: string,
+		targetLedger: 'committed' | 'rolled back',
 	): Promise<void> {
 		resetOutput();
 		await clearActivity();
@@ -461,23 +467,33 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 			await ledgerRowsAfter(job.job_id, committed),
 			'the crashed batch left run-ledger rows behind',
 		).toBe(0);
+		const crashedId = 940003;
 		expect(
 			await publishedActivityIds(),
-			"the crashed batch's dd1758 row was committed without its batch",
-		).toEqual([ZZDIF_PUBLISHABLE_ID]);
+			targetLedger === 'committed'
+				? "the crashed batch's dd1758 row was rolled back while its publication stands"
+				: "the crashed batch's dd1758 row was committed although its own insert failed",
+		).toEqual(
+			targetLedger === 'committed'
+				? [ZZDIF_PUBLISHABLE_ID, crashedId].sort()
+				: [ZZDIF_PUBLISHABLE_ID],
+		);
 
 		const finished = await run(await requeueAndClaim(job.job_id));
 		expect(finished.state).toBe('completed');
 		expect(treeSnapshot()).toEqual(reference.tree);
-		expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
+		expect(await publishedActivityIds()).toEqual(
+			targetLedger === 'committed' ? [...PUBLISHABLE_IDS, crashedId].sort() : PUBLISHABLE_IDS,
+		);
 		expect(finished.result?.tables).toEqual(reference.tables);
 	}
 
-	test('tail — a crash at the RUN-LEDGER append of a primary batch commits nothing of it', async () => {
+	test('tail — a crash at the RUN-LEDGER append of a primary batch commits nothing of its run state; its target ledger stands', async () => {
 		await tailCrashAndResume(
 			LEDGER_TABLE,
 			'INSERT',
 			`NEW.kind = 'wrote' AND NEW.section_tipo = '${ZZDIF_SECTION}' AND NEW.section_id #>> '{}' = '940003'`,
+			'committed',
 		);
 	}, 120_000);
 
@@ -493,14 +509,16 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 			`NEW.section_tipo = 'dd1758'
 			 AND NEW.relation->'dd1763'->0->>'section_tipo' = '${ZZDIF_SECTION}'
 			 AND NEW.relation->'dd1763'->0->>'section_id' = '940003'`,
+			'rolled back',
 		);
 	}, 120_000);
 
-	test('tail — a crash at the CHECKPOINT of a primary batch commits nothing of it', async () => {
+	test('tail — a crash at the CHECKPOINT of a primary batch commits nothing of its run state; its target ledger stands', async () => {
 		await tailCrashAndResume(
 			DIFFUSION_JOBS_TABLE,
 			'UPDATE OF checkpoint',
 			`NEW.checkpoint->>'v' = '2' AND NEW.checkpoint->>'cursor' = '940003'`,
+			'committed',
 		);
 	}, 120_000);
 

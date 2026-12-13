@@ -54,6 +54,8 @@
  *               ledger write the fenced replay writes it; the run fails;
  *               and an aborted unit (savepoint undo lost) never COMMITs: it throws
  *               and the replay writes the debt;
+ *   TARGET LEDGER — (sql) a tail failing after writeRows still commits the
+ *               'published' rows + the supersede; a later delete removes the record;
  *   RCX-057   — a stored stub_run driven with testProcess=false fails
  *               internal.invariant (the runner's assertRunnableStub call site);
  *   DIFF-Q6   — a job queued (and claimed) BEFORE its element was added to
@@ -771,6 +773,71 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			).toBe(true);
 			expect(await tableHas(ZZDIF_PUBLISHABLE_ID), 'a deleted record stayed public').toBe(false);
 			expect((await owedRow(intentRow)).action).toBe(DIFFUSION_ACTION.unpublished);
+		} finally {
+			resetNativeDiffusionSqlDeleteForTests();
+			await sweepZzdifLedger();
+			// The record is not really deleted (the verdict was played): publish it back.
+			await runSql().catch(() => undefined);
+			await sweepZzdifLedger();
+		}
+	}, 120_000);
+
+	test("the TARGET LEDGER follows the target (owner 2026-12-13): a unit whose tail fails AFTER writeRows still commits the 'published' rows and the supersede of what it published — and a later delete removes the record", async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		const tableHas = async (id: number): Promise<boolean> =>
+			(
+				(await pool.unsafe(`SELECT 1 FROM \`${SQL_PRIMARY_TABLE}\` WHERE section_id = ? LIMIT 1`, [
+					id,
+				])) as unknown[]
+			).length > 0;
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
+		await sweepZzdifLedger();
+		// A debt an earlier run decided for the record, which this run publishes again.
+		const owedId = await logDiffusionActivity({
+			sectionTipo: ZZDIF_SECTION,
+			sectionId: ZZDIF_PUBLISHABLE_ID,
+			elementTipo: ZZDIF_ELEMENT,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: OWNER,
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		const checkpoint = spyOn(queue, 'checkpointJob').mockImplementation(async () => {
+			throw new Error('injected: the unit dies after the publication');
+		});
+		let intent: number | null = null;
+		try {
+			let run: DiffusionJobRow;
+			try {
+				run = await runSql();
+			} finally {
+				checkpoint.mockRestore();
+			}
+			expect(run.state).toBe('failed');
+			// The rows stand on the public table (writeRows committed on MariaDB) …
+			expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+			// … and so does their ledger: one 'published' row each …
+			expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
+			// … and the debt the publication outran is settled.
+			expect((await owedRow(owedId)).stamp.superseded).toBe(REPUBLISHED_REASON);
+
+			// The record is deleted later: its intent's settle removes the public row.
+			intent = await logDiffusionActivity({
+				sectionTipo: ZZDIF_SECTION,
+				sectionId: ZZDIF_PUBLISHABLE_ID,
+				elementTipo: ZZDIF_ELEMENT,
+				action: DIFFUSION_ACTION.unpublishPending,
+				userId: OWNER,
+			});
+			registerNativeDiffusionSqlDelete(executeSqlDeleteTargets);
+			expect(
+				await settlePendingRowForTests(pendingOf(intent, null), {
+					verdicts: ABSENT,
+					targets: getSectionDiffusionTargets,
+				}),
+			).toBe(true);
+			expect(await tableHas(ZZDIF_PUBLISHABLE_ID), 'a deleted record stayed public').toBe(false);
+			expect((await owedRow(intent)).action).toBe(DIFFUSION_ACTION.unpublished);
 		} finally {
 			resetNativeDiffusionSqlDeleteForTests();
 			await sweepZzdifLedger();

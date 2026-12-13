@@ -52,11 +52,9 @@
 - **Review 2026-12-13:** after a caught tail failure the unit takes a fresh savepoint as a
   health probe: refused in an aborted transaction (25P02) → the unit throws and (2) runs,
   never a COMMIT that Postgres silently turns into a ROLLBACK. The replay's fence reports a
-  busy target on the job row (no shouldStop: a cancel must not drop the debt). NOT changed:
-  the PUBLISH side's `published` rows stay in the tail (DIFF-1 pins the unit as atomic —
-  `diffusion_resume_ledger_native` "a crash at the CHECKPOINT … commits nothing of it" —
-  and a requeued resume repeats the batch); a failing tail therefore still loses them while
-  `writeRows` stands — an owner decision, not taken here.
+  busy target on the job row (no shouldStop: a cancel must not drop the debt). The PUBLISH
+  side follows (owner, 2026-12-13): the 'published' rows + supersede are written before the
+  savepoint too — WC-2026-09-30-diffusion-run-ledger addendum 2026-12-13.
 - **Residual (2) only:** between the rollback and the replay's unit, another job on the same
   target may republish the record; the replayed runner debt then postdates that publish's
   supersede and the retry drain removes the republished record (over-withdrawal, healed by

@@ -19,7 +19,9 @@
  *        middle of its batch, while heartbeat / progress / cancel (NO KEY
  *        UPDATE) never conflict with it;
  *     3. runs the target I/O and the batch's tail (dd1758, run ledger,
- *        progress, checkpoint), all committed together.
+ *        progress, checkpoint), all committed together (a failing run-state
+ *        step rolls back only to the runner's savepoint: the dd1758 rows of
+ *        what the target committed still commit — runner.ts RemovalLedger).
  *
  * THE LOCK ITSELF LIVES IN THE BRIDGE (src/core/diffusion_bridge/target_lock.ts):
  * it is a CROSS-DOOR CONTRACT between core and this subsystem — every door that
