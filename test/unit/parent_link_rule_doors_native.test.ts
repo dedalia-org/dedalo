@@ -35,7 +35,8 @@
  *   F  BULK REVERT of a run that removed a foreign link → EDITOR's unit `failed`
  *      perm.denied, link not back; BOTH's revert lands it.  (red before: served)
  *   G  wiring census: every Time Machine restore write (persistRestoredKeys /
- *      persistRecordColumns / persistRecordBirth) has its judgement; the tree
+ *      persistRecordColumns / persistRecordBirth) has its judgement, or is the
+ *      dataframe slot write, fenced to component_dataframe keys (leg K); the tree
  *      move holds no copy of the rule (it calls the shared one).
  *   H  the record DUPLICATION (a birth copying the parent key) judges every
  *      copied link: a foreign parent → EDITOR perm.denied, no clone; BOTH served
@@ -48,6 +49,9 @@
  *      lands it; a link KEPT on this record's live key is not re-judged.
  *   J  the WIPED key's write (writeWipedKey, the soft-cascade restore's, called
  *      directly over a wiped key): the same answers.
+ *   K  the DATAFRAME slot write (applyDataframeRestore) handed a plan naming the
+ *      parent key, a foreign link as its frame → internal.invariant, no slot
+ *      asked, nothing written.                               (red before: written)
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -80,6 +84,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { revertBatch } from '../../tools/tool_time_machine/server/bulk_revert.ts';
 import { writeWipedKey } from '../../tools/tool_time_machine/server/bulk_revert_records.ts';
 import { writeComposedUnit } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
+import { applyDataframeRestore } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import {
 	restoreAbsentSectionRow,
 	toolTimeMachineApplyValue,
@@ -701,34 +706,79 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 		expect(await parentsOf(CHILD)).toEqual(WITH_FOREIGN);
 	}, 60_000);
 
-	test('G: wiring census — every restore write is judged; the tree move holds no copy of the rule', () => {
+	test('K: the DATAFRAME slot write never writes a parent key — a plan naming one is refused, nothing written', async () => {
+		// The frame half of a component restore writes only component_dataframe keys
+		// (assertWritesDataframeSlotsOnly): a slot set naming the parent key — the frames
+		// a foreign link, the slot door asking nothing — would add that link with no
+		// parent-link judgement. Refused before any slot is asked or written.
+		const asked: string[] = [];
+		const error = await refusal(
+			withTransaction(() =>
+				applyDataframeRestore(
+					{ table: childTable, sectionTipo: OWN, sectionId: CHILD },
+					TERM,
+					[
+						{
+							slotTipo: PARENT,
+							frames: [{ ...parentLocator(FOREIGN, P_FOREIGN, 2), main_component_tipo: TERM }],
+						},
+					],
+					null,
+					SUPERUSER.userId,
+					async (slotTipo) => {
+						asked.push(slotTipo);
+					},
+				),
+			),
+		);
+		expect(error.code).toBe('internal.invariant');
+		expect(error.coordinates).toMatchObject({
+			slot_tipo: PARENT,
+			model: 'component_relation_parent',
+		});
+		expect(asked).toEqual([]);
+		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+	}, 60_000);
+
+	test('G: wiring census — every restore write is judged or fenced off parent keys; the tree move holds no copy of the rule', () => {
 		const dir = join(REPO_ROOT, 'tools/tool_time_machine/server');
 		const files = readdirSync(dir).filter((name) => name.endsWith('.ts'));
 		expect(files.length).toBeGreaterThan(5);
-		/** Call sites of `name(` on code lines (comments stripped). */
+		/** Call sites of `name(` on code lines (comments and its own declaration stripped). */
 		const calls = (source: string, name: string) =>
 			source
 				.split('\n')
 				.filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
 				.join('\n')
-				.match(new RegExp(`\\b${name}\\(`, 'g'))?.length ?? 0;
-		const census: Record<string, { writes: number; judged: number }> = {};
+				.match(new RegExp(`(?<!function )\\b${name}\\(`, 'g'))?.length ?? 0;
+		const census: Record<string, { writes: number; judged: number; fenced: number }> = {};
 		for (const name of files) {
 			const source = readFileSync(join(dir, name), 'utf-8');
 			const writes = ['persistRestoredKeys', 'persistRecordColumns', 'persistRecordBirth']
 				.map((entry) => calls(source, entry))
 				.reduce((a, b) => a + b, 0);
 			if (writes > 0) {
-				census[name] = { writes, judged: calls(source, 'assertRestoredParentLinksAllowed') };
+				census[name] = {
+					writes,
+					judged: calls(source, 'assertRestoredParentLinksAllowed'),
+					fenced: calls(source, 'assertWritesDataframeSlotsOnly'),
+				};
 			}
 		}
+		// Every write is EITHER judged by the parent-link rule OR fenced off every key the
+		// rule judges (the dataframe slot write: component_dataframe keys only — leg K
+		// measures the fence's outcome: a parent key refused, nothing written).
+		for (const [name, entry] of Object.entries(census)) {
+			expect(entry.judged + entry.fenced, name).toBe(entry.writes);
+		}
 		// FLOOR: the doors this gate names (apply_value component + section + undelete,
-		// the bulk unit + composed unit, the wiped key) — each write judged once; the
-		// composed unit's and the wiped key's judgement measured by legs I and J.
+		// the bulk unit + composed unit, the wiped key, the dataframe slots) — each write
+		// judged or fenced once; measured by legs I, J and K.
 		expect(census).toEqual({
-			'bulk_revert_records.ts': { writes: 1, judged: 1 },
-			'bulk_revert_undo.ts': { writes: 2, judged: 2 },
-			'tool_time_machine.ts': { writes: 3, judged: 3 },
+			'bulk_revert_records.ts': { writes: 1, judged: 1, fenced: 0 },
+			'bulk_revert_undo.ts': { writes: 2, judged: 2, fenced: 0 },
+			'dataframe_restore.ts': { writes: 1, judged: 0, fenced: 1 },
+			'tool_time_machine.ts': { writes: 3, judged: 3, fenced: 0 },
 		});
 		const tree = readFileSync(join(REPO_ROOT, 'src/core/ts_object/ts_api.ts'), 'utf-8');
 		expect(calls(tree, 'requireParentSectionWrite')).toBe(1);

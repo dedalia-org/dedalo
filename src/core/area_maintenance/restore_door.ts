@@ -508,17 +508,35 @@ async function promoteSidecar(ctx: DoorContext, previous: string | null): Promis
 	if (promoted.ok) return;
 	// The one window with no clean exit: put the previous name back so the
 	// operator finds the database where it was, and name BOTH databases.
-	const restoredName =
-		previous === null
-			? { ok: true, stderr: '' }
-			: await ctx.admin(`ALTER DATABASE "${previous}" RENAME TO "${ctx.names.target}"`);
+	const restoredName = await renamePreviousBack(ctx, previous);
+	throw swapFailure(ctx, previous, promoted.stderr, restoredName);
+}
+
+/** The previous database takes the target's name back; nothing was parked → nothing to put back (ok). */
+async function renamePreviousBack(
+	ctx: DoorContext,
+	previous: string | null,
+): Promise<{ ok: boolean; stderr: string }> {
+	if (previous === null) return { ok: true, stderr: '' };
+	return ctx.admin(`ALTER DATABASE "${previous}" RENAME TO "${ctx.names.target}"`);
+}
+
+/**
+ * The error a failed promotion throws. The name is back: refused, the target untouched
+ * (exit 1). The name is EMPTY: its own code (OWNER 2026-12-13), never restore_failed's
+ * "untouched" — the CLI exits 4.
+ */
+function swapFailure(
+	ctx: DoorContext,
+	previous: string | null,
+	promotedStderr: string,
+	restoredName: { ok: boolean; stderr: string },
+): DedaloError {
 	const outcome = restoredName.ok
 		? `The previous database is back under '${ctx.names.target}'; the complete restore is still in '${ctx.names.sidecar}'.`
 		: `NO database holds '${ctx.names.target}' now. BOTH databases exist: previous as '${previous}', restored as '${ctx.names.sidecar}' — rename by hand (${restoredName.stderr}).`;
-	// The name is back: refused, the target untouched (exit 1). The name is EMPTY: its own
-	// code (OWNER 2026-12-13), never restore_failed's "untouched" — the CLI exits 4.
-	throw new DedaloError(restoredName.ok ? 'recovery.restore_failed' : 'recovery.swap_incomplete', {
-		message: `restore door: the restored sidecar '${ctx.names.sidecar}' could not take the name '${ctx.names.target}': ${promoted.stderr}. ${outcome}`,
+	return new DedaloError(restoredName.ok ? 'recovery.restore_failed' : 'recovery.swap_incomplete', {
+		message: `restore door: the restored sidecar '${ctx.names.sidecar}' could not take the name '${ctx.names.target}': ${promotedStderr}. ${outcome}`,
 		coordinates: {
 			phase: 'swap',
 			sidecar: ctx.names.sidecar,

@@ -83,6 +83,7 @@ import { canonicalJson } from '../../../src/core/concepts/canonical_json.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { absorbComponentItemIds } from '../../../src/core/db/matrix_write.ts';
 import { readOtherLangItemIds, type TmCoords } from '../../../src/core/db/time_machine.ts';
+import { DedaloError } from '../../../src/core/errors/index.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../../src/core/ontology/resolver.ts';
 import {
 	heldItemIds,
@@ -288,6 +289,26 @@ async function plannedSlotWrites(
 	return writes;
 }
 
+/**
+ * Refuse a planned slot whose model is not `component_dataframe` (internal.invariant —
+ * every slot source model-checks already, so this is a broken contract, never data):
+ * a frame set written under another component's key — a parent key above all, whose
+ * links would be added without the parent-link rule — is a broken slot set, never a restore.
+ */
+export async function assertWritesDataframeSlotsOnly(
+	mainTipo: string,
+	writes: readonly { slotTipo: string }[],
+): Promise<void> {
+	for (const { slotTipo } of writes) {
+		const model = await getModelByTipo(slotTipo);
+		if (model === 'component_dataframe') continue;
+		throw new DedaloError('internal.invariant', {
+			message: `time-machine restore of '${mainTipo}': slot '${slotTipo}' is a '${model ?? 'unknown'}', not a component_dataframe — no frame is written under it`,
+			coordinates: { tipo: mainTipo, slot_tipo: slotTipo, model: model ?? '' },
+		});
+	}
+}
+
 /** Order-free equality of two slot contents. */
 function sameEntries(left: readonly unknown[], right: readonly unknown[]): boolean {
 	const key = (entries: readonly unknown[]) => canonicalJson(entries.map(canonicalJson).sort());
@@ -359,6 +380,11 @@ export async function applyDataframeRestore(
 	if (plan.length === 0) return;
 	const column = getColumnNameByModel('component_dataframe') as MatrixJsonbColumn;
 	const writes = await plannedSlotWrites(target, mainTipo, plan, slice);
+	// THE SLOT FENCE: this door writes frames, so every key it writes is a
+	// component_dataframe — never a parent link (the parent-link rule's scope),
+	// never any other component. Each slot SOURCE is model-checked already; the
+	// fence makes it a property of the write itself, before anything is asked or written.
+	await assertWritesDataframeSlotsOnly(mainTipo, writes);
 	for (const { slotTipo } of writes) await authorizeSlot(slotTipo);
 	// THE SECTION-MEMBERSHIP LAW (RCX-299, RCD-50 TM twin): a slot named only by a
 	// recorded frame's from_component_tipo may be one the record's section does
