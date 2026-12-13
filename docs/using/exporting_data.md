@@ -415,7 +415,13 @@ an account or a permission grant is never a side effect of moving records.
 The Activity log and the ontology's own records (`dd0`, `rsc0`, `ontology35` and the
 like) are never restored from an archive, whatever the flags: the activity log is
 only ever appended by Dédalo, and ontology arrives through an ontology install or
-update. A restored record whose image takes its file name from another field may
+update. The tools registry and the tool configuration (the sections Dédalo keeps
+in its tools table) are skipped, also whatever the flags: this installation's
+registry comes from the tools installed on it (*Maintenance → Register tools*) and
+its tool settings are its own; the restore goes on without them and its report
+lists each skipped section. A restored profile's tool permissions follow the tool,
+not its number in the other installation: each is moved to the same tool here, and
+one for a tool that is not installed here is left out (the report counts both). A restored record whose image takes its file name from another field may
 not take a name another record already uses (the same rule as a save), and the
 restore stops there.
 Rows are written in batches of 500, each committed on its own (the Users and

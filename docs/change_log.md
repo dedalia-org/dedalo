@@ -1036,6 +1036,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
 
+- **Restoring an archive no longer brings another installation's tools registry or tool settings.**
+
+    An archive that carried the tools registry or the tool configuration sections overwrote this
+    installation's own with those of the installation that made the archive, secrets included. An
+    archive restore now skips those sections, whoever runs it and whatever options are given: the
+    rest of the archive restores, and the restore's report lists every skipped section. This
+    installation's registry comes from the tools installed on it (*Maintenance → Register tools*),
+    and its tool settings stay its own. A restored profile keeps its tool permissions by tool, not by
+    the other installation's numbering: each moves to the same tool here, and one for a tool not
+    installed here is left out; the report counts both.
+
+    Wire contract: `WC-2026-12-13-archive-restore-skips-tools-registry`.
+
 - **The time machine, activity and publication logs no longer stop at about 2.1 billion entries.**
 
     The row numbers of the time machine, the activity log and the publication log were limited to
@@ -2041,7 +2054,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 89 entries"
+??? note "Wire contract — 90 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2097,6 +2110,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-add-new-element-link-law`
     - `WC-2026-12-13-archive-restore-chunked-resumable`
+    - `WC-2026-12-13-archive-restore-skips-tools-registry`
     - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-csrf-exempt-json-only`

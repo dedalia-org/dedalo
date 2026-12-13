@@ -41,20 +41,37 @@
  * (C1, C2), the live-owner refusal dropped (C2), the records file read whole
  * (C3).
  *
+ * The TOOLS REGISTRY is never restored (owner ruling 2026-12-13, "never restore
+ * them"; SKIPPED_TABLES):
+ *   T1 an archive carrying a zzasr record AND a dd1324 (matrix_tools) section,
+ *      overwrite consent given, by root → the zzasr record lands, the dd1324 row
+ *      is byte-identical, the outcome names the skipped section (table, count,
+ *      reason); the zzasr record's locators into dd1324 are RE-POINTED by tool
+ *      name (archived id X naming tool B → this installation's id of B) or
+ *      DROPPED (a tool not installed here), counted on the outcome — never
+ *      written by the archive's id (review fold: profile tool grants); a media
+ *      file the skipped section owns is left out of the plan with it.
+ * Mutants (each red): the skip set empty (T1 — the registry row overwritten);
+ * the writers not skipping by tipo (T1); the reference rewrite off (T1 — the
+ * locator keeps the archive's id); the remap ignored (T1 — both dropped); the
+ * plan keeping a skipped section's media (T1 — an unowned claim refuses).
+ *
  * Situation: TLD `zzasr` (one image section with an image_id sibling, in
  * matrix_test), records created at runtime; archives are an extract of that
  * section, CRAFTED per leg (digests rewritten so they verify). Swept.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { extractArchive } from '../../src/core/archive/extract.ts';
 import {
 	type ArchiveManifest,
 	type ArchiveOntology,
 	type ArchiveRecordLine,
 	MANIFEST_FILE,
+	mediaArchivePath,
 	ontologyDigest,
 	sha256File,
 } from '../../src/core/archive/manifest.ts';
@@ -86,6 +103,7 @@ import { scratchDir } from '../helpers/scratch_dir.ts';
 const SECTION = 'zzasr1';
 const STEM_SIBLING = 'zzasr4';
 const BROUGHT = 'zzasr9';
+const GRANTS = 'zzasr10';
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 const RUN = `zzasr${String(process.pid)}`;
@@ -106,6 +124,8 @@ const SITUATION = situation({
 			properties: { max_items_folder: 1000, image_id: STEM_SIBLING },
 		},
 		{ tipo: STEM_SIBLING, parent: 'zzasr2', model: 'component_input_text', order_number: 2 },
+		// T1: a relation holding locators into the skipped tools registry
+		{ tipo: GRANTS, parent: 'zzasr2', model: 'component_portal', order_number: 3 },
 	],
 });
 
@@ -370,6 +390,138 @@ describe('RCY-309 / RCY-353: structural sections are judged by their TABLE', () 
 			[BROUGHT],
 		)) as { n: number }[];
 		expect(rows[0]?.n).toBe(0);
+	}, 60_000);
+});
+
+/** `dir` (a crafted archive) given a second section `tipo` of `lines`, its digest and its node. */
+async function withSecondSection(
+	dir: string,
+	tipo: string,
+	table: string,
+	lines: ArchiveRecordLine[],
+): Promise<void> {
+	const manifestFile = join(dir, MANIFEST_FILE);
+	const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as ArchiveManifest;
+	const first = mustGet(manifest.sections[0], 'the extract section');
+	const file = first.file.replace(/[^/]+$/, `${tipo}.ndjson`);
+	writeFileSync(join(dir, file), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+	manifest.sections.push({
+		section_tipo: tipo,
+		real_section_tipo: null,
+		matrix_table: table,
+		record_count: lines.length,
+		file,
+		sha256: sha256File(join(dir, file)),
+	});
+	const ontologyFile = join(dir, manifest.ontology.file);
+	const ontology = JSON.parse(readFileSync(ontologyFile, 'utf8')) as ArchiveOntology;
+	ontology.subtree.push(mustGet(await readDdOntologyRow(tipo), `the ${tipo} node`) as never);
+	writeFileSync(ontologyFile, JSON.stringify(ontology));
+	manifest.ontology.sha256 = sha256File(ontologyFile);
+	manifest.ontology.digest = ontologyDigest(ontology.subtree);
+	manifest.ontology.subtree_count = ontology.subtree.length;
+	writeFileSync(manifestFile, JSON.stringify(manifest, null, '\t'));
+}
+
+describe('owner ruling 2026-12-13: the tools registry is never restored', () => {
+	test('T1 a dd1324 (matrix_tools) section is SKIPPED and reported; the rest lands', async () => {
+		const tools = (await sql.unsafe(
+			"SELECT section_id, data::text AS d, string::text AS s, string->'dd1326'->0->>'value' AS name FROM matrix_tools WHERE section_tipo = 'dd1324' ORDER BY section_id LIMIT 2",
+		)) as { section_id: number; d: string | null; s: string | null; name: string }[];
+		const registry = mustGet(tools[0], 'a tools registry row (the suite DB registers its tools)');
+		const other = mustGet(tools[1], 'a second registry row');
+		const born = 888_000 + (process.pid % 1000);
+		const absentTool = 900_000 + (process.pid % 1000);
+		const toolLocator = (id: number) => ({
+			id: 1,
+			type: 'dd151',
+			section_id: id,
+			section_tipo: 'dd1324',
+			from_component_tipo: GRANTS,
+		});
+		let planted: ArchiveRecordLine | null = null;
+		const archive = craftArchive((craft) => {
+			const line = mustGet(craft.lines[0], 'a line');
+			const relation = JSON.stringify({
+				[GRANTS]: [toolLocator(Number(registry.section_id)), toolLocator(absentTool)],
+			});
+			planted = {
+				...withStem(line, `${RUN}_t1`),
+				section_id: born,
+			};
+			planted.columns = { ...planted.columns, relation };
+			craft.lines = [planted];
+		});
+		// The ARCHIVE installation's registry: at THIS installation's id of tool A it
+		// names tool B (registries number independently); one more tool not
+		// installed here. Every other column NULL — any write would show.
+		const image = mustGet(planted as ArchiveRecordLine | null, 'the planted line');
+		const registryLine = (sectionId: number, name: string): ArchiveRecordLine => ({
+			section_id: sectionId,
+			columns: {
+				...(Object.fromEntries(
+					Object.keys(image.columns).map((column) => [column, null]),
+				) as ArchiveRecordLine['columns']),
+				string: JSON.stringify({ dd1326: [{ id: 1, lang: 'lg-nolan', value: name }] }),
+			},
+		});
+		await withSecondSection(archive, 'dd1324', 'matrix_tools', [
+			registryLine(Number(registry.section_id), other.name),
+			registryLine(absentTool, `zzasr_tool_absent_${RUN}`),
+		]);
+		// A media file the skipped section owns: left out of the plan with it (an
+		// owner the plan no longer holds would otherwise refuse the restore).
+		const toolMedia = `/image/${RUN}_t1/registry_icon.svg`;
+		const toolBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+		mkdirSync(dirname(join(archive, mediaArchivePath(toolMedia))), { recursive: true });
+		writeFileSync(join(archive, mediaArchivePath(toolMedia)), toolBytes);
+		const manifestFile = join(archive, MANIFEST_FILE);
+		const withMedia = JSON.parse(readFileSync(manifestFile, 'utf8')) as ArchiveManifest;
+		withMedia.media = {
+			file_count: 1,
+			files: [
+				{
+					path: toolMedia,
+					sha256: createHash('sha256').update(toolBytes).digest('hex'),
+					bytes: toolBytes.length,
+					section_tipo: 'dd1324',
+					section_id: Number(registry.section_id),
+				},
+			],
+		};
+		writeFileSync(manifestFile, JSON.stringify(withMedia, null, '\t'));
+		const outcome = await restore(archive, 'overwrite');
+		expect(outcome.skipped).toEqual([
+			{
+				section_tipo: 'dd1324',
+				table: 'matrix_tools',
+				records: 2,
+				reason: expect.stringContaining('Register tools'),
+			},
+		]);
+		expect(outcome.records.inserted).toBe(1);
+		// THE REFERENCES: tool B's archived id re-pointed to B here; the absent tool dropped.
+		const relation = (await sql.unsafe(
+			`SELECT relation->$3::text AS grants FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, born, GRANTS],
+		)) as { grants: { section_id: unknown }[] | null }[];
+		expect((relation[0]?.grants ?? []).map((item) => Number(item.section_id))).toEqual([
+			Number(other.section_id),
+		]);
+		expect(outcome.skipped_references).toEqual({
+			remapped: 1,
+			dropped: 1,
+			first_dropped: `${SECTION}/${born} → dd1324/${absentTool}`,
+		});
+		expect(outcome.locators.dangling).toEqual([]);
+		expect(outcome.media.copied).toBe(0);
+		expect(await storedString(born)).not.toBeNull();
+		const after = (await sql.unsafe(
+			"SELECT data::text AS d, string::text AS s FROM matrix_tools WHERE section_tipo = 'dd1324' AND section_id = $1",
+			[registry.section_id],
+		)) as { d: string | null; s: string | null }[];
+		expect(after[0]).toEqual({ d: registry.d, s: registry.s });
+		await deleteRow(born);
 	}, 60_000);
 });
 

@@ -139,6 +139,18 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    archive, and ontology arrives through its own install / update door. Judged at plan time for
    every section the destination resolves, and again after the ontology commit for every section
    (a section node the archive brings resolves only then) — before any row is written.
+   A section stored in `matrix_tools` (the tools registry `dd1324`, the per-install tool
+   configuration `dd996`) is SKIPPED — never written, whoever restores, whatever consent (owner
+   ruling 2026-12-13): the registry derives from the tools installed on the destination and the
+   configuration is the destination's own. A skip, not a refusal: the rest restores, its media is
+   not copied, its records are not internal locator targets, and the outcome's `skipped[]` names
+   each one (`section_tipo`, `table`, `records`, `reason`). The skip set is asked again after the
+   ontology commit; a different answer refuses before any row (`SKIPPED_TABLES`,
+   WC-2026-12-13-archive-restore-skips-tools-registry). A restored record's locator INTO a skipped
+   section (a profile's tool grant, `dd1067` → `dd1324`) names the archive installation's id and is
+   never written by it: it is re-pointed to this installation's record of the same identity (a
+   registry record is its tool name, `dd1326`), else dropped; `skipped_references` counts both
+   (`remapped`, `dropped`, `first_dropped`) — `src/core/archive/skipped_references.ts`.
 8. **Every row passes the image_id stem rules** (record_write §3i — `media.stem_in_use`: a stem
    another live record of the section holds, or another record's address; `media.stem_locked`: a
    stem changed while files exist under it), judged against the destination under the row's lock,

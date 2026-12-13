@@ -110,6 +110,8 @@ import {
 	type MatrixJsonbColumn,
 	readExistingSectionIds,
 	readMatrixRecord,
+	readMatrixRecordBatch,
+	readSectionIdsOfSection,
 } from '../db/matrix.ts';
 import {
 	insertMatrixRecordWithExplicitId,
@@ -179,6 +181,14 @@ import {
 	readManifest,
 	sha256File,
 } from './manifest.ts';
+import {
+	identityNameOf,
+	remapByIdentity,
+	rewriteSkippedReferences,
+	SKIPPED_SECTION_IDENTITY,
+	type SkippedReferences,
+	type SkippedReferenceTally,
+} from './skipped_references.ts';
 
 export interface RestoreOptions {
 	archiveDir: string;
@@ -219,6 +229,26 @@ export interface RestoreOutcome {
 	};
 	/** Where this run took over a run that stopped (its resume marker), or null. */
 	resumed: RestoreProgress | null;
+	/**
+	 * The archived sections this restore did NOT write, by rule ({@link SKIPPED_TABLES}):
+	 * the tools registry and the per-install tool configuration. Each named with
+	 * its table, record count and why — never silently.
+	 */
+	skipped: SkippedSection[];
+	/**
+	 * The locators of restored records into a skipped section (a profile's tool
+	 * grants): re-pointed to this installation's record of the same identity, or
+	 * dropped — never written by the archive's id (skipped_references.ts).
+	 */
+	skipped_references: SkippedReferenceTally;
+}
+
+/** One archived section a restore leaves out (see {@link SKIPPED_TABLES}). */
+export interface SkippedSection {
+	section_tipo: string;
+	table: string;
+	records: number;
+	reason: string;
 }
 
 /** A refusal: the plan found something; NOTHING was written. */
@@ -463,12 +493,15 @@ function censusLine(
 	line: ArchiveRecordLine,
 	archived: ArchiveIndex['sets'],
 	census: LocatorCensus,
+	skipped: ReadonlyMap<string, string>,
 ): void {
 	const parsed = {
 		relation: parseColumn(line.columns.relation),
 		relation_search: parseColumn(line.columns.relation_search),
 	};
 	for (const address of addressesOf(parsed)) {
+		// into a skipped section: re-pointed or dropped at write, never by id
+		if (skipped.has(address.section_tipo)) continue;
 		if (archived.get(address.section_tipo)?.has(address.section_id)) {
 			census.internal += 1;
 			continue;
@@ -491,10 +524,11 @@ async function planLocators(
 	archiveDir: string,
 	manifest: ArchiveManifest,
 	index: ArchiveIndex,
+	skipped: ReadonlyMap<string, string>,
 ): Promise<LocatorPlan> {
 	const census: LocatorCensus = { internal: 0, toCheck: new Map() };
 	await eachArchivedLine(archiveDir, manifest, (tipo, line) =>
-		censusLine(tipo, line, index.sets, census),
+		censusLine(tipo, line, index.sets, census, skipped),
 	);
 	const plan: LocatorPlan = { internal: census.internal, resolvedInDestination: 0, dangling: [] };
 	for (const [tipo, byKey] of census.toCheck) {
@@ -556,6 +590,139 @@ const SECURITY_TABLES: readonly string[] = Object.freeze(['matrix_users', 'matri
 const LOG_REASON = 'a log the engine appends, never rewritten from an archive';
 const ONTOLOGY_REASON =
 	'ontology source records, which arrive through the ontology install / update door, never as archived records';
+
+/**
+ * SKIPPED tables — the archive may carry them, and the restore goes on WITHOUT
+ * them, even for an admin, naming each section it left out in the outcome
+ * (owner ruling 2026-12-13, "never restore them"). matrix_tools holds the tools
+ * registry (dd1324 — a DERIVATION of the tools installed on THIS machine, rebuilt
+ * from their register.json by the installer, the Register tools widget and the
+ * update run) and the per-install tool configuration (dd996 — this
+ * installation's own settings, secrets included). Neither is a heritage record:
+ * an archived copy describes another installation's tools. Unlike the
+ * never-restored tables this is not a refusal — the records an archive moves
+ * are restorable without them.
+ */
+const SKIPPED_TABLES: Readonly<Record<string, string>> = Object.freeze({
+	matrix_tools:
+		"the tools registry and tool configuration of the archive's installation — this installation's own come from its installed tools (Maintenance → Register tools), never from an archive",
+});
+
+/** Archived section tipo → its destination table, for every section a restore skips. */
+async function skippedSections(manifest: ArchiveManifest): Promise<Map<string, string>> {
+	const skipped = new Map<string, string>();
+	for (const section of manifest.sections) {
+		const table = await getMatrixTableFromTipo(section.section_tipo);
+		if (table !== null && SKIPPED_TABLES[table] !== undefined) {
+			skipped.set(section.section_tipo, table);
+		}
+	}
+	return skipped;
+}
+
+/**
+ * The manifest as the PLAN reads it: no skipped section, no media file a
+ * skipped record owns. Never handed to the writers — they keep the manifest's
+ * own section indices (the resume marker counts in them) and skip by tipo.
+ */
+function withoutSkipped(
+	manifest: ArchiveManifest,
+	skipped: ReadonlyMap<string, string>,
+): ArchiveManifest {
+	if (skipped.size === 0) return manifest;
+	return {
+		...manifest,
+		sections: manifest.sections.filter((section) => !skipped.has(section.section_tipo)),
+		media: {
+			...manifest.media,
+			files: manifest.media.files.filter((file) => !skipped.has(file.section_tipo)),
+		},
+	};
+}
+
+/** The archive index without the skipped sections (their records are not internal targets). */
+function indexWithout(index: ArchiveIndex, skipped: ReadonlyMap<string, string>): ArchiveIndex {
+	if (skipped.size === 0) return index;
+	const keep = <T>(map: Map<string, T>) => new Map([...map].filter(([tipo]) => !skipped.has(tipo)));
+	return { ordered: keep(index.ordered), sets: keep(index.sets) };
+}
+
+/**
+ * The rewrite map of the locators into skipped sections: for a section with an
+ * identity (SKIPPED_SECTION_IDENTITY), archived id → this installation's id of
+ * the record with the same identity; every other skipped section maps nothing
+ * (its locators drop).
+ */
+async function planSkippedReferences(
+	archiveDir: string,
+	manifest: ArchiveManifest,
+	skipped: ReadonlyMap<string, string>,
+): Promise<SkippedReferences> {
+	const remap = new Map<string, ReadonlyMap<number, number>>();
+	for (const [tipo, table] of skipped) {
+		const identity = SKIPPED_SECTION_IDENTITY[tipo];
+		if (identity === undefined) continue;
+		const archived = await archivedIdentities(archiveDir, manifest, tipo, identity);
+		remap.set(tipo, remapByIdentity(archived, await destinationIdentities(table, tipo, identity)));
+	}
+	return { sections: new Set(skipped.keys()), remap };
+}
+
+/** Archived id → identity name, for one skipped section's archived lines. */
+async function archivedIdentities(
+	archiveDir: string,
+	manifest: ArchiveManifest,
+	tipo: string,
+	identity: string,
+): Promise<Map<number, string>> {
+	const names = new Map<number, string>();
+	const only = { ...manifest, sections: manifest.sections.filter((s) => s.section_tipo === tipo) };
+	await eachArchivedLine(archiveDir, only, (_tipo, line) => {
+		const name = identityNameOf(parseColumn(line.columns.string), identity);
+		if (name !== null) names.set(line.section_id, name);
+	});
+	return names;
+}
+
+/** Identity name → id, for this installation's records of one skipped section. */
+async function destinationIdentities(
+	table: string,
+	tipo: string,
+	identity: string,
+): Promise<Map<string, number>> {
+	const ids = await readSectionIdsOfSection(table, tipo);
+	const records = await readMatrixRecordBatch(table, tipo, ids);
+	const byName = new Map<string, number>();
+	for (const [id, record] of records) {
+		const name = identityNameOf(record.columns.string, identity);
+		if (name !== null && !byName.has(name)) byName.set(name, id);
+	}
+	return byName;
+}
+
+/** The outcome's report of what was left out, said once in the log too. */
+function skippedReport(
+	manifest: ArchiveManifest,
+	skipped: ReadonlyMap<string, string>,
+): SkippedSection[] {
+	const report = manifest.sections
+		.filter((section) => skipped.has(section.section_tipo))
+		.map((section) => {
+			const table = skipped.get(section.section_tipo) as string;
+			return {
+				section_tipo: section.section_tipo,
+				table,
+				records: section.record_count,
+				reason: SKIPPED_TABLES[table] as string,
+			};
+		});
+	for (const entry of report) {
+		console.info(
+			`[archive restore] skipped section '${entry.section_tipo}' (${entry.records} record(s), ${entry.table}): ${entry.reason}`,
+		);
+	}
+	return report;
+}
 
 /** Table → why no restore writes it. */
 const NEVER_RESTORED_TABLES: Readonly<Record<string, string>> = Object.freeze({
@@ -745,6 +912,7 @@ async function planExistingRecords(
 ): Promise<Map<string, Set<number>>> {
 	const existingBySection = new Map<string, Set<number>>();
 	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		if (!index.ordered.has(section.section_tipo)) continue; // a skipped section
 		const ids = index.ordered.get(section.section_tipo) ?? [];
 		const pending = ids.slice(doneLines(resume, sectionIndex, ids.length));
 		const existing = await existingInDestination(section.section_tipo, pending);
@@ -781,6 +949,8 @@ function touchedKeysOf(snapshot: Record<string, unknown>): string[] {
 interface RowWriteContext {
 	table: string;
 	sectionTipo: string;
+	/** Locators into skipped sections: re-pointed or dropped before the row is bound. */
+	references: SkippedReferences;
 	existing: Set<number>;
 	userId: number;
 	timestamp: string;
@@ -801,7 +971,15 @@ interface UsernameClaim {
  * destination holds it, bind the archived text verbatim — the lossless
  * passthrough —, stamp the audit row, declare the write obligations.
  */
-async function writeRecordRow(line: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
+async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext): Promise<void> {
+	// The one column change before binding: a locator into a skipped section
+	// (that column alone stops being verbatim — the stem rebind's precedent).
+	const line = rewriteSkippedReferences(
+		archived,
+		ctx.sectionTipo,
+		ctx.references,
+		ctx.outcome.skipped_references,
+	);
 	const values = verbatimValues(line);
 	if (ctx.existing.has(line.section_id)) {
 		ctx.outcome.records.overwritten += 1;
@@ -1174,6 +1352,8 @@ interface WriteRun {
 	existingBySection: Map<string, Set<number>>;
 	/** Rows this run has COMMITTED (a stopped run with none leaves no marker). */
 	committed: number;
+	/** The sections this restore leaves out (SKIPPED_TABLES) — passed over by tipo. */
+	skipped: ReadonlyMap<string, string>;
 }
 
 /** One section being written. */
@@ -1230,6 +1410,7 @@ function rowContext(run: WriteRun, write: SectionWrite, claims: UsernameClaim[])
 /** Write every section not yet committed, in manifest order. */
 async function writeSections(manifest: ArchiveManifest, run: WriteRun): Promise<void> {
 	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		if (run.skipped.has(section.section_tipo)) continue;
 		const skip = doneLines(run.resume, sectionIndex, section.record_count);
 		if (skip >= section.record_count) continue;
 		const table = run.tables.get(section.section_tipo) as string;
@@ -1298,17 +1479,24 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	const manifest = readManifest(archiveDir);
 	const ontology = readArchiveOntology(archiveDir, manifest);
 	assertSectionsDescribed(manifest, ontology);
-	const index = await indexArchive(archiveDir, manifest);
+	const archivedIndex = await indexArchive(archiveDir, manifest);
 	const sha = manifestSha(archiveDir);
 	const resume = await resumePoint(sha);
 
 	// ── plan (nothing written yet) ──
-	await refuseStructuralSections(manifest, options, refuse);
-	refuseUnownedMediaClaims(manifest, index.sets);
+	// The SKIPPED sections (SKIPPED_TABLES: the tools registry and tool
+	// configuration) leave the plan here: `planned` is the manifest without them
+	// and their media, `index` the archive without their records.
+	const skipped = await skippedSections(manifest);
+	const planned = withoutSkipped(manifest, skipped);
+	const index = indexWithout(archivedIndex, skipped);
+	await refuseStructuralSections(planned, options, refuse);
+	refuseUnownedMediaClaims(planned, index.sets);
 	const ontologyPlan = await planOntology(ontology.subtree, options.onOntologyConflict);
-	const locators = await planLocators(archiveDir, manifest, index);
+	const locators = await planLocators(archiveDir, planned, index, skipped);
+	const references = await planSkippedReferences(archiveDir, manifest, skipped);
 	refuseDangling(locators.dangling, options.allowExternal);
-	const media = planMedia(manifest, options);
+	const media = planMedia(planned, options);
 	const existingBySection = await planExistingRecords(
 		manifest,
 		index,
@@ -1316,6 +1504,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 		options.onExistingRecord,
 	);
 	const outcome = initialOutcome(manifest, ontologyPlan, media.unchanged, locators, resume);
+	outcome.skipped = skippedReport(manifest, skipped);
 
 	// ── write: ontology, then rows ──
 	// The ontology commits FIRST, in its own transaction, and the order is
@@ -1328,17 +1517,19 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	// in their own transactions (THE TRANSACTION GRANULARITY above).
 	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
 	await clearOntologyDerivedCaches();
-	await refuseStructuralSections(manifest, options, refuseAfterOntology);
-	await refuseUnderivedMediaPaths(archiveDir, manifest, options.mediaRoot);
+	await refuseSkipDrift(manifest, skipped);
+	await refuseStructuralSections(planned, options, refuseAfterOntology);
+	await refuseUnderivedMediaPaths(archiveDir, planned, options.mediaRoot);
 	const run: WriteRun = {
 		archiveDir,
-		tables: await resolveWriteTables(manifest),
+		tables: await resolveWriteTables(planned),
 		marker: { taskId: await claimMarker(sha, manifest, options.userId), sha },
 		resume,
 		chunkRows: options.chunkRows ?? RESTORE_CHUNK_ROWS,
-		row: { userId: options.userId, timestamp: dbTimestamp(), outcome },
+		row: { userId: options.userId, timestamp: dbTimestamp(), outcome, references },
 		existingBySection,
 		committed: 0,
+		skipped,
 	};
 	await writeSections(manifest, run).catch((error: unknown) => settleStoppedRun(run, error));
 	await clearOntologyDerivedCaches();
@@ -1389,5 +1580,29 @@ function initialOutcome(
 			dangling: locators.dangling.map((d) => d.address),
 		},
 		resumed,
+		skipped: [],
+		skipped_references: { remapped: 0, dropped: 0, first_dropped: null },
 	};
+}
+
+/**
+ * The skip set, asked again once the archive's ontology is committed: a node it
+ * brought (or a conflict overwrite) may have moved a section into or out of a
+ * skipped table. The plan was made on the first answer, so a different one
+ * refuses before any row is written.
+ */
+async function refuseSkipDrift(
+	manifest: ArchiveManifest,
+	planned: ReadonlyMap<string, string>,
+): Promise<void> {
+	const now = await skippedSections(manifest);
+	const drift = manifest.sections
+		.map((section) => section.section_tipo)
+		.filter((tipo) => now.get(tipo) !== planned.get(tipo));
+	if (drift.length > 0) {
+		refuseAfterOntology(
+			`the archive's ontology moved section(s) ${drift.join(', ')} into or out of a table no restore writes (${Object.keys(SKIPPED_TABLES).join(', ')})`,
+			{ section_tipo: drift[0] as string },
+		);
+	}
 }
