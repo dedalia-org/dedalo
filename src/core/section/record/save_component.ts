@@ -43,6 +43,7 @@
  */
 
 import { INSTALLED_DATA_LANGS } from '../../../config/config.ts';
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import {
 	getComponentModel,
 	getImportAppendPolicy,
@@ -1104,6 +1105,23 @@ function storedIdNamedByValue(change: ChangedDataItem, candidates: readonly unkn
 function plainItemId(item: unknown): unknown {
 	if (item === null || typeof item !== 'object' || Array.isArray(item)) return null;
 	return normalizeItemId((item as { id?: unknown }).id ?? null);
+}
+
+/**
+ * THE CHANGE-LOOP WEIGHT (RCY-012). Each change of a batch rebuilds or scans
+ * the item array it applies to (applyUpdate's slice clone, an insert's append
+ * copy, the relation insert door's dedup scan), so a batch costs Σ items —
+ * quadratic in its length, synchronous, with no I/O yield (10k id-less updates
+ * froze the event loop ~1.4 s). The door charged one unit per change
+ * (dd_core_api chargeChangedData); here every change AFTER THE FIRST charges
+ * the array it rewrites, so the super-linear part is bounded by the request's
+ * work budget (request.budget_exceeded inside the transaction: nothing
+ * written). A single-change save — every server-built bulk door's shape —
+ * charges nothing here: its work is linear in the stored value. Outside a
+ * request (jobs, workers) the charge is a no-op (request_budget.ts).
+ */
+function chargeChangeWeight(position: number, items: readonly unknown[]): void {
+	if (position > 0) chargeRequestBudget(items.length, 'save_component.change_weight');
 }
 
 export function applyUpdate(
@@ -2225,8 +2243,10 @@ async function applySaveComponentData(
 		tipo: componentTipo,
 	});
 	const untagged = untaggedScope(model, translatable);
+	let position = 0;
 	for (const change of changedData) {
 		items = untagged.begin(change.action, items);
+		chargeChangeWeight(position++, items);
 		if (
 			change.action !== 'update' &&
 			change.action !== 'insert' &&

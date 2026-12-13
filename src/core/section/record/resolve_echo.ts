@@ -23,7 +23,7 @@
  */
 
 import type { ApiResult } from '../../api/response.ts';
-import { isLocatorInArray } from '../../concepts/locator.ts';
+import { buildLocatorLookupKey } from '../../concepts/locator.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
@@ -58,19 +58,28 @@ export function mergeRelationChips(
 	// id-less `remove` used to be on this door.
 	const base = changedData.some((change) => change.action === 'clear') ? [] : currentChips;
 	const merged = base.filter((chip) => !removedIds.has(String(chip.id)));
+	// Locator law (S2-04/DEC-21): key-based membership over the target pair —
+	// the in_array_locator key (buildLocatorLookupKey, isLocatorInArray's own),
+	// held in a Set: one key per chip, O(chips + changes). The per-insert scan
+	// of `merged` it replaces was O(chips × inserts) on a client array (RCY-012).
+	const present = new Set(merged.map(chipKey));
 	for (const change of changedData) {
 		if (change.action !== 'insert' || change.value == null) continue;
 		const locator = change.value as Record<string, unknown>;
-		// Locator law (S2-04/DEC-21): key-based membership over the target pair,
-		// via the canonical in_array_locator twin. The hand-rolled stringified
-		// comparison this replaces missed the loose-numeric case the law exists
-		// for (a stored '05' vs 5).
-		if (!isLocatorInArray(locator as never, merged as never[], ['section_tipo', 'section_id'])) {
-			merged.push(locator);
-		}
+		const key = chipKey(locator);
+		if (present.has(key)) continue;
+		present.add(key);
+		merged.push(locator);
 	}
 	return merged;
 }
+
+/** A chip's membership key over the target pair (isLocatorInArray's key). */
+function chipKey(chip: Record<string, unknown>): string {
+	return buildLocatorLookupKey(chip as never, CHIP_KEY_PROPERTIES);
+}
+
+const CHIP_KEY_PROPERTIES = ['section_tipo', 'section_id'] as const;
 
 /** Read the client's current chips out of the save payload (entries, or value). */
 export function currentChipsFromPayload(payload: {

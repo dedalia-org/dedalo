@@ -135,3 +135,15 @@ opens a budget when none is open, and keeps the HTTP door's budget when one is. 
 as the HTTP door already did; nothing changes for the web client. Gate:
 `request_budget_every_entry_native` (dispatch without an outer budget is charged; inside the door's
 budget the door's budget is charged, never replaced; an MCP tool call is charged).
+
+### Addendum 2026-12-13 (C4, Wave A hand-off RCY-012) — a save batch is charged by its weight
+
+The save doors charged one unit per change (`chargeChangedData`), but the change loop of
+`saveComponentData` rebuilds or scans the whole item array per change (the lang-slice clone, an
+insert's append copy, the relation insert door's dedup scan): Σ items, quadratic in the batch.
+Every change AFTER THE FIRST now charges the array it rewrites (`save_component.change_weight`), so
+the super-linear part is bounded by `SERVER_REQUEST_WORK_UNITS`: a batch past it answers
+`request.budget_exceeded` (`bound: 'work'`) from inside the save transaction — nothing written. A
+single-change save (the client's shape, every server-built bulk door's) charges nothing more. The
+relation echo's chip merge (`mergeRelationChips`) is linear (a key Set). Gate:
+`save_change_weight_native`.
