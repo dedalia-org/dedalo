@@ -1782,28 +1782,66 @@ export function retireLegacyAuthStore(): void {
  * The marker files hold no content: THE FILENAME IS THE CREDENTIAL. Values are therefore
  * validated as strict sha512 hex before they can reach the disk (path traversal).
  */
-export function syncAuthMarkers(values: string[], reapGraceMs = 0): void {
+export function syncAuthMarkers(
+	values: string[],
+	reapGraceMs = 0,
+	ownership: MarkerOwnership | null = null,
+): string[] {
 	// Same as layAuthMarker: an absent tree is not an unprotected tree, and this runs from
 	// the hourly session sweeper — which must not start throwing because a disk was
 	// unplugged.
 	const unreachable = mediaTreeUnreachableReason();
 	if (unreachable !== null) {
 		console.error(`[media_protection] auth markers not reconciled: ${unreachable}.`);
-		return;
+		return [];
 	}
 	const dir = authMarkerDir();
-	if (dir === null) return; // media root unset — feature off
+	if (dir === null) return []; // media root unset — feature off
 
 	mkdirSync(dir, { recursive: true, mode: AUTH_MARKER_DIR_MODE });
-	const youngerThan = Date.now() - reapGraceMs;
-
 	const keep = layValidMarkers(dir, values);
 
-	// Rotation: drop markers for values that are no longer valid.
+	// Rotation: drop markers for values that are no longer valid — of THIS store only,
+	// or old enough to be nobody's (RCY-114, markerMinAgeMs).
 	for (const entry of readdirSync(dir)) {
 		if (keep.has(entry)) continue;
-		dropRotatedMarker(join(dir, entry), youngerThan, reapGraceMs);
+		const minAgeMs = markerMinAgeMs(entry, reapGraceMs, ownership);
+		if (minAgeMs !== null) dropRotatedMarker(join(dir, entry), Date.now() - minAgeMs, minAgeMs);
 	}
+	return settledIssuedKeys(dir, keep, ownership);
+}
+
+/**
+ * WHOSE MARKERS A RECONCILE MAY COLLECT (RCY-114). The marker dir is in the MEDIA ROOT,
+ * shared by every instance serving that tree (engineering/PRODUCTION.md §8.1), while the
+ * live set is ONE store's. `issued`: the keys this store minted (session_store's
+ * media_key_ledger) — collected after the login grace, as before. Any other marker is
+ * another instance's, or a legacy / dead-instance orphan: collected only once it is
+ * older than any session can live (`foreignMinAgeMs`; null = never here).
+ */
+export interface MarkerOwnership {
+	readonly issued: ReadonlySet<string>;
+	readonly foreignMinAgeMs: number | null;
+}
+
+/** The age a not-live marker must reach before this pass unlinks it; null = never. */
+function markerMinAgeMs(
+	entry: string,
+	reapGraceMs: number,
+	ownership: MarkerOwnership | null,
+): number | null {
+	if (ownership === null || ownership.issued.has(entry)) return reapGraceMs;
+	return ownership.foreignMinAgeMs;
+}
+
+/** The issued, not-live keys whose marker is gone after the pass — the ledger may forget them. */
+function settledIssuedKeys(
+	dir: string,
+	keep: ReadonlySet<string>,
+	ownership: MarkerOwnership | null,
+): string[] {
+	if (ownership === null) return [];
+	return [...ownership.issued].filter((key) => !keep.has(key) && !existsSync(join(dir, key)));
 }
 
 /**
@@ -1881,8 +1919,12 @@ function dropRotatedMarker(marker: string, youngerThan: number, reapGraceMs: num
  * mid-login — see the rotation loop in `syncAuthMarkers` for why a marker younger than
  * the grace is a login in flight rather than an orphan.
  */
-export function reconcileAuthMarkers(liveKeys: string[], reapGraceMs = MARKER_REAP_GRACE_MS): void {
-	syncAuthMarkers(liveKeys, reapGraceMs);
+export function reconcileAuthMarkers(
+	liveKeys: string[],
+	ownership: MarkerOwnership,
+	reapGraceMs = MARKER_REAP_GRACE_MS,
+): string[] {
+	return syncAuthMarkers(liveKeys, reapGraceMs, ownership);
 }
 
 /**

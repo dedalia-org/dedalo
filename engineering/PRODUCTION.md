@@ -1668,6 +1668,11 @@ delete-propagation executor registers regardless. `DEDALO_DIFFUSION_MAX_RUNNERS`
 
 ### 8.1 Several instances, one media tree: share the processes dir
 
+(Media AUTH markers need no sharing: each instance's hourly sweep collects only the
+markers its own session store issued (`media_key_ledger`), plus any marker older than
+`SESSION_ABSOLUTE_TTL_SECONDS` + 1 min — so give every instance on one tree the SAME
+absolute session cap. RCY-114; `docs/core/system/media_protection.md`.)
+
 Media jobs run IN-PROCESS, each instance with its own registry. What keeps two
 instances from building the same av component at once (an upload on one
 replacing the master under a transcode on the other — A1-01) is a per-component

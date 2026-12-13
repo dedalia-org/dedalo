@@ -40,13 +40,16 @@
  */
 
 import { config } from '../../config/config.ts';
-import { reconcileAuthMarkers } from '../media/protection.ts';
+import { MARKER_REAP_GRACE_MS, reconcileAuthMarkers } from '../media/protection.ts';
 import { mediaRootIsMarked } from '../media/test_media_root.ts';
 import {
 	destroySession,
 	destroyUserSessionsDetail,
+	foreignMarkerMinAgeMs,
+	forgetIssuedMediaKeys,
 	LIVE_SESSION_DB_PATH,
 	listActiveMediaKeys,
+	listIssuedMediaKeys,
 	pruneExpiredSessionsDetail,
 	SESSION_DB_PATH,
 } from './session_store.ts';
@@ -111,8 +114,23 @@ export function endUserSessionsDetail(userId: number, keepTokenHash?: string): n
  */
 export function sweepExpiredSessions(): number {
 	const { pruned } = pruneExpiredSessionsDetail();
-	if (reconcileIsSafeHere()) reconcileAuthMarkers(listActiveMediaKeys());
+	reconcileStoreMarkers();
 	return pruned;
+}
+
+/**
+ * THE ONE RECONCILE DOOR (the sweeper and the media_control widget): this store's live
+ * keys, collecting only the markers THIS store issued (plus markers older than any
+ * session can live) — never another instance's on a shared media tree (RCY-114); the
+ * settled keys leave the ledger, so it stays bounded by the live + in-grace sessions.
+ */
+export function reconcileStoreMarkers(): void {
+	if (!reconcileIsSafeHere()) return;
+	const settled = reconcileAuthMarkers(listActiveMediaKeys(), {
+		issued: listIssuedMediaKeys(),
+		foreignMinAgeMs: foreignMarkerMinAgeMs(MARKER_REAP_GRACE_MS),
+	});
+	forgetIssuedMediaKeys(settled);
 }
 
 /**

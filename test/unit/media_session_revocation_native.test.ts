@@ -39,9 +39,16 @@ import { setServerState } from '../../src/core/resolve/server_state.ts';
 import {
 	endSession,
 	endUserSessions,
+	reconcileStoreMarkers,
 	sweepExpiredSessions,
 } from '../../src/core/security/session_media.ts';
-import { createSession, listActiveMediaKeys } from '../../src/core/security/session_store.ts';
+import {
+	createSession,
+	foreignMarkerMinAgeMs,
+	listActiveMediaKeys,
+	listIssuedMediaKeys,
+	setSessionMediaKey,
+} from '../../src/core/security/session_store.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
 let scratch = '';
@@ -162,9 +169,16 @@ describe('media credential: revocation', () => {
  * and its session INSERT, and the reconcile declines to guess — so a test about ORPHAN
  * collection has to produce a marker that is actually old.
  */
-function ageMarker(key: string): void {
-	const old = (Date.now() - MARKER_REAP_GRACE_MS * 2) / 1000;
+function ageMarker(key: string, ageMs = MARKER_REAP_GRACE_MS * 2): void {
+	const old = (Date.now() - ageMs) / 1000;
 	utimesSync(join(authDir, key), old, old);
+}
+
+/** Older than any session can live: nobody's marker, on any instance (RCY-114). */
+function ageMarkerPastEverySession(key: string): void {
+	const minAge = foreignMarkerMinAgeMs(MARKER_REAP_GRACE_MS);
+	if (minAge === null) throw new Error('the suite runs with the absolute session cap on');
+	ageMarker(key, minAge + 60_000);
 }
 
 describe('media credential: the marker set is a projection of the sessions table', () => {
@@ -174,10 +188,10 @@ describe('media credential: the marker set is a projection of the sessions table
 		const live = loginAs(101);
 		const orphan = 'c'.repeat(128);
 		layAuthMarker(orphan);
-		ageMarker(orphan);
+		ageMarkerPastEverySession(orphan); // no store issued it: a legacy orphan
 		expect(existsSync(join(authDir, orphan))).toBe(true);
 
-		reconcileAuthMarkers(listActiveMediaKeys());
+		reconcileStoreMarkers();
 
 		expect(existsSync(join(authDir, orphan))).toBe(false);
 		expect(existsSync(join(authDir, live.key))).toBe(true);
@@ -187,7 +201,7 @@ describe('media credential: the marker set is a projection of the sessions table
 		const live = loginAs(101);
 		const orphan = 'd'.repeat(128);
 		layAuthMarker(orphan);
-		ageMarker(orphan);
+		ageMarkerPastEverySession(orphan);
 
 		sweepExpiredSessions();
 
@@ -199,10 +213,37 @@ describe('media credential: the marker set is a projection of the sessions table
 		const sessions = [loginAs(101), loginAs(102), loginAs(103)];
 		rmSync(join(scratch, 'media', '.publication'), { recursive: true, force: true });
 
-		reconcileAuthMarkers(listActiveMediaKeys());
+		reconcileAuthMarkers(listActiveMediaKeys(), { issued: new Set(), foreignMinAgeMs: null });
 
 		for (const session of sessions) {
 			expect(existsSync(join(authDir, session.key))).toBe(true);
 		}
+	});
+});
+
+describe('RCY-114 — a shared media tree: a reconcile collects only what ITS store issued', () => {
+	test('another instance’s live marker survives every sweep; this store’s orphan is collected; the ledger settles', () => {
+		// Instance B shares the media tree: its editor's marker is no key of THIS store,
+		// and older than the login grace (the hourly sweep found it), younger than any
+		// session can live.
+		const otherInstance = 'e'.repeat(128);
+		layAuthMarker(otherInstance);
+		ageMarker(otherInstance);
+		// This store's own orphan: a re-keyed session no longer claims its first key.
+		const session = loginAs(101);
+		const rekeyed = issueSessionMediaKey();
+		if (rekeyed === null) throw new Error('no media key issued');
+		setSessionMediaKey(session.token, rekeyed);
+		ageMarker(session.key);
+		expect(listIssuedMediaKeys().has(session.key)).toBe(true);
+
+		sweepExpiredSessions();
+
+		expect(existsSync(join(authDir, otherInstance))).toBe(true);
+		expect(existsSync(join(authDir, session.key))).toBe(false);
+		expect(existsSync(join(authDir, rekeyed))).toBe(true);
+		// bounded: the settled key left the ledger, the live one stays
+		expect(listIssuedMediaKeys().has(session.key)).toBe(false);
+		expect(listIssuedMediaKeys().has(rekeyed)).toBe(true);
 	});
 });

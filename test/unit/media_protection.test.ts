@@ -687,7 +687,8 @@ describe('the login hook (issueSessionMediaKey)', () => {
 		// INSERT, and the reconcile deliberately declines to guess — see the next test.
 		const old = (Date.now() - MARKER_REAP_GRACE_MS * 2) / 1000;
 		utimesSync(join(authDir, orphan), old, old);
-		reconcileAuthMarkers([live]);
+		// both minted by THIS store (RCY-114: a reconcile collects only its own markers)
+		reconcileAuthMarkers([live], { issued: new Set([live, orphan]), foreignMinAgeMs: null });
 		expect(existsSync(join(authDir, live))).toBe(true);
 		expect(existsSync(join(authDir, orphan))).toBe(false);
 	});
@@ -703,12 +704,13 @@ describe('the login hook (issueSessionMediaKey)', () => {
 		setServerState({ media_access_mode: 'private' });
 		const inFlight = issueSessionMediaKey(); // marker laid; no session row yet
 		if (inFlight === null) return;
-		reconcileAuthMarkers([]); // ... the sweep runs, and the store knows nothing
+		const own = { issued: new Set([inFlight]), foreignMinAgeMs: null };
+		reconcileAuthMarkers([], own); // ... the sweep runs, and the store has no row
 		expect(existsSync(join(mediaRoot, '.publication', 'auth', inFlight))).toBe(true);
 
 		// And the grace only DELAYS collection — pass 0 and it is an orphan like any
 		// other, which is what proves the marker is not permanently exempt.
-		reconcileAuthMarkers([], 0);
+		reconcileAuthMarkers([], own, 0);
 		expect(existsSync(join(mediaRoot, '.publication', 'auth', inFlight))).toBe(false);
 	});
 

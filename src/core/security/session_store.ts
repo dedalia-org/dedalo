@@ -263,6 +263,58 @@ for (const column of ['application_lang', 'data_lang', 'sqo_session', 'media_key
 	}
 }
 
+// THE ISSUED-MEDIA-KEY LEDGER (RCY-114). The marker dir lives in the MEDIA ROOT, and
+// several instances may serve one tree (engineering/PRODUCTION.md §8.1), each with its
+// own store: a reconcile that unlinked every marker its OWN store did not claim took the
+// other instance's editors' media away every hour. Which markers are this store's is
+// recorded where they are minted — a TRIGGER on the sessions table, so no insert door
+// (createSession, createSessionAtEpoch, the lazy re-key) can forget it.
+database.exec(`
+	CREATE TABLE IF NOT EXISTS media_key_ledger (
+		media_key TEXT PRIMARY KEY,
+		issued_at INTEGER NOT NULL
+	);
+	CREATE TRIGGER IF NOT EXISTS media_key_issued_insert AFTER INSERT ON sessions
+	WHEN NEW.media_key IS NOT NULL
+	BEGIN
+		INSERT OR IGNORE INTO media_key_ledger (media_key, issued_at) VALUES (NEW.media_key, unixepoch());
+	END;
+	CREATE TRIGGER IF NOT EXISTS media_key_issued_update AFTER UPDATE OF media_key ON sessions
+	WHEN NEW.media_key IS NOT NULL
+	BEGIN
+		INSERT OR IGNORE INTO media_key_ledger (media_key, issued_at) VALUES (NEW.media_key, unixepoch());
+	END;
+`);
+
+/** Every media key THIS store ever issued and has not yet settled (RCY-114). */
+export function listIssuedMediaKeys(): Set<string> {
+	const rows = database.query('SELECT media_key FROM media_key_ledger').all() as {
+		media_key: string;
+	}[];
+	return new Set(rows.map((row) => row.media_key));
+}
+
+/** Forget issued keys whose marker is gone and whose session has ended (RCY-114). */
+export function forgetIssuedMediaKeys(keys: readonly string[]): void {
+	const forget = database.query('DELETE FROM media_key_ledger WHERE media_key = ?');
+	database.transaction(() => {
+		for (const key of keys) forget.run(key);
+	})();
+}
+
+/**
+ * How old a marker THIS store never issued must be before a reconcile may collect it:
+ * older than any session can live (the absolute cap, plus the login grace), so it is
+ * no live session of ANY instance sharing the tree — only a legacy orphan or a dead
+ * instance's. Null when the absolute cap is disabled: a foreign marker is then never
+ * collected here (its own instance collects it).
+ */
+export function foreignMarkerMinAgeMs(loginGraceMs: number): number | null {
+	return SESSION_ABSOLUTE_TTL_SECONDS > 0
+		? SESSION_ABSOLUTE_TTL_SECONDS * 1000 + loginGraceMs
+		: null;
+}
+
 /** One session row as a REVOCATION addresses it: the row key and the credential it holds. */
 interface SessionRowKey {
 	token_hash: string;

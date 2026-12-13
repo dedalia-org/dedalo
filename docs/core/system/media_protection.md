@@ -165,6 +165,26 @@ marker belonging to that user. Both go through `src/core/security/session_media.
     Making the value per-session is what makes revocation possible without collateral.
     Gate: `test/unit/media_session_revocation_native.test.ts`.
 
+## The hourly sweep collects only its own markers
+
+Every hour the engine prunes expired sessions and collects stray markers. The marker
+directory sits in the media tree, and several instances may serve one tree, each with its
+own session store. So the sweep collects a marker only when one of two things is true:
+
+* **This instance issued it**, and none of its live sessions claims it any more. Each
+  issued key is recorded in the session store's `media_key_ledger` when a session row gets
+  its media key. A collected key leaves the ledger, so the ledger never grows past the live
+  sessions.
+* **It is older than any session can live**: the absolute cap `SESSION_ABSOLUTE_TTL_SECONDS`,
+  plus one minute. Nobody can still hold a session behind it, on any instance. This rule is
+  what clears markers left by an instance that no longer runs, and markers from before the
+  ledger existed. With the absolute cap disabled (`0`), a marker this instance did not
+  issue is never collected here.
+
+Another instance's editors therefore keep their media access through this instance's sweep.
+Instances that share a media tree should use the same `SESSION_ABSOLUTE_TTL_SECONDS`.
+Gate: `test/unit/media_session_revocation_native.test.ts` (RCY-114).
+
 ## A separate publication server with shared media storage
 
 When the public website runs on another machine that reads the same media storage

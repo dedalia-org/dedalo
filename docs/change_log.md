@@ -1023,6 +1023,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-request-weight-budget`.
 
+- **Two servers sharing one media folder no longer cut off each other's editors from media files every hour.**
+
+    The hourly session sweep removed every media access marker its own server had not issued. When two servers used the same media folder, for example a working server plus a separate publication scheduler, each sweep removed the other server's markers. Logged-in editors then saw missing images, audio, video and documents until they logged in again. Each server now removes only the markers it issued itself, plus markers older than the longest a session can last. Servers sharing a media folder should use the same `SESSION_ABSOLUTE_TTL_SECONDS`.
+
 - **A record move (move_locator) no longer points a reference with an empty or zero record id at the newest record of the destination.**
 
     Maintenance → *move_locator* adds the destination's highest record id to the id of every

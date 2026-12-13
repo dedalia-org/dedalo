@@ -331,8 +331,8 @@ async function mediaControlSetAccessMode(
 	// per-session (2026-08-24) the sessions table IS the source of truth, and this same
 	// call is what collects orphan markers left by an unclean shutdown.
 	if (effective !== false) {
-		const { listActiveMediaKeys } = await import('../../security/session_store.ts');
-		protection.reconcileAuthMarkers(listActiveMediaKeys());
+		const { reconcileStoreMarkers } = await import('../../security/session_media.ts');
+		reconcileStoreMarkers();
 	}
 
 	const status = protection.getRulesStatus();

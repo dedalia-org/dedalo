@@ -58,7 +58,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/media/jobs.ts':
 		'reconcileProcessFiles: a PROCESS-LIFETIME sweep of pfile job markers against the live process table at boot — one store (the pfile dir) against the process itself, not a second store',
 	'src/core/media/protection.ts':
-		'reconcileAuthMarkers: SESSION-LIFETIME auth markers pruned against the live session set — cookie hygiene inside one subsystem, no second persistent store',
+		'reconcileAuthMarkers: SESSION-LIFETIME auth markers pruned against ONE session store (its live set + its media_key_ledger of issued keys, RCY-114) — cookie hygiene inside one subsystem, no second persistent store',
 	'src/core/media/tools/files_info_persist.ts':
 		'reconcileStoredFilesInfo: the PER-RECORD kernel the media tools call on one component (create-vs-refresh rule); the cross-corpus sweep over the same kernel is the registered `files_info` definition (files_info_reconcile.ts)',
 	'src/core/db/db_assets.ts':
