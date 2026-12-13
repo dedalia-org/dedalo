@@ -55,3 +55,15 @@ dd128 grant: -1, '-1', 0, '0' → perm.denied; positive control). Mutant (`id >=
 OPEN: `dd_core_api gateRelatedHostRecords` (read Gate B / count `sqo.mode 'related'`) is a third
 copy of the host judgement (`Number()` straight into the probe: NaN refused, '' read as 0) — its
 working tree carries another lane's uncommitted RCY-022 batching edit, so it is not rewired here.
+
+## Addendum 2026-12-13 (3) — the third copy rewired (C2, closes the OPEN above)
+
+`dd_core_api gateRelatedHostRecords` (read Gate B / count `sqo.mode 'related'`) now reads each host
+id by `hostRecordId` before its batched probe (`assertHostRecordsInScope`, RCY-022) — the rule of the
+related_search route. Wire, count/read with a related sqo: a blank `''` host was judged as record 0
+(403) and a non-integer host (`'Q42'`) reached the probe as NaN (500 `internal.unexpected`); both now
+address no record of ours and the host-section grant (Gate B's section half) answers them, as on
+related_search. A padded in-scope host (`'0123'`), an out-of-scope host in any spelling and a
+non-positive host answer as before. Gate: `start_record_scope_native` "both related-host doors read
+a host id by ONE rule" (6 spellings, count vs related_search equal; 200 ×3 / 403 ×3). Red on the
+`Number()` reading ('' 403, 'Q42' 500).

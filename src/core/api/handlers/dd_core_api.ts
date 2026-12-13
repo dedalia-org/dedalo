@@ -19,6 +19,7 @@ import {
 	canonicalizeStoredSectionId,
 	classifyWireSectionId,
 	coerceSectionId,
+	hostRecordId,
 	isConvertibleSectionIdString,
 	type WireSectionId,
 } from '../../concepts/section_id.ts';
@@ -295,14 +296,19 @@ function invalidGridLocators(reason: string): DedaloError {
  * (a related search, the thesaurus indexation grid) is that record's data, so a host
  * outside the caller's projects is refused — the same perm.denied for a missing and an
  * out-of-scope id (no existence oracle), like start's deep link
- * (WC-2026-10-28-related-host-record-scope). A locator without an id names no record.
+ * (WC-2026-10-28-related-host-record-scope). A locator without an id names no record;
+ * the id is read by hostRecordId — the related_search route's rule (read_facade): a
+ * blank or non-integer id addresses no record of ours and the section grant answers it
+ * (it was Number(): '' judged as record 0, 'Q42' a NaN statement → 500).
  */
 async function gateRelatedHostRecords(locators: unknown[], principal: Principal): Promise<void> {
 	const hosts = (locators as { section_tipo?: unknown; section_id?: unknown }[]).flatMap(
-		(locator) =>
-			typeof locator?.section_tipo !== 'string' || locator.section_id == null
+		(locator) => {
+			const id = hostRecordId(locator?.section_id);
+			return typeof locator?.section_tipo !== 'string' || id === null
 				? []
-				: [{ section_tipo: locator.section_tipo, section_id: Number(locator.section_id) }],
+				: [{ section_tipo: locator.section_tipo, section_id: id }];
+		},
 	);
 	// BATCHED (RCY-022): deduped, one scope statement per section chunk — never one
 	// probe per wire entry

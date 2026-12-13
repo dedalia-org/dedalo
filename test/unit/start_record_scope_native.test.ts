@@ -432,6 +432,49 @@ describe.if(DB_READY)('start: a section deep link is record-scope gated', () => 
 		}
 	}, 60_000);
 
+	// C1 hand-off on RCY-022: the two related-host doors read the host id by TWO rules —
+	// count/read's sqo gate by Number() ('' → record 0, 'Q42' → NaN), the related_search
+	// route by hostRecordId (blank / non-integer = no record of ours: the section grant
+	// answers). One host list, one verdict, whichever door asks.
+	test('both related-host doors read a host id by ONE rule (hostRecordId)', async () => {
+		const verdict = async (sectionId: unknown, route: 'count' | 'related_search') => {
+			const answer = await dispatchRqo(
+				{
+					action: route === 'count' ? 'count' : 'read',
+					dd_api: 'dd_core_api',
+					source:
+						route === 'count'
+							? { section_tipo: SECTION, mode: 'list', model: 'section' }
+							: { section_tipo: SECTION, tipo: SECTION, action: 'related_search' },
+					sqo: {
+						mode: 'related',
+						section_tipo: ['all'],
+						filter_by_locators: [{ section_tipo: SECTION, section_id: sectionId }],
+					},
+				} as never,
+				(await contextFor(USER_ID, false)) as never,
+			);
+			return [answer.status, codeOf(answer.body)];
+		};
+		const spellings: unknown[] = [
+			'',
+			'Q42',
+			`0${IN_SCOPE_ID}`,
+			String(OUT_OF_SCOPE_ID),
+			OUT_OF_SCOPE_ID,
+			-1,
+		];
+		const answers: unknown[] = [];
+		for (const spelling of spellings) {
+			const count = await verdict(spelling, 'count');
+			const search = await verdict(spelling, 'related_search');
+			expect([spelling, count]).toEqual([spelling, search]);
+			answers.push(count[0]);
+		}
+		// non-vacuous: the list holds both an admitted and a refused host
+		expect(answers).toEqual([200, 200, 200, 403, 403, 403]);
+	});
+
 	test('untouched by the check: id 0', async () => {
 		const zero = await start(USER_ID, { tipo: SECTION, id: '0' });
 		expect(zero.status).toBe(200);
