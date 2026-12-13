@@ -5,6 +5,7 @@
 
 
 import {mark_regexp, mark_shape} from './tr_mark_scan.js'
+import {map_data_text} from './html_data_state.js'
 
 
 
@@ -449,28 +450,39 @@ export const tr = {
 			render
 		])
 
-		let out = ''
-		let kept = 0
-		let at = text.indexOf('[')
-		while (at !== -1) {
-			let end = -1
-			for (const [pattern, render] of families) {
-				pattern.lastIndex = at
-				const match = pattern.exec(text)
-				if (match === null) continue
-				out += text.slice(kept, at) + render(...match)
-				end = at + match[0].length
-				break
+		// ONE run of text: every '[' tried, the first family wins.
+		const render_marks = (run) => {
+			let out = ''
+			let kept = 0
+			let at = run.indexOf('[')
+			while (at !== -1) {
+				let end = -1
+				for (const [pattern, render] of families) {
+					pattern.lastIndex = at
+					const match = pattern.exec(run)
+					if (match === null) continue
+					out += run.slice(kept, at) + render(...match)
+					end = at + match[0].length
+					break
+				}
+				if (end === -1) {
+					at = run.indexOf('[', at + 1)
+					continue
+				}
+				kept = end
+				at = run.indexOf('[', end)
 			}
-			if (end === -1) {
-				at = text.indexOf('[', at + 1)
-				continue
-			}
-			kept = end
-			at = text.indexOf('[', end)
+			return out + run.slice(kept)
 		}
 
-		return out + text.slice(kept)
+		// ONLY IN THE DATA STATE (RCY-024, the twin of the server's mapDataText): a
+		// mark inside a tag, an attribute value, a comment or a raw-text body stays
+		// literal — rendered there, the badge's own `"` closed the host attribute
+		// (`alt="[geo-n-1- onerror=…-data::data]"`) and the label became an
+		// attribute of the editor's element.
+		return text.indexOf('[') === -1
+			? text
+			: map_data_text(text, render_marks)
 	}//end add_tag_img_on_the_fly
 
 

@@ -257,12 +257,21 @@ async function isAllowed(locator: SvgTagLocator, access: TagLocatorAccess): Prom
 /** Every distinct, shape-valid svg locator of a text, keyed, in document order. */
 function distinctSvgLocators(text: string): Map<string, SvgTagLocator> {
 	const found = new Map<string, SvgTagLocator>();
-	for (const match of scanMarks(text, SVG_SHAPE)) {
-		const locator = parseSvgTagLocator(match.payload ?? '');
-		const key = locator === null ? null : svgTagMemoKey(locator);
-		if (locator !== null && key !== null && !found.has(key)) found.set(key, locator);
+	// Only the marks the render will meet: a mark in an attribute is never
+	// rendered (RCY-024), so it never costs a resolution nor a memo slot.
+	const marks = dataTextRuns(text).flatMap((run) => scanMarks(run, SVG_SHAPE));
+	for (const match of marks) {
+		const keyed = keyedSvgLocator(match.payload ?? '');
+		if (keyed !== null && !found.has(keyed.key)) found.set(keyed.key, keyed.locator);
 	}
 	return found;
+}
+
+/** A mark payload as a shape-valid locator with its memo key, or null. */
+function keyedSvgLocator(payload: string): { key: string; locator: SvgTagLocator } | null {
+	const locator = parseSvgTagLocator(payload);
+	const key = locator === null ? null : svgTagMemoKey(locator);
+	return locator === null || key === null ? null : { key, locator };
 }
 
 /** ONE warning per text whose distinct locators exceeded the bound. */
@@ -643,11 +652,27 @@ function firstFamilyAt(
  * the `data-data` attribute that pass had built and cut across its quotes — an
  * attribute (`onload=…`) the save sanitizer never saw, since bracket marks are
  * text. No family here ever reads markup another produced.
+ *
+ * ONLY IN THE DATA STATE (RCY-024, WC-2026-12-13-tag-marks-data-state-only): a
+ * mark is rendered only where the stored HTML holds TEXT ({@link mapDataText} —
+ * Bun's HTML5 tokenizer). A mark inside a tag, an attribute value (`alt="[geo-…]"`),
+ * a comment or a raw-text body stays literal: rendered there, the template's own
+ * `"` closed the host attribute and the label became an attribute of the
+ * editor's element (`onerror=…`), in the list read and on the public site.
+ * MARK mode (`asMarks`) still walks the WHOLE text: it re-emits marks as text and
+ * blanks withheld payloads, so reaching an attribute's mark there only withholds more.
  */
 export function addTagImgOnTheFly(text: string, options: TagRenderOptions = {}): string {
+	if (text.indexOf('[') === -1) return text;
+	const families = tagFamilies(options);
+	if (options.asMarks === true) return renderMarks(text, families);
+	return mapDataText(text, (segment) => renderMarks(segment, families));
+}
+
+/** The one-pass family scan over ONE run of text (every `[` tried, first family wins). */
+function renderMarks(text: string, families: readonly FamilyAt[]): string {
 	let at = text.indexOf('[');
 	if (at === -1) return text;
-	const families = tagFamilies(options);
 	const index = createMarkIndex(text);
 	const parts: string[] = [];
 	let kept = 0;
@@ -663,4 +688,59 @@ export function addTagImgOnTheFly(text: string, options: TagRenderOptions = {}):
 	}
 	parts.push(text.slice(kept));
 	return parts.join('');
+}
+
+/**
+ * Elements whose body the tokenizer reads as RAW TEXT / RCDATA, never as data
+ * (HTML §13.2.5): a mark inside one is not rendered. An unterminated one keeps
+ * the rest of the text out — as the browser does.
+ */
+const RAW_TEXT_ELEMENTS =
+	'script, style, textarea, title, xmp, iframe, noembed, noframes, noscript, plaintext';
+
+/**
+ * `render` over every DATA-STATE text node of `html` — the tokenizer's text, as
+ * stored (entities not decoded); tags, attribute values, comments and raw-text
+ * bodies pass through byte for byte. Without a `<` the whole string is text.
+ * ONE door for every mark renderer that writes HTML into stored HTML (RCY-024).
+ */
+export function mapDataText(html: string, render: (text: string) => string): string {
+	if (!html.includes('<')) return render(html);
+	let rawDepth = 0;
+	let pending = '';
+	return new HTMLRewriter()
+		.on(RAW_TEXT_ELEMENTS, {
+			element(element) {
+				rawDepth++;
+				element.onEndTag(() => {
+					rawDepth--;
+				});
+			},
+		})
+		.onDocument({
+			text(chunk) {
+				if (rawDepth > 0) return;
+				// A text node may arrive in several chunks: gather it whole (a mark
+				// must never be cut at a chunk edge), emit it once, at its last chunk.
+				pending += chunk.text;
+				if (!chunk.lastInTextNode) {
+					chunk.remove();
+					return;
+				}
+				const whole = pending;
+				pending = '';
+				chunk.replace(render(whole), { html: true });
+			},
+		})
+		.transform(html);
+}
+
+/** The data-state text runs of `html` (mapDataText's), in document order. */
+export function dataTextRuns(html: string): string[] {
+	const runs: string[] = [];
+	mapDataText(html, (text) => {
+		runs.push(text);
+		return text;
+	});
+	return runs;
 }
