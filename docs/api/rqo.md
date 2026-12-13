@@ -333,7 +333,7 @@ Pretty-printed JSON response (debugging).
 	"action" : "read",
 	"dd_api" : "dd_core_api",
 	"source" : { "typo":"source", "type":"component", "action":"search", "model":"component_portal",
-		"tipo":"rsc17", "section_tipo":"oh1", "section_id":3, "mode":"edit", "lang":"lg-eng" },
+		"tipo":"oh24", "section_tipo":"oh1", "section_id":3, "mode":"edit", "lang":"lg-eng" },
 	"sqo"    : { "section_tipo":["rsc197"], "filter":{"$or":[{ "q":"smith", "path":[{ "section_tipo":"rsc197","component_tipo":"rsc85" }] }]},
 		"limit":25, "offset":0 },
 	"search" : { "ddo_map":[ {"tipo":"rsc85","section_tipo":"rsc197","parent":"rsc197","mode":"list"} ] },
@@ -362,7 +362,7 @@ Note the dispatch split: the top-level `action` is `read` (it must be in `dd_cor
 	"action" : "read",
 	"dd_api" : "dd_core_api",
 	"source" : { "typo":"source", "type":"component", "action":"get_value", "model":"component_select",
-		"tipo":"oh37", "section_tipo":"oh1", "section_id":3, "mode":"list", "lang":"lg-eng" }
+		"tipo":"oh21", "section_tipo":"oh1", "section_id":3, "mode":"list", "lang":"lg-eng" }
 }
 ```
 

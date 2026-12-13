@@ -1,18 +1,8 @@
 {
 	"_doc": "doc_example_tipo_tripwire bank (RCY-340): findings measured 2026-12-11 in pages another lane held uncommitted edits to. SHRINK-ONLY: correcting a page means deleting its row; a row that no longer fires is red. Key = '<file>|<detail>' as scripts/lib/doc_tipo_census.ts words it.",
-	"max": 12,
+	"max": 2,
 	"entries": {
-		"docs/api/rqo.md|rsc17 is relation_list, the example says component_portal": "page dirty in another lane on 2026-12-11; a portal search source needs a real oh1 portal (oh24…)",
-		"docs/api/rqo.md|oh37 is component_text_area, the example says component_select": "page dirty in another lane on 2026-12-11; oh1 selects are oh21 / oh95",
 		"docs/api/sqo.md|rsc85 belongs to rsc75, the example puts it in rsc194": "page dirty in another lane on 2026-12-11; rsc194 is a field_varchar, the step needs numisdata159’s target section (4 examples)",
-		"docs/core/client/lifecycle.md|rsc110 is section_list, the example says component_input_text": "page dirty in another lane on 2026-12-11",
-		"docs/core/components/component_info.md|dd1633 belongs to dd73, the example puts it in dd64": "page dirty in another lane on 2026-12-11; dd1633 is the Tools section’s json, not a user_activity widget",
-		"docs/core/components/component_info_cookbook.md|dd1633 belongs to dd73, the example puts it in dd64": "page dirty in another lane on 2026-12-11 (same example as component_info.md)",
-		"docs/core/components/component_number.md|numisdata133 belongs to numisdata4, the example puts it in numisdata1": "page dirty in another lane on 2026-12-11; numisdata133 is Weight (the page calls it Diameter) under numisdata132",
-		"docs/core/request_config_examples.md|numisdata140 belongs to numisdata276, the example puts it in numisdata4": "page dirty in another lane on 2026-12-11 (RCY-340 item 5)",
-		"docs/core/ui/widgets.md|dd1633 belongs to dd73, the example puts it in dd64": "page dirty in another lane on 2026-12-11 (same example as component_info.md)",
-		"docs/development/extending/add_a_section.md|rsc198 is exclude_elements, the example says component_portal": "page dirty in another lane on 2026-12-11",
-		"docs/development/tools/js_lifecycle.md|rsc36 is component_text_area, the example says component_input_text": "page dirty in another lane on 2026-12-11 (RCY-340 item 4)",
-		"docs/development/tools/js_lifecycle.md|rsc36 belongs to rsc2, the example puts it in rsc197": "page dirty in another lane on 2026-12-11 (RCY-340 item 4); a People text field is rsc101…"
+		"docs/development/extending/add_a_section.md|rsc198 is exclude_elements, the example says component_portal": "page dirty in another lane on 2026-12-11"
 	}
 }

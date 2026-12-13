@@ -140,11 +140,11 @@ Node definition (illustrative):
 {
     "tipo"          : "numisdata133",
     "model"         : "component_number",
-    "parent"        : "numisdata1",
-    "section_tipo"  : "numisdata1",
+    "parent"        : "numisdata132",
+    "section_tipo"  : "numisdata4",
     "translatable"  : false,
-    "lg-eng"        : "Diameter (mm)",
-    "lg-spa"        : "Diámetro (mm)"
+    "lg-eng"        : "Weight",
+    "lg-spa"        : "Peso"
 }
 ```
 

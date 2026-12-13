@@ -141,11 +141,12 @@ fabricating a value.
 
 - **`context`** is the *header* — a flat array of column descriptors. The
   first per-section entry is always the synthetic `id` column, then one entry
-  per resolved relation component:
+  per resolved column — a component of the referencing section, named by its
+  relation_list (here oh1's `oh9` lists `oh14` Code and `oh16` Title):
 
   ```json
   { "section_tipo": "oh1", "section_label": "Oral History",
-    "component_tipo": "oh22", "component_label": "title" }
+    "component_tipo": "oh16", "component_label": "Title" }
   ```
 
 - **`data`** is the *rows* — a flat array where each record begins with an
@@ -179,7 +180,8 @@ There is no constructor — call `buildRelationList()` directly:
 import { buildRelationList } from 'src/core/resolve/relation_list.ts';
 
 // who points at oral-history record oh1/1 ?
-const grid = await buildRelationList('oh1', 1, { limit: false, lang: 'lg-eng' });
+// a page window is required: limit must be a positive integer (no 'all')
+const grid = await buildRelationList('oh1', 1, { limit: 10, lang: 'lg-eng' });
 // grid = { context: [...columns...], data: [...rows...], unresolved: [...model names...] }
 ```
 
@@ -300,14 +302,14 @@ Concrete neighbours:
 import { buildRelationList } from 'src/core/resolve/relation_list.ts';
 
 // who points at oral-history record oh1/1 ?
-const grid = await buildRelationList('oh1', 1, { limit: false, offset: 0, lang: 'lg-eng' });
+const grid = await buildRelationList('oh1', 1, { limit: 10, offset: 0, lang: 'lg-eng' });
 // grid = { context: [...columns...], data: [...rows...], unresolved: [] }
 ```
 
 ### Handling an unresolved cell model
 
 ```ts
-const grid = await buildRelationList('rsc197', 7);
+const grid = await buildRelationList('rsc197', 7, { limit: 10 });
 if (grid.unresolved.length > 0) {
 	// surfaced to the API caller as `errors: ["unresolved relation_list cell
 	// model: <model>", ...]` — the cell's `value` key is simply absent, never

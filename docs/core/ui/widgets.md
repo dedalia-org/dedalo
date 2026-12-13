@@ -262,7 +262,7 @@ itself through the `dd_component_info` API. The single allowed action is
 {
   "action" : "get_widget_data",
   "dd_api" : "dd_component_info",
-  "source" : { "tipo": "dd1633", "section_tipo": "dd64", "section_id": 42, "mode": "edit" },
+  "source" : { "tipo": "dd1537", "section_tipo": "dd128", "section_id": 1, "mode": "edit" },
   "options": { "widget_name": "user_activity" }
 }
 ```

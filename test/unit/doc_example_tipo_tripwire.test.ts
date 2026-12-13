@@ -17,9 +17,11 @@
  * `install/import/ontology/<release>/*.copy.gz` read offline — `unknown` (a
  * vendored-TLD tipo that is no node), `wrong_model` (a `model` beside the
  * `tipo` that is neither its stored model nor its runtime alias), and
- * `wrong_section` (a component `tipo` / path-step `component_tipo` beside a
- * `section_tipo` that neither owns it nor is a virtual of the section that
- * does). A locator's `component_tipo` (its from-component) is not judged; a
+ * `wrong_section` (an element `tipo` — any node that is not a section — /
+ * path-step `component_tipo` beside a `section_tipo` that neither owns it nor
+ * is a virtual of the section that does), and `wrong_grouper` (RCY-332: a ddo's
+ * `parent_grouper` that is not a grouper — section_group/tab/the section — or
+ * groups another section's form than the ddo's `tipo`). A locator's `component_tipo` (its from-component) is not judged; a
  * TLD the release does not vendor (an install's own, the repo's `test`/`zz*`
  * fixtures) cannot be verified offline and is skipped.
  *
@@ -59,7 +61,7 @@ const BANK = JSON.parse(readFileSync(BANK_PATH, 'utf8')) as {
 };
 const BANKED: ReadonlyMap<string, string> = new Map(Object.entries(BANK.entries));
 /** Shrink-only: today's size; the file's `max` may only fall. */
-const BANKED_MAX = 12;
+const BANKED_MAX = 2;
 
 const census = docTipoCensus(REPO);
 const nodes = loadVendoredOntology(REPO);
@@ -162,5 +164,45 @@ describe('doc example tipos resolve against the vendored ontology (RCY-340)', ()
 		).toEqual([]);
 		// the repo's own fixtures are not in the release: not judged
 		expect(judge("{ tipo: 'test52', section_tipo: 'test3', model: 'component_date' }")).toEqual([]);
+
+		// RCY-332 — an element that is NOT a component (a state_map shown as a
+		// portal source) is still owned by one section
+		const element = pick(
+			(node) => node.model === 'state_map' && ownerOf(node) !== null,
+			'owned state_map',
+		);
+		const elementsStranger = pick(
+			(node) =>
+				node.model === 'section' &&
+				realSection(nodes, node.tipo) !== realSection(nodes, ownerOf(element) as string),
+			'section unrelated to the state_map',
+		);
+		expect(
+			judge(`{ tipo: '${element.tipo}', section_tipo: '${elementsStranger.tipo}', section_id: 1 }`),
+		).toEqual(['wrong_section']);
+		// RCY-332 — parent_grouper: a grouper of the ddo's own section, the section
+		// itself, never a component nor another section's group
+		const group = pick(
+			(node) =>
+				node.model === 'section_group' &&
+				ownerOf(node) === owner &&
+				realSection(nodes, owner) === owner,
+			'section_group of the text field’s section',
+		);
+		const foreignGroup = pick(
+			(node) =>
+				node.model === 'section_group' &&
+				ownerOf(node) !== null &&
+				realSection(nodes, ownerOf(node) as string) !== realSection(nodes, owner),
+			'section_group of another section',
+		);
+		const ddo = (grouper: string) =>
+			judge(
+				`{ "tipo": "${component.tipo}", "section_tipo": "self", "parent_grouper": "${grouper}" }`,
+			);
+		expect(ddo(group.tipo)).toEqual([]);
+		expect(ddo(owner)).toEqual([]);
+		expect(ddo(filter.tipo)).toEqual(['wrong_grouper']);
+		expect(ddo(foreignGroup.tipo)).toEqual(['wrong_grouper']);
 	});
 });

@@ -327,7 +327,7 @@ curl -s "$DEDALO/api/v1/json" \
   --data '{
     "dd_api" : "dd_component_info",
     "action" : "get_widget_data",
-    "source" : { "tipo": "dd1633", "section_tipo": "dd64", "section_id": 42, "mode": "edit" },
+    "source" : { "tipo": "dd1537", "section_tipo": "dd128", "section_id": 1, "mode": "edit" },
     "options": { "widget_name": "user_activity" }
   }'
 ```

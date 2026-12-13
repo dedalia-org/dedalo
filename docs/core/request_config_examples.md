@@ -129,7 +129,7 @@ This document does **not** re-explain the architecture or the wire format — se
         "show": {
           "ddo_map": [
             {
-              "tipo": "numisdata100",
+              "tipo": "numisdata25",
               "section_tipo": "self",
               "parent": "self",
               "mode": "edit",
@@ -142,22 +142,22 @@ This document does **not** re-explain the architecture or the wire format — se
               }
             },
             {
-              "tipo": "numisdata130",
+              "tipo": "numisdata30",
               "section_tipo": "self",
               "parent": "self",
-              "parent_grouper": "numisdata100"
+              "parent_grouper": "numisdata25"
             },
             {
               "tipo": "numisdata27",
               "section_tipo": "self",
               "parent": "self",
-              "parent_grouper": "numisdata100"
+              "parent_grouper": "numisdata25"
             },
             {
               "tipo": "numisdata28",
               "section_tipo": "self",
               "parent": "self",
-              "parent_grouper": "numisdata100"
+              "parent_grouper": "numisdata25"
             }
           ]
         }
@@ -169,7 +169,7 @@ This document does **not** re-explain the architecture or the wire format — se
 
 **Explanation**:
 - `sqo.limit: 1` — edit mode shows a single record (this is also the section+edit default; setting it explicitly documents intent).
-- `numisdata100` is a `section_group` (`mode: "edit"`); the three following components declare `parent_grouper: "numisdata100"`, so they render *inside* that group instead of at the top level. `parent` stays `self` (ontology parent); `parent_grouper` is purely a layout grouping directive.
+- `numisdata25` is a `section_group` of `numisdata3` (`mode: "edit"`); the three following components (`numisdata30`, `numisdata27`, `numisdata28` — its own children in the ontology) declare `parent_grouper: "numisdata25"`, so they render *inside* that group instead of at the top level. `parent` stays `self` (ontology parent); `parent_grouper` is purely a layout grouping directive.
 - `properties.css` — per-ddo inline style scoped to that element's container. Here a 3-column grid for the group's `.content_data`. Keep this minimal; heavy styling belongs in LESS, not the config.
 
 *See properties:* [`parent_grouper`, `properties.css` and the `dd_object` field set](request_config.md#dd_object-ddo-shape).
@@ -627,14 +627,14 @@ This document does **not** re-explain the architecture or the wire format — se
           "filter_by_list": [
             {
               "section_tipo": "numisdata4",
-              "component_tipo": "numisdata140"
+              "component_tipo": "numisdata157"
             }
           ]
         },
         "show": {
           "ddo_map": [
             {
-              "tipo": "numisdata27",
+              "tipo": "numisdata151",
               "section_tipo": "self",
               "parent": "self"
             }
@@ -647,7 +647,7 @@ This document does **not** re-explain the architecture or the wire format — se
 ```
 
 **Explanation**:
-- `filter_by_list` names a `{section_tipo, component_tipo}` descriptor; the server expands each one into a `{context, datalist}` pair — `component_tipo`'s **full list of selectable option values**, read live from the DB in the request data lang — so the client can render a search-panel dropdown pre-filter for `numisdata140`. The values are fetched at build time, not hardcoded.
+- `filter_by_list` names a `{section_tipo, component_tipo}` descriptor; the server expands each one into a `{context, datalist}` pair — `component_tipo`'s **full list of selectable option values**, read live from the DB in the request data lang — so the client can render a search-panel dropdown pre-filter for `numisdata157` (a `component_select` of `numisdata4`). The values are fetched at build time, not hardcoded.
 - **Caching note**: like `fixed_filter`, `filter_by_list` resolves *record/DB data with no invalidation path*, so this config is rebuilt every request. See the [anti-pattern note](#fixed_filter-and-filter_by_list-always-read-live-data) below.
 
 *See properties:* [`filter_by_list` vs `fixed_filter` vs `filter`](request_config.md#filter-vs-filter_by_list-vs-fixed_filter), [caching skip conditions](request_config.md#caching-and-the-cache-key).

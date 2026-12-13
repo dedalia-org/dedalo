@@ -216,23 +216,27 @@ const sectionId = await createSectionRecord('rsc197', principal.userId); // e.g.
 ```ts
 import { applyAddNewElement, deletePortalLocator } from '../relations/save.ts';
 
-// add a relation through the owning component's write path (a portal here):
-// creates the TARGET record (inheriting the host's project filter) and
-// appends the link locator to the portal's stored items.
+// add a relation through the owning component's write path — here the oh1
+// (Oral History) interview's oh24 portal, whose target section is rsc197
+// (People). It judges the link first (the component's relation type, the
+// save's lang on a translatable relation, a single-value model replaces, a
+// link past properties.data_limit is refused BEFORE any record exists), then
+// creates the TARGET record (inheriting the host's project filter) and adds
+// the link locator to the portal's stored items.
 const added = await applyAddNewElement(
   currentItems,      // the portal's current stored items
-  'oh1',              // target_section_tipo
-  'rsc200',            // the portal component's own tipo (from_component_tipo)
-  'rsc197',            // the HOST section_tipo
-  1,                   // the HOST section_id
+  'rsc197',          // target_section_tipo
+  'oh24',            // the portal component's own tipo (from_component_tipo)
+  'oh1',             // the HOST section_tipo
+  1,                 // the HOST section_id
 );
 // added → { items: [...currentItems, newLocator], sectionId: newSectionId } | null
 
 // remove a locator the same way, through the component's own delete action
 const removed = await deletePortalLocator(
   principal,
-  { tipo: 'rsc200', section_tipo: 'rsc197', section_id: 1 },
-  { locator: { section_tipo: 'oh1', section_id: 7 } },
+  { tipo: 'oh24', section_tipo: 'oh1', section_id: 1 },
+  { locator: { section_tipo: 'rsc197', section_id: 7 } },
 );
 // removed → { removed: <removed count>, msg: [...] } (a refusal throws: perm.denied, perm.out_of_scope, …)
 ```

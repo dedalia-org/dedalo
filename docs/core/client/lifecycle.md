@@ -405,14 +405,15 @@ flowchart TB
 
 ## Worked example: editing one `component_input_text`
 
-A user is editing a record in section `rsc197`, and changes the *Summary*
-field `rsc110` from `"old"` to `"new"`.
+A user is editing a record in section `rsc197`, and changes the *Name*
+field `rsc85` (a `component_input_text` of People, not translatable — so its
+lang is `lg-nolan`) from `"old"` to `"new"`.
 
 1. **The field already exists.** During the section's list/edit build,
-   `get_instance({ model:'component_input_text', tipo:'rsc110', section_tipo:'rsc197', section_id:1, mode:'edit', lang:'lg-eng' })`
+   `get_instance({ model:'component_input_text', tipo:'rsc85', section_tipo:'rsc197', section_id:1, mode:'edit', lang:'lg-nolan' })`
    produced the instance with
-   `id = component_input_text_rsc110_rsc197_1_edit_lg-eng` and
-   `id_base = rsc197_1_rsc110`. Its `<input>` lives inside
+   `id = component_input_text_rsc85_rsc197_1_edit_lg-nolan` and
+   `id_base = rsc197_1_rsc85`. Its `<input>` lives inside
    `content_data → content_value`.
 
 2. **Focus → activate.** On focus, `ui.component.activate` publishes
@@ -421,7 +422,7 @@ field `rsc110` from `"old"` to `"new"`.
    synchronous, so this completes before the user types.
 
 3. **Blur → change_value.** On change, the component calls `change_value` with
-   `changed_data: [{ action:'update', key:0, value:['new'], lang:'lg-eng' }]`.
+   `changed_data: [{ action:'update', key:0, value:['new'], lang:'lg-nolan' }]`.
    `update_data_value` writes `['new']` into `self.data` in memory.
 
 4. **Save RQO.** `save` clones `self.data`, attaches `changed_data`, builds
@@ -435,19 +436,19 @@ field `rsc110` from `"old"` to `"new"`.
         "typo": "source",
         "type": "save",
         "model": "component_input_text",
-        "tipo": "rsc110",
+        "tipo": "rsc85",
         "section_tipo": "rsc197",
         "section_id": 1,
         "mode": "edit",
-        "lang": "lg-eng"
+        "lang": "lg-nolan"
       },
       "data": {
-        "tipo": "rsc110",
+        "tipo": "rsc85",
         "section_tipo": "rsc197",
         "section_id": 1,
-        "lang": "lg-eng",
+        "lang": "lg-nolan",
         "changed_data": [
-          { "action": "update", "key": 0, "value": ["new"], "lang": "lg-eng" }
+          { "action": "update", "key": 0, "value": ["new"], "lang": "lg-nolan" }
         ]
       }
     }
@@ -460,14 +461,14 @@ field `rsc110` from `"old"` to `"new"`.
     clears it.
 
 5. **Propagate.** `change_value` resets `self.data.changed_data = []`, then
-   publishes `sync_data_rsc197_1_rsc110_lg-eng` (sibling/TM DOM refresh) and
-   `update_value_rsc197_1_rsc110` (any ontology-configured observer — e.g. an
+   publishes `sync_data_rsc197_1_rsc85_lg-nolan` (sibling/TM DOM refresh) and
+   `update_value_rsc197_1_rsc85` (any ontology-configured observer — e.g. an
    info component that recomputes — reacts here).
 
 6. **No teardown.** Because nothing requested `refresh:true`, the wrapper stays
    in place; only the value and the live pointers changed. When the section is
    closed, its `destroy` cascade unsubscribes this component, removes
-   `component_input_text_rsc110_rsc197_1_edit_lg-eng` from `instances_map`, and
+   `component_input_text_rsc85_rsc197_1_edit_lg-nolan` from `instances_map`, and
    publishes `destroy_<id>`.
 
 ## Files & functions

@@ -61,10 +61,10 @@ Wrap custom init/build code in `try/catch` and set `self.error = error` on failu
 {
 	"ddo_map": [{
 		"model": "component_input_text",
-		"tipo": "rsc36",
+		"tipo": "rsc85",
 		"section_tipo": "rsc197",
 		"section_id": "self",
-		"lang": "lg-eng",
+		"lang": "lg-nolan",
 		"role": "main_element",
 		"autoload": true,
 		"mode": "edit"
