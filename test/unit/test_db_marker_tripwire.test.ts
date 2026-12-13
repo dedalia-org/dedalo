@@ -1202,6 +1202,11 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 		run: async () =>
 			(await import('../helpers/activity_rows.ts')).sweepScratchSectionActivityRows('zzq1'),
 	},
+	{
+		// the guard runs before the nothing-seen early return
+		name: 'sweepSeenActivityRows',
+		run: async () => (await import('../helpers/activity_rows.ts')).sweepSeenActivityRows(),
+	},
 	// NOT LISTED, deliberately: `test/helpers/observer_term_seed.ts`. Until
 	// 2026-08-20 it wrote an install thesaurus (`on1`) with its own
 	// assertTestDatabase call and was a door in its own right. It is now a thin

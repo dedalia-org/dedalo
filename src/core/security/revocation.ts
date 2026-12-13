@@ -255,21 +255,35 @@ export function revokeAccountAccess(
 			error,
 		);
 	}
-	if (
-		options.callerAudits !== true &&
-		(outcome.sessions > 0 || outcome.resets > 0 || outcome.failed)
-	) {
-		// Who and from where are read NOW, while the request scope is live.
-		const by = options.by !== undefined ? options.by : (currentPrincipal()?.userId ?? null);
-		const clientIp = currentRequestContext()?.clientIp;
-		// Every caller is post-commit today; were a transaction ever ambient, the row
-		// waits for its COMMIT (the seam's own lane) rather than joining it.
-		const write = (): void => {
-			outcome.activity = auditRevocation(reason, outcome, by, clientIp);
-		};
-		if (!registerCommitAction(write)) write();
-	}
+	if (options.callerAudits !== true) scheduleRevocationAudit(reason, outcome, options);
 	return outcome;
+}
+
+/** The acting user: the explicit `by`, else the request scope's principal (null: none). */
+function revocationActor(options: RevokeOptions): number | null {
+	if (options.by !== undefined) return options.by;
+	return currentPrincipal()?.userId ?? null;
+}
+
+/**
+ * Schedule the revocation's Activity row (auditRevocation) — only when something was
+ * taken or the revocation failed, so an ordinary user edit writes nothing.
+ */
+function scheduleRevocationAudit(
+	reason: string,
+	outcome: AccountRevocation,
+	options: RevokeOptions,
+): void {
+	if (outcome.sessions === 0 && outcome.resets === 0 && !outcome.failed) return;
+	// Who and from where are read NOW, while the request scope is live.
+	const by = revocationActor(options);
+	const clientIp = currentRequestContext()?.clientIp;
+	// Every caller is post-commit today; were a transaction ever ambient, the row
+	// waits for its COMMIT (the seam's own lane) rather than joining it.
+	const write = (): void => {
+		outcome.activity = auditRevocation(reason, outcome, by, clientIp);
+	};
+	if (!registerCommitAction(write)) write();
 }
 
 /**

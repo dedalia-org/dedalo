@@ -69,6 +69,9 @@ const NOT_ENV_KEYS = new Set([
 	// (e.g. src/ai/identify/vision.ts) reads as `id('Q42'` to the call regex. An external
 	// remote id, never a setting.
 	'Q42',
+	// An Activity ACTION name (dd42 'SAVE'), passed as the first argument of
+	// password_reset.ts logResetActivity('SAVE', …). A log row's verb, not a setting.
+	'SAVE',
 ]);
 
 /**

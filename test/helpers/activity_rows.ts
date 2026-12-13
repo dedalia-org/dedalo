@@ -199,8 +199,8 @@ export function exportActivityRowsSince(mark: number, userId: number): Promise<A
 
 /** Delete every row activityRowsSince returned (SUITE database only). */
 export async function sweepSeenActivityRows(): Promise<void> {
-	if (seenRowIds.size === 0) return;
 	await assertTestDatabase('sweepSeenActivityRows');
+	if (seenRowIds.size === 0) return;
 	await sql.unsafe(
 		`DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND section_id = ANY($1::bigint[])`,
 		[[...seenRowIds]],
