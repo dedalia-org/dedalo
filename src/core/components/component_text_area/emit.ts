@@ -247,6 +247,8 @@ function hasTagPointers(props: TextAreaEditProperties | null): boolean {
  * persons component needs its pair grant (a refused owner is skipped and the
  * response owes one perm.out_of_scope notice). No principal = FAIL CLOSED: the
  * WC-065 sections item with `value: []` and no persons — never an unscoped read.
+ * BOUNDED (RCY-130): the referencing records are the related FEED — at most
+ * RELATED_FEED_CEILING, a cut feed owes one `search.page_clamped` notice.
  */
 async function attachTagsPersons(
 	item: DataItem,
@@ -275,7 +277,11 @@ async function attachTagsPersons(
 	await notePersonsNarrowing(context, refusalsBefore);
 }
 
-/** The host's referencing records within the reader's scope + their locators. */
+/**
+ * The host's referencing records within the reader's scope + their locators —
+ * the BOUNDED feed (RCY-130): at most RELATED_FEED_CEILING records; a cut feed
+ * owes the response one `search.page_clamped` notice (never silent).
+ */
 async function scopedRelatedSections(
 	context: EmitHookContext,
 	principal: Principal,
@@ -285,17 +291,20 @@ async function scopedRelatedSections(
 	// re-canonicalizes anyway, so pre-sweep strings arriving here are harmless.
 	locators: { section_tipo: string; section_id: StoredSectionId }[];
 }> {
-	const { buildRelatedSections } = await import('../../resolve/related_sections.ts');
-	const related = await buildRelatedSections(
+	const { buildRelatedSectionsFeed, relatedFeedClampedNotice } = await import(
+		'../../resolve/related_sections.ts'
+	);
+	const { related, clamped } = await buildRelatedSectionsFeed(
 		[{ section_tipo: context.row.section_tipo, section_id: context.row.section_id }],
 		{
 			callerTipo: context.row.section_tipo,
 			lang: context.defaultLang,
 			sectionTipos: 'all',
-			limit: false,
 			principal,
 		},
 	);
+	if (clamped)
+		context.emission.nodes.addNotices([relatedFeedClampedNotice(TAGS_PERSONS_EMIT_DOOR)]);
 	const sectionsEntry = related.data.find(
 		(entry) => (entry as { typo?: string }).typo === 'sections',
 	) as { value?: { section_tipo: string; section_id: StoredSectionId }[] } | undefined;

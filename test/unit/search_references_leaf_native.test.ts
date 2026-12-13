@@ -645,7 +645,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 	async function panelAs(principal: Principal): Promise<number[]> {
 		const result = await runWithRequestContext(
 			{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
-			() => buildRelationList(T3, host, { sectionTipos: [T3], limit: false, principal }),
+			() => buildRelationList(T3, host, { sectionTipos: [T3], limit: 10_000, principal }),
 		);
 		return sorted(
 			result.data.filter((row) => row.component_tipo === 'id').map((row) => Number(row.section_id)),

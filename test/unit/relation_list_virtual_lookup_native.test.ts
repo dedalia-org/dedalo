@@ -321,6 +321,7 @@ describe.if(DB_READY)('relation_list node lookup: virtual→real + order (T0-7)'
 		const related = await buildRelatedSections([{ section_tipo: 'zzvrl1', section_id: HOST_ID }], {
 			callerTipo: 'zzvrl1',
 			lang: 'lg-spa',
+			limit: 50,
 		});
 		const columns = related.context
 			.filter((entry) => entry.section_tipo === 'zzvrl30' && entry.model !== 'section')

@@ -25,14 +25,30 @@
  *  - context lists, per referencing section, the SECTION entry FIRST (the
  *    clients `find` by section_tipo and expect the section label), then one
  *    `{model, tipo, section_tipo, label}` entry per relation-list column.
+ *
+ * NEVER UNPAGED (RCY-130, WC-2026-12-13-related-feed-bounded). Every caller
+ * names a window: the related_search door its CLIENT page (READ-4), the persons
+ * feeds (get_tags_info, the text_area edit emit) the fixed
+ * {@link RELATED_FEED_CEILING} through {@link relatedRecordsFeed} /
+ * {@link buildRelatedSectionsFeed}, which say when they cut. `limit:false`
+ * ("every referencing record") is refused loudly. The cells are WEIGHED before
+ * they are resolved: records × columns × {@link RELATED_CELL_UNITS} on the
+ * request work budget (request_budget.ts, the D2 unit).
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import { CLIENT_MAX_LIMIT, pageClampedNotice } from '../concepts/sqo.ts';
+import type { ApiNotice } from '../errors/schema.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
-import { findInverseReferences } from '../search/search_related.ts';
+import { findInverseReferences, type InverseReferenceHit } from '../search/search_related.ts';
 import type { Principal } from '../security/permissions.ts';
-import { authorizedRelationListColumns, resolveCellValue } from './relation_list.ts';
+import {
+	authorizedRelationListColumns,
+	positiveWindowLimit,
+	resolveCellValue,
+} from './relation_list.ts';
 import { currentDataLang } from './request_lang.ts';
 
 export interface RelatedSectionsResult {
@@ -46,8 +62,11 @@ export interface RelatedSectionsOptions {
 	lang?: string;
 	/** sqo.section_tipo axis — narrows the OWNING sections; 'all' = every. */
 	sectionTipos?: string[] | 'all';
-	/** sqo.limit — caps referencing records; false/undefined = all. */
-	limit?: number | false;
+	/**
+	 * The window's size — a positive integer, ALWAYS (module header: never
+	 * unpaged). A caller with no client page uses the feed doors below.
+	 */
+	limit: number;
 	offset?: number;
 	/**
 	 * The caller (AUTHZ-05). When present, referencing records outside the
@@ -60,6 +79,27 @@ export interface RelatedSectionsOptions {
 	principal?: Principal;
 }
 
+/** The feed options: everything but the window, which the feed owns. */
+export type RelatedFeedOptions = Omit<RelatedSectionsOptions, 'limit' | 'offset'>;
+
+/** A referencing record (canonical int id). */
+export interface RelatedRecord {
+	section_tipo: string;
+	section_id: number;
+}
+
+/**
+ * The most referencing records a persons FEED reads (get_tags_info, the
+ * text_area edit emit): the READ-4 client-page ceiling. Past it the feed says
+ * so (`clamped`) and the caller owes a `search.page_clamped` notice; the paged
+ * related_search door walks the rest.
+ */
+export const RELATED_FEED_CEILING = CLIENT_MAX_LIMIT;
+
+/** One relation-list cell's weight on the request budget: a record read + a value resolve. */
+export const RELATED_CELL_UNITS = 10;
+
+/** The related payload of one bounded window (the related_search door's page). */
 export async function buildRelatedSections(
 	// KEPT UNION: this is the CANONICALIZING ENTRANCE the read_facade
 	// related_search door defers to — the host list arrives raw from the
@@ -69,94 +109,177 @@ export async function buildRelatedSections(
 	locators: { section_tipo: string; section_id: number | string }[],
 	options: RelatedSectionsOptions,
 ): Promise<RelatedSectionsResult> {
-	// Request-scoped data lang backstop (S2-28), never a hardcoded lang.
-	const lang = options.lang ?? currentDataLang();
+	const hits = await scopedHits(
+		locators,
+		options,
+		positiveWindowLimit(options.limit, 'buildRelatedSections'),
+		options.offset,
+	);
+	return relatedPayload(distinctRecords(hits), options);
+}
 
+/**
+ * The referencing RECORDS of a feed (no cells): at most RELATED_FEED_CEILING,
+ * `clamped` when more exist (one extra hit is asked to know it).
+ */
+export async function relatedRecordsFeed(
+	locators: { section_tipo: string; section_id: number | string }[],
+	options: RelatedFeedOptions,
+): Promise<{ records: RelatedRecord[]; clamped: boolean }> {
+	const hits = await scopedHits(locators, options, RELATED_FEED_CEILING + 1, 0);
+	const clamped = hits.length > RELATED_FEED_CEILING;
+	return { records: distinctRecords(hits.slice(0, RELATED_FEED_CEILING)), clamped };
+}
+
+/** The related payload of a feed (the text_area edit emit's `related_sections`). */
+export async function buildRelatedSectionsFeed(
+	locators: { section_tipo: string; section_id: number | string }[],
+	options: RelatedFeedOptions,
+): Promise<{ related: RelatedSectionsResult; clamped: boolean }> {
+	const { records, clamped } = await relatedRecordsFeed(locators, options);
+	return { related: await relatedPayload(records, options), clamped };
+}
+
+/** The notice a CUT feed owes its response: no limit was sent, the ceiling was applied. */
+export function relatedFeedClampedNotice(door: string): ApiNotice {
+	return pageClampedNotice(door, undefined, undefined, {
+		limit: RELATED_FEED_CEILING,
+		offset: 0,
+		bounded: 'defaulted',
+	});
+}
+
+/** The scoped related search: hits (one per relation edge) in the caller's window. */
+async function scopedHits(
+	locators: { section_tipo: string; section_id: number | string }[],
+	options: RelatedFeedOptions,
+	limit: number,
+	offset: number | undefined,
+): Promise<InverseReferenceHit[]> {
 	// AUTHZ-05 / D1 — scoped IN the related search's SQL (record_scope
 	// rowScopeFor): the window is cut from the caller's SCOPED owner sequence.
 	const scope =
 		options.principal === undefined
 			? undefined
 			: (await import('../security/record_scope.ts')).rowScopeFor(options.principal);
-	const hits = await findInverseReferences(
+	return findInverseReferences(
 		// Canonical address in — the index probe binds ::int, so String() minting
 		// only leaked the legacy form outward (WC-2026-08-10-section-id-int-canonical).
 		locators.map((l) => ({
 			section_tipo: l.section_tipo,
 			section_id: canonicalizeStoredSectionId(l.section_id) as string | number,
 		})),
-		{
-			sectionTipos: options.sectionTipos ?? 'all',
-			limit: options.limit ?? false,
-			offset: options.offset,
-			scope,
-		},
+		{ sectionTipos: options.sectionTipos ?? 'all', limit, offset, scope },
 	);
+}
 
-	// Distinct referencing records (the index has one row per relation edge;
-	// a record referencing the host twice must list once).
-	const seenRecords = new Set<string>();
-	// `hit.section_id` is already an int off the relation index — emit it as-is.
-	const records: { section_tipo: string; section_id: number }[] = [];
+/**
+ * Distinct referencing records (the index has one row per relation edge; a
+ * record referencing the host twice must list once). `hit.section_id` is
+ * already an int off the relation index — emitted as-is.
+ */
+function distinctRecords(hits: readonly InverseReferenceHit[]): RelatedRecord[] {
+	const seen = new Set<string>();
+	const records: RelatedRecord[] = [];
 	for (const hit of hits) {
 		const key = `${hit.section_tipo}_${hit.section_id}`;
-		if (seenRecords.has(key)) continue;
-		seenRecords.add(key);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		records.push({ section_tipo: hit.section_tipo, section_id: hit.section_id });
 	}
+	return records;
+}
 
-	const context: Record<string, unknown>[] = [];
+/** The WC-065 payload of `records`: the sections item first, then the cells, weighed before they are read. */
+async function relatedPayload(
+	records: RelatedRecord[],
+	options: RelatedFeedOptions,
+): Promise<RelatedSectionsResult> {
+	// Request-scoped data lang backstop (S2-28), never a hardcoded lang.
+	const lang = options.lang ?? currentDataLang();
+	const columnsBySection = await readableColumns(records);
+	chargeRequestBudget(
+		cellCount(records, columnsBySection) * RELATED_CELL_UNITS,
+		'related_sections.cells',
+	);
+	const context = await sectionsContext(columnsBySection, lang);
 	const data: Record<string, unknown>[] = [
 		// The sections item — ALWAYS present, first (see module doc wire law).
-		{
-			typo: 'sections',
-			tipo: options.callerTipo,
-			section_tipo: [] as string[],
-			value: records,
-		},
+		{ typo: 'sections', tipo: options.callerTipo, section_tipo: [] as string[], value: records },
 	];
-
 	const unresolved: string[] = [];
+	for (const record of records) {
+		for (const columnTipo of columnsBySection.get(record.section_tipo) ?? []) {
+			data.push(await cellEntry(record, columnTipo, lang, unresolved));
+		}
+	}
+	return { context, data };
+}
+
+/** Per referencing section, in first-sight order: the columns the requester may read (STEP 5). */
+async function readableColumns(records: RelatedRecord[]): Promise<Map<string, string[]>> {
 	const columnsBySection = new Map<string, string[]>();
 	for (const record of records) {
-		// First sight of a section: SECTION context entry, then its columns.
-		let columns = columnsBySection.get(record.section_tipo);
-		if (columns === undefined) {
-			// Only the columns the requester may read (STEP 5, the panel's rule).
-			columns = await authorizedRelationListColumns(record.section_tipo);
-			columnsBySection.set(record.section_tipo, columns);
-			context.push({
-				model: 'section',
-				tipo: record.section_tipo,
-				section_tipo: record.section_tipo,
-				label: await termByTipo(record.section_tipo, lang),
-			});
-			for (const columnTipo of columns) {
-				context.push({
-					model: (await getModelByTipo(columnTipo)) ?? '',
-					tipo: columnTipo,
-					section_tipo: record.section_tipo,
-					label: await termByTipo(columnTipo, lang),
-				});
-			}
-		}
+		if (columnsBySection.has(record.section_tipo)) continue;
+		columnsBySection.set(
+			record.section_tipo,
+			await authorizedRelationListColumns(record.section_tipo),
+		);
+	}
+	return columnsBySection;
+}
+
+/** How many cells the payload will resolve. */
+function cellCount(records: RelatedRecord[], columnsBySection: Map<string, string[]>): number {
+	let cells = 0;
+	for (const record of records) cells += columnsBySection.get(record.section_tipo)?.length ?? 0;
+	return cells;
+}
+
+/** Per referencing section: the SECTION context entry first, then one per column. */
+async function sectionsContext(
+	columnsBySection: Map<string, string[]>,
+	lang: string,
+): Promise<Record<string, unknown>[]> {
+	const context: Record<string, unknown>[] = [];
+	for (const [sectionTipo, columns] of columnsBySection) {
+		context.push({
+			model: 'section',
+			tipo: sectionTipo,
+			section_tipo: sectionTipo,
+			label: await termByTipo(sectionTipo, lang),
+		});
 		for (const columnTipo of columns) {
-			const value = await resolveCellValue(
-				record.section_tipo,
-				record.section_id,
-				columnTipo,
-				lang,
-				unresolved,
-			);
-			data.push({
+			context.push({
 				model: (await getModelByTipo(columnTipo)) ?? '',
 				tipo: columnTipo,
-				section_tipo: record.section_tipo,
-				section_id: record.section_id,
-				value: value === null || value === '' ? [] : [value],
+				section_tipo: sectionTipo,
+				label: await termByTipo(columnTipo, lang),
 			});
 		}
 	}
+	return context;
+}
 
-	return { context, data };
+/** One relation-list cell of one referencing record. */
+async function cellEntry(
+	record: RelatedRecord,
+	columnTipo: string,
+	lang: string,
+	unresolved: string[],
+): Promise<Record<string, unknown>> {
+	const value = await resolveCellValue(
+		record.section_tipo,
+		record.section_id,
+		columnTipo,
+		lang,
+		unresolved,
+	);
+	return {
+		model: (await getModelByTipo(columnTipo)) ?? '',
+		tipo: columnTipo,
+		section_tipo: record.section_tipo,
+		section_id: record.section_id,
+		value: value === null || value === '' ? [] : [value],
+	};
 }

@@ -27,6 +27,7 @@
 import { coerceSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { ApiNotice } from '../../errors/schema.ts';
 import type { ActionHandler } from '../handler_context.ts';
 import { requirePrincipal } from '../handler_context.ts';
 
@@ -114,7 +115,12 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 
 		const { buildTagsInfo } = await import('../../components/component_text_area/tags_info.ts');
 		// The effect addresses what was AUTHORIZED — the grant, never the rqo.
-		const { tags_info, unknown_types, withheld_notes } = await buildTagsInfo(
+		const {
+			tags_info,
+			unknown_types,
+			withheld_notes,
+			notices: feedNotices,
+		} = await buildTagsInfo(
 			requestedTypes,
 			{
 				tipo: grant.componentTipo,
@@ -126,8 +132,8 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 		);
 		// A hop the caller may not read (a host tag-source component) is refused
 		// LOUDLY by the read door's own recorder: one perm.out_of_scope notice.
-		const { readDoorNotices } = await import('../../security/read_door.ts');
-		const notices = readDoorNotices();
+		// A persons feed cut at its ceiling says so (RCY-130): search.page_clamped.
+		const notices = await tagsInfoNotices(feedNotices);
 
 		// Never silently narrow: an unresolvable type is NAMED — as an owned
 		// top-level key now that the prose channel is gone (the answer itself is
@@ -276,3 +282,12 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 		};
 	},
 };
+
+/** The read door's refusals + a cut feed's notice; undefined when there are none (no empty key). */
+async function tagsInfoNotices(
+	feedNotices: readonly ApiNotice[],
+): Promise<ApiNotice[] | undefined> {
+	const { readDoorNotices } = await import('../../security/read_door.ts');
+	const joined = [...(readDoorNotices() ?? []), ...feedNotices];
+	return joined.length === 0 ? undefined : joined;
+}

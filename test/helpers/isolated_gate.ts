@@ -71,6 +71,8 @@ function repoRelative(file: string): string {
  */
 export const ISOLATED_GATE_ENV: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 	'test/unit/client_page_doors_native.test.ts': { DEDALO_SEARCH_CLIENT_MAX_LIMIT: '3' },
+	// RCY-130: the persons FEED ceiling IS CLIENT_MAX_LIMIT — pinned low so four records cut it.
+	'test/unit/related_feed_bounded_native.test.ts': { DEDALO_SEARCH_CLIENT_MAX_LIMIT: '3' },
 	'test/unit/export_selection_cursor_native.test.ts': {
 		DB_POOL_MAX: '4',
 		DEDALO_SEARCH_CLIENT_MAX_LIMIT: '3',

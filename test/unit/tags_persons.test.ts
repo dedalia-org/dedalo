@@ -216,7 +216,7 @@ describe('buildRelatedSections (WC-065 wire law)', () => {
 	test('sections item first, int ids, section context entry before its columns', async () => {
 		const related = await buildRelatedSections(
 			[{ section_tipo: HOST_SECTION, section_id: hostId }],
-			{ callerTipo: HOST_SECTION, lang: 'lg-spa' },
+			{ callerTipo: HOST_SECTION, lang: 'lg-spa', limit: 50 },
 		);
 		// data[0] is the sections item. WC-2026-08-10-section-id-int-canonical:
 		// the emitted locators carry INT addresses (was String()).
@@ -248,7 +248,7 @@ describe('buildRelatedSections (WC-065 wire law)', () => {
 	test('zero hits still emit the sections item (self-persons must render)', async () => {
 		const related = await buildRelatedSections(
 			[{ section_tipo: HOST_SECTION, section_id: orphanHostId }],
-			{ callerTipo: HOST_SECTION, lang: 'lg-spa' },
+			{ callerTipo: HOST_SECTION, lang: 'lg-spa', limit: 50 },
 		);
 		expect(related.data).toEqual([
 			{ typo: 'sections', tipo: HOST_SECTION, section_tipo: [], value: [] },

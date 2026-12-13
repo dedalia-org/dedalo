@@ -42,8 +42,9 @@ Read access to the **host record** is checked before anything is resolved (the p
 `{ ok: true, data: { tags_index?, tags_reference?, tags_notes?, tags_persons? }, unknown_types: [] }`.
 
 - `tags_index` / `tags_reference` — `[{ data: <locator>, label }]`, the stored tag locator plus its resolved term label (`label` is `null` when the term does not resolve).
-- `tags_notes` — `[{ data: <locator>, <ddo id>: value, … }]`, one key per entry of `properties.tags_notes` (`title`, `body`, `publishable`…).
-- `tags_persons` — the persons feed, grouped as the edit view builds it.
+- `tags_notes` — `[{ data: <locator>, <ddo id>: value, … }]`, one key per entry of `properties.tags_notes` (`title`, `body`, `publishable`…). One entry per note **record**: a note marked many times in the text is resolved and served once.
+- `tags_persons` — the persons feed, grouped as the edit view builds it. It reads at most `DEDALO_SEARCH_CLIENT_MAX_LIMIT` referencing records; when the record is referenced by more, the answer carries a `search.page_clamped` notice. The paged `related_search` read lists them all.
+- A request whose notes or referencing records would cost more than the request work budget is refused with `request.budget_exceeded` before anything is read.
 - `unknown_types` — an extension key listing the requested types the engine does not know. Never silently dropped.
 
 ### Errors

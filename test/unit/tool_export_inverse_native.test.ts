@@ -876,7 +876,7 @@ describe.if(DB_READY)('tool_export exports component_inverse (callers)', () => {
 				{ principal, session: null, requestId: 'zzxi-panel', clientIp: '' },
 				() =>
 					runWithRequestLangs({ applicationLang: LANG, dataLang: LANG }, () =>
-						buildRelationList(H, 4, { principal, lang: LANG }),
+						buildRelationList(H, 4, { principal, lang: LANG, limit: 10_000 }),
 					),
 			);
 		};

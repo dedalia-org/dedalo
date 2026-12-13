@@ -44,6 +44,7 @@ import { dataframeEntryMatches } from '../concepts/subdatum.ts';
 import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { servedGeoEntry } from '../geo/entry_siblings.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
@@ -1387,8 +1388,22 @@ export async function componentFieldsSeparator(componentTipo: string): Promise<s
 }
 
 /**
+ * A related-read window limit as given — a positive integer — or a loud
+ * refusal: the related-reads family (relation list, related sections) is never
+ * unpaged (RCY-130; `false`/absent used to mean "every referencing record").
+ */
+export function positiveWindowLimit(limit: unknown, door: string): number {
+	if (typeof limit === 'number' && Number.isInteger(limit) && limit > 0) return limit;
+	throw new DedaloError('internal.invariant', {
+		message: `${door}: limit must be a positive integer, got ${String(limit)} (never unpaged — RCY-130)`,
+	});
+}
+
+/**
  * Build the full relation-list grid for one host record (PHP
- * get_relation_list_obj). `limit` caps the referencing RECORDS;
+ * get_relation_list_obj). `limit` caps the referencing RECORDS — a positive
+ * integer, ALWAYS (RCY-130: the related-reads class is never unpaged; the one
+ * request caller passes its READ-4 client page);
  * `sectionTipos` narrows the OWNING sections (the client sqo's section_tipo
  * axis — PHP feeds the sqo straight to sections::get_instance; 'all' = every
  * section, the panel's default).
@@ -1397,7 +1412,7 @@ export async function buildRelationList(
 	hostSectionTipo: string,
 	hostSectionId: number | string,
 	options: {
-		limit?: number | false;
+		limit: number;
 		offset?: number;
 		lang?: string;
 		sectionTipos?: string[] | 'all';
@@ -1410,7 +1425,7 @@ export async function buildRelationList(
 		 * passes it.
 		 */
 		principal?: Principal;
-	} = {},
+	},
 ): Promise<RelationListResult> {
 	// Request-scoped data lang backstop (S2-28), never a hardcoded lg-spa.
 	const lang = options.lang ?? currentDataLang();
@@ -1436,7 +1451,7 @@ export async function buildRelationList(
 		],
 		{
 			sectionTipos: options.sectionTipos ?? 'all',
-			limit: options.limit ?? false,
+			limit: positiveWindowLimit(options.limit, 'buildRelationList'),
 			offset: options.offset,
 			scope,
 		},

@@ -301,7 +301,7 @@ async function panel(principal: Principal, hostTipo: string, hostId: number) {
 		{ principal, session: null, requestId: 't09-panel', clientIp: '' },
 		() =>
 			runWithRequestLangs({ applicationLang: LANG, dataLang: LANG }, () =>
-				buildRelationList(hostTipo, hostId, { principal, lang: LANG }),
+				buildRelationList(hostTipo, hostId, { principal, lang: LANG, limit: 10_000 }),
 			),
 	);
 }
@@ -455,6 +455,7 @@ describe.if(DB_READY)('T0-9 round A — the interactive flat reader', () => {
 								callerTipo: T_PTR,
 								principal,
 								lang: LANG,
+								limit: 50,
 							}),
 						),
 				);

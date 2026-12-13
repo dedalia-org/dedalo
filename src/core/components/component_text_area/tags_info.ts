@@ -43,7 +43,12 @@
  *     needs its own pair grant on the host section; refused → the type's key
  *     is absent and the refusal recorded. Term LABELS pass "as displayed"
  *     (owner OD-3 (a), the D4 export precedent) — no per-term section grant;
- *   - persons: the inverse related search runs SCOPED to the principal.
+ *   - persons: the inverse related search runs SCOPED to the principal and
+ *     BOUNDED (RCY-130, WC-2026-12-13-related-feed-bounded): at most
+ *     RELATED_FEED_CEILING referencing records, a cut feed owes one
+ *     `search.page_clamped` notice — never `limit:false`.
+ * Notes are resolved once per note RECORD (N marks of one note = one read, one
+ * entry) and weighed on the request work budget BEFORE the first read.
  * `principal` undefined = an INTERNAL read (the read door's convention): no gate.
  *
  * (!) The IN-TEXT tag MARKERS (`[note-a-3-data:{'section_id':'12'}:data]`) keep
@@ -52,10 +57,12 @@
  * here is canonicalized.
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { Locator, StoredSectionId } from '../../concepts/locator.ts';
 import { compareLocators } from '../../concepts/locator.ts';
 import type { MatrixRecord } from '../../db/matrix.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
+import type { ApiNotice } from '../../errors/schema.ts';
 import { getEffectivePropertiesByTipo } from '../../ontology/alias.ts';
 import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
@@ -273,35 +280,79 @@ async function buildAnnotations(
 	lang: string,
 	scope: ReadDoorScope,
 ): Promise<{ notes: NoteElement[]; withheld: StoredSectionId[] }> {
+	const notes = distinctNoteLocators(config, rawValues);
+	// WEIGHED BEFORE THE WORK (RCY-130, D2): each distinct note costs a grant,
+	// a scope probe and a record read — charged on the request budget first.
+	chargeRequestBudget(notes.length * NOTE_RESOLUTION_UNITS, 'tags_info.notes');
 	const annotations: NoteElement[] = [];
 	const withheld: StoredSectionId[] = [];
-	for (const rawValue of rawValues) {
-		if (typeof rawValue !== 'string' || rawValue === '') continue;
-		for (const match of scanMarks(rawValue, NOTE_SHAPE)) {
-			const payload = match.payload ?? '';
-			if (payload === '') continue;
-			let stored: Record<string, unknown>;
-			try {
-				stored = JSON.parse(payload.replace(/'/g, '"')) as Record<string, unknown>;
-			} catch {
-				continue; // malformed mark payload — not a reason to fail the view
-			}
-			const locator = normalizeTagLocator(stored);
-			if (locator === null) continue;
-
-			const ddoMap = config[locator.section_tipo];
-			if (!Array.isArray(ddoMap)) continue;
-
-			// THE NOTE HOP: a note the caller may not read is dropped and NAMED.
-			if (!(await noteReadable(scope, locator, ddoMap))) {
-				withheld.push(locator.section_id);
-				continue;
-			}
-
-			annotations.push(await resolveNote(locator, ddoMap, lang));
+	for (const { locator, ddoMap } of notes) {
+		// THE NOTE HOP: a note the caller may not read is dropped and NAMED.
+		if (!(await noteReadable(scope, locator, ddoMap))) {
+			withheld.push(locator.section_id);
+			continue;
 		}
+		annotations.push(await resolveNote(locator, ddoMap, lang));
 	}
 	return { notes: annotations, withheld };
+}
+
+/** One distinct note record's weight on the request budget (grant + scope probe + read + ddo items). */
+export const NOTE_RESOLUTION_UNITS = 100;
+
+/**
+ * Every DISTINCT note a text's marks name, in first-mark order (RCY-130 — the
+ * RCX-105 dedupe extractTagLocators already does for svg locators): N copies of
+ * one `[note-…]` mark are ONE note, resolved once and served once. Identity =
+ * the note record's address (the locator law's canonical id). A malformed mark
+ * or a section the `tags_notes` map does not declare is skipped (PHP).
+ */
+function distinctNoteLocators(
+	config: Record<string, NoteDdo[]>,
+	rawValues: string[],
+): NoteTarget[] {
+	const notes = new Map<string, NoteTarget>();
+	for (const rawValue of rawValues) {
+		for (const note of declaredNotesOf(config, rawValue)) {
+			const key = `${note.locator.section_tipo}|${String(note.locator.section_id)}`;
+			if (!notes.has(key)) notes.set(key, note);
+		}
+	}
+	return [...notes.values()];
+}
+
+/** A note mark resolved to its locator and the `tags_notes` ddo_map of its section. */
+interface NoteTarget {
+	locator: TagLocator;
+	ddoMap: NoteDdo[];
+}
+
+/** Every note mark of ONE text whose section `tags_notes` declares, in mark order. */
+function declaredNotesOf(config: Record<string, NoteDdo[]>, rawValue: unknown): NoteTarget[] {
+	if (typeof rawValue !== 'string' || rawValue === '') return [];
+	const notes: NoteTarget[] = [];
+	for (const match of scanMarks(rawValue, NOTE_SHAPE)) {
+		const note = declaredNote(config, match.payload ?? '');
+		if (note !== null) notes.push(note);
+	}
+	return notes;
+}
+
+/** One note mark's target, or null when it is malformed or its section is not declared. */
+function declaredNote(config: Record<string, NoteDdo[]>, payload: string): NoteTarget | null {
+	const locator = noteMarkLocator(payload);
+	const ddoMap = locator === null ? undefined : config[locator.section_tipo];
+	return locator !== null && Array.isArray(ddoMap) ? { locator, ddoMap } : null;
+}
+
+/** A note mark's payload as its normalized locator, or null when it is empty or malformed. */
+function noteMarkLocator(payload: string): TagLocator | null {
+	if (payload === '') return null;
+	try {
+		return normalizeTagLocator(JSON.parse(payload.replace(/'/g, '"')) as Record<string, unknown>);
+	} catch {
+		return null; // malformed mark payload — not a reason to fail the view
+	}
 }
 
 /** The value of a ddo when the note record does not exist (PHP defaults). */
@@ -394,6 +445,42 @@ async function tagSourceReadable(
 }
 
 /**
+ * The persons feed (same producer as the EDIT emit feed, tags_persons.ts), fed
+ * by the host's referencing RECORDS — the bounded feed (RCY-130): at most
+ * RELATED_FEED_CEILING, scoped to the caller (F2: an out-of-scope referencing
+ * record never feeds the list; undefined = internal read). Only the locators
+ * are read — no relation-list cell is resolved for a list that shows none. A
+ * cut feed owes one `search.page_clamped` notice.
+ */
+async function buildPersonsFeed(
+	config: NonNullable<TextAreaTagProperties['tags_persons']>,
+	host: TagsInfoHost,
+	hostRecord: MatrixRecord | null,
+	lang: string,
+	scope: ReadDoorScope,
+): Promise<{ elements: PersonTagElement[]; notices: ApiNotice[] }> {
+	const { relatedRecordsFeed, relatedFeedClampedNotice } = await import(
+		'../../resolve/related_sections.ts'
+	);
+	const { buildTagsPersons } = await import('./tags_persons.ts');
+	// Canonical address in, canonical addresses out — the related locators become
+	// the persons-feed grouping keys (the host id is coerced at the API door).
+	const { records, clamped } = await relatedRecordsFeed(
+		[{ section_tipo: host.section_tipo, section_id: host.section_id }],
+		{ callerTipo: host.section_tipo, lang, sectionTipos: 'all', principal: scope.principal },
+	);
+	const elements = await buildTagsPersons(
+		config,
+		{ section_tipo: host.section_tipo, section_id: host.section_id },
+		hostRecord,
+		records,
+		// Each owner's persons component needs its own pair grant.
+		scope,
+	);
+	return { elements, notices: clamped ? [relatedFeedClampedNotice(scope.door)] : [] };
+}
+
+/**
  * The full tags_info payload for one text_area record.
  *
  * @param types the requested tag types (PHP `options.ar_type`), e.g.
@@ -409,7 +496,13 @@ export async function buildTagsInfo(
 	host: TagsInfoHost,
 	lang: string = currentDataLang(),
 	principal: Principal | undefined,
-): Promise<{ tags_info: TagsInfo; unknown_types: string[]; withheld_notes: StoredSectionId[] }> {
+): Promise<{
+	tags_info: TagsInfo;
+	unknown_types: string[];
+	withheld_notes: StoredSectionId[];
+	/** A cut persons feed's `search.page_clamped` (RCY-130) — joined into the envelope. */
+	notices: ApiNotice[];
+}> {
 	const scope: ReadDoorScope = { principal, door: TAGS_INFO_DOOR };
 	const properties = ((await getEffectivePropertiesByTipo(host.tipo)) ??
 		{}) as TextAreaTagProperties;
@@ -417,6 +510,7 @@ export async function buildTagsInfo(
 	const tagsInfo: TagsInfo = {};
 	const unknownTypes: string[] = [];
 	const withheldNotes: StoredSectionId[] = [];
+	const notices: ApiNotice[] = [];
 
 	// Each DISTINCT type once (RCX-002 sibling): `ar_type` is a client list, and
 	// 60k copies of 'index' ran buildPointerTags 60k times for one record.
@@ -458,42 +552,15 @@ export async function buildTagsInfo(
 				break;
 			case 'person':
 				if (properties.tags_persons !== undefined && properties.tags_persons !== null) {
-					// Same producer as the EDIT emit feed (tags_persons.ts), fed by
-					// the record's related-section locators.
-					const { buildRelatedSections } = await import('../../resolve/related_sections.ts');
-					const { buildTagsPersons } = await import('./tags_persons.ts');
-					const related = await buildRelatedSections(
-						[
-							{
-								section_tipo: host.section_tipo,
-								// Canonical address in, canonical addresses out — the
-								// related locators become the persons-feed grouping keys
-								// (the host id is coerced at the API door).
-								section_id: host.section_id,
-							},
-						],
-						{
-							callerTipo: host.section_tipo,
-							lang,
-							sectionTipos: 'all',
-							limit: false,
-							// F2: the inverse search is SCOPED to the caller —
-							// an out-of-scope referencing record never feeds the
-							// persons list (undefined = internal read).
-							principal,
-						},
-					);
-					const sectionsEntry = related.data.find(
-						(entry) => (entry as { typo?: string }).typo === 'sections',
-					) as { value?: { section_tipo: string; section_id: StoredSectionId }[] } | undefined;
-					tagsInfo.tags_persons = await buildTagsPersons(
+					const persons = await buildPersonsFeed(
 						properties.tags_persons,
-						{ section_tipo: host.section_tipo, section_id: host.section_id },
+						host,
 						hostRecord,
-						sectionsEntry?.value ?? [],
-						// Each owner's persons component needs its own pair grant.
+						lang,
 						scope,
 					);
+					tagsInfo.tags_persons = persons.elements;
+					notices.push(...persons.notices);
 				}
 				break;
 			default:
@@ -501,5 +568,10 @@ export async function buildTagsInfo(
 		}
 	}
 
-	return { tags_info: tagsInfo, unknown_types: unknownTypes, withheld_notes: withheldNotes };
+	return {
+		tags_info: tagsInfo,
+		unknown_types: unknownTypes,
+		withheld_notes: withheldNotes,
+		notices,
+	};
 }
