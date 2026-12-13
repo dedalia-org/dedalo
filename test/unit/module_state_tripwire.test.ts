@@ -216,6 +216,12 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// gate, its own application_name the shutdown cancel spares): lazily built,
 	// connections only, no request identity.
 	'core/db/postgres.ts:nonTransactionalLane',
+	// The PROCESS LIVENESS LEASE (RCY-144): the reserved connection holding this
+	// process's (class, hashtext(boot id)) advisory lock for its lifetime, so a
+	// peer engine can tell a live owner of a dd1604 row from a dead one. Taken
+	// once, released by closeDatabasePool. One connection — no principal, no
+	// language, no record.
+	'core/db/postgres.ts:livenessLease',
 	// The full-read slot of backup verification (OPS-1, 2026-09-30): the settle-
 	// promise of the last `pg_restore -f /dev/null` queued, so at most one multi-GB
 	// read runs at a time. A FIFO of promises — no principal, no language, no

@@ -50,7 +50,7 @@ Availability rule (resolved by `registry.ts`'s one core fallback, since there is
 | --- | --- | --- |
 | `tool_diffusion` core fallback | `context.isComponent`, `context.tipo` | Returns `false` for components; on sections returns `haveSectionDiffusion(tipo)`. Decides whether the tool button renders on the element. |
 
-All operational work is performed by **`dd_diffusion_api`**, registered in `src/core/api/dispatch.ts` with the full native action set — `diffuse`, `get_process_status`, `list_processes`, `cancel_process`, `get_diffusion_info`, `get_engine_advisory`, `retry_pending_deletions`, `validate`, `rebuild_media_index` (see [The diffusion engine → Client compatibility](../../../diffusion/native_engine.md#client-compatibility); it is a separate subsystem from the tools machinery covered here). The client methods of `tool_diffusion.js` and the diffusion-API actions they call:
+All operational work is performed by **`dd_diffusion_api`**, registered in `src/core/api/dispatch.ts` with the full native action set — `diffuse`, `get_process_status`, `list_processes`, `cancel_process`, `follow_queue`, `get_diffusion_info`, `get_engine_advisory`, `count_pending_deletions`, `retry_pending_deletions`, `sweep_published_langs`, `validate`, `rebuild_media_index` (see [The diffusion engine → Client compatibility](../../../diffusion/native_engine.md#client-compatibility); it is a separate subsystem from the tools machinery covered here). The client methods of `tool_diffusion.js` and the diffusion-API actions they call:
 
 | Client method | `dd_diffusion_api` action | Transport | Key request fields | Purpose |
 | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ All operational work is performed by **`dd_diffusion_api`**, registered in `src/
 | *(status banner)* | `get_engine_advisory` | `request` | — | Diffusion subsystem health (there is no separate engine process to be "down" — the advisory reports the native subsystem's readiness per format). |
 | `get_active_processes()` | `list_processes` | `request` | — | Currently running diffusion processes (from the durable job queue, 24 h window; supports reconnect-by-label). |
 | `export(options)` | `diffuse` | `request_stream` (SSE) | `sqo` (selection); `options.levels`, `skip_publication_state_check`, `additions_options`, `total`, `process_id`, `diffusion_element_tipo`, `diffusion_tipo`, `type` | Enqueues the publish job for the selected records and streams progress/results. In `edit` mode the SQO targets the single record; in list mode it reuses the caller's `rqo.sqo`. |
-| `retry_pending_deletions(options)` | `retry_pending_deletions` | `request` | `options.count_only` (badge count vs. retry), `options.limit` | Re-attempts delete propagation for records whose deletion never reached a target (dd1758 `unpublish_pending` rows). |
+| `retry_pending_deletions(options)` | `count_pending_deletions` when `options.count_only`, else `retry_pending_deletions` | `request` | none read by the server (the retry drains at most 100 rows per call, fixed) | `count_pending_deletions` (read-only) answers the badge count; `retry_pending_deletions` (a write, global admin only) re-attempts delete propagation for records whose deletion never reached a target (dd1758 `unpublish_pending` rows). Both answer `{summary, total, retried, remaining}`. |
 
 > The `diffuse` request is built around a **SQO** (the search query object describing which records to publish). In `edit` mode it is a single-record SQO (`limit: 1`, `filter_by_locators`); in list mode it reuses `self.caller.rqo.sqo`, i.e. the user's current section selection/filter.
 
@@ -122,7 +122,7 @@ const stream = await data_manager.request_stream({ body: rqo })
 // render_stream(stream) → live per-table results: rows affected, time, success/partial/fail
 ```
 
-Reading just the pending-deletion badge count:
+Reading just the pending-deletion badge count — the client method sends the read-only `count_pending_deletions` action; never call `retry_pending_deletions` for a count (it runs a real retry):
 
 ```js
 const response = await self.retry_pending_deletions({ count_only: true })

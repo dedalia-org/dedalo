@@ -302,6 +302,17 @@ export interface MatrixKeyWrite {
  * Returns the AFFECTED ROW COUNT (0 or 1): a caller racing a concurrent
  * record delete gets 0 instead of a silent no-op and can fail loud (S2-02).
  */
+/**
+ * The key grammar of one jsonb column — the literal-path INJECTION GUARD (the
+ * key is spelled into `'{key}'`, never bound). Component columns are keyed by
+ * tipo; `data` is SECTION INFO, keyed by snake_case names (`created_date`,
+ * `created_by_user_id`, a dd1604 task's `owner_boot` — RCY-144). Neither admits
+ * a quote, brace, comma or space.
+ */
+function matrixKeyGrammar(column: MatrixJsonbColumn): RegExp {
+	return column === 'data' ? /^[a-z][a-z_]*$/ : /^[a-z]+[0-9]+$/;
+}
+
 export async function updateMatrixKeysData(
 	tableName: string,
 	sectionTipo: string,
@@ -324,9 +335,9 @@ export async function updateMatrixKeysData(
 				coordinates: { table: tableName, column: write.column },
 			});
 		}
-		if (!/^[a-z]+[0-9]+$/.test(write.key)) {
+		if (!matrixKeyGrammar(write.column).test(write.key)) {
 			throw new DedaloError('internal.invariant', {
-				message: `updateMatrixKeysData: key '${write.key}' fails the tipo grammar (spec §7.6)`,
+				message: `updateMatrixKeysData: key '${write.key}' fails the ${write.column} key grammar (spec §7.6)`,
 				coordinates: { table: tableName, key: write.key },
 			});
 		}

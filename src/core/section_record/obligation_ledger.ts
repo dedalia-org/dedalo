@@ -90,12 +90,11 @@ import { currentPrincipal, runWithRequestContext } from '../security/request_con
 // durable_observer_obligation_native G: an unsettled delete, an unrecorded insert).
 import * as store from './pending_task_store.ts';
 import {
+	claimPendingTask,
 	failureSentence,
 	type ListedPendingTask,
 	listReplayableTasks,
-	markPendingTaskRunning,
 	PENDING_TASK_MAX_ATTEMPTS,
-	recordPendingTaskFailure,
 } from './pending_task_store.ts';
 import type { RecordWriteTarget } from './record_write.ts';
 
@@ -1045,6 +1044,11 @@ export interface ObligationReplayOutcome {
 	unreadable: number;
 	/** Rows left unclaimed because the process began to stop. */
 	stopped: number;
+	/**
+	 * Rows whose CLAIM was lost (RCY-144): another live drain owns them, or they
+	 * moved on since the listing — left untouched, never drained twice.
+	 */
+	skipped: number;
 }
 
 /** Payloads loaded per query while a group replays (a bulk transaction's group is large). Exported for the gate. */
@@ -1120,6 +1124,7 @@ async function replayAll(
 		unsettled: 0,
 		unreadable: 0,
 		stopped: 0,
+		skipped: 0,
 	};
 	const rows = await listReplayableTasks(OBSERVER_OBLIGATION_KIND, highWater, REPLAY_LIST_FIELDS);
 	for (const [key, group] of groupListedRows(rows)) {
@@ -1230,33 +1235,40 @@ function replayGuardFor(guard: CascadeGuard, payload: ObligationPayload): Cascad
 	return guard;
 }
 
+/** How replaying ONE row ended: its settle, or `skipped` (the claim was lost). */
+type ReplayItemOutcome = SettleOutcome | 'skipped';
+
 /**
- * Replay ONE row: a row whose attempts are already spent (a drain at the bound
- * that killed or hung its process — its claim counted it) is abandoned
- * `failed` without a drain; any other is CLAIMED (state `running`, attempts
- * + 1 BEFORE the drain — markPendingTaskRunning) and settled.
+ * Replay ONE row, CLAIMED by compare-and-set (pending_task_store
+ * claimPendingTask — RCY-144): a row whose attempts are already spent (a drain
+ * at the bound that killed or hung its process — its claim counted it) is
+ * abandoned `failed` without a drain; any other is claimed (state `running`,
+ * attempts + 1 BEFORE the drain, this process stamped as its owner) and
+ * settled. A claim the row refuses — another LIVE process owns it, or it moved
+ * on since the listing — is `skipped`: nothing written, nothing drained.
  */
 async function replayItem(
 	item: ReplayItem,
 	entry: LedgerEntry,
 	guard: CascadeGuard,
-): Promise<SettleOutcome> {
+): Promise<ReplayItemOutcome> {
 	const now = new Date();
+	const spent = item.attempts >= PENDING_TASK_MAX_ATTEMPTS;
 	try {
-		if (item.attempts >= PENDING_TASK_MAX_ATTEMPTS) {
-			await recordPendingTaskFailure(
-				item.taskId,
-				item.attempts,
-				`abandoned: the process died during drain attempt ${item.attempts}`,
-				now,
-			);
-			incrementCounter('observers_obligation_abandoned');
-			return 'failed';
-		}
-		await markPendingTaskRunning(item.taskId, item.attempts + 1, now);
+		const claim = await claimPendingTask(
+			item.taskId,
+			item.attempts,
+			now,
+			spent ? `abandoned: the process died during drain attempt ${item.attempts}` : undefined,
+		);
+		if (claim === 'lost') return 'skipped';
 	} catch (error) {
 		console.error(`[obligation_ledger] claiming pending task ${item.taskId} failed:`, error);
 		return 'unsettled';
+	}
+	if (spent) {
+		incrementCounter('observers_obligation_abandoned');
+		return 'failed';
 	}
 	return settleEntry(entry, guard, {
 		taskId: item.taskId,

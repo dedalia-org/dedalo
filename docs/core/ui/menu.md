@@ -73,10 +73,16 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
   keeping only area/section/section_tool nodes. An area model with no
   behavior (`area_graph`) holds its slot in the walk but is never emitted:
   its read is refused, so its entry would be a dead link.
-- **Permission-filter** — keep only the areas the user may open: global
-  admins + developers see everything; everyone else is intersected with the
-  caller's authorized-areas set, and the *Maintenance* and *Development* areas
-  are gated to admins/developers regardless of stored permissions.
+- **Permission-filter** — keep only the areas the user may open. Only a user
+  who is BOTH global admin AND developer skips the authorized-areas
+  intersection; everyone else keeps only the areas their profile grants, and
+  the *Development* area additionally needs the developer flag. Two areas then
+  answer their own rule for EVERY viewer, the admin+developer one included:
+  *Maintenance* (dd88) = root, or (global admin or developer) whose profile
+  grants dd88 at level 2; *Ontology* (dd5) = root, or a global admin whose
+  profile grants dd5 at level 1 (`canAccessMaintenanceArea` /
+  `canAccessOntologyArea`, `src/core/security/permissions.ts`; see
+  `engineering/AREA_SPEC.md` §9). A flag never replaces the profile grant.
 - **Flatten + re-parent the tree** — rewrite each item's `parent` so that
   "skip" grouping tipos (`getEffectiveMenuSkipTipos(config.menu.skipTipos)`,
   runtime-editable via the maintenance area) are removed from the visible tree while their children
@@ -232,7 +238,7 @@ const dataItem = {
 
 | function | module | purpose |
 | --- | --- | --- |
-| `getMenuTreeDatalist(viewer?)` | `api/handlers/menu.ts` | Build the permission-filtered, re-parented array of menu items (areas + sections), applying the `section_tool` and thesaurus special-case rewrites. `viewer` carries `{userId, isGlobalAdmin, isDeveloper}`; admins/developers get the walk unfiltered. |
+| `getMenuTreeDatalist(viewer?)` | `api/handlers/menu.ts` | Build the permission-filtered, re-parented array of menu items (areas + sections), applying the `section_tool` and thesaurus special-case rewrites. `viewer` carries `{userId, isGlobalAdmin, isDeveloper}`; only an admin AND developer skips the authorized-areas intersection, and Maintenance/Ontology keep their own grant rule for every viewer. |
 | `getVisibleParent(node, skipByTipo)` | `api/handlers/menu.ts` (private) | Recursively resolve an item's *visible* parent by hopping over any ancestor whose tipo is a configured skip tipo (`config.menu.skipTipos`, overridable at runtime via `getEffectiveMenuSkipTipos()`). |
 | `buildInfoData()` | `resolve/environment.ts` | Assemble the system-info object (Dédalo/runtime/PostgreSQL versions, DB name, entity, server software/IP) for the developer debug bar. |
 | `readMenu(rqo, context, principal)` | `api/handlers/dd_core_api.ts` | The `menu` read action: stamps the context via the shared `buildStructureContext()` at a hardcoded permission level of `2`, then packs `tree_datalist` + `info_data` + `show_ontology` + `username` into the single data item. |
@@ -275,9 +281,11 @@ const dataItem = {
   `menu.areasDeny` config) in that fixed order. The menu only filters and
   flattens that list; it does not share the walk with the (separately-ported)
   `getAreas()` in `resolve/security_access_datalist.ts`.
-- **The `Principal` gates** decide visibility: non-admin users see the
-  intersection of all areas with their authorized-areas set; Maintenance
-  and Development are extra-gated by `isGlobalAdmin` / `isDeveloper`.
+- **The `Principal` gates** decide visibility: every user but an admin AND
+  developer sees the intersection of all areas with their authorized-areas
+  set; Development also needs `isDeveloper`; Maintenance and Ontology need
+  their profile grant (dd88 level 2 / dd5 level 1) on top of the flag, for
+  every viewer but root.
 - **[Tools](../../development/tools/creating_tools.md)** ride in two ways: the menu's own tools
   (`tool_user_admin`, the AI assistant via `tool_assistant`) come through the
   shared `buildStructureContext()` tool-resolution step into the context; and

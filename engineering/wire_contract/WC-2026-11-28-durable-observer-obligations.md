@@ -191,3 +191,21 @@
   the seed's own, the exact matrix_activity shape pinned, synthetic offenders red; constraint 4:
   the store declares its capability unexported and lets it out only as a door's last argument);
   `test/unit/migration_content_hash_tripwire.test.ts` (sequence shapes provable compatible).
+
+## Addendum 2026-12-13 — a live peer's rows are its own (RCY-144)
+
+The stated limit "the high-water rule is PER PROCESS … the replay can drain such a row a second
+time" is CLOSED. Every process holds a liveness lease (session advisory lock `(17580007,
+hashtext(boot id))`, `db/postgres.ts` `holdProcessLiveness` — taken by the boot before the
+high-water read and by the first `insertPendingTask` of any other process, released by
+`closeDatabasePool`). Rows carry their owner in `data.owner_boot` (`PENDING_TASK_OWNER_KEY`,
+stamped at insert and at every claim — no new ontology node). `listReplayableTasks` drops the
+rows of another LIVE owner; the claim is `claimPendingTask` — compare-and-set under `FOR UPDATE`
+(state still `pending`/`running`, attempts as listed, owner absent / self / dead), for the drain
+claim and the abandon alike; a lost claim writes nothing and counts `skipped`
+(`ObligationReplayOutcome.skipped`, logged as rows left to their live owner — never as an unclean
+stop). A row with no stamp (written before this addendum) keeps the high-water rule alone. No wire
+change. Gate: `durable_observer_obligation_native` H (a dead-owner orphan replayed, a LIVE peer's
+row below the mark left untouched by the real booting server) and M (probe, list/claim/drain
+refused for a held lease and taken once it is free, CAS on attempts/state, two concurrent claims
+→ one).

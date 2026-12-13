@@ -47,7 +47,14 @@ import {
 	registerTableWriteCapability,
 	updateMatrixKeysData,
 } from '../db/matrix_write.ts';
-import { sql, sqlStateOf, withTransaction } from '../db/postgres.ts';
+import {
+	holdProcessLiveness,
+	isProcessAlive,
+	processBootId,
+	sql,
+	sqlStateOf,
+	withTransaction,
+} from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 
 /** The table behind dd1604 (dd1618's machine name). */
@@ -86,6 +93,19 @@ export type PendingTaskState = 'pending' | 'running' | 'failed';
  * is left — visible in dd1604 — for the operator's reconcile.
  */
 export const PENDING_TASK_MAX_ATTEMPTS = 5;
+
+/**
+ * THE OWNER STAMP (RCY-144): the `data` key naming the process (its boot id —
+ * db/postgres.ts processBootId) whose drain owns the row. Written by the
+ * insert (the writing process drains its own rows on its commit lane) and by
+ * every replay CLAIM. A replay takes a row only when that owner is dead
+ * (isProcessAlive — its liveness lease is free) or is this very process: a
+ * peer engine on the same database (a rolling restart, a second instance)
+ * never re-drains the obligations another LIVE process is draining. A row
+ * with no stamp (written before RCY-144) is judged by the high-water mark
+ * alone, as before.
+ */
+export const PENDING_TASK_OWNER_KEY = 'owner_boot';
 
 /** The longest last-error text stored (a stack is not an answer). */
 const LAST_ERROR_MAX_CHARS = 2000;
@@ -151,7 +171,11 @@ export interface NewPendingTask {
  */
 export async function insertPendingTask(task: NewPendingTask): Promise<number> {
 	const t = PENDING_TASK_TIPOS;
+	// The stamp names THIS process only while its liveness lease is held — a
+	// peer probing it then sees it alive (held once per process, detached).
+	await holdProcessLiveness();
 	const values = {
+		data: { [PENDING_TASK_OWNER_KEY]: processBootId() },
 		string: {
 			[t.kind]: textItems(task.kind),
 			[t.state]: textItems('pending'),
@@ -339,11 +363,10 @@ function stateWrites(state: PendingTaskState, now: Date): MatrixKeyWrite[] {
 }
 
 /**
- * CLAIM a task for a replay drain: state `running`, the attempt stamped AND
- * COUNTED (attempts = `attempts`, the caller's attemptsBefore + 1) before the
- * drain starts — a drain that kills or hangs the process still spends its
- * attempt, so a poison task reaches PENDING_TASK_MAX_ATTEMPTS instead of
- * replaying at every boot.
+ * SET a task `running` with `attempts`, UNCONDITIONALLY — a state write, NOT a
+ * claim: it compares nothing and stamps no owner. The replay claims through
+ * {@link claimPendingTask} (compare-and-set); this remains for a caller that
+ * shapes a row's state on purpose (the store's own gates).
  */
 export async function markPendingTaskRunning(
 	sectionId: number,
@@ -354,6 +377,80 @@ export async function markPendingTaskRunning(
 		...stateWrites('running', now),
 		{ column: 'number', key: PENDING_TASK_TIPOS.attempts, value: numberItems(attempts) },
 	]);
+}
+
+/** How a replay's claim of one row ended. */
+export type PendingTaskClaim =
+	/** The row is this replay's now (state written, owner stamped). */
+	| 'claimed'
+	/** Another drain holds it, or it moved on since it was listed: left untouched. */
+	| 'lost';
+
+/**
+ * THE REPLAY CLAIM — compare-and-set (RCY-144). ONE transaction: the row is
+ * read `FOR UPDATE` and taken only when it is still what the replay listed —
+ * state `pending` or `running`, `attempts` equal to `attemptsBefore` — AND its
+ * owner (PENDING_TASK_OWNER_KEY) is absent, this process, or DEAD. Then, under
+ * the same lock: a drain claim (`abandon` absent) writes `running`, attempts +
+ * 1 and the owner stamp — the attempt counted before the drain, so a poison
+ * task reaches the bound; an abandon writes the failure ({@link
+ * recordPendingTaskFailure}) for a row whose attempts are spent. Anything else
+ * is `lost` and nothing is written: a live peer's in-flight drain is never
+ * re-drained, and two booting replays never both claim one row.
+ */
+export async function claimPendingTask(
+	sectionId: number,
+	attemptsBefore: number,
+	now: Date,
+	abandon?: string,
+): Promise<PendingTaskClaim> {
+	return withTransaction(async () => {
+		const row = await lockedClaimState(sectionId);
+		if (row === undefined || !(await claimable(row, attemptsBefore))) return 'lost';
+		if (abandon !== undefined) {
+			await recordPendingTaskFailure(sectionId, attemptsBefore, abandon, now);
+			return 'claimed';
+		}
+		await writeTaskRow(sectionId, [
+			...stateWrites('running', now),
+			{
+				column: 'number',
+				key: PENDING_TASK_TIPOS.attempts,
+				value: numberItems(attemptsBefore + 1),
+			},
+			{ column: 'data', key: PENDING_TASK_OWNER_KEY, value: processBootId() },
+		]);
+		return 'claimed';
+	});
+}
+
+/** What a claim compares, read under the row lock. */
+interface ClaimState {
+	state: string;
+	attempts: number;
+	owner: string | null;
+}
+
+/** The row's state / attempts / owner `FOR UPDATE`; undefined = no row. */
+async function lockedClaimState(sectionId: number): Promise<ClaimState | undefined> {
+	const t = PENDING_TASK_TIPOS;
+	const rows = (await sql.unsafe(
+		`SELECT "string"->'${t.state}'->0->>'value' AS state,
+		        "number"->'${t.attempts}'->0->>'value' AS attempts,
+		        data->>'${PENDING_TASK_OWNER_KEY}' AS owner
+		   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+		[PENDING_TASK_SECTION_TIPO, sectionId],
+	)) as { state: string | null; attempts: string | number | null; owner: string | null }[];
+	const row = rows[0];
+	if (row === undefined) return undefined;
+	return { state: row.state ?? 'pending', attempts: Number(row.attempts ?? 0), owner: row.owner };
+}
+
+/** Is the locked row still the one listed, and is its owner gone (or this process)? */
+async function claimable(row: ClaimState, attemptsBefore: number): Promise<boolean> {
+	if (row.state !== 'pending' && row.state !== 'running') return false;
+	if (row.attempts !== attemptsBefore) return false;
+	return row.owner === null || row.owner === processBootId() || !(await isProcessAlive(row.owner));
 }
 
 /**
@@ -634,8 +731,11 @@ function moveOnePair(
 /**
  * The highest task id now (0 when none, or when the table does not exist yet —
  * an update run that owns the boot applies 0016 after listen). A boot reads it
- * BEFORE the listener binds: every task at or below it is an orphan of a
- * previous process, every task above it belongs to this one.
+ * BEFORE the listener binds: every task above it belongs to this one. A task
+ * at or below it is a REPLAY CANDIDATE, not an orphan by that fact alone — a
+ * peer engine on the same database may own it and be draining it now; the
+ * listing drops a live owner's rows and the claim re-checks under the row lock
+ * (RCY-144: PENDING_TASK_OWNER_KEY, claimPendingTask).
  */
 export async function pendingTaskHighWater(): Promise<number> {
 	try {
@@ -667,7 +767,8 @@ export interface ListedPendingTask {
 
 /**
  * Every REPLAYABLE task of `kind` (state pending or running — a `running` one
- * is a replay a previous process died in) up to `highWater`, in id order (=
+ * is a replay a previous process died in) up to `highWater` whose owner is not
+ * ANOTHER LIVE process (RCY-144, PENDING_TASK_OWNER_KEY), in id order (=
  * write order: the ids come from one sequence), each with ONLY the named
  * top-level payload `fields` (a replay groups and marks from these, then loads
  * whole payloads page by page — {@link loadPendingTasks}). Kind and state are
@@ -681,7 +782,7 @@ export async function listReplayableTasks(
 ): Promise<ListedPendingTask[]> {
 	if (highWater <= 0) return [];
 	const rows = (await sql.unsafe(
-		`SELECT section_id,
+		`SELECT section_id, data->>'${PENDING_TASK_OWNER_KEY}' AS owner,
 		        (SELECT jsonb_object_agg(field.key, field.value)
 		           FROM jsonb_each(CASE WHEN jsonb_typeof(misc->'${PENDING_TASK_TIPOS.payload}'->0->'value') = 'object'
 		                                THEN misc->'${PENDING_TASK_TIPOS.payload}'->0->'value' ELSE '{}'::jsonb END) AS field
@@ -694,11 +795,29 @@ export async function listReplayableTasks(
 			highWater,
 			`{${fields.map((field) => `"${field.replace(/[^A-Za-z0-9_]/g, '')}"`).join(',')}}`,
 		],
-	)) as { section_id: number; fields: unknown }[];
-	return rows.map((row) => ({
-		sectionId: Number(row.section_id),
-		fields: isFieldRecord(row.fields) ? row.fields : {},
-	}));
+	)) as { section_id: number; owner: string | null; fields: unknown }[];
+	const live = await liveForeignOwners(rows.map((row) => row.owner));
+	return rows
+		.filter((row) => row.owner === null || !live.has(row.owner))
+		.map((row) => ({
+			sectionId: Number(row.section_id),
+			fields: isFieldRecord(row.fields) ? row.fields : {},
+		}));
+}
+
+/**
+ * The OTHER processes among `owners` that are alive (RCY-144) — their rows are
+ * another engine's in-flight drains, never this replay's. Each distinct owner
+ * probed once; this process's own rows stay under the high-water rule.
+ */
+async function liveForeignOwners(owners: readonly (string | null)[]): Promise<Set<string>> {
+	const live = new Set<string>();
+	const self = processBootId();
+	for (const owner of new Set(owners)) {
+		if (owner === null || owner === self) continue;
+		if (await isProcessAlive(owner)) live.add(owner);
+	}
+	return live;
 }
 
 /** A decoded jsonb object (the listing's field map). */

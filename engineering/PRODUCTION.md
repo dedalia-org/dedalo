@@ -498,8 +498,12 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   is deliberate: a half-wired gate must never boot half-open).
 - **A mode change needs root's copy refreshed and a reload**, on both web servers:
   the sites include root's own render of these files (`deploy/dedalo-media-rules.sh`,
-  `--apache` for the `.htaccess`), never the files in the media root. The daily cookie rotation needs no reload — that
-  is why the cookie NAME is fixed and only its value rotates.
+  `--apache` for the `.htaccess`), never the files in the media root. Logins and logouts
+  need no reload: the cookie NAME is fixed and the rules never name a value. The value is
+  one per SESSION, and its `.publication/auth/` marker is unlinked when the session ends
+  (logout, password change, revocation, expiry sweep) — those markers are live
+  credentials, never day-files to prune; ending the session is the lever for a leaked
+  cookie ([`MEDIA_PROTECTION.md` §5](MEDIA_PROTECTION.md#5-the-cookie)).
 - **Never proxy media through Bun.** The gate is one `stat()` in the web server so
   multi-GB files keep `sendfile`/Range and the `mp4` `?start=` clipping handler. A
   `Range` request must answer `206`; a `200` with a full body means something has been
@@ -802,11 +806,21 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   task** (table `matrix_pending_task`, migration 0016, RCD-24 —
   `WC-2026-11-28-durable-observer-obligations`), written in the save transaction and
   deleted when its drain settles, so a restart between COMMIT and drain loses
-  nothing: the boot replays what a dead process left (high-water id read pre-listen,
-  replay post-listen, logged `[boot] observer obligations a previous process left`),
+  nothing: the boot replays what a DEAD process left (high-water id read pre-listen,
+  replay post-listen, logged `[boot] observer obligations a dead process left`),
   and graceful shutdown waits for the drains in flight inside the same grace.
-  `observers_obligation_replayed` counts boot-replayed rows (non-zero after an
-  unclean stop is expected); `observers_obligation_failed` a drain that failed and
+  Several engines on one database (a rolling restart, a dedicated scheduler
+  instance — §8) never re-drain each other's live work (RCY-144): every process
+  holds a **liveness lease** for its lifetime (a session advisory lock on its boot
+  id, class `17580007` — `db/postgres.ts` `holdProcessLiveness`, taken before the
+  high-water read and released when the pool closes), stamps the dd1604 rows it
+  writes and claims with that boot id (`data.owner_boot`), and a replay takes a row
+  only when its owner's lease is FREE (the process is gone) — listed without it,
+  claimed by compare-and-set under the row lock (`pending_task_store.ts`
+  `claimPendingTask`). A live owner's row is left and logged `left to the live
+  process that owns them`; it costs one reserved connection per process.
+  `observers_obligation_replayed` counts boot-replayed rows of a dead owner
+  (non-zero after an unclean stop is expected — never caused by a live peer); `observers_obligation_failed` a drain that failed and
   kept its row (attempts + 1, last error in the record); `observers_obligation_abandoned`
   a row that reached 5 attempts (state `failed`, never replayed again; the record stays
   as the trace of the failure — repair the mirrors with `scripts/observer_reconcile.ts`); `observers_obligation_settle_failed`

@@ -15,13 +15,12 @@
  * Writing only (1) leaves a record whose edit view says "created 1998" while
  * every list says "created today, by the importer".
  *
- * (!) WHY NOT persistRecordKeys. The per-KEY writer (updateMatrixKeysData) is the
- * component save path: it validates every key against the TIPO GRAMMAR, because a
- * key there is a component tipo inside a jsonb path. The `data` column's keys are
- * NOT tipos — they are `created_date`, `label`, `created_by_user_id` — so that
- * writer refuses them outright ("key 'created_date' fails the tipo grammar"). This
- * module therefore merges into the WHOLE `data` column (updateMatrixRecord), which
- * has no key gate. Safe because the caller runs inside the row's transaction and
+ * (!) WHY NOT persistRecordKeys. persistRecordKeys is the COMPONENT save path
+ * (stamped, observed, keyed by tipo); the `data` column's keys are NOT tipos —
+ * they are `created_date`, `label`, `created_by_user_id`. (The raw per-key writer,
+ * updateMatrixKeysData, judges a `data` key by its own snake_case grammar since
+ * RCY-144.) This module merges into the WHOLE `data` column (updateMatrixRecord),
+ * unstamped. Safe because the caller runs inside the row's transaction and
  * nothing else writes `data` during an import — the modified-audit stamps land in
  * the `relation`/`date` columns, not this one.
  *

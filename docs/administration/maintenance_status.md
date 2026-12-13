@@ -15,9 +15,9 @@ matter:
 - **New logins** — `login()` (`src/core/security/auth.ts`) refuses every
   non-superuser with "Server under maintenance. Please try again later."
 - **Existing sessions** — the dispatcher re-checks maintenance on **every
-  request** (gate 2b, AUTH-05) and refuses any session that is not root, with
-  the same unauthenticated failure as an expired session (HTTP 401, error code
-  `auth.not_logged`). Without this, a session minted *before* maintenance
+  request** (gate 2b, AUTH-05) and refuses any session that is not root with
+  HTTP 401, error code `auth.maintenance` (not `auth.not_logged`: the session is
+  still valid, the server is closed). Without this, a session minted *before* maintenance
   was switched on would keep writing to the matrix tables during a data-version
   migration — the exact corruption window the gate closes.
 
@@ -39,10 +39,10 @@ during maintenance: they change a stored password.
 ## Alert to users
 
 **Switching to maintenance mode stops non-root users at their very next
-request.** Their sessions are not deleted, but every action is refused, so in
-practice they are locked out immediately and the client shows them the re-login
-modal (where logging back in is also refused, with the maintenance message).
-Anything unsaved on screen at that moment is at risk.
+request.** Their sessions are not deleted, but every action is refused: the
+page stays open and looks editable, yet each request — a save included — fails
+with a "The server is under maintenance" toast (the client has no re-login stop
+for `auth.maintenance`). Anything unsaved on screen at that moment is at risk.
 
 Alert all users **before** switching to maintenance mode, and give them time to
 save. Lifting maintenance restores them without a re-login — their session rows

@@ -64,7 +64,13 @@ import {
 	updateMatrixKeysData,
 	updateMatrixRecord,
 } from '../../src/core/db/matrix_write.ts';
-import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import {
+	isProcessAlive,
+	PROCESS_LIVENESS_LOCK_CLASS,
+	processBootId,
+	sql,
+	withTransaction,
+} from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { SEED_DUMP_PATH } from '../../src/core/install/paths.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
@@ -86,10 +92,13 @@ import {
 import * as store from '../../src/core/section_record/pending_task_store.ts';
 import {
 	carryPendingTaskAddresses,
+	claimPendingTask,
 	deletePendingTask,
 	insertPendingTask,
+	listReplayableTasks,
 	markPendingTaskRunning,
 	PENDING_TASK_MAX_ATTEMPTS,
+	PENDING_TASK_OWNER_KEY,
 	PENDING_TASK_TABLE,
 	type PendingTaskAddressMove,
 	pendingTaskHighWater,
@@ -250,6 +259,26 @@ async function taskById(id: number): Promise<StoredTask | undefined> {
 		[id],
 	)) as StoredTask[];
 	return rows[0];
+}
+
+/** The row's owner stamp (pending_task_store PENDING_TASK_OWNER_KEY), null = none. */
+async function ownerOf(id: number): Promise<string | null> {
+	const rows = (await sql.unsafe(
+		`SELECT data->>'${PENDING_TASK_OWNER_KEY}' AS owner FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = 'dd1604' AND section_id = $1`,
+		[id],
+	)) as { owner: string | null }[];
+	return rows[0]?.owner ?? null;
+}
+
+/** Re-stamp a row's owner (raw, suite DB) — a row another process wrote. */
+async function stampOwner(id: number, owner: string): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${PENDING_TASK_TABLE}"
+		    SET data = jsonb_set(COALESCE(data, '{}'::jsonb), ARRAY[$2::text], to_jsonb($3::text))
+		  WHERE section_tipo = 'dd1604' AND section_id = $1`,
+		[id, PENDING_TASK_OWNER_KEY, owner],
+	);
 }
 
 /** Plant a `recompute` obligation of the term's MIRROR (a covered-slot recompute entry). */
@@ -1552,7 +1581,15 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 		await saveIndexer(r, [T58]);
 		await plantMirrorDrift(T58, r);
 		expect(await mirrorOf(T58)).not.toContain(r); // FLOOR
+		// RCY-144: a LIVE PEER's row sits below the mark, FIRST in replay order (the
+		// replay is sequential and the orphan's drain blocks on the held term row, so
+		// a later row would never be judged): this gate's own process wrote it, holds
+		// its liveness lease, and is "draining" it — the booting server must leave it.
+		const peer = await plantRecomputeTask(T58);
+		expect(await ownerOf(peer), 'the insert stamps the writing process').toBe(processBootId());
+		// … and the orphan is a DEAD process's (a boot id nobody's lease holds)
 		const orphan = await plantRecomputeTask(T58);
+		await stampOwner(orphan, crypto.randomUUID());
 		// the mark the boot must take: the high water BEFORE it listens (nothing else writes dd1604 here)
 		const expectedMark = await pendingTaskHighWater();
 		expect(expectedMark).toBeGreaterThanOrEqual(orphan);
@@ -1600,6 +1637,12 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 				`no replay drain waited${tails()}`,
 			).toBe(true);
 			expect((await taskById(orphan))?.state, tails()).toBe('running');
+			// the live peer's row: below the mark, never claimed (no state, attempt or owner change)
+			expect(await taskById(peer), `the boot claimed a LIVE peer's row${tails()}`).toMatchObject({
+				state: 'pending',
+				attempts: 0,
+			});
+			expect(await ownerOf(peer), tails()).toBe(processBootId());
 			// the boot's mark, as it logged it: exactly the pre-listen high water (not 0, not
 			// "everything", not one read after listen)
 			const logged = /observer obligation replay: dd1604 rows up to id (\d+)/.exec(out.text);
@@ -1640,7 +1683,115 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 			'pending',
 		);
 		expect(left?.attempts).toBe(0);
+		expect(await taskById(peer), "the live peer's row after the whole boot").toMatchObject({
+			state: 'pending',
+			attempts: 0,
+		});
+		await deletePendingTask(peer);
 	}, 240_000);
+});
+
+describe("M: a LIVE peer owns its rows — the replay lists, claims and drains only a DEAD owner's (RCY-144)", () => {
+	/** A peer process's liveness lease, held on a reserved connection of THIS gate. */
+	async function holdPeerLease(bootId: string): Promise<{ release: () => Promise<void> }> {
+		const reserved = await sql.reserve();
+		const [row] = (await reserved.unsafe(
+			'SELECT pg_try_advisory_lock($1::int, hashtext($2)) AS got',
+			[PROCESS_LIVENESS_LOCK_CLASS, bootId],
+		)) as { got: boolean }[];
+		expect(row?.got, 'the peer lease could not be taken — the leg proves nothing').toBe(true);
+		return {
+			release: async () => {
+				await reserved.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
+					PROCESS_LIVENESS_LOCK_CLASS,
+					bootId,
+				]);
+				reserved.release();
+			},
+		};
+	}
+
+	const listedIds = async (): Promise<number[]> =>
+		(await listReplayableTasks(OBSERVER_OBLIGATION_KIND, await pendingTaskHighWater(), [])).map(
+			(row) => row.sectionId,
+		);
+
+	test('the liveness probe: this process alive, an unheld boot id dead, a held one alive; the insert holds THIS lease', async () => {
+		const id = await plantRecomputeTask(T58);
+		expect(await ownerOf(id)).toBe(processBootId());
+		// the lease the insert took is held by a session of this process (not the probe's)
+		const [held] = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM pg_locks
+			  WHERE locktype = 'advisory' AND classid = $1 AND objid = hashtext($2)::oid AND granted`,
+			[PROCESS_LIVENESS_LOCK_CLASS, processBootId()],
+		)) as { n: number }[];
+		expect(held?.n, 'no session holds this process’s liveness lease').toBe(1);
+		expect(await isProcessAlive(processBootId())).toBe(true);
+		const peer = crypto.randomUUID();
+		expect(await isProcessAlive(peer)).toBe(false);
+		const lease = await holdPeerLease(peer);
+		try {
+			expect(await isProcessAlive(peer)).toBe(true);
+		} finally {
+			await lease.release();
+		}
+		expect(await isProcessAlive(peer), 'the probe kept the lock it tested').toBe(false);
+		await deletePendingTask(id);
+	});
+
+	test('a LIVE peer’s row is neither listed nor claimed nor drained; once the peer is dead it is', async () => {
+		const id = await plantRecomputeTask(T58);
+		const peer = crypto.randomUUID();
+		await stampOwner(id, peer);
+		const lease = await holdPeerLease(peer);
+		try {
+			expect(await listedIds(), 'a live peer’s row was listed').not.toContain(id);
+			expect(await claimPendingTask(id, 0, new Date())).toBe('lost');
+			expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
+			expect(await ownerOf(id)).toBe(peer);
+			// the abandon path is fenced the same way
+			expect(await claimPendingTask(id, 0, new Date(), 'abandoned: probe')).toBe('lost');
+			expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
+			// a whole replay (other legs' rows may be drained by it): THIS row untouched
+			await replayPendingObligations(await pendingTaskHighWater());
+			expect(await taskById(id)).toMatchObject({ state: 'pending', attempts: 0 });
+			expect(await ownerOf(id)).toBe(peer);
+		} finally {
+			await lease.release();
+		}
+		// the peer died: its row is an orphan now — listed, claimed by THIS process
+		expect(await listedIds()).toContain(id);
+		expect(await claimPendingTask(id, 0, new Date())).toBe('claimed');
+		expect(await taskById(id)).toMatchObject({ state: 'running', attempts: 1 });
+		expect(await ownerOf(id), 'the claim stamps its claimer').toBe(processBootId());
+		await deletePendingTask(id);
+	});
+
+	test('the claim is COMPARE-AND-SET: a row whose attempts or state moved since the listing is lost, untouched', async () => {
+		const id = await plantRecomputeTask(T58);
+		await stampOwner(id, crypto.randomUUID()); // a dead owner: only the CAS can refuse
+		// listed at attempts 0, then another claimer counted one
+		expect(await claimPendingTask(id, 0, new Date())).toBe('claimed');
+		expect(await claimPendingTask(id, 0, new Date()), 'the second claim of one listing').toBe(
+			'lost',
+		);
+		expect(await taskById(id)).toMatchObject({ state: 'running', attempts: 1 });
+		// a `failed` row is never claimed (the operator's)
+		await store.recordPendingTaskFailure(id, PENDING_TASK_MAX_ATTEMPTS, 'gate', new Date());
+		expect(await claimPendingTask(id, PENDING_TASK_MAX_ATTEMPTS, new Date())).toBe('lost');
+		expect(await taskById(id)).toMatchObject({ state: 'failed' });
+		// two concurrent claims of one listing: exactly one wins
+		const twin = await plantRecomputeTask(T58);
+		await stampOwner(twin, crypto.randomUUID());
+		const both = await Promise.all([
+			claimPendingTask(twin, 0, new Date()),
+			claimPendingTask(twin, 0, new Date()),
+		]);
+		expect(both.filter((claim) => claim === 'claimed')).toHaveLength(1);
+		expect(await taskById(twin)).toMatchObject({ state: 'running', attempts: 1 });
+		await deletePendingTask(id);
+		await deletePendingTask(twin);
+	});
 });
 
 describe('F: a database lacking the table (pre-0016) migrates and works', () => {

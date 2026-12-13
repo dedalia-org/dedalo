@@ -39,6 +39,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-search-preset-ownership`, `WC-2026-12-06-preset-owner-locator`.
 
+- **A transcription's svg glyphs no longer reveal records the reader cannot open.**
+
+    An svg mark in a text names another record, and its image address is built from that record's own values (its image identifier and folder). In list views those addresses were built for any record a mark named, so a text could display values of records the reader has no access to. A glyph is now drawn only when the reader may read the record it points at; otherwise its image is left empty. Published pages are unchanged.
+
+    Wire contract: `WC-2026-12-13-svg-glyph-reader-gated`.
+
+- **The Time Machine preview shows a linked record's past values only to users allowed to see that record's own history.**
+
+    When the Time Machine previews a field with dataframes (for example a rating on a linked record),
+    the linked record's past values come from that record's own history. They are now shown only to a
+    user who also holds the history permission on the linked record's section; anyone else sees the
+    linked record's current values in the preview.
+
+    Wire contract: `WC-2026-09-29-tm-preview-frame-children-as-of`.
+
 - **The "duplicated values" search (!!) no longer counts records the user cannot see, and oversized searches are refused.**
 
     A user who could not see every record could still learn that a value was duplicated in records hidden from them. The `!!` search operator did not apply their project restriction in two cases: when it was not the first word of a split search, or when the search named another section or none. Each section of the list is now restricted by its own rules, whatever the search names. A search can hold at most 100 `!!` conditions. A search with more than 1 024 search words in all is refused with a clear message, so that one request can no longer make the server build an enormous query.
@@ -115,9 +130,33 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The '+' button of an indexation portal now stores a link the indexes can see**
+
+    Creating a new record with a portal's '+' button stored the link with the generic link
+    type, whatever relation type the portal declares. On indexation portals the new term
+    then never appeared as indexed (index lists, the thesaurus indexation count, the
+    "indexed" search). The link now carries the portal's own relation type, the language of
+    a translatable field, replaces the value of a single-value field, and '+' is refused —
+    without creating a record — when the field already holds its maximum number of links.
+
+    Wire contract: `WC-2026-12-13-add-new-element-link-law`.
+
+- **The coins-by-period summary counts coins under their real period again**
+
+    The "coins by period" summary walked the period thesaurus through a list of children
+    that the current version no longer stores. Only the top terms were expanded, so every
+    coin filed under a sub-period was counted under "?". The summary now walks the
+    children the thesaurus actually shows.
+
 - **Deleting an index tag is now all or nothing across the transcription's languages.**
 
     When removing a tag from a transcription failed in one language, the languages before it could stay cleaned while the editor reported a success, or the failure was reported as a malformed tag id. Now a failure in any language leaves the text unchanged in every language, the editor keeps its tag, and the error names what actually failed. Re-issuing the delete is safe. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
+
+- **Opening a heavily referenced transcription no longer reads every referencing record.**
+
+    The persons list of a transcription (edit view and print view) read every record referencing it, however many there were, and a note marked many times in the text was looked up and listed once per mark. The persons list now reads at most one page of referencing records (the configured client search limit) and says so with a notice when there are more; each note is read and listed once. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
+
+    Wire contract: `WC-2026-12-13-related-feed-bounded`.
 
 - **A list whose records are linked into one large related group no longer recomputes the whole group for every row.**
 
@@ -321,6 +360,10 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A request can no longer tie up the server by naming a huge list of sections in a field's configuration.**
+
+    A signed-in user could send a field configuration whose section list held hundreds of thousands of made-up names. The server looked every one of them up before refusing the request, holding a database connection for minutes, writing a log line per name and pushing real entries out of the shared ontology cache. Such a list is now refused before any lookup, and the configuration a request may carry has a size limit.
+
 - **Deleting several user accounts at once ends each account's sessions as soon as that account is deleted, even if a later one fails.**
 
     Deleting user accounts used to end their sessions, media access and pending recovery
@@ -339,6 +382,10 @@ Merged since the last release; these ship with the next one.
     Every user can read the tools register and the public value lists and keep their own editing preset without a profile grant. A request that named one of those sections together with a field of an unrelated section was judged at that built-in level, so a crafted request could read values of records the user's profile does not grant. The built-in grant now covers only the section's own fields and its standard record information; anything else needs a real profile grant. Normal use of the application is unchanged. See [security](./core/system/security.md).
 
     Wire contract: `WC-2026-12-13-rule-grant-containment`.
+
+- **A Time Machine Value search or sort can no longer be used to guess a stored password hash.**
+
+    Searching the Time Machine Value column compared the raw stored snapshots, so an administrator could find out a user's stored password hash, root's included, one character at a time from how many rows matched. Sorting by Value also placed a stored hash among known ones. Rows that hold a password (or a deleted user record that contains one) are now never compared: a Value search does not match them and a Value sort keeps them together in the order they were saved.
 
 - **On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.** *(action needed)*
 
@@ -761,6 +808,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-21-unpublish-markers-durable`.
 
+- **Manual corrections — maintenance refusals, stored password hashes, the diffusion pending-deletions count, menu visibility, the media cookie.**
+
+    Several pages described behaviour the server no longer has. Maintenance mode answers open sessions with `auth.maintenance` and a toast, not the re-login window ([maintenance status](./administration/maintenance_status.md)). A stored password hash is kept as is only at the server's own Argon2id parameters; any other `$argon2…` value is refused, never stored unhashed ([component_password](./core/components/component_password.md)). The diffusion tool's badge count uses the read-only `count_pending_deletions` action; `retry_pending_deletions` always runs a real retry ([tool_diffusion](./development/tools/reference/tool_diffusion.md)). The menu shows Maintenance and Ontology only with their profile grant, even to administrators, and only an administrator who is also a developer skips the area filter ([menu](./core/ui/menu.md)). The media cookie has one value per session, removed when the session ends — not a daily value.
+
 - **A record move (move_locator) no longer points a reference with an empty or zero record id at the newest record of the destination.**
 
     Maintenance → *move_locator* adds the destination's highest record id to the id of every
@@ -773,6 +824,12 @@ Merged since the last release; these ship with the next one.
     section that holds a record, a Time Machine entry or a history marker at an id below `1` is
     refused before anything is written, because shifting those ids would land them on records
     the destination already has.
+
+- **Several servers on one database no longer redo each other's pending background repairs.**
+
+    After a save, the server records the follow-up repairs it still owes (refreshing values other records show) and works them off in the background; at start it finishes the ones a crashed server left behind. A server starting while another one was still running on the same database — a rolling restart, a second instance — treated that server's unfinished work as abandoned and ran it a second time. Each server now marks the work it owns and holds a sign of life in the database for as long as it runs; a starting server takes over only the work of a server that is really gone, and two servers can no longer take the same item. Each server keeps one extra database connection open for this.
+
+    Wire contract: `WC-2026-11-28-durable-observer-obligations`.
 
 - **A publication site on the same Apache server serves shared media through the work instance's own backend.**
 
@@ -1455,6 +1512,16 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A tool's temporary field or a search field can no longer reveal data of a record the user may not open.**
+
+    A temporary (tool) field and a search field address no record, but a hand-built request naming a
+    record id still had some data computed from that record: an info widget's totals, the list of
+    records pointing at it, its original language, or the ids a portal's fixed filter reached from it.
+    They now read nothing from the named record. A section's edit view also took a nested field's
+    original language from the wrong record; it now uses the record the field was shown for.
+
+    Wire contract: `WC-2026-12-13-get-data-record-address`.
+
 - **A list or search field can no longer show a linked record's field the user may not read through a crafted column map.**
 
     A nested column (a field of the records a portal links to) is now judged at the section its value
@@ -1490,6 +1557,16 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
 #### Fixed
+
+- **A relation set_data can no longer grow a capped component through variants of a stored link**
+
+    A `set_data` on a relation component wrote back, without any check, every locator that
+    pointed at an already-linked record — even one with another `tag_id`, another `type`, or a
+    frame for another main item. Such a save could push a field past its `data_limit`. Only a
+    locator equal to a stored link is now written back unchecked; any other is judged as a new
+    link and refused with `relation.insert_refused` when it exceeds the limit.
+
+    Wire contract: `WC-2026-12-13-relation-link-identity`.
 
 - **The test suite's diffusion target databases no longer carry an installation's name, and the browser suite's server reaches only the suite's own MariaDB.**
 
@@ -1546,7 +1623,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 56 entries"
+??? note "Wire contract — 62 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1600,10 +1677,16 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-inline-images-multipart-door`
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
+    - `WC-2026-12-13-add-new-element-link-law`
+    - `WC-2026-12-13-get-data-record-address`
     - `WC-2026-12-13-idempotency-probe`
     - `WC-2026-12-13-nested-emission-judged`
+    - `WC-2026-12-13-related-feed-bounded`
+    - `WC-2026-12-13-relation-link-identity`
     - `WC-2026-12-13-rule-grant-containment`
     - `WC-2026-12-13-search-preset-ownership`
+    - `WC-2026-12-13-svg-glyph-reader-gated`
+    - `WC-2026-12-13-tm-value-filter-secret-free`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

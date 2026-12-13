@@ -2100,6 +2100,123 @@ export async function acquireValueClaimLock(
 	]);
 }
 
+// --- PROCESS LIVENESS LEASE (RCY-144) ----------------------------------------
+
+/**
+ * The advisory-lock class (int4) of the process liveness lease: the key is
+ * (class, hashtext(boot id)). The two-int key space; 17580002–17580006 are the
+ * diffusion target fence, the ontology projection / registry mint, the relation
+ * targets flight and the hierarchy root link.
+ */
+export const PROCESS_LIVENESS_LOCK_CLASS = 17580007;
+
+/**
+ * THIS process's boot id — a fresh UUID per process, never persisted, never
+ * per request. Work a process OWNS in a shared table (a dd1604 pending task it
+ * is draining) is stamped with it; {@link isProcessAlive} answers whether its
+ * owner still runs.
+ */
+const PROCESS_BOOT_ID: string = randomUUID();
+
+/** A connection reserved off the pool (Bun SQL `reserve()`). */
+type ReservedSQL = Awaited<ReturnType<SQL['reserve']>>;
+
+/** This process's boot id (see PROCESS_BOOT_ID). */
+export function processBootId(): string {
+	return PROCESS_BOOT_ID;
+}
+
+/** The held lease: its reserved connection, or null when it could not be taken. */
+let livenessLease: Promise<ReservedSQL | null> | null = null;
+
+/**
+ * HOLD THIS PROCESS'S LIVENESS LEASE: a session advisory lock on (class,
+ * hashtext(boot id)), held on a RESERVED connection for the process lifetime.
+ * The database releases it when the session ends — a crash, a kill, a lost
+ * connection — so a probe that can take it ({@link isProcessAlive}) proves the
+ * owner gone, with no clock, heartbeat or lease expiry to tune. Idempotent;
+ * detached from any ambient transaction (the reserve must never ride the
+ * caller's connection). False when it could not be held (no database; a
+ * 32-bit hash collision with another live process): the process then simply
+ * reads as dead to a peer — the pre-RCY-144 behaviour, never a false "alive"
+ * on its own account. Released by {@link closeDatabasePool} (a held reserved
+ * connection would otherwise keep `pool.end()` waiting forever).
+ */
+export function holdProcessLiveness(): Promise<boolean> {
+	if (livenessLease === null) {
+		livenessLease = runDetachedFromTransaction(() => takeLivenessLease()).catch(
+			(error: unknown) => {
+				console.error('[liveness] holding the process liveness lease failed:', error);
+				livenessLease = null;
+				return null;
+			},
+		);
+	}
+	return livenessLease.then((lease) => lease !== null);
+}
+
+/** Reserve a connection and take the lease on it (see holdProcessLiveness). */
+async function takeLivenessLease(): Promise<ReservedSQL | null> {
+	const reserved = await pool.reserve();
+	try {
+		// An idle holder must never be reaped (it is idle by design, for hours).
+		await reserved.unsafe('SET idle_session_timeout = 0');
+		await reserved.unsafe('SET idle_in_transaction_session_timeout = 0');
+		const [row] = (await reserved.unsafe(
+			'SELECT pg_try_advisory_lock($1::int, hashtext($2)) AS got',
+			[PROCESS_LIVENESS_LOCK_CLASS, PROCESS_BOOT_ID],
+		)) as { got: boolean }[];
+		if (row?.got === true) return reserved;
+		console.error(
+			'[liveness] the liveness lease key is held by another session (hash collision) — this process reads as dead to its peers',
+		);
+	} catch (error) {
+		reserved.release();
+		throw error;
+	}
+	reserved.release();
+	return null;
+}
+
+/** Release the lease (closeDatabasePool, before `pool.end()`); never throws. */
+async function releaseProcessLiveness(): Promise<void> {
+	const held = livenessLease;
+	livenessLease = null;
+	const lease = held === null ? null : await held.catch(() => null);
+	if (lease === null) return;
+	try {
+		await lease.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
+			PROCESS_LIVENESS_LOCK_CLASS,
+			PROCESS_BOOT_ID,
+		]);
+	} catch (error) {
+		// The session is gone: it took the lock with it.
+		console.warn('[liveness] unlock on a dead session (the lease went with it):', error);
+	} finally {
+		lease.release();
+	}
+}
+
+/**
+ * Is the process of `bootId` alive — does a session still hold its liveness
+ * lease? THIS process always is. Probed in ONE statement on a pool connection
+ * (take the lock; if taken, give it straight back): a lease nobody holds is a
+ * dead owner. A probe racing another prober may read "alive" for an instant —
+ * the safe answer (the work is left, never taken twice).
+ */
+export async function isProcessAlive(bootId: string): Promise<boolean> {
+	if (bootId === PROCESS_BOOT_ID) return true;
+	const [row] = (await runDetachedFromTransaction(() =>
+		pool.unsafe(
+			`SELECT CASE WHEN pg_try_advisory_lock($1::int, hashtext($2))
+			             THEN NOT pg_advisory_unlock($1::int, hashtext($2))
+			             ELSE true END AS alive`,
+			[PROCESS_LIVENESS_LOCK_CLASS, bootId],
+		),
+	)) as { alive: boolean }[];
+	return row?.alive === true;
+}
+
 /**
  * Close both pools (tests and graceful shutdown), MAINTENANCE FIRST and BOUNDED.
  * A maintenance statement is unbounded by design (a data update, a REINDEX), so
@@ -2117,6 +2234,8 @@ export async function acquireValueClaimLock(
  * CONCURRENTLY build leaves an invalid index).
  */
 export async function closeDatabasePool(): Promise<void> {
+	// The liveness lease's reserved connection first: held, it keeps `pool.end()` waiting.
+	await releaseProcessLiveness();
 	const closing: Promise<unknown>[] = [];
 	if (maintenanceLane !== null) {
 		await cancelMaintenanceStatements();

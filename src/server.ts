@@ -1859,9 +1859,16 @@ function echoRuntimeVersion(): void {
 	}
 }
 
-/** The dd1604 high-water mark (pending_task_store.ts pendingTaskHighWater); 0 on failure. */
+/**
+ * The dd1604 high-water mark (pending_task_store.ts pendingTaskHighWater); 0 on
+ * failure. The process LIVENESS LEASE is taken first (db/postgres.ts
+ * holdProcessLiveness — RCY-144): from here on a peer engine booting on the
+ * same database sees this process alive and leaves the rows it owns.
+ */
 async function readObligationHighWater(): Promise<number> {
 	try {
+		const { holdProcessLiveness } = await import('./core/db/postgres.ts');
+		await holdProcessLiveness();
 		const { pendingTaskHighWater } = await import('./core/section_record/pending_task_store.ts');
 		return await pendingTaskHighWater();
 	} catch (error) {
@@ -1880,7 +1887,7 @@ async function replayOrphanedObligations(highWater: number): Promise<void> {
 		// The mark this boot took BEFORE listen (its own rows are above it) — logged, so the
 		// boundary is observable (durable_observer_obligation_native H).
 		console.log(
-			`[boot] observer obligation replay: dd1604 rows up to id ${highWater} are a previous process's`,
+			`[boot] observer obligation replay: dd1604 rows up to id ${highWater} are replay candidates (a live peer's own rows are left to it)`,
 		);
 		// A shutdown stops the replay claiming rows (awaitObligationDrains waits for it).
 		const outcome = await replayPendingObligations(highWater, () => shuttingDown);
@@ -1888,7 +1895,13 @@ async function replayOrphanedObligations(highWater: number): Promise<void> {
 			outcome.replayed + outcome.failed + outcome.unsettled + outcome.unreadable + outcome.stopped;
 		if (total > 0) {
 			console.warn(
-				`[boot] observer obligations a previous process left: ${outcome.replayed} replayed, ${outcome.failed} failed again, ${outcome.unsettled} unsettled, ${outcome.unreadable} unreadable, ${outcome.stopped} left for the next boot (dd1604)`,
+				`[boot] observer obligations a dead process left: ${outcome.replayed} replayed, ${outcome.failed} failed again, ${outcome.unsettled} unsettled, ${outcome.unreadable} unreadable, ${outcome.stopped} left for the next boot (dd1604)`,
+			);
+		}
+		// A lost claim is a LIVE owner's row (RCY-144) — not an unclean stop.
+		if (outcome.skipped > 0) {
+			console.log(
+				`[boot] observer obligation replay: ${outcome.skipped} row(s) left to the live process that owns them`,
 			);
 		}
 	} catch (error) {

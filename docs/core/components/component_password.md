@@ -288,9 +288,10 @@ the save itself goes through `saveComponentData()`
 (`src/core/tools/import_execute.ts` -> `src/core/section/record/save_component.ts`)
 — the same hashing gate described above. A plaintext string cell is hashed with
 Argon2id before it lands in the matrix; a cell that is already an Argon2id hash
-at the engine's own parameters passes through verbatim, so a round-trip of a
-current-format credential never double-hashes (a hash at other parameters is
-refused, row by row):
+at the engine's own parameters passes through verbatim and is never
+double-hashed (a hash at any other parameters is refused, row by row). Such a
+cell comes from outside — credentials carried over from another installation —
+never from a Dédalo export: every export door masks the password:
 
 ```json
 {
@@ -316,10 +317,14 @@ for the general model.
 
 - `hashPasswordForStorage(value)` (`src/core/security/password_hash.ts`) — the
   per-value rule: empty/null passes through untouched (the caller means "no
-  change"); an already-Argon2id value (`$argon2…`) passes through verbatim;
-  anything else is treated as plaintext and hashed with `Bun.password.hash(value,
-  { algorithm: 'argon2id' })`. The per-password random salt is embedded in the
-  hash string, so there is no separate global salt.
+  change"); an `$argon2…` value is stored verbatim ONLY when it is an
+  Argon2id hash at the server's parameters (v=19, m=65536, t=3, p=1 —
+  `isPolicyArgon2Hash`, `src/core/security/argon2_params.ts`); any other
+  `$argon2…` value is refused with `validation.password_policy`
+  (`details.rule` = `hash_parameters`) and is never hashed as a plaintext;
+  anything else is treated as plaintext and hashed with
+  `Bun.password.hash(value, ARGON2_OPTIONS)`. The per-password random salt is
+  embedded in the hash string, so there is no separate global salt.
 - `hashPasswordChanges(changes)` — applies `hashPasswordForStorage` across a
   save's changed-data entries (array or bare-string item shapes); this is what
   `save_component.ts` calls for `model === 'component_password'`.
@@ -363,10 +368,10 @@ non-translatable) and no `tool_add_component_data`/`tool_replace_component_data`
   (`src/core/security/auth.ts`).
 - The value a reader receives is always the mask (or empty). Do not build
   client behaviour on it beyond "a password is set".
-- `hashPasswordForStorage`'s "already hashed" check is a simple prefix test
-  (`startsWith('$argon2')`). A plaintext password that happens to start with
-  that literal string would be stored verbatim, unhashed, instead of being
-  hashed — an edge case worth being aware of, however unlikely in practice.
+- A value that starts with `$argon2` is never treated as a plaintext: it is
+  stored only when it parses as a policy Argon2id hash, and refused otherwise
+  (`validation.password_policy`, `hash_parameters`). So a password typed as
+  `$argon2…` cannot be set — it is refused, never stored unhashed.
 
 **Related components.** [component_input_text](component_input_text.md) (same
 `string` column, but readable and translatable), [component_iri](component_iri.md)

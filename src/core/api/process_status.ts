@@ -23,8 +23,13 @@
  * client stream sends X-Dedalo-Csrf-Token). The pfile option is reduced to a
  * validated job-id BASENAME (no separators, no dot-dot) so the stream can only
  * ever read job records inside the processes dir — never arbitrary files.
- * PHP's per-user process-ownership check has no TS twin yet (job records do
- * not carry a user id); frames leak operational shape only, never record data.
+ * OWNERSHIP (job_stream.ts mayStreamJob — the one rule): a job record that
+ * carries a `user_id` streams and stops ONLY for its owner or a global admin;
+ * any other caller gets the same terminal not-found frame as an absent job (no
+ * existence oracle). An owned job's frames may carry its owner's payload (a
+ * tool or import run). Every maintenance-lane job is owner-mandatory (RCX-140);
+ * only an UNOWNED media-lane job is open to any session, and its frames carry
+ * operational shape only (progress, state), never record data.
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
