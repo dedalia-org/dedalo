@@ -50,3 +50,13 @@ to a relation ddo declared without children. The context now spells such a
 column's display paths in `search.ddo_map`
 (WC-2026-10-01-relation-search-display-paths), so no free text reaches a
 relation leaf from the client; this entry's refusal stands for any other caller.
+
+## Addendum 2026-12-13 — a locator jsonb cannot hold is the same refusal (relation_children)
+
+The children leaf bound its `_Q2_` locator through a bare `JSON.stringify`, so a
+locator string Postgres's jsonb cannot hold (U+0000, a lone surrogate) reached the
+database and failed there as an internal error. It is now encoded by the one jsonb
+serializer (`json_codec.ts encodeForJsonb`), and an unencodable locator is this
+entry's `request.invalid`, before any SQL. A valid locator binds the same text, byte
+for byte. Gate: `relation_search_builders` "a locator jsonb cannot hold is refused";
+mutant (bare stringify) red.

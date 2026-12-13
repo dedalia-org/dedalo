@@ -382,6 +382,22 @@ describe('relation_children builder (PHP trait.search_component_relation_childre
 		expect(params).toEqual(['test71', '{"section_tipo":"test3","section_id":"5"}']);
 	});
 
+	// Review fold (W3): the _Q2_ locator was bound through a bare JSON.stringify — a
+	// client string Postgres's jsonb cannot hold (U+0000) reached the database and
+	// failed there as an internal error. It is encoded by the one jsonb serializer
+	// and an unencodable locator is this family's typed refusal.
+	test('a locator jsonb cannot hold is refused as request.invalid, before any SQL', async () => {
+		const refusal = await buildRelationChildrenFragment(
+			{ section_tipo: 'test3', section_id: '5\u0000' },
+			null,
+			childrenContext,
+		).then(
+			() => 'built',
+			(error: unknown) => (error as { code?: string }).code,
+		);
+		expect(refusal).toBe('request.invalid');
+	});
+
 	test("'!*' / '*' are the parent-has-children scans (no _Q2_)", async () => {
 		const empty = render(
 			(await buildRelationChildrenFragment(null, '!*', childrenContext)) as never,

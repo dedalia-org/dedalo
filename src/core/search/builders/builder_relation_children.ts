@@ -19,6 +19,7 @@
  * jsonb in PHP (runtime SQL error) — TS throws a clean error.
  */
 
+import { encodeForJsonb } from '../../db/json_codec.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRelatedParentTipo } from '../../relations/children.ts';
 import { decodeRelationQString, isLocatorObject } from './builder_relation.ts';
@@ -70,9 +71,23 @@ function normalizeRelationQ(rawQ: unknown): string {
 	}
 	if (isLocatorObject(source)) {
 		const { id: _clientDomId, ...locator } = source;
-		return JSON.stringify(locator);
+		return encodedOrRefused(locator, given);
 	}
 	throw invalidChildrenQ(given);
+}
+
+/**
+ * The locator as the jsonb text `_Q2_` binds — through the ONE serializer
+ * (json_codec.ts encodeForJsonb), never a bare JSON.stringify: a client string
+ * jsonb cannot hold (U+0000, a lone surrogate) is this family's refusal here,
+ * not an internal error at the database.
+ */
+function encodedOrRefused(locator: Record<string, unknown>, given: unknown): string {
+	try {
+		return encodeForJsonb(locator);
+	} catch {
+		throw invalidChildrenQ(given);
+	}
 }
 
 /** A q string as the JSON it must hold (builder_relation's decoder), else this family's refusal. */
