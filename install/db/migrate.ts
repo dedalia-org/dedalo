@@ -8,11 +8,13 @@
  * (seed-restored once at birth, or v6-migrated with no seed at all) receives
  * shared changes through no other lane. WHICH files touch the shared schema is
  * not listed here (a hand-kept list drifts): migration_shared_row_tripwire
- * judges every file against the named classes, per file. One cost note it
- * backs (BOOT_INDEX_GRANDFATHERED): 0006 is a pre-ONLINE-class boot file that
- * builds matrix_time_machine / matrix_activity indexes NON-concurrently — on a
- * v6-migrated database it is still pending at the first v7 boot, so it is a
- * LONG pre-listen step there (a full TM heap build per index), not a no-op.
+ * judges every file against the named classes, per file. One grandfathered
+ * file it backs (BOOT_INDEX_GRANDFATHERED): 0006 is a pre-ONLINE-class boot
+ * file that builds matrix_time_machine / matrix_activity indexes
+ * NON-concurrently — on a v6-migrated database it is still pending at the
+ * first v7 boot, where it was a LONG pre-listen full-heap build. It is never
+ * run any more: SUPERSEDED_BY_ONLINE records it and its ONLINE twin (0017)
+ * builds the same indexes post-listen (E10).
  *
  * ONE NAMED EXCEPTION — a "seed-defect correction on shared rows" (2026-08-16,
  * first instance 0004_dd560_drop_view_tree.sql). A shipped seed can carry a
@@ -157,6 +159,40 @@ export interface MigrationRunResult {
 	skipped: number;
 	/** Pending ONLINE files left for runOnlineMigrations (boot run only). */
 	deferred?: string[];
+	/** Pending boot files RECORDED without running — their ONLINE twin does the work (SUPERSEDED_BY_ONLINE). */
+	superseded?: string[];
+}
+
+/**
+ * SEALED BOOT FILES SUPERSEDED BY AN ONLINE TWIN (E10 / RCY-178, 2026-12-13).
+ * A boot file sealed before the ONLINE class that builds shared-table indexes
+ * pre-listen cannot change its bytes (the version table records them) — so when
+ * it is still PENDING (a v6-migrated database at its first v7 boot) and its twin
+ * ships in the same directory, the boot run RECORDS it (its own sha256, as if
+ * applied) WITHOUT running it, and the twin — the same indexes, same names,
+ * CONCURRENTLY — builds them post-listen. An install that already ran the file
+ * is untouched; the twin's IF NOT EXISTS statements are no-ops there.
+ * Gate: test/unit/migration_online_twin_native.test.ts.
+ */
+export const SUPERSEDED_BY_ONLINE: Readonly<Record<string, string>> = Object.freeze({
+	'0006_declared_indexes.sql': '0017_declared_indexes_online.sql',
+});
+
+/** What the boot run does with one file. */
+type BootLane = 'skip' | 'defer' | 'supersede' | 'apply';
+
+/** The lane of `file` (`files`: the directory's migrations, for the twin's presence). */
+function bootLaneOf(
+	file: string,
+	content: string,
+	files: readonly string[],
+	alreadyApplied: ReadonlyMap<string, string | null>,
+): BootLane {
+	if (alreadyApplied.has(file)) return 'skip';
+	// Post-listen (runOnlineMigrations) — never a pre-listen heap scan.
+	if (isOnlineMigration(content)) return 'defer';
+	const twin = SUPERSEDED_BY_ONLINE[file];
+	return twin !== undefined && files.includes(twin) ? 'supersede' : 'apply';
 }
 
 /**
@@ -331,39 +367,61 @@ export async function runMigrations(options?: {
 		throw new Error(`runMigrations: invalid version table name '${versionTable}'`);
 	}
 	const files = migrationFiles(dir);
-	if (files.length === 0) return { applied: [], skipped: 0, deferred: [] };
+	if (files.length === 0) return { applied: [], skipped: 0, deferred: [], superseded: [] };
 	const alreadyApplied = await recordedVersions(versionTable);
 	const ledger = await ledgerFor(dir, options?.ledger);
 
-	const applied: string[] = [];
-	const deferred: string[] = [];
-	let skipped = 0;
+	const lanes: Record<BootLane, string[]> = { skip: [], defer: [], supersede: [], apply: [] };
 	for (const file of files) {
 		if (beyondRelease(ledger?.migrations[file]?.release ?? null, options?.throughRelease)) break;
 		const verified = await verifiedMigration(dir, file, alreadyApplied, ledger, versionTable);
-		if (alreadyApplied.has(file)) {
-			skipped += 1;
-			continue;
+		const lane = bootLaneOf(file, verified.content, files, alreadyApplied);
+		lanes[lane].push(file);
+		if (lane === 'apply' || lane === 'supersede') {
+			const record: MigrationRecord = {
+				file,
+				sha256: verified.sha256,
+				release: ledger?.migrations[file]?.release ?? null,
+			};
+			await settleBootFile(
+				lane,
+				record,
+				verified.content,
+				versionTable,
+				options?.lockRetryDelaysMs,
+			);
 		}
-		if (isOnlineMigration(verified.content)) {
-			// Post-listen (runOnlineMigrations) — never a pre-listen heap scan.
-			deferred.push(file);
-			continue;
-		}
-		const record: MigrationRecord = {
-			file,
-			sha256: verified.sha256,
-			release: ledger?.migrations[file]?.release ?? null,
-		};
-		await applyWithLockRetry(
-			file,
-			() => applyMigration(verified.content, record, versionTable),
-			options?.lockRetryDelaysMs ?? MIGRATION_LOCK_RETRY_DELAYS_MS,
-		);
-		applied.push(file);
-		console.log(`[migrations] applied ${file}`);
 	}
-	return { applied, skipped, deferred };
+	return {
+		applied: lanes.apply,
+		skipped: lanes.skip.length,
+		deferred: lanes.defer,
+		superseded: lanes.supersede,
+	};
+}
+
+/**
+ * Apply one pending boot file — or, SUPERSEDED, record it running NOTHING (only
+ * its version row lands, in the same transaction shape; its ONLINE twin builds).
+ */
+async function settleBootFile(
+	lane: 'apply' | 'supersede',
+	record: MigrationRecord,
+	content: string,
+	versionTable: string,
+	lockRetryDelaysMs: readonly number[] | undefined,
+): Promise<void> {
+	const run = lane === 'apply' ? content : '';
+	await applyWithLockRetry(
+		record.file,
+		() => applyMigration(run, record, versionTable),
+		lockRetryDelaysMs ?? MIGRATION_LOCK_RETRY_DELAYS_MS,
+	);
+	console.log(
+		lane === 'apply'
+			? `[migrations] applied ${record.file}`
+			: `[migrations] recorded ${record.file} without running it — superseded by its ONLINE twin ${SUPERSEDED_BY_ONLINE[record.file]}`,
+	);
 }
 
 /** Whether a file shipped by `release` lies past the phase's bound (a file the ledger does not date never does). */
@@ -393,7 +451,7 @@ async function applyMigration(
 	await withTransaction(async () => {
 		await sql.unsafe(`SET LOCAL lock_timeout = '${MIGRATION_LOCK_TIMEOUT}'`, []);
 		await sql.unsafe('SET LOCAL statement_timeout = 0', []);
-		await sql.unsafe(content, []);
+		if (content !== '') await sql.unsafe(content, []);
 		await sql.unsafe(
 			`INSERT INTO "${versionTable}" (version, sha256, release) VALUES ($1, $2, $3)`,
 			[record.file, record.sha256, record.release],

@@ -449,9 +449,14 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
     is open, `/health` answers, and nothing should be restarted because of it. The boot
     log names each index as it starts and finishes. A restart in the middle loses only
     the index being built; the next boot drops the unfinished one and starts it again.
-    How long it takes on a decade-scale time machine has not been measured yet — plan
-    the first boot as a long one, outside working hours.
-    <!-- E10: duration to be measured on a large v6-migrated database (Phase C, C4) and stated here. -->
+    The build does not hold writes: users can work while it runs, only slower on the
+    history views until it ends. As a reference, on a time machine of 29.5 million rows
+    (9.4 GB of table data, SSD, data already in memory) reading every row takes about
+    7 seconds, and reading and sorting it for one index between 10 and 45 seconds; a
+    background build reads the table about twice per index, so the four indexes take in
+    the order of 5 to 15 minutes there. A server with slower disks, or whose data is not
+    yet in memory after the restore, can take several times longer — plan the first boot
+    outside working hours all the same.
 
 !!! warning "The first boot can take minutes before it serves"
     The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.

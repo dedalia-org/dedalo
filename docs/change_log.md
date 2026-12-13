@@ -840,6 +840,19 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The first boot of a database migrated from v6 no longer builds the time-machine indexes before it serves.**
+
+    A database migrated from v6 reached its first v7 boot with four time-machine and
+    activity indexes still to build, and the boot built them before it opened the socket:
+    every row of both tables read under a lock that holds writes, for many minutes on a
+    decade-scale time machine, with `/health` silent, so the service manager could take
+    the server for dead. The same four indexes are now built after the server serves, in
+    the background and without blocking writes, like every other large index build. The
+    boot log names each index as it starts and finishes; a restart in the middle only
+    restarts the index being built. Nothing needs doing: an installation that already has
+    the indexes is not affected. See
+    [the time-machine index build](./install/migrating_from_v6.md).
+
 - **The acquisition tools read auction and journal pages without cheerio, so a dependency audit no longer reports its css-what advisories.**
 
     The numismatic and bibliographic acquisition tools used the `cheerio` library to read the pages they harvest. Its selector engine required an old `css-what` release with three published advisories and no fixed version that `cheerio` accepts, so a dependency audit of an installation kept reporting them. The tools now read pages with the same parser a browser uses (`parse5`) and current releases of the selector libraries, and `cheerio` is no longer installed. The tools' selectors are fixed in code, never taken from a page or a user, so the advisories were not reachable through them. What the tools extract is unchanged. The only difference is in badly broken markup: a raw `<` or `>` inside an attribute of a stored lot description is now written escaped, as the HTML standard requires.

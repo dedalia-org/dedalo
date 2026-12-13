@@ -80,6 +80,11 @@
 			"sha256": "24587dd3296815585064af34aeff460fc34e63301d532d339623c2461615ef65",
 			"class": "compatible",
 			"release": "7.0.0"
+		},
+		"0017_declared_indexes_online.sql": {
+			"sha256": "5d0ab160ffc17143dd0072838565e6a2451b4bbe62acb6b1ceb1ec1a07c13382",
+			"class": "compatible",
+			"release": "7.0.0"
 		}
 	}
 }
