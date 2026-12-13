@@ -231,6 +231,36 @@ describe('API JSON body cap (D2)', () => {
 	});
 });
 
+/** An SQO filter nested `levels` $and groups deep, as wire text. */
+function deepFilterRqo(levels: number): string {
+	const filter = `${'{"$and":['.repeat(levels)}{"q":"x","path":[{"section_tipo":"test3","component_tipo":"test52"}]}${']}'.repeat(levels)}`;
+	return `{"action":"read","dd_api":"dd_core_api","source":{"section_tipo":"test3","tipo":"test3"},"sqo":{"section_tipo":["test3"],"filter":${filter}}}`;
+}
+
+// RCY-316: a ~3,000-deep filter overflowed the stack inside the recursive SQO schema
+// (a 500) before MAX_SQO_DEPTH ran. The bound is the parse door's iterative structural
+// walk (request_budget.ts assertRequestStructure, E2) — this is its WIRE gate.
+describe('RCY-316 — nesting is bounded BEFORE any recursive schema walks it', () => {
+	test('a 3,001-deep anonymous filter is a 400 request.budget_exceeded (depth), never a stack overflow 500', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const body = deepFilterRqo(3001);
+		expect(body.length).toBeLessThan(ANON);
+		const response = await handleRequest(post(body), CTX);
+		expect(response.status).toBe(400);
+		const answer = (await response.json()) as {
+			error?: { code?: string; details?: { bound?: string } };
+		};
+		expect(answer.error?.code).toBe('request.budget_exceeded');
+		expect(answer.error?.details?.bound).toBe('depth');
+	});
+
+	test('control: a shallow filter is not refused by the walk', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const response = await handleRequest(post(deepFilterRqo(10)), CTX);
+		expect(await errorCode(response)).not.toBe('request.budget_exceeded');
+	});
+});
+
 describe('the body door itself (core/api/json_body.ts)', () => {
 	test('a multi-chunk body under the cap round-trips exactly', async () => {
 		const value = {
