@@ -58,7 +58,7 @@ import {
 import { open, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { isOnlineMigration } from '../../../install/db/online_migration.ts';
+import { isOnlineMigration, parseOnlineMigration } from '../../../install/db/online_migration.ts';
 import { envSnapshot, privateFileValue, projectRoot } from '../../config/env.ts';
 import { SEARCH_STORE_BACKFILLS } from '../db/db_assets.ts';
 import definitions from '../db/db_pg_definitions.json';
@@ -593,8 +593,9 @@ async function applySchema(conn: DbConnDescriptor, database: string): Promise<nu
 
 /**
  * Every install/db/migrations file, in filename order — the boot runner's own
- * files: boot files one transaction each, online files (CREATE INDEX
- * CONCURRENTLY) without one. Idempotent by the migration law.
+ * files: boot files one transaction each, online files statement by statement
+ * through the online grammar (install/db/online_migration.ts), never a
+ * transaction. Idempotent by the migration law.
  */
 export async function applyMigrationFiles(
 	conn: DbConnDescriptor,
@@ -605,15 +606,57 @@ export async function applyMigrationFiles(
 		.sort();
 	for (const file of files) {
 		const path = join(SEED_MIGRATIONS_DIR, file);
-		const online = isOnlineMigration(await readFile(path, 'utf8'));
-		await psqlOk(
-			conn,
-			database,
-			[...(online ? [] : ['-1']), '-f', path],
-			`apply migration ${file}`,
-		);
+		const content = await readFile(path, 'utf8');
+		if (isOnlineMigration(content)) {
+			await applyOnlineMigration(conn, database, file, content);
+		} else {
+			await psqlOk(conn, database, ['-1', '-f', path], `apply migration ${file}`);
+		}
 	}
 	return files.length;
+}
+
+/**
+ * One online file into the scratch: each index / ANALYZE statement as its own
+ * autocommit script (CONCURRENTLY refuses a transaction block). A
+ * `dedalo_widen_id_column` directive is the boot runner's (install/db/id_widening.ts),
+ * never SQL: the seed's schema.sql already declares those log ids bigint, so here
+ * it is an assertion — a schema still saying integer refuses the compile
+ * instead of shipping a seed every fresh install would have to widen online.
+ */
+async function applyOnlineMigration(
+	conn: DbConnDescriptor,
+	database: string,
+	file: string,
+	content: string,
+): Promise<void> {
+	for (const statement of parseOnlineMigration(file, content)) {
+		if (statement.kind === 'widen_id') {
+			await assertSeedColumnWide(conn, database, file, statement.table, statement.column);
+		} else {
+			await psqlSqlOk(conn, database, `${statement.sql};`, `apply migration ${file}`);
+		}
+	}
+}
+
+async function assertSeedColumnWide(
+	conn: DbConnDescriptor,
+	database: string,
+	file: string,
+	table: string,
+	column: string,
+): Promise<void> {
+	const [type] = await psqlColumn(
+		conn,
+		database,
+		`SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = to_regclass('public.${table}') AND attname = '${column}' AND NOT attisdropped`,
+		`read ${table}.${column} type`,
+	);
+	if (type !== 'bigint') {
+		fail(
+			`migration ${file}: ${table}.${column} is '${type ?? 'absent'}' in install/db/seed/schema.sql — the seed must already declare it bigint`,
+		);
+	}
 }
 
 /** The ontology release the seed ships (ontology.json). */

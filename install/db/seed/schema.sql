@@ -782,7 +782,7 @@ CREATE SEQUENCE public.matrix_activity_section_id_seq
 --
 
 CREATE TABLE public.matrix_activity (
-    id integer DEFAULT nextval('public.matrix_activity_id_seq'::regclass) NOT NULL,
+    id bigint DEFAULT nextval('public.matrix_activity_id_seq'::regclass) NOT NULL,
     "timestamp" timestamp without time zone DEFAULT now(),
     section_id integer DEFAULT nextval('public.matrix_activity_section_id_seq'::regclass),
     section_tipo character varying DEFAULT 'dd542'::character varying NOT NULL,
@@ -917,7 +917,7 @@ COMMENT ON COLUMN public.matrix_activity.meta IS 'Component metadata, used as co
 --
 
 CREATE TABLE public.matrix_activity_diffusion (
-    id integer NOT NULL,
+    id bigint NOT NULL,
     "timestamp" timestamp without time zone DEFAULT now(),
     section_id integer NOT NULL,
     section_tipo character varying(255) NOT NULL,
@@ -3597,7 +3597,7 @@ COMMENT ON COLUMN public.matrix_test.meta IS 'Component metadata, used as counte
 --
 
 CREATE TABLE public.matrix_time_machine (
-    id integer NOT NULL,
+    id bigint NOT NULL,
     bulk_process_id integer,
     section_id integer,
     section_tipo character varying,

@@ -458,6 +458,17 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
     yet in memory after the restore, can take several times longer — plan the first boot
     outside working hours all the same.
 
+!!! note "The log numbering widening on a database migrated from v6"
+    The time machine, activity log and publication log of a v6 database number their rows
+    in a range that ends at about 2.1 billion. After the index builds, the same background
+    work moves each log to a wider numbering: rows are copied in batches of 20 000, then the
+    table switches over in a moment. Saves go on throughout, and a restart in the middle
+    continues where it stopped. As a reference, a 2-million-row table of 1.4 GB with four
+    indexes took 82 seconds on an SSD; a 50-million-row time machine is in the order of 35
+    to 50 minutes. Before the first boot, keep free disk space of at least the size of the
+    time machine table and its indexes: the copy needs it until the database reclaims the
+    old rows.
+
 !!! warning "The first boot can take minutes before it serves"
     The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.
 

@@ -84,7 +84,7 @@ export async function ensureRecordGenerationTable(): Promise<void> {
 export const RECORD_GENERATION_TABLE_DDL = `CREATE TABLE IF NOT EXISTS ${GENERATION_TABLE} (
 			section_tipo varchar NOT NULL,
 			section_id   integer NOT NULL,
-			epoch_tm_id  integer NOT NULL,
+			epoch_tm_id  bigint NOT NULL,
 			opened_at    timestamp NOT NULL DEFAULT now(),
 			PRIMARY KEY (section_tipo, section_id)
 		)`;

@@ -85,6 +85,21 @@
 			"sha256": "5d0ab160ffc17143dd0072838565e6a2451b4bbe62acb6b1ceb1ec1a07c13382",
 			"class": "compatible",
 			"release": "7.0.0"
+		},
+		"0018_record_generation_epoch_bigint.sql": {
+			"sha256": "09495e336567e62760eaa938f8cbbce28a0dcd6fcd0fc41e6af661c6026a5f49",
+			"class": "incompatible",
+			"release": "7.0.0"
+		},
+		"0019_log_ids_bigint_online.sql": {
+			"sha256": "0c6cd6b75c3859a2024fe60f4042616f4dff85bee72ebeabb36b435ee8d20809",
+			"class": "incompatible",
+			"release": "7.0.0"
+		},
+		"0020_relation_index_referrer_online.sql": {
+			"sha256": "68ad188554b0e9414fc64115022e41b484a450b3e80316892ba2296fc9507da9",
+			"class": "compatible",
+			"release": "7.0.0"
 		}
 	}
 }

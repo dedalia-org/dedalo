@@ -51,3 +51,8 @@
   (`STAGING_VALIDATION.md`) where a rolling restart would fire N concurrent
   ANALYZEs. `/health` was excluded outright: the watchdog restarts the process on
   any non-2xx and a restart cannot repair `pg_statistic`.
+
+## Addendum 2026-12-13
+
+The eager value is `{statistics, id_headroom}`, each key fail-soft on its own
+(`WC-2026-12-13-database-info-id-headroom`); "ONLY that key" above is superseded.

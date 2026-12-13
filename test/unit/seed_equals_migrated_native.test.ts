@@ -32,9 +32,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SQL } from 'bun';
+import { widenIdColumn } from '../../install/db/id_widening.ts';
 import { MIGRATIONS_DIR, MIGRATIONS_VERSION_TABLE } from '../../install/db/migrate.ts';
-import { isOnlineMigration } from '../../install/db/online_migration.ts';
+import { isOnlineMigration, parseOnlineMigration } from '../../install/db/online_migration.ts';
 import { config } from '../../src/config/config.ts';
+import { readEnv } from '../../src/config/env.ts';
 import { type DbConnDescriptor, runPsql } from '../../src/core/install/pg_exec.ts';
 import {
 	compareReleaseIdentities,
@@ -42,6 +45,7 @@ import {
 } from '../../src/core/update/release_identity.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { column, restoreSeedRaw } from '../helpers/seed_contract.ts';
+import { suiteBunSqlTarget, suitePgEndpoint } from '../helpers/suite_pg.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const SEED_PATH = 'install/db/dedalo_install.pgsql.gz';
@@ -92,19 +96,48 @@ async function applyPendingMigrations(conn: DbConnDescriptor): Promise<string[]>
 		.sort();
 	for (const file of pending) {
 		const path = join(MIGRATIONS_DIR, file);
-		const online = isOnlineMigration(readFileSync(path, 'utf8'));
-		const run = await runPsql(conn, [
-			'-X',
-			'-q',
-			'-v',
-			'ON_ERROR_STOP=1',
-			...(online ? [] : ['-1']),
-			'-f',
-			path,
-		]);
+		const content = readFileSync(path, 'utf8');
+		if (isOnlineMigration(content)) {
+			await applyOnlineFile(conn, file, content);
+			continue;
+		}
+		const run = await runPsql(conn, ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-1', '-f', path]);
 		expect(run.exitCode, `${file}: ${run.stderr}`).toBe(0);
 	}
 	return pending;
+}
+
+/**
+ * An ONLINE file, statement by statement as the runner does: an index build /
+ * ANALYZE autocommits (CONCURRENTLY refuses a transaction block); a
+ * `dedalo_widen_id_column` directive is the runner's own `widenIdColumn`, never
+ * SQL — on road A it widens the previous seed's integer ids for real, on road B
+ * the seed is already bigint and it answers `already_wide`.
+ */
+async function applyOnlineFile(
+	conn: DbConnDescriptor,
+	file: string,
+	content: string,
+): Promise<void> {
+	for (const statement of parseOnlineMigration(file, content)) {
+		if (statement.kind === 'widen_id') {
+			const client = new SQL({
+				database: conn.database,
+				username: config.db.user,
+				password: config.db.password === '' ? undefined : config.db.password,
+				max: 1,
+				...suiteBunSqlTarget(suitePgEndpoint(readEnv)),
+			});
+			try {
+				await widenIdColumn(client, statement);
+			} finally {
+				await client.close();
+			}
+			continue;
+		}
+		const run = await runPsql(conn, ['-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c', statement.sql]);
+		expect(run.exitCode, `${file}: ${run.stderr}`).toBe(0);
+	}
 }
 
 /** The schema of `public`, one sortable line per object (the version table excluded — see header). */

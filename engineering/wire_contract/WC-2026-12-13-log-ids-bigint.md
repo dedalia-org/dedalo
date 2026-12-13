@@ -41,3 +41,46 @@ widens; the readers and the procedure are inert on int4.
 ## Gate reconciliation
 
 No wire change: TM ids were numbers and stay numbers. No parity fixture is touched.
+
+## Addendum 2026-12-13 — shipped in 7.0.0 (owner seal ruling)
+
+Owner ruling 2026-12-13: "Unseal 7.0.0" — v7 is pre-stable. The section "Not yet shipped" above is
+superseded:
+
+- `install/db/migrations/0018_record_generation_epoch_bigint.sql` (boot, `incompatible`, 7.0.0):
+  `dedalo_ts_record_generation.epoch_tm_id` → bigint (a TM id; `RECORD_GENERATION_TABLE_DDL` says
+  bigint too).
+- `install/db/migrations/0019_log_ids_bigint_online.sql` (online, `incompatible`, 7.0.0): the three
+  directives.
+- The seal records the ruling AS DATA: `install/db/migrations.sealed.json` `rulings[]` (triple,
+  the two files, date, ruling); 7.0.0 re-sealed with nine files. The history gate admits an
+  addition to a committed seal set only when a ruling names it, never a removal, and a committed
+  ruling is append-only (`install/db/migration_seal.ts` `sealHistoryDrift`, `rulingProblems`;
+  gate `migration_content_hash_tripwire` + its planted legs). A rollback between two 7.0.0 builds
+  across this migration is not same-model: the restore door's `confirm_downgrade` is the guard.
+- The seed's `schema.sql` declares the three ids `bigint`; the seed compiler meets a widening
+  directive with an ASSERTION that the column is already bigint (`seed_build.ts`
+  `applyOnlineMigration`), never by sending it to Postgres.
+- In the same release, `0020_relation_index_referrer_online.sql` (online, `compatible`): the
+  inverse readers' covering index `matrix_relation_index_referrer_idx (target_section_tipo,
+  target_section_id, section_id, section_tipo)`, CONCURRENTLY (owner ruling 2026-12-13, "Yes,
+  online index"); declared in `src/core/db/db_pg_definitions.json`.
+
+Proved in the C4 lane database: an install built by the previous HEAD (int4, 17 migrations) took
+0018 at boot and 0019 + 0020 online (50 000 synthetic history rows kept their ids, every index
+VALID, no twin column or trigger left); a fresh install from the recompiled seed starts bigint
+with the index, every directive a no-op. Duration: `engineering/PRODUCTION.md` → "Log id
+widening". Still int4, by ruling: `matrix_activity.section_id` (a ledgered limit with a readout —
+`WC-2026-12-13-database-info-id-headroom`).
+
+### The NOT NULL constraint's name (found by seed ≡ migrated)
+
+PostgreSQL 18 records a column's NOT NULL as a named constraint, named after the column it was set
+on. The widening set it on the twin (`<table>_id_wide_not_null`, suffixed `1` while the stage-3
+check held that name), and the rename of the column kept it: an upgraded schema differed from a
+fresh install's (`<table>_id_not_null`). The swap now renames it to the canonical name
+(`id_widening.ts` `canonicalNotNullName`; a no-op before PostgreSQL 18). Gate:
+`seed_equals_migrated_native` — whose road A now runs every online file the runner's way (index
+builds autocommit; a `dedalo_widen_id_column` directive through `widenIdColumn` itself) and widens
+the previous release's integer ids for real; red before the fix. No installation ran the earlier
+shape (0019 ships in this release).

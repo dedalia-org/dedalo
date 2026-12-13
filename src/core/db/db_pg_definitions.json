@@ -1012,6 +1012,14 @@
 			"sample": "SELECT count(*) FROM matrix_relation_index WHERE type = 'dd151' AND target_section_tipo = 'rsc197'",
 			"name": "matrix_relation_index_type_idx",
 			"info": "Type-scoped scans (diffusion delete propagation etc.). Measured vs data_relations_flat_ty_st GIN: 1014ms to 54ms on 79k rows (2026-07-20 prototype)."
+		},
+		{
+			"tables": ["matrix_relation_index"],
+			"add": "CREATE INDEX IF NOT EXISTS {$table}_referrer_idx ON {$table} USING btree (target_section_tipo, target_section_id, section_id, section_tipo);",
+			"drop": "DROP INDEX IF EXISTS {$table}_referrer_idx",
+			"sample": "SELECT DISTINCT section_id, section_tipo FROM matrix_relation_index WHERE target_section_tipo = 'test3' AND target_section_id = 1 ORDER BY section_id LIMIT 50",
+			"name": "matrix_relation_index_referrer_idx",
+			"info": "Inverse pages on hub records: the target equality, then the REFERRING record in page order, so an index-only scan answers the page and the DISTINCT (the target_idx finds the rows but sorts every referrer from the heap). Shipped by the ONLINE migration 0020 (owner ruling 2026-12-13)."
 		}
 	],
 	"ar_maintenance": [

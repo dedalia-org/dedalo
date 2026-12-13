@@ -19,6 +19,7 @@
 
 import { type PgEndpointInput, resolvePgTransport } from '../../../config/pg_transport.ts';
 import { sectionIdAddressSqlPredicate } from '../../concepts/section_id.ts';
+import { readIdHeadroom } from '../../db/id_headroom.ts';
 import { runWithoutStatementTimeout, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -226,7 +227,11 @@ export async function databaseInfoGetValue(): Promise<WidgetResponse> {
 		statistics = null;
 	}
 
-	return { data: { info, tables, indexes, statistics } };
+	// E9 (owner ruling 2026-12-13): sequence-fed integer ids near their ceiling —
+	// engine-native, additive, fail-soft like the statistics readout.
+	const idHeadroom = await softly(readIdHeadroom);
+
+	return { data: { info, tables, indexes, statistics, id_headroom: idHeadroom } };
 }
 
 /**
@@ -822,11 +827,20 @@ export const widget: WidgetModule = {
 	// the heavy tables+indexes catalog stays on the panel-open path.
 	// Fail-soft per the registry contract — a widget whose eager value cannot be
 	// computed must never break the dashboard read (registry.ts: `?? null`).
-	eagerValue: async () => {
-		try {
-			return { statistics: await readStatisticsHealth() };
-		} catch {
-			return null;
-		}
-	},
+	// The integer id headroom (E9) rides along for the same reason: one more
+	// catalog query, and a column near its ceiling must warn on a folded card.
+	// Each readout fail-soft on its own: one unreadable verdict never hides the other.
+	eagerValue: async () => ({
+		statistics: await softly(readStatisticsHealth),
+		id_headroom: await softly(readIdHeadroom),
+	}),
 };
+
+/** `read()`, or null when it throws — a readout must never take the card down. */
+async function softly<T>(read: () => Promise<T>): Promise<T | null> {
+	try {
+		return await read();
+	} catch {
+		return null;
+	}
+}

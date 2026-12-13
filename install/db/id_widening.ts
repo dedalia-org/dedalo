@@ -359,6 +359,7 @@ async function promoteWide(
 ) {
 	const { table, column } = target;
 	await tx.unsafe(`ALTER TABLE "${table}" RENAME COLUMN "${names.wide}" TO "${column}"`, []);
+	await canonicalNotNullName(tx, target);
 	if (state.defaultExpr !== null) {
 		await tx.unsafe(
 			`ALTER TABLE "${table}" ALTER COLUMN "${column}" SET DEFAULT ${state.defaultExpr}`,
@@ -379,6 +380,31 @@ async function promoteWide(
 			[],
 		);
 	}
+}
+
+/**
+ * PostgreSQL 18 records a column's NOT NULL as a NAMED constraint, named after the
+ * column it was set on: the twin's (`<table>_<column>_wide_not_null`, with a
+ * numeric suffix when the stage-3 check still held that name). A column renamed
+ * keeps it, so a widened table would differ from a fresh install's
+ * (`<table>_<column>_not_null`) — the seed≡migrated gate's finding. Renamed to
+ * the canonical name; before 18 there is no such row and this is a no-op.
+ */
+async function canonicalNotNullName(tx: Reserved, target: WideningTarget): Promise<void> {
+	const canonical = `${target.table}_${target.column}_not_null`;
+	const rows = (await tx.unsafe(
+		`SELECT c.conname
+		   FROM pg_constraint c
+		   JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+		  WHERE c.conrelid = to_regclass($1) AND c.contype = 'n' AND a.attname = $2`,
+		[`public.${target.table}`, target.column],
+	)) as { conname: string }[];
+	const current = rows[0]?.conname;
+	if (current === undefined || current === canonical) return;
+	await tx.unsafe(
+		`ALTER TABLE "${target.table}" RENAME CONSTRAINT "${current}" TO "${canonical}"`,
+		[],
+	);
 }
 
 /** `work` in one explicit transaction on the reserved connection (ROLLBACK on any failure). */

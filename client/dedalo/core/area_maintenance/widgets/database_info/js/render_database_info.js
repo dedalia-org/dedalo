@@ -124,6 +124,7 @@ const get_content_data_edit = async function(self) {
 	// that surfaces it, so it must not be buried under the index listing.
 	// SEC-XSS: DB-sourced table names go in via textContent, never inner_html.
 	const statistics = value.statistics
+	const id_headroom = value.id_headroom
 
 	// WC-074: tint the CARD HEADER so a COLLAPSED card warns. This is what the
 	// server-side eagerValue is for — the catalog inlines the verdict, so
@@ -132,11 +133,16 @@ const get_content_data_edit = async function(self) {
 	// went looking, which is the opposite of what a health signal is for.
 	// 'warning', not 'danger': degraded statistics mean "press a button", not
 	// "something failed".
-		if (statistics) {
+	// The integer id headroom verdict (E9) tints the same header: ONE decision
+	// over both verdicts, so a re-render where one cleared never leaves the
+	// other's tint behind (nor removes a tint the other still owes).
+		if (statistics || id_headroom) {
+			const warned = (statistics && statistics.status === 'degraded')
+				|| (id_headroom && id_headroom.status !== 'ok')
 			set_widget_label_style(
 				self,
 				'warning',
-				statistics.status === 'degraded' ? 'add' : 'remove',
+				warned ? 'add' : 'remove',
 				content_data
 			)
 		}
@@ -156,6 +162,28 @@ const get_content_data_edit = async function(self) {
 			})
 			detail.textContent = statistics.worst.join('\n')
 		}
+	}
+
+	// integer id headroom (E9, owner ruling 2026-12-13): a sequence-fed integer
+	// id near its type's ceiling — at the ceiling every insert into that table
+	// fails, and the activity log stops silently — or a sequence this role may
+	// not read (`unknown`). Tinted above; SEC-XSS: DB-sourced names via
+	// textContent only.
+	if (id_headroom && id_headroom.status !== 'ok') {
+		const warn = ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'dd_note state_warning',
+			parent			: content_data
+		})
+		warn.textContent = (id_headroom.status === 'low'
+			? 'Integer id headroom low — '
+			: 'Integer id headroom unknown — ') + (id_headroom.detail || '')
+		const detail = ui.create_dom_element({
+			element_type	: 'pre',
+			class_name		: 'version_info',
+			parent			: content_data
+		})
+		detail.textContent = [...(id_headroom.low || []), ...(id_headroom.unreadable || [])].join('\n')
 	}
 
 	// Database info

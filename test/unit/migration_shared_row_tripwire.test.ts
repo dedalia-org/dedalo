@@ -642,8 +642,15 @@ describe('migration shared-row tripwire — install/db/migrations/*.sql', () => 
 		const pending = seedTableShape(seed, 'matrix_pending_task');
 		const activity = seedTableShape(seed, 'matrix_activity');
 		expect(activity.columns.length).toBeGreaterThan(10);
+		// ONE named difference: the row id. E9 (owner ruling 2026-12-13) widened
+		// matrix_activity.id to bigint (0019, online); 0016 is frozen at integer and
+		// a store of a handful of transient rows never nears the int4 ceiling.
 		const asPending = (line: string): string =>
-			line.replaceAll('matrix_activity', 'matrix_pending_task').replace("'dd542'", "'dd1604'");
+			line
+				.replaceAll('matrix_activity', 'matrix_pending_task')
+				.replace("'dd542'", "'dd1604'")
+				.replace(/^id bigint DEFAULT/, 'id integer DEFAULT');
+		expect(activity.columns[0]).toStartWith('id bigint DEFAULT');
 		expect(pending.columns).toEqual(activity.columns.map(asPending));
 		expect(pending.constraints).toEqual(activity.constraints.map(asPending));
 		// the section_id default is the table's OWN sequence (the activity lane)

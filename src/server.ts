@@ -2281,6 +2281,13 @@ export async function startServer() {
 			);
 			await refreshLegacyPasswordNotice(countLegacyPasswordAccounts);
 		}
+		// Sequence-fed integer ids near their ceiling (E9, owner ruling 2026-12-13 —
+		// matrix_activity.section_id stays int4, a ledgered limit): said NOW, never
+		// fatal (db/id_headroom.ts).
+		{
+			const { warnLowIdHeadroom } = await import('./core/db/id_headroom.ts');
+			await warnLowIdHeadroom();
+		}
 		// THE WRITE-SIDE HOOKS (write_process_boot.ts — the ONE list the stdio MCP
 		// server registers too, RCY-239): the RAG save/delete → index-queue hook
 		// (no-op when DEDALO_RAG_ENABLED is off), the native SQL delete executor

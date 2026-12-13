@@ -98,11 +98,23 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-inverse-scope-page`.
 
+- **Layout presets only show what the user applying them may read.**
+
+    A section layout preset replaces the section's default columns and targets. It used to be applied exactly as stored, so a shared preset could configure fields or sections for users who have no permission on them. Now each field and section a preset names is checked against the user who opens the section, not the preset's author. Fields the user may not read are left out. Sections the user may not read are left out too, and if none of the preset's sections is readable the preset is not used. A preset that filters on a field the user may not read is not used either. When a preset is not used, the section shows its default layout.
+
+    Wire contract: `WC-2026-12-13-preset-judged-at-use`.
+
 - **Published texts no longer decode character references inside HTML attributes.**
 
     When a text is published, encoded characters such as `&#233;` are turned back into characters. That step also ran inside HTML attributes, where an encoded tab or space could split one attribute value into a new attribute on the public page. It now runs only on the visible text; attributes are published as stored, and browsers show them the same way.
 
     Wire contract: `WC-2026-12-13-tag-marks-data-state-only`.
+
+- **Published texts no longer link to records that are not published.**
+
+    A transcription or other text can mark another record: an svg glyph, a reference, a person or a note. When the text was published, each mark kept the address of the record it named, and an svg glyph kept that record's image path, even when the record itself was not published. A published text now keeps a mark's address only when the record it names is published. Otherwise the mark stays but its data is emptied, and an svg glyph shows no image. A publication run that skips the publication state check keeps every link.
+
+    Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
 
 - **Changing your own email now asks for your current password, and the previous address is told.**
 
@@ -118,7 +130,7 @@ Merged since the last release; these ship with the next one.
 
 - **A transcription's svg glyphs no longer reveal records the reader cannot open.**
 
-    An svg mark in a text names another record, and its image address is built from that record's own values (its image identifier and folder). In list views those addresses were built for any record a mark named, so a text could display values of records the reader has no access to. A glyph is now drawn only when the reader may read the record it points at; otherwise its image is left empty. Published pages are unchanged.
+    An svg mark in a text names another record, and its image address is built from that record's own values (its image identifier and folder). In list views those addresses were built for any record a mark named, so a text could display values of records the reader has no access to. A glyph is now drawn only when the reader may read the record it points at; otherwise its image is left empty. On published pages a glyph also needs its record to be published (see the published-texts entry).
 
     Wire contract: `WC-2026-12-13-svg-glyph-reader-gated`.
 
@@ -258,7 +270,7 @@ Merged since the last release; these ship with the next one.
 
 - **Opening a record that very many records point at no longer stalls the server.**
 
-    The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export refuses a record pointed at by more than 10,000 records instead of reading them all; use the Relations panel to page through them.
+    The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export that meets a record pointed at by more than 10,000 records stops instead of reading them all. Its message names that record (section and id) and the field, so you can leave that column out or narrow the selection; use the Relations panel to page through the links.
 
 - **MARC21 and Zotero imports no longer report a record as updated when none of its fields was written**
 
@@ -1013,6 +1025,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
 
+- **The time machine, activity and publication logs no longer stop at about 2.1 billion entries.**
+
+    The row numbers of the time machine, the activity log and the publication log were limited to
+    about 2.1 billion; past that every save that records history would be refused. They now go far
+    beyond any real use. On an existing installation the change runs after the update, in the
+    background while the server serves: each log is copied to the wider numbering in small batches,
+    then switched over in a moment. On a large installation this takes a while — about 35 to 50
+    minutes for a 50-million-entry time machine — and needs free disk space of at least the size of
+    the time machine table and its indexes. A restart in the middle continues where it stopped. The
+    same update builds, also in the background, an index that makes "who points at this record" lists
+    on heavily referenced records (a thesaurus term, a person, a place) much faster. See
+    [the first boot after migrating from v6](./install/migrating_from_v6.md).
+
+    Wire contract: `WC-2026-12-13-log-ids-bigint`.
+
 - **Installs already on v7 run a one-time command so presets with no owner stay shared.** *(action needed)*
 
     Presets now belong to their owner. This covers saved searches, export presets, layout-map presets and layout templates. Other users see a preset only when it is marked public, and a preset with no owner is no longer public by that alone. Before, every preset was readable by everyone, so presets with no owner were shared in practice. If your install was upgraded to v7 before this release, run `bun scripts/share_ownerless_presets.ts --user <global admin id>` once, check its list, then run it again with `--apply`. Those presets are marked public and stay visible to everyone. Each change is recorded in the Time Machine. Users' editing presets are never touched. Installs migrated from v6 after this release don't need the command. See *Upgrading → One-time data update — presets with no owner*.
@@ -1087,6 +1114,19 @@ Merged since the last release; these ship with the next one.
     database could not take the name and the previous one could not be renamed back, so no database
     holds the name now; the message names both kept databases so you can rename one by hand.
     Exit status `1` still means nothing was swapped. See Backup and restore for the full list.
+
+#### Added
+
+- **Maintenance warns before an automatically numbered column runs out of numbers.**
+
+    Several tables number their rows from a counter that stops at about 2.1 billion — among them
+    the activity log's record number, which stays that size in this release. At that limit every
+    new row is refused, and the activity log would stop recording without an error anyone sees.
+    *Maintenance → Database info* now shows a warning, even while folded, when such a column has
+    used 80% of its range, and the server says the same in its log when it starts. Nothing to do
+    until the warning appears; then plan the change with the Dédalo maintainers.
+
+    Wire contract: `WC-2026-12-13-database-info-id-headroom`.
 
 #### Fixed
 
@@ -1990,7 +2030,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 87 entries"
+??? note "Wire contract — 89 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2051,6 +2091,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-csrf-exempt-json-only`
     - `WC-2026-12-13-csv-door-bounds`
     - `WC-2026-12-13-csv-plan-chunked-report-bounded`
+    - `WC-2026-12-13-database-info-id-headroom`
     - `WC-2026-12-13-dataframe-main-membership`
     - `WC-2026-12-13-export-record-tally`
     - `WC-2026-12-13-external-door-bounded-line`
@@ -2068,6 +2109,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-obligation-ledger-spill`
     - `WC-2026-12-13-pin-reads-no-navigation`
+    - `WC-2026-12-13-preset-judged-at-use`
     - `WC-2026-12-13-rdf-namespace-and-plan-bounds`
     - `WC-2026-12-13-recovery-email-current-password`
     - `WC-2026-12-13-related-feed-bounded`

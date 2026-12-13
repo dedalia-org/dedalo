@@ -1531,7 +1531,13 @@ quoting of list keys and the mangled value then outranks the file).
   the next minor — so the same-triple ruling of §12 (a run inside one triple
   crosses no migration) is a checked property, not a convention. 7.0.0 was
   sealed retroactively at beta.8, with `0015` (which had crossed beta.7 → beta.8
-  before the seal existed). A boot file never builds an index on a
+  before the seal existed). Only an OWNER RULING reopens a sealed triple, and it
+  is data, not prose: a `rulings[]` entry of the seal file names the triple, the
+  exact files, the date and the ruling; the history gate admits those files and
+  nothing else, and a committed ruling is append-only. One exists: 2026-12-13,
+  E9 — v7 is pre-stable, so `0018` + `0019` (the log-id bigint widening) joined
+  7.0.0 (nine files). A rollback between two 7.0.0 builds across them is not
+  same-model; the restore door's `confirm_downgrade` is the guard. A boot file never builds an index on a
   shared table — that is the ONLINE lane (`migration_shared_row_tripwire`).
   Subsystem lazy `CREATE TABLE IF NOT EXISTS` bootstraps remain as fallback.
   Every file's lock WAIT is bounded (`SET LOCAL lock_timeout` = `MIGRATION_LOCK_TIMEOUT` of
@@ -1547,8 +1553,11 @@ quoting of list keys and the mangled value then outranks the file).
   (below).
 - **Online migrations** (`-- ONLINE MIGRATION:` tag, grammar in
   `install/db/online_migration.ts`: only `CREATE INDEX CONCURRENTLY IF NOT
-  EXISTS` + `ANALYZE`). Today `0011_tm_role_hidden_index.sql` and
-  `0012_tm_history_visible_index.sql`, both on `matrix_time_machine`. The boot
+  EXISTS`, `ANALYZE` and the `dedalo_widen_id_column` directive — see *Log id
+  widening* below). Today `0011_tm_role_hidden_index.sql`,
+  `0012_tm_history_visible_index.sql`, `0017_declared_indexes_online.sql`
+  (time machine / activity), `0019_log_ids_bigint_online.sql` and
+  `0020_relation_index_referrer_online.sql` (`matrix_relation_index`). The boot
   runner defers them; `startOnlineMigrations` runs them in the BACKGROUND after
   the listener binds (never in a smoke boot). What an operator must expect:
   - **Load right after an upgrade.** Each is a full-heap index build + ANALYZE
@@ -1573,7 +1582,43 @@ quoting of list keys and the mangled value then outranks the file).
     `[migrations] applied … (online)` appears.
   - **Performance depends on them.** Until they land, the `dd15` time-machine
     history count and its deep pages are correct but slow (no partial index to
-    walk). Check `[migrations] applied … (online)` in the log.
+    walk), and an inverse list on a hub record (a term or a person referenced
+    by tens of thousands of records) sorts its referrers from the heap. Check
+    `[migrations] applied … (online)` in the log.
+- **Log id widening** (`0019_log_ids_bigint_online.sql`, RC deep audit E9; WC
+  `WC-2026-12-13-log-ids-bigint`). `matrix_time_machine.id`, `matrix_activity.id`
+  and `matrix_activity_diffusion.id` were `integer`: past 2 147 483 647 every
+  audited save is refused. Each directive runs `install/db/id_widening.ts` in the
+  online lane: a `<col>_wide` bigint twin kept current by an insert trigger, a
+  backfill of 20 000 rows per transaction (resumable — a restart continues where
+  it stopped), a validated NOT NULL check, a CONCURRENT twin of every index
+  naming the id, then one catalogue swap under a 5 s lock wait (retried). A fresh
+  install starts bigint and does nothing. What to expect on a migrated install:
+  - **Duration.** Measured 2026-12-13 (lane DB, local SSD, Apple silicon): a
+    2 000 000-row table of 1.38 GB with four indexes widened in 82 s (100
+    batches). It scales with rows and index count: a 50 M-row time machine is
+    of the order of 35–50 minutes, the activity log usually much less. The
+    server serves throughout; the log names each batch.
+  - **Disk.** The backfill writes a new version of every row (dead until
+    autovacuum reclaims them) and the twins add a copy of each index: keep free
+    space of at least the table's size plus its indexes'
+    (`pg_total_relation_size`) before the update.
+  - **Locks.** Only the final swap takes an exclusive lock, for catalogue work
+    (milliseconds), bounded at 5 s and retried; nothing blocks writes for long.
+  - Index attribute names in `\d <index>` may still read `id_wide` after the
+    swap: a label only — every definition names the column `id`.
+- **Integer id headroom — a ledgered limit** (owner ruling 2026-12-13, "leave
+  int4, ledger it"). Every other sequence-fed `integer` column stays as it is,
+  above all `matrix_activity.section_id` (one value per audited action): at its
+  ceiling every activity INSERT fails, and the activity writer swallows the
+  failure, so the log would stop silently. The readout
+  (`src/core/db/id_headroom.ts`, the class read from the catalog: sequence
+  defaults and identity columns) warns at 80% of the type's range: one
+  `[boot] ID HEADROOM LOW: …` line per column at start, and a warning on
+  Maintenance → Database info (tinted even when folded). A sequence the database
+  role may not read is reported `UNKNOWN`, never as safe — grant it USAGE. On a
+  warning, plan the widening with the Dédalo maintainers — it is a schema change
+  decided after RC, not an operator action.
 - **Shared matrix/dd_ontology schema**: provisioned by the **TS-native
   installer** (`src/core/install/`, DEC-19 — the former cutover blocker is
   RESOLVED). A fresh, empty PostgreSQL database is provisioned by restoring the

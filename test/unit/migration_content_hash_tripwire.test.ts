@@ -36,7 +36,10 @@ import {
 	type MigrationSeal,
 	readMigrationSeal,
 	releaseTripleOf,
+	ruledFiles,
+	rulingProblems,
 	sealed,
+	sealHistoryDrift,
 	sealViolations,
 } from '../../install/db/migration_seal.ts';
 import { RELEASE_PLANS } from '../../src/core/update/catalog.ts';
@@ -226,6 +229,8 @@ describe('migration content-hash tripwire — install/db/migrations.lock.json', 
 		 * migrations.sealed.json must agree with the working tree on every triple it
 		 * seals — no file added, none removed (full clones everywhere: CI checks out
 		 * with fetch-depth 0, so the history is visible wherever this gate runs).
+		 * The one admitted addition is a file an OWNER RULING in the seal names
+		 * (`rulings`, append-only — a committed ruling can never be dropped or edited).
 		 */
 		test('a sealed set is FROZEN against every committed version of the seal (no addition, no removal — the law lives in history, not in the file)', () => {
 			const sealFile = relative(REPO_ROOT, MIGRATION_SEAL_PATH);
@@ -243,22 +248,73 @@ describe('migration content-hash tripwire — install/db/migrations.lock.json', 
 					cwd: REPO_ROOT,
 				});
 				if (run.exitCode !== 0) continue;
-				const past = JSON.parse(run.stdout.toString()) as { triples?: Record<string, string[]> };
-				for (const [triple, files] of Object.entries(past.triples ?? {})) {
-					judged += 1;
-					const now = seal.triples[triple];
-					if (now === undefined)
-						drift.push(`${triple}: sealed at ${sha.slice(0, 10)}, unsealed now`);
-					else if (JSON.stringify([...now].sort()) !== JSON.stringify([...files].sort()))
-						drift.push(
-							`${triple}: sealed at ${sha.slice(0, 10)} as [${files.join(', ')}], now [${now.join(', ')}]`,
-						);
-				}
+				const past = JSON.parse(run.stdout.toString()) as Partial<MigrationSeal>;
+				judged += Object.keys(past.triples ?? {}).length;
+				drift.push(...sealHistoryDrift(past, seal, sha.slice(0, 10)));
 			}
 			expect(judged).toBeGreaterThan(0);
 			expect(drift).toEqual([]);
-			// 7.0.0 was sealed retroactively at beta.8 with exactly 7 files: that number is history now
-			expect(seal.triples['7.0.0']).toHaveLength(7);
+			// 7.0.0 was sealed retroactively at beta.8 with exactly 7 files, and the owner's
+			// E9 ruling (2026-12-13) admitted exactly two more: both numbers are history now
+			const ruled = ruledFiles(seal, '7.0.0');
+			expect([...ruled].sort()).toEqual([
+				'0018_record_generation_epoch_bigint.sql',
+				'0019_log_ids_bigint_online.sql',
+			]);
+			expect(seal.triples['7.0.0']?.filter((file) => !ruled.has(file))).toHaveLength(7);
+			expect(rulingProblems(seal)).toEqual([]);
+		});
+
+		test('anti-vacuity: the history freeze admits an addition only by a ruling, never a removal, and keeps every committed ruling', () => {
+			const before: MigrationSeal = { format: 1, triples: { '7.0.0': ['a.sql'] } };
+			const ruling = {
+				triple: '7.0.0',
+				files: ['b.sql'],
+				date: '2026-12-13',
+				ruling: 'probe ruling',
+			};
+			const added: MigrationSeal = { format: 1, triples: { '7.0.0': ['a.sql', 'b.sql'] } };
+			expect(sealHistoryDrift(before, added, 'p')).toEqual([
+				expect.stringMatching(/added without an owner ruling: b\.sql/),
+			]);
+			const ruledNow: MigrationSeal = { ...added, rulings: [ruling] };
+			expect(sealHistoryDrift(before, ruledNow, 'p')).toEqual([]);
+			// a ruling admits only the files it names
+			const extra: MigrationSeal = {
+				...ruledNow,
+				triples: { '7.0.0': ['a.sql', 'b.sql', 'c.sql'] },
+			};
+			expect(sealHistoryDrift(before, extra, 'p')).toEqual([
+				expect.stringMatching(/added without an owner ruling: c\.sql/),
+			]);
+			// a removal is never admitted, ruling or not
+			const removed: MigrationSeal = {
+				format: 1,
+				triples: { '7.0.0': ['b.sql'] },
+				rulings: [ruling],
+			};
+			expect(sealHistoryDrift(before, removed, 'p')).toEqual([
+				expect.stringMatching(/removed a\.sql/),
+			]);
+			// a committed ruling dropped or edited is drift (rulings are append-only)
+			expect(sealHistoryDrift(ruledNow, added, 'p')).toEqual([
+				expect.stringMatching(/ruling of 2026-12-13 on 7\.0\.0 .* dropped or edited/),
+			]);
+			expect(
+				sealHistoryDrift(ruledNow, { ...ruledNow, rulings: [{ ...ruling, ruling: 'other' }] }, 'p'),
+			).toEqual([expect.stringMatching(/dropped or edited/)]);
+			// ...but the same ruling re-rendered (key order) is the same ruling
+			const reordered = Object.fromEntries(Object.entries(ruling).reverse()) as typeof ruling;
+			expect(sealHistoryDrift(ruledNow, { ...ruledNow, rulings: [reordered] }, 'p')).toEqual([]);
+			// a ruling must name files its triple's seal set carries, and be well formed
+			expect(
+				rulingProblems({ format: 1, triples: { '7.0.0': ['a.sql'] }, rulings: [ruling] }),
+			).toEqual([
+				expect.stringMatching(/admits b\.sql but the 7\.0\.0 seal set does not carry it/),
+			]);
+			expect(
+				rulingProblems({ ...ruledNow, rulings: [{ ...ruling, date: 'today', ruling: '' }] }),
+			).toEqual([expect.stringMatching(/YYYY-MM-DD date and the ruling/)]);
 		});
 
 		test('anti-vacuity: an incompatible file added to a sealed triple is red; a compatible one, or an unsealed triple, is not; a sealed file the ledger drops is red', () => {

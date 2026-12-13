@@ -8,7 +8,17 @@
 			"0009_search_literal_escape.sql",
 			"0010_tm_role.sql",
 			"0013_dd_ontology_identifier_grammar.sql",
-			"0015_dd_ontology_machine_names.sql"
+			"0015_dd_ontology_machine_names.sql",
+			"0018_record_generation_epoch_bigint.sql",
+			"0019_log_ids_bigint_online.sql"
 		]
-	}
+	},
+	"rulings": [
+		{
+			"triple": "7.0.0",
+			"files": ["0018_record_generation_epoch_bigint.sql", "0019_log_ids_bigint_online.sql"],
+			"date": "2026-12-13",
+			"ruling": "Owner (RC deep audit E9): unseal 7.0.0 — v7 is pre-stable, so the log-id bigint widening ships in 7.0.0 instead of 7.1.0; 7.0.0 re-sealed with these two files."
+		}
+	]
 }

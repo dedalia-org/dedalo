@@ -25,9 +25,19 @@
  * stood (0015 included): the seal law starts there, it does not rewrite the
  * betas that preceded it.
  *
+ * AN OWNER RULING may reopen a sealed triple (2026-12-13, E9: v7 is pre-stable,
+ * so the log-id widening joins 7.0.0 instead of 7.1.0). It is DATA, not prose:
+ * a `rulings` entry names the triple, the exact files it admitted, the date and
+ * the ruling. The seal set then carries those files (re-sealed), and the history
+ * gate admits an addition to a once-committed set ONLY when a ruling names it
+ * ({@link sealHistoryDrift}); a removal is never admitted, and a committed
+ * ruling can never be dropped or edited (rulings are append-only). A ruling
+ * accepts that a rollback between two builds of that triple crosses the data
+ * model — the restore door's confirm_downgrade is then the only guard.
+ *
  * Gate: test/unit/migration_content_hash_tripwire.test.ts (every sealed triple
  * holds its incompatible set; every triple with a release directory under
- * changes/ is sealed; planted violations).
+ * changes/ is sealed; the history freeze with its rulings; planted violations).
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -47,6 +57,19 @@ export interface MigrationSeal {
 	format: number;
 	/** Sealed triple (`X.Y.Z`) → the `incompatible` files frozen at its first build, sorted. */
 	triples: Readonly<Record<string, readonly string[]>>;
+	/** Owner rulings that admitted files into a sealed triple after its first build (append-only). */
+	rulings?: readonly MigrationSealRuling[];
+}
+
+/** One owner ruling reopening a sealed triple for exactly `files`. */
+export interface MigrationSealRuling {
+	triple: string;
+	/** The incompatible files this ruling admitted, each in `triples[triple]`. */
+	files: readonly string[];
+	/** `YYYY-MM-DD`. */
+	date: string;
+	/** Who ruled and why, in one sentence. */
+	ruling: string;
 }
 
 const TRIPLE_RE = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -78,7 +101,112 @@ export function readMigrationSeal(path: string = MIGRATION_SEAL_PATH): Migration
 			`${path}: malformed triples: ${malformed.map(([triple]) => triple).join(', ')}`,
 		);
 	}
-	return parsed as MigrationSeal;
+	const seal = parsed as MigrationSeal;
+	const badRulings = rulingProblems(seal);
+	if (badRulings.length > 0) throw new Error(`${path}: ${badRulings.join('; ')}`);
+	return seal;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Why a ruling is malformed or names a file its triple's seal set does not carry. */
+export function rulingProblems(seal: MigrationSeal): string[] {
+	if (seal.rulings === undefined) return [];
+	if (!Array.isArray(seal.rulings)) return ['rulings is not an array'];
+	return seal.rulings.flatMap((ruling, index) => rulingProblemsOf(seal, ruling, index));
+}
+
+/** Each field a ruling must carry, one predicate apiece. */
+const RULING_SHAPE: readonly ((ruling: MigrationSealRuling) => boolean)[] = [
+	(ruling) => typeof ruling.triple === 'string',
+	(ruling) => Array.isArray(ruling.files) && ruling.files.length > 0,
+	(ruling) => typeof ruling.date === 'string' && DATE_RE.test(ruling.date),
+	(ruling) => typeof ruling.ruling === 'string' && ruling.ruling.trim() !== '',
+];
+
+function isWellFormedRuling(ruling: unknown): ruling is MigrationSealRuling {
+	if (typeof ruling !== 'object' || ruling === null) return false;
+	return RULING_SHAPE.every((holds) => holds(ruling as MigrationSealRuling));
+}
+
+function rulingProblemsOf(
+	seal: MigrationSeal,
+	ruling: MigrationSealRuling,
+	index: number,
+): string[] {
+	const where = `ruling #${index}`;
+	if (!isWellFormedRuling(ruling)) {
+		return [`${where}: needs triple, a non-empty files list, a YYYY-MM-DD date and the ruling`];
+	}
+	const set = seal.triples[ruling.triple] ?? [];
+	return ruling.files
+		.filter((file) => !set.includes(file))
+		.map((file) => `${where}: admits ${file} but the ${ruling.triple} seal set does not carry it`);
+}
+
+/** Every file an owner ruling admitted into `triple`. */
+export function ruledFiles(seal: MigrationSeal, triple: string): Set<string> {
+	return new Set(
+		(seal.rulings ?? []).filter((ruling) => ruling.triple === triple).flatMap((r) => r.files),
+	);
+}
+
+/**
+ * THE HISTORY FREEZE, as sentences (empty = holds): `past` is a committed
+ * version of the seal, `now` the working tree's. A triple sealed then must be
+ * sealed now; nothing may leave its set; a file may join it only when a ruling
+ * in `now` admits it; and every ruling committed then must still be in `now`,
+ * unchanged (rulings are append-only).
+ */
+export function sealHistoryDrift(
+	past: Partial<MigrationSeal>,
+	now: MigrationSeal,
+	at: string,
+): string[] {
+	const drift = Object.entries(past.triples ?? {})
+		.map(([triple, files]) => tripleDrift(triple, files, now, at))
+		.filter((sentence): sentence is string => sentence !== null);
+	return [...drift, ...droppedRulings(past.rulings ?? [], now, at)];
+}
+
+/** One committed triple against `now`, or null when it holds. */
+function tripleDrift(
+	triple: string,
+	files: readonly string[],
+	now: MigrationSeal,
+	at: string,
+): string | null {
+	const current = now.triples[triple];
+	if (current === undefined) return `${triple}: sealed at ${at}, unsealed now`;
+	const ruled = ruledFiles(now, triple);
+	const removed = files.filter((file) => !current.includes(file));
+	const unruled = current.filter((file) => !files.includes(file) && !ruled.has(file));
+	if (removed.length === 0 && unruled.length === 0) return null;
+	const why =
+		removed.length > 0
+			? `removed ${removed.join(', ')}`
+			: `added without an owner ruling: ${unruled.join(', ')}`;
+	return `${triple}: sealed at ${at} as [${files.join(', ')}], now [${current.join(', ')}] — ${why}`;
+}
+
+/** A ruling's identity by FIELD — key order and file order are not content. */
+function rulingKey(ruling: MigrationSealRuling): string {
+	return JSON.stringify([ruling.triple, [...ruling.files].sort(), ruling.date, ruling.ruling]);
+}
+
+/** Every ruling committed at `at` that `now` no longer carries, field for field. */
+function droppedRulings(
+	committed: readonly MigrationSealRuling[],
+	now: MigrationSeal,
+	at: string,
+): string[] {
+	const kept = new Set((now.rulings ?? []).map(rulingKey));
+	return committed
+		.filter((ruling) => !kept.has(rulingKey(ruling)))
+		.map(
+			(ruling) =>
+				`ruling of ${ruling.date} on ${ruling.triple} (committed at ${at}) was dropped or edited`,
+		);
 }
 
 /** The `incompatible` files the ledger assigns to `triple`, sorted — what a seal of it freezes. */
@@ -132,7 +260,9 @@ export function sealed(
 			([a], [b]) => compareTriples(a as string, b as string),
 		),
 	);
-	return { format: seal.format, triples };
+	return seal.rulings === undefined
+		? { format: seal.format, triples }
+		: { format: seal.format, triples, rulings: seal.rulings };
 }
 
 function compareTriples(a: string, b: string): number {
