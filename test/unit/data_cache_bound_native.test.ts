@@ -11,22 +11,20 @@
  *   A. THE FACTORY: MAX_MEMOIZED_ENTRIES + 1 distinct keys through a BARE `.set`
  *      → never past the cap, the oldest dropped, the newest kept; re-setting a
  *      present key at the cap evicts nothing.
- *   B. THE INSTANCE (select_lang langCodeCache, the finding's site): more than
- *      the cap of invented lg1 ids through getLangCodeBySectionId (each a null
- *      answer, memoized) → the cache never passes the cap.
+ *   B. A REAL BARE WRITER (security/security_cache.ts — its `read` memoizes with
+ *      a plain `entries.set`, no memo door): more than the cap of invented keys
+ *      → never past the cap. (select_lang langCodeCache, the finding's site,
+ *      writes through memoizeDataReadAt, capped since RCY-223 — it was the
+ *      instance; the bare writers were the class.)
  *
  * MUTANT (red here, recorded in the commit): BoundedDataCache.set without the
- * eviction (plain super.set) → A red.
+ * eviction (plain super.set) → A and B red.
  */
 
 import { describe, expect, test } from 'bun:test';
 import { createDataCache } from '../../src/core/ontology/cache_factory.ts';
 import { MAX_MEMOIZED_ENTRIES } from '../../src/core/ontology/cache_invalidation.ts';
-import {
-	clearSelectLangCache,
-	getLangCodeBySectionId,
-	langCodeCacheSize,
-} from '../../src/core/relations/select_lang.ts';
+import { createSecurityCache } from '../../src/core/security/security_cache.ts';
 
 describe('A. the factory bounds every data cache, whatever writes it', () => {
 	test('MAX + 1 distinct keys through a bare .set → never past the cap', () => {
@@ -47,15 +45,14 @@ describe('A. the factory bounds every data cache, whatever writes it', () => {
 	});
 });
 
-describe('B. select_lang langCodeCache (client-picked lg1 ids)', () => {
-	test('more than the cap of invented lg1 ids → the cache never passes the cap', async () => {
-		clearSelectLangCache();
-		const base = 1_000_000_000;
-		for (let offset = 0; offset < MAX_MEMOIZED_ENTRIES + 50; offset++) {
-			expect(await getLangCodeBySectionId(base + offset)).toBeNull();
+describe('B. a security cache (a bare-.set writer) over invented keys', () => {
+	test('more than the cap of distinct keys read → the cache never passes the cap', async () => {
+		const cache = createSecurityCache<number, number>('rcy152_probe', ['zzrcy152']);
+		for (let key = 0; key < MAX_MEMOIZED_ENTRIES + 50; key++) {
+			expect(await cache.read(key, async () => key)).toBe(key);
 		}
-		expect(langCodeCacheSize()).toBeGreaterThan(0); // the probe sees memoization at all
-		expect(langCodeCacheSize()).toBeLessThanOrEqual(MAX_MEMOIZED_ENTRIES);
-		clearSelectLangCache();
+		expect(cache.size).toBeGreaterThan(0); // the probe sees memoization at all
+		expect(cache.size).toBeLessThanOrEqual(MAX_MEMOIZED_ENTRIES);
+		cache.clear();
 	}, 120000);
 });

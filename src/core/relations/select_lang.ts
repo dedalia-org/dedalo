@@ -136,11 +136,6 @@ export async function getLangCodeBySectionId(sectionId: number): Promise<string 
 	return tag;
 }
 
-/** The lg1 code cache's size (the RCY-152 bound gate). */
-export function langCodeCacheSize(): number {
-	return langCodeCache.size;
-}
-
 /**
  * PHP lang::resolve_multiple(DEDALO_PROJECTS_DEFAULT_LANGS): the lg1 records of
  * the project languages, with their names map and tld code.
