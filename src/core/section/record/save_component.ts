@@ -2079,6 +2079,27 @@ function saveAuditStamp(
 		: { userId, only: request.modifiedStampOnly };
 }
 
+/**
+ * A dataframe write names only mains of the record's own section (RCY-171 — every slot,
+ * every door: dataframe_slots.ts assertFrameMainsInSection). Before the lock and the
+ * history capture: a refused save reads and writes nothing.
+ */
+async function assertDataframeMainsAreMembers(
+	model: string,
+	request: SaveRequest,
+	changedData: readonly unknown[],
+): Promise<void> {
+	if (model !== 'component_dataframe') return;
+	const callerMain = dataframePairingOf(request.callerDataframe ?? null)?.main_component_tipo;
+	const { assertFrameMainsInSection } = await import('../../relations/dataframe_slots.ts');
+	await assertFrameMainsInSection(
+		request.componentTipo,
+		request.sectionTipo,
+		callerMain ?? null,
+		changedData,
+	);
+}
+
 async function applySaveComponentData(
 	request: SaveRequest,
 	receipt: WriteReceipt,
@@ -2105,6 +2126,7 @@ async function applySaveComponentData(
 	// (client API, MCP, change-plan, import) funnels through it, exactly like the
 	// password hash gate below.
 	const changedData = await applyWriteValueGates(model, componentTipo, request.changedData);
+	await assertDataframeMainsAreMembers(model, request, changedData);
 	const mappedColumn = getColumnNameByModel(model);
 	if (mappedColumn === null || !MATRIX_JSONB_COLUMNS.includes(mappedColumn as MatrixJsonbColumn)) {
 		return { ok: false, message: `no matrix column for model '${model}'` };

@@ -174,11 +174,25 @@ export async function isMemberDataframeSlot(
 export async function isAnchoredDataframeSlot(sectionTipo: string, tipo: string): Promise<boolean> {
 	const node = await getNode(tipo);
 	if (node?.model !== 'component_dataframe' || typeof node.parent !== 'string') return false;
+	return mainAnchorsSlotOn(node.parent, tipo, sectionTipo);
+}
+
+/**
+ * Does `mainTipo`'s own request_config declare slot `slotTipo` ANCHORED on `sectionTipo`
+ * (its ddo `section_tipo`, virtual-aware)? The sibling half of the frame-main law
+ * (dataframe_slots.ts assertFrameMainsInSection, RCY-171) and of
+ * {@link isAnchoredDataframeSlot} (asked of the slot node's parent).
+ */
+export async function mainAnchorsSlotOn(
+	mainTipo: string,
+	slotTipo: string,
+	sectionTipo: string,
+): Promise<boolean> {
 	const { realTipo } = await resolveVirtualEditScope(sectionTipo);
 	const anchors = [sectionTipo, realTipo];
-	return requestConfigDdos(await getPropertiesByTipo(node.parent), ['show', 'hide']).some((ddo) => {
+	return requestConfigDdos(await getPropertiesByTipo(mainTipo), ['show', 'hide']).some((ddo) => {
 		const entry = ddo as { tipo?: unknown; section_tipo?: unknown } | null;
-		return entry?.tipo === tipo && anchors.includes(entry.section_tipo as string);
+		return entry?.tipo === slotTipo && anchors.includes(entry.section_tipo as string);
 	});
 }
 

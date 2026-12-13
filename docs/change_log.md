@@ -1888,6 +1888,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A dataframe can no longer be saved against a field that does not belong to the record.**
+
+    Every dataframe value is attached to a main field of the record. A save could name any field as that main, even one of another section, and only the special IRI label dataframe was checked. Such a value was stored where no screen could show it or delete it, and its history was filed under the wrong field. The engine now refuses, as an invalid request, a dataframe save whose main is not a field of the record's own section. The exception is a field whose own configuration places the dataframe on this section.
+
+    Wire contract: `WC-2026-12-13-dataframe-main-membership`.
+
 - **A date with a fractional or out-of-range field is refused when saved, instead of breaking every list sorted by that date.**
 
     The save accepted any date whose parts were objects, so a call through the API with a
@@ -1965,7 +1971,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 85 entries"
+??? note "Wire contract — 86 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2026,6 +2032,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-csrf-exempt-json-only`
     - `WC-2026-12-13-csv-door-bounds`
     - `WC-2026-12-13-csv-plan-chunked-report-bounded`
+    - `WC-2026-12-13-dataframe-main-membership`
     - `WC-2026-12-13-export-record-tally`
     - `WC-2026-12-13-external-door-bounded-line`
     - `WC-2026-12-13-geo-layer-id-identifier`

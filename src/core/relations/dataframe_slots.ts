@@ -39,6 +39,7 @@
 
 import { getComponentModel, isLangSlicedKey, keyLaneLaw } from '../components/registry.ts';
 import { canonicalJson } from '../concepts/canonical_json.ts';
+import { isValidTipo } from '../concepts/ontology.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import { backfillTimestamp, dbTimestamp } from '../db/db_timestamp.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../db/matrix.ts';
@@ -59,6 +60,7 @@ import {
 	getNode,
 	getPropertiesByTipo,
 	getTranslatableByTipo,
+	tipoInSectionContainment,
 } from '../ontology/resolver.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { getDataframeChildTipos } from '../section/list_definitions/section_list.ts';
@@ -667,6 +669,79 @@ export async function mainStorage(
 	const column = model === null ? null : getColumnNameByModel(model);
 	if (model === null || !MATRIX_JSONB_COLUMNS.includes(column as MatrixJsonbColumn)) return null;
 	return { model, column: column as MatrixJsonbColumn };
+}
+
+/**
+ * THE FRAME-MAIN MEMBERSHIP LAW (RCY-171 — the save-door half of RCX-235 / RCD-50). A frame
+ * pairs with a MAIN: a stored component of the SAME record, so of the record's section under
+ * THE SECTION CONTAINMENT LAW (tipoInSectionContainment, virtual-aware — the walk the write
+ * door's fixed-slot check reads), or a main whose own config ANCHORS the slot on this
+ * section (a sibling-anchored slot). A frame naming any other tipo — another section's
+ * component, a grouper, a removed node — is stored where no read pairs it (every read
+ * filters by the REQUESTING main), no UI can delete it (a remove strips by its own main),
+ * and its history row is filed under a tipo the section does not have. Refused at the one
+ * chokepoint every component write passes (save_component.ts), for EVERY slot — the write
+ * door validated the main of a FIXED slot (dd560) only.
+ *
+ * The mains a write names: the caller pairing's (normalizeDataframeEntry stamps it on every
+ * frame the save writes) or, with no caller pairing (a whole-slot write: import, MCP,
+ * change-plan), each incoming frame's own `main_component_tipo`. THROWS
+ * `request.invalid_source`.
+ */
+export async function assertFrameMainsInSection(
+	slotTipo: string,
+	sectionTipo: string,
+	callerMain: string | null,
+	changedData: readonly unknown[],
+): Promise<void> {
+	const mains = callerMain === null ? incomingFrameMains(changedData) : new Set([callerMain]);
+	for (const mainTipo of mains) {
+		if (await isFrameMainOfSlot(mainTipo, slotTipo, sectionTipo)) continue;
+		throw new DedaloError('request.invalid_source', {
+			message: `dataframe slot ${slotTipo}: main ${JSON.stringify(mainTipo)} is neither a stored component of section ${sectionTipo} nor a main anchoring the slot on it`,
+			coordinates: { section_tipo: sectionTipo, tipo: slotTipo },
+		});
+	}
+}
+
+/**
+ * A valid MAIN of slot `slotTipo` on a record of `sectionTipo` (see
+ * {@link assertFrameMainsInSection}): a registered COMPONENT model with a matrix column (a
+ * section's model maps to the `data` column too, so storability alone admits it), that is
+ * either a component of the record's section (THE SECTION CONTAINMENT LAW) or a main whose
+ * own config ANCHORS this slot on this section — a SIBLING-anchored slot keeps its frames
+ * on another section's record at the same id (stored_members.ts mainAnchorsSlotOn; the
+ * read's door 3, read.ts siblingSlotServable).
+ */
+async function isFrameMainOfSlot(
+	mainTipo: string,
+	slotTipo: string,
+	sectionTipo: string,
+): Promise<boolean> {
+	if (!isValidTipo(mainTipo)) return false;
+	const storage = await mainStorage(mainTipo);
+	if (storage === null || getComponentModel(storage.model) === undefined) return false;
+	if (await tipoInSectionContainment(mainTipo, sectionTipo)) return true;
+	const { mainAnchorsSlotOn } = await import('../section/record/stored_members.ts');
+	return mainAnchorsSlotOn(mainTipo, slotTipo, sectionTipo);
+}
+
+/** Every `main_component_tipo` the value-carrying changes name (a non-string one too: refused). */
+function incomingFrameMains(changedData: readonly unknown[]): Set<string> {
+	const mains = new Set<string>();
+	for (const change of changedData) {
+		for (const entry of changeEntries(change)) {
+			const main = isFrameEntry(entry) ? entry.main_component_tipo : undefined;
+			if (main !== undefined && main !== null) mains.add(String(main));
+		}
+	}
+	return mains;
+}
+
+/** The entries one change carries: its value, or each item of an array value (set_data). */
+function changeEntries(change: unknown): unknown[] {
+	const value = (change as { value?: unknown } | null)?.value;
+	return Array.isArray(value) ? value : [value];
 }
 
 /** A main's identity for its history; a tipo the matrix cannot store is refused loudly. */
