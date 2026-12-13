@@ -80,6 +80,7 @@ import { getDataframeChildTipos } from '../../src/core/section/list_definitions/
 import { getExternalLaw } from '../../src/core/section/record/external_laws/classify.ts';
 import { sectionRelationListTipos } from '../../src/core/section/related_list.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const TLD = 'zzocg';
 const SECTION = 'zzocg1';
@@ -454,11 +455,17 @@ const REGISTRANT = /registerOntologyCacheClearer\s*\(|createOntologyCache\s*[<(]
 const GUARD =
 	/currentOntologyGeneration|memoizeAtGeneration|memoizeOntologyRead|mayMemoizeAt|currentDerivedGenerations|memoizeDerivedReadAt|mayMemoizeDerivedAt/;
 
+/**
+ * Every hub registrant's CODE (comments stripped — the shared scanner): the census
+ * reads what a file does, never what its prose says. A comment that merely NAMES a
+ * guard (cache_factory.ts's header naming memoizeDerivedReadAt, 99acec3416) must
+ * not count as the guard, nor a commented-out registration as a registrant.
+ */
 async function registrantTexts(): Promise<Map<string, string>> {
 	const texts = new Map<string, string>();
 	for await (const path of new Bun.Glob('{src,tools}/**/*.ts').scan({ cwd: ROOT })) {
-		const text = await Bun.file(`${ROOT}/${path}`).text();
-		if (REGISTRANT.test(text)) texts.set(path, text);
+		const code = stripComments(await Bun.file(`${ROOT}/${path}`).text());
+		if (REGISTRANT.test(code)) texts.set(path, code);
 	}
 	return texts;
 }

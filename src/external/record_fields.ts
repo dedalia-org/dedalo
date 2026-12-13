@@ -115,7 +115,7 @@ export async function sectionMappedRemoteFields(
 			}
 		}
 	}
-	memoizeAtGeneration(mappedFieldsBySection, cacheKey, fields, generation);
+	await memoizeAtGeneration(mappedFieldsBySection, cacheKey, fields, generation, sectionTipo);
 	return fields;
 }
 
@@ -189,7 +189,7 @@ export async function isExternalReferenceSection(sectionTipo: string): Promise<b
 		}
 		if (owns) break;
 	}
-	memoizeAtGeneration(ownsExternalBySection, sectionTipo, owns, generation);
+	await memoizeAtGeneration(ownsExternalBySection, sectionTipo, owns, generation, sectionTipo);
 	return owns;
 }
 

@@ -241,7 +241,7 @@ export async function collectAreaRows(): Promise<OntologyAreaRow[]> {
 		await walkChildren(rootRow.tipo);
 	}
 
-	memoizeAtGeneration(areaWalkCache, 'walk', collected, generation);
+	await memoizeAtGeneration(areaWalkCache, 'walk', collected, generation, null);
 	return collected;
 }
 

@@ -98,7 +98,7 @@ export async function sectionButtonRows(
 ): Promise<{ tipo: string; model: string }[]> {
 	// RCD-45: the hub door — a read overlapping an ontology write (or inside a
 	// transaction) is served, never memoized; the create gate reads these rows.
-	return memoizeOntologyRead(buttonRowsCache, sectionTipo, () =>
+	return memoizeOntologyRead(buttonRowsCache, sectionTipo, sectionTipo, () =>
 		readSectionButtonRows(sectionTipo),
 	);
 }
@@ -244,6 +244,7 @@ export async function sectionRelationListTipo(sectionTipo: string): Promise<stri
 	// RCD-45 hub door (a resolved NULL is a valid cached value: get() !== undefined).
 	return memoizeOntologyRead(
 		relationListTipoCache,
+		sectionTipo,
 		sectionTipo,
 		async () => (await findSectionChildByModel(sectionTipo, 'relation_list'))?.tipo ?? null,
 	);

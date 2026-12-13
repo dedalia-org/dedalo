@@ -97,7 +97,7 @@ export async function sectionRelationListTipos(sectionTipo: string): Promise<str
 	const tipos = (node?.relations ?? [])
 		.map((link) => link.tipo)
 		.filter((tipo): tipo is string => typeof tipo === 'string');
-	memoizeAtGeneration(relationListTiposCache, sectionTipo, tipos, generation);
+	await memoizeAtGeneration(relationListTiposCache, sectionTipo, tipos, generation, sectionTipo);
 	return tipos;
 }
 

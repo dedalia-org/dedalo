@@ -350,7 +350,7 @@ export async function getExternalLaw(tipo: string): Promise<ExternalLaw> {
 	);
 	// S1-14: an in-transaction node read may be uncommitted — never seed from
 	// it; RCD-45: nor from a read an ontology write overlapped.
-	memoizeAtGeneration(externalLawCache, tipo, law, generation);
+	await memoizeAtGeneration(externalLawCache, tipo, law, generation, tipo);
 	return law;
 }
 

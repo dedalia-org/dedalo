@@ -549,27 +549,19 @@ async function buildCore(
 /**
  * The structural-core cache's bound (RCX-162): its key carries the CLIENT's
  * section_tipo and mode, so an unbounded Map grew the heap per distinct pair a
- * caller invented. The same count cap as the resolver's node cache, oldest
- * tenth dropped; and a core for a section tipo that names no ontology node is
- * served but never memoized.
+ * caller invented. THE memo door bounds it (MAX_MEMOIZED_ENTRIES, oldest tenth
+ * dropped — the resolver's node-cache rule) and serves, never memoizes, a core
+ * for a section tipo that names no ontology node (MemoSubject); both behind the
+ * in-tx/generation guards, so a raced or in-tx build evicts nothing. buildCore
+ * answers null for an element tipo with no node: it never reaches here.
  */
-const MAX_CORE_CACHE_ENTRIES = 10000;
-
 async function memoizeCore(
 	cacheKey: string,
 	core: StructureContextCoreInternal,
 	generation: number,
 	sectionTipo: string,
 ): Promise<void> {
-	if ((await getNode(sectionTipo)) === null) return;
-	if (coreCache.size >= MAX_CORE_CACHE_ENTRIES) {
-		let dropped = 0;
-		for (const key of coreCache.keys()) {
-			coreCache.delete(key);
-			if (++dropped >= MAX_CORE_CACHE_ENTRIES / 10) break;
-		}
-	}
-	memoizeAtGeneration(coreCache, cacheKey, core, generation);
+	await memoizeAtGeneration(coreCache, cacheKey, core, generation, sectionTipo);
 }
 
 /** The structural-core cache's size (the RCX-162 bound gate). */

@@ -78,7 +78,7 @@ export async function resolveAliasTargetTipo(tipo: string): Promise<string | nul
 
 	const node = await getNode(tipo);
 	if (node === null || node.model !== 'component_alias') {
-		memoizeAtGeneration(aliasTargetCache, tipo, null, generation);
+		await memoizeAtGeneration(aliasTargetCache, tipo, null, generation, tipo);
 		return null;
 	}
 	assertNoRetiredAliasKeys(tipo, (node.properties ?? {}) as Record<string, unknown>);
@@ -87,7 +87,7 @@ export async function resolveAliasTargetTipo(tipo: string): Promise<string | nul
 	// hops would let the data-tipo re-key (search SQL, matrix slots) accept what
 	// the model hop refuses.
 	const target = await aliasTargetTipoOf(tipo);
-	memoizeAtGeneration(aliasTargetCache, tipo, target, generation);
+	await memoizeAtGeneration(aliasTargetCache, tipo, target, generation, tipo);
 	return target;
 }
 
@@ -125,7 +125,7 @@ export async function getEffectivePropertiesByTipo(tipo: string): Promise<unknow
 	>;
 	const { alias_of: _aliasOf, ...overrides } = structuredClone(aliasProperties);
 	const merged = { ...structuredClone(targetProperties), ...overrides };
-	memoizeAtGeneration(effectivePropertiesCache, tipo, merged, generation);
+	await memoizeAtGeneration(effectivePropertiesCache, tipo, merged, generation, tipo);
 	return merged;
 }
 

@@ -318,12 +318,12 @@ export async function getExternalServiceForSection(
 			? (properties as Record<string, unknown>).api_config
 			: undefined;
 	if (raw === undefined || raw === null) {
-		memoizeAtGeneration(resolvedBySection, sectionTipo, null, generation);
+		await memoizeAtGeneration(resolvedBySection, sectionTipo, null, generation, sectionTipo);
 		return null;
 	}
 	const apiConfig = parseApiConfig(raw, { sectionTipo });
 	const model = getExternalService(apiConfig.entity, { sectionTipo });
 	const resolved: ResolvedExternalService = { sectionTipo, model, apiConfig };
-	memoizeAtGeneration(resolvedBySection, sectionTipo, resolved, generation);
+	await memoizeAtGeneration(resolvedBySection, sectionTipo, resolved, generation, sectionTipo);
 	return resolved;
 }

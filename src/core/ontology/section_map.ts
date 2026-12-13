@@ -48,7 +48,7 @@ export async function getSectionMap(sectionTipo: string): Promise<Record<string,
 		if (real !== sectionTipo) node = await findFirstChildByModel(real, 'section_map');
 	}
 	const map = node?.properties ?? null;
-	memoizeAtGeneration(sectionMapCache, sectionTipo, map, generation);
+	await memoizeAtGeneration(sectionMapCache, sectionTipo, map, generation, sectionTipo);
 	return map;
 }
 

@@ -520,7 +520,13 @@ async function toolDeclaredTargetIndex(): Promise<Map<string, string[]>> {
 	await indexOverrideToolConfigs(index);
 
 	// RCD-45: an ontology write that overlapped the build leaves it unmemoized.
-	memoizeAtGeneration(toolDeclaredTargetsCache, 'index', { generation, index }, ontologyGeneration);
+	await memoizeAtGeneration(
+		toolDeclaredTargetsCache,
+		'index',
+		{ generation, index },
+		ontologyGeneration,
+		null,
+	);
 	return index;
 }
 

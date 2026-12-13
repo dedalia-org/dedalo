@@ -30,6 +30,6 @@ export async function getSectionIdComponentTipo(sectionTipo: string): Promise<st
 	const result = await findFirstDescendantTipoByModel(sectionTipo, 'component_section_id', {
 		virtualFallback: false,
 	});
-	memoizeAtGeneration(cache, sectionTipo, result, generation);
+	await memoizeAtGeneration(cache, sectionTipo, result, generation, sectionTipo);
 	return result;
 }

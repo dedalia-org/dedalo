@@ -114,7 +114,7 @@ async function findSectionComponentByModel(
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const found = await findFirstDescendantTipoByModel(sectionTipo, model);
-	memoizeAtGeneration(sectionComponentCache, cacheKey, found, generation);
+	await memoizeAtGeneration(sectionComponentCache, cacheKey, found, generation, sectionTipo);
 	return found;
 }
 
@@ -730,7 +730,13 @@ async function planSection(
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const plan = await computeSectionPlan(sectionTipo, componentTipo);
-	memoizeAtGeneration(sectionPlanCache, cacheKey, plan, generation);
+	await memoizeAtGeneration(
+		sectionPlanCache,
+		cacheKey,
+		plan,
+		generation,
+		componentTipo === null ? sectionTipo : [sectionTipo, componentTipo],
+	);
 	return plan;
 }
 

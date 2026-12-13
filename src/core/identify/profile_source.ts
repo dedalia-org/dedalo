@@ -216,7 +216,7 @@ export async function loadProfileForSection(
 	if (cached !== undefined) return unwrap(cached);
 	const generation = currentOntologyGeneration();
 	const outcome = await resolveProfile(sectionTipo, defaultProfileSourcePort());
-	memoizeAtGeneration(profileCache, sectionTipo, outcome, generation);
+	await memoizeAtGeneration(profileCache, sectionTipo, outcome, generation, sectionTipo);
 	return unwrap(outcome);
 }
 

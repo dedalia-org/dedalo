@@ -171,7 +171,7 @@ export async function labelByTipo(
 	// Not cached when refused: a dev/test throw must recur on every call.
 	if (refuseLabelNode(tipo, rows[0]?.model)) return null;
 	const label = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null);
-	memoizeAtGeneration(labelCache, cacheKey, label, generation);
+	await memoizeAtGeneration(labelCache, cacheKey, label, generation, tipo);
 	return label;
 }
 
@@ -214,7 +214,7 @@ export async function termByTipo(tipo: string, lang: string): Promise<string> {
 	}[];
 	if (refuseLabelNode(tipo, rows[0]?.model)) return tipo;
 	const resolved = resolveLabel(rows[0]?.term ?? null, lang, rows[0]?.machine_name ?? null) ?? tipo;
-	memoizeAtGeneration(termCache, cacheKey, resolved, generation);
+	await memoizeAtGeneration(termCache, cacheKey, resolved, generation, tipo);
 	return resolved;
 }
 
@@ -269,7 +269,7 @@ export async function getOntologyTermLabel(tipo: string): Promise<string> {
 	const found = rows[0];
 	if (refuseLabelNode(tipo, found?.model)) return '';
 	const row = found === undefined ? null : { term: found.term, machine_name: found.machine_name };
-	memoizeAtGeneration(termRowCache, tipo, row, generation);
+	await memoizeAtGeneration(termRowCache, tipo, row, generation, tipo);
 	return appLangLabelOfRow(row);
 }
 

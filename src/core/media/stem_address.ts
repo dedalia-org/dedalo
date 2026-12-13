@@ -212,7 +212,7 @@ async function addressPeers(): Promise<AddressPeer[]> {
 			}
 		}
 	}
-	memoizeAtGeneration(PEER_REGISTRY, 'peers', peers, generation);
+	await memoizeAtGeneration(PEER_REGISTRY, 'peers', peers, generation, null);
 	return peers;
 }
 

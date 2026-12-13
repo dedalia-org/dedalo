@@ -169,7 +169,7 @@ export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 						cellLimit: null,
 					};
 	}
-	memoizeAtGeneration(cellMapCache, tipo, resolved, generation);
+	await memoizeAtGeneration(cellMapCache, tipo, resolved, generation, tipo);
 	return resolved;
 }
 
@@ -189,7 +189,7 @@ export async function getDataframeChildTipos(tipo: string): Promise<string[]> {
 		[tipo],
 	)) as { tipo: string }[];
 	const tipos = rows.map((row) => row.tipo);
-	memoizeAtGeneration(frameChildrenCache, tipo, tipos, generation);
+	await memoizeAtGeneration(frameChildrenCache, tipo, tipos, generation, tipo);
 	return tipos;
 }
 
@@ -242,6 +242,6 @@ export async function resolveOwnConfigMap(tipo: string): Promise<ListCellMap> {
 						.filter((t): t is string => typeof t === 'string'),
 					cellLimit: null,
 				};
-	memoizeAtGeneration(ownMapCache, tipo, resolved, generation);
+	await memoizeAtGeneration(ownMapCache, tipo, resolved, generation, tipo);
 	return resolved;
 }

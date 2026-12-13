@@ -30,6 +30,7 @@ import { createOntologyCache } from './cache_factory.ts';
 import {
 	currentOntologyGeneration,
 	mayMemoizeAt,
+	registerKnownTipoProbe,
 	registerOntologyCacheClearer,
 } from './cache_invalidation.ts';
 import { refuseLabelNode } from './label_node_guard.ts';
@@ -235,6 +236,24 @@ async function mayMemoizeSubject(subject: string | null, generation: number): Pr
 async function isKnownTipo(tipo: string): Promise<boolean> {
 	return (await getNode(tipo)) !== null;
 }
+/**
+ * The hub door's probe (cache_invalidation.ts MemoSubject): EXISTENCE only. A
+ * node already cached or a tipo already known absent answers from memory; else
+ * one `SELECT 1` — a hit is never loaded into nodeCache (a label memo's subject
+ * is read by labels.ts, not getNode: loading its full row would evict working
+ * nodes on a large ontology), a miss lands in the bounded unknown-tipo memo.
+ */
+async function tipoExists(tipo: string): Promise<boolean> {
+	if (nodeCache.has(tipo)) return true;
+	if (unknownTipoCache.has(tipo)) return false;
+	const generation = currentOntologyGeneration();
+	const rows = (await sql`SELECT 1 FROM dd_ontology WHERE tipo = ${tipo} LIMIT 1`) as unknown[];
+	if (rows.length > 0) return true;
+	cacheSet(tipo, null, generation); // the bounded memo, behind cacheSet's guards
+	return false;
+}
+// The hub's memo door applies the same rule (cache_invalidation.ts MemoSubject).
+registerKnownTipoProbe(tipoExists);
 
 /**
  * Entries held by the resolver's caches, by cache — the unknown-tipo gate's

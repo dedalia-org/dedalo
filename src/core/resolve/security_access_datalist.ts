@@ -173,7 +173,7 @@ async function getChildrenOfThis(tipo: string): Promise<string[]> {
 		[tipo],
 	)) as { tipo: string }[];
 	const result = rows.map((row) => row.tipo);
-	memoizeAtGeneration(childrenOfCache, tipo, result, generation);
+	await memoizeAtGeneration(childrenOfCache, tipo, result, generation, tipo);
 	return result;
 }
 

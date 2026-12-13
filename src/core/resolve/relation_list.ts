@@ -1367,7 +1367,13 @@ export async function componentSeparators(
 		fields: pick(show?.fields_separator, properties?.fields_separator),
 		records: pick(show?.records_separator, properties?.records_separator),
 	};
-	memoizeAtGeneration(componentSeparatorsCache, cacheKey, separators, generation);
+	await memoizeAtGeneration(
+		componentSeparatorsCache,
+		cacheKey,
+		separators,
+		generation,
+		componentTipo,
+	);
 	return separators;
 }
 registerOntologyCacheClearer(clearFieldsSeparatorCache);
@@ -1395,7 +1401,13 @@ export async function componentFieldsSeparator(componentTipo: string): Promise<s
 	);
 	const separator =
 		typeof main?.show?.fields_separator === 'string' ? main.show.fields_separator : ', ';
-	memoizeAtGeneration(cellFieldsSeparatorCache, componentTipo, separator, generation);
+	await memoizeAtGeneration(
+		cellFieldsSeparatorCache,
+		componentTipo,
+		separator,
+		generation,
+		componentTipo,
+	);
 	return separator;
 }
 

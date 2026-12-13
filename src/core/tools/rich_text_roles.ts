@@ -125,7 +125,13 @@ async function richTextStoreIndex(): Promise<ReadonlySet<string>> {
 	for (const tipo of named) tipos.add(await resolveDataTipo(tipo));
 
 	// RCD-45: an ontology write that overlapped the build leaves it unmemoized.
-	memoizeAtGeneration(richTextStoreCache, 'index', { generation, tipos }, ontologyGeneration);
+	await memoizeAtGeneration(
+		richTextStoreCache,
+		'index',
+		{ generation, tipos },
+		ontologyGeneration,
+		null,
+	);
 	return tipos;
 }
 

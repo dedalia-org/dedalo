@@ -465,7 +465,7 @@ export async function getSectionDefaultsSpec(sectionTipo: string): Promise<Secti
 		items,
 		ontologyTld: requiredOntologyTld(sectionTipo),
 	};
-	memoizeAtGeneration(sectionDefaultsSpecCache, sectionTipo, spec, generation);
+	await memoizeAtGeneration(sectionDefaultsSpecCache, sectionTipo, spec, generation, sectionTipo);
 	return spec;
 }
 

@@ -97,6 +97,25 @@ export function isOntologyCacheClearerRegistered(clearer: CacheClearer): boolean
 }
 
 /**
+ * The entry count of every factory cache (createOntologyCache registers its size
+ * here next to its clearer): the measure of the unknown-tipo gates
+ * (ontology_memo_unknown_tipo_bound_native) — what request input may and may not
+ * grow. Registration-only, like the clearers. Read-only.
+ */
+const registeredSizers = new Set<() => number>();
+
+export function registerOntologyCacheSizer(sizer: () => number): void {
+	registeredSizers.add(sizer);
+}
+
+/** Entries held by every factory ontology cache, summed. */
+export function ontologyCacheEntryCount(): number {
+	let total = 0;
+	for (const sizer of registeredSizers) total += sizer();
+	return total;
+}
+
+/**
  * Bumped by EVERY fire of the clearers. A cache filled after an await (SELECT,
  * then set) may capture it before the await and skip the set when it moved: a
  * build that read the pre-write row must not re-seed a just-cleared cache with
@@ -126,19 +145,57 @@ export function currentOntologyGeneration(): number {
 }
 
 /**
+ * What a memo's key is ABOUT: the tipo(s) it names, or null when it names none
+ * (a constant key: 'index', 'walk'). THE UNKNOWN-TIPO RULE (the resolver's
+ * UNKNOWN_TIPO_MEMO_CAP, extended to this door): an answer about a tipo with no
+ * dd_ontology node is served, never memoized — such a tipo is whatever a
+ * request named (an import header, an RQO ddo, an SQO path), so it must never
+ * take a place in a process-wide memo nor push a REAL entry out of one. Every
+ * named tipo must be a node. A key half that is not a tipo (a lang, a mode, a
+ * model) must be engine-validated, never free request text: it is not covered.
+ */
+export type MemoSubject = string | readonly string[] | null;
+
+/** Does `tipo` have a dd_ontology node? Registered by the resolver (it imports this module: no cycle). */
+type KnownTipoProbe = (tipo: string) => Promise<boolean>;
+let knownTipoProbe: KnownTipoProbe | null = null;
+
+/** The resolver hands its node check here at load (resolver.ts isKnownTipo). */
+export function registerKnownTipoProbe(probe: KnownTipoProbe): void {
+	knownTipoProbe = probe;
+}
+
+/** Whether every tipo `subject` names is a node; no probe registered → only a subject naming no tipo passes. */
+async function namesKnownTipos(subject: MemoSubject): Promise<boolean> {
+	if (subject === null) return true;
+	const probe = knownTipoProbe;
+	if (probe === null) return false;
+	for (const tipo of typeof subject === 'string' ? [subject] : subject) {
+		if (!(await probe(tipo))) return false;
+	}
+	return true;
+}
+
+/**
  * Memoize `value` read under `generation` (captured BEFORE the read's first
  * await) — unless an ontology write cleared the caches meanwhile (the answer
  * may be pre-write: serve it, never memoize it, else it holds until the NEXT
- * write) or the read ran inside an open transaction (S1-14: it may see
- * uncommitted rows). For a cache that must skip SOME answers (a refusal that
+ * write), the read ran inside an open transaction (S1-14: it may see
+ * uncommitted rows), or `subject` names a tipo with no node (the unknown-tipo
+ * rule, MemoSubject). The guards run FIRST: asking for a node after a mid-read
+ * clear would re-seed the node cache pre-write (RCD-45); and AGAIN after the
+ * node check's await. For a cache that must skip SOME answers (a refusal that
  * has to recur); otherwise use memoizeOntologyRead.
  */
-export function memoizeAtGeneration<K, V>(
+export async function memoizeAtGeneration<K, V>(
 	cache: Map<K, V>,
 	key: K,
 	value: V,
 	generation: number,
-): void {
+	subject: MemoSubject,
+): Promise<void> {
+	if (!mayMemoizeAt(generation)) return;
+	if (!(await namesKnownTipos(subject))) return;
 	if (mayMemoizeAt(generation)) boundedMemoSet(cache, key, value);
 }
 
@@ -184,18 +241,20 @@ export function mayMemoizeAt(generation: number): boolean {
 /**
  * THE build-then-set door for an ontology cache outside resolver.ts: a hit is
  * served; a miss captures the generation, runs `read`, and memoizes through
- * memoizeAtGeneration. `undefined` is never a cached value (a null answer is).
+ * memoizeAtGeneration (its guards and the unknown-tipo rule over `subject`).
+ * `undefined` is never a cached value (a null answer is).
  */
 export async function memoizeOntologyRead<K, V>(
 	cache: Map<K, V>,
 	key: K,
+	subject: MemoSubject,
 	read: () => Promise<V>,
 ): Promise<V> {
 	const cached = cache.get(key);
 	if (cached !== undefined) return cached;
 	const generation = ontologyGeneration;
 	const value = await read();
-	memoizeAtGeneration(cache, key, value, generation);
+	await memoizeAtGeneration(cache, key, value, generation, subject);
 	return value;
 }
 

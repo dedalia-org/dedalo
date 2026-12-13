@@ -57,7 +57,7 @@ export async function imageIdSiblingsOf(sectionTipo: string): Promise<Map<string
 		const siblingTipo = await declaredImageIdOf(component);
 		if (siblingTipo !== null) await enrolSibling(siblings, siblingTipo, component.tipo);
 	}
-	memoizeAtGeneration(SIBLINGS_BY_SECTION, sectionTipo, siblings, generation);
+	await memoizeAtGeneration(SIBLINGS_BY_SECTION, sectionTipo, siblings, generation, sectionTipo);
 	return siblings;
 }
 
@@ -82,7 +82,7 @@ export async function imageIdBucketSiblingsOf(
 		const bucketTipo = await declaredAdditionalPathOf(component.tipo);
 		if (bucketTipo !== null) await enrolSibling(buckets, bucketTipo, component.tipo);
 	}
-	memoizeAtGeneration(BUCKETS_BY_SECTION, sectionTipo, buckets, generation);
+	await memoizeAtGeneration(BUCKETS_BY_SECTION, sectionTipo, buckets, generation, sectionTipo);
 	return buckets;
 }
 

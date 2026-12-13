@@ -96,7 +96,13 @@ async function toolEntryIndex(): Promise<ToolEntryIndex> {
 	const index: ToolEntryIndex = new Map();
 	await indexOntologyBags(index);
 	await indexOverrides(index);
-	memoizeAtGeneration(toolEntryIndexCache, 'index', { generation, index }, ontologyGeneration);
+	await memoizeAtGeneration(
+		toolEntryIndexCache,
+		'index',
+		{ generation, index },
+		ontologyGeneration,
+		null,
+	);
 	return index;
 }
 

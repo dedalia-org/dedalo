@@ -250,7 +250,13 @@ export async function sectionDeclaresComponent(
 			record[component.tipo] = true;
 		}
 		members = Object.freeze(record);
-		memoizeAtGeneration(declaredComponentCache, sectionTipo, members, generation);
+		await memoizeAtGeneration(
+			declaredComponentCache,
+			sectionTipo,
+			members,
+			generation,
+			sectionTipo,
+		);
 	}
 	return members[componentTipo] === true;
 }

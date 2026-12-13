@@ -788,7 +788,7 @@ async function relationComponentsOf(sectionTipo: string): Promise<readonly strin
 	}
 	for (const tipo of await metadataRelationTipos()) tipos.add(tipo);
 	const list = Object.freeze([...tipos]);
-	memoizeAtGeneration(relationComponentsCache, sectionTipo, list, generation);
+	await memoizeAtGeneration(relationComponentsCache, sectionTipo, list, generation, sectionTipo);
 	return list;
 }
 

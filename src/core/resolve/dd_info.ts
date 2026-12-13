@@ -62,7 +62,7 @@ async function getThesaurusMap(sectionTipo: string): Promise<ThesaurusMapConfig>
 					? term
 					: [term],
 	};
-	memoizeAtGeneration(mapCache, sectionTipo, resolved, generation);
+	await memoizeAtGeneration(mapCache, sectionTipo, resolved, generation, sectionTipo);
 	return resolved;
 }
 

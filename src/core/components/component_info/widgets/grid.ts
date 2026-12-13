@@ -141,7 +141,10 @@ export async function resolveGridColumns(
 			}
 		}
 	}
-	memoizeAtGeneration(gridColumnsCache, cacheKey, columns, generation);
+	await memoizeAtGeneration(gridColumnsCache, cacheKey, columns, generation, [
+		componentTipo,
+		ownerSectionTipo,
+	]);
 	return columns;
 }
 

@@ -34,11 +34,11 @@ import { searchGrantMembers } from '../../src/core/security/search_element_grant
 const VIEWER: Principal = { userId: 938201, isGlobalAdmin: false, isDeveloper: false };
 
 describe('A. the memo door caps every cache it writes', () => {
-	test('MAX + 1 distinct keys → never past the cap; oldest dropped, newest kept', () => {
+	test('MAX + 1 distinct keys → never past the cap; oldest dropped, newest kept', async () => {
 		const cache = new Map<string, number>();
 		const generation = currentOntologyGeneration();
 		for (let index = 0; index <= MAX_MEMOIZED_ENTRIES; index++) {
-			memoizeAtGeneration(cache, `k${index}`, index, generation);
+			await memoizeAtGeneration(cache, `k${index}`, index, generation, null);
 		}
 		expect(cache.size).toBeLessThanOrEqual(MAX_MEMOIZED_ENTRIES);
 		expect(cache.size).toBeGreaterThan(MAX_MEMOIZED_ENTRIES / 2); // a tenth, not a wipe
@@ -46,13 +46,13 @@ describe('A. the memo door caps every cache it writes', () => {
 		expect(cache.has('k0')).toBe(false);
 	});
 
-	test('re-setting a present key at the cap evicts nothing', () => {
+	test('re-setting a present key at the cap evicts nothing', async () => {
 		const cache = new Map<string, number>();
 		const generation = currentOntologyGeneration();
 		for (let index = 0; index < MAX_MEMOIZED_ENTRIES; index++) {
-			memoizeAtGeneration(cache, `k${index}`, index, generation);
+			await memoizeAtGeneration(cache, `k${index}`, index, generation, null);
 		}
-		memoizeAtGeneration(cache, 'k5', -5, generation);
+		await memoizeAtGeneration(cache, 'k5', -5, generation, null);
 		expect(cache.size).toBe(MAX_MEMOIZED_ENTRIES);
 		expect(cache.get('k5')).toBe(-5);
 	});

@@ -58,6 +58,7 @@ import {
 	boundedMemoSet,
 	MAX_MEMOIZED_ENTRIES,
 	registerOntologyCacheClearer,
+	registerOntologyCacheSizer,
 } from './cache_invalidation.ts';
 
 /**
@@ -67,6 +68,7 @@ import {
 export function createOntologyCache<K, V>(): Map<K, V> {
 	const cache = new Map<K, V>();
 	registerOntologyCacheClearer(() => cache.clear());
+	registerOntologyCacheSizer(() => cache.size);
 	return cache;
 }
 

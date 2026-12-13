@@ -53,6 +53,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
+	type MemoSubject,
 	memoizeAtGeneration,
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
@@ -122,7 +123,7 @@ export async function configChildrenArePerLocator(tipo: string): Promise<boolean
 		model !== null &&
 		getResolveDataId(model) === 'relation_index' &&
 		(await resolveOwnConfigMap(tipo)).rawDdos === null;
-	memoizeAtGeneration(perLocatorCache, tipo, perLocator, generation);
+	await memoizeAtGeneration(perLocatorCache, tipo, perLocator, generation, tipo);
 	return perLocator;
 }
 
@@ -191,11 +192,11 @@ export async function exportConfigChildren(
 	}
 	if (await configChildrenArePerLocator(tipo)) {
 		const sectionTipo = requireLocatorSection(tipo, locatorSectionTipo);
-		return memoizedChildren(`${tipo}|${sectionTipo}`, () =>
+		return memoizedChildren(`${tipo}|${sectionTipo}`, [tipo, sectionTipo], () =>
 			relationIndexLocatorChildren(sectionTipo),
 		);
 	}
-	return memoizedChildren(tipo, () => staticChildren(tipo));
+	return memoizedChildren(tipo, tipo, () => staticChildren(tipo));
 }
 
 /**
@@ -213,13 +214,14 @@ function requireLocatorSection(tipo: string, locatorSectionTipo: string | undefi
 /** Serve `cacheKey` from childrenCache, computing + storing it on a miss. */
 async function memoizedChildren(
 	cacheKey: string,
+	subject: MemoSubject,
 	compute: () => Promise<readonly RawConfigDdo[]>,
 ): Promise<readonly RawConfigDdo[]> {
 	const cached = childrenCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const children = await compute();
-	memoizeAtGeneration(childrenCache, cacheKey, children, generation);
+	await memoizeAtGeneration(childrenCache, cacheKey, children, generation, subject);
 	return children;
 }
 

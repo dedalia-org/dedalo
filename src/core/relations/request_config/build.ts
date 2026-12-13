@@ -71,7 +71,7 @@ export async function findSectionListChild(
 	// Not written from inside a transaction (an uncommitted ontology write must
 	// not publish its answer process-wide) nor when an ontology write cleared
 	// the cache mid-read (RCD-45: a pre-write answer would hold until the next).
-	memoizeAtGeneration(sectionListChildCache, cacheKey, found, generation);
+	await memoizeAtGeneration(sectionListChildCache, cacheKey, found, generation, ownerTipo);
 	return found;
 }
 

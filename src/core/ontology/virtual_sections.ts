@@ -54,10 +54,8 @@ export async function getVirtualSectionsOf(realTipo: string): Promise<readonly s
 	const answer = Object.freeze(virtuals);
 	// RCY-223: the key is the CLIENT's source.section_tipo (the search panel's
 	// grant asks before it refuses) — a tipo that names no ontology node is
-	// served, never memoized, so invented keys cannot grow the heap.
-	if ((await getModelByTipo(realTipo)) !== null) {
-		memoizeAtGeneration(virtualSectionsCache, realTipo, answer, generation);
-	}
+	// served, never memoized (the door's subject rule), so invented keys cannot grow the heap.
+	await memoizeAtGeneration(virtualSectionsCache, realTipo, answer, generation, realTipo);
 	return answer;
 }
 

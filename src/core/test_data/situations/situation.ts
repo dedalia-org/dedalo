@@ -125,7 +125,8 @@ async function buildModelTipoMap(): Promise<Map<string, string>> {
 		const name = modelNameOf(await readDdOntologyRow(tipo)).model;
 		if (typeof name === 'string' && name !== '' && !built.has(name)) built.set(name, tipo);
 	}
-	for (const [name, tipo] of built) memoizeAtGeneration(modelTipoCache, name, tipo, generation);
+	for (const [name, tipo] of built)
+		await memoizeAtGeneration(modelTipoCache, name, tipo, generation, tipo);
 	return built;
 }
 

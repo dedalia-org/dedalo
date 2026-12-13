@@ -107,7 +107,7 @@ async function getRelationChildrenTipo(sectionTipo: string): Promise<string | nu
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const found = await findFirstDescendantTipoByModel(sectionTipo, 'component_relation_children');
-	memoizeAtGeneration(childrenTipoCache, sectionTipo, found, generation);
+	await memoizeAtGeneration(childrenTipoCache, sectionTipo, found, generation, sectionTipo);
 	return found;
 }
 
