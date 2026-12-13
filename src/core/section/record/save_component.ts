@@ -98,6 +98,7 @@ import {
 	isFieldlessValueItem,
 } from '../../resolve/data_item_emptiness.ts';
 import {
+	assertAddedLocatorTargetsLive,
 	lockLocatorTargets,
 	type ModifiedAuditTipo,
 	persistAppendedKeyItems,
@@ -108,7 +109,11 @@ import {
 import { ownedCopy } from '../../section_record/owned_value.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
-import type { AppendMergeResult, RelationAppendValidator } from './append_merge.ts';
+import type {
+	AppendMergeResult,
+	AppendSkipReason,
+	RelationAppendValidator,
+} from './append_merge.ts';
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
@@ -307,7 +312,20 @@ export interface SaveResult {
 	appendedIdMap?: Map<string, unknown>;
 	/** INTERNAL, never on the wire: incoming entries skipped as already present. */
 	appendSkipped?: number;
+	/**
+	 * INTERNAL, never on the wire (appendImport saves only): every incoming
+	 * item's fate, by incoming position — `added`, or why the merge skipped it
+	 * (RCY-052: a batch appender reads per item what its ONE save did).
+	 */
+	appendVerdicts?: AppendItemVerdict[];
 }
+
+/**
+ * One incoming item's fate in an append merge: `added` (stored by the save),
+ * or the reason the merge skipped it. A constraint refusal is never a verdict:
+ * it THROWS, exactly as the save throws it.
+ */
+export type AppendItemVerdict = 'added' | AppendSkipReason;
 
 /**
  * A write was addressed to a component whose value is DERIVED from a
@@ -1868,7 +1886,7 @@ async function appendChangeStep(
 	const outcome = await mergeAppendForSave(context, stored, incoming);
 	if (appendMergeChanged(stored, outcome)) return { outcome, noop: null };
 	const noop: SaveResult = { ok: true, message: 'ok', data: storedValue };
-	await attachAppendOutcome(noop, outcome);
+	await attachAppendOutcome(noop, outcome, incoming.length);
 	return { outcome, noop };
 }
 
@@ -1879,11 +1897,132 @@ async function appendChangeStep(
 async function attachAppendOutcome(
 	result: SaveResult,
 	outcome: AppendMergeResult | null,
+	incomingCount: number,
 ): Promise<void> {
 	if (outcome === null) return;
 	const { resolveAppendedIdMap } = await import('./append_merge.ts');
 	result.appendedIdMap = resolveAppendedIdMap(outcome.idMapPlan);
 	result.appendSkipped = outcome.skipped.filter((skip) => skip.reason === 'duplicate').length;
+	result.appendVerdicts = appendVerdictsOf(outcome, incomingCount);
+}
+
+/** Every incoming item's verdict (`count` incoming items): `added` unless the merge skipped it. */
+function appendVerdictsOf(outcome: AppendMergeResult, count: number): AppendItemVerdict[] {
+	const verdicts: AppendItemVerdict[] = Array.from({ length: count }, () => 'added');
+	for (const skip of outcome.skipped) verdicts[skip.index] = skip.reason;
+	return verdicts;
+}
+
+/**
+ * THE APPEND VERDICT DOOR (RCY-052) — what an `appendImport` save of `request`
+ * WOULD do with each incoming item against `existing`, WRITE-FREE: no lock, no
+ * key write, no history. It runs the save's own merge with the save's own
+ * insert-law validator (dedup, selection cap, target and access gates — a
+ * constraint refusal THROWS the save's typed error), so a batch appender can
+ * judge each item where its unit of work runs (an op under its savepoint) and
+ * write the accepted items of one field in ONE save at the end.
+ *
+ * WHY (the class): an appender that saves one item at a time into one relation
+ * field writes, per save, the WHOLE growing array — the record row, its
+ * history pair (bulk_capture.ts) and the WAL of both: N appends cost O(N²)
+ * bytes in one transaction (tool_import_rdf: ~45 MB of Time Machine for the
+ * 1,024 links one IRI may carry). One save per field per unit of work is O(N).
+ *
+ * `existing` is what the field holds AT THIS POINT of the appender's unit of
+ * work: the stored items read RAW under the caller's row lock (holes kept —
+ * the cap counts what the save's lock read counts), then every item it has
+ * already accepted, in order — the same sequence the final save replays, so
+ * the final save's `appendVerdicts` must answer `added` for every item
+ * accepted here (the appender asserts it: a difference is a fault).
+ *
+ * THE CHOKEPOINT'S REFUSALS ARE ASKED HERE TOO (record_write.ts §3h), so a
+ * refusal lands where the item is judged, never only at the final save:
+ *   - the save door's target PRE-LOCK (`FOR KEY SHARE` on every target, held to
+ *     COMMIT — a concurrent delete waits for the appender's commit, as it waited
+ *     for each item's own save) and the deleted-target refusal
+ *     (`relation.target_deleted`, assertAddedLocatorTargetsLive);
+ *   - a covered observer slot (`record.derived_slot`): an append always adds.
+ * So the door runs INSIDE the appender's transaction (the locks hold to its
+ * COMMIT); outside one the target lock refuses (`internal.invariant`).
+ * And OUT OF SCOPE (`request.invalid_data` — the appender saves item by item):
+ * a parent-link key (its cycle check reads the ancestors from the DATABASE,
+ * where an item judged here is not yet), an alias tipo (the appender reads the
+ * field under the tipo it names, the save under the data tipo), a dataframe
+ * caller, and every literal (its value gates and lanes belong to the save).
+ */
+export async function judgeRelationAppend(
+	givenRequest: SaveRequest,
+	existing: readonly unknown[],
+): Promise<AppendItemVerdict[]> {
+	const request = await judgedAppendRequest(givenRequest);
+	const model = (await getModelByTipo(request.componentTipo)) as string;
+	const lane = await saveLaneOf(request.componentTipo, model, request.lang);
+	const changedData = await applyWriteValueGates(model, request.componentTipo, request.changedData);
+	const value = (changedData[0] as { value?: unknown } | undefined)?.value;
+	const incoming = Array.isArray(value) ? (value as unknown[]) : [];
+	const context: AppendSaveContext = {
+		request,
+		model,
+		column: 'relation',
+		lang: lane.effectiveLang,
+		langSliced: lane.langSliced,
+		translatable: lane.translatable,
+		dataframePairing: null,
+	};
+	await preLockLinkTargets('relation', changedData);
+	const outcome = await mergeAppendForSave(context, [...existing], incoming);
+	await assertAddedLocatorTargetsLive(
+		{
+			table: (await getMatrixTableFromTipo(request.sectionTipo)) ?? '',
+			sectionTipo: request.sectionTipo,
+			sectionId: request.sectionId,
+		},
+		request.componentTipo,
+		'judgeRelationAppend',
+		existing,
+		outcome.items,
+	);
+	return appendVerdictsOf(outcome, incoming.length);
+}
+
+/**
+ * Whether `componentTipo` is a field the verdict door judges (see
+ * {@link judgeRelationAppend}): a relation append whose every refusal the door
+ * can answer where an item is judged. An appender asks this BEFORE judging; a
+ * field outside it is saved item by item.
+ */
+export async function isJudgeableRelationAppend(componentTipo: string): Promise<boolean> {
+	const { resolveDataTipo } = await import('../../ontology/alias.ts');
+	if ((await resolveDataTipo(componentTipo)) !== componentTipo) return false;
+	const model = await getModelByTipo(componentTipo);
+	if (model === null || getColumnNameByModel(model) !== 'relation') return false;
+	if (typeof getImportAppendPolicy(model) === 'object') return false;
+	return !(await judgeOutOfScope(componentTipo));
+}
+
+/** A relation key whose chokepoint refusal the door cannot judge ahead, or that it must refuse. */
+async function judgeOutOfScope(componentTipo: string): Promise<boolean> {
+	const { hasParentLinkWrite } = await import('../../relations/parent.ts');
+	const write = { column: 'relation', key: componentTipo, value: [] };
+	if (await hasParentLinkWrite([write])) return true;
+	const { isCoveredObserverTipo } = await import('./observers.ts');
+	return isCoveredObserverTipo(componentTipo);
+}
+
+/**
+ * The request the verdict door judges: the door's own copy (the copy-on-write
+ * law), addressed to the DATA tipo (the alias hop, as the save), held to the
+ * append backstop and to the door's scope — a plain relation append.
+ */
+async function judgedAppendRequest(givenRequest: SaveRequest): Promise<SaveRequest> {
+	const request = ownedSaveRequest(givenRequest);
+	await assertAppendImportRequest(request);
+	const judgeable =
+		request.callerDataframe == null && (await isJudgeableRelationAppend(request.componentTipo));
+	if (!judgeable) {
+		throw appendRefusal(request, 'the verdict door judges a plain relation append only');
+	}
+	return request;
 }
 
 /*
@@ -2100,6 +2239,30 @@ async function assertDataframeMainsAreMembers(
 	);
 }
 
+/** The language law of one save: the key's flags and the lang its items are filed in. */
+interface SaveLane {
+	translatable: boolean;
+	/** PHP lang-slice gate (isLangSlicedModel — shared with the temporal door). */
+	langSliced: boolean;
+	/**
+	 * PHP's effective lang (resolver.ts effectiveSaveLang): a transliterable
+	 * (with_lang_versions) component keeps the request lang like a translatable
+	 * one. A translatable media key is filed in a REAL language (item_lanes.ts).
+	 */
+	effectiveLang: string;
+}
+
+/** The save's lane — ONE derivation for the save and its verdict door (judgeRelationAppend). */
+async function saveLaneOf(componentTipo: string, model: string, lang: string): Promise<SaveLane> {
+	const translatable = await getTranslatableByTipo(componentTipo);
+	const effectiveLang = itemLaneSaveLang(
+		model,
+		translatable,
+		await effectiveSaveLang(componentTipo, model, lang),
+	);
+	return { translatable, langSliced: isLangSlicedModel(model), effectiveLang };
+}
+
 async function applySaveComponentData(
 	request: SaveRequest,
 	receipt: WriteReceipt,
@@ -2137,10 +2300,7 @@ async function applySaveComponentData(
 		return { ok: false, message: `no matrix table for section '${sectionTipo}'` };
 	}
 
-	const translatable = await getTranslatableByTipo(componentTipo);
-
-	// PHP lang-slice gate (isLangSlicedModel above — shared with the temporal door).
-	const langSliced = isLangSlicedModel(model);
+	const { translatable, langSliced, effectiveLang } = await saveLaneOf(componentTipo, model, lang);
 	// THE LANGUAGE REGION of this key (registry.ts isLangSlicedKey): every
 	// lang-sliced class, plus a translatable media key — its items each carry their
 	// language, so a save in one language replaces that language's items only
@@ -2148,14 +2308,6 @@ async function applySaveComponentData(
 	// literal-class laws (emptiness, collapse, sibling ids, append) stay on
 	// `langSliced`; the history capture derives the same law (bulk_capture.ts).
 	const laneSliced = isLangSlicedKey(model, translatable);
-	// PHP's effective lang (resolver.ts effectiveSaveLang): a transliterable
-	// (with_lang_versions) component keeps the request lang like a translatable one.
-	// A translatable media key is filed in a REAL language (item_lanes.ts).
-	const effectiveLang = itemLaneSaveLang(
-		model,
-		translatable,
-		await effectiveSaveLang(componentTipo, model, lang),
-	);
 
 	// SERIALIZED read-modify-write (S1-02, DEC-01: deliberately STRONGER than
 	// the PHP oracle, whose save flow has no lock/tx and loses one of two
@@ -2271,6 +2423,7 @@ async function applySaveComponentData(
 	const monovalue = isMonovalueModel(model);
 	let createdSectionId: number | null = null;
 	let appendOutcome: AppendMergeResult | null = null;
+	let appendIncoming = 0;
 	// ITEM-LANGUAGE LANES (item_lanes.ts): a translatable media save never edits
 	// another language's item and never drops an untagged one.
 	assertItemLaneTargets({ model, translatable, lane: effectiveLang }, items, changedData, {
@@ -2402,6 +2555,7 @@ async function applySaveComponentData(
 					storedValue,
 				);
 				appendOutcome = step.outcome;
+				appendIncoming = rawItems.length;
 				if (step.noop !== null) return step.noop;
 				items = step.outcome.items;
 				hasRemovals = true; // full-array write + id allocation for the new items
@@ -2857,7 +3011,7 @@ async function applySaveComponentData(
 
 	const result: SaveResult = { ok: true, message: 'ok', data: items };
 	// After the id allocation above: every new appended item now has its id.
-	await attachAppendOutcome(result, appendOutcome);
+	await attachAppendOutcome(result, appendOutcome, appendIncoming);
 	if (createdSectionId !== null) {
 		result.created_section_id = createdSectionId;
 	}

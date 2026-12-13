@@ -20,6 +20,13 @@
  *  E. THE EXECUTOR: a plan past the bounds handed to it directly fails its IRI
  *     before any write; N intermediates (created, then found again on a rerun)
  *     cost O(N) record reads, not O(N²); the links and records are right.
+ *  T. THE TIME MACHINE (RCY-052 residue, C4): the N appends one IRI makes into
+ *     one relation field — N intermediates, or N find_or_create → link — write
+ *     that field ONCE (one bulk pair: BEFORE + after), so its history bytes
+ *     grow linearly with N (4N links ≈ 4× the bytes; op-by-op saves wrote the
+ *     whole growing array per link, ≈ 16×). Saved through the save door's
+ *     per-item verdict (save_component.ts judgeRelationAppend + appendVerdicts):
+ *     each op is judged where it runs, the field is flushed once.
  *
  * Situation: test3 records created at runtime (callers + the intermediates the
  * executor creates), dd800 runs — swept, the sweep asserted. The plan legs read
@@ -32,6 +39,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { parseRdfGraph, type RdfGraph } from '../../src/core/tools/rdf_graph.ts';
@@ -45,10 +53,12 @@ import {
 	planBoundsRefusal,
 	planRdfImport,
 	type RdfDdoStep,
+	type RdfFindOrCreateOp,
 	type RdfImportOntology,
 	type RdfImportOp,
 	type RdfImportPlan,
 	type RdfIntermediateOp,
+	type RdfLinkOp,
 	type RdfOntologyReader,
 	type RdfPlanLangs,
 	type RdfSetOp,
@@ -377,24 +387,27 @@ async function recordReads(run: () => Promise<unknown>): Promise<number> {
 	}
 }
 
+/** Remove every record and dd800 run this file created (asserted gone). Idempotent. */
+async function sweepRunRecords(): Promise<void> {
+	await assertTestDatabase('rdf_import_bounds_native');
+	for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
+	const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
+	for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
+	await sweepActivityRows(SECTION, [...records]);
+	await sweepActivityRows('dd800', [...bulkIds]);
+	const left = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
+		[SECTION, [...records].join(',') || '0'],
+	)) as { n: number }[];
+	expect(left[0]?.n ?? -1).toBe(0);
+}
+
 describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () => {
 	beforeAll(async () => {
 		await assertTestDatabase('rdf_import_bounds_native');
 	});
 
-	afterAll(async () => {
-		await assertTestDatabase('rdf_import_bounds_native');
-		for (const id of records) await cleanScratchRecord(SECTION, id, TABLE);
-		const bulkTable = (await getMatrixTableFromTipo('dd800')) ?? 'matrix_notes';
-		for (const id of bulkIds) await cleanScratchRecord('dd800', id, bulkTable);
-		await sweepActivityRows(SECTION, [...records]);
-		await sweepActivityRows('dd800', [...bulkIds]);
-		const left = (await sql.unsafe(
-			`SELECT count(*)::int AS n FROM ${TABLE} WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
-			[SECTION, [...records].join(',') || '0'],
-		)) as { n: number }[];
-		expect(left[0]?.n ?? -1).toBe(0);
-	}, 120_000);
+	afterAll(sweepRunRecords, 120_000);
 
 	test('M (RCY-054): the membership prune over n ops is linear', async () => {
 		// warm the section-member read once; the timed runs judge one section
@@ -465,5 +478,123 @@ describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () =>
 		const detail = `reads created ${small.created} → ${large.created}, found ${small.found} → ${large.found}`;
 		expect(createdRatio, detail).toBeLessThan(6);
 		expect(foundRatio, detail).toBeLessThan(6);
+	}, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// T: the Time Machine bytes of one field grow linearly with its appends
+// ---------------------------------------------------------------------------
+
+/** N terms found or created by their IRI, each linked from the caller's portal. */
+function linksPlan(name: string, count: number): RdfImportPlan {
+	const ops: RdfImportOp[] = [];
+	for (let index = 0; index < count; index += 1) {
+		const identifier = iriOf(`${name}/t${index}`);
+		const term: RdfFindOrCreateOp = {
+			...BASE,
+			op: 'find_or_create',
+			key: `t${index}`,
+			class_tipo: 'zzrbd91',
+			section_tipo: SECTION,
+			match_component_tipo: IRI,
+			match_model: 'component_iri',
+			match_lang: 'lg-nolan',
+			match_value: identifier,
+			match_item: { iri: identifier },
+			needs_fetch_iri: null,
+		};
+		const link: RdfLinkOp = {
+			...BASE,
+			op: 'link',
+			target: CALLER,
+			section_tipo: SECTION,
+			component_tipo: PORTAL,
+			model: null,
+			to: ref(`t${index}`),
+			to_section_tipo: SECTION,
+		};
+		ops.push(term, link);
+	}
+	return { subject: iriOf(name), class_tipo: 'zzrbd91', section_tipo: SECTION, ops };
+}
+
+/** The caller portal's Time Machine rows and bytes (every row, hidden BEFORE images included). */
+async function portalHistory(callerId: number): Promise<{ rows: number; bytes: number }> {
+	const found = (await sql`
+		SELECT count(*)::int AS rows, coalesce(sum(octet_length(data::text)), 0)::int AS bytes
+		FROM matrix_time_machine
+		WHERE section_tipo = ${SECTION} AND section_id = ${callerId} AND tipo = ${PORTAL}
+	`) as { rows: number; bytes: number }[];
+	return { rows: Number(found[0]?.rows), bytes: Number(found[0]?.bytes) };
+}
+
+describe.skipIf(!DB_READY)('T: one field, one history pair (RCY-052 residue)', () => {
+	beforeAll(async () => {
+		await assertTestDatabase('rdf_import_bounds_native');
+	});
+
+	// the records and their history rows (cleanScratchRecord takes both)
+	afterAll(sweepRunRecords, 120_000);
+
+	for (const [shape, planOf] of [
+		['N intermediates', creatorsPlan],
+		['N find_or_create → link', linksPlan],
+	] as const) {
+		test(`T (${shape}): 4N appends into one field write ~4× the history bytes, in ONE pair`, async () => {
+			const measure = async (count: number) => {
+				const caller = await newRecord();
+				const report = await rdf(caller, [planOf(`tm-${shape.length}-${count}`, count)]);
+				expect(report.iris[0]?.error ?? null).toBeNull();
+				expect(await links(caller)).toHaveLength(count);
+				return portalHistory(caller);
+			};
+			const small = await measure(12);
+			const large = await measure(48);
+			// one field, one unit of work → one bulk pair (the BEFORE image + the after-row)
+			expect(small.rows).toBe(2);
+			expect(large.rows).toBe(2);
+			// linear: 4× the links ≈ 4× the bytes (op-by-op saves: Σk ≈ 15×)
+			const detail = `history bytes ${small.bytes} → ${large.bytes}`;
+			expect(large.bytes / small.bytes, detail).toBeLessThan(6);
+		}, 120_000);
+	}
+
+	test('T: a link to a DELETED record is refused AT ITS OP (the chokepoint law, judged ahead) — a skip, the field still flushes, the IRI commits', async () => {
+		const dead = await newRecord();
+		await deleteSectionRecord(SECTION, dead, -1);
+		const caller = await newRecord();
+		const plan = linksPlan('tm-dead', 2);
+		const deadLink = set(CALLER, PORTAL, {
+			type: 'dd151',
+			section_tipo: SECTION,
+			section_id: dead,
+			from_component_tipo: PORTAL,
+		});
+		const report = await rdf(caller, [{ ...plan, ops: [...plan.ops, deadLink] }]);
+		// judged only at the final save, the refusal would fail the whole IRI
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.skipped.map((entry) => entry.code)).toContain('relation.target_deleted');
+		expect(await links(caller)).toHaveLength(2);
+		expect((await portalHistory(caller)).rows).toBe(2);
+	}, 120_000);
+
+	test('T: an item the insert law DROPS (a self-link) is judged at its op — the field still flushes once, the IRI commits', async () => {
+		const caller = await newRecord();
+		const plan = linksPlan('tm-self', 3);
+		const selfLink: RdfLinkOp = {
+			...BASE,
+			op: 'link',
+			target: CALLER,
+			section_tipo: SECTION,
+			component_tipo: PORTAL,
+			model: null,
+			to: CALLER,
+			to_section_tipo: SECTION,
+		};
+		const report = await rdf(caller, [{ ...plan, ops: [...plan.ops, selfLink] }]);
+		// staged unjudged, the flush would meet a verdict it did not expect: the whole IRI would fail
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(await links(caller)).toHaveLength(3);
+		expect((await portalHistory(caller)).rows).toBe(2);
 	}, 120_000);
 });

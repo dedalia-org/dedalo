@@ -20,7 +20,11 @@
  *  - the BACKSTOP: a refusing model (media, single-choice) throws even when
  *    the tool is bypassed, and nothing is written;
  *  - the WIRE DOOR (dd_core_api save) cannot set it: a client rqo carrying
- *    `appendImport` anywhere still REPLACES.
+ *    `appendImport` anywhere still REPLACES;
+ *  - THE VERDICT DOOR (RCY-052): judgeRelationAppend answers, per incoming
+ *    item and WRITE-FREE (no key change, no TM row), exactly the
+ *    `appendVerdicts` the save then reports — added / duplicate / dropped; it
+ *    judges a plain relation append only.
  *
  * Scratch surface: test3 records created at runtime (the generic `test` TLD
  * bench: test80 portal, test100 geolocation, test99 image, test91 select),
@@ -33,11 +37,16 @@ import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	isJudgeableRelationAppend,
+	judgeRelationAppend,
+	type SaveRequest,
+	saveComponentData,
+} from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
@@ -51,6 +60,9 @@ const SELECT = 'test91'; // component_select — single choice, refuses append
 /** Scratch TLD of the capped portal node (orphan parent: no section walk reaches it). */
 const CAP_TLD = 'zzapx';
 const CAPPED = `${CAP_TLD}1`; // component_portal, data_limit 1, targets test3
+const ALIAS = `${CAP_TLD}2`; // component_alias of PORTAL (the verdict door's scope leg)
+const PARENT = 'test195'; // component_relation_parent (cycle-checked from the database)
+const COVERED = 'test199'; // component_portal an observer recomputes (a covered slot)
 const USER_ID = -1;
 const ROOT: Principal = { userId: USER_ID, isGlobalAdmin: true, isDeveloper: true };
 
@@ -247,6 +259,18 @@ beforeAll(async () => {
 		},
 	});
 	await seed(cappedHostId, 'relation', CAPPED, [CAPPED_STORED()]);
+	await upsertDdOntologyNode({
+		tipo: ALIAS,
+		parent: 'test34',
+		model: 'component_alias',
+		tld: CAP_TLD,
+		term: { 'lg-spa': 'scratch alias of the append portal' },
+		is_model: false,
+		is_translatable: false,
+		is_main: false,
+		properties: { alias_of: PORTAL },
+	});
+	await clearOntologyDerivedCaches();
 	await seed(geoHostId, 'geo', GEO, [GEO_STORED]);
 	await seed(wireHostId, 'relation', PORTAL, [locator(1, targetA)]);
 }, 30000);
@@ -411,6 +435,80 @@ describe('appendImport — portal (relation items)', () => {
 			/selection_limit/,
 		);
 		expect(await stored(cappedHostId, 'relation', CAPPED)).toEqual(before);
+	}, 30000);
+});
+
+describe('appendImport — the per-item verdict door (RCY-052)', () => {
+	test('judgeRelationAppend is write-free and answers what the save then does, item by item', async () => {
+		const host = await newRecord();
+		await seed(host, 'relation', PORTAL, [locator(1, targetA)]);
+		const request: SaveRequest = {
+			componentTipo: PORTAL,
+			sectionTipo: SECTION,
+			sectionId: host,
+			lang: 'lg-nolan',
+			userId: USER_ID,
+			principal: ROOT,
+			appendImport: true,
+			changedData: [
+				{
+					action: 'set_data',
+					value: [
+						{ section_tipo: SECTION, section_id: targetB }, // new
+						{ section_tipo: SECTION, section_id: targetA }, // stored
+						{ section_tipo: SECTION, section_id: host }, // a self-link: the insert law drops it
+					],
+				},
+			],
+		};
+		const before = await stored(host, 'relation', PORTAL);
+		// the door locks the targets to its caller's COMMIT: it runs inside the caller's transaction
+		const verdicts = await withTransaction(() => judgeRelationAppend(request, before));
+		expect(verdicts).toEqual(['added', 'duplicate', 'dropped']);
+		// write-free: the key and the history are untouched
+		expect(await stored(host, 'relation', PORTAL)).toEqual(before);
+		const history = (await sql`
+			SELECT count(*)::int AS n FROM matrix_time_machine
+			WHERE section_tipo = ${SECTION} AND section_id = ${host} AND tipo = ${PORTAL}
+		`) as { n: number }[];
+		expect(history[0]?.n).toBe(0);
+		// the save replays the same judgement and reports it per item
+		const result = await saveComponentData(request);
+		expect(result.ok).toBe(true);
+		expect(result.appendVerdicts).toEqual(verdicts);
+		expect(await stored(host, 'relation', PORTAL)).toHaveLength(2);
+	}, 30000);
+
+	test('its scope: a plain relation append — never a parent link, a covered slot, an alias, a single choice, a literal', async () => {
+		// anti-vacuity: each excluded tipo IS what it stands for
+		const { getModelByTipo } = await import('../../src/core/ontology/resolver.ts');
+		const { resolveDataTipo } = await import('../../src/core/ontology/alias.ts');
+		const { isCoveredObserverTipo } = await import('../../src/core/section/record/observers.ts');
+		expect(await getModelByTipo(PARENT)).toBe('component_relation_parent');
+		expect(await isCoveredObserverTipo(COVERED)).toBe(true);
+		expect(await resolveDataTipo(ALIAS)).toBe(PORTAL);
+		expect(await isJudgeableRelationAppend(PORTAL)).toBe(true);
+		for (const tipo of [PARENT, COVERED, ALIAS, SELECT, GEO]) {
+			expect(await isJudgeableRelationAppend(tipo), tipo).toBe(false);
+		}
+	}, 30000);
+
+	test('the verdict door judges a plain relation append only: a literal is refused', async () => {
+		const refusal = await judgeRelationAppend(
+			{
+				componentTipo: GEO,
+				sectionTipo: SECTION,
+				sectionId: geoHostId,
+				lang: 'lg-nolan',
+				userId: USER_ID,
+				principal: ROOT,
+				appendImport: true,
+				changedData: [{ action: 'set_data', value: [] }],
+			},
+			[],
+		).catch((error: unknown) => error);
+		expect(refusal).toBeInstanceOf(DedaloError);
+		expect((refusal as DedaloError).code).toBe('request.invalid_data');
 	}, 30000);
 });
 

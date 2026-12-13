@@ -108,6 +108,9 @@ import { containsDedaloTag } from '../../../src/core/section/record/append_merge
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import {
 	isInstalledDataLang,
+	isJudgeableRelationAppend,
+	judgeRelationAppend,
+	type SaveRequest,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
@@ -307,6 +310,23 @@ interface IriRun {
 	 * no savepoint encloses it any more.
 	 */
 	readonly undo: (() => void)[];
+	/**
+	 * THE STAGED APPENDS (RCY-052), by {@link fieldKey}: the relation items an op
+	 * ACCEPTED into a field (judged where the op runs, under its savepoint — see
+	 * {@link stageItems}) and that ONE save per field writes when every op has
+	 * run ({@link flushStaged}). Saved op by op, each save wrote the field's whole
+	 * growing array — its row, its Time Machine pair and their WAL: O(N²) bytes
+	 * for the N links of one field. Every read of a field sees its staged items
+	 * ({@link storedItems}); journaled like the rest of the run.
+	 */
+	readonly staged: Map<string, StagedField>;
+}
+
+/** One field's staged relation appends, in the order its ops accepted them. */
+interface StagedField {
+	readonly record: BoundRecord;
+	readonly componentTipo: string;
+	readonly items: RdfPlanItem[];
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +368,34 @@ function deferOp(run: IriRun, pending: PendingIntermediate, op: RdfSetOp | RdfLi
 
 function rowKey(record: { section_tipo: string; section_id: number }): string {
 	return `${record.section_tipo}\u0000${record.section_id}`;
+}
+
+function fieldKey(
+	record: { section_tipo: string; section_id: number },
+	componentTipo: string,
+): string {
+	return `${rowKey(record)}\u0000${componentTipo}`;
+}
+
+/** Stage `items` into the field (journaled: a rollback cuts the field back). */
+function stage(
+	run: IriRun,
+	record: BoundRecord,
+	componentTipo: string,
+	items: RdfPlanItem[],
+): void {
+	const key = fieldKey(record, componentTipo);
+	let field = run.staged.get(key);
+	if (field === undefined) {
+		field = { record, componentTipo, items: [] };
+		journalSet(run, run.staged, key, field);
+	}
+	const staged = field;
+	const length = staged.items.length;
+	staged.items.push(...items);
+	run.undo.push(() => {
+		staged.items.length = length;
+	});
 }
 
 /** The record's row as this transaction sees it — read once, until a write forgets it. */
@@ -518,8 +566,9 @@ async function storedItems(
 	model: string,
 ): Promise<unknown[]> {
 	const row = await cachedRow(run, record);
-	if (row === null) return [];
-	return readComponentItems(row, componentTipo, model) ?? [];
+	const stored = row === null ? [] : (readComponentItems(row, componentTipo, model) ?? []);
+	const staged = run.staged.get(fieldKey(record, componentTipo))?.items ?? [];
+	return staged.length === 0 ? stored : [...stored, ...staged];
 }
 
 /** The incoming items left to write, or the reason none is. */
@@ -754,6 +803,24 @@ async function saveItems(
 ): Promise<number> {
 	const append = appendsInto(model, items);
 	const outcome = await saveComponentData({
+		...saveRequestOf(run, record, componentTipo, lang, items),
+		bulkProcessId: await bulkId(run),
+		...(append ? { appendImport: true as const } : {}),
+	});
+	forgetRow(run, record);
+	if (outcome.ok === false) throw saveFailed(record, componentTipo, outcome.message);
+	return outcome.appendSkipped ?? 0;
+}
+
+/** The save of `items` into one field of `record`, as this run's principal. */
+function saveRequestOf(
+	run: IriRun,
+	record: BoundRecord,
+	componentTipo: string,
+	lang: string,
+	items: RdfPlanItem[],
+): SaveRequest {
+	return {
 		componentTipo,
 		sectionTipo: record.section_tipo,
 		sectionId: record.section_id,
@@ -761,17 +828,112 @@ async function saveItems(
 		changedData: [{ action: 'set_data', id: null, value: items }],
 		userId: run.principal.userId,
 		principal: run.principal,
+	};
+}
+
+/** A save the engine refused without a typed error: an INTERNAL fault (the whole IRI rolls back). */
+function saveFailed(record: BoundRecord, componentTipo: string, why: string): DedaloError {
+	return new DedaloError('record.save_failed', {
+		message: `tool_import_rdf: ${record.section_tipo}/${record.section_id} ${componentTipo} refused: ${why}`,
+		coordinates: { section_tipo: record.section_tipo, tipo: componentTipo },
+	});
+}
+
+/**
+ * A relation APPEND the save door can judge item by item (lg-nolan, its
+ * isJudgeableRelationAppend: no parent link, no covered slot, no alias) is
+ * staged ({@link stageItems}); every other write is saved now
+ * ({@link saveItems}). Answers how many items were already stored.
+ */
+async function writeOrStage(
+	run: IriRun,
+	record: BoundRecord,
+	componentTipo: string,
+	lang: string,
+	items: RdfPlanItem[],
+	model: string,
+): Promise<number> {
+	const stageable =
+		lang === 'lg-nolan' &&
+		appendsInto(model, items) &&
+		(await isJudgeableRelationAppend(componentTipo));
+	return stageable
+		? stageItems(run, record, componentTipo, items)
+		: saveItems(run, record, componentTipo, lang, items, model);
+}
+
+/**
+ * Judge a relation append where the op runs — the save door's own verdict
+ * (judgeRelationAppend: its merge, its insert law; a refusal THROWS the save's
+ * typed error, so the op's savepoint takes it back exactly as a refused save)
+ * — against the field as this IRI has it so far (stored + staged), and stage
+ * what it accepts. Nothing is written here: {@link flushStaged} writes the
+ * field ONCE. Answers how many items were already present.
+ */
+async function stageItems(
+	run: IriRun,
+	record: BoundRecord,
+	componentTipo: string,
+	items: RdfPlanItem[],
+): Promise<number> {
+	const existing = await rawFieldItems(run, record, componentTipo);
+	const verdicts = await judgeRelationAppend(
+		{ ...saveRequestOf(run, record, componentTipo, 'lg-nolan', items), appendImport: true },
+		existing,
+	);
+	const accepted = items.filter((_, index) => verdicts[index] === 'added');
+	if (accepted.length > 0) stage(run, record, componentTipo, accepted);
+	return verdicts.filter((verdict) => verdict === 'duplicate').length;
+}
+
+/**
+ * The field's items as the SAVE reads them under its lock — the raw relation key
+ * (holes kept: the cap counts them) — then its staged items. The judge's
+ * baseline must be the final save's, item for item.
+ */
+async function rawFieldItems(
+	run: IriRun,
+	record: BoundRecord,
+	componentTipo: string,
+): Promise<unknown[]> {
+	const row = await cachedRow(run, record);
+	const bag = (row?.columns as Record<string, Record<string, unknown> | null> | undefined)
+		?.relation;
+	const raw = bag?.[componentTipo];
+	const stored = Array.isArray(raw) ? raw : [];
+	const staged = run.staged.get(fieldKey(record, componentTipo))?.items ?? [];
+	return [...stored, ...staged];
+}
+
+/**
+ * Write every staged field — ONE append save per field, after every op ran,
+ * inside the IRI's transaction (RCY-052). The save replays the sequence each op
+ * was judged against, so its per-item verdicts must all be `added`: anything
+ * else (or a refusal) is a FAULT, and the whole IRI rolls back.
+ */
+async function flushStaged(run: IriRun): Promise<void> {
+	for (const field of run.staged.values()) await flushField(run, field);
+}
+
+async function flushField(run: IriRun, field: StagedField): Promise<void> {
+	const { record, componentTipo, items } = field;
+	if (items.length === 0) return;
+	const outcome = await saveComponentData({
+		...saveRequestOf(run, record, componentTipo, 'lg-nolan', items),
 		bulkProcessId: await bulkId(run),
-		...(append ? { appendImport: true as const } : {}),
+		appendImport: true,
 	});
 	forgetRow(run, record);
-	if (outcome.ok === false) {
-		throw new DedaloError('record.save_failed', {
-			message: `tool_import_rdf: ${record.section_tipo}/${record.section_id} ${componentTipo} refused: ${outcome.message}`,
-			coordinates: { section_tipo: record.section_tipo, tipo: componentTipo },
-		});
+	if (outcome.ok === false) throw saveFailed(record, componentTipo, outcome.message);
+	const verdicts = outcome.appendVerdicts ?? [];
+	const drifted = verdicts.length !== items.length || verdicts.some((v) => v !== 'added');
+	if (drifted) {
+		throw saveFailed(
+			record,
+			componentTipo,
+			`staged appends judged differently (${verdicts.join(', ')})`,
+		);
 	}
-	return outcome.appendSkipped ?? 0;
 }
 
 /** Write `items` into one component of one record, never overwriting; report what happened. */
@@ -790,7 +952,14 @@ async function writeItems(
 	if (unwritable !== null) return skip(run, componentTipo, unwritable, record);
 	const plan = await writePlanFor(run, record, componentTipo, model as string, lang, [...items]);
 	if (plan.reason !== null) return skip(run, componentTipo, plan.reason, record);
-	const duplicates = await saveItems(run, record, componentTipo, lang, plan.items, model as string);
+	const duplicates = await writeOrStage(
+		run,
+		record,
+		componentTipo,
+		lang,
+		plan.items,
+		model as string,
+	);
 	if (duplicates >= plan.items.length) return skip(run, componentTipo, 'already present', record);
 	run.report.written.push({
 		section_tipo: record.section_tipo,
@@ -1693,6 +1862,7 @@ async function runIri(
 				// no savepoint encloses a top-level op once it is done: its undo steps are dead
 				run.undo.length = 0;
 			}
+			await flushStaged(run);
 			reportUnrealized(run);
 		});
 	} catch (error) {
@@ -1722,6 +1892,7 @@ function newIriRun(
 		rows: new Map(),
 		born: new Map(),
 		undo: [],
+		staged: new Map(),
 	};
 }
 

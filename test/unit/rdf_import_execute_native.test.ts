@@ -1463,15 +1463,18 @@ describe.if(DB_READY)(
 		});
 
 		test('the FIRST writing op refused: the dd800 it minted is forgotten, the next write mints the run’s real one', async () => {
+			// The refused writer is a SINGLE-CHOICE set — saved at its op, so it MINTS
+			// the dd800 before its save refuses. (A portal append is judged write-free
+			// and staged since RCY-052: refused there, it mints nothing.)
 			const id = await newRecord();
 			const report = await run(id, [
 				plan(iriOf('mint-refused'), [
-					set(CALLER, PORTAL, 'lg-nolan', [
+					set(CALLER, SELECT, 'lg-nolan', [
 						{
 							type: 'dd151',
 							section_tipo: 'zzrdfexecnosuch',
 							section_id: 1,
-							from_component_tipo: PORTAL,
+							from_component_tipo: SELECT,
 						},
 					]),
 					set(CALLER, TITLE, 'lg-eng', [{ value: 'After refusal' }]),

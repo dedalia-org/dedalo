@@ -51,3 +51,45 @@
   membership check (`import_files_members.ts` `bySection`, a client-sent ddo_map):
   `test/unit/import_files_members_linear_native.test.ts`. No parity fixture carries these documents → no fixture
   change.
+
+## Addendum (2026-12-13, C4) — the Residue CLOSED: one write per relation field per IRI
+
+- **Class:** a batch appender saving one item at a time into ONE relation field inside one unit
+  of work — every save writes the field's whole growing array (the row, its bulk pair BEFORE +
+  after, the WAL of both): N appends = O(N²) bytes in one transaction.
+- **Shape after:** the save door gains a write-free verdict door, `judgeRelationAppend(request,
+  existing)` (`src/core/section/record/save_component.ts`): the save's own merge + insert law
+  AND the record-write chokepoint's refusals it can answer ahead (the target pre-lock to COMMIT +
+  `relation.target_deleted`; a covered observer slot), one verdict per incoming item (`added` /
+  `duplicate` / `dropped`; a refusal throws the save's typed error), judged against the RAW locked
+  key + the items already accepted; runs inside the caller's transaction. Scope
+  `isJudgeableRelationAppend`: a plain relation append — never a parent link (its cycle check
+  reads ancestors from the database), a covered slot, an alias, a single choice, a literal, a
+  dataframe caller (`request.invalid_data`); the importer stages only judgeable `lg-nolan` links
+  and saves the rest item by item, as before. Every `appendImport` save reports `SaveResult.appendVerdicts` (internal,
+  never on the wire). The RDF executor judges each relation append where its op runs (under the
+  op's savepoint), stages the accepted items (journaled; every read of the field sees them) and
+  writes each staged field ONCE after the ops (`flushStaged`); a final verdict other than `added`
+  is a fault (the IRI rolls back). Time Machine: ONE bulk pair per field per IRI (was one per
+  link); the history panel shows one entry for the import's links into a field.
+- **Gates:** `test/unit/rdf_import_bounds_native.test.ts` T (N intermediates and N
+  find_or_create → link: 2 history rows per field, 4N links < 6× the bytes — op by op it was
+  16×; a self-link dropped at its op and a link to a DELETED record refused at its op — skips, the
+  IRI commits), `test/unit/save_append_import_native.test.ts` (judge write-free and equal to the
+  save's `appendVerdicts`; the scope, each exclusion proven what it stands for; literal refused),
+  `rdf_import_execute_native` "the FIRST writing op refused" (its refused writer is now a
+  single-choice save, which still mints at its op — the forgetMint path stays gated). Mutants red:
+  staging off (rows 24, bytes 15 561 → 250 353), stage unjudged items, judge bypassed (seven
+  per-op refusal legs), verdicts ignored, deleted-target check off, each scope exclusion off
+  (parent, covered, alias, single choice), forgetMint off.
+- **Residue in this importer (bounded):** fields outside the door's scope are still appended item
+  by item — a parent-link field, and a term's own IRI appended into a record found by an
+  EQUIVALENT (`bindMatch`, a component_iri: ≤ `RDF_MAX_LINKED_LOOKUPS` 128 terms per IRI).
+- **Siblings, NOT fixed here (reported):** same-transaction dataframe frame saves — one slot save
+  per item, each writing the main's whole frame lane (`import_csv_execute.ts` `writeFramesAppend`,
+  `writeLabelFrames`; `import_execute.ts` `writeFieldLabelFrames`): batching needs a slot save
+  carrying several `id_key` callers. Cross-transaction appenders, where each step commits a real
+  state (CSV rows repeating one `section_id` in append mode, one transaction per row;
+  `tool_import_files` N files into one caller portal; agent change-plan append ops, ≤ 64).
+- **Wire:** no fixture change (no parity fixture carries an RDF import).
+
