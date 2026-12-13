@@ -1,0 +1,53 @@
+# WC-2026-12-13-export-record-tally — one running output tally per export record; the export's size laws judged before the work
+
+- **Date:** 2026-12-13 (RC deep audit delta — lane C10: RCY-014, RCY-046, RCY-047, RCY-048,
+  RCY-049, RCY-173, RCY-174, RCX-073 residue).
+- Amends: WC-2026-12-06-export-record-output-bound (the bound now covers the record's WHOLE output,
+  every format), WC-2026-12-05-export-separator-bound (judged at open),
+  WC-2026-12-06-tsv-formula-after-collapse (the qualifier half).
+- Code: `src/diffusion/export/record_bound.ts` (`RecordTally`, `openRecordTally`,
+  `chargeRecordOutput`, `PATH_NODE_CHARS`), `src/diffusion/resolve/resolver.ts`
+  (`ExportAtomRun.recordTally`, charged per path node in `resolveRecordAtoms`),
+  `src/diffusion/export/atoms.ts` (`pushAtom`, `assertCallerSeparators`),
+  `src/diffusion/export/join_atoms.ts` (`atomCharsBound`; the mirror charges the record tally),
+  `src/diffusion/export/grid.ts` (`distinctExportDdos`, `assertColumnRoom`, `exportRunShape`,
+  `drainBufferedGrid`, `chargedRawCell`), `src/diffusion/export/selection_cursor.ts`
+  (`SelectionCursor.assertLive`), `tools/tool_export/server/{export_job,artifact_store}.ts`
+  (`manifestOptions` records the run shape; `eachJob` replaces `listJobs`),
+  `tools/tool_export/server/writers/delimited.ts` (`tsvCell`).
+- Config: `DEDALO_EXPORT_BUFFERED_MAX_CHARS` (64 Mi), `DEDALO_TABLE_MAX_COLUMNS` (16 384).
+
+CLASS: an export producer that builds caller- or data-sized output before any bound counts it.
+The old bound sized two products (grid_value rows, the parents mirror); the walk's path nodes
+(N^depth over shared target sets), its atoms, the raw cells and a duplicated ddo's copy were
+uncounted, and the buffered answer, the column set and the persisted options had no ceiling.
+
+## Shape before → after
+
+| Site | Before | After |
+|---|---|---|
+| one record, any format | refused only for rows / one mirror cell past `DEDALO_EXPORT_RECORD_MAX_CHARS` | one tally per record charged by every producer before it builds (walk node + atom: text + join separators + 64 for its segment; raw cell: its text; grid row copies; the mirror) → `export.record_too_large` {limit, section_id}; `section_id` is the row lines' `rec` (a STRING) in every refusal — the mirror's used to be the number |
+| `ar_ddo_to_export` | a repeated ddo walked and joined twice (grid cells `a \| a`) | identical ddos export once (first kept; same columns, same order); entries charged to the request budget (`tool_export.ar_ddo_to_export`) |
+| grid_value columns | unbounded | past `DEDALO_TABLE_MAX_COLUMNS` → `export.format_limit` {format:'table_columns', limit} before the column exists |
+| buffered get_export_grid | ≤ 1000 records, no size cap | the envelope's total row/col/end size ≤ `DEDALO_EXPORT_BUFFERED_MAX_CHARS` → `export.format_limit` {format:'json_envelope', limit}; the cursor is released |
+| caller separators | refused per record inside the walk (a half-written stream / a failed job) | judged at OPEN for every ddo → `request.invalid_options`, no cursor, no line |
+| `fill_the_gaps` / `data_format` / `breakdown` | persisted and echoed raw (`meta.fill_the_gaps` = the caller's value) | read once (`exportRunShape`): fill_the_gaps boolean or absent, else `request.invalid_options`; the others fall back in their closed sets (unchanged); the meta line and the recorded manifest carry the values the run used |
+| export job listing | every manifest + request held at once | streamed one at a time (`eachJob`) |
+| request-path cursor cut (lifetime / idle) | the walk went on through its fetched page (up to 10 000 records) | the producer asks the cursor at every record boundary: the cut's refusal (`export.deadline_exceeded` / `export.consumer_idle`) at the next record |
+| TSV field starting with `"` | written bare — a qualifier-stripping importer read `"=…"` as `=…` | written qualified (inner quotes doubled): the importer reads the text as stored |
+
+## Gates
+
+- `test/unit/export_record_tally_native.test.ts` A–I. Mutants red: walk node charge (A, B), atom
+  charge (B), raw charge (C), ddo dedupe (D), column ceiling (E), buffered cap (F), separators at
+  open (G, H, I), manifest shape (H), cursor liveness (I). The meta echo mutant is equivalent
+  (junk fill_the_gaps is refused before the meta line).
+- `test/unit/tool_export_parents_native.test.ts` "RCX-075 / RCY-014" — the mirror charged in full to
+  the record tally. Mutant (own tally) red.
+- `test/unit/export_record_bound_native.test.ts` §3 — the row copies. Mutant (no row charge) red.
+- `test/unit/tool_export_delimited_html_writers_native.test.ts` "RCY-174". Mutant red.
+
+## Fixture interaction
+
+None: no frozen oracle fixture carries a refusal, a duplicated ddo, a quote-led TSV field or the
+buffered/streamed size bounds; ordinary exports are byte-identical.

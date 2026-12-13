@@ -49,7 +49,9 @@
  * known before the first line without moving a row to the process.
  */
 
+import { config } from '../../config/config.ts';
 import { isDiffusionLangCode } from '../../config/lang_code.ts';
+import { chargeRequestBudget } from '../../core/api/request_budget.ts';
 import { computeInfoWidgets } from '../../core/components/component_info/widgets/registry.ts';
 import { normalizeWidgetEntryKeys } from '../../core/components/component_info/widgets/widget_common.ts';
 import { resolveInverseEntries } from '../../core/components/component_inverse/emit.ts';
@@ -95,6 +97,7 @@ import {
 } from '../resolve/resolver.ts';
 import type { ExportRun, ExportSegment, GridAtom } from './atoms.ts';
 import {
+	assertCallerSeparators,
 	cellTypeOfModel,
 	collectGridAtoms,
 	collectRawMediaAddresses,
@@ -119,9 +122,14 @@ import {
 	planExternalPrefetch,
 	prefetchExternalRowsForBatch,
 } from './external_prefetch.ts';
-import { joinExportAtoms, joinedCharsBound } from './join_atoms.ts';
+import { atomCharsBound, joinExportAtoms } from './join_atoms.ts';
 import { ndjsonStream } from './ndjson_stream.ts';
-import { assertRecordOutputBound } from './record_bound.ts';
+import {
+	chargeRecordOutput,
+	openRecordTally,
+	PATH_NODE_CHARS,
+	type RecordTally,
+} from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
 import {
 	openSelectionCursor,
@@ -251,6 +259,8 @@ export function createTabulator(options: {
 	lang: string;
 	/** The record output bound (record_bound.ts); default DEDALO_EXPORT_RECORD_MAX_CHARS. */
 	recordMaxChars?: number;
+	/** The run's column ceiling (RCY-048); default DEDALO_TABLE_MAX_COLUMNS. */
+	maxColumns?: number;
 }) {
 	const { dataFormat, breakdown, fillTheGaps, lang } = options;
 	const columns = new Map<string, TabColumn>();
@@ -326,6 +336,7 @@ export function createTabulator(options: {
 	): Promise<TabColumn> => {
 		const existing = columns.get(key);
 		if (existing !== undefined) return existing;
+		assertColumnRoom(columns.size, options.maxColumns ?? config.ops.tableMaxColumns);
 
 		const labels = await resolveLabels(segments, suffixMap, key);
 		let effectiveModel = model;
@@ -515,6 +526,9 @@ export function createTabulator(options: {
 	const recordLines = async (
 		entries: RecordEntry[],
 		recId: string,
+		/** The record's running output tally (grid.ts opens one per record); a
+		 * direct call without one gets a fresh tally under the run's bound. */
+		tally: RecordTally = openRecordTally(recId, options.recordMaxChars),
 	): Promise<Record<string, unknown>[]> => {
 		recordsCount++;
 		const newColLines: Record<string, unknown>[] = [];
@@ -675,6 +689,10 @@ export function createTabulator(options: {
 			for (const atom of entry.atoms) {
 				const placement = await placeAtom(atom, entry.ddoIndex, itemTree, newColLines);
 				noteMedia(placement.column.i, atom.media);
+				// RCX-074 / RCY-014: the atom is joined into EVERY row it sits on
+				// (fill_the_gaps puts a record-level atom on all of them) — each
+				// copy is charged to the record's tally before the buckets hold it.
+				chargeRecordOutput(tally, placement.rows.length * atomCharsBound(atom), 'record rows');
 				for (const rowIndex of placement.rows) {
 					let rowCells = cellGroups.get(rowIndex);
 					if (rowCells === undefined) {
@@ -694,12 +712,8 @@ export function createTabulator(options: {
 			lines.push({ t: 'row', rec: recId, sub: 0, c: rawCells });
 			rowsEmitted++;
 		} else {
-			// RCX-074: every placed atom is copied onto each row it sits on — the
-			// rows' size is known from the buckets before one row is built
-			assertRecordOutputBound(
-				{ what: 'record rows', chars: recordRowsChars(cellGroups), record: recId },
-				options.recordMaxChars,
-			);
+			// RCX-074: every row copy was charged to the record's tally as it was
+			// placed (above) — nothing here is built past the bound.
 			for (let rowIndex = 0; rowIndex < recordHeight; rowIndex++) {
 				const cells: Record<string, string> = {};
 				for (const [ordinal, atoms] of cellGroups.get(rowIndex) ?? []) {
@@ -813,12 +827,16 @@ export interface ExportGridRunOptions {
 	 * export that keeps pulling is not.
 	 */
 	selectionIdleMs?: number;
+	/** The request-path cursor lifetime (default EXPORT_REQUEST_CURSOR_MAX_MS). A TEST SEAM, like `selectionIdleMs`. */
+	selectionLifetimeMs?: number;
 	/**
 	 * The record output bound in characters (default DEDALO_EXPORT_RECORD_MAX_CHARS,
 	 * record_bound.ts). A named TEST SEAM like `selectionIdleMs`: only a gate
 	 * moves it, to cross the bound with a small built record.
 	 */
 	recordMaxChars?: number;
+	/** The column ceiling (default DEDALO_TABLE_MAX_COLUMNS). A TEST SEAM, like `recordMaxChars`. */
+	maxColumns?: number;
 	/**
 	 * The REQUEST this export answers, passed EXPLICITLY by a caller that serves
 	 * one (`exportGridUnified`: its envelope's `perm.out_of_scope` notice reads
@@ -1262,17 +1280,40 @@ async function assertFrameColumnsReadable(
 }
 
 /**
- * The characters a grid_value record's rows would hold (RCX-074): every cell
- * of every row, sized by {@link joinedCharsBound} (its atoms' values AND the
- * separators their join can emit — a long ontology separator included). Read
- * from the buckets, nothing built; an upper bound, never an undercount.
+ * The declared export columns, each identical ddo once, first occurrence kept
+ * (RCY-014). Identical ddos resolve to the same column key, so the output keeps
+ * every column and its order; only the duplicate's second copy of every value
+ * (a grid cell joined twice, a fan-out walked twice) is gone. Every entry is
+ * charged to the request's work budget (E2) as it is read.
  */
-function recordRowsChars(cellGroups: ReadonlyMap<number, ReadonlyMap<number, GridAtom[]>>): number {
-	let chars = 0;
-	for (const rowCells of cellGroups.values()) {
-		for (const atoms of rowCells.values()) chars += joinedCharsBound(atoms);
+function distinctExportDdos(raw: unknown): ExportDdoInput[] {
+	if (!Array.isArray(raw)) return [];
+	chargeRequestBudget(raw.length, 'tool_export.ar_ddo_to_export');
+	const seen = new Set<string>();
+	const distinct: ExportDdoInput[] = [];
+	for (const ddo of raw as ExportDdoInput[]) {
+		const key = JSON.stringify(ddo) ?? 'undefined';
+		if (seen.has(key)) continue;
+		seen.add(key);
+		distinct.push(ddo);
 	}
-	return chars;
+	return distinct;
+}
+
+/**
+ * Refuse a column past the run's ceiling (RCY-048). grid_value mints one
+ * run-lifetime column per indexed atom (breakdown 'columns', nested suffixes),
+ * so stored data alone could mint columns without end — each one a col line,
+ * an ordered-insert entry and a header every later record carries. No
+ * spreadsheet opens past 16 384 columns either: `export.format_limit`
+ * {format:'table_columns'}, before the column exists.
+ */
+function assertColumnRoom(existing: number, maxColumns: number): void {
+	if (existing < maxColumns) return;
+	throw new DedaloError('export.format_limit', {
+		message: `export: the grid would mint more than DEDALO_TABLE_MAX_COLUMNS=${maxColumns} columns — narrow the export (fewer columns, breakdown 'rows')`,
+		details: { format: 'table_columns', limit: maxColumns },
+	});
 }
 
 /**
@@ -1308,6 +1349,45 @@ export async function openExportGrid(
  */
 export const EXPORT_DATA_FORMATS = ['value', 'grid_value', 'dedalo_raw'] as const;
 
+/** The grid_value row breakdowns. */
+export const EXPORT_BREAKDOWNS = ['default', 'rows', 'columns'] as const;
+
+/** The three scalars that shape an export run, as the run uses them. */
+export interface ExportRunShape {
+	data_format: (typeof EXPORT_DATA_FORMATS)[number];
+	breakdown: (typeof EXPORT_BREAKDOWNS)[number];
+	fill_the_gaps: boolean;
+}
+
+/**
+ * THE one reading of an export's shape options (RCY-049) — the producer runs
+ * on it, the meta line reports it and the manifest records it, so a value the
+ * caller sent never travels further than this function. data_format and
+ * breakdown fall back to their defaults outside their closed sets (the PHP
+ * contract: never an error); fill_the_gaps is a boolean or absent (default
+ * true) — anything else is refused, as it was persisted and echoed whole.
+ */
+export function exportRunShape(options: Record<string, unknown>): ExportRunShape {
+	const fill = options.fill_the_gaps;
+	if (fill !== undefined && fill !== null && typeof fill !== 'boolean') {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'options.fill_the_gaps must be true or false',
+		});
+	}
+	return {
+		data_format: closedSetMember(EXPORT_DATA_FORMATS, options.data_format, 'value'),
+		breakdown: closedSetMember(EXPORT_BREAKDOWNS, options.breakdown, 'default'),
+		fill_the_gaps: fill !== false, // PHP default true
+	};
+}
+
+/** `value` when it is one of `members`, else `fallback` (compared as given — no coercion of a caller object). */
+function closedSetMember<T extends string>(members: readonly T[], value: unknown, fallback: T): T {
+	return typeof value === 'string' && (members as readonly string[]).includes(value)
+		? (value as T)
+		: fallback;
+}
+
 /** `openExportGrid`'s body — runs inside the export scope (`scoped`). */
 async function openExportGridInScope(
 	context: ExportGridContext,
@@ -1326,19 +1406,17 @@ async function openExportGridInScope(
 			publicMessage: 'options.section_tipo is required',
 		});
 	}
-	// PHP validates both against fixed sets and FALLS BACK (never errors).
-	const rawFormat = String(options.data_format ?? 'value');
-	const dataFormat = (EXPORT_DATA_FORMATS as readonly string[]).includes(rawFormat)
-		? rawFormat
-		: 'value';
-	const rawBreakdown = String(options.breakdown ?? 'default');
-	const breakdown = ['default', 'rows', 'columns'].includes(rawBreakdown)
-		? rawBreakdown
-		: 'default';
-	const fillTheGaps = options.fill_the_gaps !== false; // PHP default true
-	const exportDdos = Array.isArray(options.ar_ddo_to_export)
-		? (options.ar_ddo_to_export as ExportDdoInput[])
-		: [];
+	const {
+		data_format: dataFormat,
+		breakdown,
+		fill_the_gaps: fillTheGaps,
+	} = exportRunShape(options);
+	// RCY-014 / RCY-173: the declared columns are judged ONCE, here — a repeated
+	// ddo exports once (its copy multiplied every record's output), and a caller
+	// separator past its bound refuses the export before admission, never as a
+	// half-written stream.
+	const exportDdos = distinctExportDdos(options.ar_ddo_to_export);
+	assertCallerSeparators(exportDdos);
 	const lang = exportLangOf(options);
 
 	// Stage B: the export column set compiles through the SHARED plan compiler
@@ -1416,6 +1494,9 @@ async function openExportGridInScope(
 		// the request path's per-user share (selection_cursor.ts RCX-073)
 		owner: context.principal.userId,
 		...(runOptions.selectionIdleMs === undefined ? {} : { idleMs: runOptions.selectionIdleMs }),
+		...(runOptions.selectionLifetimeMs === undefined
+			? {}
+			: { lifetimeMs: runOptions.selectionLifetimeMs }),
 	});
 
 	const meta: Record<string, unknown> = {
@@ -1423,7 +1504,8 @@ async function openExportGridInScope(
 		v: 1,
 		data_format: dataFormat,
 		breakdown,
-		fill_the_gaps: options.fill_the_gaps ?? true,
+		// the value the run USES (RCY-049) — never the caller's raw input echoed
+		fill_the_gaps: fillTheGaps,
 		section_tipo: sectionTipo,
 		total: cursor.total,
 	};
@@ -1434,6 +1516,7 @@ async function openExportGridInScope(
 		fillTheGaps,
 		lang,
 		recordMaxChars: runOptions.recordMaxChars,
+		maxColumns: runOptions.maxColumns,
 	});
 
 	/** One record's entries (PHP get_record_atoms), per data format. */
@@ -1445,11 +1528,15 @@ async function openExportGridInScope(
 	 * there — drop it, or ask for a wider scope. The hidden record's section /
 	 * id stay in the operator log and the log-only coordinates.
 	 */
-	const buildEntries = async (record: {
-		section_id: number;
-		section_tipo: string;
-	}): Promise<RecordEntry[]> => {
+	const buildEntries = async (
+		record: {
+			section_id: number;
+			section_tipo: string;
+		},
+		tally: RecordTally,
+	): Promise<RecordEntry[]> => {
 		let walking: FieldPlan | undefined;
+		run.atoms.recordTally = tally;
 		try {
 			return await buildEntriesOf(record, async (field) => {
 				walking = field;
@@ -1466,6 +1553,7 @@ async function openExportGridInScope(
 			throw await columnNamedRefusal(error, walking, context.applicationLang);
 		} finally {
 			run.atoms.displayColumn = undefined;
+			run.atoms.recordTally = undefined;
 		}
 	};
 
@@ -1725,10 +1813,22 @@ async function openExportGridInScope(
 				// call: the signal flips between yields, which TS's narrowing of
 				// the batch check above cannot know.)
 				if (abortedNow(signal)) return;
+				// ... and a CUT cursor (its lifetime or idle window) stops the walk
+				// HERE, not after the rest of its already-fetched page: the cut gave
+				// back the slot and the owner's share (RCX-073).
+				cursor.assertLive();
 				// One record = one scoped step (its lines are the tabulator's
 				// per-record array, so scoping here buffers nothing new).
+				// ONE running output tally per record (RCY-014): the walk, the atoms,
+				// the raw cells, the mirror and the row copies all charge it.
+				// The id as the row lines carry it (`rec`), so every refusal names it alike.
+				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars);
 				const recordLines = await scoped(async () =>
-					tabulator.recordLines(await buildEntries(record), String(record.section_id)),
+					tabulator.recordLines(
+						await buildEntries(record, tally),
+						String(record.section_id),
+						tally,
+					),
 				);
 				for (const line of recordLines) {
 					yield line;
@@ -1878,14 +1978,28 @@ export async function exportGridUnified(context: ToolActionContext): Promise<Too
 			details: { format: 'json_envelope', limit: CLIENT_MAX_LIMIT },
 		});
 	}
-	// Drain the SAME generator, sorting its lines into the envelope's buckets
-	// (meta is `grid.meta`; the producer yields col/row lines between it and
-	// 'end').
+	return ok(await drainBufferedGrid(grid), { requestId: toolRequestId(context) });
+}
+
+/**
+ * The buffered envelope's `data`: the SAME generator drained, its lines
+ * sorted into the envelope's buckets (meta is `grid.meta`; the producer yields
+ * col/row lines between it and 'end'). RCY-046: the record count is capped by
+ * the caller, but 1000 records of a heavy grid are still gigabytes held at
+ * once — the envelope's TOTAL size is capped too, counted as each line is kept
+ * (`limit`, DEDALO_EXPORT_BUFFERED_MAX_CHARS).
+ */
+export async function drainBufferedGrid(
+	grid: Pick<OpenedExportGrid, 'meta' | 'lines' | 'unresolved'>,
+	limit: number = config.ops.exportBufferedMaxChars,
+): Promise<Record<string, unknown>> {
 	const columns: Record<string, unknown>[] = [];
 	const rows: Record<string, unknown>[] = [];
 	let endLineOut: Record<string, unknown> | null = null;
+	const buffered = { chars: 0, limit };
 	for await (const line of grid.lines) {
 		if (line === grid.meta) continue;
+		await chargeBufferedLine(grid.lines, buffered, line);
 		if (line.t === 'end') endLineOut = line;
 		else if (line.t === 'col') columns.push(line);
 		else rows.push(line);
@@ -1894,16 +2008,47 @@ export async function exportGridUnified(context: ToolActionContext): Promise<Too
 	// about the payload, so it travels INSIDE `data` — the legacy body smuggled it
 	// through `errors[]` on an otherwise successful response.
 	const unresolved = grid.unresolved;
-	return ok(
-		{
-			meta: grid.meta,
-			columns,
-			rows,
-			end: endLineOut,
-			...(unresolved.length === 0 ? {} : { unresolved }),
-		},
-		{ requestId: toolRequestId(context) },
-	);
+	return {
+		meta: grid.meta,
+		columns,
+		rows,
+		end: endLineOut,
+		...(unresolved.length === 0 ? {} : { unresolved }),
+	};
+}
+
+/**
+ * Keep one more protocol line in the buffered envelope, or refuse (RCY-046):
+ * its size is added to the envelope's running total first, and past the
+ * operator's bound the producer is closed (its selection cursor released) and
+ * `export.format_limit` {format:'json_envelope'} names the stream / background
+ * forms, which never buffer.
+ */
+async function chargeBufferedLine(
+	lines: AsyncGenerator<Record<string, unknown>>,
+	buffered: { chars: number; limit: number },
+	line: Record<string, unknown>,
+): Promise<void> {
+	buffered.chars += protocolLineChars(line);
+	if (buffered.chars <= buffered.limit) return;
+	await lines.return(undefined);
+	throw new DedaloError('export.format_limit', {
+		message: `get_export_grid: the buffered envelope holds at most DEDALO_EXPORT_BUFFERED_MAX_CHARS=${buffered.limit} characters; use the NDJSON stream or a background export`,
+		details: { format: 'json_envelope', limit: buffered.limit },
+	});
+}
+
+/**
+ * A protocol line's weight: a row line is its cells (keys + values — the bulk
+ * of any export), counted without serializing; any other line is small and is
+ * measured exactly.
+ */
+function protocolLineChars(line: Record<string, unknown>): number {
+	const cells = line.t === 'row' ? (line.c as Record<string, unknown> | undefined) : undefined;
+	if (cells === undefined) return JSON.stringify(line).length;
+	let chars = PATH_NODE_CHARS;
+	for (const [key, value] of Object.entries(cells)) chars += key.length + String(value).length;
+	return chars;
 }
 
 /**
@@ -2003,7 +2148,7 @@ async function buildRawCell(
 	if (computed !== undefined) {
 		return computed.length === 0
 			? { raw: null, cellType: 'json' }
-			: { raw: JSON.stringify({ dedalo_data: computed }), cellType: 'json' };
+			: { raw: chargedRawCell(run, { dedalo_data: computed }), cellType: 'json' };
 	}
 	const stored = await loadExportRecord(run.atoms, record.section_tipo, Number(record.section_id));
 	const column = getColumnNameByModel(model);
@@ -2014,7 +2159,14 @@ async function buildRawCell(
 	if (raw === undefined || raw === null) return { raw: null, cellType: 'json' };
 	// D3 (RCX-136): a secretValue slice leaves as the fixed redaction, never its bytes.
 	const served = await redactStoredSlice(componentTipo, raw);
-	return { raw: JSON.stringify({ dedalo_data: served }), cellType: 'json' };
+	return { raw: chargedRawCell(run, { dedalo_data: served }), cellType: 'json' };
+}
+
+/** A dedalo_raw cell's text, charged to the record's running tally (RCY-014) before it is kept. */
+function chargedRawCell(run: ExportRun, cell: { dedalo_data: unknown }): string {
+	const text = JSON.stringify(cell);
+	chargeRecordOutput(run.atoms.recordTally, text.length, 'record output');
+	return text;
 }
 
 /**

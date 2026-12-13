@@ -384,20 +384,28 @@ describe('WC-049 parents chain — value format (addendum 2026-09-25)', () => {
 		}
 	});
 
-	test('RCX-075 through the real grid: a parents cell past the run bound is refused NAMING the record; exactly its size passes', async () => {
+	test('RCX-075 / RCY-014 through the real grid: the parents cell is charged to the RECORD tally — in full, refused NAMING the record', async () => {
 		await withSlotsRestored(
 			[
 				['relation', 1, PORTAL],
 				['string', 27, LITERAL],
 			],
 			async () => {
-				await setColumnSlot('string', 27, LITERAL, [{ id: 1, lang: 'lg-spa', value: 'A | 1' }]);
+				// many pieces: the mirror (pieces × chain) outweighs the chain atoms the
+				// walk charges, so only a mirror charged to the RECORD tally adds it in full
+				await setColumnSlot('string', 27, LITERAL, [
+					{ id: 1, lang: 'lg-spa', value: Array.from({ length: 60 }, () => 'a').join(' | ') },
+				]);
 				await setRelationSlot(1, PORTAL, [portalTarget(27), portalTarget(2)]);
-				const options = exportOptions('value', [ddo(PORTAL, { value_with_parents: true })]);
-				const { parents } = await termAndParents(options, PORTAL);
+				const withParents = exportOptions('value', [ddo(PORTAL, { value_with_parents: true })]);
+				const without = exportOptions('value', [ddo(PORTAL)]);
+				const { parents } = await termAndParents(withParents, PORTAL);
 				const size = (parents ?? '').length;
 				expect(size, 'FLOOR: a parents cell was built').toBeGreaterThan(0);
-				const outcome = async (recordMaxChars: number): Promise<unknown> => {
+				const outcome = async (
+					options: Record<string, unknown>,
+					recordMaxChars: number,
+				): Promise<unknown> => {
 					const grid = await openExportGrid(
 						{ principal, options, applicationLang: config.menu.applicationLang },
 						{ recordMaxChars },
@@ -412,10 +420,24 @@ describe('WC-049 parents chain — value format (addendum 2026-09-25)', () => {
 						return { code: error.code, details: error.details };
 					}
 				};
-				expect(await outcome(size)).toBe('ok');
-				expect(await outcome(size - 1)).toEqual({
+				/** The smallest bound the export passes (the refusal is monotone in the bound). */
+				const smallestPassing = async (options: Record<string, unknown>): Promise<number> => {
+					let low = 1;
+					let high = 1_000_000;
+					expect(await outcome(options, high)).toBe('ok');
+					while (low < high) {
+						const mid = Math.floor((low + high) / 2);
+						if ((await outcome(options, mid)) === 'ok') high = mid;
+						else low = mid + 1;
+					}
+					return low;
+				};
+				const bound = await smallestPassing(withParents);
+				// the mirror is charged IN FULL on top of what the record's walk built
+				expect(bound - (await smallestPassing(without))).toBeGreaterThanOrEqual(size);
+				expect(await outcome(withParents, bound - 1)).toEqual({
 					code: 'export.record_too_large',
-					details: { limit: size - 1, section_id: 1 },
+					details: { limit: bound - 1, section_id: '1' },
 				});
 			},
 		);

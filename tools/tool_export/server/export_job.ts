@@ -85,6 +85,7 @@ import {
 } from '../../../src/core/tools/module.ts';
 import {
 	type ExportExternalDegradation,
+	exportRunShape,
 	openExportGrid,
 } from '../../../src/diffusion/api/export.ts';
 import { type ExportReadCheckMemo, exportRecordScope, exportStillReadable } from './access.ts';
@@ -307,11 +308,11 @@ export async function reclaimUnreadableExports(
 	let reclaimed = 0;
 	const memo: ExportReadCheckMemo = {};
 	// A running export is never reclaimed: its request (options) is not even read.
-	const idle = await store.listJobs(
+	const idle = store.eachJob(
 		userId,
 		(state) => state.user_id === userId && effectiveStatus(state, store) !== 'running',
 	);
-	for (const manifest of idle) {
+	for await (const manifest of idle) {
 		if (await exportStillReadable(principal, manifest, store, memo)) continue;
 		try {
 			await store.deleteIdleJob(store.jobRef(userId, manifest.job_id));
@@ -446,6 +447,10 @@ export function manifestOptions(options: Record<string, unknown>): Record<string
 	for (const key of EXPORT_MANIFEST_OPTION_KEYS) {
 		if (Object.hasOwn(options, key) && options[key] !== undefined) recorded[key] = options[key];
 	}
+	// RCY-049: the shape scalars are recorded AS THE RUN USES THEM (grid.ts
+	// exportRunShape) — a caller's padded value never reaches request.json or
+	// the manifest's meta line.
+	Object.assign(recorded, exportRunShape(recorded));
 	assertManifestOptionsSize(recorded);
 	return recorded;
 }
@@ -1136,11 +1141,11 @@ export async function listOwnedExportJobs(
 	const memo: ExportReadCheckMemo = {};
 	// Filtered on the small STATE: another section's export never has its
 	// request (up to MANIFEST_OPTIONS_MAX_BYTES of options) read or parsed.
-	const ofSection = await store.listJobs(
+	const ofSection = store.eachJob(
 		userId,
 		(state) => state.user_id === userId && state.section_tipo === sectionTipo,
 	);
-	for (const manifest of ofSection) {
+	for await (const manifest of ofSection) {
 		if (!(await exportStillReadable(principal, manifest, store, memo))) continue;
 		out.push(summarizeJob(manifest, store));
 	}

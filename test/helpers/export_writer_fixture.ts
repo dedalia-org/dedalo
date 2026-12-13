@@ -152,7 +152,17 @@ export function parseExportCsv(text: string): string[][] {
 	return records;
 }
 
-/** The export TSV dialect: records on '\n', fields on TAB, no quoting. */
+/**
+ * The export TSV dialect: records on '\n', fields on TAB, no quoting — except a
+ * field whose text starts with `"` (after any spaces), which the writer
+ * qualifies RFC-style so a qualifier-stripping importer reads it as stored
+ * (RCY-174, WC-2026-12-13-export-record-tally). Read like that importer.
+ */
 export function parseExportTsv(text: string): string[][] {
-	return text.split('\n').map((line) => line.split('\t'));
+	return text.split('\n').map((line) => line.split('\t').map(unqualifyTsvField));
+}
+
+function unqualifyTsvField(field: string): string {
+	const qualified = /^"([\s\S]*)"$/.exec(field);
+	return qualified === null ? field : (qualified[1] ?? '').replace(/""/g, '"');
 }

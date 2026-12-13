@@ -101,7 +101,7 @@
  * once; `manifest.json` holds only the small mutable state. A checkpoint (up
  * to 4 per second for the whole walk) rewrites a few hundred bytes, never the
  * options; a listing reads every job's small state and parses a job's options
- * only when it needs them (listJobs `where`). `readManifest` answers the
+ * only when it needs them (eachJob `where`). `readManifest` answers the
  * joined record, so readers see one ExportManifest.
  *
  * Every read-modify-write (`updateManifest`, the sweep's interrupt)
@@ -213,7 +213,7 @@ export const INDEX_LINE_BYTES = 17;
 /**
  * The ceiling on a manifest's recorded `options`, serialized (UTF-8 bytes).
  * The manifest is re-read and re-parsed on every checkpoint, preview page,
- * file build, download and listing (listJobs holds every one in memory), so
+ * file build, download and listing (eachJob holds one at a time), so
  * what a caller sends is PERSISTED cost, not a one-off parse: an unbounded
  * options object turned one request body into gigabytes of repeated JSON work.
  * 1 MiB holds a maximal SQO (MAX_SQO_NODES) of realistic nodes plus a wide
@@ -1753,11 +1753,17 @@ export interface ArtifactStore {
 		patch: Partial<ExportManifest> | ((current: ExportManifest) => ExportManifest),
 	): Promise<ExportManifest>;
 	/**
-	 * The user's exports, newest first (unreadable manifests skipped). `where`
-	 * is asked on each job's small STATE first: a job it refuses never has its
-	 * request (the caller-sized options) read or parsed.
+	 * The user's exports, newest first (unreadable manifests skipped), ONE AT A
+	 * TIME (RCY-049): each manifest joins its request (up to
+	 * MANIFEST_OPTIONS_MAX_BYTES of options) only when the consumer pulls it, and
+	 * is released before the next, so a listing holds one request, never every
+	 * one. `where` is asked on each job's small STATE first: a job it refuses
+	 * never has its request read or parsed.
 	 */
-	listJobs(userId: number, where?: (state: ExportJobState) => boolean): Promise<ExportManifest[]>;
+	eachJob(
+		userId: number,
+		where?: (state: ExportJobState) => boolean,
+	): AsyncGenerator<ExportManifest, void, undefined>;
 	/** Every job's STATE only, newest first — no request is read. */
 	listJobStates(userId: number): Promise<ExportJobState[]>;
 	/** Remove the whole job directory. False when it did not exist. Unconditional (tests, cleanup). */
@@ -2195,17 +2201,17 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 
 		listJobStates,
 
-		async listJobs(userId, where) {
-			const out: ExportManifest[] = [];
+		async *eachJob(userId, where) {
 			for (const state of await listJobStates(userId)) {
 				if (where !== undefined && !where(state)) continue;
+				let manifest: ExportManifest;
 				try {
-					out.push(joinManifest(state, await readJobRequest(jobRef(userId, state.job_id))));
+					manifest = joinManifest(state, await readJobRequest(jobRef(userId, state.job_id)));
 				} catch {
-					// half-created or foreign — not listed
+					continue; // half-created or foreign — not listed
 				}
+				yield manifest;
 			}
-			return out;
 		},
 
 		async deleteJob(job) {

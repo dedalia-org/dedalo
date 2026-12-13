@@ -82,12 +82,23 @@ Key options read by `get_export_grid` and `build_export_artifact`:
 | `model` | string | Element model; defaults to `'section'`. |
 | `data_format` | string | `value` (default, one flat cell per column) \| `grid_value` (breakdown) \| `dedalo_raw` (the wrapped edit-and-reload form). Unknown values fall back to `value`. |
 | `breakdown` | string | Relation explosion for `grid_value`: `default` \| `rows` \| `columns`. Defaults to `default`. |
-| `fill_the_gaps` | bool | Repeat spanning (record-level) values on each exploded row. Default `true`. |
+| `fill_the_gaps` | bool | Repeat spanning (record-level) values on each exploded row. Default `true`. Any value other than `true`, `false` or absent is refused (`request.invalid_options`). The meta line and the recorded export carry the value the run used. |
 | `value_with_parents` (per ddo) | bool | PER-DDO ONLY (WC-049): set `value_with_parents: true` on an `ar_ddo_to_export` entry to emit that column's locator-target ancestor chains (`getParentsRecursive` × term resolver, `' > '` nearest-first, self excluded) as a sibling `#parents` column. `grid_value`: one atom per locator (targets without hierarchy emit nothing). `value` (WC-049 addendum 2026-09-25): ONE sibling column `<top>#parents` (label `<column> \| parents`) right after the term column whenever the flag is set on a relation leaf; its cell mirrors the term cell's join (same separators at the same levels, multi-hop paths included) with one chain per term piece: a target whose text splits into n pieces on the leaf's item separator carries its chain n times, a target with an empty term has no slot, a target without hierarchy leaves an empty slot (the cell is empty only when every slot is). `dedalo_raw`: ignored (stored data only; the client disables the checkbox). A request-global `options.value_with_parents` is ignored. |
 | `value_with_references` (per ddo) | bool | PER-DDO ONLY (`WC-2026-11-11-export-related-references-column`): on a `component_relation_related` leaf whose directionality calculates relations (`dd467` / `dd621`), emit its CALCULATED relations (the references minus the stored locators, by locator identity) as a sibling column `<top>#references` (label `<column> \| references`), placed after the term and `#parents` columns. The main cell stays the stored locators only. Same fan-out as the main cell (config children, separators, export frontier on every target). `value` and `grid_value`; `dedalo_raw` ignores it (the client disables the checkbox there). Eligibility is ONE predicate (`locator_source.ts componentHasCalculatedLocators`): the client shows the checkbox only where `components_with_references` answers true, and `compileExportPlan` REFUSES the flag on any other leaf (a `dd620` related, a portal, …) with `request.invalid_options`, in every format. |
-| `ar_ddo_to_export` | array (req.) | The chosen columns, **in output order** (= the order of the *Active elements* list / the user's drag order). Stored internally as `ar_ddo_map`. |
+| `ar_ddo_to_export` | array (req.) | The chosen columns, **in output order** (= the order of the *Active elements* list / the user's drag order). Stored internally as `ar_ddo_map`. Identical entries export once (the first is kept). A caller `fields_separator` / `records_separator` longer than 32 characters refuses the export when it opens, before any record is read. |
 | `sqo` | object (req.) | Search query object = the selection to export. Server forces `limit='ALL'`, `offset=0`. |
-| `ndjson_stream` | bool | `get_export_grid` only: `true` streams the NDJSON flat-table protocol; `false`/absent returns the whole grid — refused with `export.format_limit` `{format:'json_envelope', limit}` before any record is read when the selection holds more than `DEDALO_SEARCH_CLIENT_MAX_LIMIT` records (stream it, or build an artifact). |
+| `ndjson_stream` | bool | `get_export_grid` only: `true` streams the NDJSON flat-table protocol; `false`/absent returns the whole grid — refused with `export.format_limit` `{format:'json_envelope', limit}` before any record is read when the selection holds more than `DEDALO_SEARCH_CLIENT_MAX_LIMIT` records, and while it is read once its lines pass `DEDALO_EXPORT_BUFFERED_MAX_CHARS` characters (stream it, or build an artifact). |
+
+### Size limits
+
+Every limit refuses the export; nothing is ever cut short, because a cut value would look like the record's real value.
+
+- **One record.** Everything one record builds, in every format, counts towards `DEDALO_EXPORT_RECORD_MAX_CHARS`: each step the export takes through a relation, each value it keeps (with the separators that will join it), each `dedalo_raw` cell, each copy of a value that *Fill the gaps* repeats on another row, and the parents column. A record over the limit is refused with `export.record_too_large` `{limit, section_id}`.
+- **Columns.** A breakdown export creates one column per item position it spreads over; past `DEDALO_TABLE_MAX_COLUMNS` it is refused with `export.format_limit` `{format:'table_columns', limit}`.
+- **One answer.** See `ndjson_stream` above (`DEDALO_EXPORT_BUFFERED_MAX_CHARS`).
+- **A streamed export** that reaches its one-hour lifetime stops at the next record (`export.deadline_exceeded`), not after the rest of the records it had already fetched.
+
+Wire contract: `WC-2026-12-13-export-record-tally`.
 
 ### Answers and frames
 
@@ -107,7 +118,7 @@ The whole wire, including the route's refusal policy and the error codes, is rec
 | `format` | File | Notes |
 | --- | --- | --- |
 | `csv` | `export_<hash>.csv` | BOM + `;`-separated, every field double-quoted. The spreadsheet-formula rule (`neutralizeSpreadsheetFormula`, shared with diffusion) prefixes `'` to a value starting with `= + - @`, TAB or CR. |
-| `tsv` | `export_<hash>.tsv` | TAB-separated, unquoted, `[\t\n\r]` runs collapsed to a space; same formula rule. |
+| `tsv` | `export_<hash>.tsv` | TAB-separated, unquoted, `[\t\n\r]` runs collapsed to a space; same formula rule. A field that starts with `"` is written quoted (inner quotes doubled), so a spreadsheet that strips the text qualifier on import reads the text as stored, never as a formula. |
 | `html` | `export_<hash>.html` | One standalone document, escaped with the shared server escaper, carrying its own CSP meta. A `javascript:`/`data:` IRI stays text. |
 | `xlsx` / `ods` | `export_<hash>.xlsx` / `export_<hash>.ods` | Streamed through the engine's ZIP writer. Every cell is a text cell. 1,048,575 data rows per sheet, then `Sheet2`… with the header repeated. More than 16,384 columns, or an XLSX cell over 32,767 characters, is refused with `export.format_limit` before the file is committed. |
 | `ndjson` | `export.ndjson` | The spool itself, byte-identical to the `get_export_grid` stream. |

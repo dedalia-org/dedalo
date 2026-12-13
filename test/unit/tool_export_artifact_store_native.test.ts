@@ -1020,11 +1020,13 @@ describe('C2. the manifest: the caller-sized request is written ONCE, a checkpoi
 		expect(statSync(requestFile).ino).toBe(requestBefore.ino);
 	});
 
-	test('listJobs(where) filters on the small STATE before any request is read', async () => {
+	test('eachJob(where) filters on the small STATE before any request is read', async () => {
 		const store = markedStore();
 		const kept = await store.createJob({ ...INIT, jobId: 'where_kept', sectionTipo: 'test3' });
 		const other = await store.createJob({ ...INIT, jobId: 'where_other', sectionTipo: 'test71' });
-		const listed = await store.listJobs(INIT.userId, (state) => state.section_tipo === 'test3');
+		const listed = await Array.fromAsync(
+			store.eachJob(INIT.userId, (state) => state.section_tipo === 'test3'),
+		);
 		expect(listed.map((manifest) => manifest.job_id)).toEqual([kept.job.jobId]);
 		expect(listed[0]?.options).toEqual(INIT.options);
 		// the state listing sees both, and reads no request at all: an unreadable
@@ -1033,9 +1035,9 @@ describe('C2. the manifest: the caller-sized request is written ONCE, a checkpoi
 		const states = await store.listJobStates(INIT.userId);
 		expect(states.map((state) => state.job_id).sort()).toEqual(['where_kept', 'where_other']);
 		// a job whose request is unreadable is not listed by the full listing (fail closed)
-		expect((await store.listJobs(INIT.userId)).map((manifest) => manifest.job_id)).toEqual([
-			'where_kept',
-		]);
+		expect(
+			(await Array.fromAsync(store.eachJob(INIT.userId))).map((manifest) => manifest.job_id),
+		).toEqual(['where_kept']);
 	});
 });
 
@@ -1301,7 +1303,7 @@ describe('E. the TTL sweep', () => {
 		// Another install (same path, another database) claimed the root.
 		writeFileSync(marker, `Dédalo export artifacts root\ninstall: ${theirs}\n`);
 		const fresh = () => openArtifactStore({ root: owned.root, quotaBytes: 0, ttlHours: 24 });
-		await expectCode(fresh().listJobs(INIT.userId), 'export.store_unavailable');
+		await expectCode(Array.fromAsync(fresh().eachJob(INIT.userId)), 'export.store_unavailable');
 		await expectCode(fresh().readManifest(job), 'export.store_unavailable');
 		await expectCode(
 			fresh().createJob({ ...INIT, jobId: 'foreign_root' }),
@@ -1314,9 +1316,9 @@ describe('E. the TTL sweep', () => {
 		// A marker that names NO install (planted before markers carried one) is
 		// the store's own: adopted and bound to this install on the next write.
 		writeFileSync(marker, 'Dédalo export artifacts root — the export store owns this directory\n');
-		expect((await fresh().listJobs(INIT.userId)).map((manifest) => manifest.job_id)).toEqual([
-			job.jobId,
-		]);
+		expect(
+			(await Array.fromAsync(fresh().eachJob(INIT.userId))).map((manifest) => manifest.job_id),
+		).toEqual([job.jobId]);
 		await fresh().createJob({ ...INIT, jobId: 'adopted_root' });
 		expect(readFileSync(marker, 'utf8')).toContain(`install: ${exportStoreInstallFingerprint()}`);
 	});

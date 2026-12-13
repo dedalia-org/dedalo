@@ -742,6 +742,14 @@ export interface OpsConfig {
 	readonly exportJobsPerUser: number;
 	/** Most characters one record's export output may hold, >= 1 Mi (DEDALO_EXPORT_RECORD_MAX_CHARS). */
 	readonly exportRecordMaxChars: number;
+	/** Most row characters one buffered (non-streamed) export answer may hold, >= 1 Mi (DEDALO_EXPORT_BUFFERED_MAX_CHARS). */
+	readonly exportBufferedMaxChars: number;
+	/** Most columns one exported or imported table may have, >= 256 (DEDALO_TABLE_MAX_COLUMNS). */
+	readonly tableMaxColumns: number;
+	/** Most records one import may hold over all its files, >= 1 000 (DEDALO_IMPORT_MAX_RECORDS). */
+	readonly importMaxRecords: number;
+	/** Most values (cells, fields, subfields) one import may hold, >= 10 000 (DEDALO_IMPORT_MAX_UNITS). */
+	readonly importMaxUnits: number;
 	/** Most entries a copy-mode publication host's media manifest may hold, >= 10 000 (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES). */
 	readonly mediaManifestMaxEntries: number;
 	/** Most path + checksum chars that manifest may hold in all, >= 16 Mi (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS). */
@@ -1434,6 +1442,10 @@ export const config: DedaloConfig = Object.freeze({
 		exportPreviewPageSize: readNumber('DEDALO_EXPORT_PREVIEW_PAGE_SIZE'),
 		exportJobsPerUser: readNumber('DEDALO_EXPORT_JOBS_PER_USER'),
 		exportRecordMaxChars: readNumber('DEDALO_EXPORT_RECORD_MAX_CHARS'),
+		exportBufferedMaxChars: readNumber('DEDALO_EXPORT_BUFFERED_MAX_CHARS'),
+		tableMaxColumns: readNumber('DEDALO_TABLE_MAX_COLUMNS'),
+		importMaxRecords: readNumber('DEDALO_IMPORT_MAX_RECORDS'),
+		importMaxUnits: readNumber('DEDALO_IMPORT_MAX_UNITS'),
 		mediaManifestMaxEntries: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES'),
 		mediaManifestMaxChars: readNumber('DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS'),
 	}),

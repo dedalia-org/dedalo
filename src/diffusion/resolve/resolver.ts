@@ -103,6 +103,7 @@ import {
 } from '../../core/security/host_component_read.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { getTermByLocator, getTermDataByLocator } from '../../core/ts_object/term_resolver.ts';
+import { chargeRecordOutput, PATH_NODE_CHARS, type RecordTally } from '../export/record_bound.ts';
 import type { MetaValueIR, ParserContext, ValueMeta } from '../parsers/types.ts';
 import type {
 	FieldPlan,
@@ -3513,6 +3514,13 @@ export type ExportChainStep = Exclude<ResolveStep, { kind: 'system' } | { kind: 
 
 /** The per-request state of one export resolution run (caches + the ACL scope). */
 export interface ExportAtomRun {
+	/**
+	 * The export record being walked's running output tally (RCY-047,
+	 * export/record_bound.ts): set by the export grid per record, charged per
+	 * path node by {@link resolveRecordAtoms} — acyclic chains over shared
+	 * target sets grow N^depth nodes, and each is refused before it is walked.
+	 */
+	recordTally?: RecordTally;
 	tableCache: Map<string, string | null>;
 	recordCache: Map<string, MatrixRecord | null>;
 	/**
@@ -4116,6 +4124,7 @@ export async function resolveRecordAtoms(
 		const step = chain[position] as ExportChainStep;
 		// Legacy guard: an empty component_tipo ends the subtree (no atoms).
 		if (step.tipo === '') return;
+		chargeRecordOutput(run.recordTally, PATH_NODE_CHARS, 'record output');
 		const hopOwners = [...previousOwners, { sectionTipo: ownerTipo, sectionId: ownerId }];
 
 		if (position < chain.length - 1) {

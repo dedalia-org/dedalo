@@ -3934,6 +3934,89 @@ DEDALO_EXPORT_RECORD_MAX_CHARS=33554432
 
 ---
 
+### Defining the largest export answered in one response
+
+DEDALO_EXPORT_BUFFERED_MAX_CHARS `int`
+
+This parameter defines the most characters of rows one export may hold when it is answered as ONE
+response (an API or assistant call asking for the export grid without streaming it). That form holds
+every row in memory until the last record is read, so it is bounded by the whole answer, not only by
+each record (`DEDALO_EXPORT_RECORD_MAX_CHARS`).
+
+An export over the limit stops with a message that says so; the same selection can still be exported
+as a stream or as a background export, which never hold it whole. 64 Mi characters by default; at
+least 1 Mi.
+
+```bash
+DEDALO_EXPORT_BUFFERED_MAX_CHARS=67108864
+```
+
+*Default: 67108864*
+
+---
+
+### Defining the widest table an export builds or an import reads
+
+DEDALO_TABLE_MAX_COLUMNS `int`
+
+This parameter defines the most columns one table may have: a table export (a column is created for
+every item position a breakdown spreads over, so a long list can create very many) and the header of a
+CSV file being imported or previewed (every header cell is looked up in the ontology).
+
+An export that would create more columns, or a CSV whose header is wider, is refused with a message
+that says so; nothing is imported. 16 384 by default, which is the widest sheet a spreadsheet program
+opens; at least 256.
+
+```bash
+DEDALO_TABLE_MAX_COLUMNS=16384
+```
+
+*Default: 16384*
+
+---
+
+### Defining the most records one import may hold
+
+DEDALO_IMPORT_MAX_RECORDS `int`
+
+This parameter defines the most records one import may bring in: the rows of a CSV file (blank lines
+included), the items of a Zotero export or the records of a MARC21 file — counted over all the files
+of one import.
+
+The files are read and checked before anything is written, so the size of an import is the memory it
+needs. A file over the limit is refused before it is read into records, with a message that says how
+many it holds; nothing is imported, and the file can be split and imported in parts. 200 000 by
+default; at least 1 000. See also `DEDALO_IMPORT_MAX_UNITS`.
+
+```bash
+DEDALO_IMPORT_MAX_RECORDS=200000
+```
+
+*Default: 200000*
+
+---
+
+### Defining the largest import
+
+DEDALO_IMPORT_MAX_UNITS `int`
+
+This parameter defines how much one import may hold, counted in VALUES: the cells of a CSV file
+(rows × columns), the values of a Zotero export (every field, name and date part), the subfields of a
+MARC21 file — over all the files of one import.
+
+A few large records and very many small ones cost about the same memory per value, so this bound,
+not the file size, is what keeps an import within the server's memory. A file over the limit is
+refused before it is read into records, with a message that says so; nothing is imported. 2 000 000
+by default; at least 10 000. Raise it only together with the memory of the server.
+
+```bash
+DEDALO_IMPORT_MAX_UNITS=2000000
+```
+
+*Default: 2000000*
+
+---
+
 ### Defining the largest media list a publication host may send
 
 DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES `int`

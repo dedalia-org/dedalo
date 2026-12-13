@@ -385,7 +385,10 @@ describe('B. delimited outcomes', () => {
 	test('the delimited cell functions ARE the client format functions', () => {
 		for (const value of HOSTILE) {
 			expect(csvCell(value)).toBe(`"${neutralizeSpreadsheetFormula(value).replace(/"/g, '""')}"`);
-			expect(tsvCell(value)).toBe(neutralizeSpreadsheetFormula(value.replace(/[\t\n\r]+/g, ' ')));
+			const collapsed = neutralizeSpreadsheetFormula(value.replace(/[\t\n\r]+/g, ' '));
+			expect(tsvCell(value)).toBe(
+				/^\s*"/.test(collapsed) ? `"${collapsed.replace(/"/g, '""')}"` : collapsed,
+			);
 		}
 	});
 
@@ -397,6 +400,34 @@ describe('B. delimited outcomes', () => {
 		// control: a leading blank before plain text stays as it is
 		expect(tsvCell('\nplain')).toBe(' plain');
 		expect(csvCell(' plain')).toBe('" plain"');
+	});
+
+	test('RCY-174: a quote-led TSV field is read AS STORED by a qualifier-stripping importer — never as a formula', () => {
+		// what Excel / LibreOffice / Sheets TSV import does with the default '"'
+		// text qualifier: a field that opens with '"' loses its outer quotes and
+		// has its doubled quotes undone
+		const importerReads = (field: string): string => {
+			const lead = field.match(/^\s*"/);
+			if (lead === null) return field;
+			const body = field.slice(lead[0].length);
+			const close = body.lastIndexOf('"');
+			return (close === -1 ? body : body.slice(0, close)).replace(/""/g, '"');
+		};
+		const formulaLead = /^(?:\s*[=+\-@]|[\t\r])/;
+		for (const value of [
+			'"=1+1"',
+			'"=HYPERLINK(""http://evil.example"",""Open"")"',
+			' "=1"',
+			'"+1"',
+			'"@SUM(A1)"',
+			'"-1" trailing',
+		]) {
+			const read = importerReads(tsvCell(value));
+			expect([value, formulaLead.test(read)]).toEqual([value, false]);
+			expect(read).toBe(value);
+		}
+		// control: a field with no leading quote is written as before, unqualified
+		expect(tsvCell('a "quoted" word')).toBe('a "quoted" word');
 	});
 });
 

@@ -49,8 +49,16 @@ export function csvCell(text: string): string {
  * unprefixed ` =…`.
  */
 export function tsvCell(text: string): string {
-	return neutralizeSpreadsheetFormula(text.replace(/[\t\n\r]+/g, ' '));
+	const cell = neutralizeSpreadsheetFormula(text.replace(/[\t\n\r]+/g, ' '));
+	// RCY-174: the importer reads a field that OPENS with '"' as a qualified
+	// one and strips the quotes — `"=1+1"` arrives as `=1+1`, a formula the rule
+	// above never saw. Such a field is written qualified itself (inner quotes
+	// doubled), so what the importer reads is the text as stored, quote first.
+	return QUALIFIER_LEAD.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
 }
+
+/** A TSV field the importer would read as text-qualified: '"' first (after spaces). */
+const QUALIFIER_LEAD = /^\s*"/;
 
 interface DelimitedDialect {
 	separator: string;

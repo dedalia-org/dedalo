@@ -24,6 +24,7 @@ export {
 	EXPORT_ROW_MEDIA,
 	exportGridUnified,
 	exportPathMayReachMedia,
+	exportRunShape,
 	openExportGrid,
 	parseRowMediaAddress,
 	rowMediaOf,

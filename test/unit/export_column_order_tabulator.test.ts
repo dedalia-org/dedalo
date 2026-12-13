@@ -49,6 +49,9 @@ describe('RCD-51: createTabulator registers columns in O(n log n)', () => {
 			breakdown: 'default',
 			fillTheGaps: false,
 			lang: 'lg-eng',
+			// this gate measures the ORDERING algorithm at a size far past any real
+			// export; the run's column ceiling (RCY-048, its own gate) is lifted here
+			maxColumns: COLUMNS,
 		});
 		const entries = rawEntries(COLUMNS);
 		const started = performance.now();

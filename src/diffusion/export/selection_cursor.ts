@@ -302,6 +302,15 @@ export interface SelectionCursor<Row> {
 	 * for it, the window stops. A no-op once closed.
 	 */
 	consumerWaiting(waiting: boolean): void;
+	/**
+	 * Throw the timer's refusal when the cursor was CUT (consumer-idle window or
+	 * request-path lifetime); a no-op while it lives, and once the consumer or
+	 * the selection's end closed it. The producer asks at every record boundary
+	 * (RCX-073 residue): a cut releases the slot and the owner's share at once,
+	 * so a walk that went on through its already-fetched page was a second live
+	 * export the share no longer counted.
+	 */
+	assertLive(): void;
 }
 
 /** How an open with every slot held is answered (see the module doc's ADMISSION). */
@@ -576,19 +585,24 @@ export async function openSelectionCursor<Row>(
 		}
 	}
 
+	/** The cut's refusal, when a timer closed the cursor (see SelectionCursor.assertLive). */
+	const assertLive = (): void => {
+		if (expired) {
+			throw new DedaloError('export.consumer_idle', {
+				message: `export selection cursor: the consumer held control for more than ${idleMs} ms without pulling — closed`,
+				details: { idle_s: Math.ceil(idleMs / 1000) },
+			});
+		}
+		if (outlived) throw outlivedError(lifetimeMs);
+	};
+
 	const pages: AsyncIterableIterator<Row[]> = {
 		[Symbol.asyncIterator]() {
 			return pages;
 		},
 		async next(): Promise<IteratorResult<Row[]>> {
 			if (closed || connection === null) {
-				if (expired) {
-					throw new DedaloError('export.consumer_idle', {
-						message: `export selection cursor: the consumer held control for more than ${idleMs} ms without pulling — closed`,
-						details: { idle_s: Math.ceil(idleMs / 1000) },
-					});
-				}
-				if (outlived) throw outlivedError(lifetimeMs);
+				assertLive();
 				return { done: true, value: undefined };
 			}
 			const held = connection;
@@ -617,5 +631,5 @@ export async function openSelectionCursor<Row>(
 		},
 	};
 
-	return { total, pages, close, consumerWaiting };
+	return { total, pages, close, consumerWaiting, assertLive };
 }

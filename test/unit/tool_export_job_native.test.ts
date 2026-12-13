@@ -1154,7 +1154,8 @@ describe("E2. the manifest records only the export's own options, size-capped", 
 			}),
 		);
 		const manifest = await store.readManifest(store.jobRef(USER_ID, summary.job_id));
-		expect(manifest.options).toEqual(exportOptions());
+		// the recorded options are the caller's, plus the run shape the run used (RCY-049)
+		expect(manifest.options).toEqual({ ...exportOptions(), fill_the_gaps: true });
 		const allowed = new Set<string>(EXPORT_MANIFEST_OPTION_KEYS);
 		expect(Object.keys(manifest.options).filter((key) => !allowed.has(key))).toEqual([]);
 		const onDisk = readFileSync(
@@ -1865,9 +1866,11 @@ describe('J. per-user admission on the shared export lane', () => {
 		const store = openArtifactStore();
 		// Every job this test leaves in the default root is swept, even one a
 		// broken admission let through (it would run once the lane frees).
-		const preexisting = new Set((await store.listJobs(OWNER)).map((job) => job.job_id));
+		const preexisting = new Set(
+			(await Array.fromAsync(store.eachJob(OWNER))).map((job) => job.job_id),
+		);
 		const sweepNew = async (): Promise<void> => {
-			for (const manifest of await store.listJobs(OWNER)) {
+			for await (const manifest of store.eachJob(OWNER)) {
 				if (preexisting.has(manifest.job_id)) continue;
 				if (defaultRootJobs.some((job) => job.jobId === manifest.job_id)) continue;
 				defaultRootJobs.push({ userId: OWNER, jobId: manifest.job_id });
@@ -1887,7 +1890,7 @@ describe('J. per-user admission on the shared export lane', () => {
 				blockers.push(response.background_job_id as string);
 			}
 			expect(inFlight()).toBe(limit);
-			const jobsBefore = (await store.listJobs(OWNER)).length;
+			const jobsBefore = (await Array.fromAsync(store.eachJob(OWNER))).length;
 
 			const refused = (await expectCode(submit(), 'export.too_many_jobs')) as {
 				details?: Record<string, unknown>;
@@ -1895,7 +1898,7 @@ describe('J. per-user admission on the shared export lane', () => {
 			expect(refused.details).toEqual({ limit });
 			// nothing queued, no export directory
 			expect(inFlight()).toBe(limit);
-			expect((await store.listJobs(OWNER)).length).toBe(jobsBefore);
+			expect((await Array.fromAsync(store.eachJob(OWNER))).length).toBe(jobsBefore);
 			// the cap is PER USER, and a foreground (read) request is never counted
 			expect(() =>
 				admitExportJob({ principal: reader, userId: USER_ID, options: {}, background: true }),
@@ -1970,9 +1973,11 @@ describe('J. per-user admission on the shared export lane', () => {
 		};
 		const blockers: string[] = [];
 		const store = openArtifactStore();
-		const preexisting = new Set((await store.listJobs(OWNER)).map((job) => job.job_id));
+		const preexisting = new Set(
+			(await Array.fromAsync(store.eachJob(OWNER))).map((job) => job.job_id),
+		);
 		const sweepNew = async (): Promise<void> => {
-			for (const manifest of await store.listJobs(OWNER)) {
+			for await (const manifest of store.eachJob(OWNER)) {
 				if (preexisting.has(manifest.job_id)) continue;
 				if (defaultRootJobs.some((job) => job.jobId === manifest.job_id)) continue;
 				defaultRootJobs.push({ userId: OWNER, jobId: manifest.job_id });

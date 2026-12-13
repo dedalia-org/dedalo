@@ -119,7 +119,8 @@ import {
 	resolveRecordAtoms,
 	setBoundedRunMemo,
 } from '../resolve/resolver.ts';
-import { joinExportAtoms, joinExportAtomsMirrored } from './join_atoms.ts';
+import { atomCharsBound, joinExportAtoms, joinExportAtomsMirrored } from './join_atoms.ts';
+import { chargeRecordOutput, PATH_NODE_CHARS } from './record_bound.ts';
 
 /** PHP export_value records_separator — the depth-0 records glue, and the
  * input_text/date/iri leaf item glue default (emitLiteralItemAtoms). */
@@ -515,6 +516,23 @@ function callerSeparator(
 }
 
 /**
+ * Judge every caller separator of an export's declared columns AT OPEN
+ * (RCY-173): a caller sets them on a ddo's first path step — the only step
+ * {@link segmentSeparators} reads them from — so the whole declaration is
+ * judged before the first record, and an oversized glue refuses the export
+ * instead of failing a stream or a job after admission.
+ */
+export function assertCallerSeparators(ddos: readonly { path?: unknown }[]): void {
+	for (const ddo of ddos) {
+		const first = Array.isArray(ddo?.path) ? (ddo.path[0] as unknown) : undefined;
+		const step =
+			first !== null && typeof first === 'object' ? (first as Record<string, unknown>) : null;
+		callerSeparator(step, 'fields_separator');
+		callerSeparator(step, 'records_separator');
+	}
+}
+
+/**
  * The segment separators of one component reached through `ddo` (PHP
  * get_export_value / build_export_path_segment precedence): the ddo's own
  * fields_separator / records_separator, then what the component declares
@@ -628,6 +646,21 @@ interface WalkContext {
 	/** The relation expansions on the CURRENT recursion path — a data cycle
 	 * (A → B → A through the same component) stops instead of spinning. */
 	trail: Set<string>;
+}
+
+/**
+ * THE one way an atom enters a walk (RCY-047): charged to the export record's
+ * running tally (record_bound.ts) BEFORE it is kept — its text, the separators
+ * its join can emit, and the segment it carries. A fan-out of N^depth atoms is
+ * refused at the record bound, never held whole.
+ */
+function pushAtom(ctx: WalkContext, atom: GridAtom): void {
+	chargeRecordOutput(
+		ctx.run.atoms.recordTally,
+		atomCharsBound(atom) + PATH_NODE_CHARS,
+		'record output',
+	);
+	ctx.atoms.push(atom);
 }
 
 /**
@@ -772,6 +805,7 @@ async function resolveValueCellInScope(
 				path.length,
 				sectionId,
 				run.recordMaxChars,
+				run.atoms.recordTally,
 			)
 		: { text: joinExportAtoms(termAtoms), mirror: '', hasChain: false };
 	const flat = folded.text === '' ? null : folded.text;
@@ -1174,11 +1208,11 @@ async function emitPlainAtom(
 		noteDroppedMedia(ctx.run, capture?.media);
 		// the empty media atom: a slot, no media credited (the cell shows nothing)
 		if (value === '' && media) {
-			ctx.atoms.push({ value: '', cellType: cellTypeOfModel(model), model, segments });
+			pushAtom(ctx, { value: '', cellType: cellTypeOfModel(model), model, segments });
 		}
 		return;
 	}
-	ctx.atoms.push({
+	pushAtom(ctx, {
 		value,
 		cellType: cellTypeOfModel(model),
 		model,
@@ -1236,7 +1270,7 @@ async function emitInverseAtoms(
 		const index = pairIndex.get(pairKey) ?? 0;
 		pairIndex.set(pairKey, index + 1);
 		disclosed.push(fromSectionTipo);
-		ctx.atoms.push({
+		pushAtom(ctx, {
 			value: String(entry.from_section_id),
 			cellType: cellTypeOfModel(model),
 			model,
@@ -1307,7 +1341,7 @@ async function emitInfoAtoms(
 		];
 		const values = output.values.length > 0 ? output.values : [null];
 		for (const value of values) {
-			ctx.atoms.push({
+			pushAtom(ctx, {
 				value: infoOutputValueString(value),
 				cellType: cellTypeOfModel(model),
 				model,
@@ -1438,7 +1472,7 @@ async function emitLiteralItemAtoms(
 		: segments;
 	const cellType = cellTypeOfModel(model);
 	for (const value of items) {
-		ctx.atoms.push({ value, cellType, model, segments: leafSegments });
+		pushAtom(ctx, { value, cellType, model, segments: leafSegments });
 	}
 }
 
@@ -1492,7 +1526,7 @@ async function emitCompactCells(
 			}
 			const value = joinExportAtoms(referenceAtoms);
 			if (value === '') noteDroppedMedia(ctx.run, referenceMedia);
-			ctx.atoms.push({
+			pushAtom(ctx, {
 				value,
 				cellType: 'text',
 				model: step.model,
@@ -1513,7 +1547,7 @@ async function emitCompactCells(
 				ctx.lang,
 			);
 			if (chain !== null) {
-				ctx.atoms.push({
+				pushAtom(ctx, {
 					value: chain,
 					cellType: 'text',
 					model: step.model,
@@ -1818,7 +1852,7 @@ async function fanOutRelation(
 				ctx.lang,
 			);
 			if (chain !== null) {
-				ctx.atoms.push({
+				pushAtom(ctx, {
 					value: chain,
 					cellType: 'text',
 					model: (await getModelByTipo(relationTipo)) ?? '',
@@ -1865,7 +1899,7 @@ async function emitExistenceAtom(
 	});
 	const address = (await ownChildrenOf(ctx.run, relationTipo, locator.sectionTipo))[0];
 	const { termByTipo } = await import('../../core/ontology/labels.ts');
-	ctx.atoms.push({
+	pushAtom(ctx, {
 		value: `${await termByTipo(locator.sectionTipo, ctx.lang)} ${String(locator.sectionId)}`,
 		cellType: 'text',
 		model:

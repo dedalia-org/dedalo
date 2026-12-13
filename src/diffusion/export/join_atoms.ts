@@ -29,7 +29,7 @@
  */
 
 import type { ExportSegment, GridAtom } from './atoms.ts';
-import { assertRecordOutputBound } from './record_bound.ts';
+import { chargeRecordOutput, openRecordTally, type RecordTally } from './record_bound.ts';
 
 /** PHP export_value join_atoms defaults (depth 0, or a parent without separators). */
 const DEFAULT_RECORDS_SEPARATOR = ' | ';
@@ -78,20 +78,15 @@ function groupBy<K>(atoms: readonly GridAtom[], key: (atom: GridAtom) => K): Map
  * mirrors the mirror level discards) runs with no tally at all, so the total is
  * the returned mirror's length. `record` names the export record in a refusal;
  * `limit` is the run's bound (DEDALO_EXPORT_RECORD_MAX_CHARS when absent).
+ * Inside an export run the tally IS the record's running tally (RCY-014,
+ * record_bound.ts), so the mirror shares the bound with everything else the
+ * record builds.
  */
-export interface MirrorTally {
-	chars: number;
-	readonly record: number | string;
-	readonly limit?: number;
-}
+export type MirrorTally = RecordTally;
 
 /** Add `chars` the cell's mirror is about to grow by; refuse past the bound. */
 function tallyMirror(tally: MirrorTally, chars: number): void {
-	tally.chars += chars;
-	assertRecordOutputBound(
-		{ what: 'parents mirror', chars: tally.chars, record: tally.record },
-		tally.limit,
-	);
+	chargeRecordOutput(tally, chars, 'parents mirror');
 }
 
 /** `parts` joined on `glue` — its separators tallied (when a mirror is built) before the join. */
@@ -229,10 +224,13 @@ export function joinExportAtoms(atoms: readonly GridAtom[]): string {
  */
 export function joinedCharsBound(atoms: readonly GridAtom[]): number {
 	let chars = 0;
-	for (const atom of atoms) {
-		chars += atom.value.length + (atom.segments.length + 1) * longestSeparator(atom);
-	}
+	for (const atom of atoms) chars += atomCharsBound(atom);
 	return chars;
+}
+
+/** One atom's share of {@link joinedCharsBound}: its value plus a separator per level. */
+export function atomCharsBound(atom: GridAtom): number {
+	return atom.value.length + (atom.segments.length + 1) * longestSeparator(atom);
 }
 
 /** The longest separator any level of `atom`'s path may join with. */
@@ -261,11 +259,13 @@ export function joinExportAtomsMirrored(
 	record: number | string,
 	/** The run's record bound (grid run option); DEDALO_EXPORT_RECORD_MAX_CHARS when absent. */
 	limit?: number,
+	/** The export record's running tally (record_bound.ts) — the mirror charges the
+	 * RECORD's bound; absent (a caller outside an export run), a tally of its own. */
+	recordTally?: RecordTally,
 ): { text: string; mirror: string; hasChain: boolean } {
 	if (termAtoms.length === 0) return { text: '', mirror: '', hasChain: false };
 	// ONE tally for the whole cell, across fold's records loop and its recursion
-	const tally: MirrorTally =
-		limit === undefined ? { chars: 0, record } : { chars: 0, record, limit };
+	const tally: MirrorTally = recordTally ?? openRecordTally(record, limit);
 	return fold(termAtoms, chainAtoms, 0, null, false, mirrorDepth, tally);
 }
 

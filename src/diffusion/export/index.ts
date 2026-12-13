@@ -34,7 +34,12 @@ export type {
 	ExportGridRunOptions,
 	OpenedExportGrid,
 } from './grid.ts';
-export { assertExportDeclarationReadable, exportGridUnified, openExportGrid } from './grid.ts';
+export {
+	assertExportDeclarationReadable,
+	exportGridUnified,
+	exportRunShape,
+	openExportGrid,
+} from './grid.ts';
 export { ndjsonStream } from './ndjson_stream.ts';
 export type { ExportRowMediaAddress, RowLineWithMedia } from './row_media.ts';
 export { EXPORT_ROW_MEDIA, parseRowMediaAddress, rowMediaOf } from './row_media.ts';
