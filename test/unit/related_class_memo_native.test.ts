@@ -16,6 +16,11 @@
  *     member's {page set, total} equals its own fresh walk; the first member's
  *     page is byte-identical (order included).
  *  C. a 1,999-link stored chain enters exactly one frame per node.
+ *  D. ORDER-FREE (review fold): a root stored target reached first through a
+ *     sibling target's subtree is still never returned — derived = alone for
+ *     both stored orders.
+ *  E. CROSS-SECTION (review fold): a class spanning sections (one-way inverse
+ *     hops) is never reused — every row equals its own walk.
  *
  * Mutants (each red, then reverted):
  *  - closurePage ignores the class memo (no `classes.get`) → A red.
@@ -23,6 +28,8 @@
  *  - rootOnlyStoredKeys does not subtract inverse hits → B red.
  *  - expandNode's c=a loop re-enters the frame's whole output slice (the old
  *    shape) → C red.
+ *  - root stored targets not pre-marked (the order-dependent walk) → D red.
+ *  - isSymmetricClass guard dropped (every class remembered) → E red.
  */
 
 import { expect, test } from 'bun:test';
@@ -144,6 +151,73 @@ test('B. a derived member page equals that member walking alone (first member: b
 	expect(derivedRows).toBe(39);
 	// The memo really held one class for all 40 members.
 	expect(new Set(classes.values()).size).toBe(1);
+});
+
+/** Every member's derived {set, total} against its own walk (rows in `order`). */
+async function expectDerivedEqualsAlone(
+	io: RelatedGraphIO,
+	order: RelatedReference[],
+): Promise<void> {
+	const classes: RelatedClassMemo = new Map();
+	for (const root of order) {
+		const derived = await closurePage(COMPONENT, root, LANG, io, classes);
+		const alone = await getReferencesRecursive(
+			COMPONENT,
+			root,
+			RELATED_MULTIDIRECTIONAL,
+			false,
+			LANG,
+			new Set(),
+			io,
+		);
+		expect({
+			root: keyOf(root),
+			set: new Set(derived.page.map(keyOf)),
+			total: derived.total,
+		}).toEqual({
+			root: keyOf(root),
+			set: new Set(alone.map(keyOf)),
+			total: alone.length,
+		});
+	}
+}
+
+test('D. a root stored target reached FIRST through a sibling target is still never returned (order-free)', async () => {
+	// 1 stores [2, 3] and 3 stores 2: walking 1, node 2's inverse hop meets 3
+	// before 1's stored loop does. Rows 2 then 1, and both stored orders.
+	for (const rootLinks of [
+		[link(2), link(3)],
+		[link(3), link(2)],
+	]) {
+		const stored = new Map<number, StoredRelationLink[]>([
+			[1, rootLinks],
+			[3, [link(2)]],
+		]);
+		await expectDerivedEqualsAlone(graphOf(stored).io, [node(2), node(1), node(3)]);
+	}
+});
+
+test('E. a class that spans sections is never reused (the inverse hop is section-bound)', async () => {
+	// zzA/1 → zzB/9 → zzA/3; the inverse hop finds holders in the node's own
+	// section only, so zzA/3 alone reaches nothing.
+	const at = (section: string, id: number): RelatedReference => ({
+		section_tipo: section,
+		section_id: id,
+		from_component_tipo: COMPONENT,
+	});
+	const edges: [RelatedReference, RelatedReference][] = [
+		[at('zzclsa', 1), at('zzclsb', 9)],
+		[at('zzclsb', 9), at('zzclsa', 3)],
+	];
+	const io: RelatedGraphIO = {
+		getInverse: async (_t, section, id) =>
+			edges
+				.filter(([from, to]) => keyOf(to) === `${section}_${id}` && from.section_tipo === section)
+				.map(([from]) => from),
+		readStored: async (_t, section, id) =>
+			edges.filter(([from]) => keyOf(from) === `${section}_${id}`).map(([, to]) => ({ ...to })),
+	};
+	await expectDerivedEqualsAlone(io, [at('zzclsa', 1), at('zzclsa', 3)]);
 });
 
 test('C. a 1,999-link stored chain enters exactly one frame per node', async () => {

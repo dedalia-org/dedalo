@@ -421,17 +421,56 @@ async function walkStoredLinks(
 		locator.section_tipo,
 		locator.section_id,
 	);
-	for (const dataLocator of stored) {
-		const element = storedElement(dataLocator, locator.from_component_tipo);
-		if (element === null) continue;
-		const key = walkKey(walk, element);
-		if (walk.cache.has(key)) continue;
-		// Only recursive calls add stored links (the root's own data is the
-		// caller's stored data — never duplicated, PHP :333-336).
-		if (recursion) walk.out.push(element);
-		walk.cache.add(key);
+	const elements = newStoredElements(walk, stored, locator.from_component_tipo);
+	// The ROOT's stored targets are its own data — never returned (PHP
+	// :333-336). They are ALL marked before any is expanded (RCY-031 review): a
+	// target reached first through a sibling target's subtree used to come back
+	// as a reference or not depending on the stored ORDER — and the class
+	// memo's derivation (class − root − root-only stored) is exact only for the
+	// order-free walk. A target that is ALSO an inverse hit of the root was
+	// already returned by collectInverse (cached before this point).
+	if (!recursion) for (const element of elements) walk.cache.add(walkKey(walk, element));
+	for (const element of elements) {
+		if (!claimStoredElement(walk, element, recursion)) continue;
 		await expandNode(walk, element, true, depth + 1);
 	}
+}
+
+/**
+ * Should the stored element be expanded now? Below the root: once, returned
+ * (a reference). At the root: pre-marked, expanded unless a sibling's subtree
+ * already did.
+ */
+function claimStoredElement(
+	walk: ClosureWalk,
+	element: RelatedReference,
+	recursion: boolean,
+): boolean {
+	const key = walkKey(walk, element);
+	if (!recursion) return !walk.expanded.has(key);
+	if (walk.cache.has(key)) return false;
+	walk.out.push(element);
+	walk.cache.add(key);
+	return true;
+}
+
+/** The node's stored entries as graph nodes not yet seen by the walk (dedup within the bag too). */
+function newStoredElements(
+	walk: ClosureWalk,
+	stored: StoredRelationLink[],
+	fallbackComponent: string,
+): RelatedReference[] {
+	const elements: RelatedReference[] = [];
+	const seen = new Set<string>();
+	for (const dataLocator of stored) {
+		const element = storedElement(dataLocator, fallbackComponent);
+		if (element === null) continue;
+		const key = walkKey(walk, element);
+		if (walk.cache.has(key) || seen.has(key)) continue;
+		seen.add(key);
+		elements.push(element);
+	}
+	return elements;
 }
 
 /**
@@ -724,8 +763,28 @@ export async function closurePage(
 	const known = classes?.get(classMemoKey(tipo, root, lang));
 	if (known !== undefined) return memberPage(known, root, lang, io);
 	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io);
-	if (classes !== undefined) rememberClass(classes, tipo, lang, walk.members);
+	if (classes !== undefined && isSymmetricClass(walk.members, root, tipo)) {
+		rememberClass(classes, tipo, lang, walk.members);
+	}
 	return { page: walk.references.slice(0, RELATED_REFERENCES_PAGE), total: walk.references.length };
+}
+
+/**
+ * Is the walked class the SAME node set from every member? Only when every
+ * member is the root's section + component: the inverse hop finds holders in
+ * the node's OWN section through its OWN component (getReferences), so an edge
+ * between two such nodes is traversable both ways; a member elsewhere makes
+ * edges one-way (zzA/1 → zzB/9 → zzA/3: zzA/3 alone reaches nothing — RCY-031
+ * review). Such a class is walked per root, never derived.
+ */
+function isSymmetricClass(
+	members: RelatedReference[],
+	root: RelatedReference,
+	tipo: string,
+): boolean {
+	return members.every(
+		(member) => member.section_tipo === root.section_tipo && member.from_component_tipo === tipo,
+	);
 }
 
 function classMemoKey(tipo: string, node: RelatedReference, lang: string): string {

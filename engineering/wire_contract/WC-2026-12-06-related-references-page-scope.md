@@ -51,3 +51,16 @@ cell (section name + section_id, `render_target_existence`) with no opener.
 - **Gate:** client `test_component_relation_related.js` — *REFERENCES PAGE (RCY-148)*: withheld
   reference has no opener + existence cell; clamped page says "N of TOTAL"; `render_list_after`
   passes the total through; control (complete page) no total.
+
+## Addendum 2026-12-13 (3) — order-free root, symmetric classes only (RCY-031 review fold)
+
+- **Semantic change (multidirectional):** a root's own stored targets are now NEVER returned as
+  its references (all marked before any is expanded). Before, a stored target reached first
+  through a sibling target's subtree came back or not depending on the stored ORDER (root
+  stores [2, 3], 3 stores 2: `[3]` or `[2]`). A stored target that is also an inverse hit of the
+  root is still returned (as an inverse hit). Totals shrink by those order accidents only.
+- **Class memo:** reused only when every member is the root's section + component — the inverse
+  hop is section-bound, so a class spanning sections is one-way (zzA/1 → zzB/9 → zzA/3) and is
+  walked per root, never derived. The "set and total unchanged" claim above now holds.
+- **Gate:** `related_class_memo_native` D (both stored orders, derived = alone) and E (cross-
+  section class not reused). Mutants red: no pre-mark (D), guard dropped (E).
