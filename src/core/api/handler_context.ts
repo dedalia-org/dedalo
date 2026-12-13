@@ -57,6 +57,15 @@ export interface ApiRequestContext {
 	 * as a plain form (no preflight); JSON needs a CORS preflight the engine never grants.
 	 */
 	bodyContentType?: string | null;
+	/**
+	 * The HTTP request's abort signal — it fires when the client goes away — or
+	 * UNDEFINED for an in-process dispatch. NOT a cancellation of the handler: a
+	 * handler that WAITS on something shared hands it to that wait so a departed
+	 * caller frees its place (dd_external_api search → the external door's bounded
+	 * line, RCY-255). A write never reads it: a handler that already began writing
+	 * finishes (dispatch.ts gate 4).
+	 */
+	clientSignal?: AbortSignal;
 	/** Transport-layer receipt time (performance.now()), for the access log (S2-37). */
 	startedAt?: number;
 	/** Resolved authorization identity — seeded ONCE per request by dispatchRqo

@@ -60,7 +60,9 @@ Layout — every file is private except `api/`:
 | `descriptor_types.ts` | `ExternalServiceModel` and its satellites (§4). |
 | `config.ts` | ontology `api_config` → a typed, vetted binding; `publishApiConfig`. |
 | `fields_map.ts` | payload → entries: unwrap, pick, extract, format, id codec, ceilings. |
-| `transport.ts` | THE SUBSYSTEM'S ONE OUTBOUND DOOR (§5) — one of the engine's three (`engineering/OUTBOUND_SPEC.md`) — + the concurrency ceiling. |
+| `transport.ts` | THE SUBSYSTEM'S ONE OUTBOUND DOOR (§5) — one of the engine's three (`engineering/OUTBOUND_SPEC.md`) — + the concurrency ceiling and the request-weight ceiling. |
+| `slot_queue.ts` | the door's BOUNDED waiting line per (service, origin) — the engine's one per-key limiter (§5). |
+| `shared_flight.ts` | one in-flight call per coalescing key; a reader that leaves, leaves (§5). |
 | `breaker.ts` | circuit breaker per (service, origin). |
 | `cache.ts` | row cache, in-flight coalescing, the per-page fan-out. |
 | `errors.ts` | the closed error taxonomy + the log grammar. |
@@ -473,6 +475,7 @@ leak something:
 | # | Step | Failure kind | Socket? |
 |---|---|---|---|
 | 0 | method ∈ {GET, POST} | `bad_config` | no |
+| 0b | request WEIGHT: URL ≤ `EXTERNAL_MAX_URL_CHARS` (8 KiB, raw AND parsed), body ≤ `EXTERNAL_MAX_BODY_CHARS` (64 Ki) | `request.budget_exceeded` (not an `external.*` kind: an answer about the request) | no |
 | 1 | master switch + per-service kill switch | `disabled` | no |
 | 2 | circuit breaker for (service, origin) | `circuit_open` | no |
 | 3 | HOST ALLOWLIST, before any DNS lookup | `blocked_host` | no, and no resolver traffic |
@@ -500,6 +503,45 @@ handing a slot on only RESOLVES the next waiter, whose `active++` runs a
 microtask later, and a caller arriving in that window would otherwise take a
 slot that is already spoken for. A slot entry is dropped only when nobody holds
 it, waits for it, or is on the way to it.
+
+> **ADDENDUM 2026-12-13 — the line behind the ceiling is BOUNDED (RCY-255).**
+> The waiters past `DEDALO_EXTERNAL_MAX_CONCURRENCY` used to queue in a hand-rolled
+> FIFO with no length, no wait ceiling and no way out, each holding its encoded URL,
+> its coalescing key and its parsed URL until the line drained — and every user's
+> uncached record read of the same service waited behind it with no deadline.
+>
+> 1. **One limiter.** The line is `slot_queue.ts`: the engine's one per-key limiter
+>    (`core/harvest/origin_limiter.ts`, under the interactive harvest profile and the
+>    geo services too), keyed `${service}|${origin}`. Bounds are DERIVED from the
+>    existing keys, no new knob: `maxConcurrent` = `DEDALO_EXTERNAL_MAX_CONCURRENCY`;
+>    `maxQueue` = that × `EXTERNAL_QUEUE_PER_SLOT` (16); `maxWaitMs` =
+>    `DEDALO_EXTERNAL_TIMEOUT_MS` × (1 + `DEDALO_EXTERNAL_RETRY_ATTEMPTS`), held under the
+>    2^31 − 1 ms a timer honours. Past the length or the ceiling: `rate.limited`
+>    (reason `queue_full` / `wait_exceeded`), counted (`external_line_refusals`), never
+>    logged per call, the breaker untouched; a half-open probe refused there is given
+>    back (`releaseProbe`).
+> 2. **Weight before the line.** Step 0b refuses a URL past 8 KiB (raw — what the
+>    caller holds — and parsed — what the wire carries) before it is parsed, keyed
+>    (search.ts weighs before its coalescing key) or queued. A remote answers a longer
+>    request line 414 anyway. So the line's memory is queue × that ceiling.
+> 3. **A caller that leaves, leaves.** A wait honours the signal its caller PASSES and
+>    no ambient one (the calls are shared). The coalescing maps of `cache.ts` and
+>    `search.ts` hold FLIGHTS (`shared_flight.ts`): a reader's own signal ends its wait
+>    only; the flight's signal fires when its LAST reader has gone, and the line gives
+>    the place up. A search's reader signal is the HTTP request's
+>    (`ApiRequestContext.clientSignal`); a record read's is `options.signal` or the
+>    running job's. The signal reaches the wait, never a request already on the wire
+>    (that one has its attempt deadline).
+> 4. **Degradation, not defect.** A busy search answers the §10 degradation envelope
+>    with a `rate.limited` notice (`details.reason`) and the `unavailable` chip; a busy
+>    record read is the row's `unavailable` (retryable), not a per-record log line. A
+>    stopped `fetchExternalRows` caller leaves the record in the air too: it is absent
+>    from the result, like a record never started.
+>
+> Gate: `external_slot_line_native` (length, ceiling, a leaving waiter, the last reader
+> of a shared call, a search's client signal, raw/parsed weight before keying, the probe
+> given back, the busy envelopes, the timer clamp; control traffic). WC entry:
+> `WC-2026-12-13-external-door-bounded-line`.
 
 The breaker's state is keyed by `${service}|${origin}` and cleared BY TIME
 ONLY. It deliberately does NOT use `createOntologyCache`: that factory's clearer
@@ -896,7 +938,7 @@ autocomplete path), and `client/dedalo/test/client/js/test_service_autocomplete.
 
 Behaviour twins (`test/unit/external_*_native.test.ts`): `breaker_evidence`, `cache`, `degradation`,
 `emit`, `fields_map`, `multi_source`, `record_field_set`, `reference_section`, `request_config`, `search`, `search_action`,
-`section_id_verbatim`, `transport`, `zenon`; the export walk's batch prefetch
+`section_id_verbatim`, `slot_line`, `transport`, `zenon`; the export walk's batch prefetch
 and degradation record: `test/unit/export_external_prefetch_degradation_native.test.ts`.
 Census source: the FROZEN `test/fixtures/external/ontology_census.json`,
 harvested from the application DB, because the gates must be credless and the

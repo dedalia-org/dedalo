@@ -556,7 +556,9 @@ describe('a caller with MANY targets cannot outrun the breaker (2026-09-24)', ()
 			signal: controller.signal,
 		});
 		expect(calls.length).toBe(1);
-		expect(views.size).toBe(1);
+		// The caller left its wait for the record in the air (RCY-255: a stopped reader
+		// leaves; the shared fetch goes on for any other reader), so it is absent.
+		expect(views.size).toBe(0);
 	});
 });
 

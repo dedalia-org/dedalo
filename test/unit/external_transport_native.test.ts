@@ -17,6 +17,7 @@ import type { ExternalServiceModel } from '../../src/external/descriptor_types.t
 import type { ExternalServiceError } from '../../src/external/errors.ts';
 import { zenon } from '../../src/external/services/zenon.ts';
 import { overrideExternalSettingsForTests } from '../../src/external/settings.ts';
+import { EXTERNAL_QUEUE_PER_SLOT } from '../../src/external/slot_queue.ts';
 import type { ExternalFetchImpl, TransportDeps } from '../../src/external/transport.ts';
 import {
 	activeConcurrency,
@@ -670,8 +671,10 @@ describe('the concurrency ceiling', () => {
 			return jsonResponse({ ok: true });
 		};
 		const deps = { fetchImpl, assertPublicUrlImpl: guardStub([]) };
+		// As many callers as the line admits (2 slots + 2 × EXTERNAL_QUEUE_PER_SLOT
+		// waiting): past that the line refuses (RCY-255, external_slot_line_native).
 		await Promise.all(
-			Array.from({ length: 60 }, (_unused, index) =>
+			Array.from({ length: 2 * (1 + EXTERNAL_QUEUE_PER_SLOT) }, (_unused, index) =>
 				(async () => {
 					for (let hop = 0; hop < index; hop++) await Promise.resolve();
 					return fetchExternalJson({ model: zenon, request, deps });

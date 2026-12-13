@@ -48,6 +48,7 @@
  * (`external_outbound_tripwire`).
  */
 
+import { currentJobSignal } from '../core/media/job_scope.ts';
 import { currentDataLang } from '../core/resolve/request_lang.ts';
 import type {
 	ExternalSearchHit,
@@ -58,8 +59,9 @@ import { getExternalServiceForSection } from './config.ts';
 import type { ExternalServiceModel } from './descriptor_types.ts';
 import { ExternalSearchUnsupportedError, ExternalServiceError } from './errors.ts';
 import { decodeRemoteIdWith, encodeRemoteIdWith, resolveRemotePath } from './fields_map.ts';
+import { drainFlights, type FlightMap, joinFlight } from './shared_flight.ts';
 import type { TransportDeps } from './transport.ts';
-import { fetchExternalJson } from './transport.ts';
+import { assertExternalRequestWeight, fetchExternalJson } from './transport.ts';
 
 /** Default rows per page — the literal the browser engine froze at 20. */
 export const DEFAULT_SEARCH_LIMIT = 20;
@@ -75,16 +77,16 @@ export const MAX_SEARCH_LIMIT = 100;
 /**
  * Identical in-flight queries by request key. LIFECYCLE: NOT a content cache —
  * a serialization primitive, self-draining in the `finally` of the fetch it
- * coalesces (the `cache.ts:inFlight` / media_index `keyLocks` precedent). Keys
- * are a service, an endpoint, a query and a page — never request identity.
+ * coalesces (the `cache.ts:inFlight` / media_index `keyLocks` precedent) — or
+ * when its last reader has gone, which also gives up its place in the door's
+ * line (shared_flight.ts). Keys are a service, an endpoint, a query and a page —
+ * never request identity.
  */
-const inFlightSearches = new Map<string, Promise<ExternalSearchResult>>();
+const inFlightSearches: FlightMap<ExternalSearchResult> = new Map();
 
 /** Wait for every coalesced search to settle (shutdown drain + deterministic tests). */
 export async function drainInFlightExternalSearches(): Promise<void> {
-	while (inFlightSearches.size > 0) {
-		await Promise.allSettled([...inFlightSearches.values()]);
-	}
+	await drainFlights(inFlightSearches);
 }
 
 /** In-flight coalescing keys, for the gates. */
@@ -105,6 +107,12 @@ export interface SearchExternalServiceOptions {
 	readonly deps?: TransportDeps;
 	/** Override the request data lang (background jobs with no ALS scope). */
 	readonly dataLang?: string;
+	/**
+	 * THIS caller's stop — the HTTP request's (the client went away) or the running
+	 * job's (default). It ends this caller's wait; the shared search goes on for the
+	 * others, and gives up its place in the door's line once nobody waits (RCY-255).
+	 */
+	readonly signal?: AbortSignal | undefined;
 }
 
 /**
@@ -187,20 +195,23 @@ export async function searchExternalService(
 		offset,
 	});
 
+	// The request's WEIGHT, before it becomes a key (RCY-255): a URL past the door's
+	// ceiling is refused here, never copied into a coalescing key and parked.
+	assertExternalRequestWeight(request);
+
 	// Coalescing key: everything that can change the ANSWER. The URL already
 	// carries the terms, the fields, the page and the lang, so it is the whole
 	// key — plus the section, because two sections may bind the same endpoint
 	// with different response_maps and therefore unwrap the same bytes
 	// differently.
 	const key = `${model.service}|${sectionTipo}|${request.method}|${request.url}`;
-	const existing = inFlightSearches.get(key);
-	if (existing !== undefined) return existing;
-
-	const promise = (async (): Promise<ExternalSearchResult> => {
+	const signal = options.signal ?? currentJobSignal();
+	return joinFlight(inFlightSearches, key, signal, async (flightSignal) => {
 		const payload = await fetchExternalJson({
 			model,
 			request,
 			sectionTipo,
+			signal: flightSignal,
 			...(options.deps === undefined ? {} : { deps: options.deps }),
 		});
 		const { rows, total } = unwrapSearch(payload, apiConfig.responseMap);
@@ -218,11 +229,7 @@ export async function searchExternalService(
 			hits.push({ sectionTipo, remoteId, row });
 		}
 		return { service: model.service, sectionTipo, hits, total, limit, offset, dropped };
-	})().finally(() => {
-		inFlightSearches.delete(key);
 	});
-	inFlightSearches.set(key, promise);
-	return promise;
 }
 
 /**

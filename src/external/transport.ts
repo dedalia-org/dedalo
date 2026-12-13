@@ -12,6 +12,10 @@
  *   0. the adapter's METHOD is GET or POST → `bad_config`   (NO socket). An
  *      external service is a SOURCE: Dédalo never writes to one
  *      (WC-2026-08-06-external-write-refusal, external_write_refusal_tripwire).
+ *   0b. the request's WEIGHT — URL ≤ EXTERNAL_MAX_URL_CHARS (raw AND parsed),
+ *      body ≤ EXTERNAL_MAX_BODY_CHARS → `request.budget_exceeded` (NO socket),
+ *      before the URL is parsed, keyed or queued (RCY-255): what a queued call
+ *      holds is bounded by construction.
  *   1. enabled + per-service kill switch  → `disabled`      (NO socket)
  *   2. circuit breaker for (service,origin) → `circuit_open` (NO socket) —
  *      checked on arrival AND again once a queued call gets its concurrency
@@ -50,7 +54,14 @@
  * CONCURRENCY lives here rather than beside the row cache: the ceiling has to
  * hold for every caller of the door, including one that bypasses the cache.
  * Retries are inside the slot, so a retrying request cannot multiply the load a
- * struggling service is already failing under.
+ * struggling service is already failing under. The calls past the ceiling wait
+ * in a BOUNDED line (`slot_queue.ts`, the engine's one per-key limiter): past its
+ * length or its wait ceiling a call is refused `rate.limited` (reasons
+ * `queue_full` / `wait_exceeded`), and a call whose `signal` fires leaves it
+ * (`security.outbound_failed`, reason `aborted`, stage `limiter`). Those two, and
+ * step 0b's `request.budget_exceeded`, are the door's only failures that are not
+ * an `ExternalServiceError`: each is a verdict about LOAD or about the REQUEST,
+ * reached before any socket, and none moves the breaker.
  *
  * COMPOSITION NOTE. The two security primitives of steps 4 and 6 are NOT
  * re-implemented here: the socket pin is ssrf_guard.ts `pinToVettedAddress` and
@@ -62,6 +73,9 @@
 
 import { catalogEntry } from '../config/catalog/index.ts';
 import { readOptionalString } from '../config/readers.ts';
+import { incrementCounter } from '../core/api/counters.ts';
+import { DedaloError, isDedaloError } from '../core/errors/dedalo_error.ts';
+import type { LimiterRelease } from '../core/harvest/origin_limiter.ts';
 import type { PinnedFetchInit, SafeUrlResult } from '../core/security/ssrf_guard.ts';
 import {
 	assertPublicUrl,
@@ -81,6 +95,12 @@ import {
 import type { ExternalRequestSpec, ExternalServiceModel } from './descriptor_types.ts';
 import { type ExternalErrorFields, ExternalServiceError, originOf } from './errors.ts';
 import { externalSettings } from './settings.ts';
+import {
+	acquireExternalSlot,
+	externalLineKey,
+	externalSlotsInFlight,
+	externalSlotsWaiting,
+} from './slot_queue.ts';
 
 /** Base of the exponential backoff; the actual wait is uniform in [0, base·2^n). */
 const RETRY_BASE_MS = 200;
@@ -124,73 +144,72 @@ export interface ExternalFetchOptions {
 	readonly sectionTipo?: string;
 	readonly remoteId?: string;
 	readonly deps?: TransportDeps;
-}
-
-// ---------------------------------------------------------------------------
-// Concurrency ceiling — per (service, origin)
-// ---------------------------------------------------------------------------
-
-interface ConcurrencySlot {
-	/** Calls currently holding a slot. */
-	active: number;
-	/** FIFO of callers waiting for one. */
-	waiters: (() => void)[];
 	/**
-	 * Waiters ALREADY WOKEN whose continuation has not run yet. They hold no slot
-	 * and sit in no queue, so without this counter they are invisible — and an
-	 * entry deleted while one is en route leaves that call's work outside every
-	 * ceiling and outside activeConcurrency. Between waking and resuming there is
-	 * one microtask, which is exactly long enough for the last holder to release.
+	 * Stops THIS call's wait for a slot (never a request already on the wire): the
+	 * coalescing flight's own signal, aborted once no reader waits (shared_flight.ts).
+	 * Undefined: the wait runs to its ceiling.
 	 */
-	waking: number;
+	readonly signal?: AbortSignal;
 }
 
-/**
- * Per-(service, origin) slot accounting. LIFECYCLE: not a content cache — it is
- * a bounded-parallelism primitive. Entries are created on first use and DELETED
- * the moment the key goes truly idle — nobody holding, nobody queued, nobody
- * woken-and-still-resuming (self-draining, the media_index `keyLocks`
- * precedent). Keys are a service name and a host, never request identity.
- */
-const concurrencySlots = new Map<string, ConcurrencySlot>();
-
-/** Run `work` holding one of the at-most-N slots for this (service, origin). */
-async function withConcurrencySlot<T>(key: string, work: () => Promise<T>): Promise<T> {
-	const ceiling = externalSettings().maxConcurrency;
-	const slot = concurrencySlots.get(key) ?? { active: 0, waiters: [], waking: 0 };
-	concurrencySlots.set(key, slot);
-	// A LOOP, not an `if`: resolving a waiter only QUEUES its continuation, so its
-	// `active++` runs a microtask later. A caller entering in that window would
-	// see a slot that is already spoken for, admit itself, and push the ceiling to
-	// ceiling+1 when the waiter resumes. Re-testing after every wake is what makes
-	// the ceiling a ceiling; a woken waiter that lost the race simply re-queues.
-	while (slot.active >= ceiling) {
-		await new Promise<void>((resolve) => slot.waiters.push(resolve));
-		slot.waking--;
-	}
-	slot.active++;
-	try {
-		return await work();
-	} finally {
-		slot.active--;
-		const next = slot.waiters.shift();
-		if (next !== undefined) {
-			slot.waking++;
-			next();
-		}
-		// DELETE ONLY WHEN THE KEY IS TRULY IDLE — nobody holding, nobody queued,
-		// nobody en route. Deleting with a woken waiter outstanding orphans this
-		// object: the waiter's work stops counting towards activeConcurrency and
-		// towards the ceiling of the fresh slot the next caller creates.
-		if (slot.active === 0 && slot.waiters.length === 0 && slot.waking === 0) {
-			concurrencySlots.delete(key);
-		}
-	}
-}
+// ---------------------------------------------------------------------------
+// Concurrency ceiling + its BOUNDED line — per (service, origin) (slot_queue.ts)
+// ---------------------------------------------------------------------------
 
 /** Slots in flight for one (service, origin) — observability for the gates. */
 export function activeConcurrency(service: string, origin: string): number {
-	return concurrencySlots.get(`${service}|${origin}`)?.active ?? 0;
+	return externalSlotsInFlight(externalLineKey(service, origin));
+}
+
+/** Callers waiting for a slot of one (service, origin) — observability for the gates. */
+export function waitingForConcurrency(service: string, origin: string): number {
+	return externalSlotsWaiting(externalLineKey(service, origin));
+}
+
+// ---------------------------------------------------------------------------
+// Step 0b — the request's WEIGHT, before it is keyed, parsed or queued (RCY-255)
+// ---------------------------------------------------------------------------
+
+/**
+ * The longest request URL this door sends, in characters (UTF-16 units — what the
+ * string weighs here; the parsed, percent-encoded form is held to it too). A remote
+ * answers a longer request line 414 anyway (8 KiB is the common front-end limit), so
+ * nothing a service could answer is lost. Fixed, not a knob: it is a property of the
+ * remote servers, not of the installation.
+ */
+export const EXTERNAL_MAX_URL_CHARS = 8 * 1024;
+
+/** The largest request body this door sends (a POST search), in characters. */
+export const EXTERNAL_MAX_BODY_CHARS = 64 * 1024;
+
+function overWeight(bound: string, limit: number): DedaloError {
+	return new DedaloError('request.budget_exceeded', {
+		message: `external request: the ${bound} exceeds its fixed ceiling (${limit} characters) — refused before it is keyed, parsed or queued`,
+		details: { bound, limit },
+	});
+}
+
+/**
+ * Refuse a request whose URL or body is past the door's ceiling — BEFORE a coalescing
+ * key, a parsed URL or a place in the line is made from it, so a queued call never
+ * holds more than the ceiling (`request.budget_exceeded`, a caller error: a narrower
+ * request is served). Called by every builder that keys a request (search.ts) and by
+ * the door itself.
+ */
+export function assertExternalRequestWeight(request: ExternalRequestSpec): void {
+	if (request.url.length > EXTERNAL_MAX_URL_CHARS) {
+		throw overWeight('external_url', EXTERNAL_MAX_URL_CHARS);
+	}
+	if (request.body !== undefined && request.body.length > EXTERNAL_MAX_BODY_CHARS) {
+		throw overWeight('external_body', EXTERNAL_MAX_BODY_CHARS);
+	}
+}
+
+/** The parsed form is held to the same ceiling: percent-encoding can lengthen a URL. */
+function assertParsedUrlWeight(url: URL): void {
+	if (url.href.length > EXTERNAL_MAX_URL_CHARS) {
+		throw overWeight('external_url', EXTERNAL_MAX_URL_CHARS);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -553,7 +572,8 @@ async function attemptWithin(
 
 /**
  * Fetch and decode ONE external JSON document, through all nine steps. Returns
- * the parsed payload; every failure is a classified `ExternalServiceError`.
+ * the parsed payload; every failure is a classified `ExternalServiceError`, save
+ * the three load/request verdicts the header names (step 0b, the bounded line).
  */
 export async function fetchExternalJson(options: ExternalFetchOptions): Promise<unknown> {
 	const { model, request, sectionTipo, remoteId } = options;
@@ -573,11 +593,15 @@ export async function fetchExternalJson(options: ExternalFetchOptions): Promise<
 		});
 	}
 
+	// Step 0b — the request's weight, before it is parsed, keyed or queued (RCY-255).
+	assertExternalRequestWeight(request);
+
 	// Step 1 — before anything is parsed or resolved.
 	assertServiceEnabled(model, sectionTipo);
 
 	// Step 3 — allowlist BEFORE any DNS lookup (step 4 is the first resolver traffic).
 	const url = parseAllowedUrl(model, request.url, sectionTipo);
+	assertParsedUrlWeight(url);
 	const origin = originOf(url);
 
 	// Step 2 — the circuit, now that we know which origin it guards.
@@ -593,7 +617,7 @@ export async function fetchExternalJson(options: ExternalFetchOptions): Promise<
 	if (admitted === 'open') throw refuse();
 
 	// Steps 6-8, inside one concurrency slot so retries never widen the fan-out.
-	return withConcurrencySlot(`${model.service}|${origin}`, async () => {
+	const holdingSlot = async (): Promise<unknown> => {
 		// STEP 2 AGAIN, for a call that WAITED for its slot (2026-09-24). A batch
 		// caller hands this door thousands of calls at once; each passed the check
 		// above while the circuit was still closed, then queued. Without this
@@ -680,5 +704,38 @@ export async function fetchExternalJson(options: ExternalFetchOptions): Promise<
 			// healthy origin after three requests (see breaker.ts:releaseProbe).
 			if (!probeSettled) releaseProbe(model.service, origin, deps.now());
 		}
-	});
+	};
+	const release = await waitForSlot(model.service, origin, admitted, options.signal, deps.now);
+	try {
+		return await holdingSlot();
+	} finally {
+		release();
+	}
+}
+
+/**
+ * Take a slot of the (service, origin) line (slot_queue.ts) — BOUNDED in length and in
+ * wait, and left at once when `signal` fires. A call refused or stopped there reached
+ * no socket and learned nothing about the remote, so the breaker is not moved; a call
+ * admitted as the half-open PROBE gives the probe back (`releaseProbe`), or the circuit
+ * would answer `open` until a restart. A refusal is COUNTED (`external_line_refusals`,
+ * `GET /api/v1/counters`), never logged per call: a full line refuses many callers at
+ * once, and a line per refusal would turn load into a log flood.
+ */
+async function waitForSlot(
+	service: string,
+	origin: string,
+	admitted: 'closed' | 'probe',
+	signal: AbortSignal | undefined,
+	now: () => number,
+): Promise<LimiterRelease> {
+	try {
+		return await acquireExternalSlot(externalLineKey(service, origin), signal);
+	} catch (error) {
+		if (admitted === 'probe') releaseProbe(service, origin, now());
+		if (isDedaloError(error) && error.code === 'rate.limited') {
+			incrementCounter('external_line_refusals');
+		}
+		throw error;
+	}
 }

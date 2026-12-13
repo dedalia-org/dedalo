@@ -31,7 +31,7 @@ No URL, no host, no field list and no service name travels from the browser. A c
 - An **empty query** is answered with no hits and no socket.
 - `limit` is capped at **100** and defaults to **20**; `offset` defaults to 0. A caller asking for more than the cap is **refused**, never silently clamped — a clamped page is indistinguishable from "the service has no more", and a paginator built on that lies about the end of the result set.
 - A present-but-unreadable paging value (`"limit": "twenty"`) is refused for the same reason: quietly answering 20 rows is scope narrowed in silence, with a friendly face.
-- There is **no per-principal rate limiter** on this path. What bounds it, install-wide, is the transport's per-(service, origin) concurrency ceiling, the circuit breaker, the request timeout, the byte cap, the retry policy and the in-flight coalescing of identical queries.
+- There is **no per-principal rate limiter** on this path. What bounds it, install-wide, is the transport's per-(service, origin) concurrency ceiling and the **bounded line** behind it (at most 16 waiting requests per slot, none waiting longer than one request may take — a request past either is answered as busy, below), the 8 KiB ceiling on the request the engine builds, the circuit breaker, the request timeout, the byte cap, the retry policy and the in-flight coalescing of identical queries. A client that goes away leaves the line.
 - Envelope: **v2**.
 
 ## search
@@ -86,6 +86,8 @@ The service down, the circuit open, the target misconfigured: none of those is a
 
 The notice code is `external.<kind>`, one of `disabled`, `not_registered`, `bad_config`, `circuit_open`, `blocked_host`, `timeout`, `transport`, `http_status`, `too_large`, `protocol`, `not_found`. A search refused because the bound service cannot search at all adds `details.reason` (`service`, `engine` or `config`).
 
+A search the engine could not even queue — the service's line is full, or the wait passed its ceiling — is the same envelope with the notice `rate.limited` (`retryable: true`, `details.reason` `queue_full` or `wait_exceeded`) and `source_status.state` `unavailable`. Try again shortly.
+
 `source_status` is an extension key carrying the same fact in the shape the record path emits, so the autocomplete renders its status chip from one contract: `state` is `disabled`, `misconfigured` (`not_registered` / `bad_config` / `blocked_host`), `circuit_open`, `timeout`, `not_found`, or `unavailable` for everything else.
 
 !!! danger
@@ -98,6 +100,7 @@ The notice code is `external.<kind>`, one of `disabled`, `not_registered`, `bad_
 | `request.invalid_source` | `source.tipo` / `source.section_tipo` missing, or the tipo names no ontology node. |
 | `request.invalid_options` | `limit` / `offset` present but unreadable, non-positive, or negative. |
 | `perm.denied` | the actor has no read grant on the caller component. |
+| `request.budget_exceeded` | the request the engine built for the service is longer than 8 KiB (`details.bound` `external_url`; a body over 64 Ki characters: `external_body`) — a far longer query than any catalogue accepts. |
 
 ### Example request
 

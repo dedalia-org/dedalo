@@ -50,6 +50,8 @@
  * callers that never come through here.
  */
 
+import { isDedaloError } from '../core/errors/dedalo_error.ts';
+import { currentJobSignal } from '../core/media/job_scope.ts';
 import { currentDataLang } from '../core/resolve/request_lang.ts';
 import type { ExternalRowTarget, ExternalRowView, ResolvedExternalService } from './api/types.ts';
 import { getExternalServiceForSection } from './config.ts';
@@ -60,6 +62,7 @@ import { noteRecordAnswer, noteRecordDelivered } from './record_answers.ts';
 import { recordRequestFields } from './record_fields.ts';
 import { createRowMemory } from './row_memory.ts';
 import { externalSettings } from './settings.ts';
+import { drainFlights, type FlightMap, joinFlight } from './shared_flight.ts';
 import type { TransportDeps } from './transport.ts';
 import { fetchExternalJson } from './transport.ts';
 
@@ -91,10 +94,11 @@ const rowCache = createRowMemory<CachedRow>();
 /**
  * In-flight fetches by cache key. LIFECYCLE: NOT a content cache — a
  * serialization primitive. Each entry is deleted in the `finally` of the very
- * fetch it coalesces (self-draining, the media_index `keyLocks` precedent);
- * keys are cache keys, never request identity.
+ * fetch it coalesces, or when its last reader has gone (self-draining, the
+ * media_index `keyLocks` precedent; shared_flight.ts); keys are cache keys,
+ * never request identity.
  */
-const inFlight = new Map<string, Promise<CachedRow>>();
+const inFlight: FlightMap<CachedRow> = new Map();
 
 /** What the row cache holds now (entries and bytes per class) — for the RCX-076 gate. */
 export function externalRowCacheStats(): ReturnType<typeof rowCache.stats> {
@@ -145,6 +149,7 @@ async function fetchRow(
 	dataLang: string,
 	deps: TransportDeps | undefined,
 	now: number,
+	signal: AbortSignal,
 ): Promise<CachedRow> {
 	const { model, apiConfig, sectionTipo } = resolved;
 	const request = model.buildRecordRequest({
@@ -160,6 +165,7 @@ async function fetchRow(
 			request,
 			sectionTipo,
 			remoteId,
+			signal,
 			...(deps === undefined ? {} : { deps }),
 		});
 	} catch (error) {
@@ -231,42 +237,49 @@ function bindingIdentity(resolved: ResolvedExternalService): string {
 	return `${resolved.model.service}|${JSON.stringify(resolved.apiConfig)}`;
 }
 
-/** The coalescing wrapper: N concurrent callers on one key share ONE fetch. */
+/**
+ * The coalescing wrapper: N concurrent callers on one key share ONE fetch (a flight,
+ * shared_flight.ts). `signal` is THIS reader's stop; `work` gets the flight's own.
+ */
 function coalesced(
 	key: string,
 	resolved: ResolvedExternalService,
-	work: () => Promise<CachedRow>,
+	signal: AbortSignal | undefined,
+	work: (flightSignal: AbortSignal) => Promise<CachedRow>,
 ): Promise<CachedRow> {
-	const existing = inFlight.get(key);
-	if (existing !== undefined) return existing;
-	const identityAtStart = bindingIdentity(resolved);
-	const promise = work()
-		.then(async (entry) => {
-			// STORE ONLY WHAT IS STILL TRUE. An api_config edit mid-flight clears the
-			// resolver cache (and this cache with it), but this fetch is already in
-			// the air and was unwrapped with the PRE-EDIT response_map — writing it
-			// would re-populate the cache the write just cleared, under a key that
-			// encodes neither the response_map nor a generation, and serve the old
-			// shape as fresh for a whole soft TTL. The requesting read still gets
-			// this row (it is what it asked for, and refusing it would 500 a page
-			// for a concurrent cataloguing save); only the PERSISTENCE is dropped.
-			let stillCurrent = false;
-			try {
-				const current = await getExternalServiceForSection(resolved.sectionTipo);
-				stillCurrent = current !== null && bindingIdentity(current) === identityAtStart;
-			} catch {
-				// The binding no longer parses: never cache a row under a config that
-				// an operator has to fix anyway.
-				stillCurrent = false;
-			}
-			if (stillCurrent) rowCache.keep(key, entry);
-			return entry;
-		})
-		.finally(() => {
-			inFlight.delete(key);
-		});
-	inFlight.set(key, promise);
-	return promise;
+	return joinFlight(inFlight, key, signal, (flightSignal) =>
+		storeIfStillCurrent(key, resolved, bindingIdentity(resolved), work(flightSignal)),
+	);
+}
+
+/** Keep the fetched row in the cache when its binding has not changed under it. */
+function storeIfStillCurrent(
+	key: string,
+	resolved: ResolvedExternalService,
+	identityAtStart: string,
+	fetched: Promise<CachedRow>,
+): Promise<CachedRow> {
+	return fetched.then(async (entry) => {
+		// STORE ONLY WHAT IS STILL TRUE. An api_config edit mid-flight clears the
+		// resolver cache (and this cache with it), but this fetch is already in
+		// the air and was unwrapped with the PRE-EDIT response_map — writing it
+		// would re-populate the cache the write just cleared, under a key that
+		// encodes neither the response_map nor a generation, and serve the old
+		// shape as fresh for a whole soft TTL. The requesting read still gets
+		// this row (it is what it asked for, and refusing it would 500 a page
+		// for a concurrent cataloguing save); only the PERSISTENCE is dropped.
+		let stillCurrent = false;
+		try {
+			const current = await getExternalServiceForSection(resolved.sectionTipo);
+			stillCurrent = current !== null && bindingIdentity(current) === identityAtStart;
+		} catch {
+			// The binding no longer parses: never cache a row under a config that
+			// an operator has to fix anyway.
+			stillCurrent = false;
+		}
+		if (stillCurrent) rowCache.keep(key, entry);
+		return entry;
+	});
 }
 
 /**
@@ -275,9 +288,7 @@ function coalesced(
  */
 export async function drainInFlightExternalFetches(): Promise<void> {
 	// A refresh may itself start another (rare, but the loop is cheap and exact).
-	while (inFlight.size > 0) {
-		await Promise.allSettled([...inFlight.values()]);
-	}
+	await drainFlights(inFlight);
 }
 
 export interface FetchExternalRowsOptions {
@@ -286,10 +297,12 @@ export interface FetchExternalRowsOptions {
 	/** Override the request data lang (background jobs with no ALS scope). */
 	readonly dataLang?: string;
 	/**
-	 * The caller's stop (an export's Stop). Once aborted, no FURTHER target is
-	 * started; the ones in the air finish (a coalesced fetch may be shared with
-	 * another reader, so it is never cut). Targets never started are simply
-	 * absent from the result — the caller is stopping.
+	 * The caller's stop (an export's Stop; default: the running job's signal). Once
+	 * aborted, no FURTHER target is started, and this caller leaves its wait for the
+	 * ones in the air (RCY-255): a coalesced fetch may be shared with another reader,
+	 * so it goes on for them, and gives up its place in the door's line once nobody
+	 * waits (shared_flight.ts). Targets never started or left are simply absent from
+	 * the result — the caller is stopping.
 	 */
 	readonly signal?: AbortSignal;
 }
@@ -330,6 +343,7 @@ export async function fetchExternalRows(
 	options: FetchExternalRowsOptions = {},
 ): Promise<Map<string, ExternalRowView>> {
 	const dataLang = options.dataLang ?? currentDataLang();
+	const signal = options.signal ?? currentJobSignal();
 	const now = Date.now();
 
 	// Merge targets, unioning the field sets per record.
@@ -375,9 +389,19 @@ export async function fetchExternalRows(
 		});
 		const cached = rowCache.read(cacheKey, now, softTtlMs(resolved));
 		const fresh = cached !== undefined && now - cached.storedAt < softTtlMs(resolved);
-		const refresh = (): Promise<CachedRow> =>
-			coalesced(cacheKey, resolved, () =>
-				fetchRow(resolved, entry.remoteId, remoteFields, dataLang, options.deps, Date.now()),
+		// The background soft-TTL refresh has no reader to stop it (`undefined`); an
+		// awaited read waits under the caller's stop.
+		const refresh = (readerSignal: AbortSignal | undefined): Promise<CachedRow> =>
+			coalesced(cacheKey, resolved, readerSignal, (flightSignal) =>
+				fetchRow(
+					resolved,
+					entry.remoteId,
+					remoteFields,
+					dataLang,
+					options.deps,
+					Date.now(),
+					flightSignal,
+				),
 			);
 
 		const at = { sectionTipo: entry.sectionTipo, remoteId: entry.remoteId, remoteFields };
@@ -391,7 +415,7 @@ export async function fetchExternalRows(
 			// routine refresh is not a degradation, so a healthy service
 			// never shows a marker. Only a FAILED refresh downgrades the row
 			// to 'stale', on this and every later serve, until one succeeds.
-			refresh().catch((error) => {
+			refresh(undefined).catch((error) => {
 				reportRowError(error);
 				const current = rowCache.read(cacheKey, Date.now(), softTtlMs(resolved));
 				// Re-read: the entry may have been dropped by an ontology
@@ -412,9 +436,11 @@ export async function fetchExternalRows(
 			return;
 		}
 		try {
-			const entryRow = await refresh();
+			const entryRow = await refresh(signal);
 			views.set(viewKey, toView(resolved, at, entryRow, entryRow.status));
 		} catch (error) {
+			// The caller is stopping: it left its wait, so the record is simply absent.
+			if (signal?.aborted === true) return;
 			const reported = reportRowError(error);
 			views.set(viewKey, {
 				sectionTipo: entry.sectionTipo,
@@ -431,7 +457,7 @@ export async function fetchExternalRows(
 	const queue = [...merged];
 	let next = 0;
 	const worker = async (): Promise<void> => {
-		while (next < queue.length && options.signal?.aborted !== true) {
+		while (next < queue.length && signal?.aborted !== true) {
 			const [viewKey, entry] = queue[next++] as (typeof queue)[number];
 			await resolveOne(viewKey, entry);
 		}
@@ -451,6 +477,10 @@ function reportRowError(error: unknown): ExternalServiceError | null {
 		logExternalError(error);
 		return error;
 	}
+	// A BUSY door (RCY-255: the line is full or the wait passed its ceiling): counted
+	// at the door (`external_line_refusals`), never a line per record — the row is
+	// simply `unavailable` (retryable).
+	if (isDedaloError(error) && error.code === 'rate.limited') return null;
 	// Not a classified failure: loud, per CONVENTIONS §1 — never swallowed.
 	console.error('[external:unknown] transport unexpected error', error);
 	return null;

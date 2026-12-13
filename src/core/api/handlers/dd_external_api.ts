@@ -37,12 +37,18 @@
  * autocomplete would lock a working cataloguer out of search after a dozen
  * characters. There is no per-user rate limiter for legitimate high-frequency
  * reads in this engine, and adding one on the way past is how a half-designed
- * control ends up load-bearing. What DOES bound this path, install-wide and
- * already: the transport's per-(service, origin) concurrency ceiling
- * (`DEDALO_EXTERNAL_MAX_CONCURRENCY`), the circuit breaker, the request
- * timeout, the byte cap, the retry policy, the in-flight coalescing of
- * identical queries, and the `MAX_SEARCH_LIMIT` page ceiling enforced below.
- * A per-principal limiter is a real gap and belongs in a design of its own.
+ * control ends up load-bearing. What DOES bound this path, install-wide: the
+ * transport's per-(service, origin) concurrency ceiling
+ * (`DEDALO_EXTERNAL_MAX_CONCURRENCY`) and the BOUNDED line behind it (RCY-255,
+ * `src/external/slot_queue.ts`: a length cap and a wait ceiling → `rate.limited`,
+ * and a client that went away leaves it — its request's signal rides
+ * `ApiRequestContext.clientSignal`), the door's request-weight ceiling (a built
+ * URL past `EXTERNAL_MAX_URL_CHARS` → `request.budget_exceeded`, before it is
+ * keyed or queued), the circuit breaker, the request timeout, the byte cap, the
+ * retry policy, the in-flight coalescing of identical queries, and the
+ * `MAX_SEARCH_LIMIT` page ceiling enforced below. Those bound sockets, the line
+ * and its memory — not one principal's share of the line: a per-principal limiter
+ * is a real gap and belongs in a design of its own.
  *
  * OUTPUT is the shape the client's `format_data` used to fabricate, produced
  * server-side so the rendering path downstream is untouched: a `typo:'sections'`
@@ -63,7 +69,7 @@ import type {
 	FieldsMapEntry,
 } from '../../../external/api/index.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
-import { type ApiNotice, DedaloError, ok, specOf } from '../../errors/index.ts';
+import { type ApiNotice, DedaloError, isDedaloError, ok, specOf } from '../../errors/index.ts';
 import {
 	getModelByTipo,
 	getNode,
@@ -180,24 +186,11 @@ export const externalApiActions: Record<string, ActionHandler> = {
 				remoteFields: target.remoteFields,
 				...(limit === undefined ? {} : { limit }),
 				...(offset === undefined ? {} : { offset }),
+				// A client that went away leaves the door's line (RCY-255).
+				signal: context.clientSignal,
 			});
 		} catch (error) {
-			// The search THROWS by design (src/external/search.ts): an empty array
-			// on a search box reads as "no matches" and a cataloguer acts on it.
-			// Named, logged server-side (logExternalError — the registry severity),
-			// and reported as DEGRADATION: ok:true + a coded notice — never as an
-			// empty result set the widget cannot tell from "no matches".
-			const { ExternalServiceError, ExternalSearchUnsupportedError, logExternalError } =
-				await import('../../../external/api/index.ts');
-			if (error instanceof ExternalSearchUnsupportedError) {
-				logExternalError(error);
-				return await searchDegraded(context.requestId, error.service, error.kind, error.reason);
-			}
-			if (error instanceof ExternalServiceError) {
-				logExternalError(error);
-				return await searchDegraded(context.requestId, error.service, error.kind);
-			}
-			throw error;
+			return await searchFailed(context.requestId, target.model.service, error);
 		}
 
 		return {
@@ -339,6 +332,63 @@ export async function searchDegraded(
 					},
 				},
 			},
+		),
+	};
+}
+
+/**
+ * A search that THREW, as the envelope a search box can act on. The search throws by
+ * design (src/external/search.ts): an empty array on a search box reads as "no matches"
+ * and a cataloguer acts on it. A classified external failure is named, logged
+ * server-side (logExternalError — the registry severity) and reported as DEGRADATION:
+ * ok:true + a coded notice. So is a BUSY door (RCY-255: the service's line is full, or
+ * the wait passed its ceiling — `rate.limited`): the source is degraded, not the request.
+ * Anything else (a request past the door's weight ceiling, a stopped caller, a defect)
+ * is rethrown to the converter.
+ */
+export async function searchFailed(
+	requestId: string,
+	service: string,
+	error: unknown,
+): Promise<ApiResult> {
+	const { ExternalServiceError, ExternalSearchUnsupportedError, logExternalError } = await import(
+		'../../../external/api/index.ts'
+	);
+	if (error instanceof ExternalSearchUnsupportedError) {
+		logExternalError(error);
+		return await searchDegraded(requestId, error.service, error.kind, error.reason);
+	}
+	if (error instanceof ExternalServiceError) {
+		logExternalError(error);
+		return await searchDegraded(requestId, error.service, error.kind);
+	}
+	if (isDedaloError(error) && error.code === 'rate.limited') {
+		return await searchBusy(requestId, service, error.coordinates?.reason);
+	}
+	throw error;
+}
+
+/**
+ * THE BUSY ENVELOPE (RCY-255): the degradation shape, with the door's own `rate.limited`
+ * as the notice (retryable; `details.reason` is `queue_full` or `wait_exceeded`) and the
+ * record path's `unavailable` status chip. Not logged per request: the door counts it
+ * (`external_line_refusals`) — a full line refuses many callers at once.
+ */
+async function searchBusy(requestId: string, service: string, reason: unknown): Promise<ApiResult> {
+	const { externalSourceStatus } = await import('../../components/component_external/value.ts');
+	const spec = specOf('rate.limited');
+	const notice: ApiNotice = {
+		code: 'rate.limited',
+		label_key: spec.label_key,
+		retryable: spec.retryable,
+		details: { service, ...(typeof reason === 'string' ? { reason } : {}) },
+	};
+	const status = externalSourceStatus(service, 'unavailable');
+	return {
+		status: 200,
+		body: ok(
+			{ context: [], data: [] },
+			{ requestId, notices: [notice], extend: status === null ? {} : { source_status: status } },
 		),
 	};
 }

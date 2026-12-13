@@ -96,6 +96,12 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
  * it here WITH justification that it carries no request identity.
  */
 const ALLOWLISTED_MODULE_LET = new Set<string>([
+	// The external door's bounded waiting line (RCY-255, src/external/slot_queue.ts): the
+	// ONE per-key limiter built for the current operator bounds (concurrency, queue, wait —
+	// derived from the external settings). One in production, where settings are frozen at
+	// boot; a gate that declares other settings gets a fresh one. Operator values only, no
+	// user, session or lang; the limiter's keys are a service name and an origin.
+	'external/slot_queue.ts:currentLine',
 	// The ONE write capability of matrix_pending_task (RCD-24 fourth review): a Symbol
 	// pending_task_store.ts registers once at module load; a second registration is
 	// refused. Process-lifetime, set once, never per request — no user, session or lang.
@@ -687,11 +693,6 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// every access prunes entries untouched for 10 cooldowns. Keys are a service
 	// name and a host; never session/user/lang.
 	'external/breaker.ts:breakerStates',
-	// Per-(service, origin) parallelism bound at the one outbound door. NOT a
-	// content cache — slot accounting. Lifecycle: SELF-DRAINING, deleted the
-	// moment the last holder releases with nobody waiting (the media_index
-	// keyLocks precedent).
-	'external/transport.ts:concurrencySlots',
 	// --- the harvesting door (src/core/harvest) --------------------------------
 	// robots.txt verdicts per ORIGIN. NOT factory-built: robots.txt derives from a
 	// remote site, which neither invalidation channel knows about. Lifecycle: TIME
@@ -702,19 +703,21 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// REJECTS (a refused origin) deletes its own entry, so a refusal is never
 	// remembered. Keys are origins, never session/user/lang.
 	'core/harvest/robots.ts:robotsPolicies',
-	// Per-ORIGIN pacing queue. A serialization primitive (the concurrencySlots
-	// precedent above), not a cache. Lifecycle: SELF-DRAINING — an unref'd drain
+	// Per-ORIGIN pacing queue. A serialization primitive (the media_index keyLocks
+	// precedent), not a cache. Lifecycle: SELF-DRAINING — an unref'd drain
 	// timer deletes the entry once nobody waits and its interval has passed (a
 	// timer that fires early re-arms, so no idle entry is stranded);
 	// clearPacingForTests empties it for gate isolation.
 	'core/harvest/pacing.ts:originPaces',
 	// In-flight fetch coalescing, keyed by the row cache key. A serialization
-	// primitive, not a cache: each entry is deleted in the `finally` of the very
-	// fetch it coalesces. The ROW cache beside it IS factory-built.
+	// primitive, not a cache: each entry is deleted when the very fetch it coalesces
+	// settles, or when its last reader leaves (src/external/shared_flight.ts — which
+	// then gives up the call's place in the door's line). The ROW cache beside it IS
+	// factory-built.
 	'external/cache.ts:inFlight',
 	// In-flight SEARCH coalescing, keyed by (service, section, method, url). Same
-	// serialization-primitive lifecycle as cache.ts:inFlight — deleted in the
-	// `finally` of the very fetch it coalesces. There is no factory cache beside
+	// serialization-primitive lifecycle as cache.ts:inFlight — deleted when the very
+	// fetch it coalesces settles, or when its last reader leaves. There is no factory cache beside
 	// this one on purpose: a search is user-typed and high-cardinality, so its
 	// results are deliberately NOT cached (src/external/search.ts header).
 	'external/search.ts:inFlightSearches',
@@ -888,6 +891,14 @@ const ALLOWLISTED_LIMITER_SITE = new Set<string>([
 	// table is closed, so the set of limiters is fixed at load and each holds at most ONE key —
 	// its origin id — never session/user/principal/lang/URL.
 	'core/geo_services/limiters.ts:GEO_LIMITERS',
+	// The external record services' door (src/external/slot_queue.ts, RCY-255): the bounded line
+	// behind DEDALO_EXTERNAL_MAX_CONCURRENCY — one limiter per settings tuple, held in the module
+	// `let` currentLine (one in production). Not a cache: slot and queue accounting. Lifecycle:
+	// SELF-DRAINING — a key is deleted the moment nobody holds or awaits it; a queued caller leaves
+	// on its wait ceiling or the signal its caller passes (the shared flight's, aborted when its
+	// last reader leaves), so nothing waits without bound. Keys are `<service>|<origin>` — a
+	// service name and a host, never session/user/principal/lang/URL.
+	'external/slot_queue.ts:lineFor',
 ]);
 
 /** The one module that defines the limiter; every other file that names it is a site. */

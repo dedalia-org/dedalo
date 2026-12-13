@@ -5757,7 +5757,13 @@ DEDALO_EXTERNAL_MAX_BYTES=2097152
 DEDALO_EXTERNAL_MAX_CONCURRENCY `int`
 
 How many outbound requests may be in flight at once towards one service on one host.
-Further requests wait for a slot rather than being refused.
+Further requests wait for a slot, in a line with two limits of its own: at most 16 requests
+per slot may wait, and none waits longer than one request may take
+(`DEDALO_EXTERNAL_TIMEOUT_MS` × (1 + `DEDALO_EXTERNAL_RETRY_ATTEMPTS`)). Past either, the
+request is refused as busy — a search box says the source is temporarily unavailable, a record
+shows its external fields as unavailable — instead of queueing without end, and the refusals
+are counted (`external_line_refusals` in `GET /api/v1/counters`). A user who closes the
+page leaves the line.
 
 It protects both ends. A list view can hold dozens of components bound to the same catalogue,
 and firing them all at once is how an institution gets rate-limited or blocked — the ceiling

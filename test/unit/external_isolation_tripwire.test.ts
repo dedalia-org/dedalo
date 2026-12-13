@@ -42,19 +42,18 @@ const ALLOWED_MODULE_MAPS: Readonly<Record<string, string>> = {
 	// TIME-CLEARED ONLY. Keyed (service, origin); a success deletes its entry and
 	// every access prunes stale ones. NEVER by session/user/lang — see breaker.ts.
 	'breaker.ts:breakerStates': 'circuit state per (service, origin); cleared by success or TTL',
-	// SELF-DRAINING. Slot accounting deleted the moment the last holder releases
-	// with nobody waiting. Keys are a service name and a host.
-	'transport.ts:concurrencySlots': 'per-(service,origin) parallelism bound; self-draining',
 	// SELF-DRAINING. Each entry is deleted in the `finally` of the very fetch it
-	// coalesces. Keys are cache keys, never request identity.
-	'cache.ts:inFlight': 'in-flight coalescing; deleted in the finally of its own fetch',
+	// coalesces, or when its last reader leaves (shared_flight.ts — which also gives
+	// up the call's place in the door's line). Keys are cache keys, never request identity.
+	'cache.ts:inFlight':
+		'in-flight coalescing; deleted when its fetch settles or its last reader leaves',
 	// SELF-DRAINING, same shape as cache.ts:inFlight and for the same reason — a
 	// keystroke-driven autocomplete fires overlapping requests for one query. NOT
 	// a result cache: search results are deliberately not cached at all (see the
 	// header of search.ts), so this map holds only queries currently in the air.
 	// Keys are a service, a section, a method and a URL — never request identity.
 	'search.ts:inFlightSearches':
-		'in-flight search coalescing; deleted in the finally of its own fetch',
+		'in-flight search coalescing; deleted when its fetch settles or its last reader leaves',
 	// TIME-CLEARED + SIZE-BOUNDED. The log dedup ledger (2026-09-24): a distinct
 	// failure line → when it was logged, pruned past the window, capped. Keys are
 	// the disclosure-safe log line (service/kind/origin/status/section/id) —
@@ -73,6 +72,11 @@ const ALLOWED_MODULE_LETS: Readonly<Record<string, string>> = {
 	// The guarded test seam (the media_protection pathOverridesForTests precedent).
 	// Holds OPERATOR settings only; production never writes it.
 	'settings.ts:overridesForTests': 'test-only settings override; null in production',
+	// The door's bounded waiting line (RCY-255): the ONE per-key limiter built for the
+	// current operator bounds — one in production (settings are frozen at boot), a fresh
+	// one when a gate declares other settings. The limiter self-drains (a key is
+	// forgotten once nobody holds or awaits it); keys are a service name and an origin.
+	'slot_queue.ts:currentLine': 'the per-(service,origin) bounded line; one limiter per settings',
 };
 
 function stripComments(source: string): string {

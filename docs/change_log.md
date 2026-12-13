@@ -205,6 +205,12 @@ Merged since the last release; these ship with the next one.
 
     When removing a tag from a transcription failed in one language, the languages before it could stay cleaned while the editor reported a success, or the failure was reported as a malformed tag id. Now a failure in any language leaves the text unchanged in every language, the editor keeps its tag, and the error names what actually failed. Re-issuing the delete is safe. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
 
+- **A flood of searches against an external catalogue (such as Zenon) can no longer pile up on the server; when the catalogue is busy, the search box says so.**
+
+    Dédalo sends at most a few requests at once to an external catalogue (`DEDALO_EXTERNAL_MAX_CONCURRENCY`), and the rest wait their turn. That waiting line had no end: a run of long, distinct searches could keep thousands of requests waiting in the server's memory, and every user's record view that needed data from the same catalogue waited behind them. The line is now limited in length and in waiting time: past either, a search answers that the source is temporarily unavailable (the same notice as an outage, and it can be retried), and a record shows its external fields as unavailable instead of hanging the page. A user who closes the page leaves the line. A search whose request to the catalogue would be longer than 8 KiB — which a catalogue refuses anyway — is now refused at once as too large. Busy refusals are counted for administrators (`external_line_refusals` in the counters endpoint); see [the configuration reference](./administration/configuration/config.md).
+
+    Wire contract: `WC-2026-12-13-external-door-bounded-line`.
+
 - **Opening a record that very many records point at no longer stalls the server.**
 
     The Relations field of a record pointed at by more than 10,000 records (a project, a widely used thesaurus term) now reads only the first page of those links and shows the total as "N+" instead of counting every one. A list column showing such a field lists its first 500 linked records and then how many exist. An export refuses a record pointed at by more than 10,000 records instead of reading them all; use the Relations panel to page through them.
@@ -1881,7 +1887,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 76 entries"
+??? note "Wire contract — 77 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1941,6 +1947,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-client-column-mode`
     - `WC-2026-12-13-csrf-exempt-json-only`
     - `WC-2026-12-13-export-record-tally`
+    - `WC-2026-12-13-external-door-bounded-line`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`
     - `WC-2026-12-13-idempotency-probe`

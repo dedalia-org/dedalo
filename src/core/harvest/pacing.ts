@@ -60,7 +60,7 @@ interface OriginPace {
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the
- * external/transport.ts concurrencySlots precedent). Lifecycle: SELF-DRAINING —
+ * media_index `keyLocks` precedent). Lifecycle: SELF-DRAINING —
  * an entry is deleted once nobody waits on it AND its interval has passed, so an
  * idle origin holds nothing; `clearPacingForTests` empties it for test isolation.
  * Keys are an origin, never request identity.
