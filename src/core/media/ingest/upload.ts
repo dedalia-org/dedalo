@@ -78,7 +78,13 @@ import { requireMediaRoot } from '../path.ts';
 import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
-import { sweepStagedOrphans, UPLOAD_DIR_PREFIX, uploadArtifactDir } from './staging_gc.ts';
+import {
+	stampReferenceImage,
+	sweepReferenceImages,
+	sweepStagedOrphans,
+	UPLOAD_DIR_PREFIX,
+	uploadArtifactDir,
+} from './staging_gc.ts';
 import { assertStagingQuota } from './staging_quota.ts';
 
 /** The parsed upload request fields. */
@@ -606,6 +612,9 @@ export function receiveUpload(
 	const upDir = uploadArtifactDir(userId, parsed.keyDir, uploadId, mediaRoot);
 	// THE USER'S STAGING QUOTA (RCY-115), before any byte is written: the transfer
 	// cap below bounds ONE upload, this bounds everything the user holds staged.
+	// Expired by-reference images go first (RCY-023 review round 2): they are nobody's
+	// to delete, so they must never be what refuses this upload.
+	sweepReferenceImages(userId, mediaRoot);
 	assertStagingQuota(userId, parsed.blob.length, mediaRoot);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 	const proposal = stagedTmpName(parsed.fileName);
@@ -636,6 +645,7 @@ export function receiveUpload(
 			// (staged_name_record.ts). Keyed on the FINAL claimed name, not the
 			// proposal — a collision-suffixed twin is a different file.
 			recordStagedDisplayName(dir, tmpName, name);
+			stampReferenceImage(dir, parsed.keyDir, tmpName);
 			return {
 				complete: true,
 				tmpName,
@@ -1333,6 +1343,7 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// name across the chunk requests, and the artifact dir holding it is removed
 	// three lines below. Without this the name would die with it.
 	recordStagedDisplayName(dir, staged, name);
+	stampReferenceImage(dir, keyDir, staged);
 	const result: UploadReceiveResult = {
 		complete: true,
 		tmpName: staged,

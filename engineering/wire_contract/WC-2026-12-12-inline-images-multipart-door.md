@@ -38,8 +38,8 @@
       (message string, as before).
     - The reference is read from the caller's own staging dir only (the user id comes from the
       session, never the reference); one safe segment each; a partial transfer is never read;
-      size from `stat` before any byte is buffered; the file is read, not consumed (the staging
-      sweep removes it).
+      size from `stat` before any byte is buffered; the file is read, not consumed (retry after
+      a relogin). Its lifetime is bounded — see the 2026-12-13 amendment.
   - `request.body_too_large` message names the multipart door for files and images (+ MCP hint).
   - Per-key parse budgets (`OPTIONS_KEY_BUDGETS`): `image` 12 MiB → 3,200,000; `images`
     24 MiB → 3,200,000 (`history` unchanged).
@@ -50,5 +50,24 @@
   unaffected. One sending a larger one (allowed before up to 8 MiB decoded for identify, 5 MiB
   per image for the assistant) now gets `request.inline_file_too_large` and must upload first.
   An external MCP client over JSON-RPC is outside this entry (see the RCY-023 caveat report).
+- **Amended 2026-12-13 (review round 2 S3 of 8d5a784870):** the first text said "the staging
+  sweep removes it" — false: `staging_gc.ts` never collected a COMPLETED staged file, so every
+  referenced picture stayed in the user's staging quota (shared with real media uploads, no UI
+  frees it) until uploads were refused. Now:
+  - a reference names only a file in a reserved staging dir, `assistant` or `identify`
+    (`REFERENCE_IMAGE_KEY_DIRS`); any other `key_dir` → `identify.missing_image` /
+    `request.invalid`, as a malformed reference;
+  - a file there expires `REFERENCE_IMAGE_TTL_MS` (1 h) after its staging (its mtime, stamped
+    with the engine's clock at staging — network media may set another): older, it is refused
+    (`identify.missing_image` "…older than one hour — upload the picture again" / assistant
+    `request.invalid` "…attach it again") and deleted with its preview thumbnail and
+    display-name record by the next sweep of that dir — the uploading user's own sweep, run
+    before EVERY upload's quota check (`upload.ts` receiveUpload → `sweepReferenceImages`), or
+    the install-wide walk (at most hourly, triggered by an upload or a staging listing). An
+    expired file never counts against an upload; on an idle install it may stay on disk until
+    the next walk.
+  - the refusal texts and MCP hints of `request.inline_file_too_large` / `request.body_too_large`
+    name the key_dir to upload with.
+  Gate: `test/unit/staging_reference_images_native.test.ts`.
 - **Gate reconciliation:** TS-only actions; no parity fixture.
 - **Fixture interaction (DEC-14b):** none — no re-harvest.

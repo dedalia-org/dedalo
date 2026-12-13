@@ -44,7 +44,7 @@ export const INLINE_IMAGE_MAX_BYTES = Math.floor((INLINE_IMAGE_MAX_BASE64_CHARS 
 /** The refusal of an inline file past what a JSON request may carry: names the multipart door. */
 export function inlineFileTooLarge(key: string): DedaloError {
 	return new DedaloError('request.inline_file_too_large', {
-		publicMessage: `options.${key}: an inline file over ${INLINE_IMAGE_MAX_BASE64_CHARS} base64 chars does not travel inside a JSON request — upload it through the multipart upload (multipart/form-data POST to the API path) and send the {key_dir, tmp_name} it answers`,
+		publicMessage: `options.${key}: an inline file over ${INLINE_IMAGE_MAX_BASE64_CHARS} base64 chars does not travel inside a JSON request — upload it through the multipart upload (multipart/form-data POST to the API path, key_dir '${key === 'image' ? 'identify' : 'assistant'}') and send the {key_dir, tmp_name} it answers`,
 		details: { max_bytes: INLINE_IMAGE_MAX_BYTES },
 	});
 }

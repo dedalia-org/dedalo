@@ -249,7 +249,7 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
-		hint: 'Upload the file with a multipart/form-data POST to the API path, then send the {key_dir, tmp_name} it answers instead of the bytes.',
+		hint: "Upload the file with a multipart/form-data POST to the API path (key_dir 'identify' for identify_by_image, 'assistant' for assistant images), then send the {key_dir, tmp_name} it answers instead of the bytes.",
 	},
 	// RCY-023 (owner ruling (c), 2026-12-12): a file sent INLINE (base64) in a JSON request,
 	// over what that request may carry (dd_identify_api `image`, dd_mcp_api `images`) —
@@ -260,12 +260,12 @@ export const ERROR_REGISTRY = {
 		status: 400,
 		label_key: 'error_request_inline_file_too_large',
 		message:
-			'The file is too large to send inside a JSON request: upload it through the multipart upload (multipart/form-data) and send the {key_dir, tmp_name} it answers',
+			"The file is too large to send inside a JSON request: upload it through the multipart upload (multipart/form-data, key_dir 'identify' or 'assistant') and send the {key_dir, tmp_name} it answers",
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
 		details_keys: ['max_bytes'],
-		hint: 'Upload the file with a multipart/form-data POST to the API path, then send the {key_dir, tmp_name} it answers instead of the bytes.',
+		hint: "Upload the file with a multipart/form-data POST to the API path (key_dir 'identify' for identify_by_image, 'assistant' for assistant images), then send the {key_dir, tmp_name} it answers instead of the bytes.",
 	},
 	// RCX-001 review #1/#2: the API JSON body did not arrive whole within
 	// SERVER_JSON_BODY_READ_TIMEOUT_MS (a trickled body resets the idle timeout).

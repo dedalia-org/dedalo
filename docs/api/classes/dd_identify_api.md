@@ -97,7 +97,7 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
     One of `image` / `image_ref` is required.
 
     !!! note "Sending a photograph larger than 2.2 MB"
-        A JSON request is capped at 8 MiB and its text at 4 MiB, so a photograph does not travel inside it. Upload it first: a `multipart/form-data` POST to the same API path with the fields `key_dir` (any safe name, e.g. `identify`), `file_name`, `chunked=false`, `file_to_upload` (the file) and the session's CSRF token (header `x-dedalo-csrf-token` or field `csrf_token`). The answer carries `file_data: { key_dir, tmp_name, … }`; send `options.image_ref: { key_dir, tmp_name }`.
+        A JSON request is capped at 8 MiB and its text at 4 MiB, so a photograph does not travel inside it. Upload it first: a `multipart/form-data` POST to the same API path with the fields `key_dir` (`identify`), `file_name`, `chunked=false`, `file_to_upload` (the file) and the session's CSRF token (header `x-dedalo-csrf-token` or field `csrf_token`). The answer carries `file_data: { key_dir, tmp_name, … }`; send `options.image_ref: { key_dir, tmp_name }`. A reference names only a file in the `identify` or `assistant` staging folder, uploaded less than an hour ago: the picture is a query, not a document. After an hour it is refused (upload it again) and deleted at the next clean-up of the upload area; it never counts against your upload space beyond that.
     - `section_tipo`: string | array (optional) — scope, narrowed to the sections this caller may open.
     - `limit`: int (optional, `[1, 50]`, default 20).
 

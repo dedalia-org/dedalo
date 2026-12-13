@@ -317,7 +317,7 @@ Merged since the last release; these ship with the next one.
 
 - **Publication by a project-scoped user no longer copies values from records they cannot read.**
 
-    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged. The same now holds for the image glyphs (svg) placed inside a published text and for the references of a v5-style text: a glyph, a referenced record, a person or a note outside the user's projects is published without its link (the tag stays, its record address is left empty).
+    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged. The same now holds for the image glyphs (svg) placed inside a published text and for the references of a v5-style text: a glyph, a referenced record, a person or a note outside the user's projects is published without its link (the tag stays, its record address is left empty) — in every published text, whether or not the field renders its tags.
 
     Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
 
@@ -696,7 +696,7 @@ Merged since the last release; these ship with the next one.
     save its progress, the note that a withdrawal was still owed was lost with the failed step, while
     the withdrawal itself had already happened on the site. A withdrawal the run could not complete
     was then never retried, and a completed one did not show as *unpublished* in the record's
-    publication history. Likewise, records the failed run had already published lost the entry recording that publication. All of these are now recorded even when the run fails.
+    publication history. Likewise, records the failed run had already published lost the entry recording that publication. All of these are now recorded even when the run fails — including records a failing write had already published in part, and only what the publication target actually holds.
 
     Wire contract: `WC-2026-10-21-unpublish-markers-durable`.
 
@@ -1383,7 +1383,7 @@ Merged since the last release; these ship with the next one.
 
 - **Large photographs for object identification and the assistant go through the upload, not inside the request.** *(action needed)*
 
-    A request to the API is capped at 8 MiB, and its text at 4 MiB, yet object identification by photograph (`identify_by_image`) and the assistant accepted pictures inside the request well past that: a photograph of a few megabytes failed with a generic "request too large" that did not say what to do. Pictures sent inside the request are now limited to 3,000,000 base64 characters (about 2.2 MB); a larger one is refused with `request.inline_file_too_large`, which names the way to send it. Upload the picture first through the multipart upload (a `multipart/form-data` POST to the API path, as the client's file uploads do), then send the `{key_dir, tmp_name}` it answers: `options.image_ref` for `identify_by_image` (up to 8 MB), or an entry of `options.images` for the assistant (up to 5 MiB each, 15 MiB per message). The assistant's own attach button already does this. The "request too large" error now also names the upload.
+    A request to the API is capped at 8 MiB, and its text at 4 MiB, yet object identification by photograph (`identify_by_image`) and the assistant accepted pictures inside the request well past that: a photograph of a few megabytes failed with a generic "request too large" that did not say what to do. Pictures sent inside the request are now limited to 3,000,000 base64 characters (about 2.2 MB); a larger one is refused with `request.inline_file_too_large`, which names the way to send it. Upload the picture first through the multipart upload (a `multipart/form-data` POST to the API path, as the client's file uploads do), then send the `{key_dir, tmp_name}` it answers: `options.image_ref` for `identify_by_image` (up to 8 MB), or an entry of `options.images` for the assistant (up to 5 MiB each, 15 MiB per message). Upload into the `identify` or `assistant` staging folder: the uploaded picture is a query — usable for an hour, then refused and deleted at the next clean-up, so it never counts against your upload space. The assistant's own attach button already does this. The "request too large" error now also names the upload.
 
     Wire contract: `WC-2026-12-12-inline-images-multipart-door`.
 

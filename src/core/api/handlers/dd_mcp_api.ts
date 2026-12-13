@@ -337,8 +337,11 @@ async function attachmentOf(
 		const staged = await readStagedImage(userId, image, STAGED_IMAGE_MAX_BYTES);
 		if (!staged.ok) {
 			if (staged.reason === 'too_large') return `an image exceeds ${STAGED_IMAGE_MAX_BYTES} bytes`;
+			if (staged.reason === 'expired') {
+				return 'an attached image was uploaded more than an hour ago — attach it again';
+			}
 			return staged.reason === 'malformed'
-				? 'images must be {media_type, data_base64} or the {key_dir, tmp_name} the upload answered'
+				? "images must be {media_type, data_base64} or the {key_dir, tmp_name} the upload answered, uploaded with key_dir 'assistant' (or 'identify')"
 				: 'an image reference names no staged upload of yours';
 		}
 		tally.stagedBytes += staged.bytes.length;

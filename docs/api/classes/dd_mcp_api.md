@@ -77,7 +77,7 @@ Run the agent loop as the logged-in user and return a single JSON response.
 
 - `options`: object (required)
   - `question`: string (required, ≤ 32768 chars)
-  - `images`: array (optional, ≤ 8) — each entry either inline `{ media_type: image/jpeg|png|webp|gif, data_base64 }` (all inline entries together ≤ 3,000,000 base64 characters, about 2.2 MB; past it `request.inline_file_too_large`, HTTP 400) or a reference `{ key_dir, tmp_name }` to a file the caller uploaded through the multipart upload (`multipart/form-data` POST to the API path; it answers `file_data: { key_dir, tmp_name, … }`) — up to 5 MiB each and 15 MiB per turn, its type sniffed from the bytes
+  - `images`: array (optional, ≤ 8) — each entry either inline `{ media_type: image/jpeg|png|webp|gif, data_base64 }` (all inline entries together ≤ 3,000,000 base64 characters, about 2.2 MB; past it `request.inline_file_too_large`, HTTP 400) or a reference `{ key_dir, tmp_name }` to a file the caller uploaded through the multipart upload (`multipart/form-data` POST to the API path with `key_dir` `assistant`; it answers `file_data: { key_dir, tmp_name, … }`) — up to 5 MiB each and 15 MiB per turn, its type sniffed from the bytes. An uploaded picture is usable for an hour, then refused (attach it again) and deleted at the next clean-up; a reference to another staging folder is refused
   - `history`: array (optional, ≤ 64 entries) — `{ role: user|assistant, text }`
   - `context`: object (optional) — UI context (`section_tipo`, `section_id`, `component_tipo`, `mode`, `summary`)
   - `mode`: string (optional) — `write` requests write mode (honored only when write is enabled and the caller is not a global admin)

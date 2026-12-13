@@ -18,13 +18,20 @@
  * to that user's key_dir, never a partial transfer).
  *
  * BOUNDED BEFORE IT IS READ. The size comes from `stat` and is checked against
- * the caller's ceiling before one byte is buffered. The file is read, not
- * consumed: a request retried after a relogin names the same bytes, and the
- * install-wide staging sweep (staging_gc.ts) removes what nobody claims.
+ * the caller's ceiling before one byte is buffered.
+ *
+ * A BOUNDED LIFETIME. A reference may name only a file in a reserved staging dir
+ * (`REFERENCE_IMAGE_KEY_DIRS`: `assistant`, `identify`), staged less than
+ * `REFERENCE_IMAGE_TTL_MS` (1 h) ago (stamped with this server's clock at staging);
+ * past it the file is refused here ('expired') and deleted by the next sweep of
+ * that dir (staging_gc.ts — run before every upload's quota check, so an expired
+ * picture never counts against an upload), so query pictures never accumulate.
+ * Read, not consumed: a request retried after a relogin names the same bytes.
  */
 
 import { stat } from 'node:fs/promises';
 import { resolveStagedPath } from './staged_files.ts';
+import { REFERENCE_IMAGE_KEY_DIRS, referenceImageExpired } from './staging_gc.ts';
 
 /** The wire shape of a reference: the multipart upload's own `file_data` keys. */
 export interface StagedImageRef {
@@ -35,7 +42,7 @@ export interface StagedImageRef {
 /** What reading a reference produced — the caller maps a refusal to its own code. */
 export type StagedImageRead =
 	| { ok: true; bytes: Uint8Array }
-	| { ok: false; reason: 'malformed' | 'missing' | 'too_large' };
+	| { ok: false; reason: 'malformed' | 'missing' | 'expired' | 'too_large' };
 
 /** A plain path segment: no separator, no NUL; `resolveStagedPath` judges the rest. */
 function plainSegment(value: unknown): value is string {
@@ -70,19 +77,28 @@ export async function readStagedImage(
 	if (!isStagedImageRef(ref) || !plainSegment(ref.key_dir) || !plainSegment(ref.tmp_name)) {
 		return { ok: false, reason: 'malformed' };
 	}
+	// Only the reserved dirs: a file elsewhere would have no lifetime (staging_gc.ts).
+	if (!REFERENCE_IMAGE_KEY_DIRS.has(ref.key_dir)) return { ok: false, reason: 'malformed' };
 	const path = resolveStagedPath(userId, `${ref.key_dir}/${ref.tmp_name}`);
 	if (path === null) return { ok: false, reason: 'malformed' };
 	let size: number;
 	try {
 		const info = await stat(path);
 		if (!info.isFile()) return { ok: false, reason: 'missing' };
+		// Expired = refused, whether or not the sweep has run yet.
+		if (referenceImageExpired(info.mtimeMs)) return { ok: false, reason: 'expired' };
 		size = info.size;
 	} catch {
 		return { ok: false, reason: 'missing' };
 	}
 	if (size === 0) return { ok: false, reason: 'missing' };
 	if (size > maxBytes) return { ok: false, reason: 'too_large' };
-	const bytes = await Bun.file(path).bytes();
+	let bytes: Uint8Array;
+	try {
+		bytes = await Bun.file(path).bytes();
+	} catch {
+		return { ok: false, reason: 'missing' }; // swept (or replaced) between stat and read
+	}
 	// The file changed between stat and read (a re-upload under the same name):
 	// the ceiling is judged on what was actually read.
 	if (bytes.length > maxBytes) return { ok: false, reason: 'too_large' };

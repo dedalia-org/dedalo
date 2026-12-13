@@ -568,6 +568,14 @@ type ImageInput =
  * Decode + bound + sniff the client's image. Never throws, never trusts a
  * declared type, and never allocates more than {@link MAX_IMAGE_BYTES}.
  */
+/** The sentence of each by-reference refusal (staged_image.ts readStagedImage reasons). */
+const STAGED_REF_REFUSALS: Readonly<Record<'malformed' | 'missing' | 'expired', string>> = {
+	malformed:
+		"image_ref must be the {key_dir, tmp_name} the multipart upload answered, uploaded with key_dir 'identify' (or 'assistant')",
+	missing: 'image_ref names no staged upload of yours',
+	expired: 'image_ref names an upload older than one hour — upload the picture again',
+};
+
 /** One refused image: its registered code, its sentence, the limit its label names. */
 function refusedImage(code: ErrorCode, msg: string, maxBytes?: number): ImageInput {
 	return { ok: false, code, msg, ...(maxBytes === undefined ? {} : { maxBytes }) };
@@ -616,12 +624,7 @@ export async function readRequestImage(
 			MAX_IMAGE_BYTES,
 		);
 	}
-	return refusedImage(
-		'identify.missing_image',
-		staged.reason === 'malformed'
-			? 'image_ref must be the {key_dir, tmp_name} the multipart upload answered'
-			: 'image_ref names no staged upload of yours',
-	);
+	return refusedImage('identify.missing_image', STAGED_REF_REFUSALS[staged.reason]);
 }
 
 /** Bound + sniff decoded image bytes (inline or staged alike). */

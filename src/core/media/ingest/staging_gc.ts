@@ -37,7 +37,25 @@
  * "the 24 h sweep" collects was collected only if that same user re-listed that
  * same key_dir. COMPLETED staged files are never collected (a curator's batch
  * may wait days for its import); their total is bounded per user by the staging
- * quota (staging_quota.ts).
+ * quota (staging_quota.ts) — with ONE exception:
+ *
+ * BY-REFERENCE IMAGES (RCY-023 review round 2, 2026-12-13). A picture uploaded to
+ * be NAMED by a JSON request (`dd_identify_api` `image_ref`, the assistant's
+ * `images[{key_dir, tmp_name}]`, media/ingest/staged_image.ts) is a query input:
+ * nothing imports it, no UI lists it, nobody deletes it. Left to the rule above it
+ * would sit in the user's staging forever and fill the quota real media uploads
+ * share, until every upload is refused. So it lives only in the reserved key_dirs
+ * {@link REFERENCE_IMAGE_KEY_DIRS} (the readers refuse any other), and a completed
+ * file there EXPIRES {@link REFERENCE_IMAGE_TTL_MS} after it was staged (its mtime,
+ * stamped with this server's clock — {@link stampReferenceImage}). From then the
+ * readers refuse it, and the next sweep of that dir deletes it with its preview
+ * thumbnail and display-name record. Sweeps are not a timer: the uploading user's
+ * own runs before every upload's quota check ({@link sweepReferenceImages} in
+ * upload.ts receiveUpload — so an expired picture never refuses an upload), and the
+ * install-wide walk runs at most hourly, triggered by any upload or staging listing.
+ * On an idle install an expired file may stay on disk until then; it counts against
+ * nobody's upload. Not consumed on read: a request retried after a relogin names the
+ * same bytes.
  */
 
 import {
@@ -51,10 +69,51 @@ import {
 } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { sanitizeSegment, stagingBaseOf, stagingDir } from './add_file.ts';
-import { pruneOrphanStagedNames } from './staged_name_record.ts';
+import { forgetStagedDisplayName, pruneOrphanStagedNames } from './staged_name_record.ts';
 
 /** How long an untouched in-flight upload survives before it is collected. */
 export const STAGING_ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The staging dirs a by-reference image may live in (and the only ones its readers
+ * accept): `assistant` (the assistant's attachments) and `identify` (object
+ * identification by photograph).
+ */
+export const REFERENCE_IMAGE_KEY_DIRS: ReadonlySet<string> = new Set(['assistant', 'identify']);
+
+/**
+ * How long a by-reference image survives after it was staged. A query input is named
+ * by the request that follows its upload within seconds; an hour covers a slow
+ * retry. Not a config key, for the same reason as STAGING_ORPHAN_TTL_MS.
+ */
+export const REFERENCE_IMAGE_TTL_MS = 60 * 60 * 1000;
+
+/** True when a staged file of `stagedAtMs` in a reference key_dir has outlived its lifetime. */
+export function referenceImageExpired(stagedAtMs: number, now: number = Date.now()): boolean {
+	return now - stagedAtMs > REFERENCE_IMAGE_TTL_MS;
+}
+
+/**
+ * Stamp a just-staged file of a reference key_dir with THIS server's clock: the
+ * lifetime is judged against `Date.now()`, and on network media (NFS/SMB) the file
+ * server sets the mtime — a server clock an hour behind would expire every picture
+ * on arrival. Best effort (a failed stamp leaves the file server's time).
+ */
+export function stampReferenceImage(dir: string, keyDir: string, name: string): void {
+	if (!REFERENCE_IMAGE_KEY_DIRS.has(keyDir)) return;
+	try {
+		const at = new Date();
+		utimesSync(resolve(dir, name), at, at);
+	} catch {
+		// the stamp is a refinement; the file is still read and swept by its own mtime
+	}
+}
+
+/**
+ * The preview-thumbnail subdirectory (staged_files.ts STAGED_THUMB_DIR — restated, not
+ * imported: staged_files imports this module).
+ */
+const THUMB_DIR = 'thumbnail';
 
 /**
  * Directory prefix for one logical upload's in-flight artifacts. The leading dot
@@ -159,12 +218,62 @@ export function sweepStagedOrphans(
 			console.warn('[staging_gc] could not remove', entry, (error as Error).message);
 		}
 	}
+	if (REFERENCE_IMAGE_KEY_DIRS.has(keyDir)) removed += sweepExpiredReferenceImages(dir, now);
 	// The display-name records (staged_name_record.ts) follow the same rule as the
 	// artifacts above: one belongs to ONE staged file, and is collectable once that
 	// file is gone AND it has been untouched for the retention window. Normally
 	// they are dropped with their file (by the ingest or by deleteStagedFile); this
 	// is the backstop for a file removed by something that did neither.
 	removed += pruneOrphanStagedNames(dir, now, STAGING_ORPHAN_TTL_MS);
+	return removed;
+}
+
+/**
+ * Collect the COMPLETED files of one reference key_dir past {@link REFERENCE_IMAGE_TTL_MS}
+ * — each with its thumbnail and display-name record. Dot entries (in-flight uploads,
+ * the name records) and directories are left to the rules above.
+ */
+function sweepExpiredReferenceImages(dir: string, now: number): number {
+	let removed = 0;
+	for (const entry of safeReaddir(dir)) {
+		if (entry.startsWith('.')) continue;
+		const full = resolve(dir, entry);
+		if (!full.startsWith(dir + sep)) continue;
+		let stagedAt: number;
+		try {
+			const info = statSync(full);
+			if (!info.isFile()) continue;
+			stagedAt = info.mtimeMs;
+		} catch {
+			continue; // raced with a reader or another sweep — keep, never guess
+		}
+		if (!referenceImageExpired(stagedAt, now)) continue;
+		try {
+			rmSync(full, { force: true });
+			rmSync(resolve(dir, THUMB_DIR, `${entry}.jpg`), { force: true });
+			forgetStagedDisplayName(dir, entry);
+			removed++;
+		} catch (error) {
+			console.warn('[staging_gc] could not remove', entry, (error as Error).message);
+		}
+	}
+	return removed;
+}
+
+/**
+ * Collect ONE user's expired by-reference images (every reserved key_dir). Called by
+ * the upload door before the quota check, so an expired picture never refuses an
+ * upload. Best effort: never throws. Returns how many were removed.
+ */
+export function sweepReferenceImages(
+	userId: number,
+	mediaRoot?: string,
+	now: number = Date.now(),
+): number {
+	let removed = 0;
+	for (const keyDir of REFERENCE_IMAGE_KEY_DIRS) {
+		removed += sweepStagedOrphans(userId, keyDir, mediaRoot, now);
+	}
 	return removed;
 }
 
