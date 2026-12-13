@@ -261,6 +261,17 @@ function refuseClosure(message: string): never {
  * position as PHP's first expansion, so the RESULT (content and order) is
  * byte-identical while chains become linear (~2 queries/node —
  * observer_seed_native.test.ts pins the linear bound).
+ *
+ * LINEAR IN FRAMES TOO (RC deep audit RCY-031). The memo above stopped the
+ * QUERIES, but every frame still re-ENTERED (one async call each) every
+ * reference it had accumulated, and copied its children's results into its
+ * own array: a stored chain of C nodes cost O(C²) calls and copies (1,999
+ * nodes ≈ 376 ms of microtasks with no I/O yield). Now one shared output list
+ * is appended in DFS order (the same order the nested pushes produced), and
+ * the c=a loop visits only the frame's OWN inverse hits — the only entries of
+ * its slice that can still be unexpanded: a stored link is expanded on the
+ * spot, and every entry a child returned was expanded by that child's own
+ * c=a loop (induction). Each node is entered once: `frames` = class size.
  */
 export async function getReferencesRecursive(
 	tipo: string,
@@ -281,99 +292,170 @@ export async function getReferencesRecursive(
 	expanded: Set<string> = new Set(),
 	depth = 0,
 ): Promise<RelatedReference[]> {
-	const address = `${locator.section_tipo}/${locator.section_id}`;
-	assertClosureWithinBounds(tipo, address, depth, 0);
-	const cache = recursion ? visited : new Set<string>();
-	const selfKey = `${locator.section_tipo}_${locator.section_id}_${lang}`;
-	// Re-entry of an already-expanded node contributes nothing (see the memo
-	// note above) — return before firing its inverse/stored queries. Safe to
-	// skip the cache push too: a node is only re-entered through a path that
-	// already put its key in `cache`.
-	if (expanded.has(selfKey)) return [];
-	expanded.add(selfKey);
-	assertClosureWithinBounds(tipo, address, depth, expanded.size);
-	cache.add(selfKey);
-	const references: RelatedReference[] = [];
+	const walk = newClosureWalk(tipo, typeRel, lang, recursion ? visited : new Set(), io, expanded);
+	await expandNode(walk, locator, recursion, depth);
+	// The ROOT frame owns the gauge: `expanded` is the whole closure it walked.
+	publishClosureSize(recursion, expanded.size);
+	return walk.out;
+}
 
-	// References to me (inverse hop).
-	const inverse = await io.getInverse(
+/** What one walk of {@link walkRelatedClosure} produced. */
+export interface RelatedClosureWalk {
+	/** The root's computed references (getReferencesRecursive's result). */
+	references: RelatedReference[];
+	/** Every node the walk EXPANDED, in expansion order, the root first: the class. */
+	members: RelatedReference[];
+	/** Walk frames entered (one per node when the walk is linear — the RCY-031 gate). */
+	frames: number;
+}
+
+/** A root walk that also hands back the class it covered (the per-emission class memo). */
+export async function walkRelatedClosure(
+	tipo: string,
+	root: RelatedReference,
+	typeRel: string,
+	lang: string,
+	io: RelatedGraphIO = DB_GRAPH_IO,
+): Promise<RelatedClosureWalk> {
+	const walk = newClosureWalk(tipo, typeRel, lang, new Set(), io, new Set());
+	await expandNode(walk, root, false, 0);
+	publishClosureSize(false, walk.expanded.size);
+	return { references: walk.out, members: walk.members, frames: walk.frames };
+}
+
+/** The state ONE root walk shares across its frames. */
+interface ClosureWalk {
+	tipo: string;
+	typeRel: string;
+	lang: string;
+	cache: Set<string>;
+	expanded: Set<string>;
+	io: RelatedGraphIO;
+	/** The root's result, appended in DFS order. */
+	out: RelatedReference[];
+	/** Expanded nodes in expansion order. */
+	members: RelatedReference[];
+	frames: number;
+}
+
+function newClosureWalk(
+	tipo: string,
+	typeRel: string,
+	lang: string,
+	cache: Set<string>,
+	io: RelatedGraphIO,
+	expanded: Set<string>,
+): ClosureWalk {
+	return { tipo, typeRel, lang, cache, expanded, io, out: [], members: [], frames: 0 };
+}
+
+/** The visited-cache key of a node (PHP "section_tipo_section_id_lang"). */
+function nodeKeyOf(node: { section_tipo: string; section_id: unknown }, lang: string): string {
+	return `${node.section_tipo}_${node.section_id}_${lang}`;
+}
+
+function walkKey(walk: ClosureWalk, node: { section_tipo: string; section_id: unknown }): string {
+	return nodeKeyOf(node, walk.lang);
+}
+
+/** One frame: the node's inverse hop, then (MULTIDIRECTIONAL) its stored links and c=a. */
+async function expandNode(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+	recursion: boolean,
+	depth: number,
+): Promise<void> {
+	walk.frames++;
+	const address = `${locator.section_tipo}/${locator.section_id}`;
+	assertClosureWithinBounds(walk.tipo, address, depth, 0);
+	const selfKey = walkKey(walk, locator);
+	// Re-entry of an already-expanded node contributes nothing (see the memo
+	// note above). Callers check first; this stays as the frame's own guard.
+	if (walk.expanded.has(selfKey)) return;
+	walk.expanded.add(selfKey);
+	walk.members.push(locator);
+	assertClosureWithinBounds(walk.tipo, address, depth, walk.expanded.size);
+	walk.cache.add(selfKey);
+	const own = await collectInverse(walk, locator);
+	if (walk.typeRel !== RELATED_MULTIDIRECTIONAL) return;
+	await walkStoredLinks(walk, locator, recursion, depth);
+	// References to references (c=a closure) — only the frame's own inverse
+	// hits can still be unexpanded (see LINEAR IN FRAMES); checked BEFORE the
+	// call, a synchronous Set lookup.
+	for (const current of own) {
+		if (walk.expanded.has(walkKey(walk, current))) continue;
+		await expandNode(walk, current, true, depth + 1);
+	}
+}
+
+/** References to me (inverse hop): appended to the output; the new ones returned. */
+async function collectInverse(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+): Promise<RelatedReference[]> {
+	const inverse = await walk.io.getInverse(
 		locator.from_component_tipo,
 		locator.section_tipo,
 		locator.section_id,
 	);
+	const own: RelatedReference[] = [];
 	for (const result of inverse) {
-		const key = `${result.section_tipo}_${result.section_id}_${lang}`;
-		if (cache.has(key)) continue;
-		references.push(result);
-		cache.add(key);
+		const key = walkKey(walk, result);
+		if (walk.cache.has(key)) continue;
+		own.push(result);
+		walk.out.push(result);
+		walk.cache.add(key);
 	}
+	return own;
+}
 
-	if (typeRel === RELATED_MULTIDIRECTIONAL) {
-		// The node's stored links (a=b: what I point TO joins the graph).
-		const stored = await io.readStored(
-			locator.from_component_tipo,
-			locator.section_tipo,
-			locator.section_id,
-		);
-		for (const dataLocator of stored) {
-			if (typeof dataLocator?.section_tipo !== 'string' || dataLocator.section_id === undefined) {
-				continue;
-			}
-			// dd490 DATAFRAME entries share the main component's bag in v7 storage
-			// but are PAIRING records, not relation data — PHP get_dato never
-			// returned them (frames are stripped from a main's data everywhere:
-			// cf. the TM-restore literal split). Walking one would treat a frame
-			// TARGET (e.g. a vocabulary term) as a graph node — review 2026-08-02.
-			if (dataLocator.type === DATAFRAME_RELATION_TYPE) continue;
-			const key = `${dataLocator.section_tipo}_${dataLocator.section_id}_${lang}`;
-			if (cache.has(key)) continue;
-			const element: RelatedReference = {
-				section_tipo: dataLocator.section_tipo,
-				// Canonicalize what the stored bag holds ('7' → 7) instead of
-				// re-stringifying it; a non-convertible id passes verbatim.
-				section_id: canonicalizeStoredSectionId(dataLocator.section_id) as number | string,
-				from_component_tipo: dataLocator.from_component_tipo ?? locator.from_component_tipo,
-			};
-			// Only recursive calls add stored links (the root's own data is the
-			// caller's stored data — never duplicated, PHP :333-336).
-			if (recursion) references.push(element);
-			cache.add(key);
-			// recurse into the stored link
-			references.push(
-				...(await getReferencesRecursive(
-					tipo,
-					{ ...element, from_component_tipo: element.from_component_tipo },
-					typeRel,
-					true,
-					lang,
-					cache,
-					io,
-					expanded,
-					depth + 1,
-				)),
-			);
-		}
-		// References to references (c=a closure).
-		for (const current of [...references]) {
-			references.push(
-				...(await getReferencesRecursive(
-					tipo,
-					current,
-					typeRel,
-					true,
-					lang,
-					cache,
-					io,
-					expanded,
-					depth + 1,
-				)),
-			);
-		}
+/** The node's stored links (a=b: what I point TO joins the graph), each expanded on the spot. */
+async function walkStoredLinks(
+	walk: ClosureWalk,
+	locator: RelatedReference,
+	recursion: boolean,
+	depth: number,
+): Promise<void> {
+	const stored = await walk.io.readStored(
+		locator.from_component_tipo,
+		locator.section_tipo,
+		locator.section_id,
+	);
+	for (const dataLocator of stored) {
+		const element = storedElement(dataLocator, locator.from_component_tipo);
+		if (element === null) continue;
+		const key = walkKey(walk, element);
+		if (walk.cache.has(key)) continue;
+		// Only recursive calls add stored links (the root's own data is the
+		// caller's stored data — never duplicated, PHP :333-336).
+		if (recursion) walk.out.push(element);
+		walk.cache.add(key);
+		await expandNode(walk, element, true, depth + 1);
 	}
+}
 
-	// The ROOT frame owns the gauge: `expanded` is the whole closure it walked.
-	publishClosureSize(recursion, expanded.size);
-	return references;
+/**
+ * A stored entry as a graph node, or null when it is no node: malformed, or a
+ * dd490 DATAFRAME entry — those share the main component's bag in v7 storage
+ * but are PAIRING records, not relation data (PHP get_dato never returned
+ * them; walking one would treat a frame TARGET as a graph node — review
+ * 2026-08-02). Reduced to PHP's fresh 3-field element.
+ */
+function storedElement(
+	dataLocator: StoredRelationLink,
+	fallbackComponent: string,
+): RelatedReference | null {
+	if (typeof dataLocator?.section_tipo !== 'string' || dataLocator.section_id === undefined) {
+		return null;
+	}
+	if (dataLocator.type === DATAFRAME_RELATION_TYPE) return null;
+	return {
+		section_tipo: dataLocator.section_tipo,
+		// Canonicalize what the stored bag holds ('7' → 7) instead of
+		// re-stringifying it; a non-convertible id passes verbatim.
+		section_id: canonicalizeStoredSectionId(dataLocator.section_id) as number | string,
+		from_component_tipo: dataLocator.from_component_tipo ?? fallbackComponent,
+	};
 }
 
 /**
@@ -565,6 +647,8 @@ export interface ReferencesPageOptions {
 	io?: RelatedGraphIO;
 	/** Per-emission label memo, keyed by record + columns. */
 	labels?: Map<string, string | null>;
+	/** Per-emission CLASS memo (RCY-031): one MULTIDIRECTIONAL walk per equivalence class. */
+	classes?: RelatedClassMemo;
 }
 
 /**
@@ -595,21 +679,105 @@ export async function getCalculatedReferencesPage(
 	if (typeRel === RELATED_BIDIRECTIONAL) {
 		({ page, total } = await inversePage(tipo, sectionTipo, sectionId));
 	} else if (typeRel === RELATED_MULTIDIRECTIONAL) {
-		const closure = await getReferencesRecursive(
-			tipo,
-			root,
-			typeRel,
-			false,
-			lang,
-			new Set(),
-			options.io ?? DB_GRAPH_IO,
-		);
-		page = closure.slice(0, RELATED_REFERENCES_PAGE);
-		total = closure.length;
+		({ page, total } = await closurePage(tipo, root, lang, options.io, options.classes));
 	} else {
 		return { references: [], total: 0 };
 	}
 	return { references: await labelPage(page, lang, options), total };
+}
+
+/**
+ * One MULTIDIRECTIONAL equivalence class walked in this emission (RC deep audit
+ * RCY-031): its members in the walk's expansion order, and their keys.
+ */
+export interface RelatedClass {
+	members: RelatedReference[];
+	keys: Set<string>;
+}
+
+/** Per-emission class memo: every member's key → its class (dies with the emission). */
+export type RelatedClassMemo = Map<string, RelatedClass>;
+
+/**
+ * MULTIDIRECTIONAL page + total of one root, walking each CLASS once per
+ * emission (RC deep audit RCY-031). A list page whose rows share one class
+ * walked the whole class once PER ROW (only the IO was memoised): N rows over
+ * a class of C nodes cost O(N·C). The class of every member is the same node
+ * set, so the first member's walk is remembered under every member's key, and
+ * a later member's result is DERIVED: the class minus the member itself minus
+ * its root-only stored targets (a root's own stored links are walked but never
+ * returned — they are its stored data; a target that also points back is an
+ * inverse hit and stays). Total cost O(N + C): per row only its own two memo
+ * hits and a page scan.
+ *
+ * ORDER: the first member of a class keeps its own walk order (a single-record
+ * read is unchanged); a later member takes the class's expansion order
+ * (WC-2026-12-06-related-references-page-scope, addendum 2026-12-13).
+ */
+export async function closurePage(
+	tipo: string,
+	root: RelatedReference,
+	lang: string,
+	io: RelatedGraphIO = DB_GRAPH_IO,
+	classes?: RelatedClassMemo,
+): Promise<{ page: RelatedReference[]; total: number }> {
+	const known = classes?.get(classMemoKey(tipo, root, lang));
+	if (known !== undefined) return memberPage(known, root, lang, io);
+	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io);
+	if (classes !== undefined) rememberClass(classes, tipo, lang, walk.members);
+	return { page: walk.references.slice(0, RELATED_REFERENCES_PAGE), total: walk.references.length };
+}
+
+function classMemoKey(tipo: string, node: RelatedReference, lang: string): string {
+	return `${tipo}|${nodeKeyOf(node, lang)}`;
+}
+
+function rememberClass(
+	classes: RelatedClassMemo,
+	tipo: string,
+	lang: string,
+	members: RelatedReference[],
+): void {
+	const cls: RelatedClass = { members, keys: new Set(members.map((m) => nodeKeyOf(m, lang))) };
+	for (const member of members) classes.set(classMemoKey(tipo, member, lang), cls);
+}
+
+/** A later member's page, derived from its class (see {@link closurePage}). */
+async function memberPage(
+	cls: RelatedClass,
+	root: RelatedReference,
+	lang: string,
+	io: RelatedGraphIO,
+): Promise<{ page: RelatedReference[]; total: number }> {
+	const skip = await rootOnlyStoredKeys(root, lang, io);
+	skip.add(nodeKeyOf(root, lang));
+	let skipped = 0;
+	for (const key of skip) if (cls.keys.has(key)) skipped++;
+	const page: RelatedReference[] = [];
+	for (const member of cls.members) {
+		if (page.length === RELATED_REFERENCES_PAGE) break;
+		if (!skip.has(nodeKeyOf(member, lang))) page.push(member);
+	}
+	return { page, total: cls.members.length - skipped };
+}
+
+/** The root's stored targets that are not also inverse hits (walked, never returned). */
+async function rootOnlyStoredKeys(
+	root: RelatedReference,
+	lang: string,
+	io: RelatedGraphIO,
+): Promise<Set<string>> {
+	const stored = await io.readStored(root.from_component_tipo, root.section_tipo, root.section_id);
+	const inverse = await io.getInverse(root.from_component_tipo, root.section_tipo, root.section_id);
+	const inverseKeys = new Set(inverse.map((hit) => nodeKeyOf(hit, lang)));
+	const keys = new Set<string>();
+	for (const link of stored) {
+		const element = storedElement(link, root.from_component_tipo);
+		if (element === null) continue;
+		const key = nodeKeyOf(element, lang);
+		if (!inverseKeys.has(key)) keys.add(key);
+	}
+	return keys;
 }
 
 /** BIDIRECTIONAL: the first page of the one inverse hop, and its indexed count. */

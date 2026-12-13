@@ -22,3 +22,19 @@ no record scope and no column grant, unpaged per row; the closure was recomputed
 `test/unit/scope_records_native.test.ts` (B. relation_related references: both pointers and
 total 2 for the persona, label only on the in-scope referrer; root labels both). Mutant
 (label scope dropped) red.
+
+## Addendum 2026-12-13 — one walk per class (RCY-031)
+
+The "per-emission graph memo" above cached only the IO: the closure WALK still ran once per
+list row (N rows over a class of C nodes = O(N·C) on the request thread). Now a per-emission
+CLASS memo (`closurePage`, `RelatedClassMemo`) walks each dd621 equivalence class once; a later
+member's page is derived from the class (minus itself and its root-only stored targets), so a
+list read is O(N + C). The walk itself is linear in frames (one shared DFS output; the c=a loop
+visits only the frame's own inverse hits).
+
+- **Wire:** `references` set and `references_total` unchanged. ORDER: the first row of a class
+  (and every single-record read) keeps its own walk order; a later row of the same class takes
+  the class's expansion order.
+- **Gate:** `test/unit/related_class_memo_native.test.ts` (A: raw IO O(N + C); B: derived =
+  alone, first member byte-identical; C: chain one frame per node). Mutants: memo ignored (A),
+  root-only targets not skipped (A+B), inverse hits not subtracted (B), old c=a slice loop (C).

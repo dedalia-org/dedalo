@@ -28,8 +28,9 @@ import { PORTAL_LIST_LIMIT } from '../relation_core.ts';
 import { portalResolver } from './portal.ts';
 
 /**
- * Per-EMISSION memo of the references walk (RC deep audit RCX-125): one graph
- * memo and one label memo shared by every row of one read, kept in the
+ * Per-EMISSION memo of the references walk (RC deep audit RCX-125 / RCY-031):
+ * one graph memo, one CLASS memo (each equivalence class walked once, not once
+ * per row) and one label memo shared by every row of one read, kept in the
  * emission's own scratch (EmissionContext.scratch) so it dies with the read —
  * no module state outlives a request.
  */
@@ -37,6 +38,7 @@ const REFERENCES_MEMO = Symbol('relation_related.references_memo');
 
 type ReferencesMemo = {
 	io: import('../related.ts').RelatedGraphIO;
+	classes: import('../related.ts').RelatedClassMemo;
 	labels: Map<string, string | null>;
 };
 
@@ -66,6 +68,7 @@ async function attachReferences(
 			...(principal === undefined ? {} : { principal }),
 			io: memo.io,
 			labels: memo.labels,
+			classes: memo.classes,
 		},
 	);
 	if (references.length === 0) return;
@@ -102,7 +105,7 @@ async function emissionMemoOf(emission: RelationEmitContext['emission']): Promis
 	const existing = emission.scratch.get(REFERENCES_MEMO) as ReferencesMemo | undefined;
 	if (existing !== undefined) return existing;
 	const { memoizedGraphIO } = await import('../related.ts');
-	const memo: ReferencesMemo = { io: memoizedGraphIO(), labels: new Map() };
+	const memo: ReferencesMemo = { io: memoizedGraphIO(), classes: new Map(), labels: new Map() };
 	emission.scratch.set(REFERENCES_MEMO, memo);
 	return memo;
 }
