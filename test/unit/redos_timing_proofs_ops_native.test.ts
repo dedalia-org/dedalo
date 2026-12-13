@@ -1193,11 +1193,14 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 });
 
 describe('publication host — kit / secrets / registry / transport', () => {
-	// the reference's key extensions case-folded (C8: `SITE.KEY`, `BACKUP.PFX` — the class RCY-198
-	// closed for the code-tree lanes); every other alternative is the retired regex verbatim
-	test('isSecretPath ≡ retired SECRET_NAME lookahead, key extensions in any case', () => {
-		const retired =
-			/(^|\/)(\.env(\.(?!example$)[^/]*)?|[^/]*\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[jJ][kK][sS])|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+	// the retired regex with its two widenings: key extensions in any case (C8: `SITE.KEY`,
+	// `BACKUP.PFX` — the class RCY-198 closed for the code-tree lanes) and, review round 2 #7, the
+	// other key containers (the credential dotfiles are isShippedSecretName's, by stem)
+	test('isSecretPath ≡ retired SECRET_NAME lookahead, widened: key extensions in any case + containers', () => {
+		const names =
+			/(^|\/)(\.env(\.(?!example$)[^/]*)?|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+		const keys = /(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
+		const retired = { test: (path: string) => names.test(path) || keys.test(path) };
 		const words = [
 			'.env',
 			'.example',
@@ -1215,12 +1218,23 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			'.JKS',
 			'ID_RSA',
 			'.ENV',
+			'.npmrc',
+			'.my.cnf',
+			'.pgpass',
+			'.Keystore',
+			'x.der',
+			'.my',
+			'.cnf',
 			'examplex',
 		];
 		sameOn('secret', inputs(801, words, 4000, 6), (path) => retired.test(path), isSecretPath);
 	});
 
-	test('holdsPrivateKeyBlock ≡ retired PRIVATE_KEY_BLOCK', () => {
+	// The widenings (armour headers, escaped breaks/backslash in the body, PGP's `… BLOCK` label —
+	// review round 2 #7) each need a `:`, a `\\` or `BLOCK`, none of which this corpus holds: on it
+	// the walk is still exactly the retired regex. The widened paths: the outcome gate
+	// (publication_host_shipped_secret_native) and the linear proof below.
+	test('holdsPrivateKeyBlock ≡ retired PRIVATE_KEY_BLOCK (on armour without headers, escapes or BLOCK)', () => {
 		const retired =
 			/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\s*[A-Za-z0-9+/=\s]{64,}-----END [A-Z0-9 ]*PRIVATE KEY-----/;
 		const body = 'MIIE'.repeat(16);
@@ -1258,6 +1272,23 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			]),
 		];
 		sameOn('pkey', cases, (text) => retired.test(text), holdsPrivateKeyBlock);
+	});
+
+	test('holdsPrivateKeyBlock stays linear on the widened paths (headers, escapes, BLOCK)', () => {
+		const begin = `${PEM_DASHES}BEGIN RSA PRIVATE KEY${PEM_DASHES}`;
+		const pgp = `${PEM_DASHES}BEGIN PGP PRIVATE KEY BLOCK${PEM_DASHES}`;
+		assertLinear(
+			'holdsPrivateKeyBlock on near-miss headers, escaped bodies and PGP armour',
+			(n) => [
+				`${begin}\nX: `.repeat(n), // every header line holds the next BEGIN
+				`${begin}Proc-Type: ${'a'.repeat(n)}`, // a header with no line break
+				`${begin}\\n${'A\\n'.repeat(n)}`, // an escaped body with no END
+				`${pgp}\nVersion: 1\n\n${'A'.repeat(n)}-----END PGP PRIVATE KEY`, // an END one short
+				`${begin}${'H:\n'.repeat(n)}`, // more headers than the bound
+			],
+			(texts) => texts.map((text) => holdsPrivateKeyBlock(text)),
+			512,
+		);
 	});
 
 	test('shValue ≡ retired name-spliced multiline regex', () => {

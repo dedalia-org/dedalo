@@ -10,7 +10,9 @@
  *     (`server_config_api*` — `server_config_api.php.orig`, `…php~`, `server_config_api.bak.php`:
  *     every one carries the work system's MariaDB credentials; the tracked
  *     `sample.server_config_api.php` does not start with that name);
- *   - its BYTES (`holdsPrivateKeyBytes`): a PEM private key with a body, whatever the name.
+ *   - its BYTES (`holdsPrivateKeyBytes`): a PEM private key with a body, whatever the name —
+ *     encrypted ones (RFC 1421 `Proc-Type`/`DEK-Info` headers), PGP secret key blocks, and one
+ *     stored JSON-escaped (a service-account file's `"private_key": "-----BEGIN …\nMIIE…"`).
  *
  * WHY A POLICY AND NOT A LIST OF PATHS. The API tree's census leaves out the EXACT basenames
  * `.env` and `server_config_api.php` (publication_manifest.ts, bound to the ignore files) — a
@@ -19,8 +21,14 @@
  * `v2/.env.bak` or a key dropped beside the code would have been hashed, packed and installed on
  * the publication (DMZ) machine. A refusal names every offending file; nothing is built.
  *
- * Pure (no I/O). `isSecretPath` / `holdsPrivateKeyBlock` keep the exact semantics their
- * retired regexes had (redos_timing_proofs_ops_native holds them equal).
+ * Pure (no I/O). `isSecretPath` keeps its retired regex's semantics widened only where named
+ * (key extensions in any case, more containers): redos_timing_proofs_ops_native holds it equal to
+ * that widened reference. `holdsPrivateKeyBlock` equals its retired regex on armour without
+ * headers, escapes or `BLOCK` (the same proof); the widened paths are held by their outcome gate
+ * (publication_host_shipped_secret_native) and a linear-time proof. A PUBLIC certificate or key
+ * still ships (`*.crt`, `*.cer`, a DER certificate or public key, a `CERTIFICATE` / `PUBLIC KEY`
+ * block): the policy is about secrets, and a key under a certificate's name is refused by its
+ * bytes.
  */
 
 import { isRegexWhitespace } from '../concepts/linear_text.ts';
@@ -39,10 +47,14 @@ import { skipWhile } from '../install/text_scan.ts';
  * `SITE.KEY` is as much a key as `site.key`. Not secret_shape's set: this policy
  * adds `jks` and does not refuse a bare certificate (`crt`/`cer` — public; a key
  * hidden in one is refused by its bytes, holdsPrivateKeyBytes).
+ *
+ * Review round 2 #7 widened the extensions with the other key/keystore containers (`keystore`,
+ * `jceks`, `ppk` — PuTTY, `kdbx` — a password database). A `.der` file is judged by its BYTES
+ * (derSecretProblem): it is as often a public certificate as a binary key.
  */
 const SECRET_NAME_SEGMENT =
 	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
-const SECRET_KEY_FILE_SEGMENT = /\.(?:pem|key|p12|pfx|jks)$/i;
+const SECRET_KEY_FILE_SEGMENT = /\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
 
 export function isSecretPath(path: string): boolean {
 	const segment = path.slice(path.lastIndexOf('/') + 1);
@@ -58,7 +70,18 @@ export function isSecretPath(path: string): boolean {
  * as one walk (its `{64,}` could not be proven in the W3 ReDoS lint's budget).
  * The label and body classes hold no `-`, so each run is read whole and the
  * next armour must start where it stops; a failed BEGIN leaves no later BEGIN
- * inside the runs it read, so the walk is linear.
+ * inside the label and body runs it read.
+ *
+ * Widened (review round 2 #7), each only where the retired regex could not match:
+ *   - the label may end `PRIVATE KEY BLOCK` (RFC 4880: a PGP secret key);
+ *   - up to PEM_HEADER_LINES_MAX armour headers `Name: value` may stand before the body
+ *     (RFC 1421 `Proc-Type: 4,ENCRYPTED` / `DEK-Info:`, RFC 4880 `Version:`/`Comment:`), each
+ *     line at most PEM_HEADER_LINE_MAX characters. A header VALUE may hold another BEGIN, whose
+ *     walk then re-reads the run after it: at most the BEGINs that fit in the header window
+ *     (PEM_HEADER_LINES_MAX × PEM_HEADER_LINE_MAX characters) share one run — a bounded constant
+ *     factor, so the walk stays linear (a planted worst case is some 60× a plain scan);
+ *   - the body may hold a backslash, and a line break may be the two characters `\n`/`\r`
+ *     (a key stored JSON-escaped: a cloud service-account file's `private_key`).
  */
 const PEM_BEGIN = '-----BEGIN ';
 const PEM_END = '-----END ';
@@ -71,20 +94,70 @@ function isPemLabelChar(char: string): boolean {
 }
 
 function isPemBodyChar(char: string): boolean {
-	return /^[A-Za-z0-9+/=]$/.test(char) || isRegexWhitespace(char);
+	return /^[A-Za-z0-9+/=\\]$/.test(char) || isRegexWhitespace(char);
 }
 
-/** `<label>PRIVATE KEY-----` at `at` (the label `[A-Z0-9 ]*`) — the index past it, or -1. */
+const PGP_KEY_LABEL_END = 'PRIVATE KEY BLOCK';
+
+/** `<label>PRIVATE KEY-----` / `<label>PRIVATE KEY BLOCK-----` at `at` — the index past it, or -1. */
 function privateKeyArmourEnd(text: string, at: number): number {
 	const labelEnd = skipWhile(text, at, isPemLabelChar);
-	const named = text.slice(at, labelEnd).endsWith(PEM_KEY_LABEL_END);
+	const label = text.slice(at, labelEnd);
+	const named = label.endsWith(PEM_KEY_LABEL_END) || label.endsWith(PGP_KEY_LABEL_END);
 	return named && text.startsWith(PEM_DASHES, labelEnd) ? labelEnd + PEM_DASHES.length : -1;
+}
+
+const PEM_HEADER_LINES_MAX = 8;
+const PEM_HEADER_LINE_MAX = 256;
+const PEM_HEADER_NAME_MAX = 32;
+/** A line break written JSON-escaped: the two characters `\n` (or `\r`). */
+const ESCAPED_BREAKS = ['\\n', '\\r'];
+
+/** Past blank space and JSON-escaped line breaks. */
+function skipBreaks(text: string, at: number): number {
+	let pos = skipWhile(text, at, isRegexWhitespace);
+	while (ESCAPED_BREAKS.some((escaped) => text.startsWith(escaped, pos))) {
+		pos = skipWhile(text, pos + 2, isRegexWhitespace);
+	}
+	return pos;
+}
+
+/** The header name at `at` (`[A-Za-z0-9-]`, read at most one past PEM_HEADER_NAME_MAX). */
+function headerNameEnd(text: string, at: number): number {
+	const limit = Math.min(text.length, at + PEM_HEADER_NAME_MAX + 1);
+	let index = at;
+	while (index < limit && /^[A-Za-z0-9-]$/.test(text.charAt(index))) index += 1;
+	return index;
+}
+
+/** One armour header `Name: value` at `at`: the index of its line break (real or escaped), or -1. */
+function headerLineEnd(text: string, at: number): number {
+	const nameEnd = headerNameEnd(text, at);
+	const named = nameEnd > at && nameEnd - at <= PEM_HEADER_NAME_MAX;
+	if (!named || text.charAt(nameEnd) !== ':') return -1;
+	const line = text.slice(nameEnd, nameEnd + PEM_HEADER_LINE_MAX);
+	const breaks = ['\n', ...ESCAPED_BREAKS]
+		.map((brk) => line.indexOf(brk))
+		.filter((index) => index !== -1);
+	return breaks.length === 0 ? -1 : nameEnd + Math.min(...breaks);
+}
+
+/** Past the armour headers after a BEGIN line (none: `at` itself). */
+function skipPemHeaders(text: string, at: number): number {
+	let pos = at;
+	for (let line = 0; line < PEM_HEADER_LINES_MAX; line += 1) {
+		const end = headerLineEnd(text, skipBreaks(text, pos));
+		if (end === -1) return pos;
+		pos = end;
+	}
+	return pos;
 }
 
 /** The BEGIN at `begin` opens a whole private-key block. */
 function isPrivateKeyBlockAt(text: string, begin: number): boolean {
-	const bodyStart = privateKeyArmourEnd(text, begin + PEM_BEGIN.length);
-	if (bodyStart === -1) return false;
+	const armourEnd = privateKeyArmourEnd(text, begin + PEM_BEGIN.length);
+	if (armourEnd === -1) return false;
+	const bodyStart = skipPemHeaders(text, armourEnd);
 	const bodyEnd = skipWhile(text, bodyStart, isPemBodyChar);
 	if (bodyEnd - bodyStart < PEM_BODY_MIN || !text.startsWith(PEM_END, bodyEnd)) return false;
 	return privateKeyArmourEnd(text, bodyEnd + PEM_END.length) !== -1;
@@ -109,10 +182,103 @@ function isEnvFileName(segment: string): boolean {
 	return segment.startsWith('.env') && segment !== '.env.example';
 }
 
+/**
+ * The credential files a tool writes beside its user's work (review round 2 #7), by STEM and in
+ * any letter case: a copy (`.npmrc.bak`, `.pgpass.orig`, `.my.cnf~`) carries the same secret, the
+ * reason env files and the v1 config are refused by prefix. `.npmrc` — a registry token;
+ * `.netrc` / `_netrc` (Windows), `.git-credentials`, `.pypirc` — passwords for a host;
+ * `.pgpass` / `pgpass.conf` (Windows), `.my.cnf` — database passwords; `.htpasswd` — password
+ * hashes; `secring.gpg` — a binary PGP secret keyring (no armour to read).
+ */
+const CREDENTIAL_FILE_STEMS: readonly string[] = [
+	'.npmrc',
+	'.netrc',
+	'_netrc',
+	'.git-credentials',
+	'.pypirc',
+	'.pgpass',
+	'pgpass.conf',
+	'.my.cnf',
+	'.htpasswd',
+	'secring.gpg',
+];
+
+function isCredentialFileName(segment: string): boolean {
+	const name = segment.toLowerCase();
+	return CREDENTIAL_FILE_STEMS.some((stem) => name.startsWith(stem));
+}
+
 /** Named like a secret: the kit's credential names, any env file but the example, any copy of the v1 config. */
 export function isShippedSecretName(path: string): boolean {
 	const segment = path.slice(path.lastIndexOf('/') + 1);
-	return isSecretPath(path) || isEnvFileName(segment) || segment.startsWith(LIVE_CONFIG_STEM);
+	return (
+		isSecretPath(path) ||
+		isEnvFileName(segment) ||
+		segment.startsWith(LIVE_CONFIG_STEM) ||
+		isCredentialFileName(segment)
+	);
+}
+
+/** A long-form DER length: `count` big-endian bytes after `at` (1–4, all present), or null. */
+function derLongLength(bytes: Uint8Array, at: number, count: number): number | null {
+	if (count === 0 || count > 4 || at + count >= bytes.length) return null;
+	return bytes.subarray(at + 1, at + 1 + count).reduce((value, byte) => value * 256 + byte, 0);
+}
+
+/** A DER length at `at`: its value and how many bytes it took, or null (definite, ≤ 4 bytes). */
+function derLength(bytes: Uint8Array, at: number): { value: number; size: number } | null {
+	const first = bytes[at];
+	if (first === undefined) return null;
+	if (first < 0x80) return { value: first, size: 1 };
+	const value = derLongLength(bytes, at, first & 0x7f);
+	return value === null ? null : { value, size: (first & 0x7f) + 1 };
+}
+
+/** A DER (binary ASN.1) element at `at`: its tag and where its content starts and ends, or null. */
+function derElement(
+	bytes: Uint8Array,
+	at: number,
+): { tag: number; start: number; end: number } | null {
+	const tag = bytes[at];
+	const length = derLength(bytes, at + 1);
+	if (tag === undefined || length === null) return null;
+	const start = at + 1 + length.size;
+	return { tag, start, end: start + length.value };
+}
+
+const DER_SEQUENCE = 0x30;
+const DER_OID = 0x06;
+const DER_BIT_STRING = 0x03;
+/** A signed structure's body opens with a version `[0]`, an INTEGER or a SEQUENCE (X.509 cert, CRL, CSR). */
+const DER_SIGNED_BODY_TAGS: ReadonlySet<number> = new Set([0xa0, 0x02, DER_SEQUENCE]);
+
+/** `SEQUENCE { SEQUENCE …` — the outer element's first child, when both are SEQUENCEs; else null. */
+function firstChildSequence(bytes: Uint8Array): { start: number; end: number } | null {
+	const outer = derElement(bytes, 0);
+	if (outer?.tag !== DER_SEQUENCE) return null;
+	const first = derElement(bytes, outer.start);
+	return first?.tag === DER_SEQUENCE ? first : null;
+}
+
+/**
+ * Is this DER a PUBLIC structure? `SEQUENCE { SEQUENCE { [0]|INTEGER|SEQUENCE … } … }` — a
+ * certificate, CRL or request; or `SEQUENCE { SEQUENCE { OID … }, BIT STRING }` — a public key
+ * (SubjectPublicKeyInfo). Every private-key form is refused: PKCS#1 / PKCS#8 / SEC1 open the outer
+ * SEQUENCE with an INTEGER, an encrypted PKCS#8 follows its algorithm with an OCTET STRING.
+ */
+function isPublicDer(bytes: Uint8Array): boolean {
+	const first = firstChildSequence(bytes);
+	if (first === null) return false;
+	const inner = bytes[first.start];
+	if (inner !== undefined && DER_SIGNED_BODY_TAGS.has(inner)) return true;
+	return inner === DER_OID && bytes[first.end] === DER_BIT_STRING;
+}
+
+/** A `.der` file (any case) that is not a public structure: a binary key, never shipped. */
+function derSecretProblem(path: string, bytes: Uint8Array | null): string | null {
+	if (!/\.der$/i.test(path)) return null;
+	if (bytes !== null && isPublicDer(bytes)) return null;
+	return `'${path}' is a DER file that is not a certificate or a public key (a binary key)`;
 }
 
 const PEM_BEGIN_BYTES = Buffer.from(PEM_BEGIN, 'latin1');
@@ -128,5 +294,5 @@ export function holdsPrivateKeyBytes(bytes: Uint8Array): boolean {
 export function shippedSecretProblem(path: string, bytes: Uint8Array | null): string | null {
 	if (isShippedSecretName(path)) return `'${path}' is named like a credential`;
 	if (bytes !== null && holdsPrivateKeyBytes(bytes)) return `'${path}' holds a PEM private key`;
-	return null;
+	return derSecretProblem(path, bytes);
 }

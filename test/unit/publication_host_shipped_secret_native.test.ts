@@ -54,7 +54,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'dd_pubhost_secret_'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 type ApiName = 'v1' | 'v2';
-type TreeFiles = Record<string, string>;
+type TreeFiles = Record<string, string | Uint8Array>;
 
 /** A PEM private key WITH a body — test material generated for this gate, never a real key. */
 const PEM_KEY = [
@@ -259,6 +259,178 @@ describe('a key file is refused whatever the case of its extension (C8)', () => 
 				(name) => `'source/${name}' is named like a credential: a kit never carries a secret`,
 			),
 		);
+	});
+});
+
+/**
+ * Review round 2 #7: a secret the policy did not see. By BYTES — a key stored JSON-escaped (a
+ * cloud service-account file: the escaped `\n` ended the body scan), an encrypted PEM key (its
+ * `Proc-Type`/`DEK-Info` headers), a PGP secret key block; by NAME — the credential dotfiles and
+ * the other key containers. Both roads and the kit, by outcome. A PUBLIC certificate or key
+ * still ships (NON-VACUITY below). Test material only: the armour is joined at runtime so the
+ * secret scanner reads no key in this source.
+ */
+const D5 = '-'.repeat(5);
+const armour = (edge: 'BEGIN' | 'END', label: string) => `${D5}${edge} ${label}${D5}`;
+const BODY_LINES = [
+	'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDdedalotestkeyAA',
+	'BBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKKKLLLLMMMMNNNNOOOOPPPPQQQQ',
+];
+const block = (label: string, headers: readonly string[] = [], eol = '\n') =>
+	[
+		armour('BEGIN', label),
+		...headers,
+		...(headers.length > 0 ? [''] : []),
+		...BODY_LINES,
+		armour('END', label),
+		'',
+	].join(eol);
+/** A service-account file: the key JSON-escaped (`\n` the two characters). */
+const SERVICE_ACCOUNT_JSON = JSON.stringify({
+	type: 'service_account',
+	project_id: 'dedalo-test',
+	private_key: block('PRIVATE KEY'),
+	client_email: 'gate@dedalo-test.invalid',
+});
+const ENCRYPTED_PEM = block('RSA PRIVATE KEY', [
+	'Proc-Type: 4,ENCRYPTED',
+	'DEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF',
+]);
+const PGP_SECRET = block('PGP PRIVATE KEY BLOCK', ['Version: GnuPG v2', 'Comment: test material']);
+const BY_CONTENT: TreeFiles = {
+	'config/service-account.json': SERVICE_ACCOUNT_JSON,
+	'legacy/server.txt': ENCRYPTED_PEM,
+	'backup/secret.asc': PGP_SECRET,
+	// encrypted AND JSON-escaped: its header lines end in the two characters `\n`
+	'config/encrypted-key.json': JSON.stringify({ private_key: ENCRYPTED_PEM }),
+};
+/** By name: the credential files by STEM in any case (copies too), the key containers. */
+const BY_NAME = [
+	'.npmrc',
+	'.npmrc.bak',
+	'.netrc',
+	'_NETRC',
+	'.git-credentials',
+	'.pypirc',
+	'.pgpass.orig',
+	'PGPASS.CONF',
+	'.my.cnf~',
+	'.htpasswd',
+	'secring.gpg',
+	'tls.keystore',
+	'app.JCEKS',
+	'putty.ppk',
+	'vault.kdbx',
+];
+/**
+ * DER (binary) material, judged by its bytes: a private key in any form is refused, a
+ * certificate or a public key ships. Hand-built ASN.1 shapes (the judge reads tags only).
+ */
+const DER = {
+	// SEQUENCE { INTEGER 0, SEQUENCE { OID } } — PKCS#8 (PKCS#1 / SEC1 open the same way)
+	privateKey: new Uint8Array([0x30, 0x08, 0x02, 0x01, 0x00, 0x30, 0x03, 0x06, 0x01, 0x2a]),
+	// SEQUENCE { SEQUENCE { OID }, OCTET STRING } — an encrypted PKCS#8 key
+	encryptedKey: new Uint8Array([0x30, 0x0b, 0x30, 0x03, 0x06, 0x01, 0x2a, 0x04, 0x02, 0x00, 0x01]),
+	// SEQUENCE { SEQUENCE { [0] version … } } — an X.509 certificate
+	certificate: new Uint8Array([0x30, 0x0a, 0x30, 0x05, 0xa0, 0x03, 0x02, 0x01, 0x02, 0, 0, 0]),
+	// SEQUENCE { SEQUENCE { OID }, BIT STRING } — a SubjectPublicKeyInfo
+	publicKey: new Uint8Array([0x30, 0x0b, 0x30, 0x03, 0x06, 0x01, 0x2a, 0x03, 0x02, 0x00, 0xff]),
+};
+
+describe('every secret shape, by bytes and by name (review round 2 #7)', () => {
+	test('the unreleased road, by name: every one named at once, no bundle', async () => {
+		const extra: TreeFiles = {};
+		for (const name of BY_NAME) extra[`conf/${name}`] = 'x';
+		await expectSecretRefusal(
+			'v1',
+			checkout({ v1: extra }),
+			{},
+			Object.keys(extra).map((rel) => `publication/server_api/v1/${rel}`),
+		);
+	});
+
+	test('the unreleased road, by content: each key refused, the file named', async () => {
+		for (const [rel, text] of Object.entries(BY_CONTENT)) {
+			const error = await expectSecretRefusal('v1', checkout({ v1: { [rel]: text } }), {}, [
+				`publication/server_api/v1/${rel}`,
+			]);
+			expect(error.message).toContain('PEM private key');
+		}
+	});
+
+	test("v2's installed node_modules: a service-account file in a package", async () => {
+		await expectSecretRefusal(
+			'v2',
+			checkout(),
+			{ installDeps: fakeInstall({ 'node_modules/pkg/sa.json': SERVICE_ACCOUNT_JSON }) },
+			['node_modules/pkg/sa.json'],
+		);
+	});
+
+	test('a .der that is not a certificate or a public key (any case): refused by its bytes', async () => {
+		for (const [rel, bytes] of [
+			['keys/server.der', DER.privateKey],
+			['keys/backup.DER', DER.encryptedKey],
+			['keys/empty.der', new Uint8Array(0)],
+			// SEQUENCE { INTEGER whose content opens like a certificate body }: public only when the
+			// first child is itself a SEQUENCE, whatever the bytes inside an INTEGER look like
+			['keys/crafted.der', new Uint8Array([0x30, 0x05, 0x02, 0x03, 0xa0, 0x03, 0x02])],
+		] as const) {
+			const error = await expectSecretRefusal('v1', checkout({ v1: { [rel]: bytes } }), {}, [
+				`publication/server_api/v1/${rel}`,
+			]);
+			expect(error.message).toContain('DER file that is not a certificate');
+		}
+	});
+
+	test('the kit refuses each of them too', () => {
+		const constants = kitConstants(readFileSync(join(projectRoot, INSTALL_SH_REL), 'utf8'));
+		const file = (path: string, content: string | Uint8Array = 'x') => ({
+			path,
+			bytes: typeof content === 'string' ? new TextEncoder().encode(content) : content,
+			executable: false,
+		});
+		const offenders = [
+			...Object.entries(BY_CONTENT).map(([rel, text]) => file(`source/${rel}`, text)),
+			...BY_NAME.map((name) => file(`source/${name}`)),
+			file('source/keys/server.der', DER.privateKey),
+		];
+		const problems = kitProblems(
+			[
+				file(constants.draftName, '{}'),
+				file(constants.installName, '#!/bin/sh'),
+				...offenders,
+				file('source/certs/ca.der', DER.certificate), // public: ships
+			],
+			constants,
+		).filter((problem) => problem.includes('secret'));
+		expect(problems).toHaveLength(offenders.length);
+		for (const offender of offenders) {
+			expect(problems.some((problem) => problem.startsWith(`'${offender.path}' `))).toBe(true);
+		}
+	});
+
+	test('NON-VACUITY: public certificates and public keys ship, escaped or not', async () => {
+		const PUBLIC: TreeFiles = {
+			'certs/ca.crt': block('CERTIFICATE'),
+			'certs/ca.der': DER.certificate,
+			'keys/signing.DER': DER.publicKey,
+			'certs/ca.CER': block('CERTIFICATE'),
+			'keys/release.asc': block('PGP PUBLIC KEY BLOCK', ['Version: GnuPG v2']),
+			'keys/jwks.json': JSON.stringify({ public_key: block('PUBLIC KEY') }),
+			'keys/signing.pub': block('PUBLIC KEY'),
+		};
+		const tree = checkout({ v1: PUBLIC });
+		const bundle = await buildApiBundle('v1', seams(tree));
+		const out = freshDir('extract');
+		await extractBundle(
+			Bun.file(bundle.file).stream(),
+			out,
+			{ maxBytes: 1 << 24, maxEntries: 10_000, maxPathLength: 1024 },
+			['.bundle_sha256', 'config_api/server_config_api.php'],
+		);
+		const shipped = readdirSync(out, { recursive: true }) as string[];
+		for (const rel of Object.keys(PUBLIC)) expect(shipped).toContain(rel);
 	});
 });
 
