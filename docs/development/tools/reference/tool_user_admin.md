@@ -21,7 +21,7 @@ The behaviour that lets a low-privilege user edit their own data regardless of t
 | Components | Forced level | Why |
 | --- | --- | --- |
 | `dd452` name, `dd134` email, `dd133` password, `dd522` image, `dd1206` UI preferences | 2 (write) | the self-service edit — most profiles grant 0 on `dd128` |
-| `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id | 1 (read) for non-global-admins | anti self-elevation |
+| `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id, `dd478` record allow-list, `dd692`–`dd695` AI spend limits | 1 (read) for non-global-admins | anti self-elevation: each is an authorization input the engine enforces |
 | `dd244` security administrator | 1 (read), global admins included | anti self-elevation |
 
 Every door onto these components consults the rule: the `read` action's source gate (`gateReadSource`, `src/core/api/handlers/dd_core_api.ts`), the component `get_data` gate (`src/core/section/read_facade.ts`), the per-element context stamp (`src/core/section/read.ts`) and the save write door. Another user's record keeps the profile level. Up to 7.0.0-beta.7 the two read gates skipped the rule, so the panel failed with *Insufficient permissions* for any user with no `dd128` grant. Gate: `test/unit/user_self_record_permissions.test.ts`.

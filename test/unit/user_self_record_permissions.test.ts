@@ -28,8 +28,11 @@
 // the same meaning here as the install one did.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { componentInfoApiActions } from '../../src/core/api/handlers/dd_component_info.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import { clearDatalistCache, getDatalist } from '../../src/core/relations/datalist.ts';
 import {
 	getPermissions,
@@ -115,6 +118,96 @@ describe('resolveOwnUserRecordPermission — the PHP dd128 table', () => {
 		expect(resolveOwnUserRecordPermission(principal(7, false), USERS, 'dd1537', 7)).toBe(1);
 		expect(resolveOwnUserRecordPermission(principal(7, true), USERS, 'dd1537', 7)).toBe(1);
 		expect(resolveOwnUserRecordPermission(principal(7, false), USERS, 'dd1537', 8)).toBeNull();
+	});
+});
+
+/**
+ * RCY-041 — THE CLASS: every dd128 component the engine reads as an AUTHORIZATION
+ * INPUT is guarded against self-elevation on the user's OWN record (forced READ for a
+ * non-admin), forced for everyone, value-gated at its write, or a deliberate
+ * self-service field. dd478 (the record allow-list the engine enforces) was none of
+ * these: a user-manager lifted their own record scope. The set is DERIVED: every
+ * `const X = 'ddN'` in src/core/security/** whose node sits under dd128 in the
+ * ontology must be classified below — a new authorization input fails here until
+ * someone decides which kind it is.
+ */
+const AUTHZ_INPUT_VERDICTS: Readonly<Record<string, string>> = {
+	dd1725: 'guarded', // profile
+	dd515: 'guarded', // developer flag
+	dd132: 'guarded', // username
+	dd330: 'guarded', // section_id
+	dd478: 'guarded', // record allow-list (filter_records.ts)
+	dd244: 'forced for everyone', // global admin flag
+	dd170: 'value-gated', // projects (relations/save.ts refuseProjectOutsideMembership)
+	dd133: 'self-service', // password (credential; root's read-only)
+	dd134: 'self-service', // email (recovery address)
+	dd131: 'not an elevation', // active account: a user can only lock themselves out
+	dd1603: 'self-service', // default section (UI)
+	dd522: 'self-service', // image
+	dd1206: 'self-service', // UI preferences
+};
+
+function securityConstants(): Set<string> {
+	const root = join(import.meta.dir, '../../src/core/security');
+	const found = new Set<string>();
+	const walk = (dir: string): void => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) walk(path);
+			else if (entry.name.endsWith('.ts'))
+				for (const match of readFileSync(path, 'utf8').matchAll(/const [A-Z_]+ = '(dd\d+)'/g))
+					found.add(match[1] as string);
+		}
+	};
+	walk(root);
+	return found;
+}
+
+/** The tipos among `tipos` whose nearest section ancestor in dd_ontology is dd128. */
+async function underUsersSection(tipos: readonly string[]): Promise<string[]> {
+	// walk each tipo up its parents to the NEAREST node whose model is section
+	const rows = (await sql.unsafe(
+		`WITH RECURSIVE up AS (
+		   SELECT tipo AS origin, parent AS node, 1 AS hops FROM dd_ontology WHERE tipo = ANY($1::text[])
+		   UNION ALL
+		   SELECT up.origin, o.parent, up.hops + 1
+		     FROM up JOIN dd_ontology o ON o.tipo = up.node
+		    WHERE up.hops < 32 AND o.model IS DISTINCT FROM 'section'
+		 )
+		 SELECT DISTINCT ON (up.origin) up.origin, up.node
+		   FROM up JOIN dd_ontology s ON s.tipo = up.node AND s.model = 'section'
+		  ORDER BY up.origin, up.hops`,
+		[tipos],
+	)) as { origin: string; node: string }[];
+	return rows
+		.filter((row) => row.node === 'dd128')
+		.map((row) => row.origin)
+		.sort();
+}
+
+describe('RCY-041 — every dd128 authorization input is classified, and the guarded ones hold', () => {
+	test('the derived census: every dd128 component a security module names has a verdict', async () => {
+		const derived = await underUsersSection([...securityConstants()]);
+		// the derivation reaches the finding's own input and the known guarded ones
+		for (const tipo of ['dd478', 'dd1725', 'dd132', 'dd170']) expect(derived).toContain(tipo);
+		expect(derived.filter((tipo) => AUTHZ_INPUT_VERDICTS[tipo] === undefined)).toEqual([]);
+	});
+
+	test('every guarded input is forced to READ on a non-admin’s own record (dd478 included)', () => {
+		for (const [tipo, verdict] of Object.entries(AUTHZ_INPUT_VERDICTS)) {
+			if (verdict !== 'guarded') continue;
+			expect({
+				tipo,
+				level: resolveOwnUserRecordPermission(principal(7, false), USERS, tipo, 7),
+			}).toEqual({
+				tipo,
+				level: 1,
+			});
+		}
+	});
+
+	test('control: another user’s dd478 is untouched by the own-record rule', () => {
+		expect(resolveOwnUserRecordPermission(principal(7, false), USERS, 'dd478', 8)).toBeNull();
 	});
 });
 

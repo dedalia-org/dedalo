@@ -495,6 +495,10 @@ Merged since the last release; these ship with the next one.
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
 
+- **Users can no longer widen their own record allow-list.**
+
+    A user who may edit user accounts could edit the record allow-list on their own account and so see records the administrator had excluded for them. On your own account the allow-list is now read-only, like your profile and your username. Only a global administrator can change it.
+
 - **Export presets, layout presets and layout templates are private to their owner unless marked public.** *(action needed)*
 
     Saved search presets were already private to the user who owns them, unless marked public. The other presets built the same way — the export presets, the layout-map presets and the layout templates — were not: any user who could open them could list, open, change or delete another user's preset. They now follow the same rule: you see your own presets and the ones marked public, and only the owner (or a global administrator) can change or delete them.
