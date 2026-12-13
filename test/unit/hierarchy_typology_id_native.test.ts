@@ -16,10 +16,19 @@
  *   C. CONTROL — a real typology (hierarchy13/2) provisions.
  *
  * Scratch: registry rows hierarchy1/900031..900033 (TLDs zzhti/zzhtj/zzhtc), a raw
- * hierarchy13 record at 60000 (matrix_dd, no counter touched). All swept after.
+ * hierarchy13 record (matrix_dd, no counter touched) MARKED as this file's. All swept
+ * after.
+ *
+ * THE FAR ID IS DERIVED, NOT A CONSTANT: the first free hierarchy13 id past the grouper
+ * counters' live floor (the engine's own currentCounterFloor) + EXPLICIT_ID_MAX_GAP.
+ * A fixed 60000 held only while nothing else had raised a grouper counter — another
+ * gate's explicit-id write (GREATEST allocator, correct and irreversible) left
+ * hierarchytype0 at 942612 and this file's premise red, by DB history and test order.
+ * The situation is built from the counter as it stands, never from an id band.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { ensureHierarchy } from '../../src/core/ontology/hierarchy_state.ts';
@@ -31,9 +40,35 @@ const REGISTRY = 'hierarchy1';
 const REGISTRY_TABLE = 'matrix_hierarchy_main';
 const CASES = { absent: 900031, far: 900032, real: 900033 } as const;
 const TLDS = { absent: 'zzhti', far: 'zzhtj', real: 'zzhtc' } as const;
-const FAR_TYPOLOGY = 60_000;
 const ABSENT_TYPOLOGY = 2_146_000_000;
 const GROUPERS = ['hierarchytype0', 'hierarchymtype0'];
+/** The planted hierarchy13 record's mark: the sweep finds a killed run's one by it, wherever it sits. */
+const PLANT_MARK = 'zz_hierarchy_typology_id_native';
+/** Set in beforeAll from the live grouper counters (derivedFarTypology). */
+let FAR_TYPOLOGY = 0;
+
+/** The grouper sections' counters as the headroom rule reads them (stored value or history floor). */
+async function grouperFloors(): Promise<number[]> {
+	return Promise.all(GROUPERS.map((tipo) => currentCounterFloor('matrix_ontology', tipo)));
+}
+
+/**
+ * The first id past every grouper floor + EXPLICIT_ID_MAX_GAP that names no hierarchy13
+ * record and no grouper record — far by the engine's own rule, whatever raised the
+ * counters before this run.
+ */
+async function derivedFarTypology(): Promise<number> {
+	let candidate = Math.max(...(await grouperFloors())) + EXPLICIT_ID_MAX_GAP + 1;
+	for (;;) {
+		const taken = (await sql.unsafe(
+			`SELECT (SELECT count(*) FROM matrix_dd WHERE section_tipo = 'hierarchy13' AND section_id = $1)
+			      + (SELECT count(*) FROM matrix_ontology WHERE section_tipo = ANY($2::text[]) AND section_id = $1) AS n`,
+			[candidate, GROUPERS],
+		)) as { n: number | string }[];
+		if (Number(taken[0]?.n ?? 0) === 0) return candidate;
+		candidate++;
+	}
+}
 
 async function sweep(): Promise<void> {
 	for (const tld of Object.values(TLDS)) {
@@ -54,12 +89,14 @@ async function sweep(): Promise<void> {
 		'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
 		[REGISTRY, ids],
 	);
-	await sql.unsafe(`DELETE FROM matrix_dd WHERE section_tipo = 'hierarchy13' AND section_id = $1`, [
-		FAR_TYPOLOGY,
-	]);
+	// the planted typology BY ITS MARK (a killed run's, at whatever id it derived)
+	const planted = (await sql.unsafe(
+		`DELETE FROM matrix_dd WHERE section_tipo = 'hierarchy13' AND misc ? $1 RETURNING section_id`,
+		[PLANT_MARK],
+	)) as { section_id: number }[];
 	await sql.unsafe(
 		'DELETE FROM matrix_ontology WHERE section_tipo = ANY($1::text[]) AND section_id = ANY($2::int[])',
-		[GROUPERS, [FAR_TYPOLOGY, ABSENT_TYPOLOGY]],
+		[GROUPERS, [...planted.map((row) => Number(row.section_id)), ABSENT_TYPOLOGY]],
 	);
 	await clearOntologyDerivedCaches();
 }
@@ -131,16 +168,32 @@ beforeAll(async () => {
 	await assertTestDatabase('hierarchy_typology_id_native');
 	await sweep();
 	counterSnapshot = await counters();
-	// FLOOR: the far typology really is far above both groupers here.
-	for (const value of Object.values(counterSnapshot)) {
-		expect(FAR_TYPOLOGY - value).toBeGreaterThan(10_000);
+	FAR_TYPOLOGY = await derivedFarTypology();
+	// PREMISES: the far typology is past the headroom of BOTH groupers by the engine's rule,
+	// the absent one names no record — built here, true whatever the counters' history.
+	for (const floor of await grouperFloors()) {
+		expect(FAR_TYPOLOGY - floor).toBeGreaterThan(EXPLICIT_ID_MAX_GAP);
 	}
+	expect(FAR_TYPOLOGY).toBeLessThan(ABSENT_TYPOLOGY);
+	const absent = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_dd WHERE section_tipo = 'hierarchy13' AND section_id = $1`,
+		[ABSENT_TYPOLOGY],
+	)) as { n: number }[];
+	expect(absent[0]?.n).toBe(0);
 });
 
 afterAll(async () => {
 	await sweep();
 	await restoreCounters();
 	expect(await grouperRecords(FAR_TYPOLOGY)).toBe(0);
+	// the planted typology is gone: the record at the far id itself, and any marked one
+	// (the mark is how the NEXT run finds a killed run's, at whatever id it derived)
+	const left = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_dd
+		  WHERE section_tipo = 'hierarchy13' AND (section_id = $1 OR misc ? $2)`,
+		[FAR_TYPOLOGY, PLANT_MARK],
+	)) as { n: number }[];
+	expect(left[0]?.n).toBe(0);
 });
 
 test('A. a typology naming no hierarchy13 record is refused before any write', async () => {
@@ -154,9 +207,10 @@ test('A. a typology naming no hierarchy13 record is refused before any write', a
 }, 60_000);
 
 test('B. an existing typology far above the grouper counters is refused by the headroom rule', async () => {
-	await sql.unsafe(`INSERT INTO matrix_dd (section_tipo, section_id) VALUES ('hierarchy13', $1)`, [
-		FAR_TYPOLOGY,
-	]);
+	await sql.unsafe(
+		`INSERT INTO matrix_dd (section_tipo, section_id, misc) VALUES ('hierarchy13', $1, $2::text::jsonb)`,
+		[FAR_TYPOLOGY, JSON.stringify({ [PLANT_MARK]: true })],
+	);
 	const before = await counters();
 	await plantRegistry(CASES.far, TLDS.far, FAR_TYPOLOGY);
 	const outcome = await ensureHierarchy(CASES.far, -1);
@@ -176,3 +230,19 @@ test('C. CONTROL — a real typology (hierarchy13/2) provisions', async () => {
 	expect(outcome.errors.join(' ')).not.toContain('typology');
 	expect(outcome.applied.join(' ')).toContain(TLDS.real);
 }, 60_000);
+
+test('D. the derived far id skips one that is taken (a typology record already there)', async () => {
+	const first = await derivedFarTypology();
+	await sql.unsafe(
+		`INSERT INTO matrix_dd (section_tipo, section_id, misc) VALUES ('hierarchy13', $1, $2::text::jsonb)`,
+		[first, JSON.stringify({ [PLANT_MARK]: true })],
+	);
+	try {
+		expect(await derivedFarTypology()).toBe(first + 1);
+	} finally {
+		await sql.unsafe(
+			`DELETE FROM matrix_dd WHERE section_tipo = 'hierarchy13' AND section_id = $1 AND misc ? $2`,
+			[first, PLANT_MARK],
+		);
+	}
+});
