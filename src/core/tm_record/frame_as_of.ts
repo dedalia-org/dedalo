@@ -264,6 +264,15 @@ export async function rowFrameState(
  * componentValueAsOf over every lane; a key history never recorded keeps its
  * live value). Null when the target has no live row and no child spoke — the
  * caller then skips it exactly as it skips a missing live target.
+ *
+ * THE TARGET'S HISTORY IS ITS OWN (owner ruling E5, RCY-393 —
+ * WC-2026-09-29-tm-preview-frame-children-as-of addendum 2026-12-13): the
+ * main row's grants admit the main's history, never the target's. A reader
+ * without the time_machine_list grant on the TARGET section gets the target
+ * LIVE (nothing replayed). The per-child value grant (canReadTimeMachineValue)
+ * is the child's live read grant — the emission already required it before a
+ * child reaches here (relations/nested_admission.ts and the column gate), so it
+ * is not asked twice.
  */
 export async function loadFrameTargetAsOf(
 	emission: EmissionContext,
@@ -273,6 +282,9 @@ export async function loadFrameTargetAsOf(
 	asOf: TmAsOf,
 	childTipos: readonly string[],
 ): Promise<MatrixRecord | null> {
+	if (!(await targetHistoryListed(sectionTipo))) {
+		return loadRecordCached(emission, table, sectionTipo, sectionId);
+	}
 	const cache = cacheOf(emission);
 	const key = `t|${sectionTipo}/${sectionId}`;
 	let entry = cache.get(key);
@@ -382,6 +394,21 @@ async function graftChildAsOf(
 	// A target whose live row is gone renders only when some child spoke.
 	entry.record ??= makeVirtualRecord(sectionTipo, sectionId);
 	injectComponentData(entry.record, dataTipo, model, asOf.value ?? null);
+}
+
+/**
+ * The reader holds the TARGET section's time_machine_list grant (E5). No
+ * principal = an internal read (tmPreviewAdmitted's posture); a global admin
+ * reads every history.
+ */
+async function targetHistoryListed(sectionTipo: string): Promise<boolean> {
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal === undefined) return true;
+	const { canAccessTimeMachineList } = await import(
+		'../section/list_definitions/time_machine_list.ts'
+	);
+	return canAccessTimeMachineList(principal, sectionTipo);
 }
 
 /** One child key's value at the bound — null when history is silent (the live value stays). */

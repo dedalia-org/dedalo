@@ -436,3 +436,21 @@ No re-harvest. The one fixture of the store carrying `"data_source":"tm"`
 (`tm_component_value_differential.json`) holds no dd490 frame and no
 `component_dataframe`. Its retired differential's twin, `tm_emit_hooks_native`,
 stays green.
+
+## Addendum 2026-12-13 — the target's history needs the target's grant (owner ruling E5, RCY-393)
+
+- **Why:** the preview and the dd15 list are admitted on the MAIN row's section grants
+  (`tmPreviewAdmitted`, WC-2026-12-06-tm-preview-grant), but the frame children are replayed
+  from each frame TARGET's own `matrix_time_machine` rows — history of another section that the
+  same reader is refused when they open that section's own history list.
+- **Shape after (TS):** `loadFrameTargetAsOf` (`src/core/tm_record/frame_as_of.ts`) replays a
+  target only for a reader holding `canAccessTimeMachineList` on the TARGET section (no principal
+  = internal read; global admin = every history). Otherwise the target is served LIVE — its
+  current values, nothing reconstructed (no as-of graft, no dead-generation blanking). The
+  per-child value grant is the child's live read grant, which the emission already required
+  (`relations/nested_admission.ts`, the column gate); it is not asked twice.
+- **Compatibility:** an admin and a reader holding both sections' history grants see exactly the
+  previous shape.
+- **Gate:** `tm_preview_frame_as_of_native` (c') E5 leg — the historian (TML on the main's
+  section only) previews t1's rating LIVE (9); the target historian (plus TML on TSECTION)
+  replays it (3). Mutant: the check removed → red.

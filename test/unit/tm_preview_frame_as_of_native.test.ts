@@ -129,6 +129,7 @@ const BACK = `${TLD}18`; // component_portal on TSECTION → SECTION, showing QM
 const ALIAS = `${TLD}19`; // component_alias of PMAIN (isSubjectMain's alias arm)
 const SECID = `${TLD}20`; // component_section_id on TSECTION: a frame child with no jsonb column
 const TML = `${TLD}21`; // SECTION's time_machine_list (the history grant the non-admin legs hold)
+const TTML = `${TLD}22`; // TSECTION's time_machine_list (the frame TARGET's own history grant — E5)
 const TABLE = 'matrix_test';
 const USER_ID = SUPERUSER_ID;
 const NOLAN = 'lg-nolan';
@@ -294,6 +295,7 @@ const SITUATION = situation({
 		},
 		{ tipo: SECID, parent: TSECTION, model: 'component_section_id', term: { 'lg-eng': 'Id' } },
 		{ tipo: TML, parent: SECTION, model: 'time_machine_list', term: { 'lg-eng': 'History' } },
+		{ tipo: TTML, parent: TSECTION, model: 'time_machine_list', term: { 'lg-eng': 'History' } },
 		{
 			tipo: BACK,
 			parent: TSECTION,
@@ -334,8 +336,14 @@ const SIBLING_READ: Grant[] = [
 const PERSONAS = profileIdentities('tm_preview_frame_as_of_native', {
 	historian: { userId: 945601, project: 945621, grants: [...SIBLING_READ, [SECTION, SMAIN, 1]] },
 	nomain: { userId: 945602, project: 945621, grants: SIBLING_READ },
+	// the HISTORIAN plus the frame TARGET section's own history grant (E5, RCY-393)
+	targethistorian: {
+		userId: 945603,
+		project: 945621,
+		grants: [...SIBLING_READ, [SECTION, SMAIN, 1], [TSECTION, TTML, 1]],
+	},
 });
-let personas: Record<'historian' | 'nomain', Principal>;
+let personas: Record<'historian' | 'nomain' | 'targethistorian', Principal>;
 
 // ---------------------------------------------------------------- lifecycle
 
@@ -905,6 +913,22 @@ describe('(c) a SIBLING-anchored frame bag previews as of the bound', () => {
 			read(SSLOT, SIBLING, id, ra, { caller }),
 		);
 		expect(frameTargets(atRa, SSLOT).ids).toEqual([t1]);
+	}, 60_000);
+
+	test("(c') E5: the frame TARGET's past value needs the TARGET section's history grant — else LIVE", async () => {
+		const caller = { main_component_tipo: SMAIN, id_key: 1 };
+		// RCY-393: the main row's grants (TML on SECTION) admit the MAIN's history,
+		// never t1's own — the historian holds only the live read on TSECTION
+		const historian = await asPrincipal(personas.historian, () =>
+			read(SSLOT, SIBLING, id, ra, { caller }),
+		);
+		expect(frameTargets(historian, SSLOT).ids).toEqual([t1]);
+		expect(childValues(historian, RATING, SSLOT, t1)).toEqual([9]);
+		// non-vacuity: with TSECTION's own history grant the same preview replays it
+		const targetHistorian = await asPrincipal(personas.targethistorian, () =>
+			read(SSLOT, SIBLING, id, ra, { caller }),
+		);
+		expect(childValues(targetHistorian, RATING, SSLOT, t1)).toEqual([3]);
 	}, 60_000);
 
 	test("(c') without the main's value grant at the row's section the sibling slot previews nothing", async () => {

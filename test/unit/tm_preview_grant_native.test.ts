@@ -20,14 +20,17 @@
  *
  * Situation (zztmp, built and torn down here): X with fields A, B, a
  * time_machine_list node TML and a relation_index I; Y with portal P → X;
- * records X/1 (A, B), Y/1 (P → X/1, an index locator dd96 — what I computes); one TM row each for A and B.
+ * records X/1 (A, B), X/2 (A), Y/1 (P → X/1, an index locator dd96 — what I computes); one TM
+ * row each for A and B of X/1, one for A of X/2.
  * Principals: READER (X, A — no TML), HISTORIAN (X, A, TML), FULL (everything).
  *
  * Mutants (all measured red): the whole RCX-018 check off → READER + both
  * cross-row legs; the grant check off → READER; the tipo match off → FULL's
  * cross-row leg (HISTORIAN's is held twice: it has no value grant on B); a
  * temporal source keeping its id → the temporal preview leg; the
- * relation_index temporal guard off → the index leg. NOT discriminated HERE:
+ * relation_index temporal guard off → the index leg; the ADDRESS equality in
+ * tmRowBelongsToRecord dropped (RCY-394 — the epoch fence alone admits a row of
+ * ANOTHER living record of the section) → the X/2 leg. NOT discriminated HERE:
  * the row component's value grant (canReadTimeMachineValue) — with the tipo
  * match the row IS the requested component, whose read level the door already
  * demands. It bites on a dataframe preview of its main's row: held by
@@ -62,6 +65,7 @@ const I = `${TLD}7`;
 const NOLAN = 'lg-nolan';
 const A_PAST = 'zztmp alpha past';
 const B_PAST = 'zztmp beta past';
+const OTHER_PAST = 'zztmp alpha of X2 past';
 
 const SECTION_NODE = { model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] };
 
@@ -98,6 +102,11 @@ const SITUATION = situation({
 			},
 		},
 		{
+			section_tipo: X,
+			section_id: 2,
+			columns: { string: { [A]: [{ id: 1, lang: NOLAN, value: 'zztmp alpha of X2 now' }] } },
+		},
+		{
 			section_tipo: Y,
 			section_id: 1,
 			columns: {
@@ -126,12 +135,12 @@ const IDENTITIES = profileIdentities('tm_preview_grant_native', {
 type Who = 'reader' | 'historian' | 'full';
 
 let principals: Record<Who, Principal>;
-const rowOf = {} as Record<'a' | 'b', number>;
+const rowOf = {} as Record<'a' | 'b' | 'other', number>;
 
-async function newestRow(tipo: string): Promise<number> {
+async function newestRow(tipo: string, sectionId = 1): Promise<number> {
 	const rows = (await sql.unsafe(
-		'SELECT max(id)::int AS id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = 1 AND tipo = $2',
-		[X, tipo],
+		'SELECT max(id)::int AS id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $3 AND tipo = $2',
+		[X, tipo, sectionId],
 	)) as { id: number }[];
 	return rows[0]?.id ?? Number.NaN;
 }
@@ -140,14 +149,15 @@ beforeAll(async () => {
 	await assertTestDatabase('tm_preview_grant_native');
 	await ensureSituation(SITUATION);
 	principals = await IDENTITIES.install();
-	for (const [tipo, value] of [
-		[A, A_PAST],
-		[B, B_PAST],
+	for (const [tipo, value, sectionId] of [
+		[A, A_PAST, 1],
+		[B, B_PAST, 1],
+		[A, OTHER_PAST, 2],
 	] as const) {
 		await recordTimeMachine(
 			{
 				sectionTipo: X,
-				sectionId: 1,
+				sectionId,
 				componentTipo: tipo,
 				lang: NOLAN,
 				userId: 945303,
@@ -158,6 +168,7 @@ beforeAll(async () => {
 	}
 	rowOf.a = await newestRow(A);
 	rowOf.b = await newestRow(B);
+	rowOf.other = await newestRow(A, 2);
 }, 60000);
 
 afterAll(async () => {
@@ -209,6 +220,16 @@ describe("RCX-018: the preview is the component's own history, behind the TM gra
 			expect(await preview(who, A, rowOf.b)).not.toContain(B_PAST);
 		});
 	}
+
+	// RCY-394: the address half of the record identity — a row of ANOTHER living
+	// record of the same section (same tipo, both generations alive) under X/1's name
+	test("control: FULL previews X/2's own row at X/2", async () => {
+		expect(await preview('full', A, rowOf.other, { section_id: 2 })).toContain(OTHER_PAST);
+	});
+
+	test("FULL: X/2's row requested on X/1 previews nothing", async () => {
+		expect(await preview('full', A, rowOf.other)).not.toContain(OTHER_PAST);
+	});
 });
 
 describe('RCX-019: a temporal source addresses no record', () => {
