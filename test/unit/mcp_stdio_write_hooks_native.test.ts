@@ -1855,7 +1855,7 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				"import * as P from './core/zz_planted_slot.ts';",
 				"import { registerReexported } from './core/zz_planted_index.ts';",
 				'export const seams = { record: recordVerdictSink };',
-				"setTimeout(() => registerViaListener(() => {}), 0);",
+				'setTimeout(() => registerViaListener(() => {}), 0);',
 				'export async function bootPlanted(): Promise<void> {',
 				'  wire(() => {}); addPlantedSink(() => {}); registerArrow(() => {}); setHookProp(() => {}); setOnce(() => {});',
 				'  setExported({ fn: () => {} }); addTableEntry(() => {}); PlantedRegistry.register(() => {}); P.registerNs(() => {});',

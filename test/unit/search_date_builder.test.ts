@@ -265,7 +265,7 @@ describe('builder_date — a year that is no finite integer is refused, never in
 			dateMode: 'date',
 		});
 	test('a 400-digit year → search.invalid_sqo (was `Infinity` in the jsonpath literal → 42601)', () => {
-		for (const year of ['9'.repeat(400), '-' + '9'.repeat(400), 1e15, 'abc']) {
+		for (const year of ['9'.repeat(400), `-${'9'.repeat(400)}`, 1e15, 'abc']) {
 			expect(() => buildDateFragment([{ start: { year } }], '<', jsonpathCtx())).toThrow(
 				expect.objectContaining({ code: 'search.invalid_sqo' }),
 			);
