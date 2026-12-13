@@ -18,7 +18,7 @@
  */
 
 import type { ApiResult } from '../api/response.ts';
-import { isTemporalSource, type Rqo } from '../concepts/rqo.ts';
+import { type Rqo, sourceAddressesRecord } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
 import {
 	type ClientPage,
@@ -591,7 +591,10 @@ async function getDataRecordGateAdmits(
 	source: NonNullable<Rqo['source']>,
 	principal: Principal,
 ): Promise<boolean> {
-	if (typeof source.section_tipo !== 'string' || isTemporalSource(source)) {
+	// THE one rule (concepts/rqo.ts sourceAddressesRecord): what is exempted here
+	// is what no consumer downstream may address (read.ts emissionRowId /
+	// getDataContextRecord — RCY-008/028/029).
+	if (!sourceAddressesRecord(source)) {
 		declareRecordless('read.get_data: a source that addresses no record (temporal / no section)');
 		return true;
 	}

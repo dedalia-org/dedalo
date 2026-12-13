@@ -35,6 +35,7 @@ import {
 	isTemporalSource,
 	type Rqo,
 	type RqoSource,
+	sourceAddressesRecord,
 } from '../concepts/rqo.ts';
 import { isConsultationOnlySection, TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
@@ -98,11 +99,13 @@ import {
 	getRecordComponentPermission,
 	getSectionPermissions,
 	inheritSubdatumPermission,
+	isActorsOwnUserRecord,
 	isFixedDataframeSlot,
 	metadataComponentTipos,
 	type Principal,
 	resolveComponentContextPermission,
 } from '../security/permissions.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
 import type { TargetSearchScope } from '../security/writer_chain_scope.ts';
 import type { LaneValue, RowLaneState } from '../tm_record/lane_state.ts';
@@ -1380,6 +1383,12 @@ async function columnPermissions(
  * contextKey across the read's rows, so this is first-record-wins —
  * exactly PHP merge_unique_context, which kept the first component
  * context it built.
+ *
+ * The record is the one the column's FIRST ITEM was emitted at — never the
+ * first ROW's id paired with the column's section (RCY-146: a nested or
+ * multi-section column read another section's record of the same number, out
+ * of scope or not). An item the emission produced is one the read already
+ * admitted; a column that emitted nothing has no record to read options from.
  */
 async function stampColumnContextOptions(
 	entry: StructureContextEntry,
@@ -1388,13 +1397,27 @@ async function stampColumnContextOptions(
 	pass: SectionColumnPass,
 ): Promise<void> {
 	if ((entry.mode ?? pass.mode) !== 'edit') return;
-	const firstRow = pass.data.find((item) => (item as { typo?: string }).typo === 'sections') as
-		| { section_id?: unknown }
-		| undefined;
 	mergeContextOptions(
 		entry,
-		await recordContextOptions(ddo.tipo, ddoSectionTipo, positiveRecordId(firstRow?.section_id)),
+		await recordContextOptions(
+			ddo.tipo,
+			ddoSectionTipo,
+			firstEmittedRecord(pass.data, ddo.tipo, ddoSectionTipo),
+		),
 	);
+}
+
+/** The record id the first item of `tipo` at `sectionTipo` was emitted at, or null. */
+function firstEmittedRecord(
+	data: readonly unknown[],
+	tipo: string,
+	sectionTipo: string,
+): number | null {
+	const item = data.find((entry) => {
+		const { tipo: itemTipo, section_tipo: itemSection } = entry as DataItem;
+		return itemTipo === tipo && itemSection === sectionTipo;
+	}) as DataItem | undefined;
+	return positiveRecordId(item?.section_id);
 }
 
 /** A positive integer record id, else null (a search/temporal id has no record options). */
@@ -1769,21 +1792,70 @@ function literalNoRecordKind(
  * when the honest answer is the PHP empty shell (see literalNoRecordKind).
  * `rowId` is the id the emission stamps: the SEARCH shell's wire id is
  * SYNTHETIC (Number('search_1') is NaN), so it emits at 0 and the verbatim id
- * is restored by stampSearchShellItems.
+ * is restored by stampSearchShellItems; a TEMPORAL shell emits at 0 too
+ * (emissionRowId — its sentinel addresses no record), restored by
+ * echoTemporalSentinel.
  */
 async function materializeLiteralShell(
 	source: { mode?: string },
 	sectionTipo: string,
-	sectionId: unknown,
+	emissionRow: number | string,
 	tmOverride: unknown | null,
 ): Promise<{ record: MatrixRecord; rowId: number; searchShell: boolean } | null> {
 	const kind = literalNoRecordKind(source, tmOverride);
 	if (kind === null) return null;
 	const searchShell = kind === 'search';
-	const rowId = searchShell ? 0 : Number(sectionId);
+	const rowId = searchShell ? 0 : Number(emissionRow);
 	const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
 	return { record: makeVirtualRecord(sectionTipo, rowId), rowId, searchShell };
 }
+
+/**
+ * The row id a component get_data EMITS at (readComponentData): the record the
+ * gate admitted; 0 for a TEMPORAL source — its sentinel addresses no record, and
+ * every emit hook that reads the DB by `row.section_id` must read none (RCY-008:
+ * component_info widgets and component_inverse computed over the sentinel's
+ * record); any other non-record wire id (a synthetic search token, an external
+ * remote id) verbatim, as before — it addresses no matrix row either.
+ */
+function emissionRowId(
+	source: NonNullable<Rqo['source']>,
+	sectionId: unknown,
+	numericSectionId: number,
+	hasRecordId: boolean,
+): number | string {
+	if (hasRecordId) return numericSectionId;
+	if (isTemporalSource(source)) return TEMPORAL_ROW_ID;
+	return sectionId as number | string;
+}
+
+/** The admitted record id, or null when the read addresses none. */
+function admittedRecordOrNull(numericSectionId: number, hasRecordId: boolean): number | null {
+	return hasRecordId ? numericSectionId : null;
+}
+
+/** The non-address a temporal get_data emits at (no record has it: ids are >= 1). */
+const TEMPORAL_ROW_ID = 0;
+
+/**
+ * A temporal get_data's items back on the client's SENTINEL: the emission ran
+ * at TEMPORAL_ROW_ID (emissionRowId), the client matches its item by
+ * String(section_id) — so every top-level id field the emission stamped from
+ * the row is put back to the wire id (canonical, exactly what the emission at
+ * the sentinel stamped before). Ids of linked records (≥ 1) are untouched.
+ */
+function echoTemporalSentinel(items: DataItem[], source: NonNullable<Rqo['source']>): void {
+	if (!isTemporalSource(source)) return;
+	const echo = canonicalizeStoredSectionId(source.section_id) as number | string;
+	for (const item of items as unknown as Record<string, unknown>[]) {
+		for (const key of TEMPORAL_ECHO_KEYS) {
+			if (item[key] === TEMPORAL_ROW_ID) item[key] = echo;
+		}
+	}
+}
+
+/** The item fields an emission stamps from its row's id. */
+const TEMPORAL_ECHO_KEYS = ['section_id', 'row_section_id', 'parent_section_id'] as const;
 
 /**
  * Does this time-machine snapshot belong to the record living at
@@ -2324,6 +2396,7 @@ export async function readComponentData(rqo: Rqo): Promise<DataItem[]> {
 export async function readComponentDataEmission(rqo: Rqo): Promise<ProducedData> {
 	const refusal: TmPreviewRefusal = { reason: null };
 	const produced = await readComponentDataUnflagged(rqo, refusal);
+	echoTemporalSentinel(produced.items, rqo.source ?? {});
 	return {
 		items: flagRefusedPreview(produced.items, String(rqo.source?.tipo ?? ''), refusal.reason),
 		nodes: produced.nodes,
@@ -2481,11 +2554,20 @@ async function readComponentDataUnflagged(
 		}
 		throw error;
 	});
-	const hasRecordId = wireSectionId.kind === 'record' && !isTemporalSource(source);
+	const hasRecordId = wireSectionId.kind === 'record' && sourceAddressesRecord(source);
 	// NaN unless hasRecordId: a TEMPORAL source's id is a client sentinel that
 	// addresses NO record (RCX-019) — the record gate exempts it on exactly that
 	// promise, so neither the TM preview nor any branch below may use it as one.
 	const numericSectionId = addressedRecordId(wireSectionId, hasRecordId);
+	// The id every emission below stamps on its row — and so the id every emit
+	// hook that reads the DB by row.section_id reads (component_info widgets,
+	// component_inverse, relation_children): the admitted address, else 0 for a
+	// temporal sentinel (no record has 0 — principalCanAccessRecord refuses < 1),
+	// echoed back afterwards (echoTemporalSentinel). RCY-008.
+	const rowId = emissionRowId(source, sectionId, numericSectionId, hasRecordId);
+	// The owning record a node's config may read (fixed_filter component_data):
+	// the admitted address only (RCY-029).
+	const ownerRecordId = admittedRecordOrNull(numericSectionId, hasRecordId);
 
 	// Time Machine preview override (PHP component_common::get_data data_source
 	// ='tm' branch, dd_core_api :2372-2383): the tool_time_machine preview pane
@@ -2519,9 +2601,9 @@ async function readComponentDataUnflagged(
 			: null;
 		/** The no-record SEARCH shell — drives the id fixups after the emission. */
 		let literalSearchShell = false;
-		let literalRowId = Number(sectionId);
+		let literalRowId = rowId as number;
 		if (literalRecord === null) {
-			const shell = await materializeLiteralShell(source, sectionTipo, sectionId, tmOverride);
+			const shell = await materializeLiteralShell(source, sectionTipo, rowId, tmOverride);
 			if (shell === null) return bareData([]); // PHP empty shell
 			literalRecord = shell.record;
 			literalRowId = shell.rowId;
@@ -2636,7 +2718,7 @@ async function readComponentDataUnflagged(
 		// TM preview of a component whose live record is gone: play back the
 		// snapshot against an empty virtual record (PHP get_data still renders it).
 		const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
-		record = makeVirtualRecord(sectionTipo, Number(sectionId));
+		record = makeVirtualRecord(sectionTipo, rowId as number);
 	}
 	if (record === null) {
 		// CHILDREN always answer with their (empty) own item — PHP instantiates
@@ -2718,7 +2800,7 @@ async function readComponentDataUnflagged(
 					]);
 				}
 				const { makeVirtualRecord } = await import('../section_record/virtual_record.ts');
-				record = makeVirtualRecord(sectionTipo, Number(sectionId));
+				record = makeVirtualRecord(sectionTipo, rowId as number);
 				await graftScratch(record);
 			} else {
 				return bareData([]);
@@ -2742,7 +2824,9 @@ async function readComponentDataUnflagged(
 		// computes, then the json controller runs the standard pipeline).
 		const { getChildren } = await import('../relations/children.ts');
 		const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
-		const computed = await getChildren(sectionId, sectionTipo, tipo);
+		// The ADMITTED record's children only — a temporal clone has none (RCY-008).
+		const computed =
+			ownerRecordId === null ? [] : await getChildren(ownerRecordId, sectionTipo, tipo);
 		record = cloneRecord(record);
 		injectComponentData(record, tipo, model, computed);
 		computedChildren = computed;
@@ -2768,7 +2852,7 @@ async function readComponentDataUnflagged(
 		// equality; a RECORD address emits as canonical INT
 		// (WC-2026-08-10-section-id-int-canonical — the old blanket Number()
 		// corrupted digits-only external ids, '001338683' → 1338683).
-		const emitSectionId = wireSectionId.kind === 'record' ? wireSectionId.id : sectionId;
+		const emitSectionId = rowId;
 		await emitDdoData(
 			{ tipo, section_tipo: sectionTipo, mode, lang } as Ddo,
 			[],
@@ -2901,7 +2985,7 @@ async function readComponentDataUnflagged(
 		ddo: { tipo, section_tipo: sectionTipo, parent: 'self', mode: nodeMode } as Ddo,
 		parentNode: await getDataCallerNode(rqo, emission.nodes, principalOfRequest(), lang),
 		ownerSectionTipo: sectionTipo,
-		ownerSectionId: sectionId,
+		ownerSectionId: ownerRecordId,
 		mode: nodeMode,
 		lang,
 		registry: emission.nodes,
@@ -2946,7 +3030,7 @@ async function readComponentDataUnflagged(
 		childDdos,
 		'edit',
 		lang,
-		{ section_tipo: sectionTipo, section_id: Number(sectionId) },
+		{ section_tipo: sectionTipo, section_id: rowId as number },
 		tipo, // caller is the component itself
 		emission,
 		emitDdoData,
@@ -2960,7 +3044,7 @@ async function readComponentDataUnflagged(
 		// 2026-07-09). A stage-1 (client show) config is not the own config.
 		{
 			node,
-			path: [occurrenceKey({ section_tipo: sectionTipo, section_id: Number(sectionId) }, tipo)],
+			path: [occurrenceKey({ section_tipo: sectionTipo, section_id: rowId as number }, tipo)],
 			offset: sqoOffset,
 			// The TEMPORARY header-click order (sqo.view_order, wire-validated by
 			// sqoSchema — WC-2026-10-31-portal-order-model): the full list ordered
@@ -4762,12 +4846,47 @@ async function getDataOwnerFields(
 		target.mode,
 		principal,
 	);
+	// The ADMITTED record only (RCY-029): a temporal / resolve_data source, a
+	// synthetic or external id own no record a config may read (fixed_filter
+	// component_data walks it).
+	const ownerSectionId = await getDataContextRecord(source, principal);
 	return {
-		...(source.section_id !== undefined && source.section_id !== null
-			? { ownerSectionId: source.section_id as ResolveElementInput['ownerSectionId'] }
-			: {}),
+		...(ownerSectionId !== null ? { ownerSectionId } : {}),
 		...(judged !== undefined ? { propertiesOverride: judged } : {}),
 	};
+}
+
+/**
+ * THE RECORD a get_data-shaped CONTEXT may read (RCX-019 class — RCY-028/029,
+ * WC-2026-12-13-get-data-record-address): the source's id classified by the SAME
+ * classifier the record gate ran (a zero-padded '007' is no address there, so
+ * it is none here — Number('007') read record 7), and only for a source that
+ * may address a record at all (sourceAddressesRecord: never a temporal
+ * sentinel, never resolve_data). What it answers, the record gate admitted: the
+ * dev/test ledger holds it to that (assertEmissionScoped — every door that
+ * reaches here ran principalCanAccessRecord on it first), the actor's own
+ * account excepted (admitted by identity, as the record gate and the
+ * self-service write door admit it).
+ */
+async function getDataContextRecord(
+	source: NonNullable<Rqo['source']>,
+	principal: Principal | undefined,
+): Promise<number | null> {
+	if (!sourceAddressesRecord(source)) return null;
+	const sectionTipo = source.section_tipo as string;
+	const wire = await classifyWireSectionId(
+		source.section_id,
+		sectionTipo,
+		'rqo.get_data.context_record',
+	).catch((error: unknown) => {
+		if (isErrorInDomain(error, 'section_id')) return { kind: 'absent' } as const;
+		throw error;
+	});
+	if (wire.kind !== 'record' || wire.id < 1) return null;
+	if (principal === undefined || !isActorsOwnUserRecord(principal, sectionTipo, wire.id)) {
+		assertEmissionScoped('read.get_data.context_record', sectionTipo, wire.id);
+	}
+	return wire.id;
 }
 
 /**
@@ -4802,7 +4921,14 @@ export async function buildGetDataContext(
 	const mainEntry = await buildGetDataMainEntry(source, target, mainLevel, mainNode, judged);
 	if (mainEntry !== null) {
 		contexts.add(mainEntry, mainNode);
-		await stampMainContextOptions(mainEntry, target.tipo, target.sectionTipo, source, target.mode);
+		await stampMainContextOptions(
+			mainEntry,
+			target.tipo,
+			target.sectionTipo,
+			source,
+			target.mode,
+			principal,
+		);
 		await syncMainContextPagination(mainEntry, items, target.tipo);
 	}
 	await appendIriLabelFrameContext(contexts, source, target, mainLevel, produced);
@@ -5089,11 +5215,12 @@ async function stampMainContextOptions(
 	sectionTipo: string,
 	source: NonNullable<Rqo['source']>,
 	mode: string,
+	principal: Principal | undefined,
 ): Promise<void> {
 	if (mode !== 'edit') return;
 	mergeContextOptions(
 		mainEntry,
-		await recordContextOptions(tipo, sectionTipo, positiveRecordId(source.section_id)),
+		await recordContextOptions(tipo, sectionTipo, await getDataContextRecord(source, principal)),
 	);
 }
 

@@ -288,6 +288,26 @@ export function isTemporalSource(source: RqoSource | undefined | null): boolean 
 }
 
 /**
+ * May this read source's `section_id` ADDRESS a record at all? THE one rule
+ * (RCX-019 class — RCY-008/028/029, WC-2026-12-13-get-data-record-address): a
+ * TEMPORAL source's id is a client SENTINEL (WC-059) and a `resolve_data`
+ * source builds a search instance over injected chips — neither names a record,
+ * so the record gate never judges them (section/read_facade.ts), and therefore
+ * NO consumer may use their id as an address: the get_data emission row, the
+ * node's owning record, the context's per-record options
+ * (section/read.ts getDataAddressedRecord).
+ */
+export function sourceAddressesRecord(
+	source: RqoSource | undefined | null,
+): source is RqoSource & { section_tipo: string } {
+	return (
+		typeof source?.section_tipo === 'string' &&
+		!isTemporalSource(source) &&
+		source.action !== 'resolve_data'
+	);
+}
+
+/**
  * A show/search/choose block: a ddo_map plus optional per-block SQO tweaks.
  * PHP: request_config 'show'/'search'/'choose' objects.
  */
