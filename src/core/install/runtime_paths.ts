@@ -468,6 +468,8 @@ export const RUNTIME_PATH_SCAN_EXEMPTIONS: Readonly<Record<string, string>> = Ob
 		'the readiness PANEL: read-only introspection of the live tree (the shipped .bun-version pin, the unaccounted root entries) — it writes nothing and asks this census itself for the swap blockers',
 	'src/core/area_maintenance/widgets/system_info.ts':
 		'statfsSync(process.cwd()) — a read-only disk-usage probe, writes nothing',
+	'src/core/install/host/production/publication_host_verb.ts':
+		"the root --publication-host verb starts the staged agent install.sh IN THE OPERATOR'S working directory (process.cwd() as the child's cwd — install.sh writes it into the rerun command it prints); it builds no path from it and is no engine runtime writer",
 });
 
 // ---------------------------------------------------------------------------
