@@ -38,6 +38,7 @@
  */
 
 import { config } from '../../config/config.ts';
+import { withholdRefusedTagAddresses } from '../../core/components/component_text_area/tag_html.ts';
 import { getFlatValueFamily } from '../../core/components/registry.ts';
 import { mediaTypeOf } from '../../core/concepts/media.ts';
 import type { MatrixRecord } from '../../core/db/matrix.ts';
@@ -314,6 +315,43 @@ export function phpNumberTypesOf(
 			if (typeof source !== 'string') return null;
 			return /[.eE]/.test(source) ? 'double' : 'integer';
 		});
+}
+
+/** The run's DIFF-C frontier verdict for a record a published value NAMES (frontierTargetAllowed). */
+export type PublicTargetAllowed = (sectionTipo: string, sectionId: number) => Promise<boolean>;
+
+/**
+ * THE PUBLIC VALUE DOOR — defaultPublicationValue for a publication sink. A
+ * component_text_area value leaves with every refused target's ADDRESS blanked
+ * in its tag marks (owner 2026-12-13, "Yes, every public sink": svg glyph
+ * locators, reference legacy inline data, person / note payloads — the mark kept,
+ * its data emptied), the same decision the parse_tag_to_html render takes
+ * (core withholdRefusedTagAddresses). Every other model is defaultPublicationValue
+ * verbatim. The ONLY caller of defaultPublicationValue in src/ besides itself
+ * (census: diffusion_reached_target_frontier "every public text sink").
+ */
+export async function publicPublicationValue(
+	record: MatrixRecord,
+	componentTipo: string,
+	model: string,
+	provenance: ValueProvenance,
+	allowed: PublicTargetAllowed,
+	ddoOptions?: Record<string, unknown>,
+): Promise<MetaValueIR[]> {
+	const atoms = defaultPublicationValue(record, componentTipo, model, provenance, ddoOptions);
+	if (model !== 'component_text_area') return atoms;
+	const gated: MetaValueIR[] = [];
+	for (const atom of atoms) {
+		gated.push(
+			atom.kind === 'scalar' && typeof atom.value === 'string'
+				? ({
+						...atom,
+						value: await withholdRefusedTagAddresses(atom.value, allowed),
+					} as MetaValueIR)
+				: atom,
+		);
+	}
+	return gated;
 }
 
 /**

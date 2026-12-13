@@ -29,7 +29,8 @@
  * principal: diffusion_frontier_scope_native LAW 5.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { createSvgTagPathMemo } from '../../src/core/components/component_text_area/tag_html.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import * as matrix from '../../src/core/db/matrix.ts';
@@ -37,6 +38,10 @@ import * as tagLocator from '../../src/core/media/tag_locator.ts';
 import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import * as termResolver from '../../src/core/ts_object/term_resolver.ts';
 import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
+import {
+	defaultPublicationValue,
+	publicPublicationValue,
+} from '../../src/diffusion/resolve/default_value.ts';
 import { recordKey } from '../../src/diffusion/resolve/frontier_ledger.ts';
 import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import {
@@ -208,6 +213,132 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			model.mockRestore();
 			resolveSvg.mockRestore();
 		}
+	});
+
+	test('every public text sink (owner 2026-12-13 "Yes, every public sink"): a text_area value with no tag fn publishes no refused address either — the ONE door publicPublicationValue', async () => {
+		const legacy = "[{'section_tipo':'zzrtf22','section_id':'3'}]";
+		const marks = [
+			SVG_TAG,
+			`[reference-n-1-r1-data:${legacy}:data]`,
+			`[/reference-n-1-r1-data:${legacy}:data]`,
+			"[person-a-1-Ana-data:{'section_tipo':'zzrtf26','section_id':'4','component_tipo':'zzrtf27'}:data]",
+			"[note-a-2-n-data:{'section_tipo':'zzrtf28','section_id':'5'}:data]",
+		];
+		const text = `<p>${marks[0]}${marks[1]}cita${marks[2]}${marks[3]}${marks[4]}[TC_00:00:01.000_TC]</p>`;
+		const record = ownRecord({ string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: text }] } });
+		const provenance = { tipo: TXT };
+		const asked: string[] = [];
+		const verdict = (allowed: boolean) => async (sectionTipo: string, sectionId: number) => {
+			asked.push(`${sectionTipo}/${sectionId}`);
+			return allowed;
+		};
+		const refused = valueOf(
+			(
+				await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(false))
+			)[0],
+		);
+		for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
+			expect(refused, `${address} leaked`).not.toContain(address);
+		// Every mark kept, its data emptied; every other byte as stored.
+		expect(refused).toBe(
+			'<p>[svg-n-1--data::data][reference-n-1-r1-data::data]cita[/reference-n-1-r1-data::data]' +
+				'[person-a-1-Ana-data::data][note-a-2-n-data::data][TC_00:00:01.000_TC]</p>',
+		);
+		for (const target of ['zzrtf20/7', 'zzrtf22/3', 'zzrtf26/4', 'zzrtf28/5'])
+			expect(asked).toContain(target);
+		// Control: allowed → exactly the ungated value; another model is never touched.
+		const plain = defaultPublicationValue(record, TXT, 'component_text_area', provenance);
+		expect(
+			await publicPublicationValue(record, TXT, 'component_text_area', provenance, verdict(true)),
+		).toEqual(plain);
+		expect(valueOf(plain[0])).toContain('zzrtf26');
+		const input = ownRecord({ string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: marks[3] }] } });
+		expect(
+			await publicPublicationValue(input, TXT, 'component_input_text', provenance, verdict(false)),
+		).toEqual(defaultPublicationValue(input, TXT, 'component_input_text', provenance));
+	});
+
+	test('every public text sink — census: defaultPublicationValue is called in src/ only by the door, and every component fn run on a refused text_area publishes no address', async () => {
+		// (1) STATIC: a value sink that bypassed the door would publish the stored text raw.
+		const root = new URL('../../src/', import.meta.url).pathname;
+		const files: string[] = [];
+		const walk = (dir: string): void => {
+			for (const name of readdirSync(dir)) {
+				const path = join(dir, name);
+				if (statSync(path).isDirectory()) walk(path);
+				else if (path.endsWith('.ts')) files.push(path);
+			}
+		};
+		walk(root);
+		const callers: string[] = [];
+		for (const file of files) {
+			const code = readFileSync(file, 'utf8')
+				.split('\n')
+				.filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+				.join('\n');
+			const calls = [...code.matchAll(/\bdefaultPublicationValue\s*\(/g)].length;
+			if (calls > 0) callers.push(`${file.slice(root.length)}:${calls}`);
+		}
+		// default_value.ts: the declaration + the door's one call.
+		expect(callers).toEqual(['diffusion/resolve/default_value.ts:2']);
+
+		// (2) OUTCOME: every fn of the dispatch over a text_area holding every address mark.
+		const fnBody = RESOLVER_SOURCE.slice(
+			RESOLVER_SOURCE.indexOf('export async function resolveComponentFnAtoms('),
+		);
+		const componentFns = [
+			...fnBody.slice(0, fnBody.indexOf('\n}\n')).matchAll(/\bcase '([a-z0-9_]+)':/g),
+		].map((match) => match[1] as string);
+		expect(componentFns.length).toBeGreaterThanOrEqual(8);
+		const legacy = "[{'section_tipo':'zzrtf22','section_id':'3'}]";
+		const text =
+			`${SVG_TAG}[reference-n-1-r1-data:${legacy}:data]c[/reference-n-1-r1-data:${legacy}:data]` +
+			"[person-a-1-Ana-data:{'section_tipo':'zzrtf26','section_id':'4'}:data]" +
+			"[note-a-2-n-data:{'section_tipo':'zzrtf28','section_id':'5'}:data]";
+		const record = ownRecord({ string: { [TXT]: [{ id: 1, lang: 'lg-eng', value: text }] } });
+		const properties = spyOn(ontologyResolver, 'getPropertiesByTipo').mockImplementation((async (
+			tipo: string,
+		) => (tipo === TXT ? { tags_reference: { tipo: REF } } : null)) as never);
+		const model = spyOn(ontologyResolver, 'getModelByTipo').mockImplementation(
+			(async () => 'component_portal') as never,
+		);
+		const resolveSvg = spyOn(tagLocator, 'resolveTagLocatorMediaPath').mockImplementation(
+			(async () => '/svg/web/zzrtfglyph.svg') as never,
+		);
+		const emitted: string[] = [];
+		try {
+			for (const fn of componentFns) {
+				const env: ComponentFnEnv = {
+					langs: ['lg-eng'],
+					pairedGeolocationTipo: async () => null,
+					targetSectionTableOf: () => null,
+					svgTagPathMemo: createSvgTagPathMemo(),
+					targetAllowed: async () => false,
+				};
+				let published: unknown;
+				try {
+					published = await resolveComponentFnAtoms(
+						env,
+						record,
+						fnStep(fn, TXT, 'component_text_area'),
+					);
+				} catch {
+					continue; // a fn that refuses this input publishes nothing
+				}
+				const json = JSON.stringify(published);
+				for (const address of ['zzrtf20', 'zzrtf22', 'zzrtf26', 'zzrtf28'])
+					expect(json, `${fn}: ${address} leaked`).not.toContain(address);
+				if (json.includes('data-type=')) emitted.push(fn);
+			}
+		} finally {
+			properties.mockRestore();
+			model.mockRestore();
+			resolveSvg.mockRestore();
+		}
+		// Non-degenerate: the tag producers did render the text.
+		expect(emitted).toEqual(
+			expect.arrayContaining(['parse_tag_to_html', 'get_diffusion_v5_references_html']),
+		);
 	});
 
 	test('v5 references (review): a withheld target is blanked at EVERY mark — overlapping references put its open mark at an odd index the pairing never visits', () => {

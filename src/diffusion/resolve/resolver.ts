@@ -129,9 +129,9 @@ import {
 	parseTagValueToHtml,
 } from './ddo_fns.ts';
 import {
-	defaultPublicationValue,
 	markupSafeMeta,
 	PHP_NUMBER_TYPES_OPTION,
+	publicPublicationValue,
 } from './default_value.ts';
 import {
 	type ExternalPublicationDegradation,
@@ -874,11 +874,12 @@ export function iriFrameLabelReader(
 			// A label is NOT a direct read: v6 reaches it through the frame's grid
 			// value, which never calls get_valor — so it is NOT trimmed (see the
 			// component_input_text branch of defaultPublicationValue).
-			const atoms = defaultPublicationValue(
+			const atoms = await publicPublicationValue(
 				target,
 				labelTipo,
 				model,
 				{ sourceId: frame.frameTipo, tipo: labelTipo },
+				deps.allowed,
 				{ __via_label: true },
 			);
 			// v6 loads the frame in DEDALO_DATA_NOLAN (:534), so a nolan value wins
@@ -2322,7 +2323,7 @@ async function walkChainLevel(
 			if (prepared.field.leafNumberTypes === true) {
 				stepOptions = { ...(stepOptions ?? {}), [PHP_NUMBER_TYPES_OPTION]: true };
 			}
-			let stepAtoms = defaultPublicationValue(
+			let stepAtoms = await publicPublicationValue(
 				record,
 				step.tipo,
 				step.model,
@@ -2330,6 +2331,7 @@ async function walkChainLevel(
 					sourceId: step.ddoId,
 					tipo: step.tipo,
 				},
+				(sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
 				stepOptions,
 			);
 			// ONLY on the diffusion-VALUE path. v6 resolves the label inside

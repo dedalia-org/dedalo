@@ -292,9 +292,12 @@ async function withheldPayloads(
 	const payloads = new Set<string>();
 	// No address-family head in the text → no collect pass (every run asks every text).
 	if (!ADDRESS_MARK_HEAD.test(text)) return payloads;
+	// MARK mode: every address mark is met, reference CLOSES included (their stored
+	// data is the open's — the raw-text door below keeps it, the render drops it).
 	addTagImgOnTheFly(text, {
 		...options,
 		svgUrl: () => null,
+		asMarks: true,
 		onAddressPayload: (payload) => payloads.add(payload),
 	});
 	const withheld = new Set<string>();
@@ -314,6 +317,27 @@ async function withheldPayloads(
 		}
 	}
 	return withheld;
+}
+
+/**
+ * THE ONE DOOR for a text_area value leaving for the PUBLIC tier as TEXT (owner,
+ * 2026-12-13: "Yes, every public sink"): the stored text with every address mark
+ * (svg, reference open AND close, person, note) whose payload names a refused
+ * record — or cannot be asked — rewritten to carry NO data (`-data::data]`); the
+ * mark kept, every other byte unchanged. Same decision as the HTML render
+ * (withheldPayloads), so a rendered and a raw sink publish the same addresses.
+ */
+export async function withholdRefusedTagAddresses(
+	text: string,
+	reachable: SvgTagReachable,
+): Promise<string> {
+	const withheld = await withheldPayloads(text, {}, reachable);
+	if (withheld.size === 0) return text;
+	return addTagImgOnTheFly(text, {
+		svgUrl: () => null,
+		asMarks: true,
+		withheldPayload: (payload) => withheld.has(payload),
+	});
 }
 
 /** An address-family mark head (svg, reference in/out, person, note) — withheldPayloads' cheap pre-check. */
@@ -354,6 +378,11 @@ function isAddressSprite(kind: string): boolean {
 }
 
 export interface TagRenderOptions {
+	/**
+	 * MARK mode (withholdRefusedTagAddresses): each mark is re-emitted as TEXT, not
+	 * HTML — an address mark with its withheld payload emptied, every other one verbatim.
+	 */
+	asMarks?: boolean;
 	/** Each ADDRESS payload the render meets (svg, reference open, person, note) — withheldPayloads' first pass. */
 	onAddressPayload?: (payload: string) => void;
 	/** An address payload of a refused target: rendered `data-data=""`, the tag kept. */
@@ -481,7 +510,38 @@ function referenceOpen(match: MarkMatch, options: TagRenderOptions): string {
 }
 
 /** Every family in PHP's precedence order: indexIn, indexOut, referenceIn, referenceOut, tc, svg, then the sprites. */
+/** MARK mode: the mark as stored, its payload emptied when it is a withheld ADDRESS. */
+function markText(match: MarkMatch, options: TagRenderOptions, address: boolean): string {
+	if (!address || match.payload === undefined) return match.mark;
+	if (addressPayload(match.payload, options) === match.payload) return match.mark;
+	const tail = `-data:${match.payload}:data]`;
+	// The grammar ends every data mark so; a mark that does not is dropped, never kept whole.
+	return match.mark.endsWith(tail) ? `${match.mark.slice(0, -tail.length)}-data::data]` : '';
+}
+
+/** MARK mode's families: the same shapes in the same precedence, re-emitted as text. */
+function markFamilies(options: TagRenderOptions): FamilyAt[] {
+	const verbatim = (shape: MarkShape) => shapeAt(shape, (match) => markText(match, options, false));
+	const address = (shape: MarkShape) => shapeAt(shape, (match) => markText(match, options, true));
+	return [
+		verbatim(INDEX_IN_SHAPE),
+		verbatim(INDEX_OUT_SHAPE),
+		address(REFERENCE_IN_SHAPE),
+		address(REFERENCE_OUT_SHAPE),
+		(index, at) => {
+			TC_AT.lastIndex = at;
+			const tc = TC_AT.exec(index.text);
+			return tc === null ? null : { end: at + tc[0].length, html: tc[0] };
+		},
+		address(SVG_SHAPE),
+		...SPRITE_FAMILIES.map(([shape, kind]) =>
+			isAddressSprite(kind) ? address(shape) : verbatim(shape),
+		),
+	];
+}
+
 function tagFamilies(options: TagRenderOptions): FamilyAt[] {
+	if (options.asMarks === true) return markFamilies(options);
 	const tagUrl = `${options.tagUrl ?? '../component_text_area/tag'}/?id=`;
 	const svgUrl = options.svgUrl ?? unresolvedSvgUrl;
 	return [

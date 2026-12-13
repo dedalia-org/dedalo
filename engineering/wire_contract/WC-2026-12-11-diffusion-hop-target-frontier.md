@@ -118,3 +118,24 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
   refused target ADDRESS is blanked…" (mixed allowed+refused array, entity-encoded payloads,
   fail-closed shapes, empty payload not asked, no-address text byte-identical). Mutants: fail
   open 1, entity decode off 1, first locator only 1.
+
+## Addendum 2026-12-13 (3) — every public text sink (owner: "Yes, every public sink")
+
+- **Shape before:** the address blanking ran only in the two tag producers (parse_tag_to_html,
+  get_diffusion_v5_references_html). A component_text_area published with NO tag fn (the
+  default value path: a column, an rdf literal, an rdf subject var, an iri frame label)
+  published the stored text raw — a refused target's svg locator, reference legacy inline data,
+  person / note payload reached the public tier.
+- **Shape after:** ONE door, `default_value.ts` `publicPublicationValue`: every text_area value
+  of a public sink passes core `withholdRefusedTagAddresses` (tag_html.ts, MARK mode of the same
+  scanner + the same withheldPayloads decision as the render): each svg / reference open AND
+  close / person / note mark whose payload names a refused record — or cannot be asked — is
+  re-emitted as `…-data::data]`, the mark kept, every other byte as stored. Every other model is
+  defaultPublicationValue verbatim; an allowed run (admin, no principal, readable targets) is
+  byte-identical. defaultPublicationValue is called in `src/` only by the door.
+- **Gates:** `diffusion_reached_target_frontier` "every public text sink …" (refused: exact text,
+  marks kept with empty data, every target asked; allowed control = the ungated value; another
+  model untouched) and "every public text sink — census …" (static: defaultPublicationValue
+  callers in src/ = the door only; outcome: every component fn of the dispatch run on a refused
+  text_area holding every address mark publishes none). Mutants: door no-op 1, rdf sink bypass
+  1, reference close verbatim 1, person/note verbatim 3.

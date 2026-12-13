@@ -62,7 +62,7 @@ import type {
 	RdfUriSpec,
 	SectionPlan,
 } from '../plan/types.ts';
-import { decodeMarkupKeptEntities, defaultPublicationValue } from './default_value.ts';
+import { decodeMarkupKeptEntities, publicPublicationValue } from './default_value.ts';
 import { phpStripTags } from './php_strip_tags.ts';
 import { plainLiteral, RdfGraph, RdfLiteralError, typedLiteral } from './rdf_graph_ir.ts';
 
@@ -300,7 +300,13 @@ async function subjectIri(
 		part = String(record.section_id);
 	} else {
 		for (const { componentTipo, model } of spec.varUri) {
-			const atoms = defaultPublicationValue(record, componentTipo, model, { tipo: componentTipo });
+			const atoms = await publicPublicationValue(
+				record,
+				componentTipo,
+				model,
+				{ tipo: componentTipo },
+				env.linkAllowed,
+			);
 			const mainLang = env.plan.langPolicy.mainLang;
 			const atom =
 				atoms.find((candidate) => candidate.lang === null) ??
