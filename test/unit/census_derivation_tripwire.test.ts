@@ -108,6 +108,11 @@
  * parameterized lister's group is the union of what its callers hand it; a
  * known subset is written next to the roots — `env_key_scan` walks `src/`
  * while `scripts/` reads keys too — so the gap lives where the roots are).
+ * A lister's CLEANUP SWEEP (`sweeps`: a function listing a runtime dir the
+ * module owns to remove what it finds, roots `[]`) is not a corpus: a gate
+ * reaching the module is judged with those bodies blanked, so importing
+ * scratch_dir.ts for a mkdtemp dir does not make a gate a walker; each sweep
+ * is held to exist, list and remove, and their number is capped.
  * The write-path class (`sql_confinement`, `ws_a`, `matrix_counter_monotonic`,
  * the `section_record` chokepoint grep) shares `write_path_corpus.ts`, rooted
  * at `src/`+`tools/`+`scripts/` (positive control: a script that mass-rewrites
@@ -140,6 +145,8 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { parse as babelParse } from '@babel/parser';
+import { type AstNode, walkAst } from '../helpers/ast_walk.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
 	REPO_ROOT,
@@ -517,6 +524,16 @@ interface SharedLister {
 	 */
 	roots: readonly (readonly string[])[];
 	scope: string;
+	/**
+	 * The module's CLEANUP SWEEPS, by function-declaration name: a function that lists a
+	 * runtime directory the module owns (never a repo directory — the entry's roots are
+	 * `[]`, held to what its sites are fed) to REMOVE what it finds there. A sweep is not
+	 * a corpus: reaching the module does not make a gate a walker through it (classify
+	 * reads the module with those bodies blanked — withoutSweeps); every OTHER walk in the
+	 * module still does. Each named sweep is held to exist, to list, and to remove
+	 * (sweepProblems); the count is capped (SWEEP_CAP).
+	 */
+	sweeps?: readonly string[];
 }
 
 /**
@@ -766,6 +783,12 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 		scope: 'every test file and helper — the corpus-scope and shard census',
 	},
 
+	'test/helpers/scratch_dir.ts': {
+		roots: [],
+		scope:
+			'NOT a corpus: `sweepDeadRunScratch` lists the OS temp dir (TMPDIR, outside the repo — or the parent a caller hands it, a scratch dir in its own gate) for `<prefix>*` run-scratch dirs whose owner-pid marker names a dead process, and removes them; the rest of the module only creates and removes its own mkdtemp dirs',
+		sweeps: ['sweepDeadRunScratch'],
+	},
 	'scripts/lib/test_shard_db.ts': {
 		roots: [],
 		scope:
@@ -3020,8 +3043,139 @@ function readRepo(file: string): string {
 function importedSharedModules(file: string): ImportedModule[] {
 	return unitsOf(file, repoReader)
 		.filter((unit) => unit.path !== file)
-		.map((unit) => ({ path: unit.path, code: unit.code }));
+		.map((unit) => ({
+			path: unit.path,
+			code: withoutSweeps(unit.code, SHARED_LISTERS[unit.path]?.sweeps ?? []),
+		}));
 }
+
+/** The source ranges of the top-level function declarations named `names` (a parse error: none). */
+function functionRanges(code: string, names: readonly string[]): Map<string, [number, number]> {
+	const ranges = new Map<string, [number, number]>();
+	let body: {
+		type: string;
+		declaration?: unknown;
+		id?: { name: string } | null;
+		start: number;
+		end: number;
+	}[];
+	try {
+		body = babelParse(code, {
+			sourceType: 'module',
+			plugins: ['typescript'],
+			errorRecovery: true,
+		}).program.body as unknown as typeof body;
+	} catch {
+		return ranges;
+	}
+	for (const top of body) {
+		const node = (top.type === 'ExportNamedDeclaration' ? top.declaration : top) as
+			| (typeof body)[number]
+			| null
+			| undefined;
+		if (node?.type !== 'FunctionDeclaration' || node.id == null) continue;
+		if (names.includes(node.id.name)) ranges.set(node.id.name, [top.start, top.end]);
+	}
+	return ranges;
+}
+
+/**
+ * A shared module's code with its declared CLEANUP SWEEPS blanked (SharedLister.sweeps):
+ * what a gate reaches through it is judged WITHOUT them — a sweep of a runtime dir the
+ * module owns is not a corpus walk. Blanked to spaces (newlines kept: offsets and lines
+ * stay valid); a name that is not a top-level function declaration blanks nothing.
+ */
+function withoutSweeps(code: string, sweeps: readonly string[]): string {
+	if (sweeps.length === 0) return code;
+	let out = code;
+	for (const [start, end] of functionRanges(code, sweeps).values()) {
+		out = out.slice(0, start) + out.slice(start, end).replace(/[^\n]/g, ' ') + out.slice(end);
+	}
+	return out;
+}
+
+/** The removal calls — what makes a listing a SWEEP rather than a read. */
+const REMOVAL_CALLEES = new Set(['rmSync', 'rmdirSync', 'unlinkSync', 'rm', 'rmdir', 'unlink']);
+
+/**
+ * Does the function `fn` (its source) REMOVE WHAT IT LISTS — a `for … of` loop over a
+ * listing (the derivation call itself, or a name assigned from one) whose body calls a
+ * removal? By the AST, so a removal spelled in a string, or one beside the listing but
+ * not over it, is not one (review of the sweep exemption: the text test was satisfied
+ * by `'rmSync('`). Any other shape (forEach, a helper doing the removal) reads as no.
+ */
+function removesWhatItLists(fn: string): boolean {
+	let program: AstNode;
+	try {
+		program = babelParse(fn, { sourceType: 'module', plugins: ['typescript'], errorRecovery: true })
+			.program as unknown as AstNode;
+	} catch {
+		return false;
+	}
+	const text = (node: AstNode | null | undefined): string =>
+		node == null ? '' : fn.slice(node.start as number, node.end as number);
+	const lists = (node: AstNode | null | undefined): boolean =>
+		CODE_DERIVATION_TOKENS.some((token) => token.test(text(node)));
+	const listed = new Set<string>();
+	walkAst(program, [], (node) => {
+		if (
+			node.type === 'VariableDeclarator' &&
+			(node.id as AstNode).type === 'Identifier' &&
+			lists(node.init as AstNode)
+		) {
+			listed.add((node.id as AstNode).name as string);
+		}
+		if (
+			node.type === 'AssignmentExpression' &&
+			(node.left as AstNode).type === 'Identifier' &&
+			lists(node.right as AstNode)
+		) {
+			listed.add((node.left as AstNode).name as string);
+		}
+	});
+	let found = false;
+	walkAst(program, [], (node) => {
+		if (found || node.type !== 'ForOfStatement') return;
+		const right = node.right as AstNode;
+		const overListing =
+			lists(right) || (right.type === 'Identifier' && listed.has(right.name as string));
+		if (!overListing) return;
+		walkAst(node.body as AstNode, [], (inner) => {
+			const callee = inner.type === 'CallExpression' ? (inner.callee as AstNode) : null;
+			if (callee?.type === 'Identifier' && REMOVAL_CALLEES.has(callee.name as string)) found = true;
+		});
+	});
+	return found;
+}
+
+/** Where a lister's declared sweeps are not sweeps — nothing when each is. */
+function sweepProblems(path: string, lister: SharedLister, code: string): string[] {
+	const sweeps = lister.sweeps ?? [];
+	if (sweeps.length === 0) return [];
+	const problems: string[] = [];
+	if (lister.roots.length !== 0) {
+		problems.push(`${path}: a sweep lists a runtime dir, never a repo root — its roots are []`);
+	}
+	const ranges = functionRanges(code, sweeps);
+	for (const name of sweeps) {
+		const range = ranges.get(name);
+		if (range === undefined) {
+			problems.push(`${path}: declares sweep ${name}, which is no top-level function of it`);
+			continue;
+		}
+		const fn = code.slice(range[0], range[1]);
+		if (!hasDerivation(fn)) problems.push(`${path}: sweep ${name} lists nothing — delete it`);
+		if (!removesWhatItLists(fn)) {
+			problems.push(
+				`${path}: sweep ${name} does not remove what it lists (a for…of over the listing calling a removal) — a listing that keeps is a walk`,
+			);
+		}
+	}
+	return problems;
+}
+
+/** How many sweeps the registry may declare — raise only with a reviewed sweep. */
+const SWEEP_CAP = 1;
 
 interface LiveVerdict {
 	file: string;
@@ -3440,6 +3594,16 @@ describe('roots are declared — private walkers are a shrinking baseline, share
 		expect(rootsChecked).toBeGreaterThan(15);
 		expect(problems, 'registry vs the roots the listers are fed:').toEqual([]);
 	});
+
+	test('a declared SWEEP is one: it exists, lists, removes, over no repo root; capped', () => {
+		const declared = Object.entries(SHARED_LISTERS).filter(([, l]) => (l.sweeps ?? []).length > 0);
+		expect(declared.length).toBeGreaterThan(0);
+		expect(declared.reduce((n, [, l]) => n + (l.sweeps?.length ?? 0), 0)).toBe(SWEEP_CAP);
+		const problems = declared.flatMap(([path, lister]) =>
+			sweepProblems(path, lister, stripComments(readRepo(path))),
+		);
+		expect(problems, 'declared sweeps that are not sweeps:').toEqual([]);
+	});
 });
 
 // ---------------------------------------------------------------------------
@@ -3550,6 +3714,89 @@ export const CORPUS_FLOOR = 50;
 export function corpus() { return readdirSync('src'); }
 `;
 const helper = (code: string): ImportedModule => ({ path: 'test/helpers/some_census.ts', code });
+
+/** A shared module holding a cleanup SWEEP and (optionally) a corpus walk beside it. */
+const SWEEP_MODULE = `
+import { readdirSync, rmSync } from 'node:fs';
+export function makeScratch() { return 'x'; }
+export function sweepDead(parent: string): string[] {
+	const gone: string[] = [];
+	for (const name of readdirSync(parent)) { rmSync(name); gone.push(name); }
+	return gone;
+}
+`;
+const SWEEP_AND_CORPUS_MODULE = `${SWEEP_MODULE}
+export function corpus() { return readdirSync('src'); }
+`;
+const SWEEP_USER_GATE = `
+import { makeScratch } from '../helpers/some_census.ts';
+test('y', () => { expect(makeScratch()).toBe('x'); });
+`;
+
+describe("controls — a cleanup sweep in a shared module is not the gate's walk", () => {
+	test('blanked: the sweep is no walk; a corpus walk beside it still is; undeclared, it is', () => {
+		const judged = (code: string, sweeps: readonly string[]) =>
+			classify(SILENT_ROW, SWEEP_USER_GATE, [helper(withoutSweeps(code, sweeps))], NO_LISTS);
+		expect(judged(SWEEP_MODULE, ['sweepDead'])).toMatchObject({ shape: 'none', ok: true });
+		expect(judged(SWEEP_MODULE, [])).toMatchObject({ shape: 'walk', ok: false });
+		expect(judged(SWEEP_AND_CORPUS_MODULE, ['sweepDead'])).toMatchObject({
+			shape: 'walk',
+			ok: false,
+		});
+		// a name that is not a declared function blanks nothing
+		expect(judged(SWEEP_MODULE, ['corpus'])).toMatchObject({ shape: 'walk' });
+		// offsets survive: same length, same lines
+		const blanked = withoutSweeps(SWEEP_MODULE, ['sweepDead']);
+		expect(blanked.length).toBe(SWEEP_MODULE.length);
+		expect(blanked.split('\n').length).toBe(SWEEP_MODULE.split('\n').length);
+	});
+
+	test('a declared sweep must exist, list, remove, and own no repo root', () => {
+		const lister = (sweeps: string[], roots: string[][] = []): SharedLister => ({
+			roots,
+			scope: 'NOT a corpus: a planted sweep of a runtime dir the module owns',
+			sweeps,
+		});
+		const p = 'test/helpers/planted.ts';
+		expect(sweepProblems(p, lister(['sweepDead']), SWEEP_MODULE)).toEqual([]);
+		expect(sweepProblems(p, lister(['gone']), SWEEP_MODULE)).toEqual([
+			`${p}: declares sweep gone, which is no top-level function of it`,
+		]);
+		const keeps = (name: string) =>
+			`${p}: sweep ${name} does not remove what it lists (a for…of over the listing calling a removal) — a listing that keeps is a walk`;
+		expect(sweepProblems(p, lister(['makeScratch']), SWEEP_MODULE)).toEqual([
+			`${p}: sweep makeScratch lists nothing — delete it`,
+			keeps('makeScratch'),
+		]);
+		expect(sweepProblems(p, lister(['corpus']), SWEEP_AND_CORPUS_MODULE)).toEqual([
+			keeps('corpus'),
+		]);
+		// a removal SPELLED in a string, or beside the listing but not over it, is none
+		const spelled = `import { readdirSync, rmSync } from 'node:fs';
+export function lister(root: string) { const out = readdirSync(root); const note = 'rmSync('; return out; }
+export function beside(root: string, tmp: string) { const out = readdirSync(root); if (tmp) rmSync(tmp); return out; }
+export function otherLoop(root: string, xs: string[]) { const out = readdirSync(root); for (const x of xs) rmSync(x); return out; }
+`;
+		expect(sweepProblems(p, lister(['lister', 'beside', 'otherLoop']), spelled)).toEqual([
+			keeps('lister'),
+			keeps('beside'),
+			keeps('otherLoop'),
+		]);
+		// a name declared as an arrow const, or a default export, is no top-level function: nothing blanked
+		const shapes = `import { readdirSync, rmSync } from 'node:fs';
+export const arrowSweep = (d: string) => { for (const n of readdirSync(d)) rmSync(n); };
+export default function (d: string) { for (const n of readdirSync(d)) rmSync(n); }
+`;
+		expect(sweepProblems(p, lister(['arrowSweep', 'default']), shapes)).toEqual([
+			`${p}: declares sweep arrowSweep, which is no top-level function of it`,
+			`${p}: declares sweep default, which is no top-level function of it`,
+		]);
+		expect(withoutSweeps(shapes, ['arrowSweep', 'default'])).toBe(shapes);
+		expect(sweepProblems(p, lister(['sweepDead'], [['src']]), SWEEP_MODULE)).toEqual([
+			`${p}: a sweep lists a runtime dir, never a repo root — its roots are []`,
+		]);
+	});
+});
 
 describe('controls — the classifier flags the defect shapes and passes the rule shape', () => {
 	test('positive control: a hand array of repo paths with no walk is the hand-corpus shape, flagged', () => {
