@@ -54,7 +54,11 @@
  */
 
 import { registerSectionDataListener } from '../section_record/save_event.ts';
-import { registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	boundedMemoSet,
+	MAX_MEMOIZED_ENTRIES,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 
 /**
  * A module-level cache whose content derives from dd_ontology. Registered with
@@ -67,16 +71,44 @@ export function createOntologyCache<K, V>(): Map<K, V> {
 }
 
 /**
+ * A Map that never holds more than MAX_MEMOIZED_ENTRIES keys: a NEW key at the
+ * cap drops the oldest tenth first (THE eviction rule, cache_invalidation.ts
+ * boundedMemoSet — one rule, not two). A memo may always be evicted: a miss
+ * only re-reads.
+ */
+class BoundedDataCache<K, V> extends Map<K, V> {
+	override set(key: K, value: V): this {
+		if (this.size < MAX_MEMOIZED_ENTRIES || this.has(key)) return super.set(key, value);
+		// evicts the oldest tenth, then re-enters here under the cap
+		boundedMemoSet(this, key, value);
+		return this;
+	}
+}
+
+/**
  * A module-level cache whose content derives from matrix record data.
  * Registered with the save/delete event channel at construction: after every
  * persistent record write or delete, `onSectionData` runs with the cache and
  * the written section tipo and evicts whatever derives from that section.
  * Listeners must be synchronous and cheap (eviction only, never rebuilds).
+ *
+ * BOUNDED BY CONSTRUCTION (RCY-152, the RCY-223 class on the data axis): a
+ * record-data cache is keyed by what requests name — an lg1 id a temporal
+ * select_lang pick chose, an SQO's count key, a user id — and only a write to
+ * the source section evicts it, so an unbounded Map grew the one process's heap
+ * by one entry per distinct invented key. The memo doors (memoizeDataReadAt /
+ * memoizeDerivedReadAt) already cap what they write; a bare `.set` did not
+ * (bare_count, sql_assembler, security_cache, permissions, …). Every cache this
+ * constructs is a {@link BoundedDataCache}, whatever writes it. Every
+ * createDataCache registrant is a memo (a miss only re-reads); correctness state
+ * that must never be evicted does not belong here. createOntologyCache is NOT
+ * bounded this way: it hosts such state (observer subscriptions, dedup sets),
+ * and its memos are capped at the memo doors.
  */
 export function createDataCache<K, V>(
 	onSectionData: (cache: Map<K, V>, sectionTipo: string) => void,
 ): Map<K, V> {
-	const cache = new Map<K, V>();
+	const cache: Map<K, V> = new BoundedDataCache<K, V>();
 	registerSectionDataListener((sectionTipo) => onSectionData(cache, sectionTipo));
 	return cache;
 }

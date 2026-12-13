@@ -69,7 +69,11 @@ let resolvedLangsCache: ResolvedLang[] | null = null;
  * character as resolvedLangsCache: lg1 records are install-stable data, and the
  * lookup runs once per text_area row in list emission (the original-language
  * forcing), so it must not be a query per row. Factory-created: a write to a
- * langs-section record clears it by construction.
+ * langs-section record clears it by construction, and it is BOUNDED by
+ * construction (createDataCache, RCY-152): its key is reachable from a client
+ * pick (a temporal save's lg1 locator → appendMissingLang → here) and a missing
+ * record's null answer is memoized too, so N invented ids would otherwise be N
+ * entries for the life of the process.
  */
 const langCodeCache = createDataCache<number, string | null>((cache, sectionTipo) => {
 	if (sectionTipo === LANGS_SECTION_TIPO) cache.clear();
@@ -130,6 +134,11 @@ export async function getLangCodeBySectionId(sectionId: number): Promise<string 
 	const tag = code !== null && code !== undefined && code !== '' ? `lg-${code}` : null;
 	memoizeDataReadAt(langCodeCache, sectionId, tag, generation);
 	return tag;
+}
+
+/** The lg1 code cache's size (the RCY-152 bound gate). */
+export function langCodeCacheSize(): number {
+	return langCodeCache.size;
 }
 
 /**
