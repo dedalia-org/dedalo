@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1041,
-		"functions": 19926,
-		"functionsOverCap": 621,
-		"filesOverCap": 243
+		"files": 1049,
+		"functions": 20191,
+		"functionsOverCap": 618,
+		"filesOverCap": 242
 	},
 	"ledger": [
 		{
@@ -330,6 +330,11 @@
 			"generated": "2026-12-12",
 			"functionsOverCap": 621,
 			"filesOverCap": 243
+		},
+		{
+			"generated": "2026-12-13",
+			"functionsOverCap": 618,
+			"filesOverCap": 242
 		}
 	],
 	"files": {
@@ -343,7 +348,7 @@
 		"src/core/api/handlers/dd_core_api.ts": 56,
 		"src/core/api/handlers/dd_external_api.ts": 24,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
-		"src/core/api/handlers/dd_mcp_api.ts": 34,
+		"src/core/api/handlers/dd_mcp_api.ts": 26,
 		"src/core/api/handlers/dd_utils_api.ts": 16,
 		"src/core/api/handlers/media_action_context.ts": 12,
 		"src/core/api/handlers/menu.ts": 10,
@@ -438,10 +443,9 @@
 		"src/core/media/file_ops.ts": 17,
 		"src/core/media/files_info.ts": 12,
 		"src/core/media/ingest/add_file.ts": 7,
-		"src/core/media/ingest/process_uploaded_file.ts": 17,
+		"src/core/media/ingest/process_uploaded_file.ts": 13,
 		"src/core/media/ingest/staged_files.ts": 12,
 		"src/core/media/ingest/staged_name_record.ts": 10,
-		"src/core/media/ingest/staging_gc.ts": 10,
 		"src/core/media/ingest/upload.ts": 18,
 		"src/core/media/ingest/upload_endpoint.ts": 13,
 		"src/core/media/ontology_path.ts": 12,

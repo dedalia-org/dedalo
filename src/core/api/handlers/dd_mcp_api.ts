@@ -121,7 +121,11 @@ import {
 	toStreamFrame,
 } from '../../errors/index.ts';
 import { sniffBytes } from '../../media/engine/mime.ts';
-import { isStagedImageRef, readStagedImage } from '../../media/ingest/staged_image.ts';
+import {
+	isStagedImageRef,
+	readStagedImage,
+	type StagedImageRef,
+} from '../../media/ingest/staged_image.ts';
 import { reserveAiSpend } from '../../security/ai_spend.ts';
 import type { Principal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
@@ -333,42 +337,65 @@ async function attachmentOf(
 	userId: number,
 	tally: ImageTally,
 ): Promise<AgentImage | string> {
-	if (isStagedImageRef(image)) {
-		const staged = await readStagedImage(userId, image, STAGED_IMAGE_MAX_BYTES);
-		if (!staged.ok) {
-			if (staged.reason === 'too_large') return `an image exceeds ${STAGED_IMAGE_MAX_BYTES} bytes`;
-			if (staged.reason === 'expired') {
-				return 'an attached image was uploaded more than an hour ago — attach it again';
-			}
-			return staged.reason === 'malformed'
-				? "images must be {media_type, data_base64} or the {key_dir, tmp_name} the upload answered, uploaded with key_dir 'assistant' (or 'identify')"
-				: 'an image reference names no staged upload of yours';
-		}
-		tally.stagedBytes += staged.bytes.length;
-		if (tally.stagedBytes > STAGED_IMAGES_MAX_TOTAL_BYTES) {
-			return `images exceed ${STAGED_IMAGES_MAX_TOTAL_BYTES} total bytes`;
-		}
-		const mediaType = SNIFFED_IMAGE_MEDIA_TYPE[sniffBytes(staged.bytes)?.kind ?? ''];
-		if (mediaType === undefined) return 'an uploaded image is not jpeg, png, webp or gif';
-		return {
-			media_type: mediaType as never,
-			data_base64: Buffer.from(staged.bytes).toString('base64'),
-		};
+	return isStagedImageRef(image)
+		? stagedAttachment(image, userId, tally)
+		: inlineAttachment(image, tally);
+}
+
+/** The sentence of each by-reference refusal (staged_image.ts readStagedImage reasons). */
+const STAGED_ATTACHMENT_REFUSALS: Readonly<
+	Record<'malformed' | 'missing' | 'expired' | 'too_large', string>
+> = {
+	malformed:
+		"images must be {media_type, data_base64} or the {key_dir, tmp_name} the upload answered, uploaded with key_dir 'assistant' (or 'identify')",
+	missing: 'an image reference names no staged upload of yours',
+	expired: 'an attached image was uploaded more than an hour ago — attach it again',
+	too_large: `an image exceeds ${STAGED_IMAGE_MAX_BYTES} bytes`,
+};
+
+/** A REFERENCE attachment: read under STAGED_IMAGE_MAX_BYTES, tallied, its type SNIFFED. */
+async function stagedAttachment(
+	image: StagedImageRef,
+	userId: number,
+	tally: ImageTally,
+): Promise<AgentImage | string> {
+	const staged = await readStagedImage(userId, image, STAGED_IMAGE_MAX_BYTES);
+	if (!staged.ok) return STAGED_ATTACHMENT_REFUSALS[staged.reason];
+	tally.stagedBytes += staged.bytes.length;
+	if (tally.stagedBytes > STAGED_IMAGES_MAX_TOTAL_BYTES) {
+		return `images exceed ${STAGED_IMAGES_MAX_TOTAL_BYTES} total bytes`;
 	}
+	const mediaType = SNIFFED_IMAGE_MEDIA_TYPE[sniffBytes(staged.bytes)?.kind ?? ''];
+	if (mediaType === undefined) return 'an uploaded image is not jpeg, png, webp or gif';
+	return {
+		media_type: mediaType as never,
+		data_base64: Buffer.from(staged.bytes).toString('base64'),
+	};
+}
+
+/** True when `image` is a well-formed inline `{media_type: image/*, data_base64}`. */
+function isInlineImage(image: unknown): image is { media_type: string; data_base64: string } {
+	if (image === null || typeof image !== 'object') return false; // a null entry used to TypeError
 	const mediaType = (image as { media_type?: unknown }).media_type;
 	const data = (image as { data_base64?: unknown }).data_base64;
-	if (
-		typeof mediaType !== 'string' ||
-		!IMAGE_MEDIA_TYPES.has(mediaType) ||
-		typeof data !== 'string' ||
-		data === ''
-	) {
+	return (
+		typeof mediaType === 'string' &&
+		IMAGE_MEDIA_TYPES.has(mediaType) &&
+		typeof data === 'string' &&
+		data !== ''
+	);
+}
+
+/** An INLINE attachment, bounded; past what a request may carry it THROWS. */
+function inlineAttachment(image: unknown, tally: ImageTally): AgentImage | string {
+	if (!isInlineImage(image)) {
 		return 'images must be {media_type: image/*, data_base64} or {key_dir, tmp_name}';
 	}
+	const data = image.data_base64;
 	if (data.length > IMAGE_MAX_BASE64_CHARS) throw inlineFileTooLarge('images');
 	tally.inlineChars += data.length;
 	if (tally.inlineChars > IMAGES_MAX_TOTAL_BASE64_CHARS) throw inlineFileTooLarge('images');
-	return { media_type: mediaType as never, data_base64: data };
+	return { media_type: image.media_type as never, data_base64: data };
 }
 
 /** The turn's attachments, or the first violation's message. */

@@ -66,16 +66,22 @@ function attachmentChars(value: unknown): number {
 	return total;
 }
 
+/** The body's `options` object, or null for any other shape. */
+function optionsBag(body: unknown): Record<string, unknown> | null {
+	if (body === null || typeof body !== 'object') return null;
+	const options = (body as { options?: unknown }).options;
+	if (options === null || typeof options !== 'object' || Array.isArray(options)) return null;
+	return options as Record<string, unknown>;
+}
+
 /**
  * Refuse, typed, a parsed API body whose inline files pass
  * {@link INLINE_IMAGE_MAX_BASE64_CHARS}. One linear look at two keys of `options`;
  * anything else (no options, another shape) is left to the walk and the schema.
  */
 export function assertInlineFilesFit(body: unknown): void {
-	if (body === null || typeof body !== 'object') return;
-	const options = (body as { options?: unknown }).options;
-	if (options === null || typeof options !== 'object' || Array.isArray(options)) return;
-	const bag = options as Record<string, unknown>;
+	const bag = optionsBag(body);
+	if (bag === null) return;
 	if (singleImageChars(bag.image) > INLINE_IMAGE_MAX_BASE64_CHARS) {
 		throw inlineFileTooLarge('image');
 	}

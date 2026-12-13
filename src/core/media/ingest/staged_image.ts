@@ -74,25 +74,10 @@ export async function readStagedImage(
 	ref: unknown,
 	maxBytes: number,
 ): Promise<StagedImageRead> {
-	if (!isStagedImageRef(ref) || !plainSegment(ref.key_dir) || !plainSegment(ref.tmp_name)) {
-		return { ok: false, reason: 'malformed' };
-	}
-	// Only the reserved dirs: a file elsewhere would have no lifetime (staging_gc.ts).
-	if (!REFERENCE_IMAGE_KEY_DIRS.has(ref.key_dir)) return { ok: false, reason: 'malformed' };
-	const path = resolveStagedPath(userId, `${ref.key_dir}/${ref.tmp_name}`);
+	const path = referencePath(userId, ref);
 	if (path === null) return { ok: false, reason: 'malformed' };
-	let size: number;
-	try {
-		const info = await stat(path);
-		if (!info.isFile()) return { ok: false, reason: 'missing' };
-		// Expired = refused, whether or not the sweep has run yet.
-		if (referenceImageExpired(info.mtimeMs)) return { ok: false, reason: 'expired' };
-		size = info.size;
-	} catch {
-		return { ok: false, reason: 'missing' };
-	}
-	if (size === 0) return { ok: false, reason: 'missing' };
-	if (size > maxBytes) return { ok: false, reason: 'too_large' };
+	const judged = await judgeStagedFile(path, maxBytes);
+	if (judged !== null) return judged;
 	let bytes: Uint8Array;
 	try {
 		bytes = await Bun.file(path).bytes();
@@ -103,4 +88,29 @@ export async function readStagedImage(
 	// the ceiling is judged on what was actually read.
 	if (bytes.length > maxBytes) return { ok: false, reason: 'too_large' };
 	return { ok: true, bytes };
+}
+
+/** The staged path `ref` names, or null when it is no well-formed reference to a reserved dir. */
+function referencePath(userId: number, ref: unknown): string | null {
+	if (!isStagedImageRef(ref) || !plainSegment(ref.key_dir) || !plainSegment(ref.tmp_name)) {
+		return null;
+	}
+	// Only the reserved dirs: a file elsewhere would have no lifetime (staging_gc.ts).
+	if (!REFERENCE_IMAGE_KEY_DIRS.has(ref.key_dir)) return null;
+	return resolveStagedPath(userId, `${ref.key_dir}/${ref.tmp_name}`);
+}
+
+/** Refusal of the file at `path` judged from `stat` (before any byte is read), or null = readable. */
+async function judgeStagedFile(path: string, maxBytes: number): Promise<StagedImageRead | null> {
+	let info: Awaited<ReturnType<typeof stat>>;
+	try {
+		info = await stat(path);
+	} catch {
+		return { ok: false, reason: 'missing' };
+	}
+	if (!info.isFile() || info.size === 0) return { ok: false, reason: 'missing' };
+	// Expired = refused, whether or not the sweep has run yet.
+	if (referenceImageExpired(info.mtimeMs)) return { ok: false, reason: 'expired' };
+	if (info.size > maxBytes) return { ok: false, reason: 'too_large' };
+	return null;
 }

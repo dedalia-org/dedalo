@@ -190,34 +190,10 @@ export function sweepStagedOrphans(
 	mediaRoot?: string,
 	now: number = Date.now(),
 ): number {
-	let dir: string;
-	try {
-		dir = stagingDir(userId, keyDir, mediaRoot);
-	} catch {
-		return 0; // a malformed key_dir is the caller's problem, not the sweeper's
-	}
-	if (!existsSync(dir)) return 0;
-
+	const dir = existingStagingDir(userId, keyDir, mediaRoot);
+	if (dir === null) return 0;
 	let removed = 0;
-	let entries: string[];
-	try {
-		entries = readdirSync(dir);
-	} catch {
-		return 0;
-	}
-	for (const entry of entries) {
-		const isUploadDir = entry.startsWith(UPLOAD_DIR_PREFIX);
-		if (!isUploadDir && !isLegacyArtifact(entry)) continue;
-		const full = resolve(dir, entry);
-		if (!full.startsWith(dir + sep)) continue;
-		if (now - lastActivity(full) <= STAGING_ORPHAN_TTL_MS) continue;
-		try {
-			rmSync(full, { recursive: true, force: true });
-			removed++;
-		} catch (error) {
-			console.warn('[staging_gc] could not remove', entry, (error as Error).message);
-		}
-	}
+	for (const entry of safeReaddir(dir)) removed += removeIfAbandoned(dir, entry, now);
 	if (REFERENCE_IMAGE_KEY_DIRS.has(keyDir)) removed += sweepExpiredReferenceImages(dir, now);
 	// The display-name records (staged_name_record.ts) follow the same rule as the
 	// artifacts above: one belongs to ONE staged file, and is collectable once that
@@ -235,29 +211,73 @@ export function sweepStagedOrphans(
  */
 function sweepExpiredReferenceImages(dir: string, now: number): number {
 	let removed = 0;
-	for (const entry of safeReaddir(dir)) {
-		if (entry.startsWith('.')) continue;
-		const full = resolve(dir, entry);
-		if (!full.startsWith(dir + sep)) continue;
-		let stagedAt: number;
-		try {
-			const info = statSync(full);
-			if (!info.isFile()) continue;
-			stagedAt = info.mtimeMs;
-		} catch {
-			continue; // raced with a reader or another sweep — keep, never guess
-		}
-		if (!referenceImageExpired(stagedAt, now)) continue;
-		try {
-			rmSync(full, { force: true });
-			rmSync(resolve(dir, THUMB_DIR, `${entry}.jpg`), { force: true });
-			forgetStagedDisplayName(dir, entry);
-			removed++;
-		} catch (error) {
-			console.warn('[staging_gc] could not remove', entry, (error as Error).message);
-		}
-	}
+	for (const entry of safeReaddir(dir)) removed += removeIfExpiredReference(dir, entry, now);
 	return removed;
+}
+
+/** The user's staging dir for `keyDir` when it exists; null for a malformed key_dir or none. */
+function existingStagingDir(userId: number, keyDir: string, mediaRoot?: string): string | null {
+	let dir: string;
+	try {
+		dir = stagingDir(userId, keyDir, mediaRoot);
+	} catch {
+		return null; // a malformed key_dir is the caller's problem, not the sweeper's
+	}
+	return existsSync(dir) ? dir : null;
+}
+
+/** `entry` of `dir` as a contained absolute path, or null when it would escape. */
+function containedEntry(dir: string, entry: string): string | null {
+	const full = resolve(dir, entry);
+	return full.startsWith(dir + sep) ? full : null;
+}
+
+/** Remove one abandoned in-flight artifact (past STAGING_ORPHAN_TTL_MS). 1 = removed. */
+function removeIfAbandoned(dir: string, entry: string, now: number): number {
+	if (!entry.startsWith(UPLOAD_DIR_PREFIX) && !isLegacyArtifact(entry)) return 0;
+	const full = containedEntry(dir, entry);
+	if (full === null || now - lastActivity(full) <= STAGING_ORPHAN_TTL_MS) return 0;
+	try {
+		rmSync(full, { recursive: true, force: true });
+		return 1;
+	} catch (error) {
+		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
+		return 0;
+	}
+}
+
+/** The staging time (mtime) of a regular file; null for anything else or a raced entry. */
+function stagedAtOf(full: string): number | null {
+	try {
+		const info = statSync(full);
+		return info.isFile() ? info.mtimeMs : null;
+	} catch {
+		return null; // raced with a reader or another sweep — keep, never guess
+	}
+}
+
+/** The path of `entry` when it is a completed by-reference image past its lifetime; else null. */
+function expiredReferencePath(dir: string, entry: string, now: number): string | null {
+	if (entry.startsWith('.')) return null; // in-flight uploads, the name records
+	const full = containedEntry(dir, entry);
+	if (full === null) return null;
+	const stagedAt = stagedAtOf(full);
+	return stagedAt !== null && referenceImageExpired(stagedAt, now) ? full : null;
+}
+
+/** Remove one expired by-reference image with its thumbnail and name record. 1 = removed. */
+function removeIfExpiredReference(dir: string, entry: string, now: number): number {
+	const full = expiredReferencePath(dir, entry, now);
+	if (full === null) return 0;
+	try {
+		rmSync(full, { force: true });
+		rmSync(resolve(dir, THUMB_DIR, `${entry}.jpg`), { force: true });
+		forgetStagedDisplayName(dir, entry);
+		return 1;
+	} catch (error) {
+		console.warn('[staging_gc] could not remove', entry, (error as Error).message);
+		return 0;
+	}
 }
 
 /**

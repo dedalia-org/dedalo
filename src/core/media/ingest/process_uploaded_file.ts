@@ -644,6 +644,91 @@ function claimIngestTarget(input: IngestInput, pathOpts: MediaPathOptions): JobT
 	});
 }
 
+/** What a master-tier derivative rebuild needs (ingestStaged's master branch). */
+interface MasterRebuild {
+	spec: IngestInput['spec'];
+	identity: IngestInput['identity'];
+	pathOpts: MediaPathOptions;
+	quality: string | undefined;
+	extension: string;
+}
+
+/**
+ * Rebuild the derived tiers from a just-ingested MASTER file, per model. Non-fatal
+ * failures land in `derivativeErrors`, non-failures in `masterNotices`; a throw is
+ * the caller's (ingestStaged catches exactly this pass).
+ */
+async function rebuildMasterDerivatives(
+	rebuild: MasterRebuild,
+	derivativeErrors: string[],
+	masterNotices: string[],
+): Promise<void> {
+	const { spec, identity, pathOpts, quality, extension } = rebuild;
+	switch (spec.model) {
+		case 'component_image': {
+			// THE TWIN CHANNEL (2026-08-07). regenerateImage builds the configured
+			// alternate-extension twins, and a twin failure is NON-FATAL there by
+			// design — a host with no AVIF delegate must still get its jpg ladder.
+			// So its `errors` MUST be threaded here: `derivativeErrors` is otherwise
+			// populated at exactly ONE site (ingestStaged's catch), and without this line
+			// a box that cannot write the configured format would report every
+			// upload as a complete success while that format was silently never
+			// produced — the exact "config read, never honoured" defect this
+			// subsystem exists to end.
+			const outcome = await regenerateImage(spec, identity, pathOpts, extension);
+			derivativeErrors.push(...outcome.errors);
+			// THE NORMALIZED MASTER COPY — written HERE because only the ingest
+			// knows the tier that received the file (see noteMasterCopy).
+			await noteMasterCopy(spec, identity, pathOpts, quality, extension, derivativeErrors);
+			break;
+		}
+		case 'component_pdf': {
+			const pdf = await rebuildPdfDerivatives(spec, identity, pathOpts, extension);
+			derivativeErrors.push(...pdf.errors);
+			masterNotices.push(...pdf.notices);
+			break;
+		}
+		case 'component_svg':
+			// Same channel again: the web copy landed, but a host with no SVG
+			// rasterizer cannot build the thumb, and an upload reported as a
+			// complete success would leave the operator hunting for a thumbnail
+			// nothing is going to write.
+			derivativeErrors.push(...(await regenerateSvg(spec, identity, pathOpts)).errors);
+			break;
+		case 'component_3d':
+			await rebuild3dMaster(spec, identity, pathOpts, extension, derivativeErrors, masterNotices);
+			break;
+		// component_av: submitted LAST, below — see the barrier note there.
+	}
+}
+
+/** The component_3d master branch of {@link rebuildMasterDerivatives}. */
+async function rebuild3dMaster(
+	spec: IngestInput['spec'],
+	identity: IngestInput['identity'],
+	pathOpts: MediaPathOptions,
+	extension: string,
+	derivativeErrors: string[],
+	masterNotices: string[],
+): Promise<void> {
+	// A NON-GLB ORIGINAL IS NO DERIVATIVE SOURCE (RCY-313): nothing can
+	// convert it, so the web glb, posterframe and thumb are left exactly
+	// as they were and the operator is told which glb still drives them.
+	const notice = nonSourceOriginalNotice(spec, identity, pathOpts, extension);
+	if (notice !== null) {
+		masterNotices.push(notice);
+		return;
+	}
+	await regenerate3d(spec, identity, pathOpts, extension);
+	// A NEW MESH MAKES THE OLD PICTURE A LIE. The posterframe and the
+	// thumb depict the model that was just replaced, and nothing here can
+	// re-render a mesh — so both are RETIRED to deleted/ rather than left
+	// serving. The browser normally captures a new posterframe seconds
+	// later (component_3d.upload_handler); until it does, the record shows
+	// its placeholder, which is the honest state.
+	derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
+}
+
 /** The ingest proper, from the staged file to the result (processUploadedFile holds the claim). */
 async function ingestStaged(
 	input: IngestInput,
@@ -712,65 +797,11 @@ async function ingestStaged(
 			// upload — claiming 'original' outranked 'original' — which is exactly
 			// the noise that would bury the one case it exists for.
 			noteOutrankingMaster(spec, identity, pathOpts, quality ?? spec.originalQuality, 'uploaded');
-			switch (spec.model) {
-				case 'component_image': {
-					// THE TWIN CHANNEL (2026-08-07). regenerateImage builds the configured
-					// alternate-extension twins, and a twin failure is NON-FATAL there by
-					// design — a host with no AVIF delegate must still get its jpg ladder.
-					// So its `errors` MUST be threaded here: `derivativeErrors` is otherwise
-					// populated at exactly ONE site (the catch below), and without this line
-					// a box that cannot write the configured format would report every
-					// upload as a complete success while that format was silently never
-					// produced — the exact "config read, never honoured" defect this
-					// subsystem exists to end.
-					const outcome = await regenerateImage(spec, identity, pathOpts, added.extension);
-					derivativeErrors.push(...outcome.errors);
-					// THE NORMALIZED MASTER COPY — written HERE because only the ingest
-					// knows the tier that received the file (see noteMasterCopy).
-					await noteMasterCopy(
-						spec,
-						identity,
-						pathOpts,
-						quality,
-						added.extension,
-						derivativeErrors,
-					);
-					break;
-				}
-				case 'component_pdf': {
-					const pdf = await rebuildPdfDerivatives(spec, identity, pathOpts, added.extension);
-					derivativeErrors.push(...pdf.errors);
-					masterNotices.push(...pdf.notices);
-					break;
-				}
-				case 'component_svg':
-					// Same channel again: the web copy landed, but a host with no SVG
-					// rasterizer cannot build the thumb, and an upload reported as a
-					// complete success would leave the operator hunting for a thumbnail
-					// nothing is going to write.
-					derivativeErrors.push(...(await regenerateSvg(spec, identity, pathOpts)).errors);
-					break;
-				case 'component_3d': {
-					// A NON-GLB ORIGINAL IS NO DERIVATIVE SOURCE (RCY-313): nothing can
-					// convert it, so the web glb, posterframe and thumb are left exactly
-					// as they were and the operator is told which glb still drives them.
-					const notice = nonSourceOriginalNotice(spec, identity, pathOpts, added.extension);
-					if (notice !== null) {
-						masterNotices.push(notice);
-						break;
-					}
-					await regenerate3d(spec, identity, pathOpts, added.extension);
-					// A NEW MESH MAKES THE OLD PICTURE A LIE. The posterframe and the
-					// thumb depict the model that was just replaced, and nothing here can
-					// re-render a mesh — so both are RETIRED to deleted/ rather than left
-					// serving. The browser normally captures a new posterframe seconds
-					// later (component_3d.upload_handler); until it does, the record shows
-					// its placeholder, which is the honest state.
-					derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
-					break;
-				}
-				// component_av: submitted LAST, below — see the barrier note there.
-			}
+			await rebuildMasterDerivatives(
+				{ spec, identity, pathOpts, quality, extension: added.extension },
+				derivativeErrors,
+				masterNotices,
+			);
 		} else {
 			// A real DERIVATIVE tier: build only what is MISSING around the file just
 			// placed (see isMasterTier). regenerateMissingDerivatives has no

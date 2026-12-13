@@ -898,9 +898,26 @@ async function obtainOne(
 		pin,
 		...(plan.vetHop === undefined ? {} : { vetHop: plan.vetHop }),
 	};
-	let outcome: FetchOutcome;
+	const outcome = await fetchGuarded(modelId, file, plan, report, expect);
+	if (outcome === null) return;
+	const verdict =
+		outcome === true ? await verifyObtained(plan.store, modelId, file, expect) : outcome;
+	recordVerdict(modelId, file, verdict, plan, report);
+}
+
+/**
+ * The transport of one file under the outbound guard: its outcome, or null when a
+ * refused hop was already put in the report (a non-guard throw propagates).
+ */
+async function fetchGuarded(
+	modelId: string,
+	file: string,
+	plan: DownloadPlan,
+	report: DownloadReport,
+	expect: FileExpectation,
+): Promise<FetchOutcome | null> {
 	try {
-		outcome = await plan.fetchFile(modelId, file, plan.store, plan.quiet, expect);
+		return await plan.fetchFile(modelId, file, plan.store, plan.quiet, expect);
 	} catch (error) {
 		// A hop the outbound guard refused (the hub redirected to a private address, to
 		// http, too often…): this file is not obtained, and the report says why — the
@@ -910,17 +927,14 @@ async function obtainOne(
 		// failed download, as streamToFile reports one (review of 3c50e6c5ea, F4).
 		if (isUnresolvedRefusal(error)) {
 			recordVerdict(modelId, file, false, plan, report);
-			return;
+			return null;
 		}
 		logError(error as DedaloError, { subsystem: 'ai_model_fetch' });
 		report.errors.push(
 			`${file}: download refused by the outbound guard (a hop of ${plan.hubBase}/${modelId} was not a public https target)`,
 		);
-		return;
+		return null;
 	}
-	const verdict =
-		outcome === true ? await verifyObtained(plan.store, modelId, file, expect) : outcome;
-	recordVerdict(modelId, file, verdict, plan, report);
 }
 
 /** The report line one file's verdict earns. */

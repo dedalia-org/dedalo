@@ -595,7 +595,8 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 	test('a failure AFTER the birth: the record and its locator are gone, Activity holds NEW + DELETE for it', async () => {
 		const before = await portalLocators('zzpf1', 'zzpf3');
 		const records = await targetRecordCount();
-		let bornId: number | null = null;
+		// a box, not a bare `let`: TS narrows a let assigned only inside a closure to null
+		const born: { id: number | null } = { id: null };
 		const source = spyOn(posterframeCore, 'resolvePosterframeSource').mockImplementation(
 			(async () => ({ path: '/nonexistent/forced.mp4', width: 320, height: 240 })) as never,
 		);
@@ -603,7 +604,7 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 			_av: unknown,
 			image: { identity: { sectionId: number } },
 		) => {
-			bornId = image.identity.sectionId;
+			born.id = image.identity.sectionId;
 			throw new DedaloError('tool.action_failed', { message: 'forced capture failure' });
 		}) as never);
 		try {
@@ -613,7 +614,7 @@ describe.if(DB_READY)('tool_posterframe create judges BEFORE it creates (RCY-342
 			source.mockRestore();
 			capture.mockRestore();
 		}
-		const id = mustGet(bornId, 'the record was born before the failure') as number;
+		const id = mustGet(born.id, 'the record was born before the failure');
 		expect(id).toBeGreaterThan(0);
 		// the record is gone…
 		const row = (await sql.unsafe(
