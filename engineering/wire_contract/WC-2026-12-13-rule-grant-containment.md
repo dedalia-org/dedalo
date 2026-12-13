@@ -48,3 +48,26 @@ Mutants red: containment dropped; `grantedLevel` ignoring the basis; menu check 
 Amended: `test/parity/permissions_differential.test.ts` "hard-coded bypasses" (rule on the
 section itself; foreign `x1` → 0), `test/unit/search_path_acl_native.test.ts` FORGED SOURCE
 (the audit repro is 0 at the raw level now). No fixture change; no re-harvest.
+
+## Addendum 2026-12-13 — aliases and the inverse-relations wildcard (C2 review)
+
+Two rule shapes the section-keyed derivation could not see are contained too:
+
+- **An alias is contained on BOTH sides**, whichever path judged the rule. dd1324 and dd655
+  answer before the alias hop (on the alias), the public-list rule and rsc832 after it (on the
+  target). `containedRule` now also contains the alias's TARGET, and `aliasTargetGrant` contains
+  the ALIAS when the target answered by rule. Before: an alias inside dd655 targeting a foreign
+  component held 2 there; an alias outside a public-list section targeting one of its
+  components held 1. Both are 0 now.
+- **The dd1596 inverse-relations grant is contained** (`containedRule`) and holds only on a
+  SECTION: a section-info element requires a `section`-model parent (a component tipo, or a log
+  section that suppresses section info, answered 1 before; now 0). `'all'` keeps its AUTHZ-05
+  shape (no element is named `all`).
+
+Gate: `rule_grant_matrix_native` "C2 review" legs (scratch `zzrga` alias nodes under dd655 and
+test3, torn down after). Mutants red: the alias hop uncontained; the alias target uncontained;
+the wildcard uncontained; section-info admitted on a non-section parent. **Not contained (an
+owner question):** the dd15 floor answers 1 for ANY tipo to a global admin. A dd15 read outside
+`sqo.mode 'tm'` opens no TM scope and still replays the subject's columns
+(`tm_column_config_owner_native`), so scoping the floor breaks admin TM views. The search family
+already refuses a rule basis (`grantedLevel`).

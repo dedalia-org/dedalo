@@ -33,6 +33,15 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A map layer's id must be a number**
+
+    A geolocation field's layers carry an id, which the map shows as the layer's name. Any
+    value was accepted, so an editor could store markup there that every other user's map then
+    displayed. A layer id must now be a whole number (0 or more); a save or import naming any
+    other value is refused and nothing is written.
+
+    Wire contract: `WC-2026-12-13-geo-layer-id-identifier`.
+
 - **Saved search presets are now private to their owner unless marked public, and a public preset can be changed only by its owner.**
 
     Any user who could open the search presets could also list, load, overwrite or delete every other user's saved searches; only the search panel's own "public" filter hid private presets, and the server did not enforce it. Now a preset is listed and loaded for its owner, for the user who created it, and — when marked public — for everyone; saving over a preset or deleting it is refused for anyone but its owner (a global administrator can still manage all presets). The same applies to the owner field: a preset can only be assigned to the user who saves it. See [security](./core/system/security.md).
@@ -44,6 +53,12 @@ Merged since the last release; these ship with the next one.
     An svg mark in a text names another record, and its image address is built from that record's own values (its image identifier and folder). In list views those addresses were built for any record a mark named, so a text could display values of records the reader has no access to. A glyph is now drawn only when the reader may read the record it points at; otherwise its image is left empty. Published pages are unchanged.
 
     Wire contract: `WC-2026-12-13-svg-glyph-reader-gated`.
+
+- **Tag marks typed inside an HTML attribute are no longer turned into images.**
+
+    A transcription mark such as an index, note or person mark is drawn as a small image. A mark stored inside an HTML attribute, for example an image's alternative text, was also replaced, and the replacement could break out of that attribute and add attributes to the surrounding element, in list views, in the editor and on published pages. Marks are now drawn only in the visible text; inside attributes, comments and script or style blocks they stay as typed.
+
+    Wire contract: `WC-2026-12-13-tag-marks-data-state-only`.
 
 - **The Time Machine preview shows a linked record's past values only to users allowed to see that record's own history.**
 
@@ -376,6 +391,12 @@ Merged since the last release; these ship with the next one.
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
+
+- **Built-in grants no longer reach other sections through alias fields, and a public search preset can no longer be locked by someone else.**
+
+    The built-in grants on a few system sections (the tools register, the editing preset, the public value lists) cover only the section's own fields. An alias field that shows a field of another section is now judged on both sides, so it can no longer carry that grant across. Opening a public search preset someone else made no longer lets you lock it for editing against its owner. A project assignment can be added only as a project of the user's own, even when another field of the record already held it. Normal use is unchanged. See [security](./core/system/security.md).
+
+    Wire contract: `WC-2026-12-13-rule-grant-containment`, `WC-2026-12-13-search-preset-ownership`, `WC-2026-10-22-filter-project-pick-membership`.
 
 - **Built-in grants that every user holds on a few system sections no longer reach fields of other sections.**
 
@@ -1623,7 +1644,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 62 entries"
+??? note "Wire contract — 64 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1678,6 +1699,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-add-new-element-link-law`
+    - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`
     - `WC-2026-12-13-idempotency-probe`
     - `WC-2026-12-13-nested-emission-judged`
@@ -1686,6 +1708,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-rule-grant-containment`
     - `WC-2026-12-13-search-preset-ownership`
     - `WC-2026-12-13-svg-glyph-reader-gated`
+    - `WC-2026-12-13-tag-marks-data-state-only`
     - `WC-2026-12-13-tm-value-filter-secret-free`
 
 ## 7.0.0-beta.10 — 2026-12-08

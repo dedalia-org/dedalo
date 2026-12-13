@@ -507,7 +507,8 @@ async function unitInScope(
 		if ((await getPermissions(principal, unit.sectionTipo, tipo)) < 2) return false;
 	}
 	return (
-		recordScopeDeferred || principalCanAccessRecord(unit.sectionTipo, unit.sectionId, principal)
+		recordScopeDeferred ||
+		principalCanAccessRecord(unit.sectionTipo, unit.sectionId, principal, 'write')
 	);
 }
 

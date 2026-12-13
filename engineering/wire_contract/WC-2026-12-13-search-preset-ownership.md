@@ -29,3 +29,14 @@ listed, read, saved over and deleted every other user's presets by id. The clien
 and one "public" dd655 row): list/read/write scope per intent, save and delete through
 `dispatchRqo`, admin unchanged. Mutants red: dd623 out of `PRESET_SECTIONS`; public arm on
 write; public arm dropped; public arm on every preset section. No fixture change.
+
+## Addendum 2026-12-13 — the lock door asks write intent (C2 review)
+
+Acquiring a component lock (`dd_utils_api` `update_lock_components_state` action `focus`)
+blocks the record's writers, so its record scope is a WRITE question
+(`lockRecordInScope(…, 'write')`). Before: any user who could read a public dd623 row could lock
+it against its owner; now `perm.denied`. Polling the lock state (`get_lock_status`) stays a read.
+The other write doors that asked read intent now pass `'write'`: Time Machine `apply_value` (the
+save door below it already judged write), bulk revert's rewrite/undelete/unit gates (admin-only
+today, and an admin bypasses scope). Gate: `search_preset_ownership_native` LOCK leg. Mutant red:
+the lock door asks read intent for focus.

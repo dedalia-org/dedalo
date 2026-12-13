@@ -14,7 +14,8 @@
  * preset_owner_locator_native, which now reach the same function.
  *
  * Mutants (each red): addedRelationLocators judges kept locators; no identity
- * answers "allowed"; the preset constraint limited to dd655.
+ * answers "allowed"; the preset constraint limited to dd655; kept ignores the
+ * holder component (C2 review); a non-project locator admitted on a projects bag.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -87,6 +88,17 @@ describe('net-new only: a KEPT locator is never judged', () => {
 		expect(addedRelationLocators([], [null, 'x', [1]] as unknown[])).toEqual([]);
 	});
 
+	test('kept is per HOLDER: the same project held by ANOTHER component is net-new here (C2 review)', () => {
+		const heldElsewhere = { ...project(identity.otherProject), from_component_tipo: 'test999' };
+		expect(addedRelationLocators([heldElsewhere], [project(identity.otherProject)])).toEqual([
+			project(identity.otherProject),
+		]);
+		// the same holder keeps it
+		expect(
+			addedRelationLocators([project(identity.otherProject)], [project(identity.otherProject)]),
+		).toEqual([]);
+	});
+
 	test("a colleague's project already on the bag survives the actor's write", async () => {
 		await expect(
 			assertAddedRelationLocatorsAllowed({
@@ -116,6 +128,15 @@ describe('project_not_member', () => {
 		expect(
 			await refuseAddedRelationLocator(project(identity.otherProject), filterHost(identity.admin)),
 		).toBeNull();
+	});
+
+	test('a locator naming any section but the projects section is refused on a projects bag — admin too', async () => {
+		const notAProject = { ...project(identity.myProject), section_tipo: 'test3' };
+		for (const actor of [identity.scoped, identity.admin]) {
+			expect((await refuseAddedRelationLocator(notAProject, filterHost(actor)))?.code).toBe(
+				'project_not_member',
+			);
+		}
 	});
 
 	test('the judge: no principal → the attributed user; no identity at all → refused (fail-closed)', async () => {

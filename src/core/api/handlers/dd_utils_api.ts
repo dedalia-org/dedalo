@@ -188,22 +188,34 @@ async function gateLockTarget(
 ): Promise<void> {
 	const allowed =
 		(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1 &&
-		(await lockRecordInScope(principal, sectionTipo, lockRecordId(options.section_id))) &&
+		(await lockRecordInScope(
+			principal,
+			sectionTipo,
+			lockRecordId(options.section_id),
+			options.action === LOCK_ACQUIRE_ACTION ? 'write' : 'read',
+		)) &&
 		(await lockComponentAllowed(principal, sectionTipo, options));
 	if (!allowed) {
 		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo } });
 	}
 }
 
-/** No record named (a section-level event) → nothing to scope; else the one predicate. */
+/**
+ * No record named (a section-level event) → nothing to scope; else the one
+ * predicate, with the ACTION's intent: acquiring a lock (`focus`) blocks the
+ * record's writers, so it is a WRITE-intent question — an owner-bound record
+ * (a search preset another user made public) is readable, never lockable
+ * (C2 review of RCY-040).
+ */
 async function lockRecordInScope(
 	principal: Principal,
 	sectionTipo: string,
 	sectionId: number | null,
+	intent: 'read' | 'write',
 ): Promise<boolean> {
 	if (sectionId === null) return true;
 	const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
-	return principalCanAccessRecord(sectionTipo, sectionId, principal);
+	return principalCanAccessRecord(sectionTipo, sectionId, principal, intent);
 }
 
 /** The named component: its read grant, and WRITE (>= 2) for the acquiring action. */

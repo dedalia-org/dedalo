@@ -49,3 +49,12 @@
 `src/core/security/added_relation_locators.ts` (one rule for every door that ADDS relation
 locators — the insert door's gate 2b and the Time Machine restores, RCY-073). Wire unchanged.
 Gate: `test/unit/added_relation_locators_native.test.ts` beside `filter_project_pick_native`.
+
+## Addendum 2026-12-13 — kept per holder; a projects bag holds projects (C2 review)
+
+`addedRelationLocators` keeps a locator only when `before` held the same address IN THE SAME
+COMPONENT (`from_component_tipo`). A restore whose `before` is wider than one bag can no longer
+pass a project held by another component off as kept. A locator naming any section but dd153 on
+a projects-filter bag is refused (`project_not_member`), admin included. The rule no longer
+leans on the insert door's gate 1. Gate: `added_relation_locators_native` (two legs). Mutants
+red: kept ignores the holder; a non-project admitted.

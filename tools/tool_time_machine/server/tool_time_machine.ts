@@ -736,7 +736,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	// section_id; so do we — the TM target match below refuses those anyway.
 	if (
 		sectionId > 0 &&
-		!(await principalCanAccessRecord(sectionTipo, sectionId, context.principal))
+		!(await principalCanAccessRecord(sectionTipo, sectionId, context.principal, 'write'))
 	) {
 		throw new DedaloError('perm.out_of_scope', {
 			coordinates: { section_tipo: sectionTipo, section_id: sectionId },

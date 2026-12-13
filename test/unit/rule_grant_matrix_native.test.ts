@@ -25,16 +25,25 @@
  * THE MENU LEG: read with source.model 'menu' builds its context at the
  * menu's fixed level 2 — only for a node whose model IS 'menu'.
  *
+ * THE REVIEW LEGS (C2 review): what a section-keyed derivation cannot see —
+ * an ALIAS (scratch zzrga nodes) is contained on both sides whichever path
+ * judged the rule (dd655 before the hop, a public-list section after it), and
+ * the dd1596 inverse-relations wildcard holds only on a SECTION.
+ *
  * Mutants (each must go red): containedRule returns the grant unconditionally;
  * search_element_grant grantedLevel ignores the basis; readMenu drops the
- * model check.
+ * model check; the alias hop returns the target's rule uncontained; an alias's
+ * target is not contained; the wildcard returns RULE_READ; section-info
+ * admitted on a non-section parent.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
 	getModelByTipo,
 	getSectionRealTipo,
@@ -77,6 +86,10 @@ const TIPO_JUDGED_RULES: Readonly<Record<string, string>> = {
 	// The Time Machine floor (permissions.ts timeMachineReadFloor) judges the
 	// TIPO against the caller section of the whole request (§7.4 pair); the
 	// tipo IS the column replayed, so "own elements" has no meaning for dd15.
+	// OPEN (owner question, C2 report): a global admin's floor answers 1 for ANY
+	// tipo — a dd15 read outside sqo.mode 'tm' opens no scope and still replays
+	// the subject's columns, so it cannot be contained to the scoped section
+	// without breaking admin TM views; the search family refuses a rule basis.
 	dd15: 'timeMachineReadFloor: a per-tipo judgement, not a section grant',
 };
 
@@ -353,5 +366,77 @@ describe('the menu read describes only a menu node', () => {
 		expect(await dispatchCode(menuRqo('dd128'), identity.scoped)).toBe('request.invalid_source');
 		expect(await getModelByTipo('dd85')).toBe('menu');
 		expect(await dispatchCode(menuRqo('dd85'), identity.scoped)).toBeNull();
+	});
+});
+
+describe('C2 review: the rules a section-keyed derivation cannot see are contained too', () => {
+	/** Scratch alias nodes (zz TLD, torn down after) parked under rule / foreign sections. */
+	const ALIAS_TLD = 'zzrga';
+	/** A section whose components are NOT any rule section's (test3, the suite playground). */
+	const FOREIGN_SECTION = 'test3';
+	let publicList: RuleSection | undefined;
+	let foreignComponent = '';
+	const alias = (n: number) => `${ALIAS_TLD}${n}`;
+
+	async function parkAlias(n: number, parent: string, aliasOf: string): Promise<void> {
+		await upsertDdOntologyNode({
+			tipo: alias(n),
+			parent,
+			model: 'component_alias',
+			tld: ALIAS_TLD,
+			term: { 'lg-spa': `scratch rule-grant alias ${n}` },
+			is_model: false,
+			is_translatable: false,
+			is_main: false,
+			properties: { alias_of: aliasOf },
+		});
+	}
+
+	beforeAll(async () => {
+		publicList = (derived.get(identity.scoped.userId) ?? []).find(
+			(entry) =>
+				entry.sectionTipo !== TOOLS_REGISTER &&
+				entry.sectionTipo !== EDITING_PRESET &&
+				entry.ownComponent !== null,
+		);
+		foreignComponent = (await ownComponentOf(FOREIGN_SECTION)) ?? '';
+		const presetOwn = (await ownComponentOf(EDITING_PRESET)) as string;
+		await deleteTldNodes(ALIAS_TLD);
+		// 1: inside dd655 (rule judged BEFORE the alias hop), target FOREIGN
+		await parkAlias(1, EDITING_PRESET, foreignComponent);
+		// 2: inside dd655, target its OWN component — the control that stays granted
+		await parkAlias(2, EDITING_PRESET, presetOwn);
+		// 3: inside a FOREIGN section, target a public-list section's own component
+		//    (rule judged AFTER the hop, on the target only)
+		await parkAlias(3, FOREIGN_SECTION, publicList?.ownComponent as string);
+		await clearOntologyDerivedCaches();
+	});
+
+	afterAll(async () => {
+		await deleteTldNodes(ALIAS_TLD);
+		await clearOntologyDerivedCaches();
+	});
+
+	test('the situation is real (a public-list rule, a foreign component)', () => {
+		expect(publicList, 'no public-list rule section derived').toBeDefined();
+		expect(foreignComponent).not.toBe('');
+	});
+
+	test('an alias is contained on BOTH sides, whichever path judged the rule', async () => {
+		const p = identity.scoped;
+		const level = async (section: string, tipo: string) =>
+			(await getPermissionGrant(p, section, tipo)).level;
+		expect(await level(EDITING_PRESET, alias(1)), 'dd655 alias → foreign target').toBe(0);
+		expect(await level(EDITING_PRESET, alias(2)), 'dd655 alias → own target').toBe(2);
+		const list = (publicList as RuleSection).sectionTipo;
+		expect(await level(list, alias(3)), 'foreign alias → public-list target').toBe(0);
+		expect(await level(list, (publicList as RuleSection).ownComponent as string)).toBe(1);
+	});
+
+	test('the inverse-relations wildcard holds on a SECTION, never on a component tipo', async () => {
+		for (const [, principal] of personas()) {
+			expect((await getPermissionGrant(principal, FOREIGN_SECTION, 'dd1596')).level).toBe(1);
+			expect((await getPermissionGrant(principal, NON_RULE_FOREIGN, 'dd1596')).level).toBe(0);
+		}
 	});
 });

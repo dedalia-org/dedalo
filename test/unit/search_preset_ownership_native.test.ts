@@ -23,8 +23,12 @@
  *   publicOfB   dd623, owner B, dd640 = yes
  *   publicDd655 dd655, owner B, dd640 = yes (the public arm must NOT apply)
  *
+ * LOCK leg (C2 review): acquiring a lock (`focus`) is a WRITE-intent question
+ * (dd_utils_api lockRecordInScope) — a stranger polls a public row, never locks it.
+ *
  * Mutants (each red): dd623 dropped from PRESET_SECTIONS; the public arm on the
- * write intent; the public arm dropped; the public arm on every preset section.
+ * write intent; the public arm dropped; the public arm on every preset section;
+ * the lock door asks read intent for focus.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -172,6 +176,35 @@ async function deletePreset(principal: Principal, sectionId: number) {
 	};
 }
 
+/** The lock door (dd_utils_api update_lock_components_state / get_lock_status) on NAME. */
+async function lockCall(
+	principal: Principal,
+	sectionId: number,
+	action: 'focus' | 'status',
+): Promise<string | null> {
+	const options = {
+		section_tipo: SEARCH_PRESET_SECTION,
+		section_id: sectionId,
+		component_tipo: NAME,
+	};
+	const result = await dispatchRqo(
+		(action === 'focus'
+			? {
+					action: 'update_lock_components_state',
+					dd_api: 'dd_utils_api',
+					options: { ...options, action: 'focus' },
+				}
+			: { action: 'get_lock_status', dd_api: 'dd_utils_api', options }) as never,
+		contextOf(principal),
+	);
+	return (result.body as { error?: { code?: string } }).error?.code ?? null;
+}
+
+/** Release every lock a persona took (focus rows are keyed by user). */
+async function releaseLocks(principal: Principal): Promise<void> {
+	await sql.unsafe('DELETE FROM dedalo_ts_component_locks WHERE user_id = $1', [principal.userId]);
+}
+
 async function nameOf(sectionId: number): Promise<string | undefined> {
 	const [row] = (await sql.unsafe(
 		`SELECT string->'${NAME}'->0->>'value' AS name FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
@@ -264,6 +297,21 @@ describe.if(DB_READY)('search presets (dd623): read = owner OR public, write = o
 		expect(refused.status).toBe(403);
 		expect(refused.code).toBe('perm.out_of_scope');
 		expect(await nameOf(publicOfB)).toBe('zzspo public B');
+	});
+
+	test('LOCK through the real door: a stranger may poll a public row but never lock it (write intent)', async () => {
+		try {
+			// reading the lock state is a read question: the public row is in A's read scope
+			expect(await lockCall(A, publicOfB, 'status')).toBeNull();
+			// acquiring a lock blocks the row's writers: write intent, refused
+			expect(await lockCall(A, publicOfB, 'focus')).toBe('perm.denied');
+			// a private row of another: refused either way; the owner locks their own
+			expect(await lockCall(A, privateOfB, 'status')).toBe('perm.denied');
+			// the owner locks their own row (A holds the grants; B holds none)
+			expect(await lockCall(A, privateOfA, 'focus')).toBeNull();
+		} finally {
+			await releaseLocks(A);
+		}
 	});
 
 	test('dd655 never gains the public arm: a stranger’s "public" editing preset stays private', async () => {

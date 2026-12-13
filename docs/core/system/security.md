@@ -281,8 +281,9 @@ table, so the projects filter does not apply to them; the same module applies an
 owner predicate instead (`buildPresetOwnerFilter`): a row belongs to the user its
 owner locator (`dd654`) names, or to the user who created it. On `dd623` a row
 marked public (`dd640` = yes) is also **readable** by everyone — listed and
-loaded — but only its owner may save over it or delete it. A global admin
-reaches every row.
+loaded — but only its owner may save over it, delete it or lock it for
+editing (a lock blocks the owner's writes, so it is judged as a write). A
+global admin reaches every row.
 
 ## How permissions are enforced
 

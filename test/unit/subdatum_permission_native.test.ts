@@ -2012,10 +2012,12 @@ describe('decision (j) and the write-authority caps, discriminating', () => {
 	// writer_chain_scope.ts), each against the RAW grant it caps.
 	// A rule counts READ (1), not 0 (W4b review): a rule-read chain ROOT must
 	// still cap what it reaches (the PHP cap fires on a caller at exactly 1).
+	// The rule's OWN element (dd624, the preset name — E1: a rule admits only the
+	// granting section's elements; dd655 paired with a foreign tipo answers 0).
 	test('a RULE-basis grant is not a write authority: the dd655 preset rule (2) counts read (1)', async () => {
 		const { ownWriteLevel } = await import('../../src/core/security/writer_chain_scope.ts');
 		await asRestricted('zzsubp-cap-rule', async () => {
-			const link = { tipo: TERM_REF, section_tipo: 'dd655' };
+			const link = { tipo: 'dd624', section_tipo: 'dd655' };
 			const raw = await getPermissionGrant(restricted, link.section_tipo, link.tipo);
 			expect(raw.level).toBe(2);
 			expect(raw.basis).toBe('rule');

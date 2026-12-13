@@ -89,10 +89,15 @@ async function isProjectsFilter(host: AddedLocatorHost): Promise<boolean> {
 	return getComponentModel(model)?.resolveData === 'filter';
 }
 
+/** The projects section — the only target a projects-filter bag holds. */
+const PROJECTS_SECTION_TIPO = 'dd153';
+
 /**
  * project_not_member — see the module header. The family's targets are pinned
- * to the projects section by its implicit request_config, so the model alone
- * confines this to project locators.
+ * to the projects section by its implicit request_config, and a locator that
+ * names ANY other section is refused here too (a restore or import carries no
+ * request_config of its own: the rule does not lean on the insert door's gate
+ * 1 to keep the bag a projects bag).
  */
 async function refuseProjectOutsideMembership(
 	value: Record<string, unknown>,
@@ -100,6 +105,9 @@ async function refuseProjectOutsideMembership(
 ): Promise<AddedLocatorRefusal | null> {
 	if (!(await isProjectsFilter(host))) return null;
 	const project = `${String(value.section_tipo)}/${String(value.section_id)}`;
+	if (value.section_tipo !== PROJECTS_SECTION_TIPO) {
+		return { code: 'project_not_member', reason: `${project} is not a project` };
+	}
 	const judge = await resolveJudge(host);
 	if (judge === undefined) {
 		return {
@@ -114,6 +122,21 @@ async function refuseProjectOutsideMembership(
 	if (scope.ids.includes(Number(value.section_id))) return null;
 	// Names only the project the actor itself sent — nothing is disclosed.
 	return { code: 'project_not_member', reason: `the actor is not a member of project ${project}` };
+}
+
+/** The dd654 owner key of a saved search preset (dd655 / dd623). */
+function isPresetOwnerKey(host: AddedLocatorHost): boolean {
+	return host.componentTipo === PRESET_OWNER_COMPONENT && PRESET_SECTIONS.has(host.hostSectionTipo);
+}
+
+/**
+ * Can the rule refuse ANY locator added to this host's bag? A door that must
+ * read the live bag to diff it (a restore, under the row lock) asks this first,
+ * so a bag no constraint scopes costs no read. Derived from the same predicates
+ * the refusals ask — never a second list.
+ */
+export async function addedLocatorRuleApplies(host: AddedLocatorHost): Promise<boolean> {
+	return isPresetOwnerKey(host) || (await isProjectsFilter(host));
 }
 
 /** Is `value` the dd128 (users) locator of `userId`? */
@@ -135,8 +158,7 @@ async function refusePresetOwnerOfAnother(
 	value: Record<string, unknown>,
 	host: AddedLocatorHost,
 ): Promise<AddedLocatorRefusal | null> {
-	if (host.componentTipo !== PRESET_OWNER_COMPONENT) return null;
-	if (!PRESET_SECTIONS.has(host.hostSectionTipo)) return null;
+	if (!isPresetOwnerKey(host)) return null;
 	const judge = await resolveJudge(host);
 	if (judge?.isGlobalAdmin === true) return null;
 	if (judge !== undefined && namesUser(value, judge.userId)) return null;
@@ -165,7 +187,10 @@ function isLocatorItem(item: unknown): item is Record<string, unknown> {
 /**
  * The locators of `after` that `before` does not hold — by the locator equality
  * law (concepts/locator.ts compareLocators: section_id loose-numeric, tipo
- * strict), the insert door's re-persist comparison.
+ * strict), the insert door's re-persist comparison, AND the component that
+ * holds it: a `before` wider than one component (a whole record's relation
+ * column) never "keeps" a locator another component held — the same dd153/X in
+ * some other bag is no membership this one had (C2 review).
  */
 export function addedRelationLocators(
 	before: readonly unknown[],
@@ -174,12 +199,17 @@ export function addedRelationLocators(
 	const kept = before.filter(isLocatorItem);
 	return after
 		.filter(isLocatorItem)
-		.filter(
-			(value) =>
-				!kept.some((stored) =>
-					compareLocators(value as never, stored as never, ['section_tipo', 'section_id']),
-				),
-		);
+		.filter((value) => !kept.some((stored) => sameHeldLocator(value, stored)));
+}
+
+/** Same address, held by the same component (a side with no holder named compares by address). */
+function sameHeldLocator(value: Record<string, unknown>, stored: Record<string, unknown>): boolean {
+	if (!compareLocators(value as never, stored as never, ['section_tipo', 'section_id'])) {
+		return false;
+	}
+	const holder = value.from_component_tipo;
+	const storedHolder = stored.from_component_tipo;
+	return holder === undefined || storedHolder === undefined || holder === storedHolder;
 }
 
 /**

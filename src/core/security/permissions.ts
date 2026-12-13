@@ -570,11 +570,17 @@ export async function getGrantedTipos(userId: number): Promise<Set<string>> {
  * Never above 1: reverts go through tool_time_machine, never inline edit.
  */
 async function timeMachineReadFloor(principal: Principal, tipo: string): Promise<number> {
-	if (principal.isGlobalAdmin) return 1;
 	const { currentTimeMachineScopeSection } = await import(
 		'../section/list_definitions/tm_scope_context.ts'
 	);
 	const scopedSection = currentTimeMachineScopeSection();
+	// A global admin reads EVERY history, scoped or not: a dd15 read that is not
+	// an sqo.mode 'tm' read opens no scope, and its replayed columns are still
+	// the admin's (tm_column_config_owner_native). The per-tipo breadth this
+	// leaves — (dd15, X) = 1 for any X — is answered by the search family
+	// refusing a rule basis (search_element_grant grantedLevel); an owner
+	// question (C2 report), not a silent narrowing.
+	if (principal.isGlobalAdmin) return 1;
 	if (scopedSection === undefined || scopedSection === TIME_MACHINE_SECTION_TIPO) return 0;
 	// Dynamic import breaks the cycle: time_machine_list.ts imports THIS module.
 	// No recursion — every call resolves against the caller section, not dd15.
@@ -662,11 +668,13 @@ async function ruleOrderGrant(
 	// otherwise be universally readable; the identifier gate also rejects 'all'
 	// downstream — this is defense in depth). Real sections (^[a-z]+[0-9]+$) are
 	// unaffected, so the legitimate related/inverse grant is byte-identical.
-	if (
-		(tipo === INVERSE_RELATIONS_COMPONENT || tipo === 'all') &&
-		/^[a-z]+[0-9]+$/.test(parentTipo)
-	) {
-		return RULE_READ;
+	// The dd1596 grant is CONTAINED like every section rule (E1, C2 review): it
+	// holds on a SECTION that carries section info (not a component tipo, not a
+	// log section that suppresses the group). 'all' names no element: no read is
+	// built on it (it is kept for its AUTHZ-05 shape only).
+	if (tipo === 'all' && /^[a-z]+[0-9]+$/.test(parentTipo)) return RULE_READ;
+	if (tipo === INVERSE_RELATIONS_COMPONENT && /^[a-z]+[0-9]+$/.test(parentTipo)) {
+		return containedRule(RULE_READ, parentTipo, tipo);
 	}
 
 	// Maintenance-area gate: BLOCKS non-admin/non-dev (does not grant; admins
@@ -704,7 +712,13 @@ async function aliasTargetGrant(
 ): Promise<PermissionGrant | null> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
 	const aliasTarget = await resolveAliasTargetTipo(tipo).catch(() => null);
-	return aliasTarget === null ? null : getPermissionGrant(principal, parentTipo, aliasTarget);
+	if (aliasTarget === null) return null;
+	const grant = await getPermissionGrant(principal, parentTipo, aliasTarget);
+	// A RULE on the target is contained on the ALIAS too (C2 review): a rule
+	// judged before the hop (dd1324 / dd655) contains the alias via
+	// ruleOrderGrant; one judged after it (public-list, rsc832) contained only
+	// the target. Both sides now, whichever path answered.
+	return grant.basis === 'rule' ? containedRule(grant, parentTipo, tipo) : grant;
 }
 
 /** The profile matrix, then the rsc832 / public-list fallbacks for a matrix 0. */
@@ -755,8 +769,23 @@ async function containedRule(
 	tipo: string,
 ): Promise<PermissionGrant> {
 	if (grant.level === 0 || tipo === parentTipo) return grant;
-	if (await isSectionInfoElement(parentTipo, tipo)) return grant;
-	return (await tipoBelongsToSection(tipo, parentTipo)) ? grant : RULE_DENIED;
+	if (!(await ownElement(parentTipo, tipo))) return RULE_DENIED;
+	// An ALIAS inside the section whose TARGET is foreign reads the target's
+	// data: contained on both sides (C2 review), whichever path judged it.
+	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
+	const target = await resolveAliasTargetTipo(tipo).catch(() => null);
+	if (target !== null && target !== tipo && !(await ownElement(parentTipo, target))) {
+		return RULE_DENIED;
+	}
+	return grant;
+}
+
+/** `tipo` is the section's own node or one of its section-info components (a SECTION parent). */
+async function ownElement(parentTipo: string, tipo: string): Promise<boolean> {
+	if (tipo === parentTipo) return true;
+	if ((await getModelByTipo(parentTipo)) !== 'section') return false;
+	if (await isSectionInfoElement(parentTipo, tipo)) return true;
+	return tipoBelongsToSection(tipo, parentTipo);
 }
 
 /** section_info group (dd196) — its components are every section's info elements (PHP :3768). */

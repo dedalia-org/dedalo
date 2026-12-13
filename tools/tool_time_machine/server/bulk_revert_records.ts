@@ -294,7 +294,7 @@ function avHoldOf(context: RecordContext, marker: RecordMarker): AvRecordHold | 
 async function mayRewriteRecord(marker: RecordMarker, principal: Principal): Promise<boolean> {
 	return (
 		(await getSectionPermissions(principal, marker.sectionTipo)) >= 2 &&
-		(await principalCanAccessRecord(marker.sectionTipo, marker.sectionId, principal))
+		(await principalCanAccessRecord(marker.sectionTipo, marker.sectionId, principal, 'write'))
 	);
 }
 
@@ -312,7 +312,9 @@ async function mayUndelete(
 	rowExists: boolean,
 ): Promise<boolean> {
 	if ((await getSectionPermissions(principal, marker.sectionTipo)) < 2) return false;
-	if (rowExists) return principalCanAccessRecord(marker.sectionTipo, marker.sectionId, principal);
+	if (rowExists) {
+		return principalCanAccessRecord(marker.sectionTipo, marker.sectionId, principal, 'write');
+	}
 	return true;
 }
 
@@ -501,6 +503,7 @@ async function restoreDeletedRecord(
 							marker.sectionTipo,
 							marker.sectionId,
 							context.principal,
+							'write',
 						))
 					) {
 						throw new UndeleteOutOfScope();
