@@ -759,6 +759,35 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		expect(await related(admin, `0${hostB}`)).toBe('NO THROW');
 	});
 
+	test('host-record door review fold: a NON-POSITIVE host is a record address — root dd128/-1 is refused', async () => {
+		// hostRecordId returned null for < 1, so the section grant alone answered:
+		// an editor holding [dd128, dd128] read root's inverse list
+		const relatedOf = (principal: Principal, sectionTipo: string, sectionId: number | string) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() =>
+					codeOf(async () => {
+						const { assertHostRecordReadable } = await import(
+							'../../src/core/security/record_scope.ts'
+						);
+						await assertHostRecordReadable(principal, sectionTipo, sectionId, 'related_host');
+					}),
+			);
+		// a GLOBAL admin holds the section grant on dd128: only the record door refuses
+		const globalAdmin = {
+			userId: -1,
+			username: 'root',
+			isAdmin: true,
+			isGlobalAdmin: true,
+		} as unknown as Principal;
+		expect(await getPermissions(globalAdmin, 'dd128', 'dd128')).toBeGreaterThan(0);
+		for (const id of [-1, '-1', 0, '0']) {
+			expect(await relatedOf(globalAdmin, 'dd128', id)).toBe('perm.denied');
+		}
+		// control: a positive id of a readable section is answered
+		expect(await relatedOf(admin, T3, host)).toBe('NO THROW');
+	});
+
 	test('RCY-385: one record-scope probe per DISTINCT target, charged BEFORE any probe runs', async () => {
 		const ids = [host, hostB, host + 100_000, host + 100_001];
 		const many = {

@@ -36,8 +36,22 @@ the record scope was never asked, and the inverse query (`Number(section_id)`) a
 The references search (`builder_references.ts authorizeTargetHosts`) had already moved to the
 query's rule. Both now go through ONE door: `security/record_scope.ts assertHostRecordReadable`
 (host-section read grant, then the record scope of `concepts/section_id.ts hostRecordId` — the id
-the query reads; < 1 or not an integer = no record, the grant alone answers). Wire: a padded host
+the query reads; not an integer = no record of ours, the grant alone answers). Wire: a padded host
 outside the caller's scope is `perm.denied` on the panel / related_search routes as on the
 references search. Gate: `search_references_leaf_native` "host-record door" (editor: padded and
 plain out-of-scope host refused, own-project padded host answered, admin control). Mutant (string
 ids skipped) red.
+
+## Addendum 2026-12-13 (2) — a non-positive host is a record address (review fold)
+
+The first addendum let `hostRecordId` return null for an id < 1 ("none can exist"), so the section
+grant alone answered it — but root's record is `dd128/-1`: an editor holding `[dd128, dd128]` read
+root's inverse list through `get_relation_list` / `related_search` (before the shared door,
+`principalCanAccessRecord` refused it). `hostRecordId` now returns EVERY safe integer; the record
+door refuses < 1 for every caller, global admins included (its documented order). null = not an
+integer (an external remote id) only. The references search now refuses a non-positive target too
+(it skipped it). Gate: `search_references_leaf_native` "NON-POSITIVE host" (global admin holding the
+dd128 grant: -1, '-1', 0, '0' → perm.denied; positive control). Mutant (`id >= 1` restored) red.
+OPEN: `dd_core_api gateRelatedHostRecords` (read Gate B / count `sqo.mode 'related'`) is a third
+copy of the host judgement (`Number()` straight into the probe: NaN refused, '' read as 0) — its
+working tree carries another lane's uncommitted RCY-022 batching edit, so it is not rewired here.

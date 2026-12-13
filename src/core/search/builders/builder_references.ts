@@ -82,8 +82,9 @@ async function authorizeTargetHosts(principal: Principal, body: ReferencesBody):
  * (search_related.ts locatorIndexClause: `Number(section_id)`) — one id rule for
  * the gate and the query, so '0123' is judged as record 123 (RCY-385 review: the
  * strict canonicaliser skipped a zero-padded id the query still answered). The
- * schema admits only decimal ids; an id < 1 names no record (none can exist), so
- * the section grant alone answers it.
+ * schema admits only decimal ids; a non-positive id is a record address too
+ * (root is dd128/-1) — the record door refuses it (concepts/section_id.ts
+ * hostRecordId).
  */
 function targetRecordsOf(
 	body: ReferencesBody,

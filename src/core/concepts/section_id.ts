@@ -380,13 +380,16 @@ export function resetSectionIdCoercionStateForTests(): void {
  * A HOST record id as every inverse/related query reads it — `Number(section_id)`
  * (search_related.ts locatorIndexClause) — so the gate judges the record the
  * query answers: '0123' is record 123 (RCY-385 / C1 hand-off: the strict
- * canonicaliser skipped a zero-padded id the query still answered). null = no
- * record (not a safe integer, or < 1: none can exist) — the section grant alone
- * answers it.
+ * canonicaliser skipped a zero-padded id the query still answered). EVERY safe
+ * integer is a record address — a non-positive one too: root is dd128/-1, and
+ * the record door (record_scope.ts principalCanAccessRecord) refuses < 1 for
+ * every caller (review fold: returning null for < 1 let the section grant alone
+ * answer root's inverse list). null = not an integer (an external remote id) —
+ * the section grant alone answers it.
  */
 export function hostRecordId(sectionId: unknown): number | null {
 	const id = numericSpelling(sectionId);
-	return Number.isSafeInteger(id) && id >= 1 ? id : null;
+	return Number.isSafeInteger(id) ? id : null;
 }
 
 /** `Number()` of a number or a non-blank string; NaN for anything else (blank '' is not 0). */
