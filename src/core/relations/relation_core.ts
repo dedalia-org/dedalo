@@ -35,6 +35,7 @@ import {
 } from '../resolve/component_data.ts';
 import { isTimeMachineRead } from '../section/list_definitions/tm_scope_context.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
+import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import {
 	depthBoundNotice,
 	MAX_DDO_DEPTH,
@@ -890,6 +891,14 @@ async function expandPortalLocator(
 	const { emission, options } = expansion;
 	const targetSectionTipo = locator.section_tipo as string;
 	if (isExistenceOnly(options, targetSectionTipo, locator.section_id)) return;
+	// under a WITHHOLDING regime the page was record-scoped: content only for an admitted record (RCY-429)
+	if (options.withheldRecords !== undefined) {
+		assertEmissionScoped(
+			'relation_core.expandPortalLocator',
+			targetSectionTipo,
+			locator.section_id,
+		);
+	}
 	// CANONICAL address for every emission below (the child items, their
 	// row anchor and parent_section_id): the stored locator may still hold
 	// the legacy string form, so canonicalize ONCE here rather than pass

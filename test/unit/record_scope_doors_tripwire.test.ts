@@ -14,13 +14,18 @@
  *     door without a gate is red here.
  *  4. The runtime half (the dispatch door check + the emitter check) is MEASURED
  *     by scope_records_native's probes, which this file requires to exist.
+ *  5. The emitters that call the emitter check are EXACTLY
+ *     scope_ledger.ts SCOPE_CHECKED_EMITTERS (RCY-429): the call sites in src/
+ *     are collected and must equal the set — a documented emitter without its
+ *     call, or a call outside the set, is red.
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
+import { SCOPE_CHECKED_EMITTERS } from '../../src/core/security/scope_ledger.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -182,5 +187,21 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 		const probe = readFileSync(join(REPO, 'test/unit/scope_records_native.test.ts'), 'utf8');
 		expect(probe).toContain('assertEmissionScoped');
 		expect(probe).toContain('the dispatch door refuses an unconsulted');
+	});
+
+	test('the emitter check is called by EXACTLY the documented emitters (RCY-429)', () => {
+		const src = join(REPO, 'src');
+		const called: string[] = [];
+		for (const file of readdirSync(src, { recursive: true }) as string[]) {
+			if (!file.endsWith('.ts') || file.endsWith('security/scope_ledger.ts')) continue;
+			const code = stripComments(readFileSync(join(src, file), 'utf8'));
+			for (const call of code.matchAll(/assertEmissionScoped\(\s*'([^']+)'/g)) {
+				called.push(call[1] as string);
+			}
+		}
+		expect(called.length, 'non-vacuous').toBeGreaterThan(0);
+		expect([...new Set(called)].sort()).toEqual([...SCOPE_CHECKED_EMITTERS].sort());
+		// one call per emitter: a second site under one name hides which point is checked
+		expect(called.length).toBe(SCOPE_CHECKED_EMITTERS.length);
 	});
 });

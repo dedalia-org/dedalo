@@ -561,24 +561,30 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 	describe('A. the runtime checks fire', () => {
 		test('assertEmissionScoped: unadmitted → internal.invariant; admitted → passes', async () => {
 			await judged(persona, async () => {
-				expect(() => assertEmissionScoped('probe', SECTION, IN_SCOPE_ID)).toThrow(
+				expect(() => assertEmissionScoped('ts_object.buildNodeData', SECTION, IN_SCOPE_ID)).toThrow(
 					expect.objectContaining({ code: 'internal.invariant' }),
 				);
 				const kept = await scopeRecords(persona, SECTION, [IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
 				expect(kept).toEqual([IN_SCOPE_ID]);
-				expect(() => assertEmissionScoped('probe', SECTION, IN_SCOPE_ID)).not.toThrow();
+				expect(() =>
+					assertEmissionScoped('ts_object.buildNodeData', SECTION, IN_SCOPE_ID),
+				).not.toThrow();
 				// What the predicate DROPPED stays unadmitted.
-				expect(() => assertEmissionScoped('probe', SECTION, OUT_OF_SCOPE_ID)).toThrow(
-					expect.objectContaining({ code: 'internal.invariant' }),
-				);
+				expect(() =>
+					assertEmissionScoped('ts_object.buildNodeData', SECTION, OUT_OF_SCOPE_ID),
+				).toThrow(expect.objectContaining({ code: 'internal.invariant' }));
 			});
 		});
 
 		test('assertEmissionScoped: a global admin and a ledger-less call pass', async () => {
 			await judged(ROOT, async () => {
-				expect(() => assertEmissionScoped('probe', SECTION, OUT_OF_SCOPE_ID)).not.toThrow();
+				expect(() =>
+					assertEmissionScoped('ts_object.buildNodeData', SECTION, OUT_OF_SCOPE_ID),
+				).not.toThrow();
 			});
-			expect(() => assertEmissionScoped('probe', SECTION, OUT_OF_SCOPE_ID)).not.toThrow();
+			expect(() =>
+				assertEmissionScoped('ts_object.buildNodeData', SECTION, OUT_OF_SCOPE_ID),
+			).not.toThrow();
 		});
 
 		test('scopeRecords keeps the address form: hits in, out-of-scope hits out', async () => {

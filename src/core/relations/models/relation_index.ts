@@ -30,6 +30,7 @@ import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import { buildDataItem, type DataItem, EmissionContext } from '../../resolve/component_data.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import type { RelatedListDdo } from '../../section/related_list.ts';
+import { assertEmissionScoped } from '../../security/scope_ledger.ts';
 import { depthBoundNotice, MAX_DDO_DEPTH } from '../element_node.ts';
 import type { ElementNode, ElementNodeRegistry } from '../element_registry.ts';
 import type { EmitDdoFn, RelationEmitContext, RelationModelResolver } from '../registry.ts';
@@ -1054,9 +1055,7 @@ function admittedHits<Hit extends { section_tipo: string; section_id: unknown }>
 }
 
 /** The configured index's portal option: the record boundary, asked by expandPortal of its page. */
-async function indexRecordWithholding(): Promise<
-	Pick<RelationEmitContext, 'withheldRecords'>
-> {
+async function indexRecordWithholding(): Promise<Pick<RelationEmitContext, 'withheldRecords'>> {
 	const withheldRecords = await currentRecordWithholding();
 	return withheldRecords === undefined ? {} : { withheldRecords };
 }
@@ -1107,6 +1106,8 @@ async function emitPoolEntry(
 	requestLang: string,
 	emitDdo: EmitDdoFn,
 ): Promise<void> {
+	// the pool is admitted by construction (scoped seeds + admitted page hits): held to it (RCY-429)
+	assertEmissionScoped('relation_index.emitPoolEntry', entry.sectionTipo, entry.sectionId);
 	const table = await getMatrixTableFromTipo(entry.sectionTipo);
 	if (table === null) return;
 	const targetRecord = await memoizedReadMatrixRecord(table, entry.sectionTipo, entry.sectionId);

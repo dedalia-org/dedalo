@@ -20,13 +20,21 @@
  *       - `admitted`: the (section, id) pairs it ADMITTED.
  *     Two checks read it, ARMED in a test process (`NODE_ENV=test`) or a dev
  *     server (`DEDALO_DEV_MODE=true`) and inert in production:
- *       - {@link assertEmissionScoped} — an EMITTER (a tree node build, a
- *         reference label, a relation_index pool entry …) refuses a record the
- *         predicate never admitted for this request: `internal.invariant`.
+ *       - {@link assertEmissionScoped} — an EMITTER refuses a record the
+ *         predicate never admitted for this request: `internal.invariant`. The
+ *         emitters that call it are exactly {@link SCOPE_CHECKED_EMITTERS} (a
+ *         closed set: the `door` argument is typed by it, and
+ *         record_scope_doors_tripwire pins that every member has its call). An
+ *         emitter outside it is NOT runtime-checked — its scope is the door's
+ *         predicate call alone (RCY-429).
  *       - the dispatch door (`api/dispatch.ts`) refuses an `ok` answer from a
  *         door classified `scoped` in `record_scope_doors.ts` when the predicate
  *         was never consulted, and from an `admin_only` door when the principal
- *         is not a global admin.
+ *         is not a global admin. COARSE by design: `consulted` is one
+ *         request-wide boolean (any principal-attached statement sets it, a count
+ *         or another section's included), so it catches a door that never asks
+ *         the predicate, not one that asks it and then emits something else —
+ *         that is the emitter check's job, where an emitter has one.
  *
  * WHO IS EXEMPT. No principal (an internal read: jobs, installer, harnesses) and
  * a GLOBAL ADMIN (unscoped by the engine's rule — `principalCanAccessRecord`)
@@ -43,6 +51,29 @@ import { readString } from '../../config/readers.ts';
 import { isTestProcess } from '../../config/suite_database.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { currentRequestContext } from './request_context.ts';
+
+/**
+ * THE EMITTERS THAT CALL {@link assertEmissionScoped} — closed (RCY-429). Each names the
+ * point where a record's CONTENT leaves the engine:
+ *  - a thesaurus tree node build;
+ *  - a relation_related reference label;
+ *  - the get_data context record (section/read.ts);
+ *  - a relation_index pool entry (the pointing record's related_list cells);
+ *  - a portal target expanded under a WITHHOLDING regime (the inverse engines —
+ *    relation_children, relation_index — whose page is record-scoped:
+ *    relation_core.ts expandPortalLocator; an ordinary portal is not record-scoped
+ *    by this rule and is not checked).
+ */
+export const SCOPE_CHECKED_EMITTERS = [
+	'ts_object.buildNodeData',
+	'related.labelOfReference',
+	'read.get_data.context_record',
+	'relation_index.emitPoolEntry',
+	'relation_core.expandPortalLocator',
+] as const;
+
+/** One of {@link SCOPE_CHECKED_EMITTERS}. */
+export type ScopeCheckedEmitter = (typeof SCOPE_CHECKED_EMITTERS)[number];
 
 /** The per-request ledger the dispatch door creates (mutable on purpose — see the header). */
 export interface RecordScopeLedger {
@@ -142,7 +173,11 @@ function judgedRequest(): RecordScopeLedger | null {
  * predicate admitted it in this request. `door` names the emitter for the
  * operator line. Inert outside a judged request (header).
  */
-export function assertEmissionScoped(door: string, sectionTipo: string, sectionId: unknown): void {
+export function assertEmissionScoped(
+	door: ScopeCheckedEmitter,
+	sectionTipo: string,
+	sectionId: unknown,
+): void {
 	const ledger = judgedRequest();
 	if (ledger === null) return;
 	if (ledger.admitted.get(sectionTipo)?.has(Number(sectionId)) === true) return;
