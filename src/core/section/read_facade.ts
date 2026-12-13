@@ -29,7 +29,7 @@ import {
 } from '../concepts/sqo.ts';
 import { type ApiNotice, DedaloError, isErrorInDomain, ok, specOf } from '../errors/index.ts';
 import type { RelatedLocatorFilter } from '../search/search_related.ts';
-import { getPermissions, type Principal } from '../security/permissions.ts';
+import type { Principal } from '../security/permissions.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import { admitRecords, declareRecordless, noteScopeConsulted } from '../security/scope_ledger.ts';
 import {
@@ -371,17 +371,11 @@ async function assertRelatedHostReadable(
 	sectionId: unknown,
 	principal: Principal,
 ): Promise<void> {
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', { coordinates: { section_tipo: sectionTipo } });
-	}
-	const recordId = canonicalizeStoredSectionId(sectionId);
-	if (typeof recordId !== 'number') return;
-	const { principalCanAccessRecord } = await import('../security/record_scope.ts');
-	if (!(await principalCanAccessRecord(sectionTipo, recordId, principal))) {
-		throw new DedaloError('perm.denied', {
-			coordinates: { section_tipo: sectionTipo, section_id: recordId },
-		});
-	}
+	// THE host-record door (security/record_scope.ts): the record the inverse
+	// query READS (Number(section_id) — '0123' is 123), never a canonicaliser
+	// that skipped a zero-padded id the query still answered.
+	const { assertHostRecordReadable } = await import('../security/record_scope.ts');
+	await assertHostRecordReadable(principal, sectionTipo, sectionId, 'related_host');
 }
 
 function isRelatedHost(locator: {

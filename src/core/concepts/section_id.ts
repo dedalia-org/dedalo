@@ -375,3 +375,22 @@ export function resetSectionIdCoercionStateForTests(): void {
 	warnCounts.clear();
 	coercionObserver = () => {};
 }
+
+/**
+ * A HOST record id as every inverse/related query reads it — `Number(section_id)`
+ * (search_related.ts locatorIndexClause) — so the gate judges the record the
+ * query answers: '0123' is record 123 (RCY-385 / C1 hand-off: the strict
+ * canonicaliser skipped a zero-padded id the query still answered). null = no
+ * record (not a safe integer, or < 1: none can exist) — the section grant alone
+ * answers it.
+ */
+export function hostRecordId(sectionId: unknown): number | null {
+	const id = numericSpelling(sectionId);
+	return Number.isSafeInteger(id) && id >= 1 ? id : null;
+}
+
+/** `Number()` of a number or a non-blank string; NaN for anything else (blank '' is not 0). */
+function numericSpelling(value: unknown): number {
+	if (typeof value === 'number') return value;
+	return typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+}

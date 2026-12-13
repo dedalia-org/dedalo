@@ -47,10 +47,10 @@
  */
 
 import { chargeRequestBudget } from '../../api/request_budget.ts';
+import { hostRecordId } from '../../concepts/section_id.ts';
 import { parseReferencesLeaf, type ReferencesBody } from '../../concepts/sqo.ts';
-import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlFrontierScope } from '../../security/frontier_scope.ts';
-import { getPermissions, type Principal } from '../../security/permissions.ts';
+import type { Principal } from '../../security/permissions.ts';
 import type { ConformedFilter } from '../conform.ts';
 import { inverseReferencesOwnerSql, requireInverseReferenceIndex } from '../search_related.ts';
 import { fragment } from './types.ts';
@@ -64,27 +64,16 @@ import { fragment } from './types.ts';
  * cite it"). Each distinct target is one record-scope probe: charged first.
  */
 async function authorizeTargetHosts(principal: Principal, body: ReferencesBody): Promise<void> {
-	const sections = new Set(body.locators.map((locator) => locator.section_tipo));
-	for (const sectionTipo of sections) {
-		if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-			throw new DedaloError('perm.denied', {
-				message: `references: no read grant on target section '${sectionTipo}'`,
-				coordinates: { section_tipo: sectionTipo },
-			});
-		}
-	}
-	const records = targetRecordsOf(body);
-	chargeRequestBudget(records.size, 'search.references_hosts');
 	// CYCLE-BREAKING (CONVENTIONS.md §2, rationale 1): record_scope builds its
 	// predicate through sql_assembler → conform → this builder
-	const { principalCanAccessRecord } = await import('../../security/record_scope.ts');
+	const { assertHostRecordReadable } = await import('../../security/record_scope.ts');
+	const records = targetRecordsOf(body);
+	chargeRequestBudget(records.size, 'search.references_hosts');
+	// THE host-record door per distinct target (section grant, then the record
+	// the query reads); a section named only with no-record ids is judged by
+	// its grant alone (sectionId null → the door's grant step).
 	for (const { sectionTipo, sectionId } of records.values()) {
-		if (!(await principalCanAccessRecord(sectionTipo, sectionId, principal))) {
-			throw new DedaloError('perm.denied', {
-				message: `references: target ${sectionTipo}/${sectionId} is outside the caller's record scope`,
-				coordinates: { section_tipo: sectionTipo, section_id: sectionId },
-			});
-		}
+		await assertHostRecordReadable(principal, sectionTipo, sectionId, 'references');
 	}
 }
 
@@ -98,12 +87,11 @@ async function authorizeTargetHosts(principal: Principal, body: ReferencesBody):
  */
 function targetRecordsOf(
 	body: ReferencesBody,
-): Map<string, { sectionTipo: string; sectionId: number }> {
-	const records = new Map<string, { sectionTipo: string; sectionId: number }>();
+): Map<string, { sectionTipo: string; sectionId: number | null }> {
+	const records = new Map<string, { sectionTipo: string; sectionId: number | null }>();
 	for (const locator of body.locators) {
-		const sectionId = Number(locator.section_id);
-		if (!Number.isSafeInteger(sectionId) || sectionId < 1) continue;
-		records.set(`${locator.section_tipo}\u0000${sectionId}`, {
+		const sectionId = hostRecordId(locator.section_id);
+		records.set(`${locator.section_tipo}\u0000${String(sectionId)}`, {
 			sectionTipo: locator.section_tipo,
 			sectionId,
 		});

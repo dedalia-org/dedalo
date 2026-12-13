@@ -27,3 +27,17 @@ record it shows.
 `test/unit/relation_list_inspector_access_native.test.ts` "RCX-123" (no sqo; sqo without
 mode; host mismatch source↔sqo — each for an in-scope, an out-of-scope and a missing id:
 200 / 403 / 403). Mutant (route gate off) → red.
+
+## Addendum 2026-12-13 — one host-record door, one id rule (C1 hand-off from the RCY-385 review)
+
+The related-host gate (`read_facade.ts assertRelatedHostReadable`) judged the record scope only when
+`canonicalizeStoredSectionId` returned a number — a zero-padded host (`'0123'`) came back a string,
+the record scope was never asked, and the inverse query (`Number(section_id)`) answered record 123.
+The references search (`builder_references.ts authorizeTargetHosts`) had already moved to the
+query's rule. Both now go through ONE door: `security/record_scope.ts assertHostRecordReadable`
+(host-section read grant, then the record scope of `concepts/section_id.ts hostRecordId` — the id
+the query reads; < 1 or not an integer = no record, the grant alone answers). Wire: a padded host
+outside the caller's scope is `perm.denied` on the panel / related_search routes as on the
+references search. Gate: `search_references_leaf_native` "host-record door" (editor: padded and
+plain out-of-scope host refused, own-project padded host answered, admin control). Mutant (string
+ids skipped) red.

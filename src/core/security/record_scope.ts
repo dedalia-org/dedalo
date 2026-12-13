@@ -30,6 +30,7 @@
  */
 
 import type { StoredSectionId } from '../concepts/locator.ts';
+import { hostRecordId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -163,6 +164,36 @@ export async function principalCanAccessRecord(
 	if (sectionId < 1) return false;
 	if (principal.isGlobalAdmin) return true;
 	return isRecordInScope(sectionTipo, sectionId, principal, intent);
+}
+
+/**
+ * THE HOST-RECORD DOOR: "who points at H/N" (and any read keyed on a host
+ * record) is answered only for a host the caller may OPEN — read grant on the
+ * host section, then the record scope of the record the query reads
+ * ({@link hostRecordId}). Throws `perm.denied`. Shared by the related-host
+ * read routes (section/read_facade.ts) and the references search
+ * (search/builders/builder_references.ts): one id rule, one judgement.
+ */
+export async function assertHostRecordReadable(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: unknown,
+	door: string,
+): Promise<void> {
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.denied', {
+			message: `${door}: no read grant on host section '${sectionTipo}'`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
+	const recordId = hostRecordId(sectionId);
+	if (recordId === null) return;
+	if (!(await principalCanAccessRecord(sectionTipo, recordId, principal))) {
+		throw new DedaloError('perm.denied', {
+			message: `${door}: host ${sectionTipo}/${recordId} is outside the caller's record scope`,
+			coordinates: { section_tipo: sectionTipo, section_id: recordId },
+		});
+	}
 }
 
 /**

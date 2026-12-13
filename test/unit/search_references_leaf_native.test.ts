@@ -720,6 +720,45 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		expect(await asked(admin)).toBe('NO THROW'); // control: the spelling is admitted
 	});
 
+	test('host-record door: the related_search panel judges a ZERO-PADDED host as its record (C1 hand-off)', async () => {
+		// read_facade assertRelatedHostReadable → record_scope assertHostRecordReadable:
+		// '0<id>' is the record the inverse query reads (Number) — before, the strict
+		// canonicaliser returned a string and the record scope was never asked
+		const { routeSectionRead } = await import('../../src/core/section/read_facade.ts');
+		const related = (principal: Principal, sectionId: number | string) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() =>
+					codeOf(() =>
+						routeSectionRead(
+							{
+								action: 'read',
+								source: {
+									action: 'related_search',
+									model: 'section',
+									tipo: T3,
+									section_tipo: T3,
+									mode: 'list',
+								},
+								sqo: {
+									section_tipo: [T3],
+									mode: 'related',
+									limit: 10,
+									offset: 0,
+									filter_by_locators: [{ section_tipo: T3, section_id: sectionId }],
+								},
+							} as never,
+							principal,
+						),
+					),
+			);
+		expect(await related(editor, `0${hostB}`)).toBe('perm.denied');
+		expect(await related(editor, hostB)).toBe('perm.denied');
+		// controls: her own-project host is answered; the admin reads the padded spelling
+		expect(await related(editor, `0${host}`)).toBe('NO THROW');
+		expect(await related(admin, `0${hostB}`)).toBe('NO THROW');
+	});
+
 	test('RCY-385: one record-scope probe per DISTINCT target, charged BEFORE any probe runs', async () => {
 		const ids = [host, hostB, host + 100_000, host + 100_001];
 		const many = {
