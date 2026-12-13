@@ -309,6 +309,44 @@ export function revokeDeletedAccountAccess(
 }
 
 /**
+ * THE RECORD-DELETE REACTION (RCY-044 / RCX-143) — the record-level twin of
+ * reactToRecordComponentWrite, on the same two lanes, called by the delete
+ * ENGINES (section/record/delete_record.ts deleteSectionRecord /
+ * deleteSectionData) from INSIDE the transaction that removes or empties the
+ * record:
+ *
+ *   - lane 1, the security caches (users / profiles section only): replays on
+ *     ROLLBACK too (over-invalidation costs a rebuild);
+ *   - lane 2, the deleted account's revocation (users section only): on the
+ *     COMMIT of THAT record's delete — never later, never for a rolled-back one.
+ *
+ * It used to run once, in the delete DOOR, after its whole target loop: a throw
+ * at target K (a deadlock, a timeout, any refusal) left targets 1..K-1 deleted
+ * and committed with every session, media marker and recovery code alive, and
+ * every engine caller outside the door (the TLD cascade, the hierarchy tool, a
+ * dataframe cascade wipe) revoked nothing at all. Hanging it on the engine's own
+ * transaction makes it per record and door-independent by construction; inside
+ * an ambient outer transaction it follows THAT commit, as every commit action does.
+ */
+export async function reactToRecordDelete(
+	sectionTipo: string,
+	sectionId: number,
+	reason: string,
+): Promise<void> {
+	if (sectionTipo !== USERS_SECTION_TIPO && sectionTipo !== PROFILES_SECTION_TIPO) return;
+	// Dynamic ON PURPOSE — permissions.ts statically imports this module (see
+	// reactToRecordComponentWrite); awaited here so the queued action is synchronous.
+	const { invalidateSecurityCachesForSection } = await import('./permissions.ts');
+	const clearCaches = (): void => invalidateSecurityCachesForSection(sectionTipo);
+	if (!deferPostTransaction(clearCaches)) clearCaches();
+	if (sectionTipo !== USERS_SECTION_TIPO) return;
+	const revoke = (): void => {
+		revokeDeletedAccountAccess(sectionTipo, sectionId, reason);
+	};
+	if (!registerCommitAction(revoke)) revoke();
+}
+
+/**
  * THE WRITE-DOOR REACTION — cache invalidation AND revocation, on their OWN lanes.
  *
  * Called from the record-write chokepoint (`section_record/record_write.ts`, beside

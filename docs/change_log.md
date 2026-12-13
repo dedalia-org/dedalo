@@ -109,6 +109,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A list whose records are linked into one large related group no longer recomputes the whole group for every row.**
+
+    When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own.
+
 - **Cancelling a Time Machine restore of an image's drawing no longer replaces the drawing shown over the image.**
 
     In the Time Machine, picking an older version of an image's drawing layers and then
@@ -298,6 +302,15 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **Deleting several user accounts at once ends each account's sessions as soon as that account is deleted, even if a later one fails.**
+
+    Deleting user accounts used to end their sessions, media access and pending recovery
+    codes only once the whole request had finished. If one account in a multi-account delete
+    failed (a timeout, a conflict with another user's edit), the accounts already deleted kept
+    working sessions and their media access. Each account's access now ends the moment its own
+    deletion is saved, whichever tool deleted it, and an account whose deletion is cancelled
+    keeps its access.
 
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 

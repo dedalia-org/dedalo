@@ -84,6 +84,12 @@ export interface DeleteBulkOptions {
 	 * its whole-record snapshot carrying the run id (recordCascadeDeleteTwin).
 	 */
 	bulkProcessId?: number | null;
+	/**
+	 * Why a deleted users record's access ends (the revocation log's reason —
+	 * security/revocation.ts reactToRecordDelete, run on THIS record's commit).
+	 * Absent: the engine names the delete itself.
+	 */
+	revocationReason?: string;
 }
 
 /** deleteSectionRecord's options: the bulk context plus an optional locked precondition. */
@@ -242,6 +248,21 @@ async function underRecordAvHold<T>(work: (held: RecordAvHoldBox) => Promise<T>)
 	}
 }
 
+/** The delete engines' security reaction, inside their transaction (security/revocation.ts reactToRecordDelete). */
+async function reactToDeletedRecord(
+	sectionTipo: string,
+	sectionId: number,
+	options: DeleteBulkOptions,
+	what: string,
+): Promise<void> {
+	const { reactToRecordDelete } = await import('../../security/revocation.ts');
+	await reactToRecordDelete(
+		sectionTipo,
+		sectionId,
+		options.revocationReason ?? `${sectionTipo} ${what}`,
+	);
+}
+
 /**
  * Delete one section record (delete_record mode): snapshot to Time Machine,
  * then remove the row. Returns the PHP-shaped result. `now` is injectable for
@@ -365,6 +386,11 @@ export async function deleteSectionRecord(
 				//     section answers 'none' without touching the database.
 				if (removedCount > 0) {
 					await projectOntologyRecordLifecycle(sectionTipo, sectionId, 'death', snapshot.relation);
+					// 4c. A DELETED ACCOUNT'S ACCESS ENDS ON THIS RECORD'S COMMIT (RCY-044):
+					//     the security caches (post-tx lane) and the revocation of its
+					//     sessions, media marker and recovery codes (commit lane) — per
+					//     record, whichever door or loop deleted it.
+					await reactToDeletedRecord(sectionTipo, sectionId, options, 'record delete');
 				}
 
 				// 4b. THE RECORD'S OWN EDGES, to the observer ledger (step 9 (b)): the
@@ -1261,6 +1287,9 @@ export async function deleteSectionData(
 				// (tool_ontology); only a BIRTH (writeBirth) re-projects. Any other
 				// section answers 'none' without touching the database.
 				await projectOntologyRecordLifecycle(sectionTipo, sectionId, 'death', record.relation);
+				// An emptied users record is an account that is over (dd133 empty):
+				// its access ends on THIS wipe's commit (RCY-044, deleteSectionRecord 4c).
+				await reactToDeletedRecord(sectionTipo, sectionId, options, 'data wipe');
 				return { record, emptiedMedia };
 			},
 		);

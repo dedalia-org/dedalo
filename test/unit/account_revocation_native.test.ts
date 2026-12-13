@@ -1156,3 +1156,105 @@ describe('a LARGE eviction is not one oversized statement', () => {
 		expect(markers.filter((key) => existsSync(join(authDir, key)))).toEqual([]);
 	}, 120000);
 });
+
+// ---------------------------------------------------------------------------
+// THE DELETED ACCOUNT IS REVOKED ON ITS OWN RECORD'S COMMIT (RCY-044 / RCX-143)
+// ---------------------------------------------------------------------------
+//
+// The revocation used to run in the delete DOOR, once, after its whole target loop.
+// The engine commits each target in its own transaction, so a throw at target K left
+// 1..K-1 deleted and committed with sessions, media markers and recovery codes alive —
+// and an engine caller outside the door revoked nothing. It now rides each record's
+// own transaction (delete_record.ts → revocation.ts reactToRecordDelete).
+
+describe('a deleted account is revoked on ITS record commit, whatever happens after (RCY-044)', () => {
+	async function liveUser(): Promise<{ id: number; session: LiveSession; resetId: string }> {
+		const username = nextUsername();
+		const id = await insertUser({ username });
+		const session = await loginAs(username);
+		const resetId = `${'b'.repeat(24)}${String(id).padStart(8, '0')}`.slice(0, 32);
+		storePasswordReset(resetId, id, await Bun.password.hash('12345678', ARGON2_OPTIONS), 600);
+		expect(liveCredentials(session)).toEqual({ session: true, marker: true });
+		expect(loadPasswordReset(resetId)).not.toBeNull();
+		return { id, session, resetId };
+	}
+
+	async function userRowExists(id: number): Promise<boolean> {
+		const rows = (await sql.unsafe(
+			'SELECT 1 FROM matrix_users WHERE section_tipo = $1 AND section_id = $2',
+			[USERS, id],
+		)) as unknown[];
+		return rows.length > 0;
+	}
+
+	test('a multi-target delete that throws at target 2 leaves target 1 revoked (and 2, 3 alive)', async () => {
+		const { deleteRecordsThroughDoor } = await import(
+			'../../src/core/section/record/delete_door.ts'
+		);
+		const [first, second, third] = [await liveUser(), await liveUser(), await liveUser()];
+		const FAILURE = new DedaloError('internal.invariant', { message: 'zz: target 2 fails' });
+		let calls = 0;
+		const thrown = await deleteRecordsThroughDoor({
+			principal: superuser,
+			sectionTipo: USERS,
+			targets: [first.id, second.id, third.id],
+			mode: 'delete_record',
+			deleteWithChildren: false,
+			clientIp: '127.0.0.1',
+			revocationReason: 'zz multi-target delete',
+			engine: {
+				// Asked once per target, in order, inside that target's transaction:
+				// the second call is target 2, after target 1 COMMITTED.
+				precondition: async () => {
+					calls += 1;
+					if (calls === 2) throw FAILURE;
+					return null;
+				},
+			},
+		}).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(thrown, 'FLOOR: the batch failed at target 2').toBe(FAILURE);
+		// target 1: committed-deleted AND revoked
+		expect(await userRowExists(first.id)).toBe(false);
+		expect(liveCredentials(first.session)).toEqual({ session: false, marker: false });
+		expect(loadPasswordReset(first.resetId)).toBeNull();
+		// targets 2 and 3: not deleted, nothing revoked (positive control)
+		expect(await userRowExists(second.id)).toBe(true);
+		expect(await userRowExists(third.id)).toBe(true);
+		expect(liveCredentials(second.session)).toEqual({ session: true, marker: true });
+		expect(liveCredentials(third.session)).toEqual({ session: true, marker: true });
+	});
+
+	test('the ENGINE called outside the door revokes too (both delete modes)', async () => {
+		const { deleteSectionRecord, deleteSectionData } = await import(
+			'../../src/core/section/record/delete_record.ts'
+		);
+		const deleted = await liveUser();
+		await deleteSectionRecord(USERS, deleted.id, -1);
+		expect(liveCredentials(deleted.session)).toEqual({ session: false, marker: false });
+		expect(loadPasswordReset(deleted.resetId)).toBeNull();
+		const wiped = await liveUser();
+		await deleteSectionData(USERS, wiped.id, -1);
+		expect(liveCredentials(wiped.session)).toEqual({ session: false, marker: false });
+		expect(loadPasswordReset(wiped.resetId)).toBeNull();
+	});
+
+	test('a delete that ROLLS BACK revokes nothing (the commit lane, not the replay lane)', async () => {
+		const { deleteSectionRecord } = await import('../../src/core/section/record/delete_record.ts');
+		const user = await liveUser();
+		const ROLLBACK = new Error('zz: outer rollback');
+		const thrown = await withTransaction(async () => {
+			await deleteSectionRecord(USERS, user.id, -1);
+			throw ROLLBACK;
+		}).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(thrown).toBe(ROLLBACK);
+		expect(await userRowExists(user.id)).toBe(true);
+		expect(liveCredentials(user.session)).toEqual({ session: true, marker: true });
+		expect(loadPasswordReset(user.resetId)).not.toBeNull();
+	});
+});

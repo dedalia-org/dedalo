@@ -29,9 +29,13 @@
  *     SHARE` on the parent, so it either committed first (and is seen) or waits
  *     for the delete. Asked before the lock, a child linked in the window was
  *     stripped by the inverse-reference sweep and orphaned silently.
- *  3. the engine (`deleteSectionRecord` / `deleteSectionData`), an Activity
- *     DELETE row per deleted record, then security-cache invalidation and the
- *     account REVOCATION seam (P1-4, SEC-08) for whatever was deleted.
+ *  3. the engine (`deleteSectionRecord` / `deleteSectionData`), then an
+ *     Activity DELETE row per deleted record. The security-cache invalidation
+ *     and the account REVOCATION seam (P1-4, SEC-08) are the ENGINE'S, inside
+ *     each record's own transaction (security/revocation.ts reactToRecordDelete
+ *     — RCY-044): run here after the whole target loop, a throw at target K
+ *     left targets 1..K-1 deleted with their sessions and media marker alive.
+ *     This door hands the engine its `revocationReason`.
  *
  * AUTHORIZATION IS THE CALLER'S: every target must already have passed the
  * caller's record door (level 2 + scope, `authorizeSectionRecord`, or the
@@ -105,7 +109,6 @@ export async function deleteRecordsThroughDoor(
 		else if (outcome.refused !== undefined) refused.set(targetId, outcome.refused);
 		deleted.push(...outcome.deleted);
 	}
-	await afterDeletes(request, deleted);
 	return { deleted, notDeleted, refused };
 }
 
@@ -209,12 +212,14 @@ async function deleteOneAndAudit(
 	const options: DeleteRecordOptions = {
 		bulkProcessId: request.engine?.bulkProcessId,
 		precondition: lockedPrecondition(request, targetId, childrenTipo),
+		revocationReason: request.revocationReason,
 	};
 	const outcome =
 		mode === 'delete_record'
 			? await deleteSectionRecord(sectionTipo, targetId, principal.userId, undefined, options)
 			: await deleteSectionData(sectionTipo, targetId, principal.userId, undefined, {
 					bulkProcessId: options.bulkProcessId,
+					revocationReason: request.revocationReason,
 				});
 	if (outcome.deleted.length > 0) await logDeleteActivity(request, targetId);
 	return { deleted: outcome.deleted, refused: outcome.refused };
@@ -245,24 +250,4 @@ async function logDeleteActivity(request: RecordDeleteRequest, targetId: number)
 			section_tipo: sectionTipo,
 		},
 	});
-}
-
-/**
- * Step 3's tail: deleting a user or profile record can change grants in ways a
- * per-component save never sees (drop the security caches), and dropping caches
- * is not revocation — a deleted account's sessions, media marker and recovery
- * codes end here. `delete_data` counts too: it empties dd133, the same "this
- * account is over" transition. A no-op for every non-users section.
- */
-async function afterDeletes(
-	request: RecordDeleteRequest,
-	deleted: readonly number[],
-): Promise<void> {
-	if (deleted.length === 0) return;
-	const { invalidateSecurityCachesForSection } = await import('../../security/permissions.ts');
-	invalidateSecurityCachesForSection(request.sectionTipo);
-	const { revokeDeletedAccountAccess } = await import('../../security/revocation.ts');
-	for (const deletedId of deleted) {
-		revokeDeletedAccountAccess(request.sectionTipo, deletedId, request.revocationReason);
-	}
 }

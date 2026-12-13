@@ -1143,17 +1143,22 @@ describe('the revocation trigger set is stated ONCE', () => {
  *                persistRestoredKeys, persistObserverMirrorKeys, persistAppendedKeyItems,
  *                persistRecordBirth — CLOSURE_PLAN Step 2) are the same class. Every 'chokepoint' verdict
  *                is MEASURED on the writer closure's call graph (reaches afterRecordWrite).
- *   callee     — a different function owns it, so its callers inherit the reach. No
- *                primitive is in this class today; the verdict stays defined so the
- *                next door that reaches the seam through a callee has a name for it.
+ *   callee     — the primitive's OWN body fires a reaction for the record it writes,
+ *                so every caller inherits the reach. The two record-DELETE primitives
+ *                are the class since 2026-12-13 (RCY-044): each calls
+ *                revocation.ts reactToRecordDelete INSIDE the transaction that removes
+ *                or empties the record — caches on the post-tx lane, the deleted
+ *                account's revocation on THAT record's commit. Measured on the call
+ *                graph below. (They were `caller` before: the door revoked after its
+ *                whole target loop, so a throw at target K left 1..K-1 deleted with
+ *                every credential alive, and engine callers outside the door revoked
+ *                nothing.)
  *   n/a        — the primitive cannot BE an account transition. A create addresses no
  *                existing account; a duplicate writes a NEW record and leaves the source
  *                untouched.
  *   caller     — the primitive holds no principal and no component tipo, so only the
- *                door can decide. The two record-DELETE primitives are the whole class:
- *                deleting a user record is SEC-08, and delete_record.ts cannot know it.
- *
- * Only the `caller` class needs a per-file verdict below.
+ *                door can decide. No primitive is in this class today; a primitive
+ *                given it needs a per-file verdict below.
  */
 const PRIMITIVE_REACH: Record<string, 'chokepoint' | 'callee' | 'n/a' | 'caller'> = {
 	'saveComponentData(': 'chokepoint',
@@ -1162,8 +1167,8 @@ const PRIMITIVE_REACH: Record<string, 'chokepoint' | 'callee' | 'n/a' | 'caller'
 	'createSectionRecord(': 'n/a',
 	'duplicateSectionRecord(': 'n/a',
 	'deletePortalLocator(': 'chokepoint',
-	'deleteSectionRecord(': 'caller',
-	'deleteSectionData(': 'caller',
+	'deleteSectionRecord(': 'callee',
+	'deleteSectionData(': 'callee',
 	// The ledger's entries (record_write.ts): each ends in afterRecordWrite — asserted
 	// on the CALL GRAPH below, not on a body's spelling.
 	'persistRelationRemovalKeys(': 'chokepoint',
@@ -1175,6 +1180,9 @@ const PRIMITIVE_REACH: Record<string, 'chokepoint' | 'callee' | 'n/a' | 'caller'
 	// the duplicate's verdict-returning twin: writes a NEW record, like duplicateSectionRecord.
 	'duplicateSectionRecordWithVerdict(': 'n/a',
 };
+
+/** The reaction a `callee` (record-delete) primitive must reach itself (security/revocation.ts). */
+const DELETE_REACTION = 'src/core/security/revocation.ts#reactToRecordDelete';
 
 /** The security reaction the post-write hook must reach (security/revocation.ts). */
 const REACTION = 'src/core/security/revocation.ts#reactToRecordComponentWrite';
@@ -1202,6 +1210,7 @@ function definitionKey(name: string): string | null {
 /** Any of these in a file's source means it reaches the seam explicitly. */
 const SEAM_SYMBOLS = [
 	'revokeDeletedAccountAccess',
+	'reactToRecordDelete',
 	'reactToRecordComponentWrite',
 	'scheduleAccountTransitionRevocation',
 	'invalidatePermissionsForWrite',
@@ -1212,8 +1221,6 @@ const SEAM_SYMBOLS = [
 const REACH_EXEMPT: Record<string, string> = {
 	'src/core/relations/dataframe.ts':
 		'its only caller-owned delete is applyDataframeDeletePolicy’s `delete_target` policy, which empties (never removes) the dataframe FRAME TARGET records a dd490 pairing addresses (an ontology-declared frame section, never the users section), after asking the write grant on that section — the slot-policy applier every delete door calls (removeDataframeDataById in relations/save.ts, the direct frame remove in save_component.ts, both record-delete modes in delete_record.ts).',
-	'src/core/section/record/delete_record.ts':
-		'the delete ENGINE — it DEFINES both primitives, holds no principal and no component tipo, and its own docblock puts authorization on the caller. Putting the seam here would revoke on an ontology delete too.',
 	'src/core/test_data/synthetic_hierarchy_fixture.ts':
 		'a repo-owned test fixture builder that deletes its own scratch hierarchy records under the test-database marker guard; it names no users section.',
 	'tools/tool_hierarchy/server/tool_hierarchy.ts':
@@ -1337,6 +1344,26 @@ describe('every record-write door REACHES the revocation seam', () => {
 			/const invalidate = \(\): void =>\s*invalidatePermissionsForWrite\(/.test(save),
 			'save_component queues the FULL reaction on the rollback-replaying lane again',
 		).toBe(false);
+	});
+
+	test('every `callee` primitive fires its reaction itself (measured on the call graph)', () => {
+		// The record-delete primitives own the deleted account's revocation (RCY-044):
+		// reached from the primitive's own body, so no door and no loop can skip it. A
+		// spelling check would pass on a call moved behind a dead branch; the resolved
+		// call graph does not.
+		const closure = writerClosure();
+		const callees = Object.entries(PRIMITIVE_REACH)
+			.filter(([, kind]) => kind === 'callee')
+			.map(([primitive]) => primitive.slice(0, -1));
+		expect(callees.sort()).toEqual(['deleteSectionData', 'deleteSectionRecord']);
+		for (const name of callees) {
+			const key = definitionKey(name);
+			expect(key, `${name}: no module under scan exports it`).not.toBeNull();
+			expect(
+				closure.reachesPrecisely(key as string, DELETE_REACTION),
+				`${key} does not reach ${DELETE_REACTION} — its 'callee' verdict is a lie`,
+			).toBe(true);
+		}
 	});
 
 	test('every caller-owned delete door reaches the seam, or carries a row', () => {
