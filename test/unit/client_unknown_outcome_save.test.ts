@@ -9,7 +9,10 @@
  * ledger still holds the key: past IDEMPOTENCY_TTL_MS (dispatch.ts) the reservation is
  * gone and a replay would EXECUTE — the duplicate this exists to prevent. So the
  * client window must be strictly inside the server TTL, and both are read from their
- * own sources here (a change to either side is measured, not trusted).
+ * own sources here (a change to either side is measured, not trusted). This proves
+ * the AGE half only: the CAPACITY half (a key evicted inside the window by the
+ * principal's own cap) is the eviction memory's, gated in client_idempotency_tripwire
+ * (RCY-124 leg: the replay is refused replay_unavailable, the record count unchanged).
  *
  * Also: every code the client treats as never-replayable is a real outcome-unknown
  * code of the client classifier (error_dispatch OUTCOME_UNKNOWN_CODES), which

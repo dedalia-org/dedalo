@@ -378,12 +378,15 @@ function summarizeRqo(rqo: Rqo): string {
 // its answer or its `outcome_unknown`.
 //
 // THE RESIDUAL WINDOW, stated because it exists: (a) a process restart between
-// the commit and the retry empties the ledger, so that retry re-executes;
-// (b) so does eviction — see the eviction note below; (c) a multi-process
-// deployment would hold one ledger per process (this engine is single-process
-// today — one Bun process on one socket). None of the three is the measured
-// defect: the retry storm is one client, on one process, within seconds, and it
-// is closed completely.
+// the commit and the retry empties the ledger — an UNFENCED retry re-executes (a
+// fenced one names the dead generation and is refused, RCX-035); (b) eviction
+// NO LONGER re-executes: a key dropped for capacity inside the TTL — by the
+// principal's own cap or the backstop — is held in that principal's EVICTION
+// MEMORY and its resend refused (`idempotency.replay_unavailable`; once the
+// memory overflows, every fenced resend claim of that principal is refused for a
+// TTL — refused, never executed; RCY-124 leg in client_idempotency_tripwire);
+// (c) a multi-process deployment would hold one ledger per process (this engine
+// is single-process today — one Bun process on one socket).
 //
 // EVICTION, stated CORRECTLY (this claim was wrong in the first draft and is
 // worth the extra sentence). The bounds are per-principal FIRST — one operator's
@@ -394,7 +397,7 @@ function summarizeRqo(rqo: Rqo): string {
 // active operators to reach it at all, and when it is reached the eviction is
 // oldest-first across principals. So the honest statement is: an operator cannot
 // evict another operator's entries by their OWN volume; a crowd of operators
-// together can, and that is the accepted residual (b) above.
+// together can — and the evicted key is then refused, not re-run (residual (b)).
 //
 // WHAT IS NOT LEDGERED, deliberately and enumerated: an UNAUTHENTICATED request
 // (there is no principal to scope a bound to, so an anonymous caller would be

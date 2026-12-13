@@ -30,6 +30,11 @@ a FRESH `idempotency_key`. The ledger saw a new operation and executed it: a lit
   `idempotency.outcome_unknown` and `idempotency.replay_unavailable` (the ledger repeats them
   for that key), and any hold older than `UNKNOWN_SAVE_REPLAY_WINDOW_MS` (10 min — strictly
   inside the server's `IDEMPOTENCY_TTL_MS` 15 min; past the TTL a replay would EXECUTE).
+  The ledger forgets a key by CAPACITY too (the principal's own cap, or the process-wide
+  backstop) inside that window; such a key is held in the per-principal EVICTION MEMORY, so
+  its replay is refused `idempotency.replay_unavailable` (reason `evicted`, or
+  `eviction_memory_overflow` once that memory overflowed), never executed again
+  (f6f28dca3e / cb4808cf3c; RCY-124 leg in `client_idempotency_tripwire`).
 - The hold is released only by an answer that carries `idempotent_replay: true` (the ledger's
   own answer) or a success; a replay refused before the ledger (413, auth, csrf) keeps it.
 

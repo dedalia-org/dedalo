@@ -2454,6 +2454,8 @@ describe('E2 — a resend is fenced to the ledger generation it was sent to (RCX
 
 const KEY_P = 'idemgatekeyppppppppppppppppppppP';
 const KEY_Q = 'idemgatekeyqqqqqqqqqqqqqqqqqqqqQ';
+const KEY_R124 = 'idemgatekeyrrrrrrrrrrrrrrrrrr124';
+const KEY_S124 = 'idemgatekeyssssssssssssssssss124';
 
 /** The create rqo as data_manager.probe sends it: same body + key + generation + the flag. */
 async function dispatchProbe(
@@ -2667,6 +2669,42 @@ describe('E3 — a probe asks the ledger and never executes', () => {
 		sweepIdempotencyLedgerForTests(Date.now());
 		const late = await dispatchCreate(KEY_Q);
 		expect(codeOf(late), 'refused as evicted, never run').toBe('idempotency.replay_unavailable');
+		expect(await recordCount()).toBe(before);
+		resetIdempotencyLedgerForTests();
+	}, 60000);
+
+	test('RCY-124: the user’s OWN per-principal cap evicts a held create inside the client window — its replay is refused, never run again', async () => {
+		// The window < TTL inequality (client_unknown_outcome_save) says nothing about
+		// the OTHER way the ledger forgets a key: the principal's own cap
+		// (IDEMPOTENCY_MAX_ENTRIES_PER_PRINCIPAL), swept on every completion of that
+		// principal. The held key must still never re-execute under the live generation.
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_R124); // ran; its answer is the held replay's
+		const stats = idempotencyLedgerStats();
+		// the same user's later saves (other tabs, other fields): newer than the create
+		seedIdempotencyLedgerForTests(stats.maxEntriesPerPrincipal + 1, 8, String(USER_ID));
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.create;
+		try {
+			table.create = async (_probeRqo, handlerContext) => ({
+				status: 200,
+				body: ok({ probe: true }, { requestId: handlerContext.requestId }),
+			});
+			const ctx = context();
+			ctx.principal = await resolvePrincipal(USER_ID);
+			await dispatchRqo(parsedCreateRqo(KEY_S124), ctx); // a completion: the per-principal sweep
+		} finally {
+			table.create = original as never;
+		}
+		const ledgerKey =
+			idempotencyLedgerKey(parsedCreateRqo(KEY_R124), context(), 'dd_core_api:create') ?? '';
+		// evicted by the PER-PRINCIPAL cap, not the process-wide backstop
+		expect(idempotencyLedgerStats().entries).toBeLessThan(stats.maxEntries);
+		expect(evictionMemoryForTests(ledgerKey).has, 'remembered').toBe(true);
+		const before = await recordCount();
+		const replay = await dispatchReplay(KEY_R124, ledgerGenerationForTests());
+		expect(codeOf(replay), 'not executed again').toBe('idempotency.replay_unavailable');
 		expect(await recordCount()).toBe(before);
 		resetIdempotencyLedgerForTests();
 	}, 60000);
