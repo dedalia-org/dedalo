@@ -105,6 +105,7 @@ import {
 	createSession,
 	destroySession,
 	destroyUserSessionsDetail,
+	foreignMarkerMinAgeMs,
 	getSession,
 	loadPasswordReset,
 	pruneExpiredSessionsDetail,
@@ -1069,11 +1070,13 @@ describe('orphan markers are collected automatically, backlog included', () => {
 		mkdirSync(authDir, { recursive: true });
 		const orphan = 'f'.repeat(128);
 		writeFileSync(join(authDir, orphan), '');
-		// Age it past the login-in-flight grace: a marker laid milliseconds ago is
-		// indistinguishable from a login sitting between `layAuthMarker` and its session
-		// INSERT, and the reconcile declines to guess (media_protection.test.ts holds
-		// that half). A BACKLOG orphan is by definition old.
-		const aged = (Date.now() - MARKER_REAP_GRACE_MS * 2) / 1000;
+		// Age it past ANY session's life: a backlog orphan predates this store's
+		// media_key_ledger, so the reconcile cannot tell it from another instance's live
+		// marker on a shared media tree (RCY-114) — it collects it only once no session
+		// anywhere can still stand behind it. A BACKLOG orphan is by definition old.
+		const minAge = foreignMarkerMinAgeMs(MARKER_REAP_GRACE_MS);
+		if (minAge === null) throw new Error('the suite runs with the absolute session cap on');
+		const aged = (Date.now() - minAge - 60_000) / 1000;
 		utimesSync(join(authDir, orphan), aged, aged);
 		expect(existsSync(join(authDir, orphan))).toBe(true);
 
@@ -1109,8 +1112,19 @@ describe('orphan markers are collected automatically, backlog included', () => {
 		// media tree. The guard is the same `!smokeBoot` the migrations and the
 		// schedulers already sit behind (a box that is not installed never gets this
 		// far — it refuses to start: install_state_boot / no_install_surface_tripwire).
-		const call = /if \(!smokeBoot\)[\s\S]{0,3000}?startExpiredSessionSweeper\(\)/.exec(server);
-		expect(call, 'startExpiredSessionSweeper is not behind the smoke-boot guard').not.toBeNull();
+		// The guarded block's own bounds — its opening and its end marker — not a
+		// character window (a window broke silently when the block grew past it).
+		const open = server.indexOf('if (!smokeBoot) {');
+		const close = server.indexOf('} // end if (!smokeBoot)', open);
+		const calls = [...server.matchAll(/startExpiredSessionSweeper\(\)/g)].map((m) => m.index);
+		expect(open, 'the smoke-boot block').toBeGreaterThan(-1);
+		expect(close, 'its end marker').toBeGreaterThan(open);
+		expect(calls.length, 'one start').toBe(1);
+		const at = calls[0] ?? -1;
+		expect(
+			at > open && at < close,
+			'startExpiredSessionSweeper is not behind the smoke-boot guard',
+		).toBe(true);
 	});
 });
 

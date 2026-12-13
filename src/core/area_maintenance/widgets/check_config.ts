@@ -527,8 +527,9 @@ function checkConfigSetState(flag: 'maintenance_mode'): WidgetHandler {
 		if (typeof value !== 'boolean') {
 			refuseAction(`Error. Request failed. ${flag} value is not a boolean`, { flag });
 		}
-		const { setServerState } = await import('../../resolve/server_state.ts');
-		const state = setServerState({ [flag]: value });
+		// the one door: it also withholds / re-lays the media credentials (E7)
+		const { setMaintenanceMode } = await import('../../security/maintenance_mode.ts');
+		const state = setMaintenanceMode(value);
 		return { data: true, extend: { state } };
 	};
 }

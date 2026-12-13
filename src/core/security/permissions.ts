@@ -49,6 +49,7 @@ import {
 } from '../ontology/resolver.ts';
 import { scheduleAccountTransitionRevocation } from './revocation.ts';
 import { createSecurityCache } from './security_cache.ts';
+import { SUPERUSER_ID } from './superuser.ts';
 
 /**
  * Bounded-staleness backstop for the per-user caches below. Explicit
@@ -81,8 +82,9 @@ function storeEntry<K, V>(cache: Map<K, CacheEntry<V>>, key: K, value: V): void 
 }
 
 // --- ontology constants (resolved from core/base/dd_tipos.php) --------------
-/** DEDALO_SUPERUSER — the root user id (fail-closed gates key on this). */
-export const SUPERUSER_ID = -1;
+/** DEDALO_SUPERUSER — the root user id (fail-closed gates key on this); defined in the leaf superuser.ts. */
+export { SUPERUSER_ID };
+
 const USERS_SECTION = 'dd128';
 /** dd234 — the profiles section; a profile record HOLDS the dd774 grant matrix. */
 export const PROFILES_SECTION = 'dd234';

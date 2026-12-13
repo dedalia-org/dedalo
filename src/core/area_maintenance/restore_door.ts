@@ -112,7 +112,7 @@ import {
 	runPsqlScript,
 } from '../install/pg_exec.ts';
 import { type PostRestoreReport, runPostRestore } from '../reconcile/post_restore.ts';
-import { setServerState } from '../resolve/server_state.ts';
+import { setMaintenanceMode } from '../security/maintenance_mode.ts';
 import {
 	type BackupVerdict,
 	getBackupDir,
@@ -696,7 +696,7 @@ export async function runRestoreDoor(options: RestoreDoorOptions): Promise<Resto
 	// The stamp belongs to the configured database's engine: a rehearsal of
 	// another database must not flip a running production into maintenance.
 	const stampMaintenance = door.mode === 'restore';
-	if (stampMaintenance) setServerState({ maintenance_mode: true });
+	if (stampMaintenance) setMaintenanceMode(true);
 
 	// ── 3 + 4. RESTORE INTO THE SIDECAR, then SWAP (two renames, target untouched
 	// until the sidecar is complete). A refusal from here on says the stamp stays.

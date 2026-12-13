@@ -562,6 +562,12 @@ Merged since the last release; these ship with the next one.
 
     While the system was in maintenance mode, a refused login gave back its place in the per-address login limit, yet each refusal still cost a full password check. One address could therefore send unlimited logins and hold up the administrator's own login, the one that ends maintenance. A refused attempt now still counts against its address. It does not count against the account, so earlier failures stay as they were.
 
+- **Maintenance mode now also closes protected media files to everyone except root.**
+
+    Maintenance mode refused every user except root inside Dédalo, but on an install with protected media the web server serves the files itself. Editors who were already logged in could keep opening protected images, audio, video and documents for the whole maintenance window. Switching maintenance on now removes their media access at once, and switching it off gives it back without a new login. A session that is logged out while one of its requests is still running also no longer gets a fresh media access back from that request.
+
+    Wire contract: `WC-2026-12-13-maintenance-media-revocation`.
+
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
@@ -1959,7 +1965,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 84 entries"
+??? note "Wire contract — 85 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2031,6 +2037,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-index-record-withholding`
     - `WC-2026-12-13-inverse-scope-page`
     - `WC-2026-12-13-log-ids-bigint`
+    - `WC-2026-12-13-maintenance-media-revocation`
     - `WC-2026-12-13-mapped-import-row-verdict`
     - `WC-2026-12-13-nested-emission-judged`
     - `WC-2026-12-13-obligation-ledger-spill`

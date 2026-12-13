@@ -18,6 +18,11 @@
  *   - maintenance ON: root is still answered as before — it is who lifts it;
  *   - maintenance lifted: the non-root answer is back.
  *
+ * MEDIA on a protected install is served by the WEB SERVER, not by a route here: the
+ * 'media fallback' leg below is the dev listener's Bun route only. The production half —
+ * the per-session marker withheld under maintenance, the cookie cleared, never re-keyed —
+ * is media_session_revocation_native (RCY-339 / RCY-420 / E7).
+ *
  * The non-root identity is the ACL identity fixture's global admin (the routes
  * that also ask admin-ness need it; the others only ask "is there a session").
  * Maintenance is flipped in the scratch `ts_state.json` the preload points at,

@@ -23,8 +23,12 @@
  * session SURVIVES, closes / opens both routes on the very next request).
  */
 
-import { getServerState } from '../resolve/server_state.ts';
-import { type Principal, resolvePrincipal, SUPERUSER_ID } from './permissions.ts';
+import {
+	exemptFromMaintenance,
+	maintenanceModeHeld,
+	refusedUnderMaintenance,
+} from './maintenance_gate.ts';
+import { type Principal, resolvePrincipal } from './permissions.ts';
 import { getSession, SESSION_COOKIE, type Session, sessionTokenIsLive } from './session_store.ts';
 
 /**
@@ -43,21 +47,10 @@ export function readCookie(cookieHeader: string, name: string): string | undefin
 		?.slice(name.length + 1);
 }
 
-/**
- * GATE 2b's ONE rule (maintenance): while `maintenance_mode` is on, every session
- * but the superuser's is treated as unauthenticated — root is who lifts it. The
- * dispatcher throws `auth.maintenance` on it (dispatch.ts runAuthGates); a
- * non-dispatch route answers its null/404 on it. Read uncached per call
- * (getServerState reads ts_state.json), so it bites the instant root sets it.
- */
-export function refusedUnderMaintenance(userId: number): boolean {
-	return userId !== SUPERUSER_ID && maintenanceModeHeld();
-}
-
-/** Is the system held in maintenance mode right now (live, uncached)? */
-export function maintenanceModeHeld(): boolean {
-	return getServerState().maintenance_mode === true;
-}
+// GATE 2b's ONE rule (maintenance) lives in the leaf maintenance_gate.ts (the media
+// reconcile asks it too, and may not import this module's permission engine — S2-20);
+// re-exported here so every route keeps asking it through its session read.
+export { exemptFromMaintenance, maintenanceModeHeld, refusedUnderMaintenance };
 
 /**
  * THE session read of every route outside the dispatcher: the cookie parsed, the

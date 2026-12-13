@@ -29,7 +29,8 @@ import { dirname } from 'node:path';
 import { runMigrations, startOnlineMigrations } from '../../../../install/db/migrate.ts';
 import { getCurrentDataVersion } from '../../area_maintenance/backup.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { getServerState, setServerState } from '../../resolve/server_state.ts';
+import { getServerState } from '../../resolve/server_state.ts';
+import { setMaintenanceMode } from '../../security/maintenance_mode.ts';
 import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
 import {
 	codeUpdateSentinelPath,
@@ -297,7 +298,7 @@ export function productionRunEffects(
 		lock: tryAcquireUpdateRunLock,
 		maintenance: {
 			get: () => getServerState().maintenance_mode === true,
-			set: (on) => void setServerState({ maintenance_mode: on }),
+			set: (on) => void setMaintenanceMode(on),
 		},
 		preflight: async () => {
 			try {

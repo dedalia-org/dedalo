@@ -823,6 +823,14 @@ export function destroyUserSessionsDetail(
 	return endSessionRows(rows);
 }
 
+/** Every live session's media key with its owner — the maintenance split reads the owner (E7). */
+export function listActiveMediaKeyHolders(): { userId: number; mediaKey: string }[] {
+	const rows = database
+		.query('SELECT user_id, media_key FROM sessions WHERE media_key IS NOT NULL')
+		.all() as { user_id: number; media_key: string }[];
+	return rows.map((row) => ({ userId: row.user_id, mediaKey: row.media_key }));
+}
+
 /** Every live session's media key — the exact set of markers that should exist. */
 export function listActiveMediaKeys(): string[] {
 	const rows = database
@@ -831,11 +839,26 @@ export function listActiveMediaKeys(): string[] {
 	return rows.map((row) => row.media_key);
 }
 
-/** Attach a media key to an existing session (the lazy re-key path). */
-export function setSessionMediaKey(rawToken: string, mediaKey: string): void {
-	database
-		.query('UPDATE sessions SET media_key = ? WHERE token_hash = ?')
+/**
+ * Attach a media key to a LIVE session that has NONE (the lazy re-key path, RCY-164):
+ * true only when this call set it. A row revoked meanwhile (0 rows) or keyed by a twin
+ * request first (`media_key IS NULL` fails) is never re-keyed — the caller drops the
+ * marker it laid and reads {@link sessionMediaKeyOf}. Never overwrites a key: an
+ * unconditional overwrite left the first key's marker valid with no row behind it.
+ */
+export function claimSessionMediaKey(rawToken: string, mediaKey: string): boolean {
+	const result = database
+		.query('UPDATE sessions SET media_key = ? WHERE token_hash = ? AND media_key IS NULL')
 		.run(mediaKey, sha256Hex(rawToken));
+	return result.changes === 1;
+}
+
+/** The media key a live session holds now; null when it has none or the row is gone. */
+export function sessionMediaKeyOf(rawToken: string): string | null {
+	const row = database
+		.query('SELECT media_key FROM sessions WHERE token_hash = ?')
+		.get(sha256Hex(rawToken)) as { media_key: string | null } | null;
+	return row?.media_key ?? null;
 }
 
 /** Constant-time CSRF comparison (PHP hash_equals equivalent). */

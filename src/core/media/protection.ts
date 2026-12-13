@@ -1822,6 +1822,12 @@ export function syncAuthMarkers(
 export interface MarkerOwnership {
 	readonly issued: ReadonlySet<string>;
 	readonly foreignMinAgeMs: number | null;
+	/**
+	 * Keys of LIVE sessions this pass must not honour (RCY-420 / E7: a non-root session
+	 * under maintenance) — unlinked at once, no login grace: the session row exists, so
+	 * this is a revocation, never a login in flight. Absent = none.
+	 */
+	readonly withheld?: ReadonlySet<string>;
 }
 
 /** The age a not-live marker must reach before this pass unlinks it; null = never. */
@@ -1830,8 +1836,9 @@ function markerMinAgeMs(
 	reapGraceMs: number,
 	ownership: MarkerOwnership | null,
 ): number | null {
-	if (ownership === null || ownership.issued.has(entry)) return reapGraceMs;
-	return ownership.foreignMinAgeMs;
+	if (ownership === null) return reapGraceMs;
+	if (ownership.withheld?.has(entry) === true) return 0;
+	return ownership.issued.has(entry) ? reapGraceMs : ownership.foreignMinAgeMs;
 }
 
 /** The issued, not-live keys whose marker is gone after the pass — the ledger may forget them. */

@@ -280,6 +280,17 @@ session through one function, `liveSessionFromCookie()`
 route replies as it does to an anonymous caller (a 404). `root` is served
 throughout: it is the account that lifts maintenance.
 
+On a protected install the web server serves media itself, from a per-session
+marker file, and never asks the engine (see
+[Media access protection](media_protection.md)). So maintenance has to reach
+those markers too. Turning maintenance on (`setMaintenanceMode()`,
+`src/core/security/maintenance_mode.ts`, the one door every switch goes through)
+unlinks the marker of every non-root session. The sessions themselves are kept.
+While it stays on, the hourly sweep keeps those markers away, and every API
+response to such a session clears its media cookie instead of renewing it.
+Turning maintenance off lays the markers again, so editors get their media back
+without logging in again.
+
 ### Every attempt is audited
 
 `login()` appends a `LOG IN` row to the [activity log](logger.md) on **both**

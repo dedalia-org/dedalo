@@ -149,6 +149,13 @@ one string compare against a value already on the session row — no filesystem 
     Tying the two together removes both. Gate:
     `test/unit/media_protection_cookies.test.ts`.
 
+A session created before the per-session key existed, or while protection was off, gets its
+key on its next response. The engine lays the new marker first and then writes the key to
+the session row, but only if the row still exists and still has no key. If the session was
+revoked meanwhile, or a second request of the same session got there first, the new marker
+is removed at once and the row's own key is used. A revoked session therefore never gets a
+media credential back.
+
 ## Logout revokes it (2026-08-24)
 
 Logging out unlinks **this session's** marker and no other, and a password reset unlinks every
@@ -184,6 +191,21 @@ own session store. So the sweep collects a marker only when one of two things is
 Another instance's editors therefore keep their media access through this instance's sweep.
 Instances that share a media tree should use the same `SESSION_ABSOLUTE_TTL_SECONDS`.
 Gate: `test/unit/media_session_revocation_native.test.ts` (RCY-114).
+
+## Maintenance mode withholds every non-root marker
+
+Maintenance mode refuses every session except root's, but the web server never asks the
+engine about a media request. So switching maintenance on (`setMaintenanceMode()`,
+`src/core/security/maintenance_mode.ts`, the only door that writes the flag) also removes
+the marker of every non-root session at once. The sessions themselves are not touched.
+While maintenance stays on:
+
+* the hourly sweep keeps those markers away, and keeps their keys in the ledger;
+* a response to such a session clears its media cookie and never issues a new key.
+
+Switching maintenance off lays the markers again. An editor's next page sets the cookie
+back, with no new login. Gate: `test/unit/media_session_revocation_native.test.ts`
+(RCY-339 / RCY-420).
 
 ## A separate publication server with shared media storage
 

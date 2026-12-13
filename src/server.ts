@@ -68,9 +68,7 @@ import { refuseBootOnNonUtf8Database } from './core/install/database_encoding_bo
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
-	layAuthMarker,
 	MEDIA_AUTH_COOKIE,
-	mintAuthCookieValue,
 	resolveMediaAccessMode,
 	resolveMediaAccessModeDetail,
 	retireLegacyAuthStore,
@@ -116,12 +114,10 @@ import {
 	globalAdminSessionFromCookie,
 	liveSessionFromCookie,
 	readCookie,
+	refusedUnderMaintenance,
 } from './core/security/session_gate.ts';
-import {
-	SESSION_COOKIE,
-	SESSION_IDLE_TTL_SECONDS,
-	setSessionMediaKey,
-} from './core/security/session_store.ts';
+import { claimMissingSessionMediaKey } from './core/security/session_media.ts';
+import { SESSION_COOKIE, SESSION_IDLE_TTL_SECONDS } from './core/security/session_store.ts';
 import { startToolBootHooks, toolHttpRouteFor } from './core/tools/loader.ts';
 import { safeRealpath } from './core/tools/paths.ts';
 import { serveToolsRequest } from './core/tools/serving.ts';
@@ -1176,10 +1172,11 @@ function bootHoldFor(
  *  - sessions created while protection was off, on an install where an operator has
  *    since switched it on from the maintenance widget.
  *
- * READ-MOSTLY, and the write it does is one zero-byte marker plus one UPDATE, once per
- * session ever. It deliberately does NOT regenerate the rule files: that is a login/boot
- * job, and doing it on the authenticated hot path would rewrite the whole gate under
- * load.
+ * READ-MOSTLY, and the write it does is one zero-byte marker plus one CONDITIONAL
+ * UPDATE, once per session ever (session_media.ts claimMissingSessionMediaKey: a row
+ * revoked meanwhile, or keyed by a twin request first, keeps no stray marker — RCY-164).
+ * It deliberately does NOT regenerate the rule files: that is a login/boot job, and
+ * doing it on the authenticated hot path would rewrite the whole gate under load.
  */
 function sessionMediaKeyFor(
 	session: { mediaKey?: string | null } | null,
@@ -1190,10 +1187,31 @@ function sessionMediaKeyFor(
 	if (resolveMediaAccessMode() === false) return null;
 	const rawToken = readCookie(cookieHeader, SESSION_COOKIE);
 	if (rawToken === undefined) return null;
-	const minted = mintAuthCookieValue();
-	layAuthMarker(minted);
-	setSessionMediaKey(rawToken, minted);
-	return minted;
+	return claimMissingSessionMediaKey(rawToken);
+}
+
+/**
+ * The media cookie on a response whose dispatch named no media outcome of its own (see
+ * the WC-051 note at the call site). A session Gate 2b REFUSES (maintenance, non-root —
+ * RCY-420, owner ruling E7) is never re-issued nor re-keyed: its cookie is CLEARED, and
+ * its marker is already gone (security/maintenance_mode.ts). Every other live session
+ * gets its own key back whenever the browser's value is stale.
+ */
+function appendSessionMediaCookie(
+	headers: Headers,
+	session: { userId: number; mediaKey?: string | null },
+	cookieHeader: string,
+): void {
+	const held = readCookie(cookieHeader, MEDIA_AUTH_COOKIE);
+	if (refusedUnderMaintenance(session.userId)) {
+		if (held !== undefined)
+			headers.append('Set-Cookie', mediaAuthCookieHeader('', { clear: true }));
+		return;
+	}
+	const expected = sessionMediaKeyFor(session, cookieHeader);
+	if (expected !== null && held !== expected) {
+		headers.append('Set-Cookie', mediaAuthCookieHeader(expected));
+	}
 }
 
 /**
@@ -1719,10 +1737,8 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			// Re-keying lays a marker; it must NEVER call writeRuleFiles() — this is the
 			// authenticated hot path, and a rule-file writer here rewrites the whole gate
 			// under load.
-			const expected = sessionMediaKeyFor(apiContext.session, cookieHeader);
-			if (expected !== null && readCookie(cookieHeader, MEDIA_AUTH_COOKIE) !== expected) {
-				headers.append('Set-Cookie', mediaAuthCookieHeader(expected));
-			}
+			// (RCY-420 / E7) …and a session maintenance refuses gets its cookie cleared.
+			appendSessionMediaCookie(headers, apiContext.session, cookieHeader);
 		}
 		// Long-lived streaming responses (diffusion SSE): the handler passed the
 		// dispatch gates and returned a ReadableStream — hand it to the client

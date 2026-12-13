@@ -40,18 +40,27 @@
  */
 
 import { config } from '../../config/config.ts';
-import { MARKER_REAP_GRACE_MS, reconcileAuthMarkers } from '../media/protection.ts';
-import { mediaRootIsMarked } from '../media/test_media_root.ts';
 import {
+	dropAuthMarker,
+	layAuthMarker,
+	MARKER_REAP_GRACE_MS,
+	mintAuthCookieValue,
+	reconcileAuthMarkers,
+} from '../media/protection.ts';
+import { mediaRootIsMarked } from '../media/test_media_root.ts';
+import { exemptFromMaintenance, maintenanceModeHeld } from './maintenance_gate.ts';
+import {
+	claimSessionMediaKey,
 	destroySession,
 	destroyUserSessionsDetail,
 	foreignMarkerMinAgeMs,
 	forgetIssuedMediaKeys,
 	LIVE_SESSION_DB_PATH,
-	listActiveMediaKeys,
+	listActiveMediaKeyHolders,
 	listIssuedMediaKeys,
 	pruneExpiredSessionsDetail,
 	SESSION_DB_PATH,
+	sessionMediaKeyOf,
 } from './session_store.ts';
 
 /**
@@ -126,11 +135,50 @@ export function sweepExpiredSessions(): number {
  */
 export function reconcileStoreMarkers(): void {
 	if (!reconcileIsSafeHere()) return;
-	const settled = reconcileAuthMarkers(listActiveMediaKeys(), {
+	const { honoured, withheld } = honouredMediaKeys();
+	const settled = reconcileAuthMarkers(honoured, {
 		issued: listIssuedMediaKeys(),
 		foreignMinAgeMs: foreignMarkerMinAgeMs(MARKER_REAP_GRACE_MS),
+		withheld,
 	});
-	forgetIssuedMediaKeys(settled);
+	// a withheld key is still a live session's: it stays issued, to be re-laid on exit
+	forgetIssuedMediaKeys(settled.filter((key) => !withheld.has(key)));
+}
+
+/**
+ * THE LIVE KEYS SPLIT BY MAINTENANCE (RCY-339 / RCY-420, owner ruling E7). Web-server
+ * media never reaches this process: the marker IS the credential, so Gate 2b holds for
+ * media only if a refused session has NO marker. While `maintenance_mode` is on, every
+ * session Gate 2b refuses ({@link exemptFromMaintenance}: all but root) is WITHHELD —
+ * its marker unlinked by the reconcile, its row and key kept; lifting maintenance
+ * reconciles again and re-lays them. The state is read once per pass.
+ */
+function honouredMediaKeys(): { honoured: string[]; withheld: Set<string> } {
+	const held = maintenanceModeHeld();
+	const honoured: string[] = [];
+	const withheld = new Set<string>();
+	for (const holder of listActiveMediaKeyHolders()) {
+		if (held && !exemptFromMaintenance(holder.userId)) withheld.add(holder.mediaKey);
+		else honoured.push(holder.mediaKey);
+	}
+	return { honoured, withheld };
+}
+
+/**
+ * THE LAZY RE-KEY (RCY-164): a live session that has no media key yet (created before
+ * the column, or while protection was off) gets one on its next response. The marker is
+ * laid FIRST (fail closed: a key on a row never lacks its marker), then claimed on the
+ * row only if the row still exists AND still has no key (`claimSessionMediaKey`). A
+ * session revoked meanwhile, or keyed by a twin request first, loses the claim: its
+ * marker is dropped at once — never left as a credential with no row behind it — and
+ * the row's own key (the twin's, or null) is the answer.
+ */
+export function claimMissingSessionMediaKey(rawToken: string): string | null {
+	const minted = mintAuthCookieValue();
+	layAuthMarker(minted);
+	if (claimSessionMediaKey(rawToken, minted)) return minted;
+	dropAuthMarker(minted);
+	return sessionMediaKeyOf(rawToken);
 }
 
 /**

@@ -24,7 +24,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -32,11 +32,15 @@ import {
 	issueSessionMediaKey,
 	layAuthMarker,
 	MARKER_REAP_GRACE_MS,
+	MEDIA_AUTH_COOKIE,
 	overrideMediaProtectionPathsForTests,
 	reconcileAuthMarkers,
 } from '../../src/core/media/protection.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
+import { setMaintenanceMode } from '../../src/core/security/maintenance_mode.ts';
+import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import {
+	claimMissingSessionMediaKey,
 	endSession,
 	endUserSessions,
 	reconcileStoreMarkers,
@@ -44,11 +48,14 @@ import {
 } from '../../src/core/security/session_media.ts';
 import {
 	createSession,
+	destroySession,
 	foreignMarkerMinAgeMs,
 	listActiveMediaKeys,
 	listIssuedMediaKeys,
-	setSessionMediaKey,
+	SESSION_COOKIE,
+	sessionMediaKeyOf,
 } from '../../src/core/security/session_store.ts';
+import { createRequestContext, handleRequest } from '../../src/server.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
 let scratch = '';
@@ -66,7 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	setServerState({ media_access_mode: null });
+	setServerState({ media_access_mode: null, maintenance_mode: false });
 	overrideMediaProtectionPathsForTests(null);
 	rmSync(scratch, { recursive: true, force: true });
 });
@@ -229,21 +236,156 @@ describe('RCY-114 — a shared media tree: a reconcile collects only what ITS st
 		const otherInstance = 'e'.repeat(128);
 		layAuthMarker(otherInstance);
 		ageMarker(otherInstance);
-		// This store's own orphan: a re-keyed session no longer claims its first key.
+		// This store's own orphan: a session whose row is gone and whose marker was left
+		// behind (a crash between the unlink and the delete).
 		const session = loginAs(101);
-		const rekeyed = issueSessionMediaKey();
-		if (rekeyed === null) throw new Error('no media key issued');
-		setSessionMediaKey(session.token, rekeyed);
+		const kept = loginAs(102);
+		destroySession(session.token);
+		layAuthMarker(session.key);
 		ageMarker(session.key);
+		ageMarker(kept.key);
 		expect(listIssuedMediaKeys().has(session.key)).toBe(true);
 
 		sweepExpiredSessions();
 
 		expect(existsSync(join(authDir, otherInstance))).toBe(true);
 		expect(existsSync(join(authDir, session.key))).toBe(false);
-		expect(existsSync(join(authDir, rekeyed))).toBe(true);
+		expect(existsSync(join(authDir, kept.key))).toBe(true);
 		// bounded: the settled key left the ledger, the live one stays
 		expect(listIssuedMediaKeys().has(session.key)).toBe(false);
-		expect(listIssuedMediaKeys().has(rekeyed)).toBe(true);
+		expect(listIssuedMediaKeys().has(kept.key)).toBe(true);
+	});
+});
+
+/** The markers on disk now (the dir may not exist yet). */
+function markersOnDisk(): Set<string> {
+	return new Set(existsSync(authDir) ? readdirSync(authDir) : []);
+}
+
+/** A session with NO media key — created before the column, or while protection was off. */
+function legacySession(userId: number): string {
+	return createSession(userId, `user${String(userId)}`, false, null);
+}
+
+describe('RCY-164 — the lazy re-key never leaves a credential without a row', () => {
+	test('a session revoked before its response is never re-keyed, and no marker is left', () => {
+		const token = legacySession(103);
+		const before = markersOnDisk();
+		destroySession(token); // the revocation commit ran while the request was in flight
+
+		expect(claimMissingSessionMediaKey(token)).toBeNull();
+		expect(markersOnDisk()).toEqual(before);
+	});
+
+	test('two first requests of one session converge on ONE key and ONE marker', () => {
+		const token = legacySession(104);
+		const before = markersOnDisk();
+
+		const first = claimMissingSessionMediaKey(token);
+		const twin = claimMissingSessionMediaKey(token);
+
+		expect(first).not.toBeNull();
+		expect(twin).toBe(first);
+		expect(sessionMediaKeyOf(token)).toBe(first);
+		const added = [...markersOnDisk()].filter((key) => !before.has(key));
+		expect(added).toEqual([first as string]);
+		// logout revokes the only credential the session ever had
+		endSession(token);
+		expect(existsSync(join(authDir, first as string))).toBe(false);
+	});
+});
+
+/** One API response for this session cookie (+ an optional media cookie): its media Set-Cookie. */
+async function mediaSetCookieOf(token: string, mediaKey: string | null): Promise<string | null> {
+	const cookie = [`${SESSION_COOKIE}=${token}`];
+	if (mediaKey !== null) cookie.push(`${MEDIA_AUTH_COOKIE}=${mediaKey}`);
+	const response = await handleRequest(
+		new Request('http://localhost/api/v1/json', {
+			method: 'POST',
+			headers: { cookie: cookie.join('; '), 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'zz_no_such_action', dd_api: 'dd_core_api' }),
+		}),
+		createRequestContext({}),
+	);
+	await response.text();
+	const media = response.headers
+		.getSetCookie()
+		.find((line) => line.startsWith(`${MEDIA_AUTH_COOKIE}=`));
+	return media ?? null;
+}
+
+describe('RCY-339 / RCY-420 / E7 — maintenance withholds every non-root media credential', () => {
+	test('entering maintenance unlinks the editors’ markers (rows kept), root keeps its; lifting re-lays them', () => {
+		const root = loginAs(SUPERUSER_ID);
+		const editor = loginAs(101);
+
+		setMaintenanceMode(true);
+		expect(existsSync(join(authDir, editor.key)), 'the web server refuses the editor').toBe(false);
+		expect(existsSync(join(authDir, root.key)), 'root lifts maintenance').toBe(true);
+		expect(sessionMediaKeyOf(editor.token), 'the session itself survives').toBe(editor.key);
+
+		// the hourly sweep keeps it withheld, and the ledger keeps the key (re-laid on exit)
+		sweepExpiredSessions();
+		expect(existsSync(join(authDir, editor.key))).toBe(false);
+		expect(listIssuedMediaKeys().has(editor.key)).toBe(true);
+
+		setMaintenanceMode(false);
+		expect(existsSync(join(authDir, editor.key)), 'no new login needed').toBe(true);
+		expect(existsSync(join(authDir, root.key))).toBe(true);
+	});
+
+	test('a refused session’s response CLEARS its media cookie and never re-keys; root and a lifted state are served', async () => {
+		const editor = loginAs(101);
+		const legacy = legacySession(102);
+		const legacyRoot = legacySession(SUPERUSER_ID);
+		setMaintenanceMode(true);
+		const before = markersOnDisk();
+
+		const cleared = await mediaSetCookieOf(editor.token, editor.key);
+		expect(cleared, 'cleared, not re-issued').toMatch(/^[^=]+=;.*Max-Age=0/);
+		expect(await mediaSetCookieOf(legacy, null), 'no cookie minted').toBeNull();
+		expect(sessionMediaKeyOf(legacy), 'no key claimed').toBeNull();
+		expect(markersOnDisk(), 'no marker laid').toEqual(before);
+
+		// root is never refused: its re-key still runs under maintenance
+		const rootCookie = await mediaSetCookieOf(legacyRoot, null);
+		expect(rootCookie).toContain(`${MEDIA_AUTH_COOKIE}=${sessionMediaKeyOf(legacyRoot)}`);
+
+		// lifted: the same legacy editor is re-keyed (the control the refusal is measured against)
+		setMaintenanceMode(false);
+		const issued = await mediaSetCookieOf(legacy, null);
+		const key = sessionMediaKeyOf(legacy);
+		expect(key).not.toBeNull();
+		expect(issued).toContain(`${MEDIA_AUTH_COOKIE}=${key}`);
+		expect(existsSync(join(authDir, key as string))).toBe(true);
+	});
+
+	test('the check_config widget writes maintenance through the one door', async () => {
+		const editor = loginAs(101);
+		const { widget } = await import('../../src/core/area_maintenance/widgets/check_config.ts');
+		const handler = widget.apiActions?.set_maintenance_mode;
+		if (handler === undefined) throw new Error('set_maintenance_mode is not wired');
+		await handler({ value: true }, {} as never);
+		expect(existsSync(join(authDir, editor.key))).toBe(false);
+		await handler({ value: false }, {} as never);
+		expect(existsSync(join(authDir, editor.key))).toBe(true);
+	});
+
+	test('no other src/ file writes maintenance_mode (every setServerState patch is a plain literal without it)', () => {
+		const root = join(import.meta.dir, '..', '..', 'src');
+		const offenders: string[] = [];
+		for (const file of readdirSync(root, { recursive: true }) as string[]) {
+			if (!file.endsWith('.ts')) continue;
+			if (file === 'core/security/maintenance_mode.ts' || file === 'core/resolve/server_state.ts') {
+				continue;
+			}
+			const text = readFileSync(join(root, file), 'utf8');
+			for (const call of text.matchAll(/setServerState\(([^)]*)\)/g)) {
+				const patch = call[1] ?? '';
+				// a computed key or a spread could carry the flag past a spelling check
+				if (/maintenance_mode|\[|\.\.\./.test(patch)) offenders.push(`${file}: ${patch}`);
+			}
+		}
+		expect(offenders).toEqual([]);
 	});
 });

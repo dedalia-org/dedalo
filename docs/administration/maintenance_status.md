@@ -20,6 +20,12 @@ matter:
   still valid, the server is closed). Without this, a session minted *before* maintenance
   was switched on would keep writing to the matrix tables during a data-version
   migration — the exact corruption window the gate closes.
+- **Media files** — on an install whose media is protected, the web server
+  serves the files and authorises each request by a per-session marker file.
+  Switching maintenance on removes the marker of every session except root's,
+  so editors who are still logged in cannot read protected images, audio,
+  video or documents while it lasts. Switching it off puts the markers back,
+  and editors get their media again without logging in.
 
 Only `section_id = -1` (root) passes either check. Only root can switch
 maintenance mode or the notification banner on or off: an administrator who

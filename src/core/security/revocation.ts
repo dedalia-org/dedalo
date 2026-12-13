@@ -54,7 +54,9 @@
  * transaction that authorized a write at statement 3 and refused it at statement 7,
  * leaving a half-written record. The window is ONE REQUEST long — the next request
  * presents a token whose row is gone and is refused at the door, and the media cookie is
- * already dead because its marker was unlinked before the row.
+ * already dead because its marker was unlinked before the row — and a response of that
+ * request cannot mint a new one: the lazy re-key claims the key only on a row that still
+ * exists (session_media.ts claimMissingSessionMediaKey, RCY-164).
  *
  * A LOGIN IN FLIGHT IS NOT THAT CASE (RCX-050): the row it creates is NEW, so "the next
  * request's row is gone" did not hold for it — it outlived the revocation for the whole
