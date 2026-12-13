@@ -96,15 +96,14 @@ To define an e-mail field, create an ontology node with `model: "component_email
 
 ```json
 {
-    "tipo"   : "tch442",
+    "tipo"   : "rsc102",
     "model"  : "component_email",
-    "parent" : "tch1",
-    "lg-eng" : "Contact e-mail",
-    "lg-spa" : "Correo de contacto"
+    "parent" : "rsc77",
+    "lg-eng" : "email"
 }
 ```
 
-The `section_tipo` is the section the component lives in; it is resolved from the node's `parent` chain and is **mandatory** at instantiation (auto-resolution was removed — an empty `section_tipo` returns `null`). Wiring the node as a child (directly or through a grouper) of section `tch1` is what makes the field appear in that section's edit form.
+The `section_tipo` is the section the component lives in; it is resolved from the node's `parent` chain and is **mandatory** at instantiation (auto-resolution was removed — an empty `section_tipo` returns `null`). Wiring the node as a child (directly or through a grouper) of a section is what makes the field appear in that section's edit form: `rsc102` (the People e-mail of ontology release 7.0) hangs from the `Contact` grouper `rsc77` of section `rsc75`.
 
 A realistic `properties` block for this component (all keys optional):
 

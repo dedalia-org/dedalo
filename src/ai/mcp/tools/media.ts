@@ -172,6 +172,11 @@ export async function loadMediaSource(
 	return { bytes, fileName: source.filename };
 }
 
+/** The file-name segment of a caller-supplied name ('' when there is none). */
+function humanNameOf(fileName: string): string {
+	return (fileName.split(/[\\/]/).pop() ?? '').trim();
+}
+
 async function assertRecordInScope(
 	principal: Principal,
 	sectionTipo: string,
@@ -214,6 +219,12 @@ export async function uploadMedia(
 	 * be told the upload failed when the record now holds the original.
 	 */
 	derivative_errors: string[];
+	/**
+	 * NON-failures the agent must still see (RCY-062): today a PDF transcription that
+	 * REPLACED existing text in that language. Time Machine keeps the previous text;
+	 * an agent told nothing would not know curated text was overwritten.
+	 */
+	notices: string[];
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
@@ -267,6 +278,12 @@ export async function uploadMedia(
 		section_id: sectionId,
 		lang: input.lang,
 	});
+	// THE CURATOR'S NAME (RCY-085): the caller's own file name — the base64
+	// `filename` or the drop-box file's — stated to the ingest (its rank-1 human
+	// name) AND to the record half (`original_file_name`), which otherwise falls
+	// back to the deterministic media identifier. Only the last path segment of a
+	// base64 name is a file name.
+	const humanFileName = humanNameOf(fileName);
 	// Ingest + persist + the av transcode through THE ingest door, which releases
 	// the av build claim whatever throws (ingest_and_persist.ts).
 	const result = await ingestAndPersist(
@@ -278,9 +295,13 @@ export async function uploadMedia(
 			keyDir,
 			tmpName,
 			extension,
+			...(humanFileName === '' ? {} : { originalFileName: humanFileName }),
 		},
 		// a single upload is no run: its write-back is an ordinary visible TM row
-		{ bulkProcessId: null },
+		{
+			bulkProcessId: null,
+			...(humanFileName === '' ? {} : { originalFileName: humanFileName }),
+		},
 	);
 	const jobId = result.transcodeJobId;
 	return {
@@ -292,6 +313,7 @@ export async function uploadMedia(
 			(message) =>
 				`${result.originalFileName}: imported, but a derivative could not be built — ${message}`,
 		),
+		notices: result.notices,
 		job_id: jobId,
 	};
 }
@@ -403,7 +425,9 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			'attach it to a media field (image/av/pdf/svg/3d) of a record. Images ' +
 			'regenerate their derived qualities synchronously; AV returns a job_id. ' +
 			'A non-empty derivative_errors means the file IS stored and indexed but ' +
-			'a derived tier is missing (rebuildable) — it is not an upload failure.',
+			'a derived tier is missing (rebuildable) — it is not an upload failure. ' +
+			'notices names what the upload changed beyond the file (a PDF transcription ' +
+			'that replaced existing text; Time Machine keeps the previous one).',
 		tier: 'agent',
 		write: true,
 		activity: { what: 'UPLOAD COMPLETE' },
@@ -418,7 +442,12 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			section_id: z.number().describe('The record id.'),
 			field: z.string().describe('The media field (tipo or label), e.g. "Image".'),
 			source: sourceShape,
-			lang: z.string().optional().describe('Language for translatable media (rare).'),
+			lang: z
+				.string()
+				.optional()
+				.describe(
+					"A project language (e.g. lg-spa) for translatable media; ignored for media with no language. Default: the request's data language.",
+				),
 		},
 		handler: uploadMedia,
 	}),

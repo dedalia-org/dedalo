@@ -19,8 +19,10 @@
 #   * red    → increments a consecutive-red counter and exits non-zero, so
 #              `docker ps` still reports unhealthy exactly as before;
 #   * red for WATCHDOG_THRESHOLD consecutive probes, while ARMED → sends SIGTERM
-#     to PID 1 before exiting non-zero. PID 1 IS the engine (the Dockerfile
-#     ENTRYPOINT execs it), the healthcheck runs as the same `bun` user, and the
+#     to PID 1 before exiting non-zero. On the shipped stacks PID 1 IS the engine
+#     (the Dockerfile ENTRYPOINT execs it; an overlay whose PID 1 is a wrapper —
+#     the QNAP dev loop — signals the wrapper instead, not the engine), the
+#     healthcheck runs as the same `bun` user, and the
 #     server installs a SIGTERM handler — so its own drain runs and
 #     `restart: unless-stopped` recycles the container on the resulting exit.
 #     The restart policy becomes the 503's consumer, with no docker.sock exposed
@@ -51,8 +53,14 @@
 # writes `<socket dir>/booting` holding its pid through module warm-up, the boot
 # migrations and the search-store backfill (src/core/update/boot_marker.ts —
 # supervised: DEDALO_SUPERVISED). While it names a live pid, a red is a BOOT,
-# never a recycle — bounded by PID 1's age (BOOT_MARKER_MAX_SECONDS, the systemd
-# watchdog's 4 x 900 s), since in a container the pid it names is PID 1 itself.
+# never a recycle — bounded by the age of THAT pid, the engine's own
+# (BOOT_MARKER_MAX_SECONDS, the systemd watchdog's 4 x 900 s). Not PID 1's
+# (RCY-364): on the shipped stacks the engine IS PID 1, but on a stack whose PID 1
+# is a wrapper that restarts the engine in place (the QNAP dev overlay's
+# `bun run dev:server` exit-75 loop) PID 1 is as old as the container, so a
+# PID-1 bound expired after an hour and a code update's slow boot was killed
+# mid-migration. The engine's age is read from <proc>/<pid>/stat like PID 1's; an
+# unreadable one is never "young".
 #
 # A red on a BOOT FACT (failed boot migration, a data version ahead or
 # unreachable) is never escalated: /health says `needs_human` (RCX-069).
@@ -99,16 +107,16 @@ if [ -z "$ESCALATE_CMD" ]; then
 	ESCALATE_CMD="kill -TERM 1"
 fi
 
-# PID 1's identity: "<kernel boot id>:<PID 1 start time in ticks>" — empty when
-# unreadable. The start time is field 22 of /proc/1/stat, counted after the
-# parenthesised comm (which may hold spaces).
-pid1_start_ticks() {
+# A process's start time in ticks since boot: field 22 of <proc>/<pid>/stat,
+# counted after the parenthesised comm (which may hold spaces); empty when
+# unreadable. PID 1's identity is "<kernel boot id>:<PID 1 start time>".
+start_ticks() {
 	local stat
-	stat="$(cat "$PROC_ROOT/1/stat" 2>/dev/null)" || return 0
+	stat="$(cat "$PROC_ROOT/$1/stat" 2>/dev/null)" || return 0
 	stat="${stat##*) }"
 	printf '%s' "$stat" | awk '{print $20}'
 }
-PID1_START="$(pid1_start_ticks)"
+PID1_START="$(start_ticks 1)"
 case "$PID1_START" in ''|*[!0-9]*) PID1_START="" ;; esac
 BOOT_ID="$(head -n1 "$PROC_ROOT/sys/kernel/random/boot_id" 2>/dev/null | tr -cd '0-9a-zA-Z-')"
 IDENTITY=""
@@ -137,21 +145,22 @@ write_state() {
 	printf '%s %s %s\n' "$arm" "$2" "${IDENTITY:-unknown}" > "$STATE_FILE" 2>/dev/null || true
 }
 
-# Is the engine still BOOTING? `<socket dir>/booting` names a live pid, and PID 1
-# is younger than the bound (an unreadable clock is never "young").
+# Is the engine still BOOTING? `<socket dir>/booting` names a live pid, and THAT
+# pid is younger than the bound (an unreadable clock is never "young").
 still_booting() {
-	local marker pid uptime ticks age
+	local marker pid uptime ticks age engine_start
 	marker="$(dirname "$SOCKET")/booting"
 	[ -f "$marker" ] || return 1
 	pid="$(head -n1 "$marker" 2>/dev/null || true)"
 	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
 	kill -0 "$pid" 2>/dev/null || return 1
-	[ -n "$PID1_START" ] || return 1
+	engine_start="$(start_ticks "$pid")"
+	case "$engine_start" in ''|*[!0-9]*) return 1 ;; esac
 	uptime="$(awk '{printf "%d", $1}' "$PROC_ROOT/uptime" 2>/dev/null || true)"
 	ticks="$(getconf CLK_TCK 2>/dev/null || echo 100)"
 	case "$uptime" in ''|*[!0-9]*) return 1 ;; esac
 	case "$ticks" in ''|0|*[!0-9]*) return 1 ;; esac
-	age=$(( uptime - PID1_START / ticks ))
+	age=$(( uptime - engine_start / ticks ))
 	[ "$age" -ge 0 ] && [ "$age" -lt "$BOOT_MARKER_MAX_SECONDS" ]
 }
 

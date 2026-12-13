@@ -848,7 +848,7 @@ describe('root-only actions', () => {
 		for (const action of ACTIONS) {
 			const h = harness([record('pub_a')]);
 			const code = await codeOf(run(h, action, { name: 'pub_a', api: 'v2' }, ADMIN));
-			expect(code, action).toBe('perm.denied');
+			expect(code, action).toBe('perm.superuser_required');
 			expect(h.loads(), action).toBe(0);
 			expect(h.calls, action).toEqual([]);
 		}
@@ -1664,6 +1664,10 @@ describe('New publication host on the panel: one machine first, then First use',
 		user: 'ded_1',
 		privateDir: '/home/ded_1/private',
 		agentDeps: true,
+		installScript: {
+			path: '/home/ded_1/dedalo/publication/host_agent/deploy/install.sh',
+			sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+		},
 	};
 	const oneMachine = (instance: string): PanelDraft => ({
 		instance,
@@ -1734,9 +1738,10 @@ describe('New publication host on the panel: one machine first, then First use',
 			source: SOURCE.root,
 			draft_file: '/root/museum_org.draft.json',
 			agent_deps: true,
+			install_sh_sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210', // RCY-117
 		});
 		expect(install.command).toContain(
-			'sh /home/ded_1/dedalo/publication/host_agent/deploy/install.sh museum_org --source /home/ded_1/dedalo --draft /root/museum_org.draft.json\n',
+			'exec sh /root/museum_org.install.sh museum_org --source /home/ded_1/dedalo --draft /root/museum_org.draft.json)\n',
 		);
 		expect(byName.museum_www?.install).toBeNull(); // paired: nothing to install
 		expect(byName.archive_org?.install).toBeNull(); // two machines: the kit + the package
@@ -1793,7 +1798,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		for (const action of ['apply_rules', 'push_apis', 'probe_public'] as const) {
 			const fresh = harness([record('pub_a')]);
 			expect(await codeOf(run(fresh, action, { name: 'pub_a', hosts: ['pub_a'] }, ADMIN))).toBe(
-				'perm.denied',
+				'perm.superuser_required',
 			);
 			expect(fresh.loads()).toBe(0);
 		}
@@ -1873,7 +1878,9 @@ describe('New publication host on the panel: one machine first, then First use',
 			'maintenance.action_refused',
 		);
 		const admin = harness([record('pub_a')]);
-		expect(await codeOf(run(admin, 'propose_probe', { name: 'pub_a' }, ADMIN))).toBe('perm.denied');
+		expect(await codeOf(run(admin, 'propose_probe', { name: 'pub_a' }, ADMIN))).toBe(
+			'perm.superuser_required',
+		);
 		expect(admin.loads()).toBe(0);
 	});
 

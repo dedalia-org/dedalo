@@ -8,7 +8,9 @@
  * api_web_user_code_multiple = API_WEB_USER_CODE_MULTIPLE (config.diffusion
  * .publicationApiUsers): one Swagger-docu button per publication server API v1
  * database. Codes reach the client — safe only because the maintenance read is
- * global-admin-gated (core/area/read.ts).
+ * gated by canAccessMaintenanceArea (security/permissions.ts): the superuser, or a
+ * global admin OR a developer whose profile grants dd88 at the maintenance level —
+ * every such caller sees these codes.
  *
  * THE API DOCS BUTTONS COME FROM THE PAIRING
  * (engineering/wire_contract/WC-2026-11-28-publication-api-docs-from-pairing.md).

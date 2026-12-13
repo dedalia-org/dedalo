@@ -305,6 +305,24 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['cap'],
 	},
+	// E2 (RC delta C3, WC-2026-12-11-request-weight-budget): the request broke one of its
+	// weight bounds (core/api/request_budget.ts) — the parse door's structural walk
+	// (nodes / depth / array / string_bytes) or the per-request work budget a fan-out
+	// charges before the work (work). Refused, never truncated. `bound` names which,
+	// `limit` its configured value. Caller: a narrower request is served.
+	'request.budget_exceeded': {
+		category: 'caller',
+		status: 400,
+		label_key: 'error_request_budget_exceeded',
+		message: 'The request exceeds its weight budget',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['bound', 'limit'],
+		hint:
+			'Send a smaller request (fewer items, columns or conditions). An installation that ' +
+			'legitimately needs more raises the SERVER_REQUEST_* key the message names.',
+	},
 	'request.invalid_tipo': {
 		category: 'caller',
 		status: 400,
@@ -2552,6 +2570,21 @@ export const ERROR_REGISTRY = {
 		severity: 'error',
 		disclosure: 'operator',
 		retryable: false,
+	},
+	// RCY-322 (C8 review F13): a restore whose SWAP happened and a later step failed — the
+	// target now holds the restored dump; restore_failed's "untouched" would be false there.
+	'recovery.restored_report_incomplete': {
+		category: 'unavailable',
+		status: 503,
+		label_key: 'error_recovery_restored_report_incomplete',
+		message:
+			'The database WAS restored (the swap happened), but a step after it failed: the target now holds the restored dump and the previous database is kept',
+		severity: 'error',
+		disclosure: 'operator',
+		retryable: false,
+		reason:
+			'Registered ahead of its one thrower: restore_door.ts committedOrIncomplete switches to it in ' +
+			"C8's RCY-322 commit, which deletes this reason (C1c reds a reason on a thrown code).",
 	},
 
 	// Translation. WC-2026-08-09: the provider sentence is UNTRUSTED third-party

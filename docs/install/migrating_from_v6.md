@@ -330,6 +330,17 @@ v6 computed some settings instead of stating them — the host from the request,
 
 `MEDIA_PATH` is the one that matters most: get it wrong and no media resolves, and writes made while it is wrong corrupt the media index.
 
+!!! warning "Media access: the v6 `DEDALO_PROTECT_MEDIA_FILES=false` is not carried as open media"
+    Every v6 sample configuration shipped `define('DEDALO_PROTECT_MEDIA_FILES', false)`, so the
+    `false` a v6 install carries is a default nobody chose. v7 does not read it as "media open
+    to everyone": its media tree is **fail-closed** — logged-in users see everything, anonymous
+    users only the published records' public qualities (`DEDALO_MEDIA_ACCESS_MODE='publication'`).
+    The report prints a `MEDIA ACCESS CHANGES` warning when your config carries that `false`. If
+    your install really serves its whole media tree to anyone (a fully public collection), set
+    `DEDALO_MEDIA_ACCESS_MODE=false` in `../private/.env` by hand; otherwise nothing to do. A v6
+    `true` becomes `DEDALO_MEDIA_ACCESS_MODE=private`. See
+    [Media protection](../administration/configuration/media_protection.md).
+
 ### 5.3 Try the candidate before you apply it
 
 Do not migrate straight into your live `.env`. Write the candidate (command 2 above), open it, add the hand-set keys, then boot a server against it:
@@ -356,7 +367,7 @@ It refuses to run if anything is still `UNKNOWN`, or if a **boot-critical** key 
 If the result is wrong, nothing is destroyed: the previous file is at `.env.bak.<timestamp>`. Restore it and re-run the dry run.
 
 ??? note "What is *not* migrated, on purpose"
-    - **Secrets are not invented.** `DEDALO_SALT_STRING` is dropped: in v6 it seeded a *session* token, never a password salt. v7 manages its own session secrets.
+    - **Secrets are not invented.** `DEDALO_SALT_STRING` is dropped: in v6 it seeded a *session* token, never a password salt. v7 manages its own session secrets, and its installer does not generate the key either. A line left in a `.env` is ignored.
     - **The password keys are dropped deliberately.** `DEDALO_INFORMATION` / `DEDALO_INFO_KEY` were the AES key and IV for v6 passwords. Carrying them into v7 would only preserve the ability to *decrypt* old passwords — exactly what you do not want. v7 stores Argon2id hashes, whose salt is embedded per password. They are still needed **once**, by the password migration in [6.2](#62-migrate-the-passwords) — which is why you kept the old config directory, and why you delete it afterwards.
     - **`config_areas.php`** holds no `define()`s — it is code appending to a deny list. If you denied areas, set `AREAS_DENY` yourself, or use the maintenance area.
     - **Runtime state** (maintenance mode, install status) is not config in v7 — it lives in `../private/ts_state.json` and is written by the app.
@@ -425,10 +436,22 @@ Once this has run and [§7](#7-verify) passes, the v6 config copy on the v7 host
 
 | Step | Behaviour |
 | --- | --- |
-| Schema migrations | ordered files applied before serving; they provision **only** the engine's own operational tables, never the matrix schema |
+| Schema migrations | ordered files applied before serving. Most create the engine's own operational tables, but some also change the **shared** schema your records live in, each only in one of these named, gated forms: a pinned correction of a value every shipped seed carried (an `UPDATE` of exactly that value — e.g. the diffusion elements' format key), an additive column or an unvalidated `CHECK` constraint (no table rewrite, no scan — e.g. on the time machine and the ontology tables), and a new matrix table a new section needs (e.g. the pending-tasks table). Indexes on the shared tables are never built here: see the next row |
+| Online index builds | after the server is already **serving**, `CREATE INDEX CONCURRENTLY` builds the indexes on the shared tables (no write lock — reads and saves go on, searches are only slower until it finishes). On a database migrated from v6 this includes the time-machine and activity indexes a fresh install got from its seed; they are built from the whole table, so on a large time machine this takes long, in the background |
 | Search stores | if a store table, a trigger or the store's contents are missing, the engine provisions and **backfills** `matrix_string_search` and `matrix_relation_index` |
 | Media index, observers, diffusion, caches | registered and warmed; failures are logged, not fatal |
 | Statistics wipe | a restore wipes Postgres cumulative statistics; boot **detects and warns only** |
+
+!!! note "The time-machine index build on a database migrated from v6"
+    A database migrated from v6 reaches its first v7 boot without the time-machine and
+    activity indexes, and every row of those tables is read to build them. The build
+    runs in the background once the server serves, never before it listens: the socket
+    is open, `/health` answers, and nothing should be restarted because of it. The boot
+    log names each index as it starts and finishes. A restart in the middle loses only
+    the index being built; the next boot drops the unfinished one and starts it again.
+    How long it takes on a decade-scale time machine has not been measured yet — plan
+    the first boot as a long one, outside working hours.
+    <!-- E10: duration to be measured on a large v6-migrated database (Phase C, C4) and stated here. -->
 
 !!! warning "The first boot can take minutes before it serves"
     The search-store backfill is exactly the post-migration case: the stores are empty while the data is not. It is loudly logged. Until it finishes, relation searches refuse with a maintenance message rather than returning wrong results.

@@ -157,7 +157,7 @@ function noteDenied(scope: SqlFrontierScope, section: string, component: string 
 }
 
 /** `(alias.section_tipo IN ('a','b') AND (pred)) OR …` — sections sharing a predicate grouped. */
-function renderGroups(groups: Map<string, string[]>, alias: string): string {
+export function renderGroups(groups: Map<string, string[]>, alias: string): string {
 	const parts: string[] = [];
 	for (const [predicate, sections] of groups) {
 		for (const section of sections) assertValidTipo(section, 'search hop target');

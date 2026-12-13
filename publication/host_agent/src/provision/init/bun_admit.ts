@@ -26,7 +26,7 @@
  *   - the CLOSED directories (judgeClosedRuntimeDir: root's alone all the way up, 0700): the staged
  *     Bun's when it is there (this process may be that Bun: its line is kept), and the extract
  *     directory — run, and open every file, as install.sh's line already gives the stage;
- *   - dirname(bun_bin), RUN ONLY (judgeRuntimeDir, levels init creates itself allowed; and holding
+ *   - dirname(bun_bin), RUN ONLY (fapolicyd_instance.ts executeRuleRuntime — judgeRuntimeDir, levels init creates itself allowed; and holding
  *     nothing but the Bun, fapolicyd_instance.ts runtimeStrangers — the same two laws the
  *     instance's rule file holds that directory to, so a directory refused here would be refused
  *     there too).
@@ -37,13 +37,12 @@
  */
 import { dirname } from 'node:path';
 import { type ExecResult, FAPOLICYD_PROBE_TIMEOUT_MS, TIMED_OUT_CODE } from '../exec_contract';
-import { installRunFapolicydRules, runtimeStrangers } from '../fapolicyd_instance';
+import { executeRuleRuntime, installRunFapolicydRules } from '../fapolicyd_instance';
 import type { FapolicydRules, RootOnlyRuntime, RuntimeLstat } from '../fapolicyd_rules';
 import {
 	fapolicydRulesPath,
 	isOurFapolicydRules,
 	judgeClosedRuntimeDir,
-	judgeRuntimeDir,
 	renderFapolicydRules,
 } from '../fapolicyd_rules';
 import { rootProgramProblem } from '../root_program';
@@ -91,25 +90,12 @@ function closed(dir: string, lstat: RuntimeLstat): RootOnlyRuntime {
 
 /** dirname(bun_bin) as an execute-only runtime, or the refusal (the instance's rule file would refuse it too). */
 function installedDir(target: string, ports: BunAdmitPorts): RootOnlyRuntime {
-	const dir = dirname(target);
-	const verdict = judgeRuntimeDir(dir, ports.lstat, { absent: 'root_creates' });
-	const refuse = (why: string): never => {
-		throw new BunInstallRefused(
-			`bun: fapolicyd is running and no rule may let '${target}' run: ${why}. A rule lets every account run any program under the directory it names; nothing was changed`,
-		);
-	};
-	if (!verdict.ok) return refuse(verdict.reason);
-	const names = ports.lstat(dir) === null ? [] : ports.list(dir);
-	if (names === null) return refuse(`${dir} could not be listed (what else it holds is unknown)`);
-	const strangers = runtimeStrangers(target, names);
-	if (strangers.length > 0)
-		return refuse(
-			`${dir} also holds ${strangers
-				.slice(0, 5)
-				.map((name) => JSON.stringify(name).slice(1, -1))
-				.join(', ')}`,
-		);
-	return verdict.runtime;
+	// The one door (fapolicyd_instance.ts executeRuleRuntime): root's alone AND the Bun's alone.
+	const verdict = executeRuleRuntime(target, ports.lstat, ports.list, { absent: 'root_creates' });
+	if (verdict.ok) return verdict.runtime;
+	throw new BunInstallRefused(
+		`bun: fapolicyd is running and no rule may let '${target}' run: ${verdict.reason}. A rule lets every account run any program under the directory it names; nothing was changed`,
+	);
 }
 
 /**

@@ -43,7 +43,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, linkSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { privateDir } from '../../config/env.ts';
+import { privateDir, processEnvValue } from '../../config/env.ts';
 import { isRepositoryReference } from './image_registries.ts';
 import { INSTALL_CHANNELS, type InstallChannel } from './install_stamp.ts';
 import { identityOfImageTag, parseReleaseVersion } from './release_identity.ts';
@@ -60,9 +60,15 @@ export const OUTCOME_FILE = 'last_outcome.json';
 /** The floor of the alive window: a heartbeat at most this old (or 3 intervals) is alive. */
 export const ALIVE_FLOOR_SECONDS = 180;
 
-/** The channel directory (the seam: tests and the CLI's --dir pass their own). */
+/**
+ * The channel directory. Seams: tests and the CLI's --dir pass their own; and
+ * DEDALO_IMAGE_UPDATE_DIR in the PROCESS environment (a test_seam, never the
+ * configuration file — the host updater does not read it) repoints the default,
+ * which the test preload sets for every run, so a suite gate that takes the
+ * production default can never read or answer the installation's channel.
+ */
 export function imageUpdateDir(dir?: string): string {
-	return dir ?? join(privateDir, 'image_update');
+	return dir ?? processEnvValue('DEDALO_IMAGE_UPDATE_DIR') ?? join(privateDir, 'image_update');
 }
 
 // ---------------------------------------------------------------------------

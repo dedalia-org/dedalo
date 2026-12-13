@@ -57,7 +57,7 @@ Response shape (snake_case at the API boundary, converted there from the subsyst
 
 ```json
 {
-  "seed":    { "section_tipo": "numisdata4", "section_id": 512, "thumb_url": "/media/image/thumb/0/numisdata21_numisdata4_512.jpg" },
+  "seed":    { "section_tipo": "numisdata4", "section_id": 512, "thumb_url": null },
   "profile": { "id": "coin_types", "label": "Coin identification" },
   "results": [
     {
@@ -139,7 +139,7 @@ The tool renders whatever the profile decides; it has no configuration of its ow
   "id": "coin_types",
   "label": "Coin identification",
   "typeSectionTipo": "numisdata3",
-  "previewComponent": "numisdata21",
+  "previewComponent": null,
   "thresholds": { "sameType": 0.85, "candidate": 0.5 },
   "criteria": [
     { "id": "obverse_legend", "label": "Type › Obverse legend",
@@ -147,7 +147,7 @@ The tool renders whatever the profile decides; it has no configuration of its ow
                 { "section_tipo": "numisdata3", "component_tipo": "numisdata40"  } ],
       "role": "identifying", "mode": "same_locator", "weight": 3, "required": true },
     { "id": "weight_g", "label": "Weight (g)",
-      "path": [ { "section_tipo": "numisdata4", "component_tipo": "numisdata22" } ],
+      "path": [ { "section_tipo": "numisdata4", "component_tipo": "numisdata133" } ],
       "role": "descriptive", "mode": "numeric_tolerance", "tolerance": 0.15 }
   ]
 }
@@ -157,7 +157,7 @@ What matters to a tool developer:
 
 - **A criterion is a search path.** `path` is an SQO `path` — its steps are snake_case because they reach the search engine unmodified — so a criterion can cross records (*Coin → Type → Obverse legend*), and the field picker that produces one is the search panel's own recursive component list.
 - **The descriptor is refused loudly, never degraded.** An unknown key, a dangling path hop, a component declared under a section that does not hold it, thresholds that can never be satisfied — all throw, and the message reaches the panel as `invalid_profile`. A criterion that quietly stopped contributing would still produce a confident score from fewer features than were configured, and ranked output hides that completely.
-- **`previewComponent`** names the media component whose *thumb* derivative illustrates a record. It is what makes the thumbnails possible: the candidate's section is arbitrary, so the client cannot know which media component stands for the object, and only the profile can say. It is validated at parse time to exist, to be a media component, to have a thumb tier (so `component_svg` is refused) and to belong to one of the profile's sections.
+- **`previewComponent`** names the media component whose *thumb* derivative illustrates a record. It is what makes the thumbnails possible: the candidate's section is arbitrary, so the client cannot know which media component stands for the object, and only the profile can say. It is validated at parse time to exist, to be a media component, to have a thumb tier (so `component_svg` is refused) and to belong to one of the profile's sections. The example declares none because the coin section `numisdata4` holds no media component of its own (in ontology release 7.0 its photographs are Image records reached through a portal), so every `thumb_url` it answers is `null`; a section that does hold one names it — in the Image section `rsc170` that is `rsc29`, a `component_image`.
 - **Absent is not malformed.** A section with no `properties.identify` yields `no_profile`, which the tool renders as information.
 
 Resolved profiles are cached per section and dropped on any ontology write, so a curator's fix takes effect on the next request.

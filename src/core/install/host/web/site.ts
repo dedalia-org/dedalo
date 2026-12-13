@@ -22,15 +22,20 @@ export interface SiteInput {
 	/** The web server's log directory (this instance's own log files go there). */
 	readonly logDir: string;
 	/**
-	 * The media gate's two nginx rule files the site includes — GIVEN by the
-	 * caller, never derived from the instance name (campaign 3 C3-2: the docker
-	 * stack once inherited the production copy layout and included files that
-	 * do not exist in its container): production, the root-owned copies
-	 * (web/nginx.ts productionMediaRules); the docker stack, the engine's own
-	 * files in the shared media volume. Apache ignores it (its gate is the
-	 * generated .htaccess in the media directory).
+	 * The media gate's rule files the site includes — GIVEN by the caller, never
+	 * derived from the instance name (campaign 3 C3-2: the docker stack once
+	 * inherited the production copy layout and included files that do not exist
+	 * in its container). Production: ALWAYS the root-owned copies, whatever the
+	 * media mode (RCY-058 — the site never depends on the mode: the copy of an
+	 * instance whose gate is off is the OFF render, hardening only; turning the
+	 * gate on later is the copy refresh, never a new site) — nginx
+	 * productionMediaRules, Apache apacheMediaRules (owner ruling RCX-245: the
+	 * media <Directory> has AllowOverride None and Includes root's render of the
+	 * .htaccess; the instance's own .htaccess is never read). The docker stack:
+	 * the engine's files in the shared volume when gated, null when its gate is
+	 * off (the open location — its nginx is the container's own).
 	 */
-	readonly mediaRules: NginxMediaRules;
+	readonly mediaRules: MediaRules | null;
 	/**
 	 * The engine caps the site's body limits are derived from (body_limits.ts) —
 	 * REQUIRED, so no caller renders the catalog defaults by omission: production
@@ -40,12 +45,12 @@ export interface SiteInput {
 	readonly bodyCaps: EngineBodyCaps;
 }
 
-/** Where a site's nginx media gate comes from: the two files, and why those (the site's comment). */
-export interface NginxMediaRules {
-	/** The server-scope rule file. */
+/** Where a site's media gate comes from: the files, and why those (the site's comment). */
+export interface MediaRules {
+	/** The server-scope rule file (nginx) / the media-directory rules (Apache). */
 	readonly server: string;
-	/** The http-scope map file. */
-	readonly map: string;
+	/** The http-scope map file (nginx; Apache has none). */
+	readonly map: string | null;
 	/** Comment sentences written above the server-scope include. */
 	readonly note: readonly string[];
 }
@@ -70,6 +75,21 @@ export const ENGINE_PREFIXES: readonly string[] = Object.freeze([
 	'/dedalo/ai_models/',
 	'/dedalo/upload_tmp/',
 ]);
+
+/**
+ * THE APP PAGE IS THE ENGINE'S (RCY-057): every HTML document and directory URL
+ * under /dedalo/ — the app page /dedalo/core/page/ above all — is proxied, so the
+ * engine's own Content-Security-Policy (APP_CSP, src/core/api/static_asset.ts:
+ * dynamic — tile hosts, update-master origins) reaches the browser. Served from
+ * the client alias it carried none, and every injected script ran. ONE source:
+ * no web server renders a copy of the policy. The media URL is excluded (its own
+ * gate serves it — and refuses every .html there). nginx: a regex location (it
+ * wins over the client prefix location; the `=` entry redirects still win over
+ * it); Apache: a ProxyPassMatch before `ProxyPass /dedalo !`.
+ */
+export function enginePagePattern(mediaDir: string): string {
+	return `^/dedalo/(?!${mediaDir}/)(?:[^/]+/)*(?:[^/]*\\.x?html?)?$`;
+}
 
 /** The https origin as the redirect writes it (the port only when it is not 443). */
 export function httpsOrigin(answers: InstallAnswers): string {

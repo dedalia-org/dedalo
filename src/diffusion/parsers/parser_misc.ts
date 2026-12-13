@@ -4,7 +4,6 @@
  * parser_info.ts, parser_map.ts (behavior parity).
  */
 
-import { stripTags } from '../../core/resolve/html_text.ts';
 import { decodeMarkupKeptEntities } from '../resolve/default_value.ts';
 import {
 	hasCoordinate,
@@ -12,6 +11,7 @@ import {
 	phpNumberFormat16RoundTrip,
 	toCoordinate,
 } from '../resolve/geo_coordinate.ts';
+import { phpStripTags } from '../resolve/php_strip_tags.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -344,7 +344,7 @@ export const mapCustom: ItemParserFn = (items, options) => {
 					? decodeMarkupKeptEntities(String(raw))
 					: String(raw)
 				: null;
-		const str = text !== null ? stripTags(text).trim() : '';
+		const str = text !== null ? phpStripTags(text).trim() : '';
 		const idKey = String(item.id);
 		if (group.idMap.has(idKey)) {
 			(group.idMap.get(idKey) as string[]).push(str);

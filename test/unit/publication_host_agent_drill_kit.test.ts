@@ -244,14 +244,53 @@ describe('drill kit — the exec stand-ins', () => {
 				await Bun.sleep(50);
 			}
 		}
+		// RCY-373 / RCY-104: the orphan sweep lists the running instance; the identity proof's
+		// User= lookup answers the account the stand-in started it as (the drill's own).
+		const out = (...argv: string[]) => {
+			const r = Bun.spawnSync([join(sbin, 'systemctl'), ...argv], {
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			return { code: r.exitCode, out: r.stdout.toString() };
+		};
+		const listArgv = [
+			'list-units',
+			'--all',
+			'--plain',
+			'--no-legend',
+			`dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`,
+		];
+		expect(out(...listArgv)).toEqual({
+			code: 0,
+			out: `${unit} loaded active running drill scratch\n`,
+		});
+		const me = Bun.spawnSync(['id', '-un'], { stdout: 'pipe' }).stdout.toString();
+		expect(out('show', '--property=User', '--value', unit)).toEqual({ code: 0, out: me });
+		expect(out('show', '--property=User', '--value', 'dedalo-publication-api-v2')).toEqual({
+			code: 0,
+			out: me,
+		});
+		expect(out('show', '--property=User', '--value', 'apache2').code).toBe(64);
+		expect(
+			out(
+				'show',
+				'--property=User',
+				'--value',
+				`dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}99.service`,
+			).code,
+		).toBe(64);
+		expect(out('list-units', '--all', `other${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`).code).toBe(64);
 		expect(sys('stop', unit)).toBe(0);
+		expect(out(...listArgv)).toEqual({ code: 0, out: '' });
 		expect(got.body).toEqual({
 			env: 'production',
 			probe: 'from-shared',
 			cwd: realpathSync(release),
 		});
 		await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
-		const lines = readFileSync(slog, 'utf8').split('\n').filter(Boolean);
+		const lines = readFileSync(slog, 'utf8')
+			.split('\n')
+			.filter((line) => line !== '' && !/ (list-units|show) /.test(line));
 		expect(lines.slice(-3)).toEqual([
 			`${SYSTEMCTL} start ${unit}`,
 			`scratch started in ${realpathSync(release)}`,

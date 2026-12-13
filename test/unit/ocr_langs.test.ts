@@ -1,6 +1,6 @@
 /**
  * T0-11 D3 — the ONE map from a Dédalo language to its Tesseract model and the
- * OS package shipping it (src/core/media/engine/ocr_langs.ts). Pure: no DB, no
+ * OS package shipping it (src/core/media/engine/ocr_lang_table.ts; the refusal in ocr_langs.ts). Pure: no DB, no
  * binary. The OCR door, the installer plan and system_info all read this map.
  */
 
@@ -9,12 +9,12 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { INSTALL_LANG_CODES } from '../../src/core/install/lang_catalog.ts';
 import {
 	debianTesseractPackage,
-	requireTesseractModel,
 	rhelTesseractPackage,
 	TESSERACT_MODELS,
 	TESSERACT_OSD_MODEL,
 	tesseractModelFor,
-} from '../../src/core/media/engine/ocr_langs.ts';
+} from '../../src/core/media/engine/ocr_lang_table.ts';
+import { requireTesseractModel } from '../../src/core/media/engine/ocr_langs.ts';
 
 describe('ocr_langs: Dédalo lang → Tesseract model', () => {
 	test('strip lg- when the code is a Tesseract model', () => {

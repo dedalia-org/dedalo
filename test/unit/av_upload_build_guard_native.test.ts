@@ -49,6 +49,7 @@ import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { toErrorEnvelope } from '../../src/core/errors/convert.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	avIngestTarget,
 	submitAvTranscode,
@@ -67,6 +68,7 @@ import {
 	requireMediaRoot,
 } from '../../src/core/media/path.ts';
 import * as files_info_persist from '../../src/core/media/tools/files_info_persist.ts';
+import { wireReason } from '../../src/core/media/wire_line.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -456,7 +458,11 @@ describe('A1-01 the av upload door (processUploadedFile)', () => {
 			const errors = spyOn(console, 'error').mockImplementation(() => {});
 			try {
 				const result = await pending;
-				expect(result.derivativeErrors.some((error) => error.includes('was lost'))).toBe(true);
+				// The lost hold is a derivative line with the media.build_running SENTENCE —
+				// the LOG-only text (it names the lock) stays in the log (RCY-229).
+				const lost = wireReason(new DedaloError('media.build_running', { message: 'lost' }));
+				expect(result.derivativeErrors.some((error) => error.endsWith(lost))).toBe(true);
+				expect(errors.mock.calls.some((call) => String(call[0]).includes('was lost'))).toBe(true);
 				const before = liveJobsOf(identity);
 				const refused = refusalOfSync(() => mustGet(result.startTranscode, 'startTranscode')());
 				expect(refused.code).toBe('media.build_running');

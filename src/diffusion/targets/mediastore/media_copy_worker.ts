@@ -11,10 +11,13 @@
  *    withdraws again); (3) into the queued sync (withdraw-only pass first, then the plan
  *    deletes the files and verifies). Publish is debounced (PUBLISH_DEBOUNCE_MS): one
  *    planning walk.
- *  - (1) BEFORE (3): no lane unit starts while an immediate withdrawal begun before it is
- *    in flight on its host (settledWithdrawals). (1) records its marker pending only once
- *    the agent's status answers; a round that verified meanwhile would leave that record
- *    behind every verify — a pending deletion nothing settles until some later round.
+ *  - (1) BEFORE (3): no lane unit starts while an immediate withdrawal begun before it
+ *    STARTS is in flight on its host (settledWithdrawals, read when the unit's turn comes —
+ *    never a snapshot taken when it was queued: a withdrawal whose keys MERGED into an
+ *    already-queued run began after that run was queued, RCX-207). (1) records its marker
+ *    pending only once the agent's status answers; a round that verified meanwhile would
+ *    leave that record behind every verify — a pending deletion nothing settles until
+ *    some later round.
  *  - THE LATENCY BOUND of a withdrawal (M2) is path (1)'s, independent of any transfer:
  *    after the flip, one status read (hostTakesCopy; AGENT_TIMEOUTS_MS.read, plus the
  *    pairing proof's AGENT_TIMEOUTS_MS.health when not yet proved) and one runtime write,
@@ -149,11 +152,11 @@ export class MediaCopyWorker {
 	 */
 	exclusive<T>(host: string, work: (takeWithdrawn: TakeWithdrawn) => Promise<T>): Promise<T> {
 		const lane = this.lane(host);
-		const before = settledWithdrawals(lane);
 		// Detached: a caller inside a transaction must not lend it to the lane's units.
-		const done = Promise.all([lane.tail, before]).then(() =>
-			runDetachedFromTransaction(() => work(() => this.drain(lane))),
-		);
+		// The withdrawals waited for are read when the unit's turn comes (see the header).
+		const done = lane.tail
+			.then(() => settledWithdrawals(lane))
+			.then(() => runDetachedFromTransaction(() => work(() => this.drain(lane))));
 		this.advance(host, lane, done);
 		return done;
 	}
@@ -275,8 +278,7 @@ export class MediaCopyWorker {
 			return lane.queued.done;
 		}
 		const run: QueuedRun = { keys: new Set(keys), done: Promise.resolve(null) };
-		const before = settledWithdrawals(lane);
-		run.done = Promise.all([lane.tail, before]).then(() =>
+		run.done = lane.tail.then(() =>
 			runDetachedFromTransaction(() => this.runQueued(host, lane, run)),
 		);
 		lane.queued = run;
@@ -289,9 +291,14 @@ export class MediaCopyWorker {
 		lane: HostLane,
 		run: QueuedRun,
 	): Promise<CopyApplyReport | null> {
+		// CLOSED to merges first: a flip from here on queues the NEXT run. Every key
+		// pre-empt holds now was merged into this run's keys at the same flush.
 		if (lane.queued === run) lane.queued = null;
-		// Every key pre-empt holds now was merged into this run's keys at the same flush.
 		lane.preempt.clear();
+		// Then wait for every immediate withdrawal in flight NOW — the ones of keys merged
+		// into this run after it was queued included (RCX-207). Closed first, so this set
+		// is final: a later flip's withdrawal belongs to the next run (this one pre-empts it).
+		await settledWithdrawals(lane);
 		if (this.stopped) return null;
 		const report = await this.deps.syncHost(host, [...run.keys], () => this.drain(lane));
 		if (report !== null) this.tell(host, report);
@@ -316,10 +323,11 @@ export class MediaCopyWorker {
 /**
  * Resolves once every immediate withdrawal ALREADY in flight on the lane's host has
  * settled (each is caught and logged in withdrawAtOnce, so this never rejects). A lane unit
- * waits for it: a withdrawal records its marker pending only after the agent's status
- * answers, so a round that ran meanwhile could verify the marker gone BEFORE that record —
- * which then outlived every verify (the stale pending deletion the drill caught). The
- * withdrawal never waits for the lane (its latency bound, M2, is unchanged).
+ * waits for it AT ITS START (never a snapshot from when it was queued — RCX-207): a
+ * withdrawal records its marker pending only after the agent's status answers, so a round
+ * that ran meanwhile could verify the marker gone BEFORE that record — which then outlived
+ * every verify (the stale pending deletion the drill caught). The withdrawal never waits
+ * for the lane (its latency bound, M2, is unchanged).
  */
 function settledWithdrawals(lane: HostLane): Promise<unknown> {
 	return Promise.all([...lane.withdrawing]);

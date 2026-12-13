@@ -296,13 +296,30 @@ async function scalar(
 	return run.exitCode === 0 ? run.stdout.trim() : null;
 }
 
+/**
+ * Which column of public.matrix_updates holds the version — `data` (v7) or `datos`
+ * (v6, RCY-079 class) — read from the catalog, never by provoking a 42703; null when
+ * the table is absent or has neither. The engine's own reader applies the same rule
+ * (area_maintenance/backup.ts versionColumnOf).
+ */
+async function updatesVersionColumn(conn: DbConnDescriptor): Promise<'data' | 'datos' | null> {
+	const columns = await scalar(
+		conn,
+		"SELECT string_agg(attname::text, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = to_regclass('public.matrix_updates') AND attnum > 0 AND NOT attisdropped AND attname IN ('data', 'datos')",
+	);
+	const present = (columns ?? '').split(',');
+	if (present.includes('data')) return 'data';
+	return present.includes('datos') ? 'datos' : null;
+}
+
 /** The engine version a committed seed stamped (matrix_updates), or null. */
-async function seededVersion(conn: DbConnDescriptor): Promise<string | null> {
-	const present = await scalar(conn, "SELECT to_regclass('public.matrix_updates') IS NOT NULL");
-	if (present !== 't') return null;
+export async function seededVersion(conn: DbConnDescriptor): Promise<string | null> {
+	const column = await updatesVersionColumn(conn);
+	if (column === null) return null;
+	// `column` is one of two literals, never caller text.
 	const version = await scalar(
 		conn,
-		"SELECT data->>'dedalo_version' FROM matrix_updates WHERE data ? 'dedalo_version' ORDER BY string_to_array(data->>'dedalo_version', '.')::int[] DESC LIMIT 1",
+		`SELECT ${column}->>'dedalo_version' FROM public.matrix_updates WHERE ${column} ? 'dedalo_version' ORDER BY string_to_array(${column}->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
 	);
 	return version === null || version === '' ? null : version;
 }
@@ -334,6 +351,12 @@ export interface TargetDatabaseState {
 	installStamp: string | null;
 	/** The connecting role may stamp it (owns the database, or is a superuser). */
 	canStamp: boolean;
+	/**
+	 * Its encoding, as pg_encoding_to_char spells it (`UTF8`, `SQL_ASCII`,
+	 * `LATIN1`…); null when there is no database to read (or the read failed).
+	 * Judged by database_encoding.ts — the one policy every door applies (RCY-122).
+	 */
+	encoding: string | null;
 }
 
 /** Not a system schema (the catalog's own, toast, temp). */
@@ -404,8 +427,9 @@ async function installerSessions(
 /**
  * The terminal installer's DATABASE PREFLIGHT: does the target exist, is it
  * empty for an install (zero user objects), which extensions predate the
- * install, and is any other installer session (a seed restore above all) still
- * running on it. Never writes. `ownAppName` = this process's PGAPPNAME, so its
+ * install, is any other installer session (a seed restore above all) still
+ * running on it, and its encoding (fresh_target.ts refuses anything but UTF8 —
+ * RCY-122). Never writes. `ownAppName` = this process's PGAPPNAME, so its
  * own pool and psql sessions are not counted.
  */
 export async function inspectTargetDatabase(
@@ -424,6 +448,7 @@ export async function inspectTargetDatabase(
 		installSessions: [],
 		installStamp: null,
 		canStamp: false,
+		encoding: null,
 	};
 	if ((await scalar(conn, 'SELECT 1')) === null) {
 		const maintenance = await scalar(
@@ -464,7 +489,17 @@ export async function inspectTargetDatabase(
 		installSessions: sessions.others,
 		installStamp: await installStampOf(conn),
 		canStamp: canStamp === 't',
+		encoding: await databaseEncodingOf(conn),
 	};
+}
+
+/** The connected database's encoding (pg_encoding_to_char spelling), or null when unread. */
+async function databaseEncodingOf(conn: DbConnDescriptor): Promise<string | null> {
+	const encoding = await scalar(
+		conn,
+		'SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = current_database()',
+	);
+	return encoding === null || encoding === '' ? null : encoding;
 }
 
 /**

@@ -34,7 +34,15 @@
  * `Y-m-d_Gis`. Do NOT unify: time-machine scanners and humans read both.
  */
 
-import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from 'node:fs';
+import {
+	existsSync,
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+} from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { config } from '../../config/config.ts';
@@ -62,10 +70,10 @@ import {
  * which has no PHP counterpart at all) that is simply this engine's own choice,
  * but on `ingest/add_file.ts` — the pre-overwrite upload backup, which IS
  * PHP's rename_old_files — it is a KNOWN, ledgered divergence in the on-disk
- * name. Nothing reads the stamp to make a decision (the deleted/ scan matches
- * `<stem>_deleted_<stamp>.<ext>` and orders by name), so it costs recognisability, not
- * recoverability. Handed off rather than changed here: the two callers would
- * have to be told apart first, and that is not this workstream's file.
+ * name. The minute granularity no longer costs recoverability: a second move of
+ * one file within a minute takes `<stamp>-1`, `-2`, … and never replaces the
+ * first backup (moveToDeleted's ladder, RCX-089), and the deleted/ scan orders by
+ * the TIME the stamp names, Hi and Gis alike (deletedVersionOrder, RCX-249).
  */
 export function deletedStampHi(now: Date): string {
 	const pad = (v: number): string => String(v).padStart(2, '0');
@@ -111,12 +119,60 @@ export function moveToDeleted(
 	);
 	if (!existsSync(deletedDir)) mkdirSync(deletedDir, { recursive: true, mode: 0o775 });
 	const extSuffix = extension !== '' ? `.${extension}` : '';
-	const target = opts.bulkProcessId
-		? `${deletedDir}/${stem}${extSuffix}`
-		: `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}${extSuffix}`;
-	renameSync(source, assertInsideMediaRoot(target, opts.mediaRoot));
-	return target;
+	if (opts.bulkProcessId) {
+		const target = `${deletedDir}/${stem}${extSuffix}`;
+		renameSync(source, assertInsideMediaRoot(target, opts.mediaRoot));
+		return target;
+	}
+	const base = `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}`;
+	return moveExclusive(source, (n) =>
+		assertInsideMediaRoot(`${base}${n === 0 ? '' : `-${n}`}${extSuffix}`, opts.mediaRoot),
+	);
 }
+
+/** How many `-n` suffixes a stamped deleted/ name tries before it refuses. */
+const DELETED_NAME_LADDER = 1000;
+
+/**
+ * Move `source` to the first FREE name of the ladder `nameAt(0)`, `nameAt(1)`, …
+ * — never over an existing file (RCX-089). The stamp is minute-granular (PHP
+ * move_deleted_file's `Y-m-d_Hi`), so two overwrites of one master within a
+ * minute named the same deleted/ file, and `rename` silently replaced the first
+ * backup: the archival original was gone. The claim of a name is a hard LINK
+ * (exclusive: EEXIST when taken, even by a concurrent mover), then the source is
+ * unlinked. Where the filesystem has no hard links (EPERM/ENOTSUP/EXDEV on some
+ * network shares) the name is checked, then renamed — exact for sequential
+ * movers, which a held component makes every mover of one master.
+ */
+function moveExclusive(source: string, nameAt: (n: number) => string): string {
+	for (let n = 0; n < DELETED_NAME_LADDER; n += 1) {
+		const target = nameAt(n);
+		const claimed = claimName(source, target);
+		if (claimed === 'taken') continue;
+		if (claimed === 'linked') unlinkSync(source);
+		else renameSync(source, target);
+		return target;
+	}
+	throw new DedaloError('media.operation_failed', {
+		message: `moveToDeleted: ${String(DELETED_NAME_LADDER)} deleted/ names of ${source} are taken`,
+	});
+}
+
+/** Link `source` at `target`: linked, taken (EEXIST), or no-links (rename after a check). */
+function claimName(source: string, target: string): 'linked' | 'taken' | 'no-links' {
+	try {
+		linkSync(source, target);
+		return 'linked';
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') return 'taken';
+		if (!NO_HARD_LINK_CODES.has(String(code))) throw error;
+		return existsSync(target) ? 'taken' : 'no-links';
+	}
+}
+
+/** The link errors that mean "this filesystem gives no hard link here", not a failure. */
+const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'EMLINK']);
 
 /**
  * Back up any existing file at `absolutePath` into deleted/ BEFORE it is
@@ -130,6 +186,23 @@ export function renameOldFiles(
 	return existsSync(assertInsideMediaRoot(absolutePath, mediaRoot))
 		? moveToDeleted(absolutePath, { now, mediaRoot })
 		: null;
+}
+
+/**
+ * Put a file renameOldFiles moved into deleted/ BACK at `target`, after the step
+ * that was to replace it failed: a failed replace must leave the tier as it was,
+ * never with no file at its path. Best-effort and never throws — the caller is
+ * already propagating the replace's own error; a failed restore is LOGGED with
+ * the backup's path (where the file still is). `who` names the door in the log.
+ */
+export function restoreBackedUp(backup: string, target: string, who: string): void {
+	try {
+		renameSync(backup, target);
+	} catch (error) {
+		console.error(
+			`[media] ${who}: the previous file could not be restored from ${backup}: ${(error as Error).message}`,
+		);
+	}
 }
 
 /**
@@ -256,8 +329,48 @@ function deletedVersionName(stem: string, extension: string): { test(name: strin
 	return { test: (name) => isFramedBy(name, prefix, suffix, DELETED_VERSION_STAMP) };
 }
 
-/** The date + time stamp between a deleted version's stem and its extension. */
-const DELETED_VERSION_STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}$/;
+/**
+ * The date + time stamp between a deleted version's stem and its extension, with
+ * the uniqueness suffix `-<n>` moveToDeleted adds when a minute already holds one
+ * (RCX-089).
+ */
+const DELETED_VERSION_STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}(?:-[0-9]{1,4})?$/;
+
+/**
+ * The ORDER of deleted versions (RCX-249): by the TIME the stamp names, never by
+ * the name. A PHP-era `Gis` stamp (5–6 digits, h:mm:ss) and this engine's `Hi`
+ * (3–4 digits, h:mm) of one day compared as numbers ranked any Gis above any Hi
+ * — 9:05:00 ('90500') after 21:00 ('2100'), so an undelete restored the wrong
+ * version. Key: date, seconds of the day, the `-n` suffix, then the file's mtime
+ * (two Hi stamps of one minute, written before the suffix existed).
+ */
+function deletedVersionOrder(a: DeletedVersion, b: DeletedVersion): number {
+	return (
+		a.date.localeCompare(b.date) ||
+		a.seconds - b.seconds ||
+		a.suffix - b.suffix ||
+		a.mtimeMs - b.mtimeMs
+	);
+}
+
+interface DeletedVersion {
+	path: string;
+	date: string;
+	seconds: number;
+	suffix: number;
+	mtimeMs: number;
+}
+
+/** Parse a deleted version's stamp (already validated by DELETED_VERSION_STAMP). */
+function parseDeletedVersion(path: string, stamp: string, mtimeMs: number): DeletedVersion {
+	const [date = '', rest = ''] = stamp.split('_');
+	const [time = '', suffix = '0'] = rest.split('-');
+	const seconds =
+		time.length <= 4
+			? Number(time.slice(0, -2)) * 3600 + Number(time.slice(-2)) * 60
+			: Number(time.slice(0, -4)) * 3600 + Number(time.slice(-4, -2)) * 60 + Number(time.slice(-2));
+	return { path, date, seconds, suffix: Number(suffix), mtimeMs };
+}
 
 /**
  * `name` is `prefix` + a `middle`-shaped run + `suffix` — the retired
@@ -280,18 +393,29 @@ function listDeletedIn(dir: string, stem: string, extension: string): string[] {
 	const deletedDir = `${dir}/deleted`;
 	if (!existsSync(deletedDir)) return [];
 	const versionName = deletedVersionName(stem, extension);
-	const matches = readdirSync(deletedDir)
-		.filter((name) => versionName.test(name))
-		.map((name) => `${deletedDir}/${name}`)
-		.filter((path) => {
-			try {
-				return statSync(path).isFile();
-			} catch {
-				return false;
-			}
-		});
-	// Natural sort (PHP natsort) so '..._9' precedes '..._10'.
-	return matches.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+	const prefixLength = `${stem}_deleted_`.length;
+	const suffixLength = extension === '' ? 0 : extension.length + 1;
+	const versions: DeletedVersion[] = [];
+	for (const name of readdirSync(deletedDir)) {
+		if (!versionName.test(name)) continue;
+		const path = `${deletedDir}/${name}`;
+		const stat = regularFileStat(path);
+		if (stat === null) continue;
+		const stamp = name.slice(prefixLength, name.length - suffixLength);
+		versions.push(parseDeletedVersion(path, stamp, stat.mtimeMs));
+	}
+	// Oldest first, by the time the stamp names (RCX-249) — see deletedVersionOrder.
+	return versions.sort(deletedVersionOrder).map((version) => version.path);
+}
+
+/** A regular file's stat, or null (absent, unreadable or not a file). */
+function regularFileStat(path: string): { mtimeMs: number } | null {
+	try {
+		const stat = statSync(path);
+		return stat.isFile() ? { mtimeMs: stat.mtimeMs } : null;
+	} catch {
+		return null;
+	}
 }
 
 // ---------------------------------------------------------------------------

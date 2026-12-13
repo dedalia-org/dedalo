@@ -45,6 +45,10 @@ import {
 import { proxyBodyLimitErrors } from '../../src/core/area_maintenance/widgets/proxy_body_limits_check.ts';
 import { planBodyCaps } from '../../src/core/install/host/facts.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
+import {
+	liveCapsContext,
+	planSiteRefresh,
+} from '../../src/core/install/host/production/body_caps_refresh.ts';
 import { configTest, sitePath, webFlavor } from '../../src/core/install/host/production/common.ts';
 import { recordedPlanContext } from '../../src/core/install/host/production/instance_record.ts';
 import {
@@ -56,6 +60,7 @@ import {
 	runRootCommand,
 } from '../../src/core/install/host/production/refresh_units_cli.ts';
 import {
+	assertVerifiedStage,
 	type RefreshUnitsVerbDeps,
 	refreshUnitsVerb,
 	VERIFIED_STAGE_ROOT,
@@ -66,8 +71,18 @@ import {
 	readProvenanceRecord,
 	renderProvenance,
 } from '../../src/core/install/host/production/release_provenance.ts';
-import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
+import {
+	certificatePaths,
+	siteText,
+	WEB_LOCK_DIR,
+} from '../../src/core/install/host/production/web.ts';
+import { ownEntry, updateEntry } from '../../src/core/install/host/registry.ts';
 import { ROOT_RUN_SCRIPTS } from '../../src/core/install/host/systemd/render.ts';
+import {
+	mapInclude,
+	NGINX_MAP_INCLUDE,
+	nginxRuleCopies,
+} from '../../src/core/install/host/web/nginx.ts';
 import {
 	ALLOW_DOWNGRADE_ALONE_SENTENCE,
 	answersFromCliArgs,
@@ -88,6 +103,8 @@ import {
 } from '../helpers/install_host_scratch.ts';
 import {
 	plantEarlierShipped,
+	plantRuntime,
+	plantStaleSibling,
 	readRecordOver,
 	SCENE_VARIANT,
 	sceneHost,
@@ -119,6 +136,7 @@ async function installedScene(variant: HostVariant = SCENE_VARIANT): Promise<Sce
 	const host = sceneHost(base, variant);
 	const done = await runHost(host, freshRequest(productionPlan(variant).planFile));
 	expect(done.outcome.result).toBe('complete');
+	plantRuntime(host);
 	const stage = join(host.root, VERIFIED_STAGE_ROOT, SHA, 'tree', 'dedalo');
 	mkdirSync(dirname(stage), { recursive: true });
 	cpSync(host.source, stage, { recursive: true });
@@ -152,6 +170,11 @@ function depsOf(scene: Scene, over: Partial<RefreshUnitsVerbDeps> = {}): Refresh
 		},
 		...over,
 	};
+}
+
+/** The media-rule script's run (the verb's own root command, before the site: `/bin/sh <stage script>`). */
+function isMediaRules(argv: readonly string[]): boolean {
+	return argv[1]?.endsWith('/dedalo-media-rules.sh') === true;
 }
 
 /** The instance's run lock file under the scratch root (the installer's record dir). */
@@ -287,23 +310,44 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			'earlier release',
 		);
 		expect(report.dropins.length).toBeGreaterThan(0);
-		// RCX-087: the rules nginx serves are copied again from the script JUST staged
-		// (root-owned, from the release) and nginx reloaded — an update rewrote only
-		// the engine's own files.
+		// RCX-087: the rules nginx serves are rendered again by the VERIFIED STAGE's own
+		// script (root-owned, from the release; bin/ is restaged only after — review C7a
+		// #20) and nginx reloaded — an update rewrote only the engine's own files. First
+		// into the root-owned staging dir (the host-wide map's prefix is judged there —
+		// RCY-194), then in place; BEFORE the site and the units (the site includes the
+		// copies — RCY-058).
+		const copy = [
+			'/bin/sh',
+			join(scene.stage, 'deploy/dedalo-media-rules.sh'),
+			'--source',
+			`/srv/dedalo/${INSTANCE}/dedalo/media`,
+			'--dest',
+		];
 		expect(scene.calls).toEqual([
-			['daemon-reload'],
+			// a refresh of a live instance REQUIRES the engine's file (round 2 #1: never OFF)
 			[
 				'<root>',
-				`${bin}/dedalo-media-rules.sh`,
-				'--source',
-				`/srv/dedalo/${INSTANCE}/dedalo/media`,
-				'--dest',
+				...copy,
+				`/etc/nginx/dedalo/.stage-${INSTANCE}`,
+				'--media-dir',
+				'media',
+				'--require-source',
+			],
+			[
+				'<root>',
+				...copy,
 				`/etc/nginx/dedalo/${INSTANCE}`,
+				'--media-dir',
+				'media',
+				'--require-source',
 				'--reload',
 				'/usr/sbin/nginx',
 				'nginx',
 			],
+			['daemon-reload'],
 		]);
+		// the staging dir is gone
+		expect(existsSync(join(scene.host.root, `/etc/nginx/dedalo/.stage-${INSTANCE}`))).toBe(false);
 		expect(report.mediaRules).toBe('refreshed');
 		// the run lock was taken and released: none left behind
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
@@ -339,8 +383,12 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		);
 	});
 
-	test('RCX-087: a failed copy of the media rules is the verb failing, said after the units it rendered', async () => {
+	test('RCX-087: a failed render of the media rules is the verb failing — before the site and the units', async () => {
 		const scene = await installedScene();
+		// a stage script byte the instance's bin/ copy lacks: a restage would be visible
+		const stagedScript = join(scene.stage, 'deploy/dedalo-media-rules.sh');
+		writeFileSync(stagedScript, `${readFileSync(stagedScript, 'utf8')}# staged\n`);
+		const before = snapshot(scene.host);
 		const deps = depsOf(scene, {
 			runRoot: (argv) => {
 				scene.calls.push(['<root>', ...argv]);
@@ -348,11 +396,14 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			},
 		});
 		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
-			/the units were re-rendered, but copying the media rules nginx serves FAILED .*configuration test FAILED/,
+			/rendering the media rules FAILED .*configuration test FAILED.*nothing else was re-rendered/,
 		);
-		// the units first (one reload), then the copy that failed
-		expect(scene.calls.map((call) => call[0])).toEqual(['daemon-reload', '<root>']);
+		// the render that failed, nothing after it (no site, no daemon-reload)
+		expect(scene.calls.map((call) => call[0])).toEqual(['<root>']);
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
+		// review C7a #20: NOTHING written — the root-run scripts and bin/.release stay the
+		// previous release's beside the previous units (the media rules ran from the stage)
+		expect(snapshot(scene.host)).toEqual(before);
 	});
 
 	test("the CLI's own deps (realDeps): its run lock says a reclaim on the operator's stdout/stderr, as the installer does", async () => {
@@ -386,6 +437,33 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		);
 		expect(err).toEqual(['  ⚠ reclaimed an unreadable install lock']);
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
+	});
+
+	test('the stage judge names the verb that asked: --publication-host (C7b) never reads as --refresh-units; the default is --refresh-units', () => {
+		const said = (verb?: string) => {
+			try {
+				if (verb === undefined) assertVerifiedStage(REPO_ROOT);
+				else assertVerifiedStage(REPO_ROOT, VERIFIED_STAGE_ROOT, 0, verb);
+			} catch (error) {
+				return (error as Error).message;
+			}
+			return 'not refused';
+		};
+		const other = said('--publication-host');
+		expect(other).toStartWith('--publication-host runs only from a release install.sh verified');
+		expect(other).not.toContain('--refresh-units');
+		expect(said()).toStartWith('--refresh-units runs only from a release install.sh verified');
+		// every refusal of the judge: an unreadable path too
+		const missing = (() => {
+			try {
+				assertVerifiedStage(join(base, 'nowhere'), VERIFIED_STAGE_ROOT, 0, '--publication-host');
+			} catch (error) {
+				return (error as Error).message;
+			}
+			return 'not refused';
+		})();
+		expect(missing).toContain('--publication-host runs only');
+		expect(missing).toContain('cannot be read');
 	});
 
 	test('the flag takes exactly --route production --instance <i>', () => {
@@ -762,13 +840,13 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 			refreshUnitsLines(report).filter((line) => line.startsWith(`rendered  ${sitePath(ctx)}`)),
 		).toEqual([`rendered  ${sitePath(ctx)} (the body caps in private/.env)`]);
 		expect(report.next).toContain(
-			`; ${sitePath(ctx)} re-rendered for the body caps in private/.env and ${webFlavor(ctx).service} reloaded`,
+			`; ${sitePath(ctx)} re-rendered (the body caps in private/.env moved) and ${webFlavor(ctx).service} reloaded`,
 		);
 		// unchanged caps: no site write, no configtest, no reload, nothing said of a site
 		scene.calls.length = 0;
 		const again = refreshUnitsVerb(INSTANCE, depsOf(scene));
 		expect(again.site).toBeNull();
-		expect(again.next).not.toContain('re-rendered for the body caps');
+		expect(again.next).not.toContain('re-rendered (');
 		expect(refreshUnitsLines(again).join('\n')).not.toContain('(the body caps in private/.env)');
 		expect(scene.calls.map((call) => call.join(' '))).not.toContain(reloadLine);
 		expect(scene.calls.map((call) => call.join(' '))).not.toContain(
@@ -811,7 +889,10 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		const site = join(scene.host.root, sitePath(ctx));
 		const siteBefore = readFileSync(site, 'utf8');
 		const deps = depsOf(scene, {
-			runRoot: (argv) => runRootCommand(['/bin/sleep', '5', ...argv.slice(0, 0)], 200),
+			runRoot: (argv) =>
+				isMediaRules(argv)
+					? { exitCode: 0, output: '' }
+					: runRootCommand(['/bin/sleep', '5', ...argv.slice(0, 0)], 200),
 		});
 		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
 			new RegExp(
@@ -908,6 +989,7 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		const deps = depsOf(scene, {
 			runRoot: (argv) => {
 				scene.calls.push(['<root>', ...argv]);
+				if (isMediaRules(argv)) return { exitCode: 0, output: '' };
 				return { exitCode: 1, output: 'nginx: [emerg] something\n' };
 			},
 		});
@@ -934,5 +1016,234 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		);
 		expect(snapshot(scene.host)).toEqual(before);
 		expect(scene.calls).toEqual([]);
+	});
+});
+
+describe('review C7a: the site door re-renders an earlier render, claims an unowned nginx map, holds the host-wide prefix and lock', () => {
+	/** The recorded ctx (stage source) and the scratch path of its site. */
+	function siteOf(scene: Scene) {
+		const ctx = recordedPlanContext(INSTANCE, { ...depsOf(scene), source: scene.stage });
+		return { ctx, site: join(scene.host.root, sitePath(ctx)) };
+	}
+
+	/** The call order as joined lines (root commands prefixed `<root>`). */
+	const order = (scene: Scene) => scene.calls.map((call) => call.join(' '));
+
+	test("#3/#12 (RCY-060/207): an EARLIER release's stamped site, caps unchanged, is re-rendered — tested before the reload, said as this release's render", async () => {
+		const scene = await installedScene();
+		const { ctx, site } = siteOf(scene);
+		const [stamp, ...body] = readFileSync(site, 'utf8').split('\n');
+		writeFileSync(site, [stamp, "# an earlier release's render", ...body].join('\n'));
+		const fs = depsOf(scene).fs;
+		const planned = planSiteRefresh(liveCapsContext(ctx, fs), fs);
+		expect(planned?.capsMoved).toBe(false);
+		const report = refreshUnitsVerb(INSTANCE, depsOf(scene));
+		expect(readFileSync(site, 'utf8')).toBe(siteText(ctx, certificatePaths(ctx)));
+		const test = order(scene).indexOf(['<root>', ...configTest(ctx).argv].join(' '));
+		const reload = order(scene).indexOf(`reload ${webFlavor(ctx).service}`);
+		expect(test).toBeGreaterThanOrEqual(0);
+		expect(reload).toBeGreaterThan(test);
+		expect(report.site).toBe(sitePath(ctx));
+		expect(report.next).toContain(
+			`; ${sitePath(ctx)} re-rendered (this release's render) and ${webFlavor(ctx).service} reloaded`,
+		);
+	});
+
+	test('#12 control: an UNSTAMPED site with unchanged caps is refused before any write', async () => {
+		const scene = await installedScene();
+		const { site } = siteOf(scene);
+		writeFileSync(site, `# hand edited\n${readFileSync(site, 'utf8')}`);
+		const before = snapshot(scene.host);
+		expect(() => refreshUnitsVerb(INSTANCE, depsOf(scene))).toThrow(
+			/not this instance's site .*nothing re-rendered/,
+		);
+		expect(snapshot(scene.host)).toEqual(before);
+		expect(scene.calls).toEqual([]);
+	});
+
+	/**
+	 * nginx -t as nginx judges it here: a site that includes the rule copies needs the
+	 * host-wide map include (the OFF render uses $dedalo_svg_disposition / $dedalo_svg_csp,
+	 * which only the map defines), and that include must name a map copy that exists.
+	 */
+	function modelNginxTest(scene: Scene, ctx: ReturnType<typeof siteOf>['ctx']) {
+		const at = (path: string) => join(scene.host.root, path);
+		return (argv: readonly string[]) => {
+			scene.calls.push(['<root>', ...argv]);
+			if (argv.join(' ') !== configTest(ctx).argv.join(' ')) return { exitCode: 0, output: '' };
+			const site = readFileSync(at(sitePath(ctx)), 'utf8');
+			if (!site.includes(`include ${nginxRuleCopies(INSTANCE).server};`))
+				return { exitCode: 0, output: '' };
+			const include = existsSync(at(NGINX_MAP_INCLUDE))
+				? readFileSync(at(NGINX_MAP_INCLUDE), 'utf8')
+				: '';
+			const target = /^include (\S+);$/m.exec(include)?.[1];
+			if (target !== undefined && existsSync(at(target))) return { exitCode: 0, output: '' };
+			return {
+				exitCode: 1,
+				output:
+					'nginx: [emerg] unknown "dedalo_svg_disposition" variable\nnginx: configuration file test failed\n',
+			};
+		};
+	}
+
+	/** A pre-RCY-058 nginx host: no registry entry owns the map, no include, the gate-off site (no rule include). */
+	function unownedMapHost(scene: Scene) {
+		const { ctx, site } = siteOf(scene);
+		const fs = depsOf(scene).fs;
+		updateEntry(fs, ctx.paths, { nginx_map_owner: false });
+		rmSync(join(scene.host.root, NGINX_MAP_INCLUDE));
+		const rendered = readFileSync(site, 'utf8');
+		const gateOff = rendered.replace(
+			new RegExp(`^.*include ${nginxRuleCopies(INSTANCE).server.replaceAll('.', '\\.')};\\n`, 'm'),
+			'',
+		);
+		expect(gateOff).not.toBe(rendered);
+		writeFileSync(site, gateOff);
+		return { ctx, site, fs };
+	}
+
+	test('#8: an nginx host whose registry names NO map owner (every instance gate-off, pre-RCY-058) gets the map include with the site — ownership first — and the site is accepted', async () => {
+		const scene = await installedScene();
+		const { ctx, site, fs } = unownedMapHost(scene);
+		const report = refreshUnitsVerb(
+			INSTANCE,
+			depsOf(scene, { runRoot: modelNginxTest(scene, ctx) }),
+		);
+		expect(readFileSync(site, 'utf8')).toBe(siteText(ctx, certificatePaths(ctx)));
+		expect(readFileSync(join(scene.host.root, NGINX_MAP_INCLUDE), 'utf8')).toBe(
+			mapInclude(INSTANCE),
+		);
+		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(true);
+		expect(report.mapInclude).toBe(NGINX_MAP_INCLUDE);
+		expect(report.next).toContain(
+			`; ${NGINX_MAP_INCLUDE} written (no instance's media map was included), ${sitePath(ctx)} re-rendered (this release's render) and nginx reloaded`,
+		);
+		// one test, then one reload; a second run claims nothing (the map is this instance's now)
+		expect(order(scene).filter((line) => line === 'reload nginx')).toHaveLength(1);
+		scene.calls.length = 0;
+		const again = refreshUnitsVerb(
+			INSTANCE,
+			depsOf(scene, { runRoot: modelNginxTest(scene, ctx) }),
+		);
+		expect(again.mapInclude).toBeNull();
+		expect(order(scene)).not.toContain('reload nginx');
+	});
+
+	test('#8: a failed test with the claim puts the include back (absent) and clears the ownership before refusing', async () => {
+		const scene = await installedScene();
+		const { ctx, site, fs } = unownedMapHost(scene);
+		const gateOff = readFileSync(site, 'utf8');
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (isMediaRules(argv)) return { exitCode: 0, output: '' };
+				return { exitCode: 1, output: 'nginx: [emerg] something\n' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			`the previous ${NGINX_MAP_INCLUDE} and ${sitePath(ctx)} are restored`,
+		);
+		expect(existsSync(join(scene.host.root, NGINX_MAP_INCLUDE))).toBe(false);
+		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(false);
+		expect(readFileSync(site, 'utf8')).toBe(gateOff);
+		expect(order(scene)).not.toContain('reload nginx');
+	});
+
+	test("round 2 #12: an OWNER whose include drifted, a failed test — the include's bytes AND the ownership go back as they were (still the owner)", async () => {
+		const scene = await installedScene();
+		const { ctx } = siteOf(scene);
+		const fs = depsOf(scene).fs;
+		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(true);
+		const include = join(scene.host.root, NGINX_MAP_INCLUDE);
+		const drifted = '# hand edited: not the installer render\n';
+		writeFileSync(include, drifted);
+		const deps = depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (isMediaRules(argv)) return { exitCode: 0, output: '' };
+				return { exitCode: 1, output: 'nginx: [emerg] something\n' };
+			},
+		});
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			`the previous ${NGINX_MAP_INCLUDE} is restored`,
+		);
+		expect(readFileSync(include, 'utf8')).toBe(drifted);
+		expect(ownEntry(fs, ctx.paths)?.nginx_map_owner).toBe(true);
+		expect(order(scene)).not.toContain('reload nginx');
+	});
+
+	/** A generated map's SVG envelope line serving `prefix` (web/nginx.ts mapEnvelopePrefix). */
+	const mapText = (prefix: string) =>
+		`# config-hash: scratch\nmap $uri $dedalo_svg_disposition {\n\t"~^/dedalo/${prefix}/(?:[^/]+/)*svg/" inline;\n}\n`;
+
+	/** A sibling whose root map copy serves /dedalo/media/image/; the staged render serves `ours`. */
+	function siblingPrefixScene(scene: Scene, ours: string): RefreshUnitsVerbDeps {
+		plantStaleSibling(scene.host, 'other');
+		const theirs = join(scene.host.root, nginxRuleCopies('other').map);
+		mkdirSync(dirname(theirs), { recursive: true });
+		writeFileSync(theirs, mapText('media/image'));
+		const staging = `/etc/nginx/dedalo/.stage-${INSTANCE}`;
+		return depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (argv.includes(staging))
+					writeFileSync(join(scene.host.root, staging, 'media_protection_map.conf'), mapText(ours));
+				return { exitCode: 0, output: '' };
+			},
+		});
+	}
+
+	test("#13 (RCY-194): a staged map serving ANOTHER SVG prefix than a sibling's root copy is refused naming both — only the staging run, nothing written, the staging dir gone", async () => {
+		const scene = await installedScene();
+		const deps = siblingPrefixScene(scene, 'm2/image');
+		const before = snapshot(scene.host);
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
+			"serves the SVG prefix /dedalo/m2/image/, instance other's /dedalo/media/image/",
+		);
+		expect(scene.calls).toHaveLength(1);
+		expect(scene.calls[0]).toContain(`/etc/nginx/dedalo/.stage-${INSTANCE}`);
+		expect(scene.calls[0]).not.toContain('--reload');
+		// no site, no script, no bin/.release, no unit written (review C7a #20)
+		expect(snapshot(scene.host)).toEqual(before);
+		expect(existsSync(join(scene.host.root, `/etc/nginx/dedalo/.stage-${INSTANCE}`))).toBe(false);
+	});
+
+	test("#13 control: the staged map serving the sibling's prefix passes (staging run, then the in-place render)", async () => {
+		const scene = await installedScene();
+		const deps = siblingPrefixScene(scene, 'media/image');
+		refreshUnitsVerb(INSTANCE, deps);
+		const media = scene.calls.filter((call) => isMediaRules(call.slice(1)));
+		expect(media).toHaveLength(2);
+		expect(media[1]).toContain('--reload');
+		expect(order(scene)).toContain('daemon-reload');
+	});
+
+	test('RCY-209: a LIVE holder of the host-wide web lock refuses the refresh before any write; a dead one is reclaimed', async () => {
+		const scene = await installedScene();
+		const holder = Bun.spawn(['/bin/sleep', '30']);
+		try {
+			const lock = join(scene.host.root, WEB_LOCK_DIR, 'install.lock');
+			mkdirSync(dirname(lock), { recursive: true });
+			const plant = (pid: number) =>
+				writeFileSync(
+					lock,
+					`${JSON.stringify({ pid, host: hostname(), started_at: 'x', mode: 'fresh' })}\n`,
+				);
+			plant(holder.pid);
+			const before = snapshot(scene.host);
+			expect(() => refreshUnitsVerb(INSTANCE, depsOf(scene))).toThrow(
+				`another install holds the host-wide web lock (pid ${holder.pid}, since x) — nothing was re-rendered`,
+			);
+			expect(snapshot(scene.host)).toEqual(before);
+			expect(scene.calls).toEqual([]);
+			holder.kill();
+			await holder.exited;
+			plant(holder.pid);
+			refreshUnitsVerb(INSTANCE, depsOf(scene));
+			expect(existsSync(lock)).toBe(false);
+		} finally {
+			holder.kill();
+		}
 	});
 });

@@ -80,6 +80,27 @@ export const SCALAR_BOUNDS = {
 	searchQBytes: 64 * 1024,
 	/** Tokens ONE `q_split` leaf may fan out to (each is its own SQL sentence). */
 	searchTerms: 256,
+	/**
+	 * Search TERMS a whole SQO may render (RCY-037): every leaf counts one, a
+	 * `q_split` leaf one per word. The per-leaf cap alone let a ~1 MB body fan out
+	 * to ~365k fragments and ~68M chars of SQL; a real advanced search holds tens.
+	 */
+	searchTermsPerSqo: 1024,
+	/**
+	 * Entries of ONE request list that is not a ddo_map (E2, RCY-021): the sections of
+	 * an SQO or a ddo, the children of one `$and`/`$or`, the record pins of
+	 * `filter_by_locators`, a term batch's locators, the columns of a `get_ddo_map`
+	 * directive. Every array reachable from `rqoSchema` declares a maximum
+	 * (rqo_scalar_bound_tripwire census); a list with a narrower SEMANTIC clamp
+	 * (CLIENT_MAX_LOCATOR_PINS, MAX_TERM_LOCATORS) keeps it downstream — this is the
+	 * wire's outer bound, the structural walk (SERVER_REQUEST_MAX_ARRAY) the
+	 * installation's.
+	 */
+	listEntries: 2048,
+	/** Steps of ONE component path (a filter leaf, an order clause, a select). */
+	pathSteps: 32,
+	/** Clauses of an SQO `select` or `order`. */
+	sqoClauses: 256,
 } as const;
 
 /** An ontology tipo / component / section / model / api / action name. */
@@ -211,8 +232,14 @@ export const OPTIONS_KEY_BUDGETS: Readonly<Record<string, { bytes: number; reaso
 };
 
 /** The serialized ceiling that applies to one key of `options`. */
+/** The budget `key` declares, by OWN property only (never one inherited from Object.prototype). */
+function declaredOptionsBudget(key: string): { bytes: number; reason: string } | undefined {
+	return Object.hasOwn(OPTIONS_KEY_BUDGETS, key) ? OPTIONS_KEY_BUDGETS[key] : undefined;
+}
+
 export function optionsKeyBudget(key: string): number {
-	return OPTIONS_KEY_BUDGETS[key]?.bytes ?? SCALAR_BOUNDS.optionsBytes;
+	// OWN keys only: `constructor`/`toString`/`__proto__` are not declared budgets.
+	return declaredOptionsBudget(key)?.bytes ?? SCALAR_BOUNDS.optionsBytes;
 }
 
 /**
@@ -239,7 +266,7 @@ function optionsBagViolation(bag: Record<string, unknown>): string | null {
 	if (Object.keys(bag).length > SCALAR_BOUNDS.optionsKeys) return 'options: too many keys';
 	const remainder: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(bag)) {
-		const declared = OPTIONS_KEY_BUDGETS[key];
+		const declared = declaredOptionsBudget(key);
 		if (declared === undefined) {
 			remainder[key] = value;
 			continue;

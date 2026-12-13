@@ -33,7 +33,8 @@
  *     ONCE and AFTER the swap (it recorded the target's fingerprint at the
  *     moment it ran), maintenance mode was stamped in the (scratch) ts_state,
  *     and the journal names artifact, target, previous, reconcile verdicts.
- *  5. `dropPrevious` removes the parked database and the journal says so.
+ *  5. `dropPrevious` removes the parked database — only after the journal is
+ *     written — and the (rewritten) journal says so.
  *  6. A SWAP FAILURE (the parked name `<db>_pre_restore_<stamp>` already
  *     exists, so the first RENAME fails with a real Postgres error) drops the
  *     sidecar, leaves the target fingerprint-equal, does not run the seam, and
@@ -58,6 +59,11 @@
  *     step the registry does not know throws the registry's own
  *     `resource.not_found`; it lands in `failed` with its code, every later
  *     step still ran, and `held` is exactly the dry steps that reported drift.
+ * 13. A FAILURE AFTER THE SWAP (the journal directory is unwritable) is
+ *     `recovery.restore_failed` with `restored: 'yes'` (CLI exit 3, never the
+ *     "untouched" exit 1): the message says the target NOW holds the restored
+ *     dump, names the parked previous copy — kept although `dropPrevious` was
+ *     asked — and the maintenance stamp (RCY-322).
  * 11. The plan's publication_apis step (phase 4) dials paired agents: the file arms a
  *     declared scratch publication-hosts store for its whole run (never the
  *     installation's registry/secrets), asserted here.
@@ -88,6 +94,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { failureExitStatus } from '../../scripts/lib/restore_report.ts';
 import { config } from '../../src/config/config.ts';
 import { privateDir } from '../../src/config/env.ts';
 import {
@@ -99,6 +106,7 @@ import {
 	MAINTENANCE_STAYS_ON,
 	type RestoreDoorReport,
 	restoreDatabaseNames,
+	restoredButIncomplete,
 	runRestoreDoor,
 } from '../../src/core/area_maintenance/restore_door.ts';
 import {
@@ -181,13 +189,18 @@ const archiveNote = pgRestoreBin === null ? 'no pg_restore on this host' : build
 const READY = archiveNote === '';
 if (!READY) console.warn(`[restore_door] SKIPPED (not passed): ${archiveNote}`);
 
-/** Every row count plus an ontology digest — "the target is untouched" in one string. */
+/**
+ * Every row count plus an ontology digest — "the target is untouched" in one string.
+ * EXACT counts (count(*) per table): n_live_tup is a statistics ESTIMATE that
+ * autovacuum/ANALYZE rewrites at will on a freshly restored database, so an
+ * untouched target could read as touched (and a touched one as untouched).
+ */
 async function fingerprint(database: string): Promise<string> {
 	const run = await runPsql(
 		admin,
 		[
 			'-tAc',
-			`SELECT string_agg(relname || ':' || n_live_tup, ',' ORDER BY relname) FROM pg_stat_user_tables`,
+			`SELECT string_agg(relname || ':' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname), false, true, '')))[1]::text, ',' ORDER BY relname) FROM pg_stat_user_tables`,
 			'-tAc',
 			"SELECT coalesce(md5(string_agg(tipo || '/' || coalesce(model, ''), ',' ORDER BY tipo)), 'no-ontology') FROM dd_ontology",
 			'-v',
@@ -626,6 +639,9 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 			});
 			expect(report.previous).toBeNull();
 			expect(report.previous_dropped).toBe(true);
+			// The drop ran AFTER the journal was written, and the journal was rewritten to say so (RCY-322).
+			const journal = JSON.parse(readFileSync(join(JOURNAL_DIR, `${stamp}.json`), 'utf8'));
+			expect(journal).toEqual(JSON.parse(JSON.stringify(report)));
 			// Only the target and leg 4's kept copy remain — no `_restoring_`, no new `_pre_restore_`.
 			expect(await databasesLike(TARGET)).toEqual([TARGET, restored.previous as string].sort());
 			expect(await databasesLike(names.previous)).toEqual([]);
@@ -787,6 +803,61 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 					`SELECT has_database_privilege('public', '${TARGET}', 'TEMPORARY')`,
 				),
 			).toBe('f');
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	test(
+		'13. a failure AFTER the swap is "RESTORED, report incomplete" (exit-3 mapping), the previous copy kept despite --drop-previous, maintenance named (RCY-322)',
+		async () => {
+			const stamp = nextStamp();
+			const names = restoreDatabaseNames(TARGET, stamp);
+			const before = await fingerprint(TARGET);
+			// The journal directory is a FILE: writeJournal's mkdir throws a plain ENOTDIR/EEXIST
+			// Error — the untyped throw a full or read-only backup volume gives.
+			const notADirectory = join(scratch, 'journal-is-a-file');
+			writeFileSync(notADirectory, 'x');
+			setServerState({ maintenance_mode: false });
+			try {
+				const error = await refusal(
+					runRestoreDoor({
+						artifact: CLEAN,
+						connection: target,
+						configuredDatabase: TARGET,
+						pgRestoreBin: pgRestoreBin as string,
+						reconcile: recorder().run,
+						journalDir: notADirectory,
+						stamp,
+						dropPrevious: true,
+					}),
+				);
+				expect(error.code).toBe('recovery.restore_failed');
+				expect(error.coordinates).toMatchObject({
+					phase: 'post_swap',
+					restored: 'yes',
+					target: TARGET,
+					previous: names.previous,
+					maintenance_mode: 'on',
+				});
+				expect(error.message).toContain(`RESTORED, REPORT INCOMPLETE: '${TARGET}' NOW HOLDS`);
+				expect(error.message).toContain(`KEPT as '${names.previous}'`);
+				expect(error.message).toContain(MAINTENANCE_STAYS_ON);
+				expect(restoredButIncomplete(error)).toBe(true);
+				expect(failureExitStatus(error)).toBe(3);
+				// The swap DID happen: the previous content sits parked, NOT dropped.
+				expect(await databasesLike(names.previous)).toEqual([names.previous]);
+				expect(await fingerprint(names.previous)).toBe(before);
+				expect(getServerState().maintenance_mode).toBe(true);
+				// …while a refusal before the swap keeps exit 1 ("untouched").
+				const preSwap = new DedaloError('recovery.restore_failed', {
+					coordinates: { phase: 'swap' },
+				});
+				expect(failureExitStatus(preSwap)).toBe(1);
+				expect(failureExitStatus(new Error('boom'))).toBe(1);
+			} finally {
+				rmSync(notADirectory, { force: true });
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.previous}" WITH (FORCE)`]);
+			}
 		},
 		RESTORE_TIMEOUT_MS,
 	);

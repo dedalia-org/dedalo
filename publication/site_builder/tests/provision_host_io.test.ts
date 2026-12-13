@@ -27,7 +27,11 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SCRATCH_ROOT } from './fixtures/instance';
 import * as applyModule from '../src/provision/apply';
-import { chmodNoFollow, hostIo, writeFileAtomic } from '../src/provision/apply';
+import { chmodNoFollow, hostIo, vhostStamps, writeFileAtomic } from '../src/provision/apply';
+import { stamp } from '../src/provision/hash';
+import { hostDeps } from '../src/provision/cli';
+import { adoptIo } from '../src/provision/adopt';
+import { removalIo } from '../src/provision/remove';
 import { gatePin, mkdirPinned, type PinOptions, renamePinned, syncOf } from '../src/provision/pinned_path';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
@@ -219,6 +223,30 @@ describe('RCX-113: a planted link is never written or chmodded through', () => {
       expect(name).toMatch(/^\/srv\/site_builder\/workspaces\/\.\.marker\.dedalo-provision\.[0-9a-f]{32}\.tmp$/);
       expect(name).not.toContain(`.${process.pid}.`);
     }
+  });
+});
+
+describe('RCY-286: the observer reads WHOSE each candidate vhost is from the stamp inside it', () => {
+  test("an 'ab-x' vhost (carrying 'ab''s prefix) reads as 'ab-x'; an enabled link reads through to its file; an unstamped one has no entry", () => {
+    const available = join(dir(), 'sites-available');
+    const enabled = join(dir(), 'sites-enabled');
+    mkdirSync(available, { recursive: true });
+    mkdirSync(enabled, { recursive: true });
+    const write = (name: string, instance: string | null) =>
+      writeFileSync(join(available, name), instance === null ? 'server {}\n' : stamp('vhost', instance, 'server {}\n'));
+    write('dedalo-site-ab-museo.conf', 'ab');
+    write('dedalo-site-ab-x-coleccion.conf', 'ab-x');
+    write('dedalo-site-ab-handmade.conf', null);
+    write('dedalo-site-other-thing.conf', 'other'); // not ab's prefix: never read
+    symlinkSync(join(available, 'dedalo-site-ab-x-coleccion.conf'), join(enabled, 'dedalo-site-ab-x-coleccion.conf'));
+    symlinkSync(join(available, 'dedalo-site-ab-museo.conf'), join(enabled, 'dedalo-site-ab-museo.conf'));
+    const listings = { [available]: readdirSync(available).sort(), [enabled]: readdirSync(enabled).sort() };
+    expect(vhostStamps(listings, 'dedalo-site-ab-')).toEqual({
+      [join(available, 'dedalo-site-ab-museo.conf')]: 'ab',
+      [join(available, 'dedalo-site-ab-x-coleccion.conf')]: 'ab-x',
+      [join(enabled, 'dedalo-site-ab-museo.conf')]: 'ab',
+      [join(enabled, 'dedalo-site-ab-x-coleccion.conf')]: 'ab-x',
+    });
   });
 });
 
@@ -581,6 +609,64 @@ describe('RCX-113 residual: an intermediate component is never walked by path', 
       expect(snapshot(outside), door).toBe(before);
       rmSync(GATE_DIR, { recursive: true, force: true });
     }
+  });
+
+  test('RCY-108: EVERY io factory the CLI wires (hostDeps — adoptIo, removalIo, …) reaches its directories pinned: a door it spreads from hostIo() and OVERRIDES is probed as its own', () => {
+    // The factory set is READ from hostDeps(): every dep named `*Io` builds an io the CLI hands
+    // a verb. A factory added tomorrow is red here until it is built below and classified.
+    const deps = hostDeps();
+    const factories = Object.keys(deps).filter(name => /Io$/.test(name)).sort();
+    expect(factories).toEqual(['adoptIo', 'hostIo', 'removalIo']);
+    const BUILD: Readonly<Record<string, () => Record<string, unknown>>> = {
+      hostIo: () => deps.hostIo() as unknown as Record<string, unknown>,
+      adoptIo: () => deps.adoptIo() as unknown as Record<string, unknown>,
+      removalIo: () => deps.removalIo(deps.adoptIo()) as unknown as Record<string, unknown>,
+    };
+    // Reads beyond hostIo's own, with their reason. Every other key is a door hostIo() already
+    // classifies — and is PROBED again on this factory, because an override is a new door.
+    const READS: Readonly<Record<string, string>> = {
+      stat: 'lstat by path', readFile: 'read only', mintToken: 'no file', hashPassword: 'no file',
+      readLink: 'readlink: reports a link target, changes nothing',
+      readDir: 'readdir: lists names, changes nothing',
+      readInstanceMarker: 'a never-blocking regular-file read',
+    };
+    type AnyIo = Record<string, (...args: unknown[]) => unknown>;
+    const PROBE: Readonly<Record<string, (io: AnyIo, at: { mid: string; tree: string }) => unknown>> = {
+      mkdir: (io, { mid }) => io.mkdir!(join(mid, 'b', 'probe')),
+      writeFile: (io, { mid }) => io.writeFile!(join(mid, 'b', 'probe'), 'x', 0o600),
+      symlink: (io, { mid }) => io.symlink!(join(mid, 'b', 'probe'), '/etc'),
+      chown: (io, { mid }) => io.chown!(join(mid, 'shadow'), ME, MY_GROUP),
+      chmod: (io, { mid }) => io.chmod!(join(mid, 'shadow'), 0o666),
+      rename: (io, { mid, tree }) => io.rename!(join(mid, 'shadow'), join(tree, 'real', 'stolen')),
+      unlink: (io, { mid }) => io.unlink!(join(mid, 'shadow')),
+      exec: (io, { mid }) => {
+        const ran = io.exec!(['touch', 'probe'], join(mid, 'b')) as { code: number; stderr: string };
+        if (ran.code === 126) throw new Error(ran.stderr);
+      },
+    };
+    let probed = 0;
+    for (const factory of factories) {
+      const doors = Object.keys((BUILD[factory] as () => Record<string, unknown>)()).sort();
+      expect(doors.filter(door => (READS[door] === undefined) === (PROBE[door] === undefined)).map(door => `${factory}.${door}`)).toEqual([]);
+      for (const door of doors.filter(name => PROBE[name] !== undefined)) {
+        const { tree, outside, mid } = scene();
+        const before = snapshot(outside);
+        const io = (BUILD[factory] as () => Record<string, unknown>)() as AnyIo;
+        expect(() => (PROBE[door] as (io: AnyIo, at: { mid: string; tree: string }) => unknown)(io, { mid, tree }), `${factory}.${door}`).toThrow(REFUSAL);
+        expect(snapshot(outside), `${factory}.${door}`).toBe(before);
+        rmSync(GATE_DIR, { recursive: true, force: true });
+        probed++;
+      }
+    }
+    expect(probed).toBe(3 * 8); // anti-vacuity: three factories, eight mutating doors each
+  });
+
+  test("removalIo's pinned unlink removes the sites-enabled LINK entry itself — never what it points at", () => {
+    const { tree, shadow } = scene();
+    const enabled = join(tree, 'real', 'b', 'dedalo-site-x-museo.conf');
+    symlinkSync(shadow, enabled);
+    removalIo(adoptIo()).unlink(enabled);
+    expect([existsSync(enabled), readFileSync(shadow, 'utf8')]).toEqual([false, SECRET]);
   });
 
   test('a command runs IN the directory pinned: its "." is the inode walked to, a planted or swapped-in link never its working directory', () => {

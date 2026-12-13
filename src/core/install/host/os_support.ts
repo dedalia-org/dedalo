@@ -20,7 +20,7 @@
  * PURE: data and parsers only.
  */
 
-import { debianTesseractPackage, rhelTesseractPackage } from '../../media/engine/ocr_langs.ts';
+import { debianTesseractPackage, rhelTesseractPackage } from '../../media/engine/ocr_lang_table.ts';
 import { lineTerminatorFrom } from '../text_scan.ts';
 import { hostRefuse } from './refuse.ts';
 
@@ -127,8 +127,6 @@ export type Binary =
 	| 'setpriv'
 	/** What files of the service user remain before it is removed (C3-9). */
 	| 'find'
-	/** The generated salt read back from the instance's .env, as the instance (C3-18). */
-	| 'grep'
 	| 'test'
 	/**
 	 * fapolicyd's rule compiler (C6 campaign, RHEL 10): `--load` compiles rules.d and has a
@@ -168,6 +166,12 @@ export interface WebFlavor {
 	readonly sitePath: string;
 	/** Apache on Debian: enabled with a2ensite (our site only). */
 	readonly enableWithA2ensite: boolean;
+	/**
+	 * The root-owned directory of an instance's media-rule copies (`<i>` replaced) —
+	 * what the site includes, rendered by deploy/dedalo-media-rules.sh (never the
+	 * instance-writable files themselves: RCY-189, owner ruling RCX-245).
+	 */
+	readonly rulesDir: string;
 	readonly logDir: string;
 	/**
 	 * The `default_server` the PACKAGE itself installs (Debian/Ubuntu nginx:
@@ -189,7 +193,7 @@ export interface RowPackages {
 	readonly selinuxTools: readonly string[];
 	/**
 	 * The Tesseract language packs (T0-11 D3): one per working language plus
-	 * `osd`, named by the ONE map (media/engine/ocr_langs.ts). `lane` follows
+	 * `osd`, named by the ONE map (media/engine/ocr_lang_table.ts). `lane` follows
 	 * ocrmypdf's — `base` where ocrmypdf is mandatory (apt), `optional` where it
 	 * is (EL: a pack without ocrmypdf is no OCR, and its failure only warns).
 	 */
@@ -235,7 +239,6 @@ const SHARED_BINARIES = {
 	cmp: '/usr/bin/cmp',
 	setpriv: '/usr/bin/setpriv',
 	find: '/usr/bin/find',
-	grep: '/usr/bin/grep',
 	test: '/usr/bin/test',
 	fagenrules: '/usr/sbin/fagenrules',
 } as const;
@@ -284,6 +287,7 @@ const APT_WEB: OsRow['web'] = Object.freeze({
 		binary: 'nginx',
 		sitePath: '/etc/nginx/conf.d/dedalo-<i>.conf',
 		enableWithA2ensite: false,
+		rulesDir: '/etc/nginx/dedalo/<i>',
 		logDir: '/var/log/nginx',
 		packageDefault: Object.freeze({ port: '80', file: '/etc/nginx/sites-enabled/default' }),
 	}),
@@ -294,6 +298,7 @@ const APT_WEB: OsRow['web'] = Object.freeze({
 		binary: 'apachectl',
 		sitePath: '/etc/apache2/sites-available/dedalo-<i>.conf',
 		enableWithA2ensite: true,
+		rulesDir: '/etc/apache2/dedalo/<i>',
 		logDir: '/var/log/apache2',
 	}),
 });
@@ -357,6 +362,7 @@ export const OS_ROWS: readonly OsRow[] = Object.freeze([
 				binary: 'nginx',
 				sitePath: '/etc/nginx/conf.d/dedalo-<i>.conf',
 				enableWithA2ensite: false,
+				rulesDir: '/etc/nginx/dedalo/<i>',
 				logDir: '/var/log/nginx',
 			}),
 			apache: Object.freeze({
@@ -366,6 +372,7 @@ export const OS_ROWS: readonly OsRow[] = Object.freeze([
 				binary: 'apachectl',
 				sitePath: '/etc/httpd/conf.d/dedalo-<i>.conf',
 				enableWithA2ensite: false,
+				rulesDir: '/etc/httpd/dedalo/<i>',
 				logDir: '/var/log/httpd',
 			}),
 		}),

@@ -80,3 +80,32 @@ completion off, bridge drops the marker.
 Gate: `published_text_area_entities_native` §resource_link leg (marked decoded, unmarked as
 stored; red with valueParts reverted to the raw value) + §'plain-text sink census' (planted sink
 red; comment controls).
+
+## Addendum 2026-12-11 — PHP's strip_tags at every plain-text sink; every producer marks (RCY-245, RCY-248)
+
+- **CORRECTION of the 2026-12-06 addendum.** "a decoded `&lt;b&gt;` is then removed by strip_tags
+  exactly as PHP removed it" held for a TERMINATED pair only. The sinks stripped with the core
+  `stripTags` (`<` up to the first `>`), which leaves an UNTERMINATED opener in place: stored text
+  `&lt;img src=x onerror=alert(document.domain)//` (no `&gt;`) decoded to a live `<img … onerror=…`
+  opener in the published plain-text value (a mapCustom map column, an rdf literal), closed by
+  the consumer template's next `>`. PHP published `''` (its strip_tags drops everything from an
+  unclosed `<` to the end). Every plain-text sink in `src/diffusion` (rdf literal, rdf section_id,
+  mapCustom, parser_helper's input_text column join) now strips with `phpStripTags`
+  (`src/diffusion/resolve/php_strip_tags.ts` — PHP's `php_strip_tags_ex` state machine: an
+  unterminated tag is dropped to the end, `<` + whitespace stays text, quotes / nesting /
+  `<!-- -->` / `<?…?>` handled). Bytes change only where PHP's and the core strip differed —
+  i.e. back to PHP's.
+- **CORRECTION: "A component_text_area atom now carries `meta.markupSafe: true`" held for ONE
+  producer.** The fn door's `parse_tag_to_html` and `get_diffusion_v5_references_html` atoms
+  (both `parseTagValueToHtml` = `decodeHtmlEntities` output) were unmarked, so an rdf literal or a
+  mapCustom map over them published `Tom &amp; Jerry` (serialised `&amp;amp;`). Every producer now
+  marks through ONE helper, `markupSafeMeta` (`default_value.ts`); the census now covers PRODUCERS:
+  every `decodeHtmlEntities(` / `parseTagValueToHtml(` call in `src/diffusion` is registered with
+  the leg proving its atom is marked.
+
+Gate: `published_text_area_entities_native` §'plain-text sinks strip like PHP strip_tags' (the
+state machine; mapCustom over the unterminated escaped opener publishes no `<`), §'every
+decodeHtmlEntities PRODUCER marks its atoms' (both fns: marked atom, rdf literal and mapCustom
+publish `Tom & Jerry "Q" é`; producer census), sink census (phpStripTags only; a bare
+`stripTags(` in `src/diffusion` is red). Mutants red: mapCustom back on core stripTags (1),
+producers unmarked (6).

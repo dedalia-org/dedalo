@@ -1,0 +1,381 @@
+/**
+ * ONE POLICY, EVERY NGINX SITE THE PROJECT SHIPS OR RENDERS (C7a, 2026-12-11).
+ *
+ * The installer's renderer (web/nginx.ts) and the shipped reference files
+ * (deploy/nginx*.conf*) drifted apart finding after finding: a policy fixed in
+ * one stayed open in the others. This gate parses EVERY nginx site — each
+ * deploy/ file (the lister owns the set, the TLS template included), the
+ * production render for every nginx host variant, the docker stack's render, the
+ * hand-written sample docs/install/reverse_proxy.md prints —
+ * into its directive tree and judges the same outcomes on each:
+ *
+ *  (a) RCY-427 — every location that proxies the engine's API (or its upload
+ *      door) limits the request by a zone KEYED BY THE SOURCE ADDRESS, and no
+ *      zone is keyed by a value the client chooses (a `map` of a request header:
+ *      a `Content-Range` key let any API request out of the API zone).
+ *  (b) RCY-197 — those locations stream the body to the engine
+ *      (`proxy_request_buffering off`): buffered, nginx stores up to the body
+ *      limit before the engine can refuse it on its headers.
+ *  (c) RCY-188 — nginx does not inherit a server-level `add_header` into a
+ *      location that declares its own: every location (nested ones included)
+ *      that declares any header repeats the server's security set.
+ *  (d) RCY-057 — a server that serves the client tree from disk sends the app
+ *      page and every HTML document to the engine (its CSP): a regex location
+ *      of exactly site.ts `enginePagePattern`, proxied, and no `^~` prefix that
+ *      would shadow it.
+ *
+ * The RCX-085 symlink policy keeps its own leg (install_host_render_tripwire,
+ * over the same lister). What the real servers DO with a render is measured
+ * by web_site_gate_drill (real nginx/Apache).
+ *
+ * Proven red in-file: each policy, removed from one site, is reported.
+ *
+ * DB-FREE, pure parses (the hermetic tier runs it).
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { siteText } from '../../src/core/install/host/production/web.ts';
+import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
+import { enginePagePattern, SECURITY_HEADERS } from '../../src/core/install/host/web/site.ts';
+import { nginxConfFiles } from '../helpers/deploy_artifact_corpus.ts';
+import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
+import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
+
+// The docker plan's image decisions follow the installer's release kind: a stable one.
+pinInstallerIdentity(PINNED_IDENTITY.stable);
+
+// ── a small nginx parser: directives and blocks, quotes and comments honoured ──
+
+interface Directive {
+	name: string;
+	args: string[];
+	children: Directive[] | null;
+}
+
+function tokens(text: string): string[] {
+	const out: string[] = [];
+	let at = 0;
+	while (at < text.length) {
+		const char = text[at] as string;
+		if (/\s/.test(char)) {
+			at += 1;
+		} else if (char === '#') {
+			while (at < text.length && text[at] !== '\n') at += 1;
+		} else if (char === '{' || char === '}' || char === ';') {
+			out.push(char);
+			at += 1;
+		} else if (char === '"' || char === "'") {
+			let end = at + 1;
+			while (end < text.length && text[end] !== char) end += text[end] === '\\' ? 2 : 1;
+			out.push(text.slice(at + 1, end));
+			at = end + 1;
+		} else {
+			let end = at;
+			while (end < text.length && !/[\s{};]/.test(text[end] as string)) end += 1;
+			out.push(text.slice(at, end));
+			at = end;
+		}
+	}
+	return out;
+}
+
+function parse(text: string): Directive[] {
+	const list = tokens(text);
+	let at = 0;
+	const block = (): Directive[] => {
+		const out: Directive[] = [];
+		while (at < list.length && list[at] !== '}') {
+			const words: string[] = [];
+			while (at < list.length && list[at] !== ';' && list[at] !== '{' && list[at] !== '}')
+				words.push(list[at++] as string);
+			const [name = '', ...args] = words;
+			if (list[at] === '{') {
+				at += 1;
+				const children = block();
+				at += 1; // the closing brace
+				out.push({ name, args, children });
+			} else {
+				at += 1; // ';'
+				if (name !== '') out.push({ name, args, children: null });
+			}
+		}
+		return out;
+	};
+	return block();
+}
+
+function walk(list: Directive[], name: string): Directive[] {
+	return list.flatMap((d) => [
+		...(d.name === name ? [d] : []),
+		...(d.children === null ? [] : walk(d.children, name)),
+	]);
+}
+
+const own = (d: Directive, name: string): Directive[] =>
+	(d.children ?? []).filter((c) => c.name === name);
+
+// ── the policies ────────────────────────────────────────────────────────────
+
+const ENGINE_API = /api\/v1|__dedalo_upload/;
+
+function problems(text: string, mediaDir = 'media'): string[] {
+	const tree = parse(text);
+	const out: string[] = [];
+	// zone name → its key
+	const zones = new Map<string, string>();
+	for (const zone of walk(tree, 'limit_req_zone')) {
+		const name =
+			zone.args
+				.find((arg) => arg.startsWith('zone='))
+				?.slice(5)
+				.split(':')[0] ?? '';
+		zones.set(name, zone.args[0] ?? '');
+	}
+	const clientMapped = new Set(
+		walk(tree, 'map')
+			.filter((map) => /^\$(http_|arg_|cookie_)/.test(map.args[0] ?? ''))
+			.map((map) => map.args[1] ?? ''),
+	);
+	for (const [zone, key] of zones) {
+		if (clientMapped.has(key))
+			out.push(`(a) zone ${zone} is keyed by ${key}, a value the client sets`);
+	}
+	for (const server of walk(tree, 'server')) {
+		const locations = walk(server.children ?? [], 'location');
+		// (a) + (b): the engine's API doors
+		for (const location of locations) {
+			const proxied = own(location, 'proxy_pass').length > 0;
+			if (!proxied || !ENGINE_API.test(location.args.join(' '))) continue;
+			const where = `location ${location.args.join(' ')}`;
+			const byAddress = own(location, 'limit_req').some((limit) => {
+				const zone = limit.args.find((arg) => arg.startsWith('zone='))?.slice(5) ?? '';
+				return zones.get(zone) === '$binary_remote_addr';
+			});
+			if (!byAddress) out.push(`(a) ${where} is limited by no zone keyed by the source address`);
+			const buffering = own(location, 'proxy_request_buffering').map((d) => d.args[0]);
+			if (!buffering.includes('off')) out.push(`(b) ${where} buffers the request body`);
+		}
+		// (c): header inheritance
+		const security = own(server, 'add_header').map((d) => d.args[0] ?? '');
+		if (security.length > 0) {
+			for (const location of locations) {
+				const names = own(location, 'add_header').map((d) => d.args[0] ?? '');
+				if (names.length === 0) continue;
+				const lost = security.filter((name) => !names.includes(name));
+				if (lost.length > 0)
+					out.push(`(c) location ${location.args.join(' ')} drops ${lost.join(', ')}`);
+			}
+		}
+		// (d): the page goes to the engine where the client is served from disk
+		const client = locations.find(
+			(location) => location.args.at(-1) === '/dedalo/' && own(location, 'alias').length > 0,
+		);
+		if (client !== undefined) {
+			const page = locations.find(
+				(location) =>
+					location.args[0] === '~' &&
+					location.args[1] === enginePagePattern(mediaDir) &&
+					own(location, 'proxy_pass').length > 0,
+			);
+			if (page === undefined)
+				out.push('(d) the app page is served from disk, without the engine CSP');
+			const shadow = locations.find(
+				(location) => location.args[0] === '^~' && (location.args[1] ?? '').startsWith('/dedalo'),
+			);
+			if (shadow !== undefined && !(shadow.args[1] ?? '').startsWith(`/dedalo/${mediaDir}/`))
+				out.push(`(d) ^~ ${shadow.args[1]} shadows the page location`);
+		}
+	}
+	return out;
+}
+
+/** How far each policy REACHES into a site (review: a site where a policy finds
+ * nothing to judge passes it vacuously). */
+interface Reach {
+	api: number;
+	headered: number;
+	client: number;
+}
+
+function reach(text: string): Reach {
+	const out: Reach = { api: 0, headered: 0, client: 0 };
+	for (const server of walk(parse(text), 'server')) {
+		const locations = walk(server.children ?? [], 'location');
+		const security = own(server, 'add_header').length > 0;
+		for (const location of locations) {
+			if (own(location, 'proxy_pass').length > 0 && ENGINE_API.test(location.args.join(' ')))
+				out.api++;
+			if (security && own(location, 'add_header').length > 0) out.headered++;
+			if (location.args.at(-1) === '/dedalo/' && own(location, 'alias').length > 0) out.client++;
+		}
+	}
+	return out;
+}
+
+// ── the corpus ──────────────────────────────────────────────────────────────
+
+const CERT = { fullchain: '/x/fullchain.pem', key: '/x/privkey.pem' };
+const DOCKER_PLANS: readonly Record<string, unknown>[] = [
+	{ route: 'docker', entity: 'museo', server_name: 'dedalo.example.org', tls_mode: 'local_ca' },
+	{
+		route: 'docker',
+		entity: 'museo',
+		server_name: 'dedalo.example.org',
+		tls_mode: 'local_ca',
+		media_access_mode: 'false',
+	},
+];
+
+function corpus(): [string, string][] {
+	const sites: [string, string][] = nginxConfFiles().map((file) => [
+		file.slice(file.lastIndexOf('/deploy/') + 1),
+		readFileSync(file, 'utf8'),
+	]);
+	for (const variant of HOST_VARIANTS.filter((entry) => entry.web === 'nginx')) {
+		const ctx = productionPlanCtx(variant);
+		sites.push([`production ${variant.os} ${variant.tls}`, siteText(ctx, CERT)]);
+		sites.push([`production ${variant.os} ${variant.tls} stage 1`, siteText(ctx, null)]);
+	}
+	// The page's own sample site(s): every ```nginx block that holds a server.
+	const page = readFileSync(
+		join(import.meta.dir, '..', '..', 'docs/install/reverse_proxy.md'),
+		'utf8',
+	);
+	for (const [index, block] of [...page.matchAll(/^```nginx\n([\s\S]*?)^```$/gm)]
+		.map((match) => match[1] as string)
+		.filter((block) => /^server \{/m.test(block))
+		.entries())
+		sites.push([`docs/install/reverse_proxy.md sample ${index + 1}`, block]);
+	for (const raw of DOCKER_PLANS)
+		sites.push([
+			`docker ${String(raw.media_access_mode ?? 'gate')}`,
+			renderStackNginx(stackPlanCtx(raw)),
+		]);
+	return sites;
+}
+
+describe('every nginx site the project ships or renders keeps the one policy (RCY-057/188/197/427)', () => {
+	const sites = corpus();
+
+	test('the corpus: the three deploy files, every nginx host variant, the docker stack', () => {
+		const names = sites.map(([name]) => name);
+		expect(names.filter((name) => name.startsWith('deploy/')).length).toBeGreaterThanOrEqual(3);
+		expect(names.filter((name) => name.startsWith('production')).length).toBeGreaterThanOrEqual(2);
+		expect(names.filter((name) => name.startsWith('docker')).length).toBe(2);
+		expect(names.filter((name) => name.startsWith('docs/')).length).toBe(1);
+		// the parse reaches the policy's objects in every site (a parse that read nothing is red)
+		for (const [name, text] of sites) {
+			const tree = parse(text);
+			expect(walk(tree, 'server').length, name).toBeGreaterThan(0);
+			if (!name.endsWith('stage 1')) {
+				expect(walk(tree, 'limit_req').length, name).toBeGreaterThanOrEqual(2);
+				expect(walk(tree, 'location').length, name).toBeGreaterThan(5);
+			}
+		}
+	});
+
+	for (const [name, text] of corpus()) {
+		test(name, () => {
+			expect(problems(text)).toEqual([]);
+		});
+	}
+
+	test('each policy reaches every site it must judge (no vacuous pass)', () => {
+		const reached = sites.map(([name, text]) => [name, reach(text)] as const);
+		for (const [name, counts] of reached) {
+			if (name.endsWith('stage 1')) continue;
+			expect(counts.api, `${name}: (a)/(b) judged no API location`).toBeGreaterThan(0);
+			expect(
+				counts.headered,
+				`${name}: (c) judged no location with its own headers`,
+			).toBeGreaterThan(0);
+		}
+		// (d) judges the sites that serve the client from disk: at least the deploy files
+		// and the production renders (measured 2026-12-11)
+		const client = reached.filter(([, counts]) => counts.client > 0).map(([name]) => name);
+		expect(client.filter((name) => name.startsWith('deploy/')).length).toBeGreaterThanOrEqual(1);
+		expect(client.filter((name) => name.startsWith('production')).length).toBeGreaterThanOrEqual(1);
+	});
+
+	describe('red: each policy, broken in one site, is reported', () => {
+		const deploy = readFileSync(
+			nginxConfFiles().find((file) => file.endsWith('/nginx.conf')) as string,
+			'utf8',
+		);
+		const production = siteText(
+			productionPlanCtx(HOST_VARIANTS.find((entry) => entry.web === 'nginx') as never),
+			CERT,
+		);
+		const broken = (text: string, from: string | RegExp, to: string): string => {
+			const out = text.replace(from, to);
+			expect(out).not.toBe(text);
+			return out;
+		};
+
+		test('(a) a Content-Range-keyed zone (the pre-fix shape)', () => {
+			const text = broken(
+				deploy,
+				'limit_req_zone $binary_remote_addr zone=dedalo_api:',
+				'map $http_content_range $dedalo_api_key { "" $binary_remote_addr; default ""; }\nlimit_req_zone $dedalo_api_key zone=dedalo_api:',
+			);
+			expect(problems(text).join('\n')).toContain(
+				'(a) zone dedalo_api is keyed by $dedalo_api_key',
+			);
+		});
+
+		test('(a) an API location with no limit / a constant key', () => {
+			expect(
+				problems(broken(production, /\t\tlimit_req zone=\S+_api burst=40 nodelay;\n/, '')).join(),
+			).toContain('(a) location ~ ^/(api/v1/|dedalo/core/api/) is limited by no zone');
+			expect(
+				problems(
+					broken(
+						deploy,
+						'limit_req_zone $binary_remote_addr zone=dedalo_upload',
+						'limit_req_zone $server_name zone=dedalo_upload',
+					),
+				).join(),
+			).toContain('(a) location ^~ /__dedalo_upload/ is limited by no zone');
+		});
+
+		test('(b) a buffered API body', () => {
+			expect(
+				problems(
+					broken(production, /proxy_request_buffering off;/, 'proxy_request_buffering on;'),
+				).join(),
+			).toContain('(b) location ~ ^/(api/v1/|dedalo/core/api/) buffers the request body');
+		});
+
+		test('(c) a nested location that drops the security set', () => {
+			const text = broken(
+				deploy,
+				/(\t\t\tadd_header X-Frame-Options "SAMEORIGIN" always;\n)(\t\t\tadd_header Referrer-Policy[^\n]*\n\t\t\tadd_header Cache-Control "public)/,
+				'$2',
+			);
+			expect(problems(text).join()).toContain('drops X-Frame-Options');
+		});
+
+		test('(d) the page location gone, or shadowed by ^~', () => {
+			const page = enginePagePattern('media');
+			expect(
+				problems(broken(production, `location ~ "${page}"`, 'location ~ "^/nothing$"')).join(),
+			).toContain('(d) the app page is served from disk');
+			expect(
+				problems(broken(production, 'location /dedalo/ {', 'location ^~ /dedalo/ {')).join(),
+			).toContain('(d) ^~ /dedalo/ shadows the page location');
+		});
+	});
+});
+
+describe('the security set the renderer repeats is the one this gate asks of deploy/', () => {
+	test('site.ts SECURITY_HEADERS ⊆ the reference TLS file server set', () => {
+		const deploy = parse(
+			readFileSync(nginxConfFiles().find((file) => file.endsWith('/nginx.conf')) as string, 'utf8'),
+		);
+		const server = walk(deploy, 'server').find((s) => own(s, 'add_header').length > 0);
+		const names = own(server as Directive, 'add_header').map((d) => d.args[0]);
+		for (const [name] of SECURITY_HEADERS) expect(names).toContain(name);
+	});
+});

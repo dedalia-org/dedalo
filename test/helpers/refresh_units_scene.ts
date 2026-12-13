@@ -61,6 +61,18 @@ export function sceneHost(base: string, variant: HostVariant = SCENE_VARIANT): S
 	return { root, source };
 }
 
+/**
+ * The pinned runtime binary on the scratch host. The run's runtime install is
+ * simulated, so a refresh scene plants it: a re-render refuses an ExecStart whose
+ * binary is absent (RCY-119, instance_record.ts assertRuntimeInstalled). Never a
+ * helper-wide recorded `creates`: a simulated `rm -rf` would leave it behind.
+ */
+export function plantRuntime(host: ScratchHost, pin: string = BUN_PIN): void {
+	const path = join(host.root, `/opt/dedalo/bun/${pin}/bun`);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, 'the pinned runtime\n');
+}
+
 /** The install record of ANY instance on the scratch host (the refresh's reader seam). */
 export function readRecordOver(host: ScratchHost) {
 	return (name: string) => {

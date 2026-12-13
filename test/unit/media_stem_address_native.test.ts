@@ -26,7 +26,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
@@ -40,6 +40,7 @@ import {
 	resolveFileIdOverride,
 	resolveMediaPathOptions,
 } from '../../src/core/media/ontology_path.ts';
+import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { HOLDER_PAGE_SIZE } from '../../src/core/media/stem_address.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -498,6 +499,34 @@ describe('A7 a write of the BUCKET sibling is judged at the bucket it leaves', (
 		// Control: a free folder moves.
 		expect(await saveStem(NAMED, n, NAMED_BUCKET, '/mc')).toBeNull();
 		expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/mc');
+	}, 60_000);
+
+	test('RCY-211: moving the bucket while files exist under the CURRENT address is refused (C22); after they are gone it moves', async () => {
+		// The lock reads the CONFIGURED (suite) media root: one file planted there by path.
+		for (const stem of [freshStem(), null]) {
+			const n = await placedRecord(NAMED, NAMED_BUCKET, '/la', NAMED_SIB, stem);
+			const resolved = await resolveMediaPathOptions(NAMED_IMG, NAMED, n);
+			expect(resolved.additionalPathOverride).toBe('/la');
+			const identity = { componentTipo: NAMED_IMG, sectionTipo: NAMED, sectionId: n, lang: null };
+			const file = buildMediaLocation(image, identity, 'original', 'jpg', resolved);
+			if (existsSync(file.absolutePath)) {
+				throw new Error(`refusing to adopt an existing file: ${file.absolutePath}`);
+			}
+			mkdirSync(dirname(file.absolutePath), { recursive: true });
+			writeFileSync(file.absolutePath, 'not-a-jpeg: the lock asks only whether the file exists');
+			try {
+				const refusal = await saveStem(NAMED, n, NAMED_BUCKET, '/lb');
+				expect(refusal?.code).toBe('media.stem_locked');
+				expect(String(refusal?.details?.files)).toContain(file.relativePath);
+				expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/la');
+				expect(existsSync(file.absolutePath)).toBe(true);
+				rmSync(file.absolutePath);
+				expect(await saveStem(NAMED, n, NAMED_BUCKET, '/lb')).toBeNull();
+				expect(await resolveAdditionalPathOverride(NAMED_IMG, NAMED, n)).toBe('/lb');
+			} finally {
+				rmSync(file.absolutePath, { force: true });
+			}
+		}
 	}, 60_000);
 
 	test('one write setting the stem AND the bucket is judged at the NEW bucket (both ways)', async () => {

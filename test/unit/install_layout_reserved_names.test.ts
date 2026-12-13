@@ -20,7 +20,16 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { INSTALL_STATE_ROOT, instancePaths } from '../../src/core/install/host/layout.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
-import { INSTANCE_PATTERN, RESERVED_INSTANCE_NAMES } from '../../src/core/install/instance_name.ts';
+import {
+	INSTANCE_PATTERN,
+	RESERVED_INSTANCE_NAMES,
+	RESERVED_INSTANCE_NAMESPACES,
+} from '../../src/core/install/instance_name.ts';
+
+/** The install-state root's reserved names (the other namespaces: install_instance_namespaces_native). */
+const STATE_ROOT_NAMES =
+	RESERVED_INSTANCE_NAMESPACES.find(({ entry }) => entry === `${INSTALL_STATE_ROOT}/<i>`)?.names ??
+	[];
 
 const REPO = join(import.meta.dir, '..', '..');
 const PROBE = 'zzreservedprobe';
@@ -129,11 +138,13 @@ describe('instance names never collide with the install-state root (RCX-241)', (
 			const child = typeof value === 'string' ? childOf(value) : null;
 			if (child !== null) children.add(child);
 		}
-		const literal = /\/var\/lib\/dedalo-install\/([a-z_]+)/g;
+		// The WHOLE segment (a file such as template_provenance.json is no name an
+		// instance can spell: only a segment of the name grammar is a child it collides with).
+		const literal = /\/var\/lib\/dedalo-install\/([A-Za-z0-9_.-]+)/g;
 		for (const root of ['src', 'deploy', 'scripts']) {
 			for (const file of walk(join(REPO, root))) {
 				for (const match of readFileSync(file, 'utf8').matchAll(literal)) {
-					children.add(match[1] as string);
+					if (/^[a-z_]+$/.test(match[1] as string)) children.add(match[1] as string);
 				}
 			}
 		}
@@ -142,7 +153,8 @@ describe('instance names never collide with the install-state root (RCX-241)', (
 		expect([...fromInstallSh].sort()).toEqual(expect.arrayContaining(['bun', 'release']));
 		for (const child of fromInstallSh) children.add(child);
 		expect(children.size).toBeGreaterThan(3);
-		expect([...children].sort()).toEqual([...RESERVED_INSTANCE_NAMES].sort());
+		expect(STATE_ROOT_NAMES.length).toBeGreaterThan(3);
+		expect([...children].sort()).toEqual([...STATE_ROOT_NAMES].sort());
 	});
 
 	test('planted: a new install.sh child through the cache root surfaces', () => {

@@ -25,8 +25,15 @@ probe_*.ts
 # Deliberately NOT named .env: the engine's own loader reads a repo-root .env
 # from the container's working directory, which would collide with compose's.
 .dedalo.env
-# The image updater's interrupted-update marker (deploy/dedalo-image-update.sh, U-20).
+# The image updater's interrupted-update marker (deploy/dedalo-image-update.sh, U-20),
+# its interrupted-checkout marker and its run lock (RCY-191/196), and the host
+# updater's lock (deploy/dedalo-image-updater.sh) — dedalo_lock_acquire, dedalo-image-lib.sh.
 .dedalo-image-update.pin
+.dedalo-image-update.checkout
+.dedalo-image-update.lock
+.dedalo-image-update.flock
+.dedalo-image-updater.lock
+.dedalo-image-updater.flock
 # The docker/trial host steps' run record (plan + state, the terminal installer —
 # src/core/install/host/host_executor.ts). Install metadata of THIS host.
 /.dedalo-install/

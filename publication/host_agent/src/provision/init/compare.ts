@@ -89,6 +89,7 @@ import { pairItem, pairPlan, WORK_PAIR_SOURCE, workRuleFiles, workUnitLabel } fr
 import { groupHolders } from './parse/accounts';
 import { unsupportedReason } from './parse/os';
 import { POLKIT_DBUS_SERVICE, POLKIT_JS_FLOOR, POLKIT_UNIT } from './parse/polkit';
+import { operatorText } from './report';
 import type {
   Action,
   ApiAccountSource,
@@ -2050,6 +2051,18 @@ function homeLevelsAnsweredElsewhere(env: Env, bunBin: string): string[] {
   return foreignStandard ? [env.home, standard] : [env.home];
 }
 
+/**
+ * RCY-102: the code tree's names (agent_dir, `.dedalo-init.new`, `.dedalo-init.prev`) another
+ * account owns — code.install would remove or rename them as root, and run what stands at
+ * agent_dir. A standard `<home>/host_agent` of another account is declaration.layout_dirs'
+ * (a decision that offers the other name), so it is not repeated here.
+ */
+function agentTreeStrangers(env: Env, agentDir: string): readonly { readonly path: string; readonly uid: number }[] {
+  const all = env.declared?.agentTreeStrangers ?? [];
+  const answered = env.homeLayout && env.home !== null && agentDir === join(env.home, HOME_LAYOUT_NAMES.agentDir) ? agentDir : null;
+  return all.filter(stranger => stranger.path !== answered);
+}
+
 function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   const { ctx, layout, decl, declared } = env;
   const out: ComparedItem[] = [];
@@ -2085,8 +2098,22 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
 
   // code.install
   const source = ctx.source;
+  const strangers = agentTreeStrangers(env, layout.agentDir);
   if (source === null) out.push(right('code.install', 'code', 'agent code', ['no source given: the installed code is left as it is']));
-  else if (source.missingDependencies.length > 0 || source.devDependenciesPresent.length > 0 || source.testScratchPresent) {
+  else if (strangers.length > 0) {
+    out.push(
+      blocked(
+        'code.install',
+        'code',
+        'agent code',
+        [
+          ...strangers.map(stranger => `${stranger.path} exists, owned by uid ${stranger.uid}`),
+          'root never removes, renames or runs a code tree another account owns: whoever owns it could steer what root deletes, or what the agent runs',
+        ],
+        [`as its owner, remove ${strangers.map(stranger => stranger.path).join(' and ')} (or move it out of ${dirname(layout.agentDir)}), then re-run`],
+      ),
+    );
+  } else if (source.missingDependencies.length > 0 || source.devDependenciesPresent.length > 0 || source.testScratchPresent) {
     const why = [
       ...(source.missingDependencies.length > 0 ? [`production dependencies missing under node_modules: ${source.missingDependencies.join(', ')}`] : []),
       ...(source.devDependenciesPresent.length > 0 ? [`development dependencies present: ${source.devDependenciesPresent.join(', ')}`] : []),
@@ -2807,6 +2834,38 @@ function siteFiles(primary: Vhost, twins: readonly Vhost[]): { readonly lead: Vh
   });
 }
 
+/**
+ * web.nginx_manual_map.<sha8>: one file holding the old guide's hand-placed map. Moved into the
+ * host map (nginx_map_seed) only onto a host that has none (RCY-262).
+ */
+function nginxHandMapItem(id: string, file: string, rows: readonly ForeignMapFacts[], hostMap: readonly string[]): ComparedItem {
+  const variables = rows.map(row => `$${row.variable.replace(/^\$/, '')} (line ${row.line})`).join(', ');
+  const first = rows[0] as ForeignMapFacts;
+  const problem = rows.find(row => row.parseProblem)?.parseProblem ?? null;
+  const title = `the hand-placed media map in ${file}`;
+  const why = `${file} defines ${variables}: nginx would load this map and the host map together and use only the later one, so the two become one; and removing it before the host map is loaded leaves the media includes without their variables — so the switch is one transaction`;
+  if (problem !== null) return blocked(id, 'web', title, [why, `it does not parse as the generated map: ${problem}`]);
+  if (first.fileSha === undefined) return blocked(id, 'web', title, [why, 'discovery did not hash the file, so init cannot prove it unchanged when it acts'], [`remove the three map blocks from ${file} by hand, then re-run`]);
+  if (hostMap.length > 0) return blocked(id, 'web', title, [why, `the host map is already there (${hostMap.join(', ')}): init seeds it from a hand map only onto a host that has none — over it, the seed alone would replace what every instance contributes, and a rollback would remove a file that was not its own`], [`remove the three map blocks from ${file} by hand (the host map already defines them), reload nginx, then re-run`]);
+  return item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {
+      facts: [why, first.standalone === true ? `${file} holds only those maps: it is removed (backed up)` : first.namedBy !== undefined ? `the three map blocks are removed from ${file} (backed up); the file itself stays: ${first.namedBy} includes it by name, and nginx refuses its configuration when a file named that way is missing` : `the three map blocks are removed from ${file} (backed up)`],
+      commands: [`one configtest and reload under the host web lock; on failure ${file} is restored`],
+      options: [
+        actOnYourFile(
+          'Move it',
+          `in one step init takes the map out of ${file} (a backup is kept), loads the one it manages, tests nginx's configuration and reloads it. On any failure ${file} is put back exactly as it was`,
+        ),
+        byHand(
+          'you take the map out of that file yourself and reload nginx. init does everything else now; run it again afterwards so it can check the result',
+        ),
+      ],
+      defaultOption: 'act',
+      action: { kind: 'nginx_map_seed', path: file, beforeSha: first.fileSha, standalone: first.standalone === true },
+      operatorFile: true,
+      after: ['provision.apply'],
+    });
+}
+
 function webItems(env: Env): ComparedItem[] {
   const { facts, layout, decl } = env;
   if (decl === null || layout === null || layout.site === null) return [];
@@ -2863,7 +2922,7 @@ function webItems(env: Env): ComparedItem[] {
     manualIds.push(id);
     out.push(
       lead.fileTrust.length > 0
-        ? blocked(id, 'web', `hand-written Dédalo lines in ${lead.realpath}`, [...lead.fileTrust, 'this file is reported, never edited'], manualLines.map(row => `remove line ${row.line}: ${row.text}`))
+        ? blocked(id, 'web', `hand-written Dédalo lines in ${lead.realpath}`, [...lead.fileTrust, 'this file is reported, never edited'], manualLines.map(row => `remove line ${row.line}: ${operatorText(row.text)}`))
         : item(id, 'web', 'decision', `remove the hand-written Dédalo lines from ${lead.realpath}`, {
             facts: [`${plural(manualLines.length, 'line')} from the manual guide; the provisioned include replaces them`],
             diff: { path: lead.realpath, unified: lineEditDiff(lead.realpath, { removed: manualLines }) },
@@ -2895,34 +2954,7 @@ function webItems(env: Env): ComparedItem[] {
     for (const [file, rows] of files) {
       const id = `web.nginx_manual_map.${sha8(file)}`;
       mapIds.push(id);
-      const variables = rows.map(row => `$${row.variable.replace(/^\$/, '')} (line ${row.line})`).join(', ');
-      const first = rows[0] as ForeignMapFacts;
-      const problem = rows.find(row => row.parseProblem)?.parseProblem ?? null;
-      const title = `the hand-placed media map in ${file}`;
-      const why = `${file} defines ${variables}: nginx would load this map and the host map together and use only the later one, so the two become one; and removing it before the host map is loaded leaves the media includes without their variables — so the switch is one transaction`;
-      if (problem !== null) out.push(blocked(id, 'web', title, [why, `it does not parse as the generated map: ${problem}`]));
-      else if (first.fileSha === undefined) out.push(blocked(id, 'web', title, [why, 'discovery did not hash the file, so init cannot prove it unchanged when it acts'], [`remove the three map blocks from ${file} by hand, then re-run`]));
-      else {
-        out.push(
-          item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {
-            facts: [why, first.standalone === true ? `${file} holds only those maps: it is removed (backed up)` : first.namedBy !== undefined ? `the three map blocks are removed from ${file} (backed up); the file itself stays: ${first.namedBy} includes it by name, and nginx refuses its configuration when a file named that way is missing` : `the three map blocks are removed from ${file} (backed up)`],
-            commands: [`one configtest and reload under the host web lock; on failure ${file} is restored`],
-            options: [
-              actOnYourFile(
-                'Move it',
-                `in one step init takes the map out of ${file} (a backup is kept), loads the one it manages, tests nginx's configuration and reloads it. On any failure ${file} is put back exactly as it was`,
-              ),
-              byHand(
-                'you take the map out of that file yourself and reload nginx. init does everything else now; run it again afterwards so it can check the result',
-              ),
-            ],
-            defaultOption: 'act',
-            action: { kind: 'nginx_map_seed', path: file, beforeSha: first.fileSha, standalone: first.standalone === true },
-            operatorFile: true,
-            after: ['provision.apply'],
-          }),
-        );
-      }
+      out.push(nginxHandMapItem(id, file, rows, env.declared?.hostShared.hostMap ?? []));
     }
   }
 

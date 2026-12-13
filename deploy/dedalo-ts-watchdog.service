@@ -12,6 +12,14 @@ After=dedalo-ts.service
 
 [Service]
 Type=oneshot
+# TimeoutStartSec (RCY-192): a oneshot has NO start timeout by default, and the
+# timer cannot start a unit that is still activating — one probe stuck on a file
+# the service user planted would switch auto-restart and auto-rollback off for
+# good. The script bounds its own reads (read_bounded); this bounds the run: it
+# covers the 10 s curl, the 2 s reads and the wait for a remedy unit's job (a
+# job systemd keeps running when this client is killed). Past it the probe
+# fails, is logged, and the next tick runs again.
+TimeoutStartSec=300
 # The probe script curls /health (--fail, --max-time 10) and on red CHOOSES the
 # remedy itself: a pending unconfirmed code update → dedalo-ts-rollback.service
 # (restarting freshly swapped-in broken code would only re-run it); otherwise →

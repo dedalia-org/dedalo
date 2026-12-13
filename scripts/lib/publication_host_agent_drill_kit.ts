@@ -376,6 +376,20 @@ export function renderStandIns(input: StandInInput): StandIns {
 		`\t\tnohup env -i PATH="$PATH" HOME="\${HOME:-/}" bash -c 'set -a; . "$1"; set +a; export NODE_ENV=production HOST=127.0.0.1 PORT="$3"; exec "$2" run src/index.ts' _ ${q(input.v2EnvFile)} ${q(input.bun)} "$port" >> ${q(input.v2Output)} 2>&1 < /dev/null &`,
 		`\t\techo "$!" > ${pid}.scratch-"$port"`,
 		'\t\texit 0 ;;',
+		// The orphan sweep every v2 install and rollback runs first (exec.ts v2ScratchStopOrphans,
+		// RCY-373): the template instances this stand-in started and has not stopped, in
+		// `list-units --plain --no-legend` columns (the agent reads the first).
+		`\t${q(`list-units --all --plain --no-legend ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`)})`,
+		`\t\tfor f in ${pid}.scratch-*; do`,
+		'\t\t\t[ -f "$f" ] || continue',
+		`\t\t\tprintf '%s\\n' "${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}\${f##*.scratch-}.service loaded active running drill scratch"`,
+		'\t\tdone',
+		'\t\texit 0 ;;',
+		// The listener-identity proof (exec.ts v2PortOwnership, RCY-104): the unit's User=. The
+		// stand-in starts v2 and its scratch as the drill's own account, so that is the answer;
+		// the agent resolves it with the real /usr/bin/id and reads the real /proc/net/tcp.
+		`\t${q(`show --property=User --value ${input.v2Unit}`)}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
+		'\t\texec id -un ;;',
 		`\t${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
 		`\t\tport="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; port="\${port%.service}"`,
 		`\t\tf=${pid}.scratch-"$port"`,

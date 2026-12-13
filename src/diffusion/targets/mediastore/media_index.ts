@@ -22,6 +22,23 @@
  * Semantics: a pub/ marker exists ⇔ the key exists in at least one
  * dbs/{db}/{table}/ dir. Appliers recompute that union from the full dir
  * state (never counters), so concurrent publish/unpublish stay idempotent.
+ *
+ * THE UNION LOCK (RCY-094/RCX-061). A recompute is a READ of every dbs/ dir then a
+ * WRITE of pub/K — not atomic. Its callers hold only their own database's fence
+ * (`sql:<db>`), and runners on two databases are two PROCESSES: X (db1) could read
+ * Y's `dbs/db2/…/K`, Y unlink it and `pub/K`, and X write `pub/K` back — pub/K with no
+ * dbs/ truth, an unpublished record's media served until the next reconcile. So every
+ * union recompute runs under ONE cross-process lock: flock(2) on
+ * `.publication/.union.lock` (core/files/atomic_json.ts holdFileLock — the kernel
+ * drops it when its holder dies; not re-entrant, so in-process callers serialize on
+ * it too), taken around a whole applyTableState batch's RECOMPUTES. Each door writes
+ * its own dbs/ markers BEFORE (and outside) the lock, then recomputes under it, so
+ * the last recompute to run sees every dbs/ change that precedes it: pub/K ends
+ * equal to the union — and a lock timeout leaves dbs/ right for the reconcile. A holder does only filesystem
+ * work under it and never asks for a target lock, so a runner waiting for it while
+ * holding `sql:<db>` closes no cycle. Waiting is bounded
+ * (MEDIA_INDEX_UNION_LOCK_BOUND_MS) and then a typed diffusion.target_busy: the
+ * publish writer logs it, the record-delete door keeps its unpublish pending.
  * A publish whose marker failed is fail-closed: the record is not publicly
  * visible until the next publish/reconcile/rebuild, and the publication itself
  * never fails for it (the writer logs — oracle index.ts:212-224). A WITHDRAWAL
@@ -39,6 +56,15 @@
  * would be publicly readable again with nothing left to retry it. The pub/
  * transition seam hears a flip only AFTER that flush, so no sink acts on a
  * decision a power cut can take back.
+ *
+ * AN I/O ERROR IS NEVER ABSENCE (RCY-250/RCX-211). Only ENOENT/ENOTDIR mean "not
+ * there" (isAbsent). Any other errno from a readdir/access of the store — ESTALE,
+ * EIO, EMFILE, EACCES on an NFS or external volume — ABORTS: the reconcile's diff
+ * throws (nothing applied, the next period retries), the union recompute throws
+ * (the publish writer logs it, the record-delete door keeps its unpublish PENDING —
+ * D7), hasPubMarker throws (a copy round stops, nothing withdrawn). Reading a
+ * transient failure as "nothing published there" would unlink live pub/ markers
+ * and tell every copy host to delete its copies.
  *
  * When DEDALO_MEDIA_PATH is not configured every function is a no-op
  * (feature off). PHP glossary: get_base/make_key/apply_table_state/
@@ -58,6 +84,7 @@ import {
 	withTargetLocks,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
 import { assertTestMediaRoot } from '../../../core/media/test_media_root.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
@@ -70,8 +97,10 @@ const KEY_REGEX = /^[a-z0-9]+_[0-9]+$/i;
 // database/table names become directory names: stay strict
 const NAME_REGEX = /^[A-Za-z0-9_.-]+$/;
 
-// Per-key mutation chains: serialize marker updates for the same key so the
-// union recompute never races itself inside this single-writer process.
+// Per-key mutation chains: serialize marker updates for the same key inside this
+// process. Since RCY-094 every batch runs under THE UNION LOCK (header), which already
+// serializes them across and within processes; the chain is kept as the in-process
+// ordering of same-key ops should a caller ever run outside a batch.
 // NOT request state (module_state rule): a pure serialization primitive whose
 // entries are deleted as soon as their chain drains.
 const keyLocks = new Map<string, Promise<void>>();
@@ -120,12 +149,65 @@ export function makeMarkerKey(sectionTipo: string, sectionId: string | number): 
 /**
  * Whether `pub/<key>` exists NOW — the gate's own decision, read at the instant a
  * copy unit is about to put (media_copy_apply.ts, decision M4). False when the
- * store is off or the key is outside the grammar.
+ * store is off or the key is outside the grammar; THROWS when the store cannot be
+ * read (an I/O error is never "unpublished": its caller would withdraw the key).
  */
 export async function hasPubMarker(key: string): Promise<boolean> {
 	const base = markerStoreBase();
 	if (base === null || !KEY_REGEX.test(key)) return false;
 	return fileExists(path.join(base, 'pub', key));
+}
+
+/** The union lock's file, beside pub/ and dbs/ (dot-named: never a marker key, never served). */
+const UNION_LOCK_FILE = '.union.lock';
+
+/** How long a batch waits for the union lock another process (or batch) holds. */
+export const MEDIA_INDEX_UNION_LOCK_BOUND_MS = 30_000;
+
+/**
+ * @internal TEST SEAM (named exemption, DEC-12): the union-lock wait, so a gate
+ * proves the timeout path in milliseconds (media_index_union_race_native). Null
+ * restores MEDIA_INDEX_UNION_LOCK_BOUND_MS.
+ */
+let unionLockBoundOverrideForTests: number | null = null;
+export function overrideMediaIndexUnionLockBoundForTests(boundMs: number | null): void {
+	if (boundMs !== null && !(Number.isInteger(boundMs) && boundMs > 0)) {
+		throw new DedaloError('internal.invariant', {
+			message: 'overrideMediaIndexUnionLockBoundForTests takes a positive integer (ms) or null',
+		});
+	}
+	unionLockBoundOverrideForTests = boundMs;
+}
+
+/** Poll backoff while the union lock is held elsewhere: 1 ms doubling to this. */
+const UNION_LOCK_POLL_MAX_MS = 50;
+
+/**
+ * Run `work` holding THE UNION LOCK (see the header). One non-blocking flock attempt
+ * per poll (the wait yields the event loop), bounded; the lock is released on resolve
+ * AND reject. Creates `.publication/` when absent (touchMarker would, a moment later).
+ */
+async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
+	await fs.mkdir(base, { recursive: true });
+	const lockPath = path.join(base, UNION_LOCK_FILE);
+	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
+	const deadline = Date.now() + boundMs;
+	for (let pause = 1; ; pause = Math.min(pause * 2, UNION_LOCK_POLL_MAX_MS)) {
+		const held = holdFileLock(lockPath);
+		if (held !== null) {
+			try {
+				return await work();
+			} finally {
+				held.release();
+			}
+		}
+		if (Date.now() >= deadline) {
+			throw new DedaloError('diffusion.target_busy', {
+				message: `media_index: the pub/ union lock (${lockPath}) stayed held past ${boundMs} ms — dbs/ written, pub/ heals on the next reconcile`,
+			});
+		}
+		await Bun.sleep(pause);
+	}
 }
 
 /** Chains fn onto the per-key mutation queue (oracle with_key_lock). */
@@ -179,17 +261,39 @@ interface PubFlip {
  * READ BACK now, not remembered: two doors flipping one key on different
  * databases (each under its own `sql:<db>` lock) flush and emit in either
  * order, and the last emitter states what `pub/` holds — never a stale flip.
+ * A read-back that FAILS (existsSync answers false on any error) announces
+ * "unpublished" on purpose — the one place an I/O error may read as absence: it
+ * destroys nothing here (a copy host's `mark false`, which the next copy plan
+ * re-grants from a readable pub/), and an unpublish must never fail open.
  */
 function emitFlips(base: string, flips: readonly PubFlip[]): void {
 	for (const { key } of flips) emitPubTransition(key, existsSync(path.join(base, 'pub', key)));
 }
 
+/** The errno codes that mean "not there"; every other one is a failure (see the header). */
+function isAbsent(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+/** Whether `filePath` exists: absent → false, any other failure THROWS (never "absent"). */
 async function fileExists(filePath: string): Promise<boolean> {
 	try {
 		await fs.access(filePath);
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		if (isAbsent(error)) return false;
+		throw error;
+	}
+}
+
+/** A directory's entries: absent → [], any other failure THROWS (never "empty"). */
+async function readdirOrEmpty(dir: string): Promise<string[]> {
+	try {
+		return await fs.readdir(dir);
+	} catch (error) {
+		if (isAbsent(error)) return [];
+		throw error;
 	}
 }
 
@@ -205,21 +309,8 @@ async function recomputeUnion(
 	const dbsDir = path.join(base, 'dbs');
 	let published = false;
 
-	let dbEntries: string[] = [];
-	try {
-		dbEntries = await fs.readdir(dbsDir);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-	}
-
-	outer: for (const dbName of dbEntries) {
-		let tableEntries: string[] = [];
-		try {
-			tableEntries = await fs.readdir(path.join(dbsDir, dbName));
-		} catch {
-			continue;
-		}
-		for (const tableName of tableEntries) {
+	outer: for (const dbName of await readdirOrEmpty(dbsDir)) {
+		for (const tableName of await readdirOrEmpty(path.join(dbsDir, dbName))) {
 			if (await fileExists(path.join(dbsDir, dbName, tableName, key))) {
 				published = true;
 				break outer;
@@ -248,6 +339,15 @@ async function recomputeUnion(
  * the skipped list) so a single odd record cannot abort a diffusion. A
  * filesystem failure throws: the publish writer logs it (never failing the
  * publication), the record-delete door keeps its unpublish pending.
+ *
+ * Each key's OWN dbs/ marker is written first, outside THE UNION LOCK; the pub/
+ * recomputes then run under it (header). Waiting past
+ * MEDIA_INDEX_UNION_LOCK_BOUND_MS throws diffusion.target_busy with the dbs/ truth
+ * already landed and NO pub/ recompute done — the periodic reconcile (which diffs
+ * pub/ against dbs/) heals the union; before, a timeout skipped the dbs/ marker
+ * too and no reconcile could ever see the debt (review 2026-12-11). Safe to split:
+ * every recompute follows its own dbs/ write and reads the dbs/ state under the
+ * lock, so the last recompute of a key sees every write before it.
  *
  * DURABLE when it returns: every marker it created or unlinked — `dbs/` and
  * `pub/` — is flushed through ONE DirectoryBarrier before the answer, and the
@@ -278,7 +378,6 @@ export async function applyTableState(
 
 	const tableDir = path.join(base, 'dbs', databaseName, tableName);
 	const skipped: string[] = [];
-	let applied = 0;
 
 	const ops: Array<{ key: string; publish: boolean }> = [];
 	for (const id of publishedIds) {
@@ -300,18 +399,11 @@ export async function applyTableState(
 
 	const barrier = new DirectoryBarrier();
 	const flips: PubFlip[] = [];
+	const progress = { applied: 0 };
 	try {
-		for (const op of ops) {
-			await withKeyLock(op.key, async () => {
-				if (op.publish) {
-					await touchMarker(path.join(tableDir, op.key), barrier);
-				} else {
-					await unlinkMarker(path.join(tableDir, op.key), barrier);
-				}
-				const flip = await recomputeUnion(base, op.key, barrier);
-				if (flip !== null) flips.push(flip);
-			});
-			applied++;
+		if (ops.length > 0) {
+			await writeOwnMarkers(tableDir, ops, barrier);
+			await withUnionLock(base, () => recomputeUnions(base, ops, { barrier, flips, progress }));
 		}
 	} finally {
 		// What landed before a failure is made durable and told too: a retry finds
@@ -320,7 +412,46 @@ export async function applyTableState(
 		emitFlips(base, flips);
 	}
 
-	return { applied, skipped };
+	return { applied: progress.applied, skipped };
+}
+
+/**
+ * One batch's OWN dbs/<db>/<table>/ markers, in order, each under its key lock —
+ * outside the union lock (applyTableState), so a union-lock timeout still leaves
+ * the dbs/ truth the reconcile heals pub/ from.
+ */
+async function writeOwnMarkers(
+	tableDir: string,
+	ops: readonly { key: string; publish: boolean }[],
+	barrier: DirectoryBarrier,
+): Promise<void> {
+	for (const op of ops) {
+		await withKeyLock(op.key, async () => {
+			const marker = path.join(tableDir, op.key);
+			if (op.publish) await touchMarker(marker, barrier);
+			else await unlinkMarker(marker, barrier);
+		});
+	}
+}
+
+/**
+ * One batch's pub/ union recomputes, in order, under the caller's union lock
+ * (flips collected, `applied` counted as each key lands — what landed before a
+ * failure is still flushed and told).
+ */
+async function recomputeUnions(
+	base: string,
+	ops: readonly { key: string; publish: boolean }[],
+	into: { barrier: DirectoryBarrier; flips: PubFlip[]; progress: { applied: number } },
+): Promise<void> {
+	const { barrier, flips, progress } = into;
+	for (const op of ops) {
+		await withKeyLock(op.key, async () => {
+			const flip = await recomputeUnion(base, op.key, barrier);
+			if (flip !== null) flips.push(flip);
+		});
+		progress.applied++;
+	}
 }
 
 /**
@@ -336,42 +467,19 @@ export async function diffMediaIndex(): Promise<{ toAdd: string[]; toRemove: str
 	}
 
 	// collect every key present under dbs/<db>/<table>/
+	// (an unreadable dir THROWS — nothing is diffed, so nothing is applied: the header)
 	const truth = new Set<string>();
 	const dbsDir = path.join(base, 'dbs');
-	let dbEntries: string[] = [];
-	try {
-		dbEntries = await fs.readdir(dbsDir);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-	}
-	for (const dbName of dbEntries) {
-		let tableEntries: string[] = [];
-		try {
-			tableEntries = await fs.readdir(path.join(dbsDir, dbName));
-		} catch {
-			continue;
-		}
-		for (const tableName of tableEntries) {
-			let keys: string[] = [];
-			try {
-				keys = await fs.readdir(path.join(dbsDir, dbName, tableName));
-			} catch {
-				continue;
-			}
-			for (const key of keys) {
+	for (const dbName of await readdirOrEmpty(dbsDir)) {
+		for (const tableName of await readdirOrEmpty(path.join(dbsDir, dbName))) {
+			for (const key of await readdirOrEmpty(path.join(dbsDir, dbName, tableName))) {
 				if (KEY_REGEX.test(key)) truth.add(key);
 			}
 		}
 	}
 
 	// current pub/ state
-	const pubDir = path.join(base, 'pub');
-	let current: string[] = [];
-	try {
-		current = await fs.readdir(pubDir);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-	}
+	const current = await readdirOrEmpty(path.join(base, 'pub'));
 
 	const currentSet = new Set(current);
 	const toAdd = [...truth].filter((key) => !currentSet.has(key)).sort();
@@ -425,12 +533,7 @@ export interface MediaIndexFenceOptions {
 
 /** The databases with a `dbs/<db>` subtree now (the marker writers to hold off). */
 async function listMarkerDatabases(base: string): Promise<string[]> {
-	try {
-		return await fs.readdir(path.join(base, 'dbs'));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-		return [];
-	}
+	return readdirOrEmpty(path.join(base, 'dbs'));
 }
 
 /**
@@ -528,21 +631,8 @@ export async function getMediaIndexStatus(): Promise<{
 		return { enabled: false, base: null, pub_markers: 0, auth_markers: 0, databases: [] };
 	}
 
-	const countDir = async (dir: string): Promise<number> => {
-		try {
-			return (await fs.readdir(dir)).length;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-			return 0;
-		}
-	};
-
-	let databases: string[] = [];
-	try {
-		databases = await fs.readdir(path.join(base, 'dbs'));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-	}
+	const countDir = async (dir: string): Promise<number> => (await readdirOrEmpty(dir)).length;
+	const databases = await readdirOrEmpty(path.join(base, 'dbs'));
 
 	return {
 		enabled: true,
@@ -662,14 +752,19 @@ async function syncTargetMarkers(
 	}
 
 	// current state on disk
-	let current: string[] = [];
+	let current: string[];
 	try {
-		current = await fs.readdir(tableDir);
+		current = await readdirOrEmpty(tableDir);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-			errors.push(`${target.database_name}.${target.table_name}: ${(error as Error).message}`);
-			return null;
-		}
+		// The raw I/O text goes to the log; the report names the table and the class.
+		console.error(
+			`[media_index] rebuild: ${target.database_name}.${target.table_name} marker directory unreadable:`,
+			error,
+		);
+		errors.push(
+			`${target.database_name}.${target.table_name}: marker directory unreadable — not resynced (see the server log)`,
+		);
+		return null;
 	}
 
 	// diff-sync, durable before the database's fence is released
@@ -724,6 +819,21 @@ function sharedTableDirs(targets: readonly RebuildTarget[]): Map<string, string[
 	const shared = new Map<string, string[]>();
 	for (const [dir, set] of owners) if (set.size > 1) shared.set(dir, [...set].sort());
 	return shared;
+}
+
+/**
+ * The rebuild's closing pub/ derivation (the fenced reconcile, on what is left of the
+ * budget): null when applied, else the finding — deferred by a busy target, or
+ * ABORTED by a store directory it could not read (nothing applied: RCY-250).
+ */
+async function derivePub(deadline: number): Promise<string | null> {
+	try {
+		const derived = await reconcileMediaIndex(remainingFenceBudget(deadline));
+		if (derived?.deferred === undefined) return null;
+		return `pub/: derivation deferred (${derived.deferred.busy_target} held by a writer past the rebuild's wait) — re-run the rebuild`;
+	} catch (error) {
+		return `pub/: derivation aborted, nothing applied (${(error as Error).message}) — re-run the rebuild once the store is readable`;
+	}
 }
 
 /**
@@ -788,10 +898,15 @@ export async function rebuildMediaIndexStore(
 	const dbsDir = path.join(base, 'dbs');
 	for (const dbName of await listMarkerDatabases(base)) {
 		await underDatabaseFence(dbName, deadline, errors, async () => {
-			let tableEntries: string[] = [];
+			let tableEntries: string[];
 			try {
-				tableEntries = await fs.readdir(path.join(dbsDir, dbName));
-			} catch {
+				tableEntries = await readdirOrEmpty(path.join(dbsDir, dbName));
+			} catch (error) {
+				// unreadable ≠ empty: nothing is swept, and the rebuild says so (raw text: the log)
+				console.error(`[media_index] rebuild: dbs/${dbName} unreadable:`, error);
+				errors.push(
+					`${dbName}: marker directory unreadable — stale tables not swept (see the server log)`,
+				);
 				return;
 			}
 			const barrier = new DirectoryBarrier();
@@ -807,12 +922,8 @@ export async function rebuildMediaIndexStore(
 
 	// derive pub/ from the new ground truth (the fenced apply), on what is left
 	// of the budget
-	const derived = await reconcileMediaIndex(remainingFenceBudget(deadline));
-	if (derived?.deferred !== undefined) {
-		errors.push(
-			`pub/: derivation deferred (${derived.deferred.busy_target} held by a writer past the rebuild's wait) — re-run the rebuild`,
-		);
-	}
+	const derivation = await derivePub(deadline);
+	if (derivation !== null) errors.push(derivation);
 
 	return {
 		ok: errors.length === 0,

@@ -273,7 +273,7 @@ describe('the production root process loads no engine module and leaks no secret
 				'if (plan.errors.length > 0) { console.log(plan.errors.join("; ")); process.exit(2); }',
 				'const outcome = await executeHostInstall(',
 				"\t{ mode: 'fresh', execute: true, planFile: buildPlanFile(plan, secrets), secrets },",
-				'\t{ log: (line) => console.log(line), warn: (line) => console.log(line), showOnce: () => true },',
+				'\t{ log: (line) => console.log(line), warn: (line) => console.log(line) },',
 				`\t{ source: ${JSON.stringify(host.source)}, skipPrivilegeCheck: true, sleep: async () => {} },`,
 				');',
 				'console.log(`RESULT ${outcome.result} ${outcome.message ?? ""}`);',

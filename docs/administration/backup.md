@@ -82,29 +82,78 @@ cat /home/ded_<i>/backups/state/LAST_OK          # the stores of the last good r
 journalctl -u dedalo-backup@<i> -n 50
 ```
 
-**A host set up by hand** uses the reference units `deploy/dedalo-backup.service`
-and `.timer` ([A host set up by hand › The units](../install/manual_install.md#the-units)).
-The set runs as the service user; it pulls in `deploy/dedalo-backup-site-builder.service`,
-which copies the site-builder store as root, in a unit of its own: it reads no
-`EnvironmentFile`, runs its scripts from the root-owned root bin directory, and
-writes to `/var/backups/dedalo-site-builder`. A failed run fires
-`dedalo-backup-alert@.service`, which runs as the service user.
+**A host set up by hand** runs the SAME units: the shared templates
+`dedalo-backup@.service` and `dedalo-backup@.timer`, each with the instance's own
+drop-in `/etc/systemd/system/dedalo-backup@<i>.service.d/10-dedalo-install.conf`
+([A host set up by hand › `host_units`](../install/manual_install.md#manual-host_units)).
+So the commands above apply unchanged, with `<i>` the instance name and the paths of
+its own install folder and backup directory. The optional site-builder store is
+`dedalo-backup-site-builder@<i>.service` there too: it runs as root in a unit of its
+own, reads no `EnvironmentFile`, runs its scripts from the root-owned
+`/opt/dedalo/instances/<i>/bin/`, and writes to `/var/backups/dedalo-site-builder/<i>`.
+A failed run fires `dedalo-backup-alert@<i>.service` (the set, as the service user) or
+`dedalo-backup-site-builder-alert@<i>.service` (the site-builder store).
 
 Each unit declares the stores it promises (`DEDALO_BACKUP_EXPECTED_STORES`), and
 a run that leaves one of them without a status fails, so a truncated store list
 cannot report success.
 
+The site-builder store's alarm runs as root and writes its `BACKUP_FAILED` beside
+that store's own verdict, and only a successful site-builder run removes it: the
+set's own success never does. This holds for the single-unit reference set of
+`deploy/` too ([The single-unit set](../install/manual_install.md#the-single-unit-set)):
+there the store is `dedalo-backup-site-builder.service` and its alarm
+`dedalo-backup-site-builder-alert.service`, writing to
+`/var/lib/dedalo/backup-site-builder/`. Install that alarm unit with the others.
+
+**Mail on failure.** Every backup alarm, the site-builder ones included, can also
+mail the failure through the host's `sendmail`. One root-owned file sets it for
+all of them:
+
+```shell
+sudo install -d -m 0755 /etc/dedalo
+echo 'DEDALO_BACKUP_MAILTO=collections@museum.example' | sudo tee /etc/dedalo/backup-alert.conf
+sudo chmod 0644 /etc/dedalo/backup-alert.conf
+```
+
+The alarm reads this one line and does not run the file. It ignores the file,
+with a line in the journal, when the file is not owned by root or when its group
+or anyone else can write to it. If you set the address before with
+`systemctl edit dedalo-backup-alert@.service` (`Environment=DEDALO_BACKUP_MAILTO=…`),
+that setting still applies to that alarm and takes precedence over the file there.
+It never reached the site-builder alarms, so write the file as well.
+
 **How long the database dumps are kept.** Each run writes a full dump, so the
 job prunes them after the new one is verified: it keeps the 14 newest nightly
 dumps and the newest dump of each of the last 12 months (`--keep 14
 --keep-monthly 12` in the unit; in the compose stacks `DEDALO_BACKUP_KEEP` and
-12). It removes only its own nightly series: dumps made from the maintenance
-panel or before a code update, and any file you put in the directory, are never
-pruned, so remove those yourself when you no longer need them (the Docker image
-updater keeps its own 5 newest pre-update dumps). A unit written before this
-change has no `--keep`: its runs still make and keep the dump, but report a
-failure until the units are rendered again ([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)). The media and
-`private` copies keep 14 dated generations.
+12). It removes only its own nightly series, the files named
+`<stamp>.<database>.postgresql_timer.custom.backup`. Dumps made from the maintenance
+panel or before a code update, and files under any other name, are never pruned,
+so remove those yourself when you no longer need them (the Docker image updater
+keeps its own 5 newest pre-update dumps). A file you copy into the directory
+**under the series' own name is part of the series and is pruned** like a nightly
+dump: give a dump you want to keep another label or another name.
+
+"Newest" is read from the date in the file name. A dump whose date is later than
+the clock at the time of the run (written while the host's clock was wrong) is
+not counted and not removed: the run names it in a warning in the journal. Check
+the clock, then move or rename those files. A dump the job was killed while
+writing (`.part`) is checked by a later run: a complete one is kept, a damaged one
+is set aside as `.orphaned`. The run after that reads it again: it removes it only if the file is still damaged, gives a complete one back its normal name, and leaves one it cannot read for a later run.
+
+**After an update, re-render the units once.** The installer's units run root-owned
+copies of the backup scripts, in the instance's `bin` directory. An in-app code
+update does not replace those copies, and it does not rewrite the unit's drop-in,
+where `--keep` is set. A systemd install updated in-app from a release before
+7.0.0-beta.10 therefore keeps every dump and prunes nothing, and **no alarm reports
+it**: the old script has no `--keep` check. Run the installer's `--refresh-units`
+as root once after updating; it copies the scripts and rewrites the drop-ins
+([Re-rendering the units](../install/multi_instance.md#re-rendering-the-units)).
+On a host set up by hand, install the scripts and render the units again. Only
+the current script with an old command line (a compose file or a hand-rendered
+unit without `--keep`) keeps the dump and then exits with status 3, which raises
+the alarm. The media and `private` copies keep 14 dated generations.
 
 ## Backup the work system
 
@@ -114,7 +163,7 @@ You can perform a backup in different ways:
 
 ### Automatic backup
 
-You can change the backup configuration — directory, cadence and other parameters — by editing Dédalo's [backup](configuration/config.md#backup-variables) settings in `../private/.env`.
+You can change the backup configuration — directory, cadence and other parameters — by editing Dédalo's [backup](configuration/config.md#ops) settings in `../private/.env`.
 
 !!! warning "Gap: no automatic trigger on save"
     `initBackupSequence()` (`src/core/area_maintenance/backup.ts`) implements
@@ -187,9 +236,12 @@ builds the restored database beside the current one and swaps them by name):
 ALTER ROLE dedalo_database_user CREATEDB;
 ```
 
-The commands below name an instance `<i>` installed by the installer; on a host
-set up by hand, use its unit `dedalo-ts`, its code `<instance directory>/master_dedalo`
-and its runtime `<root bin directory>/bun` ([The layout](../install/manual_install.md#the-layout)).
+The commands below name an instance `<i>` installed by the installer. A host set up
+by hand uses the same units (`dedalo-ts@<i>`, `dedalo-ts-watchdog@<i>`) and runtime
+(`/opt/dedalo/bun/<pin>/bun`); only its install folder may differ: run the door from
+`<install folder>/dedalo` as its service user ([The layout](../install/manual_install.md#the-layout)).
+A Docker stack has none of these units: use
+[Restoring a database dump in a container](../install/docker.md#restoring-a-database-dump-in-a-container).
 
 1. Stop the engine, and the watchdog timer that would restart it:
 
@@ -220,10 +272,17 @@ and its runtime `<root bin directory>/bun` ([The layout](../install/manual_insta
     Exit status `0` means restored with nothing left to decide; `2` means
     restored, and the report lists checks HELD for your decision (the
     `reconcile` panel in the maintenance area, or `bun scripts/reconcile.ts`);
-    `1` means it refused or failed, and your database is untouched. A failure
-    after the connection check (for example a role without `CREATEDB`) has
-    already switched maintenance mode on, and the message says so: switch it
-    off from the maintenance area if you will not run the door again.
+    `3` means **RESTORED, but the report is incomplete**: the swap happened, so
+    your database name now holds the restored dump and the previous data is
+    kept as `<name>_pre_restore_<stamp>` (never dropped on this path, even with
+    `--drop-previous`), then the reconcile checks or the report file failed —
+    the message names both databases and the cause; read it before starting the
+    engine. `1` means it refused or failed BEFORE the swap, and your database is
+    untouched. `--drop-previous` drops the previous copy only after the report
+    is written. A failure after the connection check (`1` or `3`, for example a
+    role without `CREATEDB`) has already switched maintenance mode on, and the
+    message says so: switch it off from the maintenance area if you will not
+    run the door again.
 
 3. Restore the media files from a backup generation older than the problem
    (see below), rebuild the derivatives with the *update cache* tool, and start

@@ -1053,18 +1053,40 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 		).toEqual([]);
 	});
 
+	/**
+	 * The ONE call site per file whose `retries` is computed, by FILE (a line moves), with
+	 * why it is safe. Shrink-only both ways: a row whose file no longer computes one is red.
+	 */
+	const DYNAMIC_RETRIES: Readonly<Record<string, string>> = {
+		'client/dedalo/core/common/js/unknown_outcome.js':
+			"request_once FORWARDS its caller's retries to data_manager.request: undefined/null pass " +
+			'through (the stamped default), any other value is raised to at least 2 — the call is ' +
+			'stamped with its door key, so a resend is the same-key replay, never a second operation.',
+	};
+
 	test("every site's `retries` is a literal, or is an ENUMERATED dynamic one", () => {
-		const dynamic = requests
-			.filter(
-				(site) =>
-					site.retries !== null && !/^\d+(\s*\*\s*\d+)*$/.test(site.retries.replace(/_/g, '')),
-			)
-			.map((site) => `${site.file}:${site.line}`)
-			.sort();
+		const dynamic = requests.filter(
+			(site) =>
+				site.retries !== null && !/^\d+(\s*\*\s*\d+)*$/.test(site.retries.replace(/_/g, '')),
+		);
 		expect(
-			dynamic,
+			dynamic
+				.filter((site) => DYNAMIC_RETRIES[site.file] === undefined)
+				.map((site) => `${site.file}:${site.line}`),
 			'A call site whose retries value the census cannot read. Enumerate it here with a reason, or make it a literal.',
 		).toEqual([]);
+		for (const [file, reason] of Object.entries(DYNAMIC_RETRIES)) {
+			expect({
+				file,
+				// exactly ONE computed site per row: a second one in the same file is a new decision
+				sites: dynamic.filter((site) => site.file === file).length,
+				stated: reason.length > 60,
+			}).toEqual({
+				file,
+				sites: 1,
+				stated: true,
+			});
+		}
 	});
 
 	/**

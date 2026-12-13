@@ -97,6 +97,14 @@ function vocabulary(...labels: [string, number][]): VocabularyEntry[] {
 
 const DEITIES = vocabulary(['Athena', 10], ['Nike', 11], ['Zeus', 12]);
 
+/** Record egress: every record may reach an external model (the opted-in install). */
+const publicRecords = async () => 'public' as const;
+/** Record egress restricting the named sections (a forbidden-sections list). */
+const restricting =
+	(...sections: string[]) =>
+	async (sectionTipo: string) =>
+		sections.includes(sectionTipo) ? ('restricted' as const) : ('public' as const);
+
 /** A real JPEG signature — the module SNIFFS the bytes, it never trusts a label. */
 const JPEG_BASE64 = Buffer.from(
 	new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 2, 3]),
@@ -746,6 +754,7 @@ describe('proposeFromVision — degrading honestly', () => {
 		const llm = fakeLlm(JSON.stringify([{ criterion_id: 'deity', value_id: 'term1_10' }]));
 		const { report } = await run('[]', {
 			egressPolicy: 'allow_external',
+			recordEgress: publicRecords,
 			resolveModel: async () => modelChoice(EXTERNAL_MODEL, llm.provider) as VisionModelChoice,
 		});
 		expect(report.declined).toBeNull();
@@ -955,5 +964,111 @@ describe('src/ai/identify — vision.ts is inside the no-write gate', () => {
 		} finally {
 			unlinkSync(tmp);
 		}
+	});
+});
+
+/* ───────────── RCY-083: record egress rules what RECORDS leave ──────────── */
+
+/**
+ * RC delta re-audit 2026-12-11, RCY-083: the image-egress policy rules on the
+ * PHOTOGRAPH leaving the host; which RECORDS may reach an external model — the
+ * seed's own section, and every record a vocabulary label comes from — is the
+ * record egress policy's (DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS /
+ * DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT). Before, vision minted its
+ * request 'external_ok' unconditionally, so a forbidden section's labels — and
+ * its records' photographs — left under allow_external.
+ */
+describe('proposeFromVision — record egress (RCY-083)', () => {
+	const external = (overrides: Partial<VisionProposeInput>) => {
+		const llm = fakeLlm(JSON.stringify([{ criterion_id: 'deity', value_id: 'term1_10' }]));
+		return {
+			llm,
+			go: () =>
+				run('[]', {
+					egressPolicy: 'allow_external',
+					resolveModel: async () => modelChoice(EXTERNAL_MODEL, llm.provider),
+					...overrides,
+				}),
+		};
+	};
+
+	test('a vocabulary of a forbidden section: the criterion is skipped, no label leaves', async () => {
+		const { llm, go } = external({ recordEgress: restricting('term1') });
+		const { report } = await go();
+		expect(report.skipped.map((entry) => entry.reason)).toEqual(['vocabulary_egress_restricted']);
+		expect(report.declined?.reason).toBe('no_vocabulary');
+		expect(llm.requests).toHaveLength(0);
+	});
+
+	test("the seed's own section forbidden: declined before its photograph is read", async () => {
+		let extracted = false;
+		const { llm, go } = external({
+			recordEgress: restricting('test3'),
+			extractImage: async () => {
+				extracted = true;
+				return extractedImage();
+			},
+		});
+		const { report } = await go();
+		expect(report.declined?.reason).toBe('egress_forbidden');
+		expect(report.declined?.detail).toContain('DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS');
+		expect(extracted).toBe(false);
+		expect(llm.requests).toHaveLength(0);
+	});
+
+	test('the DEFAULT classifier: an install that never opted in sends no record to an external model', async () => {
+		const prior = process.env.DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT;
+		process.env.DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT = 'false';
+		try {
+			const { llm, go } = external({});
+			const { report } = await go();
+			expect(report.declined?.reason).toBe('egress_forbidden');
+			expect(llm.requests).toHaveLength(0);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT;
+			else process.env.DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT = prior;
+		}
+	});
+
+	test('one forbidden criterion does not silence the others', async () => {
+		const mints = vocabulary(['Athens', 20], ['Corinth', 21]).map((entry) => ({
+			...entry,
+			key: `mint1_${entry.key.slice(6)}`,
+			value: {
+				kind: 'locators' as const,
+				locators: [{ section_tipo: 'mint1', section_id: Number(entry.key.slice(6)) }],
+			},
+		}));
+		const llm = fakeLlm(JSON.stringify([{ criterion_id: 'deity', value_id: 'term1_10' }]));
+		const { report } = await run('[]', {
+			profile: profileWith([
+				criterion(),
+				criterion({
+					id: 'mint',
+					label: 'Mint',
+					path: [{ section_tipo: 'test3', component_tipo: 'mint' }],
+				}),
+			]),
+			egressPolicy: 'allow_external',
+			recordEgress: restricting('mint1'),
+			resolveModel: async () => modelChoice(EXTERNAL_MODEL, llm.provider),
+			resolveVocabulary: async ({ criterion: asked }) => (asked.id === 'mint' ? mints : DEITIES),
+		});
+		expect(report.skipped.map((entry) => [entry.criterionId, entry.reason])).toContainEqual([
+			'mint',
+			'vocabulary_egress_restricted',
+		]);
+		expect(llm.requests).toHaveLength(1);
+		expect(llm.requests[0]?.text).toContain('Athena');
+		expect(llm.requests[0]?.text).not.toContain('Corinth');
+	});
+
+	test('a LOCAL model is never gated by record egress', async () => {
+		const { report, requests } = await run(
+			JSON.stringify([{ criterion_id: 'deity', value_id: 'term1_10' }]),
+			{ recordEgress: restricting('test3', 'term1') },
+		);
+		expect(report.declined).toBeNull();
+		expect(requests).toHaveLength(1);
 	});
 });

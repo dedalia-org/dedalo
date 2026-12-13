@@ -361,6 +361,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// Fence-budget test seam (reconcile_scheduler_native): the default bound of a
 	// reconcile that names none — a gate moves it, null restores the constant.
 	'diffusion/targets/mediastore/media_index.ts:fenceBoundOverrideForTests',
+	// Union-lock-wait test seam (media_index_union_race_native): the timeout path
+	// in milliseconds — a gate moves it, null restores the constant.
+	'diffusion/targets/mediastore/media_index.ts:unionLockBoundOverrideForTests',
 	// The started media-copy worker (PUBLICATION_HOST_SPEC §5.2, M3/M4): set once by
 	// startMediaCopyWorker at boot, cleared by its stop (shutdown drain, gates). It
 	// holds per-HOST lanes (registry names) and marker keys, never a user, session

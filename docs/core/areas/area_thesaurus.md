@@ -264,8 +264,19 @@ things:
    one per child. Nodes are keyed by `section_tipo:section_id`, so a branch shared
    by two hits is emitted once.
 
-It returns `{ result, msg, errors, total, found }`: `found` is the raw hit
-locators, `result` is the tree data covering every branch that leads to one.
+It returns a `SearchThesaurusResult` object, `{ result, msg, errors, total, found,
+truncated, level_pagination }`: `found` is the raw hit locators, `result` is the
+tree data covering every branch that leads to one, and `truncated` is `true` when
+a sibling level or the whole answer reached its cap. `level_pagination` describes
+every opened level the search CUT, keyed by the ancestor's `ts_id`:
+`{ total, limit, offset: 0 }`, where `limit` is the number of leading positions the
+answer covers (300, or fewer when the 5000-node budget ran out inside that level).
+A level shown whole has no entry. The client keeps that level's pager (Show more
+opens the rest through `get_children_data`) and shows a notice when `truncated`
+is set. This is an object **inside** the payload, not the HTTP
+envelope: the area read (`src/core/area/read.ts`) places it on the area's data
+item as `ts_search`, and the response itself is envelope v2
+(`{ ok: true, request_id, data, … }`).
 
 `getHierarchyTermsSqo(hierarchyTerms)` builds the SQO that scopes a search to a
 chosen set of `{section_tipo, section_id}` terms — used to seed a search from the

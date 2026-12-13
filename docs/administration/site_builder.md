@@ -109,7 +109,7 @@ Exit codes, so a monitoring job can branch on them:
 |---|---|
 | `0` | The run did what it was asked, or there was nothing to do. |
 | `1` | `check` only: the host has drifted from its declaration. Nothing was written. |
-| `2` | The command line was not understood. |
+| `2` | The command line was not understood: an unknown option, a missing value, or a value given to a flag that takes none (`--purge-published=false` is refused, not read as "on"). |
 | `3` | An instance was refused — malformed, unknown, overlapping, still publishing, or waiting on a credential file only you can place. |
 | `4` | The work was attempted and failed. |
 
@@ -365,7 +365,10 @@ this host, the links that enable them stay, and its webspace still holds every r
 the site goes on answering on its domain with nothing in the declaration saying it exists.
 The provisioner will not take them away (removing a museum's published bytes is not
 something a re-applied declaration may do), so instead it NAMES them: `check` lists every
-such file, says which are enabled, and exits `1`; `apply` lists them and exits `3`. Retiring
+such file, says which are enabled, and exits `1`; `apply` lists them and exits `3`. A file
+counts only when the provisioner stamp on its first line names this instance. On a host with
+instances `ab` and `ab-x`, the files of `ab-x` begin with `ab`'s prefix too, and they are never
+reported as `ab`'s. A file with no stamp is not reported either. Retiring
 a single site is a manual, deliberate act — remove its enabled link, `nginx -t && systemctl
 reload nginx`, then move its webspace aside — and the run tells you exactly which paths.
 
@@ -483,6 +486,12 @@ Two consequences worth planning for:
   `PROD_ROOT` and the webspace base are on different volumes, copy the tree yourself with
   `cp -a` (ownership, modes and symlinks preserved), remove the original, and run `adopt`
   again. This command does not copy a museum's published bytes.
+- **Only what the old daemon wrote is moved.** Each store must be a real directory, and the
+  audit trail a regular file, owned by the service user from the unit's `User=`. A symbolic
+  link anywhere on the way is refused too, in a directory root does not own alone (such as
+  `PREPROD_ROOT/.releases` pointing elsewhere). That step fails and nothing moves: these roots
+  belong to the service user, and a link planted there must never make root move another
+  tree into this museum's webspace. Inspect the path the report names, then run `adopt` again.
 
 What the run does, in order:
 

@@ -15,7 +15,8 @@
  *     and the OFF-HOME psql writers (`psqlSeeds`: a declaration with a
  *     BINDING-RESOLVED edge to `pg_exec.ts#runPsql` — named, aliased, namespace
  *     member or a `deps ?? runPsql` value — that carries a matrix DML statement,
- *     past every chokepoint) — plus
+ *     in its own body or in a same-file declaration it reaches (the SQL it streams
+ *     is often built by a sibling), past every chokepoint) — plus
  *     every declaration that reaches one through IMPORT-RESOLVED references
  *     (`buildWriterClosure`), taken where a `tools/<tool>/server` declaration
  *     crosses out of its own tool, or IS a psql seed itself (`toolServerCells`).
@@ -1191,6 +1192,49 @@ export function isPsqlMatrixWriter(body: string): boolean {
 	);
 }
 
+/**
+ * Does `key`'s psql unit carry a matrix DML statement — in its own body, or in a
+ * SAME-FILE declaration it reaches through `next`? The statement a psql call streams
+ * is often BUILT by a sibling (hierarchy_import: runImportUnit runs what
+ * unitStatements / importScript build); judging the caller's body alone went blind
+ * to that writer the day its SQL moved one function down. Same file only: a builder
+ * exported from another module is judged where it lives.
+ */
+export function carriesPsqlMatrixDml(
+	key: string,
+	bodies: ReadonlyMap<string, string>,
+	next: (key: string) => Iterable<string>,
+): boolean {
+	const file = key.slice(0, key.indexOf('#') + 1);
+	const seen = new Set<string>();
+	const queue = [key];
+	while (queue.length > 0) {
+		const current = queue.pop() as string;
+		if (seen.has(current)) continue;
+		seen.add(current);
+		if (PSQL_MATRIX_DML.test(bodies.get(current) ?? '')) return true;
+		for (const target of next(current)) if (target.startsWith(file)) queue.push(target);
+	}
+	return false;
+}
+
+/**
+ * The NAME view of carriesPsqlMatrixDml + isPsqlMatrixWriter: `runPsql(` called by
+ * that bare name, and matrix DML in the body or in a same-file declaration the body
+ * CALLS by name. Held equal to the binding view (psqlSeeds) by the gate.
+ */
+export function isPsqlMatrixWriterIn(key: string, bodies: ReadonlyMap<string, string>): boolean {
+	const body = bodies.get(key) ?? '';
+	if (!callsName(body, 'runPsql') && !callsName(body, 'runPsqlScript')) return false;
+	const file = key.slice(0, key.indexOf('#') + 1);
+	const sameFile = [...bodies.keys()].filter(
+		(other) => other.startsWith(file) && !other.includes('#<type:'),
+	);
+	return carriesPsqlMatrixDml(key, bodies, (current) =>
+		sameFile.filter((other) => callsName(bodies.get(current) ?? '', other.slice(file.length))),
+	);
+}
+
 const IDENTIFIER = /(?<![\w$])(?<!(?:^|[^.])\.)([A-Za-z_$][\w$]*)/g;
 
 /** Is the identifier at [at, at+length) an object/interface KEY (followed by `:` / `?:`, opening an entry)? */
@@ -1431,11 +1475,11 @@ export function buildWriterClosure(
 	// import, a namespace member or a `deps ?? runPsql` value is the same channel
 	const psqlSeeds = [...bodies]
 		.filter(
-			([key, body]) =>
+			([key]) =>
 				!CLOSURE_EXCLUDED_PREFIXES.some((prefix) => key.startsWith(prefix)) &&
 				!key.includes('#<type:') &&
 				hasPsqlDoorEdge(edges.get(key)) &&
-				PSQL_MATRIX_DML.test(body),
+				carriesPsqlMatrixDml(key, bodies, (current) => preciseEdges.get(current) ?? []),
 		)
 		.map(([key]) => key)
 		.sort();

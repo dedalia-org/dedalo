@@ -1130,11 +1130,35 @@ async function failImport(
 
 /**
  * Phase C for one file; false when it failed (and the replaced slices were
- * restored). An ontology package goes through importOntologyPackage — the ONE
- * per-package body (registry record + root node, scoped DELETE+COPY, ONT-TLD
+ * restored). ONE failure door (RCY-225): a returned failure AND a THROW both go
+ * to failImport(file, …), which restores the slices already replaced PLUS the
+ * in-flight file's — a throw after its DELETE+COPY committed (a later spawn,
+ * the normalization, the counter step) used to leave that slice replaced and
+ * unrestored while the report said the rollback was done. Restoring a slice
+ * whose DELETE never ran is a no-op re-COPY of its own snapshot.
+ */
+export async function importStagedFile(
+	file: StagedFile,
+	ctx: StagedImportContext,
+	result: StagedImportResult,
+	body: typeof importStagedFileBody = importStagedFileBody,
+): Promise<boolean> {
+	try {
+		return await body(file, ctx, result);
+	} catch (error) {
+		// the raw text to the log, a deliberate sentence to the report (SEC-18)
+		console.error(`[ontology_update] ${file.tld}: the import threw`, error);
+		result.errors.push(`${file.tld}: the import failed (see the server log)`);
+		return failImport(file, ctx, result);
+	}
+}
+
+/**
+ * The per-file body. An ontology package goes through importOntologyPackage — the
+ * ONE per-package body (registry record + root node, scoped DELETE+COPY, ONT-TLD
  * normalization, counter consolidation) the seed compiler applies too.
  */
-async function importStagedFile(
+async function importStagedFileBody(
 	file: StagedFile,
 	ctx: StagedImportContext,
 	result: StagedImportResult,

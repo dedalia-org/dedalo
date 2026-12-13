@@ -54,11 +54,17 @@ import { handleLabelsRequest, LABELS_PATHS } from './core/api/labels_resource.ts
 import { handleMapTile } from './core/api/map_tile.ts';
 import { getProcessPoison } from './core/api/process_health.ts';
 import { handleRawView } from './core/api/raw_view.ts';
+import {
+	assertRequestStructure,
+	RequestBudget,
+	runWithRequestBudget,
+} from './core/api/request_budget.ts';
 import { MIN_GZIP_BYTES, SECURITY_HEADERS, staticAssetResponse } from './core/api/static_asset.ts';
 import { CLIENT_LIB_URL_PREFIX, serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
 import { CLIENT_ROOT, publishClientAtBoot } from './core/install/client_publish.ts';
+import { refuseBootOnNonUtf8Database } from './core/install/database_encoding_boot.ts';
 import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
 import {
@@ -1391,6 +1397,19 @@ export async function handleRequest(request: Request, context: RequestContext): 
 		// or expired during the upload is not dispatched (712d168dc7 review #1/#2).
 		// The dispatcher applies Gate 2b (maintenance) itself — see dispatchSessionFromCookie.
 		const dispatchSession = dispatchSessionFromCookie(cookieHeader);
+		// E2 — THE STRUCTURAL WALK, BEFORE zod (RCY-021): the body's nodes, depth,
+		// widest array and string bytes are bounded on the parsed JSON, so validation
+		// cost is bounded by the policy, never by what 8 MiB of `[1,1,…]` buys
+		// (core/api/request_budget.ts). Refused typed, before any validation or work.
+		// A session that died while its body uploaded is told to log in again FIRST
+		// (the client's relogin + retry), exactly as the byte cap does (bodyRefusalFor).
+		try {
+			assertRequestStructure(rawBody);
+		} catch (error) {
+			const refusal =
+				bodyCallerClass(cookieHeader) === 'dead' ? new DedaloError('auth.not_logged') : error;
+			return jsonFailureResponse(refusal, context.requestId);
+		}
 		const parsedRqo = rqoSchema.safeParse(rawBody);
 		if (!parsedRqo.success) {
 			// The zod issues are summarized to their PATHS (a bounded scalar) —
@@ -1427,7 +1446,12 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			startedAt: context.startedAt,
 		};
 
-		const outcome = await dispatchRqo(parsedRqo.data, apiContext);
+		// E2 — ONE work budget per request, carried in ALS: every fan-out over request
+		// input charges it BEFORE the work (chargeRequestBudget), and it holds the
+		// request's memo (memoizedInRequest). Streams opened inside keep it.
+		const outcome = await runWithRequestBudget(new RequestBudget(), () =>
+			dispatchRqo(parsedRqo.data, apiContext),
+		);
 		// A Headers OBJECT, not a Record<string,string>: a login must ship the session
 		// cookie AND the media-auth cookie, and an object key can hold exactly ONE
 		// Set-Cookie value — the second assignment would silently drop the first (either
@@ -1872,6 +1896,13 @@ export async function startServer() {
 	// command — a path moved in .env outside the roots fails at boot, not at its
 	// first write. Unset manifest (docker, trial, developer): no check.
 	refuseBootOutsideWritableRoots();
+
+	// THE DATABASE ENCODING (RCY-122, core/install/database_encoding_boot.ts): a database
+	// that is MEASURED non-UTF8 (an older install, a hand-made or restored database) is
+	// REFUSED here, exit 78, before the boot marker, the migrations or any writer — it
+	// would serve silently wrong. One bounded SELECT; an unreachable database boots as
+	// before (the fault-tolerant boot, S1-15). A smoke boot asks too (read-only).
+	await refuseBootOnNonUtf8Database();
 
 	// The dev listener's configuration is checked here, before this function's boot writers
 	// and any listener: a refused TLS pair leaves nothing half-started.

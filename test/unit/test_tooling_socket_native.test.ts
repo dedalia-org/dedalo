@@ -27,7 +27,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SQL } from 'bun';
@@ -42,8 +50,11 @@ import {
 } from '../../src/core/install/pg_exec.ts';
 import { unconfiguredMediaProtectionNotice } from '../../src/core/media/unconfigured_notice.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { writerRootFiles } from '../helpers/marker_law_census.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 import { suitePsqlConnArgs, suitePsqlEnv } from '../helpers/suite_pg.ts';
 import { ensureSuiteRagDatabase, ragConnectionOptions } from '../helpers/test_rag_database.ts';
+import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 import { connectionTarget } from '../preload/test_database.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -354,26 +365,149 @@ describe('E. C3-60: the media line is worded for the server that prints it', () 
 	});
 });
 
-describe('F. C3-65: a test run leaves no session scratch dir behind', () => {
-	test('the preload creates it for the run and removes it at exit', () => {
-		const own = mkdtempSync(join(scratch, 'tmp_'));
-		const run = Bun.spawnSync(
-			[
-				process.execPath,
-				'-e',
-				"await import('./test/preload/session_db.ts'); const { existsSync } = await import('node:fs'); const { dirname } = await import('node:path'); const dir = dirname(process.env.DEDALO_SESSION_DB_PATH); console.log(JSON.stringify({ dir, during: existsSync(dir) }));",
-			],
-			{
-				cwd: ROOT,
-				env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', TMPDIR: own },
-			},
+describe('F. C3-65 / RCY-377: a `bun test` RUN leaves no scratch behind', () => {
+	// A REAL child `bun test` — the process kind the suite is (it never emits `exit`,
+	// so an exit hook proves nothing: the old leg spawned `bun -e`, where it does fire,
+	// while every real run leaked one dedalo_ts_test_sessions-* dir). The child runs
+	// from its own directory with its own bunfig, whose ONE preload is the session seam
+	// (it owns the run-end drain), and its own TMPDIR. Its test makes every kind of
+	// run-end leftover the helpers queue — the session scratch dir, a dev-serve
+	// scratch dir, the suite run lock — and reports that each EXISTS during the run.
+	/**
+	 * The parent's env without the run-end seams (the probe child must queue its OWN) and
+	 * without `bun test --parallel`'s worker marker: the child is a run of its own, but a
+	 * process carrying BUN_TEST_WORKER_ID locks on behalf of its PARENT and never removes
+	 * that lock (suite_run_lock.ts) — inherited, it left the probe's lock behind in every
+	 * parallel tier (the CI image's hermetic one) while a serial desk run stayed green.
+	 */
+	function runEndProbeEnv(): Record<string, string | undefined> {
+		const {
+			DEDALO_SESSION_DB_PATH: _session,
+			DEDALO_TS_STATE_PATH: _state,
+			DEDALO_IMAGE_UPDATE_DIR: _imageUpdate,
+			DEDALO_SUITE_RUN_LOCK: _runLock,
+			BUN_TEST_WORKER_ID: _worker,
+			...inherited
+		} = process.env;
+		return inherited;
+	}
+
+	test('the session dir, a dev-serve dir and the suite run lock are gone after the run', () => {
+		const own = mkdtempSync(join(scratch, 'run_'));
+		const tmp = join(own, 'tmp');
+		mkdirSync(tmp);
+		writeFileSync(
+			join(own, 'bunfig.toml'),
+			`[test]\npreload = [${JSON.stringify(join(ROOT, 'test/preload/session_db.ts'))}]\n`,
 		);
-		const lines = new TextDecoder().decode(run.stdout).trim().split('\n');
-		const report = JSON.parse(lines.at(-1) ?? '{}') as { dir?: string; during?: boolean };
-		// It was made for the run, under this TMPDIR (anti-vacuity) ...
-		expect(report.during).toBe(true);
-		expect(String(report.dir).startsWith(own)).toBe(true);
-		// ... and is gone once the process has exited.
-		expect(existsSync(String(report.dir))).toBe(false);
+		writeFileSync(
+			join(own, 'leftovers.test.ts'),
+			[
+				"import { expect, test } from 'bun:test';",
+				"import { existsSync } from 'node:fs';",
+				"import { dirname } from 'node:path';",
+				`import { devServeSocket } from ${JSON.stringify(join(ROOT, 'test/helpers/dev_serve_isolation.ts'))};`,
+				`import { acquireSuiteRunLock, suiteRunLockPath } from ${JSON.stringify(join(ROOT, 'test/helpers/suite_run_lock.ts'))};`,
+				"test('leftovers', () => {",
+				'	const session = dirname(String(process.env.DEDALO_SESSION_DB_PATH));',
+				'	const serve = dirname(devServeSocket());',
+				`	const lockDir = ${JSON.stringify(join(own, 'locks'))};`,
+				"	acquireSuiteRunLock('zz_run_end_probe', 'run-end probe', { dir: lockDir });",
+				"	const lock = suiteRunLockPath('zz_run_end_probe', lockDir);",
+				'	console.log(`REPORT ${JSON.stringify({ session, serve, lock, during: [session, serve, lock].map((p) => existsSync(p)) })}`);',
+				'	expect(1).toBe(1);',
+				'});',
+			].join('\n'),
+		);
+		const run = Bun.spawnSync([process.execPath, 'test', './leftovers.test.ts'], {
+			cwd: own,
+			env: {
+				// The run's configuration (on a desk ../private/.env holds it; in the CI image the
+				// required keys are PROCESS env, so a child without them dies at config load) —
+				// minus every seam the child's own preload must make itself.
+				...runEndProbeEnv(),
+				TMPDIR: tmp,
+				// The helpers' import graph configures the SQL pool (never connected here): it is
+				// aimed at THIS run's suite database, which is what a test process must name (rule
+				// 9 of test_db_marker_tripwire). No session/state path: the seam must make its own.
+				DEDALO_TEST_DATABASE: String(process.env.DEDALO_TEST_DATABASE),
+				DB_NAME: String(process.env.DEDALO_TEST_DATABASE),
+				DEDALO_DATABASE_CONN: String(process.env.DEDALO_TEST_DATABASE),
+			},
+		});
+		const output = new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr);
+		expect(run.exitCode, output).toBe(0);
+		const line = output.split('\n').find((entry) => entry.startsWith('REPORT '));
+		const report = JSON.parse(line?.slice('REPORT '.length) ?? '{}') as {
+			session?: string;
+			serve?: string;
+			lock?: string;
+			during?: boolean[];
+		};
+		// Each was made for the run — under this child's TMPDIR / lock dir (anti-vacuity) ...
+		expect(report.during).toEqual([true, true, true]);
+		expect(String(report.session).startsWith(tmp)).toBe(true);
+		expect(String(report.serve).startsWith(tmp)).toBe(true);
+		// ... and none is left once the run has ended.
+		expect(
+			[report.session, report.serve, report.lock].filter((p) => existsSync(String(p))),
+		).toEqual([]);
+		// The child's TMPDIR holds nothing else either: rmdir removes only an EMPTY directory
+		// (ENOTEMPTY names a leftover the three probes above do not know about).
+		expect(() => rmdirSync(tmp)).not.toThrow();
+	}, 60_000);
+
+	// THE CLASS, not only the three sites above: no test source hangs a cleanup on process
+	// 'exit' / 'beforeExit' (dead under `bun test`) — run_end.ts is the ONE door. Every .ts
+	// under test/ (gates, helpers, preloads) and src/core/test_data/; the only others are
+	// CHILD-PROCESS sources (`bun run`, where 'exit' fires), each named with its reason.
+	test('no run-end cleanup outside test/helpers/run_end.ts hangs on process exit (class census)', () => {
+		const EXIT_HOOK =
+			/\bprocess\s*(?:\.\s*|\[\s*['"`])(?:on|once|addListener|prependListener|prependOnceListener)(?:['"`]\s*\])?\s*\(\s*['"`](?:exit|beforeExit)['"`]/;
+		// EXACT PER OCCURRENCE: how many hook spellings each allowed file carries — a real
+		// hook added beside the sanctioned text is one more, and red.
+		const ALLOWED: Readonly<Record<string, { count: number; reason: string }>> = {
+			'test/helpers/run_end.ts': {
+				count: 1,
+				reason: 'THE DOOR: drains the run-end queue on exit too (bun -e / scripts).',
+			},
+			'test/fixtures/install_tui_restore_fixture.ts': {
+				count: 1,
+				reason:
+					"a CHILD script (`bun run`), not a test: it records the terminal's raw mode at its own process exit, which `bun run` emits.",
+			},
+			'test/unit/install_host_privilege_tripwire.test.ts': {
+				count: 1,
+				reason:
+					'the hook is TEXT it writes into a preload for a spawned `bun run` child (the module-registry dump at that process exit), not a hook of this test process.',
+			},
+			'test/unit/test_tooling_socket_native.test.ts': {
+				count: 3,
+				reason:
+					'THIS census: the banned shapes appear as its own three anti-vacuity strings (the comment-shaped one is a string, which stripComments keeps).',
+			},
+		};
+		const EVERY_HOOK = new RegExp(EXIT_HOOK.source, 'g');
+		const hooksIn = (file: string): number =>
+			[...stripComments(readFileSync(resolve(ROOT, file), 'utf8')).matchAll(EVERY_HOOK)].length;
+		const files = [
+			...testTreeSourceFiles(),
+			...writerRootFiles().filter((file) => file.startsWith('src/core/test_data/')),
+		];
+		expect(files.length).toBeGreaterThan(1000);
+		const hooked = files.filter((file) => hooksIn(file) > 0);
+		expect(
+			hooked.filter((file) => ALLOWED[file] === undefined),
+			"These register cleanup on process 'exit', which `bun test` never emits — use atRunEnd (test/helpers/run_end.ts)",
+		).toEqual([]);
+		// EXACT: an allowance that no longer hooks is stale; one hook more than allowed is red
+		expect(Object.fromEntries(Object.keys(ALLOWED).map((file) => [file, hooksIn(file)]))).toEqual(
+			Object.fromEntries(Object.entries(ALLOWED).map(([file, row]) => [file, row.count])),
+		);
+		for (const row of Object.values(ALLOWED)) expect(row.reason.length).toBeGreaterThan(40);
+		// anti-vacuity: the pattern fires on the banned shapes and not on a comment
+		expect(EXIT_HOOK.test("process.on('beforeExit', () => rmSync(dir))")).toBe(true);
+		expect(EXIT_HOOK.test("process['once']('exit', clean)")).toBe(true);
+		expect(EXIT_HOOK.test(stripComments("// process.once('exit', clean)\n"))).toBe(false);
 	});
 });

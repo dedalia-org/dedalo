@@ -33,6 +33,7 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
+import { extractNormalizedQ, splitSearchWords } from './search_terms.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
 export const CLIENT_MAX_LIMIT = config.features.searchClientMaxLimit;
@@ -84,7 +85,7 @@ export const sqoFilterLeafSchema = z
 		// The REAL client sends explicit null for an unset operator (verified in
 		// the browser E2E); accept + treat as absent (see conform.ts `?? null`).
 		q_operator: boundedShortName().nullish(),
-		path: z.array(sqoPathStepSchema).optional(),
+		path: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 		format: boundedShortName().optional(), // direct | array_elements | typeof | column | in_column | relation | function (deprecated)
 		use_function: boundedIdentifier().optional(), // DEPRECATED (format:'function' only): legacy flat-variant name, e.g. relations_flat_fct_st_si — wire vocabulary, no DB function exists
 		q_split: z.boolean().optional(),
@@ -105,8 +106,16 @@ export type SqoFilterNode =
 
 export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
 	z.union([
-		z.object({ $and: z.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema])) }),
-		z.object({ $or: z.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema])) }),
+		z.object({
+			$and: z
+				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
+				.max(SCALAR_BOUNDS.listEntries),
+		}),
+		z.object({
+			$or: z
+				.array(z.union([sqoFilterNodeSchema, sqoFilterLeafSchema]))
+				.max(SCALAR_BOUNDS.listEntries),
+		}),
 	]),
 );
 
@@ -114,7 +123,7 @@ export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
 export const sqoOrderSchema = z
 	.object({
 		direction: z.enum(['ASC', 'DESC']).optional(),
-		path: z.array(sqoPathStepSchema).optional(),
+		path: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.pathSteps).optional(),
 	})
 	.passthrough();
 
@@ -136,22 +145,29 @@ export const sqoSchema = z
 		/** Optional identifier, e.g. 'oh1_list'. */
 		id: boundedIdentifier().nullish(),
 		/** MANDATORY target section(s). Single string accepted, normalized to array. */
-		section_tipo: z.union([boundedIdentifier(), z.array(boundedIdentifier())]),
+		section_tipo: z.union([
+			boundedIdentifier(),
+			z.array(boundedIdentifier()).max(SCALAR_BOUNDS.listEntries),
+		]),
 		/** Which matrix table model to target: edit | list | tm | related. */
 		mode: boundedShortName().nullish(),
 		filter: sqoFilterNodeSchema.optional().nullable(),
-		select: z.array(sqoPathStepSchema).nullish(),
+		select: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.sqoClauses).nullish(),
 		// The REAL client sends explicit nulls for unset limit/offset (verified in
 		// the browser E2E); accept + treat as absent ('all' allowed server-side only).
 		limit: z.union([z.number(), boundedShortName()]).nullish(),
 		offset: z.number().nullish(),
 		total: z.number().nullable().optional(),
 		full_count: z.boolean().nullish(),
-		order: z.union([z.array(sqoOrderSchema), z.literal(false)]).nullish(),
+		order: z
+			.union([z.array(sqoOrderSchema).max(SCALAR_BOUNDS.sqoClauses), z.literal(false)])
+			.nullish(),
 		// The REAL client sends explicit null when no locator pin is set (verified
 		// in the browser E2E); accept + treat as absent (sql_assembler guards with
 		// Array.isArray before use).
-		filter_by_locators: z.array(sqoLocatorPinSchema).nullish(),
+		// Wire bound (listEntries); the SEMANTIC clamp to CLIENT_MAX_LOCATOR_PINS (DEC-07) stays
+		// in sanitizeClientSqo.
+		filter_by_locators: z.array(sqoLocatorPinSchema).max(SCALAR_BOUNDS.listEntries).nullish(),
 		filter_by_locators_op: z.enum(['OR', 'AND']).nullish(),
 		allow_sub_select_by_id: z.boolean().nullish(),
 		children_recursive: z.boolean().nullish(),
@@ -271,7 +287,7 @@ export const MAX_REFERENCED_BY_DEPTH = 4;
  */
 export const referencedBySourceSchema = z
 	.object({
-		section_tipo: z.array(boundedIdentifier()).min(1),
+		section_tipo: z.array(boundedIdentifier()).min(1).max(SCALAR_BOUNDS.listEntries),
 		filter: sqoFilterNodeSchema.nullish(),
 		filter_by_locators: z.array(sqoLocatorPinSchema).max(CLIENT_MAX_LOCATOR_PINS).nullish(),
 		filter_by_locators_op: z.literal('OR').nullish(),
@@ -501,6 +517,57 @@ function assertSearchStringBound(value: unknown): void {
 			publicMessage: `A search value is longer than the maximum of ${SCALAR_BOUNDS.searchQ} characters`,
 		});
 	}
+}
+
+/**
+ * THE SEARCH TERM BUDGET of a client SQO (RCY-037): the terms its filter tree
+ * renders — one per leaf, one per word of a `q_split` leaf — summed across the
+ * WHOLE tree, at most SCALAR_BOUNDS.searchTermsPerSqo. Refused, never cut (a
+ * dropped term widens the result). Counted on the stripped tree with the
+ * builders' own word split (whitespace), before any builder runs.
+ */
+function assertSearchTermBudget(filter: unknown): void {
+	const terms = searchTermsOf(filter);
+	if (terms <= SCALAR_BOUNDS.searchTermsPerSqo) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `sqo: the filter renders ${terms} search terms (maximum ${SCALAR_BOUNDS.searchTermsPerSqo} per search)`,
+		publicMessage: `The search holds more than the maximum of ${SCALAR_BOUNDS.searchTermsPerSqo} search terms`,
+	});
+}
+
+/** The filter tree's boolean operators — THE set (conform.ts classes nodes by it too): a node naming one is NO leaf. */
+export const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
+	'$and',
+	'$or',
+	'$not',
+	'$nand',
+	'$nor',
+]);
+
+/**
+ * The terms a filter (sub)tree renders, classed as conformFilter classes it: a
+ * node naming a boolean operator recurses into the FIRST one's operands only
+ * (Object.keys order — a second operator key, or a stray `q`, renders nothing);
+ * any other object is a leaf — its terms, plus a
+ * `referenced_by` leaf's own source filter.
+ */
+function searchTermsOf(node: unknown): number {
+	if (Array.isArray(node))
+		return node.reduce((sum: number, child) => sum + searchTermsOf(child), 0);
+	if (node === null || typeof node !== 'object') return 0;
+	const record = node as Record<string, unknown>;
+	// conformFilter renders the FIRST operator key (Object.keys order), only it
+	const operator = Object.keys(record).find((key) => FILTER_BOOLEAN_OPERATORS.includes(key));
+	if (operator !== undefined) return searchTermsOf(record[operator]);
+	const source = (record.referenced_by as { filter?: unknown } | undefined)?.filter;
+	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
+}
+
+/** One leaf's terms: its q_split words as the builders split them (same normaliser), else one. */
+function leafTerms(leaf: Record<string, unknown>): number {
+	if (leaf.q_split !== true) return 1;
+	const q = extractNormalizedQ(leaf.q);
+	return q === null ? 1 : Math.max(1, splitSearchWords(q).length);
 }
 
 /**
@@ -746,12 +813,24 @@ function clampClientLocatorPins(stripped: Record<string, unknown>): void {
 }
 
 /**
+ * A client `section_tipo` list as its DISTINCT sections, first-seen order
+ * (RCY-010): a repeated section names no new row and multiplied the per-section
+ * search key work (and Gate B) by every copy. Applied at the client door so the
+ * SQO every later stage reads (and echoes) is the deduped one.
+ */
+function dedupeSectionTipos(stripped: Record<string, unknown>): void {
+	if (Array.isArray(stripped.section_tipo))
+		stripped.section_tipo = [...new Set(stripped.section_tipo)];
+}
+
+/**
  * §7.5 SECURITY GATE — scrub an untrusted client SQO before it may enter the
  * search pipeline. PHP: search_query_object::sanitize_client_sqo (:834).
  *
  * - strips SQL fragments and ACL flags, recursively
  * - clamps limit to CLIENT_MAX_LIMIT ('all'/non-positive/out-of-range → ceiling)
  * - coerces offset/total to integers
+ * - dedupes section_tipo (first-seen order — RCY-010)
  * - forces parsed=false so component conform can never be skipped
  *
  * Server-internal code builds SQOs directly and does NOT pass through here
@@ -777,6 +856,8 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 	}
 
 	clampClientLocatorPins(stripped);
+	dedupeSectionTipos(stripped);
+	assertSearchTermBudget(stripped.filter);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already
@@ -889,5 +970,8 @@ export function isFoundSetSqoOf(value: unknown, sectionTipo: string): value is S
 
 /** Normalize section_tipo to the array form the engine works with. */
 export function getSectionTipos(sqo: Sqo): string[] {
-	return Array.isArray(sqo.section_tipo) ? sqo.section_tipo : [sqo.section_tipo];
+	// DISTINCT, first-seen order (RCY-010): a repeated section is the same row
+	// set; repeated, it multiplied every per-section key (SEC-1) per leaf and per
+	// locator. Server-built SQOs reach here without the client door's dedupe.
+	return Array.isArray(sqo.section_tipo) ? [...new Set(sqo.section_tipo)] : [sqo.section_tipo];
 }

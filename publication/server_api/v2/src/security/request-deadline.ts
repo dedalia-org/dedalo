@@ -18,8 +18,9 @@
  * Request-scoped on purpose: requests interleave in one Bun process, so a module-level
  * deadline would let one request cut short another. A /batch envelope re-enters the router
  * in-process and stays inside the SAME scope, so its sub-queries share the one deadline of
- * the HTTP request that carried them. OUTSIDE a scope (the MCP streaming endpoint, which
- * the race exempts; a script) there is no request deadline, and the per-statement bound
+ * the HTTP request that carried them. The MCP endpoint, which the response race exempts,
+ * opens the same scope around its tool calls itself (mcp/server.ts mcpDeadline, RCX-116).
+ * OUTSIDE a scope (a script) there is no request deadline, and the per-statement bound
  * DB_STATEMENT_TIMEOUT_MS alone applies.
  */
 

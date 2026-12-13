@@ -134,6 +134,35 @@ export const on_dragend = function(self, event) {
 
 
 /**
+* LINK GUARDS (RCX-169 class)
+* A 'link' drop births the term (add_child) BEFORE the caller's handler links
+* the record into it. A handler that then bails out — a tool without its
+* config — leaves an EMPTY term in the thesaurus that nobody asked for. So the
+* caller that links states what it can link, and a drop it cannot link is
+* refused BEFORE add_child, like a foreign payload. A caller with no guard
+* cannot link at all.
+* caller_name → (link) => boolean, link: {locator}
+*/
+const term_link_guards = new Map()
+
+/**
+* REGISTER_TERM_LINK_GUARD
+* @param {string} caller_name - the `ts_add_child_<caller_name>` handler's name
+* @param {function} guard - ({locator}) => true when the handler can link it
+* @returns {function} release: removes THIS guard (a later registration stays)
+*/
+export const register_term_link_guard = function(caller_name, guard) {
+	term_link_guards.set(caller_name, guard)
+	return () => {
+		if (term_link_guards.get(caller_name)===guard) {
+			term_link_guards.delete(caller_name)
+		}
+	}
+}//end register_term_link_guard
+
+
+
+/**
 * TERM_DROP_KIND
 * The ONLY two payload shapes a term accepts (RCX-169). Every other drag source
 * on the page (a portal row reorder, a coin tile, a section-list record) puts
@@ -143,7 +172,9 @@ export const on_dragend = function(self, event) {
 *   'link' — a tool row naming the tool whose `ts_add_child_<caller>` handler
 *            links the record into the new term (get_row_transfer_data with a
 *            caller_name), carrying the locator it links, never a portal row
-*            (`kind`), and only while that handler is subscribed.
+*            (`kind`), only while that handler is subscribed, and only when
+*            the caller's link guard (register_term_link_guard) says it can
+*            link that record.
 * @param {*} payload - the parsed text/plain data
 * @returns {'move'|'link'|null} null: foreign, refuse
 */
@@ -169,6 +200,10 @@ export const term_drop_kind = function(payload) {
 	}
 	if (event_manager.get_event_count(`ts_add_child_${caller}`) < 1) {
 		return null // nobody would link the record: the new term would stay empty
+	}
+	const guard = term_link_guards.get(caller)
+	if (typeof guard!=='function' || guard({ locator : locator })!==true) {
+		return null // the handler could not link it: the new term would stay empty
 	}
 	return 'link'
 }//end term_drop_kind

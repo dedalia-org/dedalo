@@ -14,8 +14,8 @@
  * builder filters the hierarchy registry itself; hierarchy.json describes the rest).
  */
 
-import { DedaloError } from '../../errors/index.ts';
-import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import type { Principal } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 import { engineDenied, fromOutcome, gated } from './support.ts';
 
@@ -37,9 +37,7 @@ async function buildRecoveryOwned(
 ): Promise<WidgetResponse> {
 	// RCX-296: the recovery slot is the offline repair's safety net — the
 	// superuser's, like the restore beside it (which is destructive_shared).
-	if (principal.userId !== SUPERUSER_ID) {
-		throw new DedaloError('perm.superuser_required', { coordinates: { user: principal.userId } });
-	}
+	requireDoorSuperuser('build_database_version.build_recovery_version_file', principal);
 	const { buildRecoveryVersionFile } = await import('../../ontology/recovery_file.ts');
 	return fromOutcome(
 		await buildRecoveryVersionFile(undefined, undefined, {

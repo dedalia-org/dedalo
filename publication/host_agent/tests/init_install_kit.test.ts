@@ -103,22 +103,12 @@ describe('the kit constants: sh twins equal the TS ones', () => {
     expect(SOURCE_MANIFEST.filter(e => e.optional).map(e => e.path)).toEqual(['publication/server_api/v1/config_api/sample.server_config_api.php']);
   });
 
-  test('main: the kit is hashed BEFORE tar reads it, listed before it is extracted, verified before it is used', () => {
-    const at = (needle: string): number => {
-      const index = TEXT.indexOf(needle);
-      expect(index, needle).toBeGreaterThan(-1);
-      return index;
-    };
-    const hashed = at('KIT_SHA=$(sha_of "$_kitcopy")');
-    const listed = at('tar -tzf "$_kitcopy"');
-    const extracted = at('tar -xzf "$_kitcopy"');
-    expect(hashed).toBeLessThan(listed);
-    expect(at('kit_names_ok "$STAGE/kit.list"')).toBeLessThan(extracted);
-    expect(at('kit_types_ok "$STAGE/kit.vlist"')).toBeLessThan(extracted);
-    expect(at('[ "$KIT_SHA_GIVEN" = "$KIT_SHA" ]')).toBeLessThan(listed);
-    expect(extracted).toBeLessThan(at('verify_kit "$STAGE/kit"'));
-    expect(at('verify_kit "$STAGE/kit"')).toBeLessThan(at('mv "$STAGE/kit/$KIT_SOURCE_DIR" "$STAGE/source"'));
-    // extraction never keeps the archive's owners or modes
+  // The ORDER of main's guards (hashed before tar reads it, listed and typed before extraction) is
+  // gated by outcome on real archives in init_install_sh_questions.test.ts (RCY-370: which guard
+  // speaks), never by where their spellings sit here. What a non-root run cannot observe stays a
+  // pinned spelling: extraction never keeps the archive's owners or modes (the init drill's
+  // kit-install leg extracts as root).
+  test('main: extraction never keeps the archive owners or modes', () => {
     expect(TEXT).toContain('tar -xzf "$_kitcopy" -C "$STAGE/kit" --no-same-owner --no-same-permissions');
   });
 });

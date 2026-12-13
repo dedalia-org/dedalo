@@ -295,13 +295,32 @@ async function claimMovedStems(
 	for (const sibling of (await imageIdSiblingsOf(claimant.sectionTipo)).values()) {
 		if (claimed.has(sibling.tipo)) continue;
 		const imageTipos = sibling.imageTipos.filter((tipo) => movedImages.has(tipo));
-		if (imageTipos.length === 0) continue;
-		const stem = await stemAfterWrite(claimant, sibling, ruled);
-		if (stem === '') continue;
-		const narrowed = { ...sibling, imageTipos };
-		await acquireStemAddressLocks(claimant, narrowed, stem);
-		await assertStemAddressFree(claimant, narrowed, stem, door);
+		if (imageTipos.length > 0) {
+			await judgeMovedSibling(claimant, { ...sibling, imageTipos }, ruled, door);
+		}
 	}
+}
+
+/**
+ * One image_id sibling whose images' bucket moved: C22 at the address the files have
+ * NOW, then the claim of its stem at the address the new bucket names.
+ */
+async function judgeMovedSibling(
+	claimant: StemRuleOwner,
+	narrowed: ImageIdSibling,
+	ruled: readonly StemRuledKey[],
+	door: string,
+): Promise<void> {
+	// C22, THE BUCKET HALF (RCY-211): the bucket is part of the address the files have
+	// NOW (folder + initial_media_path + bucket + stem), so moving it over existing
+	// files orphans the master and every derivative exactly as a rename does. Judged at
+	// the CURRENT address: the stored stem, or the identifier.
+	const storedStem = stemOf(await readStoredKey(claimant, narrowed));
+	await assertNoFilesUnderStem(claimant, narrowed, storedStem === '' ? null : storedStem, door);
+	const stem = await stemAfterWrite(claimant, narrowed, ruled);
+	if (stem === '') return;
+	await acquireStemAddressLocks(claimant, narrowed, stem);
+	await assertStemAddressFree(claimant, narrowed, stem, door);
 }
 
 /**

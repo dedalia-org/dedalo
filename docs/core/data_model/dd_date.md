@@ -72,7 +72,7 @@ These are the fields a DATE object can carry:
 | `hour` | `?int` | 0–23 | |
 | `minute` | `?int` | 0–59 | |
 | `second` | `?int` | 0–59 | |
-| `time` | `?int` | — | **monotonic sort value in seconds**, *not* a Unix timestamp — the virtual-calendar ordinal (see [§ The `time` sort value](#the-time-sort-value)) |
+| `time` | `?int` | — | **monotonic sort value in seconds**, *not* a Unix timestamp — the virtual-calendar ordinal (see [§ The `time` sort value](#5-the-time-sort-value)) |
 | `ms` | `?int` | 0–999 | milliseconds |
 | `op` | `?string` | `>` `<` `>=` `<=` `=` | comparison operator, used **only during search**; absent on stored values |
 | `timestamp` | `?string` | — | raw round-trip string, preserved verbatim, not derived |

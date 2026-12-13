@@ -77,6 +77,7 @@ import type {
 	WriterRunSummary,
 	WriterSession,
 } from './types.ts';
+import { escapeXml } from './xml_text.ts';
 
 /** The `<rdf:RDF …>` opener, matched linearly (html_text — CodeQL #7958 shape). */
 const RDF_OPENER = /<rdf:RDF/y;
@@ -168,9 +169,13 @@ export function rdfRecordFileName(section: SectionPlan, sectionId: number | stri
 	return name;
 }
 
-/** XML text-node escaping (what EasyRdf/DOMDocument createTextNode does). */
+/**
+ * XML text-node escaping (what DOMDocument createTextNode does: & < >) through
+ * THE writers' escaper (xml_text.ts) — XML-1.0-illegal code points become
+ * U+FFFD (RCX-199), the same rule the rdf/xml serialiser applies.
+ */
 export function escapeXmlText(value: string): string {
-	return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+	return escapeXml(value, false);
 }
 
 /**

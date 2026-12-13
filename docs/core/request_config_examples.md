@@ -29,10 +29,10 @@ This document does **not** re-explain the architecture or the wire format — se
 **End-to-end RQO flows** (the calls a client builds from the configs above)
 
 13. [Create → edit round-trip](#13-create-edit-round-trip)
-14. [Duplicate, delete and count](#14-duplicate-delete-count)
+14. [Duplicate, delete and count](#14-duplicate-delete-and-count)
 15. [Time-machine read](#15-time-machine-read)
-16. [Paginated next page and multi-filter search](#16-paginated-next-page-multi-filter-search)
-17. [Lazy context and graph term labels](#17-lazy-context-graph-term-labels)
+16. [Paginated next page and multi-filter search](#16-paginated-next-page-and-multi-filter-search)
+17. [Lazy context and graph term labels](#17-lazy-context-and-graph-term-labels)
 18. [Portal full grid in one read (show-all, columns as siblings)](#18-portal-full-grid-in-one-read)
 
 ---
@@ -648,7 +648,7 @@ This document does **not** re-explain the architecture or the wire format — se
 
 **Explanation**:
 - `filter_by_list` names a `{section_tipo, component_tipo}` descriptor; the server expands each one into a `{context, datalist}` pair — `component_tipo`'s **full list of selectable option values**, read live from the DB in the request data lang — so the client can render a search-panel dropdown pre-filter for `numisdata140`. The values are fetched at build time, not hardcoded.
-- **Caching note**: like `fixed_filter`, `filter_by_list` resolves *record/DB data with no invalidation path*, so this config is rebuilt every request. See the [anti-pattern note](#caching-anti-pattern-record-derived-filters) below.
+- **Caching note**: like `fixed_filter`, `filter_by_list` resolves *record/DB data with no invalidation path*, so this config is rebuilt every request. See the [anti-pattern note](#fixed_filter-and-filter_by_list-always-read-live-data) below.
 
 *See properties:* [`filter_by_list` vs `fixed_filter` vs `filter`](request_config.md#filter-vs-filter_by_list-vs-fixed_filter), [caching skip conditions](request_config.md#caching-and-the-cache-key).
 
@@ -706,7 +706,7 @@ This document does **not** re-explain the architecture or the wire format — se
 - `"fixed_dato"` — embedded SQO filter objects, used as-is (installed-tipo checked).
 - `"component_data"` (shown above) — the filter value is **resolved from the calling record's own data**: with no `ddo_map`, the component named by `q` (`numisdata30`) is read from the *calling* section (here it lives in `numisdata3`, the record currently open); `search_section_id: true` joins the resolved locators' `section_id`s into one comma-separated filter against `path` (targeting `numisdata159` on the portal's `numisdata4` records). This is what makes the portal per-record: the filter changes with every calling record.
 - `"hierarchy_terms"` — a thesaurus subtree (a term's children, flat or recursive) becomes a `section_id IN (...)` filter.
-- **Caching note**: `fixed_filter` reads record data and therefore disables caching for this config. See the [anti-pattern note](#caching-anti-pattern-record-derived-filters).
+- **Caching note**: `fixed_filter` reads record data and therefore disables caching for this config. See the [anti-pattern note](#fixed_filter-and-filter_by_list-always-read-live-data).
 
 *See properties:* [`fixed_filter`](request_config.md#filter-vs-filter_by_list-vs-fixed_filter), [caching skip conditions](request_config.md#caching-and-the-cache-key).
 
@@ -901,7 +901,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 
 **Scenario**: Record-lifecycle RQO calls beyond create — deep-copy, multi-record delete with mode flags, and a non-blocking count.
 
-**Duplicate** a record (deep copy). Two security gates apply: section write (≥ 2) **and** `security::assert_record_in_user_scope()`. `result` is the new `section_id`:
+**Duplicate** a record (deep copy). Two security gates apply: section write (≥ 2) **and** `security::assert_record_in_user_scope()`. The response's `data` is the new `section_id`:
 
 ```json
 {
@@ -966,7 +966,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     opt-out. `delete_mode` and `filter_by_locators`-based multi-delete are
     fully implemented.
 
-**Count** without blocking the session (forces `full_count`, merges the session filter, and returns `0` on permission denial — no leak):
+**Count** without blocking the session (forces `full_count`, merges the session filter, and refuses a section the caller cannot read with `perm.denied` (403), as `read` does):
 
 ```json
 {
@@ -981,7 +981,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 }
 ```
 
-`result` is `{ "total": <int> }` (or `0` when access is denied).
+The response's `data` is `{ "total": <int> }`.
 
 *See:* [rqo.md → Use cases (count)](../api/rqo.md#count-without-blocking-the-session), [rqo.md → security gates](../api/rqo.md#security-model-summary).
 
@@ -1099,7 +1099,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 }
 ```
 
-`result` is the element's context object. For the filter panel's field list, the sibling action `get_section_elements_context` returns an *array* of component contexts for one or more sections (`options.context_type: "simple"`, `use_real_sections`, `ar_components_exclude`).
+The response's `data` is an array holding the element's one context entry (empty when nothing resolves). For the filter panel's field list, the sibling action `get_section_elements_context` returns an *array* of component contexts for one or more sections (`options.context_type: "simple"`, `use_real_sections`, `ar_components_exclude`).
 
 **Batch graph term labels** — resolve authoritative section_map term labels for many locators at once (≤ 1000), used by the graph/tree view:
 
@@ -1116,7 +1116,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 }
 ```
 
-`result` is an object keyed `"{section_tipo}_{section_id}" => term`; bad or unreadable locators are silently skipped (no error, no leak).
+The response's `data` is an object keyed `"{section_tipo}_{section_id}" => term`; bad or unreadable locators are silently skipped (no error, no leak).
 
 **Explanation**:
 - `get_element_context` / `get_section_elements_context` fetch *structure only* — pair them with the rendered list so columns can lazy-load their context without re-reading data. Both are registered in the TS `dd_core_api` action table (`src/core/api/dispatch.ts`).

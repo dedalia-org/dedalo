@@ -56,6 +56,7 @@ import {
 	type MediaPathOptions,
 	requireMediaRoot,
 } from './path.ts';
+import { wireLine } from './wire_line.ts';
 
 /**
  * PDF thumbnail rasterization tunables (PHP component_pdf::create_thumb :273-275):
@@ -654,7 +655,10 @@ export async function buildPdfCovers(
 				);
 			} catch (error) {
 				errors.push(
-					`${spec.defaultQuality}.${extension} cover of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+					wireLine(
+						`${spec.defaultQuality}.${extension} cover of ${buildMediaIdentifier(identity)}`,
+						error,
+					),
 				);
 			}
 		}
@@ -969,7 +973,7 @@ export async function buildAlternateVersions(
 		try {
 			if (moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot })) result.retired.push(label);
 		} catch (error) {
-			result.errors.push(`${label}: could not be retired — ${(error as Error).message}`);
+			result.errors.push(wireLine(`${label}: could not be retired`, error));
 		}
 	};
 	const mode = options.mode ?? 'reconcile';
@@ -999,7 +1003,12 @@ export async function buildAlternateVersions(
 				`${spec.alternateExtensionsConfigKey} (${spec.model} ${label})`,
 			);
 		} catch (error) {
-			capabilityFailure = (error as Error).message;
+			// The KEY stays on the wire (it is the operator's lever, and safe); the
+			// probe's own text goes to the log (RCY-229).
+			capabilityFailure = wireLine(
+				`${spec.model} ${label} .${extension} (configured by ${spec.alternateExtensionsConfigKey})`,
+				error,
+			);
 		}
 		let capabilityReported = false;
 		for (const quality of options.qualities) {
@@ -1058,7 +1067,10 @@ export async function buildAlternateVersions(
 				// the record a twin and never a lie.
 				retire(twin, `${quality}.${extension}`);
 				result.errors.push(
-					`${quality}.${extension}: ${(error as Error).message} (configured by ${spec.alternateExtensionsConfigKey})`,
+					wireLine(
+						`${quality}.${extension} (configured by ${spec.alternateExtensionsConfigKey})`,
+						error,
+					),
 				);
 			}
 		}
@@ -1287,7 +1299,7 @@ export async function regenerateImage(
 		created.push(await buildThumbVersion(spec, identity, defaultPath, pathOpts));
 	} catch (error) {
 		thumbErrors.push(
-			`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+			wireLine(`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}`, error),
 		);
 	}
 	// The edit view renders the raster through an SVG envelope (PHP
@@ -1332,7 +1344,7 @@ export async function regenerateImage(
 				// that twin, and stops one unbuildable higher tier from costing the
 				// record every tier after it.
 				tierErrors.push(
-					`${quality}.${spec.defaultExtension}: ${(error as Error).message} (previous bytes are in deleted/)`,
+					wireLine(`${quality}.${spec.defaultExtension} (previous bytes are in deleted/)`, error),
 				);
 			}
 		}
@@ -1465,7 +1477,7 @@ export async function regeneratePdf(
 		created.push(await buildThumbVersion(spec, identity, source, pathOpts));
 	} catch (error) {
 		errors.push(
-			`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+			wireLine(`${config.media.thumb.quality} of ${buildMediaIdentifier(identity)}`, error),
 		);
 	}
 	const covers = await buildPdfCovers(spec, identity, source, pathOpts);
@@ -1518,8 +1530,10 @@ export async function regenerateSvg(
 	try {
 		created.push(await buildThumbVersion(spec, identity, created[0] as string, pathOpts));
 	} catch (error) {
-		const message = `${spec.defaultQuality} thumb of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`;
-		console.warn(`[media] ${spec.model} thumb NOT built: ${message}`);
+		const message = wireLine(
+			`${spec.model} ${spec.defaultQuality} thumb of ${buildMediaIdentifier(identity)} NOT built`,
+			error,
+		);
 		return { created, errors: [message] };
 	}
 	return { created, errors: [] };

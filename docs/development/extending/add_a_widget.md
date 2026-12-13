@@ -270,7 +270,7 @@ A widget never appears on its own. Add it to the `properties.widgets` array of a
 
 - `path` is the **client import path** (`component_info.js` builds the ES import from it). The **server** never uses `path` to load code — it dispatches on `widget_name` through the registry; the tripwire only VERIFIES the descriptor's `path` matches a real client module. Keep `path` pointing at your client widget folder (leading slash included) and keep `widget_name` matching your descriptor's `name`.
 - Each `output` map's `id` becomes one logical column in the info panel's grid/export. Your compute function must emit items whose `id` matches.
-- For the full IPO field reference and a two-widget example, see [component_info → Ontology instantiation](../../core/components/component_info.md#ontology-instantiation) and [widgets → IPO](../../core/ui/widgets.md#ipo--input--process--output).
+- For the full IPO field reference and a two-widget example, see [component_info → IPO — the widget config](../../core/components/component_info.md#ipo-the-widget-config) and [widgets → IPO](../../core/ui/widgets.md#ipo-input-process-output).
 
 After editing the ontology, regenerate and reload the record carrying that `component_info` field. `computeInfoWidgets` runs your widget on every load (it is computed, not stored: `use_db_data = false`).
 

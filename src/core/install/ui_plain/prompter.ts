@@ -67,7 +67,6 @@ import {
 } from '../prompter_contract.ts';
 import { type Option, type Question, type Screen, stepTotal } from '../screen_model.ts';
 import { ACKNOWLEDGE_TEXT } from '../screen_text.ts';
-import { showOnceOn } from './reporter.ts';
 import { RawReader, readLine, sanitizeLine, type TtyStreams, wrap, wrapWidth } from './terminal.ts';
 
 // The contract and the multi-select moved to UI-neutral modules (phase 3):
@@ -451,7 +450,6 @@ export function ttyInstallPrompter(
 			io.say([...screenLines(view.screen), ...reviewTextLines(view)]);
 			return word('review');
 		},
-		showOnce: (lines) => showOnceOn(streams.output, lines),
 		stopReason: () => stopped,
 	};
 }
@@ -486,18 +484,16 @@ function scriptedSecret(
 /**
  * A prompter that answers from `script`, recording every question it was asked
  * (`asked`: question ids, `screen:<id>` per screen shown), every line said
- * (`said`) and every one-time display (`shown`). An unlisted text/choice/
+ * (`said`). An unlisted text/choice/
  * multi/confirm takes the default; an unlisted secret is '' (refused — QUIT —
  * when the question does not allow it); an unlisted acknowledgement is
  * declined. `<back>` / `<quit>` script nav.
  */
 export function scriptedInstallPrompter(script: PlainScript): InstallPrompter & {
 	readonly asked: string[];
-	readonly shown: string[];
 	readonly said: string[];
 } {
 	const asked: string[] = [];
-	const shown: string[] = [];
 	const said: string[] = [];
 	const review = [...(script.review ?? [])];
 	const interactive = script.interactive ?? true;
@@ -512,7 +508,6 @@ export function scriptedInstallPrompter(script: PlainScript): InstallPrompter & 
 	};
 	return {
 		asked,
-		shown,
 		said,
 		interactive,
 		screen: (screen) => {
@@ -563,10 +558,6 @@ export function scriptedInstallPrompter(script: PlainScript): InstallPrompter & 
 			said.push(...screenLines(view.screen), ...reviewTextLines(view));
 			asked.push('review');
 			return review.shift() ?? 'quit';
-		},
-		showOnce: (lines) => {
-			if (interactive) shown.push(...lines);
-			return interactive;
 		},
 	};
 }

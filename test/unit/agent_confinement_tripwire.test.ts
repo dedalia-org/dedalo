@@ -1662,11 +1662,9 @@ const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 	'provision/remove.ts':
 		'THE PROVISIONER’S DECOMMISSION (root, the daemon stopped): `unlink` of a generated ' +
 		'artifact it proved it wrote (its body-hash stamp names this instance) at a path derived ' +
-		'from the layout — unit files, vhost links, the htpasswd — outside `SITES_ROOT`. Every ' +
-		'tree with a museum’s bytes is RENAMED aside, never deleted.',
-	'provision/adopt.ts':
-		'The same provisioner, taking an already-installed tree into the layout: a `rename` of ' +
-		'root-owned provisioned paths outside `SITES_ROOT`, before any turn can run.',
+		'from the layout — unit files, vhost links, the htpasswd — outside `SITES_ROOT`, by its ' +
+		'last name inside the PINNED parent (inPinnedParent, RCY-108: no parent swapped for a ' +
+		'link mid-walk). Every tree with a museum’s bytes is RENAMED aside, never deleted.',
 	'context/agents_md.ts':
 		"`symlink('AGENTS.md', CLAUDE.md)` — CREATING a link, which never writes THROUGH one: " +
 		"symlink(2) does not follow its final component and fails EEXIST. The file's content is " +
@@ -1829,8 +1827,7 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 		'unlinkSync(temporary)',
 		'writeFileSync(fd, body, {…})',
 	],
-	'provision/remove.ts': ['unlinkSync(path)'],
-	'provision/adopt.ts': ['renameSync(from, to)'],
+	'provision/remove.ts': ['unlinkSync(name)'],
 	'context/agents_md.ts': ['rm(claudePath, {…})', 'symlink("AGENTS.md", claudePath)'],
 	'sites/template.ts': ['cp(src, dest, {…})'],
 	'build/promote.ts': [

@@ -151,6 +151,13 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { PACKAGES } from '../../scripts/ci/audit.ts';
 import {
+	DRIVER_SCRIPT,
+	groupsFileName,
+	setprivGroups,
+	stepsFileName,
+	TIERS,
+} from '../../scripts/ci_local.ts';
+import {
 	CI_IMAGE_LEGACY,
 	CI_IMAGE_NAME,
 	CI_IMAGE_NAME_PATTERN,
@@ -980,6 +987,121 @@ function jobBlocks(src: string): Map<string, string> {
 	return blocks;
 }
 
+/** The holder name of the workflow-wide token in rule 7b's grants and allow-map. */
+const TOP_LEVEL = '(top-level)';
+
+/**
+ * Every write scope a workflow token may hold (rule 7b, RCY-404), keyed
+ * `<workflow> <holder> <scope>` — holder = a job id, or `(top-level)` for the
+ * workflow-wide token every job inherits. EXACT: the corpus's write grants must
+ * equal these keys, so a new write grant is red until it is listed here with its
+ * reason, and a removed one is red until its line goes. `write-all` and
+ * `contents: write` have no entry and can have none: the checker refuses them before
+ * the map is consulted.
+ */
+const WRITE_SCOPE_ALLOWANCES: Readonly<Record<string, string>> = {
+	'.github/workflows/ci-image.yml build packages':
+		'pushes the per-arch CI image (by digest) to ghcr.io',
+	'.github/workflows/ci-image.yml merge packages':
+		'assembles and pushes the multi-arch manifest list (`buildx imagetools create`) to ghcr.io',
+	'.github/workflows/codeql.yml (top-level) security-events':
+		'uploading code-scanning alerts IS the one job’s output',
+	'.github/workflows/image-release.yml build packages':
+		'pushes each arch’s release image to the staging repository before the smoke test',
+	'.github/workflows/image-release.yml publish packages':
+		'carbon-copies the smoked digest to the release tags and attaches signatures',
+	'.github/workflows/image-release.yml publish id-token':
+		'cosign KEYLESS signing — the OIDC token is the signing identity (Rekor)',
+	'.github/workflows/nightly.yml report issues':
+		'opens, updates or closes the ci-nightly issue; runs no repository code (rule 7c)',
+};
+
+/**
+ * Every `permissions` grant in a workflow, attributed to its holder: `(top-level)` for
+ * the workflow-wide key, else the job id — read from the PARSED workflow
+ * (Bun.YAML.parse), so the census sees exactly the keys GitHub sees, whatever their
+ * spelling (`permissions:`, `"permissions":`, `permissions :`, `? permissions`, an
+ * alias `*p`). Every `jobs.<id>` is a holder, a reusable-workflow call (`uses:`)
+ * included: its `permissions` caps the token the called workflow runs with. A grant is
+ * `write-all` / `read-all` (the scalar forms, scope `*`) or `<scope>: <level>` (a
+ * mapping). Anything this reader does not interpret — an unparseable file, a non-map
+ * workflow / `jobs` / job, an expression, an unknown level, a null or a non-string /
+ * non-map value — is a FAULT, never a skip: an unread value is exactly where a write
+ * would hide. A DUPLICATE key parses last-wins here; GitHub refuses the workflow
+ * (`'permissions' is already defined`), so it never runs with either value.
+ */
+function permissionGrants(src: string): {
+	grants: Array<{ holder: string; scope: string; level: string }>;
+	faults: string[];
+} {
+	const grants: Array<{ holder: string; scope: string; level: string }> = [];
+	const faults: string[] = [];
+	const isMap = (v: unknown): v is Record<string, unknown> =>
+		typeof v === 'object' && v !== null && !Array.isArray(v);
+	const read = (holder: string, value: unknown): void => {
+		if (value === 'write-all' || value === 'read-all') {
+			grants.push({ holder, scope: '*', level: value });
+		} else if (isMap(value)) {
+			for (const [scope, level] of Object.entries(value)) {
+				if (/^[a-z-]+$/.test(scope) && (level === 'read' || level === 'write' || level === 'none'))
+					grants.push({ holder, scope, level });
+				else
+					faults.push(
+						`${holder}: unreadable permissions entry '${scope}: ${JSON.stringify(level)}'`,
+					);
+			}
+		} else {
+			faults.push(
+				`${holder}: unreadable permissions value ${JSON.stringify(value) ?? 'undefined'}`,
+			);
+		}
+	};
+	let doc: unknown;
+	try {
+		doc = Bun.YAML.parse(src);
+	} catch (error) {
+		return { grants, faults: [`unparseable workflow — ${(error as Error).message}`] };
+	}
+	if (!isMap(doc)) return { grants, faults: ['the workflow is not a mapping'] };
+	if (Object.hasOwn(doc, 'permissions')) read(TOP_LEVEL, doc.permissions);
+	if (!Object.hasOwn(doc, 'jobs')) return { grants, faults };
+	if (!isMap(doc.jobs)) return { grants, faults: [...faults, '`jobs` is not a mapping'] };
+	for (const [id, job] of Object.entries(doc.jobs)) {
+		if (!isMap(job)) faults.push(`${id}: the job is not a mapping`);
+		else if (Object.hasOwn(job, 'permissions')) read(id, job.permissions);
+	}
+	return { grants, faults };
+}
+
+/**
+ * Rule 7b over one workflow: refuses `write-all` and `contents: write` at ANY level,
+ * every unreadable block, and every write scope `allowed` does not name for that
+ * (workflow, holder). Returns the faults and the write keys it saw (for the exact
+ * allow-map comparison).
+ */
+function blanketWriteFaults(
+	rel: string,
+	src: string,
+	allowed: Readonly<Record<string, string>> = WRITE_SCOPE_ALLOWANCES,
+): { faults: string[]; writes: string[] } {
+	const { grants, faults: unread } = permissionGrants(src);
+	const faults = unread.map((f) => `${rel} ${f}`);
+	const writes: string[] = [];
+	for (const { holder, scope, level } of grants) {
+		if (level === 'write-all') faults.push(`${rel} ${holder}: permissions grants write-all`);
+		else if (level !== 'write') continue;
+		else if (scope === 'contents')
+			faults.push(`${rel} ${holder}: contents: write — push rights for a job that reads`);
+		else {
+			const key = `${rel} ${holder} ${scope}`;
+			writes.push(key);
+			if (!(key in allowed))
+				faults.push(`${key}: write — not in WRITE_SCOPE_ALLOWANCES (add it with its reason)`);
+		}
+	}
+	return { faults, writes };
+}
+
 /** The trigger names of a workflow's `on:` block (block form: 2-space keys). */
 function triggerNames(src: string): string[] {
 	const lines = src.split('\n');
@@ -1463,7 +1585,10 @@ describe('CI workflow tripwire', () => {
 	// worse, not better.
 	test('every workflow declares a top-level permissions block', () => {
 		const offenders = allWorkflows
-			.filter(({ src }) => !/^permissions:/m.test(src))
+			.filter(({ src }) => {
+				const doc = Bun.YAML.parse(src) as Record<string, unknown> | null;
+				return doc === null || typeof doc !== 'object' || !Object.hasOwn(doc, 'permissions');
+			})
 			.map(({ rel }) => rel);
 		expect(
 			offenders,
@@ -1475,27 +1600,29 @@ describe('CI workflow tripwire', () => {
 	// `!/^permissions:/m`, which is satisfied by `permissions: write-all` — the
 	// single most permissive token GitHub offers, and the exact opposite of what
 	// the rule exists to require. A matcher must match the invariant.
-	test('no workflow grants itself blanket write', () => {
-		const offenders: string[] = [];
+	// RCY-404: it read only the TOP-LEVEL block, so a job's own `permissions:
+	// write-all` or `contents: write` passed. Now every block, top-level and each
+	// job's, is read (permissionGrants), and every other write scope is held to
+	// WRITE_SCOPE_ALLOWANCES per (workflow, holder) — exactly. Read from the PARSED
+	// workflow: a line reader keyed on the bare `permissions:` spelling passed
+	// `"permissions": write-all` / `permissions : write-all`, which GitHub honours.
+	test('no workflow or job grants itself blanket write', () => {
+		const faults: string[] = [];
+		const writes: string[] = [];
 		for (const { rel, src } of allWorkflows) {
-			const block = src.match(/^permissions:([^\n]*)((?:\n[ \t]+[^\n]*)*)/m);
-			const inline = (block?.[1] ?? '').trim();
-			const nested = block?.[2] ?? '';
-			if (/write-all/.test(inline) || /write-all/.test(nested)) {
-				offenders.push(`${rel}: permissions grants write-all`);
-				continue;
-			}
-			// `contents: write` is push rights. codeql.yml's security-events:write is
-			// its actual output and is the one documented exception.
-			if (/^\s*contents:\s*write\s*$/m.test(nested)) {
-				offenders.push(`${rel}: contents: write — push rights for a job that reads`);
-			}
+			const seen = blanketWriteFaults(rel, src);
+			faults.push(...seen.faults);
+			writes.push(...seen.writes);
 		}
 		expect(
-			offenders,
+			faults,
 			'A workflow token wider than the job needs is ambient push rights handed to every ' +
-				`step, third-party actions included.\n  ${offenders.join('\n  ')}`,
+				`step, third-party actions included.\n  ${faults.join('\n  ')}`,
 		).toEqual([]);
+		expect(
+			writes.sort(),
+			'WRITE_SCOPE_ALLOWANCES must equal the write scopes the workflows declare — a stale entry is an allowance waiting for a grant nobody reviewed; delete it:',
+		).toEqual(Object.keys(WRITE_SCOPE_ALLOWANCES).sort());
 	});
 
 	// Rule 7c — the TRIGGERS the neighbouring rule's own comment names as the
@@ -1771,6 +1898,106 @@ describe('CI workflow tripwire', () => {
 		const pushRights = 'permissions:\n  contents: write\n';
 		expect(/^\s*contents:\s*write\s*$/m.test(pushRights)).toBe(true);
 		expect(/^\s*contents:\s*write\s*$/m.test('permissions:\n  contents: read\n')).toBe(false);
+
+		// Rule 7b through its REAL checker (RCY-404): job-level shapes the top-level-only
+		// reading passed. Each planted workflow keeps a clean top-level block, so only
+		// the job-level read can refuse it.
+		const workflow = (job: string) =>
+			`name: planted\npermissions:\n  contents: read\n\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  build:\n    runs-on: ubuntu-latest\n${job}    steps:\n      - run: true\n`;
+		const refused = (job: string) => blanketWriteFaults('planted.yml', workflow(job)).faults;
+		expect(refused('    permissions: write-all\n')).toEqual([
+			'planted.yml build: permissions grants write-all',
+		]);
+		expect(refused('    permissions:\n      contents: write\n')).toEqual([
+			'planted.yml build: contents: write — push rights for a job that reads',
+		]);
+		expect(refused('    permissions: { contents: write }\n')).toHaveLength(1);
+		expect(refused('    permissions:\n      contents: read\n      packages: write\n')).toEqual([
+			'planted.yml build packages: write — not in WRITE_SCOPE_ALLOWANCES (add it with its reason)',
+		]);
+		expect(refused('    permissions: ${{ inputs.perms }}\n')).toHaveLength(1);
+		// Every KEY SPELLING GitHub reads as `permissions` (quoted, spaced, explicit-key,
+		// an alias) is the same grant: the census reads the parsed workflow, not a spelling.
+		for (const key of ['"permissions"', "'permissions'", 'permissions ', '? permissions\n    ']) {
+			expect(refused(`    ${key}: write-all\n`), key).toEqual([
+				'planted.yml build: permissions grants write-all',
+			]);
+			expect(refused(`    ${key}:\n      contents: write\n`), key).toEqual([
+				'planted.yml build: contents: write — push rights for a job that reads',
+			]);
+		}
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'"permissions": write-all\njobs:\n  build:\n    steps: []\n',
+			).faults,
+		).toEqual(['planted.yml (top-level): permissions grants write-all']);
+		expect(
+			refused('    permissions: &p\n      contents: read\n  other:\n    permissions: *p\n'),
+		).toEqual([]);
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions: &w write-all\njobs:\n  build:\n    permissions: *w\n    steps: []\n',
+			).faults,
+		).toEqual([
+			'planted.yml (top-level): permissions grants write-all',
+			'planted.yml build: permissions grants write-all',
+		]);
+		// A reusable-workflow CALL is a job too: its `permissions` caps the called workflow's token.
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions: {}\njobs:\n  call:\n    uses: ./.github/workflows/x.yml\n    "permissions": write-all\n',
+			).faults,
+		).toEqual(['planted.yml call: permissions grants write-all']);
+		// Values the reader cannot interpret are FAULTS: an unknown level, a non-string /
+		// non-map value, an empty key, a non-map job or `jobs`.
+		expect(refused('    permissions:\n      contents: admin\n')).toHaveLength(1);
+		expect(refused('    permissions: [write-all]\n')).toHaveLength(1);
+		expect(refused('    permissions:\n')).toHaveLength(1);
+		expect(refused('    permissions: true\n')).toHaveLength(1);
+		expect(refused('    permissions:\n      contents: ${{ inputs.level }}\n')).toHaveLength(1);
+		expect(
+			blanketWriteFaults('planted.yml', 'permissions: {}\njobs: write-all\n').faults,
+		).toHaveLength(1);
+		expect(
+			blanketWriteFaults('planted.yml', 'permissions: {}\njobs:\n  build: write-all\n').faults,
+		).toHaveLength(1);
+		expect(blanketWriteFaults('planted.yml', 'permissions: [\n').faults).toHaveLength(1);
+		// A job header with a trailing comment, as the FIRST job (the shape a line reader
+		// dropped with the `jobs:` preamble), is still a job.
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				'permissions:\n  contents: read\njobs:\n  build: # one job\n    permissions: write-all\n    steps:\n      - run: true\n',
+			).faults,
+		).toHaveLength(1);
+		// No allowance reaches the two blanket shapes, even for a listed holder.
+		const listed = { 'planted.yml build contents': 'x', 'planted.yml build *': 'x' };
+		expect(
+			blanketWriteFaults('planted.yml', workflow('    permissions: write-all\n'), listed).faults,
+		).toHaveLength(1);
+		expect(
+			blanketWriteFaults(
+				'planted.yml',
+				workflow('    permissions:\n      contents: write\n'),
+				listed,
+			).faults,
+		).toHaveLength(1);
+		// ...the same scope is accepted once listed for THAT holder, and a read-only job is clean.
+		expect(
+			blanketWriteFaults('planted.yml', workflow('    permissions:\n      packages: write\n'), {
+				'planted.yml build packages': 'x',
+			}),
+		).toEqual({ faults: [], writes: ['planted.yml build packages'] });
+		expect(refused('    permissions:\n      actions: read\n')).toEqual([]);
+		// ...and the real corpus parses: every job-level block is attributed, and the
+		// listed job-level writes are actually SEEN (not vacuously equal by reading nothing).
+		const realWrites = allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).writes);
+		expect(realWrites.filter((k) => !k.includes(TOP_LEVEL)).length).toBeGreaterThan(0);
+		expect(allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).faults)).toEqual([]);
+
 		expect(/^\s{2,}pull_request_target:/m.test('on:\n  pull_request_target:\n')).toBe(true);
 		expect(/^\s{2,}workflow_run:/m.test('on:\n  workflow_run:\n')).toBe(true);
 		// ...and the ordinary trigger is not mistaken for the dangerous one.
@@ -2362,6 +2589,56 @@ describe('CI workflow tripwire', () => {
 		expect(options, 'db.yml has a `db:` job with container options').not.toBeNull();
 		expect(options?.split(/\s+/)).toContain('--pid=host');
 		expect(options?.split(/\s+/)).toContain('1001');
+	});
+
+	// RCY-414: install_host_ip_claims_native leg D proves a chgrp by a gid the runner holds
+	// as a SUPPLEMENTARY group; without one the leg FAILS (never skips). Each hosted job and
+	// ci:local --docker must hand uid 1001 the SAME groups for that tier — not the union
+	// (review: one set for every tier made hermetic/instance differ from their jobs).
+	test("each tier runs under its hosted job's supplementary groups in ci:local --docker (RCY-414)", () => {
+		const jobGroups = (file: string, job: string): number[] => {
+			const text = read(file);
+			const body =
+				text.match(new RegExp(`^ {2}${job}:\\s*(?:#.*)?\\n((?:(?: {4}.*)?\\n)*)`, 'm'))?.[1] ?? '';
+			expect(body, `${file} job ${job}`).not.toBe('');
+			const options =
+				body
+					.match(/^ {6}options:\s*([^\n#]*)/m)?.[1]
+					?.trim()
+					.split(/\s+/) ?? [];
+			expect(options, `${file} ${job}: --user 1001`).toContain('1001');
+			return options.flatMap((option, at) =>
+				options[at - 1] === '--group-add' ? [Number(option)] : [],
+			);
+		};
+		const HOSTED: Record<string, [string, string]> = {
+			hermetic: ['.github/workflows/ci.yml', 'hermetic'],
+			db: ['.github/workflows/db.yml', 'db'],
+			instance: ['.github/workflows/db.yml', 'instance'],
+		};
+		expect(Object.keys(HOSTED).sort()).toEqual(TIERS.map((tier) => tier.id).sort());
+		for (const tier of TIERS) {
+			const [file, job] = HOSTED[tier.id] as [string, string];
+			expect([...tier.supplementaryGroups], `${tier.id} ↔ ${file} ${job}`).toEqual(
+				jobGroups(file, job),
+			);
+		}
+		// leg D's own need: the db job has one (anti-vacuity)
+		expect(jobGroups('.github/workflows/db.yml', 'db').length).toBeGreaterThan(0);
+		// the driver applies the tier's file, never a fixed set
+		expect(DRIVER_SCRIPT).toContain('setpriv --reuid=1001 --regid=0 "$tier_groups" --');
+		expect(DRIVER_SCRIPT).not.toMatch(/--groups=\d/);
+		for (const tier of TIERS) {
+			expect(setprivGroups(tier)).toBe(
+				tier.supplementaryGroups.length === 0
+					? '--clear-groups'
+					: `--groups=${tier.supplementaryGroups.join(',')}`,
+			);
+			expect(groupsFileName(tier)).toBe(stepsFileName(tier).replace(/\.lst$/, '.groups'));
+		}
+		expect(DRIVER_SCRIPT).toContain(
+			'tier_groups=$(cat "/ci-in/steps/$(basename "$DEDALO_CI_TIER_SCRIPT" .sh).groups")',
+		);
 	});
 
 	// Binds to BOTH tiers: the self-hosted jobs now live in workflows-selfhosted/, and the

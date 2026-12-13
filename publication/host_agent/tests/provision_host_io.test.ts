@@ -15,6 +15,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -31,6 +32,7 @@ import {
 import { dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
@@ -98,6 +100,8 @@ const stubExec: ProvisionExec = {
   semoduleExtract: () => ({ result: ok, text: null }),
   semoduleInstall: () => ok,
   semoduleRemove: () => ok,
+  scratchInstances: () => ok,
+  clearScratchInstance: () => ok,
   // The real door's checks (exec.ts removeTree), then the removal itself: BSD rm has no --one-file-system.
   removeTree: path => {
     const stats = lstatSync(path);
@@ -155,6 +159,15 @@ beforeAll(() => {
   }
   writeFileSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), '');
   chmodSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), 0o644);
+  // A real agent_dir holds the audit rotator's closure (RCY-100): root copies it from there.
+  const packageRoot = join(import.meta.dir, '..');
+  for (const rel of AUDIT_ROTATOR_FILES) {
+    const target = join(SCRATCH, 'opt/host_agent', rel);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(join(packageRoot, rel), target);
+    chmodSync(target, 0o644);
+  }
+  chmodTree(join(SCRATCH, 'opt/host_agent'));
   const derived = derive({
     ...unixDeclaration(),
     agent_dir: join(SCRATCH, 'opt/host_agent'),
@@ -213,6 +226,25 @@ describe('hostIo + observeHost on a real tree', () => {
     const report = apply(first, io());
     expect(report.failure).toBeNull();
     expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // review of 3b21825d40 (S2): the audit rotator's copy is identified by its closure AND the
+  // instance's Bun — a Bun-only upgrade (closure unchanged) must reinstall root's copied Bun.
+  test("the audit rotator's identity covers bun_bin: new Bun bytes, same closure → another digest → plan reinstalls", () => {
+    const bun = join(SCRATCH, 'bin/bun');
+    const before = observe().auditRotator?.ownDigest;
+    expect(before).toMatch(/^[0-9a-f]{64}$/);
+    expect(plan(layout, observe()).filter(a => a.op === 'renderer-install')).toEqual([]);
+    try {
+      writeFileSync(bun, 'a newer bun');
+      const after = observe();
+      expect(after.auditRotator?.ownDigest).not.toBe(before);
+      const install = plan(layout, after).filter(a => a.op === 'renderer-install');
+      expect(install.map(a => [(a as { dir: string }).dir, (a as { why: string }).why])).toEqual([[layout.auditRotatorDir, 'digest']]);
+    } finally {
+      writeFileSync(bun, '');
+    }
+    expect(observe().auditRotator?.ownDigest).toBe(before);
   });
 
   test('modes are what MODES says, not what the umask left', () => {
@@ -397,6 +429,23 @@ describe('hostIo + observeHost on a real tree', () => {
     const groups = observe().accountGroups;
     expect([...groups.keys()].sort()).toEqual(['dedalo-api-v1', 'dedalo-api-v2', 'dedalo-pubhost']);
     expect(groups.get('dedalo-pubhost')).toEqual({ primary: OWN_PRIMARY_GID, all: [OWN_PRIMARY_GID] });
+  });
+
+  test("observeHost lists the v2 scratch template's instances (plan.ts scratch-clear); a failed listing is NOT observed, never 'none'", () => {
+    const asked: string[] = [];
+    const listing = [
+      `${layout.v2.unit}-scratch@41234.service loaded failed failed scratch`,
+      `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service loaded active running scratch`,
+      'sshd.service loaded active running not ours',
+    ].join('\n');
+    const seen = (answer: { code: number; stdout: string; stderr: string }) =>
+      observeHost(layout, { ...stubExec, scratchInstances: unit => (asked.push(unit), answer) }, { trustRoot: SCRATCH, appendOnlyProbe, renderers: SCRATCH_RENDERERS });
+    expect(seen({ code: 0, stdout: listing, stderr: '' }).scratchInstances).toEqual([
+      { unit: `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service`, port: layout.v2.port + 1 },
+      { unit: `${layout.v2.unit}-scratch@41234.service`, port: 41234 },
+    ]);
+    expect(asked).toEqual([layout.v2.unit]);
+    expect('scratchInstances' in seen({ code: 1, stdout: '', stderr: 'Failed to connect to bus' })).toBe(false);
   });
 });
 

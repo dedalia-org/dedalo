@@ -18,7 +18,7 @@
 import { allApiQuestions } from './api_questions';
 import { classifyDecision, isTypedOption } from './decision_class';
 import { helpLine } from './help';
-import { decideHint, itemShownLines } from './report';
+import { decideHint, itemShownLines, sanitizeLine } from './report';
 import type { Item, Prompter } from './types';
 
 /** How a question is answered. */
@@ -187,6 +187,14 @@ export interface Prerequisite {
 	readonly commands: readonly string[];
 }
 
+/** One prerequisite as printed: its title and commands made inert for a terminal (report.ts law). */
+function prerequisiteLines(title: string, commands: readonly string[]): string[] {
+	return [
+		`  - ${sanitizeLine(title)}`,
+		...commands.map((command) => `      $ ${sanitizeLine(command)}`),
+	];
+}
+
 /**
  * The census as it is printed. `first`: what a real run stops at BEFORE its first question (init
  * cannot do it) — named first, with its commands; the questions listed are what the run asks once
@@ -205,7 +213,7 @@ export function questionLines(
 			'provision init: before its first question the run stops until you have done this by hand (init cannot do it):',
 		);
 		for (const { title, commands } of first) {
-			lines.push(`  - ${title}`, ...commands.map((command) => `      $ ${command}`));
+			lines.push(...prerequisiteLines(title, commands));
 		}
 		lines.push(
 			'provision init: once that is done, the run asks what is listed below (what you do by hand may add or remove a question: list them again then)',
@@ -230,7 +238,7 @@ export function questionLines(
 			'provision init: and what init cannot do, which is not asked — the run lists it at its end, with what to run:',
 		);
 		for (const { title, commands } of yours) {
-			lines.push(`  - ${title}`, ...commands.map((command) => `      $ ${command}`));
+			lines.push(...prerequisiteLines(title, commands));
 		}
 	}
 	if (asked.length > 0) {

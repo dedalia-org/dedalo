@@ -214,3 +214,66 @@ Mutants red (8):
 - a `writeFileSync` and a `createWriteStream` on the trail under `provision/`.
 
 NEEDS: the EL re-record, because `src/audit_append.ts` (an input) changed. The parent owns it at the beta checkpoint.
+
+## Addendum 2026-12-11 — RCY-101 (delta re-audit, C7b): the set-aside inode is sealed as captured
+
+Shape changes on the host (`src/audit_chain.ts`):
+- **The capture.** Under the exclusive lock and while the live inode is still `+a`, root reads its
+  bytes and writes `<audit>/.sealing.capture.json` (`{bytes, sha256}`, root 0400) BEFORE `-a` for
+  the link and the rename. New `ChainStep` `captured` (between `locked` and `append-off`).
+- **The seize.** After the rename, still under the lock: `.sealing.jsonl` becomes `root:root 0400`
+  (`ChainIo.seize`, a new required member; root's `chown` + `chmod` in `ROOT_IO`) and `+a` again.
+  The seal unsets `+a` on it only to unlink it, then drops the capture.
+- **The proof.** The seal refuses (throws; the file stays root's and append-only as evidence; every
+  later run refuses again) unless the sealing file BEGINS with exactly the captured bytes. Bytes past
+  the capture (a writer that bypassed the append lock) are sealed too, with a journal WARNING; the
+  seal header gains optional `captured_bytes` (absent for a sealing file left by an older agent).
+- **Recovery** seizes and `+a`s any leftover `.sealing.jsonl` BEFORE it reads it; a capture with no
+  sealing file (a crash between the capture and the link) is dropped; the half-swap undo drops it too.
+
+Why: `-a` must come off for `link`/`rename` (Linux refuses both on an append-only inode). In that
+instant an agent descriptor could clear `O_APPEND`, and the old inode stayed the agent's (0600,
+open-by-path writable) until the seal — so the agent account could rewrite or truncate a whole
+month before root chain-hashed it, and `verifyChain` said intact.
+
+Gates: `tests/audit_chain.test.ts` — the sealing file truncated by path, rewritten by path, and
+rewritten in place through a descriptor opened before the rotation, each in the `renamed` window →
+refused, no head, no segment, file kept, seize + `+a` recorded BEFORE the swap ends; bytes appended
+past the capture → sealed with `captured_bytes`, warned; a crash at `renamed` then a forgery → the
+next run seizes first, then refuses; `captured` joins the crash-at-every-step legs; the swap's
+attribute order pinned. Mutants: capture proof skipped → 5 red; seize dropped from the swap → 4 red.
+
+NEEDS (EL VM drill): `lsattr` on the sealing inode during a held rotation shows `a`, `stat` shows
+root:root 0400; the agent account's `truncate` on it gets EPERM.
+
+## Addendum 2026-12-11 (2) — RCY-100 / RCY-259 (delta re-audit, C7b): root runs its own copy
+
+Owner ruling (C7b brief): option (a), the host-map renderer pattern.
+
+- **The unit changed.** `<agent unit>-audit-rotate.service` was
+  `ExecStart=<bun_bin> --no-env-file --no-install <agent_dir>/src/audit_rotate_main.ts …`,
+  `WorkingDirectory=<agent_dir>`. It is now
+  `ExecStart=<D>/bun --no-env-file --no-install --config=<D>/empty.bunfig.toml <D>/src/audit_rotate_main.ts …`,
+  `WorkingDirectory=<D>`, `D = <host_base>/audit_rotator/<instance>` (`AgentLayout.auditRotatorDir`,
+  `root:root 0755`, its base created like `<host_base>` itself, via a temporary name).
+- **The copy** (`src/provision/audit_rotator.ts`): the closure `AUDIT_ROTATOR_FILES`, a copy of the
+  verified Bun, an empty bunfig and `VERSION` (grammar 1 + the copied bytes' digest), written last by
+  the same `renderer-install` action as the host-map renderer. Plan installs when `VERSION` is absent
+  or names another digest; a closure that cannot be read whole is a refusal. Per instance: no
+  instance's copy is another's, so no cross-instance downgrade exists.
+- **SELinux** (S9 rows `Q` `usr_t` recursive, `Q/bun` `bin_t`).
+- **The source is judged** (RCY-259): plan refuses an agent_dir that holds ANY walked entry owned by
+  a non-root uid or group/other-writable (`agentTreeTrustRefusals`), naming the `chown -R`/`chmod -R`
+  fix. Previously only the pinned files were judged and root copied the rest.
+
+Why: the old unit ran, as root, bytes the agent tree's owner (and anyone able to write a deep
+`node_modules` file, or the Bun binary) could change.
+
+Gates: `tests/provision_audit_rotator.test.ts` — the closure equals the computed value-import closure;
+a census of every `User=root` unit across four layouts: each Exec path and WorkingDirectory under
+`<host_base>/` (a planted body → red); install / same / other-digest / unreadable legs; the trust
+legs (a uid-1000 file, a 0664 file, a deep `node_modules` 0646 file → refused; control accepted).
+`provision_access`'s owner case now expects the trust refusal beside the access verdict.
+
+NEEDS (EL VM drill): the timer's run under SELinux enforcing executes `<D>/bun` (`bin_t`) and reads
+`<D>/src` (`usr_t`); with fapolicyd running, the execute line for `<D>` (RCY-100 fapolicyd follow-up).

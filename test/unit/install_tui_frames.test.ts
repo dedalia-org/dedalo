@@ -611,12 +611,11 @@ describe('every message reaches the operator (h)', () => {
 		});
 	});
 
-	test('the salt shown during a run that then FAILED is on the failed card', async () => {
+	test('a run that FAILED draws its card with no secret block (RCY-184: no salt is shown once)', async () => {
 		await withRig(SIZES[0], async (rig) => {
 			rig.front.reporter.begin?.([
 				{ id: 'install_db_from_default_file', label: 'Restore the core seed' },
 			]);
-			rig.front.reporter.io.showOnce?.(['salt: s3cr3t-salt-value']);
 			void rig.front.reporter.finish(
 				{
 					exitCode: 1,
@@ -629,7 +628,9 @@ describe('every message reaches the operator (h)', () => {
 			);
 			const frame = await rig.frame();
 			expect(frame).toContain('The install stopped');
-			expect(frame).toContain('s3cr3t-salt-value');
+			expect(frame).toContain('state write failed');
+			expect(frame).not.toContain('shown ONCE');
+			expect(frame).not.toMatch(/salt|generated secret/i);
 		});
 	});
 

@@ -24,15 +24,23 @@
  *   3. claim moves request → inflight atomically and prints `<id> <tag>`;
  *      a malformed request becomes a `refused / malformed_request` outcome;
  *   4. orphan reports a request in flight; outcome clears it when it answers it;
- *   5. modes: the dir 0750 and every file 0640, whatever the umask.
+ *   5. modes: the dir 0750 and every file 0640, whatever the umask;
+ *   6. check-target asks the RUNNING engine's data-version verdict (RCY-075):
+ *      a stub engine answers /health on a scratch unix socket (its own process —
+ *      the CLI is spawned synchronously), every non-ok verdict, a 503 body, no
+ *      verdict, no socket and a dead socket each refuse `data_version_<state>`
+ *      after a legal walk; the walk's own refusal is printed first.
+ *      A WEDGED engine (accepts, never answers) is cut at the /health timeout
+ *      (runningDataVersionState's bound, in-process with a short one): no verdict.
  *
- * Hermetic: no DB, no network — scratch dirs under the OS tmp dir.
+ * Hermetic: no DB, no network — scratch dirs and sockets under the OS tmp dir.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runningDataVersionState } from '../../scripts/ops/image_update_channel.ts';
 import {
 	type ImageUpdateRequest,
 	readChannelStatus,
@@ -70,12 +78,51 @@ interface Run {
 	err: string;
 }
 
-/** Run the CLI exactly as the host does. */
-function cli(args: string[], stdin?: string): Run {
+/**
+ * A stub ENGINE answering GET /health with `body` (HTTP `status`) on a scratch
+ * unix socket — in its OWN process, because the CLI is spawned synchronously.
+ */
+const STUBS: { kill: () => void }[] = [];
+async function healthStub(body: unknown, status = 200): Promise<string> {
+	return stubServing(
+		`() => new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status}, headers: { 'content-type': 'application/json' } })`,
+	);
+}
+
+/** A WEDGED engine: accepts the connection, never answers. */
+function hungStub(): Promise<string> {
+	return stubServing('() => new Promise(() => {})');
+}
+
+/** A separate bun process serving `fetch` (source text) on a scratch unix socket. */
+async function stubServing(fetchSource: string): Promise<string> {
+	const dir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
+	SCRATCH.push(dir);
+	const socket = join(dir, 'engine.sock');
+	const script = join(dir, 'stub.ts');
+	writeFileSync(
+		script,
+		`Bun.serve({ unix: ${JSON.stringify(socket)}, idleTimeout: 0, fetch: ${fetchSource} });`,
+	);
+	STUBS.push(Bun.spawn([process.execPath, script], { stdout: 'ignore', stderr: 'ignore' }));
+	for (let tries = 0; tries < 200 && !existsSync(socket); tries++) await Bun.sleep(25);
+	if (!existsSync(socket)) throw new Error('the /health stub never bound its socket');
+	return socket;
+}
+afterAll(() => {
+	for (const stub of STUBS) stub.kill();
+});
+
+/** The engine every walk-census run asks: data version `ok`. */
+const OK_ENGINE = await healthStub({ status: 'ok', data_version: { state: 'ok' } });
+
+/** Run the CLI exactly as the host does (inside the container: SERVER_UNIX_SOCKET names the engine). */
+function cli(args: string[], stdin?: string, socket: string = OK_ENGINE): Run {
 	const result = Bun.spawnSync([process.execPath, CLI, ...args], {
 		stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin),
 		stdout: 'pipe',
 		stderr: 'pipe',
+		env: { ...Bun.env, SERVER_UNIX_SOCKET: socket },
 	});
 	return {
 		code: result.exitCode ?? -1,
@@ -233,6 +280,71 @@ describe('check-target: the verdict IS the walk rule', () => {
 			expect(run.code, args.join(' ')).toBe(2);
 			expect(run.out).toBe('');
 		}
+	});
+});
+
+describe('check-target asks the running engine its data version (RCY-075, U-04 host half)', () => {
+	/** A target the walk admits from RUNNING (the next patch). */
+	const LEGAL = `${MAJOR}.${MINOR}.${PATCH + 1}`;
+	/** A target the walk refuses (a patch skip). */
+	const SKIP = `${MAJOR}.${MINOR}.${PATCH + 2}`;
+
+	test('precondition: LEGAL is a legal walk and SKIP is not', () => {
+		const legal = parseImageTag(LEGAL);
+		const skip = parseImageTag(SKIP);
+		expect(legal && walkRefusalOf(RUNNING, legal.identity, legal.channel)).toBeNull();
+		expect(skip && walkRefusalOf(RUNNING, skip.identity, skip.channel)).not.toBeNull();
+		expect(cli(['check-target', LEGAL]).code, 'the ok engine admits a legal walk').toBe(0);
+	});
+
+	for (const state of ['pending', 'ahead', 'unreachable', 'unknown'] as const) {
+		test(`${state}: a legal walk is refused data_version_${state} (exit 3)`, async () => {
+			const socket = await healthStub({ status: 'ok', data_version: { state } });
+			const run = cli(['check-target', LEGAL], undefined, socket);
+			expect(run).toMatchObject({ code: 3, out: `data_version_${state}` });
+		});
+	}
+
+	test('a RED /health (503) is read: its verdict refuses', async () => {
+		const socket = await healthStub(
+			{ status: 'error', needs_human: true, data_version: { state: 'unreachable' } },
+			503,
+		);
+		expect(cli(['check-target', LEGAL], undefined, socket)).toMatchObject({
+			code: 3,
+			out: 'data_version_unreachable',
+		});
+	});
+
+	test('no verdict, a foreign verdict, no socket, a dead socket → data_version_unknown (fail closed)', async () => {
+		const silent = await healthStub({ status: 'ok' });
+		const foreign = await healthStub({ status: 'ok', data_version: { state: 'zz_bogus' } });
+		const deadDir = mkdtempSync(join(tmpdir(), 'dd_ic_'));
+		SCRATCH.push(deadDir);
+		const dead = join(deadDir, 'nobody.sock');
+		for (const socket of [silent, foreign, '', dead]) {
+			expect(cli(['check-target', LEGAL], undefined, socket), socket).toMatchObject({
+				code: 3,
+				out: 'data_version_unknown',
+			});
+		}
+	});
+
+	test('a WEDGED engine (accepts, never answers) is cut at the timeout: no verdict, never a hang (AB9)', async () => {
+		const socket = await hungStub();
+		const started = performance.now();
+		expect(await runningDataVersionState(socket, 300)).toBeNull();
+		const elapsed = performance.now() - started;
+		expect(elapsed).toBeGreaterThanOrEqual(250); // it really waited on the engine…
+		expect(elapsed).toBeLessThan(5_000); // …and did not hang past its bound
+	}, 10_000);
+
+	test('the walk refuses first: a skip names the walk reason even over a pending database', async () => {
+		const socket = await healthStub({ status: 'ok', data_version: { state: 'pending' } });
+		const skip = parseImageTag(SKIP);
+		const run = cli(['check-target', SKIP], undefined, socket);
+		expect(run.code).toBe(3);
+		expect(run.out).toBe(skip ? (walkRefusalOf(RUNNING, skip.identity, skip.channel) ?? '') : '');
 	});
 });
 

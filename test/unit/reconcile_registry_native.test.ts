@@ -798,8 +798,14 @@ const PLANTERS: Record<string, Planter> = {
 			// A copy-mode host still holding a file (and its mirrored marker) the work host
 			// does not publish — an unpublish whose deletion never reached the agent: one
 			// deletion + one marker withdrawal (any file the suite media root publishes is a
-			// planned put on top).
+			// planned put on top). An unpublished record KEEPS its local file, so the work
+			// host holds it too: a quality folder with no file here while the host holds one
+			// is a vanished tree, and that plan is refused (refuseVanishedQualities), not drift.
 			const quality = getPublicQualities()[0] as string;
+			const local = join(mediaRoot(), quality, '0', `${IMAGE}_${MEDIA_SECTION}_999995.jpg`);
+			mkdirSync(dirname(local), { recursive: true });
+			writeFileSync(local, 'an unpublished record keeps its file');
+			planted.push(local);
 			copyAgent = await startCopyMockAgent(COPY_HOST, 'copy', {
 				entries: {
 					[`${quality}/0/${IMAGE}_${MEDIA_SECTION}_999995.jpg`]: {
@@ -815,6 +821,7 @@ const PLANTERS: Record<string, Planter> = {
 			await copyAgent?.stop();
 			await unregisterCopyMockHost(COPY_HOST);
 			copyAgent = null;
+			for (const path of planted.splice(0)) rmSync(path, { force: true });
 		},
 	},
 	publication_probe: {

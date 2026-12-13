@@ -169,9 +169,12 @@ describe('av build_version builds the quality that was asked for', () => {
 			// The regression itself: the default tier is what the old code built
 			// INSTEAD of the requested one.
 			expect(existsSync(qualityPath(identity, av.defaultQuality))).toBe(false);
+			// media-root-RELATIVE (RCY-215): the frame reaches the job's owner, never the
+			// server's absolute location
 			expect((job?.data as { created?: string[] } | null)?.created ?? []).toEqual([
-				qualityPath(identity, '240'),
+				qualityPath(identity, '240').slice(ROOT.length),
 			]);
+			expect(JSON.stringify(job?.data)).not.toContain(ROOT);
 		},
 		120_000,
 	);

@@ -19,10 +19,17 @@
  * MUST NOT BREAK A DB-LESS RUN. The hermetic CI tier (scripts/ci/hermetic.sh) runs
  * typecheck, lint and the DB-less tripwires on a bare runner with no Postgres at all.
  * A preload that throws there would take down all ~2000 tests, the pure ones included.
- * So a failure here WARNS and continues: the DB-dependent gates then fail on their own
- * terms, with their own messages, exactly as they did before this file existed. It is
- * loud, never silent — a swallowed restore that leaves stale data is the green-suite
- * trap this file exists to close.
+ * So an UNREACHABLE database WARNS and continues: the DB-dependent gates then fail on
+ * their own terms, with their own messages. It is loud, never silent — a swallowed
+ * restore that leaves stale data is the green-suite trap this file exists to close.
+ *
+ * BUT A REACHABLE DATABASE WITHOUT THE MARKER THROWS (RCY-390). The reseed DELETEs
+ * every test3 row: it asks the `dedalo_test_marker` row first
+ * (test/helpers/preload_database_gate.ts), and a database that answers without one is
+ * not the suite's — the run stops before a single test, naming this preload. (It
+ * used to warn on that too: the restore ran unguarded, and the refusal only came, as
+ * a warning, two preloads later.) Under DEDALO_TEST_DB_DISABLE=true — a deliberate
+ * run against the developer's own database — nothing is reseeded at all.
  *
  * WHAT THIS PRELOAD DOES **NOT** DO: it does not provision the derived test
  * corpus (src/core/test_data/test_corpus/). That corpus is 446 records over 36
@@ -54,13 +61,26 @@ if (process.env.DEDALO_TEST_DB_DISABLE !== 'true' && process.env.DEDALO_TEST_DAT
 }
 
 if (process.env.DEDALO_TEST_SKIP_CANONICAL_RESTORE !== 'true') {
-	try {
-		const { restoreCanonicalTest3 } = await import('../../src/core/test_data/seed.ts');
-		const { restored } = await restoreCanonicalTest3();
-		console.log(`[test-preload] canonical test3 playground restored (${restored} records)`);
-	} catch (error) {
+	const { preloadDatabaseVerdict } = await import('../helpers/preload_database_gate.ts');
+	// THROWS on a reachable database without the marker (see the header) — outside the try.
+	const database = await preloadDatabaseVerdict('test/preload/canonical_test3.ts');
+	if (database.verdict === 'disabled') {
 		console.warn(
-			`[test-preload] could NOT restore the canonical test3 playground — the DB-backed gates will run against whatever the database currently holds, so a stale or edited record can fail them. Harmless on the hermetic (DB-less) tier. Cause: ${(error as Error).message}`,
+			'[test-preload] DEDALO_TEST_DB_DISABLE=true: the canonical test3 playground is NOT reseeded (this database is not the suite database).',
 		);
+	} else if (database.verdict === 'unreachable') {
+		console.warn(
+			`[test-preload] could NOT restore the canonical test3 playground: the database is unreachable. Harmless on the hermetic (DB-less) tier. Cause: ${database.cause}`,
+		);
+	} else {
+		try {
+			const { restoreCanonicalTest3 } = await import('../../src/core/test_data/seed.ts');
+			const { restored } = await restoreCanonicalTest3();
+			console.log(`[test-preload] canonical test3 playground restored (${restored} records)`);
+		} catch (error) {
+			console.warn(
+				`[test-preload] could NOT restore the canonical test3 playground — the DB-backed gates will run against whatever the database currently holds, so a stale or edited record can fail them. Cause: ${(error as Error).message}`,
+			);
+		}
 	}
 }

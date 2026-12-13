@@ -248,31 +248,18 @@ const RESULT_ALLOWLIST: Record<string, Entry> = {
 	'docs/install/production.md': {
 		reason: '/health is a liveness probe, not an API envelope — src/server.ts emits result',
 	},
+	// (RCY-327, 2026-12-11: the FROZEN DEBT pages — sqo.md, section_list.md,
+	// tool_import_dedalo_csv.md — were rewritten to envelope v2; their entries are gone.)
 	// `ts_search` is a NESTED PAYLOAD sub-object of the thesaurus area read, and its shape
 	// really is {result, msg, total, found} (src/core/ts_object/search.ts:60-65,189-193).
 	// The depth-blind rule (see the header) cannot tell it from a top-level key.
 	'docs/core/areas/area_thesaurus.md': {
 		reason: 'nested ts_search payload — searchThesaurus really returns {result, msg, total, found}',
 	},
-	// FROZEN DEBT below: pages the 2026-08 correctness pass did not reach. Each still
-	// prints a v1 envelope for a CURRENT engine endpoint and must be rewritten to
-	// {ok, request_id, data, notices, error}. Counts may only FALL.
-	'docs/api/sqo.md': {
-		max: 1,
-		reason: 'frozen debt: the mixed-section search example wraps in v1 result',
-	},
-	'docs/core/sections/section_list.md': {
-		max: 1,
-		reason: 'frozen debt: the list payload example wraps context/data in a v1 result',
-	},
 	'docs/administration/ai/assistant/cookbook.md': {
 		max: 1,
 		reason:
 			'a NESTED per-op `result` the depth-blind rule counts (its v1 envelope was rewritten, RCX-218)',
-	},
-	'docs/development/tools/reference/tool_import_dedalo_csv.md': {
-		max: 1,
-		reason: 'frozen debt: the CSV import response is a v1 envelope',
 	},
 };
 
@@ -462,10 +449,7 @@ describe('docs locator/storage/envelope shape tripwire', () => {
 		expect(Object.keys(RELATIONS_ALLOWLIST)).toEqual([]);
 		expect(Object.keys(RESULT_ALLOWLIST).sort()).toEqual([
 			'docs/administration/ai/assistant/cookbook.md',
-			'docs/api/sqo.md',
 			'docs/core/areas/area_thesaurus.md',
-			'docs/core/sections/section_list.md',
-			'docs/development/tools/reference/tool_import_dedalo_csv.md',
 			'docs/diffusion/publication_api/publication_api.md',
 			'docs/install/production.md',
 		]);

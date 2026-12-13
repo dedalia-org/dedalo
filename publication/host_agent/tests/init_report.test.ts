@@ -6,6 +6,9 @@
 
 import { describe, expect, test } from 'bun:test';
 import { guarded } from '../src/provision/cli';
+import { compare } from '../src/provision/init/compare';
+import { completeDraft, vhostSha8 } from '../src/provision/init/draft';
+import { questionLines } from '../src/provision/init/questions';
 import {
   leftLine,
   REDACTED,
@@ -15,7 +18,8 @@ import {
   sanitizeLine,
 } from '../src/provision/init/report';
 import { notDoneThisRun } from '../src/provision/init/run';
-import type { Item } from '../src/provision/init/types';
+import type { HostFacts, Item } from '../src/provision/init/types';
+import { compareCtx, debianHost, declaredFresh, draft, vhost } from './fixtures/init_drafts';
 
 const SECRET = 'Zq7pX2kN9wLm4vRt';
 
@@ -58,6 +62,14 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['JSON key', `"api_token": "${SECRET}"`, `"api_token": ${REDACTED}`],
     ['PHP define()', `define('MYSQL_DEDALO_PASSWORD_CONN', '${SECRET}');`, `define('MYSQL_DEDALO_PASSWORD_CONN', ${REDACTED});`],
     ['a unified-diff prefix does not hide it', `+SetEnv DB_PASSWORD ${SECRET}`, `+SetEnv DB_PASSWORD ${REDACTED}`],
+    // RCY-371: directive forms the denylist missed
+    ['AuthLDAPBindPassword', `  AuthLDAPBindPassword ${SECRET}`, `  AuthLDAPBindPassword ${REDACTED}`],
+    ['AuthLDAPBindPassword in a diff', `-AuthLDAPBindPassword "${SECRET}"`, `-AuthLDAPBindPassword ${REDACTED}`],
+    ['systemd Environment=', `Environment=DB_PASSWORD=${SECRET}`, `Environment=DB_PASSWORD=${REDACTED}`],
+    ['systemd Environment=, several and quoted', `Environment="A=${SECRET}" B=${SECRET}`, `Environment="A=${REDACTED}" B=${REDACTED}`],
+    ['RequestHeader set X-Api-Key', `RequestHeader set X-Api-Key ${SECRET}`, `RequestHeader set X-Api-Key ${REDACTED}`],
+    ['proxy_set_header X-Auth-Token', `proxy_set_header X-Auth-Token ${SECRET};`, `proxy_set_header X-Auth-Token ${REDACTED}`],
+    ['Header always set X-Secret', `Header always set X-Secret ${SECRET}`, `Header always set X-Secret ${REDACTED}`],
   ])('%s', (_name, input, expected) => {
     const out = redactLine(input);
     expect(out).toBe(expected);
@@ -70,6 +82,14 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['a plain assignment', 'DEPLOYMENT_MODE=apache'],
     ['a vhost line', '<VirtualHost *:443>'],
     ['ServerName', 'ServerName museum.example.org'],
+    ['ProxyPass (a URL, not a password)', 'ProxyPass /dedalo/publication/server_api/v2 http://127.0.0.1:3100'],
+    ['ProxyPassReverse', 'ProxyPassReverse /dedalo/publication/server_api/v2 http://127.0.0.1:3100'],
+    ['Header set X-Frame-Options', 'Header always set X-Frame-Options DENY'],
+    ['proxy_set_header X-Forwarded-For', 'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;'],
+    ['EnvironmentFile', 'EnvironmentFile=/etc/dedalo/v2.env'],
+    ['AuthType', 'AuthType Basic'],
+    ['a sentence that starts with the word', 'passwd and group come from local files'],
+    ['a capitalised one', 'Token files are kept 0600'],
   ])('left alone: %s', (_name, input) => {
     expect(redactLine(input)).toBe(input);
   });
@@ -317,5 +337,64 @@ describe('P2: list 4 "needs your action", the typed hint, the end-of-run summary
       'then re-run: sh /home/example.org/host_agent/deploy/install.sh test',
     ]);
     expect(renderNeedsAction([], 'x')).toEqual([]);
+  });
+});
+
+/* ── RCY-371: an operator line an item carries as a COMMAND is redacted too ─────────────── */
+
+describe('web.manual_lines on a vhost init may not edit: its "remove line N: …" commands are redacted wherever printed', () => {
+  // The old manual guide's blocks, as the parser marks them (every line of the block).
+  const GUIDE = [
+    { line: 11, text: '  location /dedalo/publication/server_api/v1/ {' },
+    { line: 12, text: `    fastcgi_param DB_PASSWORD ${SECRET};` },
+    { line: 13, text: `    SetEnv DB_PASSWORD ${SECRET}` },
+    { line: 14, text: `    AuthLDAPBindPassword ${SECRET}` },
+    { line: 15, text: `    Environment=DB_PASSWORD=${SECRET}` },
+    { line: 16, text: `    RequestHeader set X-Api-Key ${SECRET}` },
+    { line: 17, text: `    proxy_set_header Authorization "Bearer ${SECRET}";` },
+    { line: 18, text: '  }' },
+  ];
+  const items = (): Item[] => {
+    const facts: HostFacts = {
+      ...debianHost(),
+      web: {
+        ...debianHost().web,
+        // a file a deploy user owns: reported, never edited — the lines become COMMANDS
+        vhosts: [vhost({ manualLines: GUIDE, ourReference: true, fileTrust: ['/etc/apache2/sites-available/example.org-le-ssl.conf is not root\'s (uid 1000)'] })],
+      },
+    };
+    const completion = completeDraft(draft(), facts);
+    return compare(facts, completion, declaredFresh(), compareCtx());
+  };
+
+  test('compare builds it blocking, with one command per line: the line numbers kept, every value gone', () => {
+    const manual = items().find(row => row.id === `web.manual_lines.${vhostSha8(vhost())}`);
+    expect(manual?.blocking).toBe(true);
+    expect(manual?.commands).toEqual([
+      'remove line 11:   location /dedalo/publication/server_api/v1/ {',
+      `remove line 12:     fastcgi_param DB_PASSWORD ${REDACTED};`,
+      `remove line 13:     SetEnv DB_PASSWORD ${REDACTED}`,
+      `remove line 14:     AuthLDAPBindPassword ${REDACTED}`,
+      `remove line 15:     Environment=DB_PASSWORD=${REDACTED}`,
+      `remove line 16:     RequestHeader set X-Api-Key ${REDACTED}`,
+      `remove line 17:     proxy_set_header Authorization ${REDACTED}`,
+      'remove line 18:   }',
+    ]);
+  });
+
+  test('renderLists, renderNeedsAction and the --questions census print no credential, and the cli guard lets every line through', () => {
+    const all = items();
+    const manual = all.filter(row => row.id.startsWith('web.manual_lines.'));
+    expect(manual).toHaveLength(1);
+    const printed = [
+      ...renderLists(all, { answers: new Map(), interactive: true }),
+      ...renderLists(all, { answers: new Map(), interactive: false }),
+      ...renderNeedsAction(manual, 'sh install.sh demo'),
+      ...questionLines([], manual.map(row => ({ title: row.title, commands: row.commands })), [], manual.map(row => ({ title: row.title, commands: row.commands }))),
+    ];
+    expect(printed.join('\n')).toContain('remove line 12:');
+    expect(printed.filter(line => line.includes(SECRET))).toEqual([]);
+    const sink = guarded(() => {});
+    for (const line of printed) sink(line);
   });
 });

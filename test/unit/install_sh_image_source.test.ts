@@ -665,7 +665,6 @@ function emptyPreflight(): Parameters<typeof newInstallState>[1] {
 		env_backups_before: [],
 		env_existed: false,
 		env_sha256: null,
-		env_had_salt: true,
 		sample_env_existed: false,
 		install_status_before: null,
 		directories_missing: [],

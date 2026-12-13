@@ -33,6 +33,13 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { BuilderResult, Fragment } from './builders/types.ts';
 
+/**
+ * The most values ONE search statement may bind (RCY-037). Postgres' wire limit
+ * is 65 535; past half of it no legitimate search lives (a 2 048-locator
+ * relation leaf binds ~6 k). Refused typed — never a driver error mid-render.
+ */
+export const MAX_STATEMENT_PARAMS = 32_768;
+
 export class ParamsCollector {
 	private readonly values: unknown[] = [];
 	private referencedBy = false;
@@ -49,6 +56,12 @@ export class ParamsCollector {
 
 	/** Register a value and return a FRESH '$N' placeholder (never shared — see the header). */
 	getPlaceholder(value: unknown): string {
+		if (this.values.length + this.firstPlaceholder > MAX_STATEMENT_PARAMS) {
+			throw new DedaloError('search.invalid_sqo', {
+				message: `search: the statement binds more than ${MAX_STATEMENT_PARAMS} values (RCY-037)`,
+				publicMessage: 'The search is too large to run as one statement — narrow it',
+			});
+		}
 		this.values.push(value);
 		return `$${this.values.length - 1 + this.firstPlaceholder}`;
 	}
@@ -109,6 +122,13 @@ export class NamedTokenCollector extends ParamsCollector {
 
 	constructor(private readonly prefix: string) {
 		super();
+		// the grammar substituteUsed reads tokens back by (nextNamedToken): a prefix
+		// outside it would mint tokens no sentence scan finds
+		if (!NAMED_TOKEN_PREFIX.test(prefix)) {
+			throw new DedaloError('internal.invariant', {
+				message: `NamedTokenCollector: prefix '${prefix}' is outside the named-token grammar`,
+			});
+		}
 	}
 
 	override getPlaceholder(value: unknown): string {
@@ -125,17 +145,71 @@ export class NamedTokenCollector extends ParamsCollector {
 	}
 }
 
-/** substitute() limited to the tokens `sentence` actually contains (no orphan `$N`). */
+/**
+ * substitute() limited to the tokens `sentence` actually contains (no orphan `$N`).
+ * The named tokens are READ OFF THE SENTENCE (`_<prefix><n>_`) and looked up,
+ * never found by scanning the map: a shared hop-ACL map handed to every leaf of
+ * a ~1 600-leaf SQO made each leaf O(map × sentence) — seconds of blocked event
+ * loop (RCY-036). Now O(sentence) per leaf, whatever the map holds.
+ */
 export function substituteUsed(
 	params: ParamsCollector,
 	sentence: string,
 	tokenValues: Record<string, unknown>,
 ): string {
-	const used = Object.fromEntries(
-		Object.entries(tokenValues).filter(([token]) => sentence.includes(token)),
-	);
+	const used: Record<string, unknown> = {};
+	for (let token = nextNamedToken(sentence, 0); token !== null; ) {
+		const text = sentence.slice(token.start, token.end);
+		if (Object.hasOwn(tokenValues, text)) {
+			used[text] = tokenValues[text];
+			token = nextNamedToken(sentence, token.end);
+		}
+		// a look-alike that is no token (`_ab12_` in an identifier) must not swallow
+		// the underscore a real token starts with: resume one character on
+		else token = nextNamedToken(sentence, token.start + 1);
+	}
 	return params.substitute(sentence, used);
 }
+
+const isAsciiLetter = (code: number): boolean =>
+	(code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+const isAsciiDigit = (code: number): boolean => code >= 48 && code <= 57;
+
+/** The end of the ASCII letter/digit run starting at `from`. */
+function alnumRunEnd(text: string, from: number): number {
+	let end = from;
+	while (isAsciiLetter(text.charCodeAt(end)) || isAsciiDigit(text.charCodeAt(end))) end += 1;
+	return end;
+}
+
+/**
+ * The first NamedTokenCollector token at or after `from`: `_<prefix><n>_` (a prefix
+ * may hold digits: `RT0x`) — the retired /_[A-Za-z][A-Za-z0-9]*?\d+_/, scanned
+ * linearly (redos_lint_tripwire: the lazy run retried every `_<letter>` against
+ * the whole digit run behind it). The run between the underscores holds no `_`,
+ * so the only `_` that can close a token is the one after the maximal
+ * letter/digit run: a token iff that `_` is there and the run ends in a digit.
+ */
+export function nextNamedToken(
+	sentence: string,
+	from: number,
+): { start: number; end: number } | null {
+	for (let start = sentence.indexOf('_', from); start >= 0; ) {
+		if (!isAsciiLetter(sentence.charCodeAt(start + 1))) {
+			start = sentence.indexOf('_', start + 1);
+			continue;
+		}
+		const end = alnumRunEnd(sentence, start + 2);
+		if (sentence[end] === '_' && isAsciiDigit(sentence.charCodeAt(end - 1)))
+			return { start, end: end + 1 };
+		// the next candidate `_` is at or after `end`: the run holds none
+		start = sentence.indexOf('_', end);
+	}
+	return null;
+}
+
+/** A NamedTokenCollector prefix: what nextNamedToken reads back (letters, then letters/digits). */
+const NAMED_TOKEN_PREFIX = /^[A-Za-z][A-Za-z0-9]*$/;
 
 /** Substitute one leaf fragment, noting a referenced_by expansion when it is marked as one. */
 function resolveFragment(fragment: Fragment, params: ParamsCollector): string {

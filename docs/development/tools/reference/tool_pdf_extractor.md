@@ -51,7 +51,7 @@ Options read by `get_pdf_data`:
 | `section_id` | string \| number | The record id. |
 | `page_in` | number \| false | First page to extract (1-based, `-f`). `null`/absent → from the first page. The client sends `false` for "no restriction". |
 | `page_out` | number \| false | Last page to extract, inclusive (`-l`). `null`/absent → to the last page. |
-| `lang` | string | The caller's language code (sent by the client for context). |
+| `lang` | string | The component's language code. The server ignores it for a PDF field without languages (the client sends `lg-nolan` there); for a translatable field it must be a project language, else the request is refused. |
 
 Response: the envelope v2 `data` is `{ value: <string>, render_class: 'text' | 'html' }` (see above for how each is shaped). A failure is an `ok:false` envelope with a typed error (`request.invalid_options`, `perm.denied`, `tool.unsupported_target`, `media.file_not_found`, or an engine failure) — never an empty value. Wire contract: `engineering/wire_contract/WC-2026-10-11-pdf-extractor-render-class.md`.
 

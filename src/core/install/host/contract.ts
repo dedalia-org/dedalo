@@ -230,21 +230,6 @@ export interface HostStepDefinition {
 	 */
 	refusals?(ctx: HostCtx): Promise<string[]>;
 	/**
-	 * At the end of EVERY run that completes the install (fresh, resume, a
-	 * resume that adopted an orphaned child): the engine steps show the
-	 * generated salt once, when no earlier run reached a terminal with it (C3-18).
-	 * Answers the lines for the closing To-do (the salt's read command — campaign
-	 * 3c D3: a run that completed after the salt was shown said nothing of it).
-	 */
-	afterComplete?(ctx: HostCtx): Promise<string[] | undefined>;
-	/**
-	 * What a FAILURE or INTERRUPTION block repeats once this step's work produced
-	 * it (campaign 3e E3: the engine steps' generated salt was shown only on the
-	 * full screen, which a Ctrl-C leaves — the ✖ block names its read command,
-	 * never the value). Sync, never throws: read from the record only.
-	 */
-	hintLines?(ctx: HostCtx): string[];
-	/**
 	 * Which of `needs` the step's child still needs (campaign 3 C3-51) — asked
 	 * of the child's own record; null when it cannot answer (then all of them).
 	 */

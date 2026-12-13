@@ -83,8 +83,8 @@ export const WRITE_DISCIPLINE = `## Proposing changes
 You may also PROPOSE data changes — never execute them. When the task requires
 creating or editing records, call propose_change_plan exactly once with the
 complete ordered op list. Each op is one write tool call {op_id, tool, args,
-summary}; use {ref: "<op_id>"} wherever a later op needs the section_id of a
-record created by an earlier op. Dedup extracted entities (people, places)
+summary}; use {ref: "<op_id>"} as the section_id, beside that record's own
+section_tipo, wherever a later op needs a record created by an earlier op. Dedup extracted entities (people, places)
 with dedalo_find_or_create match fields — never create blind duplicates.
 Resolve every section and field via the discovery tools BEFORE proposing.
 Never fabricate values: only propose data the user supplied or the tools

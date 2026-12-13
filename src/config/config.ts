@@ -40,6 +40,7 @@ import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
 import {
+	assertBooleanConfigValues,
 	readBool,
 	readJsonArray,
 	readList,
@@ -377,6 +378,12 @@ export interface MediaUploadConfig {
 	readonly maxSizeBytes: number;
 	/** Session cache expiry in minutes, reported verbatim by get_system_info (DEDALO_SESSION_CACHE_EXPIRE). */
 	readonly sessionCacheExpire: number;
+	/**
+	 * Bytes one user may hold staged at once, in-flight parts included
+	 * (DEDALO_UPLOAD_STAGING_QUOTA_BYTES, RCY-115); 0 = no quota. Never below
+	 * maxSizeBytes in effect (media/ingest/staging_quota.ts).
+	 */
+	readonly stagingQuotaBytes: number;
 }
 
 /** The whole media catalog (engineering/MEDIA_SPEC.md §3). */
@@ -492,6 +499,14 @@ export interface MediaConfig {
 		readonly concurrency: number;
 		readonly queueSeconds: number;
 	};
+	/**
+	 * CHILD OUTPUT CAPS (RCY-019, E2): the bytes the spawn door
+	 * (`core/media/engine/spawn.ts`) reads back from a media helper's stdout
+	 * before it kills the child and refuses with `media.too_large`, and the
+	 * separate, larger cap for a PDF's extracted text (`engine/pdf.ts`).
+	 */
+	readonly childOutputMaxBytes: number;
+	readonly pdfTextMaxBytes: number;
 	/** Retouched-image twin quality (PHP DEDALO_IMAGE_QUALITY_RETOUCHED, default 'modified'). */
 	readonly imageQualityRetouched: string;
 	/**
@@ -958,6 +973,8 @@ function buildMediaConfig(): MediaConfig {
 			concurrency: readNumber('DEDALO_MEDIA_AV_CONCURRENCY'),
 			queueSeconds: readNumber('DEDALO_MEDIA_AV_QUEUE_SECONDS'),
 		}),
+		childOutputMaxBytes: readNumber('DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES'),
+		pdfTextMaxBytes: readNumber('DEDALO_PDF_TEXT_MAX_BYTES'),
 		imageQualityRetouched: readString('DEDALO_IMAGE_QUALITY_RETOUCHED'),
 		// null (unset) is MEANINGFUL: it means "derive the defaults from this install's
 		// quality catalog", which is not the same as an explicitly EMPTY list (= no folder
@@ -992,6 +1009,7 @@ function buildMediaConfig(): MediaConfig {
 			tmpSubdir: readString('DEDALO_UPLOAD_TMP_SUBDIR'),
 			maxSizeBytes: readNumber('DEDALO_UPLOAD_MAX_SIZE_BYTES'),
 			sessionCacheExpire: readNumber('DEDALO_SESSION_CACHE_EXPIRE'),
+			stagingQuotaBytes: readNumber('DEDALO_UPLOAD_STAGING_QUOTA_BYTES'),
 		}),
 	});
 }
@@ -1004,6 +1022,12 @@ function buildMediaConfig(): MediaConfig {
 // renamed refuses the boot, every such key named at once (env_retired_rename.ts).
 const retiredKeyRefusal = settleRetiredEnvKeys();
 if (retiredKeyRefusal !== null) throw new Error(retiredKeyRefusal);
+
+// A boolean key holds exactly `true` or `false` (RCY-326). The readers disagreed
+// on everything else — `readBool` took `TRUE`/`1`/`yes` as false, some sites
+// compared the raw string — so one value could switch a feature on in one place
+// and off in another. Any other spelling refuses the boot, naming the key.
+assertBooleanConfigValues();
 
 /**
  * Build the config once at import time and freeze it. A boot failure here is a

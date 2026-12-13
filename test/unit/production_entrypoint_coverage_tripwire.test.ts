@@ -269,6 +269,11 @@ const TOOLING_SCRIPT_PREFIXES = new Set([
 	// site, so if the reading ever changes to PRODUCTION it needs the coverage
 	// test that classification demands, not an exemption.
 	'docs',
+	// `deps:subpackages` (2026-12-11, delta plan P2) installs THIS CHECKOUT's
+	// publication sub-packages (`bun install --frozen-lockfile --cwd …`) for an
+	// audit or fresh worktree — repository dependencies, like `bun install`; it
+	// touches no installation. Gate: install_subpackages_native.
+	'deps',
 	// `changelog` (2026-09-26) renders docs/change_log.md from changes/ and cuts a
 	// release's note snapshot — repository files only, like `docs:*`; it never
 	// touches an installation.

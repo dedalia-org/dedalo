@@ -790,6 +790,7 @@ describe('UPDATE_CODE WIDGET', function () {
 			const self = new update_code();
 			self.id = 'test_update_code_restore_modal';
 			self.value = {};
+			self.get_value = async () => self.value; // backend-free re-seed
 			self.caller = null;
 			self.events_tokens = [];
 			const body_response = ui.create_dom_element({ element_type: 'div', parent: container });
@@ -928,12 +929,17 @@ describe('UPDATE_CODE WIDGET', function () {
 			restorable_reason: null,
 		};
 		const engine = { version: '7.0.0', engine_version: '7.0.0', install_digest: 'a'.repeat(64) };
-		const open_with = (backup_state) => {
+		const value_of = (backup_state) => ({
+			consumer: { checks: [{ id: 'backup_fresh', state: backup_state, detail: '73' }] },
+		});
+		// `fresh_state`: what the server answers NOW (the re-seed / re-check), when
+		// it differs from the panel value the modal opens with
+		const open_with = (backup_state, fresh_state = backup_state) => {
 			const self = new update_code();
 			self.id = 'test_update_code_restore_waive';
-			self.value = {
-				consumer: { checks: [{ id: 'backup_fresh', state: backup_state, detail: '73' }] },
-			};
+			self.value = value_of(backup_state);
+			self.fresh_state = fresh_state;
+			self.get_value = async () => value_of(self.fresh_state);
 			self.caller = null;
 			self.events_tokens = [];
 			self.sent = [];
@@ -988,6 +994,9 @@ describe('UPDATE_CODE WIDGET', function () {
 				);
 				assert.ok(check, 'the waiver row carries a checkbox');
 				assert.strictEqual(check.checked, false, 'never pre-armed');
+				// a backup made meanwhile: the re-check answers fresh, the
+				// untouched box travels
+				opened.self.fresh_state = 'ok';
 				const untouched = await submit(opened);
 				assert.strictEqual(
 					untouched.waive_backup,
@@ -999,6 +1008,74 @@ describe('UPDATE_CODE WIDGET', function () {
 				const ticked = await submit(opened);
 				assert.strictEqual(ticked.waive_backup, true, 'a ticked box travels as true');
 				assert.strictEqual(ticked.name, point.name, 'with the point it restores');
+			} finally {
+				ui.confirm = original_confirm;
+				close(opened);
+			}
+		});
+
+		// RCY-301: the panel value the modal opens with is the one read when the
+		// panel loaded. A backup that aged past the window since then must still
+		// get its waiver — at open (re-seed) and at submit (re-check) — instead
+		// of a submit the server can only refuse with no waiver on screen.
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+		it('a backup that went stale since the panel loaded gets its waiver at OPEN (RCY-301)', async () => {
+			const opened = open_with('ok', 'warn');
+			try {
+				assert.strictEqual(
+					opened.modal.querySelector('.waive_backup_row'),
+					null,
+					'panel value: fresh',
+				);
+				await settle();
+				assert.ok(
+					opened.modal.querySelector('.waive_backup_row input.waive_backup_check'),
+					'the re-seeded value mounts the waiver',
+				);
+				assert.strictEqual(
+					opened.self.value.consumer.checks[0].state,
+					'warn',
+					'the panel value re-seeded',
+				);
+			} finally {
+				close(opened);
+			}
+		});
+
+		it('a backup that goes stale while the modal is open stops the SUBMIT and offers the waiver (RCY-301)', async () => {
+			const original_confirm = ui.confirm;
+			let confirmed = 0;
+			ui.confirm = async () => {
+				confirmed++;
+				return true;
+			};
+			const opened = open_with('ok', 'ok');
+			try {
+				await settle(); // the open-time re-seed: still fresh
+				assert.strictEqual(opened.modal.querySelector('.waive_backup_row'), null);
+				opened.self.fresh_state = 'warn'; // the deadline falls
+				opened.modal.querySelector('button.button_restore_submit').click();
+				const until = Date.now() + 5000;
+				while (!opened.modal.querySelector('.waive_backup_row') && Date.now() < until) {
+					await new Promise((resolve) => setTimeout(resolve, 20));
+				}
+				assert.ok(opened.modal.querySelector('.waive_backup_row'), 'the waiver is mounted');
+				await settle();
+				assert.strictEqual(
+					opened.self.sent.length,
+					0,
+					'nothing the server can only refuse was sent',
+				);
+				assert.strictEqual(confirmed, 0, 'no confirm for a submit that stopped');
+				assert.include(
+					opened.modal.querySelector('.response').textContent,
+					get_label.update_code_restore_waive_backup_now_required || 'press Restore again',
+				);
+				// given, the waiver travels
+				opened.modal.querySelector('.waive_backup_check').checked = true;
+				const ticked = await submit(opened);
+				assert.strictEqual(ticked.waive_backup, true);
 			} finally {
 				ui.confirm = original_confirm;
 				close(opened);

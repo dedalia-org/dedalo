@@ -38,10 +38,16 @@ import type { SpawnOptions } from './engine/spawn.ts';
 import { scanContextFromItem, scanFilesInfo } from './files_info.ts';
 import { assertJobHold } from './job_scope.ts';
 import { type JobTarget, type JobTargetClaim, mediaJobs } from './jobs.ts';
-import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+	relativeFromAbsolute,
+} from './path.ts';
 import { resolveMasterSource } from './processing.ts';
 import { readStoredMediaItems } from './tool_support.ts';
 import { reconcileStoredFilesInfo } from './tools/files_info_persist.ts';
+import { wireLine } from './wire_line.ts';
 
 /** 16x9 vs 4x3 from dimensions (PHP get_aspect_ratio). */
 function pickAspect(width?: number, height?: number): '16x9' | '4x3' | null {
@@ -361,11 +367,12 @@ export async function persistTranscodedOrReport(
 		await persistTranscodedFilesInfo(spec, identity, pathOpts);
 		return null;
 	} catch (error) {
-		const message = (error as Error).message;
-		console.error(
-			`[media jobs] av_transcode ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo}: files_info write-back failed: ${message}`,
+		// The payload rides the job frame its owner polls: the wire sentence, never the
+		// LOG-only text (RCY-215); the raw reason is logged under the same label.
+		return wireLine(
+			`av_transcode ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo}: files_info write-back failed`,
+			error,
 		);
-		return message;
 	}
 }
 
@@ -456,7 +463,7 @@ export function submitAvTranscode(
 				{},
 				publishTier(spec.defaultQuality),
 			);
-			if ('built' in video) created.push(video.built);
+			if ('built' in video) created.push(relativeFromAbsolute(video.built, pathOpts.mediaRoot));
 			onProgress(85);
 
 			if (spec.qualities.includes('audio')) {
@@ -470,7 +477,7 @@ export function submitAvTranscode(
 					{},
 					publishTier('audio'),
 				);
-				if ('built' in audio) created.push(audio.built);
+				if ('built' in audio) created.push(relativeFromAbsolute(audio.built, pathOpts.mediaRoot));
 			}
 			onProgress(95);
 
@@ -645,7 +652,8 @@ export async function submitAvVersionBuild(
 			const persistError = await persistTranscodedOrReport(spec, identity, pathOpts);
 			onProgress(100);
 			return {
-				created: [outcome.built],
+				// media-root-RELATIVE (RCY-215): the frame reaches the job's owner
+				created: [relativeFromAbsolute(outcome.built, pathOpts.mediaRoot)],
 				quality,
 				persist_error: persistError,
 				faststart_error: faststartErrorOf(outcome),

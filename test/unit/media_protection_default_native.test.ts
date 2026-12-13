@@ -14,8 +14,10 @@
  *
  *  1. the default is 'publication', not 'private' — identical on a fresh install, but
  *     'private' would later 404 the archive's OWN published site;
- *  2. an explicit `false` on either key is still honoured — an operator who chose an
- *     open tree chose it; what is refused is silence;
+ *  2. an explicit `false` on the MODE key is still honoured — an operator who chose an
+ *     open tree chose it; what is refused is silence. The LEGACY key's `false` is NOT
+ *     a choice (owner ruling E6, RCY-418): it is the v6 sample default every untouched
+ *     install carries, so it resolves to the fail-closed default like silence;
  *  3. the DEFAULT source degrades where an explicit mode fails loud: a login must not
  *     fail because MEDIA_PATH is unset, and an install with no web server in front of
  *     its media must still show its editors their images.
@@ -27,13 +29,17 @@
 
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnvFile } from '../../src/config/env.ts';
 import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
+import type { DefineRecord } from '../../src/config/php_defines.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
-import { resolveModeSource } from '../../src/core/media/protection.ts';
+import {
+	resolveMediaAccessModeDetail,
+	resolveModeSource,
+} from '../../src/core/media/protection.ts';
 
 const KEYS = ['DEDALO_MEDIA_ACCESS_MODE', 'DEDALO_PROTECT_MEDIA_FILES'] as const;
 const SAVED = new Map<string, string | undefined>(KEYS.map((k) => [k, process.env[k]]));
@@ -81,15 +87,31 @@ describe('media protection: the default is fail-closed', () => {
 		expect(readMediaAccessMode()).toBe('publication');
 	});
 
-	test('an explicit opt-out is honoured on either key', () => {
+	test('an explicit opt-out is honoured on the mode key', () => {
 		// An operator who deliberately serves an open tree said so. Silence is what
 		// this change refuses, not choice.
 		for (const spelling of ['false', 'off', '0']) {
 			setKeys({ DEDALO_MEDIA_ACCESS_MODE: spelling });
 			expect(readMediaAccessMode()).toBe(false);
 		}
+	});
+
+	test('E6: the legacy false (the v6 sample default) is NOT an opt-out — it fails closed', () => {
 		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'false' });
-		expect(readMediaAccessMode()).toBe(false);
+		expect(readMediaAccessMode()).toBe('publication');
+	});
+
+	test('E6: an ignored legacy false is the DEFAULT source, and the source says it was ignored', () => {
+		// A 'legacy' source would make the unchosen fail-closed default look configured:
+		// the dev media route stands down and the session media key stops degrading.
+		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'false' });
+		expect(resolveMediaAccessModeDetail().source).toBe('default');
+		expect(resolveModeSource()).toContain('DEDALO_PROTECT_MEDIA_FILES=false is IGNORED');
+		setKeys({ DEDALO_PROTECT_MEDIA_FILES: 'true' }); // control: a legacy true IS a choice
+		expect(resolveMediaAccessModeDetail().source).toBe('legacy');
+		setKeys({}); // control: nothing set
+		expect(resolveMediaAccessModeDetail().source).toBe('default');
+		expect(resolveModeSource()).not.toContain('IGNORED');
 	});
 
 	test('the legacy protect flag still means private', () => {
@@ -123,9 +145,11 @@ describe('media protection: the legacy flag with the mode key ABSENT (RCX-051)',
 		(key: string): string | undefined =>
 			values[key];
 
-	test('legacy true → private; legacy false → off; nothing → publication', () => {
+	test('legacy true → private; legacy false → publication (E6); nothing → publication', () => {
 		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: 'true' }))).toBe('private');
-		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: 'false' }))).toBe(false);
+		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: 'false' }))).toBe(
+			'publication',
+		);
 		expect(readMediaAccessMode(readerOf({}))).toBe('publication');
 		expect(readMediaAccessMode(readerOf({ DEDALO_PROTECT_MEDIA_FILES: '' }))).toBe('publication');
 	});
@@ -135,9 +159,20 @@ describe('media protection: the legacy flag with the mode key ABSENT (RCX-051)',
 		expect(readMediaAccessMode(readerOf(both))).toBe('publication');
 	});
 
-	test('a v6-migrated .env (the legacy line alone) resolves to private', () => {
-		// The migration carries the v6 constant over verbatim; the v6 fixture defines only it.
-		expect(classifyLegacyKey('DEDALO_PROTECT_MEDIA_FILES')).toBeDefined();
+	test('the migration writes v6 true as the MODE key, and never writes the legacy key', () => {
+		// E6: RESHAPED — true → DEDALO_MEDIA_ACCESS_MODE=private; false → skipped (null).
+		const rule = classifyLegacyKey('DEDALO_PROTECT_MEDIA_FILES');
+		expect(rule?.cls).toBe('RESHAPED');
+		expect(rule?.target).toBe('DEDALO_MEDIA_ACCESS_MODE');
+		expect(rule?.transform?.(true)).toBe('private');
+		expect(rule?.transform?.(false)).toBeNull();
+		const migrated = parseEnvFile(
+			`DEDALO_MEDIA_ACCESS_MODE=${encodeEnvValue(rule?.transform?.(true))}\n`,
+		);
+		expect(readMediaAccessMode(readerOf(migrated))).toBe('private');
+	});
+
+	test('an .env still carrying the legacy line alone (true) resolves to private', () => {
 		const line = `DEDALO_PROTECT_MEDIA_FILES=${encodeEnvValue(true)}`;
 		const migrated = parseEnvFile(`# migrated from v6\n${line}\n`);
 		expect(migrated.DEDALO_MEDIA_ACCESS_MODE).toBeUndefined();
@@ -192,8 +227,84 @@ describe('media protection: the DEFAULT reader with the mode key truly absent (R
 		});
 	});
 
-	test('legacy false alone → off; nothing at all → publication (controls)', () => {
-		expect(resolveIn('migrated_false', 'DEDALO_PROTECT_MEDIA_FILES=false\n').mode).toBe(false);
+	test('legacy false alone → publication (E6); nothing at all → publication (controls)', () => {
+		expect(resolveIn('migrated_false', 'DEDALO_PROTECT_MEDIA_FILES=false\n').mode).toBe(
+			'publication',
+		);
 		expect(resolveIn('nothing', '# empty\n').mode).toBe('publication');
+	});
+});
+
+/**
+ * E6 (RCY-418) — the REAL v6 sample config (test/fixtures/v6_config, which defines
+ * `DEDALO_PROTECT_MEDIA_FILES` false like every v6 sample) through the migration plan
+ * the script runs: nothing turns protection OFF, and the operator is told so.
+ */
+describe('media protection: the real v6 fixture through the migration (E6)', () => {
+	test('no OFF is planned, the mode key is not written, and the notice is raised', async () => {
+		const { extractDefines } = await import('../../src/config/php_defines.ts');
+		const { migratedEnvLine, planV6Migration } = await import(
+			'../../scripts/lib/v6_config_migration.ts'
+		);
+		const dir = join(import.meta.dir, '../fixtures/v6_config');
+		const files = ['config.php', 'config_db.php', 'config_core.php', 'config_areas.php'].map(
+			(name) => ({ path: name, content: readFileSync(join(dir, name), 'utf8') }),
+		);
+		const { records } = extractDefines(files);
+		const legacy = records.get('DEDALO_PROTECT_MEDIA_FILES');
+		expect(legacy?.kind === 'literal' ? legacy.value : 'not a literal').toBe(false);
+
+		const plan = planV6Migration(records);
+		const keys = plan.planned.map((p) => p.key);
+		expect(keys).not.toContain('DEDALO_PROTECT_MEDIA_FILES');
+		expect(keys).not.toContain('DEDALO_MEDIA_ACCESS_MODE');
+		expect(plan.notices.join('\n')).toContain('MEDIA ACCESS CHANGES');
+
+		// The .env the script would write, read back by the engine's own reader.
+		const env = parseEnvFile(plan.planned.map(migratedEnvLine).join('\n'));
+		expect(readMediaAccessMode((key) => env[key])).toBe('publication');
+	});
+});
+
+/**
+ * The migrator's notice and its transform are ONE predicate: the operator is told "not
+ * carried" exactly when nothing is written. v6 honoured only a strict `true`
+ * (`DEDALO_PROTECT_MEDIA_FILES===true`), so `1` / 'yes' / false were OFF there; a string
+ * 'true' is carried as private (stricter, never weaker).
+ */
+describe('media protection: the migration notice agrees with what is written (E6)', () => {
+	test('every literal shape: notice ⇔ no mode key planned', async () => {
+		const { legacyMediaProtectionNotice, planV6Migration } = await import(
+			'../../scripts/lib/v6_config_migration.ts'
+		);
+		const cases: Array<{ value: unknown; carried: string | null }> = [
+			{ value: true, carried: 'private' },
+			{ value: 'true', carried: 'private' },
+			{ value: false, carried: null },
+			{ value: 1, carried: null },
+			{ value: 'yes', carried: null },
+		];
+		for (const { value, carried } of cases) {
+			const record: DefineRecord = {
+				name: 'DEDALO_PROTECT_MEDIA_FILES',
+				value,
+				raw: JSON.stringify(value),
+				kind: 'literal',
+				file: 'config.php',
+				line: 1,
+				conditional: false,
+			};
+			const records = new Map([[record.name, record]]);
+			const planned = planV6Migration(records).planned.find(
+				(p) => p.key === 'DEDALO_MEDIA_ACCESS_MODE',
+			);
+			const notice = legacyMediaProtectionNotice(records);
+			expect({ value, written: planned?.value ?? null, notice: notice !== null }).toEqual({
+				value,
+				written: carried,
+				notice: carried === null,
+			});
+			if (notice !== null) expect(notice).toContain(JSON.stringify(value)); // names what v6 had
+		}
 	});
 });

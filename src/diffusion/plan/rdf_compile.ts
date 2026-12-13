@@ -38,6 +38,7 @@
 import { getComponentModel } from '../../core/components/registry.ts';
 import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { RDF_PREFIX_PATTERN, type RdfNamespaceTable } from '../resolve/rdf_graph_ir.ts';
+import { secretValuePublicationRefusal } from '../resolve/secret_value_refusal.ts';
 import type {
 	FieldPlan,
 	RdfBaseRef,
@@ -200,6 +201,12 @@ async function uriSpecOf(
 			ctx.errors.push(
 				`${where}: process.var_uri component ${JSON.stringify(componentTipo)} is not an ontology node`,
 			);
+			return null;
+		}
+		// D3 (RCY-319): a secretValue model is never published, an IRI part included.
+		const secretRefusal = secretValuePublicationRefusal(componentTipo, model);
+		if (secretRefusal !== null) {
+			ctx.errors.push(`${where}: process.var_uri ${secretRefusal}`);
 			return null;
 		}
 		spec.varUri = [{ componentTipo, model }];

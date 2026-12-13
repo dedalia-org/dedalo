@@ -1,0 +1,166 @@
+/**
+ * DOC EXAMPLE TIPO TRIPWIRE (RCY-340) — every tipo a fenced example in the
+ * manual names is a real node of the vendored ontology release, with the model
+ * and the section the example claims.
+ *
+ * THE DEFECT. Readers copy examples straight into their ontology. The
+ * identification profile in tool_identify.md named a `component_filter` as its
+ * previewComponent and a Mint section's `component_relation_parent` as the
+ * coin's weight — a descriptor the parser refuses, so every find_matches on it
+ * answered `identify.invalid_profile`. The same class (a real tipo with the
+ * wrong model, or in a section that does not hold it) sat in a dozen more pages,
+ * and the docs-authoring law that forbids it had no mechanical gate: an earlier
+ * review fixed three instances and the rest stayed.
+ *
+ * THE LAW (`scripts/lib/doc_tipo_census.ts`): in every published page, each
+ * innermost object of a fenced block is judged against
+ * `install/import/ontology/<release>/*.copy.gz` read offline — `unknown` (a
+ * vendored-TLD tipo that is no node), `wrong_model` (a `model` beside the
+ * `tipo` that is neither its stored model nor its runtime alias), and
+ * `wrong_section` (a component `tipo` / path-step `component_tipo` beside a
+ * `section_tipo` that neither owns it nor is a virtual of the section that
+ * does). A locator's `component_tipo` (its from-component) is not judged; a
+ * TLD the release does not vendor (an install's own, the repo's `test`/`zz*`
+ * fixtures) cannot be verified offline and is skipped.
+ *
+ * THE BANK is shrink-only: findings measured when the gate landed, in pages
+ * another lane held uncommitted edits to (so this lane could not correct them
+ * in the same commit). A banked entry that stops firing is red too — delete it.
+ *
+ * HONEST LIMIT: prose and inline code are not read (`set_element_css('oh1_rsc75')`
+ * in page.md is not an object), and a `parent` key is not judged. Those are
+ * reviewed by the docs-authoring checklist, not this gate.
+ */
+
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { docTipoCensus, judgeObject } from '../../scripts/lib/doc_tipo_census.ts';
+import {
+	loadVendoredOntology,
+	owningSection,
+	realSection,
+	type VendoredNode,
+	vendoredTlds,
+} from '../../scripts/lib/vendored_ontology.ts';
+
+const REPO = join(import.meta.dir, '..', '..');
+
+/**
+ * `<file>|<detail>` → why it is not corrected yet. SHRINK-ONLY. DATA about the
+ * manual, so it lives beside the repo's other banks in `engineering/` — the
+ * gate itself names no install node (generic_tld law): every planted control
+ * below is DERIVED from the release.
+ */
+const BANK_PATH = join(REPO, 'engineering', 'doc_example_tipo_bank.json');
+const BANK = JSON.parse(readFileSync(BANK_PATH, 'utf8')) as {
+	max: number;
+	entries: Record<string, string>;
+};
+const BANKED: ReadonlyMap<string, string> = new Map(Object.entries(BANK.entries));
+/** Shrink-only: today's size; the file's `max` may only fall. */
+const BANKED_MAX = 12;
+
+const census = docTipoCensus(REPO);
+const nodes = loadVendoredOntology(REPO);
+const vendored = vendoredTlds(nodes);
+const modelNames = new Set([...nodes.values()].flatMap((node) => node.model ?? []));
+const judge = (text: string) =>
+	judgeObject(nodes, vendored, modelNames, text).map((finding) => finding.problem);
+
+describe('doc example tipos resolve against the vendored ontology (RCY-340)', () => {
+	test('the corpus is real: the release, the published pages, their fenced objects', () => {
+		expect(nodes.size).toBeGreaterThan(10_000);
+		expect(vendored.size).toBeGreaterThan(100);
+		expect(census.pages).toBeGreaterThan(300);
+		expect(census.objects).toBeGreaterThan(2_000);
+	});
+
+	test('no finding outside the bank, and no banked entry that no longer fires', () => {
+		const keys = new Set(census.findings.map((finding) => `${finding.file}|${finding.detail}`));
+		const fresh = census.findings
+			.filter((finding) => !BANKED.has(`${finding.file}|${finding.detail}`))
+			.map((finding) => `${finding.file}:${finding.line} ${finding.problem} — ${finding.detail}`);
+		expect(fresh).toEqual([]);
+		const stale = [...BANKED.keys()].filter((key) => !keys.has(key));
+		expect(stale, 'corrected — delete the bank entry').toEqual([]);
+		// A ratchet that lowers itself: `max` IS the size (deleting a row forces it
+		// down in the same commit, so a corrected row's slot cannot be refilled),
+		// and never above the frozen constant — lower BANKED_MAX as the bank shrinks.
+		expect(BANK.max).toBe(BANKED.size);
+		expect(BANK.max).toBeLessThanOrEqual(BANKED_MAX);
+	});
+
+	test('planted controls (derived from the release): each problem is caught, the legitimate shapes are not', () => {
+		const all = [...nodes.values()];
+		const ownerOf = (node: VendoredNode) => owningSection(nodes, node.tipo);
+		const pick = (predicate: (node: VendoredNode) => boolean, what: string): VendoredNode => {
+			const found = all.find(predicate);
+			if (found === undefined) throw new Error(`the release holds no ${what}`);
+			return found;
+		};
+		const filter = pick((node) => node.model === 'component_filter', 'component_filter');
+		const component = pick(
+			(node) => node.model === 'component_input_text' && ownerOf(node) !== null,
+			'owned component_input_text',
+		);
+		const owner = ownerOf(component) as string;
+		const stranger = pick(
+			(node) =>
+				node.model === 'section' && node.tipo !== owner && realSection(nodes, node.tipo) !== owner,
+			'unrelated section',
+		);
+		const virtual = pick(
+			(node) =>
+				node.model === 'section' &&
+				realSection(nodes, node.tipo) !== node.tipo &&
+				all.some(
+					(other) =>
+						other.model === 'component_input_text' &&
+						ownerOf(other) === realSection(nodes, node.tipo),
+				),
+			'virtual section of a section with a text field',
+		);
+		const virtualsField = pick(
+			(node) =>
+				node.model === 'component_input_text' && ownerOf(node) === realSection(nodes, virtual.tipo),
+			'text field of the virtual section’s real section',
+		);
+		const autocomplete = pick(
+			(node) => node.model === 'component_autocomplete',
+			'component_autocomplete',
+		);
+		const tld = component.tipo.replace(/\d+$/, '');
+
+		expect(judge(`{ "tipo": "${filter.tipo}", "model": "component_image" }`)).toEqual([
+			'wrong_model',
+		]);
+		expect(
+			judge(`{ "section_tipo": "${stranger.tipo}", "component_tipo": "${component.tipo}" }`),
+		).toEqual(['wrong_section']);
+		expect(judge(`{ tipo: '${tld}999999999', section_tipo: '${owner}' }`)).toEqual(['unknown']);
+		// a runtime alias is the model a payload shows (autocomplete → portal)
+		expect(judge(`{ "tipo": "${autocomplete.tipo}", "model": "component_portal" }`)).toEqual([]);
+		// a virtual section holds its real section's components
+		expect(
+			judge(
+				`{ tipo: '${virtualsField.tipo}', section_tipo: '${virtual.tipo}', model: 'component_input_text' }`,
+			),
+		).toEqual([]);
+		// a locator names the TARGET section and its from-component — not ownership
+		expect(
+			judge(
+				`{ 'section_tipo':'${stranger.tipo}','section_id':'2','component_tipo':'${component.tipo}' }`,
+			),
+		).toEqual([]);
+		expect(
+			judge(`{ "section_tipo": "${stranger.tipo}", "from_component_tipo": "${component.tipo}" }`),
+		).toEqual([]);
+		// a model name that is no model of the release (a tool in an RQO source)
+		expect(
+			judge(`{ "model": "tool_export", "tipo": "${owner}", "section_tipo": "${owner}" }`),
+		).toEqual([]);
+		// the repo's own fixtures are not in the release: not judged
+		expect(judge("{ tipo: 'test52', section_tipo: 'test3', model: 'component_date' }")).toEqual([]);
+	});
+});

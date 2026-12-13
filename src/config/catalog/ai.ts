@@ -222,6 +222,10 @@ DEDALO_AGENT_SYSTEM_PROMPT_APPEND="This is the archive of the Museum of X. Prefe
 		type: 'string_list',
 		scope: 'operator',
 		default: undefined,
+		// RCY-311: a PRESENT-but-EMPTY line (`DEDALO_AGENT_WRITE_SECTIONS=` or `=""`) is the empty
+		// allowlist — nothing writable — exactly like `[]`. Folding it into "unset" read
+		// the most restrictive spelling as the most permissive one (no narrowing at all).
+		emptyIsUnset: false,
 		heading: 'Defining the assistant writable sections',
 		typeLabel: 'string[]',
 		doc: `A comma-separated list of section \`tipo\`s the assistant's change plans may touch. It
@@ -242,7 +246,7 @@ succeeds.
 Read the default carefully. **UNSET means no narrowing at all** — with
 \`DEDALO_AGENT_ALLOW_WRITE=true\` and this key absent, a confirmed plan may write to any
 section the logged-in user could already edit through the client. But **PRESENT AND EMPTY
-(\`[]\`) means NOTHING is writable**, which is what an empty allowlist reads as everywhere
+(\`[]\`, or the key written with no value at all) means NOTHING is writable**, which is what an empty allowlist reads as everywhere
 else; the two are deliberately different, because "no narrowing" is already expressible by
 leaving the key out. The allowlist is a restriction, not a grant: it can only take sections
 away, never add permission the user does not have. It has no effect while write mode is off.
@@ -340,6 +344,10 @@ DEDALO_MCP_USER_ID=42
 		type: 'string_list',
 		scope: 'operator',
 		default: undefined,
+		// RCY-311: a PRESENT-but-EMPTY line (`DEDALO_MCP_WRITE_SECTIONS=` or `=""`) is the empty
+		// allowlist — nothing writable — exactly like `[]`. Folding it into "unset" read
+		// the most restrictive spelling as the most permissive one (no narrowing at all).
+		emptyIsUnset: false,
 		heading: 'Defining the tool-server writable sections',
 		typeLabel: 'string[]',
 		doc: `A comma-separated list of section \`tipo\`s the stand-alone tool server's write tools may
@@ -356,7 +364,7 @@ write still succeeds.
 As with the assistant's twin setting, **UNSET means no narrowing**: with
 \`DEDALO_MCP_ALLOW_WRITE=true\` and this key absent, the tool server may write to every section
 its service user (\`DEDALO_MCP_USER_ID\`) is already allowed to edit. **PRESENT AND EMPTY
-(\`[]\`) means NOTHING is writable.** The list only ever removes sections — it cannot grant
+(\`[]\`, or the key written with no value at all) means NOTHING is writable.** The list only ever removes sections — it cannot grant
 permission that user does not have. It has no effect while write mode is off.
 
 \`\`\`bash

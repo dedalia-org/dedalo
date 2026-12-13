@@ -9,7 +9,7 @@ The Publication API v2 ships an embedded [Model Context Protocol](https://modelc
 The server wraps the same services that back the REST routes, so the data, the security model and the DoS bounds described in [endpoints.md](endpoints.md) and [http_semantics.md](http_semantics.md) all still apply — and since the 2026-08-26 audit that is enforced rather than assumed: the tools parse the **same** bound schemas the REST routes do, on every call, before a query is built. It is **read-only**: there is no tool that writes, updates or deletes.
 
 !!! info "Tool results are JSON text"
-    Every tool returns a single MCP `text` content block whose body is a pretty-printed JSON string. The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
+    Every tool returns a single MCP `text` content block whose body is a compact JSON string (one line; the result is charged to the request's size budget at the length it is sent, framing included). The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
 
     Source: `src/mcp/tools.ts` (`textContent` / `errorContent`).
 
@@ -169,7 +169,7 @@ Extract audiovisual excerpts matching words, with video timecodes and, per fragm
 | Argument | Type | Required | Notes |
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
-| `table` | string | no | Default `interview` (searched through every tape it relates to); the audiovisual table searches that record. |
+| `table` | string | no | Default `AV_TABLE` — the configured interview table, `interview` unless changed (searched through every tape it relates to); the audiovisual table searches that record. |
 | `section_id` | number | **yes** | The record id in `table`. |
 | `terms` | string | **yes** | Whitespace-separated terms within the transcription. |
 | `lang` | string | no | Language variant to read. |
@@ -188,9 +188,9 @@ Resolve a thesaurus indexation locator to a single audiovisual fragment: the tag
 | `section_id` | number | **yes** | The audiovisual record id (`rsc167`). |
 | `section_tipo` | string | no | Section type identifier. |
 | `component_tipo` | string | no | Component type identifier. |
-| `tag_id` | number | no | Tag id from the indexation. |
-| `tc_in` | number | no | Timecode in (seconds). |
-| `tc_out` | number | no | Timecode out (seconds). |
+| `tag_id` | integer | no | Tag id from the indexation. A fractional value is refused, as on the REST endpoint. |
+| `tc_in` | number | no | Timecode in (seconds, `>= 0`). |
+| `tc_out` | number | no | Timecode out (seconds, `>= 0`). |
 | `lang` | string | no | Language variant to read. |
 
 Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.

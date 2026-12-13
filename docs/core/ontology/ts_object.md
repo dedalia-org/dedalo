@@ -84,7 +84,7 @@ Relative to neighbouring subsystems:
 - **Batched raw reads (delegated)** — kill the N+1 component loads on wide
   nodes via `node_repository.ts` (one SQL query per section group). It is
   **batch-first, with no per-component fallback** — see
-  [`node_repository.ts`](#node_repositoryts--public-api).
+  [`node_repository.ts`](#node_repositoryts-public-api).
 - **Cache hygiene** — targeted eviction after mutations (`invalidateNode()`
   in `ts_object.ts`, which also evicts the term cache); there is no
   "clear-all" call to make, since every `dd_ontology` write already fans out

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, before, after, assert */
+/*global it, describe, before, after, assert, get_label */
 /*eslint no-undef: 'error'*/
 import {ts_object,key_instances_builder} from '../../../core/ts_object/js/ts_object.js'
 import {ui} from '../../../core/common/js/ui.js'
@@ -7,8 +7,8 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ApiError} from '../../../core/common/js/api_error.js'
 import {same_section_id} from '../../../core/common/js/utils/index.js'
-import {add_instance, delete_instance} from '../../../core/common/js/instances.js'
-import {term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
+import {add_instance, delete_instance, get_instance_by_id} from '../../../core/common/js/instances.js'
+import {register_term_link_guard, term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
 import * as touch_pick from '../../../core/common/js/touch_pick.js'
 
 function delay(ms) {
@@ -604,6 +604,163 @@ describe('TS_OBJECT : ', function() {
 	});//end describe Term text render class
 
 
+	// A CUT SEARCH LEVEL (RCY-224). The tree search cuts a level at 300 siblings
+	// (or at the node budget) and says so in level_pagination[ts_id]
+	// ({total, limit: leading positions covered, offset: 0}); the hit's own path
+	// node may ride past the cut. The opened level must carry that page so
+	// "Show more" reaches the rest — pagination:null left it unreachable — the
+	// operator is told, and the next page does not show the hit twice.
+	describe('Cut search level (level_pagination)', function() {
+
+		const section_tipo = 'ts1'
+		const row = (section_id, ts_parent, order) => ({
+			ts_id						: `${section_tipo}_${section_id}`,
+			ts_parent					: ts_parent,
+			section_tipo				: section_tipo,
+			section_id					: section_id,
+			children_tipo				: 'hierarchy49',
+			order						: order,
+			is_descriptor				: true,
+			is_indexable				: true,
+			has_descriptor_children		: false,
+			permissions_button_new		: 3,
+			permissions_button_delete	: 3,
+			ar_elements					: [
+				{ type : 'term', tipo : `${section_tipo}_term`, value : `Term ${section_id}`, model : 'component_input_text' }
+			]
+		})
+		const root_ts_id = `${section_tipo}_950`
+		// the notice in whatever language the page runs (the label), else the fallback
+		const is_cut_notice = (n) => n?.type==='warning' && (
+			(typeof get_label!=='undefined' && get_label.thesaurus_search_truncated && n.msg===get_label.thesaurus_search_truncated)
+			|| /some opened levels are cut/.test(String(n?.msg))
+		)
+
+		it('the opened level carries its page, the cut is said, and Show more adds the rest once', async function() {
+
+			// the level of 950: 5 children; the answer covers the leading 2 (951,
+			// 952) and the hit 953 (position 4) past the cut
+			const data = [
+				row('950', 'root', 1),
+				row('951', root_ts_id, 1),
+				row('952', root_ts_id, 2),
+				row('953', root_ts_id, 4)
+			]
+			// the next page (offset 2, limit 2): positions 3 and 4 — the hit again
+			responses.set(`get_children_data_${section_tipo}_950`, {
+				ok : true,
+				data : {
+					ar_children_data	: [row('954', root_ts_id, 3), row('953', root_ts_id, 4)],
+					pagination			: { total : 5, limit : 2, offset : 2 }
+				}
+			})
+			const notifications = []
+			const token = event_manager.subscribe('notification', (n) => notifications.push(n))
+
+			const area_level = await ts_object.get_instance({
+				section_tipo	: 'dd100',
+				section_id		: 'rcy224',
+				thesaurus_mode	: 'default',
+				caller			: {
+					filter			: {},
+					build_options	: {},
+					id				: 'area_thesaurus_dd100_dd100_list_lg-eng',
+					id_base			: 'dd100__dd100',
+					model			: 'area_thesaurus'
+				},
+				is_root_node	: true,
+				area_model		: 'area_thesaurus',
+				is_ontology		: false
+			})
+			let root = null
+			try {
+				await area_level.parse_search_result(
+					data,
+					[{ section_tipo, section_id : '953' }],
+					{
+						level_pagination	: { [root_ts_id] : { total : 5, limit : 2, offset : 0 } },
+						truncated			: true
+					}
+				)
+				// the root the parse built (the same key build_search_instances uses)
+				root = get_instance_by_id(key_instances_builder({ ...data[0], thesaurus_mode : 'default' }))
+				assert.ok(root, 'the parse built the root term')
+
+				assert.deepEqual(
+					root.children_data.pagination,
+					{ total : 5, limit : 2, offset : 0 },
+					'the cut level carries its page'
+				)
+				assert.isTrue(
+					notifications.some(is_cut_notice),
+					'the operator is told the answer is cut'
+				)
+
+				// the Show more control (scheduled after idle + a frame)
+				const get_show_more = () => root.children_container.querySelector(':scope > .button.show_more')
+				const until = Date.now() + 5000
+				while (!get_show_more() && Date.now() < until) {
+					await new Promise(r => setTimeout(r, 50))
+				}
+				const button = get_show_more()
+				assert.ok(button, 'a cut level offers Show more')
+				button.dispatchEvent(new MouseEvent('mousedown', { bubbles : true }))
+				const until_more = Date.now() + 5000
+				while (!root.children_data.ar_children_data.some(c => c.ts_id===`${section_tipo}_954`) && Date.now() < until_more) {
+					await new Promise(r => setTimeout(r, 50))
+				}
+
+				const ids = root.children_data.ar_children_data.map(c => c.ts_id)
+				assert.deepEqual(
+					ids,
+					['ts1_951', 'ts1_952', 'ts1_953', 'ts1_954'],
+					'the rest of the level is added, the hit only once'
+				)
+				assert.deepEqual(root.children_data.pagination, { total : 5, limit : 2, offset : 2 })
+			} finally {
+				event_manager.unsubscribe(token)
+				responses.delete(`get_children_data_${section_tipo}_950`)
+				if (root) await root.destroy(true, true, true).catch(() => {})
+				await area_level.destroy(true, true, true).catch(() => {})
+			}
+		});
+
+		it('CONTROL: a level shown whole carries no page and nothing is said', async function() {
+
+			const data = [
+				row('960', 'root', 1),
+				row('961', `${section_tipo}_960`, 1)
+			]
+			const notifications = []
+			const token = event_manager.subscribe('notification', (n) => notifications.push(n))
+			const area_level = await ts_object.get_instance({
+				section_tipo	: 'dd100',
+				section_id		: 'rcy224b',
+				thesaurus_mode	: 'default',
+				caller			: { filter : {}, build_options : {}, id : 'area_thesaurus_dd100_dd100_list_lg-eng', id_base : 'dd100__dd100', model : 'area_thesaurus' },
+				is_root_node	: true,
+				area_model		: 'area_thesaurus',
+				is_ontology		: false
+			})
+			let root = null
+			try {
+				await area_level.parse_search_result(data, [{ section_tipo, section_id : '961' }], { level_pagination : {}, truncated : false })
+				root = get_instance_by_id(key_instances_builder({ ...data[0], thesaurus_mode : 'default' }))
+				assert.ok(root, 'the parse built the root term')
+				assert.strictEqual(root.children_data.pagination, null, 'a whole level has no page')
+				assert.isFalse(
+					notifications.some(is_cut_notice),
+					'nothing cut, nothing said'
+				)
+			} finally {
+				event_manager.unsubscribe(token)
+				if (root) await root.destroy(true, true, true).catch(() => {})
+				await area_level.destroy(true, true, true).catch(() => {})
+			}
+		});
+	});//end describe Cut search level
+
+
 	// ORDER CONTROL IN SEARCH MODE (TODO-077)
 	// The order number (render_order_form) shows in a search too (the server
 	// refuses a sibling list that is not the parent's exact children). A ROOT term
@@ -942,6 +1099,7 @@ describe('TS_OBJECT : ', function() {
 
 		it('classifies only the two known shapes', function() {
 			const token = event_manager.subscribe(`ts_add_child_${caller_name}`, () => {})
+			const release = register_term_link_guard(caller_name, () => true)
 			try {
 				assert.equal(term_drop_kind({ source_type : 'default' }), 'move')
 				assert.equal(term_drop_kind(JSON.parse(linked_row)), 'link')
@@ -953,9 +1111,34 @@ describe('TS_OBJECT : ', function() {
 				assert.equal(term_drop_kind(null), null)
 				assert.equal(term_drop_kind([]), null)
 			} finally {
+				release()
 				event_manager.unsubscribe(token)
 			}
 			assert.equal(term_drop_kind(JSON.parse(linked_row)), null, 'a caller nobody subscribes to')
+		});
+
+		it('a link the caller cannot make is refused before add_child (RCX-169 class)', async function() {
+			const token = event_manager.subscribe(`ts_add_child_${caller_name}`, () => {})
+			try {
+				// subscribed, but no guard: it cannot link
+				assert.equal(term_drop_kind(JSON.parse(linked_row)), null, 'a caller with no link guard')
+				let can_link = false
+				const seen = []
+				const release = register_term_link_guard(caller_name, (link) => { seen.push(link); return can_link })
+				try {
+					assert.equal(term_drop_kind(JSON.parse(linked_row)), null, 'the guard says it cannot link')
+					assert.deepEqual(seen[0].locator, JSON.parse(linked_row).locator, 'the guard sees the locator')
+					const sent = await drop_on_term(linked_row)
+					assert.equal(sent.includes('add_child'), false, 'no empty term is born for a link that cannot be made')
+					can_link = true
+					assert.equal(term_drop_kind(JSON.parse(linked_row)), 'link')
+				} finally {
+					release()
+				}
+				assert.equal(term_drop_kind(JSON.parse(linked_row)), null, 'released: no guard again')
+			} finally {
+				event_manager.unsubscribe(token)
+			}
 		});
 
 		it('a portal row dropped on a term creates nothing', async function() {
@@ -971,6 +1154,7 @@ describe('TS_OBJECT : ', function() {
 		it('a linked tool row creates the child and refreshes the node even if the handler never calls back', async function() {
 			const published = []
 			const token = event_manager.subscribe(`ts_add_child_${caller_name}`, (data) => { published.push(data) })
+			const release = register_term_link_guard(caller_name, () => true)
 			try {
 				const sent = await drop_on_term(linked_row)
 				assert.equal(sent.includes('add_child'), true, 'the linked drop did not create the child')
@@ -984,6 +1168,7 @@ describe('TS_OBJECT : ', function() {
 				const after_add = sent.slice(sent.indexOf('add_child') + 1)
 				assert.equal(after_add.includes('get_children_data'), true, 'the node was not refreshed (callback never called)')
 			} finally {
+				release()
 				event_manager.unsubscribe(token)
 			}
 		});

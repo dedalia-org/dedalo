@@ -15,6 +15,7 @@
 		render_inspector,
 		render_section_info,
 		load_record_info,
+		invalidate_record_info,
 		render_component_info,
 		load_time_machine_list,
 		load_component_history,
@@ -162,7 +163,7 @@ inspector.prototype.init = async function(options) {
 		// render_ section
 			const render_handler = () => {
 				// a section render (load, pagination, refresh) re-reads the record info
-				self.record_info_cache = null
+				invalidate_record_info(self)
 				dd_request_idle_callback(
 					() => update_section_info(self)
 				)
@@ -211,7 +212,7 @@ inspector.prototype.init = async function(options) {
 			const save_handler = (options) => {
 				const instance = options.instance
 				// the save moved the Modified stamp: the next section-info render re-reads it
-				self.record_info_cache = null
+				invalidate_record_info(self)
 				// staged machine-name config: a save answer stating the record's
 				// configuration (data.config_state — ontology node / override records
 				// only) re-reads the record info NOW, so the inspector's config row

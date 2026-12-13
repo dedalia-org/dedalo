@@ -14,7 +14,8 @@
  *   2. RESOLVE each group's per-lang document (embed_source.resolveEmbedDocs),
  *   3. chunk (structure-aware semantic; chunker.ts) under the group's config,
  *   4. hash-diff against the stored source_hash — skip unchanged chunks,
- *   5. embed only the changed chunks (injected provider; skip on failure),
+ *   5. embed only the changed chunks (injected provider; on failure the group's
+ *      stored chunks are kept whole — write nothing, prune nothing — RCY-241),
  *   6. atomic upsert (store.upsertEmbeddingRows), then prune stale tails AND
  *      whole groups the descriptor no longer declares.
  *
@@ -27,6 +28,7 @@
  * dependency is injected; `buildRagIndexer()` wires the production defaults.
  */
 
+import { createHash } from 'node:crypto';
 import { config } from '../../config/config.ts';
 import { readString } from '../../config/readers.ts';
 import { getTermByTipo } from '../../core/ontology/resolver.ts';
@@ -366,20 +368,30 @@ export class RagIndexer {
 				continue;
 			}
 
-			// determine which chunks changed (hash differs from stored)
+			// determine which chunks changed (hash differs from stored). The stored
+			// hash covers the chunk text AND the doc's contributors (RCY-087): the
+			// ACL reads them from chunk_meta, so a changed record of WHO fed the
+			// text must rewrite the row even when the text is unchanged.
+			const storedHash = (c: Chunk) => groupChunkHash(c.sourceHash, doc.contributors);
 			const toEmbedIdx: number[] = [];
 			for (let i = 0; i < chunks.length; i++) {
 				const c = chunks[i] as Chunk;
 				const key = `${storageTipo}|${doc.lang}|${c.chunkIndex}`;
-				if (existingHashes.get(key) === c.sourceHash) continue; // unchanged: skip
+				if (existingHashes.get(key) === storedHash(c)) continue; // unchanged: skip
 				toEmbedIdx.push(i);
 			}
 
 			if (toEmbedIdx.length > 0) {
 				const embedTexts = toEmbedIdx.map((i) => (chunks[i] as Chunk).embedText);
 				const vectors = await this.deps.provider.embed(embedTexts);
+				// A FAILED embed keeps the stored group exactly as it was (RCY-241):
+				// its key stays live, so the orphan sweep below does not read it as a
+				// removed facet and delete every stored chunk — write nothing, prune
+				// nothing, the queue retries (the image half's rule).
+				const keepStored = () => liveKeys.add(`${storageTipo}|${doc.lang}`);
 				if (vectors.length !== toEmbedIdx.length) {
 					embedFailure = true; // do not write garbage; queue retries the record
+					keepStored();
 					continue;
 				}
 				const dimension = vectors[0]?.length ?? 0;
@@ -394,6 +406,7 @@ export class RagIndexer {
 				);
 				if (!usable) {
 					embedFailure = true;
+					keepStored();
 					continue;
 				}
 				for (let v = 0; v < toEmbedIdx.length; v++) {
@@ -408,7 +421,7 @@ export class RagIndexer {
 						model,
 						dimension,
 						embedding: vectors[v] as number[],
-						sourceHash: c.sourceHash,
+						sourceHash: storedHash(c),
 						sourceText: c.text,
 						tokenCount: c.tokenCount,
 						modality: 'text',
@@ -614,4 +627,18 @@ function buildImageDeps(): { image: RagImageDeps } | null {
 			allowExternal: cfg.imageEgressPolicy === 'allow_external',
 		},
 	};
+}
+
+/**
+ * The version of what a group chunk's chunk_meta records for the ACL (RCY-087:
+ * `contributors[].gated`). Part of the stored hash, so a version bump re-indexes
+ * every group chunk on its record's next pass; until then the gate withholds it.
+ */
+export const GROUP_META_VERSION = 'gmeta_v1';
+
+/** A group chunk's stored staleness key: its text hash + the contributors the ACL reads. */
+export function groupChunkHash(sourceHash: string, contributors: EmbedDoc['contributors']): string {
+	return createHash('sha256')
+		.update(`${GROUP_META_VERSION}|${sourceHash}|${JSON.stringify(contributors)}`)
+		.digest('hex');
 }

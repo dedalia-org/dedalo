@@ -406,6 +406,18 @@ export const run_progress = function(run) {
 */
 export const RUN_STATE_DEADLINE_MS	= 600000
 export const SERVER_GONE_MS			= 120000
+/**
+* SCHEMA_ROLLBACK_WAIT_MS
+* How long a 'schema_failed' answer is waited on, from its FIRST sighting: the
+* rollback comes only from the watchdog (deploy/dedalo-ts-watchdog.sh), which
+* skips a red /health while the service is younger than its boot grace
+* (dedalo-ts-watchdog.service `--grace 900`) and probes every 30 s
+* (dedalo-ts-watchdog.timer `OnUnitActiveSec=30`). So: the grace, two probe
+* periods and a minute of margin — never SERVER_GONE_MS, which declared the
+* rollback "did not happen" ~13 minutes before the watchdog may even run it
+* (RCY-300 review). Bound to the deploy files by client_update_code_render.
+*/
+export const SCHEMA_ROLLBACK_WAIT_MS	= (900 + 2 * 30 + 60) * 1000
 export const running_run_step = function({ run, last_state, deadline, now }) {
 
 	const state	= run?.state ?? null
@@ -463,6 +475,9 @@ export const run_phase_since = function(phase, template) {
 * (`run_progress` 'running') is decided FIRST and alone: it polls, or — an older
 * server whose run stopped moving — reports `stalled`; it never reaches a
 * success / failure / deadline verdict while the server says the run goes on.
+* A 'schema_failed' answer is a WAIT (the watchdog rolls the code back), for
+* SCHEMA_ROLLBACK_WAIT_MS from its first sighting (`schema_failed_since`, the
+* caller's): past it it is 'deadline' with the schema_failed ending.
 * @param {object} options
 * @param {string|null} options.version - the answering version (null: no answer)
 * @param {string|null} options.progress - run_progress(run)
@@ -474,13 +489,15 @@ export const run_phase_since = function(phase, template) {
 * @param {string|null} [options.digest]
 * @param {string|null} [options.boot_schema]
 * @param {boolean|null} [options.boot_schema_moved]
+* @param {number|null} [options.schema_failed_since] - when 'schema_failed' was first
+*   answered (ms); null: never yet (this answer is the first)
 * @returns {{action:string, step:object|null, ending:object|null, deadline:number}}
 *   action: 'poll' | 'stalled' | 'needs_restore' | 'run_failed' | 'updated' |
 *   'schema_failed' | 'unconfirmed' | 'rolled_back' | 'deadline';
 *   step: running_run_step's answer when the run is running (its last_state /
 *   phase feed the poller), deadline: the deadline to keep
 */
-export const health_tick_verdict = function({ version, progress, run, run_state, deadline, now, state, digest=null, boot_schema=null, boot_schema_moved=null }) {
+export const health_tick_verdict = function({ version, progress, run, run_state, deadline, now, state, digest=null, boot_schema=null, boot_schema_moved=null, schema_failed_since=null }) {
 
 	let step = null
 	let current_deadline = deadline
@@ -502,6 +519,16 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 	}
 	if (version!==null && progress!=='rolling_back') {
 		const ending = resolve_health_outcome(state, version, digest, boot_schema, boot_schema_moved)
+		// 'schema_failed' waits for the watchdog's rollback — but only for its
+		// boot grace and cadence (SCHEMA_ROLLBACK_WAIT_MS from the first sighting):
+		// past it the rollback did not come, and re-arming the tick forever would
+		// leave the panel spinning with nothing reported (RCY-300). The
+		// server-gone deadline is NOT that wait. The ending rides along so the
+		// caller words the deadline as a schema failure.
+		if (ending.outcome==='schema_failed'
+			&& now >= (schema_failed_since ?? now) + SCHEMA_ROLLBACK_WAIT_MS) {
+			return verdict('deadline', ending)
+		}
 		if (ending.outcome==='updated' || ending.outcome==='needs_restore' || ending.outcome==='schema_failed') {
 			return verdict(ending.outcome, ending)
 		}
@@ -512,7 +539,13 @@ export const health_tick_verdict = function({ version, progress, run, run_state,
 		}
 		return verdict('rolled_back', ending)
 	}
-	if (now >= current_deadline) {
+	// a 'schema_failed' already seen: the wait is the watchdog's, and an
+	// unreachable /health inside it is the rollback RESTARTING the service —
+	// the server-gone deadline must not end it (RCY-300 review)
+	const gone_deadline = (schema_failed_since!==null && schema_failed_since!==undefined)
+		? Math.max(current_deadline, schema_failed_since + SCHEMA_ROLLBACK_WAIT_MS)
+		: current_deadline
+	if (now >= gone_deadline) {
 		return verdict('deadline')
 	}
 	return verdict('poll')

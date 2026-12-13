@@ -11,6 +11,9 @@
  *     recording spawner instead of systemctl. An install that hands the scratch boot any
  *     other directory is refused here exactly as in production. Then a real loopback
  *     Bun.serve on the chosen port answers 200 only for release ids in `scratchHealthy`.
+ *   - the orphan sweep: the REAL exec.ts v2ScratchStopOrphans over a systemd stand-in whose stop
+ *     is answered by the RENDERED polkit rule (tests/support/polkit_decide.ts) — a stray listed
+ *     outside the band (`strayScratch`) is refused exactly as on a real host.
  *   - v2 restart: records which release is live (= the `current` link at restart time).
  *     A real loopback health server answers 200 only while that release is in `liveHealthy`.
  */
@@ -19,9 +22,15 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { config } from '../../src/config';
+import { HostActionFailedError } from '../../src/errors';
 import { createExec, type Exec, type ExecResult, type Spawner } from '../../src/exec';
+import { derive } from '../../src/provision/layout';
+import { polkitRenderer } from '../../src/provision/render/polkit';
 import type { InstallTiming } from '../../src/releases/install';
 import { apiLayout, BUNDLE_SHA_FILE, currentRelease } from '../../src/releases/store';
+import { decide, MANAGE_UNITS } from '../support/polkit_decide';
+import { unixDeclaration } from './provision_declaration';
+import { FIXTURE_FACTS } from './provision_facts';
 import { bundle, type TarEntry } from './ustar_writer';
 
 /** path → file content; `null` = a directory entry. */
@@ -97,6 +106,12 @@ export function recordingSpawner(): { spawner: Spawner; calls: string[][] } {
   };
 }
 
+/** The provisioned layout the fake host's polkit rule is rendered from (its v2 re-pointed per host). */
+const RULE_LAYOUT = derive(unixDeclaration());
+
+/** The fake v2 user's uid: every listener the fake units hold is this uid's. */
+export const OWN_V2_UID = 4242;
+
 export interface FakeHostState {
   scratchHealthy: Set<string>;
   liveHealthy: Set<string>;
@@ -110,6 +125,20 @@ export interface FakeHostState {
   scratchRunning: Map<string, { dir: string; halt: () => void }>;
   /** Each orphan stop: the unit, and whether its release dir still existed when it was stopped. */
   orphanStops: { unit: string; dirExisted: boolean }[];
+  /** How many times an install or rollback asked for the orphan sweep (RCY-373: every v2 one). */
+  orphanSweeps: number;
+  /** Scratch units systemd lists that this agent did not start (a pre-band agent's ephemeral port, a re-ported band). */
+  strayScratch: Set<string>;
+  /** Every sweep stop the rendered polkit rule refused (must stay empty: the sweep asks only its band). */
+  refusedStops: string[];
+  /** RCY-373: the next scratch stop fails like a refused `systemctl stop` — the unit keeps running. */
+  failNextScratchStop: boolean;
+  /** The uid the v2 units run as (what `systemctl show User=` + `id -u` resolve); null = unresolved. */
+  v2Uid: number | null;
+  /** RCY-104: ports another instance's process holds (port → its uid); it answers 200 there. */
+  squatted: Map<number, number>;
+  /** Every v2PortOwnership question: the unit and the port. */
+  ownershipAsked: { unit: string; port: number }[];
   /** What an UNHEALTHY scratch boot answers, by the number of the request (from 1); null = a bare 503. */
   scratchAnswer: ((request: number) => Response) | null;
   restarts: number;
@@ -134,6 +163,13 @@ export function fakeReleaseHost(): FakeReleaseHost {
     scratchBoots: [],
     scratchRunning: new Map(),
     orphanStops: [],
+    orphanSweeps: 0,
+    strayScratch: new Set(),
+    refusedStops: [],
+    failNextScratchStop: false,
+    v2Uid: OWN_V2_UID,
+    squatted: new Map(),
+    ownershipAsked: [],
     scratchAnswer: null,
     restarts: 0,
     live: null,
@@ -141,10 +177,41 @@ export function fakeReleaseHost(): FakeReleaseHost {
   const liveServer = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
-    fetch: () =>
-      new Response(null, { status: state.live !== null && state.liveHealthy.has(state.live) ? 200 : 503 }),
+    fetch: () => {
+      // A squatter on the live port answers 200 whatever the release (RCY-104).
+      if (state.squatted.has(liveServer.port as number)) return new Response(null, { status: 200 });
+      return new Response(null, { status: state.live !== null && state.liveHealthy.has(state.live) ? 200 : 503 });
+    },
   });
-  const confinement = createExec(config, recordingSpawner().spawner);
+  const healthUrl = `http://127.0.0.1:${liveServer.port}/publication/server_api/v2/health`;
+  // The confinement reads its scratch band from V2_HEALTH_URL: this host's, as the install's seam.
+  const confinement = createExec({ ...config, V2_HEALTH_URL: healthUrl }, recordingSpawner().spawner);
+  const scratchPorts = new Map<string, number>();
+  const polkitRule = polkitRenderer.render(
+    { ...RULE_LAYOUT, v2: { ...RULE_LAYOUT.v2, unit: config.V2_UNIT, port: liveServer.port as number, healthUrl } },
+    FIXTURE_FACTS,
+  )[0]!.body;
+  const sweepExec = createExec({ ...config, V2_HEALTH_URL: healthUrl }, {
+    async run(argv) {
+      if (argv[1] === 'list-units') {
+        const listed = [...state.scratchRunning.keys(), ...state.strayScratch];
+        return { code: 0, stdout: listed.map(unit => `${unit} loaded active running scratch\n`).join(''), stderr: '' };
+      }
+      const unit = argv[2] ?? '';
+      if (argv[1] !== 'stop') throw new Error(`release tests never run systemctl ${argv.slice(1).join(' ')}`);
+      if (decide(polkitRule, RULE_LAYOUT.identity.agentUser, MANAGE_UNITS, unit, 'stop') !== 'yes') {
+        state.refusedStops.push(unit);
+        return { code: 1, stdout: '', stderr: `Failed to stop ${unit}: Access denied as the requested operation requires interactive authentication.` };
+      }
+      const running = state.scratchRunning.get(unit);
+      if (running !== undefined) {
+        state.orphanStops.push({ unit, dirExisted: existsSync(running.dir) });
+        running.halt();
+        state.scratchRunning.delete(unit);
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  });
   const exec: Exec = {
     webConfigtest: async () => {
       throw new Error('release tests never run the web server configtest');
@@ -184,34 +251,44 @@ export function fakeReleaseHost(): FakeReleaseHost {
         port,
         fetch: () => {
           requests += 1;
-          if (healthy) return new Response(null, { status: 200 });
+          if (healthy || state.squatted.has(port)) return new Response(null, { status: 200 });
           return state.scratchAnswer === null ? new Response(null, { status: 503 }) : state.scratchAnswer(requests);
         },
       });
       state.scratchRunning.set(unit.unit, { dir: releaseDir, halt: () => server.stop(true) });
+      scratchPorts.set(unit.unit, port);
       return {
         unit: unit.unit,
         stop: async () => {
+          if (state.failNextScratchStop) {
+            // A refused `systemctl stop` (polkit, dbus): the unit keeps running, exec.ts throws.
+            state.failNextScratchStop = false;
+            throw new HostActionFailedError(`systemctl stop ${unit.unit} exited 1: denied`, 'scratch_stop_failed');
+          }
           server.stop(true);
           state.scratchRunning.delete(unit.unit);
         },
       };
     },
+    v2PortOwnership: async (unit: string, port: number) => {
+      state.ownershipAsked.push({ unit, port });
+      const squatter = state.squatted.get(port);
+      const ours = port === liveServer.port || [...state.scratchRunning.keys()].some(running => scratchPorts.get(running) === port);
+      const listenerUids = squatter !== undefined ? [squatter] : ours ? [OWN_V2_UID] : [];
+      return { unitUid: state.v2Uid, listenerUids };
+    },
+    // The REAL sweep (exec.ts v2ScratchStopOrphans) over a systemd + polkitd stand-in: it lists
+    // the running scratch units and the strays; a stop is answered by the RENDERED polkit rule for
+    // this host's v2 (port = the live health port) — so the sweep can never ask what a real host refuses.
     v2ScratchStopOrphans: async () => {
-      const units = [...state.scratchRunning.keys()].sort();
-      for (const unit of units) {
-        const running = state.scratchRunning.get(unit) as { dir: string; halt: () => void };
-        state.orphanStops.push({ unit, dirExisted: existsSync(running.dir) });
-        running.halt();
-        state.scratchRunning.delete(unit);
-      }
-      return units;
+      state.orphanSweeps += 1;
+      return sweepExec.v2ScratchStopOrphans();
     },
   };
   return {
     exec,
     state,
-    healthUrl: `http://127.0.0.1:${liveServer.port}/publication/server_api/v2/health`,
+    healthUrl,
     reset() {
       state.scratchHealthy.clear();
       state.liveHealthy.clear();
@@ -222,6 +299,14 @@ export function fakeReleaseHost(): FakeReleaseHost {
       for (const running of state.scratchRunning.values()) running.halt();
       state.scratchRunning.clear();
       state.orphanStops.length = 0;
+      state.orphanSweeps = 0;
+      state.strayScratch.clear();
+      state.refusedStops.length = 0;
+      state.failNextScratchStop = false;
+      state.v2Uid = OWN_V2_UID;
+      state.squatted.clear();
+      state.ownershipAsked.length = 0;
+      scratchPorts.clear();
       state.scratchAnswer = null;
       state.restarts = 0;
       state.live = null;

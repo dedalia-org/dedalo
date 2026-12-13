@@ -21,7 +21,7 @@ action class, and is **strictly opt-in** — everything below starts from "off".
 2. [Install](#install) — provision the vector store & queue
 3. [Connect](#connect) — databases, sidecars, LLM, agent
 4. [Configure](#configure) — the complete env reference
-5. [Enable — the two checklists](#enable--the-two-checklists) (dev / production)
+5. [Enable — the two checklists](#enable-the-two-checklists) (dev / production)
 6. [Use cases](#use-cases)
 7. [Cookbook](#cookbook) — copy-paste recipes
 8. [Troubleshooting](#troubleshooting)
@@ -258,7 +258,7 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 | `DEDALO_RAG_NEAR_DUPLICATE_SIMILARITY` | `0.93` | Floor for `near_duplicate: true`. |
 | `DEDALO_RAG_CHARACTERIZE_TOP_K` | `20` | Neighbours aggregated in `characterize_object`. |
 
-### Agent / MCP (see [`rag.md` Part V](rag.md#part-v--for-developers))
+### Agent / MCP (see [`rag.md` Part V](rag.md#part-v-for-developers))
 
 | Key | Default | Notes |
 |---|---|---|
@@ -313,15 +313,15 @@ template ships in `install/sample.env`; see the [settings reference](../configur
 
 | I want to… | Action / capability | Recipe |
 |---|---|---|
-| Find records **about an idea**, not a string | `semantic_search` | [R4](#r4--call-semantic_search-from-the-api) |
-| Feed relevant passages to a chat/agent | `retrieve` / `get_agent_context` | [R9](#r9--drive-it-as-an-agent-mcp) |
-| Ask a question, get a **cited, grounded answer** | `ask` | [R5](#r5--grounded-ask-with-a-local-llm) |
-| "More like this record" | `similar_to` | [R4](#r4--call-semantic_search-from-the-api) |
-| "Objects visually like this one" / **near-dup detection** | `similar_objects` | [R8](#r8--object-image-similarity--characterization) |
-| Describe query → matching object photos | `search_by_text_image` | [R8](#r8--object-image-similarity--characterization) |
-| **Propose an object's typology/period** from its relatives (no LLM) | `characterize_object` | [R8](#r8--object-image-similarity--characterization) |
-| Keep a sensitive collection **local-only** | egress policy | [R7](#r7--keep-a-sensitive-section-local-only) |
-| Backfill an existing collection | indexer / queue | [R2](#r2--backfill-existing-records) |
+| Find records **about an idea**, not a string | `semantic_search` | [R4](#r4-call-semantic_search-from-the-api) |
+| Feed relevant passages to a chat/agent | `retrieve` / `get_agent_context` | [R9](#r9-drive-it-as-an-agent-mcp) |
+| Ask a question, get a **cited, grounded answer** | `ask` | [R5](#r5-grounded-ask-with-a-local-llm) |
+| "More like this record" | `similar_to` | [R4](#r4-call-semantic_search-from-the-api) |
+| "Objects visually like this one" / **near-dup detection** | `similar_objects` | [R8](#r8-object-image-similarity-characterization) |
+| Describe query → matching object photos | `search_by_text_image` | [R8](#r8-object-image-similarity-characterization) |
+| **Propose an object's typology/period** from its relatives (no LLM) | `characterize_object` | [R8](#r8-object-image-similarity-characterization) |
+| Keep a sensitive collection **local-only** | egress policy | [R7](#r7-keep-a-sensitive-section-local-only) |
+| Backfill an existing collection | indexer / queue | [R2](#r2-backfill-existing-records) |
 
 ---
 

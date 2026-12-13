@@ -157,6 +157,7 @@ const U = {
 		'tools/tool_time_machine/server/tool_time_machine.ts#toolTimeMachineApplyValue',
 	writeRevertedKey: 'tools/tool_time_machine/server/bulk_revert_undo.ts#writeRevertedKey',
 	restoreWipedFilterKey: 'src/core/section/record/wiped_filter_reconcile.ts#restoreWipedFilterKey',
+	persistMovedKeys: 'src/core/update/transform/portalize.ts#persistMovedKeys',
 	writeComposedUnit: 'tools/tool_time_machine/server/bulk_revert_undo.ts#writeComposedUnit',
 	archiveWriteRecordRow: 'src/core/archive/restore.ts#writeRecordRow',
 	deriveRelationSearch: `${RELATIONS_SAVE}#deriveRelationSearch`,
@@ -202,8 +203,6 @@ const RAW_CALLER_EXEMPT: Record<string, string> = {
 		'installer hierarchy ACTIVATION — the registry row CREATED from the hierarchy.json manifest entry (system provisioning at install time, no principal, no curated content; one transaction).',
 	'src/core/tools/register.ts#writeRegistryRecord':
 		'tools REGISTRY import (dd1324 rows written from the tools’ register.json at boot/import): system rows; it invalidates the tool caches for itself (tools_cache_invalidation gate).',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow':
-		'the UPDATE-PROCESS portalize transform (WC-025): a matrix-COLUMN-level relocation with TM relocated and save_tm suppressed by design; execute-gated behind the standalone update engine, never a request-path write.',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit':
 		'a one-shot operator repair of the geolocation studio default: a per-key write inside withTransaction with its own recordTimeMachine row per repaired component; never a request-path save.',
 	'src/core/security/root_password_reset.ts#writeRootHash':
@@ -224,7 +223,6 @@ const NON_DERIVED_RAW_WRITERS: Readonly<Record<string, string>> = {
 	'src/core/retention/prune.ts#registerRetentionCatalog': 'retention',
 	'src/core/install/hierarchy_activate.ts#createRegistryRow': 'installer',
 	'src/core/tools/register.ts#writeRegistryRecord': 'registry import',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow': 'update transform',
 	'scripts/repair_geolocation_studio_default.ts#repairUnit': 'operator repair script',
 	'src/core/security/legacy_password_migration.ts#writeHash': 'operator password conversion',
 	'src/core/security/root_password_reset.ts#writeRootHash': 'operator root password reset',
@@ -247,8 +245,17 @@ const RAW_CALLER_EXEMPT_PREFIXES = ['src/core/test_data/', MATRIX_WRITE];
  * writeKeys — a chokepoint unit, sanctioned by rule). 26 → 27 (RCD-24,
  * 2026-11-28): the dd1604 pending-task store's ONE raw unit (writeTaskRow) —
  * deliberate, a new engine-owned sequence-id table, not a curated record.
+ * 27 → 26 (RCY-235, 2026-12-11): the move_to_portal transform's row writes go
+ * through the chokepoint (portalize.ts persistMovedKeys → persistRestoredKeys) —
+ * it was exempt as a "standalone update engine" door it never was (the move_*
+ * maintenance widget runs it).
+ * 26 → 20 (RCY-398, 2026-12-11): the list already held 20 rows (RCX-276 removed
+ * relations/dataframe.ts#fixDataframeOrphanEntries, RCY-235 the portalize row)
+ * while the ceiling stayed above it, so six NEW exemptions could land green. The
+ * check is now an EQUALITY: a row added OR removed edits this literal in the same
+ * commit.
  */
-const RAW_CALLER_EXEMPT_COUNT = 27;
+const RAW_CALLER_EXEMPT_COUNT = 20;
 
 interface CensusVerdict {
 	unreached: string[];
@@ -443,7 +450,7 @@ describe('A. the raw matrix_write caller census is TOTAL', () => {
 	});
 
 	test('the exemption list is SHRINK-ONLY and every reason is a reason', () => {
-		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBeLessThanOrEqual(RAW_CALLER_EXEMPT_COUNT);
+		expect(Object.keys(RAW_CALLER_EXEMPT).length).toBe(RAW_CALLER_EXEMPT_COUNT);
 		for (const [key, reason] of Object.entries(RAW_CALLER_EXEMPT)) {
 			expect(reason.length, `${key}: too short to be a reason`).toBeGreaterThan(40);
 		}
@@ -670,8 +677,9 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 			U.writeComposedUnit,
 			U.writeWipedKey,
 			U.restoreWipedFilterKey,
+			U.persistMovedKeys,
 		],
-		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
+		why: 'the COMPONENT-RESTORE entry is the doors that write a key’s PAST value: apply_value, the bulk revert-undo’s key write and its composed unit, the soft-cascade restore’s key write, and the wiped_filter_projects reconcile’s restore of a pre-wipe project filter from its Time Machine history (T0-5) — and the one RELOCATION, move_to_portal’s key write (portalize.ts persistMovedKeys: existing values moved verbatim — a moved locator to a since-deleted record is history, a moved mirror is a derivation recomputed on both records after COMMIT; obligation_ledger_native 7i). Any other door writing a restored mirror through it would skip propagating a curator’s value; a restore through persistRecordKeys would propagate a past derivation as truth (a phantom referencer’s back-mirror lists the record again — cases 14d, 14e, 17b).',
 	},
 	{
 		target: U.prepareBirthColumns,
@@ -1111,8 +1119,6 @@ const SAVE_RULES_EXEMPT: Readonly<
 const SAVE_RULES_OUTSIDE: Readonly<Record<string, string>> = {
 	[U.archiveWriteRecordRow]:
 		'archive restore writes the archived row raw (PENDING onto persistRecordColumns / persistRecordBirth); the post-restore plan runs the declared-order reconcile.',
-	'src/core/update/transform/portalize.ts#applyPortalizeRow':
-		'the update-process portalize transform relocates a column verbatim (WC-025); a re-sort is the declared-order reconcile’s to apply.',
 	'src/core/ontology/hierarchy_state.ts#write':
 		'the hierarchy single writer stores engine-composed locators on the hierarchy registry rows; a declared order on one of those components is the reconcile’s to apply.',
 	'src/core/ontology/hierarchy_state.ts#writeProvisionedRootName':
@@ -1249,9 +1255,10 @@ const DOOR_ACTIVITY: { home: string; what: string; callers: string[]; reason: st
 			DD_CORE_API,
 			'src/ai/mcp/tools/records_write.ts',
 			'tools/tool_numisdata_acquisition/server/index.ts',
+			'tools/tool_posterframe/server/index.ts',
 		],
 		reason:
-			'delete_mode + section WHERE, the oracle shape; one door for API + MCP + the numisdata image cleanup (RCD-05).',
+			'delete_mode + section WHERE, the oracle shape; one door for API + MCP + the numisdata image cleanup (RCD-05) + the posterframe failed-capture cleanup (RCY-342).',
 	},
 ];
 

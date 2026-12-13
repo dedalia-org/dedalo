@@ -86,20 +86,22 @@
 # nested inside an allowlisted tree (src/keys/backup.pem, client/certs/…). The
 # shape is the one the code updater already refuses on the tree-swap lane
 # (code_update.ts, isSecretShapedName): a `certs` directory, a `.env*` name, a
-# key/certificate extension. An extension pattern needs one spelling; a pattern
-# starting with a literal needs two, because moby lets a leading `**/` match a
-# PARTIAL segment (`**/.env` would also deny `sample.env`).
+# key/certificate extension in ANY letter case (Docker matches case-sensitively,
+# so each letter is a class: server.KEY and BACKUP.Pfx are denied too). An
+# extension pattern needs one spelling; a pattern starting with a literal needs
+# two, because moby lets a leading `**/` match a PARTIAL segment (`**/.env`
+# would also deny `sample.env`).
 #
 # WHAT IS LEFT: a NON-secret-shaped untracked file nested inside an allowlisted
 # tree still enters the context. Denying that would mean allowlisting every
 # tracked file individually, and a context narrowed past what the engine needs
 # breaks an install — which is worse than a stray scratch file in a layer.
-**/*.pem
-**/*.key
-**/*.crt
-**/*.cer
-**/*.p12
-**/*.pfx
+**/*.[pP][eE][mM]
+**/*.[kK][eE][yY]
+**/*.[cC][rR][tT]
+**/*.[cC][eE][rR]
+**/*.[pP]12
+**/*.[pP][fF][xX]
 .env*
 **/*/.env*
 certs
@@ -144,6 +146,16 @@ probe_*.ts
 **/*/.dedalo.env
 .dedalo-image-update.pin
 **/*/.dedalo-image-update.pin
+.dedalo-image-update.checkout
+**/*/.dedalo-image-update.checkout
+.dedalo-image-update.lock
+**/*/.dedalo-image-update.lock
+.dedalo-image-update.flock
+**/*/.dedalo-image-update.flock
+.dedalo-image-updater.lock
+**/*/.dedalo-image-updater.lock
+.dedalo-image-updater.flock
+**/*/.dedalo-image-updater.flock
 .dedalo-install
 deploy/certs
 deploy/nginx.simple.generated.conf

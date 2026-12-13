@@ -230,6 +230,27 @@ Study these in the reference trees, then re-express their *semantics*:
   section, an sql element without a database) are TERMINAL — ledgered with a
   reason, excluded from the queue, reported by the `public_tier` reconcile
   (PUB-02). Gate: `test/unit/unpublish_debt_native.test.ts`.
+  Since 2026-12-11 (delta re-audit, C6) every door that proves a record left
+  the public tier judges it by the publish side's identity and gate: the target
+  map names the PUBLISHING element (an alias stays the alias,
+  `element_real_tipo` rides along, RCY-089); the delete door and the reconcile
+  resolve an element's service directory by the alias-wins identity
+  (`diffusion_graph.ts` `resolveElementIdentity`, RCY-095); the compiled
+  table-level `is_publishable` is asked before the flag by the settle, the
+  reconcile scan and its apply (`record_verdict.ts`, through
+  `diffusion/api/publication_override.ts`, RCY-093); an intent row carries the
+  record's generation (`misc.dd1758_epoch`) and a record re-born at the address
+  does not pay the dead generation's debt (RCY-099) — and once the reborn
+  record is PUBLISHED over the same address, that publish supersedes the dead
+  generation's door rows (epoch older than the current one) in its own
+  transaction, so the retry never removes the reborn copy; a publish supersedes the
+  runner debt of EVERY element writing the same table (RCY-092); a confirmed
+  runner withdrawal is ledgered 'unpublished' (RCY-246); unlinking a record's
+  file withdraws the directory's merged document + zip with it (delete door
+  and reconcile apply; the next run re-renders them, RCY-090); the reconcile
+  apply re-asks each ghost's verdict under the target fence (RCY-251); a retry
+  window is clamped to [1, 1000] (RCX-204). Gate:
+  `test/unit/diffusion_unpublish_identity_native.test.ts`.
 - **v6-parity side-channels** — `merge_columns`, `preserve_order`,
   `empty_value`, `empty_to_string`, `default_value`, `add_parents`: the old
   engine smuggled them through the wire context; in the new engine they are
@@ -535,7 +556,8 @@ to the computed sources. Ledger:
   hold a Postgres transaction across target I/O (no matrix row locks, bounded
   by `idle_in_transaction_session_timeout` = 300 s for a FROZEN holder; a live
   unit's timer keepalive resets the clock however long its target step takes);
-  a runner needs a pool of at least two connections (the unit + its
+  a runner needs a pool of at least three connections (`RUNNER_POOL_MIN`:
+  the run-start pending-retry drain's advisory lock, the unit, its
   heartbeat). Because progress, checkpoint and the terminal transition ride
   the unit, their liveness stamps are the WALL clock (`clock_timestamp()`,
   never the transaction-start `now()`), and a heartbeat stamp never moves
@@ -905,9 +927,38 @@ gates. The standing rule: no third resolution walker may ever be written.
    per-record publication gate (item 5). An rdf run queues no frontier, but
    a record its `rdf` link nodes INLINE into the public document passes the
    same two keys (door `diffusion.frontier`) and is dropped the same way
-   (T1-4 review; gate `diffusion_rdf_graph_native`). Gate:
+   (T1-4 review; gate `diffusion_rdf_graph_native`). Since 2026-12-11 the
+   same two keys (`frontierTargetAllowed`, per-run memo) also gate every
+   resolveHop TARGET before it is read, the `add_parents` ancestors, the
+   iconography fn's scenes and terms (a term without a record address —
+   including an empty section_tipo — is dropped for every principal, and a term LABEL that crosses into another record carries the
+   run's frontier — `runCellFrontier`) and the iri dd560 label-frame targets —
+   a refused target contributes no value, no fallback locator, no queueing
+   (RCY-242). The value producers that still read another record WITHOUT the
+   frontier are NAMED next to the code with their reason
+   (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the svg glyph media path of
+   parse_tag_to_html / v5 references, the norder ordinal, component_info) and
+   PINNED shrink-only by `diffusion_reached_target_frontier` (which also runs
+   every `own` component fn on an in-memory owner and checks each `frontier`
+   producer names its gate). A field that
+   FAILS to resolve holds its record back like an external outage
+   (`ResolvedBatch.skipped`: no row, nothing removed, no published row,
+   RCY-091). rdf link inlining is bounded in DEPTH by `maxLevels` and in scan
+   and document size by typed ceilings (RCY-247); a bound reached is a CUT,
+   not a failure — the bounded document is PUBLISHED and the cut named (a
+   linked record whose own var_uri data yields no subject IRI is a cut too —
+   and ONLY it: a missing dd1010 base (a definition error) or any other throw
+   while building a linked record is a failure), while an rdf property
+   or linked record that threw holds the document back (`rdfRecordOutcome`). The job's cancel is
+   asked BETWEEN RECORDS of a batch too (at most once per second; a yes
+   discards the batch in flight — `ResolveOptions.shouldStop`). Gate:
    `test/unit/diffusion_frontier_scope_native.test.ts` (the flag ↔ frontier
-   census and the drop-and-ledger law); class gate `frontier_class_native`.
+   census and the drop-and-ledger law, LAW 4 hop target, LAW 5 iconography,
+   LAW 6 ancestor + iri-frame wiring);
+   `diffusion_reached_target_frontier` (ancestors, iri frames, the producer
+   census); class gate `frontier_class_native`; rdf cut vs hold-back:
+   `diffusion_rdf_link_depth`; cancel: `diffusion_resolver` +
+   `diffusion_runner_native`.
 
 ## 9. Phases & parity gates
 

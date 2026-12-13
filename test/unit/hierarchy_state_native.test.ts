@@ -668,7 +668,11 @@ describe('root link rule — the import fallback (section_id 1)', () => {
 
 	test('the hierarchy reconcile apply does NOT take the fallback', async () => {
 		await ambiguousWithRecordOne();
-		const report = await HIERARCHY_RECONCILE.run({ apply: true, scope: [String(SCRATCH_ID)] });
+		const report = await HIERARCHY_RECONCILE.run({
+			apply: true,
+			scope: [String(SCRATCH_ID)],
+			actorUserId: -1, // the operator (RCY-070: an apply names its actor)
+		});
 		const outcome = (
 			report.detail as {
 				ensured: Record<number, { ok: boolean; errors: string[]; warnings: string[] }>;

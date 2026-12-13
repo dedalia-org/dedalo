@@ -22,9 +22,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
-import { runBootSchema } from '../../install/db/migrate.ts';
+import { type BootSchemaVerdict, runBootSchema } from '../../install/db/migrate.ts';
 import { readInstalledDataVersionStrict } from '../../src/core/area_maintenance/backup.ts';
 import { ensureSearchStores } from '../../src/core/db/db_assets.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
 	type CodeUpdateSentinel,
 	confirmBootedCodeUpdate,
@@ -34,11 +36,14 @@ import {
 import {
 	type DataVersionState,
 	readDataVersionState,
+	recordBootSchemaVerdict,
 	refreshDataVersionState,
 } from '../../src/core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../../src/core/update/build_stamp.ts';
 import { INSTALLED_DIGEST } from '../../src/core/update/install_stamp.ts';
+import { scheduleServerRestart } from '../../src/core/update/restart.ts';
 import {
+	BOOT_DATA_VERSION_RETRY_MS,
 	type BootRun,
 	type BootSchemaSeams,
 	bootRunDecision,
@@ -48,6 +53,7 @@ import {
 } from '../../src/core/update/run/boot.ts';
 import {
 	BOOT_SCHEMA_READERS,
+	migrationRunUnreached,
 	productionBootSchemaSeams,
 } from '../../src/core/update/run/boot_schema_seams.ts';
 import {
@@ -429,9 +435,16 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 			},
 			runMigrations: async () => {
 				calls.push('runMigrations');
+				return 'ran';
 			},
 			provisionSearchStores: async () => {
 				calls.push('provisionSearchStores');
+			},
+			wait: async (ms) => {
+				calls.push(`wait:${ms}`);
+			},
+			databaseUnreached: async () => {
+				calls.push('databaseUnreached');
 			},
 		};
 		return { calls, seams };
@@ -476,6 +489,81 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 			'refreshDataVersion',
 			'provisionSearchStores',
 		]);
+	});
+
+	test('RCY-079/113: an UNREAD version (the read failed) is retried, then the process restarts — nothing moves', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		seams.readDataVersion = async () => {
+			calls.push('readDataVersion');
+			return null;
+		};
+		const out = await runBootSchemaPreamble(false, seams);
+		expect(out.decision.bootMigrations).toBe(false);
+		expect(calls).not.toContain('runMigrations');
+		expect(calls).not.toContain('provisionSearchStores');
+		expect(calls).not.toContain('refreshDataVersion');
+		expect(calls.filter((call) => call === 'readDataVersion')).toHaveLength(
+			BOOT_DATA_VERSION_RETRY_MS.length + 1,
+		);
+		expect(calls.filter((call) => call.startsWith('wait:'))).toEqual(
+			BOOT_DATA_VERSION_RETRY_MS.map((ms) => `wait:${ms}`),
+		);
+		expect(calls.at(-1)).toBe('databaseUnreached');
+		// the retry budget outlasts systemd's start limit window share (5 starts / 300 s)
+		expect(BOOT_DATA_VERSION_RETRY_MS.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThanOrEqual(
+			60_000,
+		);
+	});
+
+	test('RCY-113: a read that answers after a blip classifies and migrates — no restart', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		let reads = 0;
+		seams.readDataVersion = async () => {
+			calls.push('readDataVersion');
+			reads += 1;
+			return reads < 3 ? null : OK_VERSION;
+		};
+		await runBootSchemaPreamble(false, seams);
+		expect(calls).toEqual([
+			'readRun',
+			'readDataVersion',
+			`wait:${BOOT_DATA_VERSION_RETRY_MS[0]}`,
+			'readDataVersion',
+			`wait:${BOOT_DATA_VERSION_RETRY_MS[1]}`,
+			'readDataVersion',
+			'runMigrations',
+			'refreshDataVersion',
+			'provisionSearchStores',
+		]);
+	});
+
+	test('RCY-113: a migration run the outage cut (unreached) records nothing more and restarts', async () => {
+		const { calls, seams } = spies(null, OK_VERSION);
+		seams.runMigrations = async () => {
+			calls.push('runMigrations');
+			return 'unreached';
+		};
+		await runBootSchemaPreamble(false, seams);
+		expect(calls).toEqual(['readRun', 'readDataVersion', 'runMigrations', 'databaseUnreached']);
+	});
+
+	test('RCY-113: a failed run is an outage only when the database stops answering', async () => {
+		const failed: BootSchemaVerdict = {
+			state: 'failed',
+			applied: [],
+			deferred: [],
+			schemaMoved: null,
+			error: 'connection refused',
+		};
+		let probes = 0;
+		const down = async () => {
+			probes += 1;
+			return false;
+		};
+		expect(await migrationRunUnreached(failed, down)).toBe(true);
+		expect(await migrationRunUnreached(failed, async () => true)).toBe(false);
+		expect(await migrationRunUnreached({ ...failed, state: 'ok', error: null }, down)).toBe(false);
+		expect(probes).toBe(1); // an ok run never probes
 	});
 
 	test('a smoke boot reads nothing and moves nothing', async () => {
@@ -685,7 +773,7 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(BOOT_SCHEMA_READERS.installedDataVersion).toBe(readInstalledDataVersionStrict);
 		// and the seam reads THROUGH its reader (a planted one decides the state)
 		const v6 = productionBootSchemaSeams({ installedDataVersion: async () => [6, 9, 1] });
-		expect((await v6.readDataVersion()).state).toBe('unreachable');
+		expect((await v6.readDataVersion())?.state).toBe('unreachable');
 		const errors = spyOn(console, 'error').mockImplementation(() => {});
 		try {
 			const torn = productionBootSchemaSeams({
@@ -693,8 +781,11 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 					throw new Error('planted: the database refused the read');
 				},
 			});
-			// a strict reader's failure classifies as unknown — never an empty, migratable version
-			expect((await torn.readDataVersion()).state).toBe('unknown');
+			// RCY-079/113: a strict reader's failure is UNREAD (null) — never `unknown`,
+			// which migrates (an empty read: a fresh install)
+			expect(await torn.readDataVersion()).toBeNull();
+			const empty = productionBootSchemaSeams({ installedDataVersion: async () => [] });
+			expect((await empty.readDataVersion())?.state).toBe('unknown');
 		} finally {
 			errors.mockRestore();
 		}
@@ -923,16 +1014,183 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 	});
 
 	test('the seams module: each move sits inside the seam body productionBootSchemaSeams wires', () => {
-		expect(seamsSource).toMatch(/runMigrations:\s*runBootMigrations\b/);
+		expect(seamsSource).toMatch(/runMigrations:\s*\(\)\s*=>\s*runBootMigrations\(readers\)/);
+		expect(seamsSource).toMatch(
+			/databaseUnreached:\s*\(reason\)\s*=>\s*restartUnreached\(readers,\s*reason\)/,
+		);
 		expect(seamsSource).toMatch(/provisionSearchStores:\s*provisionSearchStoresAtBoot\b/);
 		const inside = (token: string, [from, to]: [number, number]) => {
 			expect(count(seamsSource, token), token).toBe(1);
 			const at = seamsSource.indexOf(token);
 			expect(at > from && at < to, `${token} inside its seam body`).toBe(true);
 		};
+		// AB1: the run's collaborators are the readers (the outcome legs below drive
+		// the very runMigrations / databaseUnreached); this is only their wiring
 		const migrations = bodyOf(seamsSource, 'runBootMigrations');
-		inside('runBootSchema(', migrations);
-		inside('markFailedBootSchema(', migrations);
+		inside('readers.runBootSchema(', migrations);
+		inside('await migrationRunUnreached(', migrations);
+		inside('readers.recordVerdict(', migrations);
+		inside('readers.markFailed(', migrations);
+		inside('readers.restart(', bodyOf(seamsSource, 'restartUnreached'));
+		expect(seamsSource).toMatch(/\brunBootSchema:\s*\(\)\s*=>\s*runBootSchema\(\)/);
+		expect(seamsSource).toMatch(/\bprobe:\s*\(\)\s*=>\s*probeDatabaseForConfirmation\(\)/);
+		expect(count(seamsSource, 'await markFailedBootSchema(verdict)')).toBe(1);
+		expect(BOOT_SCHEMA_READERS.recordVerdict).toBe(recordBootSchemaVerdict);
+		expect(BOOT_SCHEMA_READERS.restart).toBe(scheduleServerRestart);
 		inside('ensureSearchStores(', bodyOf(seamsSource, 'provisionSearchStoresAtBoot'));
+	});
+
+	/** A failed migration run's verdict (the schema did not land). */
+	const FAILED: BootSchemaVerdict = {
+		state: 'failed',
+		applied: [],
+		deferred: [],
+		schemaMoved: null,
+		error: 'planted: the run failed',
+	} as BootSchemaVerdict;
+	/** The production seams with a planted run, probe, recorder and marker; what they saw. */
+	const plantedMigrations = (probeUp: boolean) => {
+		const seen = { recorded: 0, marked: 0, probed: 0 };
+		const seams = productionBootSchemaSeams({
+			runBootSchema: async () => FAILED,
+			probe: async () => {
+				seen.probed++;
+				return probeUp;
+			},
+			recordVerdict: () => {
+				seen.recorded++;
+			},
+			markFailed: async () => {
+				seen.marked++;
+			},
+		});
+		return { seams, seen };
+	};
+
+	test('AB1/RCY-113: the PRODUCTION runMigrations — a failed run on a database that no longer answers is unreached: no verdict, no sentinel mark', async () => {
+		const down = plantedMigrations(false);
+		expect(await down.seams.runMigrations()).toBe('unreached');
+		expect(down.seen).toEqual({ recorded: 0, marked: 0, probed: 1 });
+		// control: the same failed run on a database that answers is a schema verdict
+		const up = plantedMigrations(true);
+		expect(await up.seams.runMigrations()).toBe('ran');
+		expect(up.seen).toEqual({ recorded: 1, marked: 1, probed: 1 });
+	});
+
+	test('AB3/RCY-113: the PRODUCTION databaseUnreached asks the supervisor for a restart and never settles', async () => {
+		const reasons: string[] = [];
+		const seams = productionBootSchemaSeams({ restart: (reason) => void reasons.push(reason) });
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			let settled = false;
+			void seams.databaseUnreached('planted: unread at boot').then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				},
+			);
+			await Bun.sleep(50);
+			expect(reasons).toEqual(['the database could not be reached at boot']);
+			expect(settled).toBe(false);
+		} finally {
+			errors.mockRestore();
+		}
+	});
+});
+
+/**
+ * RCY-079 — THE REAL READER ON A REAL v6 SHAPE (DB, suite database only). A Dédalo
+ * v6 dump restored without the v6 → v7 migration has matrix_updates(id, datos):
+ * no `data` column. The strict reader used to query `data` → 42703 → `unknown` →
+ * the boot migrated it. A scratch schema (in a transaction that is rolled back)
+ * shadows `matrix_updates` through search_path: the reader must read `datos`, the
+ * production seam must classify `unreachable`, and the preamble — production
+ * readers, spy movers — must move nothing.
+ */
+describe('RCY-079: a v6-shaped matrix_updates (datos, no data) classifies unreachable — DB', () => {
+	const SCHEMA = 'zz_rcy079_v6_shape';
+	const ROLLBACK = new Error('rcy079: rollback');
+
+	async function inScratchShape<T>(ddl: string[], read: () => Promise<T>): Promise<T> {
+		await assertTestDatabase('update_run_boot_native.rcy079');
+		let result: T | undefined;
+		await withTransaction(async () => {
+			await sql.unsafe(`CREATE SCHEMA ${SCHEMA}`);
+			for (const statement of ddl) await sql.unsafe(statement);
+			await sql.unsafe(`SET LOCAL search_path = ${SCHEMA}, public`);
+			result = await read();
+			throw ROLLBACK;
+		}).catch((error) => {
+			if (error !== ROLLBACK) throw error;
+		});
+		return result as T;
+	}
+
+	const V6_TABLE = [
+		`CREATE TABLE ${SCHEMA}.matrix_updates (id serial PRIMARY KEY, datos jsonb)`,
+		`INSERT INTO ${SCHEMA}.matrix_updates (datos) VALUES ('{"dedalo_version":"6.8.10"}'), ('{"dedalo_version":"6.9.1"}'), ('{"other":1}')`,
+	];
+
+	test('the strict reader reads the v6 `datos` column', async () => {
+		expect(await inScratchShape(V6_TABLE, () => readInstalledDataVersionStrict())).toEqual([
+			6, 9, 1,
+		]);
+	});
+
+	test('the production seam classifies it unreachable, and the preamble moves nothing', async () => {
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const out = await inScratchShape(V6_TABLE, async () => {
+				const seams = productionBootSchemaSeams();
+				const moved: string[] = [];
+				const state = await seams.readDataVersion();
+				const preamble = await runBootSchemaPreamble(false, {
+					...seams,
+					readRun: async () => null,
+					refreshDataVersion: async () => {},
+					runMigrations: async () => {
+						moved.push('runMigrations');
+						return 'ran';
+					},
+					provisionSearchStores: async () => {
+						moved.push('provisionSearchStores');
+					},
+					wait: async () => {},
+					databaseUnreached: async () => {
+						moved.push('databaseUnreached');
+					},
+				});
+				return { state, preamble, moved };
+			});
+			expect(out.state?.state).toBe('unreachable');
+			expect(out.state?.installed).toBe('6.9.1');
+			expect(out.preamble.decision.bootMigrations).toBe(false);
+			expect(out.moved).toEqual([]);
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	test('controls: a v7 `data` table still reads; a table with neither column is UNREAD (null), not migratable', async () => {
+		const v7 = await inScratchShape(
+			[
+				`CREATE TABLE ${SCHEMA}.matrix_updates (id serial PRIMARY KEY, data jsonb)`,
+				`INSERT INTO ${SCHEMA}.matrix_updates (data) VALUES ('{"dedalo_version":"7.0.0"}')`,
+			],
+			() => readInstalledDataVersionStrict(),
+		);
+		expect(v7).toEqual([7, 0, 0]);
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const strange = await inScratchShape(
+				[`CREATE TABLE ${SCHEMA}.matrix_updates (id serial PRIMARY KEY, other jsonb)`],
+				() => productionBootSchemaSeams().readDataVersion(),
+			);
+			expect(strange).toBeNull();
+		} finally {
+			errors.mockRestore();
+		}
 	});
 });

@@ -9,6 +9,7 @@
 * and at the speaker binding dialog of tool_transcription (people records),
 * the autocomplete filter checkboxes (filter_by_list labels = target records)
 * and the ontology parser's list (registry tld, hierarchy13 typology names) (RCD-41),
+* and tool_transcription's Record selector (the referencing record's values, RCY-305),
 * and a query-string / typed-query key cannot re-parent an object (alert 8032,
 * alert 8033, alert 8105).
 *
@@ -28,6 +29,7 @@ import {service_autocomplete} from '../../../core/services/service_autocomplete/
 import {execute_search_render, render_filters_selector} from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js'
 import {render_ontologies_list, paint_status} from '../../../tools/tool_ontology_parser/js/render_tool_ontology_parser.js'
 import {tool_transcription} from '../../../tools/tool_transcription/js/tool_transcription.js'
+import {render_related_list} from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 import {ui} from '../../../core/common/js/ui.js'
 
 
@@ -296,6 +298,32 @@ describe('CLIENT XSS ESCAPES (record values are text)', function() {
 			if (modal && modal.isConnected) modal.remove()
 		}
 		assert.equal(await opened, null, 'closing the dialog binds nothing')
+	})
+
+	it('tool_transcription: a referencing record value with markup is TEXT in the Record selector (RCY-305)', function() {
+
+		const self = {
+			get_tool_label	: () => null,
+			relation_list	: {
+				context	: [{ section_tipo : 'test3', label : 'Test' }],
+				data	: [
+					{ typo : 'sections', value : [{ section_tipo : 'test3', section_id : 7 }] },
+					{ section_tipo : 'test3', section_id : 7, value : XSS }
+				]
+			}
+		}
+		const holder = document.createElement('div')
+		holder.appendChild(render_related_list(self))
+		document.body.appendChild(holder)
+		try {
+			const option = holder.querySelector('select.selector option')
+			assert.ok(option, 'the record option expected')
+			assert.equal(holder.querySelector('img'), null, 'the record value must not be parsed as markup')
+			assert.equal(option.textContent, 'Test | 7 | ' + XSS, 'the exact label expected as text')
+			assert.equal(window.__xss_fired, undefined, 'no payload may run')
+		} finally {
+			holder.remove()
+		}
 	})
 
 	it('ui.confirm: a string header AND a string body are TEXT, never parsed', async function() {

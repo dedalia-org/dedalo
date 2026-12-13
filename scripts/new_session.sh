@@ -26,6 +26,11 @@ fi
 # rewrite/ is gitignored, so a fresh worktree won't have the ledgers — carry them over.
 [ -d "$repo_root/rewrite" ] && cp -R "$repo_root/rewrite" "$wt/rewrite"
 
+# The root packages AND every locked sub-package (publication/server_api/v2, host_agent,
+# site_builder, …): a fresh worktree has none of their node_modules, and the gates that
+# import them would die on a missing module instead of testing anything.
+(cd "$wt" && bun install --frozen-lockfile && bun run scripts/install_subpackages.ts)
+
 cat <<EOF
 
 worktree : $wt

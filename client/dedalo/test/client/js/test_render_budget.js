@@ -14,6 +14,7 @@ import {
 import * as touch_pick from '../../../core/common/js/touch_pick.js';
 import { ui } from '../../../core/common/js/ui.js';
 import { PORTAL_ROW_MIME } from '../../../core/component_portal/js/drag_and_drop.js';
+import { register_term_link_guard } from '../../../core/ts_object/js/drag_and_drop.js';
 import { ts_object } from '../../../core/ts_object/js/ts_object.js';
 
 /**
@@ -702,6 +703,8 @@ for (const mosaic_view of TOOL_MOSAIC_VIEWS) {
 				const token = event_manager.subscribe('ts_add_child_tool_cataloging', (data) => {
 					published.push(data);
 				});
+				// the real tool registers this with its config (RCX-169 class)
+				const release_guard = register_term_link_guard('tool_cataloging', () => true);
 
 				let term;
 				try {
@@ -742,6 +745,7 @@ for (const mosaic_view of TOOL_MOSAIC_VIEWS) {
 					assert.deepEqual(published[0].locator, instance.record_windows.rows.entry_of(0));
 					assert.equal(published[0].new_ts_section.section_id, 900001);
 				} finally {
+					release_guard();
 					event_manager.unsubscribe(token);
 					data_manager.request = original_request;
 					if (term) {

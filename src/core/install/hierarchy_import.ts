@@ -82,6 +82,13 @@
  * remedies, in HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS (censused by
  * psql_matrix_write_obligations_tripwire). Gate: hierarchy_import_obligations_native.
  *
+ * A RESET OWES THE PUBLIC TIER (RCY-056). A term the reset removes and does not
+ * re-create, in a section the diffusion map publishes, is owed its unpublish exactly
+ * as the delete door owes it: dd1758 unpublish_pending rows through the ledger's one
+ * writer, written BEFORE the unit, a guard inside the unit that refuses to COMMIT a
+ * removal without its owed row, the rows settled after it (./hierarchy_reset_debt.ts).
+ * Gate: hierarchy_reset_unpublish_debt_native.
+ *
  * The installer runs it as the audited actor -1; the add_hierarchy widget behind the
  * maintenance area's session gate. Selecting no optional hierarchy is valid (the seed already carries
  * the core ontology, and Languages is already active).
@@ -128,6 +135,16 @@ import {
 	hierarchyMetaByTld,
 	isCoreHierarchyTld,
 } from './hierarchy_meta.ts';
+import {
+	ledgerResetDebt,
+	type ResetDebt,
+	type ResetDebtSummary,
+	type ResetDebtUnitSql,
+	resetDebtSentence,
+	resetDebtUnitFor,
+	settleResetDebt,
+	withdrawResetDebt,
+} from './hierarchy_reset_debt.ts';
 import { HIERARCHY_IMPORT_DIR } from './paths.ts';
 import {
 	connFromConfig,
@@ -453,15 +470,69 @@ export async function importHierarchyRows(
 	const replace = options.replace === true;
 	const seeds = await verifySeedFiles(options.importDir ?? HIERARCHY_IMPORT_DIR, options.dataFiles);
 	if ('problem' in seeds) return importRefused(seeds.problem);
-	// A reset must name its actor; an import skips a present tld. Either answers before any write.
-	const early = replace
-		? anonymousResetRefusal(options.actorId)
-		: await presentRowsOutcome(conn, seeds);
+	const early = await earlyOutcome(conn, seeds, replace, options.actorId);
 	if (early !== null) return early;
-	const { res, attempts } = await runUnitRetryingLockWaits(conn, tld, replace, seeds, options);
+	// A reset owes the public tier the unpublish of what it removes: its debt is
+	// written FIRST, guarded inside the unit, settled after it (hierarchy_reset_debt.ts).
+	const debt = await unitDebt(conn, tld, seeds, replace, options.actorId);
+	if ('problem' in debt) return importRefused(debt.problem);
+	const { res, attempts } = await runUnitRetryingLockWaits(conn, tld, replace, seeds, {
+		...options,
+		resetDebt: debt,
+	});
+	const unpublish = await settleUnlessUnknown(debt, res);
 	if (res.exitCode !== 0) return importRefused(failedImportMessage(replace, res, attempts));
 	await announceChangedSections([...seeds.dataRows.keys(), ...res.removedSections]);
-	return { ok: true, msg: 'copied' };
+	return copiedOutcome(unpublish);
+}
+
+/** A reset must name its actor; an import skips a present tld. Either answers before any write. */
+async function earlyOutcome(
+	conn: DbConnDescriptor,
+	seeds: SeedFiles,
+	replace: boolean,
+	actorId: number | undefined,
+): Promise<ImportOutcome | null> {
+	return replace ? anonymousResetRefusal(actorId) : await presentRowsOutcome(conn, seeds);
+}
+
+/** An import (or a reset of a thesaurus nothing publishes) owes the public tier nothing. */
+const NO_DEBT: ResetDebt = Object.freeze({ sections: [], intents: [] });
+
+/** The debt a unit owes before it runs: a reset's (ledgerResetDebt — the actor is checked), an import's none. */
+async function unitDebt(
+	conn: DbConnDescriptor,
+	tld: string,
+	seeds: SeedFiles,
+	replace: boolean,
+	actorId: number | undefined,
+): Promise<ResetDebt | { problem: string }> {
+	if (!replace) return NO_DEBT;
+	return ledgerResetDebt(conn, tld, seeds.files, actorId as number);
+}
+
+/** A committed unit's outcome; its unpublish summary only when the reset owed any. */
+function copiedOutcome(unpublish: ResetDebtSummary): ImportOutcome {
+	return { ok: true, msg: 'copied', ...(unpublish.records > 0 ? { unpublish } : {}) };
+}
+
+/**
+ * A reset's debt after its unit, by what the unit did: COMMITTED → settled (the
+ * delete door's own post-commit step); KNOWN not committed → withdrawn (its records
+ * never left: every row retired with the ledger's ROLLED_BACK_REASON, never the
+ * restore verdict — RCY-056 review #14); a killed unit whose outcome could not be
+ * READ → nothing (its transaction may still commit: the rows wait for the queue,
+ * whose verdict probe then sees the truth). Exported for its gate
+ * (hierarchy_reset_unpublish_debt_native).
+ */
+export async function settleUnlessUnknown(
+	debt: ResetDebt,
+	res: ImportUnitResult,
+): Promise<ResetDebtSummary> {
+	const records = debt.intents.length;
+	if (res.aborted?.outcome === 'unknown') return { records, withdrawn: 0, pending: records };
+	if (res.exitCode !== 0) return withdrawResetDebt(debt);
+	return settleResetDebt(debt);
 }
 
 /** A reset deletes records: it must name the actor of their Time Machine rows (RCX-240). */
@@ -476,7 +547,8 @@ function anonymousResetRefusal(actorId: number | undefined): ImportOutcome | nul
  * The record-write obligations a thesaurus import / reset does NOT run, each with
  * its reason and the operator's remedy. The import writes through psql, outside
  * the write chokepoint (section_record/record_write.ts afterRecordWrite) — what it
- * DOES owe and run is the record-data fan-out (announceChangedSections). Censused,
+ * DOES owe and run is the record-data fan-out (announceChangedSections) and, on a
+ * reset, the unpublish debt (hierarchy_reset_debt.ts). Censused,
  * with every other psql writer of a matrix table, by
  * psql_matrix_write_obligations_tripwire.
  */
@@ -488,7 +560,7 @@ export const HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS: Readonly<Record<string, strin
 		observers:
 			'a reset deletes terms outside the delete door, so the observers of a deleted operator-added term are not told — run the observer_mirrors reconcile after a reset (Maintenance › Reconcile, or scripts/observer_reconcile.ts)',
 		diffusion:
-			'terms a reset deletes are not unpublished — re-publish a diffused thesaurus after a reset',
+			'an IMPORT publishes nothing: a copied term reaches the public tier on its next publication run, as any new record does. A RESET owes the unpublish of every term it removes and does not re-create, in a section the diffusion map publishes — the delete door’s own debt: one dd1758 unpublish_pending row per publication element, written BEFORE the unit through the ledger’s one writer (ledgerUnpublishIntent; this file may not hold the pool), the unit holding the dd1758 drain’s lock (so no retry pass can supersede a row on a stale “live” read while the unit is open), capturing what its DELETE removes and refusing to COMMIT a removal without its owed row (resetDebtUnitSql), the rows settled after it (settleUnpublishIntent) or left pending for the retry queue / public_tier reconcile (hierarchy_reset_debt.ts, RCY-056). A re-created term keeps its old published values until the thesaurus is re-published',
 		revocation:
 			'thesaurus terms are not accounts: no users (dd128) record is written, so no session has access to revoke',
 	},
@@ -496,7 +568,7 @@ export const HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS: Readonly<Record<string, strin
 
 /** The operator's follow-up line of a successful reset (HIERARCHY_IMPORT_SKIPPED_OBLIGATIONS, short). */
 const RESET_FOLLOW_UP =
-	'derived state outside the record channel is not rebuilt: run the observer_mirrors reconcile; re-publish / RAG-reconcile the thesaurus if it is diffused or embedded';
+	'derived state outside the record channel is not rebuilt: run the observer_mirrors reconcile; RAG-reconcile the thesaurus if it is embedded; re-publish it if it is diffused, so its re-created terms carry the shipped values (the terms it removed are unpublished through the publication ledger)';
 
 /** fireSaveEvent for every section an import changed (deduplicated, in order). */
 async function announceChangedSections(sections: readonly string[]): Promise<void> {
@@ -504,7 +576,7 @@ async function announceChangedSections(sections: readonly string[]): Promise<voi
 }
 
 /** What importing one tld's rows answered (an internal outcome — the batch report reads it). */
-type ImportOutcome = { ok: boolean; msg: string; skipped?: boolean };
+type ImportOutcome = { ok: boolean; msg: string; skipped?: boolean; unpublish?: ResetDebtSummary };
 
 /** The one refusal shape of {@link importHierarchyRows}: nothing of the tld was written. */
 function importRefused(msg: string): ImportOutcome {
@@ -620,17 +692,12 @@ function unitSessionSql(): string {
  * when the session goes.
  */
 async function* importScript(
-	statements: {
-		session: string;
-		reset: string | null;
-		copy: string;
-		epoch: string;
-		counter: string;
-	},
+	statements: UnitStatements,
 	files: readonly VerifiedSeedFile[],
 ): AsyncGenerator<Uint8Array> {
 	const encoder = new TextEncoder();
 	yield encoder.encode(`BEGIN;\n${statements.session}\n`);
+	if (statements.debt !== null) yield encoder.encode(`${statements.debt.prelude}\n`);
 	if (statements.reset !== null) yield encoder.encode(`${statements.reset}\n`);
 	const jsonbIndexes = jsonbColumnIndexes(MATRIX_COPY_COLUMNS);
 	const tally = newCopySectionIdTally();
@@ -653,6 +720,7 @@ async function* importScript(
 		yield encoder.encode('\\.\n');
 	}
 	yield encoder.encode(`${statements.epoch}\n`);
+	if (statements.debt !== null) yield encoder.encode(`${statements.debt.guard}\n`);
 	yield encoder.encode(`${statements.counter}\nCOMMIT;\n`);
 }
 
@@ -704,15 +772,10 @@ export async function runImportUnit(
 	tld: string,
 	replace: boolean,
 	seeds: SeedFiles,
-	options: { signal?: AbortSignal; actorId?: number } = {},
+	options: { signal?: AbortSignal; actorId?: number; resetDebt?: ResetDebt } = {},
 ): Promise<ImportUnitResult> {
-	const statements = {
-		session: unitSessionSql(),
-		reset: replace ? resetDeleteSql(tld, options.actorId) : null,
-		copy: `\\copy ${HIERARCHY_TABLE} (${MATRIX_COPY_COLUMNS.join(', ')}) FROM STDIN`,
-		epoch: rebornEpochSql(tld),
-		counter: consolidateCounterSql(tld),
-	};
+	const statements = await unitStatements(tld, replace, options);
+	if ('problem' in statements) return refusedUnitResult(statements.problem);
 	let failure: unknown = null;
 	const producerFailed = new AbortController();
 	const stdin = pullStream(importScript(statements, seeds.files), (error) => {
@@ -733,6 +796,54 @@ export async function runImportUnit(
 	return unitResult(res, failure);
 }
 
+/** Every statement one unit ships (importScript), built by unitStatements. */
+interface UnitStatements {
+	session: string;
+	/** A reset of a published thesaurus: the drain lock + capture, and the guard (hierarchy_reset_debt.ts). */
+	debt: ResetDebtUnitSql | null;
+	reset: string | null;
+	copy: string;
+	epoch: string;
+	counter: string;
+}
+
+/**
+ * The unit's statements, or the refusal of a reset whose debt statements cannot be
+ * built. A reset of a published thesaurus may not COMMIT a removal whose unpublish
+ * is not owed in the ledger (hierarchy_reset_debt.ts): its scope is the sections
+ * step 1 resolved and its guard counts only the rows step 1 wrote (`resetDebt`) — a
+ * DIRECT caller that passes none resolves the sections here and wrote no debt, so its
+ * removals are refused, never committed unrecorded.
+ */
+async function unitStatements(
+	tld: string,
+	replace: boolean,
+	options: { actorId?: number; resetDebt?: ResetDebt },
+): Promise<UnitStatements | { problem: string }> {
+	const debt = replace ? await resetDebtUnitFor(tld, options.resetDebt) : null;
+	if (debt !== null && 'problem' in debt) return debt;
+	return {
+		session: unitSessionSql(),
+		debt,
+		reset: replace ? resetDeleteSql(tld, options.actorId, debt?.capture) : null,
+		copy: `\\copy ${HIERARCHY_TABLE} (${MATRIX_COPY_COLUMNS.join(', ')}) FROM STDIN`,
+		epoch: rebornEpochSql(tld),
+		counter: consolidateCounterSql(tld),
+	};
+}
+
+/** A unit refused before psql ran: nothing sent, nothing changed. */
+function refusedUnitResult(problem: string): ImportUnitResult {
+	return {
+		exitCode: 1,
+		stdout: '',
+		stderr: problem,
+		removedSections: [],
+		lockTimedOut: false,
+		aborted: null,
+	};
+}
+
 /**
  * A RESET's scoped DELETE, AUDITED (RCX-240): one data-modifying statement that
  * removes every `<tld>N` record and, in the same transaction, writes the delete
@@ -742,11 +853,13 @@ export async function runImportUnit(
  * operator-added or operator-edited term the reset discards shows in the deleted
  * list WITH its deletion event, actor and time. The plain door's skips apply
  * (isTmAuditedAddress: section_id > 0, TM_EXCLUDED_SECTIONS). It answers the
- * sections it emptied (REMOVED_SECTION_TAG lines). Every value inlined is
- * validated here: the tld is safeTld-shaped by the caller, the actor an integer,
- * the stamp dbTimestamp's fixed shape.
+ * sections it emptied (REMOVED_SECTION_TAG lines). `capture` (a reset of a published
+ * thesaurus: hierarchy_reset_debt.ts ResetDebtUnitSql) is one more CTE over `removed`,
+ * so the debt guard's scope is exactly what this statement removed. Every value
+ * inlined is validated here: the tld is safeTld-shaped by the caller, the actor an
+ * integer, the stamp dbTimestamp's fixed shape; `capture` by its builder.
  */
-export function resetDeleteSql(tld: string, actorId: number | undefined): string {
+export function resetDeleteSql(tld: string, actorId: number | undefined, capture?: string): string {
 	if (actorId === undefined || !Number.isInteger(actorId)) {
 		throw new DedaloError('internal.invariant', {
 			message: `resetDeleteSql: a reset needs an integer actor id, got ${String(actorId)}`,
@@ -765,6 +878,7 @@ export function resetDeleteSql(tld: string, actorId: number | undefined): string
 		` audited AS (INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)`,
 		` SELECT section_id, section_tipo, section_tipo, 'lg-nolan', '${stamp}'::timestamp, '${String(actorId)}', jsonb_build_object(${image})`,
 		` FROM removed WHERE section_id > 0 AND section_tipo NOT IN (${excluded}) ORDER BY section_tipo, section_id)`,
+		capture === undefined ? '' : `,${capture}`,
 		` SELECT DISTINCT '${REMOVED_SECTION_TAG}' || section_tipo FROM removed;`,
 	].join('');
 }
@@ -916,13 +1030,14 @@ async function runUnitRetryingLockWaits(
 	tld: string,
 	replace: boolean,
 	seeds: SeedFiles,
-	options: UnitRunOptions,
+	options: UnitRunOptions & { resetDebt?: ResetDebt },
 ): Promise<{ res: ImportUnitResult; attempts: number }> {
 	const delays = options.lockRetryDelaysMs ?? UNIT_LOCK_RETRY_DELAYS_MS;
 	for (let attempts = 1; ; attempts += 1) {
 		const res = await runImportUnit(conn, tld, replace, seeds, {
 			signal: options.signal,
 			actorId: options.actorId,
+			resetDebt: options.resetDebt,
 		});
 		const delayMs = delays[attempts - 1];
 		if (!res.lockTimedOut || delayMs === undefined) return { res, attempts };
@@ -1009,7 +1124,7 @@ function failedImportMessage(replace: boolean, res: ImportUnitResult, attempts: 
 	if (res.aborted !== null) return abortedImportMessage(replace, res.aborted);
 	const step = `${replace ? 'reset failed' : 'import failed'} — ${nothingDone(replace)}`;
 	if (res.lockTimedOut) {
-		return `${step}: another session held a lock on the thesaurus's rows past the lock_timeout ${HIERARCHY_UNIT_LOCK_TIMEOUT} (${attempts} attempt(s)) — retry once it is released (a session idle in transaction shows in pg_stat_activity)`;
+		return `${step}: another session held a lock the unit needs — the thesaurus's rows, or (a reset of a published thesaurus) the pending-unpublish drain's — past the lock_timeout ${HIERARCHY_UNIT_LOCK_TIMEOUT} (${attempts} attempt(s)) — retry once it is released (a session idle in transaction shows in pg_stat_activity)`;
 	}
 	return `${step}: ${operatorStderr(res.stderr) || `psql exited ${res.exitCode}`}`;
 }
@@ -1175,17 +1290,25 @@ async function importedHierarchyOutcome(
 	}
 	// An already-imported tld CONVERGES (see the header): activation is idempotent.
 	if (skipped) return activateEntry(meta, imported.msg, userId, true);
-	return options.replace ? resetOutcome(meta, userId) : activateEntry(meta, 'imported', userId);
+	return options.replace
+		? resetOutcome(meta, userId, imported.unpublish)
+		: activateEntry(meta, 'imported', userId);
 }
 
-/** A reset that landed: activated, and its line names what it did not rebuild (RESET_FOLLOW_UP). */
-async function resetOutcome(meta: HierarchyMeta, userId: number): Promise<TldOutcome> {
+/**
+ * A reset that landed: activated, and its line says what it owed the public tier
+ * (resetDebtSentence) and names what it did not rebuild (RESET_FOLLOW_UP).
+ */
+async function resetOutcome(
+	meta: HierarchyMeta,
+	userId: number,
+	unpublish: ResetDebtSummary | undefined,
+): Promise<TldOutcome> {
 	const reset = await activateEntry(meta, 'reset', userId);
 	if (!reset.response.ok) return reset;
-	return {
-		...reset,
-		response: { ...reset.response, msg: `${reset.response.msg} — ${RESET_FOLLOW_UP}` },
-	};
+	const owed = resetDebtSentence(unpublish);
+	const msg = [reset.response.msg, ...(owed === null ? [] : [owed]), RESET_FOLLOW_UP].join(' — ');
+	return { ...reset, response: { ...reset.response, msg } };
 }
 
 /** An OPTIONAL tld: its manifest entry, then (empty → activation only | import + activate). */

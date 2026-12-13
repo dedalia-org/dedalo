@@ -966,7 +966,7 @@ const execute_request = async function(options) {
 					// snapshot taken when it was SENT (never the page's latest:
 					// a concurrent call may have adopted a restarted process's
 					// generation meanwhile). Null = unknown: never replayable
-					// (component_common is_replayable)
+					// (unknown_outcome.js is_replayable)
 					generation		: (json && typeof json.ledger_generation==='string' && json.ledger_generation.length > 0)
 						? json.ledger_generation
 						: sent_generation,

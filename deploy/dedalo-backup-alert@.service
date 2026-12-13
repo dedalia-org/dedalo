@@ -3,9 +3,10 @@
 # %i is the failed unit's name.
 #
 # WHY A TEMPLATE UNIT: `OnFailure=` starts a unit, and passing WHICH unit failed as
-# the instance name is the only way the alarm can quote the right journal. It also
-# means the same alarm serves any other unit that wants it — the site-builder
-# backup, a future restore-test timer — without a second copy of it.
+# the instance name is the only way the alarm can quote the right journal. It serves
+# the units that run as DEDALO_USER and keep their verdict in its state dir — NOT
+# the root site-builder store, which has its own root alarm
+# (dedalo-backup-site-builder-alert.service, RCY-190).
 #
 # Before this there was no OnFailure= anywhere in deploy/: a backup that failed
 # every night failed in silence, and a silent backup is believed. See
@@ -22,8 +23,9 @@
 # directory, which is DEDALO_USER's, and reads the failed unit's journal through
 # the systemd-journal group. The script is the ROOT-OWNED @ROOT_BIN_DIR@/ copy, so
 # the user it runs as cannot change what it runs. A failure of the root store
-# (dedalo-backup-site-builder.service) lands here too: its own verdict stays in its
-# root-owned state directory, the alarm in the one the maintenance panel reads.
+# (dedalo-backup-site-builder.service) does NOT land here: written into this state
+# dir, the set's own success erased it every night while that store kept failing
+# (RCY-190) — it raises dedalo-backup-site-builder-alert.service instead.
 
 [Unit]
 Description=Report that the Dedalo backup unit %i failed
@@ -36,7 +38,10 @@ SupplementaryGroups=systemd-journal
 # Keep this in step with dedalo-backup.service's own Environment= line: the alarm
 # clears nothing and writes BACKUP_FAILED, so both must mean the same directory.
 Environment=DEDALO_BACKUP_STATE_DIR=INSTANCE_DIR/backups
-# Optional local mail; see the script's header. Set it with `systemctl edit`,
-# not in ../private/.env (append-only, documented keys only).
-#Environment=DEDALO_BACKUP_MAILTO=collections@museum.example
-ExecStart=@ROOT_BIN_DIR@/dedalo-backup-alert.sh %i
+# Optional local mail: the ONE host-wide file every alarm unit names here
+# (DEDALO_BACKUP_MAILTO=… in /etc/dedalo/backup-alert.conf, root:root 0644; see the
+# script's header) — not ../private/.env (append-only, documented keys only, and
+# the service user's). An older `systemctl edit` drop-in setting
+# Environment=DEDALO_BACKUP_MAILTO=… still works here and wins, but never reached
+# the site-builder alarm; the file does.
+ExecStart=@ROOT_BIN_DIR@/dedalo-backup-alert.sh --mail-conf /etc/dedalo/backup-alert.conf %i

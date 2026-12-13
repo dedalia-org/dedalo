@@ -56,10 +56,28 @@
 import { secondsToTc, tcToSeconds } from './tr_marks.ts';
 
 /**
- * PHP TC2seg / seg2tc, re-exported so a caller needs ONE import for the whole
- * OptimizeTC surface (they live in tr_marks.ts beside the mark patterns).
+ * PHP TC2seg and the engine's TC producer, re-exported so a caller needs ONE import for
+ * the OptimizeTC surface (they live in tr_marks.ts beside the mark patterns).
  */
 export { secondsToTc, tcToSeconds };
+
+/**
+ * PHP OptimizeTC's seg2tc, QUIRKS INCLUDED — the public site's v1 clip windows show these
+ * exact strings, so the grid reproduces them (parity, see the header): a negative value
+ * renders '00:00:-5.000' and a fraction rounding to 1000 ms renders '.1000'. NOT the
+ * engine's TC producer: every other caller uses tr_marks.secondsToTc, which always spells
+ * a mark TC_PATTERN reads back (RCX-100). The two diverge only on those quirk inputs.
+ */
+export function seg2tcPhpParity(seconds: number): string {
+	let floor = Math.floor(seconds);
+	const hours = floor >= 3600 ? Math.floor(floor / 3600) : 0;
+	floor -= hours * 3600;
+	const minutes = floor >= 60 ? Math.floor(floor / 60) : 0;
+	floor -= minutes * 60;
+	const ms = Math.round((seconds - Math.floor(seconds)) * 1000);
+	const pad = (value: number, width: number) => String(value).padStart(width, '0');
+	return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(floor, 2)}.${pad(ms, 3)}`;
+}
 
 /** PHP `$margen` — the validation margin, in characters. */
 const MARGIN_CHARS = 55;
@@ -215,7 +233,7 @@ function virtualTc(
 	const difSeg = tcToSeconds(nextTC ?? '') - tcToSeconds(prevTC ?? '');
 	const segChar = difTCchar > 0 ? difSeg / difTCchar : 0;
 	const charPrevTCindexIn = mbStrlen(text.substr(prevPos + 16, indexPos - prevPos));
-	return secondsToTc(charPrevTCindexIn * segChar + tcToSeconds(prevTC ?? ''));
+	return seg2tcPhpParity(charPrevTCindexIn * segChar + tcToSeconds(prevTC ?? ''));
 }
 
 /**

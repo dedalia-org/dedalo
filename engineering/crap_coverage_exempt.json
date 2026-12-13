@@ -89,7 +89,7 @@
 			"file": "src/core/area_maintenance/widgets/export_hierarchy.ts",
 			"symbol": "exportHierarchySyncActiveStatus",
 			"class": "unrunnable-destructive",
-			"reason": "Its SELECT is WHERE section_tipo='hierarchy1' with NO section_id bound — a whole-registry reconcile by design — so no scratch-scoped invocation exists: one call would deactivate every out-of-sync hierarchy in the suite database and write a TM row for each. The decision it drives is gated as shouldDeactivate()."
+			"reason": "Its SELECT is WHERE section_tipo='hierarchy1' with NO section_id bound — a whole-registry reconcile by design — so no scratch-scoped invocation exists: one call with the REAL deps would deactivate every out-of-sync hierarchy in the suite database and write a TM row for each. The decision it drives is gated as shouldDeactivate(); the authorship (saves name the pressing principal, none → internal.invariant) is gated with injected deps in maintenance_write_actor_native (RCY-071)."
 		},
 		{
 			"file": "src/core/area_maintenance/widgets/make_backup.ts",

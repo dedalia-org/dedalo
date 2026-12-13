@@ -59,7 +59,7 @@ Key options read by `propagate_component_data`:
 | `bulk_process_label` | string (opt.) | Human-readable name stored on the bulk process record (`dd800`/`dd796`); defaults to `"Propagate <action> to <component_label>"`. |
 | `background_running` | bool | Set `true` by the client to run the action detached (`scheduleBackground`). |
 
-Response: `{ result, msg, errors, action, section_label, total, counter, memory }` — `counter` is the number of rows actually processed; `errors` holds any per-row warnings.
+Response: envelope v2 `{ ok: true, request_id, data: { summary, errors, action, section_label, total, counter, records, stopped, bulk_process_id } }` (step 9) — `counter` is the number of rows actually processed, `records` the number the search matched, and `errors` holds any per-row warnings. Run in the background (as the client always does), the immediate answer is the job handle; the job's terminal frame carries the handler's whole envelope as its `data`, so this object is `response_data(frame.data)`. A refusal is `{ ok: false, request_id, error }` with the registry status; there is no `result` key.
 
 ## How it is registered & surfaced
 

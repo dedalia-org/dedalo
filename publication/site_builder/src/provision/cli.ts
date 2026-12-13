@@ -276,21 +276,56 @@ export function hostDeps(): ProvisionDeps {
 const MIN_SECRET_LENGTH = 8;
 
 export function secretShapedAssignment(line: string): string | null {
-  const assignments = /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"\r\n]*)"|(\S+))/g;
+  // Overlapping (a zero-width match at each word start): `Environment=X_TOKEN=v` is also read
+  // at X_TOKEN — a consuming match ate `Environment=…` whole and never saw the inner key.
+  const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"\r\n]*)"|(\S+)))/g;
 
   for (const match of line.matchAll(assignments)) {
     const key = match[1] ?? '';
     if (!CREDENTIAL_NAME_PATTERN.test(key)) continue;
-
-    const value = (match[2] ?? match[3] ?? '').trim();
-    if (value.length < MIN_SECRET_LENGTH) continue;
-    if (/\s/.test(value)) continue;
-    if (value === TOKEN_PLACEHOLDER) continue;
-    if (value.startsWith('/')) continue;
-
-    return key;
+    if (secretValue(match[2] ?? match[3] ?? '')) return key;
   }
 
+  return secretShapedDirective(line);
+}
+
+/** A value the guard refuses: 8+ characters, no whitespace, not a path, not the pairing placeholder. */
+function secretValue(raw: string): boolean {
+  const value = raw.trim().replace(/;$/, '');
+  if (value.length < MIN_SECRET_LENGTH) return false;
+  if (/\s/.test(value)) return false;
+  if (value === TOKEN_PLACEHOLDER) return false;
+  return !value.startsWith('/');
+}
+
+/** A header that carries a credential: Authorization, Cookie, or a credential-shaped name. */
+const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASSWORD/i;
+/** Apache's CamelCase credential directive (AuthLDAPBindPassword, SSLPassPhrase…): never ProxyPass. */
+const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
+
+/**
+ * THE DIRECTIVE SHAPES (RCY-371 class; the same rule as publication/host_agent's cli.ts guard, held equal by test/unit/publication_secret_guard_twin.test.ts):
+ * a credential written as a web-server directive, not as `NAME=value` — `SetEnv NAME value`,
+ * `fastcgi_param NAME value;`, `env[NAME] = value`, `RequestHeader|Header|proxy_set_header …
+ * <header> value`, `AuthLDAPBindPassword value`. The name must be credential-shaped and the value
+ * pass secretValue.
+ */
+function secretShapedDirective(line: string): string | null {
+  const shapes: readonly { readonly pattern: RegExp; readonly named: (name: string) => boolean }[] = [
+    { pattern: /\b(?:SetEnv|fastcgi_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    {
+      pattern: /\b(?:proxy_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
+      named: n => CREDENTIAL_HEADER_PATTERN.test(n),
+    },
+    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("[^"\r\n]*"|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+  ];
+  for (const { pattern, named } of shapes) {
+    for (const match of line.matchAll(pattern)) {
+      const name = match[1] ?? '';
+      if (named(name) && secretValue((match[2] ?? '').replace(/^"|"$/g, ''))) return name;
+    }
+  }
   return null;
 }
 
@@ -411,6 +446,58 @@ interface MutableArgs {
   help: boolean;
 }
 
+/** The one positional word: the verb. Words consumed beyond it (0), or the refusal. */
+function readVerb(token: string, state: MutableArgs): number | string {
+  if (state.verb !== null) {
+    return `provision: unexpected argument '${token}' — one verb per run (already reading '${state.verb}').`;
+  }
+  state.verb = token;
+  return 0;
+}
+
+/**
+ * One dashed token (and, for a value option written `--flag value`, the word after it). How
+ * many words beyond the token were consumed, or the refusal.
+ *
+ * `--flag=value` and `--flag value` are both accepted for a VALUE option: the first is what a
+ * script writes, the second is what a person types, and refusing either would be a trap. A
+ * BOOLEAN flag takes no value, and one written with one is REFUSED (RCY-283): ignoring it made
+ * `--purge-published=false` turn the purge ON — a run that did the opposite of what was typed.
+ */
+function readOption(argv: readonly string[], index: number, state: MutableArgs): number | string {
+  const token = argv[index] ?? '';
+  const equals = token.indexOf('=');
+  const name = equals === -1 ? token : token.slice(0, equals);
+  const inlineValue = equals === -1 ? null : token.slice(equals + 1);
+
+  const boolean = BOOLEAN_OPTIONS[name];
+  if (boolean) {
+    if (inlineValue !== null) return `provision: ${name} takes no value (given '${token}'). Nothing was read and nothing was written.`;
+    boolean(state);
+    return 0;
+  }
+  const option = VALUE_OPTIONS[name];
+  if (!option) return `provision: unknown option '${name}'. Nothing was read and nothing was written.`;
+  return readValue(argv, index, inlineValue, name, option, state);
+}
+
+/** A value option's value: inline, or the next word when it is not itself a flag. */
+function readValue(
+  argv: readonly string[],
+  index: number,
+  inlineValue: string | null,
+  name: string,
+  option: { readonly needs: string; readonly take: (state: MutableArgs, value: string) => void },
+  state: MutableArgs,
+): number | string {
+  const next = argv[index + 1];
+  const separate = inlineValue === null && next !== undefined && !next.startsWith('-');
+  const value = separate ? (next as string) : inlineValue;
+  if (value === null || value.length === 0) return `provision: ${name} needs ${option.needs}.`;
+  option.take(state, value);
+  return separate ? 1 : 0;
+}
+
 export function parseArgs(argv: readonly string[]): ParseResult {
   const state: MutableArgs = {
     verb: null,
@@ -427,50 +514,9 @@ export function parseArgs(argv: readonly string[]): ParseResult {
 
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index] ?? '';
-
-    if (!token.startsWith('-')) {
-      if (state.verb !== null) {
-        return {
-          ok: false,
-          message: `provision: unexpected argument '${token}' — one verb per run (already reading '${state.verb}').`,
-        };
-      }
-      state.verb = token;
-      continue;
-    }
-
-    // `--flag=value` and `--flag value` are both accepted: the first is what a script
-    // writes, the second is what a person types, and refusing either would be a trap.
-    const equals = token.indexOf('=');
-    const name = equals === -1 ? token : token.slice(0, equals);
-    const inlineValue = equals === -1 ? null : token.slice(equals + 1);
-
-    const boolean = BOOLEAN_OPTIONS[name];
-    if (boolean) {
-      boolean(state);
-      continue;
-    }
-
-    const option = VALUE_OPTIONS[name];
-    if (!option) {
-      return {
-        ok: false,
-        message: `provision: unknown option '${name}'. Nothing was read and nothing was written.`,
-      };
-    }
-
-    let value = inlineValue;
-    if (value === null) {
-      const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith('-')) {
-        value = next;
-        index += 1;
-      }
-    }
-    if (value === null || value.length === 0) {
-      return { ok: false, message: `provision: ${name} needs ${option.needs}.` };
-    }
-    option.take(state, value);
+    const read = token.startsWith('-') ? readOption(argv, index, state) : readVerb(token, state);
+    if (typeof read === 'string') return { ok: false, message: read };
+    index += read;
   }
 
   return { ok: true, args: { ...state, instances: state.instances } };
@@ -878,11 +924,7 @@ function runCheck(context: VerbContext): number {
     }
 
     if (!report.willChange) {
-      out(
-        report.awaiting.length > 0
-          ? `${member.instance}: nothing to do beyond the file(s) above.`
-          : `${member.instance}: converged — nothing to do.`,
-      );
+      out(idleLine(member.instance, orphans.length, report.awaiting.length > 0));
       continue;
     }
 
@@ -982,6 +1024,28 @@ function runApply(context: VerbContext): number {
  * be got wrong. What adoption adds is the declaration and the credentials; the converging is
  * this, unchanged.
  */
+/**
+ * THE LINE A RUN WITH NO WORK PRINTS — never "converged" while an undeclared vhost is still on
+ * this host (RCY-287): that word is what an operator stops reading at, and the orphan report
+ * above it says the opposite.
+ */
+function idleLine(instance: string, orphans: number, awaiting: boolean): string {
+  if (orphans > 0) return `${instance}: nothing this provisioner may do, and the host does NOT match its declaration — ${orphans} undeclared vhost file(s) above are still here.`;
+  return awaiting ? `${instance}: nothing to do beyond the file(s) above.` : `${instance}: converged — nothing to do.`;
+}
+
+/** `apply` with nothing that changes the host: the notices, or the idle line. Its own code. */
+function applyNothing(context: VerbContext, instance: string, notices: readonly Action[], orphans: number): number {
+  const { deps, out } = context;
+  if (notices.length === 0) {
+    out(idleLine(instance, orphans, false));
+    return EXIT.OK;
+  }
+  out(`${instance}: nothing this provisioner may do — ${notices.length} notice(s):`);
+  for (const notice of notices) out(`  ${deps.describe(notice)}`);
+  return reportAwaiting(context, instance, notices.map(notice => deps.describe(notice)));
+}
+
 function convergeOne(context: VerbContext, member: FleetMember): number {
   const { deps, out, err } = context;
 
@@ -998,21 +1062,15 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
   // site's vhost and webspace is a deletion, and this provisioner does not delete), so it is
   // reported and the run is non-zero. Exiting 0 here would tell an operator the host matches
   // its declaration while it goes on serving a site nobody declared.
+  // The code is decided HERE, before any early return (RCY-287): the steady state after a site
+  // is dropped is exactly the run with no work, and that run must not exit 0.
   const orphans = deps.orphanedVhosts(member.layout, planned.host);
   if (orphans.length > 0) reportOrphans(context, member.instance, orphans);
+  const orphanCode = orphans.length > 0 ? EXIT.REFUSED : EXIT.OK;
 
   const work = planned.actions.filter(action => deps.changesTheHost(action));
   const notices = planned.actions.filter(action => !deps.changesTheHost(action));
-  if (work.length === 0) {
-    if (notices.length === 0) {
-      out(`${member.instance}: converged — nothing to do.`);
-      return EXIT.OK;
-    }
-    out(`${member.instance}: nothing this provisioner may do — ${notices.length} notice(s):`);
-    for (const notice of notices) out(`  ${deps.describe(notice)}`);
-    return reportAwaiting(context, member.instance, notices.map(notice => deps.describe(notice)));
-  }
-  const orphanCode = orphans.length > 0 ? EXIT.REFUSED : EXIT.OK;
+  if (work.length === 0) return worse(applyNothing(context, member.instance, notices, orphans.length), orphanCode);
 
   out(`${member.instance}: applying ${planned.actions.length} action(s)`);
 

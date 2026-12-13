@@ -34,13 +34,21 @@
  * the panel listing a "restore point" that is not there. So the removal is
  * re-checked and a survivor is reported as a partial failure, by name.
  *
- * Leaf module: node + the error registry only. `status.ts` and `code_restore.ts`
- * both import it; it imports neither.
+ * EVERY REMOVAL HOLDS THE CODE-UPDATE RUN LOCK (RCX-304): the panel's delete
+ * (code_restore.ts deleteUnderRunLock) and retention's prune alike, the lock a
+ * restore holds from its listing to its swap — so no point is deleted (or half
+ * deleted) under a restore about to rename it live. The lock's path is defined
+ * HERE (codeRunLockPath, with the staging dir it is a sibling of), so this
+ * module stays a leaf and code_update.ts re-exports it.
+ *
+ * Leaf module: node + the error registry + the file-lock primitive only.
+ * `status.ts`, `code_update.ts` and `code_restore.ts` import it; it imports none.
  */
 
 import { existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { DedaloError } from '../errors/index.ts';
+import { holdFileLock } from '../files/atomic_json.ts';
 
 /** The prefix every restore point's directory name carries (the swap mints it). */
 export const RESTORE_POINT_PREFIX = 'dedalo_';
@@ -143,6 +151,19 @@ export function deletabilityOf(
  * proved before a stat can follow a dangling entry. A table rather than a
  * ladder of ifs, so the door reads as the list of what it refuses.
  */
+/** The ONE staging path (`<backupRoot>/.code_staging`) — never re-joined by hand. */
+export function codeStagingDir(backupRoot: string): string {
+	return join(backupRoot, '.code_staging');
+}
+
+/**
+ * `<backupRoot>/.code_staging.lock` — THE code-update run lock (an flock,
+ * code_update.ts acquireRunLockOrRefuse), sibling of the staging dir it guards.
+ */
+export function codeRunLockPath(backupRoot: string): string {
+	return `${codeStagingDir(backupRoot)}.lock`;
+}
+
 const NAME_REFUSALS: readonly (readonly [string, (name: string) => boolean])[] = [
 	[
 		'name does not carry the restore-point prefix',
@@ -262,6 +283,32 @@ function prunable(
  * refuse it anyway — this makes the intent explicit rather than emergent.
  */
 export function pruneRestorePoints(options: {
+	points: readonly DeletableFacts[];
+	backupRoot: string;
+	keep: number;
+	protect?: string | null;
+}): { deleted: string[]; kept: number; failed: string[] } {
+	// RCX-304 class: EVERY removal of a restore point runs under the code-update
+	// run lock — the one a restore holds from its listing to its swap (and the
+	// panel's delete, code_restore.ts deleteUnderRunLock). A held lock means a
+	// restore may be about to rename one of these live: retention waits for the
+	// next confirmed boot rather than delete (or half delete) it.
+	const held = holdFileLock(codeRunLockPath(options.backupRoot));
+	if (held === null) {
+		console.warn(
+			'[code update] retention skipped: a code update, restore or restore-point deletion holds the run lock — the next confirmed update prunes',
+		);
+		return { deleted: [], kept: options.points.length, failed: [] };
+	}
+	try {
+		return pruneUnderRunLock(options);
+	} finally {
+		held.release();
+	}
+}
+
+/** {@link pruneRestorePoints} once the run lock is held. */
+function pruneUnderRunLock(options: {
 	points: readonly DeletableFacts[];
 	backupRoot: string;
 	keep: number;

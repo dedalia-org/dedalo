@@ -32,6 +32,7 @@
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
 import {
+	type BootedTree,
 	blockingRun,
 	completedPhases,
 	createRunJournal,
@@ -40,6 +41,7 @@ import {
 	type RunBackup,
 	type RunJournal,
 	runDoorBlock,
+	runsTargetTree,
 	startPhase,
 	transition,
 	writeRunJournal,
@@ -89,6 +91,17 @@ export interface RunEffects {
 	report?: (journal: RunJournal) => void;
 	/** NEEDS_DB_RESTORE: flip the code sentinel to needs_restore — no supervisor may roll back. */
 	markNeedsRestore: (journal: RunJournal) => Promise<void>;
+	/**
+	 * AB10: a run that OWNED this boot (it has a code phase: the boot gave the online
+	 * migration lane up to the run's confirm) ended on the PREVIOUS tree without
+	 * confirming — the swap did not land (FAILED_PRE_SWAP) or the supervisor put
+	 * the previous tree back (ROLLED_BACK_CODE). The tree stays and serves, so it
+	 * gets back the lane its boot gave up (production: startOnlineMigrations).
+	 * NOT on NEEDS_DB_RESTORE: the database waits for a human restore, and nothing
+	 * may write schema to it — least of all the previous code over a crossed model.
+	 * NOT on a target-tree failure: an ordered-out tree stands still (RCX-152).
+	 */
+	onEndedOnPreviousTree?: (journal: RunJournal) => void;
 	/** The catalog plans (default: the shipped RELEASE_PLANS) — a gate plants its own. */
 	plans?: Readonly<Record<string, ReleasePlan>>;
 	/**
@@ -131,31 +144,26 @@ export interface StartRunInput {
 }
 
 /**
- * Does the booted tree run what the run installs? The digest when the run
- * recorded one (it alone tells a developer build from the tree it replaced),
- * else the release identity.
- */
-export function runsTargetTree(
-	journal: RunJournal,
-	booted: { release: string; digest: string | null },
-): boolean {
-	const digest = journal.to.digest;
-	return digest === undefined ? booted.release === journal.to.release : booted.digest === digest;
-}
-
-/**
- * Refused while a database restore is not closed, a journal cannot be read, or a
+ * Refused while a database restore is not closed, a code rollback is ordered
+ * against the tree the run starts on (RCY-078), a journal cannot be read, or a
  * run is non-terminal — journal.ts runDoorBlock, the SAME answer the panel's
  * `update_run` readiness line reads (RCX-302).
  */
-async function refuseWhileInFlight(root: string): Promise<void> {
-	const block = await runDoorBlock(root);
+async function refuseWhileInFlight(effects: RunEffects): Promise<void> {
+	const block = await runDoorBlock(effects.root, bootedTreeOf(effects));
 	if (block === null) return;
 	if (block.reason === 'restore_pending') {
 		// D-2: a NEEDS_DB_RESTORE run blocks until a human closes it (B4).
 		throw refused(
 			'restore_pending',
 			`update run ${block.run_id} needs a database restore — restore it, then close the run with: bun run update abort <note>`,
+		);
+	}
+	if (block.reason === 'rollback_ordered') {
+		// RCY-078: the run ordered THIS tree out; only the supervisor or a human ends that.
+		throw refused(
+			'rollback_ordered',
+			`update run ${block.run_id} ordered this tree out (ROLLED_BACK_CODE) — the supervisor puts the previous release back; to keep this tree on purpose, close the run with: bun run update abort <note>`,
 		);
 	}
 	throw refused(
@@ -194,7 +202,7 @@ function withTargetDigest(plan: RunPlan, digest: string | undefined): RunPlan {
  * in flight, when the plan was refused, or when the lock is held.
  */
 export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promise<DriveOutcome> {
-	await refuseWhileInFlight(effects.root);
+	await refuseWhileInFlight(effects);
 	if (!plan.ok) throw refused(plan.refusal, plan.detail);
 	const lock = await effects.lock();
 	if (lock === null)
@@ -203,7 +211,7 @@ export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promi
 		// Re-checked UNDER the lock: a run that started while this one waited for it
 		// releases the lock in its restart window, its journal still in flight
 		// (review 2026-10-30 (5) #10).
-		await refuseWhileInFlight(effects.root);
+		await refuseWhileInFlight(effects);
 		return await preflightAndDrive(createRunJournal(plan), fenced(effects, lock));
 	} finally {
 		await lock.release();
@@ -561,6 +569,15 @@ async function resumeFrom(journal: RunJournal, effects: RunEffects): Promise<Dri
 			),
 		);
 	}
+	const booted = bootedTreeOf(effects);
+	if (codeSwapped(journal) && !runsTargetTree(journal, booted)) {
+		return endOnPreviousTree(journal, effects, booted);
+	}
+	return resumePhases(journal, effects);
+}
+
+/** The run resumes on its own tree (or before the swap settled): settle the interrupted phase, drive on. */
+async function resumePhases(journal: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	const running = journal.phases.find((phase) => phase.outcome === 'running');
 	if (running === undefined) return drive(journal, effects);
 	if (running.step.kind !== 'code') {
@@ -573,10 +590,66 @@ async function resumeFrom(journal: RunJournal, effects: RunEffects): Promise<Dri
 	return settleCodePhase(journal, effects);
 }
 
+/** The tree this process runs, as the effects report it. */
+function bootedTreeOf(effects: RunEffects): BootedTree {
+	return { release: effects.bootedRelease(), digest: effects.bootedDigest?.() ?? null };
+}
+
+/** The run's code phase finished ok: its target tree was put in place. */
+function codeSwapped(journal: RunJournal): boolean {
+	return journal.phases.some((phase) => phase.step.kind === 'code' && phase.outcome === 'ok');
+}
+
+/**
+ * RCY-080: the run swapped code, and the tree resuming it is NOT its target — the
+ * supervisor put the previous tree back during a post-swap phase (a crash loop, a
+ * watchdog probe timeout). That tree must never drive the target release's
+ * remaining phases, verify itself or confirm: the run ENDS here. An interrupted
+ * phase is closed failed first, so the exit is judged as for any post-swap
+ * failure (rollback.ts failureExit): ROLLED_BACK_CODE — maintenance back to what
+ * the operator had, no second rollback ordered (it already happened) — or, when
+ * a model-crossing phase had started, NEEDS_DB_RESTORE with its report
+ * (maintenance stays on, D-2). The sentinel names the target tree, so this tree
+ * cannot flip it: a refused flip is logged, the journal carries the verdict.
+ */
+async function endOnPreviousTree(
+	journal: RunJournal,
+	effects: RunEffects,
+	booted: BootedTree,
+): Promise<DriveOutcome> {
+	const settled = journal.phases.some((phase) => phase.outcome === 'running')
+		? await saved(effects, finishPhase(journal, 'failed', { interrupted: true, booted }))
+		: journal;
+	const why = `the supervisor put ${booted.release} back after the code swap — the target ${journal.to.release} is not the tree running, so the run ends here`;
+	const exit = failureExit(settled, plansOf(settled, effects));
+	if (exit === 'NEEDS_DB_RESTORE') {
+		const report = dbRestoreReport(settled, plansOf(settled, effects));
+		const ended = await saved(effects, { ...transition(settled, exit, why), restore: report });
+		await effects.markNeedsRestore(ended).catch((error: unknown) => {
+			console.error(
+				`[update run] ${ended.run_id}: the sentinel could not say needs_restore:`,
+				error,
+			);
+		});
+		return { state: 'ended', journal: ended };
+	}
+	return endedOnPreviousTree(effects, transition(settled, exit, why));
+}
+
+/** End a boot-owning run on the previous tree, which keeps serving: its lane back (AB10). */
+async function endedOnPreviousTree(
+	effects: RunEffects,
+	journal: RunJournal,
+): Promise<DriveOutcome> {
+	const outcome = await endRun(effects, journal);
+	effects.onEndedOnPreviousTree?.(outcome.journal);
+	return outcome;
+}
+
 /** The code phase's outcome is the booted tree: the run's target, or the previous release. */
 async function settleCodePhase(journal: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	const booted = effects.bootedRelease();
-	if (runsTargetTree(journal, { release: booted, digest: effects.bootedDigest?.() ?? null })) {
+	if (runsTargetTree(journal, bootedTreeOf(effects))) {
 		return drive(await saved(effects, finishPhase(journal, 'ok', { booted })), effects);
 	}
 	const failed = await saved(
@@ -584,7 +657,7 @@ async function settleCodePhase(journal: RunJournal, effects: RunEffects): Promis
 		finishPhase(journal, 'failed', { booted, expected: journal.to.release }),
 	);
 	// The previous tree answers: the swap did not land, or the supervisor already put it back.
-	return endRun(
+	return endedOnPreviousTree(
 		effects,
 		transition(
 			failed,

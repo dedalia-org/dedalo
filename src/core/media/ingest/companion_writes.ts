@@ -42,6 +42,7 @@
  */
 
 import { existsSync, statSync } from 'node:fs';
+import { basename } from 'node:path';
 import { mediaTypeOf } from '../../concepts/media.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { getModelByTipo, getNode, getTranslatableByTipo } from '../../ontology/resolver.ts';
@@ -59,6 +60,7 @@ import { probeFormat } from '../engine/ffmpeg.ts';
 import { assertJobHold } from '../job_scope.ts';
 import { resolveMediaPathOptions } from '../ontology_path.ts';
 import { absoluteFromRelative, buildMediaLocation, type MediaPathOptions } from '../path.ts';
+import { wireLine } from '../wire_line.ts';
 
 /** The sibling components an upload writes to, or null where none is declared. */
 export interface MediaCompanionTargets {
@@ -181,9 +183,11 @@ async function measureDuration(filePath: string): Promise<number | string> {
 	try {
 		const format = (await probeFormat(filePath)) as { format?: { duration?: unknown } } | null;
 		const raw = Number(format?.format?.duration ?? 0);
-		return Number.isFinite(raw) && raw > 0 ? raw : `${filePath} reports no duration`;
+		if (Number.isFinite(raw) && raw > 0) return raw;
+		console.error(`[media] ${filePath} reports no duration`);
+		return `the file (${basename(filePath)}) reports no duration`;
 	} catch (error) {
-		return `the duration of ${filePath} could not be probed (${(error as Error).message})`;
+		return wireLine(`the duration of ${basename(filePath)} could not be probed`, error);
 	}
 }
 
@@ -496,7 +500,7 @@ async function saveCompanionValue(
 		});
 		return result.ok ? [] : [`${role} '${targetTipo}' save failed: ${result.message}`];
 	} catch (error) {
-		return [`${role} '${targetTipo}' save failed: ${(error as Error).message}`];
+		return [wireLine(`${role} '${targetTipo}' save failed`, error)];
 	}
 }
 

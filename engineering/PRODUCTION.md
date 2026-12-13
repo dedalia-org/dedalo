@@ -105,7 +105,13 @@ and removes it once the socket listens or the process exits; the watchdog's
 `--service/--grace` skip extends while that pid lives (bounded by four graces). It
 is written only in a socket directory that is not world-writable (the unit's
 `RuntimeDirectory`, never a shared `/tmp`), never over a live foreign marker, and
-never by a smoke boot. Gate: `boot_marker_native`.
+never by a smoke boot. The watchdog runs as root and the marker is the service
+user's: it reads it (like the update sentinel, the `.env` fallback and the
+`/health` body) only through `read_bounded` — a regular file, not a link, one
+`head -c <cap>` under `timeout` — so a FIFO, a huge or sparse file or a swapped
+link reads as "no marker" in bounded time (RCY-192); the watchdog units carry
+`TimeoutStartSec=` too. Gates: `boot_marker_native`,
+`install_restart_supervisor_tripwire`.
 
 **The sandbox baseline (T1-26 / S15).** Both engine units
 (`deploy/dedalo-ts.service`, `deploy/systemd/dedalo-ts@.service`) carry a
@@ -352,9 +358,10 @@ installer render places things by them:
    `deploy/dedalo-code-rollback.sh`'s two `mv`s), so the instance dir's
    PARENT may be root-owned. The engine refuses an update or restore BEFORE the
    download when it cannot write the instance dir or the backup root
-   (`assertSwapPreconditions` → `unwritableSwapDirs`); a `DEDALO_BACKUP_PATH`
-   outside the instance dir must still be the service user's and on the same
-   filesystem.
+   (`assertSwapPreconditions` → `unwritableSwapDirs`); the backup root itself is
+   the one the rollback and watchdog units are pinned to (`--backup-root`, see
+   §12 *Backup-root resolution*), so its remedy is ownership of that directory
+   (or storage mounted there), never a moved `DEDALO_BACKUP_PATH`.
 2. **ROOT-RUN THINGS** — the pinned Bun runtime and every script a root-started
    unit executes (watchdog, rollback, backup steps, store 5, alert, media
    rules) — live in a **root-owned directory OUTSIDE the instance dir**, per
@@ -479,8 +486,9 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   (nginx `server{}`), `dedalo_media_protection_map.nginx.conf` (nginx `http{}` —
   a `map` cannot live in `server{}`; **omit it and nginx refuses to start**, which
   is deliberate: a half-wired gate must never boot half-open).
-- **nginx needs a reload on a mode change** (`nginx -t && nginx -s reload`); Apache's
-  `.htaccess` applies immediately. The daily cookie rotation needs no reload — that
+- **A mode change needs root's copy refreshed and a reload**, on both web servers:
+  the sites include root's own render of these files (`deploy/dedalo-media-rules.sh`,
+  `--apache` for the `.htaccess`), never the files in the media root. The daily cookie rotation needs no reload — that
   is why the cookie NAME is fixed and only its value rotates.
 - **Never proxy media through Bun.** The gate is one `stat()` in the web server so
   multi-GB files keep `sendfile`/Range and the `mp4` `?start=` clipping handler. A
@@ -488,8 +496,10 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   put in the byte path.
 - `open_file_cache` off (or `_valid ≤ 2s`) on the media locations, or an unpublish
   will not take effect on the next request.
-- **Apache**: the media vhost needs `AllowOverride All` (or at least `FileInfo Options`)
-  and `mod_rewrite`, or the generated `.htaccess` is ignored — silently, and open.
+- **Apache**: the media `<Directory>` is `AllowOverride None` and Includes root's copy
+  (`/etc/apache2/dedalo/<i>/media_protection.conf`); `mod_rewrite` is required. An
+  `AllowOverride` grant on the media tree would let the instance user's `.htaccess`
+  change Apache's behaviour (RCX-245).
 - `MEDIA_DEV_ROUTE_ENABLED` must stay `false`: that route serves media from Bun with
   no per-record ACL and bypasses these rules entirely (MEDIA-04).
 
@@ -934,7 +944,11 @@ The **backup set is five stores** — the matrix DB alone is not a backup:
    status record is live until the verdict is written, a user stop kills the
    dump, a server shutdown does not. Every failure is kept as `<name>.failed`
    (then `.failed.1`, … — an earlier failure is never overwritten; an empty
-   one is deleted). A `*.custom.backup` without the archive header is not a
+   one is deleted). They are evidence for ONE run: the next panel dump, before
+   it adopts or retires anything, reclaims every earlier `<panel dump of this
+   database>.failed[.n]` / `.orphaned[.n]` (backup.ts `reclaimKeptAside`,
+   RCX-247 — a failing streak, an ENOSPC above all, no longer piles them up;
+   the nightly script reclaims its own series the same way). A `*.custom.backup` without the archive header is not a
    backup (only other names degrade to "foreign format, counted unproven").
    **A backup counts only when that full read proves it** (OPS-1), and only
    the archive's own bytes can DISPROVE it: a read killed from outside, an I/O
@@ -997,8 +1011,17 @@ the root bin directory (outside the instance dir — §2.2), and keeps its verdi
 destination (`/var/backups/dedalo-site-builder`, created `0700 root:root` under the unit's
 `UMask=0077`) outside every tree `DEDALO_USER` owns. The destination holds credentials:
 treat the whole backup tree as secret material, which store 4 already made true. The
-failure alarm (`dedalo-backup-alert@.service`) runs as `DEDALO_USER` (journal access through
-`systemd-journal`), also from the root bin directory. Leg E2 of
+set's failure alarm (`dedalo-backup-alert@.service`) runs as `DEDALO_USER` (journal access through
+`systemd-journal`), also from the root bin directory. Store 5 has its OWN alarm,
+`dedalo-backup-site-builder-alert.service` (RCY-190; the installer's twin is
+`dedalo-backup-site-builder-alert@<i>`, RCX-243): root, `UMask=0077`, writing
+`BACKUP_FAILED` beside store 5's own verdict — the set's alarm would land in the set's state
+dir, where the set's 4-store success erased it every night while store 5 kept failing, and
+would copy a root unit's journal into a file `DEDALO_USER` owns. Every alarm unit names the
+ONE mail setting, `--mail-conf /etc/dedalo/backup-alert.conf` (RCY-200: a `systemctl edit`
+drop-in on one alarm never reached the others) — read, never sourced, and ignored unless
+root's and writable by no group or other; `backup_site_builder_alert_native` runs every alarm
+unit, installer's and hand-install's, through a failure, the mail and the next success. Leg E2 of
 `test/unit/operator_commands_tripwire.test.ts` holds every shipped unit, RENDERED for three
 layouts, to this: no root line beside an `EnvironmentFile=`, nothing run as root from outside
 the root bin directory (or a system binary), nothing root executes inside the instance dir, no root write into a tree `DEDALO_USER` owns, no root line naming such a tree
@@ -1214,12 +1237,28 @@ The rule for an installation:
   dump is kept, nothing is pruned and the run exits 3) the N newest, plus
   `--keep-monthly M` the newest of each of the last M months. The series is
   exactly `<stamp>.<db>.postgresql_<label>.custom.backup` for this database
-  and label: a panel dump, another label's or database's dumps, a `.part` or
-  `.orphaned` file are never touched. The systemd unit passes
+  and label: a panel dump, another label's or database's dumps and a `.part`
+  are never pruned — but a file an OPERATOR puts there under the series' own
+  name IS a member and is pruned with it (RCY-405): a restore point to keep
+  belongs under another label or name. Newest is the NAME's stamp, counted
+  only up to the run's own clock (RCY-361): a stamp later than it (a clock that
+  ran ahead) takes no keep or monthly slot, stays, and is named in a warning.
+  What failed runs leave is reclaimed too (RCX-247): every run, a failing one
+  included, first reads again the `.orphaned[.<n>]` files earlier runs (or the
+  engine) kept aside from its own series and removes only those whose bytes are
+  damaged now — a complete one is adopted back, an unreadable one stays (a run's
+  own stay until the next run), and a stop while
+  pg_dump writes removes the run's own `.part`; an empty or undecided part is
+  left for the adoption rule. The systemd unit passes
   `--keep 14 --keep-monthly 12`, the compose stacks `DEDALO_BACKUP_KEEP` and 12,
   the image updater's pre-update dumps `--keep 5`. Leg G (below) holds every
   shipped invocation to `--keep`; `test/unit/db_backup_retention_native.test.ts`
-  runs the pruning.
+  runs the pruning. The installer's units run a root-owned COPY of the script
+  (the instance's bin dir), which an in-app code update does not refresh
+  (RCY-365): an install updated in-app from before RCX-086 keeps the old script
+  and the old drop-in — every dump kept, exit 0, no alarm — until
+  `--refresh-units` re-stages both. The exit 3 above is what the CURRENT script
+  says about an old command line (a compose file, a hand-rendered unit).
 - **A `--delete` mirror is ONE generation, and the shipped jobs no longer
   ship one.** Stores 3 and 4 are copied by `deploy/dedalo-tree-backup.sh`:
   dated `rsync --link-dest` generations (one hardlink per unchanged file),
@@ -1644,6 +1683,14 @@ remove the file by hand once its holder is known dead. A holder that cannot
 read its OWN lock retries, logs, keeps beating, and refuses to publish
 (`media.operation_failed`) rather than concluding the hold was lost.
 
+**The tree is created group-shared.** The engine creates the processes dir,
+`component_locks/` and every share dir with mode `2770` — owner and group read,
+write and search, setgid so every entry inherits the directory's group — set
+after the creation, so the umask cannot narrow it (`PROCESSES_DIR_MODE`,
+`src/core/media/component_lock.ts`). Instances running as different users must
+share one group that owns the dir. A directory the operator created beforehand
+keeps its own mode: give it that group and `chmod 2770`.
+
 **Crash residue cleans itself — on the next attempts, not by a timer.** A dead
 holder's lock is reclaimed by an acquire once the rule above says so: on the
 same machine by the first attempt; from another machine only by an attempt made
@@ -1717,8 +1764,11 @@ diffusion job rows purged after 7 days (daily, sweeper cadence).
 configured window and an executable prune, or an explicit reasoned "kept
 forever" (the records themselves, the Time Machine). The scheduler
 (`DEDALO_RETENTION_SCHEDULER_ENABLED`, on by default) applies the windows once
-shortly after boot and daily thereafter; with every window at its default it has
-nothing to do.
+shortly after boot and daily thereafter. **It is not idle at defaults**: error
+reports, terminal diffusion jobs and expired session-store rows are pruned on a
+default window (the table below names each default; the catalog entry of each key
+is the source). Turn the scheduler off on an instance that shares its database with
+the live installation (a maintenance or smoke-test copy).
 
 | store | rule |
 |---|---|
@@ -1726,9 +1776,9 @@ nothing to do.
 | `matrix_time_machine` | kept forever — it is the only store an undelete restores from |
 | `matrix_activity` | `DEDALO_ACTIVITY_RETENTION_DAYS` (default `0` = keep) |
 | dd1758 publication ledger | `DEDALO_DIFFUSION_LEDGER_RETENTION_DAYS` (default `0` = keep); rows still OWING an unpublish are never pruned |
-| error reports (master only) | `DEDALO_ERROR_REPORT_RETENTION_DAYS` **and** `DEDALO_ERROR_REPORT_MAX_ROWS` — an age window alone cannot bound a burst |
+| error reports (master only) | `DEDALO_ERROR_REPORT_RETENTION_DAYS` (default `90`) **and** `DEDALO_ERROR_REPORT_MAX_ROWS` (default `100000`) — an age window alone cannot bound a burst |
 | diffusion jobs | terminal rows at 7 days (the diffusion sweeper) |
-| session store | sessions/attempts/resets GC'd past their own windows |
+| session store | expired sessions, login buckets and password resets GC'd past their own windows (about a day) |
 
 Why the two matrix windows default to keeping everything: the activity log is
 the record of who changed what and the ledger is the record of what was
@@ -1736,15 +1786,19 @@ published, so a heritage installation's correct default is permanence. What was
 missing was not a deletion policy but a STATED one with a door the engine can
 open (audit 2026-08-26 P2-9 / SEC-21 / PUB-14).
 
-**Rate ceiling at the proxy.** The shipped nginx configs declare a
-`dedalo_api` zone keyed by the source address (`rate=20r/s`) and apply it with
-`burst=40 nodelay` on the API location. Upload chunks — requests carrying
-`Content-Range`, split off by a `map` — count against a separate `dedalo_upload`
-zone (`rate=100r/s`, `burst=100`), so the client's 50 concurrent chunks fit; the
-client retries the rare 503 left (very small chunks on a fast LAN, an unbounded
-pool, several uploaders behind one NAT). The header is client-set: any request
-may claim the upload allowance, so the per-address ceiling is effectively
-100 r/s, not 20 — still finite, beside the login bucket. It is the cheapest of the three
+**Rate ceiling at the proxy.** Every nginx site (the installer's render and the
+shipped `deploy/` files) declares two zones keyed by the source address: `dedalo_api`
+(`rate=20r/s`, `burst=40 nodelay`) on the API location and `dedalo_upload`
+(`rate=100r/s`, `burst=100`) on the multipart-upload location, so the client's 50
+concurrent chunks fit; the client retries the rare 503 left (very small chunks on
+a fast LAN, an unbounded pool, several uploaders behind one NAT). Each location
+counts every request against ONE address-keyed zone, whatever its headers: the
+earlier `Content-Range`-keyed map let any request out of the API zone (RCY-427).
+A request that claims multipart gets the upload ceiling (100 r/s): still finite,
+beside the login bucket. Apache sites carry NO request-rate ceiling
+(`mod_ratelimit` limits bandwidth, not requests — RCY-358). Gates:
+`nginx_site_policy_tripwire` (every site), `web_site_gate_drill` (e) (a real nginx).
+It is the cheapest of the three
 walls in front of the audit trail — the other two being the request-scalar
 bounds at the parse door and the source-global login bucket.
 
@@ -1827,10 +1881,13 @@ starts a journaled run (`<private>/update/runs/<run_id>.json`): preflight
 (superuser) → maintenance ON (held to the end; restored to the operator's
 prior value on CONFIRMED / FAILED_PRE_SWAP / ROLLED_BACK_CODE, left ON on
 NEEDS_DB_RESTORE) → the run's
-backup (newest PROVEN dump inside `DEDALO_BACKUP_TIME_RANGE`, or a journaled
-waiver) → the release's `steps` from `install/update/catalog.json` (default
+backup (newest PROVEN dump inside `DEDALO_BACKUP_TIME_RANGE`, given the run's
+OWN name `<dump dir>/update_runs/<run_id>/<dump>` — a hard link, else a copy
+with the dump's times — so the nightly series' `--keep` prune never deletes the
+file a NEEDS_DB_RESTORE names (RCY-081, `run/run_backup.ts`; reclaimed by the
+next run's backup step); or a journaled waiver) → the release's `steps` from `install/update/catalog.json` (default
 `code → ontology → schema → ancillary`; ontology preconditions before the
-swap) → post-verify (`schema_clean`, `data_version`, `data_model`, `host_units`) →
+swap) → post-verify (`booted_is_target`, `schema_clean`, `data_version`, `data_model`, `host_units`) →
 VERIFIED → confirm → CONFIRMED. After the swap the new tree's boot RESUMES the
 run (`run/boot.ts`): a run whose code phase started owns the boot, so the boot
 runner does not apply migrations — the run's `schema` phase does. Failure
@@ -1955,10 +2012,15 @@ The post-listen confirmation is RETRIED until the database answers
 (`run/boot.ts settleBootConfirmationWhenReachable`, its own uncached 10 s
 probe; 2/5/10/30 s, then once a minute while the process lives — RCX-153): a
 missed first ping never leaves a healthy tree's sentinel `pending` behind a
-green `/health`. A tree its own run ordered out (`ROLLED_BACK_CODE`, newest
-journal, unclosed) never confirms at any boot and stays red (RCX-152) until the
+green `/health`. A tree its own run ordered out (`ROLLED_BACK_CODE`, unclosed,
+and the newest run that SWAPPED code — every journal is read, so a later
+refused / pre-swap / ontology-only run or a torn journal does not withdraw it,
+RCY-078) never confirms at any boot and stays red (RCX-152) until the
 supervisor puts the previous tree back or `bun run update abort <note>`
-withdraws the order.
+withdraws the order. The previous tree, resuming a run whose code phase
+finished ok, never drives it: the run ends there (`ROLLED_BACK_CODE`, or
+`NEEDS_DB_RESTORE` past a crossing — RCY-080), and `booted_is_target` keeps any
+other path from verifying the wrong tree.
 `/health` also reports `data_version` (`ok|pending|ahead|unreachable|unknown`
 against the code's declared data version): `pending` is reported, not red (run
 "Update data"); `ahead` — old code over a newer database — is red; `unreachable`
@@ -2018,17 +2080,28 @@ tree. Re-run the `install` lines after any code update that touched
 The scripts are deliberately self-contained and change rarely, but a drifted
 copy fails the contract silently — refresh it, don't trust it.
 
-**Backup-root resolution (scripts = engine).** The units do not source
-`../private/.env` (on purpose — systemd's env parser mangles raw-JSON
-values), yet the ENGINE writes the sentinel to `DEDALO_BACKUP_PATH` resolved
-through `readEnv` (process env, then `<private>/.env`). The scripts therefore
-resolve the backup root with the SAME precedence: `--backup-root` flag →
-`DEDALO_BACKUP_PATH` in the process environment → `DEDALO_BACKUP_PATH` in
-`<private>/.env` (private dir = `$DEDALO_PRIVATE_DIR`, default the checkout's
-sibling `private/`) → the documented default `<install>/../backups/code`. A
-wrong or unreadable `.env` degrades to the default and logs a WARN — never
-silently. An install that relocated backups needs no unit edit; pinning
-`--backup-root` in the unit is still the most explicit option.
+**Backup-root resolution (the PIN wins; the engine refuses to disagree).**
+The ENGINE writes the sentinel and the previous tree under `DEDALO_BACKUP_PATH`
+resolved through `readEnv` (process env, then `<private>/.env`), default
+`<install>/../backups/code`. The scripts resolve `--backup-root` flag →
+`DEDALO_BACKUP_PATH` in the process environment → in `<private>/.env` → the
+default — but EVERY shipped unit passes `--backup-root <instance>/backups/code`
+(the installer's drop-ins, `dedalo-ts-rollback.service`,
+`dedalo-ts-watchdog.service`), and the flag outranks any `.env`. So a
+`DEDALO_BACKUP_PATH` set in `.env` alone would move the sentinel where no
+supervisor looks: a new tree that never boots would stay down. The engine
+refuses that swap before a byte moves (`supervisorBackupRootRefusal`, RCX-070 /
+RCY-121) and the update panel shows the same verdict on its
+`backup_root_supervisor_reads` line (`SWAP_LOCATION_REFUSALS`, RCY-234). The pin
+it compares against: the writable-roots manifest's `code_backup_root` on an
+installer instance; with no manifest (the single-unit set) the layout root,
+unless `DEDALO_BACKUP_PATH` is declared in the server's PROCESS environment (a
+unit's `Environment=`, compose's `environment:`) — the launcher that declares
+it owns the matching `--backup-root` of its rollback and watchdog. To keep
+restore points on other storage, **mount it at `<instance>/backups/code`**; to
+really relocate the root, change `--backup-root` in every rollback and watchdog
+unit AND declare `DEDALO_BACKUP_PATH` in the server unit's environment — never
+`.env` alone.
 
 **Automatic rollback** is the systemd units' job, on two triggers:
 

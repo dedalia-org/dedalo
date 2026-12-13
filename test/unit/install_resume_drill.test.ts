@@ -31,8 +31,8 @@
  *     install_status `sealed`, the written .env (owned keys, the per-install
  *     ones aside).
  *  SECRETS: no root (or, on a trust connection, database) password in any plan
- *     file, state file or printed line of any run; the generated
- *     DEDALO_SALT_STRING printed EXACTLY ONCE per install, chain included.
+ *     file, state file or printed line of any run; no salt minted or printed
+ *     (RCY-184: the .env holds no DEDALO_SALT_STRING, no run names one).
  *  E  abort: killed after install_ontologies; `--abort` without (or with a
  *     wrong) `--confirm-database` touches nothing; confirmed, the database is
  *     back to ZERO user objects with only its pre-install extensions, the .env
@@ -265,7 +265,7 @@ async function rows(db: string, query: string): Promise<string[]> {
 const LOG_TABLE = /^matrix_(activity|time_machine|counter.*)$/;
 
 /** The .env keys that differ per install by design. */
-const PER_INSTALL_ENV_KEYS = new Set(['DB_NAME', 'DEDALO_SALT_STRING', 'DB_PASSWORD']);
+const PER_INSTALL_ENV_KEYS = new Set(['DB_NAME', 'DB_PASSWORD']);
 
 interface Fingerprint {
 	ontology: string[];
@@ -320,11 +320,16 @@ function expectComplete(dir: string): void {
 	}
 }
 
-/** The salt this install generated, and how often the given output printed it. */
-function saltCount(dir: string, out: string): number {
-	const salt = parseEnvFile(readFileSync(join(dir, '.env'), 'utf8')).DEDALO_SALT_STRING ?? '';
-	expect(salt.length).toBeGreaterThan(8);
-	return out.split(salt).length - 1;
+/**
+ * No salt (RCY-184): the install's .env carries none (it was minted and printed
+ * once before; no v7 code reads it), and no output of the chain names one.
+ */
+function expectNoSalt(dir: string, out: string): void {
+	const env = parseEnvFile(readFileSync(join(dir, '.env'), 'utf8'));
+	// Floor: the .env is the install's real one (its database name written).
+	expect(env.DB_NAME ?? '').not.toBe('');
+	expect(env.DEDALO_SALT_STRING).toBeUndefined();
+	expect(out).not.toContain('DEDALO_SALT_STRING');
 }
 
 // ── the scenarios ────────────────────────────────────────────────────────────
@@ -346,7 +351,7 @@ describe('install resume drill', () => {
 			expectTrustSeamHeld(first.out, dirA);
 			expectComplete(dirA);
 			expect(leaked(first.out + runFilesText(dirA))).toEqual([]);
-			expect(saltCount(dirA, first.out)).toBe(1);
+			expectNoSalt(dirA, first.out);
 			clean = await fingerprint(dbName('a'), dirA);
 			expect(clean.installStatus).toBe('sealed');
 			expect(clean.rootPassword).toBe('set');
@@ -440,7 +445,7 @@ describe('install resume drill', () => {
 			}
 			expect(readState(dirB).runs.length).toBe(steps.length + 1);
 			expect(leaked(out)).toEqual([]);
-			expect(saltCount(dirB, out)).toBe(1);
+			expectNoSalt(dirB, out);
 			expect(await fingerprint(dbName('b'), dirB)).toEqual(clean as Fingerprint);
 		},
 		900000,
@@ -500,7 +505,7 @@ describe('install resume drill', () => {
 			expect(steps.install_ontologies?.attempts).toBe(2);
 			expect(steps.install_hierarchies?.attempts).toBe(2);
 			expect(leaked(all + runFilesText(dirC))).toEqual([]);
-			expect(saltCount(dirC, all)).toBe(1);
+			expectNoSalt(dirC, all);
 			expect(await fingerprint(db, dirC)).toEqual(clean as Fingerprint);
 		},
 		900000,

@@ -65,6 +65,7 @@ import {
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
 	ensureDiffusionActivityTable,
+	ledgerConfirmedWithdrawals,
 	logDiffusionActivity,
 	supersedeOwedUnpublishesOnPublish,
 } from '../core/diffusion_bridge/diffusion_delete.ts';
@@ -271,7 +272,11 @@ export function publishedRecordsOf(
  * row per id for this element, inside the fenced unit, which the retry drain
  * re-runs (idempotent DELETE + withdrawal) after asking the matrix verdict
  * (ruling D7: an unpublish that cannot prove removal stays PENDING, never
- * reported done). Exported for the gate (diffusion_unpublish_fault_matrix_native).
+ * reported done). The ids it DID prove removed get their 'unpublished' row
+ * (RCY-246 — ledgerConfirmedWithdrawals: only a record this element had
+ * published), so the inspector never keeps showing a withdrawn record as
+ * published. Exported for the gates (diffusion_unpublish_fault_matrix_native,
+ * diffusion_unpublish_identity_native).
  */
 export async function removeOrLedgerDebt(
 	session: Pick<WriterSession, 'removeRecords'>,
@@ -280,6 +285,13 @@ export async function removeOrLedgerDebt(
 	context: { elementTipo: string; userId: number; errorLines: string[] },
 ): Promise<void> {
 	const removal = await session.removeRecords(section, sectionIds);
+	const unconfirmed = new Set((removal.unconfirmed?.sectionIds ?? []).map(String));
+	await ledgerConfirmedWithdrawals({
+		sectionTipo: section.sectionTipo,
+		sectionIds: sectionIds.filter((sectionId) => !unconfirmed.has(String(sectionId))),
+		elementTipo: context.elementTipo,
+		userId: context.userId,
+	});
 	if (removal.unconfirmed === undefined) return;
 	for (const sectionId of removal.unconfirmed.sectionIds) {
 		await logDiffusionActivity({
@@ -313,7 +325,7 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
 	const { getMatrixTableFromTipo } = await import('../core/ontology/resolver.ts');
 
-	// Two connections: the fenced unit + the heartbeat beside it.
+	// RUNNER_POOL_MIN (3) connections: the run-start drain's advisory lock, the fenced unit, the heartbeat beside it.
 	assertRunnerPool();
 	const plan = await getCompiledPlan(job.spec.diffusion_element_tipo);
 	const writer = getDiffusionWriter(plan.format);
@@ -454,11 +466,23 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 			maxLevels: Number(options.levels) > 0 ? Number(options.levels) : undefined,
 			principal: ownerPrincipal,
 			...(resume !== undefined ? { resume } : {}),
+			// RCY-247: the same probe, asked between the records of a batch too.
+			shouldStop: () => isCancelRequested(jobId),
 		})[Symbol.asyncIterator]();
 
 		for (;;) {
 			// Resolution and the cancel check hold no transaction.
-			const step = await batches.next();
+			let step: IteratorResult<ResolvedBatch>;
+			try {
+				step = await batches.next();
+			} catch (error) {
+				// Cancelled mid-batch: the batch is discarded, nothing consolidated.
+				if (error instanceof DedaloError && error.code === 'diffusion.cancelled') {
+					await finishCancelled();
+					return;
+				}
+				throw error;
+			}
 			if (step.done === true) break;
 			const batch = step.value;
 			if (await isCancelRequested(jobId)) {

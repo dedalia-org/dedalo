@@ -65,6 +65,7 @@ import { dirname, join } from 'node:path';
 import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
+import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
 import type { RuntimeLstat } from './fapolicyd_rules';
@@ -74,6 +75,7 @@ import {
   IDENTITIES_FILE,
   MAP_GRAMMAR,
   MAP_RENDERER_FILES,
+  MAP_RENDERER_REVISION,
   parseRendererVersion,
   rendererInstallDecision,
   renderIdentities,
@@ -120,7 +122,7 @@ import type {
 } from './render/types';
 import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
-import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
+import { v2ScratchBand, v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { webIncludeRenderer } from './render/web_include';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
@@ -292,6 +294,12 @@ export interface HostState {
    * Absent = not observed: the renderer is then not installed by this plan (planReport says so).
    */
   readonly renderer?: { readonly installed: string | null; readonly ownDigest: string | null };
+  /**
+   * Root's audit-rotator copy (audit_rotator.ts, RCY-100): the installed copy's VERSION text (null =
+   * none) and the digest of THIS agent_dir's rotator closure (null = not readable whole). Absent =
+   * not observed: the rotator is then not installed by this plan (and the unit cannot run).
+   */
+  readonly auditRotator?: { readonly installed: string | null; readonly ownDigest: string | null };
   /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
   readonly hostMap?: { readonly live: boolean; readonly result: string | null };
   /**
@@ -302,6 +310,12 @@ export interface HostState {
    * Absent on a fapolicyd layout = not observed: the plan refuses (it cannot judge).
    */
   readonly fapolicyd?: { readonly daemonActive: boolean; readonly gid: number | null; readonly bunDirEntries: readonly string[] | null };
+  /**
+   * The instances of this v2's scratch template systemd lists, failed ones included (exec.ts
+   * listedScratchInstances over `systemctl list-units --all`). Absent = not observed (the listing
+   * failed): the plan then clears none — "not observed" is never "none listed".
+   */
+  readonly scratchInstances?: readonly { readonly unit: string; readonly port: number }[];
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -440,6 +454,32 @@ export function trustProblem(facts: { readonly uid: number; readonly mode: numbe
   if (facts.uid !== 0 && facts.uid !== rootUid) return `owned by uid ${facts.uid}, not root`;
   if ((facts.mode & 0o022) !== 0) return `group- or world-writable (mode ${octal(facts.mode & 0o777)})`;
   return null;
+}
+
+/**
+ * RCY-259: EVERY entry of agent_dir's walked tree is root's and not group/world-writable — not only
+ * the top directory and the entry. Root copies the audit rotator and the host-map renderer FROM
+ * this tree (audit_rotator.ts, host_map_renderer.ts), so whoever can write any file of it (a hand
+ * copy whose `chown -R` stopped half-way, a file a later edit left 0664) could have root run their
+ * bytes. Symbolic links are entries whose target is judged where it lives (never followed); a link
+ * itself cannot be changed in a root-owned, non-writable directory.
+ */
+export function agentTreeTrustRefusals(layout: AgentLayout, host: HostState, rootUid: number): string[] {
+  const untrusted: string[] = [];
+  for (const path of host.agentTree.paths) {
+    const facts = host.paths.get(path);
+    if (!facts || (facts.type !== 'dir' && facts.type !== 'file')) continue;
+    const problem = trustProblem(facts, rootUid);
+    if (problem !== null) untrusted.push(`'${path}' (${problem})`);
+  }
+  if (untrusted.length === 0) return [];
+  const examples = untrusted.slice(0, TREE_EXAMPLES).join(', ');
+  const more = untrusted.length > TREE_EXAMPLES ? ', …' : '';
+  return [
+    `agent_dir '${layout.agentDir}' holds ${untrusted.length} ${untrusted.length === 1 ? 'entry' : 'entries'} a non-root ` +
+      `principal could replace (${examples}${more}) — root copies the code it runs from this tree: ` +
+      `chown -R root:root ${layout.agentDir} && ${TREE_FIX(layout.agentDir)}`,
+  ];
 }
 
 /* ── the account that runs it can read and run it ─────────────────────────────────── */
@@ -752,6 +792,18 @@ export interface UnitAction {
   readonly op: 'enable' | 'start' | 'restart';
   readonly unit: string;
 }
+/**
+ * RCY-104 × RCY-373: a v2 scratch instance listed OUTSIDE the instance's scratch band — the polkit
+ * rule grants the agent start/stop of the band only, so the agent can never stop it (a pre-band
+ * agent's ephemeral port, a band left by a re-ported v2.port). Root stops it and resets its failed
+ * state, so after apply every listed scratch instance is one the agent's sweep may stop.
+ */
+export interface ScratchClearAction {
+  readonly op: 'scratch-clear';
+  readonly unit: string;
+  /** The band the instance is outside of (for the report line). */
+  readonly band: { readonly first: number; readonly last: number };
+}
 /** `chattr +a` on the audit trail (the audit contract, instance/roots.ts). */
 export interface AppendOnlyAction {
   readonly op: 'append-only';
@@ -890,12 +942,14 @@ export type Action =
   | WebConfigtestAction
   | WebReloadAction
   | UnitAction
+  | ScratchClearAction
   | RemoveTreeAction
   | ProvisionRecordAction;
 
 const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'renderer-install']);
 const TAIL_ORDER: readonly Action['op'][] = [
   'daemon-reload',
+  'scratch-clear',
   'selinux-module-install',
   'selinux-import',
   'selinux-module-remove',
@@ -943,6 +997,9 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
   const dirs: ExtraDir[] = [
     { path: layout.host.base, modeKey: 'hostBase', hostWide: true },
     { path: layout.host.locksDir, modeKey: 'hostLocks', hostWide: true },
+    // Root's audit-rotator copies (RCY-100): every instance has one, its own directory below.
+    { path: layout.host.auditRotatorBase, modeKey: 'auditRotator', hostWide: true },
+    { path: layout.auditRotatorDir, modeKey: 'auditRotator', hostWide: false },
   ];
   if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
     dirs.push(
@@ -1143,6 +1200,8 @@ export function plan(
         '(frozen, production-only) and copy that tree',
     );
   }
+  // 2a. …all of it, every file root copies code from (RCY-259).
+  refusals.push(...agentTreeTrustRefusals(layout, host, rootUid));
   // 2b. …and the accounts that RUN it can reach it; the socket's group is the work system's.
   refusals.push(...accessRefusals(layout, host));
   const engineGroupProblem = engineGroupRefusal(layout, host);
@@ -1505,9 +1564,17 @@ export function plan(
       metadata(metaActions, identitiesPath, facts, own, row.mode);
     }
     for (const entry of host.contributions ?? []) {
-      if (!entry.name.endsWith('.json')) continue; // an agent's in-flight temp, not a contribution
-      const name = entry.name.slice(0, -'.json'.length);
+      // A dot-name is an agent's in-flight temp (`.<instance>.json.<random>.tmp`, rules/map.ts): never
+      // swept here. Any OTHER name that is not `<x>.json` is no contribution at all — the renderer
+      // never reads it (RCY-264) — and is removed like an undeclared one.
+      if (entry.name.startsWith('.')) continue;
       const path = join(layout.host.nginxContribDir, entry.name);
+      if (!entry.name.endsWith('.json')) {
+        fsActions.push({ op: 'remove', path, why: 'not a contribution name (<instance>.json)' });
+        removed.push(path);
+        continue;
+      }
+      const name = entry.name.slice(0, -'.json'.length);
       if (name === '_seed' && entry.type === 'file' && entry.uid === rootUid) continue; // init's seed (§5.10)
       const owner = owners.get(name);
       let why: string | null = null;
@@ -1521,7 +1588,8 @@ export function plan(
     }
   }
 
-  // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded (rendererInstallDecision).
+  // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded and never flipped between
+  //     two copies of one revision (rendererInstallDecision, RCY-267; a 'mismatch' is planReport drift).
   if (mapManaged(layout) && host.renderer !== undefined) {
     const own = host.renderer.ownDigest;
     if (own === null) {
@@ -1531,7 +1599,7 @@ export function plan(
       );
     } else {
       const installed = parseRendererVersion(host.renderer.installed);
-      const decision = rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, digest: own });
+      const decision = rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
       if (decision.install) {
         const subdirs = [...new Set(MAP_RENDERER_FILES.flatMap(file => subdirsOf(file)))]
           .sort()
@@ -1543,7 +1611,7 @@ export function plan(
           files: [...MAP_RENDERER_FILES],
           subdirs,
           bun: layout.bunBin,
-          versionBody: renderRendererVersion({ grammar: MAP_GRAMMAR, digest: own, from: layout.instance }),
+          versionBody: renderRendererVersion({ grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own, from: layout.instance }),
           why: decision.why,
           uid: rootUid,
           gid: host.groups.get('root') ?? 0,
@@ -1551,6 +1619,9 @@ export function plan(
       }
     }
   }
+
+  // 7d. Root's audit-rotator copy (RCY-100): the instance's own agent's, replaced on any digest change.
+  planAuditRotator(layout, host, rootUid, fsActions, refusals);
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
   //     directory, nothing in the trust database), written on drift, never over a file that is
@@ -1620,6 +1691,7 @@ export function plan(
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
   if (effects.has('daemon_reload')) tail.push({ op: 'daemon-reload' });
+  tail.push(...strayScratchClears(layout, host));
   if (effects.has('reload_fpm') && layout.site?.v1 != null) {
     const { bin, unit } = layout.site.v1.fpm;
     tail.push({ op: 'fpm-configtest', bin, lock: webLock });
@@ -1673,6 +1745,18 @@ export function plan(
   const actions = [...fsActions, ...metaActions, ...sealActions, ...tail];
   assertPlanIsCoherent(actions, host);
   return actions;
+}
+
+/**
+ * Every listed scratch instance of this v2 OUTSIDE its band (ScratchClearAction): the agent may
+ * not stop it, root does. The band's own are the agent's, under its per-API lock — never root's
+ * (one may be a live install's scratch). Not observed = none planned.
+ */
+export function strayScratchClears(layout: AgentLayout, host: HostState): ScratchClearAction[] {
+  const band = v2ScratchBand(layout.v2.port);
+  return (host.scratchInstances ?? [])
+    .filter(({ port }) => port < band.first || port > band.last)
+    .map(({ unit }) => ({ op: 'scratch-clear', unit, band: { first: band.first, last: band.last } }));
 }
 
 /* ── fapolicyd ────────────────────────────────────────────────────────────────────── */
@@ -1962,6 +2046,45 @@ function retireTree(layout: AgentLayout, host: HostState, tree: RecordedTree, ct
 }
 
 /** `src/rules/x.ts` → ['src', 'src/rules']: the directories a relative file needs, parents first. */
+/**
+ * Root's audit-rotator copy (audit_rotator.ts): the closure copied from agent_dir (judged whole:
+ * agentTreeTrustRefusals), the verified bun, the empty bunfig, VERSION last — the same
+ * `renderer-install` action as the host-map renderer, into the instance's own directory.
+ */
+function planAuditRotator(
+  layout: AgentLayout,
+  host: HostState,
+  rootUid: number,
+  fsActions: Action[],
+  refusals: string[],
+): void {
+  if (host.auditRotator === undefined) return;
+  const own = host.auditRotator.ownDigest;
+  if (own === null) {
+    refusals.push(
+      `the audit rotator's files could not be read whole from agent_dir '${layout.agentDir}' ` +
+        `(${AUDIT_ROTATOR_FILES.join(', ')}) or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`,
+    );
+    return;
+  }
+  const decision = auditRotatorDecision(host.auditRotator.installed, own);
+  if (!decision.install) return;
+  fsActions.push({
+    op: 'renderer-install',
+    dir: layout.auditRotatorDir,
+    sourceDir: layout.agentDir,
+    files: [...AUDIT_ROTATOR_FILES],
+    subdirs: [...new Set(AUDIT_ROTATOR_FILES.flatMap(file => subdirsOf(file)))]
+      .sort()
+      .filter(sub => !host.paths.has(join(layout.auditRotatorDir, sub))),
+    bun: layout.bunBin,
+    versionBody: renderAuditRotatorVersion(own, layout.instance),
+    why: decision.why,
+    uid: rootUid,
+    gid: host.groups.get('root') ?? 0,
+  });
+}
+
 function subdirsOf(file: string): string[] {
   const parts = file.split('/').slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
@@ -2226,10 +2349,27 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
         (result === null ? '; the renderer has not run' : `; last render ${result.outcome}, ${result.contributions.length} contribution(s), ${result.invalid} invalid`),
     );
     const installed = parseRendererVersion(host.renderer?.installed ?? null);
-    if (installed !== null) facts.push(`host map renderer: grammar ${installed.grammar}, digest ${installed.digest.slice(0, 12)}, installed by '${installed.from}'`);
+    if (installed !== null) {
+      facts.push(
+        `host map renderer: grammar ${installed.grammar}, revision ${installed.revision ?? 0}, digest ${installed.digest.slice(0, 12)}, installed by '${installed.from}'`,
+      );
+      const own = host.renderer?.ownDigest ?? null;
+      const decision = own === null ? null : rendererInstallDecision(installed, { grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION, digest: own });
+      if (decision?.why === 'mismatch') {
+        drift.push(
+          `root's host map renderer copy (${layout.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by ` +
+            `'${installed.from}') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION} (digest ` +
+            `${installed.digest.slice(0, 12)}, this agent ${own?.slice(0, 12)}): one of the two trees was modified, so apply ` +
+            `does not replace it — reinstall the modified agent, or remove ${layout.host.mapRendererDir}/VERSION to let the next apply install this agent's copy`,
+        );
+      }
+    }
     for (const refusal of result?.refused ?? []) {
       const line = `the host map renderer refused '${refusal.instance}': ${refusal.reason}`;
-      if (refusal.reason === 'map_contribution_newer') drift.push(`${line} — run 'provision apply' for that newer instance (it upgrades the renderer)`);
+      // RCY-258: a newer refusal holds THAT instance only (its previous entry is kept, every sibling renders).
+      if (refusal.reason === 'map_contribution_newer') {
+        drift.push(`${line} — run 'provision apply' for instance '${refusal.instance}' (it upgrades the renderer); its previous map entry is kept`);
+      }
       else facts.push(line);
     }
   }
@@ -2454,6 +2594,8 @@ export function describe(action: Action): string {
     case 'start':
     case 'restart':
       return `systemctl ${action.op} ${action.unit}`;
+    case 'scratch-clear':
+      return `systemctl stop ${action.unit}, then reset-failed (a v2 scratch instance outside this instance's band ${action.band.first}-${action.band.last}: the agent may not stop it)`;
     default: {
       const unreachable: never = action;
       throw new Error(`plan: unknown action ${JSON.stringify(unreachable)}`);

@@ -31,9 +31,10 @@
  *
  * ONE EXCEPTION, and it is NOT metadata: when the DELETE that emptied the record
  * takes its LAST media file, the same locked write clears the drawing that
- * belonged to that picture (`lib_data` → null, `svg_file_data` dropped) and
- * appends the cleared value to the Time Machine in the same transaction. The
- * layers are scholarship, not a cache — hence the audit row. See
+ * belonged to that picture (`lib_data` → null, `svg_file_data` dropped) as an
+ * AUDITED save in the same transaction (the save path's history, with its
+ * save-before backfill, and every save obligation — RCY-065). The layers are
+ * scholarship, not a cache — hence the audit. See
  * `reconcileStoredFilesInfo` options and the SVG-envelope lifecycle policy in
  * engineering/MEDIA_SPEC.md.
  */
@@ -41,9 +42,13 @@
 import { config } from '../../../config/config.ts';
 import { canonicalEquals } from '../../concepts/canonical_json.ts';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
-import { dbTimestamp } from '../../db/db_timestamp.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
-import { readMatrixKeyForUpdate, updateMatrixKeysData } from '../../db/matrix_write.ts';
+import {
+	absorbComponentItemIds,
+	allocateComponentItemId,
+	readMatrixKeyForUpdate,
+	updateMatrixKeysData,
+} from '../../db/matrix_write.ts';
 import {
 	isInTransaction,
 	MAINTENANCE_LOCK_TIMEOUT,
@@ -51,7 +56,6 @@ import {
 	sqlStateOf,
 	withTransaction,
 } from '../../db/postgres.ts';
-import { recordTimeMachine } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
 	effectiveSaveLang,
@@ -138,8 +142,9 @@ export type FilesInfoReconcileAction =
  * transform refused a change it may not make here, e.g. a shrink).
  *
  * WHAT MAY RUN UNDER THE LOCK. The row lock is held while it runs, so it is
- * SYNCHRONOUS (by type; at run time a promise "decision" is no item array — the
- * jsonb write refuses it `internal.invariant`, rolled back, nothing written) — no
+ * SYNCHRONOUS (by type; at run time a "decision" that is not an item array — a
+ * promise — is refused `internal.invariant` before anything reads it
+ * (assertSyncDecision), rolled back, nothing written) — no
  * await, no network, no file WRITE.
  * The ONE file work allowed is the bounded, read-only STAT of the locked items'
  * own files: repair.ts rescanMediaItems, one stat per quality × extension of each
@@ -215,6 +220,17 @@ export function perRecordLockWaitMs(ceiling: number = config.ops.dbStatementTime
 	return ceiling > 0 ? Math.max(1, Math.min(maintenance, Math.floor(ceiling / 2))) : maintenance;
 }
 
+/** The decision a transform returned, refused unless it is a synchronous one. */
+function assertSyncDecision(
+	decision: ReturnType<MediaItemsTransform>,
+): ReturnType<MediaItemsTransform> {
+	if ('skip' in decision || Array.isArray(decision.write)) return decision;
+	throw new DedaloError('internal.invariant', {
+		message:
+			'files_info_persist: a transform returned no synchronous decision (an async transform?)',
+	});
+}
+
 function parseDurationMs(duration: string): number {
 	const match = /^(\d+)(ms|s)$/.exec(duration);
 	if (match === null) {
@@ -265,24 +281,75 @@ export async function transformStoredMediaItems(
 			);
 			if (stored === null) return { action: 'missing', affected: 0 }; // row gone
 			const locked = stored as StoredMediaItem[];
-			const decision = transform(locked);
+			const decision = assertSyncDecision(transform(locked));
 			if ('skip' in decision) return { action: decision.skip, affected: 0 };
 			// "the transform wrote what was already stored" is a noop (key order ignored)
 			if (canonicalEquals(decision.write, locked)) return { action: 'noop', affected: 0 };
+			const write = await mintIntroducedItemIds(table, target, locked, decision.write);
 			const history = await beginMediaHistory(table, target, options.audit);
 			const affected =
 				options.audit === undefined
-					? await writeItems(table, target, decision.write)
-					: await writeAuditedItems(table, target, decision.write, options.audit);
+					? await writeItems(table, target, write)
+					: await writeAuditedItems(table, target, write, options.audit);
 			if (affected === 0) return { action: 'missing', affected: 0 };
 			if (history !== null) await finishSaveHistory(history, { saveTm: true, now: new Date() });
-			await runPostWriteHook(options, decision.write);
-			return { action: 'written', affected, items: decision.write };
+			await runPostWriteHook(options, write);
+			return { action: 'written', affected, items: write };
 		});
 	} catch (error) {
 		if (isLockTimeout(error)) return { action: 'locked', affected: 0 };
 		throw error;
 	}
+}
+
+/**
+ * THE ITEM-ID LAW at the media door (RCX-309): an item the transform INTRODUCES —
+ * an id that no locked item carries (an upload's first item of a language, a
+ * reconcile creating the item of an empty key) — is numbered from the component's
+ * item COUNTER (allocateComponentItemId, the save path's door), never from the ids
+ * that happen to survive: `max(stored) + 1` handed a retired id (an item deleted,
+ * its frames or its Time Machine history still naming it) to new content. Where a
+ * record's counter lags its data (an upload before this door, a TM restore that
+ * absorbs only its after-image) the LOCKED ids are absorbed first, so the counter
+ * itself rises past them and every minted id is the counter's own — never an id
+ * above it that a later allocation could hand out again (the import doors' order:
+ * absorb, then allocate). Items the lock already holds keep their ids.
+ */
+async function mintIntroducedItemIds(
+	table: string,
+	target: { sectionTipo: string; sectionId: number; componentTipo: string },
+	locked: readonly StoredMediaItem[],
+	write: readonly StoredMediaItem[],
+): Promise<StoredMediaItem[]> {
+	const known = new Set(locked.map((item) => item.id).filter(isItemId));
+	if (write.some((item) => !(isItemId(item.id) && known.has(item.id)))) {
+		await absorbComponentItemIds(
+			table,
+			target.sectionTipo,
+			target.sectionId,
+			target.componentTipo,
+			locked,
+		);
+	}
+	const out: StoredMediaItem[] = [];
+	for (const item of write) {
+		if (isItemId(item.id) && known.has(item.id)) {
+			out.push(item);
+			continue;
+		}
+		const id = await allocateComponentItemId(
+			table,
+			target.sectionTipo,
+			target.sectionId,
+			target.componentTipo,
+		);
+		out.push({ ...item, id });
+	}
+	return out;
+}
+
+function isItemId(id: unknown): id is number {
+	return typeof id === 'number' && Number.isSafeInteger(id);
 }
 
 /** The save-path history of an audited media write, opened under the row lock (null: unaudited). */
@@ -424,8 +491,9 @@ export interface FilesInfoReconcileInput {
  * envelope file and the drawing are one thing: when the delete removes the
  * record's LAST media file, the layers that belonged to that picture must go with
  * it, or the next upload loads the old vectors over the new image. The clear is a
- * curated-value change, so it is audited: the same locked transaction appends the
- * cleared value to the Time Machine.
+ * curated-value change, so it is an AUDITED save in the same locked transaction:
+ * beginSaveHistory/finishSaveHistory (a drawing with no visible history is recorded
+ * BEFORE the clear) and persistRecordKeys (RCY-065).
  */
 export interface ReconcileOptions {
 	/** Clear `lib_data`/`svg_file_data` on the matching language item(s). */
@@ -471,7 +539,7 @@ export async function repairStoredFilesInfo(
 function drawingAuditFor(
 	input: FilesInfoReconcileInput,
 	options: ReconcileOptions,
-): { userId: number; lang: string } | null {
+): { userId: number } | null {
 	if (options.resetDrawing !== true) return null;
 	if (typeof options.auditUserId !== 'number') {
 		throw new DedaloError('internal.invariant', {
@@ -484,30 +552,7 @@ function drawingAuditFor(
 			},
 		});
 	}
-	return { userId: options.auditUserId, lang: input.lang ?? 'lg-nolan' };
-}
-
-/** The Time Machine append, as the transform's post-write hook (absent = no reset). */
-function drawingAuditHook(
-	input: FilesInfoReconcileInput,
-	audit: { userId: number; lang: string } | null,
-): Pick<MediaTransformOptions, 'onWrite'> {
-	if (audit === null) return {};
-	return {
-		onWrite: async (items: readonly StoredMediaItem[]) => {
-			await recordTimeMachine(
-				{
-					sectionTipo: input.sectionTipo,
-					sectionId: input.sectionId,
-					componentTipo: input.componentTipo,
-					lang: audit.lang,
-					userId: audit.userId,
-					data: items,
-				},
-				dbTimestamp(new Date()),
-			);
-		},
-	};
+	return { userId: options.auditUserId };
 }
 
 async function runReconcile(
@@ -543,7 +588,15 @@ async function runReconcile(
 		},
 		{
 			lockWait: 'request',
-			...drawingAuditHook(input, drawingAudit),
+			// THE RESET IS A USER EDIT (RCY-065): the layers are scholarship, so the clear
+			// goes through the AUDITED branch — beginSaveHistory/finishSaveHistory (with the
+			// save-before backfill: a drawing that has no visible history is recorded BEFORE
+			// it is cleared, so it stays restorable) and persistRecordKeys (every save
+			// obligation). A hand-written after-only TM row left an unversioned drawing
+			// unrecoverable.
+			...(drawingAudit === null
+				? {}
+				: { audit: { userId: drawingAudit.userId, bulkProcessId: null } }),
 		},
 	);
 	if (outcome.action === 'missing') return { action: 'missing', affected: 0 };
@@ -708,6 +761,9 @@ export function buildUploadedMediaItems(input: UploadedMediaItemsInput): StoredM
 	if (targetIndex >= 0) {
 		items[targetIndex] = applied(items[targetIndex] as StoredMediaItem);
 	} else {
+		// PROVISIONAL: the DB-free answer. The door renumbers an introduced item from
+		// the component's item counter (transformStoredMediaItems →
+		// mintIntroducedItemIds, RCX-309); this id stands only for pure callers.
 		const nextId =
 			items.reduce((max, i) => (typeof i.id === 'number' && i.id > max ? i.id : max), 0) + 1;
 		const fresh: StoredMediaItem = { id: nextId };

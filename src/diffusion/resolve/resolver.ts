@@ -64,7 +64,6 @@ import {
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../core/ontology/section_map.ts';
-import { getChildren } from '../../core/relations/children.ts';
 import { pointerIsExistenceOnly } from '../../core/relations/config_children.ts';
 import {
 	componentLocators,
@@ -75,13 +74,14 @@ import {
 	readsComputedLocators,
 	relationIndexQuestion,
 } from '../../core/relations/locator_source.ts';
-import { getParents, getParentsRecursive } from '../../core/relations/parent.ts';
+import { getParentsRecursive } from '../../core/relations/parent.ts';
 import { externalTargetRecord } from '../../core/relations/relation_core.ts';
 import {
 	EmissionContext,
 	readComponentItems,
 	readStoredComponentItems,
 } from '../../core/resolve/component_data.ts';
+import type { CellFrontier } from '../../core/resolve/relation_list.ts';
 import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
 import { REFERENCE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import {
@@ -91,6 +91,7 @@ import {
 } from '../../core/search/search_related.ts';
 import {
 	type FrontierScope,
+	frontierAllowedComponents,
 	frontierComponentAllowed,
 	frontierRecordAllowed,
 	noteFrontierRefusal,
@@ -127,7 +128,11 @@ import {
 	joinIconographyScenes,
 	parseTagValueToHtml,
 } from './ddo_fns.ts';
-import { defaultPublicationValue, PHP_NUMBER_TYPES_OPTION } from './default_value.ts';
+import {
+	defaultPublicationValue,
+	markupSafeMeta,
+	PHP_NUMBER_TYPES_OPTION,
+} from './default_value.ts';
 import {
 	type ExternalPublicationDegradation,
 	type ExternalPublicationEnv,
@@ -150,7 +155,9 @@ import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
 import type { RewriterEnv } from './rewriters.ts';
 import { buildRewriterFns } from './rewriters.ts';
+import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
+import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
 import type { ExtraStepFn, FieldTransformSpec, MergeColumnRef } from './transform.ts';
 import { fieldValuesToColumn } from './transform.ts';
 
@@ -262,6 +269,32 @@ export interface ResolveOptions {
 	 * mutated.
 	 */
 	resume?: ResumeState;
+	/**
+	 * The job's cancel probe (RCY-247): asked BETWEEN RECORDS of a batch, at most
+	 * once per STOP_PROBE_INTERVAL_MS. A yes throws `diffusion.cancelled` — the
+	 * batch in flight is discarded (nothing of it reaches a target, the cursor
+	 * stays at the last committed batch). Without it a batch whose records each
+	 * cost minutes (an rdf link closure) could not be cancelled until it ended.
+	 */
+	shouldStop?: () => Promise<boolean> | boolean;
+}
+
+/** The least time between two cancel probes inside a batch (one DB read each). */
+export const STOP_PROBE_INTERVAL_MS = 1000;
+
+/** A throttled cancel probe: answers the caller's probe at most once per interval. */
+export function throttledStopProbe(
+	probe: (() => Promise<boolean> | boolean) | undefined,
+	intervalMs: number = STOP_PROBE_INTERVAL_MS,
+	now: () => number = Date.now,
+): () => Promise<boolean> {
+	if (probe === undefined) return async () => false;
+	let askedAt = Number.NEGATIVE_INFINITY;
+	return async () => {
+		if (now() - askedAt < intervalMs) return false;
+		askedAt = now();
+		return await probe();
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +330,8 @@ interface PreparedField {
 
 export interface RunContext {
 	plan: PublicationPlan;
+	/** The throttled cancel probe asked between records (RCY-247; throttledStopProbe). */
+	stopRequested: () => Promise<boolean>;
 	options: Required<Pick<ResolveOptions, 'sectionTipo' | 'runStartedAt'>> & ResolveOptions;
 	parserCtx: ParserContext;
 	maxLevels: number;
@@ -352,6 +387,10 @@ export interface RunContext {
 	 * getChildren sibling-orders IN PROCESS (one record read per child) when
 	 * the section_map declares a thesaurus order. */
 	relationChildrenCache: LocatorRunMemo<StoredLocator>;
+	/** `${parent_tipo}|${parent_id}` → its ordered child keys (map_parent_to_norder, RCX-201). */
+	siblingOrderMemo: SiblingOrderMemo;
+	/** record key → may the run's principal read this hop / link TARGET (RCY-242, bounded). */
+	frontierTargetMemo: Map<string, boolean>;
 	/** section_tipo → section_map thesaurus 'model' element tipo (typology). */
 	typologyElementCache: Map<string, { tipo: string; model: string } | null>;
 	/** section_tipo → dd_ontology term translations (section-label hop fn). */
@@ -501,6 +540,45 @@ function drainExternalDegradations(
 		});
 	}
 	return outages.length === 0 ? null : { sectionId: record.section_id, reason: outages.join('; ') };
+}
+
+/** The report suffix of a field-failure hold-back (RCY-091). */
+const FIELD_FAILURE_SKIP_SUFFIX =
+	' — row SKIPPED (field could not be resolved; previous publication kept; retried by the next run)';
+
+/**
+ * A record whose FIELD failed to resolve is HELD BACK (RCY-091 / RCX-059 —
+ * the C49 posture, extended from external outages to every field failure).
+ * Writing the row would project the errored field as EMPTY over the value the
+ * public site holds (ON DUPLICATE KEY UPDATE NULL): a transient fault — a
+ * statement timeout, an unmaintained relation index — would blank a published
+ * column for every record of the run while the job reported 'completed'. So
+ * nothing is written and nothing removed for it (the previous publication
+ * stays, ResolvedBatch.skipped), each failure line says so, and the next run
+ * retries it. A DETERMINISTIC failure (an unported fn, a broken definition)
+ * holds the record back on every run, loudly, until the definition is fixed —
+ * an empty column is never the outcome of an error.
+ */
+function heldBackOnFieldFailures(
+	record: MatrixRecord,
+	failedFields: readonly FieldResolutionError[],
+): SkippedRecord | null {
+	if (failedFields.length === 0) return null;
+	for (const failure of failedFields) failure.message += FIELD_FAILURE_SKIP_SUFFIX;
+	return {
+		sectionId: record.section_id,
+		reason: `field resolution failed: ${failedFields.map((failure) => failure.columnName).join(', ')}`,
+	};
+}
+
+/** The record's hold-back: an external OUTAGE and/or a failed field (both keep the previous publication). */
+function heldBack(
+	outage: SkippedRecord | null,
+	fieldFailure: SkippedRecord | null,
+): SkippedRecord | null {
+	if (outage === null) return fieldFailure;
+	if (fieldFailure === null) return outage;
+	return { sectionId: outage.sectionId, reason: `${outage.reason}; ${fieldFailure.reason}` };
 }
 
 /**
@@ -752,11 +830,43 @@ async function iriTitlesByItemId(
 	record: MatrixRecord,
 	iriTipo: string,
 ): Promise<Map<string, string>> {
-	return resolveIriTitles(record, iriTipo, async (frame) => {
-		const target = (await loadRecords(ctx, frame.sectionTipo, [frame.sectionId])).get(
-			RECORD_KEY(frame.sectionTipo, frame.sectionId),
-		);
-		if (target === null || target === undefined) return null;
+	return resolveIriTitles(
+		record,
+		iriTipo,
+		iriFrameLabelReader({
+			allowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+			loadRecord: async (sectionTipo, sectionId) =>
+				(await loadRecords(ctx, sectionTipo, [sectionId])).get(
+					RECORD_KEY(sectionTipo, sectionId),
+				) ?? null,
+		}),
+	);
+}
+
+/** The reads an iri label frame needs (iriTitlesByItemId wires the run's). */
+export interface IriFrameLabelDeps {
+	allowed: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
+	loadRecord: (sectionTipo: string, sectionId: number | string) => Promise<MatrixRecord | null>;
+}
+
+/**
+ * The dd560 label reader: the frame's TARGET is another record whose label
+ * values are published as the iri title (row and rdf document alike), so it is
+ * a REACHED target (RCY-242 class, review S3): one the run's principal may not
+ * read yields NO title and is never loaded. Gate: diffusion_reached_target_frontier.
+ */
+export function iriFrameLabelReader(
+	deps: IriFrameLabelDeps,
+): (frame: {
+	sectionTipo: string;
+	sectionId: number | string;
+	frameTipo: string;
+	labelTipos: readonly string[];
+}) => Promise<string | null> {
+	return async (frame) => {
+		if (!(await deps.allowed(frame.sectionTipo, frame.sectionId))) return null;
+		const target = await deps.loadRecord(frame.sectionTipo, frame.sectionId);
+		if (target === null) return null;
 		const parts: string[] = [];
 		for (const labelTipo of frame.labelTipos) {
 			const model = (await getNode(labelTipo))?.model;
@@ -779,7 +889,7 @@ async function iriTitlesByItemId(
 			if (typeof raw === 'string' && raw !== '') parts.push(raw);
 		}
 		return parts.length > 0 ? parts.join(', ') : null;
-	});
+	};
 }
 
 /**
@@ -833,22 +943,59 @@ async function ancestorChainOf(ctx: RunContext, link: ResolvedLink): Promise<Res
 	const selfKey = RECORD_KEY(link.sectionTipo, link.sectionId);
 	const cached = getBoundedRunMemo(ctx.ancestorCache, selfKey);
 	if (cached !== undefined) return cached;
-
-	const nodeOf = async (sectionTipo: string, sectionId: number | string): Promise<ResolvedLink> => {
-		const node: ResolvedLink = { sectionTipo, sectionId };
-		const term = await termRecordOf(ctx, sectionTipo, sectionId);
-		if (term !== undefined) node.term = term;
-		node.typologyTermId = await typologyTermIdOf(ctx, sectionTipo, sectionId);
-		return node;
-	};
-
-	const chain: ResolvedLink[] = [await nodeOf(link.sectionTipo, link.sectionId)];
-	const { ancestors } = await getParentsRecursive(link.sectionId, link.sectionTipo);
-	for (const ancestor of ancestors) {
-		if (typeof ancestor.section_tipo !== 'string' || ancestor.section_id === undefined) continue;
-		chain.push(await nodeOf(ancestor.section_tipo, ancestor.section_id));
-	}
+	const chain = await buildAncestorChain(link, {
+		parentsOf: async (sectionTipo, sectionId) =>
+			(await getParentsRecursive(sectionId, sectionTipo)).ancestors,
+		nodeOf: async (sectionTipo, sectionId) => {
+			const node: ResolvedLink = { sectionTipo, sectionId };
+			const term = await termRecordOf(ctx, sectionTipo, sectionId);
+			if (term !== undefined) node.term = term;
+			node.typologyTermId = await typologyTermIdOf(ctx, sectionTipo, sectionId);
+			return node;
+		},
+		allowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+	});
 	setBoundedRunMemo(ctx.ancestorCache, selfKey, chain, RECORD_CACHE_LIMIT);
+	return chain;
+}
+
+/** The reads one ancestor chain needs — the run's seams (ancestorChainOf), a test's fakes. */
+export interface AncestorChainDeps {
+	/** Every unique ancestor of a record (component_relation_parent DFS). */
+	parentsOf: (
+		sectionTipo: string,
+		sectionId: number | string,
+	) => Promise<readonly { section_tipo?: unknown; section_id?: unknown }[]>;
+	/** One node with its prefetched term — a READ of that record. */
+	nodeOf: (sectionTipo: string, sectionId: number | string) => Promise<ResolvedLink>;
+	/** The DIFF-C frontier verdict for a reached record (frontierTargetAllowed). */
+	allowed: (sectionTipo: string, sectionId: number | string) => Promise<boolean>;
+}
+
+/**
+ * [self, …ancestors] — an ancestor is a REACHED target (RCY-242): its term is
+ * published into the owner's row, so one the run's principal may not read is
+ * DROPPED before it is read (nodeOf never called — no term, no typology). The
+ * self node is the hop target, already admitted by resolveHop. Gate:
+ * diffusion_reached_target_frontier.
+ */
+export async function buildAncestorChain(
+	link: ResolvedLink,
+	deps: AncestorChainDeps,
+): Promise<ResolvedLink[]> {
+	const chain: ResolvedLink[] = [await deps.nodeOf(link.sectionTipo, link.sectionId)];
+	for (const ancestor of await deps.parentsOf(link.sectionTipo, link.sectionId)) {
+		const sectionTipo = ancestor.section_tipo;
+		const sectionId = ancestor.section_id;
+		if (
+			typeof sectionTipo !== 'string' ||
+			(typeof sectionId !== 'number' && typeof sectionId !== 'string')
+		) {
+			continue;
+		}
+		if (!(await deps.allowed(sectionTipo, sectionId))) continue;
+		chain.push(await deps.nodeOf(sectionTipo, sectionId));
+	}
 	return chain;
 }
 
@@ -872,30 +1019,6 @@ function infoAtomOf(record: MatrixRecord, componentTipo: string): MetaValueIR {
 }
 
 /**
- * map_parent_to_norder (PHP diffusion_fn :197-258): the record's 0-based
- * position among its parent's ORDERED children (v6 norder column). Uses the
- * shared relations engine (getParents/getChildren) — the same sibling-order
- * pipeline the thesaurus tree renders with. No parent / not found → 0.
- */
-async function mapParentToNorder(record: MatrixRecord): Promise<number> {
-	const parents = await getParents(record.section_id, record.section_tipo);
-	const parent = parents.find(
-		(locator) =>
-			typeof locator?.section_tipo === 'string' &&
-			locator.section_id !== undefined &&
-			locator.section_id !== null,
-	);
-	if (parent === undefined) return 0;
-	const children = await getChildren(parent.section_id, parent.section_tipo);
-	const index = children.findIndex(
-		(child) =>
-			child.section_tipo === record.section_tipo &&
-			Number(child.section_id) === Number(record.section_id),
-	);
-	return index === -1 ? 0 : index;
-}
-
-/**
  * The RUN-STATE a component ddo fn may consult. Narrow on purpose: everything
  * else a fn needs comes from the record and the step, which is what lets this
  * dispatch be exercised without a run (and therefore without a database).
@@ -913,6 +1036,11 @@ export interface ComponentFnEnv {
 	 * when the element publishes no table for it.
 	 */
 	targetSectionTableOf: (sectionTipo: string) => string | null;
+	/**
+	 * map_parent_to_norder: the run's per-parent ordered-children memo
+	 * (RunContext.siblingOrderMemo — RCX-201); a bare env gets a throwaway one.
+	 */
+	siblingOrderMemo?: SiblingOrderMemo;
 }
 
 /**
@@ -988,8 +1116,73 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
 		targetSectionTableOf: (sectionTipo) => targetSectionTableOf(ctx.plan, sectionTipo),
+		siblingOrderMemo: ctx.siblingOrderMemo,
 	};
 }
+
+/**
+ * How each value PRODUCER that is not a plain relation hop stands to the DIFF-C
+ * frontier (RCY-242 class, review S2 — the carve-out lives NEXT TO THE CODE,
+ * not only in the spec). Keys: every `case` of resolveComponentFnAtoms, every
+ * ported hop fn, and the component_info door. The gate
+ * (diffusion_reached_target_frontier) derives the fn set from this file's
+ * source, so a new producer cannot ship unclassified, and it PINS the
+ * `ungated` set (shrink-only — closing one edits the pin, adding one is red).
+ *
+ * - `own`: reads the owner record, the ontology or the plan only — nothing of
+ *   another record reaches the public value (the gate RUNS each dispatched one
+ *   on an in-memory owner with only the env's pure seams).
+ * - `frontier`: its cross-record reads pass frontierTargetAllowed; `gate`
+ *   names its end-to-end leg ('<file> › <test title prefix>', checked to exist).
+ * - `ungated`: reads another record WITHOUT the frontier; the reason says what
+ *   of it can reach the public value and why that is accepted for now.
+ */
+export const FN_PRODUCER_FRONTIER: Readonly<
+	Record<string, { reach: 'own' | 'frontier' | 'ungated'; reason: string; gate?: string }>
+> = {
+	get_diffusion_data_info: { reach: 'own', reason: "the owner record's own address" },
+	map_target_section_tipo: { reach: 'own', reason: 'the compiled plan table map' },
+	map_section_id_to_subtitles_url: { reach: 'own', reason: "the owner's id + plan langs" },
+	get_geojson_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
+	get_geolocation_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
+	map_locator_to_section_label: {
+		reach: 'own',
+		reason: "the target SECTION's ontology label — no record is read",
+	},
+	get_diffusion_iconography: {
+		reach: 'frontier',
+		reason:
+			'scenes, their terms (an address-less term refused) and every record a term LABEL ' +
+			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier)',
+		gate: 'diffusion_frontier_scope_native.test.ts › LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value',
+	},
+	parse_tag_to_html: {
+		reach: 'ungated',
+		reason:
+			"an svg tag's glyph MEDIA PATH (core tag_html resolveTagLocatorMediaPath — the svg record's " +
+			'additional_path value can shape the URL); no svg content is published and the file itself ' +
+			'is served under the media publication markers. Closing it needs a frontier hook in the ' +
+			'core svg memo (component_text_area/tag_html.ts).',
+	},
+	get_diffusion_v5_references_html: {
+		reach: 'ungated',
+		reason:
+			"re-inlines the OWNER's stored reference locators (own data), then the parse_tag_to_html " +
+			'svg path above — same carve-out.',
+	},
+	map_parent_to_norder: {
+		reach: 'ungated',
+		reason:
+			"publishes the owner's own ORDINAL among its parent's children: no sibling value is " +
+			'published, but unreadable siblings are counted (the number can reveal they exist).',
+	},
+	component_info: {
+		reach: 'ungated',
+		reason:
+			'the widget registry computes under the RUN principal (InfoPublicationEnv.principal); what ' +
+			'a widget aggregates is scoped by the widget, not by this frontier.',
+	},
+};
 
 /**
  * Resolve ONE component ddo that declares a custom `fn` (PHP
@@ -1016,6 +1209,8 @@ export async function resolveComponentFnAtoms(
 	record: MatrixRecord,
 	step: Extract<ResolveStep, { kind: 'component' }>,
 ): Promise<MetaValueIR[]> {
+	// D3 (RCY-319): the fn door reads the stored slice itself — same refusal.
+	refuseSecretValuePublication(step.tipo, step.model);
 	const meta: ValueMeta = { tipo: step.tipo };
 	if (step.ddoId !== undefined) meta.sourceId = step.ddoId;
 
@@ -1024,7 +1219,14 @@ export async function resolveComponentFnAtoms(
 			return [infoAtomOf(record, step.tipo)];
 
 		case 'map_parent_to_norder':
-			return [{ kind: 'scalar', value: await mapParentToNorder(record), lang: null, meta }];
+			return [
+				{
+					kind: 'scalar',
+					value: await mapParentToNorder(record, env.siblingOrderMemo),
+					lang: null,
+					meta,
+				},
+			];
 
 		case 'parse_tag_to_html': {
 			// diffusion_fn::parse_tag_to_html (:367-404): per stored item with a
@@ -1035,6 +1237,8 @@ export async function resolveComponentFnAtoms(
 				lang?: string | null;
 			}[];
 			const out: MetaValueIR[] = [];
+			// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
+			const htmlMeta = markupSafeMeta(meta);
 			for (const item of stored) {
 				const raw = item?.value;
 				// PHP !empty($current_data->value): '' AND '0' are both skipped.
@@ -1043,7 +1247,7 @@ export async function resolveComponentFnAtoms(
 					kind: 'scalar',
 					value: await parseTagValueToHtml(raw, env.svgTagPathMemo),
 					lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
-					meta,
+					meta: htmlMeta,
 				});
 			}
 			return out;
@@ -1095,7 +1299,7 @@ export async function resolveComponentFnAtoms(
 }
 
 /** A stored tags_reference locator: the companion portal's saved rows. */
-interface ReferenceTagLocator {
+export interface ReferenceTagLocator {
 	tag_id?: unknown;
 	tag_type?: unknown;
 	[extra: string]: unknown;
@@ -1146,64 +1350,93 @@ async function v5ReferencesHtmlAtoms(
 	}
 
 	const out: MetaValueIR[] = [];
+	// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
+	const htmlMeta = markupSafeMeta(meta);
 	for (const item of stored) {
 		const raw = item?.value;
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
-		let value = raw;
-		if (tagsReferenceTipo !== null) {
-			// TR::get_mark_pattern('reference', true): the IN tag and the OUT tag
-			// (`\/{0,1}`) alike, which is what makes the oracle's even/odd pairing
-			// work — match 0 an in-tag, match 1 its out-tag (linear scan, RCD-02b).
-			const matches = scanMarks(raw, REFERENCE_SHAPE);
-			for (let index = 0; index < matches.length; index += 2) {
-				const inMatch = matches[index];
-				const tagId = inMatch?.id;
-				if (inMatch === undefined || tagId === undefined) continue;
-				const locator = locators.find(
-					(candidate) =>
-						Number(candidate?.tag_id) === Number(tagId) && candidate?.tag_type === 'reference',
-				);
-				if (locator === undefined) continue;
-
-				// The published locator carries NO `id`. v7 stores a per-item `id` on
-				// every component item; v6 never had one in the tag payload, and the
-				// oracle json_encodes the locator as its get_data() returned it. Keeping
-				// it would put `'id':1,` into every published reference tag — a byte
-				// difference on already-published pages.
-				const { id: _storedItemId, ...publishedLocator } = locator;
-				// section_id publishes as a STRING. v7 stores it int-canonical
-				// (WC-2026-08-10-section-id-int-canonical) but v6 embedded the string form
-				// in the tag payload, and the pages already published read it as one — the
-				// same v6-compat coercion parser_locator::get_v6_section_id makes for
-				// migrated section_id columns.
-				if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
-					publishedLocator.section_id = String(publishedLocator.section_id);
-				}
-				const dataString = JSON.stringify(publishedLocator).replaceAll('"', "'");
-				value = value.replace(
-					inMatch.mark,
-					`[reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
-				);
-				const outMatch = matches[index + 1];
-				if (outMatch?.mark.startsWith('[/reference') === true) {
-					value = value.replace(
-						outMatch.mark,
-						`[/reference-n-${tagId}-reference ${tagId}-data:[${dataString}]:data]`,
-					);
-				}
-			}
-		}
-
+		const value = tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators);
 		out.push({
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, svgTagPathMemo),
 			lang: !item.lang || item.lang === 'lg-nolan' ? null : item.lang,
-			meta,
+			meta: htmlMeta,
 		});
 	}
 	return out;
+}
+
+/**
+ * The published payload of one stored tags_reference locator: NO `id` (v7
+ * stores a per-item id; v6 never had one in the tag payload — keeping it would
+ * put `'id':1,` into every published reference tag) and section_id as a STRING
+ * (v7 stores it int-canonical, WC-2026-08-10-section-id-int-canonical; v6
+ * embedded the string form and already-published pages read it as one — the
+ * coercion parser_locator::get_v6_section_id makes). JSON with " swapped for '
+ * (the oracle's str_replace: the tag syntax cannot carry double quotes).
+ */
+function publishedReferenceData(locator: ReferenceTagLocator): string {
+	const { id: _storedItemId, ...publishedLocator } = locator;
+	if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
+		publishedLocator.section_id = String(publishedLocator.section_id);
+	}
+	return JSON.stringify(publishedLocator).replaceAll('"', "'");
+}
+
+/** The stored locator of reference tag `tagId` (tag_type 'reference'), if any. */
+function referenceLocatorOf(
+	locators: ReferenceTagLocator[],
+	tagId: string,
+): ReferenceTagLocator | undefined {
+	return locators.find(
+		(candidate) =>
+			Number(candidate?.tag_id) === Number(tagId) && candidate?.tag_type === 'reference',
+	);
+}
+
+/**
+ * Re-inline each reference tag's stored locator into its in AND out tag
+ * (get_diffusion_v5_references_html). TR::get_mark_pattern('reference', true)
+ * matches the IN tag and the OUT tag alike, so matches alternate: match 0 an
+ * in-tag, match 1 its out-tag — EVEN indices only, the out tag rewritten as
+ * part of its in tag's iteration (an out tag is rewritten only when it IS an
+ * out tag). An in-tag with no stored locator is left untouched.
+ *
+ * ONE PASS over the SOURCE text, spliced at each mark's own offsets
+ * (RCY-249). The retired `value.replace(mark, string)` read the REPLACEMENT
+ * as a pattern — `$'` / `` $` `` / `$&` in an editor-saved locator value
+ * expanded to the text after/before the match, doubling the value per tag
+ * (2^N, an OOM'd runner) — and re-searched the RUNNING output, so a later mark
+ * could match text an earlier rewrite inserted. A splice inserts the locator
+ * JSON literally (PHP str_replace has no special patterns) and never looks at
+ * what it wrote. Exported for its gate (diffusion_reference_inline.test.ts).
+ */
+export function inlineReferenceLocators(raw: string, locators: ReferenceTagLocator[]): string {
+	const matches = scanMarks(raw, REFERENCE_SHAPE);
+	const rewrites = new Map<number, string>();
+	for (let index = 0; index < matches.length; index += 2) {
+		const tagId = matches[index]?.id;
+		if (tagId === undefined) continue;
+		const locator = referenceLocatorOf(locators, tagId);
+		if (locator === undefined) continue;
+		const data = publishedReferenceData(locator);
+		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+		if (matches[index + 1]?.mark.startsWith('[/reference') === true) {
+			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:[${data}]:data]`);
+		}
+	}
+	if (rewrites.size === 0) return raw;
+	const parts: string[] = [];
+	let kept = 0;
+	for (const [index, text] of rewrites) {
+		const match = matches[index] as (typeof matches)[number];
+		parts.push(raw.slice(kept, match.start), text);
+		kept = match.end;
+	}
+	parts.push(raw.slice(kept));
+	return parts.join('');
 }
 
 /**
@@ -1302,9 +1535,26 @@ async function iconographyAtoms(
 	);
 	if (scenes.length === 0) return [];
 
+	// DIFF-C (RCY-242, review S2): a scene and each of its terms are REACHED
+	// targets — their content is joined into the owner's column — so one the
+	// run's principal may not read contributes nothing (never loaded / never
+	// looked up), with its `[frontier] REFUSED` line.
+	const admitted = new Set<StoredLocator>();
+	for (const scene of scenes) {
+		if (
+			await frontierTargetAllowed(
+				ctx,
+				scene.section_tipo as string,
+				scene.section_id as number | string,
+			)
+		) {
+			admitted.add(scene);
+		}
+	}
+
 	// Batch-load the scene records (one IN query per scene section).
 	const idsBySection = new Map<string, (number | string)[]>();
-	for (const scene of scenes) {
+	for (const scene of admitted) {
 		const sectionTipo = scene.section_tipo as string;
 		const bucket = idsBySection.get(sectionTipo);
 		if (bucket === undefined) idsBySection.set(sectionTipo, [scene.section_id as number | string]);
@@ -1317,19 +1567,31 @@ async function iconographyAtoms(
 
 	// Term locators per scene (lang-independent; a missing scene record or an
 	// empty inner component keeps its slot — the join skips term-less scenes).
-	const sceneTerms: StoredLocator[][] = scenes.map((scene) => {
+	const sceneTerms: StoredLocator[][] = [];
+	for (const scene of scenes) {
+		if (!admitted.has(scene)) {
+			sceneTerms.push([]);
+			continue;
+		}
 		const sceneRecord =
 			loaded.get(RECORD_KEY(scene.section_tipo as string, scene.section_id as number | string)) ??
 			null;
-		if (sceneRecord === null) return [];
+		if (sceneRecord === null) {
+			sceneTerms.push([]);
+			continue;
+		}
 		const terms = (readComponentItems(
 			sceneRecord,
 			options.innerTipo,
 			'component_autocomplete_hi',
 		) ?? []) as StoredLocator[];
-		// PHP: !is_object($term) → skipped.
-		return terms.filter((term) => term !== null && typeof term === 'object');
-	});
+		sceneTerms.push(await readableIconographyTerms(ctx, terms));
+	}
+
+	// A term's LABEL may itself cross into other records (a section_map term
+	// naming a relation): the run's frontier rides into that read, so a record
+	// the principal may not read lends the label nothing (round-2 S2).
+	const termOpts = { frontier: runCellFrontier(ctx) };
 
 	const atoms: MetaValueIR[] = [];
 	for (const lang of ctx.parserCtx.langs) {
@@ -1342,6 +1604,8 @@ async function iconographyAtoms(
 						{ section_tipo: term.section_tipo, section_id: term.section_id },
 						lang,
 						true,
+						'thesaurus',
+						termOpts,
 					),
 				);
 			}
@@ -1358,6 +1622,28 @@ async function iconographyAtoms(
 		}
 	}
 	return atoms;
+}
+
+/**
+ * The scene's term locators the run may read. PHP: !is_object($term) →
+ * skipped. A term the principal may not read is dropped — and so is one with
+ * no record ADDRESS (a non-string section_tipo, a section_id that is neither
+ * number nor string): it cannot be asked of the frontier, so it is refused,
+ * never admitted unasked (fail-closed, round-2 S3).
+ */
+async function readableIconographyTerms(
+	ctx: RunContext,
+	terms: readonly StoredLocator[],
+): Promise<StoredLocator[]> {
+	const readable: StoredLocator[] = [];
+	for (const term of terms) {
+		if (term === null || typeof term !== 'object') continue;
+		const sectionId = term.section_id;
+		if (typeof term.section_tipo !== 'string' || term.section_tipo === '') continue;
+		if (typeof sectionId !== 'number' && typeof sectionId !== 'string') continue;
+		if (await frontierTargetAllowed(ctx, term.section_tipo, sectionId)) readable.push(term);
+	}
+	return readable;
 }
 
 // ---------------------------------------------------------------------------
@@ -2183,6 +2469,12 @@ async function resolveHop(
 		const sectionId = locator.section_id as number | string;
 		const key = RECORD_KEY(sectionTipo, sectionId);
 
+		// DIFF-C (RCY-242): a target the run's principal may not read is DROPPED
+		// before any read — no child value, no fallback locator (a later parser
+		// would resolve it to the target's term), no queueing — with the
+		// `[frontier] REFUSED` ledger line. The frontier row path's law, applied
+		// to the values a hop projects into its OWNER's row.
+		if (!(await frontierTargetAllowed(ctx, sectionTipo, sectionId))) continue;
 		// Load the target now: the gate and any child ddo both need the record.
 		const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
 		const target = loaded.get(key) ?? null;
@@ -2497,6 +2789,7 @@ async function processRecord(
 	const fieldLangValues = new Map<string, ColumnLangValues>();
 	const fieldPolicies = new Map<string, FieldProjectionPolicy>();
 	const deferredMergeColumns: PreparedField[] = [];
+	const failedFields: FieldResolutionError[] = [];
 
 	for (const field of sectionPlan.fields) {
 		const prepared = ctx.preparedFields.get(preparedFieldKey(sectionPlan.sectionTipo, field.id));
@@ -2545,13 +2838,15 @@ async function processRecord(
 			if (prepared.mergeColumns.length > 0) spec.mergeColumns = prepared.mergeColumns;
 			langValues = fieldValuesToColumn(atoms, spec, ctx.parserCtx);
 		} catch (error) {
-			errors.push({
+			const failure: FieldResolutionError = {
 				sectionTipo: record.section_tipo,
 				sectionId: record.section_id,
 				fieldId: field.id,
 				columnName: field.columnName,
 				message: error instanceof Error ? error.message : String(error),
-			});
+			};
+			errors.push(failure);
+			failedFields.push(failure);
 			recordIr.fields.set(field.id, { planFieldId: field.id, values: [] });
 		}
 
@@ -2580,9 +2875,13 @@ async function processRecord(
 		if (field.excludeColumn !== true) columnValues.set(field.columnName, langValues);
 	}
 
-	const skipped = drainExternalDegradations(ctx, record, errors);
 	// Owner C49: an outage holds the row back — nothing written, nothing
 	// removed, the previous publication stays until a run can read the source.
+	// RCY-091: so does a field that failed to resolve (never projected empty).
+	const skipped = heldBack(
+		drainExternalDegradations(ctx, record, errors),
+		heldBackOnFieldFailures(record, failedFields),
+	);
 	if (skipped !== null) return { record: recordIr, rows: [], errors, skipped };
 	const rows = projectRecordRows(
 		record.section_id,
@@ -2601,26 +2900,68 @@ async function processRecord(
 const RDF_SUBJECT_ERROR_FIELD = '(rdf subject)';
 
 /**
- * DIFF-C for an rdf-INLINED record (T1-4 review). An rdf run queues no
- * frontier, but a record an `rdf` link inlines lands in the PUBLIC document
- * exactly like a frontier row lands in the public table — so it passes the
- * SAME two keys processBatch applies to the frontier (section grant, then
- * record scope; door 'diffusion.frontier') for a principal that is not a
- * global admin. Refused ⇒ dropped with the `[frontier] REFUSED` ledger line,
- * never read, never unpublished (DIFFUSION_SPEC §8 item 8).
+ * DIFF-C for a record the walk REACHES without queueing it (RCY-242 / RCX-197;
+ * T1-4 review for rdf links): a relation hop's target whose child values the
+ * chain walker projects into the hop owner's row, and a record an rdf `link`
+ * inlines. Both land in the PUBLIC artifact exactly like a frontier row lands
+ * in the public table, so they pass the SAME two keys processBatch applies to
+ * the frontier (section grant, then record scope; door 'diffusion.frontier')
+ * for a principal that is not a global admin. Refused ⇒ the target is never
+ * read and contributes NOTHING — no value, no fallback locator (a later parser
+ * would resolve a locator to the target's term), no queueing — one `[frontier]
+ * REFUSED` ledger line per target per run (DIFFUSION_SPEC §8 item 8). Every
+ * cross-record reader of the walk asks it: hop targets, add_parents ancestors,
+ * iconography scenes and terms, iri label frames, rdf links; the fn producers
+ * that do not are NAMED in FN_PRODUCER_FRONTIER with their reason. Before
+ * RCY-242 only queued frontier rows and rdf links asked: a project-scoped
+ * editor diffusing A/12 published the name and child values of a portal
+ * target B/7 of a project they cannot read.
+ *
+ * Memoized per run (bounded): one verdict per target, however many hops and
+ * columns reach it.
  */
-async function rdfLinkFrontierAllowed(
+async function frontierTargetAllowed(
 	ctx: RunContext,
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<boolean> {
 	const runPrincipal = ctx.options.principal;
 	if (runPrincipal === undefined || runPrincipal.isGlobalAdmin) return true;
-	const scope: FrontierScope = {
-		principal: runPrincipal,
-		surface: 'diffusion',
-		door: 'diffusion.frontier',
+	const key = RECORD_KEY(sectionTipo, sectionId);
+	const known = getBoundedRunMemo(ctx.frontierTargetMemo, key);
+	if (known !== undefined) return known;
+	const allowed = await frontierTargetVerdict(ctx, runPrincipal, sectionTipo, sectionId);
+	setBoundedRunMemo(ctx.frontierTargetMemo, key, allowed, RECORD_CACHE_LIMIT);
+	return allowed;
+}
+
+/**
+ * The run's frontier as a {@link CellFrontier}, for a flat read that may cross
+ * into other records (a term label naming a relation): every crossing is a
+ * reached target (frontierTargetAllowed — refusal skips, ledgered), every
+ * implicit child at the target is asked of the component key. No principal /
+ * global admin: everything, as frontierTargetAllowed.
+ */
+function runCellFrontier(ctx: RunContext): CellFrontier {
+	return {
+		crossRecord: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
+		implicitChildren: async (sectionTipo, componentTipos) => {
+			const principal = ctx.options.principal;
+			if (principal === undefined || principal.isGlobalAdmin) return new Set(componentTipos);
+			const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
+			return frontierAllowedComponents(scope, sectionTipo, componentTipos);
+		},
 	};
+}
+
+/** The two frontier keys for one target; a refusal leaves its ledger line. */
+async function frontierTargetVerdict(
+	ctx: RunContext,
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
 	const table = await matrixTableOf(ctx, sectionTipo);
 	const sectionReadable =
 		table !== null &&
@@ -2664,11 +3005,52 @@ function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 			if (override !== null && override !== undefined) return override;
 			return isRecordPublishable(ctx, record);
 		},
-		linkAllowed: (sectionTipo, sectionId) => rdfLinkFrontierAllowed(ctx, sectionTipo, sectionId),
+		linkAllowed: (sectionTipo, sectionId) => frontierTargetAllowed(ctx, sectionTipo, sectionId),
 		iriTitles: (record, iriTipo) => iriTitlesByItemId(ctx, record, iriTipo),
 		baseMemo: ctx.rdfBaseMemo,
 		maxLinkItems: ctx.maxLevels,
+		maxLinkDepth: ctx.maxLevels,
 	};
+}
+
+/** The report suffix of an rdf cut: the document lands bounded. */
+const RDF_CUT_SUFFIX = ' — the document is published WITHOUT it (a bound of the data, not a fault)';
+
+/**
+ * What one built rdf document becomes (RCY-091 × RCY-247, review S2):
+ * - an external OUTAGE or a property FAILURE holds it back (`skipped`, no
+ *   graph — the previous document stays, the next run retries);
+ * - a CUT alone (a link past its ceilings, a linked record without a subject
+ *   IRI) PUBLISHES the bounded graph, each cut a loud report line. A cut is
+ *   deterministic: holding it back would keep the record unpublished on every
+ *   run, for data volume the operator cannot "fix".
+ * Gate: diffusion_rdf_link_depth (cut → published, failure → held back).
+ */
+export function rdfRecordOutcome(
+	record: MatrixRecord,
+	built: { graph: RdfGraph; errors: readonly { fieldId: string; message: string; cut?: true }[] },
+	outage: SkippedRecord | null,
+	columnOf: (fieldId: string) => string,
+): { graph: RdfGraph | null; errors: FieldResolutionError[]; skipped?: SkippedRecord } {
+	const lineOf = (
+		failure: { fieldId: string; message: string },
+		suffix = '',
+	): FieldResolutionError => ({
+		sectionTipo: record.section_tipo,
+		sectionId: record.section_id,
+		fieldId: failure.fieldId,
+		columnName: columnOf(failure.fieldId),
+		message: failure.message + suffix,
+	});
+	const failed = built.errors
+		.filter((report) => report.cut !== true)
+		.map((report) => lineOf(report));
+	const cuts = built.errors
+		.filter((report) => report.cut === true)
+		.map((report) => lineOf(report, RDF_CUT_SUFFIX));
+	const skipped = heldBack(outage, heldBackOnFieldFailures(record, failed));
+	const errors = [...failed, ...cuts];
+	return skipped === null ? { graph: built.graph, errors } : { graph: null, errors, skipped };
 }
 
 /** One rdf record: gate, then its graph (or the reason it has none). */
@@ -2704,19 +3086,13 @@ async function processRdfRecord(
 		sectionPlan.fields.find((field) => field.id === fieldId)?.columnName ?? fieldId;
 	try {
 		const built = await buildRdfRecordGraph(rdfGraphEnvOf(ctx), sectionPlan, record);
-		const skipped = drainExternalDegradations(ctx, record, errors);
-		for (const failure of built.errors) {
-			errors.push({
-				sectionTipo: record.section_tipo,
-				sectionId: record.section_id,
-				fieldId: failure.fieldId,
-				columnName: columnOf(failure.fieldId),
-				message: failure.message,
-			});
+		const outage = drainExternalDegradations(ctx, record, errors);
+		const outcome = rdfRecordOutcome(record, built, outage, columnOf);
+		errors.push(...outcome.errors);
+		if (outcome.skipped !== undefined) {
+			return { record: recordIr, graph: null, errors, skipped: outcome.skipped };
 		}
-		// Owner C49: an outage holds the document back (the previous one stays).
-		if (skipped !== null) return { record: recordIr, graph: null, errors, skipped };
-		return { record: recordIr, graph: built.graph, errors };
+		return { record: recordIr, graph: outcome.graph, errors };
 	} catch (error) {
 		// No subject IRI: the record is NOT written (a document without a valid
 		// identity is worse than none) — named in the run report — and FAILS
@@ -2843,6 +3219,11 @@ async function processBatch(
 	const errors: FieldResolutionError[] = [];
 
 	for (const sectionId of visibleIds) {
+		if (await ctx.stopRequested()) {
+			throw new DedaloError('diffusion.cancelled', {
+				message: `diffusion resolver: cancelled between records of a ${sectionPlan.sectionTipo} batch — the batch is discarded`,
+			});
+		}
 		const record = byId.get(String(sectionId));
 		markUsed(ctx, sectionPlan.sectionTipo, sectionId);
 		if (record !== undefined && sectionPlan.rdfClass !== undefined) {
@@ -2957,6 +3338,7 @@ export async function* resolvePublication(
 	const rewriterEnv: RewriterEnv = { planTables, runStartedAt: options.runStartedAt };
 	const ctx: RunContext = {
 		plan,
+		stopRequested: throttledStopProbe(options.shouldStop),
 		options: { ...options },
 		parserCtx: { langs: plan.langPolicy.langs, mainLang: plan.langPolicy.mainLang },
 		maxLevels: options.maxLevels ?? plan.recursion.maxLevels,
@@ -2977,6 +3359,8 @@ export async function* resolvePublication(
 		relationIndexConfigCache: new Map(),
 		relationIndexCache: new LocatorRunMemo(),
 		relationChildrenCache: new LocatorRunMemo(),
+		siblingOrderMemo: new SiblingOrderMemo(),
+		frontierTargetMemo: new Map(),
 		typologyElementCache: new Map(),
 		sectionLabelCache: new Map(),
 		geoPairCache: new Map(),

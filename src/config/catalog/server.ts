@@ -184,8 +184,11 @@ web server refuses, with a bare 413, bodies the engine would accept. Raise the w
 limit to the value the error names, then this record with it — on a production instance both
 at once with the installer's \`--refresh-units\` (the site, this drop-in record and the install
 record re-rendered from \`private/.env\`; then restart the instance), on a container stack
-\`DEDALO_PROXY_BODY_LIMITS\` in its \`.dedalo.env\`. A value not in the
-\`api=<bytes>,upload=<bytes>\` form is reported too. Unset (a host set up by hand): no check.`,
+\`DEDALO_PROXY_BODY_LIMITS\` in its \`.dedalo.env\`. A host set up by hand carries it in
+the server drop-in its Install by hand page writes (the defaults, like that page's site): raise
+the site's limit and this line together, then \`systemctl daemon-reload\` and restart. A value
+not in the \`api=<bytes>,upload=<bytes>\` form is reported too. Unset (an engine with no web
+server in front: a developer checkout): no check.`,
 	},
 	DEDALO_CONTAINER_IMAGE: {
 		// Read from the PROCESS environment only (src/core/update/image_source.ts):
@@ -268,10 +271,12 @@ SERVER_IDLE_TIMEOUT_S=255
 is buffered whole in a long-lived process, so an unbounded one is a memory-exhaustion
 hazard — this is the cap that bounds it.
 
-Default \`268435456\` (256 MiB). It does **not** limit the size of a media file: the client
-always uploads large files in chunks, so a single request only ever has to carry one chunk.
-The per-file limit is \`DEDALO_UPLOAD_MAX_SIZE_BYTES\`, and the chunk size is
-\`DEDALO_UPLOAD_SERVICE_CHUNK_FILES\`.
+Default \`268435456\` (256 MiB). With chunking on (the default) it does **not** limit the size
+of a media file: the client uploads a large file in chunks, so a single request only ever
+carries one chunk. The per-file limit is \`DEDALO_UPLOAD_MAX_SIZE_BYTES\`, and the chunk size
+is \`DEDALO_UPLOAD_SERVICE_CHUNK_FILES\`. With chunking switched off
+(\`DEDALO_UPLOAD_SERVICE_CHUNK_FILES=0\`) every file is one request, and this cap (and the web
+server's upload limit) becomes the largest file anyone can upload.
 
 Raise it only if a legitimate single request genuinely needs more. The web server has its own
 limit on an upload request, which refuses it first if it is lower. The production installer writes the web server's limit
@@ -357,6 +362,97 @@ Raise it only for installations reached over very slow connections; values are k
 
 \`\`\`bash
 SERVER_JSON_BODY_READ_TIMEOUT_MS=120000
+\`\`\``,
+	},
+	SERVER_REQUEST_MAX_NODES: {
+		type: 'number',
+		scope: 'operator',
+		default: 10_000,
+		clamp: { min: 100 },
+		heading: 'Defining how many values one API request may carry',
+		typeLabel: 'int',
+		doc: `The most JSON values (objects, arrays, numbers, strings…) one API request body may hold in
+all. It is checked on the parsed body BEFORE the request is validated, so the cost of validating
+a body is bounded by this number rather than by the body's size. A request past it is refused with \`request.budget_exceeded\` before any validation or
+work runs, and the refusal names this key.
+
+Default \`10000\`: an ordinary read or save carries a few hundred.
+
+\`\`\`bash
+SERVER_REQUEST_MAX_NODES=10000
+\`\`\``,
+	},
+	SERVER_REQUEST_MAX_DEPTH: {
+		type: 'number',
+		scope: 'operator',
+		default: 64,
+		clamp: { min: 8 },
+		heading: 'Defining how deeply one API request may nest',
+		typeLabel: 'int',
+		doc: `The deepest nesting of objects and arrays one API request body may have (the body itself
+is level 1). A request past it is refused with \`request.budget_exceeded\` before any validation or
+work runs, and the refusal names this key.
+
+Default \`64\`: real search filters nest a handful of levels.
+
+\`\`\`bash
+SERVER_REQUEST_MAX_DEPTH=64
+\`\`\``,
+	},
+	SERVER_REQUEST_MAX_ARRAY: {
+		type: 'number',
+		scope: 'operator',
+		default: 2000,
+		clamp: { min: 16 },
+		heading: 'Defining how many items one list in an API request may hold',
+		typeLabel: 'int',
+		doc: `The most items one list (and the most fields one object) in an API request body may hold:
+a list of changes in a save, the columns of a read, the sections of a search. A request past it is refused with \`request.budget_exceeded\` before any validation or
+work runs, and the refusal names this key.
+
+Default \`2000\`. A drawn map shape with more points than this in one ring is refused too;
+raise the key if your installation stores such shapes.
+
+\`\`\`bash
+SERVER_REQUEST_MAX_ARRAY=2000
+\`\`\``,
+	},
+	SERVER_REQUEST_MAX_STRING_BYTES: {
+		type: 'number',
+		scope: 'operator',
+		default: 4 * 1024 * 1024,
+		clamp: { min: 64 * 1024 },
+		heading: 'Defining how much text one API request may carry',
+		typeLabel: 'int',
+		doc: `The most text, in bytes, one API request body may carry across all its values and field
+names together. The image attachments of the assistant and of identification by photograph are
+not counted here: they have their own limits. A request past it is refused with \`request.budget_exceeded\` before any validation or
+work runs, and the refusal names this key.
+
+Default \`4194304\` (4 MiB), far above the text of any record save.
+
+\`\`\`bash
+SERVER_REQUEST_MAX_STRING_BYTES=4194304
+\`\`\``,
+	},
+	SERVER_REQUEST_WORK_UNITS: {
+		type: 'number',
+		scope: 'operator',
+		default: 1_000_000,
+		clamp: { min: 10_000 },
+		heading: 'Defining how much work one API request may ask for',
+		typeLabel: 'int',
+		doc: `The work budget of one API request, in work units. Each step the engine takes over what a
+request asked for — one column of one row, one change applied, one search condition checked —
+costs a unit, and a costly step (building the configuration of a component) costs more. The
+budget is charged before the work, so a request that asks for too much is refused at once
+instead of running for minutes. A request past it is refused with \`request.budget_exceeded\` before any validation or
+work runs, and the refusal names this key.
+
+Default \`1000000\`: the widest list page the client asks for uses a small part of it.
+
+\`\`\`bash
+SERVER_REQUEST_WORK_UNITS=1000000
 \`\`\``,
 	},
 	SERVER_SHUTDOWN_GRACE_MS: {

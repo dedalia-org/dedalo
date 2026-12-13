@@ -410,6 +410,79 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		expect(validated.plan_hash).toBe(hashChangePlan(validated));
 	});
 
+	test('RCY-237: a {ref} addresses ONLY the record its create-op minted, in that section', async () => {
+		const unique = `zzref${Date.now()}`;
+		const base = planFixture(unique); // op1 creates in SCRATCH_SECTION
+		const refusal = (plan: unknown) =>
+			validateChangePlan(SUPERUSER, plan, { allowWrite: true }).then(
+				() => null,
+				(error: { code?: string; publicMessage?: string }) => error,
+			);
+		const REF_LAW = /is a record of section/;
+		const withOp2 = (args: Record<string, unknown>, tool = 'dedalo_set_field') => {
+			const plan = structuredClone(base) as { ops: Array<{ tool: string; args: unknown }> };
+			const op2 = plan.ops[1] as { tool: string; args: unknown };
+			op2.tool = tool;
+			op2.args = args;
+			return plan;
+		};
+
+		// The finding: op1 mints N in SCRATCH_SECTION; op2 writes GATED_SECTION/N —
+		// an unrelated existing record of another section.
+		const crossSection = await refusal(
+			withOp2({
+				section_tipo: GATED_SECTION,
+				section_id: { ref: 'op1' },
+				field: GATED_TEXT,
+				value: 'overwrite',
+				lang: 'lg-eng',
+			}),
+		);
+		expect(crossSection?.code).toBe('request.invalid');
+		expect(crossSection?.publicMessage).toMatch(REF_LAW);
+
+		// A link TARGET naming another section with the ref: the same wrong record.
+		const crossTarget = await refusal(
+			withOp2(
+				{
+					section_tipo: GATED_SECTION,
+					section_id: 1,
+					field: GATED_TEXT,
+					target: { section_tipo: GATED_SECTION, section_id: { ref: 'op1' } },
+				},
+				'dedalo_portal_link',
+			),
+		);
+		expect(crossTarget?.publicMessage).toMatch(REF_LAW);
+
+		// A bare ref (no section beside it) and a ref under another key: refused.
+		for (const target of [{ ref: 'op1' }, { section_tipo: SCRATCH_SECTION, id: { ref: 'op1' } }]) {
+			const bare = await refusal(
+				withOp2(
+					{ section_tipo: GATED_SECTION, section_id: 1, field: GATED_TEXT, target },
+					'dedalo_portal_link',
+				),
+			);
+			expect(bare?.publicMessage).toMatch(REF_LAW);
+		}
+
+		// Control: the SAME section passes the ref law (the plan validates whole).
+		expect(await refusal(base)).toBeNull();
+		// …and a link target in the create's own section is not refused BY THE REF LAW.
+		const sameTarget = await refusal(
+			withOp2(
+				{
+					section_tipo: GATED_SECTION,
+					section_id: 1,
+					field: GATED_TEXT,
+					target: { section_tipo: SCRATCH_SECTION, section_id: { ref: 'op1' } },
+				},
+				'dedalo_portal_link',
+			),
+		);
+		expect(sameTarget?.publicMessage ?? '').not.toMatch(REF_LAW);
+	});
+
 	test('scoped user cannot smuggle an out-of-scope record into a plan', async () => {
 		// The record EXISTS and carries a project the scoped principal does not
 		// hold — built above, never borrowed from an install.

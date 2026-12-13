@@ -38,8 +38,13 @@
  *
  * Exit status: 0 = restored, reconcile plan reported nothing held (or a
  * rehearsal restored); 2 = restored but the plan HELD drift for an operator
- * decision (read `held` / `failed`); 1 = refused or failed (the target is
- * untouched; the message says which phase).
+ * decision (read `held` / `failed`); 3 = RESTORED, REPORT INCOMPLETE — the
+ * swap happened (the configured name holds the restored dump, the previous
+ * copy is kept as `<db>_pre_restore_<stamp>`), then the reconcile plan or the
+ * journal failed: do NOT treat the old data as live; 1 = refused or failed
+ * BEFORE the swap (the target is untouched; the message says which phase).
+ * A refusal after the connection check (1 or 3) leaves maintenance mode ON,
+ * and the message says so.
  */
 
 // Side-effect: registers the component-model lookup the ontology resolver
@@ -47,9 +52,8 @@
 // what the server entrypoint does).
 import '../src/core/components/registry.ts';
 import { runRestoreDoor } from '../src/core/area_maintenance/restore_door.ts';
-import { DedaloError } from '../src/core/errors/dedalo_error.ts';
 import { connFromConfig } from '../src/core/install/pg_exec.ts';
-import { restoreSuccessLines } from './lib/restore_report.ts';
+import { restoreSuccessLines, runRestoreCli } from './lib/restore_report.ts';
 
 function usage(message?: string): never {
 	if (message !== undefined) console.error(`error: ${message}\n`);
@@ -118,15 +122,4 @@ async function main(): Promise<number> {
 	return report.reconcile.held.length === 0 && report.reconcile.failed.length === 0 ? 0 : 2;
 }
 
-let status: number;
-try {
-	status = await main();
-} catch (error) {
-	if (error instanceof DedaloError) {
-		console.error(`${error.code}: ${error.message}`);
-	} else {
-		console.error(error);
-	}
-	status = 1;
-}
-process.exit(status);
+process.exit(await runRestoreCli(main));

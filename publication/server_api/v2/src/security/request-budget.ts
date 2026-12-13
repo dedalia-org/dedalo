@@ -49,6 +49,9 @@ interface RequestBudget {
   readonly max: number;
   rows: number;
   bytes: number;
+  /** What probed reads IN FLIGHT will return (reserveResult) — not yet in rows/bytes. */
+  reservedRows: number;
+  reservedBytes: number;
   readonly limits: ResultLimits;
 }
 
@@ -65,7 +68,7 @@ export function withRequestBudget<T>(
 ): T {
   const existing = budgetStore.getStore();
   if (existing) return fn();
-  return budgetStore.run({ spent: 0, max, rows: 0, bytes: 0, limits }, fn);
+  return budgetStore.run({ spent: 0, max, rows: 0, bytes: 0, reservedRows: 0, reservedBytes: 0, limits }, fn);
 }
 
 /**
@@ -117,6 +120,31 @@ export function chargeResultCost(rows: number, bytes: number): void {
   if (resultBudgetSpent(budget)) throw resultTooLarge(budget);
 }
 
+/**
+ * Charge what a service ADDS to a response after its read — result previews, fragment
+ * excerpts, highlight marks (RCY-274): bytes only (no statement returned them, so no row),
+ * at the same content weight as everything else (estimateResultBytes). Called as each piece
+ * is built, so a decoration past the budget stops at the piece that crossed it, not after the
+ * page. Same totals, same 413 as chargeResult. A no-op outside a scope.
+ */
+export function chargeAddedBytes(value: object): void {
+  chargeResultCost(0, structureBytes(value));
+}
+
+/**
+ * Charge the FRAMING a door wraps around data whose content was already charged (RCY-276):
+ * `serialised` is the length the door actually emits for `data`; what exceeds the data's
+ * content weight (estimateResultBytes' rule) — punctuation, escapes, a second encoding — is
+ * charged. The MCP door emits a tool result as a JSON text inside a JSON-RPC string, so every
+ * quote of the data costs 4 characters on the wire against 1 read: uncharged, a result passed
+ * the budget and was sent several times larger. Never a refund (a content estimate above the
+ * emitted length charges nothing). A no-op outside a scope.
+ */
+export function chargeSerialisedFraming(data: object, serialised: number): void {
+  const framing = serialised - structureBytes(data);
+  if (framing > 0) chargeResultCost(0, framing);
+}
+
 /** Whether a request budget is open (a served request; nothing is charged outside one). */
 export function insideRequestBudget(): boolean {
   return budgetStore.getStore() !== undefined;
@@ -124,15 +152,35 @@ export function insideRequestBudget(): boolean {
 
 /**
  * Refuse a read BEFORE it is sent when what it would return — measured by the database
- * (db/result-probe.ts) — would carry the request past its result budget (W7 review #5).
- * The same 413 chargeResult raises, without reading a row. A no-op outside a scope.
+ * (db/result-probe.ts) — would carry the request past its result budget (W7 review #5), and
+ * otherwise RESERVE it until the read is charged (RCY-272). The same 413 chargeResult raises,
+ * without reading a row.
+ *
+ * Why a reservation: /batch sub-queries run concurrently, and the read totals only grow when a
+ * read RETURNS (chargeResult). Compared against those alone, N sibling probes all saw an empty
+ * budget and all N reads were sent — up to the pool size of reads past the bound the probe
+ * exists to hold. Checked against reads charged PLUS reads in flight, and reserved in the same
+ * synchronous step, the sibling that would not fit beside an in-flight read is never sent.
+ *
+ * Returns the release: call it once the read is over (charged or failed) — db/pool.ts does, in
+ * a `finally`, immediately before chargeResult with no await between. Idempotent. A no-op
+ * outside a scope.
  */
-export function refuseResultBeyondBudget(probed: { rows: number; bytes: number }): void {
+export function reserveResult(probed: { rows: number; bytes: number }): () => void {
   const budget = budgetStore.getStore();
-  if (!budget) return;
-  if (budget.rows + probed.rows > budget.limits.rows || budget.bytes + probed.bytes > budget.limits.bytes) {
-    throw resultTooLarge(budget);
-  }
+  if (!budget) return () => {};
+  const rows = budget.rows + budget.reservedRows + probed.rows;
+  const bytes = budget.bytes + budget.reservedBytes + probed.bytes;
+  if (rows > budget.limits.rows || bytes > budget.limits.bytes) throw resultTooLarge(budget);
+  budget.reservedRows += probed.rows;
+  budget.reservedBytes += probed.bytes;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    budget.reservedRows -= probed.rows;
+    budget.reservedBytes -= probed.bytes;
+  };
 }
 
 function resultBudgetSpent(budget: RequestBudget): boolean {
@@ -156,28 +204,64 @@ export function currentResultSpent(): { rows: number; bytes: number } | null {
   return budget ? { rows: budget.rows, bytes: budget.bytes } : null;
 }
 
-// A fixed cost for a scalar that is not text: its JSON form is short, and the point of the
-// estimate is the size of the TEXT columns, which is where a response grows without bound.
-const SCALAR_BYTES = 8;
+// A fixed cost for an ABSENT value (SQL NULL): the size probe (db/result-probe.ts) charges a
+// NULL the same, so the two stay one rule.
+const NULL_BYTES = 8;
 
 /**
  * The size a result set will at least occupy once serialised: every key and every string
- * value by length, binary by byteLength, other scalars at a fixed cost. An ESTIMATE (UTF-16
+ * value by length, binary by byteLength, a number or boolean by its text form (as the size
+ * probe measures one — and as it is serialised), an absent value at a fixed cost. An ESTIMATE (UTF-16
  * length, not UTF-8 bytes; no JSON punctuation), never an over-count of plain text — a
  * bound that errs low can only admit a little more, never refuse an honest small answer.
+ *
+ * ONE RULE FOR EVERY SHAPE (RCY-020): an object or array value — a JSON-in-TEXT cell after
+ * utils/parse-json decoded it, a fragments list a service added — is weighed by its CONTENT
+ * (its keys, strings and scalars, by the same rule), never at the scalar cost. Weighing a
+ * decoded multi-megabyte relation array at 8 bytes is how shared resolved-row copies once
+ * serialised gigabytes past the budget. A raw driver row (flat: text, numbers, binary, null)
+ * weighs exactly what it always did, so the size probe (db/result-probe.ts) still mirrors it.
+ * The input is JSON-shaped — what the driver or JSON.parse produced, so acyclic; a value
+ * reached twice is counted twice, as it is serialised twice.
  */
 export function estimateResultBytes(rows: readonly Record<string, unknown>[]): number {
   let total = 0;
-  for (const row of rows) {
-    for (const key in row) {
-      total += key.length + valueBytes(row[key]);
+  for (const row of rows) total += structureBytes(row);
+  return total;
+}
+
+/**
+ * Every key and every leaf of `root`, iteratively. An array is walked by its ELEMENTS only:
+ * its indices are not serialised, and a driver's result array carries enumerable extras
+ * (`count`, `command`) JSON never emits.
+ */
+function structureBytes(root: object): number {
+  let total = 0;
+  const pending: object[] = [root];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (Array.isArray(node)) {
+      for (const element of node) total += leafBytes(element, pending);
+      continue;
     }
+    for (const key in node) total += key.length + leafBytes((node as Record<string, unknown>)[key], pending);
   }
   return total;
 }
 
-function valueBytes(value: unknown): number {
+/** A leaf's weight; a nested object or array is queued (weighed by its content) instead. */
+function leafBytes(value: unknown, pending: object[]): number {
   if (typeof value === 'string') return value.length;
   if (value instanceof Uint8Array) return value.byteLength;
-  return SCALAR_BYTES;
+  if (typeof value === 'object' && value !== null) {
+    pending.push(value);
+    return 0;
+  }
+  return scalarBytes(value);
+}
+
+/** A non-text scalar: a number, bigint or boolean by its text form; null/undefined at NULL_BYTES. */
+function scalarBytes(value: unknown): number {
+  const kind = typeof value;
+  if (kind === 'number' || kind === 'bigint' || kind === 'boolean') return String(value).length;
+  return NULL_BYTES;
 }

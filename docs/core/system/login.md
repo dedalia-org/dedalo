@@ -115,14 +115,18 @@ Two mechanisms, in order:
    *absolute* deadline is sent because it is the only one the client cannot
    re-derive — the idle window restarts on every request.
 2. **The recovery.** Once the session is gone, the auth gate answers **401**
-   with `errors: ['not_logged']`. The client raises the re-login modal in place
+   with the envelope v2 refusal `{ ok: false, request_id, error: { code:
+   'auth.not_logged', category: 'auth', message, label_key, retryable } }`.
+   The client raises the re-login modal in place
    (`render_relogin`), and a queued save or read is retried once, only when
    `error_dispatch.settle_relogin_attempt` reports `'resume'` — the page's own
    user logged back in — so page state survives. Any other identity latches the
    page (`is_page_identity_revoked()`: no transport sends anything but the
    login actions, so not even a keyboard-triggered delete leaves the page) and
-   reloads it. `login_successful` is a notification, never an authorisation to resume. `msg` carries the human text; `errors` carries the token
-   every client branch dispatches on.
+   reloads it. `login_successful` is a notification, never an authorisation to resume. `error.message` carries the human text; `error.code` is
+   the one machine channel every client branch dispatches on (the `relogin`
+   action in `error_policy.js`). The body has no `result`, `msg` or `errors`
+   key.
 
 !!! note "A *re*-login, never a second login"
     The modal opens only on a page that booted **logged in**
@@ -130,13 +134,17 @@ Two mechanisms, in order:
     login form, and overlaying a dimmed copy of it on top made the operator
     enter the credentials twice — which is exactly what happened when the
     activity tray read the server from the login screen. Any caller may
-    therefore answer `not_logged` pre-auth without duplicating the form.
+    therefore answer `auth.not_logged` pre-auth without duplicating the form.
 
-!!! warning "`not_logged` is load-bearing on both sides"
-    The server must emit that exact token and the client must be able to
-    *receive* it: `data_manager` exempts 401 from its retry-wrapper throw, or
-    the envelope never reaches `.json()` and the modal never opens. Both halves
-    are pinned by `test/unit/session_not_logged_contract.test.ts`.
+!!! warning "`auth.not_logged` is load-bearing on both sides"
+    The server must emit that exact code at **401**, and the client must be
+    able to *receive* it: `data_manager` reads the body of every status once
+    and dispatches the resulting `ApiError` on its code — there is no
+    401 carve-out to keep. A core code's policy cannot be overridden: a tool
+    that registers a softer action for `auth.not_logged` is refused (it throws
+    under `SHOW_DEBUG`). The server half is pinned by
+    `test/unit/session_not_logged_contract.test.ts`, the client half by
+    `test/unit/client_error_contract_tripwire.test.ts`.
 
 Media access is bound to the same clock — see
 [media protection](media_protection.md).

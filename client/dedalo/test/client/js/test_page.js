@@ -8,6 +8,9 @@ import {render_debug_info_bar} from '../../../core/menu/js/view_default_edit_men
 import {select_accessible_name} from './a11y_surfaces.js'
 // page.js FIRST: render_page.js <-> page.js is a cycle whose entry must be page.js
 import '../../../core/page/js/page.js'
+import {ApiError} from '../../../core/common/js/api_error.js'
+import {event_manager} from '../../../core/common/js/event_manager.js'
+import {adopt_dedalo_notification} from '../../../core/common/js/utils/notifications.js'
 import {render_notification_msg} from '../../../core/page/js/render_page.js'
 
 
@@ -112,6 +115,31 @@ describe('PAGE notification banner (RCX-139)', function() {
 		assert.strictEqual(node.textContent, msg)
 		assert.isNull(node.querySelector('b'), 'markup is not parsed')
 		assert.isTrue(node.classList.contains('warning'))
+	})
+
+	it('a REFUSED or failed lock answer leaves the banner alone; a success adopts it (RCY-295)', function() {
+		const before	= page_globals.dedalo_notification
+		const banner	= { msg: 'System shuts down in 5 minutes', class_name: 'warning' }
+		const published	= []
+		const token		= event_manager.subscribe('dedalo_notification', (data) => published.push(data))
+		try {
+			page_globals.dedalo_notification = banner
+			// perm.denied on a read-only field's focus lock: resolves {ok:false, error}
+			const refused = { ok: false, error: new ApiError({ code: 'perm.denied', message: 'denied' }) }
+			assert.isFalse(adopt_dedalo_notification(refused))
+			assert.strictEqual(page_globals.dedalo_notification, banner, 'the banner survives a refusal')
+			assert.lengthOf(published, 0, 'nothing published: no "remove the banner" signal')
+			// a transport failure (the per-navigation cleanup timing out) likewise
+			assert.isFalse(adopt_dedalo_notification({ ok: false, error: new ApiError({ code: 'client.timeout', message: 't', source: 'transport' }) }))
+			assert.strictEqual(page_globals.dedalo_notification, banner)
+			// a success is the server's word: it may clear the banner
+			assert.isTrue(adopt_dedalo_notification({ ok: true, data: true, dedalo_notification: false }))
+			assert.isNull(page_globals.dedalo_notification)
+			assert.deepEqual(published, [null])
+		} finally {
+			event_manager.unsubscribe(token)
+			page_globals.dedalo_notification = before
+		}
 	})
 
 	it('a bare string or a msg-less object is no banner; false removes a shown one', function() {

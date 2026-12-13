@@ -582,6 +582,13 @@ dedalo_checkout_describe() {
 # src/core/install/host/layout.ts — git-ignored and docker-ignored).
 DEDALO_IMAGE_CONTEXT='.dedalo-install/image-context'
 
+# dedalo_image_context_sweep CHECKOUT — the snapshot (and its tar) a build cut
+# short left in CHECKOUT, removed; the one door callers use, so the snapshot's
+# location stays this file's constant (RCY-191: put_checkout_back).
+dedalo_image_context_sweep() {
+	rm -rf "$1/$DEDALO_IMAGE_CONTEXT" "$1/$DEDALO_IMAGE_CONTEXT.tar"
+}
+
 # dedalo_is_checkout DIR — status 0 when DIR is a git checkout (DIR/.git exists:
 # a directory, or a file for a linked worktree — the installer's sourceIsGit).
 dedalo_is_checkout() {
@@ -915,28 +922,136 @@ dedalo_verify_release() {
 
 # --- one run at a time ------------------------------------------------------------
 
-# dedalo_lock_acquire DIR NAME — a portable lock (mkdir is atomic everywhere;
-# macOS has no flock): DIR/.NAME.lock holding the holder's pid. A lock whose
-# recorded pid is dead is stale and taken over; one with no pid yet is held.
+# THE LOCK PROTOCOL — the one deploy/dedalo-tree-backup.sh holds (W8b reviews),
+# replicated here because this library is staged by a different door (it rides in
+# the stack checkout, never the root bin dir the tree backup is installed into),
+# and both doors must ship whatever they source (RCY-196). Gate:
+# test/unit/image_update_lock_native.test.ts drives it, two concurrent takers
+# included. A held lock is a refusal (status 1), never a wait.
+#
+#  - THE lock is a DIRECTORY, DIR/.NAME.lock: mkdir(2) is atomic everywhere, so
+#    exactly one of any number of concurrent takers creates it. It holds `pid`
+#    (its owner) and, under flock, `mode` = flock.
+#  - flock(1), where the host has it (util-linux; macOS has none), is taken FIRST
+#    on DIR/.NAME.flock — opened READ-ONLY, so a file an operator's root run
+#    created stays usable by the service account; a file this account can neither
+#    create nor read leaves the run on the pid judgement below (never a refusal).
+#    Under the flock, a lock directory marked `mode` = flock is stale by
+#    construction (its run would still hold the flock), and so is an EMPTY one
+#    (no byte in `pid` or `mode`, judged by SIZE) more than a minute old: a run
+#    killed between its mkdir and its first write, or a pid file a power cut
+#    lost. Without flock an empty one is refused: a live taker may be in that
+#    window, and nothing tells it from a dead one.
+#  - Any other holder is judged by its pid: ALIVE unless `kill -0` affirmatively
+#    says "No such process" (EPERM — another account's live run — is alive; an
+#    empty or unreadable pid is alive).
+#  - A stale takeover is serialised by a mutex INSIDE the stale lock, `takeover/`:
+#    its creator re-reads the pid; still the dead one, it renames the lock aside
+#    (never an `rm` of a path someone may have just re-created) and retakes it
+#    with a fresh mkdir that, again, exactly one taker wins. A `takeover/` left by
+#    a taker killed mid-takeover is, under the flock and after a minute, taken
+#    over too; without flock it is refused like an empty lock.
+#  - Release removes the lock only while it still names this run.
+
+# dedalo_lock_acquire DIR NAME — status 0 when this process holds the lock.
 dedalo_lock_acquire() {
-	local lock="${1-}/.${2-}.lock" pid=''
-	if mkdir "$lock" 2>/dev/null; then
-		echo "$$" >"$lock/pid"
-		return 0
+	local dir="${1-}" name="${2-}" lock=''
+	lock="$dir/.$name.lock"
+	DEDALO_LOCK_FLOCKED=0
+	dedalo_lock_flock "$dir/.$name.flock" || return 1
+	dedalo_lock_take "$lock" && return 0
+	dedalo_lock_takeover "$lock"
+}
+
+# dedalo_lock_flock FILE — take flock(1) on FILE (fd 9) when the host has it.
+# Status 1 only when another run holds it; no flock, or a FILE this account
+# cannot open, is status 0 with DEDALO_LOCK_FLOCKED=0 (the pid judgement alone).
+dedalo_lock_flock() {
+	command -v flock >/dev/null 2>&1 || return 0
+	[ -e "$1" ] || (umask 022 && : >>"$1") 2>/dev/null || true
+	[ -f "$1" ] && [ -r "$1" ] || return 0
+	exec 9<"$1" || return 0
+	flock -n 9 || { exec 9<&-; return 1; }
+	DEDALO_LOCK_FLOCKED=1
+}
+
+# dedalo_lock_take LOCK — the one mkdir; then `mode` (under flock) and `pid`.
+dedalo_lock_take() {
+	mkdir "$1" 2>/dev/null || return 1
+	if [ "$DEDALO_LOCK_FLOCKED" = 1 ]; then
+		echo flock >"$1/mode" || { rm -rf "$1"; return 1; }
 	fi
-	pid="$(cat "$lock/pid" 2>/dev/null || true)"
-	if ! [[ "$pid" =~ ^[0-9]+$ ]] || dedalo_pid_alive "$pid"; then return 1; fi
-	rm -rf "$lock"
-	mkdir "$lock" 2>/dev/null || return 1
-	echo "$$" >"$lock/pid"
+	echo "$$" >"$1/pid" || { rm -rf "$1"; return 1; }
 }
 
+# dedalo_lock_stale LOCK HOLDER — status 0 when the lock's holder is dead (above).
+dedalo_lock_stale() {
+	if [ "$DEDALO_LOCK_FLOCKED" = 1 ]; then
+		[ "$(cat "$1/mode" 2>/dev/null || true)" = flock ] && return 0
+		[ ! -s "$1/pid" ] && [ ! -s "$1/mode" ] && dedalo_lock_aged "$1" && return 0
+	fi
+	! dedalo_pid_alive "$2"
+}
+
+# dedalo_lock_aged PATH — status 0 when PATH was last changed over a minute ago.
+dedalo_lock_aged() {
+	[ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
+}
+
+# dedalo_lock_takeover LOCK — the stale lock retaken through its takeover mutex.
+dedalo_lock_takeover() {
+	local lock="$1" holder='' aside=''
+	holder="$(cat "$lock/pid" 2>/dev/null || true)"
+	dedalo_lock_stale "$lock" "$holder" || return 1
+	if ! mkdir "$lock/takeover" 2>/dev/null; then
+		# an abandoned mutex (its taker killed mid-takeover): only under the flock,
+		# where every other flock taker is shut out, and only once it is old
+		[ "$DEDALO_LOCK_FLOCKED" = 1 ] && dedalo_lock_aged "$lock/takeover" || return 1
+	fi
+	if [ "$(cat "$lock/pid" 2>/dev/null || true)" != "$holder" ]; then
+		rmdir "$lock/takeover" 2>/dev/null || true
+		return 1
+	fi
+	aside="$lock.stale.$$"
+	mv "$lock" "$aside" 2>/dev/null || { rmdir "$lock/takeover" 2>/dev/null || true; return 1; }
+	rm -rf "$aside"
+	printf 'took over the lock %s of dead pid %s\n' "$lock" "${holder:-<none>}" >&2
+	dedalo_lock_take "$lock"
+}
+
+# dedalo_pid_alive PID — status 0 unless `kill -0` says "No such process": EPERM
+# (a live run of another account) and an empty or non-numeric pid are alive.
 dedalo_pid_alive() {
-	kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+	local said=''
+	case "${1-}" in
+		'' | *[!0-9]*) return 0 ;;
+	esac
+	said="$( (LC_ALL=C; export LC_ALL; kill -0 "$1") 2>&1)" && return 0
+	case "$said" in
+		*'o such process'*) return 1 ;;
+	esac
+	return 0
 }
 
-# dedalo_lock_release DIR NAME — only the holder removes the lock.
+# THE LOCK'S DESCRIPTOR NEVER OUTLIVES THE RUN IN A CHILD (review C#18). bash has
+# no close-on-exec, so every child inherits fd 9 — and the flock is held for as
+# long as ANY process holds that descriptor. A child that detaches and outlives the
+# run (git's auto-maintenance after a fetch daemonizes by default and closes only
+# fds 0-2) would keep the lock after its run ended, and the next run would be
+# refused `locked` with nobody behind it — a refusal the takeover can never judge.
+# git and docker are the children these programs spawn that can start a process
+# outliving them (every other is a foreground tool that exits with its work): both
+# run with fd 9 closed. Harmless where fd 9 is not open. A subshell that CLOSES the
+# descriptor and execs the program — not `command git … 9<&-`: bash 3.2 applies
+# that redirection to the builtin by saving fd 9 to fd 10 first, and the saved
+# copy leaked into the child (measured: the detached child held fd 10 → the lock).
+git() { (exec 9<&- && exec git "$@"); }
+docker() { (exec 9<&- && exec docker "$@"); }
+
+# dedalo_lock_release DIR NAME — only the holder removes the lock (the flock goes
+# with the descriptor).
 dedalo_lock_release() {
 	local lock="${1-}/.${2-}.lock"
 	if [ "$(cat "$lock/pid" 2>/dev/null || true)" = "$$" ]; then rm -rf "$lock"; fi
+	if [ "${DEDALO_LOCK_FLOCKED-0}" = 1 ]; then exec 9<&- || true; DEDALO_LOCK_FLOCKED=0; fi
 }

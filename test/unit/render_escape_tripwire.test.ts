@@ -1206,7 +1206,7 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_subtitles/js/render_tool_subtitles.js': 6,
 	'tools/tool_tc/js/render_tool_tc.js': 1,
 	'tools/tool_time_machine/js/render_tool_time_machine.js': 3,
-	'tools/tool_transcription/js/render_tool_transcription.js': 23,
+	'tools/tool_transcription/js/render_tool_transcription.js': 22,
 	'tools/tool_transcription/js/tool_transcription.js': 5,
 	'tools/tool_update_cache/js/render_tool_update_cache.js': 7,
 };

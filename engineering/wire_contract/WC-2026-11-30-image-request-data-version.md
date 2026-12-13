@@ -18,3 +18,12 @@
 - **Open:** the host CLI's `check-target` (a DB-free leaf) does not ask the door yet.
 
 **Addendum 2026-11-30 (W9 review S2-4):** the refusal id never reached the wire through `coordinates` (they never serialize). Superseded by WC-2026-11-30-image-request-refusal-details: `update.image_request_refused` with `details.refusal`; walk / data_version are log-only.
+
+**Addendum 2026-12-11 (RCY-075, closes the Open line):** the host CLI
+`scripts/ops/image_update_channel.ts check-target <tag>` now asks the RUNNING engine's
+`GET /health` (its own `SERVER_UNIX_SOCKET`) for `data_version.state` once the walk is legal:
+anything but `ok` exits 3 with `data_version_<state>` on stdout (the same ids as the panel
+door); no socket / no answer / no verdict → `data_version_unknown` (fail closed). The walk
+refuses first. deploy/dedalo-image-update.sh reads exit 3 generically ("the engine refuses …:
+<id>"). Gate: `test/unit/image_update_channel_native.test.ts` (RCY-075 describe, a stub /health
+per state on a scratch socket).

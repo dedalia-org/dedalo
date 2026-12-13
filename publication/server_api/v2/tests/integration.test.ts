@@ -214,7 +214,7 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
   // the UNION branches don't select it is an error — which is exactly the bug this
   // mock now catches (the catch in the service used to turn it into a silent []).
   if (s.includes('JSON_TABLE')) {
-    if (!/SELECT term_id, term, indexation FROM/.test(s)) {
+    if (!/SELECT term_id, term, indexation, (?:lang|NULL) AS term_lang FROM/.test(s)) {
       throw new Error("Unknown column 't.indexation' in 'where clause'");
     }
     // The exact match runs IN MariaDB (JSON_TABLE, W7 review #7) — its semantics are gated on
@@ -223,7 +223,9 @@ async function mockDbExecute(_db: string, sql: string, params: unknown[] = []): 
     // what is tested here: params [like, section_id, component_tipo, tag_id, section_tipo?].
     const at = (section_tipo: string, section_id: string, component_tipo: string, tag_id: string) =>
       ({ section_tipo, section_id, component_tipo, tag_id });
-    const [, sectionId, componentTipo, tagId, sectionTipo] = params as string[];
+    // A LEADING lang param (RCY-266) is the label's language, not a key.
+    const keys = s.includes('t.term_lang = ?') ? (params as string[]).slice(1) : (params as string[]);
+    const [, sectionId, componentTipo, tagId, sectionTipo] = keys;
     const matches = (l: ReturnType<typeof at>) =>
       l.section_id === sectionId && l.component_tipo === componentTipo && l.tag_id === tagId
       && (sectionTipo === undefined || l.section_tipo === sectionTipo);
@@ -338,7 +340,7 @@ describe('API integration (mocked DB)', () => {
     const { res, body } = await get('/not_a_db/tables');
     expect(res.status).toBe(404);
     expect(body.title).toBe('Not Found');
-    expect(body.instance).toBe('/not_a_db/tables');
+    expect(body.instance).toBe(`${config.BASE_PATH}/not_a_db/tables`);
   });
 
   test('GET records returns envelope with pagination', async () => {
@@ -1021,8 +1023,11 @@ describe('thesaurus tables are discovered when AV_THESAURUS_TABLES is unset', ()
     sqlLog.length = 0;
     await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3`);
     const terms = sqlLog.find(entry => entry.sql.includes('JSON_TABLE'));
-    const read = [...(terms?.sql ?? '').matchAll(/indexation FROM `(\w+)`/g)].map(match => match[1]);
+    const read = [...(terms?.sql ?? '').matchAll(/AS term_lang FROM `(\w+)`/g)].map(match => match[1]);
     expect(read).toEqual(avSchema.thesaurusTables ?? [THESAURUS]);
+    // RCY-266: the terms are asked for in the language of the transcription served.
+    expect(terms?.sql).toContain('t.term_lang = ?');
+    expect(terms?.params[0]).toBe('lg-eng');
   });
 });
 

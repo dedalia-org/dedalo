@@ -125,6 +125,18 @@ ontology users but a real reader ⇒ fine, say it is unused today.
 
 ## Mechanical gates (run these; they are fast)
 
+`test/unit/doc_example_tipo_tripwire.test.ts` is THE LAW above, mechanised
+(RCY-340): every innermost object of a fenced example in a published page is
+resolved against the vendored ontology release
+(`install/import/ontology/<release>/*.copy.gz`, read offline by
+`scripts/lib/vendored_ontology.ts`) — an unknown node, a `model` that is not the
+node's (or its runtime alias), or a component beside a `section_tipo` that does
+not hold it (virtual sections resolved) is red. A locator's `component_tipo` is
+its from-component and is not judged; a TLD the release does not vendor is
+skipped. Prose and `parent` keys are not read — the checklist still covers them.
+The bank of pre-existing findings is shrink-only: fixing one means deleting its
+row.
+
 `test/unit/docs_current_engine_tripwire.test.ts` enforces four things:
 
 | gate | rule |

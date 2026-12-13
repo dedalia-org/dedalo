@@ -23459,8 +23459,14 @@ body.inspector_resizing {
   }
   .wrap_ts_object > .content_data > .elements_container > .term > .term_text,
   .wrap_ts_object > .content_data > .elements_container > .model_value {
-    min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .wrap_ts_object > .content_data > .elements_container > .model_value {
+    min-width: 0;
+  }
+  .wrap_ts_object > .content_data > .elements_container > .term > .term_text {
+    min-width: 44px;
+    box-sizing: border-box;
   }
   .wrap_ts_object > .content_data > .elements_container > .term:not(.element_hilite) > .term_text:not(.term_missing) {
     padding-left: 0;

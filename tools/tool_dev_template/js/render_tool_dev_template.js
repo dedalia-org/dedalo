@@ -12,6 +12,7 @@
 	import {open_tool} from '../../../core/tools_common/js/tool_common.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {response_data} from '../../../core/common/js/api_error.js'
 
 
@@ -346,7 +347,8 @@ const get_content_data = async function(self) {
 							section_tipo : section_resources_image_tipo
 						}
 					}
-					const api_response = await data_manager.request({
+					// ONCE (RCY-288): an unknown-outcome creation is replayed
+					const api_response = await request_once('dev_template.create|' + section_resources_image_tipo, {
 						body : rqo
 					})
 					// `create` answers with the new section_id as the payload

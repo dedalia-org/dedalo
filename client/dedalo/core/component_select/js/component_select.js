@@ -33,6 +33,7 @@
 	import {common, create_source} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {clone} from '../../common/js/utils/index.js'
 	import {render_edit_component_select} from './render_edit_component_select.js'
 	import {render_list_component_select} from './render_list_component_select.js'
@@ -229,10 +230,13 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 			data	: data
 		}
 
-	// data_manager. create new record
-		const api_response = await data_manager.request({
-			body : rqo
-		})
+	// data_manager. create new record — ONCE (RCY-288): an unknown-outcome
+	// creation is held and the next '+' for the same target replays it under its
+	// own key (common/js/unknown_outcome.js), never a second record
+		const api_response = await request_once(
+			'select.add_new_element|' + self.id_base + '|' + self.lang + '|' + target_section_tipo,
+			{body : rqo}
+		)
 		if(SHOW_DEBUG===true) {
 			console.log('add_new_element api_response:', api_response);
 		}

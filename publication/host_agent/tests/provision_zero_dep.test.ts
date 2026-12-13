@@ -38,6 +38,8 @@ const ZERO_DEP = [
   'selinux_module.ts',
   'web_reference.ts',
   'host_map_renderer.ts',
+  // The audit rotator's root-owned copy (RCY-100): its closure and install decision; plan.ts imports it.
+  'audit_rotator.ts',
   // Retired artifacts (the provision record and its guards): plan.ts imports it.
   'retire.ts',
   // The instance's fapolicyd rule set (C7 S4): plan.ts renders the rule file with it.

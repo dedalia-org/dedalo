@@ -3,7 +3,7 @@ import { chunk } from '../../src/ai/rag/chunker.ts';
 import { type OntologyPort, RagConfig } from '../../src/ai/rag/config.ts';
 import type { EmbedDoc } from '../../src/ai/rag/embed_source.ts';
 import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
-import { RagIndexer, type RagStore } from '../../src/ai/rag/indexer.ts';
+import { groupChunkHash, RagIndexer, type RagStore } from '../../src/ai/rag/indexer.ts';
 import type { EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
 
 /**
@@ -18,6 +18,9 @@ import type { EmbeddingRow, RecordLocator } from '../../src/ai/rag/types.ts';
 const SECTION = 'dd_rt';
 const GROUP = 'default';
 const STORAGE_TIPO = `rag:${GROUP}`;
+const CONTRIBUTORS: EmbedDoc['contributors'] = [
+	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [] },
+];
 const TITLE = 'Test Record';
 
 const CARD_GROUP = {
@@ -97,7 +100,7 @@ function buildIndexer(store: FakeStore, provider: SpyProvider, values: Map<numbe
 					group: GROUP,
 					lang: 'lg-nolan',
 					text,
-					contributors: [{ componentTipo: 'c_text1', sectionTipos: [SECTION] }],
+					contributors: CONTRIBUTORS,
 				},
 			];
 		},
@@ -105,11 +108,11 @@ function buildIndexer(store: FakeStore, provider: SpyProvider, values: Map<numbe
 	});
 }
 
-/** The source_hashes the chunker WOULD produce for a text (to pre-seed diffHashes). */
+/** The stored hashes the indexer WOULD write for a text (to pre-seed diffHashes). */
 function hashesFor(text: string): Map<string, string> {
 	const out = new Map<string, string>();
 	for (const c of chunk(text, { documentTitle: TITLE })) {
-		out.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, c.sourceHash);
+		out.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, groupChunkHash(c.sourceHash, CONTRIBUTORS));
 	}
 	return out;
 }
@@ -129,6 +132,72 @@ describe('RagIndexer group hash-diff', () => {
 		expect(store.staleCalls.length).toBe(1); // stale-prune still runs (idempotent)
 	});
 
+	// RCY-087: WHO fed the text is part of what the ACL reads, so a changed
+	// contributor record must rewrite the row even when the text is the same.
+	// The stored hashes are built from OTHER contributors (or are a pre-law
+	// plain text hash) — a hash blind to contributors would match and skip.
+	for (const [name, storedHash] of [
+		[
+			'contributors gained a gated pair',
+			(sourceHash: string) =>
+				groupChunkHash(sourceHash, [
+					{
+						componentTipo: 'c_text1',
+						sectionTipos: [SECTION],
+						gated: [{ sectionTipo: 'test2', componentTipo: 'test90' }],
+					},
+				]),
+		],
+		[
+			'contributors fed from another section',
+			(sourceHash: string) =>
+				groupChunkHash(sourceHash, [
+					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [] },
+				]),
+		],
+		[
+			'a row stored before the contributor law (plain text hash)',
+			(sourceHash: string) => sourceHash,
+		],
+	] as const) {
+		test(`SAME text, ${name}: re-embedded and rewritten`, async () => {
+			const text = 'A short record about a Roman silver denarius coin.';
+			const store = new FakeStore();
+			for (const c of chunk(text, { documentTitle: TITLE })) {
+				store.hashes.set(`${STORAGE_TIPO}|lg-nolan|${c.chunkIndex}`, storedHash(c.sourceHash));
+			}
+			const provider = new SpyProvider(64);
+			const indexer = buildIndexer(store, provider, new Map([[10, text]]));
+			expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(true);
+			expect(provider.embedCalls).toBe(1);
+			expect(store.upserts.length).toBe(1);
+			expect(store.upserts[0]!.length).toBe(store.hashes.size);
+		});
+	}
+
+	// RCY-241: a failed embed must leave the stored group EXACTLY as it was —
+	// before the fix the doc's key fell out of liveKeys and the orphan sweep
+	// deleted every stored chunk of it (validCount 0).
+	for (const [name, broken] of [
+		['an empty batch (transport failure / timeout / non-2xx)', async () => []],
+		['a holey batch', async (texts: string[]) => texts.map(() => [] as number[])],
+	] as const) {
+		test(`EMBED FAILURE (${name}): nothing written, NOTHING pruned, retried`, async () => {
+			const stored = 'An earlier version of the record about a Roman silver denarius coin.';
+			const edited = 'The EDITED record about a Roman silver denarius coin, now longer.';
+			const store = new FakeStore();
+			store.hashes = hashesFor(stored); // the group is in the store
+			const provider = new SpyProvider(64);
+			provider.embed = broken as never;
+			const indexer = buildIndexer(store, provider, new Map([[10, edited]]));
+
+			const ok = await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 });
+			expect(ok).toBe(false); // the queue retries the record
+			expect(store.upserts).toEqual([]);
+			expect(store.staleCalls).toEqual([]); // the stored chunks survive
+		});
+	}
+
 	test('CHANGED doc: re-embeds and upserts under the rag:<group> storage key', async () => {
 		const text = 'A short record about a Roman silver denarius coin.';
 		const store = new FakeStore(); // empty stored hashes → everything is "changed"
@@ -147,9 +216,7 @@ describe('RagIndexer group hash-diff', () => {
 		expect(row.modality).toBe('text');
 		expect(row.embedding.length).toBe(64);
 		// contributors ride on every chunk's meta (the ask-path egress input)
-		expect((row.chunkMeta as { contributors: unknown }).contributors).toEqual([
-			{ componentTipo: 'c_text1', sectionTipos: [SECTION] },
-		]);
+		expect((row.chunkMeta as { contributors: unknown }).contributors).toEqual(CONTRIBUTORS);
 	});
 
 	test('EMPTIED doc: no upsert, no embed (record had no embeddable text)', async () => {

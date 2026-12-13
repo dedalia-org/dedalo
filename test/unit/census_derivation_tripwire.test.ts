@@ -316,8 +316,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 	'test/unit/proxy_trust_tripwire.test.ts': 'DEBT: the src/ proxy-trust glob is never floored.',
 	'test/unit/remove_sentinel_native.test.ts':
 		'DEBT: `scanFiles()` over src/ is never floored (floors are on call sites and reasons).',
-	'test/unit/runtime_paths_census_tripwire.test.ts':
-		'DEBT: `sourceFiles()` is never floored (floors are on census entries and reasons).',
 	'test/unit/seed_definitions_equality_tripwire.test.ts':
 		'DEBT: the migrations glob is never floored (floors are on the seed file and the declarations).',
 	'test/unit/tm_mode_retired_tripwire.test.ts':
@@ -469,7 +467,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/suite_assertion_floor_tripwire.test.ts': 'ROOTS: `test`.',
 	'test/unit/temporal_instance_tripwire.test.ts': 'ROOTS: `client` `src` `tools`.',
 	'test/unit/test_db_marker_tripwire.test.ts':
-		'ROOTS: `install/db/migrations`; `scripts` `src` `tools`; `src`; `src/core/test_data` `test/helpers`.',
+		'ROOTS: `install/db/migrations`; `scripts` `src` `tools`; `src` — the writer roots are walked by the shared lister test/helpers/marker_law_census.ts.',
 	'test/unit/test_media_root_tripwire.test.ts':
 		'ROOTS: `scripts` ×2; `src` `tools` ×2; `test/preload` [opaque: 1] — the opaque site is `readdirSync` over a scratch root the gate creates.',
 	'test/unit/test_rag_db_tripwire.test.ts':
@@ -536,6 +534,11 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 	'test/helpers/write_path_corpus.ts': {
 		roots: [['scripts', 'src', 'tools']],
 		scope: 'the code that runs in the engine process — the write-path class corpus',
+	},
+	'test/helpers/marker_law_census.ts': {
+		roots: [['src/core/test_data', 'test/helpers', 'test/preload']],
+		scope:
+			'the test-data WRITER roots the marker law judges per exported declaration (WRITER_ROOTS), walked over the write-path corpus (write_path_corpus.ts) so an engine door they call is followed. Read by test_db_marker_tripwire rule 1.',
 	},
 	'test/helpers/env_key_scan.ts': {
 		roots: [['src']],

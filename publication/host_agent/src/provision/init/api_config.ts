@@ -22,7 +22,7 @@
  *
  * PURE, ZERO-DEPENDENCY: node: builtins and ../layout only.
  */
-import { DATABASE_NAME } from '../exec_contract';
+import { DATABASE_NAME, mariadbSystemSchema } from '../exec_contract';
 import type { WebServer } from '../layout';
 
 /** The v2.env keys init sets (every other template line is kept). */
@@ -105,6 +105,18 @@ function forbiddenClass(value: string): string {
   return 'it contains a character outside its grammar';
 }
 
+/** What a database name that is MariaDB's own schema is told (the grammar refuses it — RCY-261). */
+function systemSchemaProblem(field: string, name: unknown): string | null {
+  const schema = typeof name === 'string' ? mariadbSystemSchema(name) : null;
+  return schema === null ? null : `${field} is MariaDB's own schema ${schema}: the public APIs never read it`;
+}
+
+/** A system schema refused in its own words, before the grammar's generic ones. */
+function refuseSystemSchema(field: string, value: string): void {
+  const schema = mariadbSystemSchema(value);
+  if (schema !== null) throw new ApiConfigRefused(field, `is MariaDB's own schema ${schema}: the public APIs never read it`);
+}
+
 /** Checks one value against its class. Throws ApiConfigRefused naming the field and the class. */
 export function checkValue(field: string, cls: ValueClass, value: unknown): string {
   if (typeof value !== 'string') throw new ApiConfigRefused(field, 'must be text');
@@ -118,6 +130,7 @@ export function checkValue(field: string, cls: ValueClass, value: unknown): stri
     if (length < 8) throw new ApiConfigRefused(field, 'is shorter than 8 characters');
     if (length > 256) throw new ApiConfigRefused(field, 'is longer than 256 characters');
   }
+  if (cls === 'db') refuseSystemSchema(field, value);
   if (!grammar.test(value)) throw new ApiConfigRefused(field, `${forbiddenClass(value)} (${cls} grammar ${grammar.source})`);
   if (cls === 'socket' && value.split('/').includes('..')) throw new ApiConfigRefused(field, "must not contain '..'");
   if (cls === 'port') {
@@ -141,12 +154,19 @@ export function databaseNamesProblem(databases: { readonly v2?: unknown; readonl
   if (v2 !== undefined) {
     if (!Array.isArray(v2) || v2.length === 0) return 'databases.v2 must be a list of at least one database name';
     for (const [index, name] of v2.entries()) {
-      if (typeof name !== 'string' || !VALUE_GRAMMARS.db.test(name)) return `databases.v2[${index}] is not a database name (${VALUE_GRAMMARS.db.source})`;
+      const problem = databaseNameProblem(`databases.v2[${index}]`, name);
+      if (problem !== null) return problem;
     }
     if (new Set(v2).size !== v2.length) return 'databases.v2 names a database twice';
   }
-  if (v1 !== undefined && (typeof v1 !== 'string' || !VALUE_GRAMMARS.db.test(v1))) return `databases.v1 is not a database name (${VALUE_GRAMMARS.db.source})`;
-  return null;
+  return v1 === undefined ? null : databaseNameProblem('databases.v1', v1);
+}
+
+/** One draft database name under the one grammar: why it is refused, or null. */
+function databaseNameProblem(field: string, name: unknown): string | null {
+  const schema = systemSchemaProblem(field, name);
+  if (schema !== null) return schema;
+  return typeof name === 'string' && VALUE_GRAMMARS.db.test(name) ? null : `${field} is not a database name (${VALUE_GRAMMARS.db.source})`;
 }
 
 /**

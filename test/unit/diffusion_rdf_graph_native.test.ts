@@ -25,7 +25,11 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import {
+	activityTable,
+	DIFFUSION_ACTION,
+	diffusionActionContains,
+} from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	claimNextQueuedJob,
@@ -540,17 +544,21 @@ describe('runJob: the rdf element publishes one file per record + the merged doc
 
 	test('the services record is gone: the re-run WITHDRAWS every stale file and logs NO dd1758 published row (T1-4 review)', async () => {
 		const section = typeSectionPlan();
-		const activityCount = async (): Promise<number> => {
+		const activityCount = async (action: number): Promise<number> => {
+			const params: string[] = [ZZDIF_RDF_TYPE_SECTION];
+			const bind = (payload: string): string => `$${params.push(payload)}`;
 			const rows = (await sql.unsafe(
 				`SELECT count(*)::int AS n FROM "${activityTable()}" WHERE section_tipo = 'dd1758'
-				   AND relation->'dd1763'->0->>'section_tipo' = $1`,
-				[ZZDIF_RDF_TYPE_SECTION],
+				   AND relation->'dd1763'->0->>'section_tipo' = $1
+				   AND ${diffusionActionContains('relation', action, bind)}`,
+				params,
 			)) as { n: number }[];
 			return rows[0]?.n ?? 0;
 		};
 		// Non-degenerate: the first run published both files and logged them.
-		const before = await activityCount();
+		const before = await activityCount(DIFFUSION_ACTION.published);
 		expect(before).toBe(ZZDIF_RDF_TYPE_IDS.length);
+		const withdrawnBefore = await activityCount(DIFFUSION_ACTION.unpublished);
 		for (const id of ZZDIF_RDF_TYPE_IDS) {
 			expect(existsSync(join(outputDir, rdfRecordFileName(section, id)))).toBe(true);
 		}
@@ -564,7 +572,11 @@ describe('runJob: the rdf element publishes one file per record + the merged doc
 				const path = join(outputDir, rdfRecordFileName(section, id));
 				expect(existsSync(path), `stale public document left live: ${path}`).toBe(false);
 			}
-			expect(await activityCount()).toBe(before);
+			expect(await activityCount(DIFFUSION_ACTION.published)).toBe(before);
+			// RCY-246: each proven withdrawal of a published record is ledgered.
+			expect(await activityCount(DIFFUSION_ACTION.unpublished)).toBe(
+				withdrawnBefore + ZZDIF_RDF_TYPE_IDS.length,
+			);
 		} finally {
 			await ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES);
 		}

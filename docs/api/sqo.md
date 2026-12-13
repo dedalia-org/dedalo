@@ -97,7 +97,7 @@ The SQO is the query language, but not every SQO is equally trusted. **A client-
 - **view_order** : `object || null` a portal read's temporary display order, `{"tipo": <column tipo>, "direction": "ASC" || "DESC"}`; never written; ignored by every non-portal read (see [view_order](#view_order)) **optional**
 - **filter_by_locators** : `array of objects` pins the search to an explicit locator set; every object is a [locator](../core/locator.md). The array ORDER is preserved in the result only when the SQO also carries the `{"mode":"locator_position"}` order entry (see [order](#order)) — without it rows come back in the default `section_id ASC`. Client lists are clamped to 1000 pins (loud server log on truncation). **optional** ex : `[{"section_tipo":"oh1", "section_id":8},{"section_tipo":"oh1", "section_id":3}]`
 - **allow_sub_select_by_id** : `bool` (true || false) create a sub-select in the SQL query that passes the filter and gets the id to select the main section. Default : true **optional** .
-- **children_recursive** : `bool` (true || false) filter the hierarchy term and get all children nodes that depend on the searched term. Default : false  **optional** — see [Recursive children](#recursive-children).
+- **children_recursive** : `bool` (true || false) filter the hierarchy term and get all children nodes that depend on the searched term. Default : false  **optional** — see [Recursive children](#children_recursive).
 - **fixed_children_filter** : `object` a filter clause ANDed over the expanded set when `children_recursive` is true; it narrows the descendants without touching the filter that selected the roots. Ignored when `children_recursive` is false. **optional** ex : `{"q":{...}, "path":[{...}], "q_operator":null}`
 - **remove_distinct** : `bool` (true || false) remove duplicate records when the SQL query has a sub-select with multiple criteria that can return duplicate records. Default : false **optional**
 - **skip_projects_filter** : `bool` (true || false) remove the mandatory component_filter applied to all users except root and global admin users. Default : false **optional**
@@ -314,27 +314,25 @@ Example with multiple sections, using the `all` section: search 'Benimamet' in t
   }
 ```
 
-the result is a mix of data from different sections:
+the matched records are a mix of rows from different sections (the search engine's matched rows, shown as stored — not an API response body, which is envelope v2 and has no `result` key):
 
 ```json
-{
-  "result":[
-    {
-      "section_tipo" : "oh1",
-      "section_id" : 2,
-      "string": {
-        "oh16": [{ "lang": "lg-spa", "value": "my second interview" }]
-      }
-    },
-    {
-      "section_tipo" : "rsc197",
-      "section_id" : 88,
-      "relation": {
-        "oh24": [{ "section_tipo" : "rsc197", "section_id" : 2 }]
-      }
+[
+  {
+    "section_tipo" : "oh1",
+    "section_id" : 2,
+    "string": {
+      "oh16": [{ "lang": "lg-spa", "value": "my second interview" }]
     }
-  ]
-}
+  },
+  {
+    "section_tipo" : "rsc197",
+    "section_id" : 88,
+    "relation": {
+      "oh24": [{ "section_tipo" : "rsc197", "section_id" : 2 }]
+    }
+  }
+]
 ```
 
 ### mode
@@ -1390,7 +1388,7 @@ And the API returns something like:
 
 ### order
 
-Defines the component or components used to order the records found. order is set as an array of columns that defines the configuration of the component used to order; every object has a [path](#path-1) and a [direction](#direction), and the array order fixes the priority.
+Defines the component or components used to order the records found. order is set as an array of columns that defines the configuration of the component used to order; every object has a [path](#path_1) and a [direction](#direction), and the array order fixes the priority.
 
 Definition: `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
 

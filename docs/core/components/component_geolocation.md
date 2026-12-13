@@ -120,7 +120,7 @@ A stored item with drawn shapes:
 
 ### No value, no data
 
-A component with no position **stores nothing**: absence is the absence of an item, never a particular coordinate. Opening a record and saving it writes no geolocation value, the four coordinate inputs render empty, and nothing is published. Every finite coordinate is real — `0` included, so the equator and the prime meridian are legal positions. See [Geolocation values](../data_model/geolocation.md#absence-is-structural--there-is-no-magic-coordinate) for the full storage law.
+A component with no position **stores nothing**: absence is the absence of an item, never a particular coordinate. Opening a record and saving it writes no geolocation value, the four coordinate inputs render empty, and nothing is published. Every finite coordinate is real — `0` included, so the equator and the prime meridian are legal positions. See [Geolocation values](../data_model/geolocation.md#absence-is-structural-there-is-no-magic-coordinate) for the full storage law.
 
 Where the map *opens* on an empty component is a **camera**, not data: `default_view` (below). It is never stored and never published, and it is operator-configurable per install and per component.
 
@@ -131,7 +131,7 @@ Where the map *opens* on an empty component is a **camera**, not data: `default_
 **Both of the operator's gestures are data.** Panning or zooming sets the view, writes it into the component's value and marks it dirty — on an empty record too, where it creates the view — and the `lat`/`lon`/`zoom` inputs track the map live. The `map_point` button in the map-inputs row reads those inputs and creates a **feature**. Nothing auto-saves: only the save button commits. A record whose value is features with no stored view opens fitted to the extent of its own drawing, which is a camera move and not a write.
 
 !!! danger "Legacy data: the studio default"
-    `39.462571 / -0.376295` is the coordinates of the Dédalo facilities, shipped as the client's factory map position. The v6 client wrote it into the record on save whether or not anyone touched the map, so an item holding exactly that pair is fabricated — and because it is a factory default rather than a place, a record merely *named* after the studio's city is fabricated like any other. **Publication refuses that pair**, at that one door; everywhere else it is an ordinary coordinate. To take the fabricated views out of an upgraded store, `scripts/repair_geolocation_studio_default.ts` removes a default-only item outright and, for an item that also carries features, **fits the view to the geometry** (bounding-box centre of its own features; features, `zoom`, `alt` and `id` untouched). Fitting a view to the features is not authoring a location — it is what a view is for. Full law: [Geolocation values](../data_model/geolocation.md#the-studio-default--the-one-pair-publication-refuses).
+    `39.462571 / -0.376295` is the coordinates of the Dédalo facilities, shipped as the client's factory map position. The v6 client wrote it into the record on save whether or not anyone touched the map, so an item holding exactly that pair is fabricated — and because it is a factory default rather than a place, a record merely *named* after the studio's city is fabricated like any other. **Publication refuses that pair**, at that one door; everywhere else it is an ordinary coordinate. To take the fabricated views out of an upgraded store, `scripts/repair_geolocation_studio_default.ts` removes a default-only item outright and, for an item that also carries features, **fits the view to the geometry** (bounding-box centre of its own features; features, `zoom`, `alt` and `id` untouched). Fitting a view to the features is not authoring a location — it is what a view is for. Full law: [Geolocation values](../data_model/geolocation.md#the-studio-default-the-one-pair-publication-refuses).
 
 ## Ontology instantiation
 
@@ -150,7 +150,7 @@ Node JSON (structure):
 }
 ```
 
-Example `properties` block for this component (observers; see [Properties & options](#properties--options)):
+Example `properties` block for this component (observers; see [Properties & options](#properties-options)):
 
 ```json
 {
@@ -178,7 +178,7 @@ Example `properties` block for this component (observers; see [Properties & opti
 
 ## Properties & options
 
-**Base map.** The map is drawn over one built-in base layer, OpenStreetMap. The server sends it through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources); on an installation without a public `DEDALO_HOST`, the browser loads it straight from OpenStreetMap, and `features.tile_direct` is then `["osm"]` instead of `[]`. Dédalo itself names no other tile provider. Esri's ArcGIS imagery, the DARE atlas of the Roman Empire and any other base map are added by the administrators as [`map_sources`](#properties--options) defaults, below. The former `geo_provider` property and the `DEDALO_GEO_PROVIDER` setting (`OSM`, `GOOGLE`, `ARCGIS`, `NUMISDATA`, `VARIOUS`) are retired: they no longer change the map (the setting is listed under *Not honored* in `install/sample.env`).
+**Base map.** The map is drawn over one built-in base layer, OpenStreetMap. The server sends it through the [map tile proxy](../system/map_tile_proxy.md#built-in-sources); on an installation without a public `DEDALO_HOST`, the browser loads it straight from OpenStreetMap, and `features.tile_direct` is then `["osm"]` instead of `[]`. Dédalo itself names no other tile provider. Esri's ArcGIS imagery, the DARE atlas of the Roman Empire and any other base map are added by the administrators as [`map_sources`](#properties-options) defaults, below. The former `geo_provider` property and the `DEDALO_GEO_PROVIDER` setting (`OSM`, `GOOGLE`, `ARCGIS`, `NUMISDATA`, `VARIOUS`) are retired: they no longer change the map (the setting is listed under *Not honored* in `install/sample.env`).
 
 `default_view`
 
@@ -244,7 +244,7 @@ options: array of observer rules `{client:{event, perform:{function}}, component
 
 Client-side event subscriptions handled by the component. Recognised perform functions on this component:
 
-- `map_update_coordinates` — on a related component's `update_value`, copy the coordinates of a referenced record's geolocation into this map (see [Notes](#notes)).
+- `map_update_coordinates` — on a related component's `update_value`, take the view (position and zoom) of a referenced record's geolocation into this map, asking first when this record already has a position of its own (see [Notes](#notes)).
 - `load_tag_into_geo_editor` — on `click_tag_geo`, load the layer pointed by a transcription `geo` tag.
 - `layer_data_change` — on `editor_tag_geo_change`, insert/remove a layer when its tag is added/removed in the text.
 - `get_data_tag` — on the text editor request (e.g. `key_up_f2`), hand a new `geo` tag descriptor to the calling [component_text_area](component_text_area.md).
@@ -308,14 +308,14 @@ An item with **no coordinate but with drawn `lib_data` features** is a value in 
 !!! warning "A refusal is not a clear"
     An empty cell — and only a source that **states** there is no location: both coordinate keys present and blank, or an item carrying a `lib_data` key — clears the component data. Everything else with no usable coordinate (a typo'd header, `{}`, `{latitude,longitude}`, `{"zoom":12}`, an out-of-range value) is **refused**: it is reported in the run's failed rows and the record's stored value is left untouched. A field with any refused value is not written at all, including the values of that field which did conform, and the report says so. This is the one door that enforces the coordinate ranges — by refusing loudly, never by silently dropping a stored value.
 
-See the full geolocation import definition in [Importing data](../../using/importing_data.md#geolocation) and the round-trip raw format in [Exporting data](../../using/exporting_data.md#raw-export-and-round-trip).
+See the full geolocation import definition in [Importing data](../../using/importing_data.md#geolocation) and the round-trip raw format in [Exporting data](../../using/exporting_data.md#raw-export-and-the-import-tool).
 
 ## Notes
 
 - **Storage column & language.** Data lives in the matrix `geo` column, pinned to `DEDALO_DATA_NOLAN` (language‑neutral). The component reads/saves only through its section.
 - **Coordinate accessors.** The center is resolved as floats from `lat`/`lon` when both parse to a finite number (`0` included); `null`, `""` and unparseable text resolve to no coordinate, and a missing axis is never completed with a zero. A cache-rebuild reload-then-resave path (used by cache-update tooling) has not been verified for this pass.
 - **Diffusion.** The stored item can convert to a GeoJSON `Point` object `{type, coordinates:[lon, lat]}` (Socrata-style) or to an encoded `FeatureCollection` (layer wrapper, 16‑decimal `[lon, lat]` coordinates). Precedence is the same on every path: drawn geometry publishes as the location (and on the standalone path the stored center is dropped from the published value), otherwise a usable coordinate publishes as the point, otherwise nothing is published at all. See [Diffusion parsers](../../diffusion/parsers.md).
-- **Observers / observables (client).** Configured via the `observe` property. The flagship pattern is `map_update_coordinates`: a related component (e.g. a toponymy portal) is the *observable*; on its `update_value` it fires the observer geolocation, which copies the coordinates of the referenced record (the geolocation identified by `role: "target_geolocation_tipo"` in the observable's `request_config` `hide`) and re-centers the map, recording the change like any save. Only the coordinate travels: the borrowed item's own id is dropped, so the copy replaces **this** record's item instead of appending a second one beside it, and the other record's map `sources` and `legend` are not copied — this record keeps its own, because saving replaces the whole item.
+- **Observers / observables (client).** Configured via the `observe` property. The flagship pattern is `map_update_coordinates`: a related component (e.g. a toponymy portal) is the *observable*; on its `update_value` it fires the observer geolocation, which copies the coordinates of the referenced record (the geolocation identified by `role: "target_geolocation_tipo"` in the observable's `request_config` `hide`) and re-centers the map, recording the change like any save. The pointed record is matched by its section tipo and id, so two toponymies holding the same id are not confused. Only the **view** travels (`lat`, `lon`, `zoom`): the borrowed item's own id, its altitude (entered by hand for each record), its drawn shapes (`lib_data`) and its map `sources` and `legend` are never copied, and this record keeps its own of each, because saving replaces the whole item. The view is replaced without asking when it is still a default: the record has no position, its position is the configured `default_view`, or it was taken from a place the observable holds (or from the previous pick in this edit). Any other position is one a user set: the editor asks **Replace** or **Keep**, and Keep saves nothing. Only a newly picked place acts: refreshing, reordering or removing places in the observable moves nothing, and a place already answered for is not asked about again.
 - **Text-area integration.** `lib_data` layers pair with `geo` tags in a [component_text_area](component_text_area.md) transcription; inserting/removing a tag loads/unloads the matching layer (`layer_data_change`, `load_tag_into_geo_editor`, `get_data_tag`). See the `geo` tag in [Importing data](../../using/importing_data.md#geo).
 - **Default tools.** `tool_leaflet_special_tools`, `tool_propagate_component_data`, `tool_time_machine`, `tool_dev_template` (per the ontology node; exact set is ontology-driven).
 - **Client libraries.** Leaflet, Leaflet-Geoman, Turf (measurements) and iro (color picker) are lazy-loaded on first map build (`load_libs`). The map never auto-saves on pan/zoom — saving is always explicit via the save button, and navigating a record that holds no value writes nothing at all.

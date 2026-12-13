@@ -162,7 +162,7 @@ export function treeSituation(tld: string, table = 'matrix_test'): TreeSituation
 }
 
 export async function ensureTreeSituation(tree: TreeSituation): Promise<void> {
-	await assertTestDatabase(`tree situation ${tree.tld}`);
+	await assertTestDatabase(`ensureTreeSituation ${tree.tld}`);
 	await ensureSituation(tree.situation);
 }
 
@@ -172,7 +172,7 @@ export async function ensureTreeSituation(tree: TreeSituation): Promise<void> {
  * then the nodes. Returns the residue.
  */
 export async function dropTreeSituation(tree: TreeSituation): Promise<number> {
-	await assertTestDatabase(`tree situation ${tree.tld}`);
+	await assertTestDatabase(`dropTreeSituation ${tree.tld}`);
 	let activity = 0;
 	for (const s of [tree.ordered, tree.plain]) {
 		await sql.unsafe('DELETE FROM dedalo_ts_record_generation WHERE section_tipo = $1', [
@@ -186,6 +186,8 @@ export async function dropTreeSituation(tree: TreeSituation): Promise<number> {
 
 /** A fresh record of `s`, through the engine's create door. */
 export async function newNode(s: TreeSection): Promise<number> {
+	// Exported, so a door of its own (RCY-392): it asks the marker, whoever calls it.
+	await assertTestDatabase('newNode');
 	return createSectionRecord(s.section, ROOT_USER_ID);
 }
 

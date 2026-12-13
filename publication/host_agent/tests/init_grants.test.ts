@@ -403,11 +403,10 @@ describe('judgeDatabases: do the named databases exist, asked as the account', (
 		expect(databasesLines('web_ro', ['localhost'], verdict)).toEqual([]);
 	});
 
-	test('parseDatabases keeps names only; createDatabaseStatement is the one spelling', () => {
-		expect(parseDatabases('information_schema\nweb_museum\n\nbad`name\nwith space\n')).toEqual([
-			'information_schema',
-			'web_museum',
-		]);
+	test('parseDatabases keeps names only — never MariaDB\'s own schemas (RCY-261); createDatabaseStatement is the one spelling', () => {
+		expect(
+			parseDatabases('information_schema\nmysql\nweb_museum\n\nbad`name\nwith space\nsys\n'),
+		).toEqual(['web_museum']);
 		expect(createDatabaseStatement('web_museum')).toBe(
 			'CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;',
 		);

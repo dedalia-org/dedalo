@@ -148,7 +148,13 @@ async function reconcileStatusRunReconcile(
 	}
 	let outcome: Awaited<ReturnType<typeof runReconcile>>;
 	try {
-		outcome = await runReconcile(name, { apply, ...(scope === undefined ? {} : { scope }) });
+		// The operator who pressed it is the run's actor (RCY-070): a writing apply is
+		// authored by them and judged under their grants, never the superuser's.
+		outcome = await runReconcile(name, {
+			apply,
+			actorUserId: principal.userId,
+			...(scope === undefined ? {} : { scope }),
+		});
 	} catch (error) {
 		if (error instanceof DedaloError && error.code === 'resource.not_found') {
 			return { data: false, msg: `Error. Unknown reconcile '${name}'` };

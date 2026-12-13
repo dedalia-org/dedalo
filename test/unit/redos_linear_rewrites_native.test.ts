@@ -22,9 +22,11 @@ import {
 } from '../../src/core/concepts/linear_text.ts';
 import { dotsAbsorbHyphens } from '../../src/core/diffusion_bridge/published_files.ts';
 import { parseConnectedComponentsReport } from '../../src/core/media/region_split.ts';
+import { nextNamedToken } from '../../src/core/search/params.ts';
 import { PHP_NUMERIC } from '../../src/core/section/record/value_shape.ts';
 import { withoutTrailingSeparator } from '../../src/diffusion/parsers/parser_helper.ts';
 import { phpTrim } from '../../src/diffusion/parsers/php_string.ts';
+import { fillTemplate } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
 
 const DRAWS = 4000;
@@ -214,6 +216,48 @@ describe('bespoke rewrites = their retired regex', () => {
 			'withoutTrailingSeparator',
 			(n) => `a${' '.repeat(n)},${' '.repeat(n)}`,
 			withoutTrailingSeparator,
+			20_000,
+		);
+	});
+
+	test('nextNamedToken = /_[A-Za-z][A-Za-z0-9]*?\\d+_/ resumed one character on', () => {
+		const retired = /_[A-Za-z][A-Za-z0-9]*?\d+_/g;
+		const oracle = (s: string): string[] => {
+			const found: string[] = [];
+			retired.lastIndex = 0;
+			for (let m = retired.exec(s); m !== null; m = retired.exec(s)) {
+				found.push(`${m.index}:${m[0]}`);
+				retired.lastIndex = m.index + 1;
+			}
+			return found;
+		};
+		const scanned = (s: string): string[] => {
+			const found: string[] = [];
+			for (let t = nextNamedToken(s, 0); t !== null; t = nextNamedToken(s, t.start + 1))
+				found.push(`${t.start}:${s.slice(t.start, t.end)}`);
+			return found;
+		};
+		const inputs = draws(['_', 'a', 'Z', '0', '9', ' ', '-'], 16, 9);
+		expect(disagreements(inputs, scanned, oracle)).toEqual([]);
+		expect(scanned('x _RT0x12_ _a1_ _1a_ _ab_')).toEqual(['2:_RT0x12_', '11:_a1_']);
+		assertLinear('nextNamedToken', (n) => `_A${'0'.repeat(n)}0A0_`, scanned, 20_000);
+	});
+
+	test('fillTemplate placeholders = replace(/\\$\\{([^}]*)\\}/g, …)', () => {
+		const entries = [
+			{ id: 'a', value: 'X' },
+			{ id: '', value: 'E' },
+			{ id: 'a$', value: 'Y' },
+		];
+		const values = new Map(entries.map((e) => [e.id, e.value]));
+		const oracle = (s: string): string =>
+			s.replace(/\$\{([^}]*)\}/g, (token, id: string) => values.get(id) ?? token);
+		const inputs = draws(['$', '{', '}', 'a', 'b'], 14, 10);
+		expect(disagreements(inputs, (s) => fillTemplate(s, entries, ''), oracle)).toEqual([]);
+		assertLinear(
+			'fillTemplate',
+			(n) => '${'.repeat(n),
+			(s) => fillTemplate(s, entries, ''),
 			20_000,
 		);
 	});

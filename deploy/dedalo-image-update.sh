@@ -49,7 +49,11 @@
 # recorded answer and nothing else.
 #
 # THE STEPS, in order — each refuses before the next one changes anything:
-#    1. one run at a time (a mkdir lock in the stack directory);
+#    1. one run at a time (a mkdir lock in the stack directory, flock-serialised
+#       where the host has flock: dedalo_lock_acquire in deploy/dedalo-image-lib.sh
+#       states the protocol — a dead holder's lock is taken over by exactly one run);
+#   1b. an earlier BUILD run that moved the checkout and ended before its re-pin
+#       (its checkout marker, below) has the operator's checkout put back first;
 #    2. .dedalo.env is complete, or the exact lines to add are printed (the
 #       adoption path of an installation that predates the image pin);
 #    3. the version is a release or prerelease (never -dev) and moves FORWARD in
@@ -89,14 +93,19 @@
 #       BE the version asked for (its release identity — a release or prerelease
 #       is its exact annotated tag v<version>, a -dev build any commit of that
 #       data version), or it is refused before anything is built; a tree without
-#       git is refused (nothing to check out or snapshot);
+#       git is refused (nothing to check out or snapshot). Before the checkout
+#       moves, where it was (branch, else commit) is written DURABLY to the
+#       CHECKOUT MARKER (.dedalo-image-update.checkout): from then on EVERY
+#       outcome but green puts the operator's checkout back — every refusal and
+#       failure of 7, 7b and 8 included — and drops this run's rollback tag
+#       while DEDALO_VERSION has not moved (RCY-191);
 #   7b. the queued service pins are RECONCILED, after the dump and before anything
 #       of the engine moves: `docker pull <pin>` then `up -d --no-build --no-deps <svc>`
 #       per service, so the engine of step 9 comes up against the stack the checkout
 #       describes and the health check covers both. A pull or recreation that fails
-#       is `failed / service_pin_failed`: nothing re-pinned, the engine untouched (a
-#       service already recreated keeps the checkout's pin — the stack file is the
-#       operator's to put back, the rollback of step 11 moves the ENGINE only);
+#       is `failed / service_pin_failed`: nothing re-pinned, the engine untouched, the
+#       operator's checkout put back in build mode (a service already recreated
+#       keeps the release's pin — the rollback of step 11 moves the ENGINE only);
 #    8. DEDALO_VERSION is re-pinned (the ONE key this script writes) — first the
 #       PIN MARKER is written (.dedalo-image-update.pin: from, to, the rollback
 #       tag, the request id, the checkout to restore) and TERM/INT/HUP are trapped;
@@ -111,6 +120,20 @@
 #       brings it back and waits again;
 #   12. --outcome-file receives ONE JSON object; exit 0 only on green.
 #
+# INTERRUPTED BEFORE THE RE-PIN (RCY-195). From the backup (step 5) until the pin
+# marker exists, a TERM, INT or HUP (an operator's Ctrl-C during the build, the host
+# updater unit's start timeout) ends the run `failed / interrupted`: nothing was
+# re-pinned, the checkout is put back on the operator's branch and the rollback tag
+# dropped. A KILL (or a power cut) runs nothing: the checkout marker stays, and the
+# next run — or --recover, which the host updater runs on its next pass — puts the
+# checkout back before anything else, never mistaking the release a dead run left
+# behind for the operator's checkout. A marker whose run DID re-pin (DEDALO_VERSION
+# names its `to`, not its `from`) and has no pin marker beside it was a GREEN run
+# whose cleanup was cut short: the release checkout and the anchor are kept, only
+# the marker goes. A green run removes the checkout marker BEFORE the pin marker,
+# each durably, so that state arises only from a lost removal. A signal right after
+# the pin marker lands (before the run owns it) adopts it and rolls back.
+#
 # INTERRUPTED AFTER THE RE-PIN (U-20). From step 8 until the health check answers,
 # DEDALO_VERSION names a target nobody has seen healthy. A TERM, INT or HUP in that
 # window runs step 11's rollback ONCE (a signal during the rollback does not start
@@ -121,8 +144,9 @@
 # the rollback runs (rolled_back | rollback_failed / interrupted, addressed to the
 # marker's request); a pin someone changed by hand is refused and the marker kept.
 # The host updater (deploy/dedalo-image-updater.sh) runs --recover on its next
-# pass. The marker goes with any final outcome, except a rollback that could not
-# put the pin back.
+# pass; in build mode the rollback puts back the checkout the marker names (the
+# branch). The marker goes with any final outcome, except a rollback that could not
+# put the pin back (that one keeps the checkout marker too: --recover settles both).
 #
 # THE OUTCOME (one object, every value from a closed set or a checked grammar —
 # no quote or backslash can reach it; read by scripts/ops/image_update_channel.ts):
@@ -267,9 +291,16 @@ write_outcome() {
 # finish STATUS DETAIL [message] — write the outcome, print the verdict, exit.
 finish() {
 	local status="$1" detail="$2" verdict=''
+	# a signal from here on lets the settlement finish (on_signal)
+	FINISHING='true'
 	if [ -n "${3-}" ]; then say "$3"; fi
 	# A dry run writes no outcome: nothing was run, so there is no outcome to report.
 	if [ "$CHECK_ONLY" != 'true' ]; then write_outcome "$status" "$detail"; fi
+	# The checkout marker settles BEFORE the pin marker, each removal durable: a
+	# run killed between the two leaves the pin marker (a green one says healthy=1,
+	# which --recover settles as green), never a lone checkout marker that reads as
+	# "interrupted before the re-pin" under a release that went green (review C2#11).
+	settle_checkout "$status"
 	settle_pin_marker "$status"
 	verdict="$(printf '%s' "$status" | tr '[:lower:]_' '[:upper:] ')"
 	say "$verdict ($detail): ${FROM:-?} -> $TARGET${IMAGE:+ ($IMAGE)}"
@@ -286,6 +317,11 @@ PIN_MARKER='.dedalo-image-update.pin'
 # MARKER_OWNED: this run wrote (or --recover adopted) the marker, so its final
 # outcome settles it. PIN_RESTORED: the rollback put DEDALO_VERSION back.
 MARKER_OWNED='false' PIN_RESTORED='false' ROLLING_BACK='false'
+# PIN_MOVED: this run started the re-pin of DEDALO_VERSION (or --recover adopted a
+# marker that says one started). FINISHING: finish() is settling the run.
+PIN_MOVED='false' FINISHING='false'
+# ANCHOR_OWNED: the rollback tag in ROLLBACK_REF was created by THIS run (step 6).
+ANCHOR_OWNED='false'
 
 write_pin_marker() {
 	local tmp=''
@@ -321,6 +357,8 @@ mark_pin_healthy() {
 	fi
 	rm -f "$tmp"
 	say "could not mark $(pwd)/$PIN_MARKER healthy — removing it (the pin is confirmed)"
+	# the checkout marker first (a green build: the release checkout IS the stack)
+	drop_checkout_marker
 	rm -f "$PIN_MARKER"
 	sync . 2>/dev/null || sync
 }
@@ -330,15 +368,22 @@ mark_pin_healthy() {
 # the unverified target, and --recover must see it).
 settle_pin_marker() {
 	[ "$MARKER_OWNED" = 'true' ] || return 0
-	if [ "$1" = 'rollback_failed' ] && [ "$PIN_RESTORED" != 'true' ]; then
+	if pin_marker_stays "$1"; then
 		say "the pin marker stays ($(pwd)/$PIN_MARKER): run --recover once the cause is fixed"
 		return 0
 	fi
 	rm -f "$PIN_MARKER"
+	sync . 2>/dev/null || sync
 }
 
-# marker_field KEY — one value of the marker ('' when absent).
-marker_field() { sed -n "s/^$1=//p" "$PIN_MARKER" | head -n 1; }
+# pin_marker_stays STATUS — the rollback failed before the pin was back: the
+# marker (and the checkout it names) is --recover's to settle.
+pin_marker_stays() {
+	[ "$MARKER_OWNED" = 'true' ] && [ "$1" = 'rollback_failed' ] && [ "$PIN_RESTORED" != 'true' ]
+}
+
+# marker_field KEY [FILE] — one value of a marker (default: the pin marker; '' when absent).
+marker_field() { sed -n "s/^$1=//p" "${2:-$PIN_MARKER}" | head -n 1; }
 
 # read_pin_marker — the marker into FROM / TARGET / ROLLBACK_REF / REQUEST_ID /
 # PREV_HEAD / PREV_BRANCH; status 1 when a value is outside its grammar.
@@ -367,6 +412,10 @@ refuse_if_interrupted() {
 recover() {
 	local pinned="$FROM"
 	if ! [ -f "$PIN_MARKER" ]; then
+		if [ -f "$CHECKOUT_MARKER" ]; then
+			restore_interrupted_checkout
+			exit 0
+		fi
 		say 'no interrupted update to recover'
 		exit 0
 	fi
@@ -382,16 +431,31 @@ recover() {
 	if [ "$pinned" != "$TARGET" ] && [ "$pinned" != "$FROM" ]; then
 		finish rollback_failed interrupted "DEDALO_VERSION is $pinned, but the interrupted update moved it $FROM -> $TARGET — someone changed it: check it by hand, then delete $(pwd)/$PIN_MARKER"
 	fi
-	MARKER_OWNED='true'
+	MARKER_OWNED='true' PIN_MOVED='true'
+	# a build run's marker names the operator's checkout: the rollback puts it back
+	if [ -n "$PREV_HEAD" ]; then CHECKOUT_MOVED='true'; fi
 	roll_back interrupted
 }
 
-# on_signal NAME — TERM/INT/HUP once the pin may have moved: roll back ONCE (a
-# signal during the rollback lets it finish), then exit non-zero (finish).
+# on_signal NAME — TERM/INT/HUP from the backup on (RCY-195). Before the pin
+# marker exists nothing is re-pinned: `failed / interrupted`, and finish puts a
+# moved checkout back and drops the rollback tag. Once the pin may have moved:
+# roll back ONCE. A signal during the rollback or the final settlement lets it
+# finish. Either way the exit is non-zero (finish).
 on_signal() {
-	if [ "$ROLLING_BACK" = 'true' ]; then
-		say "SIG$1 during the rollback — letting it finish"
+	if [ "$ROLLING_BACK" = 'true' ] || [ "$FINISHING" = 'true' ]; then
+		say "SIG$1 during the rollback or the final settlement — letting it finish"
 		return 0
+	fi
+	# The marker FILE decides, not only the flag (review C2#13): a signal between
+	# write_pin_marker's mv and its MARKER_OWNED finds a marker this run wrote (the
+	# traps are armed after refuse_if_interrupted, so no other run's marker can be
+	# here) — adopted and rolled back, never left behind with its anchor dropped.
+	if [ "$MARKER_OWNED" != 'true' ] && [ -f "$PIN_MARKER" ]; then
+		MARKER_OWNED='true' PIN_MOVED='true'
+	fi
+	if [ "$MARKER_OWNED" != 'true' ]; then
+		finish failed interrupted "interrupted by SIG$1 before DEDALO_VERSION moved — nothing re-pinned, the engine untouched"
 	fi
 	say "interrupted by SIG$1 before the health check of $TARGET"
 	roll_back interrupted
@@ -714,7 +778,7 @@ reconcile_service_pins() {
 		[ -n "$svc" ] || continue
 		say "reconciling the $svc pin: $running -> $pinned"
 		docker pull "$pinned" || finish failed service_pin_failed "could not pull $pinned for the $svc service — nothing re-pinned, the engine untouched"
-		dc up -d --no-build --no-deps "$svc" || finish failed service_pin_failed "could not recreate the $svc service at $pinned — nothing re-pinned, the engine untouched; the stack file's pin is the checkout's to put back (git checkout -- $(dedalo_env_get "$ENV_FILE" DEDALO_COMPOSE_FILE))"
+		dc up -d --no-build --no-deps "$svc" || finish failed service_pin_failed "could not recreate the $svc service at $pinned — nothing re-pinned, the engine untouched; a service already recreated keeps that pin until \`up -d\` reconciles it with the stack file of the checkout"
 	done <<<"$SERVICE_RECONCILE"
 }
 
@@ -824,6 +888,7 @@ anchor_rollback() {
 	STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 	ROLLBACK_REF="$IMAGE:rollback-$STAMP"
 	docker tag "$image_id" "$ROLLBACK_REF" || finish failed not_running "could not tag the running image as $ROLLBACK_REF"
+	ANCHOR_OWNED='true'
 	say "the running image is kept as $ROLLBACK_REF"
 }
 
@@ -862,6 +927,131 @@ restore_checkout() {
 	fi
 }
 
+# --- the checkout marker (RCY-191 / RCY-195) ---------------------------------------
+
+# Build mode moves the operator's checkout to the release BEFORE anything is
+# re-pinned. Where it was (the branch, else the commit) is written HERE, durably,
+# before that first checkout — the pin marker comes much later, and a run killed
+# in between (a TERM it could not answer, a KILL, the unit's start timeout, a
+# power cut) must never leave the release commit to be mistaken for the
+# operator's checkout by the next run. Gone when the checkout is back, or with a
+# green outcome (the release checkout IS then the stack). Never in the image.
+CHECKOUT_MARKER='.dedalo-image-update.checkout'
+# CHECKOUT_MOVED: this run (or the marker it adopted) moved the checkout;
+# CHECKOUT_RESTORED: it is back.
+CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false'
+
+write_checkout_marker() {
+	local tmp=''
+	tmp="$(mktemp "./.dedalo-image-update-checkout.XXXXXX")" &&
+		printf 'prev_head=%s\nprev_branch=%s\nrollback=%s\nfrom=%s\nto=%s\n' \
+			"$PREV_HEAD" "$PREV_BRANCH" "$ROLLBACK_REF" "$FROM" "$TARGET" >"$tmp" &&
+		mv -f "$tmp" "$CHECKOUT_MARKER" || { rm -f "$tmp"; return 1; }
+	sync "$CHECKOUT_MARKER" . 2>/dev/null || sync
+}
+
+# drop_checkout_marker — the checkout marker removed, durably.
+drop_checkout_marker() {
+	rm -f "$CHECKOUT_MARKER"
+	sync . 2>/dev/null || sync
+}
+
+# put_checkout_back — the operator's checkout restored ONCE (its branch, else its
+# commit), a build snapshot a signal cut short swept; the marker goes only when
+# the checkout is back. Status 1 (said) when git could not move it.
+put_checkout_back() {
+	[ "$CHECKOUT_MOVED" = 'true' ] && [ "$CHECKOUT_RESTORED" != 'true' ] || return 0
+	dedalo_image_context_sweep .
+	if restore_checkout; then
+		CHECKOUT_RESTORED='true'
+		drop_checkout_marker
+		return 0
+	fi
+	say "could not put the checkout back on ${PREV_BRANCH:-$PREV_HEAD} — $(pwd)/$CHECKOUT_MARKER names it, and the next run puts it back first (or by hand: git checkout ${PREV_BRANCH:-$PREV_HEAD})"
+	return 1
+}
+
+# drop_rollback_tag — a run that ends before DEDALO_VERSION moved (and never
+# rolled back) leaves no rollback anchor behind: the pinned image still runs.
+# Only the anchor THIS run created (ANCHOR_OWNED): a --recover that read one from
+# a pin marker it then refuses (a pin changed by hand, an unreadable marker) must
+# keep it — it is the image the later recovery re-tags (review C#10). Never forced
+# (a tag the running engine's image needs is refused by docker).
+drop_rollback_tag() {
+	[ "$ANCHOR_OWNED" = 'true' ] && [ "$PIN_MOVED" != 'true' ] && [ "$ROLLING_BACK" != 'true' ] || return 0
+	docker rmi "$ROLLBACK_REF" >/dev/null 2>&1 || true
+}
+
+# settle_checkout STATUS — part of every final outcome. Green: the release
+# checkout is the stack now, the marker goes. Any other: this run's rollback tag
+# dropped (above), then the operator's checkout put back — unless the pin marker
+# stays, whose --recover puts it back together with the pin.
+settle_checkout() {
+	if [ "$1" = 'green' ]; then
+		drop_checkout_marker
+		return 0
+	fi
+	drop_rollback_tag
+	pin_marker_stays "$1" && return 0
+	put_checkout_back || true
+}
+
+# read_checkout_marker — the marker into PREV_HEAD / PREV_BRANCH / STALE_ROLLBACK /
+# STALE_FROM / STALE_TO; status 1 when the commit is outside the ref grammar.
+STALE_ROLLBACK='' STALE_FROM='' STALE_TO=''
+read_checkout_marker() {
+	PREV_HEAD="$(marker_field prev_head "$CHECKOUT_MARKER")"
+	PREV_BRANCH="$(marker_field prev_branch "$CHECKOUT_MARKER")"
+	STALE_ROLLBACK="$(marker_field rollback "$CHECKOUT_MARKER")"
+	STALE_FROM="$(marker_field from "$CHECKOUT_MARKER")"
+	STALE_TO="$(marker_field to "$CHECKOUT_MARKER")"
+	[[ "$PREV_BRANCH" =~ $GIT_REF_RE ]] || PREV_BRANCH=''
+	[[ "$STALE_ROLLBACK" =~ ^.+:rollback-[0-9]{8}T[0-9]{6}Z$ ]] && [ "${STALE_ROLLBACK%:*}" = "$IMAGE" ] || STALE_ROLLBACK=''
+	[[ "$PREV_HEAD" =~ $GIT_REF_RE ]]
+}
+
+# reached_repin — the checkout marker's run moved DEDALO_VERSION to its target
+# (FROM is the pin read now): `to` names the pin, and `from` (when the marker has
+# one) is not the pin too — a same-version rebuild cannot tell, and is put back.
+reached_repin() {
+	dedalo_version_grammar "$STALE_TO" && [ "$STALE_TO" = "$FROM" ] && [ "$STALE_FROM" != "$FROM" ]
+}
+
+# restore_interrupted_checkout — an earlier BUILD run moved the checkout and ended
+# before it re-pinned (its checkout marker, no pin marker): the checkout goes back
+# to the operator's branch FIRST, so this run's own PREV_HEAD is the operator's
+# checkout and never the release a dead run left behind; that run's rollback tag
+# is dropped. A pin marker is --recover's (refuse_if_interrupted ran before).
+# A dry run only says it.
+restore_interrupted_checkout() {
+	[ -f "$CHECKOUT_MARKER" ] && ! [ -f "$PIN_MARKER" ] || return 0
+	read_checkout_marker ||
+		finish refused interrupted "the checkout marker $(pwd)/$CHECKOUT_MARKER is unreadable — put the checkout back on your branch by hand (git checkout <branch>), then delete it"
+	# What FINISHED, not that a marker exists (review C2#11): DEDALO_VERSION already
+	# names the marker's target (and it is not where that run started) — with no pin
+	# marker, that run reached its re-pin and settled GREEN; only the marker's own
+	# removal was lost. The release checkout IS the stack, and the anchor is its
+	# rollback point: both kept, only the marker goes.
+	if reached_repin; then
+		say "an earlier build re-pinned $STALE_TO and settled green — the checkout stays on the release"
+		[ "$CHECK_ONLY" = 'true' ] || drop_checkout_marker
+		STALE_ROLLBACK='' PREV_HEAD='' PREV_BRANCH=''
+		return 0
+	fi
+	if [ "$CHECK_ONLY" = 'true' ]; then
+		say "an earlier build was interrupted before it re-pinned: a real run first puts the checkout back on ${PREV_BRANCH:-$PREV_HEAD}"
+		return 0
+	fi
+	say "an earlier build was interrupted before it re-pinned: putting the checkout back on ${PREV_BRANCH:-$PREV_HEAD} first"
+	CHECKOUT_MOVED='true'
+	if ! put_checkout_back; then
+		CHECKOUT_MOVED='false'
+		finish refused interrupted "the checkout is not where $(pwd)/$CHECKOUT_MARKER says it was — put it back by hand, then delete the marker"
+	fi
+	if [ -n "$STALE_ROLLBACK" ]; then docker rmi "$STALE_ROLLBACK" >/dev/null 2>&1 || true; fi
+	CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false' PREV_HEAD='' PREV_BRANCH=''
+}
+
 # build_image — the release checked out here, then built by THE local builder
 # (dedalo_image_build, deploy/dedalo-image-lib.sh — the installer's): a clean
 # snapshot of that commit, never the working tree, so no uncommitted or untracked
@@ -880,22 +1070,21 @@ build_image() {
 	PREV_BRANCH="$(git symbolic-ref -q --short HEAD || true)"
 	git fetch --all --tags --quiet || finish failed build_failed 'git fetch failed'
 	ref="$(build_ref)"
+	# From the marker on, EVERY non-green outcome puts the checkout back (finish →
+	# settle_checkout): these refusals, a failed pin reconcile, a pin marker or
+	# re-pin that cannot be written, a signal (RCY-191 / RCY-195).
+	write_checkout_marker ||
+		finish failed build_failed "could not record where the checkout is ($(pwd)/$CHECKOUT_MARKER) — nothing checked out"
+	CHECKOUT_MOVED='true'
 	git checkout -q --detach "$ref" || finish refused build_failed "could not check out $ref"
 	identity="$(dedalo_release_identity . || true)"
-	if ! builds_target "$identity"; then
-		restore_checkout
+	builds_target "$identity" ||
 		finish refused version_refused "$ref is ${identity:-no Dédalo version}, not $TARGET"
-	fi
 	# RCD-12: the checkout replaced the stack file — its pins, not the ones judged
 	# before the fetch, are what step 9 brings up: judged again, the queue rebuilt.
-	if ! judge_service_pins; then
-		restore_checkout
-		finish refused service_major_mismatch "$PIN_REFUSAL"
-	fi
-	if ! dedalo_image_build "$(pwd)" "$IMAGE:$TARGET"; then
-		restore_checkout
+	judge_service_pins || finish refused service_major_mismatch "$PIN_REFUSAL"
+	dedalo_image_build "$(pwd)" "$IMAGE:$TARGET" ||
 		finish failed build_failed "the build of $ref failed — the running stack is unchanged"
-	fi
 }
 
 # --- 10. health -----------------------------------------------------------------
@@ -955,7 +1144,8 @@ roll_back() {
 	docker tag "$ROLLBACK_REF" "$IMAGE:$FROM" || finish rollback_failed "$failure" "could not re-tag $ROLLBACK_REF"
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$FROM" || finish rollback_failed "$failure" "could not re-pin DEDALO_VERSION=$FROM"
 	PIN_RESTORED='true'
-	if [ "$MODE" = 'build' ]; then restore_checkout || say 'could not restore the previous checkout'; fi
+	# build mode: the operator's checkout, BEFORE the old engine comes up under it
+	put_checkout_back || true
 	if dc up -d --no-build dedalo backup && health_wait; then
 		finish rolled_back "$failure" "back on $FROM, healthy — the update FAILED; the database backup is ${BACKUP_PATH:-not taken}"
 	fi
@@ -976,12 +1166,13 @@ main() {
 	# A dry run takes no lock: it changes nothing a running update could be holding.
 	if [ "$CHECK_ONLY" != 'true' ]; then
 		dedalo_lock_acquire "$(pwd)" dedalo-image-update ||
-			finish refused locked "another image update is running (lock: $(pwd)/.dedalo-image-update.lock)"
+			finish refused locked "another image update is running (lock: $(pwd)/.dedalo-image-update.lock; a lock whose run is dead is taken over by itself — one that stays with no run behind it is removed by hand)"
 		trap 'dedalo_lock_release "$(pwd)" dedalo-image-update' EXIT
 	fi
 	check_env
 	if [ "$RECOVER" = 'true' ]; then recover; fi
 	refuse_if_interrupted
+	restore_interrupted_checkout
 	check_version
 	check_with_engine
 	check_service_pins
@@ -991,12 +1182,15 @@ main() {
 		printf 'check: would update %s -> %s\n' "$FROM" "$TARGET"
 		exit 0
 	fi
+	# armed from the backup on: before the pin marker a signal is `failed /
+	# interrupted` (the checkout put back), after it the rollback (RCY-195)
+	trap_interrupts
 	take_backup
 	anchor_rollback
 	if [ "$MODE" = 'pull' ]; then pull_image; else build_image; fi
 	reconcile_service_pins
-	trap_interrupts
 	write_pin_marker || finish failed pull_failed "could not write the pin marker $(pwd)/$PIN_MARKER — nothing re-pinned"
+	PIN_MOVED='true'
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
 	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
 	if dc up -d dedalo backup && health_wait; then

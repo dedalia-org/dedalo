@@ -12,7 +12,8 @@
  *      rules in the https server — and nothing under /etc/nginx/dedalo (the
  *      production host's root-owned copies, which do not exist in the
  *      container: nginx crash-looped on every docker install). The media gate
- *      off: neither include. A production site still includes its own copies,
+ *      off: BOTH includes still (the engine writes the OFF render — hardening,
+ *      no access gate — in every mode). A production site includes its own copies,
  *      with the same lines as before. With Docker: `nginx -t` in nginx:alpine
  *      over rule files the ENGINE wrote accepts the rendered site.
  *  (b) C3-22 — the trial publishes only its HTTP port and mounts no
@@ -168,13 +169,15 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		});
 	}
 
-	test('the media gate off: neither include (the engine writes no rule file then)', () => {
-		const site = renderStackNginx(
+	test('the media gate off: both includes still — the engine writes the OFF render (hardening) in every mode', () => {
+		const off = renderStackNginx(
 			stackPlanCtx({ ...(DOCKER_PLANS[1] as Record<string, unknown>), media_access_mode: 'false' }),
 		);
-		expect(site).toContain('MEDIA ACCESS CONTROL IS OFF');
-		expect(includes(site).length).toBe(0);
-		expect(site).not.toContain('/etc/nginx/dedalo');
+		const on = renderStackNginx(stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>));
+		expect(off).not.toContain('MEDIA ACCESS CONTROL IS OFF');
+		expect(includes(off)).toEqual(includes(on));
+		expect(includes(off).length).toBe(2);
+		expect(off).not.toContain('/etc/nginx/dedalo');
 	});
 
 	test('a production site still includes its root-owned copies, with its own lines', () => {
@@ -186,11 +189,11 @@ describe("the full stack's nginx site includes the engine's own rule files (C3-2
 		expect(copy).toStartWith('/etc/nginx/dedalo/');
 		expect(site).toContain(
 			[
-				'\t# The media gate: a root-owned, validated copy of the rules the engine generates',
-				'\t# (deploy/dedalo-media-rules.sh — never the instance-writable file itself).',
-				`\tinclude ${copy};`,
+				"\t# The media gate: root's own render of the rules the engine generates",
+				'\t# (deploy/dedalo-media-rules.sh — never the instance-writable file itself). Always',
 			].join('\n'),
 		);
+		expect(site).toContain(`\n\tinclude ${copy};\n`);
 		expect(site).not.toContain('/srv/dedalo/media/dedalo_media_protection');
 	});
 

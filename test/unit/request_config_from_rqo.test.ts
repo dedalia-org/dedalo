@@ -540,7 +540,8 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 	test('clamped limits are folded into the ONE bounded line per map, never one line per ddo', async () => {
 		const warn = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
-			const map = Array.from({ length: 200 }, () => child(GRANTED, { limit: 1e9 }));
+			// 200 DISTINCT ddos (a verbatim repeat collapses to its first copy — RCY-004)
+			const map = Array.from({ length: 200 }, (_, index) => child(GRANTED, { limit: 1e9 + index }));
 			const built = await build({ source: { tipo: SECTION }, show: { ddo_map: map } });
 			expect(built?.[0]?.show.ddo_map.every((ddo) => ddo.limit === CLIENT_MAX_LIMIT)).toBe(true);
 			const lines = warn.mock.calls.map((call) => String(call[0]));

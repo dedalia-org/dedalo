@@ -51,6 +51,7 @@ import {
 	optimizeTcIn,
 	optimizeTcOut,
 	secondsToTc,
+	seg2tcPhpParity,
 	tcToSeconds,
 } from '../../src/core/resolve/optimize_tc.ts';
 import { scopeIndexationGroups } from '../../src/core/section/indexation_grid.ts';
@@ -116,7 +117,7 @@ describe('OptimizeTC: the grid computes the SAME fragment time codes as the v1 p
 			// PHP's own formatting quirks included (negative seconds render as
 			// '00:00:-5.000', a 999.5+ ms remainder renders as '.1000'): the public
 			// site shows exactly these strings, so parity means reproducing them.
-			expect(secondsToTc(c.seg as number)).toBe(c.php as string);
+			expect(seg2tcPhpParity(c.seg as number)).toBe(c.php as string);
 		});
 	}
 
@@ -151,6 +152,15 @@ describe('OptimizeTC: the grid computes the SAME fragment time codes as the v1 p
 		expect(tcToSeconds('00:00:05.000')).toBe(5);
 		expect(tcToSeconds('00:00:12.500')).toBe(12.5);
 		expect(secondsToTc(12.5 - 5)).toBe('00:00:07.500');
+	});
+
+	test('the grid duration_tc cell always spells a TC mark (RCY-118/RCX-100, WC-2026-12-11-grid-duration-tc)', () => {
+		// The degenerate intervals PHP's seg2tc rendered as non-marks ('00:00:-67.500',
+		// '.1000') — the grid computes secondsToTc(tcOut - tcIn), and an absent tag_out
+		// makes that negative. Now: clamped at zero, the ms carried into the seconds.
+		expect(secondsToTc(0 - 67.5)).toBe('00:00:00.000');
+		expect(secondsToTc(1.9996)).toBe('00:00:02.000');
+		expect(secondsToTc(59.9999)).toBe('00:01:00.000');
 	});
 
 	test('the intentional zero-position short circuit never scans', () => {

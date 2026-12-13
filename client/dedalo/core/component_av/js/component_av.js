@@ -96,6 +96,7 @@ export const component_av = function(){
 	// a running build's stream (own job) / re-check timer (another operator's) — view_default_edit_av
 	this.job_followers			= create_job_follower_group()
 	this.build_recheck_timer	= null
+	this.build_progress_stop	= null // the running-build readout's ticker stop (RCY-289)
 	this.build_watch_token		= null
 }//end  component_av
 
@@ -124,6 +125,12 @@ export const component_av = function(){
 		// release a followed build stream (the connection, not just the callback) + re-check timer
 		self.job_followers.cancel_all()
 		clearTimeout(self.build_recheck_timer)
+		// the running-build readout's 1 s ticker (RCY-289; view_default_edit_av
+		// stop_build_progress keeps it here)
+		if (typeof self.build_progress_stop==='function') {
+			self.build_progress_stop()
+		}
+		self.build_progress_stop = null
 		self.build_watch_token = null
 		if (self.video) {
 			try {

@@ -31,6 +31,7 @@ import '../src/core/components/registry.ts';
 import { DedaloError } from '../src/core/errors/dedalo_error.ts';
 import { runOntologyRecover } from '../src/core/ontology/ontology_recover.ts';
 import { type OntologyState, ontologyDriftUnits } from '../src/core/ontology/ontology_state.ts';
+import { SUPERUSER_ID } from '../src/core/security/permissions.ts';
 
 function usage(message?: string): never {
 	if (message !== undefined) console.error(`error: ${message}\n`);
@@ -71,6 +72,8 @@ async function main(): Promise<number> {
 		snapshot: both || switches.has('--snapshot'),
 		rebuild: both || switches.has('--rebuild'),
 		apply: switches.has('--apply'),
+		// The CLI runs as the install's OS owner — the superuser, named (RCY-070).
+		actorUserId: SUPERUSER_ID,
 		...(snapshotFile === undefined ? {} : { snapshotFile }),
 		...(maintenanceDatabase === undefined ? {} : { maintenanceDatabase }),
 	});

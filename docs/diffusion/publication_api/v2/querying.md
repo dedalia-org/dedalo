@@ -127,7 +127,7 @@ Every name in `fields`, `filter` and `sort` must be a real column of the table, 
   "title": "Validation Error",
   "status": 400,
   "detail": "Unknown column(s) \"pdf\", \"imagen\" in table \"games\"",
-  "instance": "/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/games/records/18?fields=section_id,pdf,imagen",
   "unknown_columns": ["pdf", "imagen"],
   "valid_columns": ["section_id", "lang", "pdf_resolved", "pdf_title", "images"]
 }
@@ -222,7 +222,7 @@ Three forms are supported:
 
 - **Direct** — `{"image":"image"}`: resolve the `image` column against the `image` table on `section_id`.
 - **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. Each id resolves to **one record**. On a column that alone carries a unique index that is the only match. On any other column — including one unique only together with `lang`, where each language row may belong to a different record — an id can match several records: the **last** one wins — the highest `section_id` — with all its language rows (only the `lang` variant when the request names one) whose value equals the id under the column's collation (so `abc` also meets `ABC` on a case-insensitive column), and the response says so in a `notices` entry (see below); the server also logs a warning. The answer is the same on every request, and a low-cardinality column (a published boolean or year) still returns one record per id, never most of the table.
-- **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`.
+- **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`. A key is a path of up to three columns (`{"eventos.documentos.image":"image"}` resolves `eventos`, then `documentos`, then `image`). Every level the path passes through is resolved: a level you did not name is resolved against the same-named table (`eventos → eventos`, `eventos.documentos → documentos`); one you did name keeps your target. A deeper path, or one with an empty segment (`a..b`), is a `400`.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically. The column is replaced by the linked rows, also in a nested key (`{"eventos.link":"auto"}`).
 
 **Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (a thesaurus table) is resolved as is; the `lang` is not an error there.
@@ -250,7 +250,7 @@ A notice is not an error: the request succeeded, and the other matching records 
 One response carries at most one notice per table, column and value (values equal under the column's collation are one value), however many rows or nesting levels met it (`matches` is the largest count seen). It carries at most `50` such notices (`MAX_RESOLVE_NOTICES`); past that, one `resolve.notices_suppressed` entry counts the rest (`suppressed`), and the server log stops at the same point. A `value` longer than `200` characters (`MAX_NOTICE_VALUE_CHARS`) is cut and ends in `…`, in the notice and the log. Each notice counts as a row against the request's row and data budget.
 
 !!! note "Resolution bounds"
-    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
+    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`, a key of at most three columns — a deeper one is a `400`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 
 ## Inverse relation resolution
 
@@ -275,7 +275,7 @@ Resolution is **loud or dropped**: a successful response never carries a cell le
 
 | Situation | Outcome |
 |---|---|
-| A table **you** named does not exist — a `resolve_relations` target, the implied prefix of a dotted key (`eventos.documentos` implies `eventos → eventos`), a nested target, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read — resolution runs after the primary read, so a request that answers first (a `404` record, a `limit=0` search) never checks the map |
+| A table **you** named does not exist — a `resolve_relations` target, the implied prefix of a dotted key (`eventos.documentos` implies `eventos → eventos`), a nested target, the column of a `table.column` target, a value of an explicit `resolve_inverse_relations` map | `400` `validation-error`, before any resolution read — resolution runs after the primary read, so a request that answers first (a `404` record, a `limit=0` search) never checks the map |
 | A table the **data** names was not published — an `auto` link's table, a `publication_schema` entry under `true` | that link resolves to `[]`; that locator is dropped |
 | A related row does not exist | dropped in place, the rest keep their order; all missing → `[]` |
 | A read fails on an existing table (a database or driver error) | `500` `relation-resolution-failed`, with a `relation` member `{path, target}` — `path` is the column (`eventos.documentos` when nested, `dd_relations` for inverse), `target` the table (`auto:<table>` for a link) |

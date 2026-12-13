@@ -1,5 +1,4 @@
-import * as cheerio from 'cheerio';
-import type { AnyNode } from 'domhandler';
+import { type HtmlSelection, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
 	cleanMultilineText,
@@ -49,10 +48,7 @@ function parseLotNumberAndTitle(rawTitle: string | null): {
  * variant) and a full-resolution PhotoSwipe lightbox link (`<a data-pswp-width>`, plain `.jpg`).
  * Prefers the full-resolution link so an image is never downgraded needlessly.
  */
-function extractCardImage(
-	$card: cheerio.Cheerio<AnyNode>,
-	sourceUrl: string,
-): ExtractedImage | null {
+function extractCardImage($card: HtmlSelection, sourceUrl: string): ExtractedImage | null {
 	const fullLink = $card.find('.lot-image a[data-pswp-width]').first();
 	if (fullLink.length > 0) {
 		const abs = absoluteUrl(fullLink.attr('href'), sourceUrl);
@@ -76,7 +72,7 @@ function extractCardImage(
  * results attach the lot's real originating auction into `category`; null for a normal listing.
  */
 function parseLotCard(
-	container: cheerio.Cheerio<AnyNode>,
+	container: HtmlSelection,
 	sourceUrl: string,
 	categoryOverride: string | null = null,
 ): ExtractedLot | null {
@@ -148,7 +144,7 @@ function parseLotCard(
  * ("Starting price" vs "Price realized") tells us the auction's state.
  */
 export function parseLotListing(html: string, sourceUrl: string): ExtractedLot[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 
 	$(".catalog-grid > [id^='lot']").each((_, el) => {
@@ -166,7 +162,7 @@ export function parseLotListing(html: string, sourceUrl: string): ExtractedLot[]
  * to every lot card until the next divider.
  */
 export function parseSearchResultLots(html: string, sourceUrl: string): ExtractedLot[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 	let currentGroup: string | null = null;
 
@@ -198,7 +194,7 @@ export function parseSearchResultLots(html: string, sourceUrl: string): Extracte
  * text.
  */
 export function parseLotDetail(html: string, sourceUrl: string): ExtractedLot | null {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 
 	const lotIdMatch = sourceUrl.match(/[?&]l=(\d+)/);
 	const lotIdentifier = lotIdMatch?.[1] ?? null;

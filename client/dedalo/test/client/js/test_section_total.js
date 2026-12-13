@@ -2,6 +2,7 @@
 /*global it, describe, assert, beforeEach, afterEach */
 /*eslint no-undef: "error"*/
 
+import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
 import { section } from '../../../core/section/js/section.js';
 
@@ -43,6 +44,12 @@ describe(`SECTION TOTAL`, function () {
 				pending.push({
 					body: options.body,
 					resolve: (total) => resolve({ ok: true, data: { total } }),
+					// the transport's failure shape: ONE ApiError (data_manager.request)
+					refuse: () =>
+						resolve({
+							ok: false,
+							error: new ApiError({ code: 'db.statement_timeout', message: 'count timed out' }),
+						}),
 				});
 			});
 	});
@@ -82,5 +89,20 @@ describe(`SECTION TOTAL`, function () {
 
 		assert.equal(s.total, 3, 'the superseded count does not overwrite the current total');
 		assert.equal(await s.get_total(), 3);
+	});
+
+	it(`a REFUSED count is not shared afterwards: the next call counts again (RCY-299)`, async () => {
+		const s = make_section();
+		const refused = s.get_total();
+		assert.equal(pending.length, 1);
+		pending[0].refuse();
+		assert.equal(await refused, undefined, 'a refused count has no total');
+		assert.equal(s._total_promise, null, 'the failed promise is released');
+
+		const retry = s.get_total();
+		assert.equal(pending.length, 2, 'the same query is counted again, not answered by the failure');
+		pending[1].resolve(12);
+		assert.equal(await retry, 12);
+		assert.equal(s.total, 12);
 	});
 });

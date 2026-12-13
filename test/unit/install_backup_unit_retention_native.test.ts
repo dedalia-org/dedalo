@@ -11,6 +11,10 @@
  * script path, the dump directory, the pg_dump/pg_restore binaries) — over a
  * planted series. Outcome measured: exit 0 and the oldest dumps pruned. A rendered
  * line without --keep exits 3 and prunes nothing: red.
+ *
+ * RCY-361: the same rendered argv over a series that also holds 14 dumps stamped
+ * LATER than the run's clock (a clock that once ran ahead) — the failure the audit
+ * described at exactly the shipped --keep 14: yesterday's genuine dump must survive.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -124,6 +128,29 @@ describe('the installer-rendered dedalo-backup@ unit prunes the dump series (RCX
 			expect(kept).toContain(PLANTED[0] as string);
 			expect(kept.length).toBeLessThan(PLANTED.length);
 			expect(kept.length).toBeGreaterThan(0);
+		});
+
+		test(`${row.id}: 14 future-stamped dumps take no slot — yesterday's genuine dump survives (RCY-361)`, () => {
+			const ctx = productionPlanCtx({ os: row.id, web: 'nginx', tls: 'letsencrypt' });
+			const execs = effective(ctx, 'dedalo-backup@.service').get('Service.ExecStart') ?? [];
+			const dir = join(ROOT, `${row.id}_future`);
+			mkdirSync(dir, { recursive: true });
+			for (const stamp of PLANTED) writeFileSync(join(dir, series(stamp)), 'OLD');
+			const FUTURE = Array.from(
+				{ length: 14 },
+				(_, i) => `2027-02-${String(i + 1).padStart(2, '0')}_020000`,
+			);
+			for (const stamp of FUTURE) writeFileSync(join(dir, series(stamp)), 'FUTURE');
+			const tools = toolchain();
+			const result = spawnSync('sh', localized(matrixDbArgv(execs), dir, tools), {
+				encoding: 'utf8',
+				env: { PATH: `${tools.bin}:/usr/bin:/bin`, DB_NAME: DB },
+			});
+			expect(result.status).toBe(0);
+			const files = readdirSync(dir);
+			expect(files).toContain(series(PLANTED[0] as string));
+			for (const stamp of FUTURE) expect(files).toContain(series(stamp));
+			expect(result.stderr).toContain("stamped LATER than this run's clock");
 		});
 	}
 });

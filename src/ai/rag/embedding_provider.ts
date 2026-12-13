@@ -10,6 +10,7 @@
 
 import { readString } from '../../config/readers.ts';
 import { trimEndChars } from '../../core/concepts/linear_text.ts';
+import { providerBodyTooLarge, readProviderJson } from '../provider_body.ts';
 
 /** The provider contract: embed a batch of texts into fixed-dimension vectors. */
 export interface EmbeddingProvider {
@@ -124,7 +125,11 @@ export class SidecarEmbeddingProvider implements EmbeddingProvider {
 				signal: controller.signal,
 			});
 			if (!response.ok) return [];
-			const body = (await response.json()) as { embeddings?: unknown };
+			// Capped, under the SAME timer (RCY-238): an oversized or stalled body
+			// throws into the catch below — [] = retryable, fail closed.
+			const body = (await readProviderJson(response, controller.signal, providerBodyTooLarge)) as {
+				embeddings?: unknown;
+			};
 			if (!Array.isArray(body.embeddings)) return [];
 			const out: number[][] = [];
 			for (const row of body.embeddings) {

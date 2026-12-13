@@ -84,7 +84,7 @@ export const render_area_thesaurus = function() {
 *     typologies  : [ { section_id, label, order }, ... ],
 *     value       : [ { typology_section_id, section_tipo, section_id,
 *                       children_tipo, root_terms: [...], order, ... }, ... ],
-*     ts_search?  : { result: [...], found: [...] }  // present when a search was executed
+*     ts_search?  : { result: [...], found: [...], truncated?, level_pagination? }  // present when a search was executed
 *   }
 * ```
 *
@@ -151,7 +151,11 @@ render_area_thesaurus.prototype.list = async function(options) {
 					self.ar_instances.push(ts_object_instance)
 					await ts_object_instance.parse_search_result(
 						data.ts_search.result, // object data
-						data.ts_search.found // to hilite
+						data.ts_search.found, // to hilite
+						{ // the levels the answer CUT, and whether it cut (RCY-224)
+							level_pagination	: data.ts_search.level_pagination,
+							truncated			: data.ts_search.truncated
+						}
 					)
 
 				return content_data
@@ -232,7 +236,11 @@ render_area_thesaurus.prototype.list = async function(options) {
 						}
 						await ts_object_instance.parse_search_result(
 							data.ts_search.result,
-							data.ts_search.found
+							data.ts_search.found,
+							{ // the levels the answer CUT, and whether it cut (RCY-224)
+								level_pagination	: data.ts_search.level_pagination,
+								truncated			: data.ts_search.truncated
+							}
 						)
 					}
 				)

@@ -20,9 +20,11 @@
  * ledger, not a bug.
  */
 
+import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts';
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import {
+	FILTER_BOOLEAN_OPERATORS,
 	isReferencedByLeaf,
 	isReferencesLeaf,
 	type SqoFilterLeaf,
@@ -61,7 +63,7 @@ import {
 	splitSearchTerms,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
-import { firstHopSources, hopScopeClause } from './hop_scope.ts';
+import { firstHopSources, hopScopeClause, renderGroups } from './hop_scope.ts';
 import {
 	assertValidLang,
 	assertValidTipo,
@@ -431,7 +433,8 @@ export async function buildJoinChain(
 	return { joins, lastAlias: previousAlias, lastTable, authorized, hops, admitted, floor };
 }
 
-const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(['$and', '$or', '$not', '$nand', '$nor']);
+/** THE operator set (concepts/sqo.ts) — the term budget classes nodes by the same one. */
+const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(FILTER_BOOLEAN_OPERATORS);
 
 /** Tables with no `relation_search` ancestor index (scalar TM relation data). */
 const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
@@ -693,8 +696,13 @@ async function rootStepKey(
 	const root: PathStep = path[0] ?? {};
 	const componentTipo = root.component_tipo;
 	if (componentTipo === undefined) return ROOT_ALL; // no component read at the root
-	const granted = await grantedSections(scope, mains, componentTipo);
-	return rootVerdict(scope, root.section_tipo, componentTipo, mains, granted);
+	// RCY-010: one key per (search, component) — every leaf naming the component
+	// reuses it — and each leaf charges its mains to the request budget.
+	chargeRequestBudget(mains.length, 'search.root_key');
+	const granted = await memoizedForOwner(scope, `root\u0000${componentTipo}`, () =>
+		grantedSections(scope, mains, componentTipo),
+	);
+	return rootVerdict(scope, root.section_tipo, componentTipo, mains, [...granted]);
 }
 
 /** The sections among `sections` on which the component is readable (THE search key, component_key.ts). */
@@ -895,20 +903,36 @@ export async function sectionFromComponentCondition(
 	const explicit = locator.find(([column]) => column === 'from_component_tipo');
 	if (explicit !== undefined) return explicitFromKey(scope, sectionTipo, explicit[2], hopFloor);
 	if (frontierSectionIsGloballyVisible(sectionTipo)) return '';
-	const all = await relationComponentsOf(sectionTipo);
-	const granted = await grantedComponents(scope, sectionTipo, all, hopFloor);
-	if (granted.length === all.length) {
-		// Nothing hidden: "any" is unchanged — or, keyed, exactly the declared ones.
-		if (!allowlistAlways) return '';
-		return grantedComponentCondition(granted, sink);
-	}
-	noteFrontierRefusal(scope, {
-		surface: scope.surface,
-		door: scope.door,
-		sectionTipo,
-		key: 'component',
-	});
+	const { granted, hidden } = await relationComponentVerdict(scope, sectionTipo, hopFloor);
+	// Nothing hidden: "any" is unchanged — or, keyed, exactly the declared ones.
+	if (!hidden && !allowlistAlways) return '';
 	return grantedComponentCondition(granted, sink);
+}
+
+/**
+ * The section's relation components readable in this search (and whether any
+ * is hidden) — asked ONCE per (search, hop, section) (RCY-010: it was asked per
+ * locator × per main section, K grant awaits each), its refusal noted once.
+ */
+function relationComponentVerdict(
+	scope: SqlFrontierScope,
+	sectionTipo: string,
+	hopFloor: HopFloor | undefined,
+): Promise<{ granted: readonly string[]; hidden: boolean }> {
+	return memoizedForOwner(hopFloor ?? scope, `relation\u0000${sectionTipo}`, async () => {
+		const all = await relationComponentsOf(sectionTipo);
+		const granted = await grantedComponents(scope, sectionTipo, all, hopFloor);
+		const hidden = granted.length !== all.length;
+		if (hidden) {
+			noteFrontierRefusal(scope, {
+				surface: scope.surface,
+				door: scope.door,
+				sectionTipo,
+				key: 'component',
+			});
+		}
+		return { granted, hidden };
+	});
 }
 
 /** The granted components as an IN list — or null (matches nothing) when none is granted. */
@@ -951,15 +975,25 @@ async function explicitFromKey(
 	componentTipo: string,
 	hopFloor: HopFloor | undefined,
 ): Promise<string | null> {
-	if (await searchComponentReadable(scope, sectionTipo, componentTipo, hopFloor)) return '';
-	noteFrontierRefusal(scope, {
-		surface: scope.surface,
-		door: scope.door,
-		sectionTipo,
-		componentTipo,
-		key: 'component',
-	});
-	return null;
+	// once per (search, hop, section, component) — RCY-010, as relationComponentVerdict
+	const readable = await memoizedForOwner(
+		hopFloor ?? scope,
+		`explicit\u0000${sectionTipo}\u0000${componentTipo}`,
+		async () => {
+			const admitted = await searchComponentReadable(scope, sectionTipo, componentTipo, hopFloor);
+			if (!admitted) {
+				noteFrontierRefusal(scope, {
+					surface: scope.surface,
+					door: scope.door,
+					sectionTipo,
+					componentTipo,
+					key: 'component',
+				});
+			}
+			return admitted;
+		},
+	);
+	return readable ? '' : null;
 }
 
 /** The components among `components` readable on the section. */
@@ -1040,6 +1074,12 @@ async function relationLeafConditions(
 			return `_Qf${tokenIndex}_`;
 		},
 	};
+	// RCY-010: every locator is keyed over every keyed section — charged before
+	// the work (the per-section verdicts themselves are memoized per search).
+	chargeRequestBudget(
+		locators.length * Math.max(1, keyedSections?.length ?? 0),
+		'search.relation_leaf',
+	);
 	const conditions: string[] = [];
 	for (const locator of locators) {
 		const componentKey = await locatorComponentKey(
@@ -1365,6 +1405,7 @@ async function conformLeafBody(
 		// the leaf is the driving set, gets its own prefiltered twin below.
 		searchStoreCovered:
 			column === 'string' && plan === null ? await searchStoreCovers(leafTable) : false,
+		recordScoped: scope?.principal !== undefined,
 		// A SHALLOW leaf's own sub-selects read the ROW's table — one per UNION
 		// branch, bound by the assembler (RCX-278); a deep leaf reads its hop's.
 		...(plan === null ? { fromTable: BRANCH_TABLE_TOKEN } : {}),
@@ -1424,13 +1465,14 @@ async function conformLeafBody(
 	};
 
 	// '!!' (duplicated), shallow AND deep alike: the aggregate reads the leaf's
-	// table restricted by the caller's record predicate for the leaf's section,
-	// so a record the caller may not see never makes a visible one a
-	// "duplicate" (R = the visible records; RCX-128/131 — the shallow shape once
-	// aggregated over every record of the table, a cross-project value oracle).
+	// table restricted, per ROW section, by the caller's record predicate, so a
+	// record the caller may not see never makes a visible one a "duplicate"
+	// (R = the visible records; RCX-128/131 — the shallow shape once aggregated
+	// over every record of the table, a cross-project value oracle). The row
+	// sections are the mains (shallow) or the last hop's ADMITTED sections
+	// (deep) — never the client-declared path section (RCY-035 / RCX-281 class).
 	const posOpts = await duplicateAggregateOpts(scope, builderFamily, leaf, {
-		sectionTipo: lastStep.section_tipo ?? '',
-		table: leafTable,
+		sections: relationKeySections(scope, path, admitted),
 		aggTable: context.fromTable ?? leafTable,
 	});
 	if (plan === null) {
@@ -1463,43 +1505,83 @@ function joinAliasOf(purpose: string, aliasChain: readonly string[]): string {
 const DUPLICATE_AGGREGATE_ALIAS = 'm2';
 
 /**
- * The '!!' duplicate aggregate's record restriction (BuilderOpts aggAcl): the
- * caller's record predicate for the leaf's section over the leaf's table,
- * asked of the frontier scope (sql_assembler buildPathScope → recordPredicate:
- * projects + user-records ACL). undefined when there is nothing to restrict —
- * an internal search (no scope), a family without '!!', or a caller the
- * predicate leaves unscoped (global admin) — so those sentences are
- * byte-identical to the unrestricted aggregate.
+ * Each '!!' leaf is a full-table aggregate: its weight on the request budget
+ * (request_budget.ts), charged before it is built — bounding the '!!' leaves of
+ * one request (RCY-036, the D2 policy) at budget / this.
+ */
+export const DUPLICATE_AGGREGATE_UNITS = 10_000;
+
+/**
+ * The '!!' duplicate aggregate's record decision (BuilderOpts): for each ROW
+ * section (`sections` — the mains, or a deep leaf's admitted sections), the
+ * caller's record predicate judged on THAT section's own table, over the
+ * aggregate's alias, the m2 rows restricted to those sections:
+ * `(m2.section_tipo IN (…) AND (pred)) OR …` (hop_scope renderGroups). Keyed on
+ * the row, never on the client-declared path section nor the first UNION
+ * table: declaring an exempt section (or listing one first) removed the
+ * project restriction (RCY-035). Every principal gets an explicit decision —
+ * `aggUnrestricted` when every predicate is empty (global admin) — so the
+ * builder's invariant (aggAclClause) holds. undefined: no '!!' in the leaf, or
+ * an internal search (no caller to restrict for).
  */
 async function duplicateAggregateOpts(
 	scope: SqlFrontierScope | undefined,
 	builderFamily: string | undefined,
-	leaf: { q?: unknown; q_operator?: string | null },
-	at: { sectionTipo: string; table: string; aggTable: string },
+	leaf: SqoFilterLeaf,
+	at: { sections: readonly string[] | undefined; aggTable: string },
 ): Promise<BuilderOpts | undefined> {
-	if (scope === undefined || !isDuplicateLeaf(builderFamily, leaf)) return undefined;
-	const aggAcl = await scope.recordPredicate({
-		sectionTipo: at.sectionTipo,
-		table: at.table,
-		alias: DUPLICATE_AGGREGATE_ALIAS,
-	});
-	return aggAcl === '' ? undefined : { aggTable: at.aggTable, aggAcl: () => aggAcl };
+	if (scope === undefined || at.sections === undefined) return undefined;
+	const aggregates = duplicateAggregateCount(builderFamily, leaf);
+	if (aggregates === 0) return undefined;
+	// one full-table aggregate PER '!!' unit the builder renders (a q_split leaf
+	// renders one per '!!' token)
+	chargeRequestBudget(aggregates * DUPLICATE_AGGREGATE_UNITS, 'search.duplicate_aggregate');
+	if (at.sections.length === 0) return { aggTable: at.aggTable, aggAcl: () => 'FALSE' };
+	const groups = await rowSectionPredicates(scope, at.sections);
+	if ([...groups.keys()].every((predicate) => predicate === '')) {
+		return { aggTable: at.aggTable, aggUnrestricted: true };
+	}
+	const clause = renderGroups(groups, DUPLICATE_AGGREGATE_ALIAS);
+	return { aggTable: at.aggTable, aggAcl: () => clause };
+}
+
+/** predicate → the row sections sharing it, each judged on its own table. */
+async function rowSectionPredicates(
+	scope: SqlFrontierScope,
+	sections: readonly string[],
+): Promise<Map<string, string[]>> {
+	const { getMatrixTableFromTipo } = await import('../ontology/resolver.ts');
+	const groups = new Map<string, string[]>();
+	for (const section of sections) {
+		const table = await getMatrixTableFromTipo(section);
+		if (table === null) continue; // no table: no row of it can be in the aggregate
+		const predicate = await scope.recordPredicate({
+			sectionTipo: section,
+			table,
+			alias: DUPLICATE_AGGREGATE_ALIAS,
+		});
+		groups.set(predicate, [...(groups.get(predicate) ?? []), section]);
+	}
+	return groups;
 }
 
 /** The builder families whose '!!' reads a duplicate aggregate (string, json). */
 const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
 
 /**
- * A '!!' leaf of a duplicate-aggregate family. Asked FIRST: the record
+ * How many '!!' duplicate aggregates a leaf of a duplicate-aggregate family
+ * renders, read with the BUILDERS' own unit view (deepUnits: a q_split string
+ * leaf is one unit per token, its operator glued to each): a unit whose
+ * effective operator string starts with '!!' renders one aggregate. Not a
+ * substring match — a literal '!!' inside a word renders none (RCY-034 review),
+ * and `q_operator '!'` + token `'!x'` renders one. Asked FIRST: the record
  * predicate binds placeholders, and a value bound for a sentence that never
  * names it is an untyped parameter.
  */
-function isDuplicateLeaf(
-	builderFamily: string | undefined,
-	leaf: { q?: unknown; q_operator?: string | null },
-): boolean {
-	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return false;
-	return effectiveOf(leaf.q, leaf.q_operator ?? null).startsWith('!!');
+function duplicateAggregateCount(builderFamily: string | undefined, leaf: SqoFilterLeaf): number {
+	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return 0;
+	const units = deepUnits(leaf, builderFamily as ReturnType<typeof getSearchBuilderFamily>);
+	return units.filter((unit) => effectiveOf(unit.q, unit.qOperator).startsWith('!!')).length;
 }
 
 /** A leaf's builder runner (conformLeaf's `run`). */

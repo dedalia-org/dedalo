@@ -14,7 +14,8 @@
  *
  * Init's additions: `writeBytesAtomic` (temp `<dir>/.<base>.dedalo-init.tmp` → fsync → fchown →
  * fchmod → rename → fsync of the directory), `writeTempNamed`, `removeInitTemp` (that suffix
- * only), `removeTree` (lstat walk, never follows a link, only under `mustBeUnder`),
+ * only), `removeTree` (lstat walk, never follows a link, only under `mustBeUnder`; RCY-102's
+ * judge first — a non-directory is ONE unlink),
  * `renameDir`, `appendSync` (O_APPEND + fsync; the journal), `readOperatorFile` (bytes + owner
  * + mode + sha, one descriptor), `readRootFile`, and `readProcFile` — reads ONLY the /proc
  * paths of a CLOSED allowlist (PROC_ALLOWLIST). Not every /proc read of init goes through it:
@@ -53,6 +54,9 @@ import { ancestorsBelow, trustProblem } from '../plan';
 import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
 import { takeInitHandover, writeRuleKept } from './handover';
+
+/** S_ISVTX (node's fs.constants does not carry it): in a directory, only an entry's owner (or the directory's) may rename or unlink it. */
+const STICKY_BIT = 0o1000;
 
 /** Suffix of every temp init writes. `removeInitTemp` refuses anything else. */
 export const INIT_TEMP_SUFFIX = '.dedalo-init.tmp';
@@ -384,6 +388,54 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
     unlinkSync(temp); // unlink removes a link itself, never its target
   };
 
+  /**
+   * RCY-102: a tree root removes or renames must be one no other account can change. removeWalk
+   * walks by path, so an account that owns a directory in the tree (or its parent) could swap a name
+   * for a link between the walk's lstat and its unlink and have root unlink — recursively — what
+   * the link names. With every entry root's and every directory (the parent included) writable by
+   * root alone, nothing can move under the walk: a path walk is then as safe as a pinned one. Judged
+   * WHOLE before the first unlink, so a refusal removes nothing. Never follows a link.
+   */
+  const strangerIn = (path: string): string | null => {
+    const stats = lstatSync(path);
+    const facts = { uid: stats.uid, mode: stats.mode & 0o7777 };
+    const isDir = stats.isDirectory() && !stats.isSymbolicLink();
+    const problem = isDir ? trustProblem(facts, rootUid) : trustProblem({ uid: facts.uid, mode: 0 }, rootUid);
+    if (problem !== null) return `'${path}' is ${problem}`;
+    if (!isDir) return null;
+    for (const name of readdirSync(path)) {
+      const found = strangerIn(join(path, name));
+      if (found !== null) return found;
+    }
+    return null;
+  };
+
+  /**
+   * The directory a name lives in decides who may swap that name (RCY-102). ONE exemption, for a
+   * `leaf` (a root-owned non-directory removeTree unlinks, never walks): a root-owned STICKY
+   * directory — the host map's contrib/, root:<pubhost> 0o3770 by design (MODES.hostNginxContrib).
+   * Sticky, only root (the entry's and the directory's owner) may rename or unlink root's entry
+   * there, so the name cannot be swapped under the unlink — the same reason rule 1 lets a write's
+   * immediate parent be writable (safeParent). A tree, a non-sticky directory or one not root's:
+   * judged in full.
+   */
+  const parentProblem = (path: string, leaf = false): string | null => {
+    const parent = lstatSync(dirname(path));
+    const mode = parent.mode & 0o7777;
+    const rootSticky = (mode & STICKY_BIT) !== 0 && trustProblem({ uid: parent.uid, mode: 0 }, rootUid) === null;
+    if (leaf && rootSticky) return null;
+    const problem = trustProblem({ uid: parent.uid, mode }, rootUid);
+    return problem === null ? null : `its directory '${dirname(path)}' is ${problem}`;
+  };
+
+  /** `tree`: the entry and all below it are judged too; false: only the directory it lands in. `leaf`: parentProblem's exemption. */
+  const refuseStranger = (verb: string, path: string, tree = true, leaf = false): void => {
+    const problem = parentProblem(path, leaf) ?? (tree ? strangerIn(path) : null);
+    if (problem !== null) {
+      throw new Error(`init io: refusing to ${verb} '${path}': ${problem} — root never removes or renames a tree another account can change; take it out as its owner, then re-run`);
+    }
+  };
+
   const removeWalk = (path: string): void => {
     const stats = lstatSync(path);
     if (!stats.isDirectory() || stats.isSymbolicLink()) {
@@ -519,7 +571,16 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         throw new Error(`init io: refusing to remove '${path}': it is not under '${mustBeUnder}'`);
       }
       safeParent(path);
-      if (lstatFacts(path) === null) return;
+      const found = lstatFacts(path);
+      if (found === null) return;
+      if (found.type !== 'dir') {
+        // A leaf: judged (it must be root's; its directory root's alone, or root's and sticky), then
+        // ONE unlink — never a walk, and an unlink removes a link itself, never its target.
+        refuseStranger('remove', path, true, true);
+        unlinkSync(path);
+        return;
+      }
+      refuseStranger('remove', path);
       removeWalk(path);
     },
     renameDir(from: string, to: string): void {
@@ -528,6 +589,8 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       const found = lstatFacts(from);
       if (found?.type !== 'dir') throw new Error(`init io: refusing to rename '${from}': not a real directory`);
       if (lstatFacts(to) !== null) throw new Error(`init io: refusing to rename onto '${to}': it exists`);
+      refuseStranger('rename', from);
+      refuseStranger('rename onto', to, false);
       renameSync(from, to);
       // the same durability as writeBytesAtomic: the tree's own entries, then both parents' renames
       fsyncDirTree(to);

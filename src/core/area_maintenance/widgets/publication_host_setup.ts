@@ -69,7 +69,8 @@ import type {
 } from '../../publication_host/pair_flow.ts';
 import { HOST_NAME, RegistryError, type RegistryFile } from '../../publication_host/registry.ts';
 import { registryError } from '../../publication_host/wire.ts';
-import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import type { Principal } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { refuseAction, type WidgetResponse } from './support.ts';
 
 /** The most base64 characters a package upload may carry (MAX_PACKAGE_BYTES = 1 MiB, + padding). */
@@ -279,6 +280,9 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			user: ownUserName(),
 			privateDir,
 			agentDeps: await agentDepsInstalled(projectRoot),
+			// install.sh's sha256 as read NOW (RCY-117): the block copies the script to a
+			// root-owned file and verifies it before root runs it (drafts.ts consumes it)
+			installScript: await installScriptPin(projectRoot),
 			// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
 			entity: config.entity,
 		}),
@@ -335,6 +339,38 @@ export async function agentDepsInstalled(root: string): Promise<boolean> {
 	return true;
 }
 
+/** install.sh's path inside a release tree (the one-machine block's entry point). */
+export const INSTALL_SCRIPT_REL = 'publication/host_agent/deploy/install.sh';
+
+/** install.sh pinned by content: where it is in the tree and its sha256 (hex). */
+export interface InstallScriptPin {
+	path: string;
+	sha256: string;
+}
+
+/**
+ * RCY-117 — ROOT NEVER RUNS A FILE A NON-ROOT ACCOUNT CAN WRITE, install.sh included. The
+ * release tree belongs to the account that runs Dédalo, so `sh <tree>/…/install.sh` as root
+ * runs bytes that account chose, BEFORE install.sh's own staging and digest consent. The panel
+ * pins the script's sha256 when it renders the block; the block copies the script to a root-only
+ * file and checks it against the pin before running the COPY (a rewrite between the panel and the
+ * paste is refused, not run). Null when the script is absent, unreadable or not a regular file
+ * (a symlink is refused: its target is not the tree's bytes) — the block then has nothing
+ * pinned to run and says so. Async (request path).
+ */
+export async function installScriptPin(root: string): Promise<InstallScriptPin | null> {
+	const { lstat } = await import('node:fs/promises');
+	const path = join(root, INSTALL_SCRIPT_REL);
+	try {
+		if (!(await lstat(path)).isFile()) return null;
+		const hasher = new Bun.CryptoHasher('sha256');
+		hasher.update(await Bun.file(path).bytes());
+		return { path, sha256: hasher.digest('hex') };
+	} catch {
+		return null;
+	}
+}
+
 /** The agent's devDependencies when every runtime dependency is installed; null otherwise. */
 async function installedRuntimeDeps(agentDir: string): Promise<string[] | null> {
 	const { access, readFile } = await import('node:fs/promises');
@@ -389,14 +425,6 @@ async function auditActivity(
 // ── guards and helpers ──────────────────────────────────────────────────────
 
 const TAG = '[publication_hosts]';
-
-function requireRoot(principal: Principal, action: string): void {
-	if (principal.userId !== SUPERUSER_ID) {
-		throw new DedaloError('perm.denied', {
-			message: `only the root user can run publication_hosts.${action}`,
-		});
-	}
-}
 
 function draftName(options: Record<string, unknown>): string {
 	const name = options.name;
@@ -614,7 +642,7 @@ function proposalOptions(options: Record<string, unknown>): {
 }
 
 const proposeDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'propose_draft');
+	requireDoorSuperuser('publication_hosts.propose_draft', principal);
 	const { domain, machines, apis, listenHost } = proposalOptions(options);
 	const deps = await loadDeps();
 	const context = loadContext(deps);
@@ -700,7 +728,7 @@ export function proposedNewDatabase(
 }
 
 const saveDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'save_draft');
+	requireDoorSuperuser('publication_hosts.save_draft', principal);
 	const name = options.name;
 	if (typeof name !== 'string' || !HOST_NAME.test(name)) {
 		throw new DedaloError('publication_host_setup.draft_invalid', {
@@ -754,7 +782,7 @@ const saveDraftAction: Action = async (options, principal, loadDeps) => {
 };
 
 const removeDraftAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'remove_draft');
+	requireDoorSuperuser('publication_hosts.remove_draft', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	try {
@@ -801,7 +829,7 @@ async function settledWithin<T>(job: Promise<T>, ms: number): Promise<T | typeof
  * after answerWithinMs answers `running` and finishes detached — the next panel load shows it.
  */
 const buildKitAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'build_kit');
+	requireDoorSuperuser('publication_hosts.build_kit', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	const stored = requireDraft(loadContext(deps), name);
@@ -835,7 +863,7 @@ export function kitReleaseLabel(kit: Pick<PanelKit, 'release' | 'kind'>): string
 
 /** download_kit: the built kit's bytes (base64), re-hashed at read time, with its sha256. */
 const downloadKitAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'download_kit');
+	requireDoorSuperuser('publication_hosts.download_kit', principal);
 	const name = draftName(options);
 	const deps = await loadDeps();
 	const stored = requireDraft(loadContext(deps), name);
@@ -973,7 +1001,7 @@ async function openUploadedPackage(
  * commit under the registry lock → audit.
  */
 const pairPackageAction: Action = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'pair_package');
+	requireDoorSuperuser('publication_hosts.pair_package', principal);
 	const name = draftName(options);
 	const { bytes, passphrase } = uploadInput(options);
 	try {

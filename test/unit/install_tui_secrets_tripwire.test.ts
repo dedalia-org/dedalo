@@ -2,9 +2,9 @@
  * INSTALL FULL-SCREEN SECRETS TRIPWIRE — the OpenTUI installer (src/core/
  * install/ui/, terminal installer phase 3, 2026-10-12) never draws a secret,
  * never keeps one where the renderer could draw or log it, never writes one
- * into an answers file, and shows the generated salt exactly once — on the
- * Done screen (owner decision: "secrets are never echoed or logged, entered
- * twice").
+ * into an answers file, and draws no salt at all — the run mints none (RCY-184),
+ * and a retired DEDALO_SALT_STRING an older .env carries is never drawn (owner
+ * decision: "secrets are never echoed or logged, entered twice").
  *
  * WHAT IS MEASURED (outcomes, never spellings):
  *  (a) A WHOLE full-screen walk, driven by KEYS on OpenTUI's test renderer
@@ -26,9 +26,9 @@
  *  (f) THE RUN: a real executeInstall (fake step table, temp private dir) under
  *      the full-screen reporter: a step that prints the database password
  *      through console.log / console.info / console.error(new Error) shows the
- *      redaction marker in the `l` log view, never the password; the
- *      generated salt appears on NO frame before the executor's one-time
- *      display, and on the Done frame after it.
+ *      redaction marker in the `l` log view, never the password; a retired
+ *      salt planted in the private .env appears on NO frame — during the run,
+ *      in the log view, or on the Done card.
  *
  * DB-FREE; the only writes are mkdtemp scratch dirs, removed in afterAll. The
  * environment switches of OpenTUI (OTUI_STDIN_LOG would append every typed
@@ -314,28 +314,21 @@ describe('a whole full-screen walk never draws a secret (a–d)', () => {
 // ── (f) the run ──────────────────────────────────────────────────────────────
 
 describe('the run under the full-screen reporter (f)', () => {
-	test('the log view shows the redaction marker, never the password; the salt only on the Done frame', async () => {
+	test('the log view shows the redaction marker, never the password; a retired salt on no frame (RCY-184)', async () => {
 		const DB = SECRETS.db.value;
 		const SALT = 'Salt-NarwhalSaffron-66';
 		// Tall enough that the log view's TAIL still holds install_ontologies' lines: the
 		// developer plan ends with verify_dev_server (TODO-053), two lines after them.
 		const rig = await openRig({ captureConsole: true, height: 34 });
-		const framesBeforeSalt: string[] = [];
-		let saltShown = false;
+		const runFrames: string[] = [];
 		try {
 			await withPrivateDir(mkdtempSync(join(scratchRoot, 'private_')), async () => {
 				const { plan, planFile } = fakePlan({ db_password: DB });
 				const reporter = rig.front.reporter;
-				const io = {
-					...reporter.io,
-					showOnce: (lines: readonly string[]) => {
-						saltShown = true;
-						return reporter.io.showOnce?.(lines) ?? false;
-					},
-				};
+				const io = reporter.io;
 				reporter.begin?.(plan.steps.map((id) => ({ id, label: `fake ${id}` })));
 				const recordFrame = async () => {
-					if (!saltShown) framesBeforeSalt.push(await rig.frame());
+					runFrames.push(await rig.frame());
 				};
 				const outcome = await executeInstall(
 					{
@@ -349,7 +342,7 @@ describe('the run under the full-screen reporter (f)', () => {
 						table: fakeTable([], {
 							persist_config: {
 								run: async () => {
-									// The salt the real step generates, in the private .env.
+									// A RETIRED salt an older installer left in the private .env (RCY-184).
 									writeFileSync(installEnvPath(), `DEDALO_SALT_STRING=${SALT}\n`, { mode: 0o600 });
 									await recordFrame();
 									return { ok: true, msg: 'config written' };
@@ -369,7 +362,6 @@ describe('the run under the full-screen reporter (f)', () => {
 					},
 				);
 				expect(outcome.result).toBe('complete');
-				expect(saltShown).toBe(true);
 				// The `l` log view: the lines are there, redacted.
 				rig.setup.mockInput.pressKey('l');
 				const logFrame = await rig.frame();
@@ -379,22 +371,24 @@ describe('the run under the full-screen reporter (f)', () => {
 				expect(logFrame).not.toContain(SALT);
 				expect(rig.app.log.lines().join('\n')).not.toContain(DB);
 				expect(rig.app.log.lines().join('\n')).toContain('auth failed for');
-				// Done: the salt drawn once there.
+				// Done: no salt there either (nothing is shown once any more).
 				const finished = reporter.finish(outcome, {
 					mode: 'fresh',
 					rootVerified: true,
 					ending: ENGINE_ENDING,
 				});
 				const doneFrame = await rig.frame();
-				expect(doneFrame).toContain(SALT);
+				expect(doneFrame).toContain('Dédalo is installed');
+				expect(doneFrame).not.toContain(SALT);
+				expect(doneFrame).not.toContain('DEDALO_SALT_STRING');
 				expect(doneFrame.toLowerCase()).not.toContain(SECRETS.db.core);
 				rig.setup.mockInput.pressEnter();
 				await Promise.race([finished, Bun.sleep(3000)]);
 				expect(rig.port.exits).toEqual([0]);
 			});
-			// No frame before the one-time display held the salt (and frames WERE taken).
-			expect(framesBeforeSalt.length).toBeGreaterThanOrEqual(2);
-			for (const frame of framesBeforeSalt) expect(frame).not.toContain(SALT);
+			// No frame of the run held the salt (and frames WERE taken).
+			expect(runFrames.length).toBeGreaterThanOrEqual(2);
+			for (const frame of runFrames) expect(frame).not.toContain(SALT);
 			expect(rig.errors).toEqual([]);
 		} finally {
 			try {

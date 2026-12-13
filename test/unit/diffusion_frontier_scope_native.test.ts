@@ -32,14 +32,33 @@
  *      (that removed a public record the run never read), never throwing the
  *      run down. readMatrixRecords itself refuses a non-address.
  *
- * The scoped identity is the shared ACL fixture's non-admin user with ONE
- * grant added on the primary section by this file (removed with the fixture).
+ *   4. HOP TARGETS (RCY-242). A hop target the scoped caller cannot read
+ *      projects no value into the owner's row (LAW 4); 5. the iconography hop
+ *      fn's scenes, its terms, a term with no record address and a term whose
+ *      LABEL crosses into another record likewise (LAW 5 — the plan's portal
+ *      field recovered as a get_diffusion_iconography field); 6. the
+ *      production wiring of the ANCESTOR chain and of the iri LABEL FRAME
+ *      (LAW 6 — a reached ancestor / frame target the caller cannot read lends
+ *      the row nothing). The builders' own legs and the producer census:
+ *      diffusion_reached_target_frontier.
+ *
+ * The scoped identity is the shared ACL fixture's non-admin user with grants
+ * added by this file (on the primary section; per leg on the `zzdfr` reached
+ * sections — removed after). The reached records live in this file's own
+ * `zzdfr` scratch situation (term, crossing-term, hidden, ancestor and frame
+ * sections on matrix_test), built and dropped here.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	residueOf,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { compileElementPlan } from '../../src/diffusion/plan/compile.ts';
 import type { PublicationPlan } from '../../src/diffusion/plan/types.ts';
 import {
@@ -172,11 +191,236 @@ async function grantPrimaryToScopedProfile(): Promise<void> {
 	clearAclIdentityCaches();
 }
 
+/** dd774 grant ids this file adds per leg (revoked in each leg's finally). */
+const GRANT_LINKED = 92;
+const GRANT_TERM = 93;
+const GRANT_CROSS = 94;
+const GRANT_HIDDEN = 95;
+
+/** Add dd774 grants (each `{id, tipo, section_tipo, value}`) to the scoped profile. */
+async function addGrants(entries: { id: number; tipo: string }[]): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_profiles
+		 SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{dd774}', COALESCE(misc->'dd774', '[]'::jsonb) || $2::text::jsonb)
+		 WHERE section_tipo = 'dd234' AND section_id = $1`,
+		[
+			ACL_NON_ADMIN_PROFILE_ID,
+			encodeForJsonb(entries.map(({ id, tipo }) => ({ id, tipo, section_tipo: tipo, value: 2 }))),
+		],
+	);
+	clearAclIdentityCaches();
+}
+
+/** Remove the dd774 grants this file added, by id. */
+async function revokeGrants(ids: number[]): Promise<void> {
+	await sql.unsafe(
+		`UPDATE matrix_profiles
+		 SET misc = jsonb_set(misc, '{dd774}', COALESCE(
+		   (SELECT jsonb_agg(grant_entry) FROM jsonb_array_elements(misc->'dd774') AS grant_entry
+		    WHERE NOT ((grant_entry->>'id') = ANY($2::text[]))), '[]'::jsonb))
+		 WHERE section_tipo = 'dd234' AND section_id = $1`,
+		[ACL_NON_ADMIN_PROFILE_ID, ids.map(String)],
+	);
+	clearAclIdentityCaches();
+}
+
+// ---- the `zzdfr` reached-target situation (LAW 5 terms, LAW 6) -------------
+/** A term section (literal term, parent component). */
+const R_TERM = 'zzdfr1';
+const R_TERM_NAME = 'zzdfr2';
+const R_TERM_PARENT = 'zzdfr3';
+/** A term section whose section_map term is a RELATION into R_HIDDEN. */
+const R_CROSS = 'zzdfr10';
+const R_CROSS_REL = 'zzdfr11';
+/** The record a crossing label / an ancestor reaches, never granted. */
+const R_HIDDEN = 'zzdfr20';
+const R_HIDDEN_NAME = 'zzdfr21';
+const R_HIDDEN_PARENT = 'zzdfr23';
+/** The iri label frame's target section (never granted) + the iri component. */
+const R_FRAME = 'zzdfr50';
+const R_IRI_HOLDER = 'zzdfr60';
+const R_IRI = 'zzdfr61';
+/** The iri label frame node + its label component (core dd nodes). */
+const IRI_FRAME = 'dd560';
+const IRI_FRAME_LABEL = 'dd1715';
+
+const TERM_LABEL = 'Reached term zzdfr';
+const HIDDEN_LABEL = 'Hidden name zzdfr';
+const FRAME_LABEL = 'Secret frame label zzdfr';
+
+const nolan = (value: string) => [{ id: 1, lang: 'lg-nolan', value }];
+const rSection = (tipo: string) => ({
+	tipo,
+	parent: 'test1',
+	model: 'section',
+	term: { 'lg-eng': `zz dfr ${tipo}` },
+	relations: [{ tipo: 'test24' }],
+});
+const rTermMap = (tipo: string, parent: string, termTipo: string, parentTipo?: string) => ({
+	tipo,
+	parent,
+	model: 'section_map',
+	properties: {
+		thesaurus: { term: termTipo, ...(parentTipo === undefined ? {} : { parent: parentTipo }) },
+	},
+});
+
+const REACHED = situation({
+	name: 'diffusion frontier: reached targets',
+	tld: 'zzdfr',
+	nodes: [
+		rSection(R_TERM),
+		{ tipo: R_TERM_NAME, parent: R_TERM, model: 'component_input_text' },
+		{ tipo: R_TERM_PARENT, parent: R_TERM, model: 'component_relation_parent' },
+		rTermMap('zzdfr4', R_TERM, R_TERM_NAME, R_TERM_PARENT),
+
+		rSection(R_CROSS),
+		{
+			tipo: R_CROSS_REL,
+			parent: R_CROSS,
+			model: 'component_autocomplete',
+			relations: [{ tipo: R_HIDDEN }, { tipo: R_HIDDEN_NAME }],
+		},
+		rTermMap('zzdfr12', R_CROSS, R_CROSS_REL),
+
+		rSection(R_HIDDEN),
+		{ tipo: R_HIDDEN_NAME, parent: R_HIDDEN, model: 'component_input_text' },
+		{ tipo: R_HIDDEN_PARENT, parent: R_HIDDEN, model: 'component_relation_parent' },
+		rTermMap('zzdfr22', R_HIDDEN, R_HIDDEN_NAME, R_HIDDEN_PARENT),
+
+		rSection(R_FRAME),
+		rSection(R_IRI_HOLDER),
+		{ tipo: R_IRI, parent: R_IRI_HOLDER, model: 'component_iri' },
+	],
+	records: [
+		{
+			section_tipo: R_TERM,
+			section_id: 1,
+			columns: { string: { [R_TERM_NAME]: nolan(TERM_LABEL) } },
+		},
+		{
+			// a child term whose PARENT is the hidden record (the ancestor leg)
+			section_tipo: R_TERM,
+			section_id: 2,
+			columns: {
+				string: { [R_TERM_NAME]: nolan('Child term zzdfr') },
+				relation: {
+					[R_TERM_PARENT]: [
+						{
+							id: 1,
+							type: 'dd47',
+							section_tipo: R_HIDDEN,
+							section_id: 1,
+							from_component_tipo: R_TERM_PARENT,
+						},
+					],
+				},
+			},
+		},
+		{
+			section_tipo: R_CROSS,
+			section_id: 1,
+			columns: {
+				relation: {
+					[R_CROSS_REL]: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_tipo: R_HIDDEN,
+							section_id: 1,
+							from_component_tipo: R_CROSS_REL,
+						},
+					],
+				},
+			},
+		},
+		{
+			section_tipo: R_HIDDEN,
+			section_id: 1,
+			columns: { string: { [R_HIDDEN_NAME]: nolan(HIDDEN_LABEL) } },
+		},
+		{
+			section_tipo: R_FRAME,
+			section_id: 1,
+			columns: { string: { [IRI_FRAME_LABEL]: nolan(FRAME_LABEL) } },
+		},
+	],
+});
+
+/** Capture the `[frontier] REFUSED` lines `body` makes. */
+async function refusalsOf<T>(body: () => Promise<T>): Promise<{ value: T; refusals: string[] }> {
+	const refusals: string[] = [];
+	const originalWarn = console.warn;
+	console.warn = (...args: unknown[]) => {
+		const line = args.map(String).join(' ');
+		if (line.includes('[frontier] REFUSED')) refusals.push(line);
+		originalWarn(...args);
+	};
+	try {
+		return { value: await body(), refusals };
+	} finally {
+		console.warn = originalWarn;
+	}
+}
+
+/** The primary record's cells for `columnName` under a one-field plan variant. */
+async function primaryCells(
+	runPlan: PublicationPlan,
+	runTree: VirtualDiffusionTree,
+	columnName: string,
+	principal: Principal,
+): Promise<string[]> {
+	const values: string[] = [];
+	for await (const batch of resolvePublication(runPlan, {
+		sectionTipo: ZZDIF_SECTION,
+		runStartedAt: 1_751_700_000,
+		tree: runTree,
+		principal,
+		maxLevels: 0,
+		sqo: {
+			section_tipo: ZZDIF_SECTION,
+			filter_by_locators: [
+				{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+			],
+		},
+	})) {
+		for (const row of batch.rows) {
+			if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+			const value = row.columns[columnName];
+			if (value !== null && value !== undefined && value !== '' && value !== '[]') {
+				values.push(typeof value === 'string' ? value : JSON.stringify(value));
+			}
+		}
+	}
+	return values;
+}
+
+/** Patch the primary record's jsonb `column` with `patch` (top-level keys). */
+async function patchPrimary(column: string, patch: Record<string, unknown>): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET ${column} = COALESCE(${column}, '{}'::jsonb) || $3::text::jsonb
+		 WHERE section_tipo = $1 AND section_id = $2`,
+		[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, encodeForJsonb(patch)],
+	);
+}
+
+/** Drop top-level `key` from the primary record's jsonb `column`. */
+async function unpatchPrimary(column: string, key: string): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${TABLE}" SET ${column} = ${column} - $3::text WHERE section_tipo = $1 AND section_id = $2`,
+		[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, key],
+	);
+}
+
 describe.if(DB_READY)(
 	'diffusion frontier scope — flag ↔ frontier, element scope (P1-12 / CARRY-03)',
 	() => {
 		beforeAll(async () => {
 			await ensureZzdifDomain();
+			// pre-sweep: a killed earlier run's zzdfr rows never survive into this one
+			await dropSituation(REACHED);
+			expect(await residueOf(REACHED)).toBe(0);
+			await ensureSituation(REACHED);
 			await installAclIdentityFixture();
 			await grantPrimaryToScopedProfile();
 			const built = await buildVirtualDiffusionTree(ZZDIF_DOMAIN_NAME);
@@ -186,8 +430,16 @@ describe.if(DB_READY)(
 		}, 180_000);
 
 		afterAll(async () => {
-			await removeAclIdentityFixture();
-			clearAclIdentityCaches();
+			// The situation is dropped whatever the identity teardown does (and the
+			// identity is removed whatever the drop does); its residue asserted 0.
+			let residue: number;
+			try {
+				residue = await dropSituation(REACHED);
+			} finally {
+				await removeAclIdentityFixture();
+				clearAclIdentityCaches();
+			}
+			expect(residue).toBe(0);
 			expect(await dropZzdifDomain()).toBe(0);
 		}, 120_000);
 
@@ -269,6 +521,415 @@ describe.if(DB_READY)(
 			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
 			expect(refusals.some((line) => line.includes(`user ${ACL_NON_ADMIN_USER_ID}`))).toBe(true);
 		}, 60_000);
+
+		test('LAW 4 — a hop TARGET the scoped caller cannot read projects NO value into the owner row (RCY-242); ledgered', async () => {
+			const portalFields = (
+				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
+			).filter(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			expect(portalFields.length).toBeGreaterThan(0);
+			const columnsOf = async (principal: Principal) => {
+				const values: Record<string, unknown> = {};
+				for await (const batch of resolvePublication(plan, {
+					sectionTipo: ZZDIF_SECTION,
+					runStartedAt: 1_751_700_000,
+					tree,
+					principal,
+					maxLevels: 0,
+					sqo: {
+						section_tipo: ZZDIF_SECTION,
+						filter_by_locators: [
+							{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+						],
+					},
+				})) {
+					for (const row of batch.rows) {
+						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+						for (const field of portalFields) {
+							values[`${field.columnName}|${row.lang}`] = row.columns[field.columnName] ?? null;
+						}
+					}
+				}
+				return values;
+			};
+			// Non-degenerate: the ADMIN run publishes a linked value through the hop.
+			const admin = await columnsOf(ADMIN);
+			expect(Object.values(admin).some((value) => value !== null && value !== '')).toBe(true);
+
+			const refusals: string[] = [];
+			const originalWarn = console.warn;
+			console.warn = (...args: unknown[]) => {
+				const line = args.map(String).join(' ');
+				if (line.includes('[frontier] REFUSED')) refusals.push(line);
+				originalWarn(...args);
+			};
+			let scoped: Record<string, unknown>;
+			try {
+				scoped = await columnsOf(SCOPED);
+			} finally {
+				console.warn = originalWarn;
+			}
+			// The same row is published for the scoped caller (the record is theirs)…
+			expect(Object.keys(scoped).sort()).toEqual(Object.keys(admin).sort());
+			// …but NOT ONE value of the linked records it cannot read reaches it.
+			for (const [cell, value] of Object.entries(scoped)) {
+				expect(
+					value === null || value === '' || value === '[]',
+					`${cell} leaked ${String(value)}`,
+				).toBe(true);
+			}
+			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
+		}, 60_000);
+
+		test('LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value (RCY-242, review S2)', async () => {
+			// The compiled zzdif plan, its portal field turned into a
+			// get_diffusion_iconography field the way prepareFields recovers one:
+			// the compiler's hop-fn warning + the field node's fn ddo options
+			// (scenes = the linked records, inner relation = their dd64 flag
+			// component, so each scene's "term" is the yes/no list term).
+			const portalField = (
+				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
+			).find(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			expect(portalField).toBeDefined();
+			const field = portalField as NonNullable<typeof portalField>;
+			// (its runtime parser — get_v6_section_id — is dropped: it reads ids, and
+			// an iconography value is a composed string)
+			const iconPlan: PublicationPlan = {
+				...plan,
+				sections: plan.sections.map((section) => ({
+					...section,
+					fields: section.fields.map((candidate) =>
+						candidate === field ? { ...candidate, transform: [] } : candidate,
+					),
+				})),
+				warnings: [...plan.warnings, `relation-hop-fn:get_diffusion_iconography@${field.id}`],
+			};
+			const iconDdo = { fn: 'get_diffusion_iconography', inner_relation: ZZDIF_LINKED_PUBLICATION };
+			const fnNode = {
+				tipo: field.id,
+				model: 'diffusion_field',
+				properties: {
+					process: {
+						ddo_map: [iconDdo],
+					},
+				},
+			};
+			const iconTree: VirtualDiffusionTree = {
+				...tree,
+				index: {
+					nodeOf: async (tipo: string) =>
+						tipo === field.id ? (fnNode as never) : tree.index.nodeOf(tipo),
+					childTipos: (tipo: string) => tree.index.childTipos(tipo),
+					relatedByModel: (tipo: string, wanted: string) => tree.index.relatedByModel(tipo, wanted),
+					relationTipos: (tipo: string) => tree.index.relationTipos(tipo),
+					resolveAlias: (tipo: string) => tree.index.resolveAlias(tipo),
+				},
+			};
+			const cellsOf = async (principal: Principal) => {
+				const values: string[] = [];
+				for await (const batch of resolvePublication(iconPlan, {
+					sectionTipo: ZZDIF_SECTION,
+					runStartedAt: 1_751_700_000,
+					tree: iconTree,
+					principal,
+					maxLevels: 0,
+					sqo: {
+						section_tipo: ZZDIF_SECTION,
+						filter_by_locators: [
+							{ section_tipo: ZZDIF_SECTION, section_id: String(ZZDIF_PUBLISHABLE_ID) },
+						],
+					},
+				})) {
+					for (const row of batch.rows) {
+						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
+						const value = row.columns[field.columnName];
+						if (value !== null && value !== undefined && value !== '' && value !== '[]') {
+							values.push(String(value));
+						}
+					}
+				}
+				return values;
+			};
+			// Non-degenerate: the ADMIN run publishes the scenes' terms.
+			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);
+
+			const refusals: string[] = [];
+			const originalWarn = console.warn;
+			console.warn = (...args: unknown[]) => {
+				const line = args.map(String).join(' ');
+				if (line.includes('[frontier] REFUSED')) refusals.push(line);
+				originalWarn(...args);
+			};
+			let scoped: string[];
+			try {
+				scoped = await cellsOf(SCOPED);
+			} finally {
+				console.warn = originalWarn;
+			}
+			expect(scoped, `the scoped run leaked ${scoped.join(' | ')}`).toEqual([]);
+			expect(refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(true);
+
+			// THE TERMS are reached targets too. The scenes are made readable (a
+			// grant on the linked section) and each scene's inner relation names
+			// this file's own term records (the `zzdfr` situation). The planted
+			// key and the grants are removed in `finally`.
+			const ICON_TERMS = 'zzdif_icon_terms';
+			const withTerms = async <T>(
+				terms: unknown[],
+				grants: { id: number; tipo: string }[],
+				body: () => Promise<T>,
+			): Promise<T> => {
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), $3::text[], $4::text::jsonb)
+					 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+					[ZZDIF_LINKED_SECTION, [...ZZDIF_LINKED_IDS], `{${ICON_TERMS}}`, encodeForJsonb(terms)],
+				);
+				iconDdo.inner_relation = ICON_TERMS;
+				await addGrants([{ id: GRANT_LINKED, tipo: ZZDIF_LINKED_SECTION }, ...grants]);
+				try {
+					return await body();
+				} finally {
+					await revokeGrants([GRANT_LINKED, ...grants.map((entry) => entry.id)]);
+					iconDdo.inner_relation = ZZDIF_LINKED_PUBLICATION;
+					await sql.unsafe(
+						`UPDATE "${TABLE}" SET relation = relation - $3::text
+						 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+						[ZZDIF_LINKED_SECTION, [...ZZDIF_LINKED_IDS], ICON_TERMS],
+					);
+				}
+			};
+			const termOf = (sectionTipo: string, sectionId: unknown) => ({
+				section_tipo: sectionTipo,
+				section_id: sectionId,
+				type: 'dd151',
+			});
+
+			// (a) A term record the scoped caller holds NO grant on (its section is
+			// ungranted — the component key refuses it). The admin run publishes
+			// exactly that term (non-degenerate); the scoped run publishes nothing,
+			// and the refusal names the term's section, not the scenes.
+			const ownTerm = await withTerms([termOf(R_TERM, 1)], [], async () => ({
+				admin: await cellsOf(ADMIN),
+				scoped: await refusalsOf(() => cellsOf(SCOPED)),
+			}));
+			expect(ownTerm.admin.length).toBeGreaterThan(0);
+			for (const cell of ownTerm.admin) {
+				expect(cell.split(/\s*[|,]\s*/).every((part) => part === TERM_LABEL)).toBe(true);
+			}
+			expect(ownTerm.scoped.refusals.some((line) => line.includes(ZZDIF_LINKED_SECTION))).toBe(
+				false,
+			);
+			expect(ownTerm.scoped.refusals.some((line) => line.includes(R_TERM))).toBe(true);
+			expect(
+				ownTerm.scoped.value,
+				`the scoped run leaked ${ownTerm.scoped.value.join(' | ')}`,
+			).toEqual([]);
+
+			// (b) A term with NO record address (an array id) cannot be asked of the
+			// frontier: it is REFUSED, never admitted unasked. (Fail-open shape: it
+			// was admitted, and its label read answered record 1's cached term.)
+			const malformed = await withTerms([termOf(R_TERM, [1])], [], () => cellsOf(SCOPED));
+			expect(malformed, `the malformed term leaked ${malformed.join(' | ')}`).toEqual([]);
+			// …and for EVERY principal: an ADMIN run over a valid term next to an
+			// array id, an EMPTY section_tipo (it used to publish the '_<id>'
+			// locator fallback) and no section_tipo at all publishes the valid term
+			// alone — no empty slot, no '_5' slot (WC addendum, round 3).
+			const adminMalformed = await withTerms(
+				[termOf(R_TERM, 1), termOf(R_TERM, [1]), termOf('', 5), { section_id: 1, type: 'dd151' }],
+				[],
+				() => cellsOf(ADMIN),
+			);
+			expect(adminMalformed.length).toBeGreaterThan(0);
+			for (const cell of adminMalformed) {
+				expect(
+					cell.split(/\s*[|,]\s*/).every((part) => part === TERM_LABEL),
+					`an address-less term left a slot: ${cell}`,
+				).toBe(true);
+			}
+
+			// (c) A term whose LABEL crosses into another record: R_CROSS's term is a
+			// relation into R_HIDDEN. The scoped caller may read the term record
+			// (granted) but not the hidden one: the admin run publishes the hidden
+			// name through the label (non-degenerate); the scoped run never does, and
+			// the refusal names the hidden section.
+			const crossing = await withTerms(
+				[termOf(R_CROSS, 1)],
+				[{ id: GRANT_CROSS, tipo: R_CROSS }],
+				async () => ({
+					admin: await cellsOf(ADMIN),
+					scoped: await refusalsOf(() => cellsOf(SCOPED)),
+				}),
+			);
+			expect(crossing.admin.some((cell) => cell.includes(HIDDEN_LABEL))).toBe(true);
+			expect(
+				crossing.scoped.value.some((cell) => cell.includes(HIDDEN_LABEL)),
+				`the crossing label leaked ${crossing.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(crossing.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(true);
+			expect(crossing.scoped.refusals.some((line) => line.includes(R_CROSS))).toBe(false);
+
+			// (d) THE COMPONENT KEY of the crossing: the scoped caller may now read
+			// the hidden RECORD (a section grant) but holds no grant on its name
+			// component — the implicit child R_CROSS_REL's label reads there. The
+			// admin publishes the name (non-degenerate); the scoped run does not, and
+			// NO record refusal names R_HIDDEN — the component key held, not the
+			// record key.
+			const implicit = await withTerms(
+				[termOf(R_CROSS, 1)],
+				[
+					{ id: GRANT_CROSS, tipo: R_CROSS },
+					{ id: GRANT_HIDDEN, tipo: R_HIDDEN },
+				],
+				async () => ({
+					admin: await cellsOf(ADMIN),
+					scoped: await refusalsOf(() => cellsOf(SCOPED)),
+				}),
+			);
+			expect(implicit.admin.some((cell) => cell.includes(HIDDEN_LABEL))).toBe(true);
+			expect(
+				implicit.scoped.value.some((cell) => cell.includes(HIDDEN_LABEL)),
+				`the ungranted implicit child leaked ${implicit.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(implicit.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(false);
+		}, 120_000);
+
+		test('LAW 6 — the production wiring of the ANCESTOR chain and the iri LABEL FRAME: a reached record the caller cannot read lends the row nothing', async () => {
+			const primary = plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION);
+			const portalField = primary?.fields.find(
+				(field) => (field.sourceChain[0] as { tipo?: string } | undefined)?.tipo === ZZDIF_PORTAL,
+			);
+			const titleField = primary?.fields.find(
+				(field) => field.sourceChain[0]?.kind === 'component',
+			);
+			expect(portalField).toBeDefined();
+			expect(titleField).toBeDefined();
+			const hopField = portalField as NonNullable<typeof portalField>;
+			const iriField = titleField as NonNullable<typeof titleField>;
+			// Two plan variants of the compiled zzdif plan: the portal field asks
+			// for its targets' ANCESTORS (parser_locator::parents, as term ids), the
+			// title field reads a component_iri through the iri parser (the one that
+			// substitutes the dd560 frame label as the title).
+			const variant = (
+				target: typeof hopField,
+				patch: Partial<typeof hopField>,
+			): PublicationPlan => ({
+				...plan,
+				sections: plan.sections.map((section) => ({
+					...section,
+					fields: section.fields.map((candidate) =>
+						candidate === target ? { ...candidate, ...patch } : candidate,
+					),
+				})),
+			});
+			const ancestorPlan = variant(hopField, {
+				transform: [{ fn: 'parser_locator::parents', options: { value: 'term_id' } }],
+			});
+			const iriPlan = variant(iriField, {
+				sourceChain: [
+					{ kind: 'component', tipo: R_IRI, model: 'component_iri', sectionTipo: ZZDIF_SECTION },
+				] as typeof iriField.sourceChain,
+				transform: [{ fn: 'parser_iri::flat', options: {} }],
+			});
+
+			// ANCESTORS: the primary's portal points at R_TERM/2, whose parent is
+			// R_HIDDEN/1. The scoped caller may read R_TERM (granted) but not R_HIDDEN.
+			await sql.unsafe(
+				`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
+				 WHERE section_tipo = $1 AND section_id = $2`,
+				[
+					ZZDIF_SECTION,
+					ZZDIF_PUBLISHABLE_ID,
+					`{${ZZDIF_PORTAL}}`,
+					encodeForJsonb([
+						{
+							section_tipo: R_TERM,
+							section_id: 2,
+							type: 'dd151',
+							from_component_tipo: ZZDIF_PORTAL,
+						},
+					]),
+				],
+			);
+			await addGrants([{ id: GRANT_TERM, tipo: R_TERM }]);
+			let ancestors: { admin: string[]; scoped: { value: string[]; refusals: string[] } };
+			try {
+				ancestors = {
+					admin: await primaryCells(ancestorPlan, tree, hopField.columnName, ADMIN),
+					scoped: await refusalsOf(() =>
+						primaryCells(ancestorPlan, tree, hopField.columnName, SCOPED),
+					),
+				};
+			} finally {
+				await revokeGrants([GRANT_TERM]);
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
+					 WHERE section_tipo = $1 AND section_id = $2`,
+					[
+						ZZDIF_SECTION,
+						ZZDIF_PUBLISHABLE_ID,
+						`{${ZZDIF_PORTAL}}`,
+						encodeForJsonb(
+							ZZDIF_LINKED_IDS.map((id) => ({
+								section_tipo: ZZDIF_LINKED_SECTION,
+								section_id: id,
+							})),
+						),
+					],
+				);
+			}
+			// Non-degenerate: the admin chain names the child AND its hidden parent.
+			expect(ancestors.admin.some((cell) => cell.includes(`${R_TERM}_2`))).toBe(true);
+			expect(ancestors.admin.some((cell) => cell.includes(`${R_HIDDEN}_1`))).toBe(true);
+			// The scoped chain keeps the readable child, drops the hidden ancestor.
+			expect(ancestors.scoped.value.some((cell) => cell.includes(`${R_TERM}_2`))).toBe(true);
+			expect(
+				ancestors.scoped.value.some((cell) => cell.includes(R_HIDDEN)),
+				`the ancestor leaked ${ancestors.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(ancestors.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(true);
+
+			// IRI LABEL FRAME: the primary holds one iri item whose dd560 frame
+			// points at R_FRAME/1 — a record the scoped caller cannot read.
+			await patchPrimary('iri', {
+				[R_IRI]: [
+					{ id: 1, lang: 'lg-nolan', iri: 'https://example.test/zzdfr/1', title: 'stored' },
+				],
+			});
+			await patchPrimary('relation', {
+				[IRI_FRAME]: [
+					{
+						type: 'dd151',
+						section_tipo: R_FRAME,
+						section_id: 1,
+						id_key: 1,
+						main_component_tipo: R_IRI,
+						from_component_tipo: IRI_FRAME,
+					},
+				],
+			});
+			let iri: { admin: string[]; scoped: { value: string[]; refusals: string[] } };
+			try {
+				iri = {
+					admin: await primaryCells(iriPlan, tree, iriField.columnName, ADMIN),
+					scoped: await refusalsOf(() => primaryCells(iriPlan, tree, iriField.columnName, SCOPED)),
+				};
+			} finally {
+				await unpatchPrimary('iri', R_IRI);
+				await unpatchPrimary('relation', IRI_FRAME);
+			}
+			// Non-degenerate: the admin row carries the frame label as the title.
+			expect(iri.admin.some((cell) => cell.includes(FRAME_LABEL))).toBe(true);
+			// The scoped row carries the iri itself, never the hidden label.
+			expect(iri.scoped.value.some((cell) => cell.includes('example.test/zzdfr/1'))).toBe(true);
+			expect(
+				iri.scoped.value.some((cell) => cell.includes(FRAME_LABEL)),
+				`the frame label leaked ${iri.scoped.value.join(' | ')}`,
+			).toBe(false);
+			expect(iri.scoped.refusals.some((line) => line.includes(R_FRAME))).toBe(true);
+		}, 90_000);
 
 		test('LAW 3 — a non-address locator id is dropped and ledgered: never read as another record, never unpublished, never fatal', async () => {
 			// The reader itself: '0940101' is not record 940101.

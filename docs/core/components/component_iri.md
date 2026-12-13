@@ -51,7 +51,7 @@
 ```
 
 !!! note "Default tools"
-    `default_tools` lists the tools normally attached to an `component_iri` node by the model. The effective toolbar is resolved from the ontology node (see the [Notes](#notes) section); a node may declare fewer or more tools. `tool_lang` / `tool_lang_multi` only make sense once the component is used with multiple language versions (see [Translatable / transliterated IRIs](#translatable--transliterated-iris)).
+    `default_tools` lists the tools normally attached to an `component_iri` node by the model. The effective toolbar is resolved from the ontology node (see the [Notes](#notes) section); a node may declare fewer or more tools. `tool_lang` / `tool_lang_multi` only make sense once the component is used with multiple language versions (see [Translatable / transliterated IRIs](#translatable-transliterated-iris)).
 
 ## Definition
 

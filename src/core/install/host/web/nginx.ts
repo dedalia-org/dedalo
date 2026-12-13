@@ -40,9 +40,9 @@ import {
 } from './body_limits.ts';
 import {
 	ENGINE_PREFIXES,
+	enginePagePattern,
 	httpsOrigin,
-	mediaGated,
-	type NginxMediaRules,
+	type MediaRules,
 	SECURITY_HEADERS,
 	type SiteInput,
 	siteHeader,
@@ -106,22 +106,48 @@ function httpServer(input: SiteInput): string[] {
 	];
 }
 
-/** The API door's proxy settings: rate-limited, long timeouts, streaming. */
-function apiProxyLines(name: string): string[] {
+/**
+ * THE RATE CEILINGS (SEC-21, RCY-427): every request to the API door is counted
+ * against a per-address zone, whatever its headers. The API location carries the
+ * API zone, the upload location (an API multipart request, moved there at server
+ * scope) the larger upload zone — both keyed by the client address, never by a
+ * header the client chooses (a `Content-Range` key let any API request out of the
+ * API zone and into the 5x upload allowance).
+ */
+export function nginxRateZoneLines(name: string): string[] {
 	return [
-		`limit_req zone=dedalo_${name}_api burst=40 nodelay;`,
-		`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`,
+		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_api:10m rate=20r/s;`,
+		`limit_req_zone $binary_remote_addr zone=dedalo_${name}_upload:10m rate=100r/s;`,
+	];
+}
+
+/**
+ * The API door's proxy settings: long timeouts, streaming BOTH ways.
+ * `proxy_request_buffering off` (RCY-197): nginx's default reads the whole body
+ * into client_body_temp before it opens the upstream connection, so the engine's
+ * header-time refusals (an anonymous multipart 404, the 64 KiB anonymous JSON
+ * cap) ran only after nginx had stored up to the upload ceiling per request.
+ * Streamed, the engine refuses on headers and nginx forwards what it reads.
+ */
+function apiProxyLines(zone: string): string[] {
+	return [
+		zone,
 		'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
 		'proxy_set_header X-Forwarded-Proto $scheme;',
 		'proxy_read_timeout 300s;',
 		'proxy_send_timeout 300s;',
 		'proxy_buffering off;',
+		'proxy_request_buffering off;',
 	];
 }
 
 /** The API door (its body limit is the server's: body_limits.ts nginxUploadSplitLines). */
 function apiLocation(name: string): string[] {
-	return proxied(name, `~ ${API_PATH_PATTERN}`, apiProxyLines(name));
+	return proxied(
+		name,
+		`~ ${API_PATH_PATTERN}`,
+		apiProxyLines(`limit_req zone=dedalo_${name}_api burst=40 nodelay;`),
+	);
 }
 
 /**
@@ -132,12 +158,12 @@ function apiLocation(name: string): string[] {
 function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
 		...nginxUploadLocationLines(limits),
-		...apiProxyLines(name),
+		...apiProxyLines(`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`),
 	]);
 }
 
 /** The engine's own routes and the entry redirects. */
-function engineLocations(name: string, limits: ProxyBodyLimits): string[] {
+function engineLocations(name: string, limits: ProxyBodyLimits, mediaDir: string): string[] {
 	return [
 		...proxied(name, '= /health'),
 		...apiLocation(name),
@@ -148,6 +174,7 @@ function engineLocations(name: string, limits: ProxyBodyLimits): string[] {
 		...['/dedalo', '/dedalo/', '/dedalo/core', '/dedalo/core/'].map(
 			(path) => `\tlocation = ${path} { return 302 /dedalo/core/page/; }`,
 		),
+		...proxied(name, `~ "${enginePagePattern(mediaDir)}"`),
 	];
 }
 
@@ -183,23 +210,25 @@ export function nginxRuleCopies(instance: string): { server: string; map: string
 	};
 }
 
-/** A production site's media gate: the instance's root-owned, validated copies. */
-export function productionMediaRules(instance: string): NginxMediaRules {
+/** A production site's media gate: the instance's root-owned rendered copies, whatever the mode. */
+export function productionMediaRules(instance: string): MediaRules {
 	return {
 		...nginxRuleCopies(instance),
 		note: [
-			'The media gate: a root-owned, validated copy of the rules the engine generates',
-			'(deploy/dedalo-media-rules.sh — never the instance-writable file itself).',
+			"The media gate: root's own render of the rules the engine generates",
+			'(deploy/dedalo-media-rules.sh — never the instance-writable file itself). Always',
+			'included: with the gate off it is the OFF render (hardening, no access gate), so',
+			'turning the gate on is a copy refresh, never a new site (RCY-058).',
 		],
 	};
 }
 
 /**
- * The media: the gate's server-scope rule file the caller named, or — with
- * DEDALO_MEDIA_ACCESS_MODE false — the open location, said so.
+ * The media: the gate's server-scope rule file the caller named, or — a docker
+ * stack whose gate is off (mediaRules null) — the open location, said so.
  */
 function mediaLines(input: SiteInput): string[] {
-	if (mediaGated(input.answers)) {
+	if (input.mediaRules !== null) {
 		return [
 			...input.mediaRules.note.map((line) => `\t# ${line}`),
 			`\tinclude ${input.mediaRules.server};`,
@@ -207,7 +236,7 @@ function mediaLines(input: SiteInput): string[] {
 	}
 	return [
 		'\t# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.',
-		'\tlocation /dedalo/media/ { open_file_cache off; }',
+		`\tlocation /dedalo/${input.paths.mediaDir}/ { open_file_cache off; }`,
 	];
 }
 
@@ -234,7 +263,7 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		...headerLines('\t'),
 		...mediaLines(input),
 		'\topen_file_cache off;',
-		...engineLocations(name, proxyBodyLimits(input.bodyCaps)),
+		...engineLocations(name, proxyBodyLimits(input.bodyCaps), input.paths.mediaDir),
 		...clientLocation(input),
 		'\tlocation = / { return 302 /dedalo/core/page/; }',
 		'\tlocation   / { return 404; }',
@@ -248,13 +277,10 @@ export function renderNginxSite(input: SiteInput): string {
 	const name = input.paths.instance;
 	return [
 		...siteHeader(input),
-		// Upload chunks (the only requests with Content-Range) get their own, larger
-		// allowance: 50 concurrent chunks against the API's burst of 40 refused parts
-		// of large uploads with 503. An empty key is not counted by its zone.
-		`map $http_content_range $dedalo_${name}_api_key { "" $binary_remote_addr; default ""; }`,
-		`map $http_content_range $dedalo_${name}_upload_key { "" ""; default $binary_remote_addr; }`,
-		`limit_req_zone $dedalo_${name}_api_key zone=dedalo_${name}_api:10m rate=20r/s;`,
-		`limit_req_zone $dedalo_${name}_upload_key zone=dedalo_${name}_upload:10m rate=100r/s;`,
+		// Upload chunks (multipart: the upload location) get their own, larger allowance:
+		// 50 concurrent chunks against the API's burst of 40 refused parts of large
+		// uploads with 503. Both keyed by address (nginxRateZoneLines).
+		...nginxRateZoneLines(name),
 		`upstream dedalo_${name} { server unix:${input.paths.socket}; }`,
 		'',
 		...httpServer(input),
@@ -287,6 +313,17 @@ export function sameMapRules(theirs: string | null, ours: string | null): boolea
 	if (theirs === null || ours === null) return false;
 	const rules = (text: string) => text.replace(/^# config-hash: .*$/m, '');
 	return rules(theirs) === rules(ours);
+}
+
+/**
+ * The SVG envelope prefix a map copy serves (`<media dir>/<image folder>`), or
+ * null. Host-wide: every instance's SVGs are judged by the ONE included map, so
+ * the refresh holds the owner's prefix to every sibling's (RCY-194).
+ */
+export function mapEnvelopePrefix(text: string | null): string | null {
+	return (
+		/"~\^\/dedalo\/([A-Za-z0-9_/-]+)\/\(\?:\[\^\/\]\+\/\)\*svg\//.exec(text ?? '')?.[1] ?? null
+	);
 }
 
 /** The `# config-hash:` of a generated map text, or null. */

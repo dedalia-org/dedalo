@@ -335,6 +335,23 @@ function onHost(install: Install, path: string): string {
   return path.startsWith(install.prefix) ? path : join(install.prefix, path);
 }
 
+/** The pre-instance service user — the unit's `User=`, the account the retired daemon ran as. */
+const SERVICE_USER = 'dedalo-sites';
+
+/**
+ * WHAT THE RETIRED DAEMON WROTE IS ITS SERVICE USER'S (RCY-108). On a real host every release
+ * store and the audit trail were created by that daemon, so they are `dedalo-sites`-owned; a
+ * suite is not root and cannot chown, so the recording io says so — and adoption's relocate
+ * refuses any source that is not (a planted tree is root's, or another account's).
+ */
+function recordDaemonOwnership(install: Install, access: Map<string, { owner: string; group: string; mode: number }>): void {
+  const sources = [join(install.workspaces, '.audit', 'audit.jsonl')];
+  for (const surface of SURFACES) {
+    for (const site of SITES) sources.push(legacySurface(install, surface, site.slug).store);
+  }
+  for (const path of sources.filter(source => existsSync(source))) access.set(path, { owner: SERVICE_USER, group: SERVICE_USER, mode: lstatSync(path).mode & 0o7777 });
+}
+
 function makeIo(install: Install): RecordingIo {
   const access = new Map<string, { owner: string; group: string; mode: number }>();
   const execLog: string[][] = [];
@@ -349,6 +366,7 @@ function makeIo(install: Install): RecordingIo {
     nextId: 40_000,
   };
   const on = (path: string): string => onHost(install, path);
+  recordDaemonOwnership(install, access);
 
   return {
     access,

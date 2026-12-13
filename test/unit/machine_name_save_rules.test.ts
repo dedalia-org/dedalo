@@ -73,11 +73,13 @@ describe('scope (no database)', () => {
 		expect(machineNameScope('ontology35', ['ontology43'])).toBeNull();
 		expect(machineNameScope('test0x', ['ontology43'])).toBeNull();
 	});
-	test('an override is in scope only for its name, flag and overwrite link', () => {
+	test('an override is in scope for its name, flag, overwrite link and Term (RCY-334)', () => {
 		expect(machineNameScope('localontology0', ['ontology43'])).toBe('override');
 		expect(machineNameScope('localontology0', ['ontology44'])).toBe('override');
 		expect(machineNameScope('localontology0', ['ontology42'])).toBe('override');
-		expect(machineNameScope('localontology0', ['ontology5'])).toBeNull();
+		// the lg-spa Term is the kernel's rename rung while no ontology43 is stated
+		expect(machineNameScope('localontology0', ['ontology5'])).toBe('override');
+		expect(machineNameScope('localontology0', ['ontology16'])).toBeNull();
 	});
 });
 
@@ -160,6 +162,50 @@ describe('canonical violations', () => {
 		]);
 		// an unset flag follows the classification: no mismatch
 		expect(kinds(canonical({ flag: null, nameClass: true, nameValues: ['t'] }))).toEqual([]);
+	});
+});
+
+describe('RCY-334: the grammar judges the DERIVED name, not only ontology43', () => {
+	const spa = (value: string) => ({ lang: 'lg-spa', value });
+	test('a flag-Yes node whose lg-spa Term derives a malformed name is `invalid`', () => {
+		expect(canonicalNameViolations(canonical({ flag: true, termItems: [spa('Título ')] }))).toEqual(
+			[{ kind: 'invalid', rule: 'surrounding_whitespace' }],
+		);
+		expect(
+			canonicalNameViolations(canonical({ flag: null, nameClass: true, termItems: [spa('a\tb')] })),
+		).toEqual([{ kind: 'invalid', rule: 'control_character' }]);
+	});
+	test("an unconverted override's lg-spa rename is judged at the projection too", () => {
+		expect(
+			nodeConfigDefectsFromInput({
+				componentValues: ['good_name'],
+				overrideLegacyName: ['Título '],
+				canonicalFlag: true,
+				overrideFlag: null,
+				termItems: [],
+				nameClass: true,
+			}).map((defect) => defect.kind),
+		).toEqual(['invalid']);
+	});
+	test('CONTROL — a label node (flag No) keeps any Term; a stated ontology43 wins over lg-spa', () => {
+		expect(kinds(canonical({ flag: false, termItems: [spa('Título ')] }))).toEqual([]);
+		expect(
+			kinds(canonical({ flag: true, nameValues: ['titulo'], termItems: [spa('Título ')] })),
+		).toEqual([]);
+	});
+	test("an override's lg-spa Term on a flag-Yes node obeys the grammar while it states no ontology43", () => {
+		const state = (fields: { nameValues?: string[]; nodeFlag: boolean | null }) => ({
+			nameValues: fields.nameValues ?? [],
+			overrideFlag: null,
+			nodeFlag: fields.nodeFlag,
+			legacyName: ['Título '],
+		});
+		expect(overrideNameViolations(state({ nodeFlag: true }))).toEqual([
+			{ kind: 'invalid', rule: 'surrounding_whitespace' },
+		]);
+		// a label node: the Term is a label; a stated ontology43: the Term is no rename
+		expect(overrideNameViolations(state({ nodeFlag: false }))).toEqual([]);
+		expect(overrideNameViolations(state({ nodeFlag: true, nameValues: ['titulo'] }))).toEqual([]);
 	});
 });
 

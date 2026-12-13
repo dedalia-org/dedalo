@@ -24,6 +24,7 @@
  */
 
 import type { PublishedApiConfig } from '../../../external/api/index.ts';
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import { getActiveTlds } from '../../db/dd_ontology.ts';
 import { assertMatrixTable } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
@@ -1086,7 +1087,8 @@ export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSecti
  * target section, each column's [scope, key] path names the component
  * tipo(s) via the section's section_map (SCOPE_FALLBACK-aware). A component
  * tipo seen under several target sections merges into ONE ddo whose
- * section_tipo becomes the array of those sections. Extra column properties
+ * section_tipo becomes the array of those DISTINCT sections (one section stays
+ * a string; a repeated column adds nothing). Extra column properties
  * (mode, label, …) apply to the generated ddo; 'path' is build-time only.
  */
 async function resolveGetDdoMap(
@@ -1100,47 +1102,85 @@ async function resolveGetDdoMap(
 	const columns = Array.isArray(directive.columns) ? directive.columns : [];
 
 	const { getSectionMapValue } = await import('../../ontology/section_map.ts');
-	const calculated: Record<string, unknown>[] = [];
-	const processedTipos = new Set<string>();
+	// LINEAR (RCY-006): one entry per tipo, its sections a SET — a repeated column
+	// adds nothing (it was a full section_tipo array spread per duplicate column,
+	// O(N²) in cached-await microtasks that never yield to I/O). A repeated
+	// [scope, key] path is resolved once per section, and the whole directive
+	// charges the request budget before it runs (targets × distinct columns).
+	const uniqueColumns = distinctColumns(columns);
+	chargeRequestBudget(targetSections.length * uniqueColumns.length, 'request_config.get_ddo_map');
+	const byTipo = new Map<string, { ddo: Record<string, unknown>; sections: Set<string> }>();
 	for (const currentSection of targetSections) {
-		for (const originalColumn of columns) {
-			// pre-2024-08-10 compatibility: bare-array columns ARE the path.
-			const column = Array.isArray(originalColumn)
-				? { path: originalColumn }
-				: (originalColumn as { path?: unknown[] } & Record<string, unknown>);
-			const path = Array.isArray(column.path) ? column.path : [];
-			if (path.length !== 2) continue;
-			const value = await getSectionMapValue(currentSection, String(path[0]), String(path[1]));
+		for (const { path, column } of uniqueColumns) {
+			const value = await getSectionMapValue(currentSection, path[0], path[1]);
 			if (value === null || value === undefined || value === '') continue;
 			for (const componentTipo of Array.isArray(value) ? value : [value]) {
 				if (typeof componentTipo !== 'string') continue;
-				if (processedTipos.has(componentTipo)) {
-					// Dedup merge: extend the existing ddo's section_tipo array.
-					const existing = calculated.find((ddo) => ddo.tipo === componentTipo);
-					if (existing !== undefined) {
-						const current = existing.section_tipo;
-						existing.section_tipo = [
-							...(Array.isArray(current) ? current : [current]),
-							currentSection,
-						];
-					}
-					continue;
-				}
-				const ddo: Record<string, unknown> = {
-					tipo: componentTipo,
-					section_tipo: currentSection,
-					parent: context.ownerTipo,
-				};
-				for (const [key, extra] of Object.entries(column)) {
-					if (key === 'path') continue;
-					ddo[key] = extra;
-				}
-				processedTipos.add(componentTipo);
-				calculated.push(ddo);
+				mergeGetDdoMapEntry(byTipo, componentTipo, currentSection, column, context.ownerTipo);
 			}
 		}
 	}
+	const calculated: Record<string, unknown>[] = [];
+	for (const { ddo, sections } of byTipo.values()) {
+		// Dedup merge: a tipo seen under several sections names them all, in order.
+		if (sections.size > 1) ddo.section_tipo = [...sections];
+		calculated.push(ddo);
+	}
 	return calculated;
+}
+
+/** One resolvable directive column: its two-step [scope, key] path and its extra properties. */
+interface DirectiveColumn {
+	readonly path: readonly [string, string];
+	readonly column: Record<string, unknown>;
+}
+
+/**
+ * The directive's columns, each resolvable path ONCE (first occurrence wins, as the
+ * first-seen ddo always did). Pre-2024-08-10 compatibility: bare-array columns ARE
+ * the path. A path that is not exactly two steps is skipped, as before.
+ */
+function distinctColumns(columns: readonly unknown[]): DirectiveColumn[] {
+	const seen = new Set<string>();
+	const out: DirectiveColumn[] = [];
+	for (const originalColumn of columns) {
+		const column = Array.isArray(originalColumn)
+			? { path: originalColumn }
+			: ((originalColumn ?? {}) as { path?: unknown[] } & Record<string, unknown>);
+		const path = Array.isArray(column.path) ? column.path : [];
+		if (path.length !== 2) continue;
+		const pair: [string, string] = [String(path[0]), String(path[1])];
+		const key = JSON.stringify(pair);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push({ path: pair, column });
+	}
+	return out;
+}
+
+/** Add `componentTipo` under `section`: a new ddo (the column's extras applied), or one more section. */
+function mergeGetDdoMapEntry(
+	byTipo: Map<string, { ddo: Record<string, unknown>; sections: Set<string> }>,
+	componentTipo: string,
+	section: string,
+	column: Record<string, unknown>,
+	ownerTipo: string,
+): void {
+	const held = byTipo.get(componentTipo);
+	if (held !== undefined) {
+		held.sections.add(section);
+		return;
+	}
+	const ddo: Record<string, unknown> = {
+		tipo: componentTipo,
+		section_tipo: section,
+		parent: ownerTipo,
+	};
+	for (const [key, extra] of Object.entries(column)) {
+		if (key === 'path') continue;
+		ddo[key] = extra;
+	}
+	byTipo.set(componentTipo, { ddo, sections: new Set([section]) });
 }
 
 /**

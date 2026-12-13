@@ -154,7 +154,7 @@ import {
   unitSandbox,
 } from './parse/systemd';
 import type { TreeReader } from './tree_copy';
-import { treeDigest } from './tree_copy';
+import { newPathOf, prevPathOf, treeDigest } from './tree_copy';
 import type {
   AncestorProblem,
   DeclaredFacts,
@@ -174,7 +174,7 @@ import type {
   WorkUnit,
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
-import { configtestLines, handMapLines } from './web_txn';
+import { configtestLines, handMapLines, hostMapSeedFiles } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
 
@@ -1041,6 +1041,13 @@ export function bunLevelsOf(fs: Pick<ObserveFs, 'lstat'>, bun: string): Readonly
   }
 }
 
+/** The names in the directory holding `bun` (WorkUnit.bunDirNames); null when it cannot be listed. */
+export function bunDirNamesOf(fs: Pick<ObserveFs, 'readDir'>, bun: string): readonly string[] | null {
+  if (!bun.startsWith('/')) return null;
+  const names = fs.readDir(dirname(bun));
+  return names === null ? null : Object.freeze([...names]);
+}
+
 function observeWork(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -1080,6 +1087,7 @@ function observeWork(
         checkout,
         bun: command?.argv[0] ?? command?.path ?? '',
         bunLevels: bunLevelsOf(fs, command?.argv[0] ?? command?.path ?? ''),
+        bunDirNames: bunDirNamesOf(fs, command?.argv[0] ?? command?.path ?? ''),
         env: Object.freeze(env),
         privateDir,
         privateUid: privateDir === '' ? null : ownerOf(fs, privateDir),
@@ -1105,6 +1113,7 @@ function observeWork(
         checkout: work.checkout,
         bun: work.bun,
         bunLevels: bunLevelsOf(fs, work.bun),
+        bunDirNames: bunDirNamesOf(fs, work.bun),
         // The private directory reaches the child the way a unit's Environment= would.
         env: Object.freeze<Record<string, string>>(work.private_dir === undefined ? {} : { DEDALO_PRIVATE_DIR: work.private_dir }),
         privateDir,
@@ -1194,13 +1203,37 @@ function secretMeta(fs: ObserveFs, path: string): SecretFileMeta | null {
   return Object.freeze({ exists: facts.type === 'file', uid: facts.uid, gid: facts.gid, mode: facts.mode });
 }
 
-function stateRootKind(fs: ObserveFs, io: ObservePorts['io'], layout: AgentLayout): DeclaredFacts['stateRoot'] {
+/** The live host map and `_seed.json` that are there (any type: a link there is there too). */
+function hostMapFilesOf(fs: ObserveFs, layout: AgentLayout): readonly string[] {
+  const { live, seed } = hostMapSeedFiles(layout.host);
+  return Object.freeze([live, seed].filter(path => fs.lstat(path) !== null));
+}
+
+function stateRootKind(fs: ObserveFs, io: ObservePorts['io'], layout: AgentLayout, rootUid: number): DeclaredFacts['stateRoot'] {
   const facts = fs.lstat(layout.state.root);
   if (facts === null) return 'absent';
   if (facts.type !== 'dir') return 'foreign';
+  // RCY-102: the state root is root's (STATE_TREE_OWNERSHIP): one another account owns — the
+  // account that held the home, planting `dedalo` or `dedalo_publication` before init — is never
+  // taken over, empty or not.
+  if (facts.uid !== 0 && facts.uid !== rootUid) return 'foreign';
   const entries = fs.readDir(layout.state.root) ?? [];
   if (entries.length === 0) return 'ours';
   return io.readRootFile(layout.state.marker) === markerContent(layout.instance) ? 'ours' : 'foreign';
+}
+
+/**
+ * RCY-102: the code tree's names root removes or renames (agent_dir, its `.dedalo-init.new` and
+ * `.dedalo-init.prev`) that exist and are not root's. The account that held the home before init
+ * could have planted any of them (or the relocated `dedalo_host_agent`); compare blocks on them.
+ */
+export function agentTreeStrangersOf(fs: ObserveFs, agentDir: string, rootUid: number): DeclaredFacts['agentTreeStrangers'] {
+  return Object.freeze(
+    [agentDir, newPathOf(agentDir), prevPathOf(agentDir)].flatMap(path => {
+      const facts = fs.lstat(path);
+      return facts !== null && facts.uid !== 0 && facts.uid !== rootUid ? [Object.freeze({ path, uid: facts.uid })] : [];
+    }),
+  );
 }
 
 /** World-readable regular files at depth ≤ 2 under `home`, relative names, sorted; never following links. */
@@ -1401,6 +1434,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
   }
 
   const agentFacts = fs.lstat(layout.agentDir);
+  const agentTreeStrangers = agentTreeStrangersOf(fs, layout.agentDir, rootUid);
   const agentTreeDigest = agentFacts?.type === 'dir' ? treeDigest(layout.agentDir, ports.treeReader) : null;
 
   // The pinned Bun runs only when it passes the trust law (root runs it).
@@ -1445,9 +1479,10 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     paths,
     ancestorProblems,
     agentTreeDigest,
+    agentTreeStrangers,
     bunVersion,
     siblings: Object.freeze(siblings),
-    stateRoot: stateRootKind(fs, io, layout),
+    stateRoot: stateRootKind(fs, io, layout, rootUid),
     home: observeHome(layout, facts, ports, options),
     mediaAccess: observeMediaAccess(layout, facts, ports),
     mediaWebAccess: observeMediaWebAccess(layout, facts, ports),
@@ -1457,6 +1492,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
       locks: fs.lstat(layout.host.locksDir),
       nginxMap: fs.lstat(layout.host.nginxMapDir),
       mapInclude: fs.lstat(layout.host.nginxMapInclude),
+      hostMap: hostMapFilesOf(fs, layout),
       renderer: renderer === null ? null : Object.freeze({ grammar: renderer.grammar, digest: renderer.digest }),
       anyHomeBound: layout.homeBound || anySiblingHomeBound(siblings),
     }),

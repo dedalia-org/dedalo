@@ -83,6 +83,8 @@ const NOT_AN_ENGINE_STORE: Readonly<Record<string, string>> = {
 		'GENERATES SQL text for a foreign public MariaDB tier; it inserts into nothing here. The tier is derived and rebuildable by re-publishing (DIFFUSION_SPEC).',
 	'src/core/test_data/test_database_marker.ts':
 		'Writes the `dedalo_test_marker` row that MAKES a database the suite database. One row, on a disposable fixture DB, never on an installation.',
+	'src/core/install/hierarchy_reset_debt.ts':
+		'Its one INSERT fills a `pg_temp` table INSIDE the reset’s psql unit (the records the DELETE removes, captured for the unpublish-debt guard): session-scoped, gone at the unit’s end. The debt itself is dd1758 rows written by ledgerUnpublishIntent, whose store carries its own rule.',
 	'src/ai/rag/test_rag_db.ts':
 		'The suite vector database MARKER row — a test-tier fixture, written only against a database that says it is one.',
 };
@@ -177,19 +179,41 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 
 	// RCX-184: the operator doc of the scheduler must name every window that DELETES
 	// at defaults — it once said "nothing to do at defaults" while three did.
-	test('every window that prunes at defaults is named in the scheduler doc', () => {
-		const doc = CONFIG_CATALOG.DEDALO_RETENTION_SCHEDULER_ENABLED?.doc ?? '';
-		const defaultDays = (key: string, live: () => number): number => {
-			const entry = CONFIG_CATALOG[key];
-			return entry === undefined ? live() : Number(entry.default ?? 0);
-		};
-		const active = definitions.filter(
+	// The SAME rule holds the scheduler module's own header (RCX-184 residue, C8):
+	// the catalog doc was corrected while the header kept "does nothing at all".
+	const defaultDays = (key: string, live: () => number): number => {
+		const entry = CONFIG_CATALOG[key];
+		return entry === undefined ? live() : Number(entry.default ?? 0);
+	};
+	const pruningAtDefaults = () =>
+		definitions.filter(
 			(d) => d.policy.kind === 'window' && defaultDays(d.policy.configKey, d.policy.windowDays) > 0,
 		);
-		expect(active.length).toBeGreaterThan(0);
-		const unnamed = active.filter((d) => !doc.includes(`\`${d.name}\``)).map((d) => d.name);
-		expect(unnamed, `named nowhere in the doc: ${unnamed.join(', ')}`).toEqual([]);
-	});
+	/** The scheduler module's leading doc comment. */
+	const schedulerHeader = (): string => {
+		const text = readFileSync(
+			join(import.meta.dir, '../../src/core/retention/scheduler.ts'),
+			'utf8',
+		);
+		return text.slice(0, text.indexOf('*/'));
+	};
+	for (const [where, read] of [
+		[
+			'the catalog doc of DEDALO_RETENTION_SCHEDULER_ENABLED',
+			() => CONFIG_CATALOG.DEDALO_RETENTION_SCHEDULER_ENABLED?.doc ?? '',
+		],
+		['the scheduler.ts header', schedulerHeader],
+	] as const) {
+		test(`every window that prunes at defaults is named in ${where}`, () => {
+			const doc = read();
+			const active = pruningAtDefaults();
+			expect(active.length).toBeGreaterThan(0);
+			const unnamed = active.filter((d) => !doc.includes(`\`${d.name}\``)).map((d) => d.name);
+			expect(unnamed, `named nowhere in ${where}: ${unnamed.join(', ')}`).toEqual([]);
+			// …and no sentence claims the pass is a no-op at defaults
+			expect(doc).not.toMatch(/does nothing at all|nothing to do at defaults/i);
+		});
+	}
 
 	test('REGISTERED_NAMES is the closed set the catalog produces', () => {
 		const registered = definitions.map((definition) => definition.name).sort();

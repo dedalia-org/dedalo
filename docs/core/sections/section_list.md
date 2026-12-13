@@ -87,7 +87,7 @@ DOM:  wrapper_section > [ list_body.layout_table > [ header_wrapper_list | conte
   `add_column_order_set`) that mutate the SQO `order` and re-navigate.
 - **Search.** Host the section's [`search`](../../api/sqo.md) filter
   instance (`self.filter`) and the *Search* / *Show all* buttons — plus, when
-  the searched section declares RAG [embed groups](../../administration/ai/rag_cookbook.md#r1--opt-a-section-in-the-section_map-ragembed-groups-2026-07-22),
+  the searched section declares RAG [embed groups](../../administration/ai/rag_cookbook.md#r1-opt-a-section-in-the-section_map-ragembed-groups-2026-07-22),
   the **"Search by meaning" quick input** (semantic search: ranked results pin
   the list via `filter_by_locators` + the `locator_position` order) and the
   **pinned chip** — an SQO-derived status ("N results pinned" / "no matches" /
@@ -107,7 +107,7 @@ DOM:  wrapper_section > [ list_body.layout_table > [ header_wrapper_list | conte
   `new_section_` / `duplicate_section_` / `delete_section_` events and the
   `create` / `duplicate` / `delete` API actions — see
   [`section`](section.md) and
-  [`sections`](sections.md#bulk-delete--the-delete-api-action).
+  [`sections`](sections.md#bulk-delete-the-delete-api-action).
 - **Navigate into a record.** Turn a click on a row's id into a
   `user_navigation` event that opens that record in `edit` mode (or a new
   window).
@@ -421,7 +421,7 @@ client `section` instance and as functions in the server read engine.
 | `get_total(sqo?)` | Async record count for the paginator: clone the SQO, strip `limit`/`offset`/`select`/`order`/`generated_time`, call the `count` action; de-duplicated behind `_total_promise`; caches `self.total`. |
 | `create_section()` | `create` API action; returns the new `section_id` (server: `createSectionRecord()`, see [`section`](section.md)). |
 | `duplicate_section(section_id)` | `duplicate` API action; returns the new `section_id` (server: `duplicateSectionRecord()`, see [`section_record`](section_record.md)). |
-| `delete_section(options)` | `delete` API action over a `{ sqo, delete_mode }` (see [`sections`](sections.md#bulk-delete--the-delete-api-action)). |
+| `delete_section(options)` | `delete` API action over a `{ sqo, delete_mode }` (see [`sections`](sections.md#bulk-delete-the-delete-api-action)). |
 | `navigate_to_new_section(section_id)` | After create/duplicate, publish `user_navigation` to open the new record in `edit`. |
 | `goto_list()` | From `edit` back to `list`; publishes `user_navigation` with the restored list pagination. |
 | `change_mode(options)` | Swap this instance for a fresh one in another mode/view (e.g. list → edit) and replace the DOM node. |
@@ -526,7 +526,9 @@ instances only, never a node: `size`, `generation`, `signal`, `entry_of(i)`,
 
 ```json
 {
-  "result": {
+  "ok": true,
+  "request_id": "c0ffea00",
+  "data": {
     "context": [ { "tipo": "oh1", "model": "section", "view": "default", "request_config": [ ] } ],
     "data": [
       {
@@ -542,7 +544,9 @@ instances only, never a node: `size`, `generation`, `signal`, `entry_of(i)`,
 }
 ```
 
-`section.build()` stores the `entries` item as `self.data` (matched by
+The read's own `{context, data}` pair is the envelope's `data` (envelope v2;
+the client takes it with `response_data(api_response)`). `section.build()`
+stores the `entries` item as `self.data` (matched by
 `tipo===self.tipo && typo==='sections'`) and the `oh1` context as
 `self.context`.
 

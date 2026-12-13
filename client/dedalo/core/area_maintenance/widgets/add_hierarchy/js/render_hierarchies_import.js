@@ -430,12 +430,20 @@ export const render_hierarchies_import_block = function(options) {
 		function declared_of(hierarchy) {
 			return Array.isArray(hierarchy.dependencies) ? hierarchy.dependencies : []
 		}
+		// An INSTALLED row ticked is a destructive re-import (its data replaced).
+		function is_installed(tld) {
+			return installed_hierarchies.includes( String(tld).toLowerCase() )
+		}
 		// Ticking an entry PRE-TICKS what it declares (mandatory and optional alike —
 		// transitively, through each row's own change handler). Never a lock.
+		// An INSTALLED dependency is never pre-ticked (RCY-324): it is already
+		// present, needs no import, and ticked it would be RE-IMPORTED — its data
+		// replaced by a choice the operator never made. Only a row the operator
+		// ticks directly is replaced.
 		function tick_declared(hierarchy) {
 			for (const dependency of declared_of(hierarchy)) {
 				const row = row_by_tld.get(dependency.tld)
-				if (row && !row.checkbox.checked) {
+				if (row && !row.checkbox.checked && !is_installed(dependency.tld)) {
 					row.checkbox.checked = true
 					row.checkbox.dispatchEvent(new Event('change'))
 				}
@@ -459,7 +467,8 @@ export const render_hierarchies_import_block = function(options) {
 				row.recommend_node.textContent = by.length>0
 					? ' — ' + (get_label.installation_hierarchy_recommended_by || 'strongly recommended by:') + ' ' + by.join(', ')
 					: ''
-				row.warning_node.hidden = by.length===0 || row.checkbox.checked
+				// "Not installed now" is false of an installed row: it is there already
+				row.warning_node.hidden = by.length===0 || row.checkbox.checked || is_installed(tld)
 			}
 		}
 		// initial state: what the pre-ticked rows declare is pre-ticked too

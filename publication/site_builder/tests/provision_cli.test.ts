@@ -520,6 +520,28 @@ describe('the command line is refused before anything is loaded', () => {
     for (const name of Object.keys(VERBS)) expect(joined(result.err)).toContain(name);
   });
 
+  test('RCY-283: a BOOLEAN flag written with an inline value is refused — never read as ON', () => {
+    // `--purge-published=false` used to set purgePublished=true and skip the P6 refusal: the
+    // operator typed "do not purge" and the published site was decommissioned.
+    for (const argv of [
+      ['remove', '--instance', 'example', '--purge-published=false'],
+      ['apply', '--all=no'],
+      ['check', '--instance', 'example', '--engine=0'],
+      ['render', '--instance', 'example', '--help=1'],
+      ['render', '--instance', 'example', '-h=yes'],
+      ['remove', '--instance', 'example', '--purge-published='],
+    ]) {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]));
+      const result = invoke(argv, { deps });
+      const flag = (argv[argv.length - 1] as string).split('=')[0] as string;
+      expect([argv.join(' '), result.code, joined(result.err).includes(`${flag} takes no value`)]).toEqual([argv.join(' '), EXIT.USAGE, true]);
+      expect([argv.join(' '), calls.loadFleet, calls.removal, calls.apply.length]).toEqual([argv.join(' '), [], [], 0]);
+    }
+    // control: the bare flag still reads ON
+    const parsed = parseArgs(['remove', '--instance', 'example', '--purge-published']);
+    expect(parsed.ok && parsed.args.purgePublished).toBe(true);
+  });
+
   test('an unknown option is a usage error, not a warning', () => {
     const result = invoke(['apply', '--all', '--yes']);
     expect(result.code).toBe(EXIT.USAGE);
@@ -781,6 +803,33 @@ describe('vhosts no declared site would produce', () => {
     expect(joined(result.err)).toContain('dedalo-site-example-archivo.conf');
     // …and the convergence still happened: the notice is not a refusal to work.
     expect(joined(result.out)).toContain('applying 1 action(s)');
+  });
+
+  test('RCY-287: a CONVERGED apply (no work) with orphans is still REFUSED — and never says "converged"', () => {
+    // The steady state after a site is dropped: every later apply plans nothing. The orphan
+    // code used to be computed only AFTER the no-work early return, so that run exited 0.
+    for (const [name, options] of [
+      ['no work at all', { plans: { example: [] as Action[] } }],
+      ['notices only', { plans: { example: [action('awaiting: place /etc/.../secrets/ANTHROPIC_API_KEY')] }, changesTheHost: () => false }],
+    ] as const) {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]), { orphans: ORPHANS, ...options });
+      const result = invoke(['apply', '--instance', 'example'], { deps });
+      expect({ name, code: result.code, applied: calls.apply.length, named: joined(result.err).includes('dedalo-site-example-archivo.conf') }).toEqual({
+        name,
+        code: EXIT.REFUSED,
+        applied: 0,
+        named: true,
+      });
+      expect([name, joined(result.out).includes('converged')]).toEqual([name, false]);
+    }
+    // …and `check` says the same: DRIFT, and no "converged" line under the orphan report.
+    const { deps } = fakeDeps(fleetOf([EXAMPLE]), { orphans: ORPHANS });
+    const checked = invoke(['check', '--instance', 'example'], { deps });
+    expect([checked.code, joined(checked.out).includes('converged'), joined(checked.out).includes('does NOT match its declaration')]).toEqual([EXIT.DRIFT, false, true]);
+    // CONTROL: the same converged host with no orphan is OK and says converged.
+    const clean = fakeDeps(fleetOf([EXAMPLE]), { plans: { example: [] } });
+    const quiet = invoke(['apply', '--instance', 'example'], { deps: clean.deps });
+    expect([quiet.code, joined(quiet.out).includes('converged — nothing to do')]).toEqual([EXIT.OK, true]);
   });
 
   test('a host with none of them is silent about it', () => {
@@ -1239,6 +1288,32 @@ describe('no secret leaves this process (P7)', () => {
     expect(secretShapedAssignment('SERVICE_TOKEN=')).toBeNull();
     expect(secretShapedAssignment('DEPLOYMENT_MODE="nginx"')).toBeNull();
     expect(secretShapedAssignment('LoadCredential=ANTHROPIC_API_KEY:/etc/x/secrets/ANTHROPIC_API_KEY')).toBeNull();
+  });
+
+  // RCY-371 class: a credential written as a unit or web-server DIRECTIVE, not as NAME=value.
+  test('directive-shaped credentials, and a key behind Environment=, are caught; their safe twins pass', () => {
+    const secret = 'hunter2hunter2';
+    for (const [line, name] of [
+      [`Environment=X_TOKEN=${secret}`, 'X_TOKEN'],
+      [`Environment="ANTHROPIC_API_KEY=${secret}"`, 'ANTHROPIC_API_KEY'],
+      [`SetEnv DB_PASSWORD ${secret}`, 'DB_PASSWORD'],
+      [`    fastcgi_param MYSQL_PASSWORD ${secret};`, 'MYSQL_PASSWORD'],
+      [`env[API_TOKEN] = ${secret}`, 'API_TOKEN'],
+      [`RequestHeader set X-Api-Key ${secret}`, 'X-Api-Key'],
+      [`proxy_set_header Authorization "Bearer${secret}";`, 'Authorization'],
+      [`AuthLDAPBindPassword ${secret}`, 'AuthLDAPBindPassword'],
+    ] as const) {
+      expect(secretShapedAssignment(line), line).toBe(name);
+    }
+    for (const line of [
+      'Environment=DEDALO_SITE_BUILDER_TOKEN_FILE=/etc/dedalo_sites/x/secrets/T',
+      'SetEnv DB_PASSWORD ***',
+      `fastcgi_param SCRIPT_FILENAME ${secret};`,
+      `RequestHeader set X-Forwarded-Proto ${secret}`,
+      `ProxyPass /api ${secret}`,
+    ]) {
+      expect(secretShapedAssignment(line), line).toBeNull();
+    }
   });
 
   test('a sibling that hands the CLI a secret takes the run down, and the value never lands', () => {

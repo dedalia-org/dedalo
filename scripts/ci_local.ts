@@ -166,6 +166,7 @@ export const TIERS = [
 		prefix: 'hermetic',
 		needsDb: false,
 		workflowSteps: [] as readonly string[],
+		supplementaryGroups: [] as readonly number[],
 	},
 	{
 		id: 'db',
@@ -174,6 +175,8 @@ export const TIERS = [
 		prefix: 'db_tier',
 		needsDb: true,
 		workflowSteps: ['bun install --frozen-lockfile'] as readonly string[],
+		// db.yml db job `--group-add 100` (RCY-414: a chgrp leg needs a group that is not the primary)
+		supplementaryGroups: [100] as readonly number[],
 	},
 	{
 		id: 'instance',
@@ -182,6 +185,7 @@ export const TIERS = [
 		prefix: 'instance_tier',
 		needsDb: true,
 		workflowSteps: ['bun install --frozen-lockfile'] as readonly string[],
+		supplementaryGroups: [] as readonly number[],
 	},
 ] as const;
 type Tier = (typeof TIERS)[number];
@@ -1105,6 +1109,22 @@ export function stepsFileName(tier: Pick<Tier, 'script'>): string {
 	return `${base.replace(/\.sh$/, '')}.lst`;
 }
 
+/**
+ * The file beside a tier's steps file holding its `setpriv` group argument, and that
+ * argument: the hosted job's own supplementary groups (`--group-add`) for THAT tier,
+ * none (`--clear-groups`) where the job adds none — so every tier runs under the
+ * groups its hosted job has, not the union (review: one set for every tier made the
+ * hermetic and instance runs differ from their jobs).
+ */
+export function groupsFileName(tier: Pick<Tier, 'script'>): string {
+	return stepsFileName(tier).replace(/\.lst$/, '.groups');
+}
+export function setprivGroups(tier: Pick<Tier, 'supplementaryGroups'>): string {
+	return tier.supplementaryGroups.length === 0
+		? '--clear-groups'
+		: `--groups=${tier.supplementaryGroups.join(',')}`;
+}
+
 // ── host mode ────────────────────────────────────────────────────────────────
 
 /**
@@ -1212,7 +1232,10 @@ async function runOnHost(args: Args, tiers: readonly Tier[]): Promise<TierResult
  * As root, only: give uid 1001 its home and the bun cache mount. Then everything else as
  * BARE uid 1001, gid 0 — exactly what `--user 1001` makes on BOTH hosts (GitHub's
  * `options: --user 1001`, GitLab's `docker: user: "1001"`): NO passwd entry, so no user
- * name (`id -un` fails, os.userInfo().username is 'unknown'), groups = {0}. A named
+ * name (`id -un` fails, os.userInfo().username is 'unknown'), groups = {0} plus exactly
+ * the supplementary groups the tier's hosted job adds (TIERS supplementaryGroups,
+ * read from /ci-in/steps/<tier>.groups: the db job's `--group-add 100`, RCY-414 — a
+ * chgrp leg needs a group that is not the primary one; none for the others). A named
  * `runner` account here once hid a GitLab-only red (2026-10-01: a site_builder gate
  * passed `-user <name>` to find). `setpriv` sets ids and nothing else, so HOME is set
  * explicitly (each host sets its own; none is `/`, docker's default for a nameless uid).
@@ -1238,8 +1261,10 @@ if [ "$(id -u)" = 0 ]; then
 	mkdir -p /home/runner/work/dedalo /home/runner/work/_temp /home/runner/.bun/install/cache
 	chown 1001:0 /home/runner /home/runner/work /home/runner/work/dedalo /home/runner/work/_temp \\
 		/home/runner/.bun /home/runner/.bun/install /home/runner/.bun/install/cache
+	# this tier's hosted-job groups (groupsFileName); a missing file stops the run (set -e)
+	tier_groups=$(cat "/ci-in/steps/$(basename "$DEDALO_CI_TIER_SCRIPT" .sh).groups")
 	exec perl -e 'my $p = fork(); die "fork: $!" unless defined $p; if (!$p) { exec @ARGV or die "exec: $!" } waitpid($p, 0); my $s = $?; system("chmod", "-R", "a+rwX", "${CONTAINER_OUT}"); exit(($s & 127) ? 128 + ($s & 127) : $s >> 8)' \\
-		setpriv --reuid=1001 --regid=0 --clear-groups -- \\
+		setpriv --reuid=1001 --regid=0 "$tier_groups" -- \\
 		env -u USER -u LOGNAME HOME=/home/runner bash /ci-in/driver.sh
 fi
 cd /home/runner/work/dedalo
@@ -1605,12 +1630,16 @@ async function runInDocker(args: Args, tiers: readonly Tier[]): Promise<TierResu
 	writeFileSync(join(inputs, 'driver.sh'), IN_CONTAINER_DRIVER, { mode: 0o644 });
 	// Each tier's workflow steps in its own file (stepsFileName): the tiers may run at once.
 	mkdirSync(join(inputs, 'steps'), { mode: 0o755 });
-	for (const tier of tiers)
+	for (const tier of tiers) {
 		writeFileSync(
 			join(inputs, 'steps', stepsFileName(tier)),
 			tier.workflowSteps.map((step) => `${step}\n`).join(''),
 			{ mode: 0o644 },
 		);
+		writeFileSync(join(inputs, 'steps', groupsFileName(tier)), setprivGroups(tier), {
+			mode: 0o644,
+		});
+	}
 	// The ONE writable mount (/ci-out): empty, world-writable (the container writes as
 	// uid 1001, not as you), removed after the run. A recording writes its baseline there,
 	// and hermetic.sh its daemon logs (/ci-out/logs, kept by keepRunLogs).

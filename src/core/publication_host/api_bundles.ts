@@ -17,6 +17,16 @@
  * never shipped. The agent-reserved names Task 2 does NOT tolerate are refused here
  * (ENGINE_RESERVED_BUNDLE_PATHS); the gate holds the union equal to the agent's D8 set.
  *
+ * NO SECRET IS EVER SHIPPED (RCY-256): the ONE policy the kit applies (secret_policy.ts) runs
+ * over every file of a bundle, on both roads — by NAME over the manifest's files before
+ * anything is packed (`v2/.env.bak`, a `server_config_api.php.orig`, `*.pem` …; after the
+ * agent-reserved check, so a reserved name keeps its `reserved_path`), by NAME over v2's
+ * installed node_modules, and by CONTENT (a PEM private key) on every file as the packer
+ * reads it. The tolerance above is an EXACT-basename rule; it is not a secret rule, and
+ * an unreleased build ships the tree as it stands. Refused `secret`, every offender named, no
+ * bundle left. The cache sidecar is version 2: a bundle packed before the policy is rebuilt,
+ * never served.
+ *
  * ORDER: entries are sorted with the writer's own compareBundlePaths (bundle_writer.ts).
  * The writer refuses any other order, and a whole-path byte sort is NOT that order
  * (`a-b` < `a/x`, `fp.js` < `fp/a.js`).
@@ -92,6 +102,7 @@ import {
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { compareBundlePaths, writeBundle } from './bundle_writer.ts';
 import { ANY_RELEASE_ID, VERIFIED_RELEASE_ID } from './release_id.ts';
+import { isShippedSecretName, shippedSecretProblem } from './secret_policy.ts';
 import { censusUnreleasedBuild, type UnreleasedRefusal } from './unreleased_build.ts';
 
 export type { PublicationApi };
@@ -173,6 +184,7 @@ export type ApiBundleReason =
 	| 'deps_install_failed'
 	| 'deps_symlink'
 	| 'deps_unpinned'
+	| 'secret'
 	| 'write_mismatch';
 
 /** A refused build. `paths` names the offending files (tree keys or bundle paths). */
@@ -244,8 +256,11 @@ interface WriterEntry {
 	size?: number;
 }
 
+/** 2 since RCY-256: a bundle packed before the secret policy is never served from the cache. */
+const SIDECAR_VERSION = 2;
+
 interface BundleSidecar {
-	version: 1;
+	version: typeof SIDECAR_VERSION;
 	api: PublicationApi;
 	release: string;
 	digest: string;
@@ -478,6 +493,31 @@ function bundleRefusal(reason: ApiBundleReason, paths: readonly string[]): ApiBu
 	return new ApiBundleError(reason, refusalSentence(reason, paths), paths);
 }
 
+const SECRET_TAIL =
+	' — a file named like a credential or holding a private key is never shipped to a publication host (secret_policy.ts): move it out of the tree';
+
+/** `secret`, naming every file; `why` (one file's own sentence) when only one is known. */
+function secretRefusal(paths: readonly string[], why?: string): ApiBundleError {
+	const detail = why === undefined ? '' : ` (${why})`;
+	return new ApiBundleError(
+		'secret',
+		`${refusalSentence('secret', paths)}${detail}${SECRET_TAIL}`,
+		paths,
+	);
+}
+
+/** Every path named like a secret, refused at once (the writer's order, so every machine names the same list). */
+function assertNoSecretNames(paths: readonly string[]): void {
+	const named = paths.filter(isShippedSecretName);
+	if (named.length > 0) throw secretRefusal([...named].sort(compareBundlePaths));
+}
+
+/** The bytes about to be packed hold a private key: refused, the file named. */
+function assertNoSecretBytes(path: string, data: Uint8Array): void {
+	const problem = shippedSecretProblem(path, data);
+	if (problem !== null) throw secretRefusal([path], problem);
+}
+
 function apiSourceFiles(manifest: PublicationManifest, api: PublicationApi): SourceFile[] {
 	const prefix = apiTreePrefix(api);
 	return manifestFilesFor(manifest, api).map((key) => ({
@@ -493,6 +533,7 @@ function assertBundleable(api: PublicationApi, sources: readonly SourceFile[]): 
 		.filter((source) => isReservedBundlePath(api, source.rel))
 		.map((source) => source.key);
 	if (reserved.length > 0) throw bundleRefusal('reserved_path', reserved);
+	assertNoSecretNames(sources.map((source) => source.key));
 }
 
 async function buildFresh(
@@ -514,7 +555,7 @@ async function buildFresh(
 			paths.bundle,
 		);
 		await writeSidecar(paths.sidecar, {
-			version: 1,
+			version: SIDECAR_VERSION,
 			api,
 			release: releaseId,
 			digest: manifest.digest,
@@ -541,6 +582,7 @@ async function readVerifiedSource(treeRoot: string, source: SourceFile): Promise
 	const read = await readBundleFile(join(treeRoot, source.key));
 	if (read.kind !== 'file') throw bundleRefusal('not_regular_file', [source.key]);
 	if (sha256Hex(read.data) !== source.sha256) throw bundleRefusal('drift', [source.key]);
+	assertNoSecretBytes(source.key, read.data);
 	return { data: read.data, mode: read.mode };
 }
 
@@ -681,7 +723,32 @@ async function buildV2Deps(
 	}
 	await assertRegistryLockfile(depsDir);
 	await ctx.installDeps(depsDir);
-	return walkDeps(depsDir);
+	return withSecretPolicy(await walkDeps(depsDir));
+}
+
+/**
+ * v2's installed node_modules under the secret policy: names checked now (every offender named),
+ * bytes as each file is packed. Here and not in walkDeps: the kit, which shares that walk, runs
+ * the same policy through kitProblems.
+ */
+function withSecretPolicy(entries: readonly PlannedEntry[]): PlannedEntry[] {
+	assertNoSecretNames(entries.flatMap((entry) => (entry.type === 'file' ? [entry.path] : [])));
+	return entries.map((entry) => (entry.type === 'file' ? checkedOnLoad(entry) : entry));
+}
+
+function checkedOnLoad(entry: {
+	path: string;
+	type: 'file';
+	load: () => Promise<LoadedFile>;
+}): PlannedEntry {
+	return {
+		...entry,
+		load: async () => {
+			const loaded = await entry.load();
+			assertNoSecretBytes(entry.path, loaded.data);
+			return loaded;
+		},
+	};
 }
 
 async function walkDeps(depsDir: string): Promise<PlannedEntry[]> {
@@ -847,7 +914,7 @@ function sidecarMatches(
 ): raw is BundleSidecar {
 	const sidecar = (raw ?? {}) as Partial<BundleSidecar>;
 	return [
-		sidecar.version === 1,
+		sidecar.version === SIDECAR_VERSION,
 		sidecar.api === api,
 		sidecar.release === release,
 		sidecar.digest === digest,

@@ -112,6 +112,7 @@
 
 // imports
 	import {common} from '../../common/js/common.js'
+	import {ui} from '../../common/js/ui.js'
 	import {clone, get_json_langs, is_equal, load_style, load_script} from '../../common/js/utils/index.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
@@ -233,6 +234,58 @@ const DEFAULT_VIEW_FALLBACK = {
 * @type {string[]}
 */
 const MAP_DEFINITION_KEYS = ['sources', 'legend']
+
+/**
+* VIEW_OF
+* The view an entry holds — `{lat, lon, zoom}` as numbers — or null when it holds no
+* usable coordinate pair (absence, or shapes only). Stored coordinates may be strings
+* (the thesaurus stores "36.52171152"): they are read as numbers.
+* @param {Object|null} entry
+* @returns {Object|null}
+*/
+const view_of = function(entry) {
+
+	if (!entry || typeof entry!=='object') {
+		return null
+	}
+
+	const lat = fn_finite_number(entry.lat)
+	const lon = fn_finite_number(entry.lon)
+	if (lat===null || lon===null) {
+		return null
+	}
+
+	return {lat, lon, zoom : fn_finite_number(entry.zoom)}
+}//end view_of
+
+/**
+* SAME_VIEW
+* Whether two views frame the same place: equal coordinates (to 1e-9 degrees, well below
+* a stored decimal's precision) and, when both carry one, the same zoom.
+* @param {Object|null} a
+* @param {Object|null} b
+* @returns {boolean}
+*/
+const same_view = function(a, b) {
+
+	if (!a || !b) {
+		return false
+	}
+
+	const lat_b = fn_finite_number(b.lat)
+	const lon_b = fn_finite_number(b.lon)
+	if (lat_b===null || lon_b===null) {
+		return false
+	}
+	if (Math.abs(a.lat - lat_b) > 1e-9 || Math.abs(a.lon - lon_b) > 1e-9) {
+		return false
+	}
+
+	const zoom_a = fn_finite_number(a.zoom)
+	const zoom_b = fn_finite_number(b.zoom)
+
+	return zoom_a===null || zoom_b===null || zoom_a===zoom_b
+}//end same_view
 
 /**
 * FN_FINITE_NUMBER
@@ -1696,7 +1749,12 @@ component_geolocation.prototype.get_map = async function(map_container, key) {
 			if (e.layer && e.layer.options && e.layer.options.dedalo_source) {
 				return
 			}
-			self.active_layer_id = e.name
+			// the layer's OWN id (number or string, as the record stores it),
+			// never e.name: the overlay name is the escaped DISPLAY string, and
+			// update_draw_data matches ar_layer_loaded by strict equality (RCY-290)
+			self.active_layer_id = (e.layer && e.layer.dedalo_layer_id!==undefined)
+				? e.layer.dedalo_layer_id
+				: e.name
 		})
 		// self.map.pm.setGlobalOptions({ measurements: { measurement: true, displayFormat: 'metric' } })
 
@@ -2207,13 +2265,19 @@ component_geolocation.prototype.load_layer = function(layer) {
 			// the FeatureGroup is not loaded and does not exist into the map
 			// Create a new FeatureGroup
 			self.FeatureGroup[layer_id] = new L.FeatureGroup();
+			// the id travels WITH the group: the overlayadd handler reads it back
+			// (the layer control only knows the escaped display name)
+			self.FeatureGroup[layer_id].dedalo_layer_id = layer_id;
 			self.map.pm.setGlobalOptions({layerGroup: self.FeatureGroup[layer_id]})
 
 
 			// set the FeatureGroup to the map
 			self.FeatureGroup[layer_id].addTo(self.map);
-			// add to the layer control with checkbox and the name of the user
-			self.ensure_layer_control().addOverlay(self.FeatureGroup[layer_id], layer_id);
+			// add to the layer control with checkbox and the name of the user.
+			// (!) layer_id is RECORD data (lib_data[].layer_id, any editor's save)
+			// and Leaflet writes the overlay name with innerHTML: escaped, like
+			// every other name this file hands the layer control (RCY-290)
+			self.ensure_layer_control().addOverlay(self.FeatureGroup[layer_id], escape_markup(String(layer_id)));
 		}else{
 			// FeatureGroup exist and it's loaded
 			// remove the checkbox for all FeatureGroup into the control panel (remove the visualization)
@@ -2888,8 +2952,14 @@ component_geolocation.prototype.update_draw_data = function(layer_id) {
 *     (role='target_geolocation_tipo'), falling back to 'hierarchy31'.
 *  2. Uses `caller.data.entries` to identify which record was last selected (the
 *     portal's last entry's section_id).
-*  3. Searches `caller.datum.data` for the geolocation component data at that
-*     section_id and updates this component's map and data accordingly.
+*  3. Acts only on a place this instance has not answered for yet (seen_places):
+*     a refresh, reorder or removal of the caller moves nothing, a Keep stays kept.
+*  4. Searches `caller.datum.data` for the geolocation component data at that
+*     section_tipo + section_id and takes its VIEW (lat, lon, zoom) — never its
+*     id, altitude, shapes (lib_data) or map definition.
+*  5. If this record's view is still a default (is_default_view) it is replaced
+*     silently; otherwise the user is asked (ui.confirm: Replace / Keep), and Keep
+*     saves nothing. The record's own shapes and map definition are always kept.
 *
 * (!) `caller.datum.data` is the raw datum array from the portal; if the portal's
 * request_config does not include the target geolocation tipo in its ddo_map, the
@@ -2921,92 +2991,160 @@ component_geolocation.prototype.map_update_coordinates = async function(options)
 	// it will use to find the target_geolocation_tipo data
 	const last_value = original_value[original_value.length-1]
 
+	// (!) ONLY A NEWLY PICKED PLACE MOVES THE MAP. update_value is published after every
+	// change of the caller (add, remove, reorder) and after its window-blur refresh, with
+	// no word on what changed. A place this instance already answered for (moved to,
+	// kept, or found already there) is not asked about again: a Keep stays kept, a
+	// refresh or a removal moves nothing, and a second event while the dialog is open
+	// finds the place already claimed. The places the caller held before the first event
+	// count as seen; a place that leaves the caller is forgotten, so picking it again
+	// later is a new pick.
+		const place_key = (locator) => `${locator?.section_tipo}_${locator?.section_id}`
+		const held_keys = new Set(original_value.map(place_key))
+		if (!self.seen_places) {
+			self.seen_places = new Set(original_value.slice(0, -1).map(place_key))
+		}
+		for (const seen_key of [...self.seen_places]) {
+			if (!held_keys.has(seen_key)) {
+				self.seen_places.delete(seen_key)
+			}
+		}
+		const last_key = place_key(last_value)
+		if (self.seen_places.has(last_key)) {
+			return
+		}
+		self.seen_places.add(last_key)
+
+	// (!) the place is matched by section_tipo AND section_id: two toponymies
+	// (es1, fr1) can hold the same section_id
 	const target_geolocation_data = caller.datum.data.find( el =>
 		el.tipo === target_geolocation_tipo
 		&& parseInt(el.section_id) === parseInt(last_value.section_id)
+		&& (!last_value.section_tipo || !el.section_tipo || el.section_tipo===last_value.section_tipo)
 	)
 
-	// if target_geolocation_data, incorporate it to the current map and reload it
-	if(target_geolocation_data){
-		// geolocation doesn't has multiple maps and the key of the data array is always 0
-		const key = 0
-
-		// borrowed entries. (!) CLONE: current_value is mutated in place by
-		// update_input_values, and assigning the caller's array by reference wrote
-		// this component's altitude back into the observed record's datum.
-		const borrowed_entries = Array.isArray(target_geolocation_data.entries)
-			? clone(target_geolocation_data.entries)
-			: []
-		if (borrowed_entries[key]===undefined || borrowed_entries[key]===null) {
-			// the target record has no coordinates: nothing to borrow, nothing to save
-			return
-		}
-
-		// (!) THE COORDINATES ARE BORROWED, THE IDENTITY IS NOT. A stored entry of
-		// the OBSERVED record carries its OWN item id. Keeping it would make this
-		// record's save target a foreign id: build_changed_data_item prefers
-		// value.id, applyUpdate (save_component.ts, non-sliced branch) finds no
-		// item with that id and APPENDS — the record ends up holding two geo
-		// items, reloads at the stale first one, and publishes both points.
-		// Dropping it lets build_changed_data_item recover THIS record's own id
-		// from its stored entry, so the borrowed coordinates REPLACE the value.
-			borrowed_entries.forEach((entry) => {
-				if (entry && typeof entry==='object') {
-					delete entry.id
-				}
-			})
-
-		// (!) THE MAP DEFINITION IS NOT BORROWED EITHER. The observed record's `sources`
-		// and `legend` describe ITS map: copying them would put another record's tile
-		// services (their numbers mean nothing here, and a number this record holds
-		// would overwrite that source on save) into this record, and replacing the
-		// buffer wholesale would delete this record's own. The borrowed entry keeps
-		// none of the observed definition and carries THIS record's own — from the
-		// edit buffer, else from the stored entry (the map may not be built yet).
-			const host_entry = self.current_value[key] ?? self.get_stored_entry(key)
-			borrowed_entries.forEach((entry, index) => {
-				if (!entry || typeof entry!=='object') {
-					return
-				}
-				for (const name of MAP_DEFINITION_KEYS) {
-					delete entry[name]
-					if (index===key && host_entry && host_entry[name]!==undefined) {
-						entry[name] = clone(host_entry[name])
-					}
-				}
-			})
-
-		self.current_value = borrowed_entries
-
-		// move the map to the borrowed point. move_camera is the single door: it
-		// moves once (animate:false) and suppresses the map's own event feedback,
-		// so the borrowed coordinates are never overwritten by the map centre.
-		const view_lat	= fn_finite_number(self.current_value[key].lat)
-		const view_lon	= fn_finite_number(self.current_value[key].lon)
-		const view_zoom	= fn_finite_number(self.current_value[key].zoom)
-		if (self.map && view_lat!==null && view_lon!==null) {
-			self.move_camera(view_lat, view_lon, view_zoom ?? self.map.getZoom())
-		}
-
-		// the observer's borrowed values become this record's own view
-		self.update_input_values(
-			key,
-			self.current_value[key],
-			self.node.content_data[key].map_container
-		)
-
-		// modify his own data with the new values — change_value persists the borrowed coordinates
-		const changed_data_item = self.build_changed_data_item(key)
-		if (!changed_data_item) {
-			return
-		}
-		self.change_value({
-			changed_data	: [changed_data_item],
-			refresh			: false
-		})
+	// the borrowed point: the observed record's VIEW, nothing else of its entry
+	// geolocation doesn't has multiple maps and the key of the data array is always 0
+	const key = 0
+	const borrowed_entry = Array.isArray(target_geolocation_data?.entries)
+		? target_geolocation_data.entries[key]
+		: null
+	const borrowed_view = view_of(borrowed_entry)
+	if (!borrowed_view) {
+		// the observed record has no coordinates: nothing to borrow, nothing to save
+		return
 	}
 
+	// what THIS record holds now: the edit buffer, else the stored entry
+	const host_view_entry = self.current_value?.[key] ?? self.get_stored_entry(key)
+
+	// already there: nothing to move, nothing to save
+	if (same_view(view_of(host_view_entry), borrowed_view)) {
+		return
+	}
+
+	// (!) THE RECORD'S OWN POSITION IS NOT OVERWRITTEN UNASKED. A view that is still a
+	// default (nothing stored, the configured default_view, or a view borrowed from a
+	// place the caller holds) is replaced silently; a position the user set is replaced
+	// only if they say so. Keep saves nothing.
+	if (!self.is_default_view(host_view_entry, caller, target_geolocation_tipo)) {
+		const confirmed = await ui.confirm({
+			header			: get_label.geo_replace_view_header || 'Replace the map position',
+			note			: self.label || null,
+			body			: get_label.geo_replace_view_body || 'This map has its own position. Replace it with the position of the selected place?',
+			accept_label	: get_label.replace || 'Replace',
+			cancel_label	: get_label.keep || 'Keep',
+			accept_class	: 'warning'
+		})
+		if (confirmed!==true || self.status==='destroyed') {
+			return
+		}
+	}
+
+	// (!) ONLY THE VIEW IS BORROWED. The entry stays THIS record's: its item id (the save
+	// must REPLACE its own item, never append a foreign one), its drawn shapes (lib_data:
+	// the server applies an update as a whole-item replace, so a lib_data missing from
+	// the sent value deletes them), and its map definition (MAP_DEFINITION_KEYS). The
+	// observed entry is never mutated: only numbers are read from it. Altitude is not
+	// a view: it is entered by hand for THIS record (update_input_values reads it back
+	// from its input), so it stays this record's.
+	// The entry is read AFTER the dialog: the buffer may have changed while it was open.
+	const host_entry = self.current_value?.[key] ?? self.get_stored_entry(key)
+	const entry = (host_entry && typeof host_entry==='object')
+		? clone(host_entry)
+		: {}
+	entry.lat	= borrowed_view.lat
+	entry.lon	= borrowed_view.lon
+	entry.zoom	= borrowed_view.zoom ?? fn_finite_number(entry.zoom) ?? self.default_view?.zoom ?? DEFAULT_VIEW_FALLBACK.zoom
+
+	const entries = Array.isArray(self.current_value) ? [...self.current_value] : []
+	entries[key] = entry
+	self.current_value = entries
+
+	// the view this record now holds came from a place: replacing it again is silent
+	self.borrowed_view = {lat : entry.lat, lon : entry.lon, zoom : entry.zoom}
+
+	// move the map to the borrowed point. move_camera is the single door: it
+	// moves once (animate:false) and suppresses the map's own event feedback,
+	// so the borrowed coordinates are never overwritten by the map centre.
+	if (self.map) {
+		self.move_camera(entry.lat, entry.lon, entry.zoom ?? self.map.getZoom())
+	}
+
+	// the observer's borrowed values become this record's own view
+	const map_container = self.node?.content_data?.[key]?.map_container
+	if (map_container) {
+		self.update_input_values(key, entry, map_container)
+	}
+
+	// modify his own data with the new values — change_value persists the borrowed view
+	const changed_data_item = self.build_changed_data_item(key)
+	if (!changed_data_item) {
+		return
+	}
+	self.change_value({
+		changed_data	: [changed_data_item],
+		refresh			: false
+	})
+
 }//end map_update_coordinates
+
+
+
+/**
+* IS_DEFAULT_VIEW
+* Whether the view `entry` holds is still a DEFAULT — one nobody chose for this record —
+* so a place picked in the observed autocomplete may replace it without asking.
+* A default is: no usable coordinate (nothing stored, or shapes only); the configured
+* `default_view`; the view this instance last borrowed; or the view of a place the
+* caller currently holds (any `target_geolocation_tipo` row in its datum).
+* Everything else is a position the user set: map_update_coordinates asks first.
+* @param {Object|null} entry - This record's current entry.
+* @param {Object} caller - The observed autocomplete/portal instance.
+* @param {string} target_geolocation_tipo - The place's geolocation tipo (hierarchy31).
+* @returns {boolean}
+*/
+component_geolocation.prototype.is_default_view = function(entry, caller, target_geolocation_tipo) {
+
+	const self = this
+
+	const view = view_of(entry)
+	if (!view) {
+		return true
+	}
+
+	if (same_view(view, self.default_view) || same_view(view, self.borrowed_view)) {
+		return true
+	}
+
+	const rows = Array.isArray(caller?.datum?.data) ? caller.datum.data : []
+
+	return rows.some(row =>
+		row?.tipo===target_geolocation_tipo
+		&& Array.isArray(row.entries)
+		&& row.entries.some(place_entry => same_view(view, view_of(place_entry)))
+	)
+}//end is_default_view
 
 
 

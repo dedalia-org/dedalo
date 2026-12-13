@@ -33,6 +33,7 @@ import {
 	closeSync,
 	existsSync,
 	linkSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -72,24 +73,60 @@ export function getBackupDir(): string {
  * when the table does not exist (42P01, a fresh install); any other failure
  * propagates. The update engine's in-transaction re-read uses this — a
  * transient read error must never look like "no version" to a migration.
+ *
+ * TWO SHAPES (RCY-079): a v7 database stores the version in `data`; a Dédalo v6
+ * database — a v6 dump restored without the v6 → v7 migration — stores it in
+ * `datos` (the v7 `data` column is that migration's work). The shape is read
+ * from the catalog first (never by provoking an error, which would abort an
+ * ambient transaction), so a v6 dump classifies as `unreachable`
+ * (boot_state.ts) with its advice instead of failing the read. A table with
+ * neither column is no shape we know: the read throws (the boot moves nothing).
  */
 export async function readInstalledDataVersionStrict(): Promise<number[]> {
-	try {
-		// (!) `WHERE data ? 'dedalo_version'`: matrix_updates also carries NON-version
-		// rows (the section_id_int_normalize marker, WC-2026-08-10-section-id-int-canonical) — without the guard their NULL version sorts FIRST under DESC
-		// (Postgres NULLS FIRST default) and version detection silently breaks.
-		const rows = (await sql.unsafe(
-			`SELECT data FROM "matrix_updates"
-			 WHERE data ? 'dedalo_version'
-			 ORDER BY string_to_array(data->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
-			[],
-		)) as { data: { dedalo_version?: string } | null }[];
-		const version = rows[0]?.data?.dedalo_version;
-		return typeof version === 'string' ? version.split('.').map((part) => Number(part)) : [];
-	} catch (error) {
-		if ((error as { errno?: unknown } | null)?.errno === '42P01') return [];
-		throw error;
-	}
+	const column = await versionColumnOf();
+	return column === null ? [] : readVersionColumn(column);
+}
+
+/**
+ * Which column of matrix_updates (resolved like the read: search_path) holds the
+ * version — `data` (v7) or `datos` (v6); null when the table does not exist (a
+ * fresh install). Throws on a table with neither.
+ */
+async function versionColumnOf(): Promise<'data' | 'datos' | null> {
+	const rows = (await sql.unsafe(
+		`SELECT to_regclass('matrix_updates') IS NOT NULL AS present,
+		        ARRAY(SELECT attname::text FROM pg_attribute
+		              WHERE attrelid = to_regclass('matrix_updates')
+		                AND attnum > 0 AND NOT attisdropped
+		                AND attname IN ('data', 'datos')) AS columns`,
+		[],
+	)) as { present: boolean; columns: string[] }[];
+	const facts = rows[0];
+	if (facts === undefined || !facts.present) return null;
+	if (facts.columns.includes('data')) return 'data';
+	if (facts.columns.includes('datos')) return 'datos';
+	throw new DedaloError('internal.invariant', {
+		message: 'matrix_updates has neither a `data` (v7) nor a `datos` (v6) column',
+	});
+}
+
+/**
+ * The newest version row of matrix_updates read from `column` (`data` v7, `datos`
+ * v6 — a literal pair, never caller text).
+ * (!) `WHERE … ? 'dedalo_version'`: matrix_updates also carries NON-version
+ * rows (the section_id_int_normalize marker, WC-2026-08-10-section-id-int-canonical) —
+ * without the guard their NULL version sorts FIRST under DESC (Postgres NULLS FIRST
+ * default) and version detection silently breaks. `::jsonb`: a v6 `datos` may be text.
+ */
+async function readVersionColumn(column: 'data' | 'datos'): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT "${column}"::jsonb AS data FROM "matrix_updates"
+		 WHERE "${column}"::jsonb ? 'dedalo_version'
+		 ORDER BY string_to_array("${column}"::jsonb->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
+		[],
+	)) as { data: { dedalo_version?: string } | null }[];
+	const version = rows[0]?.data?.dedalo_version;
+	return typeof version === 'string' ? version.split('.').map((part) => Number(part)) : [];
 }
 
 /**
@@ -239,6 +276,61 @@ function isScheduledDumpOf(name: string, database: string): boolean {
 	if (dot < 0 || !name.startsWith(`${database}.`, dot + 1)) return false;
 	const tail = name.slice(dot + database.length + 2);
 	return LABELLED_DUMP_TAIL.test(tail) && !PANEL_DUMP_TAIL.test(tail);
+}
+
+/** The database the panel dumps (its name is in every dump's file name). */
+function configuredDatabaseName(): string {
+	return String((config.db as { database?: string }).database ?? 'dedalo');
+}
+
+/** `<panel dump>.failed[.<n>]` / `.orphaned[.<n>]` — what a run keeps aside (retireFailedArtifact, keepAside). */
+const KEPT_ASIDE_SUFFIX = /\.(failed|orphaned)(\.\d+)?$/;
+
+/** Is `name` a kept-aside artifact of a PANEL dump of `database` (never the nightly script's: it reclaims its own)? */
+function isPanelKeptAsideOf(name: string, database: string): boolean {
+	const match = KEPT_ASIDE_SUFFIX.exec(name);
+	if (match === null) return false;
+	const base = name.slice(0, match.index);
+	return (
+		isDumpOf(base, database) &&
+		PANEL_DUMP_TAIL.test(base.slice(base.indexOf('.') + database.length + 2))
+	);
+}
+
+/**
+ * RCX-247 (the engine's half; deploy/dedalo-db-backup.sh reclaims its own series):
+ * the artifacts EARLIER panel dumps kept aside — a failed dump's `<final>.failed`,
+ * an orphan that could not be promoted `<final>.orphaned` (and their `.<n>`
+ * siblings) — are reclaimed when the NEXT dump starts, BEFORE it adopts or
+ * retires anything. So what a run keeps aside stays as evidence until the next
+ * run, and a failing streak keeps one run's evidence, not every run's (they used
+ * to pile up forever — on ENOSPC, keeping the disk full so every later dump
+ * failed too). Regular files only; another database's or the script's names are
+ * never touched. Returns the names removed.
+ */
+export function reclaimKeptAside(backupDir: string, database: string): string[] {
+	let names: string[];
+	try {
+		names = readdirSync(backupDir);
+	} catch {
+		return [];
+	}
+	const reclaimed: string[] = [];
+	for (const name of names) {
+		if (!isPanelKeptAsideOf(name, database)) continue;
+		const path = join(backupDir, name);
+		try {
+			if (!lstatSync(path).isFile()) continue;
+			unlinkSync(path);
+			reclaimed.push(name);
+			console.error(
+				`[backup] reclaimed '${name}' — kept aside by an earlier dump, never a restore point (RCX-247)`,
+			);
+		} catch (error) {
+			console.error(`[backup] could not reclaim '${path}':`, error);
+		}
+	}
+	return reclaimed;
 }
 
 export interface BackupResponse {
@@ -620,6 +712,8 @@ export async function initBackupSequence(
 		response.errors.push('unable to create the backups folder (see the server log)');
 		return response;
 	}
+	// RCX-247: earlier runs' kept-aside artifacts go BEFORE this run keeps anything aside.
+	reclaimKeptAside(backupDir, configuredDatabaseName());
 	// Detached: every orphan is a full read, and this is an HTTP request.
 	adoptOrphanedParts(backupDir, {
 		pgRestoreBin: overrides.pgRestoreBin,
@@ -646,7 +740,7 @@ export async function initBackupSequence(
 	}
 
 	const db = config.db as { database?: string; user?: string };
-	const databaseName = String(db.database ?? 'dedalo');
+	const databaseName = configuredDatabaseName();
 	const fileName = backupFileName({
 		now: overrides.now ?? new Date(),
 		database: databaseName,

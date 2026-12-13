@@ -6,6 +6,7 @@ import {
   dbNameSet,
   avSchema,
   environmentSchema,
+  ENVIRONMENT_KEYS,
   sqlIdentifier,
   sqlIdentifierList,
 } from '../src/config';
@@ -113,5 +114,37 @@ describe('the SQL-identifier grammar itself (AV_* env values)', () => {
     for (const bad of ['ts_themes,a;drop', 'a,b c', 'a,1b', 'a,b-c']) {
       expect(sqlIdentifierList.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe('an EMPTY variable takes the documented default (RCY-350)', () => {
+  // deployment.md: "The Default column is the value applied when the variable is absent or
+  // empty." `REQUEST_TIMEOUT_MS=` used to parse as 0 — the time bounds of the anonymous API off.
+  const defaults = environmentSchema.parse({}) as Record<string, unknown>;
+  // The keys whose empty value is its own documented meaning.
+  const KEPT: Record<string, unknown> = { BASE_PATH: '', DB_NAMES: '' };
+
+  test('the census is the schema: every key is checked', () => {
+    expect(ENVIRONMENT_KEYS.length).toBeGreaterThan(30);
+    expect(ENVIRONMENT_KEYS).toContain('REQUEST_TIMEOUT_MS');
+  });
+
+  for (const blank of ['', '  ']) {
+    test(`every key set to ${JSON.stringify(blank)} parses to its default (or its documented empty meaning)`, () => {
+      for (const key of ENVIRONMENT_KEYS) {
+        const parsed = environmentSchema.safeParse({ [key]: blank });
+        const expected = key in KEPT ? (blank === '' ? KEPT[key] : undefined) : defaults[key];
+        if (expected === undefined && key in KEPT) continue; // '  ' for a kept key: its own grammar decides
+        expect({ key, ok: parsed.success, value: parsed.success ? (parsed.data as Record<string, unknown>)[key] : null })
+          .toEqual({ key, ok: true, value: expected });
+      }
+    });
+  }
+
+  test('the time bounds in particular: an empty value is 10 s, an explicit 0 still disables', () => {
+    const blank = environmentSchema.parse({ REQUEST_TIMEOUT_MS: '', DB_STATEMENT_TIMEOUT_MS: '' });
+    expect([blank.REQUEST_TIMEOUT_MS, blank.DB_STATEMENT_TIMEOUT_MS]).toEqual([10000, 10000]);
+    const zero = environmentSchema.parse({ REQUEST_TIMEOUT_MS: '0', DB_STATEMENT_TIMEOUT_MS: '0' });
+    expect([zero.REQUEST_TIMEOUT_MS, zero.DB_STATEMENT_TIMEOUT_MS]).toEqual([0, 0]);
   });
 });

@@ -6,12 +6,16 @@
 # only a successful site-builder run removes it. Written into the instance's
 # state dir, the instance's own 4-store success erased it every night while the
 # store kept failing. Root, like the store: the script from the root-owned bin
-# dir, nothing read from the instance (no EnvironmentFile, no drop-in).
+# dir, nothing read from the instance (no EnvironmentFile, no drop-in), UMask=0077
+# (the journal lines it copies stay root's). Mail (RCY-200): the ONE host-wide
+# file every alarm unit names with --mail-conf — a drop-in on
+# dedalo-backup-alert@.service never reached this unit.
 
 [Unit]
 Description=Report that the Dedalo site-builder backup requested by %i failed
 
 [Service]
 Type=oneshot
+UMask=0077
 Environment="DEDALO_BACKUP_STATE_DIR=/var/lib/dedalo-install/backup/%i"
-ExecStart=/opt/dedalo/instances/%i/bin/dedalo-backup-alert.sh dedalo-backup-site-builder@%i.service
+ExecStart=/opt/dedalo/instances/%i/bin/dedalo-backup-alert.sh --mail-conf /etc/dedalo/backup-alert.conf dedalo-backup-site-builder@%i.service

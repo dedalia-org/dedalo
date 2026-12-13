@@ -15,14 +15,14 @@
 ## Contents
 
 1. [The 60-second mental model](#the-60-second-mental-model)
-2. [R1 — Declare a widget on a component_info node](#r1--declare-a-widget-on-a-component_info-node)
-3. [R2 — Add a new server+client widget end-to-end](#r2--add-a-new-serverclient-widget-end-to-end)
-4. [R3 — Add a `calculation` process function](#r3--add-a-calculation-process-function)
-5. [R4 — Make a widget async](#r4--make-a-widget-async)
-6. [R5 — Give a widget an edit datalist](#r5--give-a-widget-an-edit-datalist)
-7. [R6 — Wire observers so the widget recomputes on saves](#r6--wire-observers-so-the-widget-recomputes-on-saves)
-8. [R7 — Test a widget without an ontology instance](#r7--test-a-widget-without-an-ontology-instance)
-9. [R8 — Debug a blank widget](#r8--debug-a-blank-widget)
+2. [R1 — Declare a widget on a component_info node](#r1-declare-a-widget-on-a-component_info-node)
+3. [R2 — Add a new server+client widget end-to-end](#r2-add-a-new-serverclient-widget-end-to-end)
+4. [R3 — Add a `calculation` process function](#r3-add-a-calculation-process-function)
+5. [R4 — Make a widget async](#r4-make-a-widget-async)
+6. [R5 — Give a widget an edit datalist](#r5-give-a-widget-an-edit-datalist)
+7. [R6 — Wire observers so the widget recomputes on saves](#r6-wire-observers-so-the-widget-recomputes-on-saves)
+8. [R7 — Test a widget without an ontology instance](#r7-test-a-widget-without-an-ontology-instance)
+9. [R8 — Debug a blank widget](#r8-debug-a-blank-widget)
 
 ---
 
@@ -131,8 +131,8 @@ widgets on every load — the value is computed, not stored.
     …]` — as `get_archive_weights` / `sum_dates` / `get_coins_by_period` /
     `get_archive_states`). Copy the `ipo` from an existing instance of the same
     widget rather than inventing field names — see
-    [component_info → IPO](component_info.md#ipo--the-widget-config) and
-    [widgets → IPO](../ui/widgets.md#ipo--input--process--output).
+    [component_info → IPO](component_info.md#ipo-the-widget-config) and
+    [widgets → IPO](../ui/widgets.md#ipo-input-process-output).
 
 ---
 
@@ -195,10 +195,10 @@ export const word_count: InfoWidgetDescriptor = {
 
 **4. Add a gate** naming the widget in a `test()` title
 (`test/parity/info_widget_differential.test.ts` for a real instance, or
-`test/unit/info_widget_ports.test.ts` for a synthetic one — see [R7](#r7--test-a-widget-without-an-ontology-instance)).
+`test/unit/info_widget_ports.test.ts` for a synthetic one — see [R7](#r7-test-a-widget-without-an-ontology-instance)).
 The registry tripwire **requires** it.
 
-**5. Host it** on a `component_info` node ([R1](#r1--declare-a-widget-on-a-component_info-node)).
+**5. Host it** on a `component_info` node ([R1](#r1-declare-a-widget-on-a-component_info-node)).
 
 ```bash
 # the tripwire tells you what is still missing at every step:
@@ -559,9 +559,9 @@ bottom — the first three are the usual culprits.
 | 1 | **Which key does the render match?** | The client matches entries on **`widget_id`**; the grid/export on **`id`**. If your compute emits only one, the other consumer sees nothing. Emit both (WC-026); the emit hook dualises top-level string keys, but confirm your item is a top-level `{widget, …}` object, not a nested cell. |
 | 2 | **Is `context.properties.widgets` present and an array?** | A missing/non-array `widgets` is a **client TypeError** — the whole field fails. Confirm the ontology node carries it and the structure-context ships it. |
 | 3 | **Is `data.entries` an Array?** | The client reads `self.data.entries`. If the widget threw server-side, the entries never arrive. Check the server log for `WidgetNotRegisteredError` / `WidgetUnportedError`. |
-| 4 | **Edit datalist missing?** | For `state`-style widgets the edit render needs `data.datalist`; without it the render TypeErrors. Confirm `computeDataList` is implemented and you are in **edit** mode ([R5](#r5--give-a-widget-an-edit-datalist)). |
+| 4 | **Edit datalist missing?** | For `state`-style widgets the edit render needs `data.datalist`; without it the render TypeErrors. Confirm `computeDataList` is implemented and you are in **edit** mode ([R5](#r5-give-a-widget-an-edit-datalist)). |
 | 5 | **`widget_name` mismatch across the three places?** | The descriptor `name`, the client `export const`/directory, and the ontology `widget_name` must all match; the `path` must point at the client folder. Run `bun test test/unit/info_widget_registry_tripwire.test.ts`. |
-| 6 | **Async widget on a stored-only path?** | An `isAsync` widget is skipped by the read aggregate and delivered only via `get_widget_data`. If the client never issues that call (or the record is AUTHZ-01-forbidden), it stays blank. Check the `dd_component_info` request in the network tab ([R4](#r4--make-a-widget-async)). |
+| 6 | **Async widget on a stored-only path?** | An `isAsync` widget is skipped by the read aggregate and delivered only via `get_widget_data`. If the client never issues that call (or the record is AUTHZ-01-forbidden), it stays blank. Check the `dd_component_info` request in the network tab ([R4](#r4-make-a-widget-async)). |
 
 !!! note "Fix the server payload first"
     `client/` is the TS-owned primary client source — you may edit it directly.

@@ -12,7 +12,7 @@ Most "new fields" do **not** need code. A component **model** (`component_input_
 | Tweak how a field looks/validates on one section | **Ontology only** — set `properties` / `css` / `view` on the node. |
 | A genuinely new *kind* of value or interaction that no existing model gives you (with its own validation, storage shape, render, search) | **New component model** — this guide. |
 
-Before writing code, confirm no existing model fits: scan the [components index](../../core/components/index.md) and the [base-class decision guide](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend). New models are rare; a thin `properties` tweak on an existing model is almost always the answer.
+Before writing code, confirm no existing model fits: scan the [components index](../../core/components/index.md) and the [base-class decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model). New models are rare; a thin `properties` tweak on an existing model is almost always the answer.
 
 There is **no per-model server class**. Component behavior lives in **horizontal engines** that dispatch on the `model` string:
 
@@ -35,7 +35,7 @@ Throughout, we add **`component_phone`**: a literal-direct phone-number string, 
 
 ## 1. Choose the matrix column (what the value IS)
 
-Pick where the value is stored and which engine path emits it. Work top-down, stop at the first match (full rationale in the [base-class decision guide](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend)):
+Pick where the value is stored and which engine path emits it. Work top-down, stop at the first match (full rationale in the [base-class decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model)):
 
 | If the value is… | `column` | Emitted by | Reference model |
 | --- | --- | --- | --- |
@@ -127,7 +127,7 @@ Add engine code only for genuinely new behavior:
 - **A relation particularity** goes in `src/core/relations/` and is referenced from the descriptor's `resolveData`.
 - **A computed/read-only value** (an info-widget style calculation) goes in the `component_info` widget framework (`src/core/components/component_info/widgets/`, dispatched by `computeInfoWidgets`), which the `component_info` emit path calls. See [add a widget](add_a_widget.md).
 
-Do **not** re-implement datum load/save, permissions, request_config or search in a new place — if you are, you mismodelled the column ([keep the descriptor thin](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend)).
+Do **not** re-implement datum load/save, permissions, request_config or search in a new place — if you are, you mismodelled the column ([keep the descriptor thin](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model)).
 
 ---
 
@@ -160,12 +160,12 @@ Then assign the lifecycle prototypes from `component_common` / `common` (`init`,
 
 ## 6. Implement render dispatchers and views
 
-Mirror the `component_email` set (file nomenclature: `render_<mode>_component_<name>.js` and `<view>_<mode>_<name>.js` — see the [components index nomenclature](../../core/components/index.md#nomenclature-of-files)):
+Mirror the `component_email` set (file nomenclature: `render_<mode>_component_<name>.js` and `<view>_<mode>_<name>.js` — see the [components index nomenclature](../../core/components/index.md#file-nomenclature)):
 
 - **Per-mode dispatchers** — `js/render_edit_component_phone.js`, `js/render_list_component_phone.js`, `js/render_search_component_phone.js`. Each imports and routes to the right view by `context.view`.
 - **View builders** (the actual DOM) — copy email's set and rename: `js/view_default_edit_phone.js`, `js/view_line_edit_phone.js`, `js/view_mini_phone.js`, `js/view_default_list_phone.js`, `js/view_text_list_phone.js`.
 
-Render only the views/modes the component supports (`edit`, `list`, `search`, `tm`; `tm` typically reuses the `list` renderer). Compare [`component_email` render views](../../core/components/component_email.md#render-views--modes) for a minimal set and [`component_input_text`](../../core/components/component_input_text.md#render-views--modes) for a richer one.
+Render only the views/modes the component supports (`edit`, `list`, `search`, `tm`; `tm` typically reuses the `list` renderer). Compare [`component_email` render views](../../core/components/component_email.md#render-views-modes) for a minimal set and [`component_input_text`](../../core/components/component_input_text.md#render-views-modes) for a richer one.
 
 ---
 
@@ -242,7 +242,7 @@ client/dedalo/core/component_phone/
 - **Hunting for a per-model server class.** There is none. The descriptor + registry entry is the whole server contract; the horizontal engines (`section/read.ts`, `relations/`, `resolve/`) emit the `{context, data}`.
 - **Putting logic in the descriptor.** A descriptor is declarative. Bespoke behavior goes in an engine module (`relations/`, `save_component.ts`, `info_widgets.ts`) and is *referenced* from the descriptor, never inlined.
 - **Adding `apiActions` to a component.** That belongs to [tools](../tools/creating_tools.md), not components.
-- **Picking the wrong column.** If you find yourself re-implementing datum load/save, permissions or search, you mismodelled the value. Re-read the [decision guide](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend) and pick the column that matches.
+- **Picking the wrong column.** If you find yourself re-implementing datum load/save, permissions or search, you mismodelled the value. Re-read the [decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model) and pick the column that matches.
 - **Forcing translatability the component should not have.** Set `classSupportsTranslation: true` only for models whose data items are lang-filtered; a language-neutral value (email, phone) omits it.
 - **No scaffolder.** Unlike tools (which have `tools/tool_dev_template/` and `scripts/create_tool.ts`), components have **no generator**. Copy an existing descriptor + the sibling client directory, rename every token, and add the registry line plus the ontology node.
 

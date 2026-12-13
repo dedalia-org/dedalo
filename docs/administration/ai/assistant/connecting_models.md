@@ -152,7 +152,7 @@ The picker shows both, each badged **local / private** or **external service**. 
 
 ## Vision (images)
 
-A model marked `vision: true` can receive images. When the selected model is vision-capable, the chat footer shows an **attach** button; the user can attach an image file (JPEG, PNG, WebP, GIF) or the current record's image, and ask the assistant to describe or transcribe it. Attaching an image to a non-vision model is refused server-side, not silently dropped. Image size limits are in the [configuration reference](configuration.md#request-limits).
+A model marked `vision: true` can receive images. When the selected model is vision-capable, the chat footer shows an **attach** button; the user can attach an image file (JPEG, PNG, WebP, GIF) or the current record's image, and ask the assistant to describe or transcribe it. Attaching an image to a non-vision model is refused server-side, not silently dropped. Image size limits are in the [configuration reference](configuration.md#request-limits-fixed-in-code).
 
 ## Validation and fail-closed rules
 

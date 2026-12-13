@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import type { ExtractedImage, ExtractedLot } from '../../domain/lot.ts';
 import {
@@ -39,7 +39,7 @@ function toFullResolutionUrl(url: string): string {
 /** Total pagination pages: the max page number found among ?page=N links (no dedicated "last
  * page" control exists). */
 export function parseJesusvicoTotalPages(html: string): number {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	let max = 1;
 	$("a[href*='page=']").each((_, el) => {
 		const href = $(el).attr('href');
@@ -101,7 +101,7 @@ function extractJesusvicoRulerAndDate(text: string | null | undefined): {
 /** Extracts auction-level metadata from a jesusvico.com auction listing page. Single auction-house
  * site (unlike sixbid), so auctionHouse is fixed. */
 export function parseJesusvicoAuction(html: string, sourceUrl: string): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 
 	const title = cleanText($('h1.text-uppercase b').first().text());
 	const auctionNumber = parseJesusvicoAuctionNumber(sourceUrl);
@@ -154,7 +154,7 @@ function deriveStatus(dataClosed: string | undefined, startDate: string | null):
  * in the raw HTML. Reads it directly; falls back to null (never a synthesized title) if absent.
  */
 export function parseJesusvicoSingleLotAuction(html: string, sourceUrl: string): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const auctionNumber = parseJesusvicoAuctionNumber(sourceUrl);
 	const title = cleanText($('.lot-ficha-title b a').first().text());
 
@@ -182,7 +182,7 @@ export function parseJesusvicoSingleLotAuction(html: string, sourceUrl: string):
  * listing doesn't have (confirmed 4 images vs. 1 thumbnail).
  */
 export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLot[] {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lots: ExtractedLot[] = [];
 	const auctionNumber = parseJesusvicoAuctionNumber(sourceUrl) ?? '';
 
@@ -250,7 +250,7 @@ export function parseJesusvicoLots(html: string, sourceUrl: string): ExtractedLo
  * drift for no gain.
  */
 export function parseJesusvicoLotDetail(html: string, sourceUrl: string): ExtractedLot | null {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	if ($('.long-description').length === 0) return null;
 
 	const auctionNumber = parseJesusvicoAuctionNumber(sourceUrl);

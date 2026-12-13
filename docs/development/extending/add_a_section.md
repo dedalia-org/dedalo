@@ -150,7 +150,7 @@ What the list view shows and how the edit form is laid out are driven by the
 **`request_config`** descriptor in the section node's `properties` (authored in
 `ontology17`; the runtime builder is `src/core/relations/request_config/` — v5
 zero-config auto-derive and v6 explicit; see
-[Ontology authoring → properties](../../core/ontology/authoring.md#source--request_config)).
+[Ontology authoring → properties](../../core/ontology/authoring.md#source-request_config)).
 The list and edit modes are separate configs distinguished by the `type` /
 `mode` they target. Do **not** invent the JSON — copy the closest scenario from
 [request_config examples](../../core/request_config_examples.md):

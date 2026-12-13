@@ -84,7 +84,7 @@
  *   bun run scripts/install.ts --abort --confirm-database dedalo_x
  *
  * SECRETS (never in an answers file, never in the plan/state files, never
- * printed — the generated salt is shown ONCE in the final summary), highest
+ * printed — the run mints none to show: RCY-184), highest
  * precedence first: `--secrets-stdin` (one JSON object {db_password,
  * mysql_password, smtp_pass, root_password}); the environment variables
  * DEDALO_INSTALL_DB_PASSWORD / _MYSQL_PASSWORD / _SMTP_PASSWORD / _ROOT_PASSWORD
@@ -260,8 +260,6 @@ interface StatusAnswer {
 	failed_step: string | null;
 	/** The secrets a --resume of this record still needs (C3-51: the host parent asks only those). */
 	needs: string[];
-	/** This install generated the salt (C3-18: the host shows it once). */
-	salt_generated: boolean;
 	/** A live process holding this record's install lock (C3-29: a resume never races it). */
 	running: { pid: number; started_at: string } | null;
 }
@@ -280,7 +278,6 @@ async function statusAnswer(): Promise<StatusAnswer> {
 		outcome: state?.outcome ?? null,
 		failed_step: failed?.[0] ?? null,
 		needs: plan === null ? [] : secretsNeeded(plan, state),
-		salt_generated: state?.created.salt_generated === true,
 		running: holder === null ? null : { pid: holder.pid, started_at: holder.started_at },
 	};
 }
@@ -306,7 +303,6 @@ async function hostStatusAnswer(given: InstallAnswers): Promise<StatusAnswer> {
 		outcome: state?.outcome ?? null,
 		failed_step: failed?.[0] ?? null,
 		needs: record === null || state === null ? [] : secretsNeeded(record.plan, state),
-		salt_generated: state?.created?.salt_generated === true,
 		running: holder === null ? null : { pid: holder.pid, started_at: holder.started_at },
 	};
 }
@@ -495,7 +491,10 @@ for (const key of SECRET_KEYS) {
 // Read once and removed from process.env. Bun's default spawn env is the
 // ORIGINAL environ (deletes ignored), so every installer child is spawned with
 // an explicit env built from the live one (liveProcessEnv / envSnapshot /
-// pgClientEnv) — gate: install_probe_child.test.ts. (The database password does
+// pgClientEnv, or a narrower map: dev_serve.ts curlChildEnv) — gates:
+// install_probe_child.test.ts (the probe child, measured), install_child_env_tripwire
+// (the curl child, measured; every spawn site under src/core/install and
+// scripts/install*.ts passes an env — RCY-183). (The database password does
 // reach the psql children the installer starts — as DB_PASSWORD/PGPASSWORD,
 // they need it; the root, SMTP and diffusion passwords reach no child.)
 unsetProcessEnv(Object.values(SECRET_ENV));
@@ -691,20 +690,15 @@ function announcementOf(plan: InstallPlan): RunAnnouncement {
 	};
 }
 
-/**
- * THE PLAIN REPORTER (src/core/install/ui_plain/reporter.ts): a headless run's
- * salt goes to its own stdout when that is a terminal (campaign 3b C3-18).
- */
+/** THE PLAIN REPORTER (src/core/install/ui_plain/reporter.ts). */
 function plainReporter(prompter?: InstallPrompter): RunReporter {
 	return plainRunReporter(prompter === undefined ? {} : { prompter });
 }
 
 /**
  * THE EVENTS REPORTER (--events-jsonl — the engine child of a host route):
- * every transcript line, step event and one-time line as ONE JSON line on
- * stdout, which the host parent relays (host/production/engine_delegate.ts).
- * The salt line is handed over as `show_once` and reported shown: the parent
- * owns the terminal (and records nothing of it).
+ * every transcript line and step event as ONE JSON line on stdout, which the
+ * host parent relays (host/production/engine_delegate.ts).
  */
 function eventsReporter(): RunReporter {
 	const emit = (event: Record<string, unknown>) =>
@@ -713,10 +707,6 @@ function eventsReporter(): RunReporter {
 		io: {
 			log: (line) => emit({ event: 'log', line }),
 			warn: (line) => emit({ event: 'warn', line }),
-			showOnce: (lines) => {
-				emit({ event: 'show_once', lines });
-				return true;
-			},
 			step: (event) => emit({ event: 'step', ...event }),
 			// The host parent tells how to resume or undo — never this child's own command (C3-54).
 			delegated: true,
@@ -820,7 +810,7 @@ function hostPlanned(answers: InstallAnswers): boolean {
 
 /**
  * Run the host executor and leave with its exit code. Its told lines (the
- * firewall, modules, the outside check, the salt's read command) are the
+ * firewall, modules, the outside check) are the
  * reporter's closing To-do — every front end's (campaign 3c D5).
  */
 async function executeHost(
@@ -1154,7 +1144,7 @@ function resumeSecrets(planFile: PlanFile, state: ReturnType<typeof readStateFil
 	const env = readInstallEnv();
 	if (env === null)
 		fail(
-			`persist_config is recorded done but the install .env is missing — put it back (it holds the generated salt), then --resume; ${ABORT_AND_START_AGAIN}`,
+			`persist_config is recorded done but the install .env is missing — put it back (the resume reads the secrets it holds), then --resume; ${ABORT_AND_START_AGAIN}`,
 		);
 	const written = secretsFromEnv(env);
 	const given = secrets.db_password;

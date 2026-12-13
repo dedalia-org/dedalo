@@ -1012,11 +1012,21 @@
 					line-height: 1.2;
 				}
 				// the page is a `display: table` that grows to its widest
-				// min-content: a deep node must never set it
+				// min-content: a deep node must never set it. The model line may
+				// shrink to nothing; the TERM is a tap target, so its floor is the
+				// fixed 44px (never min-content, never 0): a short term ('Cuba',
+				// 43px of ink) still gets a 44×44 box, and a long one wraps
+				// (overflow-wrap) instead of widening the page (tool_phone gate)
 				>.term > .term_text,
 				>.model_value {
-					min-width: 0;
 					overflow-wrap: anywhere;
+				}
+				>.model_value {
+					min-width: 0;
+				}
+				>.term > .term_text {
+					min-width: 44px;
+					box-sizing: border-box;
 				}
 				// the touch tier drops the desktop -0.25rem margin, so the padding
 				// pushed the text off the button-tile edge below it

@@ -151,9 +151,16 @@ server — or a server sharing the media tree — also feeds public websites.
    `false` means "explicitly off" and does **not** fall through to the `.env` value.
 2. `DEDALO_MEDIA_ACCESS_MODE` from `../private/.env`.
 3. The deprecated `DEDALO_PROTECT_MEDIA_FILES=true`, honored as `private`.
-4. Otherwise: off.
+4. Otherwise: the **fail-closed default, `publication`** — logged-in users see everything,
+   anonymous users only the published records' public qualities.
 
-Anything that is not exactly `private` or `publication` resolves to off. The override is
+Only `DEDALO_MEDIA_ACCESS_MODE=false` (or `off`, `0`) turns protection off. A value that is
+not a mode (`privat`, `public`) is a typo: it falls back to the fail-closed default and is
+logged at boot. The deprecated key's `false` is **not** an opt-out: it is the value every v6
+sample configuration shipped, so a v6-migrated `.env` that carries
+`DEDALO_PROTECT_MEDIA_FILES=false` and no mode resolves to `publication`, and the
+media_control widget says that this key was ignored. An install that really serves its
+whole media tree to anyone sets `DEDALO_MEDIA_ACCESS_MODE=false` explicitly. The override is
 re-read from disk on every request, so a mode change from the widget takes effect immediately,
 with no restart.
 
@@ -200,8 +207,25 @@ DEDALO_MEDIA_PUBLIC_QUALITIES=["av/404","av/720","av/posterframe","av/subtitles"
 
 ### `MEDIA_HTACCESS_ADDONS`
 
-A JSON array of raw Apache rewrite directives, appended to the generated `.htaccess` just
-before the final deny rule. You own their syntax; Dédalo only places them.
+A JSON array of Apache directives, appended to the generated `.htaccess` just before the
+final deny rule. The web server serves **root's copy** of that file (see
+[Apache](#apache) below), so what an addon may say is a **closed grammar**, applied the same
+way by the engine and by root's copy script:
+
+| Line | Allowed |
+|---|---|
+| `RewriteRule <regex> - [L]` / `- [R=404,L]` | the substitution is always `-` |
+| `RewriteCond %{VAR} <regex> [NC]`/`[OR]` | `VAR` is `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR`; never a file or integer test |
+| `AddHandler default-handler .<ext>…` | makes files of those extensions inert |
+| `SetEnvIf <Origin\|Referer\|Host\|Remote_Addr\|Request_URI\|Request_Method> "<regex>" DEDALO_<NAME>[=value]` | the CORS shape |
+| `Header [always] set\|unset\|append\|merge <name> [value] [env=[!]DEDALO_<NAME>]` | `<name>` is an `Access-Control-*` CORS header, `Timing-Allow-Origin`, `Vary` or `Cache-Control`; no `expr=` |
+| `<IfModule mod_headers.c\|mod_setenvif.c\|mod_rewrite.c>` … `</IfModule>` | balanced |
+| blank, `# comment` | — |
+
+**One line outside the grammar refuses the whole set**: the generated file carries none of
+your lines, and the server log names the refused line (`[media_protection]
+MEDIA_HTACCESS_ADDONS line N has …`) each time the rules are written. A half-applied set
+would be a different policy from the one you wrote.
 
 ```ini
 # allow an internal network unconditionally
@@ -250,7 +274,7 @@ the media root; you have to make the web server read them.
 
 | Generated file | Web server | What you must do |
 |---|---|---|
-| `.htaccess` | Apache | Nothing — honored automatically, provided `AllowOverride` permits it. |
+| `.htaccess` | Apache | Include **root's copy** in the media `<Directory>` (`AllowOverride None`) — see [Apache](#apache). |
 | `dedalo_media_protection.nginx.conf` | nginx | `include` it in the media `server` / `location` block. |
 | `dedalo_media_protection_map.nginx.conf` | nginx | `include` it at **`http{}`** scope (a `map` cannot live inside `server{}`). |
 
@@ -270,9 +294,14 @@ compares two hashes and writes nothing.
 
 ### Apache
 
-Requirements: `mod_rewrite`, and `AllowOverride All` (or at least `FileInfo Options`) on the
-media directory. Apache re-reads `.htaccess` per request, so a mode change applies
-**immediately**.
+Requirements: `mod_rewrite`. The media `<Directory>` is **`AllowOverride None`** and
+**Includes root's copy** of the generated `.htaccess` —
+`/etc/apache2/dedalo/<instance>/media_protection.conf` (Debian, Ubuntu) or
+`/etc/httpd/dedalo/<instance>/media_protection.conf` (EL) — made by
+`deploy/dedalo-media-rules.sh --apache`, which refuses any file that is not this release's
+render. The instance user writes the media directory, so an `.htaccess` Apache read
+directly was a configuration that user could change at will (`SetHandler server-status`,
+CGI). A mode change therefore applies after **root's copy refresh** and an Apache reload.
 
 The generated gate, in order: deny the marker store → rule A (cookie value exists as an `auth/`
 marker) → rule B (public quality folder **and** a `pub/` marker for the record the file name
@@ -284,7 +313,7 @@ survive.
 
 nginx reads its include at **reload**, not per request.
 
-!!! warning "nginx needs a reload after a mode change — Apache does not"
+!!! warning "nginx needs a reload after a mode change"
     Flip the mode from `off` to `publication` and forget `nginx -t && nginx -s reload`, and
     nginx keeps serving the **old** rules while the widget cheerfully reports the new mode.
     The widget's success message says so, and it reports `rules.nginx.reload_required`.
@@ -339,9 +368,10 @@ the access gate:
     the server log so it can be found, never rejected.
 
 !!! warning "Apache needs `mod_headers`"
-    Without it the CSP cannot be emitted, so the rules **deny** uploader-supplied vector and
-    XML rather than serve it unprotected. Headers may not fail open. The engine-written
-    envelopes stay served.
+    Without it the CSP cannot be emitted, so the rules **deny** every SVG and XML file
+    rather than serve it unprotected — uploaded vector files and the drawing overlay of
+    images alike: images show without their drawing until `mod_headers` is enabled.
+    Headers may not fail open.
 
 !!! danger "`off` disables the gate — it never deletes the rule file"
     Turning protection off writes a **hardening-only** rule file. It must never unlink it: a
@@ -455,7 +485,7 @@ hand-written ones.
 | Unpublished media still reachable | a downstream CDN or proxy holds the copy | purge the record's media paths on unpublish |
 | nginx refuses to start: unknown `$dedalo_auth_key` | the `http{}` map include is missing | add it — never comment the includes out. On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand; the manual path below still applies to work hosts and hand-provisioned publication hosts. There, run **Apply media rules** in the **Publication hosts** panel; `provision check` on the host shows whether the host-wide map include exists |
 | **Apply media rules** says the media map is *not managed* (`map_unmanaged`) | the publication host's nginx declaration has no `"nginx_map": "conf_d"`, so its map is placed by hand | expected on such a host (the rules are still applied); to let the panel push the map, provision the host with `provision init` |
-| **Apply media rules** refuses the media map: *a newer contribution* (`map_contribution_newer`) | another instance on the same publication host runs a newer Dédalo, and the host's shared map renderer predates its map | run `provision apply` of that newer instance on the host: it upgrades the renderer |
+| **Apply media rules** refuses the media map: *a newer contribution* (`map_contribution_newer`) | this instance runs a newer Dédalo than the publication host's shared map renderer; only this instance is refused (its previous map entry stays served, the other instances are not affected) | run `provision apply` of this instance on the host: it upgrades the renderer |
 
 ## Internals
 

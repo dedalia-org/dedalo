@@ -1,0 +1,37 @@
+# Dédalo backup set — the failure alarm of STORE 5, the root site-builder unit
+# (reference unit, the single-instance layout of engineering/PRODUCTION.md;
+# deploy/dedalo-backup-site-builder.service names it in `OnFailure=`). The
+# installer's per-instance twin is deploy/systemd/dedalo-backup-site-builder-alert@.service.
+#
+# WHY ITS OWN UNIT, AS ROOT (RCY-190, the hand-install twin of RCX-243). The store
+# runs as root and keeps its verdict in /var/lib/dedalo/backup-site-builder. Its
+# failure used to start the INSTANCE's alarm, dedalo-backup-alert@.service: that one
+# runs as DEDALO_USER and writes BACKUP_FAILED into the instance's state dir —
+# where the set's own 4-store success (dedalo-backup-step.sh report) erased it
+# every night while store 5 kept failing, and where 40 journal lines of a ROOT
+# unit (rsync errors naming every site-builder instance's roots) landed in a file
+# the service user owns. Here the alarm writes beside the store's own verdict,
+# names and quotes the store's own unit, and only a successful store-5 run
+# removes it. Root like the store, so: no EnvironmentFile, fixed Environment=
+# lines, the script from the ROOT-OWNED @ROOT_BIN_DIR@/ copy, and UMask=0077 —
+# the journal lines it copies stay root's.
+#
+# MAIL: the same host-wide setting as every other alarm unit, the file named by
+# --mail-conf (see deploy/dedalo-backup-alert.sh). A `systemctl edit` drop-in on
+# dedalo-backup-alert@.service does not reach this unit; the file does.
+#
+#   sudo install -m 0755 "$SRC"/deploy/dedalo-backup-alert.sh "$ROOT_BIN_DIR"/
+#   sudo cp "$SRC"/deploy/dedalo-backup-site-builder-alert.service /etc/systemd/system/
+#   ($SRC: a root-owned copy of the release verified against its sha256 — the
+#   installer refreshes these with --refresh-units; never the instance's own tree)
+
+[Unit]
+Description=Report that the Dedalo site-builder backup failed
+
+[Service]
+Type=oneshot
+UMask=0077
+# Keep this in step with dedalo-backup-site-builder.service's own
+# DEDALO_BACKUP_STATE_DIR: the store clears BACKUP_FAILED there on success.
+Environment="DEDALO_BACKUP_STATE_DIR=/var/lib/dedalo/backup-site-builder"
+ExecStart=@ROOT_BIN_DIR@/dedalo-backup-alert.sh --mail-conf /etc/dedalo/backup-alert.conf dedalo-backup-site-builder.service

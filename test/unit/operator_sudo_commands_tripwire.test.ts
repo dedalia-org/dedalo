@@ -55,6 +55,7 @@ import {
 	refreshUnitsVerb,
 	VERIFIED_STAGE_ROOT,
 } from '../../src/core/install/host/production/refresh_units_verb.ts';
+import { TEMPLATE_PROVENANCE_PATH } from '../../src/core/install/host/production/release_provenance.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
 import type { CommandRunner, RecordedResponse } from '../../src/core/install/host/runner.ts';
 import { writableRoots } from '../../src/core/install/host/systemd/render.ts';
@@ -94,6 +95,7 @@ import {
 } from '../helpers/operator_text_corpus.ts';
 import {
 	plantEarlierShipped,
+	plantRuntime,
 	plantStaleSibling,
 	readRecordOver,
 	SCENE_VARIANT,
@@ -660,7 +662,6 @@ async function hostUnitsEmitted(
 const ENROLLED: readonly string[] = [
 	'src/config/units_refresh_command.ts',
 	'src/core/install/host/host_executor.ts',
-	'src/core/install/host/production/engine_delegate.ts',
 	'src/core/install/host/production/refresh_units_verb.ts',
 	'src/core/install/host/production/units_refresh.ts',
 	'src/core/install/probes.ts',
@@ -1167,14 +1168,24 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 			"the release's certificate script from the instance's ROOT-OWNED bin dir, writing the root-owned tls dir",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i>',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --media-dir media',
 		reason:
-			"the release's rule-copy script from the instance's ROOT-OWNED bin dir: it reads the engine's rule files under the closed grammar it validates and writes root-owned copies (the installer's own host_web_site argv)",
+			"the release's rule-copy script from the instance's ROOT-OWNED bin dir: it reads the engine's rule files, accepts them only as this release's template with its holes filled, and writes root's own render (the installer's own host_web_site argv; the media URL dir a root fact — RCX-245/RCY-194)",
 	},
 	{
-		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --reload /usr/sbin/nginx nginx',
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/nginx/dedalo/<i> --media-dir media --require-source --reload /usr/sbin/nginx nginx',
 		reason:
-			"the same rule copy as the installer's root refresh runs it (web/rule_refresh): validated copies, then nginx reloaded by its unit name",
+			"the same render as the installer's root refresh runs it (web.ts ruleRefreshArgv): root's copy (an absent generated file REFUSED, the previous copy kept: --require-source), then nginx reloaded by its unit name",
+	},
+	{
+		argv: '/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --require-source --reload /usr/sbin/apachectl apache2',
+		reason:
+			"the same refresh on Apache (RCX-245): root's render of the .htaccess under the closed addon grammar, then Apache reloaded by its unit name",
+	},
+	{
+		argv: '/usr/local/sbin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/dedalo --media-dir media',
+		reason:
+			"a site written by hand (reverse_proxy.md): the same script installed root-owned under /usr/local/sbin, rendering root's copy for the single-instance layout",
 	},
 ];
 
@@ -2268,6 +2279,8 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 		'src/core/install/host/production/runtime.ts › runRuntime › unitsRefreshClause#1': 'text',
 		'src/core/install/host/production/units.ts › deferredTemplateSentence › unitsRefreshClause#1':
 			'text',
+		'src/core/install/host/production/units.ts › newerTemplateSentence › unitsRefreshClause#1':
+			'text',
 		'src/core/install/host/production/units.ts › siblingBlocker › refresh#1': {
 			needle: '--instance zzsudosib --refresh-units',
 			reason:
@@ -2318,18 +2331,22 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 			reason:
 				"the `manifest_predates_plan` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
-		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': 'wrapper',
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#3': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `current` state's refresh: an object field verify.ts never offers (OFFERED_HOST_UNITS has no `current`), the same unitsRefreshCommand value (c) judges in every offered state",
+		},
+		'src/core/update/run/host_units.ts › readHostUnitsState › refresh#4': {
+			needle: '--instance zzupd --refresh-units',
+			reason:
+				"the `media_rules_stale` state's refresh (staleServedCopies, RCX-087): (c) judges the offer verify.ts builds from it",
+		},
 		'src/core/update/run/host_units.ts › readHostUnitsState › unitsRefreshCommand#1': 'binding',
 		'src/core/update/run/host_units.ts › unmanifestedState › legacyRefreshCommand#1': {
 			needle: '--instance zzupd --refresh-units',
 			reason: "the `legacy` state's refresh: (c) judges the offer verify.ts builds from it",
 		},
 		'src/core/update/run/verify.ts › HOST_UNITS_DETAIL › unitsRefreshClause#1': 'text',
-		'src/core/update/run/verify.ts › PRODUCTION_VERIFY_READS › readHostUnitsState#1': {
-			needle: '--instance zzupd --refresh-units',
-			reason:
-				"the production read of every host_units state (servedRulesVerdict made readHostUnitsState a wrapper, RCX-087): (c) judges each state's offer — `current` and `media_rules_stale` included",
-		},
 		'src/core/area_maintenance/widgets/media_control.ts › servedCopyPayload › unitsRefreshCommand#1':
 			{
 				needle: '--instance zzupd --refresh-units',
@@ -2369,7 +2386,6 @@ async function judgeInstallAndRefresh(root: string): Promise<string[]> {
 	expect(outcome.result).toBe('complete');
 	const emitted: Emitted[] = [
 		...[...transcript.lines, ...transcript.told].map((text) => ({ emitter: 'install run', text })),
-		...transcript.shown.map((text) => ({ emitter: 'install show-once', text })),
 	];
 	const written = scratchFilePaths(host.root).filter(
 		(path) => !path.includes(`/${SCRATCH_DIR}/`) && statSync(path).size < 1_000_000,
@@ -2387,6 +2403,7 @@ async function judgeInstallAndRefresh(root: string): Promise<string[]> {
 	// (b) a stale sibling + an earlier shipped template: the refresh keeps it and names remedies
 	plantStaleSibling(host, SIBLING);
 	plantEarlierShipped(host);
+	plantRuntime(host);
 	const deps = {
 		fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
 		readRecord: readRecordOver(host),
@@ -2403,6 +2420,39 @@ async function judgeInstallAndRefresh(root: string): Promise<string[]> {
 		emitted.push({ emitter: 'sibling remedy', text: blocker.remedy ?? '' });
 	}
 	expect(report.next).toContain('--refresh-units');
+	// a LATER release's bytes on a template, its writer recorded (RCY-208): the refusal
+	// names this instance's re-render
+	const provenance = join(host.root, TEMPLATE_PROVENANCE_PATH);
+	const record = JSON.parse(readFileSync(provenance, 'utf8')) as {
+		templates: Record<string, { release: string; build_sha: string | null }>;
+	};
+	const [name, writer] =
+		Object.entries(record.templates).find(([template]) => template !== 'dedalo-ts@.service') ?? [];
+	expect(writer).toBeDefined();
+	const laterBytes = "# a later release's render\n";
+	writeFileSync(join(host.root, `/etc/systemd/system/${name}`), laterBytes);
+	writeFileSync(
+		provenance,
+		JSON.stringify({
+			...record,
+			templates: {
+				...record.templates,
+				[name as string]: {
+					...writer,
+					release: '99.0.0',
+					digest: new Bun.CryptoHasher('sha256').update(laterBytes).digest('hex'),
+				},
+			},
+		}),
+	);
+	let newer = '';
+	try {
+		refreshInstanceUnits(INSTANCE, deps);
+	} catch (error) {
+		newer = (error as Error).message;
+	}
+	expect(newer).toContain('written by a later release');
+	emitted.push({ emitter: 'refresh newer refusal', text: newer });
 	const dirs = [INSTANCE, SIBLING].map((name) => recordedPlanContext(name, deps).paths.instanceDir);
 	expect(dirs).toEqual([`/home/ded_${INSTANCE}`, `/home/ded_${SIBLING}`]);
 	expect(emitted.flatMap((e) => sudoCommands(e.text)).length).toBeGreaterThan(3);
@@ -2626,7 +2676,6 @@ async function judgeOutcome(root: string): Promise<string[]> {
 	);
 	expect(found).toEqual([]);
 	// each bootstrap line carries the rule itself (a hint line is pasted alone)
-	// (the served hint's salt line is a `sudo -u` service-user read, no bootstrap: judged above, no rule)
 	for (const { page, text } of lines.filter(({ text }) => INSTALLER_SPELLING.test(text)))
 		expect([page, holdsBootstrapRule(text)]).toEqual([page, true]);
 	for (const spelling of BOOTSTRAP_OUTCOME)
@@ -2969,7 +3018,7 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', named(useradd))).toEqual([]);
 		expect(docsOffences('p', useradd)).toHaveLength(1);
 		const rules =
-			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I"';
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I" --media-dir media';
 		expect(docsOffences('p', rules)).toEqual([]);
 		for (const other of [
 			`${tls} --extra`,
@@ -2979,8 +3028,11 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo httpd -t',
 			'sudo useradd --system --user-group --home-dir "$DIR" --create-home --shell /bin/sh "$U"',
 			'sudo git clone https://example.org/x.git /opt/x',
-			// review #2: media-rules is admitted by its two exact shapes ONLY
-			// (operands no other rule reddens: only the exact-shape law can)
+			// review #2: media-rules is admitted by its exact shapes ONLY
+			// (operands no other rule reddens: only the exact-shape law can) — the
+			// shape before RCX-245 (no --media-dir) is no longer one of them
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I"',
+			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /srv/dedalo/<i>/dedalo/media --dest /etc/apache2/dedalo/<i> --media-dir media --apache --reload /usr/bin/python3 apache2',
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y --reload /usr/bin/python3',
 			'sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source /etc/x --dest /etc/y',
 		])

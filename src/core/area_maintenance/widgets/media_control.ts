@@ -14,12 +14,12 @@
  */
 
 import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
-import { DedaloError } from '../../errors/dedalo_error.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
 import type { ServedRulesState } from '../../media/served_rule_copies.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { failAction, refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**
@@ -218,14 +218,11 @@ async function assertAccessModeChangeAllowed(
 	options: Record<string, unknown>,
 	principal: Principal,
 ): Promise<MediaAccessToken> {
-	// GATE: ROOT, not merely global-admin. dispatchWidgetRequest's gate 1 only checks
-	// isGlobalAdmin, and a profile-admin who can set the mode to 'off' can open the entire
-	// media tree to the world. PHP gated this on DEDALO_SUPERUSER inside set_config_core.
-	if (principal.userId !== -1) {
-		throw new DedaloError('perm.denied', {
-			message: 'only the root user can change the media access mode',
-		});
-	}
+	// GATE: ROOT, not merely global-admin: a profile-admin who can set the mode to 'off'
+	// opens the entire media tree to the world. The DOOR is declared superuser_state
+	// (door_class.ts — the rendered table says so, RCY-399) and enterDoor refuses first;
+	// this is the handler's defence in depth, in the one form the census admits.
+	requireDoorSuperuser('media_control.set_media_access_mode', principal);
 
 	const value = options.value;
 	if (value !== 'config' && value !== 'off' && value !== 'private' && value !== 'publication') {

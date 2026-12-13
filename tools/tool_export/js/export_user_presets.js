@@ -39,6 +39,7 @@
 
 // import
 	import {data_manager} from '../../../core/common/js/data_manager.js'
+	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 
@@ -590,9 +591,9 @@ export const create_new_export_preset = async function(options) {
 				section_tipo : section_tipo
 			}
 		}
-		const api_response = await data_manager.request({
-			body		: rqo,
-			use_worker	: true
+		// ONCE (RCY-288): an unknown-outcome creation is replayed, never re-run
+		const api_response = await request_once('export_preset.create|' + section_tipo, {
+			body : rqo
 		})
 
 		// envelope v2: `create` answers with the new section_id as the payload

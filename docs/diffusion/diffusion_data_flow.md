@@ -44,7 +44,7 @@ In every configuration, Dédalo copies/exports data from the work system (stored
 
 The diffusion system has two configuration surfaces, each with its own parameters that you must adapt to your project environment.
 
-1. The work server needs access to a MariaDB/MySQL database to publish data: set the `DEDALO_DIFFUSION_*` keys in `../private/.env` — see [the diffusion engine → Configuration](native_engine.md#configuration) and the [database configuration guide](../administration/configuration/config_db.md#diffusion-system-database-mariadb).
+1. The work server needs access to a MariaDB/MySQL database to publish data: set the `DEDALO_DIFFUSION_*` keys in `../private/.env` — see [the diffusion engine → Configuration](native_engine.md#configuration) and the [database configuration guide](../administration/configuration/config_db.md#diffusion_db).
 
 2. The diffusion system has its own [Publication API](publication_api/index.md) to connect public web pages with the public database (use [v2](publication_api/v2/index.md) for new integrations): configure it via the [v2 deployment](publication_api/v2/deployment.md) (`.env`) for new servers, or the legacy v1 [configuration file](publication_api/public_api_configuration.md).
 

@@ -210,19 +210,42 @@ DB_NAME=<scratch_db> bun scripts/migrate_section_id_locators.ts --all --user <id
 # 5. idempotence — a re-run dry-run must report 0 changed rows
 DB_NAME=<scratch_db> bun scripts/migrate_section_id_locators.ts --all --user <id>
 
-# 6. parity replay against the frozen store (the normalizeSectionIdTypes
-#    transform absorbs the type flip; any OTHER divergence is a finding)
-bun test test/parity/
+# 6. census again, on the SWEPT scratch database — the convertible count
+#    (str-numeric) must now be 0, every other class unchanged from step 2
+DB_NAME=<scratch_db> bun scripts/census_section_id.ts
+```
 
-# 7. app smoke on the swept scratch DB: relation search (positive AND
-#    negated operators), portal pick, selected states, TM restore of a
+Step 7 is a hand smoke on a server that reads the SCRATCH database and nothing
+of the live install. A bare `bun test` or `bun run dev` cannot do it: `bun test`
+always repoints to the marked SUITE database (`<DB_NAME>_test`) and the parity
+gates replay the frozen fixture store, so neither ever reads the migrated data;
+a dev server started without a repoint serves the live database. Start one with
+its OWN private directory (a fresh one holding a copy of the `.env` and
+`ts_state.json` only, so sessions and state are the rehearsal's — never a copy of
+the whole private directory: by default it also holds the backup dumps, and a
+second copy of them on the database's volume is how a disk fills), its own socket
+and port, and the background
+schedulers off (a diffusion run from a scratch copy would publish it).
+`MEDIA_PATH` still names the live media tree: the smoke READS media and never
+uploads, rotates or deletes a file:
+
+```bash
+mkdir -m 700 <scratch_private> && cp -p ../private/.env <scratch_private>/
+[ ! -e ../private/ts_state.json ] || cp -p ../private/ts_state.json <scratch_private>/
+DEDALO_PRIVATE_DIR=<scratch_private> DB_NAME=<scratch_db> \
+  SERVER_UNIX_SOCKET=<scratch_private>/rehearsal.sock SERVER_TCP_PORT=<free port> \
+  DEDALO_DIFFUSION_SCHEDULER_ENABLED=false DEDALO_RETENTION_SCHEDULER_ENABLED=false \
+  DEDALO_RECONCILE_SCHEDULER_ENABLED=false \
+  bun src/server.ts
+# 7. app smoke against http://localhost:<free port>: relation search (positive
+#    AND negated operators), portal pick, selected states, TM restore of a
 #    pre-sweep snapshot (must converge to int — D6.2), projects-filter ACL
-#    list as a non-admin user
+#    list as a non-admin user. Stop the server and delete <scratch_private> after.
 ```
 
 ▢ post-verify exit 0 ▢ marker row present in matrix_updates ▢ version
 detection still answers 7.0.0 (`getCurrentDataVersion` — the marker must not
-shadow it) ▢ parity green ▢ smoke green. Only then schedule the production
+shadow it) ▢ census convertible = 0 ▢ smoke green (on the scratch server). Only then schedule the production
 window: maintenance ON → fresh backup → dry-run → review → apply → OFF.
 
 ## I. Code-update drill (PRODUCTION §12, RELEASE.md)
@@ -300,13 +323,19 @@ exactly this), then start `dedalo-ts-rollback.service`.
 `rollback_attempted:true` so neither the watchdog nor a re-fire acts on it
 again.
 
-**I4d. Relocated backup root → scripts still find the sentinel.**
+**I4d. A backup root the supervisor does not read is refused up front.**
 ▢ Set `DEDALO_BACKUP_PATH` in `../private/.env` to a non-default directory
-(no unit edit, no process-env override), run one update, and re-run I4.
-✅ Both scripts resolve the root from `.env` (journal shows the sentinel path
-under the relocated root) — a script that only knows the default would log
-"no sentinel … nothing to do" and leave the broken tree running; that outcome
-is a FAIL.
+(no unit edit, no process-env override), restart, and open the update panel.
+✅ The panel's *backup root the rollback services read* line is BLOCKED (ready
+false), naming the pinned root, and pressing Update refuses before any
+download with "…is not the one this instance's rollback and watchdog units
+read…" — on an installer instance AND on the single-unit set (RCY-121). An
+update that SWAPS here is a FAIL: the units' `--backup-root` outranks `.env`,
+the sentinel lands where no supervisor looks, and a broken tree stays down.
+▢ Remove the key, restart, mount a scratch volume at
+`<instance>/backups/code`, run one update, and re-run I4.
+✅ The rollback finds the sentinel under the mounted root (journal shows the
+path) and restores the previous tree.
 
 **I5. Docker channel refuses the swap.**
 ▢ On a containerized staging stack (`docker-compose.simple.yml`), run the

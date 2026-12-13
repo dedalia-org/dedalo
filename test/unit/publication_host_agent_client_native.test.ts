@@ -1126,6 +1126,8 @@ describe('RCX-077: the media probe pages the manifest only until the path is fou
 	// (the flood ENDS two pages later and the walk answers instead).
 	async function floodAgent() {
 		const plan = await floodPlan();
+		// hostMediaManifest reads the markers first (media.markers, RCY-355): none here
+		mock.reply('GET', '/v1/media/markers', { status: 200, body: { markers: [], next: null } });
 		mock.reply('GET', MANIFEST, (request) => ({
 			status: 200,
 			body: floodPage(floodPageNumber(new URLSearchParams(request.query).get('cursor')), plan),

@@ -63,7 +63,7 @@
  * same owner's identical run; otherwise `diffusion.target_busy` (409).
  */
 
-import { sql, withTransaction } from '../../core/db/postgres.ts';
+import { sql, sqlStateOf, withTransaction } from '../../core/db/postgres.ts';
 import {
 	DedaloError,
 	type ErrorCode,
@@ -784,14 +784,21 @@ const ADMIN_REQUEUE_ATTEMPT_BUDGET = 3;
  * lists (or a malformed list) REFUSES — `diffusion.element_excluded` /
  * `tool.config_invalid` — before anything is written. (The runner re-checks
  * the same guard at execution too — DIFF-Q6 — so this is the early refusal.)
+ *
+ * ONE ACTIVE RUN PER TARGET holds here too (RCX-208): a requeue moves a row
+ * INTO the partial unique index's set (queued|running per element+section), so
+ * while another run of the same target is queued or running the UPDATE raises
+ * 23505 — refused as the same retryable `diffusion.target_busy` (409) enqueue
+ * answers for that conflict, never a raw unique violation (internal.unexpected).
  */
 export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow | null> {
 	await ensureDiffusionJobTables();
 	const eligible = (await sql.unsafe(
-		`SELECT spec->>'diffusion_element_tipo' AS element FROM "${DIFFUSION_JOBS_TABLE}"
+		`SELECT spec->>'diffusion_element_tipo' AS element, spec->>'section_tipo' AS section
+		 FROM "${DIFFUSION_JOBS_TABLE}"
 		 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')`,
 		[jobId],
-	)) as { element: string | null }[];
+	)) as { element: string | null; section: string | null }[];
 	const target = eligible[0];
 	if (target === undefined) return null;
 	// A spec naming NO element is MALFORMED, not unguarded (re-review LOW-3): no
@@ -804,20 +811,39 @@ export async function requeueTerminalJob(jobId: string): Promise<DiffusionJobRow
 		});
 	}
 	await assertPublishableElement(target.element);
-	const rows = (await sql.unsafe(
-		`UPDATE "${DIFFUSION_JOBS_TABLE}"
-		 SET state = 'queued', runner = '{}'::jsonb, heartbeat_at = NULL,
-		     cancel_requested = false, finished_at = NULL, result = NULL,
-		     max_attempts = attempt + $2::int,
-		     errors = '[]'::jsonb,
-		     totals = totals || jsonb_build_object('msg', 'Requeued by admin')
-		 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')
-		 RETURNING ${JOB_COLUMNS}`,
-		[jobId, ADMIN_REQUEUE_ATTEMPT_BUDGET],
-	)) as unknown;
+	let rows: unknown;
+	try {
+		rows = await sql.unsafe(
+			`UPDATE "${DIFFUSION_JOBS_TABLE}"
+			 SET state = 'queued', runner = '{}'::jsonb, heartbeat_at = NULL,
+			     cancel_requested = false, finished_at = NULL, result = NULL,
+			     max_attempts = attempt + $2::int,
+			     errors = '[]'::jsonb,
+			     totals = totals || jsonb_build_object('msg', 'Requeued by admin')
+			 WHERE job_id = $1 AND state IN ('failed','cancelled','interrupted')
+			 RETURNING ${JOB_COLUMNS}`,
+			[jobId, ADMIN_REQUEUE_ATTEMPT_BUDGET],
+		);
+	} catch (error) {
+		throw requeueConflict(error, target.element, target.section ?? '');
+	}
 	const job = normalizeJobRows(rows)[0] ?? null;
 	if (job !== null) await notifyProgress(job.job_id);
 	return job;
+}
+
+/**
+ * A requeue's failure, typed: a unique violation (23505) can only be the
+ * one-active-run-per-target index (the UPDATE touches no other unique key) —
+ * another run of this element + section is queued or running. Anything else
+ * passes through unchanged.
+ */
+function requeueConflict(error: unknown, element: string, section: string): unknown {
+	if (sqlStateOf(error) !== '23505') return error;
+	return new DedaloError('diffusion.target_busy', {
+		coordinates: { element_tipo: element, section_tipo: section },
+		cause: error,
+	});
 }
 
 /**

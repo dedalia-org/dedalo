@@ -134,7 +134,7 @@ describe('B. the installer writes the key the engine reads', () => {
 
 	test('the plan writes DB_SOCKET, never DEDALO_SOCKET_CONN (now an alias)', () => {
 		expect(PHP_KEY_ALIASES.DB_SOCKET).toBe('DEDALO_SOCKET_CONN');
-		const plan = buildInstallPlan(answers, { salt: 's' });
+		const plan = buildInstallPlan(answers);
 		// Floor: the plan really produced its key list (an empty plan has no errors either).
 		expect(plan.envKeys.length).toBeGreaterThan(5);
 		expect(plan.errors).toEqual([]);
@@ -145,11 +145,11 @@ describe('B. the installer writes the key the engine reads', () => {
 	});
 
 	test("the CLI's boot env carries the socket, so the CLI's own pool takes the same route", () => {
-		expect(cliBootEnv(buildInstallPlan(answers, { salt: 's' })).DB_SOCKET).toBe('/run/pg');
+		expect(cliBootEnv(buildInstallPlan(answers)).DB_SOCKET).toBe('/run/pg');
 	});
 
 	test('a relative socket answer is a plan error (it would refuse the boot)', () => {
-		const plan = buildInstallPlan({ ...answers, db_socket: 'run/pg' }, { salt: 's' });
+		const plan = buildInstallPlan({ ...answers, db_socket: 'run/pg' });
 		expect(plan.errors.some((e) => e.startsWith('db_socket:'))).toBe(true);
 	});
 

@@ -200,11 +200,7 @@ async function resolvePickerCaller(
 
 	const grant = await getPermissionGrant(principal, caller.section_tipo, caller.tipo);
 	const permissions = grant.level;
-	const constraint = await resolvePickerConstraint(
-		caller.tipo,
-		caller.section_tipo,
-		caller.section_id,
-	);
+	const constraint = await readerPickerConstraint(caller, principal);
 	// THE DDO-INJECTED VIEW IS PART OF THE ANSWER. `structure_context` resolves
 	// `options.view ?? properties.view ?? model default`, and `options.view` is
 	// the ddo_map channel — the section read passes it while walking the map. A
@@ -256,6 +252,37 @@ async function resolvePickerCaller(
 		: null;
 
 	return { mode: granted ? 'relation' : 'default', constraint, treeScope };
+}
+
+/**
+ * The picker constraint AS THE READER MAY SEE IT (RC delta re-audit RCY-221).
+ * `remaining` is `data_limit` minus the locators the CALLER RECORD holds, and
+ * `caller.section_id` is client input: counted for any record, it was a
+ * per-record count oracle on records outside the reader's projects. The held
+ * count is taken only from a record the ONE record-scope predicate admits
+ * (scopeRecords: section read grant, projects filter, record ACL; global admins
+ * unscoped); any other record answers exactly as a record that holds nothing —
+ * a missing record already counts 0 — so the answer tells nothing about it.
+ * The write chokepoint re-resolves the constraint on its own (relations/save.ts),
+ * so this narrowing can never widen what a save allows. A non-address
+ * section_id still throws inside resolvePickerConstraint, as before.
+ */
+async function readerPickerConstraint(
+	caller: PickerCaller,
+	principal: Principal,
+): Promise<PickerConstraint> {
+	const constraint = await resolvePickerConstraint(
+		caller.tipo,
+		caller.section_tipo,
+		caller.section_id,
+	);
+	// resolvePickerConstraint already refused a non-address section_id.
+	const sectionId = canonicalizeStoredSectionId(caller.section_id);
+	const visible = isSectionId(sectionId)
+		? await scopeRecords(principal, [{ section_tipo: caller.section_tipo, section_id: sectionId }])
+		: [];
+	if (visible.length === 1 || constraint.selection_limit === null) return constraint;
+	return { ...constraint, remaining: constraint.selection_limit };
 }
 
 /**

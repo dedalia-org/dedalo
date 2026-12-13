@@ -44,6 +44,7 @@ import { allComponentModels } from '../../src/core/components/registry.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { updateMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { buildMediaLocation, posterframeLocation } from '../../src/core/media/path.ts';
+import { requireTestMediaRoot } from '../../src/core/media/test_media_root.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
 	dropSituation,
@@ -329,6 +330,10 @@ export function zzarcSituation(): Situation {
 
 /** Plant the media files zzarc1/1 owns into `mediaRoot` (a MARKED scratch root). Returns their paths. */
 export function plantZzarcMedia(mediaRoot: string): string[] {
+	// It writes files straight under `mediaRoot` (no media door in between), so it asks the
+	// root itself: only a root that DECLARED itself a test root (`.dedalo_test_media`) is
+	// written to, whatever the process (RCY-392 — the per-declaration marker census).
+	requireTestMediaRoot(mediaRoot, 'plantZzarcMedia');
 	const image = mediaTypeOf('component_image');
 	const av = mediaTypeOf('component_av');
 	if (image === null || av === null) throw new Error('media specs unavailable');

@@ -2,6 +2,7 @@ import { describe, test, expect, spyOn } from 'bun:test';
 import { z } from 'zod';
 import { handleError } from '../src/middleware/error-handler';
 import { ValidationError, NotFoundError, MethodNotAllowedError, RelationResolutionError, PROBLEM_TYPE_BASE } from '../src/errors';
+import { config } from '../src/config';
 
 const req = (path = '/dedalo_web/tables/interview/records?limit=5') =>
   new Request(`http://localhost:3100${path}`);
@@ -20,13 +21,14 @@ describe('handleError', () => {
     expect(body.title).toBe('Not Found');
     expect(body.status).toBe(404);
     expect(body.detail).toBe('Unknown table: nope');
-    expect(body.instance).toBe('/dedalo_web/tables/nope');
+    // The PUBLIC path (RCY-107): BASE_PATH + route, however the request arrived.
+    expect(body.instance).toBe(`${config.BASE_PATH}/dedalo_web/tables/nope`);
   });
 
   test('instance includes query string', async () => {
     const res = handleError(new ValidationError('bad'), req());
     const body = await problemBody(res);
-    expect(body.instance).toBe('/dedalo_web/tables/interview/records?limit=5');
+    expect(body.instance).toBe(`${config.BASE_PATH}/dedalo_web/tables/interview/records?limit=5`);
   });
 
   test('ValidationError extensions are merged into the body', async () => {

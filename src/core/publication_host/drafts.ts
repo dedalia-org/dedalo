@@ -73,8 +73,10 @@ import {
 	V1_PHP_FLOOR,
 } from '../../../publication/host_agent/src/provision/layout.ts';
 import {
+	heldLoopbackPorts,
 	type Sibling,
 	siblingRefusals,
+	v2PortSet,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import {
@@ -774,6 +776,23 @@ export function proposalDomainProblem(domain: string): string | null {
 	return instanceFromDomain(domain) === '' ? `'${domain}' gives no instance name` : null;
 }
 
+/** Every loopback port the drafts hold: derived (v2.port, its band, a loopback listener) or, underivable, the declared v2.port. */
+function loopbackPortsHeld(drafts: readonly StoredDraft[]): ReadonlySet<number> {
+	const layouts = drafts.flatMap((stored) => {
+		const derived = deriveDraft(stored.draft);
+		return 'layout' in derived ? [derived.layout] : [];
+	});
+	return new Set([...heldLoopbackPorts(layouts), ...drafts.map((stored) => stored.draft.v2.port)]);
+}
+
+/** The first port from `from` whose v2PortSet meets nothing taken; `from` when none does (save_draft names it). */
+function firstClearV2Port(from: number, taken: ReadonlySet<number>): number {
+	for (let port = from; port <= 65535; port += 1) {
+		if (v2PortSet(port).every((held) => !taken.has(held))) return port;
+	}
+	return from;
+}
+
 function nextFree(from: number, taken: ReadonlySet<number>): number {
 	let port = from;
 	while (taken.has(port) && port < 65535) port += 1;
@@ -933,7 +952,12 @@ function proposedEngineGroup(account: string | null): string {
 	return (account === null ? null : dedicatedEngineGroup(account)) ?? '';
 }
 
-/** The listener (unix on one machine, TLS on the next free port otherwise) and the next free v2 port. */
+/**
+ * The listener (unix on one machine, TLS on the next free port otherwise) and the first v2 port
+ * whose WHOLE set (itself and its scratch band, siblings.ts v2PortSet) no draft on the machine
+ * holds — never the next port up alone: that one is in the scratch band of the draft below it, and
+ * save_draft would refuse the proposal (RCY-104).
+ */
 function proposedListen(
 	input: ProposalInput,
 	context: DraftContext,
@@ -943,10 +967,7 @@ function proposedListen(
 			? { kind: 'unix' }
 			: { kind: 'tls', host: proposedListenHost(input.listenHost), port: DEFAULT_TLS_PORT };
 	const onMachine = context.drafts.filter((stored) => sameMachine(listen, stored.draft.listen));
-	const v2Port = nextFree(
-		DEFAULTS.v2Port,
-		new Set(onMachine.map((stored) => stored.draft.v2.port)),
-	);
+	const v2Port = firstClearV2Port(DEFAULTS.v2Port, loopbackPortsHeld(onMachine));
 	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context, v2Port);
 	return { listen, v2Port };
 }
@@ -959,7 +980,7 @@ function proposedListenHost(host: unknown): string {
 	return typeof host === 'string' ? comparableHost(host.trim()) : '';
 }
 
-/** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2. */
+/** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2's port set. */
 function proposedTlsPort(
 	host: string,
 	onMachine: readonly StoredDraft[],
@@ -975,7 +996,7 @@ function proposedTlsPort(
 				? [paired.address.port]
 				: [],
 		),
-		v2Port,
+		...v2PortSet(v2Port),
 	]);
 	return nextFree(DEFAULT_TLS_PORT, taken);
 }
@@ -1064,6 +1085,12 @@ export interface InstallSource {
 	agentDeps: boolean;
 	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
 	entity?: string | null;
+	/**
+	 * RCY-117: install.sh pinned BY CONTENT when the panel rendered (publication_host_setup.ts
+	 * installScriptPin), or null/absent (missing, unreadable, not a regular file). Root runs only a
+	 * root-only copy that matches it; without a pin the block has nothing it may run.
+	 */
+	installScript?: { path: string; sha256: string } | null;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */
@@ -1076,6 +1103,8 @@ export interface OneMachineInstall {
 	agent_deps: boolean;
 	/** The block to paste into a root shell on THIS server. */
 	command: string;
+	/** The sha256 of install.sh the block checks its root-only copy against; null: no block to run. */
+	install_sh_sha256: string | null;
 }
 
 /**
@@ -1088,6 +1117,14 @@ export const DRAFT_HEREDOC_END = 'DEDALO_PUBLICATION_HOST_DRAFT';
 
 /** The directory the block writes the draft into (root's own: install.sh wants a root-owned file). */
 export const ONE_MACHINE_DRAFT_DIR = '/root';
+
+/**
+ * Where the block puts its root-only copy of install.sh (RCY-117), beside the draft. It is KEPT
+ * after the run, like the draft: install.sh writes its own `$0` into the rerun text a resume prints.
+ */
+export function stagedInstallScript(instance: string): string {
+	return `${ONE_MACHINE_DRAFT_DIR}/${instance}.install.sh`;
+}
 
 /** A word the shell reads back unchanged: bare when it is plainly safe, else single-quoted. */
 export function shellWord(value: string): string {
@@ -1132,7 +1169,17 @@ export function oneMachineInstall(
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);
-	const installSh = shellWord(`${source.root}/publication/host_agent/deploy/install.sh`);
+	const pin = pinnedInstallScript(source);
+	if (pin === null) {
+		return {
+			source: source.root,
+			draft_file: draftFile,
+			agent_deps: source.agentDeps,
+			command: `${unpinnedLines(source).join('\n')}\n`,
+			install_sh_sha256: null,
+		};
+	}
+	const staged = shellWord(stagedInstallScript(draft.instance));
 	const pairName = name === draft.instance ? '' : ` -- --pair-name ${shellWord(name)}`;
 	const lines = [
 		'# On THIS server, as root. One machine: provision init pairs the host itself.',
@@ -1142,15 +1189,47 @@ export function oneMachineInstall(
 		DRAFT_HEREDOC_END,
 		...agentDepsLines(source),
 		...workMissingLines(source),
-		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first).`,
-		`sh ${installSh} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName}`,
+		`# ${source.agentDeps ? 2 : 3}. The guided install from this release tree (it shows the source digest and asks first). Root runs`,
+		'#    a root-only COPY of install.sh, checked against the sha256 this panel read: never a file another account can write.',
+		`(umask 077 && rm -f ${staged} && cat < ${shellWord(pin.path)} > ${staged})`,
+		// ONE line, the last: the check and the run in a subshell (an `exit` never ends the operator's
+		// root shell), and nothing pasted after it waits in the terminal when install.sh asks.
+		`(printf '%s  %s\\n' ${pin.sha256} ${staged} | sha256sum -c --status - || { rm -f ${staged}; echo ${INSTALL_SH_CHANGED} >&2; exit 3; }; exec sh ${staged} ${shellWord(draft.instance)} --source ${shellWord(source.root)} --draft ${file}${pairName})`,
 	];
 	return {
 		source: source.root,
 		draft_file: draftFile,
 		agent_deps: source.agentDeps,
 		command: `${lines.join('\n')}\n`,
+		install_sh_sha256: pin.sha256,
 	};
+}
+
+/** The content pin of install.sh when it is a usable one (a full sha256), else null. */
+function pinnedInstallScript(source: InstallSource): { path: string; sha256: string } | null {
+	const pin = source.installScript ?? null;
+	return pin !== null && /^[0-9a-f]{64}$/.test(pin.sha256) ? pin : null;
+}
+
+/** The refusal the block prints when the tree's install.sh is not the one this panel pinned. */
+const INSTALL_SH_CHANGED = shellWord(
+	'install.sh changed since the panel showed this block: nothing ran. Reload the panel and read the new block.',
+);
+
+/** The block without a pinned install.sh: nothing it may run as root, and why (comments only). */
+function unpinnedLines(source: InstallSource): string[] {
+	return [
+		'# On THIS server, as root. One machine: provision init pairs the host itself.',
+		`# install.sh could not be pinned in ${shellComment(source.root)} (missing, unreadable, or not a regular file),`,
+		'#    so this block has nothing it may run as root. Restore the release tree and reload this panel.',
+	];
+}
+
+/** A value inside a `#` comment: a control character could end the comment and run the rest. */
+function shellComment(value: string): string {
+	return [...value]
+		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
+		.join('');
 }
 
 /**

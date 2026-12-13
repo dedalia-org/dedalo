@@ -71,7 +71,7 @@
  * or the registry.
  */
 
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -98,6 +98,11 @@ import {
 	refusedRedirectLocation,
 } from '../security/ssrf_guard.ts';
 import { hostMediaManifestHolds, hostStatus } from './agent_client.ts';
+import {
+	type BoundedDirEntry,
+	type BoundedDirLister,
+	openBoundedDirLister,
+} from './bounded_dir.ts';
 import { PROBE_NOT_SET_UP } from './host_status.ts';
 import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
 import { type HostRuntime, loadRuntime, updateHostRuntime } from './runtime.ts';
@@ -271,7 +276,13 @@ export async function validateProbePaths(record: PublicationHostRecord): Promise
 // P1b — the proposal (C8 F6: the two fields were empty, with nothing to copy from)
 // ---------------------------------------------------------------------------
 
-/** The most directory entries one proposal reads: a bounded look, never a walk of the archive. */
+/**
+ * The most directory entries one proposal READS: a bounded look, never a walk of the archive.
+ * Read, not merely visited: each directory is listed one entry at a time through libc
+ * (`bounded_dir.ts` — Bun's own `opendir` lists the whole directory on its first read), and
+ * the listing stops at the budget left. A flat quality folder of a million files costs the
+ * budget, not the folder (RCY-415).
+ */
 export const PROBE_PROPOSAL_MAX_ENTRIES = 5000;
 
 export interface ProbeProposal {
@@ -279,7 +290,7 @@ export interface ProbeProposal {
 	published: string | null;
 	/** A file under a public quality whose record is NOT published; null: none seen. */
 	unpublished: string | null;
-	/** Directory entries read. */
+	/** Directory entries read (never more than the budget). */
 	examined: number;
 	/** The look stopped at the bound before finding both. */
 	capped: boolean;
@@ -289,14 +300,17 @@ interface ProposalWalk {
 	readonly root: string;
 	readonly base: string;
 	readonly qualities: readonly string[];
+	readonly lister: BoundedDirLister;
 	budget: number;
 	examined: number;
 	published: string | null;
 	unpublished: string | null;
 }
 
-const walkDone = (walk: ProposalWalk): boolean =>
-	walk.budget <= 0 || (walk.published !== null && walk.unpublished !== null);
+const foundBoth = (walk: ProposalWalk): boolean =>
+	walk.published !== null && walk.unpublished !== null;
+
+const walkDone = (walk: ProposalWalk): boolean => walk.budget <= 0 || foundBoth(walk);
 
 /** One file: a path the validation would accept takes the side its marker says, when that side is free. */
 async function considerProbeFile(walk: ProposalWalk, rel: string): Promise<void> {
@@ -307,43 +321,63 @@ async function considerProbeFile(walk: ProposalWalk, rel: string): Promise<void>
 	else walk.unpublished ??= rel;
 }
 
-/** The entries of one directory, by name; a directory that is not there or cannot be listed has none. */
-async function sortedEntries(dir: string) {
+const byName = (a: BoundedDirEntry, b: BoundedDirEntry): number =>
+	a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
+/**
+ * The entries of one directory, AT MOST the walk's remaining budget — every entry read is
+ * charged as it is read — in name order WITHIN that slice (which slice is the filesystem's
+ * listing order; only what was read is sorted). A directory that is not there or cannot be
+ * listed has none.
+ */
+function boundedEntries(walk: ProposalWalk, dir: string): BoundedDirEntry[] {
+	const cursor = walk.lister.open(dir);
+	if (cursor === null) return [];
+	const entries: BoundedDirEntry[] = [];
 	try {
-		const entries = await readdir(dir, { withFileTypes: true });
-		return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-	} catch {
-		return [];
+		while (walk.budget > 0) {
+			const entry = cursor.next();
+			if (entry === null) break;
+			walk.budget -= 1;
+			walk.examined += 1;
+			entries.push(entry);
+		}
+	} finally {
+		cursor.close();
 	}
+	return entries.sort(byName);
 }
 
-/** Breadth-first below one quality directory, in name order, within the walk's budget. Links are never followed. */
+/** Breadth-first below one quality directory, within the walk's budget. Links are never followed. */
 async function walkQuality(walk: ProposalWalk, quality: string): Promise<void> {
 	const queue = [quality];
 	while (queue.length > 0 && !walkDone(walk)) {
 		const rel = queue.shift() as string;
-		for (const entry of await sortedEntries(join(walk.root, rel))) {
-			if (walkDone(walk)) return;
+		// What was read is already paid for: it is visited even when the budget hit 0 on it.
+		for (const entry of boundedEntries(walk, join(walk.root, rel))) {
+			if (foundBoth(walk)) return;
 			await visitEntry(walk, queue, `${rel}/${entry.name}`, entry);
 		}
 	}
 }
 
-/** One directory entry, counted: a directory is queued, a regular file considered, anything else (a link) passed by. */
+/** One directory entry (charged when read): a directory is queued, a regular file considered, anything else (a link) passed by. */
 async function visitEntry(
 	walk: ProposalWalk,
 	queue: string[],
 	child: string,
-	entry: { isDirectory(): boolean; isFile(): boolean },
+	entry: BoundedDirEntry,
 ): Promise<void> {
-	walk.budget -= 1;
-	walk.examined += 1;
-	if (entry.isDirectory()) queue.push(child);
-	else if (entry.isFile()) await considerProbeFile(walk, child);
+	if (entry.kind === 'directory') queue.push(child);
+	else if (entry.kind === 'file') await considerProbeFile(walk, child);
 }
 
 /** A fresh walk over the work media tree, or null when the installation has no media root. */
-function newProposalWalk(record: PublicationHostRecord, budget: number): ProposalWalk | null {
+function newProposalWalk(
+	record: PublicationHostRecord,
+	budget: number,
+	lister: BoundedDirLister,
+): ProposalWalk | null {
 	const root = mediaRoot();
 	const base = markerStoreBase();
 	if (root === null || base === null) return null;
@@ -351,6 +385,7 @@ function newProposalWalk(record: PublicationHostRecord, budget: number): Proposa
 		root,
 		base,
 		qualities: hostQualities(record),
+		lister,
 		budget,
 		examined: 0,
 		published: null,
@@ -358,27 +393,41 @@ function newProposalWalk(record: PublicationHostRecord, budget: number): Proposa
 	};
 }
 
+const NOTHING_PROPOSED: ProbeProposal = {
+	published: null,
+	unpublished: null,
+	examined: 0,
+	capped: false,
+};
+
 /**
  * Two probe files the validation above accepts TODAY, found in the work media tree: the first
- * (by name, breadth-first, quality by quality) file of a published record and the first of an
- * unpublished one, under the host's public qualities. Reads at most `maxEntries` directory
- * entries. A PROPOSAL: nothing is stored (the operator saves), and P1 judges the saved paths
- * again at every probe — a record published or withdrawn since then is caught there.
+ * file of a published record and the first of an unpublished one, under the host's public
+ * qualities — breadth-first, quality by quality, in name order within what each listing read.
+ * READS at most `maxEntries` directory entries in all: the listing itself stops at the budget.
+ * A PROPOSAL: nothing is stored (the operator saves), and P1 judges the saved paths again at
+ * every probe — a record published or withdrawn since then is caught there. `lister` is the
+ * directory door (default: libc, `bounded_dir.ts`); a gate wraps it to count what is read.
  */
 export async function proposeProbePaths(
 	record: PublicationHostRecord,
 	maxEntries: number = PROBE_PROPOSAL_MAX_ENTRIES,
+	lister: BoundedDirLister = openBoundedDirLister(),
 ): Promise<ProbeProposal> {
-	const walk = newProposalWalk(record, maxEntries);
-	if (walk === null) return { published: null, unpublished: null, examined: 0, capped: false };
-	for (const quality of walk.qualities) await walkQuality(walk, quality);
-	return {
-		published: walk.published,
-		unpublished: walk.unpublished,
-		examined: walk.examined,
-		// stopped by the budget, not by having found both
-		capped: walk.budget <= 0 && (walk.published === null || walk.unpublished === null),
-	};
+	try {
+		const walk = newProposalWalk(record, maxEntries, lister);
+		if (walk === null) return { ...NOTHING_PROPOSED };
+		for (const quality of walk.qualities) await walkQuality(walk, quality);
+		return {
+			published: walk.published,
+			unpublished: walk.unpublished,
+			examined: walk.examined,
+			// stopped by the budget, not by having found both
+			capped: walk.budget <= 0 && !foundBoth(walk),
+		};
+	} finally {
+		lister.close();
+	}
 }
 
 // ---------------------------------------------------------------------------

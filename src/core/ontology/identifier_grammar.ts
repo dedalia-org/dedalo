@@ -56,6 +56,7 @@ import {
 	validateDdOntologyIdentifierConstraints,
 } from '../db/dd_ontology.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
+import { applyActorOrSystem } from './apply_actor.ts';
 import {
 	inspectOntology,
 	type OntologyWriteResult,
@@ -198,7 +199,11 @@ async function heldTiposOf(plan: readonly IdentifierRepairRow[]): Promise<Set<st
  * the held leg of ontology_node_staged_config_native (a planned row of a held node
  * survives the apply); the only production caller is the reconcile below.
  */
-export async function applyRepair(plan: readonly IdentifierRepairRow[]): Promise<RepairOutcome> {
+export async function applyRepair(
+	plan: readonly IdentifierRepairRow[],
+	/** Who applied it (RCY-070): the operator, or the system user on a scheduled run. */
+	actorUserId: number = applyActorOrSystem(undefined),
+): Promise<RepairOutcome> {
 	const held = await heldTiposOf(plan);
 	const runnable = plan.filter((row) => !held.has(row.tipo));
 	const deleted = await deleteDdOntologyRowsReturning(
@@ -207,7 +212,7 @@ export async function applyRepair(plan: readonly IdentifierRepairRow[]): Promise
 	for (const row of deleted) logDeleted(row);
 	const rebuilt: RepairOutcome['rebuilt'] = {};
 	for (const [tld, reclaimIds] of rebuildGroups(runnable)) {
-		const outcome = await rebuildOntology(tld, -1, { reclaimIds });
+		const outcome = await rebuildOntology(tld, actorUserId, { reclaimIds });
 		rebuilt[tld] = { ok: outcome.ok, msg: outcome.msg, errors: outcome.errors };
 		// The AUTHORITATIVE held decision is the rebuild's, under its projection lock: a node
 		// staged after the advisory pre-read above is kept there, and reported here.
@@ -253,13 +258,16 @@ export const ONTOLOGY_IDENTIFIERS_RECONCILE: ReconcileDefinition = {
 	scopeLabel: null,
 	schedule: 'boot',
 	sources: ['src/core/ontology/identifier_grammar.ts', 'src/core/db/dd_ontology.ts'],
-	async run({ apply }): Promise<ReconcileReport> {
+	async run({ apply, actorUserId }): Promise<ReconcileReport> {
 		const plan = await planRepair(await scanDdOntologyIdentifierRows());
 		const constraints = await ddOntologyConstraintStates();
 		if (!apply) {
 			return { drift: plan.length, applied: 0, detail: { rows: plan, constraints } };
 		}
-		const { applied, rebuilt, deleted, keptHeld, step } = await applyRepair(plan);
+		const { applied, rebuilt, deleted, keptHeld, step } = await applyRepair(
+			plan,
+			applyActorOrSystem(actorUserId),
+		);
 		return {
 			drift: plan.length,
 			applied,

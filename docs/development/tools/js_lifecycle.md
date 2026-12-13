@@ -83,10 +83,11 @@ const response = await self.tool_request({
 	background : false,             // true = detached run (the action must be in the module's backgroundRunnable)
 	url        : null               // optional API URL override
 })
-// response: { result, msg, errors }
+// success: { ok: true, request_id, data, … }  → read the payload with response_data(response)
+// failure: { ok: false, request_id, error }     → request_failed(response) is true; error is an ApiError
 ```
 
-The helper builds the full rqo (source via `create_source`, `prevent_lock: true`) and posts it through `data_manager`. Permission errors arrive as the standard `permissions_denied` response. For streaming (NDJSON) use `data_manager.request_fetch_stream` directly (see `tool_export`).
+The helper builds the full rqo (source via `create_source`, `prevent_lock: true`) and posts it through `data_manager`, and resolves the envelope v2 body unchanged: a payload is read with `response_data(response)` and a failure tested with `request_failed(response)` (both from `core/common/js/api_error.js`); there is no `result` key. A refused permission gate answers HTTP 403 with `error.code` `perm.denied` (or a narrower `perm.*` code such as `perm.out_of_scope`), and `data_manager` publishes the `ApiError` as the `api_error` event, which `error_dispatch` resolves through the code's policy. For streaming (NDJSON) use `data_manager.request_fetch_stream` directly (see `tool_export`).
 
 !!! note "`prevent_lock` is vestigial"
     There is no per-session write-lock to release — request state is scoped per-request via `AsyncLocalStorage` (see `engineering/REWRITE_SPEC.md`), so a long tool request never blocks the user's other tabs. The field is still accepted by the RQO schema (`src/core/concepts/rqo.ts`) for wire compatibility with the unchanged client, but the dispatcher does not read it.

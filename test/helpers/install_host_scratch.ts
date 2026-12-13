@@ -482,7 +482,15 @@ function webAnswers(variant: HostVariant, identity: ScratchIdentity): RecordedRe
 	const row = osRowById(variant.os);
 	const user = row.web[variant.web].user;
 	const site = row.web.apache.sitePath.replace('<i>', INSTANCE);
-	const rules = `/etc/nginx/dedalo/${INSTANCE}`;
+	// The root-owned copies the script renders: nginx's two, Apache's one (RCX-245).
+	const rules = row.web[variant.web].rulesDir.replace('<i>', INSTANCE);
+	const copies =
+		variant.web === 'nginx'
+			? [
+					{ path: `${rules}/media_protection.conf`, content: '# validated copy\n' },
+					{ path: `${rules}/media_protection_map.conf`, content: '# config-hash: scratch\n' },
+				]
+			: [{ path: `${rules}/media_protection.conf`, content: '# validated copy\n' }];
 	return [
 		{
 			match: '/usr/sbin/apachectl -M',
@@ -498,10 +506,7 @@ function webAnswers(variant: HostVariant, identity: ScratchIdentity): RecordedRe
 		},
 		{
 			match: `/opt/dedalo/instances/${INSTANCE}/bin/dedalo-media-rules.sh --source`,
-			creates: [
-				{ path: `${rules}/media_protection.conf`, content: '# validated copy\n' },
-				{ path: `${rules}/media_protection_map.conf`, content: '# config-hash: scratch\n' },
-			],
+			creates: copies,
 		},
 		...groupAnswers(identity, user),
 	];
@@ -658,22 +663,17 @@ function engineAnswers(identity: ScratchIdentity): RecordedResponse[] {
 			match: `${child} --status --json`,
 			after: `${dying} --request-stdin`,
 			until: `${dying} --abort`,
-			stdout:
-				'{"exists":true,"outcome":"complete","failed_step":null,"needs":[],"salt_generated":true,"running":null}\n',
+			stdout: '{"exists":true,"outcome":"complete","failed_step":null,"needs":[],"running":null}\n',
 		},
 		{
 			match: `${child} --status --json`,
 			stdout: '{"exists":false,"outcome":null,"failed_step":null}\n',
 		},
-		// The salt read back as the instance (C3-18): what the end of the run shows once.
-		{
-			match: `${asService(identity)} /usr/bin/grep -m 1 ^DEDALO_SALT_STRING= ${identity.dir}/private/.env`,
-			stdout: 'DEDALO_SALT_STRING=scratch-salt-value\n',
-		},
 		{
 			match: `${dying} --request-stdin`,
 			stdout: [
 				'{"event":"log","line":"engine steps: seed, ontologies, root"}',
+				// An OLDER child's retired salt frame (RCY-184): the host relays none of it.
 				'{"event":"show_once","lines":["  generated DEDALO_SALT_STRING = scratch-salt-value"]}',
 				'',
 			].join('\n'),
@@ -920,19 +920,13 @@ export interface ScratchHost {
 export interface RunTranscript {
 	lines: string[];
 	told: string[];
-	shown: string[];
 }
 
-/** An io that keeps every line (and the one-time display apart). */
-export function transcriptIo(transcript: RunTranscript, terminal = true): RunIo {
+/** An io that keeps every line, and the closing To-do apart. */
+export function transcriptIo(transcript: RunTranscript): RunIo {
 	return {
 		log: (line) => transcript.lines.push(line),
 		warn: (line) => transcript.lines.push(line),
-		// `terminal: false`: the output is redirected — a one-time line reaches no terminal.
-		showOnce: (lines) => {
-			if (terminal) transcript.shown.push(...lines);
-			return terminal;
-		},
 		tell: (lines) => transcript.told.push(...lines),
 	};
 }
@@ -946,7 +940,6 @@ export async function runHost(
 	request: HostExecutorRequest,
 	options: {
 		now?: () => number;
-		terminal?: boolean;
 		/** Wrap the scratch runner (a gate that acts when a command runs — a Ctrl-C at the engine child). */
 		wrapRunner?: (runner: CommandRunner) => CommandRunner;
 		/** The transcript to write into (a gate reads it even when the run never returns). */
@@ -954,8 +947,8 @@ export async function runHost(
 	} = {},
 ): Promise<{ outcome: HostExecutorOutcome; transcript: RunTranscript }> {
 	const marker = join(host.root, SCRATCH_DIR);
-	const transcript: RunTranscript = options.transcript ?? { lines: [], told: [], shown: [] };
-	const io = transcriptIo(transcript, options.terminal ?? true);
+	const transcript: RunTranscript = options.transcript ?? { lines: [], told: [] };
+	const io = transcriptIo(transcript);
 	const runner = scratchRunner(marker);
 	const outcome = await executeHostInstall(request, io, {
 		runner: options.wrapRunner === undefined ? runner : options.wrapRunner(runner),
@@ -1222,19 +1215,14 @@ export function stackResponses(
 			match: status,
 			after: `${child} --request-stdin`,
 			until: `${child} --abort`,
-			stdout:
-				'{"exists":true,"outcome":"complete","failed_step":null,"needs":[],"salt_generated":true,"running":null}\n',
-		},
-		// The salt read back in the engine container (C3-18).
-		{
-			match: `${compose} exec -T dedalo grep -m 1 ^DEDALO_SALT_STRING= /private/.env`,
-			stdout: 'DEDALO_SALT_STRING=scratch-stack-salt\n',
+			stdout: '{"exists":true,"outcome":"complete","failed_step":null,"needs":[],"running":null}\n',
 		},
 		{ match: status, stdout: '{"exists":false,"outcome":null,"failed_step":null}\n' },
 		{
 			match: `${child} --request-stdin`,
 			stdout: [
 				'{"event":"log","line":"engine steps inside the container"}',
+				// An OLDER child's retired salt frame (RCY-184): the host relays none of it.
 				'{"event":"show_once","lines":["  generated DEDALO_SALT_STRING = scratch-stack-salt"]}',
 				'',
 			].join('\n'),
@@ -1315,7 +1303,6 @@ export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/bin\/cmp -s /,
 	/^\/usr\/sbin\/ufw status$/,
 	/^\/usr\/bin\/find .* -user \S+ -print -quit$/,
-	/^\/usr\/sbin\/runuser -u \S+ (-g \S+ )?-- \/usr\/bin\/grep -m 1 \^DEDALO_SALT_STRING= /,
 	/^\/usr\/bin\/pg_lsclusters --no-header$/,
 ]);
 

@@ -51,7 +51,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid field name",
-  "instance": "/dedalo_web/tables/interview/records?fields=title'"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?fields=title'"
 }
 ```
 
@@ -76,7 +76,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Resolve-map keys | `10` columns per request (`MAX_RESOLVE_KEYS`) | request `resolve_*` param |
 | Database statements per request | `500` (`MAX_QUERIES_PER_REQUEST`) → `429` | — |
 | Rows read per request | `20000` (`MAX_ROWS_PER_REQUEST`) → `413` | — |
-| Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows) → `413` | — |
+| Data read per request | ~32 MB (`MAX_RESULT_BYTES_PER_REQUEST`, estimated from the rows as read; a resolved row placed under several cells is charged once per copy at that same weight, and what a search adds to its rows — result previews, fragment excerpts — is charged as it is built) → `413` | — |
 | Rows per resolve statement | related ids × `32` (`MAX_RESOLVE_ROWS_PER_ID`) | — |
 | Resolve target column | one record per id: on a column that is not alone a unique index the last match (highest `section_id`) wins, reported in `notices` (one per value, at most 50, then a count) and logged | request `resolve_relations` |
 | MCP JSON-RPC batch | `20` messages, one rate-limit token each, run one at a time | — |
@@ -93,8 +93,10 @@ which is data the caller did not write). Asking for more work than one request m
 resolve keys × related rows × depth — is a `429` from the per-request query budget, which is counted
 where statements are actually issued. The same budget also counts what the statements RETURN —
 rows and their estimated size, charged where every result set is read — and a request past either
-is a `413` (`response-too-large`) before its body is built. A `/batch` envelope and an MCP `POST`
-share one allowance across all their queries:
+is a `413` (`response-too-large`) before the read that would cross it is sent — a read in flight
+counts against the allowance the moment its size is measured, so concurrent `/batch` queries cannot
+each see an empty budget. A `/batch` envelope and an MCP `POST` share one allowance across all their
+queries; in a `/batch` the query it stops is answered inline and the envelope stays `200`:
 
 ```json
 {
@@ -110,7 +112,7 @@ buy a fresh one.
 
 `REQUEST_TIMEOUT_MS` races the whole handler: if a request is still running after the deadline it returns `504`. A race can only abandon a handler, not cancel it, so the deadline also reaches the database: every statement is sent with a MariaDB `max_statement_time` of the smaller of `DB_STATEMENT_TIMEOUT_MS` and what is left of the request, and no statement is sent once the deadline has passed. A slow statement (a FULLTEXT search, an unindexed filter) is therefore killed when its client gets the `504`, and its connection returns to the pool. A statement MariaDB kills answers the same `504`.
 
-The MCP streaming endpoint is always exempt from the race, so long-lived agent sessions are not cut off; there `DB_STATEMENT_TIMEOUT_MS` alone bounds each statement a tool sends. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement.
+The MCP endpoint is exempt from the RESPONSE race only (its reply is an event stream that a race would cut, not bound): every tool call of one `POST` still runs inside that request's deadline scope, so its statements are limited to what is left of `REQUEST_TIMEOUT_MS`, none is sent after it has passed, and `DB_STATEMENT_TIMEOUT_MS` bounds each one under it — exactly as on a REST request. Setting either variable to `0` disables that bound; with both at `0` nothing limits a statement. A variable left empty takes its default (`10000`), never `0`.
 
 ```env
 # ms, bounds the whole request; 0 = disabled
@@ -131,7 +133,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid query parameters",
-  "instance": "/dedalo_web/tables/interview/records?limit=5000",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?limit=5000",
   "errors": [
     { "pointer": "limit", "message": "Number must be less than or equal to 1000" }
   ]
@@ -146,7 +148,7 @@ A timed-out request returns the standard problem body with status `504`:
   "title": "Request Timeout",
   "status": 504,
   "detail": "Request exceeded time limit",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 
@@ -195,7 +197,7 @@ otherwise from the connection's own peer address — so the limiter buckets per 
   "title": "Too Many Requests",
   "status": 429,
   "detail": "Rate limit exceeded. Try again later.",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 
@@ -256,7 +258,7 @@ A missing or wrong key returns `401`:
   "title": "Unauthorized",
   "status": 401,
   "detail": "Missing API key. Provide X-API-Key header.",
-  "instance": "/dedalo_web/tables/interview/records"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records"
 }
 ```
 

@@ -32,7 +32,8 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { shippableFiles } from '../../scripts/lib/production_corpus.ts';
 import {
 	BROWSER_EXCLUSIONS,
 	materializeScopeConfig,
@@ -49,12 +50,61 @@ const BIOME = join(REPO_ROOT, 'node_modules', '.bin', 'biome');
  * git applies no other, so these are biome's whole ignore input the day
  * `vcs.useIgnoreFile` is on. A path computation, not a walk.
  */
-function ignoreFilesFor(directory: string): string[] {
+function ignoreFilesFor(directory: string, sourceRoot: string = REPO_ROOT): string[] {
 	const parts = directory.split('/');
 	const candidates = [...parts.keys(), parts.length].map((depth) =>
 		join(...parts.slice(0, depth), '.gitignore'),
 	);
-	return candidates.filter((relative) => existsSync(join(REPO_ROOT, relative)));
+	return candidates.filter((relative) => existsSync(join(sourceRoot, relative)));
+}
+
+/**
+ * Every file name biome 2.6.9 reads as a NESTED configuration (RCY-417). Measured
+ * 2026-12-11, one scratch tree per name: a `{"root": false, "linter": {"enabled":
+ * false}}` under that name in src/core/security — or in an ancestor (src/) — made
+ * `biome lint` answer "Checked 0 files" for a probe beside it; under
+ * `src/core/security/.config/biome.json[c]` it did not (still 2 errors) — a
+ * `.config/` file rules only the `.config/` directory, which the census still names.
+ */
+const BIOME_CONFIG_NAMES = ['biome.json', 'biome.jsonc', '.biome.json', '.biome.jsonc'] as const;
+
+/** The root configuration — the one file biome reads that is NOT a nested config. */
+const ROOT_CONFIG = 'biome.jsonc';
+
+/**
+ * The NESTED biome configs that can reach `directory`: one in each ancestor below
+ * the root, and in the directory itself — biome applies a nested config to every
+ * file under it, so these are the rest of biome's config input for a probe there.
+ * The root's is excluded: the mirror's root config is the one the caller hands
+ * isLinted (the budget probes hand a DERIVED one). A path computation, not a walk.
+ */
+function configFilesFor(directory: string, sourceRoot: string = REPO_ROOT): string[] {
+	const parts = directory.split('/');
+	const candidates = [...parts.keys()].flatMap((index) =>
+		BIOME_CONFIG_NAMES.map((name) => join(...parts.slice(0, index + 1), name)),
+	);
+	return candidates.filter((relative) => existsSync(join(sourceRoot, relative)));
+}
+
+/**
+ * The NESTED biome configs this tree ships, each with WHY it may change biome's
+ * scope or rules under its directory — EXACT and SHRINK-ONLY (RCY-417). A nested
+ * `{"root": false, "linter": {"enabled": false}}` is a FIFTH door out of static
+ * analysis that moves no `!` pattern, no override and no .gitignore line: `bun run
+ * lint` silences the tree beneath it and stays green. Measured empty 2026-12-11
+ * (`git ls-files` names biome.jsonc only). The census reads shippableFiles() —
+ * tracked plus untracked-not-ignored, so a new config is red before its `git add`
+ * (what `bun run lint` in this checkout already obeys). Adding one is a decision: name it here
+ * with its reason, in the same commit; removing one deletes its entry.
+ */
+const NESTED_BIOME_CONFIGS: Readonly<Record<string, string>> = {};
+
+/** The biome config files among `files` that are not the root's, sorted — the census. */
+function nestedBiomeConfigs(files: readonly string[]): string[] {
+	return files
+		.filter((file) => file !== ROOT_CONFIG)
+		.filter((file) => (BIOME_CONFIG_NAMES as readonly string[]).includes(basename(file)))
+		.sort();
 }
 
 /**
@@ -190,10 +240,22 @@ const MUST_BE_LINTED = [
  *   - `vcs.useIgnoreFile: true` hands biome's scope to .gitignore, where a single
  *     appended line removes a TRACKED tree.
  * None of those moves a `!` pattern. Asking biome what it actually does is the
- * only question with one answer.
+ * only question with one answer. A FIFTH door (RCY-417): a NESTED biome config
+ * (`src/core/security/biome.json`, `"root": false`, linter off) — biome reads it
+ * for every file beneath, so the mirror carries every nested config on the
+ * probe's path too (configFilesFor), and NESTED_BIOME_CONFIGS censuses the ones
+ * off any probed path.
+ *
+ * `sourceRoot` is where the mirror's ignore and nested-config files are copied
+ * FROM — the checkout, or a scratch tree a control plants a config in (never the
+ * checkout).
  */
-function isLinted(directory: string, configPath: string = CONFIG): boolean {
-	const dir = join(REPO_ROOT, directory);
+function isLinted(
+	directory: string,
+	configPath: string = CONFIG,
+	sourceRoot: string = REPO_ROOT,
+): boolean {
+	const dir = join(sourceRoot, directory);
 	// A tree that MOVED is not a tree that is linted — say so, rather than dying
 	// on an ENOENT that reads like a broken test.
 	if (!existsSync(dir)) throw new Error(`${directory} does not exist — fix MUST_BE_LINTED`);
@@ -203,14 +265,18 @@ function isLinted(directory: string, configPath: string = CONFIG): boolean {
 	// a tree-walking gate in a concurrent worker (job_lane_census, the hermetic
 	// parallel batch) read it mid-delete. It sits at the SAME relative path in a
 	// scratch MIRROR of everything biome's scope reads: the config, the .gitignore
-	// files that reach the path (`vcs.useIgnoreFile` would hand scope to them) and a
-	// git root.
+	// files that reach the path (`vcs.useIgnoreFile` would hand scope to them), the
+	// NESTED biome configs on the path (each rules every file beneath it) and a git
+	// root.
 	const mirror = mkdtempSync(join(tmpdir(), 'dedalo-lint-scope-'));
 	try {
-		copyFileSync(configPath, join(mirror, 'biome.jsonc'));
-		for (const ignoreFile of ignoreFilesFor(directory)) {
-			mkdirSync(dirname(join(mirror, ignoreFile)), { recursive: true });
-			copyFileSync(join(REPO_ROOT, ignoreFile), join(mirror, ignoreFile));
+		copyFileSync(configPath, join(mirror, ROOT_CONFIG));
+		for (const scopeFile of [
+			...ignoreFilesFor(directory, sourceRoot),
+			...configFilesFor(directory, sourceRoot),
+		]) {
+			mkdirSync(dirname(join(mirror, scopeFile)), { recursive: true });
+			copyFileSync(join(sourceRoot, scopeFile), join(mirror, scopeFile));
 		}
 		Bun.spawnSync(['git', 'init', '-q'], { cwd: mirror });
 		mkdirSync(join(mirror, directory), { recursive: true });
@@ -343,6 +409,97 @@ describe('lint scope is a written-down decision', () => {
 			expect(isLinted('client/dedalo/core/common/js', configPath)).toBe(true);
 		} finally {
 			rmSync(dirname(configPath), { force: true, recursive: true });
+		}
+	});
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NESTED BIOME CONFIGS (RCY-417).
+//
+// biome 2 reads a `biome.json[c]` / `.biome.json[c]` below the root as a NESTED
+// config ruling every file beneath it. `{"root": false, "linter": {"enabled":
+// false}}` in src/core/security silences `bun run lint` there; the probe above
+// used to mirror only the root config and the .gitignore files, so it never saw
+// it and stayed green. Two legs close it: the probe copies every nested config on
+// its path (configFilesFor), and a CENSUS names every nested config anywhere —
+// the probe only visits the MUST_BE_LINTED representatives, the census covers the
+// trees between them.
+//
+// THE BROWSER BUDGET (scripts/lint_browser_budget.ts) needs no change: its run
+// hands biome a config OUTSIDE the checkout (`--config-path=<tmp>`), and biome
+// 2.6.9 then reads NO nested config (measured 2026-12-11: a linter-off
+// `client/b/biome.json` left client/b's errors counted) — so a nested config cannot
+// collapse its count today, and the census below makes any nested config under
+// client/ a reviewed decision should that ever change.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A nested config that turns the linter off beneath it — the RCY-417 evasion. */
+const SILENCING_CONFIG = '{ "root": false, "linter": { "enabled": false } }\n';
+
+describe('a nested biome config cannot silence a tree unseen (RCY-417)', () => {
+	const shipped = shippableFiles();
+	const nested = nestedBiomeConfigs(shipped);
+
+	test('the census reads the real tree (anti-vacuity)', () => {
+		// An empty listing would make the census below pass vacuously.
+		expect(shipped.length).toBeGreaterThan(1000);
+		expect(shipped).toContain(ROOT_CONFIG);
+		// …and the census filter recognises every nested spelling, and not the root.
+		expect(
+			nestedBiomeConfigs([
+				ROOT_CONFIG,
+				'src/core/security/biome.json',
+				'src/biome.jsonc',
+				'client/.biome.json',
+				'tools/x/.biome.jsonc',
+				'src/core/security/.config/biome.json',
+				'src/not_biome.json',
+			]),
+		).toEqual([
+			'client/.biome.json',
+			'src/biome.jsonc',
+			// A config in a `.config/` directory is still a nested config — of that directory.
+			'src/core/security/.config/biome.json',
+			'src/core/security/biome.json',
+			'tools/x/.biome.jsonc',
+		]);
+	});
+
+	test('every nested biome config is named in NESTED_BIOME_CONFIGS with its reason (exact, shrink-only)', () => {
+		expect(
+			nested,
+			'A nested biome config changes biome scope or rules for the whole tree beneath it — ' +
+				'one with "linter": {"enabled": false} retires that tree from `bun run lint` while ' +
+				'lint stays green. If it is genuinely needed, add it to NESTED_BIOME_CONFIGS with its ' +
+				'reason in the same commit; if one was REMOVED, delete its entry.',
+		).toEqual(Object.keys(NESTED_BIOME_CONFIGS).sort());
+		for (const [path, reason] of Object.entries(NESTED_BIOME_CONFIGS)) {
+			expect(reason.trim().length, `${path}: the reason is empty`).toBeGreaterThan(20);
+		}
+	});
+
+	test('the probe sees a nested config: one planted on the path darkens the tree', () => {
+		// Planted in a SCRATCH source tree, never the checkout: isLinted copies its
+		// scope files from `sourceRoot`, so this exercises the same copy the real
+		// probe makes. Mutation-checked: drop configFilesFor from the copy and every
+		// planted case below reads "linted".
+		const plantings = [
+			...BIOME_CONFIG_NAMES.map((name) => `src/core/security/${name}`),
+			// An ANCESTOR's config rules the tree too.
+			'src/biome.json',
+		];
+		for (const planted of plantings) {
+			const source = mkdtempSync(join(tmpdir(), 'dedalo-lint-nested-'));
+			try {
+				mkdirSync(join(source, 'src', 'core', 'security'), { recursive: true });
+				// Control: the scratch tree with no nested config IS linted — else a dark
+				// result below would prove nothing about the planted file.
+				expect(isLinted('src/core/security', CONFIG, source), `control for ${planted}`).toBe(true);
+				writeFileSync(join(source, planted), SILENCING_CONFIG);
+				expect(isLinted('src/core/security', CONFIG, source), planted).toBe(false);
+			} finally {
+				rmSync(source, { force: true, recursive: true });
+			}
 		}
 	});
 });

@@ -166,16 +166,27 @@ const EXEMPT: Record<string, string> = {
 	'src/ai/agent/openai_compat_provider.ts':
 		'The agent’s model endpoint, operator-configured and commonly an on-premise sidecar ' +
 		'on loopback or the LAN, which the public-address guard would refuse. Signal + idle ' +
-		'timer at the call; NOT byte-capped (CARRY-14).',
+		'timer at the call; body read through readProviderJson / chargeStreamBytes ' +
+		'(AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the public-address guard (CARRY-14).',
 	'src/ai/rag/llm_provider.ts':
 		'The RAG answer model endpoint, operator-configured (commonly a local Ollama the guard ' +
-		'would refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'would refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
 	'src/ai/rag/embedding_provider.ts':
 		'The embedding endpoint, operator-configured (commonly a local Ollama the guard would ' +
-		'refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
+	'src/ai/provider_body.ts':
+		'boundedTransport — the fetch under the Anthropic agent SDK; host from operator config / ' +
+		'the SDK, never request text; idle deadline re-armed per chunk + ' +
+		'AI_PROVIDER_RESPONSE_MAX_BYTES (RCY-238); not on the public-address guard (CARRY-14).',
 	'src/ai/rag/multimodal_embedding_provider.ts':
 		'The multimodal embedding endpoint, operator-configured (endpointIsLocal names the ' +
-		'local case the guard would refuse). Signal + timeout at the call; NOT byte-capped (CARRY-14).',
+		'local case the guard would refuse). Signal + timeout at the call; body ' +
+		'read through readProviderJson (AI_PROVIDER_RESPONSE_MAX_BYTES, RCY-238); not on the ' +
+		'public-address guard (CARRY-14).',
 };
 
 /**
@@ -282,6 +293,886 @@ describe('outbound SSRF: one guard', () => {
 		expect(guard).toContain('maxBytes');
 		expect(guard).toContain('AbortController');
 		expect(guard).toMatch(/lookup|resolve/);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// EVERY TRANSPORT, NOT ONLY `fetch` (RCY-387, 2026-12-11).
+//
+// The socket census above reads `fetch` spellings. A socket opened any other way — a
+// node built-in client, `Bun.connect`, `Bun.udpSocket`, `new WebSocket`, a client
+// package, or a `curl`/`wget` child the engine runs — passed it green, while
+// engineering/OUTBOUND_SPEC.md told reviewers this file holds the line. This census
+// reads the AST (Babel) for those transports, across the same roots (`src/`, `tools/`),
+// and holds every site to an exact, reasoned row: a new site is red, and a row whose
+// site is gone is red (shrink-only — a row may only be REMOVED).
+//
+// What it reads, per transport:
+//   - node built-ins `http`, `https`, `http2`, `net`, `tls`, `dgram` (bare or `node:`):
+//     an import (named, renamed, namespace, default), `export … from`, `export *`, a
+//     literal `import()` / `require()` / `import x = require()`. A NAMED binding counts
+//     when it DIALS (`request`, `get`, `connect` … — `NODE_DIALLERS`); `isIP` is a
+//     parser and `createServer` listens, neither is a socket out. A namespace or default
+//     binding counts by the members READ off it; handed on whole, or read by a computed
+//     key the scanner cannot read, it is the whole module (so is its `default`). A dynamic
+//     load is the whole module unless destructured into non-dialling names only; an
+//     `import()` is a PROMISE, so a member read off it is a Promise method: `.then`'s
+//     callback parameter is the module (a name → a namespace, a destructuring → its keys),
+//     any other method — or a callback handed on as a value — is the whole module.
+//   - `Bun.connect` / `Bun.udpSocket` (`.x`, `?.x`, `['x']`, destructured from `Bun`),
+//     the same through `globalThis`/`global`/`self`/`window` or a plain alias
+//     (`const B = Bun`), the same names imported from `bun`; and the Bun global handed on
+//     whole or read by a key the scanner cannot read (kind `Bun`). `typeof Bun`, a
+//     comparison and a type position are not uses.
+//   - `new WebSocket(…)` / `new EventSource(…)`, bare or as a member (`globalThis.…`).
+//   - any import of an HTTP/WebSocket client package (`CLIENT_PACKAGES`).
+//   - a `curl`/`wget` CHILD: an argv array whose FIRST element names it (`'curl'`, a path
+//     ending `/curl`, `${dir}/curl`, or a binary table's member `.curl`) — or whose first
+//     element is a LAUNCHER (`sudo`, `env`, `compose exec` …) and a later element IS it —
+//     the leading string of a spawn-family call (`execFile('curl', …)`,
+//     `exec('curl ' + u)`), a `$` shell template that starts with it, `which('curl')` /
+//     `Bun.which('curl')`, and ANY call with an argument that IS a downloader's name (a
+//     helper taking the program by argument: the host installer's `exec(ctx, 'curl', …)`).
+//
+// Granularity is (file, kind): a second site of a kind a file already has a row for
+// is not counted. Blind, and stated in OUTBOUND_SPEC.md §6: a program named by a VARIABLE
+// (a helper's argument or an argv element held in a name or a table, `row.binaries[name]`,
+// with neither the literal nor a `which()` in the call); a downloader inside a shell
+// string handed to a shell (`['sh', '-c', 'curl …']`); the Bun global reached by a
+// computed key on the global object or destructured out of it under another name; a
+// NON-literal `import()`; the importers of a wrapper module and the reads a callee makes
+// off a module or `Bun` it was handed (the wrapper / the hand-over is the site, as for
+// `fetch`); and `publication/` (separate packages), outside the scan as for `fetch`.
+// Over-read on purpose: a launcher argv whose downloader name is an ARGUMENT
+// (`sudo apt-get install curl`) is reported.
+// ---------------------------------------------------------------------------
+
+/** Node's client modules, and the bindings of each that DIAL out. */
+const NODE_DIALLERS: Readonly<Record<string, readonly string[]>> = {
+	http: ['request', 'get', 'ClientRequest'],
+	https: ['request', 'get', 'ClientRequest'],
+	http2: ['connect'],
+	net: ['connect', 'createConnection', 'Socket', 'Stream'],
+	tls: ['connect', 'TLSSocket'],
+	dgram: ['createSocket', 'Socket'],
+};
+
+/** Bun's own socket clients (`Bun.listen`/`Bun.serve` are inbound). */
+const BUN_DIALLERS: readonly string[] = ['connect', 'udpSocket'];
+
+/** Client packages: ANY runtime import is a site (none is a dependency today). */
+const CLIENT_PACKAGES: ReadonlySet<string> = new Set([
+	'ws',
+	'undici',
+	'axios',
+	'node-fetch',
+	'got',
+]);
+
+/** Globals whose `new` opens a connection. */
+const DIALLING_CONSTRUCTORS: readonly string[] = ['WebSocket', 'EventSource'];
+
+/** Calls that run a program named by their first argument (as a string). */
+const SPAWNERS: ReadonlySet<string> = new Set([
+	'spawn',
+	'spawnSync',
+	'exec',
+	'execSync',
+	'execFile',
+	'execFileSync',
+]);
+
+/** A program text that IS a downloader: `curl`, `/usr/bin/wget`, `X/curl`. */
+const DOWNLOADER = /^(?:\S*\/)?(curl|wget)(?:\.exe)?$/;
+
+/**
+ * An argv[0] that RUNS another program named later in the same argv: privilege and
+ * environment wrappers, and a container runner's subcommand (`compose exec -T svc curl …`
+ * — the runner's own binary is prefixed by a helper, so the literal array starts at
+ * `exec`). In such an argv a later element that IS a downloader is the program run.
+ */
+const LAUNCHER =
+	/^(?:\S*\/)?(?:sudo|doas|env|timeout|nice|nohup|runuser|docker|podman|compose|exec|run)$/;
+
+/** Objects whose `.Bun` IS the Bun global. */
+const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global', 'self', 'window']);
+
+/**
+ * Every spelling the detector can fire on contains one of these, so a file that spells
+ * none is skipped unparsed. Implied BY the detector, never narrower than it: a module
+ * specifier ends in its name and a quote, `Bun.connect` spells `connect`, a curl site
+ * spells `curl` — the planted controls run through this filter too.
+ */
+const TRANSPORT_HINT =
+	/(?:http|https|http2|net|tls|dgram)['"`]|['"`](?:bun|ws|undici|axios|node-fetch|got)['"`]|\bBun\b|\bconnect\b|udpSocket|WebSocket|EventSource|curl|wget/;
+
+interface TransportModule {
+	/** `node:https`, `Bun`, `package:ws` — the prefix of every kind it yields. */
+	readonly label: string;
+	/** The dialling bindings; null = every binding dials (a client package). */
+	readonly diallers: readonly string[] | null;
+}
+
+function transportModule(specifier: string): TransportModule | null {
+	if (specifier === 'bun') return { label: 'Bun', diallers: BUN_DIALLERS };
+	if (CLIENT_PACKAGES.has(specifier)) return { label: `package:${specifier}`, diallers: null };
+	const name = specifier.replace(/^node:/, '');
+	const diallers = NODE_DIALLERS[name];
+	return diallers === undefined ? null : { label: `node:${name}`, diallers };
+}
+
+/**
+ * The kind one binding of `module` yields: `member` null = the whole module. `default`
+ * is the whole module too: a node built-in's default export IS its namespace
+ * (`(await import('node:https')).default.request`).
+ */
+function dialKind(module: TransportModule, member: string | null): string | null {
+	if (module.diallers === null || member === null || member === 'default') return module.label;
+	return module.diallers.includes(member) ? `${module.label}.${member}` : null;
+}
+
+/** The kinds an object pattern destructures out of `module` (a rest element = the whole). */
+function destructuredKinds(module: TransportModule, pattern: AstNode): (string | null)[] {
+	return (pattern.properties as AstNode[]).map((property) => {
+		if (property.type === 'RestElement') return dialKind(module, null);
+		const key = property.computed === true ? literalSpecifier(property.key) : nameOf(property.key);
+		return dialKind(module, key);
+	});
+}
+
+/** The text a program argument spells, with `X` for each interpolation, or null. */
+function programText(node: unknown): string | null {
+	const expression = node as AstNode | null | undefined;
+	if (expression === null || expression === undefined) return null;
+	if (expression.type === 'StringLiteral') return expression.value as string;
+	if (expression.type === 'TemplateLiteral') {
+		return (expression.quasis as Array<{ value: { cooked: string } }>)
+			.map((quasi) => quasi.value.cooked)
+			.join('X');
+	}
+	if (expression.type === 'BinaryExpression' && expression.operator === '+') {
+		const left = programText(expression.left);
+		return left === null ? null : `${left}X`;
+	}
+	return null;
+}
+
+/** `spawn curl` / `spawn wget` when the text's first word is a downloader. */
+function downloaderKind(text: string | null): string | null {
+	const program = text?.trimStart().split(/\s+/)[0] ?? '';
+	const match = DOWNLOADER.exec(program);
+	return match === null ? null : `spawn ${match[1]}`;
+}
+
+/** The callee's name: `f` for `f(…)`, `x` for `a.x(…)` / `a['x'](…)`. */
+function calleeName(callee: AstNode): string | null {
+	if (callee.type === 'Identifier') return callee.name as string;
+	if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return null;
+	return callee.computed === true
+		? literalSpecifier(callee.property)
+		: nameOf(callee.property as AstNode);
+}
+
+/** The program an argv element names: a literal/path/template, or a binary table's `.curl`. */
+function argvProgram(element: AstNode | null | undefined): string | null {
+	if (element === null || element === undefined) return null;
+	if (element.type === 'MemberExpression' || element.type === 'OptionalMemberExpression') {
+		return calleeName(element);
+	}
+	return programText(element);
+}
+
+/** `spawn curl` when `text` IS a downloader, whole (a later argv element, a helper's argument). */
+function wholeDownloaderKind(text: string | null): string | null {
+	const match = text === null ? null : DOWNLOADER.exec(text);
+	return match === null || match === undefined ? null : `spawn ${match[1]}`;
+}
+
+/**
+ * argv[0] naming a downloader — or argv[0] a LAUNCHER and a later element that IS one
+ * (`['sudo', '-u', 'x', 'curl', …]`, `['exec', '-T', 'svc', 'curl', …]`).
+ */
+function argvKind(array: AstNode): string | null {
+	const elements = array.elements as (AstNode | null)[];
+	const first = argvProgram(elements[0]);
+	const direct = downloaderKind(first);
+	if (direct !== null || first === null || !LAUNCHER.test(first)) return direct;
+	for (const element of elements.slice(1)) {
+		const kind = wholeDownloaderKind(argvProgram(element));
+		if (kind !== null) return kind;
+	}
+	return null;
+}
+
+/**
+ * The curl/wget kind of one node, or null. A call is a site when it is a spawn-family
+ * call or `which()` whose leading string starts with a downloader, OR when ANY argument
+ * IS a downloader's name: a helper that takes the program by argument
+ * (`exec(ctx, 'curl', argv, …)` — the host installer resolves it to the OS row's path).
+ */
+function childKind(node: AstNode): string | null {
+	if (node.type === 'ArrayExpression') return argvKind(node);
+	if (node.type === 'TaggedTemplateExpression') {
+		const tag = calleeName(node.tag as AstNode);
+		return tag === '$' ? downloaderKind(programText(node.quasi)) : null;
+	}
+	if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return null;
+	const args = node.arguments as unknown[];
+	for (const argument of args) {
+		const kind = wholeDownloaderKind(programText(argument));
+		if (kind !== null) return kind;
+	}
+	const name = calleeName(node.callee as AstNode);
+	if (name === null || (name !== 'which' && !SPAWNERS.has(name))) return null;
+	return downloaderKind(programText(args[0]));
+}
+
+/** The Bun global as a transport module (`Bun.connect` → kind `Bun.connect`). */
+const BUN_GLOBAL = transportModule('bun') as TransportModule;
+
+/** A reference to the Bun global: `Bun`, `globalThis.Bun`, `globalThis['Bun']`, `self?.Bun`. */
+function isBunReference(node: AstNode, parent: AstNode | undefined): boolean {
+	if (node.type === 'Identifier') return node.name === 'Bun' && !isNameOnly(node, parent);
+	if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return false;
+	const object = node.object as AstNode;
+	return (
+		object.type === 'Identifier' &&
+		GLOBAL_OBJECTS.has(object.name as string) &&
+		readsProperty(node, 'Bun')
+	);
+}
+
+/** `const B = Bun` / `B = globalThis.Bun` — the alias name, or null. */
+function bunAliasName(node: AstNode, parent: AstNode | undefined): string | null {
+	if (parent?.type === 'VariableDeclarator' && parent.init === node) {
+		const id = parent.id as AstNode;
+		return id.type === 'Identifier' ? (id.name as string) : null;
+	}
+	if (parent?.type === 'AssignmentExpression' && parent.right === node) {
+		const left = parent.left as AstNode;
+		return left.type === 'Identifier' ? (left.name as string) : null;
+	}
+	return null;
+}
+
+/** Expression wrappers the value flows THROUGH (`Bun as X`); any other `TS*` parent is a type. */
+const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
+
+/**
+ * The Bun global read like a namespace (`namespaceUseKinds`): `Bun.connect`, `Bun?.connect`,
+ * `Bun['udpSocket']`, `const { connect } = Bun`, and Bun HANDED ON WHOLE (an argument, a
+ * property value, `Bun[k]` with a key the scanner cannot read) — the whole module, kind
+ * `Bun`. Not a use: an alias (registered in pass 1, its reads counted under its name), a
+ * `typeof` / comparison / `in` probe, a type.
+ */
+function bunGlobalKinds(node: AstNode, parent: AstNode | undefined): (string | null)[] {
+	if (!isBunReference(node, parent)) return [];
+	if (bunAliasName(node, parent) !== null) return [];
+	if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return [];
+	if (parent?.type === 'BinaryExpression') return [];
+	if (parent?.type.startsWith('TS') === true && !VALUE_WRAPPER.test(parent.type)) return [];
+	return namespaceUseKinds(BUN_GLOBAL, node, parent);
+}
+
+/** `new WebSocket(…)` / `new globalThis.EventSource(…)`. */
+function constructorKind(node: AstNode): string | null {
+	if (node.type !== 'NewExpression') return null;
+	const name = calleeName(node.callee as AstNode);
+	return name !== null && DIALLING_CONSTRUCTORS.includes(name) ? `new ${name}` : null;
+}
+
+/** The nearest ancestor that is not a wrapper (`await`, parentheses, a type assertion). */
+function bindingParent(ancestors: readonly AstNode[]): AstNode | undefined {
+	for (let index = ancestors.length - 1; index >= 0; index--) {
+		const ancestor = ancestors[index] as AstNode;
+		if (
+			!/^(AwaitExpression|ParenthesizedExpression|TS(As|Satisfies|NonNull)Expression)$/.test(
+				ancestor.type,
+			)
+		) {
+			return ancestor;
+		}
+	}
+	return undefined;
+}
+
+/** What a literal `import()` / `require()` of a transport module binds, given where it lands. */
+function loadKinds(
+	module: TransportModule,
+	load: AstNode,
+	ancestors: readonly AstNode[],
+	spaces: Map<string, TransportModule>,
+): (string | null)[] {
+	const parent = bindingParent(ancestors);
+	if (parent?.type === 'VariableDeclarator') {
+		const id = parent.id as AstNode;
+		if (id.type === 'ObjectPattern') return destructuredKinds(module, id);
+		if (id.type === 'Identifier') {
+			spaces.set(id.name as string, module);
+			return [];
+		}
+	}
+	const outer = ancestors[ancestors.length - 1];
+	const isMember = outer?.type === 'MemberExpression' || outer?.type === 'OptionalMemberExpression';
+	if (outer !== undefined && isMember && outer.object === load) {
+		const member = calleeName(outer);
+		if (!isDynamicImport(load)) return [dialKind(module, member)];
+		// An import() is a PROMISE: `.then`'s callback receives the module; any other member
+		// (`.catch`, `.finally` …) passes it on whole.
+		const call = ancestors[ancestors.length - 2];
+		if (member === 'then' && call?.type === 'CallExpression' && call.callee === outer) {
+			return thenKinds(module, (call.arguments as AstNode[])[0], spaces);
+		}
+	}
+	return [dialKind(module, null)];
+}
+
+/** `import(…)` (as opposed to `require(…)`, which returns the module itself). */
+function isDynamicImport(load: AstNode): boolean {
+	return (
+		load.type === 'ImportExpression' || (load.callee as AstNode | undefined)?.type === 'Import'
+	);
+}
+
+/**
+ * What `import(m).then(callback)` binds: the callback's FIRST parameter is the module —
+ * a name (registered as a namespace), a destructuring (its dialling keys), none (the
+ * module unused); a callback the scanner cannot read (a function value) is the whole.
+ */
+function thenKinds(
+	module: TransportModule,
+	callback: AstNode | undefined,
+	spaces: Map<string, TransportModule>,
+): (string | null)[] {
+	const isFunction =
+		callback?.type === 'ArrowFunctionExpression' || callback?.type === 'FunctionExpression';
+	if (callback === undefined || !isFunction) return [dialKind(module, null)];
+	const parameter = (callback.params as AstNode[])[0];
+	if (parameter === undefined) return [];
+	if (parameter.type === 'ObjectPattern') return destructuredKinds(module, parameter);
+	if (parameter.type === 'Identifier') {
+		spaces.set(parameter.name as string, module);
+		return [];
+	}
+	return [dialKind(module, null)];
+}
+
+/** The static half: import / export-from / import-equals statements. */
+function staticTransportKinds(
+	program: AstNode,
+	spaces: Map<string, TransportModule>,
+): (string | null)[] {
+	const kinds: (string | null)[] = [];
+	for (const statement of program.body as AstNode[]) {
+		const source = statement.source as AstNode | null | undefined;
+		if (statement.type === 'TSImportEqualsDeclaration' && statement.importKind !== 'type') {
+			const specifier = literalSpecifier((statement.moduleReference as AstNode).expression);
+			const module = specifier === null ? null : transportModule(specifier);
+			if (module !== null) spaces.set(nameOf(statement.id), module);
+			continue;
+		}
+		if (source === null || source === undefined) continue;
+		const module = transportModule(source.value as string);
+		if (module === null) continue;
+		if (statement.importKind === 'type' || statement.exportKind === 'type') continue;
+		if (statement.type === 'ExportAllDeclaration') {
+			kinds.push(dialKind(module, null));
+			continue;
+		}
+		// A client package is a site by being loaded at all (a side-effect import included).
+		if (module.diallers === null) kinds.push(module.label);
+		for (const binding of (statement.specifiers ?? []) as AstNode[]) {
+			if (binding.importKind === 'type' || binding.exportKind === 'type') continue;
+			if (binding.type === 'ImportSpecifier')
+				kinds.push(dialKind(module, nameOf(binding.imported)));
+			else if (binding.type === 'ExportSpecifier')
+				kinds.push(dialKind(module, nameOf(binding.local)));
+			else if (binding.type === 'ExportNamespaceSpecifier') kinds.push(dialKind(module, null));
+			else spaces.set(nameOf(binding.local), module); // namespace / default import
+		}
+	}
+	return kinds;
+}
+
+/** How a namespace binding of a transport module is used at one reference. */
+function namespaceUseKinds(
+	module: TransportModule,
+	node: AstNode,
+	parent: AstNode | undefined,
+): (string | null)[] {
+	const isMember =
+		parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression';
+	if (parent !== undefined && isMember && parent.object === node) {
+		return [dialKind(module, calleeName(parent))];
+	}
+	if (parent?.type === 'VariableDeclarator' && parent.id === node) return []; // its own binding
+	if (isParameterOf(node, parent)) return []; // its own binding (`.then((https) => …)`)
+	if (parent?.type === 'VariableDeclarator' && parent.init === node) {
+		const id = parent.id as AstNode;
+		if (id.type === 'ObjectPattern') return destructuredKinds(module, id);
+	}
+	return [dialKind(module, null)]; // handed on whole
+}
+
+/** Is `node` one of `parent`'s parameters (a function's own binding of the name)? */
+function isParameterOf(node: AstNode, parent: AstNode | undefined): boolean {
+	const params = parent?.params;
+	return Array.isArray(params) && params.includes(node);
+}
+
+/**
+ * The transport kinds one module opens, sorted — `node:https.request`, `node:net`,
+ * `Bun.connect`, `new WebSocket`, `package:ws`, `spawn curl` … Pure over its text, so
+ * planted controls prove what the real tree is checked for. A parse failure THROWS.
+ */
+function transportSites(file: string, source: string): string[] {
+	const program = parseProgram(file, source);
+	const spaces = new Map<string, TransportModule>();
+	const kinds: (string | null)[] = staticTransportKinds(program, spaces);
+	const body = (program.body as AstNode[]).filter(
+		(statement) =>
+			statement.type !== 'ImportDeclaration' &&
+			statement.type !== 'TSImportEqualsDeclaration' &&
+			!('source' in statement && statement.source),
+	);
+	// Pass 1: literal loads and aliases of the Bun global (they bind a namespace the
+	// second pass reads).
+	walkAst(body, [], (node, ancestors) => {
+		const specifier = loadedSpecifier(node);
+		const module = typeof specifier === 'string' ? transportModule(specifier) : null;
+		if (module !== null) kinds.push(...loadKinds(module, node, ancestors, spaces));
+		const parent = ancestors[ancestors.length - 1];
+		const alias = isBunReference(node, parent) ? bunAliasName(node, parent) : null;
+		if (alias !== null) spaces.set(alias, BUN_GLOBAL);
+	});
+	// Pass 2: namespace uses (aliases of Bun included), `Bun.*`, constructors, downloader children.
+	walkAst(body, [], (node, ancestors) => {
+		const parent = ancestors[ancestors.length - 1];
+		const space = node.type === 'Identifier' ? spaces.get(node.name as string) : undefined;
+		if (space !== undefined && !isNameOnly(node, parent)) {
+			kinds.push(...namespaceUseKinds(space, node, parent));
+		}
+		kinds.push(...bunGlobalKinds(node, parent), constructorKind(node), childKind(node));
+	});
+	return [...new Set(kinds.filter((kind): kind is string => kind !== null))].sort();
+}
+
+/** file → its transport kinds, for every file that has any. Comments never count. */
+function transportCensus(sources: ReadonlyMap<string, string>): Map<string, string[]> {
+	const census = new Map<string, string[]>();
+	for (const [file, source] of sources) {
+		const code = stripComments(source);
+		if (!TRANSPORT_HINT.test(code)) continue;
+		const kinds = transportSites(file, code);
+		if (kinds.length > 0) census.set(file, kinds);
+	}
+	return census;
+}
+
+interface TransportRow {
+	readonly file: string;
+	readonly kind: string;
+	/** What it dials, and why it is not on a door — never "it is safe". */
+	readonly reason: string;
+}
+
+/**
+ * EVERY non-`fetch` transport site of `src/` + `tools/`, as measured 2026-12-11 when the
+ * census learned them. Exact both ways, shrink-only: these are pre-existing sockets the
+ * `fetch` census was blind to, not new doors; a NEW one is red, never a new row by habit.
+ */
+const TRANSPORT_EXEMPT: readonly TransportRow[] = [
+	{
+		file: 'src/config/unix_socket.ts',
+		kind: 'Bun.connect',
+		reason:
+			'unixSocketIsLive (audit S2-17b): connects to THIS server’s own configured unix socket ' +
+			'path (`unix:` only — no hostname, no port, no network hop) to learn whether another ' +
+			'instance is listening before binding; ends the socket on open, sends nothing.',
+	},
+	{
+		file: 'src/core/install/dev_listener_check.ts',
+		kind: 'node:net.connect',
+		reason:
+			'Install/dev preflight `accepts()`: a TCP connect to the host:port the operator is about ' +
+			'to LISTEN on (0.0.0.0/:: mapped to loopback) to tell "in use" from "free"; 1 s timeout, ' +
+			'destroyed on connect, sends nothing. Its own listen address, never a caller-supplied one.',
+	},
+	{
+		file: 'src/core/install/dev_serve.ts',
+		kind: 'spawn curl',
+		reason:
+			'`bun run dev` serving check (class Curl, Bun.which): curl against the development ' +
+			'listener THIS install wrote (/health, the root login, /api/v1/counters) — --noproxy *, ' +
+			'--max-time 10, password on stdin (never on the command line); the child inherits this ' +
+			'process’s environment. curl, not fetch, because Bun’s TLS rejects the local authority’s ' +
+			'chain (header).',
+	},
+	{
+		file: 'src/core/install/host/stack/health.ts',
+		kind: 'spawn curl',
+		reason:
+			'The host installer’s last step probes the site it just installed through nginx on THIS ' +
+			'machine (STACK_BINARIES.curl, absolute path; --resolve name:port:127.0.0.1 or the trial ' +
+			'loopback origin, --max-time 20, -o /dev/null): a status code, no body read, no redirect followed.',
+	},
+	{
+		file: 'src/core/install/host/stack/up.ts',
+		kind: 'spawn curl',
+		reason:
+			'socketHealthProbe: `compose exec -T dedalo curl … --unix-socket <container socket> ' +
+			'http://localhost/health` — curl INSIDE the engine container this installer started, to that ' +
+			'engine’s own unix socket (no hostname resolved, no network hop); --max-time 10, -o /dev/null, ' +
+			'a status code only.',
+	},
+	{
+		file: 'src/core/install/host/production/first_boot.ts',
+		kind: 'spawn curl',
+		reason:
+			"healthProbe (`exec(ctx, 'curl', …)`, the OS row’s absolute curl): /health over the " +
+			'instance’s own unix socket (`--unix-socket ctx.paths.socket`, no hostname resolved, no ' +
+			'network hop) while the first boot is polled; --max-time 10, -o /dev/null, a status code only.',
+	},
+	{
+		file: 'src/core/install/host/production/public_probe.ts',
+		kind: 'spawn curl',
+		reason:
+			"statusProbe (`exec(ctx, 'curl', …)`): the instance through its public name, pinned to " +
+			'THIS machine by `--resolve <server_name>:<https port>:127.0.0.1` (SNI and Host are the ' +
+			'name, the socket is loopback); --max-time 20, -o /dev/null, no -L: a status code only.',
+	},
+	{
+		file: 'src/core/install/host/production/runtime.ts',
+		kind: 'spawn curl',
+		reason:
+			"bunFetch (`exec(ctx, 'curl', …)`): downloads the pinned Bun release zip from " +
+			'github.com (constant origin + the repo pin; --proto =https, --tlsv1.2, a 10-minute bound); ' +
+			'the zip’s sha256 must equal its committed .bun-sha256 row before anything is extracted ' +
+			'(assertVerifiedZip). NOT on the guard: `-L` FOLLOWS GitHub’s redirect to its asset host ' +
+			'with no resolve-and-vet of any hop.',
+	},
+	{
+		file: 'src/core/ai/model_fetch.ts',
+		kind: 'spawn curl',
+		reason:
+			'Model-weight downloads (the curl arm of the CARRY-14 row in EXEMPT): HUB_BASE + a pinned ' +
+			'revision, bytes sha256-verified against model_pins.json before use, idle bound only. ' +
+			'NOT on the guard: `-L` FOLLOWS the CDN redirect with no resolve-and-vet of any hop.',
+	},
+];
+
+const transportKey = (file: string, kind: string): string => `${file} :: ${kind}`;
+
+/**
+ * Planted sources, one per transport form — each run through `transportCensus`, the same
+ * filter + detector the real tree goes through. `kind` is what it must report.
+ */
+const PLANTED_TRANSPORTS: readonly { name: string; source: string; kind: string }[] = [
+	{
+		name: 'node:https request (named)',
+		source: "import { request } from 'node:https';\nexport const go = (u: string) => request(u);",
+		kind: 'node:https.request',
+	},
+	{
+		name: 'https.get through a bare-name namespace',
+		source: "import * as https from 'https';\nhttps.get('https://example.org/');",
+		kind: 'node:https.get',
+	},
+	{
+		name: 'http.request through a default import',
+		source: "import http from 'node:http';\nhttp.request({ host: 'example.org' });",
+		kind: 'node:http.request',
+	},
+	{
+		name: 'http2 connect, renamed',
+		source: "import { connect as dial } from 'node:http2';\ndial('https://example.org');",
+		kind: 'node:http2.connect',
+	},
+	{
+		name: 'net through require()',
+		source: "const net = require('net');\nnet.createConnection(80, 'example.org');",
+		kind: 'node:net.createConnection',
+	},
+	{
+		name: 'tls through a destructured import()',
+		source: "const { connect } = await import('node:tls');\nconnect(443, 'example.org');",
+		kind: 'node:tls.connect',
+	},
+	{
+		name: 'dgram socket',
+		source: "import dgram from 'node:dgram';\ndgram.createSocket('udp4');",
+		kind: 'node:dgram.createSocket',
+	},
+	{
+		name: 'a re-export of a dialler',
+		source: "export { request as get } from 'node:https';",
+		kind: 'node:https.request',
+	},
+	{
+		name: 'a namespace handed on whole',
+		source: "import * as net from 'node:net';\nexport const transport = net;",
+		kind: 'node:net',
+	},
+	{
+		name: 'Bun.connect',
+		source: "Bun.connect({ hostname: 'example.org', port: 443, socket: {} });",
+		kind: 'Bun.connect',
+	},
+	{
+		name: "Bun['udpSocket']",
+		source: "await Bun['udpSocket']({});",
+		kind: 'Bun.udpSocket',
+	},
+	{
+		name: 'connect destructured from Bun',
+		source: "const { connect } = Bun;\nconnect({ unix: '/x', socket: {} });",
+		kind: 'Bun.connect',
+	},
+	{
+		name: 'udpSocket imported from bun',
+		source: "import { udpSocket } from 'bun';\nawait udpSocket({});",
+		kind: 'Bun.udpSocket',
+	},
+	{
+		name: 'new WebSocket',
+		source: "const socket = new WebSocket('wss://example.org/');",
+		kind: 'new WebSocket',
+	},
+	{
+		name: 'new globalThis.EventSource',
+		source: "const feed = new globalThis.EventSource('https://example.org/feed');",
+		kind: 'new EventSource',
+	},
+	{
+		name: 'a client package',
+		source: "import WebSocket from 'ws';\nnew WebSocket.Server({ port: 1 });",
+		kind: 'package:ws',
+	},
+	{
+		name: 'a spawned curl (argv literal)',
+		source: "Bun.spawn(['curl', '-s', 'https://example.org/']);",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'a spawned wget (absolute path)',
+		source: "Bun.spawnSync(['/usr/bin/wget', '-q', 'https://example.org/']);",
+		kind: 'spawn wget',
+	},
+	{
+		name: 'a spawned curl (interpolated directory)',
+		source: 'const bin = "/opt";\nBun.spawn([`${bin}/curl`, "https://example.org/"]);',
+		kind: 'spawn curl',
+	},
+	{
+		name: 'a spawned curl from a binary table',
+		source: "run([BINARIES.curl, '-sS', 'https://example.org/']);",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'child_process execFile',
+		source:
+			"import { execFile } from 'node:child_process';\nexecFile('curl', ['https://example.org/']);",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'child_process exec, concatenated command',
+		source: "import { exec } from 'node:child_process';\nexec('curl -s ' + url);",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'a Bun shell template',
+		source: "import { $ } from 'bun';\nawait $`curl -s ${url}`;",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'Bun.which resolving curl',
+		source: "const bin = Bun.which('curl');",
+		kind: 'spawn curl',
+	},
+	// A literal import() is a PROMISE: a member read off it is a Promise method, never
+	// a module export, and what it resolves to is the module (review finding #5).
+	{
+		name: 'import() consumed through .then, namespace parameter',
+		source: "import('node:https').then((https) => https.request('https://example.org/'));",
+		kind: 'node:https.request',
+	},
+	{
+		name: 'import() consumed through .then, destructured parameter',
+		source: "import('node:net').then(({ connect }) => connect(80, 'example.org'));",
+		kind: 'node:net.connect',
+	},
+	{
+		name: 'import() handed to .then as a function value',
+		source: "import('node:tls').then(dial);",
+		kind: 'node:tls',
+	},
+	{
+		name: 'import() through another Promise method',
+		source: "const pending = import('node:http2').finally(done);",
+		kind: 'node:http2',
+	},
+	{
+		name: 'the default export of a loaded node module is the module',
+		source: "const m = await import('node:https');\nm.default.request('https://example.org/');",
+		kind: 'node:https',
+	},
+	// Bun reached another way than the bare identifier (review finding #6).
+	{
+		name: 'globalThis.Bun.connect',
+		source: "globalThis.Bun.connect({ hostname: 'example.org', port: 443, socket: {} });",
+		kind: 'Bun.connect',
+	},
+	{
+		name: "globalThis['Bun'].udpSocket",
+		source: "await globalThis['Bun'].udpSocket({});",
+		kind: 'Bun.udpSocket',
+	},
+	{
+		name: 'Bun?.connect',
+		source: "Bun?.connect({ hostname: 'example.org', port: 443, socket: {} });",
+		kind: 'Bun.connect',
+	},
+	{
+		name: 'an aliased Bun',
+		source: "const B = Bun;\nB.connect({ hostname: 'example.org', port: 443, socket: {} });",
+		kind: 'Bun.connect',
+	},
+	{
+		name: 'Bun handed on whole',
+		source: 'export const runtime = { dial: Bun };',
+		kind: 'Bun',
+	},
+	{
+		name: 'Bun read by a key the scanner cannot read',
+		source: 'await Bun[pick()]({});',
+		kind: 'Bun',
+	},
+	{
+		name: 'a launcher argv over-reads a downloader ARGUMENT (stated, on purpose)',
+		source: "Bun.spawn(['sudo', 'apt-get', 'install', '-y', 'curl']);",
+		kind: 'spawn curl',
+	},
+	// A program named by a helper's ARGUMENT, or behind a launcher (review finding #7).
+	{
+		name: 'a program-by-argument helper (the host installer’s exec)',
+		source: "exec(ctx, 'curl', ['-fsSL', 'https://example.org/x.zip'], 'download');",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'a program-by-argument helper, absolute path',
+		source: "probe(ctx, '/usr/bin/wget', ['-q', 'https://example.org/']);",
+		kind: 'spawn wget',
+	},
+	{
+		name: 'curl run inside a container (compose exec)',
+		source: "composeProbe(ctx, ['exec', '-T', 'dedalo', 'curl', '-s', 'http://localhost/']);",
+		kind: 'spawn curl',
+	},
+	{
+		name: 'curl behind sudo',
+		source: "Bun.spawn(['sudo', '-u', 'www-data', '/usr/bin/curl', 'https://example.org/']);",
+		kind: 'spawn curl',
+	},
+];
+
+/** Sources that open no socket out and must stay unreported. */
+const PLANTED_CLEAN: readonly { name: string; source: string }[] = [
+	{ name: 'isIP from node:net', source: "import { isIP, isIPv6 } from 'node:net';\nisIP('x');" },
+	{
+		name: 'a namespace read for a parser',
+		source: "import * as net from 'node:net';\nnet.isIP('x');",
+	},
+	{ name: 'a destructured require of a parser', source: "const { isIP } = require('node:net');" },
+	{ name: 'a type-only import', source: "import type { Socket } from 'node:net';\nlet s: Socket;" },
+	{
+		name: 'an inbound server',
+		source: "import { createServer } from 'node:http';\ncreateServer();",
+	},
+	{ name: 'Bun.serve', source: "Bun.serve({ fetch() { return new Response('x'); } });" },
+	{ name: 'curl as a later argument', source: "Bun.spawn(['git', 'clone', 'curl']);" },
+	{ name: 'curl in a package list', source: "const packages = ['git', 'curl', 'unzip'];" },
+	{ name: 'curl in a comment', source: "// Bun.spawn(['curl', url])\nconst x = 1;" },
+	{
+		name: 'a parser through .then',
+		source:
+			"import('node:net').then((net) => net.isIP('x'));\nimport('net').then(({ isIP }) => isIP('y'));",
+	},
+	{
+		name: 'Bun probed and read for non-socket members',
+		source:
+			"if (typeof Bun !== 'undefined') Bun.file('x');\nconst B = globalThis.Bun;\nB.file('y');\nlet t: typeof Bun.connect;",
+	},
+	{ name: 'curl inside a longer argument', source: "fact('cURL', 'curl is built in');" },
+	{
+		name: 'curl as a package behind a non-launcher',
+		source: "run(['apt-get', 'install', 'curl']);",
+	},
+];
+
+describe('outbound: every transport, not only fetch (RCY-387)', () => {
+	const census = transportCensus(new Map(sourceFiles().map((entry) => [entry.file, entry.code])));
+	const found = new Set(
+		[...census].flatMap(([file, kinds]) => kinds.map((kind) => transportKey(file, kind))),
+	);
+	const rows = new Map(TRANSPORT_EXEMPT.map((row) => [transportKey(row.file, row.kind), row]));
+
+	test('no module opens a non-fetch transport without a reasoned row', () => {
+		const offenders = [...found].filter((key) => !rows.has(key)).sort();
+		expect(
+			offenders,
+			'A socket opened outside fetch skips the resolve-and-vet, the redirect policy, the ' +
+				'timeout and the byte cap just as a raw fetch does. Reach another server through a ' +
+				`door (${GUARD}, ${HARVEST_DOOR}, src/external/transport.ts, ${AGENT_CHANNEL}); ` +
+				'engineering/OUTBOUND_SPEC.md names them. Only a site that genuinely can use none ' +
+				'(a unix socket, this machine’s own listener) gets a TRANSPORT_EXEMPT row, with a ' +
+				`reason saying so.\n  ${offenders.join('\n  ')}`,
+		).toEqual([]);
+	});
+
+	test('the transport rows may only SHRINK: a row whose site is gone is red', () => {
+		const stale = [...rows.keys()].filter((key) => !found.has(key)).sort();
+		expect(
+			stale,
+			`These rows name a transport the file no longer opens — DELETE them.\n  ${stale.join('\n  ')}`,
+		).toEqual([]);
+		expect(rows.size, 'a duplicated row').toBe(TRANSPORT_EXEMPT.length);
+		for (const row of TRANSPORT_EXEMPT) {
+			expect(row.reason.length, `${row.file}: a row needs a real reason`).toBeGreaterThan(80);
+		}
+	});
+
+	test('the census actually sees the tree (anti-vacuity)', () => {
+		// The rows are a census result, so a detector that went blind would fail the
+		// shrink-only test above; this names the known sites directly as well.
+		expect(found.has(transportKey('src/config/unix_socket.ts', 'Bun.connect'))).toBe(true);
+		expect(found.has(transportKey('src/core/ai/model_fetch.ts', 'spawn curl'))).toBe(true);
+		// The parser imports of node:net (isIP …) are in the tree and are NOT sites.
+		expect(found.has(transportKey(GUARD, 'node:net'))).toBe(false);
+	});
+
+	for (const planted of PLANTED_TRANSPORTS) {
+		test(`planted: ${planted.name} → ${planted.kind}`, () => {
+			const result = transportCensus(new Map([['src/core/planted.ts', planted.source]]));
+			expect(result.get('src/core/planted.ts') ?? []).toContain(planted.kind);
+		});
+	}
+
+	test('planted clean sources report nothing', () => {
+		for (const clean of PLANTED_CLEAN) {
+			const result = transportCensus(new Map([['src/core/planted.ts', clean.source]]));
+			expect(result.get('src/core/planted.ts') ?? [], clean.name).toEqual([]);
+		}
+	});
+
+	test('the fetch census alone is blind to every planted transport (why this census exists)', () => {
+		for (const planted of PLANTED_TRANSPORTS) {
+			const code = stripComments(planted.source);
+			const blanked = stripComments(planted.source, { blankStrings: true, blankRegexBodies: true });
+			expect(
+				OUTBOUND_CALL.test(code) || OUTBOUND_VALUE.test(blanked),
+				`${planted.name}: the fetch patterns see it — the control no longer proves anything`,
+			).toBe(false);
+		}
 	});
 });
 
@@ -3241,7 +4132,7 @@ describe('the harvest transport arming scope is opened only by the four test sea
 		expect(HARVEST_ARMING_BINDERS.length).toBe(4);
 		expect(armingBinders(sources)).toEqual([...HARVEST_ARMING_BINDERS].sort());
 		expect(armingProblems(sources)).toEqual([]);
-	});
+	}, 30_000); // parses src/ + tools/ + test/ + scripts/: ~5 s alone, past bun's default under load
 
 	test('every route to the opener is followed (synthetic)', () => {
 		const module = 'src/core/harvest/transport_arming.ts';

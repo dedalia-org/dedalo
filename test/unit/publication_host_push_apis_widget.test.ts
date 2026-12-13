@@ -1,7 +1,7 @@
 /**
  * publication_hosts.push_apis + get_value runtime_invalid / api_lockstep (publication host phase 4).
  *
- * ROOT ONLY (E10): a global admin who is not root is perm.denied and NOTHING is
+ * ROOT ONLY (E10): a global admin who is not root is perm.superuser_required and NOTHING is
  * loaded or dialled; a malformed host list is refused before the reconciler runs; the
  * answer is `data:false` with a sentence naming the cause whenever anything was refused
  * or failed. get_value reads the runtime ONCE (loadPanelRuntime), a corrupt runtime is a
@@ -144,9 +144,9 @@ function harness(options: HarnessOptions = {}) {
 }
 
 describe('publication_hosts.push_apis', () => {
-	test('a global admin who is not root is perm.denied: nothing loaded, nothing dialled', async () => {
+	test('a global admin who is not root is perm.superuser_required: nothing loaded, nothing dialled', async () => {
 		const h = harness();
-		await expect(h.push({}, ADMIN)).rejects.toMatchObject({ code: 'perm.denied' });
+		await expect(h.push({}, ADMIN)).rejects.toMatchObject({ code: 'perm.superuser_required' });
 		expect(h.reconciles).toEqual([]);
 		expect(h.counts.loads).toBe(0);
 	});

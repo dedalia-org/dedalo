@@ -355,14 +355,22 @@ others, and not a symbolic link. Otherwise:
   `chmod go-w` it, then resume;
 - the bootstrap stops, as root, when its cache is not root's alone.
 
+**And it must hold that Bun alone.** The rule names the directory whole, so a Bun in a directory
+shared with other programs (`/usr/local/bin/bun`) would let every account run all of them. init
+lists the directory first: when it holds anything but `bun` and `bunx`, or cannot be listed, it
+prints no command for that Bun, names what else is there, and asks you to install Bun under
+`/opt/dedalo/bun/<version>/` as above. The publication host's own rule and the guided install's
+Bun are held to the same two rules.
+
 A dependency install or a pairing that fails with `EPERM` while fapolicyd runs is named as
 fapolicyd, with the file to write, not as a network problem. To see what fapolicyd denied:
 `journalctl -u fapolicyd`; to check the compiled rules: `fagenrules --check`.
 
 ## EL 8 is not supported
 
-**EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 247
-(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes), and Bun
+**EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 249
+(`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes,
+`SocketBindAllow=` keeps each Publication API v2 on its own local ports), and Bun
 documents kernel 5.1 or newer. `install.sh` refuses EL 8 (and any kernel below 5.1) before it
 downloads Bun, and `provision apply` refuses its systemd. Upgrade the host to RHEL, Rocky or
 Alma 9 or 10.

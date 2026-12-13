@@ -67,7 +67,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
@@ -86,6 +86,7 @@ import {
 import { hostReview, hostTable } from '../../src/core/install/host/host_table.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { osRowById, supportedOsList } from '../../src/core/install/host/os_support.ts';
+import { sitePath } from '../../src/core/install/host/production/common.ts';
 import { databaseCommands } from '../../src/core/install/host/production/database.ts';
 import {
 	abortRequest,
@@ -99,7 +100,12 @@ import { recordedPlanContext } from '../../src/core/install/host/production/inst
 import { host_packages } from '../../src/core/install/host/production/packages.ts';
 import { dropinWrites, siblingTreeVerdict } from '../../src/core/install/host/production/units.ts';
 import { refreshInstanceUnits } from '../../src/core/install/host/production/units_refresh.ts';
-import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
+import {
+	certificatePaths,
+	siteText,
+	WEB_LOCK_DIR,
+	WEB_LOCK_WAIT_MS,
+} from '../../src/core/install/host/production/web.ts';
 import {
 	EXISTS_NOT_CREATED,
 	REVIEW_TODO_STEP,
@@ -128,6 +134,7 @@ import {
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
 import { chainTrustVerdict } from '../../src/core/install/host/tls_trust.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
+import { mapInclude, NGINX_MAP_INCLUDE } from '../../src/core/install/host/web/nginx.ts';
 import {
 	ANSWERS_FILE_SCHEMA,
 	buildInstallPlan,
@@ -186,6 +193,7 @@ import {
 	UNSUPPORTED_OS_RELEASE,
 	variantName,
 } from '../helpers/install_host_scratch.ts';
+import { plantRuntime } from '../helpers/refresh_units_scene.ts';
 
 const scratchBase = mkdtempSync(join(tmpdir(), 'dedalo_install_host_steps_'));
 afterAll(() => rmSync(scratchBase, { recursive: true, force: true }));
@@ -421,9 +429,11 @@ describe('every production variant runs end to end: Review ≡ run, files landed
 				'KILL',
 				'--',
 			]);
-			// The salt went to the one-time display, never to the transcript.
-			expect(first.transcript.shown.join('\n')).toContain('scratch-salt-value');
-			expect(first.transcript.lines.join('\n')).not.toContain('scratch-salt-value');
+			// The scratch child still sends an OLDER child's salt frame: printed nowhere (RCY-184).
+			expect(first.transcript.lines.join('\n')).toContain('engine steps: seed, ontologies, root');
+			expect([...first.transcript.lines, ...first.transcript.told].join('\n')).not.toContain(
+				'scratch-salt-value',
+			);
 			// (c) idempotent.
 			const second = await runHost(host, laterRequest('resume', plan));
 			expect(second.outcome.result).toBe('already_complete');
@@ -1159,6 +1169,15 @@ const PG = osRowById('ubuntu2604').pgBinDir;
 const PSQL_POSTGRES = `/usr/sbin/runuser -u postgres -- ${PG}/psql -X -q -A -t -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -d postgres`;
 const PUBLIC_HEALTH = `/usr/bin/curl -sS -o /dev/null -w %{http_code} --max-time 20 --resolve ${SERVER_NAME}:443:127.0.0.1 https://${SERVER_NAME}/health`;
 const RULE_COPY = `/etc/nginx/dedalo/${INSTANCE}/media_protection.conf`;
+const MAP_COPY = `/etc/nginx/dedalo/${INSTANCE}/media_protection_map.conf`;
+
+/** An instance's host registry entry on the scratch root (null: none). */
+function registryEntryOf(host: ScratchHost, name: string): { nginx_map_owner?: boolean } | null {
+	const path = join(host.root, `/var/lib/dedalo-install/instances/${name}.json`);
+	return existsSync(path)
+		? (JSON.parse(readFileSync(path, 'utf8')) as { nginx_map_owner?: boolean })
+		: null;
+}
 
 /** The engine child failing its run (an abort is then a FULL one: nothing live). */
 function engineFails(): RecordedResponse[] {
@@ -1194,6 +1213,11 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		const site = `/etc/nginx/conf.d/dedalo-${INSTANCE}.conf`;
 		// The host's nginx is left with the configuration it accepted (stage 1), never the refused one.
 		expect(readFileSync(join(host.root, site), 'utf8')).toBe(siteText(ctx, null));
+		// RCY-205: the rule copies the script rendered are put back too — absent on this fresh
+		// host — BEFORE any abort; the map ownership recorded first is rolled back (RCY-203).
+		for (const path of [RULE_COPY, MAP_COPY, NGINX_MAP_INCLUDE])
+			expect(existsSync(join(host.root, path)), path).toBe(false);
+		expect(registryEntryOf(host, INSTANCE)?.nginx_map_owner).toBe(false);
 		const abort = await runHost(host, laterRequest('abort', plan));
 		expect(abort.outcome.message).toBeNull();
 		expect(abort.outcome.result).toBe('aborted');
@@ -1225,12 +1249,19 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		expect(includes.filter((path) => path.startsWith(ctx.paths.media))).toEqual([]);
 		const apache = productionPlanCtx(DEBIAN_APACHE_LE);
 		const vhost = siteText(apache, certificatePaths(apache));
-		expect(vhost).not.toMatch(/AllowOverride\s+All/);
-		// Merged after every .htaccess: the instance's file can never switch CGI on, nor
-		// follow a link to another account's file (RCX-085).
-		expect(vhost).toMatch(
-			/<Location "\/dedalo\/media\/">\s*Options -Indexes -ExecCGI -FollowSymLinks \+SymLinksIfOwnerMatch\s*<\/Location>/,
-		);
+		// RCX-245: no .htaccess is ever read (every AllowOverride is None), and the media
+		// gate is an Include of root's copy — never a file under MEDIA_PATH.
+		const overrides = [...vhost.matchAll(/^\s*AllowOverride\s+(.+)$/gm)].map((m) => m[1]);
+		expect(overrides.length).toBeGreaterThan(0);
+		expect(new Set(overrides)).toEqual(new Set(['None']));
+		const apacheIncludes = [...vhost.matchAll(/^\s*Include\s+(\S+)$/gm)].map((m) => m[1]);
+		expect(apacheIncludes).toEqual([
+			`/etc/apache2/dedalo/${apache.paths.instance}/media_protection.conf`,
+		]);
+		const media =
+			new RegExp(`<Directory ${apache.paths.media}>([\\s\\S]*?)</Directory>`).exec(vhost)?.[1] ??
+			'';
+		expect(media).toContain(`Include ${apacheIncludes[0]}`);
 	});
 });
 
@@ -1710,10 +1741,10 @@ describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5
 			},
 		);
 		expect(outcome.failedStep).toBe('host_first_boot');
-		// Past the engine steps (campaign 3e E3): the ✖ hint names the salt's read command, never the value.
+		// Past the engine steps: the ✖ hint names no salt (RCY-184 retired campaign 3e E3's read command).
 		const hint = outcome.hint.join('\n');
-		expect(hint).toContain('(DEDALO_SALT_STRING)');
-		expect(hint).toContain(`read it with: sudo -u ded_${INSTANCE} grep ^DEDALO_SALT_STRING=`);
+		expect(hint).toContain('--resume');
+		expect(hint).not.toContain('DEDALO_SALT_STRING');
 		expect(hint).not.toContain('scratch-salt-value');
 		expect(outcome.message).toContain(`dedalo-ts@${INSTANCE}.service refused to boot (exit 78`);
 		expect(outcome.message).toContain(`journalctl -u dedalo-ts@${INSTANCE}.service`);
@@ -1750,6 +1781,33 @@ describe('a unit that REFUSED to boot stops the first-boot wait at once (phase 5
 });
 
 describe('an abort undoes only what it measured as created (review)', () => {
+	test("the shared runtime is kept while another instance's server drop-in runs it, even under a stale registry pin; an unreadable one keeps it too (RCY-119, runtime.ts undoBun)", async () => {
+		const abortWith = async (siblingDropin: string | null) => {
+			const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE, { responses: engineFails() });
+			expect(outcome.failedStep).toBe('host_engine');
+			const entry = join(host.root, '/var/lib/dedalo-install/instances/other.json');
+			writeFileSync(
+				entry,
+				JSON.stringify({ instance: 'other', bun_pin: '0.0.1', templates: true }),
+			);
+			if (siblingDropin !== null) {
+				const dropin = join(host.root, dropinPath('dedalo-ts@.service', 'other'));
+				mkdirSync(dirname(dropin), { recursive: true });
+				writeFileSync(dropin, siblingDropin);
+			}
+			const aborted = await runHost(host, laterRequest('abort', plan, DB));
+			expect(aborted.outcome.result).toBe('aborted');
+			return aborted.transcript.lines.join('\n');
+		};
+		const bun = `/opt/dedalo/bun/${BUN_PIN}/bun`;
+		expect(await abortWith(`[Service]\nExecStart=\nExecStart=${bun} run /x/server.ts\n`)).toContain(
+			'Bun kept (another instance uses it)',
+		);
+		expect(await abortWith('[Service]\nExecStart=/usr/bin/env bun run x\n')).toContain('Bun kept');
+		// CONTROL: the stale registry pin alone, no drop-in running it — removed
+		expect(await abortWith(null)).toContain('Bun removed');
+	});
+
 	test('PostgreSQL unknowable at the System check: the existing role is measured before the CREATE and never dropped', async () => {
 		const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE, {
 			responses: [
@@ -1878,6 +1936,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			},
 			source: host.source,
 		};
+		plantRuntime(host);
 		// the host drifted: an earlier release's server template, a hand-trimmed server drop-in
 		plantEarlierShipped(host, 'dedalo-ts@.service');
 		const serverDropin = join(host.root, dropinPath('dedalo-ts@.service', INSTANCE));
@@ -1941,6 +2000,7 @@ describe('an abort undoes only what it measured as created (review)', () => {
 
 	/** The refresh's seams over a scratch host; `calls` collects every systemctl argv. */
 	function refreshDeps(host: ScratchHost, calls: string[][]) {
+		plantRuntime(host);
 		return {
 			fs: hostFs(host.root, join(host.root, SCRATCH_DIR, 'owners.json')),
 			readRecord: readRecordOver(host),
@@ -2001,6 +2061,11 @@ describe('an abort undoes only what it measured as created (review)', () => {
 			);
 			planted.push(write.path);
 		}
+		// Its site, as an install writes it (stamped: the refresh re-renders only the
+		// installer's own file — body_caps_refresh.ts).
+		const site = join(host.root, sitePath(sibling));
+		mkdirSync(dirname(site), { recursive: true });
+		writeFileSync(site, siteText(sibling, certificatePaths(sibling)));
 		return planted;
 	}
 
@@ -2315,15 +2380,19 @@ describe('an abort undoes only what it measured as created (review)', () => {
 		const after = refreshInstanceUnits(INSTANCE, deps);
 		expect(after.blockers).toEqual([]);
 		expect(after.upgraded).toEqual([SERVER_TEMPLATE]);
-		// ── a registry entry without a bun pin: blocked with a sentence naming the entry.
+		// ── a registry entry without a bun pin is still READY: a hand sibling's runtime is
+		// read from its own drop-in's ExecStart, never from the registry (RCY-119).
 		const registry = join(host.root, '/var/lib/dedalo-install/instances/hand.json');
 		const entry = JSON.parse(readFileSync(registry, 'utf8'));
 		writeFileSync(registry, JSON.stringify({ ...entry, bun_pin: null }));
 		plantEarlierShipped(host, 'dedalo-ts@.service');
 		const noPin = refreshInstanceUnits(INSTANCE, deps);
-		expect(noPin.blockers[0]?.reason).toContain('names no bun pin');
+		expect(noPin.blockers).toEqual([]);
+		expect(noPin.upgraded).toEqual([SERVER_TEMPLATE]);
 		writeFileSync(registry, JSON.stringify(entry));
-		// ── CONTROL: no hand stamp and no record — still fail closed, as before.
+		// ── CONTROL: no hand stamp and no record — still fail closed, as before (the
+		// template an earlier release's again: the law judges only an upgrade).
+		plantEarlierShipped(host, 'dedalo-ts@.service');
 		writeFileSync(
 			serverDropin,
 			(pageBytes.get(dropinPath('dedalo-ts@.service', 'hand')) ?? '').replace(
@@ -2357,7 +2426,6 @@ describe('Done says what the route did (review)', () => {
 			outcome: outcome(result),
 			mode: result === 'aborted' ? 'abort' : 'fresh',
 			rootVerified: false,
-			shownOnce: [],
 			ending: { route, instance: INSTANCE, keptLive, undone },
 		});
 
@@ -2660,33 +2728,14 @@ describe('the service user is never removed while it still owns something (C3-9)
 	});
 });
 
-describe('the HOST owns the one-time salt display (C3-18)', () => {
-	test('no terminal on the run that completes: not shown, never logged, the read-back command said; the next run that has one shows it ONCE', async () => {
+describe('no run shows a salt (RCY-184; was the C3-18 one-time display)', () => {
+	test('a fresh run, a resume of the complete install and one that ADOPTS an orphaned engine print none; the record keeps no salt flag', async () => {
 		const host = scratchHost(UBUNTU_NGINX_LE);
 		const { plan, planFile } = productionPlan(UBUNTU_NGINX_LE);
-		const first = await runHost(host, freshRequest(planFile), { terminal: false });
+		const first = await runHost(host, freshRequest(planFile));
 		expect(first.outcome.result).toBe('complete');
-		expect(first.transcript.shown).toEqual([]);
-		expect(first.transcript.lines.join('\n')).not.toContain('scratch-salt-value');
-		expect(first.transcript.lines.join('\n')).toContain(
-			`read it with: sudo -u ded_${INSTANCE} grep ^DEDALO_SALT_STRING= /home/ded_${INSTANCE}/private/.env`,
-		);
-		expect(readStateFile(join(host.root, RUN_DIR))?.created.host?.salt_shown).toBe(false);
-		// A resume on a terminal (the install is complete: nothing runs) shows it, once.
 		const second = await runHost(host, laterRequest('resume', plan));
-		expect(second.transcript.shown.join('\n')).toContain('DEDALO_SALT_STRING = scratch-salt-value');
-		expect(second.transcript.lines.join('\n')).not.toContain('scratch-salt-value');
-		expect(readStateFile(join(host.root, RUN_DIR))?.created.host?.salt_shown).toBe(true);
-		const third = await runHost(host, laterRequest('resume', plan));
-		expect(third.transcript.shown).toEqual([]);
-	});
-
-	test('a resume that ADOPTS an engine which finished as an orphan shows the salt once', async () => {
-		const host = scratchHost(UBUNTU_NGINX_LE);
-		const { plan, planFile } = productionPlan(UBUNTU_NGINX_LE);
-		expect((await runHost(host, freshRequest(planFile), { terminal: false })).outcome.result).toBe(
-			'complete',
-		);
+		expect(second.outcome.result).toBe('already_complete');
 		// The parent died while its child went on and sealed (C3-29's orphan): host_engine running.
 		const runDir = join(host.root, RUN_DIR);
 		const state = readStateFile(runDir) as NonNullable<ReturnType<typeof readStateFile>>;
@@ -2696,9 +2745,12 @@ describe('the HOST owns the one-time salt display (C3-18)', () => {
 		const resumed = await runHost(host, laterRequest('resume', plan));
 		expect(resumed.outcome.result).toBe('complete');
 		expect(resumed.transcript.lines.join('\n')).toContain('verified (completed in an earlier run)');
-		expect(
-			resumed.transcript.shown.filter((line) => line.includes('scratch-salt-value')),
-		).toHaveLength(1);
+		for (const run of [first, second, resumed]) {
+			const printed = [...run.transcript.lines, ...run.transcript.told].join('\n');
+			expect(printed).not.toContain('scratch-salt-value');
+			expect(printed).not.toContain('DEDALO_SALT_STRING');
+		}
+		expect(JSON.stringify(readStateFile(runDir))).not.toMatch(/salt/i);
 	});
 });
 
@@ -2829,7 +2881,7 @@ describe("the engine child's last words while it stops are INSIDE the ✖ block 
 		const exit = spyOn(process, 'exit').mockImplementation(((code?: number) => {
 			throw new Error(`exit ${code}`);
 		}) as never);
-		const transcript = { lines: [] as string[], told: [] as string[], shown: [] as string[] };
+		const transcript = { lines: [] as string[], told: [] as string[] };
 		try {
 			await runHost(host, freshRequest(planFile), { wrapRunner, transcript });
 		} catch {
@@ -2950,10 +3002,10 @@ describe('the engine checks the backup directory the units write to (C3-55)', ()
 		});
 		expect(ctx.paths.backupDir).toBe('/data/zz_backups/museo');
 		// What the engine child is handed, planned as the child plans it.
-		const child = buildInstallPlan(
-			{ ...(engineAnswers(ctx) as Record<string, unknown>), root_password: ROOT_PASSWORD },
-			{ salt: 's' },
-		);
+		const child = buildInstallPlan({
+			...(engineAnswers(ctx) as Record<string, unknown>),
+			root_password: ROOT_PASSWORD,
+		});
 		expect(child.errors).toEqual([]);
 		const written = child.env.flatMap((section) => section.entries);
 		expect(written.find((item) => item.key === 'DEDALO_BACKUP_DIR')?.value).toBe(
@@ -3276,3 +3328,217 @@ describe('the local CA on production: end to end on every row × web server (g)'
 function sitePathOf(variant: HostVariant): string {
 	return osRowById(variant.os).web[variant.web].sitePath.replace('<i>', INSTANCE);
 }
+
+/**
+ * REVIEW C7a #4/#6/#7/#11 — host_web_site's own guarantees, each by its outcome:
+ * the host-wide web lock (RCY-209), the map ownership recorded before the include
+ * and handed over by a named include (RCY-203), the rule copies restored on a
+ * failed test (RCY-205), the same-map judge reading ROOT's copies only (RCY-202).
+ */
+describe('review C7a: host_web_site — web lock, map ownership, rule-copy restore, same-map judge', () => {
+	const MEDIA_RULES = `/opt/dedalo/instances/${INSTANCE}/bin/dedalo-media-rules.sh`;
+	const LOCK = `${WEB_LOCK_DIR}/install.lock`;
+	const OTHER_MAP = '/etc/nginx/dedalo/other/media_protection_map.conf';
+	const lockText = (pid: number) =>
+		`${JSON.stringify({ pid, host: hostname(), started_at: 'x', mode: 'fresh' })}\n`;
+
+	/** Another process holds the web lock on the scratch root (its file names a pid not ours). */
+	function foreignHeld(host: ScratchHost): boolean {
+		try {
+			return JSON.parse(readFileSync(join(host.root, LOCK), 'utf8')).pid !== process.pid;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * A fresh run whose clock ticks 1 s per read while host_web_site runs and another
+	 * process holds the web lock (the waiting loop reads it); the real clock otherwise.
+	 */
+	async function clockedRun(host: ScratchHost, onTick: (ticks: number) => void = () => {}) {
+		const transcript = { lines: [] as string[], told: [] as string[] };
+		const t0 = Date.now();
+		let ticks = 0;
+		const now = () => {
+			const site = transcript.lines.some((line) => line.includes('web: the site of'));
+			if (!site || !foreignHeld(host)) return Date.now();
+			ticks += 1;
+			onTick(ticks);
+			return t0 + ticks * 1000;
+		};
+		const { planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const { outcome } = await runHost(host, freshRequest(planFile), { now, transcript });
+		return { outcome, transcript, ticks: () => ticks };
+	}
+
+	test('RCY-209: a LIVE holder of the host-wide web lock — the step waits past the bound, then refuses with nothing of the site written', async () => {
+		const holder = Bun.spawn(['/bin/sleep', '60']);
+		try {
+			const host = scratchHost(UBUNTU_NGINX_LE, { files: new Map([[LOCK, lockText(holder.pid)]]) });
+			const run = await clockedRun(host);
+			expect(run.outcome.failedStep).toBe('host_web_site');
+			expect(run.outcome.message).toContain(
+				`another install holds the host-wide web lock (pid ${holder.pid}, since x)`,
+			);
+			expect(run.ticks()).toBeGreaterThan(WEB_LOCK_WAIT_MS / 1000);
+			expect(readFileSync(join(host.root, sitePathOf(UBUNTU_NGINX_LE)), 'utf8')).toBe(
+				siteText(frozenContext(host), null),
+			);
+			expect(loggedCommands(host.root).filter((line) => line.startsWith(MEDIA_RULES))).toEqual([]);
+			for (const path of [NGINX_MAP_INCLUDE, MAP_COPY])
+				expect(existsSync(join(host.root, path))).toBe(false);
+			// the foreign holder's lock is never taken from it
+			expect(readFileSync(join(host.root, LOCK), 'utf8')).toBe(lockText(holder.pid));
+		} finally {
+			holder.kill();
+		}
+	});
+
+	test('RCY-209: a holder that finishes while the step waits — the step goes on and the install completes', async () => {
+		const holder = Bun.spawn(['/bin/sleep', '60']);
+		try {
+			const host = scratchHost(UBUNTU_NGINX_LE, { files: new Map([[LOCK, lockText(holder.pid)]]) });
+			const run = await clockedRun(host, (ticks) => {
+				if (ticks === 60) rmSync(join(host.root, LOCK), { force: true });
+			});
+			expect(run.outcome.message).toBeNull();
+			expect(run.outcome.result).toBe('complete');
+			expect(run.ticks()).toBeGreaterThanOrEqual(60);
+		} finally {
+			holder.kill();
+		}
+	});
+
+	test('RCY-209: a DEAD holder is reclaimed and said; the lock is released after the step', async () => {
+		const dead = Number(Bun.spawnSync(['/bin/sh', '-c', 'echo $$']).stdout.toString().trim());
+		const host = scratchHost(UBUNTU_NGINX_LE, { files: new Map([[LOCK, lockText(dead)]]) });
+		const run = await clockedRun(host);
+		expect(run.outcome.result).toBe('complete');
+		expect(run.transcript.lines.join('\n')).toContain(
+			`the earlier, interrupted run's install lock was released (process ${dead} is no longer running)`,
+		);
+		expect(existsSync(join(host.root, LOCK))).toBe(false);
+	});
+
+	test('RCY-203: the map ownership is in the registry BEFORE the include is written (seen at the copy phase)', async () => {
+		const host = scratchHost(UBUNTU_NGINX_LE);
+		const seen: { owner: boolean | undefined; include: boolean }[] = [];
+		const { planFile } = productionPlan(UBUNTU_NGINX_LE);
+		const { outcome } = await runHost(host, freshRequest(planFile), {
+			wrapRunner: (runner) => ({
+				run: async (request) => {
+					if (request.argv[0] === MEDIA_RULES)
+						seen.push({
+							owner: registryEntryOf(host, INSTANCE)?.nginx_map_owner,
+							include: existsSync(join(host.root, NGINX_MAP_INCLUDE)),
+						});
+					return runner.run(request);
+				},
+			}),
+		});
+		expect(outcome.result).toBe('complete');
+		expect(seen).toEqual([{ owner: true, include: false }]);
+		expect(readFileSync(join(host.root, NGINX_MAP_INCLUDE), 'utf8')).toBe(mapInclude(INSTANCE));
+	});
+
+	/** Another instance on the host (its root map copy in place), its entry `owner` of the map. */
+	function withOther(owner: boolean, otherMap: string): Map<string, string> {
+		const files = decoys(UBUNTU_NGINX_LE);
+		files.set(
+			'/var/lib/dedalo-install/instances/other.json',
+			`${JSON.stringify({ instance: 'other', bun_pin: BUN_PIN, templates: true, selinux_module: false, nginx_map_owner: owner, media: '/srv/dedalo/other/dedalo/media' }, null, '\t')}\n`,
+		);
+		files.set(OTHER_MAP, otherMap);
+		return files;
+	}
+
+	const FAILS_AFTER_INCLUDE: RecordedResponse = {
+		match: '/usr/sbin/nginx -t',
+		whenPath: RULE_COPY,
+		exit: 1,
+		stderr: `nginx: [emerg] duplicate upstream "dedalo_${INSTANCE}"`,
+	};
+
+	for (const [state, owner, include] of [
+		['killed after the ownership, before the include', true, false],
+		['killed after the include', true, true],
+		[
+			'the registry says NOT the owner, the include names this instance (named fallback)',
+			false,
+			true,
+		],
+	] as const) {
+		test(`RCY-203: --abort of a run ${state} hands the include to the other instance`, async () => {
+			const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE, {
+				files: withOther(false, '# config-hash: other\n'),
+				responses: [FAILS_AFTER_INCLUDE],
+			});
+			expect(outcome.failedStep).toBe('host_web_site');
+			// the state a kill (no catch ran) would have left
+			const registry = join(host.root, `/var/lib/dedalo-install/instances/${INSTANCE}.json`);
+			const entry = JSON.parse(readFileSync(registry, 'utf8'));
+			writeFileSync(
+				registry,
+				`${JSON.stringify({ ...entry, nginx_map_owner: owner }, null, '\t')}\n`,
+			);
+			if (include) writeFileSync(join(host.root, NGINX_MAP_INCLUDE), mapInclude(INSTANCE));
+			const abort = await runHost(host, laterRequest('abort', plan));
+			expect(abort.outcome.message).toBeNull();
+			expect(readFileSync(join(host.root, NGINX_MAP_INCLUDE), 'utf8')).toBe(mapInclude('other'));
+			expect(registryEntryOf(host, 'other')?.nginx_map_owner).toBe(true);
+		});
+	}
+
+	test('RCY-205: a failed test after the copy phase puts the PREVIOUS rule copies back byte for byte (before any abort)', async () => {
+		const previous = new Map([
+			[RULE_COPY, '# the previous server copy\n'],
+			[MAP_COPY, '# config-hash: previous\n'],
+		]);
+		const { host, outcome } = await freshOn(UBUNTU_NGINX_LE, {
+			files: previous,
+			responses: [
+				{ match: '/usr/sbin/nginx -t', after: MEDIA_RULES, exit: 1, stderr: 'nginx: [emerg] x' },
+			],
+		});
+		expect(outcome.failedStep).toBe('host_web_site');
+		expect(loggedCommands(host.root).some((line) => line.startsWith(MEDIA_RULES))).toBe(true);
+		for (const [path, text] of previous)
+			expect(readFileSync(join(host.root, path), 'utf8'), path).toBe(text);
+	});
+
+	test("RCY-202: the owner's ROOT map copy differs from this one's — refused, nothing of the site written, the ownership not taken", async () => {
+		const { host, outcome } = await freshOn(UBUNTU_NGINX_LE, {
+			files: withOther(
+				true,
+				'# config-hash: other\nmap $uri $dedalo_svg_disposition { default inline; }\n',
+			),
+		});
+		expect(outcome.failedStep).toBe('host_web_site');
+		expect(outcome.message).toContain(
+			"the nginx media map of instance other (config-hash other) differs from this one's (scratch)",
+		);
+		expect(readFileSync(join(host.root, sitePathOf(UBUNTU_NGINX_LE)), 'utf8')).toBe(
+			siteText(frozenContext(host), null),
+		);
+		for (const path of [NGINX_MAP_INCLUDE, MAP_COPY])
+			expect(existsSync(join(host.root, path)), path).toBe(false);
+		expect(registryEntryOf(host, INSTANCE)?.nginx_map_owner).not.toBe(true);
+	});
+
+	test("RCY-202 control: the owner's root copy serves the same rules — the install completes, the engine's own (service-user) map never read", async () => {
+		const { host, outcome } = await freshOn(UBUNTU_NGINX_LE, {
+			files: withOther(true, '# config-hash: other\n'),
+		});
+		expect(outcome.message).toBeNull();
+		expect(outcome.result).toBe('complete');
+		expect(
+			existsSync(
+				join(
+					host.root,
+					`/srv/dedalo/${INSTANCE}/dedalo/media/dedalo_media_protection_map.nginx.conf`,
+				),
+			),
+		).toBe(false);
+		expect(existsSync(join(host.root, NGINX_MAP_INCLUDE))).toBe(false);
+	});
+});

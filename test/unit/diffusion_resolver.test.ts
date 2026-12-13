@@ -45,7 +45,12 @@ import type { PublicationPlan } from '../../src/diffusion/plan/types.ts';
 import type { VirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
 import { buildVirtualDiffusionTree } from '../../src/diffusion/plan/virtual_tree.ts';
 import type { ResolvedBatch, ResolveOptions } from '../../src/diffusion/resolve/resolver.ts';
-import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
+import {
+	resolvePublication,
+	STOP_PROBE_INTERVAL_MS,
+	throttledStopProbe,
+} from '../../src/diffusion/resolve/resolver.ts';
+import { publishedRecordsOf } from '../../src/diffusion/runner.ts';
 import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
@@ -188,11 +193,13 @@ describe('end-to-end resolution of one real record', () => {
 		}
 	});
 
-	test('an UNKNOWN parser fn fails LOUD: named batch error + empty column, never silent green', async () => {
+	test('an UNKNOWN parser fn fails LOUD: named batch error, record HELD BACK, never an empty column (RCY-091)', async () => {
 		// The fn-registry contract (dd1190 v7 properties are evolvable): an
 		// unknown FUTURE fn lands via the parser registry, and until it does the
-		// resolve path must surface a NAMED per-field error while leaving the
-		// column empty — never a silently-skipped step with a green run.
+		// resolve path must surface a NAMED per-field error — and, since RCY-091
+		// (RCX-059), HOLD THE RECORD BACK: projecting the errored field as an
+		// empty column would overwrite the value the public site holds (the C49
+		// posture of an external outage, extended to every field failure).
 		const sectionPlan = plan.sections.find((section) => section.sectionTipo === SECTION_TIPO);
 		if (sectionPlan === undefined) throw new Error('no primary SectionPlan');
 		const baselineRow = batches[0]?.rows[0];
@@ -228,15 +235,22 @@ describe('end-to-end resolution of one real record', () => {
 		const [primary] = evilBatches;
 		if (primary === undefined) throw new Error('no batch yielded');
 		// PINNED contract: the error is COLLECTED on the batch (the run itself
-		// does not abort — other columns of the record still publish)…
+		// does not abort)…
 		const named = primary.errors.filter((error) => error.fieldId === victim.id);
 		expect(named.length).toBe(1);
-		// …it NAMES the missing fn and the affected column…
+		// …it NAMES the missing fn and the affected column, and says the row was held…
 		expect(named[0]?.message).toContain('parser_future::thing');
+		expect(named[0]?.message).toContain('row SKIPPED');
 		expect(named[0]?.columnName).toBe(victim.columnName);
-		// …and the column lands EMPTY — a value here would be a silent wrong value.
-		expect(primary.rows[0]?.columns[victim.columnName] ?? null).toBeNull();
-		// The record still resolved (fail-loud is per-field, not run-fatal).
+		// …and NO row is produced: no column lands empty over the published value…
+		expect(primary.rows.filter((row) => Number(row.sectionId) === publishableId)).toEqual([]);
+		// …the record is held back (nothing written, nothing removed)…
+		expect(primary.skipped.map((entry) => Number(entry.sectionId))).toEqual([publishableId]);
+		expect(primary.skipped[0]?.reason).toContain(victim.columnName);
+		expect(primary.unpublishIds).toEqual([]);
+		// …so the runner publishes nothing for it (no dd1758 'published' row).
+		expect(publishedRecordsOf(primary)).toEqual([]);
+		// The gate still said publish: a held record is not an unpublished one.
 		expect(primary.records[0]?.status).toBe('publish');
 	}, 120_000);
 });
@@ -341,4 +355,64 @@ describe('determinism (parity + resume both depend on it)', () => {
 		const second = serialize(await runResolution(singleRecordOptions(publishableId, 1)));
 		expect(second).toEqual(first);
 	}, 480_000);
+});
+
+describe('cancel between the records of a batch (RCY-247)', () => {
+	test('a stop answered inside a batch throws diffusion.cancelled — the batch is never yielded', async () => {
+		let asked = 0;
+		const yielded: ResolvedBatch[] = [];
+		let caught: unknown;
+		try {
+			for await (const batch of resolvePublication(plan, {
+				sectionTipo: SECTION_TIPO,
+				runStartedAt: RUN_STARTED_AT,
+				tree,
+				...singleRecordOptions(publishableId, 0),
+				shouldStop: () => {
+					asked++;
+					return true;
+				},
+			})) {
+				yielded.push(batch);
+			}
+		} catch (error) {
+			caught = error;
+		}
+		expect(asked).toBe(1);
+		expect(yielded).toHaveLength(0);
+		expect((caught as { code?: string } | undefined)?.code).toBe('diffusion.cancelled');
+	}, 120_000);
+
+	test('a probe that says no lets the batch through (asked, never per record past the throttle)', async () => {
+		let asked = 0;
+		const batches = await runResolution({
+			...singleRecordOptions(publishableId, 0),
+			shouldStop: () => {
+				asked++;
+				return false;
+			},
+		});
+		expect(batches.length).toBeGreaterThan(0);
+		expect(asked).toBeGreaterThan(0);
+	}, 120_000);
+
+	test('the probe is throttled: at most one ask per STOP_PROBE_INTERVAL_MS', async () => {
+		let clock = 0;
+		let asked = 0;
+		const probe = throttledStopProbe(
+			() => {
+				asked++;
+				return false;
+			},
+			STOP_PROBE_INTERVAL_MS,
+			() => clock,
+		);
+		for (let i = 0; i < 50; i++) await probe();
+		expect(asked).toBe(1);
+		clock += STOP_PROBE_INTERVAL_MS;
+		await probe();
+		await probe();
+		expect(asked).toBe(2);
+		expect(await throttledStopProbe(undefined)()).toBe(false);
+	});
 });

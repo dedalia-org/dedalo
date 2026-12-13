@@ -46,6 +46,12 @@ export interface OntologyRecoverOptions {
 	rebuild: boolean;
 	/** false = dry run: report, write nothing. */
 	apply: boolean;
+	/**
+	 * WHO RUNS IT (RCY-070, review DE3): the rebuild phase's ONTOLOGY_RECONCILE
+	 * apply writes as this user and refuses without one. Required — the CLI is a
+	 * root-only door and names SUPERUSER_ID explicitly, never by default.
+	 */
+	actorUserId: number;
 	/** The recovery file; default = the effective slot (runtime_paths.ts). */
 	snapshotFile?: string;
 	/** The database the quiesce check connects through (default `postgres`). */
@@ -143,7 +149,13 @@ async function rebuildPhase(
 ): Promise<Pick<OntologyRecoverReport, 'rebuild' | 'rebuild_error'>> {
 	if (!options.rebuild) return { rebuild: null, rebuild_error: null };
 	try {
-		return { rebuild: await ONTOLOGY_RECONCILE.run({ apply: options.apply }), rebuild_error: null };
+		return {
+			rebuild: await ONTOLOGY_RECONCILE.run({
+				apply: options.apply,
+				actorUserId: options.actorUserId,
+			}),
+			rebuild_error: null,
+		};
 	} catch (error) {
 		if (options.apply || !options.snapshot) throw error;
 		// the text goes to the log, the report carries the code (SEC-18)

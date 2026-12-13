@@ -157,6 +157,7 @@ import {
 import { registryError } from '../../publication_host/wire.ts';
 import type { ReconcileReport } from '../../reconcile/registry.ts';
 import { type Principal, SUPERUSER_ID } from '../../security/permissions.ts';
+import { requireDoorSuperuser } from '../../update/door_class.ts';
 import type { PublicApiAddress, PublicationApiDocsEntry } from './publication_api.ts';
 import {
 	createSetupActions,
@@ -369,15 +370,6 @@ export function pushAnswerWithinMs(idleTimeoutSeconds: number): number {
 }
 
 // ── guards ──────────────────────────────────────────────────────────────────
-
-/** Root, not merely global admin (E10). Runs before anything is loaded or dialled. */
-function requireRoot(principal: Principal, action: string): void {
-	if (principal.userId !== SUPERUSER_ID) {
-		throw new DedaloError('perm.denied', {
-			message: `only the root user can run publication_hosts.${action}`,
-		});
-	}
-}
 
 function hostName(options: Record<string, unknown>): string {
 	const name = options.name;
@@ -1020,7 +1012,7 @@ async function pushMap(
  * than the one sent is a failure, never an OK.
  */
 const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'apply_rules');
+	requireDoorSuperuser('publication_hosts.apply_rules', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const record = requireHost(deps, name);
@@ -1080,7 +1072,7 @@ function probeNotSetUp(probe: GateProbe): boolean {
  * dials no agent: two bounded GETs through the public door (probe.ts).
  */
 const probePublicAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'probe_public');
+	requireDoorSuperuser('publication_hosts.probe_public', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	requireHost(deps, name);
@@ -1126,7 +1118,7 @@ function proposalLooked(found: ProbeProposal): string {
  * work media tree (probe.ts proposeProbePaths); stores nothing, dials nothing.
  */
 const proposeProbeAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'propose_probe');
+	requireDoorSuperuser('publication_hosts.propose_probe', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const found = await deps.proposeProbePaths(requireHost(deps, name));
@@ -1187,7 +1179,7 @@ export function boundMediaProbe(probe: MediaProbe): MediaProbe {
 
 /** probe: the agent's media.probe, read-only, but still root-only (E10: one rule for every action). */
 const probeAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'probe');
+	requireDoorSuperuser('publication_hosts.probe', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	requireHost(deps, name);
@@ -1205,7 +1197,7 @@ const probeAction: BoundAction = async (options, principal, loadDeps) => {
 
 /** rollback_api: swap the API's `current` back on the agent. */
 const rollbackApiAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'rollback_api');
+	requireDoorSuperuser('publication_hosts.rollback_api', principal);
 	const name = hostName(options);
 	const api = apiName(options);
 	const deps = await loadDeps();
@@ -1231,7 +1223,7 @@ const rollbackApiAction: BoundAction = async (options, principal, loadDeps) => {
  * credential.
  */
 const setHostFieldsAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'set_host_fields');
+	requireDoorSuperuser('publication_hosts.set_host_fields', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const patch = hostFieldPatch(options, deps.filterPublicQualities);
@@ -1256,7 +1248,7 @@ const setHostFieldsAction: BoundAction = async (options, principal, loadDeps) =>
  * inside the lock, so the registry is not written.
  */
 const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'remove_host');
+	requireDoorSuperuser('publication_hosts.remove_host', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const seen = requireHost(deps, name);
@@ -1291,7 +1283,7 @@ const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
  * `data: null, running: true` and finishes detached — never a connection cut mid-push.
  */
 const pushApisAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'push_apis');
+	requireDoorSuperuser('publication_hosts.push_apis', principal);
 	const hosts = pushHosts(options.hosts);
 	const deps = await loadDeps();
 	const round = deps.reconcilePublicationApis({
@@ -1360,7 +1352,7 @@ function mediaCopyMessage(name: string, report: ReconcileReport): string {
  * finishes detached in the lane; its outcome lands in the runtime file the panel reads.
  */
 const reconcileMediaCopyAction: BoundAction = async (options, principal, loadDeps) => {
-	requireRoot(principal, 'reconcile_media_copy');
+	requireDoorSuperuser('publication_hosts.reconcile_media_copy', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	requireHost(deps, name);

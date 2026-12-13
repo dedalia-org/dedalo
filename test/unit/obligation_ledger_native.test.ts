@@ -162,6 +162,7 @@ import { ensureSituation, situation } from '../../src/core/test_data/situations/
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { executeMoveLang as executeMoveLangUnscoped } from '../../src/core/update/transform/lang.ts';
 import { executeChangesInLocators as executeChangesInLocatorsUnscoped } from '../../src/core/update/transform/locators.ts';
+import { executePortalize as executePortalizeUnscoped } from '../../src/core/update/transform/portalize.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 /** The executor as its job door runs it: under the operator's principal. */
@@ -169,6 +170,8 @@ const executeMoveLang = (...args: Parameters<typeof executeMoveLangUnscoped>) =>
 	asTransformOperator(() => executeMoveLangUnscoped(...args));
 const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLocatorsUnscoped>) =>
 	asTransformOperator(() => executeChangesInLocatorsUnscoped(...args));
+const executePortalize = (...args: Parameters<typeof executePortalizeUnscoped>) =>
+	asTransformOperator(() => executePortalizeUnscoped(...args));
 
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
@@ -324,6 +327,32 @@ const MOVE_FROM_REF = 'zzot97';
 const MOVE_FROM_TERM = 'zzot96';
 /** Case 7f-copy: a scratch source of a record moved INTO the S7 legend section. */
 const MOVE_FROM_LEGEND = 'zzot95';
+/**
+ * Case 7h (move_to_portal): a scratch SOURCE key nothing observes (no ontology
+ * node) mapped onto the observed INDEXER of the new record, and the portal key
+ * the source record links it through.
+ */
+const PORTALIZE_FROM = 'zzot94';
+const PORTALIZE_PORTAL = 'zzot93';
+/**
+ * Case 7i (move_to_portal relocation posture): two scratch SOURCE keys (no
+ * ontology node) — one holding a locator to a DELETED record with history, one a
+ * value mapped onto the covered MIRROR — and the scratch key of the new term the
+ * dangling locator lands on.
+ */
+const RELOCATE_DANGLING = 'zzot92';
+const RELOCATE_MIRROR = 'zzot91';
+const RELOCATED_KEY = 'zzot90';
+
+/**
+ * Case 7j (move_to_portal value gates): a scratch section whose two
+ * `component_text_area` nodes (render class `html`) are the moved SOURCE and its
+ * TARGET, and the raw portal key the source links the new record through.
+ */
+const PORTALIZE_HTML_SECTION = 'zzot80';
+const PORTALIZE_HTML_FROM = 'zzot81';
+const PORTALIZE_HTML_TO = 'zzot82';
+const PORTALIZE_HTML_PORTAL = 'zzot83';
 
 /** A section's record counter (the move's id offset). */
 async function counterOf(tipo: string): Promise<number> {
@@ -346,6 +375,7 @@ const RUNTIME_SECTIONS = [
 	VIRT,
 	NEST_SECTION,
 	NLINK_SECTION,
+	PORTALIZE_HTML_SECTION,
 ];
 
 /** dd800 run records this file mints (case 3), swept in afterAll. */
@@ -385,6 +415,9 @@ const OWN_TERMS = situation({
 			parent: TERM_SECTION,
 			properties: { observe: [{ component_tipo: RELAY, server: { filter: false } }] },
 		},
+		{ tipo: PORTALIZE_HTML_SECTION, model: 'section', parent: 'dd14' },
+		{ tipo: PORTALIZE_HTML_FROM, model: 'component_text_area', parent: PORTALIZE_HTML_SECTION },
+		{ tipo: PORTALIZE_HTML_TO, model: 'component_text_area', parent: PORTALIZE_HTML_SECTION },
 		{ tipo: DEF_SECTION, model: 'section', parent: 'dd14' },
 		{
 			tipo: DEF_REL,
@@ -1496,6 +1529,169 @@ describe('the INSERT and DELETE doors declare their change (birth, death)', () =
 			await historyRows(TERM_SECTION, term, RELAY_INFO),
 			'the relay observer at the moved term never fired for the rebased referencer',
 		).toBeGreaterThan(0);
+	}, 60_000);
+
+	test('7h: a move_to_portal (portalize) row is a record write — the NEW record’s observed key is mirrored at its target', async () => {
+		// The source: a referencer whose UNOBSERVED scratch key points at 58,
+		// planted raw (the plant itself propagates nothing).
+		const r = await newRef();
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, jsonb_build_array($4::text::jsonb))
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REF_SECTION,
+				r,
+				PORTALIZE_FROM,
+				JSON.stringify({ id: 1, ...indexerLocator(T58), from_component_tipo: PORTALIZE_FROM }),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: REF_SECTION,
+					target_section: REF_SECTION,
+					portal: PORTALIZE_PORTAL,
+					components: [{ source_tipo: PORTALIZE_FROM, target_tipo: INDEXER }],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: the source links ONE new record, which carries the moved key as INDEXER.
+		const portal = (await keyOf(REF_SECTION, r, 'relation', PORTALIZE_PORTAL)) as {
+			section_id: number;
+		}[];
+		expect(portal.length).toBe(1);
+		const born = Number(portal[0]?.section_id);
+		expect(await keyOf(REF_SECTION, born, 'relation', INDEXER)).toEqual([
+			expect.objectContaining({ section_id: T58, from_component_tipo: INDEXER }),
+		]);
+		expect(
+			await mirrorOf(T58),
+			'the portalized record points at 58 through its observed key, but 58’s mirror does not list it — the transform declared no change to the ledger',
+		).toContain(born);
+	}, 60_000);
+
+	test('7i: a move_to_portal RELOCATES verbatim — a moved locator to a deleted record (with history) is kept, a moved MIRROR converges on the new record’s truth, the file commits', async () => {
+		// d: a record deleted through the delete door — its history row stays, so a
+		// hand save ADDING a locator to it is refused (relation.target_deleted).
+		const d = await newRef();
+		await deleteSectionRecord(REF_SECTION, d, USER_ID);
+		const [deletedHistory] = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
+			[REF_SECTION, d],
+		)) as { n: number }[];
+		expect(deletedHistory?.n, 'FLOOR: the deleted record has history').toBeGreaterThan(0);
+		const r = await newRef();
+		const dangling = {
+			id: 1,
+			type: 'dd151',
+			section_tipo: REF_SECTION,
+			section_id: d,
+			from_component_tipo: RELOCATE_DANGLING,
+		};
+		// a past derivation of the covered slot: a phantom referencer
+		const phantom = {
+			id: 1,
+			...indexerLocator(T58),
+			section_tipo: REF_SECTION,
+			section_id: r,
+			from_component_tipo: MIRROR,
+		};
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb)
+			   || jsonb_build_object($3::text, jsonb_build_array($4::text::jsonb), $5::text, jsonb_build_array($6::text::jsonb))
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				REF_SECTION,
+				r,
+				RELOCATE_DANGLING,
+				JSON.stringify(dangling),
+				RELOCATE_MIRROR,
+				JSON.stringify(phantom),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: REF_SECTION,
+					target_section: TERM_SECTION,
+					portal: PORTALIZE_PORTAL,
+					components: [
+						{ source_tipo: RELOCATE_DANGLING, target_tipo: RELOCATED_KEY },
+						{ source_tipo: RELOCATE_MIRROR, target_tipo: MIRROR },
+					],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		const portal = (await keyOf(REF_SECTION, r, 'relation', PORTALIZE_PORTAL)) as {
+			section_id: number;
+		}[];
+		expect(portal?.length, 'the row committed: the source links one new record').toBe(1);
+		const born = Number(portal[0]?.section_id);
+		expect(
+			await keyOf(TERM_SECTION, born, 'relation', RELOCATED_KEY),
+			'the moved locator to the deleted record is history: relocated verbatim, never refused',
+		).toEqual([expect.objectContaining({ section_tipo: REF_SECTION, section_id: d })]);
+		expect(
+			await mirrorOf(born),
+			'the moved MIRROR is a derivation: the new term’s slot converges on ITS truth (nobody references it), never the phantom',
+		).toEqual([]);
+		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_DANGLING)).toBeUndefined();
+		expect(await keyOf(REF_SECTION, r, 'relation', RELOCATE_MIRROR)).toBeUndefined();
+	}, 60_000);
+
+	test('7j: a move_to_portal relocation passes the VALUE gates — a moved rich text is sanitized on the new record', async () => {
+		// The source holds a rich text a save would have cleaned, planted raw (a v6
+		// value the gates never saw). A relocation writes stored values into ANOTHER
+		// record: it is a replay, and no replay passes the gates by (owner ruling
+		// 2026-11-18, component_value_gate_census_tripwire row persistMovedKeys).
+		const source = await createSectionRecord(PORTALIZE_HTML_SECTION, USER_ID);
+		const raw = '<p>kept</p><script>alert(1)</script><img src="x" onerror="alert(2)">';
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET string = COALESCE(string, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[
+				PORTALIZE_HTML_SECTION,
+				source,
+				PORTALIZE_HTML_FROM,
+				JSON.stringify([{ id: 1, lang: 'lg-spa', value: raw }]),
+			],
+		);
+		const recorder = new TransformRecorder(false);
+		await executePortalize(
+			[
+				{
+					source_section: PORTALIZE_HTML_SECTION,
+					target_section: PORTALIZE_HTML_SECTION,
+					portal: PORTALIZE_HTML_PORTAL,
+					components: [{ source_tipo: PORTALIZE_HTML_FROM, target_tipo: PORTALIZE_HTML_TO }],
+				},
+			],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		const portal = (await keyOf(
+			PORTALIZE_HTML_SECTION,
+			source,
+			'relation',
+			PORTALIZE_HTML_PORTAL,
+		)) as {
+			section_id: number;
+		}[];
+		expect(portal?.length, 'FLOOR: the source links one new record').toBe(1);
+		const rows = (await sql.unsafe(
+			`SELECT string->$3 AS value FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[PORTALIZE_HTML_SECTION, Number(portal[0]?.section_id), PORTALIZE_HTML_TO],
+		)) as { value: { value: string }[] | null }[];
+		const moved = rows[0]?.value?.[0]?.value ?? '';
+		expect(moved, 'FLOOR: the moved value landed').toContain('<p>kept</p>');
+		expect(moved).not.toContain('<script');
+		expect(moved).not.toContain('onerror');
 	}, 60_000);
 
 	test('7d: a CREATE stores the birth-column law — an `_hi` default indexed by its literal chain, a covered slot’s default NEVER stored', async () => {

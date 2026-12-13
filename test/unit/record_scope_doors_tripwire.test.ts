@@ -51,10 +51,22 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_rag_api:similar_objects': ['test/unit/rag_image_context_acl_native.test.ts'],
 	'dd_rag_api:search_by_text_image': ['test/unit/rag_image_context_acl_native.test.ts'],
 	'dd_rag_api:characterize_object': ['test/unit/rag_multimodal.test.ts'],
-	'dd_identify_api:get_proposals': ['test/unit/identify_api.test.ts'],
+	// identify_scope_native drives the PRODUCTION scope defaults with an
+	// out-of-project candidate + a root control (RCY-428); the older files only
+	// refuse at the section grant and inject the scope seam open.
+	'dd_identify_api:get_proposals': [
+		'test/unit/identify_api.test.ts',
+		'test/unit/identify_scope_native.test.ts',
+	],
 	'dd_identify_api:resolve_type_link': ['test/unit/identify_api.test.ts'],
-	'dd_identify_api:find_matches': ['test/unit/identify_api.test.ts'],
-	'dd_identify_api:identify_by_image': ['test/unit/identify_by_image.test.ts'],
+	'dd_identify_api:find_matches': [
+		'test/unit/identify_api.test.ts',
+		'test/unit/identify_scope_native.test.ts',
+	],
+	'dd_identify_api:identify_by_image': [
+		'test/unit/identify_by_image.test.ts',
+		'test/unit/identify_scope_native.test.ts',
+	],
 };
 
 /**

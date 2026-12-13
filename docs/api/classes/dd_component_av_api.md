@@ -153,8 +153,8 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 ### Accepts
 
 - `source`: object (required) — `tipo`, `section_tipo`, `section_id`, plus `tag_id` (the index entry).
-- `options.quality`: string (optional) — the source quality; the component default when absent.
-- `options.tc_in_secs` / `options.tc_out_secs`: number — the cut window in seconds.
+- `options.quality`: string (optional) — the source quality; the component default when absent. A master tier (`original`, `modified`) is refused (`media.invalid_quality`): a fragment is cut from a served tier.
+- `options.tc_in_secs` / `options.tc_out_secs`: number — the cut window in seconds. The window ends at the source's end at most (`tc_out_secs` past it is clamped); an in-point at or past the end is refused (`media.invalid_timecode`).
 - `options.watermark`: boolean (optional).
 
 ### Returns
@@ -163,6 +163,8 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 
 !!! note
     The gate is section **read** (level ≥ 1) even though the action writes a file. The output is a derivative of bytes the caller may already stream in the player, and the button lives on every index row a consultation user can open — raising the bar would silently remove the capability from the users it exists for. A long clip really can take an hour, so the handler imposes no budget of its own; the producer's inactivity cap is what distinguishes slow from wedged.
+
+    The cut files are a bounded cache: a quality folder's `fragments/` keeps its newest 64 cuts, and an older one is cut again on its next download.
 
 ### Example request
 

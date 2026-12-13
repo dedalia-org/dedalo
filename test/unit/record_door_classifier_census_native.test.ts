@@ -83,7 +83,7 @@ const EXEMPT: Readonly<Record<string, { reason: string; rows: number }>> = {
 		reason:
 			'ONE target per call — the hierarchy’s own term component on its own root record (the ontology names both, never a payload). A membership refusal here is a misconfigured hierarchy, not a foreign row of a batch: it propagates loudly instead of being reported as a permission verdict.',
 	},
-	'src/core/ontology/hierarchy_state.ts#ensureRootTerm': {
+	'src/core/ontology/hierarchy_state.ts#mintRootTerm': {
 		rows: 1,
 		reason:
 			'classifies the CREATE rule’s refusal of a root term (mintDeclaredRootTerm — a section-level create, no component target): step 4b never answers it.',

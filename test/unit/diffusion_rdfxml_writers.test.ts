@@ -767,6 +767,11 @@ const XML_CASES: Record<string, string[]> = {
 	'first part without a root (joined with a newline)': ['plain text', XML_A, XML_B],
 	'a later part without the root (included trimmed)': [XML_A, '  <other>x</other>  ', XML_B],
 	CRLF: [XML_A.replace(/\n/g, '\r\n'), XML_B.replace(/\n/g, '\r\n')],
+	'a later part of ANOTHER root nests without its declaration (RCX-198)': [
+		XML_A,
+		'<?xml version="1.0" encoding="utf-8"?>\r\n<persons>\n  <p>7</p>\n</persons>\n',
+		XML_B,
+	],
 };
 
 /** Deterministic PRNG (mulberry32) — the fuzz is seeded, never wall-clock. */
@@ -830,6 +835,22 @@ function expectedRdfMerge(parts: string[]): string {
 	return `${header}${union}${merged.slice(header.length + firstOpener.length)}`;
 }
 
+/**
+ * The xml merge's expected bytes: the frozen oracle, EXCEPT a later part
+ * WITHOUT the first part's root (another section's record document) nests
+ * without its own `<?xml …?>` (RCX-198 — WC-2026-12-11-diffusion-xml-rdf-well-formed):
+ * the oracle kept it and the merged feed was not well-formed. Whenever no such
+ * part carries a declaration this IS the oracle.
+ */
+function expectedXmlMerge(parts: string[]): string {
+	const merged = mergeXmlParts(parts);
+	const header = '<?xml version="1.0" encoding="utf-8"?>\n<';
+	const nonEmpty = parts.filter((part) => part && part.trim().length > 0);
+	if (nonEmpty.length < 2 || !merged.startsWith(header)) return merged;
+	const opened = header.length - 1;
+	return merged.slice(0, opened) + merged.slice(opened).replace(/<\?xml[^>]*\?>\s*/g, '');
+}
+
 describe("rdf merge: the envelope declares the UNION of the parts' xmlns (T1-4)", () => {
 	test('a prefix only a LATER part declares reaches the merged envelope', async () => {
 		const merged = await streamedMerge(rdfModule.writeMergedRdf, 'writeMergedRdf', [RDF_B, RDF_A]);
@@ -888,7 +909,7 @@ describe('streamed merge == frozen oracle (PERF-2/DIFF-4)', () => {
 				parts,
 			);
 			if (name.startsWith('BOM visible')) expect(mergeXmlParts(parts)).toContain('\uFEFF');
-			expect(merged).toBe(mergeXmlParts(parts));
+			expect(merged).toBe(expectedXmlMerge(parts));
 		});
 	}
 	test(`rdf + xml: seeded fuzz (${FUZZ_ROUNDS} rounds each, seed ${FUZZ_SEED})`, async () => {
@@ -909,7 +930,7 @@ describe('streamed merge == frozen oracle (PERF-2/DIFF-4)', () => {
 					'writeMergedXml',
 					xmlParts,
 				),
-			).toBe(mergeXmlParts(xmlParts));
+			).toBe(expectedXmlMerge(xmlParts));
 		}
 	});
 });

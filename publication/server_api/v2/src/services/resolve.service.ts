@@ -70,7 +70,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, withTableProjection } from './schema.service';
+import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
@@ -283,26 +283,16 @@ export async function resolveRelations(
   /** The request language (TODO-101): narrows every level to that variant; absent/empty = all. */
   lang?: string,
 ): Promise<Record<string, unknown>[]> {
-  const relationMap = parseRelationMap(relationMapRaw);
+  const relationMap = withImpliedPrefixes(parseRelationMap(relationMapRaw));
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveCells can re-derive its own
   // children.
   const topLevelKeys: RelationMap = {};
   const deepKeys: Record<string, string> = {};
-
   for (const [key, target] of Object.entries(relationMap)) {
-    if (key.includes('.')) {
-      const [column, deepField] = key.split('.', 2);
-      deepKeys[key] = target;
-      // The prefix column must be resolved for the nested step to have anything to work
-      // on; default it to the same-named table, unless the caller already said otherwise.
-      if (!topLevelKeys[column]) {
-        topLevelKeys[column] = column;
-      }
-    } else {
-      topLevelKeys[key] = target;
-    }
+    if (key.includes('.')) deepKeys[key] = target;
+    else topLevelKeys[key] = target;
   }
   // Every target, the implicit prefix defaults included, is proven before the first read.
   await assertResolveTargets(db, { ...topLevelKeys, ...deepKeys });
@@ -325,6 +315,64 @@ export async function resolveRelations(
   }
 
   return result;
+}
+
+/**
+ * The request map with every PATH checked and its middle levels filled in (RCY-279).
+ *
+ * A key is a path of columns, one per nesting level: `a.b.c` resolves `a`, then `b` inside each
+ * resolved `a` row, then `c` inside each resolved `b` row. Every proper prefix must itself be
+ * resolved for the next level to have rows to descend into, so a missing one is added against
+ * the same-named table (`a → a`, `a.b → b`); a prefix the caller named keeps the caller's target.
+ * A path deeper than MAX_RESOLVE_DEPTH levels, or with an empty segment, is the caller's 400 —
+ * refused, never silently cut: the third segment of `a.b.c` was once dropped and the middle
+ * cell served raw under a 200.
+ */
+function withImpliedPrefixes(map: RelationMap): RelationMap {
+  const filled: RelationMap = { ...map };
+  for (const key of Object.keys(map)) {
+    const segments = resolvePathSegments(key);
+    for (let level = 1; level < segments.length; level++) {
+      const prefix = segments.slice(0, level).join('.');
+      if (!(prefix in filled)) filled[prefix] = segments[level - 1] as string;
+    }
+  }
+  return filled;
+}
+
+/** The columns of a resolve path, one per level — or the caller's 400. */
+function resolvePathSegments(key: string): string[] {
+  const segments = key.split('.');
+  if (segments.some(segment => segment === '')) {
+    throw new ValidationError(`resolve_relations key "${key}" has an empty path segment`);
+  }
+  if (segments.length > MAX_RESOLVE_DEPTH) {
+    throw new ValidationError(
+      `resolve_relations key "${key}" nests ${segments.length} levels; at most ${MAX_RESOLVE_DEPTH} (MAX_RESOLVE_DEPTH) may be resolved`,
+    );
+  }
+  return segments;
+}
+
+/**
+ * The keys one level down from `field`: `children` (a column of the fetched rows → its target)
+ * and `descendants` (the deeper paths, relative to the fetched rows: `b.c` under `a` for
+ * `a.b.c`), which the child level splits again in turn.
+ */
+function childKeysOf(
+  deepKeys: Record<string, string>,
+  field: string,
+): { children: Record<string, string>; descendants: Record<string, string> } {
+  const children: Record<string, string> = {};
+  const descendants: Record<string, string> = {};
+  const prefix = `${field}.`;
+  for (const [deepKey, deepTarget] of Object.entries(deepKeys)) {
+    if (!deepKey.startsWith(prefix)) continue;
+    const relative = deepKey.slice(prefix.length);
+    if (relative.includes('.')) descendants[relative] = deepTarget;
+    else children[relative] = deepTarget;
+  }
+  return { children, descendants };
 }
 
 /**
@@ -351,7 +399,19 @@ async function assertResolveTargets(db: string, map: RelationMap): Promise<void>
     if (target === 'auto') continue;
     const [table, column] = target.split('.', 2);
     await assertCallerTable(db, table, 'resolve_relations');
-    if (column !== undefined) validateColumnName(column);
+    if (column !== undefined) await assertCallerColumn(db, table, column);
+  }
+}
+
+/**
+ * Contract rule 1 for a `table.column` target's COLUMN (RCY-273): its grammar AND its existence.
+ * A grammar-only check let `informant.nosuch` reach the tally, where MariaDB's 1054 became a
+ * logged 500 relation-resolution-failed — a client typo any anonymous caller could mint.
+ */
+async function assertCallerColumn(db: string, table: string, column: string): Promise<void> {
+  validateColumnName(column);
+  if (!(await tableHasColumn(db, table, column))) {
+    throw new ValidationError(`resolve_relations target column "${table}.${column}" does not exist`);
   }
 }
 
@@ -509,33 +569,27 @@ async function resolveCells(
 
   const index = await fetchIndexedRows(db, table, matchColumn, cells.flatMap(cell => cell.ids), context);
 
-  // Deep resolution: check if there are nested resolve keys for this column.
-  // `deepKeys` is keyed by full path ("eventos.documentos"); strip our own prefix to learn
-  // what to expand on the rows we just fetched ("documentos").
-  const childDeepKeys: Record<string, string> = {};
-  for (const [deepKey, deepTarget] of Object.entries(deepKeys)) {
-    const prefix = `${field}.`;
-    if (deepKey.startsWith(prefix)) {
-      const childField = deepKey.slice(prefix.length);
-      childDeepKeys[childField] = deepTarget;
-    }
-  }
+  // Deep resolution: the nested resolve keys under this column. `deepKeys` is keyed by path
+  // RELATIVE to the rows this level holds ("eventos.documentos.image" at the top); strip our
+  // own prefix to learn what to expand on the rows we just fetched ("documentos") and what to
+  // hand down to them ("documentos.image") — each level splits the rest of the path again.
+  const { children, descendants } = childKeysOf(deepKeys, field);
 
   // DoS bound #2 — the DEPTH of the fan-out, which is the dangerous one: each level
   // multiplies the queries of the level above, so an uncapped chain is exponential.
-  // MAX_RESOLVE_DEPTH stops it dead. Note the recursive call passes `{}` for deepKeys, so
-  // the child cannot spawn grandchildren of its own — a dotted key buys exactly one extra
-  // level, and the cap is the ceiling on nesting rather than the usual case.
+  // MAX_RESOLVE_DEPTH bounds it: a deeper path is refused up front (withImpliedPrefixes, a
+  // 400), and this guard is the backstop that holds whatever reaches it.
   //
   // Each fetched row is expanded ONCE, before it is placed: a row two parent rows share is
   // the same object, never resolved twice.
-  if (Object.keys(childDeepKeys).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
+  if (Object.keys(children).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
     const fetched = index.rows;
-    for (const [childField, childTarget] of Object.entries(childDeepKeys)) {
+    for (const [childField, childTarget] of Object.entries(children)) {
+      const childPath = `${path}.${childField}`;
       try {
-        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, {}, depth + 1, context, `${path}.${childField}`);
+        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, descendants, depth + 1, context, childPath);
       } catch (error) {
-        throw asResolutionFailure(error, `${path}.${childField}`, childTarget);
+        throw asResolutionFailure(error, childPath, childTarget);
       }
     }
   }
@@ -646,7 +700,8 @@ function foldKey(id: string): string {
  * The rows the ids name (`rows`, each once) and `rowsFor(id)`: every lang variant under the
  * id, in fetch order. Read in chunks of MAX_RESOLVE_ROWS distinct ids, so no statement is
  * wider than the per-cell bound it replaced — batching cuts the statement COUNT, never
- * widens one. Each row's own weight is recorded in `costs` for placeRows.
+ * widens one. Each row's own weight is recorded in `costs` for placeRows — by fetchRowsByIds,
+ * from the RAW row, before it is decoded (decodeWeighed, RCY-020).
  */
 async function fetchIndexedRows(
   db: string,
@@ -659,10 +714,9 @@ async function fetchIndexedRows(
   const distinct = [...new Map(ids.map(id => [idKey(id, matchColumn), id])).values()];
   const rows: Record<string, unknown>[] = [];
   for (let i = 0; i < distinct.length; i += MAX_RESOLVE_ROWS) {
-    rows.push(...await fetchRowsByIds(db, table, matchColumn, distinct.slice(i, i + MAX_RESOLVE_ROWS), lang, notices));
+    rows.push(...await fetchRowsByIds(db, table, matchColumn, distinct.slice(i, i + MAX_RESOLVE_ROWS), lang, notices, costs));
   }
   const exact = groupBy(rows, row => idKey(row[matchColumn], matchColumn));
-  for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
   if (matchColumn === COLUMNS.SECTION_ID) return { rows, rowsFor: id => exact.get(idKey(id, matchColumn)) ?? [] };
 
   const folded = groupBy(rows, row => foldKey(String(row[matchColumn])));
@@ -705,6 +759,8 @@ async function fetchRowsByIds(
   ids: (number | string)[],
   lang: string | undefined,
   notices: ResolveNotice[],
+  /** Where each fetched row's weight is recorded for placeRows (absent: no copies are placed). */
+  costs?: RowCosts,
 ): Promise<Record<string, unknown>[]> {
   const coerced: (number | string)[] = matchColumn === COLUMNS.SECTION_ID
     ? ids.map(id => Number(id))
@@ -714,7 +770,7 @@ async function fetchRowsByIds(
   // A column that is not a record key may match several records per id: the last one wins,
   // with an alert (owner ruling 2026-12-06). `section_id` is the key by definition.
   if (matchColumn !== COLUMNS.SECTION_ID && !(await columnIsRecordKey(db, table, matchColumn))) {
-    return fetchLastMatches(db, table, matchColumn, params, notices, lang);
+    return fetchLastMatches(db, table, matchColumn, params, notices, lang, costs);
   }
   const placeholders = params.map(() => '?').join(',');
 
@@ -734,7 +790,22 @@ async function fetchRowsByIds(
       { columns },
     );
   });
-  return parseJsonStrings(rows as Record<string, unknown>[]);
+  return decodeWeighed(rows as Record<string, unknown>[], costs);
+}
+
+/**
+ * Decode fetched rows (utils/parse-json), recording each row's weight FIRST (RCY-020): the RAW
+ * row — JSON-in-TEXT still a string, by length — is the shape db/pool.ts chargeResult charged
+ * for the row's first copy, so every further copy placeRows charges weighs the same. Weighed
+ * after decode, a multi-megabyte relation array was one non-string value at the scalar cost,
+ * and a popular row placed under a thousand holders serialised gigabytes past the budget.
+ * parseJsonStrings decodes IN PLACE, so the recorded row is the very object placed.
+ */
+function decodeWeighed(rows: Record<string, unknown>[], costs: RowCosts | undefined): Record<string, unknown>[] {
+  if (costs !== undefined) {
+    for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
+  }
+  return parseJsonStrings(rows);
 }
 
 /**
@@ -766,6 +837,7 @@ async function fetchLastMatches(
   params: (number | string)[],
   notices: ResolveNotice[],
   lang: string | undefined,
+  costs?: RowCosts,
 ): Promise<Record<string, unknown>[]> {
   const placeholders = params.map(() => '?').join(',');
   const match = `\`${matchColumn}\``;
@@ -776,12 +848,14 @@ async function fetchLastMatches(
   // keys on its value.
   // 'bounded': one aggregate row per distinct bound id (≤ MAX_RESOLVE_ROWS) — listed, with
   // its reason, in tests/read-declaration-census.test.ts.
-  const tallies = (await dbExecute<DbRow[]>(
+  // `match_value` is the column as STORED (projectedColumn): a DATE column holding a Dédalo
+  // partial date is an Invalid Date to the driver, which threw (TODO-106, RCY-273).
+  const tallies = (await withTableProjection(db, table, (_columns, temporal) => dbExecute<DbRow[]>(
     db,
-    `SELECT ${match} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
+    `SELECT ${projectedValue(matchColumn, temporal)} AS match_value, MD5(WEIGHT_STRING(${match})) AS match_key, COUNT(DISTINCT ${key}) AS matches, MAX(${key}) AS kept_section_id FROM \`${table}\` WHERE ${match} IN (${placeholders}) GROUP BY ${match}`,
     params,
     'bounded',
-  )) as {
+  ))) as {
     match_value: string | number;
     match_key: string | null;
     matches: number | bigint;
@@ -809,7 +883,13 @@ async function fetchLastMatches(
       { columns },
     );
   });
-  return parseJsonStrings(rows as Record<string, unknown>[]);
+  return decodeWeighed(rows as Record<string, unknown>[], costs);
+}
+
+/** A column's value expression, a temporal one as its stored text (TODO-106) — no alias. */
+function projectedValue(column: string, temporal: ReadonlySet<string>): string {
+  const quoted = `\`${column}\``;
+  return temporal.has(column) ? `CAST(${quoted} AS CHAR)` : quoted;
 }
 
 /**

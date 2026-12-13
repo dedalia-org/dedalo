@@ -36,13 +36,22 @@
  * runs everywhere the binary does.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
@@ -63,9 +72,11 @@ import {
 	svgOverlayLocation,
 	writeSvgEnvelope,
 } from '../../src/core/media/svg_overlay.ts';
+import { detectActiveSvgContent, svgEnvelopeRefusal } from '../../src/core/media/svg_safety.ts';
 import {
 	buildAvFragment,
 	buildFragmentWatermarkArgv,
+	FRAGMENT_FOLDER_MAX,
 	fragmentFileName,
 	fragmentLocation,
 	watermarkFilePath,
@@ -75,6 +86,7 @@ import { deleteSectionRecord } from '../../src/core/section/record/delete_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -587,6 +599,23 @@ describe('dd_component_av_api::download_fragment', () => {
 		).rejects.toThrow(/duration/i);
 	});
 
+	test('a MASTER tier is never a fragment source (RCX-099): refused before any spawn', async () => {
+		if (av === null) throw new Error('av spec unavailable');
+		const master = mustGet(av.masterQualities[0], 'av master tier');
+		await expect(
+			buildAvFragment({
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: master,
+				tagId: '17',
+				tcInSeconds: 0,
+				tcOutSeconds: 1,
+				watermark: false,
+			}),
+		).rejects.toThrow(/master tier/);
+	});
+
 	/**
 	 * Synthesize a 3 s test-pattern clip at the scratch identity's default
 	 * quality (ffmpeg's lavfi `testsrc` + a sine tone, the tool_posterframe
@@ -664,6 +693,92 @@ describe('dd_component_av_api::download_fragment', () => {
 			},
 		);
 	}
+
+	test.if(HAVE_FFMPEG)(
+		'the cut is bounded by the SOURCE (RCX-099): an in-point past its end is refused, a far out-point is clamped',
+		async () => {
+			if (av === null) throw new Error('av spec unavailable');
+			await synthesizeAvSource();
+			const request = {
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: av.defaultQuality,
+				tagId: '18',
+				watermark: false,
+			};
+			await expect(
+				buildAvFragment({ ...request, tcInSeconds: 600, tcOutSeconds: 700 }),
+			).rejects.toThrow(/past the end/);
+			// the clamp is visible in the argv ffmpeg is handed: ffmpeg itself stops at
+			// EOF, so the file exists either way — the DURATION is the outcome
+			const durations: number[] = [];
+			const real = ffmpeg.buildFragmentArgv;
+			const argv = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation(
+				(source, target, startTc, durationSeconds) => {
+					durations.push(Number(durationSeconds));
+					return real(source, target, startTc, durationSeconds);
+				},
+			);
+			let outcome: Awaited<ReturnType<typeof buildAvFragment>>;
+			try {
+				outcome = await buildAvFragment({ ...request, tcInSeconds: 1, tcOutSeconds: 86_400 });
+			} finally {
+				argv.mockRestore();
+			}
+			expect(existsSync(outcome.absolutePath)).toBe(true);
+			const source = buildMediaLocation(
+				av,
+				avIdentity,
+				av.defaultQuality,
+				av.defaultExtension,
+				pathOpts,
+			);
+			const probed = (await ffmpeg.probeFormat(source.absolutePath)) as {
+				format?: { duration?: unknown };
+			} | null;
+			const length = Number(probed?.format?.duration);
+			expect(length).toBeLessThan(60); // the synthesized source is short
+			expect(durations.length).toBeGreaterThan(0);
+			for (const duration of durations) expect(duration).toBeLessThanOrEqual(length - 1 + 0.01);
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'fragments/ is a bounded cache (RCX-099): a cut keeps the newest FRAGMENT_FOLDER_MAX, itself included',
+		async () => {
+			if (av === null) throw new Error('av spec unavailable');
+			await synthesizeAvSource();
+			const folder = dirname(
+				fragmentLocation(av, avIdentity, av.defaultQuality, '17', 'mp4', pathOpts).absolutePath,
+			);
+			mkdirSync(folder, { recursive: true });
+			// FRAGMENT_FOLDER_MAX + 6 earlier cuts of OTHER caller-named tags, oldest first.
+			const planted = Array.from({ length: FRAGMENT_FOLDER_MAX + 6 }, (_, index) => {
+				const path = join(folder, `fragment_test94_test3_987654_old${index}.mp4`);
+				writeFileSync(path, 'old');
+				const seconds = 1_700_000_000 + index;
+				utimesSync(path, seconds, seconds);
+				return path;
+			});
+			const outcome = await buildAvFragment({
+				spec: av,
+				identity: avIdentity,
+				pathOpts,
+				quality: av.defaultQuality,
+				tagId: '17',
+				tcInSeconds: 0,
+				tcOutSeconds: 1,
+				watermark: false,
+			});
+			const left = readdirSync(folder);
+			expect(left).toHaveLength(FRAGMENT_FOLDER_MAX);
+			expect(left).toContain(basename(outcome.absolutePath));
+			// The OLDEST went: the first 7 planted are gone, the newest kept.
+			expect(existsSync(mustGet(planted[6], 'planted'))).toBe(false);
+			expect(existsSync(mustGet(planted[7], 'planted'))).toBe(true);
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------
@@ -731,6 +846,43 @@ describe('component_image SVG envelope', () => {
 			);
 		}
 		expect(existsSync(location.absolutePath)).toBe(false);
+	});
+
+	test('RCX-095: the envelope is judged by STRUCTURE — spellings the regex table misses are refused, real drawings pass', async () => {
+		if (image === null) throw new Error('image spec unavailable');
+		resetMediaRoot(ROOT);
+		const location = svgOverlayLocation(image, imageIdentity, pathOpts);
+		const head =
+			'<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">';
+		const bypasses = [
+			`${head}<x:script xmlns:x="http://www.w3.org/2000/svg">fetch('/x')</x:script></svg>`,
+			`${head}<h:script xmlns:h="http://www.w3.org/1999/xhtml">x</h:script></svg>`,
+			`${head}<a href="&#106;avascript:alert(1)"><text>x</text></a></svg>`,
+			`${head}<a xlink:href="java&#x09;script:alert(1)"><rect/></a></svg>`,
+			`${head}<g x:onclick="alert(1)" xmlns:x="http://www.w3.org/2000/svg"/></svg>`,
+			`${head}<x:animate xmlns:x="http://www.w3.org/2000/svg" attributeName="href"/></svg>`,
+			`${head}<a xlink:href="data:application/xhtml+xml;base64,PHNjcmlwdD4="><rect/></a></svg>`,
+		];
+		for (const hostile of bypasses) {
+			// the spelling table alone let every one of these through (the RCX-095 finding)
+			expect(detectActiveSvgContent(hostile)).toEqual([]);
+			expect(svgEnvelopeRefusal(hostile)).not.toBeNull();
+			await expect(writeSvgEnvelope(image, imageIdentity, pathOpts, hostile)).rejects.toThrow(
+				/svg envelope/i,
+			);
+		}
+		expect(existsSync(location.absolutePath)).toBe(false);
+		// What SVG-Edit and the engine's template write is never refused.
+		const drawing =
+			`${head.replace('<svg ', '<svg xmlns:se="http://svg-edit.googlecode.com" ')}` +
+			'<g id="raster"><image width="10" height="10" xlink:href="https://h/dedalo/media/image/1.5MB/0/a.jpg"/></g>' +
+			'<g class="layer"><title>Layer 1</title><path d="M0 0L5 5" stroke="#000" se:nonce="1"/>' +
+			'<text x="1" y="1">on=off</text><image xlink:href="data:image/png;base64,AAAA"/></g>' +
+			'<defs><linearGradient id="g"><stop offset="0"/></linearGradient><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs>' +
+			'<metadata><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></metadata></svg>';
+		expect(svgEnvelopeRefusal(drawing)).toBeNull();
+		expect(svgEnvelopeRefusal(annotatedEnvelope('/dedalo/media/image/1.5MB/0/x.jpg'))).toBeNull();
+		await expect(writeSvgEnvelope(image, imageIdentity, pathOpts, drawing)).resolves.toBeDefined();
 	});
 
 	test('a drawing whose TEXT reads like a handler is still written (no false refusal)', async () => {

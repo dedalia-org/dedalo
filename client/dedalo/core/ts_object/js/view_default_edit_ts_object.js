@@ -645,7 +645,9 @@ export const render_child = async function(self, child_data, virtual_order) {
 *      cached children_data.pagination.
 *   2. get_children_data fetches the next page (cache: false).
 *   3. The new ar_children_data is appended to self.children_data.ar_children_data
-*      so subsequent full re-renders include all loaded pages.
+*      so subsequent full re-renders include all loaded pages — minus any child
+*      already held (by ts_id): a search-opened level carries the hit past its
+*      cut, and the next page brings it again (RCY-224).
 *   4. render_children is called with clean_children_container=false to append
 *      only the new nodes without destroying the already rendered ones.
 *   5. On success the button removes itself.
@@ -706,13 +708,25 @@ const render_ts_pagination = function(options) {
 					ar_children_data : [],
 					pagination : null
 				}
+				// a child already held is never added twice: a SEARCH-opened level
+				// carries the hit's path node past its cut (RCY-224), and the next
+				// page brings that node again at its own position
+				const held_ts_ids = new Set(
+					self.children_data.ar_children_data.map(item => item?.ts_id)
+				)
+				const new_children = children_data.ar_children_data.filter(
+					item => !held_ts_ids.has(item?.ts_id)
+				)
 				self.children_data.pagination = children_data.pagination
-				self.children_data.ar_children_data.push(...children_data.ar_children_data)
+				self.children_data.ar_children_data.push(...new_children)
 
 				// render children
 				self.render_children({
 					clean_children_container	: false,
-					children_data				: children_data // Only new data will be rendered and added
+					children_data				: { // Only new data will be rendered and added
+						...children_data,
+						ar_children_data : new_children
+					}
 				})
 				.then(function(){
 					button_show_more.remove()

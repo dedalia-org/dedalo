@@ -16,6 +16,7 @@ import {
   INIT_VERB,
   parseArgs,
   run,
+  SecretOutputRefused,
   secretShapedAssignment,
   siblingProblems,
   takeInitHandover,
@@ -84,6 +85,7 @@ function harness(
     reads,
     locks,
     deps: {
+      hostIds: () => null, // no host user table in the harness: declared group names only
       lock: (instance, mode, verb) => {
         const scripted = options.lock;
         if (scripted !== undefined && 'busy' in scripted) {
@@ -347,12 +349,13 @@ describe('declaration → REFUSED (3)', () => {
       expect(said).toContain(`${clash}`);
     }
     expect(said).toContain("also used by instance 'other' (/etc/dedalo_publication_host/other.json)");
-    // A fully separated sibling passes the check (drift on a fresh host, not a refusal).
+    // A fully separated sibling passes the check (drift on a fresh host, not a refusal). Its v2.port
+    // clears our scratch band too (3101-3104, RCY-104), and ours clears its band (3106-3109).
     const separated = sibling({
       agent_user: 'dedalo-pubhost-other',
       state_root: '/srv/dedalo_publication_other',
       v1: { user: 'dedalo-api-v1-other' },
-      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', port: 3101, health_url: 'http://127.0.0.1:3101/health' },
+      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', port: 3105, health_url: 'http://127.0.0.1:3105/health' },
     });
     expect(exec(separated, ['check', 'test', '--exit-code'])).toBe(EXIT.DRIFT);
     expect(separated.err).toEqual([]);
@@ -568,6 +571,35 @@ describe('the secret guard', () => {
     expect(secretShapedAssignment('TLS_KEY_FILE="/etc/dedalo_publication_host/test/tls/server.key"')).toBeNull();
     expect(secretShapedAssignment('SERVICE_TOKEN=short')).toBeNull();
     expect(secretShapedAssignment('STATE_ROOT="/srv/x"')).toBeNull();
+  });
+
+  // RCY-371 class: the guard is the LAST door of every printed line — a credential written as a
+  // directive (not NAME=value) must stop it too, exactly as init's redactLine redacts it.
+  test('directive-shaped credentials are refused; their redacted form, paths, short values and prose pass', () => {
+    const secret = 'hunter2hunter2';
+    for (const [line, name] of [
+      [`SetEnv DB_PASSWORD ${secret}`, 'DB_PASSWORD'],
+      [`    fastcgi_param MYSQL_PASSWORD ${secret};`, 'MYSQL_PASSWORD'],
+      [`env[API_TOKEN] = ${secret}`, 'API_TOKEN'],
+      [`RequestHeader set X-Api-Key ${secret}`, 'X-Api-Key'],
+      [`proxy_set_header Authorization "Bearer${secret}";`, 'Authorization'],
+      [`+AuthLDAPBindPassword ${secret}`, 'AuthLDAPBindPassword'],
+      [`Environment=DEDALO_SECRET=${secret}`, 'DEDALO_SECRET'],
+    ] as const) {
+      expect(secretShapedAssignment(line), line).toBe(name);
+      expect(() => guarded(() => {})(line), line).toThrow(SecretOutputRefused);
+    }
+    for (const line of [
+      'SetEnv DB_PASSWORD ***',
+      `fastcgi_param SCRIPT_FILENAME ${secret};`,
+      'fastcgi_param DB_PASSWORD /run/secrets/db;',
+      `RequestHeader set X-Forwarded-Proto ${secret}`,
+      `ProxyPass /api ${secret}`,
+      'SetEnv DB_PASSWORD short',
+      'passwd and group come from local files',
+    ]) {
+      expect(secretShapedAssignment(line), line).toBeNull();
+    }
   });
 
   test('an error carrying a credential-shaped assignment is refused, the value never printed', () => {

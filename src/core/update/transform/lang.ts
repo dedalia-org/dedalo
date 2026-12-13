@@ -29,8 +29,25 @@
  * data-cache fan-out, the RAG index event, the observer obligation with the
  * component's before/after items), and the relabel is KEYSET-PAGED
  * (MOVE_LANG_PAGE_SIZE rows, locked FOR NO KEY UPDATE in the UPDATE itself), its TM
- * tail relabelled page by page — no address set of a whole table is ever held
- * in the server process.
+ * tail relabelled page by page — the walk itself never holds a whole table's
+ * address set.
+ *
+ * RCY-236 (2026-12-11, OPEN — the bound is the obligation ledger's). THE ONE
+ * statement of this gap for every paged transform (move_lang here, move_locator
+ * locators.ts, move_to_portal portalize.ts point at it; the open state itself is
+ * the ledger row's, not a header's): the pages
+ * bound the walk's OWN reads and writes, not the file's footprint. Every moved
+ * row's post-write obligation stays in the server process until the file's
+ * COMMIT — its ledger entry (with the before/after items), its commit-lane
+ * closure and durable dd1604 row (section_record/obligation_ledger.ts
+ * queueOnCommit), and a section-data fan-out closure per call
+ * (section_record/save_event.ts fireSaveEvent) — so a file holds O(rows moved)
+ * of them. The structural fix lives in the ledger: past a per-transaction
+ * budget, entries are kept in dd1604 only and ONE commit action drains the
+ * transaction's group from the store (the boot replay's path), and the
+ * fan-out is coalesced per section_tipo per transaction. Not a per-page
+ * commit: a half-applied move is not resumable (its offsets and rebases are
+ * not idempotent), so the file stays one unit.
  */
 
 import { config } from '../../../config/config.ts';
@@ -287,6 +304,11 @@ async function relabelPages(
 			await relabelTimeMachine(move, rows, recorder);
 			await dischargeObligations({ table, column, move, actor }, rows);
 		}
+		// A short page IS the end (RCY-077 class, checked): the page is locked in
+		// its own SELECT, so LockRows refills a page a concurrent delete or a
+		// no-longer-matching update thinned — short only when the table holds
+		// no further match (an extra empty-page pass would only rescan the
+		// table's tail, once per column).
 		if (rows.length < pageSize) return total;
 		after = lastId(rows);
 	}

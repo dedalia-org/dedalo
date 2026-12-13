@@ -9,11 +9,20 @@
  * (render/host_map_unit.ts) runs it with no argument and no environment. The copy is root-owned
  * (`u=rwX,go=rX`), so an agent can start it (its polkit pair) but never change what runs.
  *
- * NEVER DOWNGRADED (rendererInstallDecision): several instances on one host may run different
- * agent versions. An apply installs when nothing is installed, when its grammar is newer, or
- * when the grammar is equal and the digest differs (same grammar: any copy reads every
- * contribution the other did); an OLDER grammar keeps the installed copy — so an older
- * instance's apply can never drop a newer instance's contributions on the floor.
+ * NEVER DOWNGRADED (rendererInstallDecision, RCY-267): several instances on one host may run
+ * different agent versions. A copy is ordered by (grammar, revision): MAP_GRAMMAR, then
+ * MAP_RENDERER_REVISION — a monotonic number raised with EVERY change of the closure's bytes,
+ * each revision's digest pinned in MAP_RENDERER_HISTORY (tests/provision_host_map_renderer.test.ts
+ * holds the last entry equal to the computed digest — a closure edit without a new entry is red —
+ * and every COMMITTED history (git log of this file) a prefix of today's — an entry rewritten in
+ * place instead of appended is red).
+ * An apply installs when nothing is installed or its (grammar, revision) is newer; an OLDER one
+ * keeps the installed copy (an older instance's apply neither drops a newer instance's
+ * contributions nor reverts a renderer fix); the SAME (grammar, revision) with other bytes is never
+ * installed over — one of the two trees was modified, so no apply flips the host-wide renderer to
+ * its own bytes: plan reports it as drift. A copy whose VERSION has no revision (written before
+ * RCY-267) is revision 0. Residual: an agent older than RCY-267 decides by grammar and digest only,
+ * so ITS apply still replaces a same-grammar copy — upgrade every instance on a host together.
  *
  * PURE, ZERO-DEPENDENCY: node: builtins and the zero-dep src/rules/directives.ts (MAP_GRAMMAR) and
  * src/rules/host_map.ts (IDENTITIES_FILE).
@@ -45,6 +54,20 @@ export const MAP_RENDERER_FILES: readonly string[] = Object.freeze([
   'src/rules/txn.ts',
 ]);
 
+/**
+ * Every revision of the closure's bytes, oldest first, append-only: `{revision, digest}` with
+ * digest = rendererDigest over MAP_RENDERER_FILES at that revision. Changing a closure file means
+ * APPENDING the next revision with the new digest (the gate prints it), never editing an entry.
+ */
+export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonly digest: string }[] = Object.freeze([
+  { revision: 1, digest: '46f9405b2eda0ba7c1ce2d4d9823e61556fb872d4b113995bb220d0b6cf15185' },
+  { revision: 2, digest: 'e8d41b3b5ebac0c9718cc37aaded4a93fedf64289fca8681f1cd7ae10cb5563b' }, // RCY-104: layout.ts SYSTEMD_FLOOR 249
+  { revision: 3, digest: '052b1ede47cff89df57e0b029ddd514b2615d7a0292b0f1ee55d646ff5e11c4c' }, // rules/directives.ts: Apache Alias slash law (RCY-374 twin)
+  { revision: 4, digest: 'b4b531550ae85e0b1283b975b5dedc2496a01a2041a6ccd006c8d0ebade0143c' }, // exec.ts + exec_contract.ts: scratch sweep band-only, provision scratch-clear doors
+]);
+/** This tree's revision: the last of MAP_RENDERER_HISTORY. */
+export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;
+
 /** The entry the unit runs, below HOST_MAP_RENDERER_DIR. */
 export const MAP_RENDERER_ENTRY = 'src/rules/host_map_main.ts';
 /** The Bun copy, the empty bunfig (no preload, no install), and the two records. */
@@ -56,6 +79,8 @@ export { IDENTITIES_FILE } from '../rules/host_map';
 /** `VERSION`: what is installed, and which instance's apply installed it. */
 export interface RendererVersion {
   readonly grammar: number;
+  /** MAP_RENDERER_REVISION of the copy (RCY-267); absent in a VERSION written before it (= 0), and in the audit rotator's. */
+  readonly revision?: number;
   /** rendererDigest over MAP_RENDERER_FILES' bytes (the Bun binary excluded: its own hash is pinned). */
   readonly digest: string;
   readonly from: string;
@@ -78,7 +103,12 @@ export function renderRendererVersion(version: RendererVersion): string {
   if (!Number.isSafeInteger(version.grammar) || version.grammar < 1) throw new Error('renderer: grammar must be a positive integer');
   if (!HEX64.test(version.digest)) throw new Error('renderer: digest must be 64 lowercase hex');
   if (!INSTANCE.test(version.from)) throw new Error('renderer: from must be an instance name');
-  return `${JSON.stringify({ digest: version.digest, from: version.from, grammar: version.grammar })}\n`;
+  if (version.revision !== undefined && (!Number.isSafeInteger(version.revision) || version.revision < 1)) {
+    throw new Error('renderer: revision must be a positive integer');
+  }
+  const body: Record<string, unknown> = { digest: version.digest, from: version.from, grammar: version.grammar };
+  if (version.revision !== undefined) body.revision = version.revision;
+  return `${JSON.stringify(body)}\n`;
 }
 
 /** A VERSION file, or null when absent or unreadable (an unreadable one is replaced, like an absent one). */
@@ -87,29 +117,40 @@ export function parseRendererVersion(text: string | null): RendererVersion | nul
   try {
     const value = JSON.parse(text) as Record<string, unknown>;
     if (typeof value !== 'object' || value === null) return null;
-    const { grammar, digest, from } = value;
+    const { grammar, digest, from, revision } = value;
     if (!Number.isSafeInteger(grammar) || (grammar as number) < 1) return null;
     if (typeof digest !== 'string' || !HEX64.test(digest)) return null;
     if (typeof from !== 'string' || !INSTANCE.test(from)) return null;
-    return { grammar: grammar as number, digest, from };
+    if (revision === undefined) return { grammar: grammar as number, digest, from };
+    if (!Number.isSafeInteger(revision) || (revision as number) < 1) return null;
+    return { grammar: grammar as number, revision: revision as number, digest, from };
   } catch {
     return null;
   }
 }
 
 export type RendererDecision =
-  | { readonly install: true; readonly why: 'absent' | 'newer' | 'digest' }
-  | { readonly install: false; readonly why: 'same' | 'older' };
+  | { readonly install: true; readonly why: 'absent' | 'newer' }
+  | { readonly install: false; readonly why: 'same' | 'older' | 'mismatch' };
 
-/** Install, or keep what is there (see the header): never a downgrade. */
+/** (grammar, revision) order: negative when `a` is older than `b`. A missing revision is 0. */
+function compareRevision(a: Pick<RendererVersion, 'grammar' | 'revision'>, b: Pick<RendererVersion, 'grammar' | 'revision'>): number {
+  return a.grammar !== b.grammar ? a.grammar - b.grammar : (a.revision ?? 0) - (b.revision ?? 0);
+}
+
+/**
+ * Install, or keep what is there (see the header): never a downgrade, never a flip between two
+ * different copies of one revision ('mismatch': kept, and plan says so as drift).
+ */
 export function rendererInstallDecision(
-  installed: Pick<RendererVersion, 'grammar' | 'digest'> | null,
-  own: Pick<RendererVersion, 'grammar' | 'digest'>,
+  installed: Pick<RendererVersion, 'grammar' | 'revision' | 'digest'> | null,
+  own: Pick<RendererVersion, 'grammar' | 'revision' | 'digest'>,
 ): RendererDecision {
   if (installed === null) return { install: true, why: 'absent' };
-  if (own.grammar > installed.grammar) return { install: true, why: 'newer' };
-  if (own.grammar < installed.grammar) return { install: false, why: 'older' };
-  return own.digest === installed.digest ? { install: false, why: 'same' } : { install: true, why: 'digest' };
+  const order = compareRevision(own, installed);
+  if (order > 0) return { install: true, why: 'newer' };
+  if (order < 0) return { install: false, why: 'older' };
+  return own.digest === installed.digest ? { install: false, why: 'same' } : { install: false, why: 'mismatch' };
 }
 
 /** `identities.json`: `{<instance>: <agent uid>}` of every nginx conf_d declaration, sorted, canonical. */

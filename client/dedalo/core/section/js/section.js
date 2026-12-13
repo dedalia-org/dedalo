@@ -51,6 +51,8 @@
 	import {clone, url_vars_to_object, object_to_url_vars, dd_console, load_style, tool_css_url} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {adopt_dedalo_notification} from '../../common/js/utils/notifications.js'
 	import {get_instance, get_all_instances} from '../../common/js/instances.js'
 	import {
 		common,
@@ -664,6 +666,11 @@ section.prototype.init = async function(options) {
 				// call menu label only for direct page created sections
 					if ( self.caller?.model==='page' ) {
 						dd_request_idle_callback( () => {
+							// the section (or its page) may be gone by the time the
+							// browser is idle: a destroyed section has no caller
+							if (self.status==='destroyed' || !self.caller) {
+								return
+							}
 							// Resolve the label of the section
 							// if the section is called by a section_tool as 'oh81', get his label (transcription, indexation, etc. )
 							// it's stored into the tool_context of the config.
@@ -1809,7 +1816,9 @@ section.prototype.create_section = async function () {
 			action	: 'create',
 			source	: source
 		}
-		const api_response = await data_manager.request({
+		// ONCE (RCY-288): a New whose outcome is unknown is replayed by the next
+		// New under its own key, never a second blank record
+		const api_response = await request_once('section.create|' + self.section_tipo, {
 			body : rqo
 		})
 
@@ -1865,7 +1874,8 @@ section.prototype.duplicate_section = async function (section_id) {
 			action	: 'duplicate',
 			source	: source
 		}
-		const api_response = await data_manager.request({
+		// ONCE (RCY-288): an unknown-outcome duplicate is replayed, never re-run
+		const api_response = await request_once('section.duplicate|' + self.section_tipo + '|' + section_id, {
 			body : rqo
 		})
 
@@ -2218,11 +2228,8 @@ const navigate_locked = async function(self, options) {
 					}
 				})
 				.then(function(api_response){
-					// dedalo_notification from config file
-					// update page_globals
-					page_globals.dedalo_notification = api_response.dedalo_notification || null
-					// dedalo_notification from config file
-					event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
+					// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+					adopt_dedalo_notification(api_response)
 				})
 			}
 		);
@@ -2557,7 +2564,8 @@ section.prototype._total_promise = null; // Initialize this property once, likel
 *     - If a fetch is already in flight (`self._total_promise`), reuses that
 *       promise to prevent duplicate API calls.
 *     - On success, stores the result in `self.total` and clears `_total_promise`.
-*     - On error, clears `_total_promise` so the next call retries cleanly.
+*     - On error (thrown OR a failure envelope), clears `_total_promise` so the
+*       next call retries cleanly.
 *
 *   Custom sqo (filtered count):
 *     - Never reads or writes `self.total` — the filtered count is transient.
@@ -2645,8 +2653,15 @@ section.prototype.get_total = async function(sqo) {
 					})
 
 				// API error case
+					// (!) a refused count settles like a thrown one: release the pending
+					// promise, or every later get_total for this query reuses the
+					// resolved-undefined answer and the section never shows a total again
+					// (RCY-299)
 					if ( request_failed(api_count_response) ) {
 						console.error('Error on count total : api_count_response:', api_count_response.error);
+						if (use_cache && self._total_key===total_key) {
+							self._total_promise = null;
+						}
 						return
 					}
 

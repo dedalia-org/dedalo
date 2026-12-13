@@ -40,7 +40,21 @@ The comparison is by **meaning, not bytes**: jsonb key order is normalized, `{}`
 | `inspect_ontologies` | **read (drift)** | `inspectOntology` per selected TLD — the status panel |
 | `repair_tlds` | **write, SOURCE** | `repairOntologyTldRecords` (`src/core/ontology/tld_repair.ts`) — rewrites a misfiled `ontology7` back to its section's tld, one record at a time through the save door |
 | `regenerate_ontologies` | **write, the one projection write** | `rebuildOntology` — **transactional** wipe-and-rebuild |
-| `export_ontologies` | write (files) | the ordered export pipeline (info → `ontology.json` → per-TLD COPY dumps → private lists → LLM map); the per-TLD dumps run **bounded-parallel** (≤ `EXPORT_CONCURRENCY`), the surrounding steps stay sequential |
+| `export_ontologies` | write (files) | the ordered export pipeline — see [The export pipeline](#the-export-pipeline) |
+
+### The export pipeline
+
+`runExportOntologies` (`tools/tool_ontology_parser/server/tool_ontology_parser.ts`) runs these steps in this order:
+
+1. **Held check (before any step).** If any selected TLD holds a *held* node (its machine-name configuration is incomplete, so the projection keeps the node at its last good row), the export is refused before anything is written: `Export refused (before any step): N held node(s) …`, one `errors` line per held node.
+2. **Info stamp.** `updateOntologyInfo` writes the current time, version and active TLDs into the ontology-info node. A failure aborts the export.
+3. **Per-TLD COPY dumps** (`<tld>.copy.gz`), **bounded-parallel** (at most `EXPORT_CONCURRENCY` in flight). A TLD that fails is recorded in `errors` and the others go on; a thrown error (the output file was not created) aborts the whole export.
+4. **Private lists** (`matrix_dd`). Always runs.
+5. **Held check (after the dumps).** The same check again: a record staged while the unlocked dumps ran must not be published under a valid digest. If it refuses, `ontology.json` is **not** written and the new dumps stay unverified.
+6. **`ontology.json`.** Written **after** the dumps because it carries the sha256 of every served file. Until it lands, the previous manifest's digests no longer match the new files, so a consumer fetching during an export is refused, never fed an unverified mix. A failure aborts the export.
+7. **LLM map** (`ontology_llm_map.json`). Always runs; its errors are merged.
+
+The `test` suite fixture TLD is listed by inspect and rebuild but never exported (a selection holding only it is refused).
 
 The rebuild wraps the delete + reinsert in **one transaction per TLD**, so a failure rolls back with no empty window and no leftover backup table — replacing the retired `regenerateRecordsInDdOntology`, whose `dd_ontology_bk` table was its only, untested, rollback.
 
@@ -73,7 +87,7 @@ Filtering **hides** rows, it never re-renders them: every checkbox keeps its sta
 | `inspect_ontologies` | `developer` | `selected_ontologies` | `data`: `{ states: [{tld, drift, inSync, mainNodeOk, matrixNodes, storedNodes, foreignNodes, tldlessNodes, tldlessRecords, modelRuleViolationNodes, modelRuleViolations, …}] }` |
 | `repair_tlds` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
 | `regenerate_ontologies` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
-| `export_ontologies` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors: `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
+| `export_ontologies` | `developer` | `selected_ontologies` | `data`: `{ summary, ar_msg }`; with errors — a held node included (both held checks) — `tool.action_failed` carrying `errors` + `ar_msg` extension keys |
 
 ### Why `repair_tlds` exists, and why it is separate
 

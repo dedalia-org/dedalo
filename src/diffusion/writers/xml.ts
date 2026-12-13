@@ -242,13 +242,30 @@ export function xmlRootElement(text: string): { name: string; attrs: string } | 
 	return elementAfterWhitespace(text, 0);
 }
 
-/** The xml part's inner block under `rootName` (the part trimmed when it has no such root). */
+/**
+ * The xml part's inner block under `rootName`; a part with no such root is
+ * included WHOLE — trimmed and WITHOUT its XML declaration (RCX-198): a run
+ * spanning two sections (objects + the persons they link) merges each
+ * person document as an element under the first root, and its own
+ * `<?xml …?>` there made the merged feed ill-formed (a declaration is legal
+ * only at the very start of a document). Same bytes as the old engine for
+ * every part without a declaration.
+ */
 function xmlInnerBlock(part: string, rootName: string): string {
 	const open = part.indexOf(`<${rootName}`);
 	const openEnd = part.indexOf('>', open);
 	const close = part.lastIndexOf(`</${rootName}>`);
-	if (open === -1 || close === -1 || openEnd === -1 || close <= openEnd) return part.trim();
+	if (open === -1 || close === -1 || openEnd === -1 || close <= openEnd) {
+		return withoutXmlDeclaration(part.trim());
+	}
 	return part.slice(openEnd + 1, close).trim();
+}
+
+/** `text` minus a leading `<?xml …?>` declaration (and the whitespace after it). */
+function withoutXmlDeclaration(text: string): string {
+	if (!text.startsWith('<?xml')) return text;
+	const end = text.indexOf('?>');
+	return end === -1 ? text : text.slice(end + 2).trimStart();
 }
 
 /**
@@ -259,7 +276,9 @@ function xmlInnerBlock(part: string, rootName: string): string {
  * (name + attrs) from the FIRST non-empty part, every part's root-children
  * joined by a blank line under it. When the first part has no root, the parts
  * are joined by a newline (old-engine behaviour); a later part without the
- * root is included trimmed. A single part is written untouched. Parts are read
+ * root is included trimmed, its own declaration dropped (RCX-198 — a second
+ * section's record documents nest as elements; the old engine kept the
+ * declaration and the feed was not well-formed). A single part is written untouched. Parts are read
  * one at a time; memory is bounded by the two largest. Returns how many
  * non-empty parts were merged (zero ⇒ nothing written).
  */

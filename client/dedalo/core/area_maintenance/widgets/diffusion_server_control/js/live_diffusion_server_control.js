@@ -10,6 +10,7 @@
 	import {format_int, progress_view, row_signature} from './progress_model.js'
 	import {paint_rollup} from './rollup_panel.js'
 	import {normalize_stream_error} from '../../../../common/js/api_error.js'
+	import {create_sse_frame_parser} from '../../../../common/js/data_manager.js'
 	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
 
 
@@ -333,8 +334,19 @@ export const create_live_controller = function(self, content_data, options={}) {
 	*/
 	const read_loop = async function(stream, my_epoch) {
 
-		const decoder = new TextDecoder()
-		let buffer = ''
+		// THE one SSE framing (data_manager.create_sse_frame_parser, RCX-166):
+		// the server's ':\n' comment heartbeat has no separator of its own and
+		// rides at the head of the NEXT frame — a hand-rolled "skip any frame
+		// not starting 'data:'" dropped that whole frame after every quiet 15 s
+		// (RCY-291). The parser filters comment LINES and keeps the frame.
+		const parser = create_sse_frame_parser()
+		const apply_payload = (payload) => {
+			try {
+				apply_frame(JSON.parse(payload), my_epoch)
+			} catch (error) {
+				console.error('[diffusion live] frame apply failed', error)
+			}
+		}
 		reader = stream.getReader()
 
 		// join the global registry so page navigation aborts us like every
@@ -353,18 +365,9 @@ export const create_live_controller = function(self, content_data, options={}) {
 			if (my_epoch !== epoch || closed) break
 			if (chunk.done) break
 
-			buffer += decoder.decode(chunk.value, { stream:true })
-			let boundary = buffer.indexOf('\n\n')
-			while (boundary !== -1) {
-				const raw = buffer.slice(0, boundary)
-				buffer = buffer.slice(boundary + 2)
-				boundary = buffer.indexOf('\n\n')
-				if (!raw.startsWith('data:\n')) continue // ':' comment heartbeat
-				try {
-					apply_frame(JSON.parse(raw.slice('data:\n'.length).trimEnd()), my_epoch)
-				} catch (error) {
-					console.error('[diffusion live] frame apply failed', error)
-				}
+			for (const payload of parser.push(chunk.value)) {
+				if (my_epoch !== epoch || closed) break
+				apply_payload(payload)
 			}
 		}
 

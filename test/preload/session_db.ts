@@ -8,25 +8,35 @@
  * visible to the store's readEnv at open time. An externally provided
  * DEDALO_SESSION_DB_PATH (CI, package scripts) wins.
  */
+import { afterAll } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { atRunEnd, drainRunEnd } from '../helpers/run_end.ts';
 
 /** One per-run scratch dir shared by the file-path seams below (lazy — only
  * created when at least one override is not externally provided). REMOVED when
- * the process exits (C3-65: every run left one `dedalo_ts_test_sessions-*` in
- * the temp dir — 23 after one campaign day). The session store and the state
- * file are this run's own, so nothing outlives the run that made them. Gate:
- * test/unit/test_tooling_socket_native.test.ts. */
+ * the RUN ends (C3-65: every run left one `dedalo_ts_test_sessions-*` in the
+ * temp dir). Through the run-end door (test/helpers/run_end.ts), NOT a
+ * `process.once('exit')`: `bun test` never emits `exit`, so that hook never ran
+ * in a test run and the dirs piled up by the thousand (RCY-377). The session
+ * store and the state file are this run's own, so nothing outlives the run that
+ * made them. Gate: test/unit/test_tooling_socket_native.test.ts §F (a real child
+ * `bun test`). */
 let scratchDirValue: string | undefined;
 function scratchDir(): string {
 	if (scratchDirValue === undefined) {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo_ts_test_sessions-'));
 		scratchDirValue = dir;
-		process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
+		atRunEnd('session scratch dir', () => rmSync(dir, { recursive: true, force: true }));
 	}
 	return scratchDirValue;
 }
+
+// THE RUN END of a `bun test` process: a preload's afterAll fires once, after the last file.
+// It drains every task any helper queued through test/helpers/run_end.ts (this file's scratch
+// dir, dev_serve_isolation's dirs, the suite run lock) — the one place `bun test` lets them run.
+afterAll(drainRunEnd);
 
 // Trust-store isolation seam (2026-10-17, DEV_ROUTE_SERVE §1.2): a developer-route
 // install run by a test (the CLI e2e, the resume drill) must never put a scratch
@@ -53,6 +63,16 @@ if (process.env.DEDALO_SESSION_DB_PATH === undefined) {
 // scratch file. An externally provided value (CI, package scripts) wins.
 if (process.env.DEDALO_TS_STATE_PATH === undefined) {
 	process.env.DEDALO_TS_STATE_PATH = join(scratchDir(), 'ts_state.json');
+}
+
+// Image-update channel isolation seam (C8 review F10/F11): the panel's request door,
+// the image block and the claim CLI default to <private>/image_update — the
+// INSTALLATION's channel, where a real pending request or a live host heartbeat would
+// change a gate's verdict (and a gate could answer a real request). Every gate that takes
+// the production default reads this run's own empty dir instead. Gate:
+// test/unit/image_update_dir_seam_native.test.ts. An externally provided value wins.
+if (process.env.DEDALO_IMAGE_UPDATE_DIR === undefined) {
+	process.env.DEDALO_IMAGE_UPDATE_DIR = join(scratchDir(), 'image_update');
 }
 
 // S1-17 / DEC-18a — diffusion job-queue isolation seam: point every queue and

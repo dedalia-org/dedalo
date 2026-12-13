@@ -26,3 +26,17 @@
 - **Gate reconciliation:** no parity fixture covers the change-plan protocol; no
   re-harvest. Gate: `test/unit/change_plan_write_door_native.test.ts` (5 of its legs red at
   d724c8851d; each refusal has a served CONTROL twin).
+
+## Addendum 2026-12-11 — `{ref}` is only the id of the record its step creates (RCY-237)
+
+- **Shape before:** a `{ref: "<op id>"}` was accepted anywhere in a target and resolved at
+  apply, so it could stand for a record of ANOTHER section (the door asked the referenced
+  create's section, the write hit the other) or for a value that is no record id.
+- **Shape after** (`change_plan.ts assertRefsAddressTheirRecord`): a `{ref}` is accepted only
+  as `section_id` beside a `section_tipo` equal to the section the referenced create-op makes.
+  Any other use refuses the WHOLE plan before anything is written (`request.invalid`, the op
+  as `op_id`), on `agent_chat` / `agent_chat_stream` (preview) and `agent_apply`.
+- **Gate:** `test/unit/agent_change_plan.test.ts` (a ref beside another section, a ref as a
+  link target in another section, a bare ref, a ref under another key → refused; the
+  same-section ref → the plan validates).
+- **Fixture interaction (DEC-14b):** none.

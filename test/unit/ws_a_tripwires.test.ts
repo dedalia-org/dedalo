@@ -939,7 +939,6 @@ const INLINE_SECTION_ID_MATCH_RATCHET = new Set<string>([
 	'src/core/tools/register.ts', // radio-button truthy check (dd64/1), not locator matching
 	'src/core/tools/registry.ts', // radio-button truthy check (dd64/1), not locator matching
 	'src/core/ts_object/node_repository.ts',
-	'src/diffusion/resolve/resolver.ts',
 	'tools/tool_propagate_component_data/server/propagate.ts',
 	'tools/tool_time_machine/server/tool_time_machine.ts',
 	// scripts/ entered the census 2026-09-02 (P2-20/S-3, shared write-path

@@ -49,6 +49,7 @@ import {
 	copyFileSync,
 	existsSync,
 	linkSync,
+	lstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -78,6 +79,7 @@ import { MEDIA_FILENAME_GRAMMAR } from '../protection.ts';
 import { sanitizeSegment, stagingDir } from './add_file.ts';
 import { forgetStagedDisplayName, recordStagedDisplayName } from './staged_name_record.ts';
 import { sweepStagedOrphans, UPLOAD_DIR_PREFIX, uploadArtifactDir } from './staging_gc.ts';
+import { assertStagingQuota } from './staging_quota.ts';
 
 /** The parsed upload request fields. */
 export interface ParsedUpload {
@@ -602,6 +604,9 @@ export function receiveUpload(
 	const uploadId = resolveUploadId(parsed);
 	const dir = stagingDir(userId, parsed.keyDir, mediaRoot);
 	const upDir = uploadArtifactDir(userId, parsed.keyDir, uploadId, mediaRoot);
+	// THE USER'S STAGING QUOTA (RCY-115), before any byte is written: the transfer
+	// cap below bounds ONE upload, this bounds everything the user holds staged.
+	assertStagingQuota(userId, parsed.blob.length, mediaRoot);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
 	const proposal = stagedTmpName(parsed.fileName);
 	// TWO NAMES, TWO PURPOSES: `proposal` is the filesystem segment, `name` is the
@@ -1487,6 +1492,44 @@ function confine(dir: string, name: string): string {
 	return full;
 }
 
+/**
+ * A file name that names a DIRECT child of a folder and nothing else (RCY-066): no
+ * separator of either kind, no NUL or control character, never `.`/`..`. Applied to the
+ * DECODED name — a check before `%xx` decoding passes `..%2F..%2F.env`.
+ */
+export function isPlainFileName(name: string): boolean {
+	if (name === '' || name === '.' || name === '..') return false;
+	return ![...name].some(
+		(char) => char === '/' || char === '\\' || (char.codePointAt(0) ?? 0) < 0x20,
+	);
+}
+
+/**
+ * THE ONE CONFINEMENT of a web-folder copy SOURCE (RCY-066): `name` must be a plain
+ * file name (isPlainFileName), resolve to a direct child of `dir`, and be a REGULAR
+ * file there — never a symlink (copyFileSync follows one to wherever it points). Every
+ * other answer is `media.invalid_path`, and nothing is read.
+ */
+export function confinedWebFolderFile(dir: string, name: string): string {
+	const refuse = (why: string): never => {
+		throw new DedaloError('media.invalid_path', {
+			message: `web image source '${name}' ${why}`,
+			coordinates: { dir },
+		});
+	};
+	if (!isPlainFileName(name)) refuse('is not a plain file name');
+	const full = resolve(dir, name);
+	if (full !== `${resolve(dir)}${sep}${name}`) refuse('escapes the web folder');
+	let facts: Stats;
+	try {
+		facts = lstatSync(full);
+	} catch {
+		return refuse('does not exist');
+	}
+	if (!facts.isFile()) refuse('is not a regular file (a link or a directory)');
+	return full;
+}
+
 /** A published rich-text image name — rule B's own grammar, anchored to the segment. */
 const WEB_IMAGE_NAME = new RegExp(`^${MEDIA_FILENAME_GRAMMAR}`);
 
@@ -1571,6 +1614,15 @@ export function claimKeyedWebImage(
 	const webDir = resolve(requireMediaRoot(mediaRoot), relDir);
 	mkdirSync(webDir, { recursive: true, mode: MEDIA_DIR_MODE });
 	const incoming = resolve(webDir, `.incoming_${Math.random().toString(16).slice(2, 12)}`);
+	// Both doors hand a CONFINED source (the upload: confine() in its staging dir; the
+	// legacy migration: confinedWebFolderFile); a link is still refused here, because
+	// copyFileSync would follow it to whatever it points at (RCY-066).
+	if (lstatSync(source).isSymbolicLink()) {
+		throw new DedaloError('media.invalid_path', {
+			message: 'web image source is a symbolic link',
+			coordinates: { path: source },
+		});
+	}
 	try {
 		copyFileSync(source, incoming);
 		return `${relDir}/${claimStagedName(webDir, proposal, incoming, key)}`;

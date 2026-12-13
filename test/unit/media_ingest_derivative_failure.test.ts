@@ -127,7 +127,9 @@ describe('processUploadedFile: the original is indexed even when the derivatives
 
 		// The failure is REPORTED, never swallowed — one message per failing pass.
 		expect(result.derivativeErrors.length).toBe(1);
-		expect(result.derivativeErrors[0]).toContain('test99_test3_90.jpg');
+		// It names the record's media identifier, never a server path (RCY-229).
+		expect(result.derivativeErrors[0]).toContain('test99_test3_90');
+		expect(result.derivativeErrors[0]).not.toContain(ROOT);
 
 		// The index is intact: files_info describes the original that landed.
 		const original = result.filesInfo.find((entry) => entry.quality === image.originalQuality);

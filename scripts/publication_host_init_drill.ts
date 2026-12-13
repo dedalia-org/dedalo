@@ -1446,6 +1446,12 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'last-screen-after-first-use',
 		family: 'both',
 		required: true,
+		// RCY-363: what this leg proves on a real host — a change re-keys legs_digest (re-drill).
+		inputs: [
+			'publication/host_agent/src/provision/init/final_screen.ts',
+			'publication/host_agent/src/provision/init/public_probe.ts',
+			'publication/host_agent/src/provision/public_urls.ts',
+		],
 		what: "after a v2 release is pushed through the agent (what the panel's First use does), a re-run of init fetches every public API v2 address through the web server and every one answers [ok]; v1, never pushed, is said to be not installed yet",
 		async run(ctx) {
 			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
@@ -1490,6 +1496,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'configtest-rollback',
 		family: 'both',
 		required: true,
+		// RCY-363: what this leg proves on a real host — a change re-keys legs_digest (re-drill).
+		inputs: [
+			'publication/host_agent/src/provision/apply.ts',
+			'publication/host_agent/src/provision/render/web_include.ts',
+		],
 		what: 'a vhost edit whose configtest fails is restored byte for byte, the web server stays up, FAILED (4); repaired, the next run converges',
 		async run(ctx) {
 			const el = ctx.args.family === 'el';
@@ -1743,6 +1754,8 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'kit-install',
 		family: 'both',
 		required: true,
+		// RCY-363: what this leg proves on a real host — a change re-keys legs_digest (re-drill).
+		inputs: ['publication/host_agent/deploy/install.sh', 'scripts/publication_host_pack.ts'],
 		what: 'the guided path on two machines: `hostagent:pack` builds ONE kit here (real production install, v2-only draft), the target gets only that file; a kit whose sha256 differs from --kit-sha256 is refused before tar runs; `tar -xzf kit install.sh` + `sh install.sh --kit --kit-sha256` verifies the MANIFEST and converges; the installed agent has no tests and no dev dependencies',
 		async run(ctx) {
 			await makeSite(ctx, KIT_DOMAIN, 'apache');
@@ -2039,6 +2052,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'agent-root-grant',
 		family: 'both',
 		required: true,
+		// RCY-363: what this leg proves on a real host — a change re-keys legs_digest (re-drill).
+		inputs: [
+			'publication/host_agent/src/exec.ts',
+			'publication/host_agent/src/provision/layout.ts',
+			'publication/host_agent/src/provision/render/polkit.ts',
+			'publication/host_agent/src/provision/render/sudoers.ts',
+		],
 		what: "the agent's ONE root grant through the host's real sudo (sudo-rs where /usr/bin/sudo is it): `visudo -c` accepts the rendered rules; as each agent user `sudo -n <WEB_CONFIGTEST_BIN> -t` runs and any other argv is refused; a rules.apply over the running nginx instance's socket runs that configtest FROM THE AGENT'S OWN UNIT (its sandbox) and the polkit reload, and the host's auth log names the agent's configtest",
 		async run(ctx) {
 			const flavor = (await ctx.runner.sh('readlink -f /usr/bin/sudo')).out.trim();

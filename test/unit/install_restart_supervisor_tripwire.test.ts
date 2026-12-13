@@ -40,6 +40,7 @@ import {
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,11 @@ import { fileURLToPath } from 'node:url';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
 import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
+import {
+	dropinStamp,
+	renderTemplate,
+	watchdogDropin,
+} from '../../src/core/install/host/systemd/render.ts';
 import { bootMarkerPath, writeBootMarker } from '../../src/core/update/boot_marker.ts';
 import type {
 	BootSchemaStateName,
@@ -324,9 +330,12 @@ describe('restart supervisor contract', () => {
 			expect(page, `${path}: the nginx sample must route /health`).toMatch(
 				/location\s*=\s*\/health\s*\{/,
 			);
-			expect(page, `${path}: the Apache sample must route /health`).toMatch(
-				/^\s*ProxyPass\s+\/health\s+unix:/m,
+			// The page's Apache reference IS deploy/apache.conf, the installer's render
+			// (RCY-193, reference_apache_site_tripwire): it prints no hand vhost to drift.
+			expect(page, `${path}: the Apache reference is deploy/apache.conf`).toContain(
+				'The reference vhost is **`deploy/apache.conf`**',
 			);
+			expect(page, `${path}: no hand-written Apache vhost`).not.toMatch(/^\s*<VirtualHost\b/m);
 		}
 	});
 
@@ -449,7 +458,6 @@ describe('restart supervisor contract', () => {
 		];
 		const apacheFiles: ReadonlyArray<readonly [string, string]> = [
 			['deploy/apache.conf', '/run/dedalo/dedalo_ts.sock'],
-			['docs/install/reverse_proxy.md', '/run/dedalo/dedalo_ts.sock'],
 			[INSTALLER_SITE_APACHE, '/run/dedalo-site1/dedalo_ts.sock'],
 		];
 		const all = [...prefixes, ...LITERAL_ROUTES.keys()]
@@ -1277,5 +1285,274 @@ describe('restart supervisor contract', () => {
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}
+	});
+
+	// --- RCY-192: the root watchdog's reads of SERVICE-USER files are bounded -------
+	// The boot marker (the engine's RuntimeDirectory) and the update sentinel (the code
+	// backup root) are written by the service user; the watchdog reads them as ROOT
+	// every 30 s. A planted FIFO, a huge sparse file (the largest the filesystem takes:
+	// an 8E-class file reads forever), a link to /dev/zero or to that sparse file must
+	// end the probe in bounded time with the SAFE verdict: 'no marker' (a red server is
+	// restarted, not skipped) and 'not pending' (restarted, not rolled back).
+
+	type Hostile = 'fifo' | 'sparse' | 'link-dev-zero' | 'link-sparse';
+	const HOSTILE: readonly Hostile[] = ['fifo', 'sparse', 'link-dev-zero', 'link-sparse'];
+	/** Bounded = well under any unbounded read, above the probe's own 2 s read bound on a loaded tier. */
+	const HOSTILE_BOUND_MS = 10_000;
+
+	/** A sparse regular file as large as the filesystem allows (8 PiB down to 1 TiB). */
+	function plantSparse(path: string): void {
+		for (const size of [2 ** 53 - 1, 2 ** 50, 2 ** 44, 2 ** 40]) {
+			writeFileSync(path, '');
+			try {
+				truncateSync(path, size);
+				return;
+			} catch {
+				// this filesystem's limit is lower: the next size
+			}
+		}
+		throw new Error(`no sparse file of at least 1 TiB could be planted at ${path}`);
+	}
+
+	function plantHostile(path: string, kind: Hostile): void {
+		rmSync(path, { force: true });
+		rmSync(`${path}.target`, { force: true });
+		if (kind === 'fifo') {
+			expect(Bun.spawnSync(['mkfifo', path]).exitCode).toBe(0);
+		} else if (kind === 'sparse') {
+			plantSparse(path);
+		} else if (kind === 'link-dev-zero') {
+			symlinkSync('/dev/zero', path);
+		} else {
+			plantSparse(`${path}.target`);
+			symlinkSync(`${path}.target`, path);
+		}
+	}
+
+	/**
+	 * One probe, bounded by the gate itself: an unbounded script is killed at 30 s (then
+	 * red) — its whole process GROUP, so a read it left running (a `head` of a sparse
+	 * file in a command substitution) does not outlive the gate.
+	 */
+	function runBoundedProbe(
+		f: Fixture,
+		args: string[],
+	): { exitCode: number | null; calls: string; ms: number } {
+		rmSync(f.systemctlLog, { force: true });
+		const started = performance.now();
+		const proc = Bun.spawnSync(
+			['bash', WATCHDOG_SH, '--app-dir', f.appDir, '--backup-root', f.backupRoot, ...args],
+			{
+				env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` },
+				stdout: 'pipe',
+				stderr: 'pipe',
+				timeout: 30_000,
+				killSignal: 'SIGKILL',
+				detached: true,
+			},
+		);
+		const ms = performance.now() - started;
+		try {
+			process.kill(-proc.pid, 'SIGKILL');
+		} catch {
+			// ESRCH: the group is empty (the normal, bounded case)
+		}
+		const calls = existsSync(f.systemctlLog) ? readFileSync(f.systemctlLog, 'utf8') : '';
+		return { exitCode: proc.exitCode, calls, ms };
+	}
+
+	/** /health answers red (no body). */
+	function redHealth(f: Fixture): void {
+		writeFileSync(join(f.binDir, 'curl'), '#!/usr/bin/env bash\nexit 22\n');
+		chmodSync(join(f.binDir, 'curl'), 0o755);
+	}
+
+	/** The boot-grace situation where a LIVE marker decides: active 2000 s (> 900, < 4 × 900). */
+	function markerSituation(f: Fixture): { args: string[]; marker: string } {
+		writeFileSync(
+			join(f.binDir, 'systemctl'),
+			[
+				'#!/usr/bin/env bash',
+				'if [ "$1" = show ]; then',
+				'  case "$3" in ActiveState) echo active ;; ActiveEnterTimestampMonotonic) echo 3000000000 ;; esac',
+				'  exit 0',
+				'fi',
+				`echo "systemctl $*" >> "${f.systemctlLog}"`,
+				'',
+			].join('\n'),
+		);
+		chmodSync(join(f.binDir, 'systemctl'), 0o755);
+		const uptime = join(f.root, 'uptime');
+		writeFileSync(uptime, '5000.42 1234.56\n');
+		const socketDir = join(f.root, 'run');
+		mkdirSync(socketDir, { recursive: true, mode: 0o750 });
+		const socket = join(socketDir, 'dedalo_ts.sock');
+		const args = ['--socket', socket, '--service', 'dedalo-ts@demo.service', '--grace', '900'];
+		return { args: [...args, '--uptime-file', uptime], marker: bootMarkerPath(socket) };
+	}
+
+	/** Each kind planted at `path`, one probe each: its exit, its remedy, whether it was bounded. */
+	function hostileVerdicts(
+		f: Fixture,
+		path: string,
+		args: string[],
+	): { kind: string; exit: number | null; calls: string; bounded: boolean }[] {
+		return HOSTILE.map((kind) => {
+			plantHostile(path, kind);
+			const run = runBoundedProbe(f, args);
+			return { kind, exit: run.exitCode, calls: run.calls, bounded: run.ms < HOSTILE_BOUND_MS };
+		});
+	}
+
+	/** What every hostile kind must answer: a red probe, the RESTART unit, in bounded time. */
+	function restartedEach(kinds: readonly string[]) {
+		return kinds.map((kind) => ({
+			kind,
+			exit: 1,
+			calls: 'systemctl start dedalo-ts-restart.service\n',
+			bounded: true,
+		}));
+	}
+
+	test('RCY-192: a hostile BOOT MARKER (FIFO, sparse, link to /dev/zero or to a sparse file) reads as "no marker", in bounded time', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'live-tree');
+			redHealth(f);
+			const { args, marker } = markerSituation(f);
+			// CONTROL: a well-formed marker naming a live pid (this process) IS read — skipped.
+			writeFileSync(marker, `${process.pid}\n`);
+			const control = runBoundedProbe(f, args);
+			expect({ exit: control.exitCode, calls: control.calls }).toEqual({ exit: 0, calls: '' });
+			expect(hostileVerdicts(f, marker, args)).toEqual(restartedEach(HOSTILE));
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	}, 180_000);
+
+	test('RCY-192: a hostile UPDATE SENTINEL (oversized, FIFO, sparse, link to /dev/zero or to a sparse file) reads as "not pending", in bounded time', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'live-tree');
+			redHealth(f);
+			// CONTROL: a well-formed pending sentinel IS read — the rollback.
+			writePendingSentinel(f);
+			expect(runBoundedProbe(f, []).calls).toBe('systemctl start dedalo-ts-rollback.service\n');
+			// Oversized: a pending sentinel past the cap is not one the engine wrote.
+			writeFileSync(
+				f.sentinel,
+				`{"status":"pending","rollback_attempted":false,"pad":"${'x'.repeat(70_000)}"}\n`,
+			);
+			const over = runBoundedProbe(f, []);
+			const oversized = {
+				kind: 'oversized',
+				exit: over.exitCode,
+				calls: over.calls,
+				bounded: over.ms < HOSTILE_BOUND_MS,
+			};
+			expect([oversized, ...hostileVerdicts(f, f.sentinel, [])]).toEqual(
+				restartedEach(['oversized', ...HOSTILE]),
+			);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	}, 180_000);
+
+	test('RCY-192: a /health body past its cap is red, never read whole', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'live-tree');
+			// A 'green' answer of 200 MB: curl exits 0 only if every write succeeded.
+			writeFileSync(
+				join(f.binDir, 'curl'),
+				'#!/usr/bin/env bash\nhead -c 200000000 /dev/zero | tr "\\0" x || exit 23\n',
+			);
+			chmodSync(join(f.binDir, 'curl'), 0o755);
+			const run = runBoundedProbe(f, []);
+			expect(run.ms).toBeLessThan(HOSTILE_BOUND_MS);
+			expect({ exit: run.exitCode, calls: run.calls }).toEqual({
+				exit: 1,
+				calls: 'systemctl start dedalo-ts-restart.service\n',
+			});
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	}, 60_000);
+
+	// --- RCY-192: both watchdog units carry a START TIMEOUT (a oneshot has none by
+	// default; a stuck run keeps the 30 s timer from ever starting it again). Measured on
+	// the unit as systemd reads it: the installer's rendered template MERGED with its
+	// drop-in, for every OS row, and the hand-install unit.
+
+	type ParsedUnit = Map<string, Map<string, string[]>>;
+
+	/** systemd's reading of a unit: [section] → key → every assignment in order (continuations joined). */
+	function parseUnit(text: string): ParsedUnit {
+		const sections: ParsedUnit = new Map();
+		let current: Map<string, string[]> | null = null;
+		for (const raw of text.replace(/\\\n/g, ' ').split('\n')) {
+			const line = raw.trim();
+			if (line === '' || line.startsWith('#') || line.startsWith(';')) continue;
+			const header = /^\[(.+)\]$/.exec(line)?.[1];
+			if (header !== undefined) {
+				current = sections.get(header) ?? new Map();
+				sections.set(header, current);
+				continue;
+			}
+			const eq = line.indexOf('=');
+			if (current === null || eq < 0) continue;
+			const key = line.slice(0, eq).trim();
+			current.set(key, [...(current.get(key) ?? []), line.slice(eq + 1).trim()]);
+		}
+		return sections;
+	}
+
+	/** A systemd time span in seconds ('300', '5min', '1min 30s'); 'infinity' or '' → Infinity. */
+	function timespanSeconds(value: string): number {
+		const factor: Record<string, number> = { '': 1, s: 1, sec: 1, m: 60, min: 60, h: 3600 };
+		if (value === '' || value === 'infinity') return Number.POSITIVE_INFINITY;
+		let total = 0;
+		for (const part of value.split(/\s+/)) {
+			const match = /^(\d+)([a-z]*)$/.exec(part);
+			const unit = match === null ? undefined : factor[match[2] as string];
+			if (match === null || unit === undefined) return Number.NaN;
+			total += Number(match[1]) * unit;
+		}
+		return total;
+	}
+
+	/** The [Service] start timeout systemd applies (TimeoutStartSec, else TimeoutSec; none → Infinity). */
+	function startTimeoutOf(unit: ParsedUnit): number {
+		const service = unit.get('Service') ?? new Map<string, string[]>();
+		const value = service.get('TimeoutStartSec')?.at(-1) ?? service.get('TimeoutSec')?.at(-1);
+		return value === undefined ? Number.POSITIVE_INFINITY : timespanSeconds(value);
+	}
+
+	/** Above the script's own budget (10 s curl, 2 s reads), finite, short of the 15-min boot grace. */
+	function boundedStart(unit: ParsedUnit): boolean {
+		const seconds = startTimeoutOf(unit);
+		return seconds >= 30 && seconds <= 900;
+	}
+
+	test('RCY-192: both watchdog units (rendered template + drop-in on every row; the hand unit) carry a finite start timeout', async () => {
+		const seen: { unit: string; bounded: boolean }[] = [];
+		const rows = HOST_VARIANTS.filter((item) => item.web === 'nginx' && item.tls === 'letsencrypt');
+		for (const variant of rows) {
+			const ctx = productionPlanCtx(variant);
+			const template = renderTemplate('dedalo-ts-watchdog@.service', ctx.row, REPO_ROOT);
+			const dropin = watchdogDropin(ctx.paths, dropinStamp(ctx.paths.instance, 'sha256:0'));
+			const unit = parseUnit(`${template}\n${dropin}`);
+			// anti-vacuity: the merged unit IS the oneshot watchdog (its drop-in's script)
+			expect(unit.get('Service')?.get('ExecStart')?.at(-1)).toContain('dedalo-ts-watchdog.sh');
+			expect(unit.get('Service')?.get('Type')?.at(-1)).toBe('oneshot');
+			seen.push({ unit: `${variant.os}: template + drop-in`, bounded: boundedStart(unit) });
+		}
+		const hand = parseUnit(
+			await Bun.file(new URL('../../deploy/dedalo-ts-watchdog.service', import.meta.url)).text(),
+		);
+		expect(hand.get('Service')?.get('Type')?.at(-1)).toBe('oneshot');
+		seen.push({ unit: 'hand-install', bounded: boundedStart(hand) });
+		expect(seen.length).toBeGreaterThan(1);
+		expect(seen).toEqual(seen.map((item) => ({ unit: item.unit, bounded: true })));
 	});
 });

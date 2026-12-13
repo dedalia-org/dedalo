@@ -770,7 +770,7 @@ const get_stored_split_sizes = function() {
 *   wrapper and the populated `<select>`, or an EMPTY fragment when no 'sections'
 *   datum exists.
 */
-const render_related_list = function(self) {
+export const render_related_list = function(self) {
 
 	const datum		= self.relation_list
 	const context	= datum.context
@@ -854,10 +854,12 @@ const render_related_list = function(self) {
 					...ar_component_value
 				].join(' | ')
 
-			// option DOM element
+			// option DOM element. TEXT only: the values are the referencing
+			// record's stored data (ruling T1-18 D-1, as tool_indexation's twin) —
+			// markup in a value is shown, never parsed (RCY-305)
 				const option = ui.create_dom_element({
 					element_type	: 'option',
-					inner_html		: label,
+					text_content	: label,
 					parent			: select
 				})
 				// Attach the full locator object directly on the DOM node for fast retrieval
@@ -925,9 +927,13 @@ const render_transcription_options = async function(self) {
 			action		: async function(e){
 				const lang = e.target.value
 				self.transcription_component.lang = lang
-				self.transcription_component.refresh({
+				await self.transcription_component.refresh({
 					render_level : 'full' // use full here to force update label lang as [lg-spa]
 				})
+				// the readiness line names the language and its interrupted run (RCY-303)
+				if (typeof self.refresh_readiness==='function') {
+					self.refresh_readiness()
+				}
 			}
 		})
 		lang_container.appendChild(lang_selector)
@@ -961,6 +967,14 @@ const render_transcription_options = async function(self) {
 					// (live) parent — the fragment this was built into is long spent
 					}, button_assign_speakers_header.parentElement)
 				}
+			}, function(error){
+				// refused (RCY-306): the editor is still loading a language — say
+				// so where the button is; nothing was opened or written
+				tool_report(self, {
+					phase		: 'speakers',
+					severity	: 'warning',
+					message		: (error && error.message) ? error.message : String(error)
+				}, button_assign_speakers_header.parentElement)
 			})
 		})
 
@@ -1543,29 +1557,39 @@ export const render_automatic_transcription = function (options) {
 						// carries `refresh: true`; nothing extra is refreshed here.
 						// The catch means what it says: only a failed SAVE (or a lang
 						// the editor no longer shows) reaches it.
+						// settles true only when the result WAS written
 						const save_promise = saved
-							.catch(function(error){
+							.then(function(){
+								return true
+							}, function(error){
 								// The run produced a transcript and it could NOT be
-								// written. Never leave that looking like a success.
+								// written (or the archivist kept their own edits over
+								// it, RCY-112). Never leave that looking like a success.
 								console.error('[tool_transcription] the transcription could not be saved:', error);
 								nodes.status_panel.report({
 									phase		: 'done',
-									severity	: 'error',
+									severity	: (error && error.kept_edits===true) ? 'warning' : 'error',
 									// Only an EXISTING label key: a new one with no
 									// register.json entry renders English forever.
 									message		: self.get_tool_label('transcription_error')
 										|| 'Transcription error',
 									detail		: (error && error.message) ? error.message : String(error)
 								})
+								return false
 							})
 
 						// Speaker detection saved PLACEHOLDER tags (P1, P2 … empty
 						// data payloads)? Offer the identity binding right away —
 						// non-blocking: the text is already saved, and closing the
 						// dialog just leaves the placeholders for later
-						// ("Assign speakers" reopens it any time).
+						// ("Assign speakers" reopens it any time). Only over a SAVED
+						// result: the binding writes `html` — offered after a failed
+						// or declined save, Apply would write the unsaved run after all.
 						if (/\[person-[a-z]-[0-9]+-[^-]{0,22}?-data::data\]/.test(html)) {
-							save_promise.then(function(){
+							save_promise.then(function(written){
+								if (written!==true) {
+									return
+								}
 								// pass the saved html AND the persons snapshot: the
 								// component refresh has now run, and reading either
 								// from the instance here would race it
@@ -2454,8 +2478,9 @@ export const render_automatic_transcription = function (options) {
 	* renders.
 	*
 	* It costs one get_model_sources request, so it is wired ONLY to the events that
-	* can change its answer: the model picker, the device picker, and the completion
-	* of a download/repair/verification.
+	* can change its answer: the model picker, the device picker, the language
+	* picker (the language line, and the interrupted run is per language —
+	* RCY-303), and the completion of a download/repair/verification.
 	*
 	* What each model state MEANS is not decided here: MODEL_STATES is the one table,
 	* shared with the run's own refusal (transcription_report.js). The two used to
@@ -2654,6 +2679,9 @@ export const render_automatic_transcription = function (options) {
 			* It is stated here, before anything is pressed, with the button that
 			* acts on it — the panel's own idiom for "there is something to do".
 			*/
+			// the SHOWN language's slot (RCY-303): the key carries the language,
+			// and the line names it — another language's interrupted run is that
+			// language's, offered when the editor shows it
 			const partials	= read_partials(
 				await data_manager.get_local_db_data( partial_id(self), 'status' )
 			)
@@ -2668,7 +2696,7 @@ export const render_automatic_transcription = function (options) {
 				// what the button already does — so the line says so and offers it.
 				lines.push({
 					severity		: 'info',
-					text			: `${self.get_tool_label('readiness_interrupted') || 'Interrupted transcription'} — ${model_label_of(selected)}: ${self.get_tool_label('resume_reached', reached(partials[selected])) || `${reached(partials[selected])} already transcribed`}`,
+					text			: `${self.get_tool_label('readiness_interrupted') || 'Interrupted transcription'} (${get_lang_label(self.transcription_component.lang)}) — ${model_label_of(selected)}: ${self.get_tool_label('resume_reached', reached(partials[selected])) || `${reached(partials[selected])} already transcribed`}`,
 					action_key		: 'action_resume',
 					action_model	: selected,
 					title			: selected || ''
@@ -2686,7 +2714,7 @@ export const render_automatic_transcription = function (options) {
 				if (other) {
 					lines.push({
 						severity		: 'warning',
-						text			: `${self.get_tool_label('readiness_interrupted') || 'Interrupted transcription'} — ${model_label_of(other.model)}: ${self.get_tool_label('resume_other_model', reached(other.entry)) || `${reached(other.entry)} transcribed with another model — running now starts from the beginning`}`,
+						text			: `${self.get_tool_label('readiness_interrupted') || 'Interrupted transcription'} (${get_lang_label(self.transcription_component.lang)}) — ${model_label_of(other.model)}: ${self.get_tool_label('resume_other_model', reached(other.entry)) || `${reached(other.entry)} transcribed with another model — running now starts from the beginning`}`,
 						action_key		: 'action_use_saved_model',
 						action_model	: other.model,
 						title			: other.model
@@ -2835,8 +2863,10 @@ export const render_automatic_transcription = function (options) {
 		}
 
 		refresh_readiness()
-		// ONLY these two: a request per keystroke or per re-render is not a status
-		// line, it is a poll of the server.
+		// the language picker lives in the header: it reaches this through the instance
+		self.refresh_readiness = refresh_readiness
+		// ONLY these (+ the language picker): a request per keystroke or per
+		// re-render is not a status line, it is a poll of the server.
 		if (nodes.transcriber_engine_quality) {
 			nodes.transcriber_engine_quality.addEventListener('change', refresh_readiness)
 		}
@@ -2938,6 +2968,13 @@ export const begin_transcription_run = async function(self, options) {
 * and released when it settles — rejection included — and the result is saved
 * into the language the run TRANSCRIBED (`lang`), never the one the selector
 * shows at the end (save_transcription refuses a mismatch).
+* EDITS DURING THE RUN (RCY-112): the selector is locked, the editor is not —
+* the archivist may keep typing in the same language for the whole run. The
+* text the run started from is captured here; when the editor holds anything
+* else at the end (saved or still pending), the replace question is asked
+* AGAIN before the result is written. Declined, nothing is written and `saved`
+* rejects with `kept_edits` (the caller reports it, and offers nothing that
+* would write the result after all).
 * @param {object} self - tool_transcription instance
 * @param {object} run_options - automatic_transcription options
 * @param {string} lang - the language being transcribed
@@ -2947,6 +2984,9 @@ export const begin_transcription_run = async function(self, options) {
 *   saved: the save promise (null when the run produced nothing)
 */
 export const run_browser_transcription = async function(self, run_options, lang, before_save=null) {
+
+	// what the run will replace, as it stands when the run starts
+	const started_from = self.shown_transcription().value
 
 	set_lang_locked(self, true)
 	let response
@@ -2962,10 +3002,46 @@ export const run_browser_transcription = async function(self, run_options, lang,
 		before_save(response)
 	}
 	const html	= response[0] || ''
-	const saved	= Promise.resolve( self.save_transcription( html, lang ) )
+	const saved	= self.edited_since(started_from)
+		? confirm_replace_edited(self, lang).then(function(accepted){
+			if (accepted!==true) {
+				const kept = new Error(
+					`The ${lang} transcription was edited during the run; your edits were kept and the run's result was not saved.`
+				)
+				kept.kept_edits = true
+				throw kept
+			}
+			return self.save_transcription( html, lang )
+		})
+		: Promise.resolve( self.save_transcription( html, lang ) )
 
 	return { response, html, saved }
 }//end run_browser_transcription
+
+
+
+/**
+* CONFIRM_REPLACE_EDITED
+* The replace question, asked again when a browser run ends over text the
+* archivist changed while it ran (RCY-112). Same wording as the question asked
+* before the run (confirm_replace_transcription): the language now holds text
+* the run will replace.
+* @param {object} self - tool_transcription instance
+* @param {string} lang - the language the run transcribed
+* @returns {Promise<boolean>} true: replace
+*/
+export const confirm_replace_edited = async function(self, lang) {
+
+	const confirmed = await ui.confirm({
+		header			: self.get_tool_label('automatic_transcription') || 'Automatic transcription',
+		note			: get_lang_label(lang),
+		body			: self.get_tool_label('replace_transcription_confirm')
+			|| 'This language already has a transcription. The run will replace it. Continue?',
+		accept_class	: 'warning'
+	})
+
+	return confirmed===true
+}//end confirm_replace_edited
 
 
 

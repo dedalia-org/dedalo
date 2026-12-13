@@ -13,7 +13,13 @@
  * lazily on pfile-fallback read AND by the boot sweep `reconcileProcessFiles`
  * (audit S2-15/DEC-22: records stamp the owning process pid; a 'running'
  * pfile whose owner is not alive can never complete and is flipped to
- * 'interrupted' so the poll wire stops reporting a dead job as live). The
+ * 'interrupted' so the poll wire stops reporting a dead job as live). A pid is
+ * judged only on its own machine and pid namespace (RCY-120: records also stamp
+ * HOST_ID and the manager instance, and ids carry the instance, not the pid);
+ * another machine's live pfile is judged by its owner's beat (the pfile mtime,
+ * touched every JOB_PFILE_BEAT_MS). Terminal pfiles past retention are pruned at
+ * boot and while the server runs, and a user's activity read opens only that
+ * user's recent pfiles (RCY-294: the owner is in the id). The
  * derivative work is safe to re-request because every derivative rebuilds from
  * the untouched original and outputs are atomic (temp+rename).
  *
@@ -48,13 +54,14 @@
 
 import {
 	existsSync,
-	mkdirSync,
 	readdirSync,
 	readFileSync,
 	statSync,
 	unlinkSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
@@ -85,7 +92,9 @@ import {
 	closeComponentShare,
 	componentLockBusy,
 	componentLockIsOurs,
+	HOST_ID,
 	joinComponentShare,
+	makeProcessesTreeDir,
 	refreshComponentLock,
 	relabelComponentLock,
 	releaseComponentLock,
@@ -505,7 +514,15 @@ export interface JobRecord {
 	 * audit S2-15). Optional: pfiles written before stamping lack it. */
 	owner_pid?: number;
 	/**
-	 * The USER who started the job. Job ids are derived (kind_pid_counter), i.e.
+	 * The owning process's MACHINE identity (component_lock HOST_ID: hostname + boot
+	 * id + pid namespace) and its manager instance (RCY-120 / RCX-093). A pid is judged
+	 * only on the machine and namespace it belongs to: two containers sharing the
+	 * processes dir are both PID 1. Optional: pfiles written before the stamp lack it.
+	 */
+	owner_host?: string;
+	owner_instance?: string;
+	/**
+	 * The USER who started the job. Job ids are derived (<kind>_u<owner>_<instance>_<counter>), i.e.
 	 * guessable, so any job whose payload is user data must carry its owner — the
 	 * status stream refuses a poll from anyone else (see api/process_status.ts).
 	 * Absent = unowned (the AV/backup records, whose frames expose only
@@ -573,6 +590,7 @@ export interface JobRecord {
 /** The status frame the vendored client expects (render_common.js SSE shape). */
 export interface JobStatusFrame {
 	pid: number | null;
+	/** `<id>.json` — the basename process_status accepts back; never a server path (RCY-212). */
 	pfile: string;
 	is_running: boolean;
 	data: unknown;
@@ -704,7 +722,9 @@ export function verifySmokeBootProcessesDirMount(probe: MountProbe = {}): void {
 function processesDir(): string {
 	const dir = configuredProcessesDir();
 	assertProcessesDirDeclared(dir, 'media jobs processesDir');
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o750 });
+	// Group-writable + setgid (RCY-352): a second instance under another user of
+	// the shared group writes pfiles here too (component_lock.PROCESSES_DIR_MODE).
+	if (!existsSync(dir)) makeProcessesTreeDir(dir, true);
 	return dir;
 }
 
@@ -728,8 +748,8 @@ function assertProcessesDirDeclared(dir: string, door: string): void {
 }
 
 /**
- * Job id chars as minted by {@link MediaJobManager} (`<kind>_<pid>_<counter>`,
- * claims `claim_<pid>_<counter>`): nothing path-like — no separator, no leading
+ * Job id chars as minted by {@link MediaJobManager} (`<kind>_u<owner>_<instance>_<counter>`,
+ * claims `claim_<instance>_<counter>`; before RCY-120 `<kind>_<pid>_<counter>`): nothing path-like — no separator, no leading
  * dot. THE law for every id that becomes a pfile name (RCD-15): a status
  * caller's id is REQUEST INPUT, and `join()` would resolve `../x` outside the
  * processes dir. Re-exported by the SSE door (api/job_stream.ts) and the
@@ -784,6 +804,15 @@ function persistedJobIds(): string[] {
 		.map((name) => name.slice(0, -'.json'.length));
 	mirrorScan = { dir, at: now, ids };
 	return ids;
+}
+
+/** Whether a job's pfile was written or beaten at or after `since` (wall ms). */
+function pfileTouchedSince(id: string, since: number): boolean {
+	try {
+		return statSync(jobFilePath(id)).mtimeMs >= since;
+	} catch {
+		return false;
+	}
 }
 
 /** Drop the listing memo — called whenever THIS process writes a pfile. */
@@ -874,7 +903,11 @@ function recordFailure(record: JobRecord, error: unknown, aborted: boolean): voi
 function frameOf(record: JobRecord): JobStatusFrame {
 	return {
 		pid: record.pid,
-		pfile: jobFilePath(record.id),
+		// THE BASENAME, never the absolute path (RCY-212): the frame goes to the
+		// client, and the processes dir is a private server path. `<id>.json` is what
+		// the submit doors already return and what process_status accepts back
+		// (jobIdFromPfile refuses anything with a slash). jobFilePath stays internal.
+		pfile: `${record.id}.json`,
 		is_running: isLiveStatus(record.status),
 		data: record.data,
 		errors: record.errors,
@@ -897,8 +930,21 @@ function pidIsAlive(pid: number): boolean {
  * reconcile treats it as stale — generous, transcodes are long. */
 const LEGACY_STALE_AFTER_MS = 60 * 60 * 1000;
 
-/** Terminal pfiles older than this are pruned by the boot sweep (S3-46/62). */
+/** Terminal pfiles older than this are pruned — at boot and while running (S3-46/62, RCY-294). */
 const PFILE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** How often a manager prunes terminal pfiles while it runs (RCY-294), at most. */
+const PFILE_PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * How often a manager touches the pfiles of its LIVE jobs (RCY-120): the beat a
+ * reader on another machine judges by, and what keeps a long, quiet job's pfile
+ * inside the activity tray's recency window (RCY-294 reads by mtime first).
+ */
+export const JOB_PFILE_BEAT_MS = 60 * 1000;
+
+/** A foreign live pfile not touched for this long is a dead owner's (10 beats). */
+export const FOREIGN_JOB_STALE_AFTER_MS = 10 * JOB_PFILE_BEAT_MS;
 
 /** In-memory retention of TERMINAL records; the pfile mirror stays readable. */
 const TERMINAL_EVICT_AFTER_MS = 60 * 60 * 1000;
@@ -912,6 +958,12 @@ const TERMINAL_EVICT_AFTER_MS = 60 * 60 * 1000;
  */
 function isStaleLiveRecord(record: JobRecord, pfileMtimeMs: number): boolean {
 	if (!isLiveStatus(record.status)) return false;
+	// ANOTHER MACHINE OR PID NAMESPACE (RCY-120): its pid means nothing here. Its
+	// owner beats the pfile while the job lives (MediaJobManager.beatPfilesNow), so
+	// only a pfile that stopped beating is stale — the component_lock rule.
+	if (typeof record.owner_host === 'string' && record.owner_host !== HOST_ID) {
+		return Date.now() - pfileMtimeMs > FOREIGN_JOB_STALE_AFTER_MS;
+	}
 	if (typeof record.owner_pid === 'number') {
 		if (record.owner_pid === process.pid) return true; // pid reuse of ourselves
 		return !pidIsAlive(record.owner_pid);
@@ -953,11 +1005,7 @@ export function reconcileProcessFiles(): { interrupted: string[]; pruned: number
 				console.error(
 					`[media jobs] reconcile: job ${record.id} (${record.kind}) was 'running' under a dead process — marked interrupted`,
 				);
-			} else if (
-				record.status !== 'running' &&
-				record.status !== 'queued' &&
-				Date.now() - mtimeMs > PFILE_RETENTION_MS
-			) {
+			} else if (isExpiredTerminal(record, mtimeMs, Date.now())) {
 				unlinkSync(filePath);
 				pruned += 1;
 			}
@@ -966,6 +1014,80 @@ export function reconcileProcessFiles(): { interrupted: string[]; pruned: number
 		}
 	}
 	return { interrupted, pruned };
+}
+
+/** A terminal record whose pfile is past retention. */
+function isExpiredTerminal(record: JobRecord, mtimeMs: number, now: number): boolean {
+	return !isLiveStatus(record.status) && now - mtimeMs > PFILE_RETENTION_MS;
+}
+
+/**
+ * RUNTIME PRUNE (RCY-294 / RCX-253): drop terminal pfiles past retention while the
+ * server runs — before, only the boot sweep did, so a long-lived server's processes
+ * dir (and every activity read over it) grew with its uptime. Reads by mtime FIRST:
+ * a file inside retention is never opened. Best effort, never throws.
+ */
+export async function pruneExpiredTerminalPfiles(now: number = Date.now()): Promise<number> {
+	let dir: string;
+	try {
+		dir = processesDir();
+	} catch {
+		return 0;
+	}
+	invalidateMirrorScan(); // a fresh listing: the memo is for request paths, not this
+	let pruned = 0;
+	for (const id of persistedJobIds()) {
+		if (await prunePfileIfExpired(join(dir, `${id}.json`), now)) pruned += 1;
+	}
+	if (pruned > 0) invalidateMirrorScan();
+	return pruned;
+}
+
+/**
+ * Unlink one pfile past retention whose record is terminal; mtime BEFORE parse.
+ * Async: the prune rides a job's finish, which a served request may be waiting on.
+ */
+async function prunePfileIfExpired(filePath: string, now: number): Promise<boolean> {
+	try {
+		const mtimeMs = (await stat(filePath)).mtimeMs;
+		if (now - mtimeMs <= PFILE_RETENTION_MS) return false;
+		const record = JSON.parse(await readFile(filePath, 'utf-8')) as JobRecord;
+		if (!isExpiredTerminal(record, mtimeMs, now)) return false;
+		await unlink(filePath);
+		return true;
+	} catch {
+		return false; // vanished / unreadable: hygiene never breaks the caller
+	}
+}
+
+/** The component-lock timing of a manager: the options' seams, else the defaults. */
+function lockTimingOf(options: MediaJobManagerOptions): {
+	heartbeatMs: number;
+	staleAfterMs: number;
+} {
+	return {
+		heartbeatMs: options.lockHeartbeatMs ?? COMPONENT_LOCK_HEARTBEAT_MS,
+		staleAfterMs: options.lockStaleAfterMs ?? COMPONENT_LOCK_STALE_AFTER_MS,
+	};
+}
+
+/** The instance segment of a job id: the instance id's alphanumerics, ≤ 12 chars (RCY-120). */
+function instanceTagOf(instance: string): string {
+	return instance.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'i';
+}
+
+/**
+ * The OWNER INDEX in a job id (RCY-294): `<kind>_u<user id|x>_<instance>_<n>`.
+ * Read from the RIGHT — a kind may itself contain underscores. Null for an id
+ * minted before the index (`<kind>_<pid>_<n>`): such a pfile is judged by mtime.
+ */
+const OWNER_SEGMENT = /_u(-?[0-9]+|x)_[A-Za-z0-9]+_[0-9]+$/;
+
+/** The user id a job id names, 'none' for an unowned job, null for a legacy id. */
+export function jobIdOwner(id: string): number | 'none' | null {
+	const match = OWNER_SEGMENT.exec(id);
+	if (match === null) return null;
+	return match[1] === 'x' ? 'none' : Number(match[1]);
 }
 
 /**
@@ -1011,6 +1133,11 @@ export interface MediaJobManagerOptions {
 	lockShareHooks?: ComponentShareHooks;
 	/** Where the lock door reads the processes dir's mount (the real host by default; gates inject). */
 	lockMountProbe?: MountProbe;
+	/**
+	 * The live-pfile beat period (default {@link JOB_PFILE_BEAT_MS}). 0 arms NO
+	 * timer: the beat runs only through `beatPfilesNow()` (the gates' tick).
+	 */
+	pfileBeatMs?: number;
 }
 
 /**
@@ -1129,6 +1256,13 @@ export class MediaJobManager {
 	private readonly lockHeartbeatMs: number;
 	private readonly lockStaleAfterMs: number;
 	private heartbeat: ReturnType<typeof setInterval> | null = null;
+	/** The live-pfile beat (RCY-120) and its period; armed while a job of ours lives. */
+	private pfileBeat: ReturnType<typeof setInterval> | null = null;
+	private readonly pfileBeatMs: number;
+	/** This manager's id segment (RCY-120): its instance, never the bare pid. */
+	private readonly instanceTag: string;
+	/** When this manager last pruned expired pfiles (RCY-294 runtime prune). */
+	private lastPruneAt = Date.now();
 
 	constructor(options: MediaJobManagerOptions = {}) {
 		this.budgets = resolveLaneMap(options.budgets, DEFAULT_LANE_BUDGETS, 1);
@@ -1136,15 +1270,22 @@ export class MediaJobManager {
 		for (const lane of JOB_LANES) this.lanes[lane] = { active: 0, queue: [] };
 		this.clock = options.clock ?? (() => Math.round(globalThis.performance.now()));
 		this.instance = options.instanceId ?? crypto.randomUUID();
-		this.lockHeartbeatMs = options.lockHeartbeatMs ?? COMPONENT_LOCK_HEARTBEAT_MS;
-		this.lockStaleAfterMs = options.lockStaleAfterMs ?? COMPONENT_LOCK_STALE_AFTER_MS;
+		this.instanceTag = instanceTagOf(this.instance);
+		this.pfileBeatMs = options.pfileBeatMs ?? JOB_PFILE_BEAT_MS;
+		({ heartbeatMs: this.lockHeartbeatMs, staleAfterMs: this.lockStaleAfterMs } =
+			lockTimingOf(options));
 		this.lockClock = options.lockClock;
 		this.lockShareHooks = options.lockShareHooks;
 		this.lockMountProbe = options.lockMountProbe;
 	}
 
-	/** Allocate a deterministic job id (no Date/Math.random — resume-safe). */
-	private nextId(kind: string): string {
+	/**
+	 * Allocate a deterministic job id (no Date/Math.random — resume-safe):
+	 * `<kind>_u<owner>_<instance>_<n>` (RCY-120: the instance, not the bare pid —
+	 * two containers are both PID 1 and overwrote each other's pfiles; RCY-294: the
+	 * owner, so a user's activity read lists only their own pfiles).
+	 */
+	private nextId(kind: string, userId: number | null = null): string {
 		// The kind is the id's head: a kind that would mint a path-shaped id
 		// (whose pfile mirror would land outside the processes dir) is refused
 		// loud before anything is registered (RCD-15).
@@ -1154,7 +1295,8 @@ export class MediaJobManager {
 			});
 		}
 		this.counter += 1;
-		return `${kind}_${process.pid}_${this.counter}`;
+		const owner = userId === null || !Number.isSafeInteger(userId) ? 'x' : String(userId);
+		return `${kind}_u${owner}_${this.instanceTag}_${this.counter}`;
 	}
 
 	/** Persist the record to its pfile (best-effort mirror). */
@@ -1536,7 +1678,7 @@ export class MediaJobManager {
 	private claimHeld(target: JobTarget): JobTargetClaim | null {
 		if (this.occupiedByOther(target, null)) return null;
 		this.counter += 1;
-		const id = `claim_${process.pid}_${this.counter}`;
+		const id = `claim_${this.instanceTag}_${this.counter}`;
 		// Memory first, then the file: another INSTANCE may hold the component.
 		if (!this.takeFileLock(id, target)) return null;
 		this.claims.set(id, target);
@@ -1746,11 +1888,11 @@ export class MediaJobManager {
 	 * The directory scan is bounded by the 30-day pfile retention the boot sweep
 	 * enforces. It runs on a tray load and a widget open, not per frame.
 	 */
-	private allKnownRecords(): JobRecord[] {
+	private allKnownRecords(keep: (id: string) => boolean = () => true): JobRecord[] {
 		const records = new Map<string, JobRecord>();
 		for (const record of this.registry.values()) records.set(record.id, record);
 		for (const id of persistedJobIds()) {
-			if (records.has(id)) continue;
+			if (records.has(id) || !keep(id)) continue;
 			const record = this.status(id);
 			if (record !== null) records.set(id, record);
 		}
@@ -1771,9 +1913,23 @@ export class MediaJobManager {
 		);
 	}
 
-	/** A user's own jobs — the media half of the activity tray's read model. */
-	jobsForUser(userId: number): JobRecord[] {
-		return this.allKnownRecords().filter((record) => record.user_id === userId);
+	/**
+	 * A user's own jobs — the media half of the activity tray's read model.
+	 *
+	 * BOUNDED BY OWNER AND RECENCY (RCY-294 / RCX-253): a pfile whose id names
+	 * another owner is never opened (the owner index, {@link jobIdOwner}); with
+	 * `since`, neither is one untouched since then — a live job's pfile is beaten
+	 * every JOB_PFILE_BEAT_MS by its owner, so only a terminal (or dead) one can be
+	 * that old. Before, every activity read parsed every pfile of the 30-day window.
+	 * This process's own jobs come from memory and are always included.
+	 */
+	jobsForUser(userId: number, since?: number): JobRecord[] {
+		const keep = (id: string): boolean => {
+			const owner = jobIdOwner(id);
+			if (owner !== null && owner !== userId) return false;
+			return since === undefined || pfileTouchedSince(id, since);
+		};
+		return this.allKnownRecords(keep).filter((record) => record.user_id === userId);
 	}
 
 	/**
@@ -1850,7 +2006,7 @@ export class MediaJobManager {
 		// The id first (a refused submit spends one counter value, nothing else),
 		// so the component lock is taken under the job's own name. Then, before
 		// anything is registered: a refusal here leaves no trace.
-		const id = this.nextId(kind);
+		const id = this.nextId(kind, meta.userId ?? null);
 		this.admitTargeted(meta, id);
 		// The worker's identity, read NOW — the request's synchronous flow is the
 		// only moment it is the submitter's (JobRunScope).
@@ -1863,6 +2019,8 @@ export class MediaJobManager {
 			deadline_ms: Math.max(0, Math.trunc(meta.deadlineMs ?? this.deadlinesMs[meta.lane])),
 			pid: null,
 			owner_pid: process.pid,
+			owner_host: HOST_ID,
+			owner_instance: this.instance,
 			user_id: meta.userId ?? null,
 			status: 'queued',
 			progress: null,
@@ -1874,6 +2032,7 @@ export class MediaJobManager {
 			startedAtWall: Date.now(),
 		};
 		this.registry.set(id, record);
+		this.armPfileBeat();
 		this.indexLive(record);
 		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
 		const controller = new AbortController();
@@ -2119,6 +2278,47 @@ export class MediaJobManager {
 		// inlined `typeof … .unref` test: the same guard written twice is the same
 		// rule with two chances to drift.
 		unrefTimer(setTimeout(() => this.registry.delete(record.id), TERMINAL_EVICT_AFTER_MS));
+		this.pruneWhileRunning();
+	}
+
+	/** The runtime prune (RCY-294), at most every PFILE_PRUNE_EVERY_MS per manager. */
+	private pruneWhileRunning(): void {
+		const now = Date.now();
+		if (now - this.lastPruneAt < PFILE_PRUNE_EVERY_MS) return;
+		this.lastPruneAt = now;
+		// Fire and forget: best effort, never rejects (every read is caught per file).
+		void pruneExpiredTerminalPfiles(now);
+	}
+
+	/** Arm the live-pfile beat (unref'd: never keeps the process up). */
+	private armPfileBeat(): void {
+		if (this.pfileBeat !== null || this.pfileBeatMs <= 0) return;
+		this.pfileBeat = setInterval(() => this.beatPfilesNow(), this.pfileBeatMs);
+		this.pfileBeat.unref?.();
+	}
+
+	/**
+	 * One live-pfile beat (the interval's tick; public as the gates' tick): touch the
+	 * pfile of every job of ours still live, so a reader elsewhere sees it alive
+	 * (RCY-120) and the activity read's recency window keeps it (RCY-294). Disarms
+	 * itself once nothing is live. Best effort: a beat that fails is the next one's.
+	 */
+	beatPfilesNow(): void {
+		const now = new Date();
+		let live = 0;
+		for (const record of this.registry.values()) {
+			if (!isLiveStatus(record.status)) continue;
+			live += 1;
+			try {
+				utimesSync(jobFilePath(record.id), now, now);
+			} catch {
+				// a missing mirror is re-written by the next commit
+			}
+		}
+		if (live === 0 && this.pfileBeat !== null) {
+			clearInterval(this.pfileBeat);
+			this.pfileBeat = null;
+		}
 	}
 
 	/** Fire (once) and drop the submit site's onTerminal callback. */
@@ -2189,6 +2389,7 @@ export class MediaJobManager {
 		// and its transcode must not leave the component locked for the fleet.
 		for (const claimId of [...this.claims.keys()]) this.releaseClaim(claimId);
 		this.disarmHeartbeat();
+		this.beatPfilesNow(); // nothing live any more: disarms
 		return interrupted;
 	}
 
@@ -2202,7 +2403,7 @@ export class MediaJobManager {
 	/**
 	 * The owner user id stamped on a job (TOOLS-09 owner-scoping): a number when
 	 * owned, null when the job carries no user data, or undefined when the id is
-	 * unknown. The job id is PREDICTABLE (kind_pid_counter), so status callers must
+	 * unknown. The job id is PREDICTABLE (<kind>_u<owner>_<instance>_<counter>), so status callers must
 	 * confirm ownership rather than treat the id as an unguessable capability.
 	 */
 	ownerOf(id: string): number | null | undefined {

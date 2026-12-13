@@ -331,7 +331,8 @@ type TargetProvenance =
 	| { state: 'marked' }
 	| { state: 'unmarked' }
 	| { state: 'wrong_purpose' }
-	| { state: 'misrouted'; markerDatabase: string };
+	| { state: 'misrouted'; markerDatabase: string }
+	| { state: 'sealed_unproven' };
 
 async function inspectDropTarget(): Promise<TargetProvenance> {
 	// Does the target exist at all? Asked on the `postgres` maintenance database,
@@ -345,20 +346,34 @@ async function inspectDropTarget(): Promise<TargetProvenance> {
 	).trim();
 	if (exists === '') return { state: 'absent' };
 
-	// A SEALED template (ALLOW_CONNECTIONS false — scripts/test_shard.ts) refuses
-	// the probes below. This process holds the suite run lock, so no live shard
-	// run owns that seal: it is a dead run's leftover. Lift it, said out loud.
+	// A SEALED database (ALLOW_CONNECTIONS false) refuses the probes below, so its
+	// provenance is read WITHOUT connecting to it — never by lifting the seal first
+	// (RCY-367: the old code ran `ALTER … ALLOW_CONNECTIONS true` on ANY sealed target
+	// and only then asked for the marker, so pointing DEDALO_TEST_DATABASE at
+	// template0 or an archived install left it connectable, while the refusal said
+	// "nothing was written"). The witness is the database COMMENT this script stamps
+	// beside the marker row (step 2b — the purpose sentence), readable from the
+	// `postgres` maintenance database. A sealed database carrying it is a suite
+	// template a dead test:shard run left sealed (this process holds the suite run
+	// lock, so no live run owns that seal): lift it, said out loud. Any other sealed
+	// database is refused untouched — unless the operator said --force, by name.
 	const sealed = (
 		await psql(
 			'postgres',
-			['-t', '-A', '-v', `db=${testDb}`, '-f', '-'],
-			"SELECT (NOT datallowconn)::text FROM pg_database WHERE datname = :'db'\n",
+			['-t', '-A', '-F', '\t', '-v', `db=${testDb}`, '-f', '-'],
+			"SELECT (NOT datallowconn)::text, coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = :'db'\n",
 		)
 	).trim();
-	if (sealed === 'true') {
+	const sealTab = sealed.indexOf('\t');
+	const isSealed = (sealTab === -1 ? sealed : sealed.slice(0, sealTab)) === 'true';
+	const sealComment = sealTab === -1 ? '' : sealed.slice(sealTab + 1);
+	if (isSealed) {
+		if (sealComment !== TEST_MARKER_PURPOSE && !force) return { state: 'sealed_unproven' };
 		await psql('postgres', ['-c', `ALTER DATABASE "${testDb}" WITH ALLOW_CONNECTIONS true`]);
 		console.log(
-			`lifted a leftover test:shard seal on '${testDb}' (no live run holds the suite lock)`,
+			sealComment === TEST_MARKER_PURPOSE
+				? `lifted a leftover test:shard seal on '${testDb}' (its comment names it a suite database; no live run holds the suite lock)`
+				: `--force: lifted the seal on '${testDb}', which carries no suite-database comment`,
 		);
 	}
 
@@ -411,11 +426,13 @@ switch (provenance.state) {
 			break;
 		}
 		const why =
-			provenance.state === 'unmarked'
-				? `it EXISTS but carries no '${TEST_MARKER_TABLE}' row, so this script did not build it — it may be a real install: a second checkout's, a colleague's, a production restore`
-				: provenance.state === 'wrong_purpose'
-					? `its '${TEST_MARKER_TABLE}' row does not carry the purpose sentence this engine ships — the marker was not written by this script (a hand-made table, or a different engine version)`
-					: `its '${TEST_MARKER_TABLE}' row names database '${provenance.markerDatabase}', not '${testDb}' — a test-database dump restored somewhere it does not belong. Investigate the misrouted restore before anything else`;
+			provenance.state === 'sealed_unproven'
+				? `it is SEALED (ALLOW_CONNECTIONS false) and its database comment does not name it a suite database this script built — a template (template0) or an archived install; it was left sealed and unconnected. (A suite database built before the comment existed and left sealed by a dead test:shard run lands here too: if it is yours, --force)`
+				: provenance.state === 'unmarked'
+					? `it EXISTS but carries no '${TEST_MARKER_TABLE}' row, so this script did not build it — it may be a real install: a second checkout's, a colleague's, a production restore`
+					: provenance.state === 'wrong_purpose'
+						? `its '${TEST_MARKER_TABLE}' row does not carry the purpose sentence this engine ships — the marker was not written by this script (a hand-made table, or a different engine version)`
+						: `its '${TEST_MARKER_TABLE}' row names database '${provenance.markerDatabase}', not '${testDb}' — a test-database dump restored somewhere it does not belong. Investigate the misrouted restore before anything else`;
 		console.error(
 			`REFUSING to DROP database '${testDb}': ${why}. Nothing was dropped, nothing was written. If it truly is disposable, re-run with --force; otherwise point DEDALO_TEST_DATABASE elsewhere.`,
 		);
@@ -562,6 +579,14 @@ const marker = await writeTestDatabaseMarker({
 });
 console.log(
 	`[test-db] marker written: ${marker.database_name} @ ${marker.build_stamp} (git ${marker.git_rev.slice(0, 12)}) — every test-data writer refuses without it`,
+);
+// The marker's twin OUTSIDE the database (RCY-367): the same purpose sentence as the
+// database COMMENT, readable from `postgres` while test:shard holds this database
+// sealed — the one witness inspectDropTarget may read before it lifts a seal.
+await psql(
+	'postgres',
+	['-v', `db=${testDb}`, '-v', `purpose=${TEST_MARKER_PURPOSE}`, '-f', '-'],
+	'COMMENT ON DATABASE :"db" IS :\'purpose\';\n',
 );
 
 // 3. The DEFAULT domain ontologies, through the INSTALLER'S ontology door —

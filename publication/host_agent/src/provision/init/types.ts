@@ -210,6 +210,12 @@ export interface WorkUnit {
    * execute rule may name that directory. Absent = not read: no rule is printed for it.
    */
   readonly bunLevels?: ReadonlyMap<string, PathFacts | null>;
+  /**
+   * The names in the directory holding `bun` (observe.ts bunDirNamesOf); null = it could not be
+   * listed. An execute rule names that directory WHOLE, so it may hold the Bun alone
+   * (fapolicyd_instance.ts executeRuleRuntime, RCY-123). Absent or null: no rule is printed for it.
+   */
+  readonly bunDirNames?: readonly string[] | null;
   readonly env: Readonly<Record<string, string>>;
   readonly privateDir: string;
   readonly privateUid: number | null;
@@ -427,6 +433,11 @@ export interface DeclaredFacts {
   /** judgeAncestors' refusals per declared path. */
   readonly ancestorProblems: ReadonlyMap<string, readonly AncestorProblem[]>;
   readonly agentTreeDigest: string | null;
+  /**
+   * RCY-102: agent_dir, `<agent_dir>.dedalo-init.new` and `.prev` where they exist and another
+   * account owns them — root never removes, renames or runs such a tree (compare: code.install).
+   */
+  readonly agentTreeStrangers: readonly { readonly path: string; readonly uid: number }[];
   readonly bunVersion: string | null;
   readonly siblings: readonly Sibling[];
   readonly stateRoot: 'absent' | 'ours' | 'foreign';
@@ -464,6 +475,8 @@ export interface DeclaredFacts {
     readonly locks: PathFacts | null;
     readonly nginxMap: PathFacts | null;
     readonly mapInclude: PathFacts | null;
+    /** The live host map and `_seed.json` that are there (web_txn.ts hostMapSeedFiles): the hand-map seed is offered only onto none. */
+    readonly hostMap: readonly string[];
     readonly renderer: { readonly grammar: number; readonly digest: string } | null;
     /** S10: any declaration in configBase is home-bound. */
     readonly anyHomeBound: boolean;
@@ -860,7 +873,7 @@ export interface InitIo extends ProvisionIo {
   writeTempNamed(dir: string, name: string, bytes: Uint8Array, mode: number): string;
   /** Removes a `*.dedalo-init.tmp` file only (`pin`: as writeBytesAtomic's, for a temp beside a pinned write). */
   removeInitTemp(path: string, pin?: PinExpectation): void;
-  /** Removes a tree that lies under `mustBeUnder`, never following a link. */
+  /** Removes a tree that lies under `mustBeUnder`, never following a link; a non-directory is one unlink (host_io.ts refuseStranger: RCY-102 + the sticky-directory leaf exemption). */
   removeTree(path: string, mustBeUnder: string): void;
   renameDir(from: string, to: string): void;
   /** O_APPEND + fsync (the journal). */

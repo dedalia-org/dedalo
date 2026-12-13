@@ -65,6 +65,8 @@ describe('ffmpeg argv builders (§4.1.9)', () => {
 			'16000',
 			'-ac',
 			'1',
+			'-loglevel', // logging only: no metadata banner on stderr (RCY-019)
+			'error',
 			'/out.wav',
 		]);
 	});
@@ -92,6 +94,8 @@ describe('ffmpeg argv builders (§4.1.9)', () => {
 			'copy',
 			'-acodec',
 			'copy',
+			'-loglevel', // logging only: no metadata banner on stderr (RCY-019)
+			'error',
 			'-y',
 			'/out.mp4',
 		]);

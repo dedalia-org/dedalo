@@ -167,3 +167,18 @@ component whose effective config targets that thesaurus exactly; the tree is the
 read-only, every node gated by its own section. Without that scope the prune and the generic
 `perm.denied` stand as described above. The mode grant, the narrowing, `picker` and
 `root_terms_selectable` are unchanged.
+
+## Addendum 2026-12-11 — `remaining` counts only a caller record the reader may see (RCY-221)
+
+`picker.remaining` is `selection_limit` minus the locators the CALLER RECORD holds, and the
+record is named by the client (`source.caller.section_id`). It was counted for any record:
+a reader with EDIT on the caller component but outside a record's projects learned how
+many links that record held. Now the held count is read only from a record the record-scope
+predicate admits (`scopeRecords`: section grant, projects filter, record ACL; global admins
+unscoped); any other record answers as a record holding nothing (`remaining ===
+selection_limit`) — exactly a missing record's answer, so the two cannot be told apart.
+`selection_limit` and `targets` are unchanged (they are facts of the component, not the
+record). The write chokepoint re-resolves the cap on its own (`relations/save.ts`), so a
+save is never widened. Code: `src/core/area/read.ts` `readerPickerConstraint`. No fixture
+re-harvest (the frozen store holds no picker reads). Gate: `area_picker_mode_native`
+'remaining counts only a caller record the reader may see (RCY-221)'.

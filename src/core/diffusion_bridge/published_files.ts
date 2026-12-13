@@ -77,6 +77,22 @@ export function diffusionFilesRoot(): string {
  */
 export const PER_RECORD_FILE_FORMATS: ReadonlySet<string> = new Set(['rdf', 'xml', 'markdown']);
 
+/**
+ * The CONSOLIDATED artifacts a per-record format's close builds next to the
+ * record files (merged document + zip, one set per target directory, rebuilt
+ * from each run's manifest). A record in them is as public as its own file, so
+ * the delete door withdraws them together with a record file it unlinks
+ * (RCY-090): the next run re-renders them without the record. The writers
+ * (src/diffusion/writers/{rdf,xml,markdown}.ts) build exactly these names —
+ * `diffusion_unpublish_identity_native` drives the real writers' close and
+ * proves the door leaves none of them behind.
+ */
+export const CONSOLIDATED_ARTIFACT_NAMES: Readonly<Record<string, readonly string[]>> = {
+	rdf: ['diffusion_rdf_merged.rdf', 'diffusion_rdf.zip'],
+	xml: ['diffusion_xml_merged.xml', 'diffusion_xml.zip'],
+	markdown: ['diffusion_md.zip'],
+};
+
 /** The file extension of a per-record format (PHP get_record_file_path). */
 export function perRecordFileExtension(type: string): string | null {
 	switch (type) {

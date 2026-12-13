@@ -442,6 +442,7 @@ describe('post-verify', () => {
 		ledger: async () => ledger,
 		installedDataVersion: async () => [7, 1, 0],
 		hostUnits: async () => ({ kind: 'not_systemd' as const }),
+		bootedTree: () => ({ release: '7.1.0', digest: null }),
 		...overrides,
 	});
 	const journal = { ...journalOf([]), to: { release: '7.1.0', data: '7.1.0', model: '7.1.0' } };
@@ -464,6 +465,7 @@ describe('post-verify', () => {
 			reads({ installedDataVersion: async () => [...DEDALO_DATA_VERSION] }),
 		);
 		expect(result.verdicts.map((v) => [v.id, v.ok])).toEqual([
+			['booted_is_target', true],
 			['schema_clean', true],
 			['data_version', true],
 			['data_model', true],
@@ -759,6 +761,58 @@ describe('post-verify', () => {
 				servedRules: served(false),
 			}),
 		).toEqual({ kind: 'current', refresh });
+		// C7a review A #1: Apache serves root's COPY too (RCX-245, AllowOverride None +
+		// Include) — a stale Apache copy is the same offer, named; a fresh one is current
+		const apacheConf = `/etc/apache2/dedalo/${manifestInstance}/media_protection.conf`;
+		const apache = (stale: boolean) => (instance: string) =>
+			({
+				kind: 'checked',
+				instance,
+				conf: { path: apacheConf, exists: true, up_to_date: !stale },
+				stale,
+			}) as const;
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(true),
+			}),
+		).toEqual({ kind: 'media_rules_stale', refresh, copies: [apacheConf] });
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: apache(false),
+			}),
+		).toEqual({ kind: 'current', refresh });
+		// the PRODUCTION Apache reader judges the copy by the hash this config requires
+		const { servedApacheRulesState } = await import('../../src/core/media/served_rule_copies.ts');
+		const copyOnHost = (hash: string) => (path: string) =>
+			path === apacheConf ? `# config-hash: ${hash}\n` : null;
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: (instance) =>
+					servedApacheRulesState(instance, copyOnHost('old0hash'), 'new1hash'),
+			}),
+		).toEqual({ kind: 'media_rules_stale', refresh, copies: [apacheConf] });
+		expect(
+			await readHostUnitsState({
+				manifestPath: manifest,
+				readText,
+				source,
+				servedRules: () => ({ kind: 'none' }),
+				servedApacheRules: (instance) =>
+					servedApacheRulesState(instance, copyOnHost('new1hash'), 'new1hash'),
+			}),
+		).toEqual({ kind: 'current', refresh });
 		// RCD-33 review: the same host with a manifest rendered BEFORE `planned` (2026-11-14..27):
 		// the templates alone say current, but the re-render is owed — it writes the plan's
 		// places the boot refusal needs (RED before: `current`, never offered)
@@ -987,10 +1041,33 @@ describe('post-verify', () => {
 		expect((await stateOf(tree)).instance).toBeNull();
 	});
 
+	test('RCY-080: a run that swapped code is VERIFIED only by its target tree', async () => {
+		const swapping = {
+			...journalOf([{ release: '7.1.0', step: { kind: 'code' } }]),
+			to: { release: '7.1.0', data: '7.1.0', model: '7.1.0', digest: 'd'.repeat(64) },
+		};
+		const verdictOn = async (
+			tree: { release: string; digest: string | null },
+			run: RunJournal = swapping,
+		) =>
+			(await verifyRun(run, reads({ bootedTree: () => tree }))).verdicts.find(
+				(v) => v.id === 'booted_is_target',
+			)?.ok;
+		// the previous tree the supervisor put back
+		expect(await verdictOn({ release: '7.0.1', digest: 'o'.repeat(64) })).toBe(false);
+		// a developer build: same version, the OLD digest — not the target
+		expect(await verdictOn({ release: '7.1.0', digest: 'o'.repeat(64) })).toBe(false);
+		expect(await verdictOn({ release: '7.1.0', digest: 'd'.repeat(64) })).toBe(true);
+		// no code phase (ontology-only): the run applies to the tree it started on
+		const ontologyOnly = { ...journalOf([{ release: '7.0.1', step: { kind: 'ontology' } }]) };
+		expect(await verdictOn({ release: '7.0.1', digest: null }, ontologyOnly)).toBe(true);
+	});
+
 	test('a target model the shipped catalog does not know → data_model red, not VERIFIED', async () => {
 		// 7.1.0 is above every shipped release: its model is unknown, an honest red.
 		const result = await verifyRun(journal, reads());
 		expect(result.verdicts.map((v) => v.id)).toEqual([
+			'booted_is_target',
 			'schema_clean',
 			'data_version',
 			'data_model',
@@ -1008,12 +1085,18 @@ describe('post-verify', () => {
 			reads({ pendingBootMigrations: async () => ['0015_x.sql'] }),
 		);
 		expect(pending.verified).toBe(false);
-		expect(pending.verdicts[0]?.detail).toContain('pending: 0015_x.sql');
+		const schemaOf = (run: { verdicts: { id: string }[] }) =>
+			run.verdicts.find((v) => v.id === 'schema_clean');
+		expect(schemaOf(pending)).toMatchObject({
+			detail: expect.stringContaining('pending: 0015_x.sql'),
+		});
 		const drifted = await verifyRun(
 			journal,
 			reads({ recordedHashes: async () => [{ version: '0001_a.sql', sha256: 'f'.repeat(64) }] }),
 		);
-		expect(drifted.verdicts[0]?.detail).toContain('hash differs from the ledger: 0001_a.sql');
+		expect(schemaOf(drifted)).toMatchObject({
+			detail: expect.stringContaining('hash differs from the ledger: 0001_a.sql'),
+		});
 		const behind = await verifyRun(journal, reads({ installedDataVersion: async () => [7, 0, 0] }));
 		expect(behind.verdicts.find((v) => v.id === 'data_version')?.ok).toBe(false);
 		const broken = await verifyRun(
@@ -1024,7 +1107,7 @@ describe('post-verify', () => {
 				},
 			}),
 		);
-		expect(broken.verdicts[0]).toMatchObject({ id: 'schema_clean', ok: false });
+		expect(schemaOf(broken)).toMatchObject({ id: 'schema_clean', ok: false });
 		expect(broken.verified).toBe(false);
 	});
 });

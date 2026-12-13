@@ -45,7 +45,11 @@ import {
 	isInTransaction,
 	withSavepointIfInTransaction,
 } from '../db/postgres.ts';
-import { currentOntologyGeneration, mayMemoizeAt } from '../ontology/cache_invalidation.ts';
+import {
+	boundedMemoSet,
+	currentOntologyGeneration,
+	mayMemoizeAt,
+} from '../ontology/cache_invalidation.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
 import {
 	PROFILE_SECTION_TIPO,
@@ -160,7 +164,7 @@ export function memoizeDataReadAt<K, V>(
 	value: V,
 	generation: number,
 ): void {
-	if (mayMemoizeDataReadAt(generation)) cache.set(key, value);
+	if (mayMemoizeDataReadAt(generation)) boundedMemoSet(cache, key, value);
 }
 
 /**
@@ -174,7 +178,7 @@ export function memoizeDerivedReadAt<K, V>(
 	value: V,
 	generations: DerivedGenerations,
 ): void {
-	if (mayMemoizeDerivedAt(generations)) cache.set(key, value);
+	if (mayMemoizeDerivedAt(generations)) boundedMemoSet(cache, key, value);
 }
 
 /** Both generations a two-channel read captures BEFORE its first await. */

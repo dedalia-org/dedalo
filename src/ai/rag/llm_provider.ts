@@ -15,6 +15,8 @@
 
 import { trimChars } from '../../core/concepts/linear_text.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { readProviderJson } from '../provider_body.ts';
+import { billedTokensOf, utf8TokenCeiling } from '../usage_tokens.ts';
 
 /** One grounding passage handed to the LLM (provenance + the text to cite). */
 export interface LlmPassage {
@@ -49,6 +51,8 @@ export interface LlmGenerateOptions {
 export interface LlmUsage {
 	inputTokens?: number;
 	outputTokens?: number;
+	/** Every billed category the endpoint reported (`billedTokensOf`, RCY-082). */
+	totalTokens?: number;
 	[k: string]: number | undefined;
 }
 
@@ -97,6 +101,40 @@ export interface HttpLlmConfig {
  * so a local TEI/vLLM/llama.cpp endpoint or any OpenAI-compatible API works with
  * no code changes. Egress is decided by the caller, not here.
  */
+/** The user message every generation sends: the context block, then the question. */
+export function composeUserContent(opts: Pick<LlmGenerateOptions, 'context' | 'prompt'>): string {
+	return opts.context.trim() === ''
+		? opts.prompt
+		: `Context:\n${opts.context}\n\nQuestion: ${opts.prompt}`;
+}
+
+/** Per-message allowance for the provider's own framing (role markers, wrappers). */
+const MESSAGE_FRAMING_TOKENS = 16;
+
+/**
+ * An UPPER BOUND of one generation's token cost (RCY-086 / RCY-088): the UTF-8
+ * bytes of the system prompt and the composed user message (a byte-level
+ * tokenizer never emits a token for less than one byte — the agent door's
+ * `requestTokenCeiling` law, `utf8TokenCeiling`), the framing of the two
+ * messages, and the output cap. What the ask door reserves before the call.
+ */
+export function generationTokenCeiling(opts: LlmGenerateOptions): number {
+	return (
+		utf8TokenCeiling(opts.system) +
+		utf8TokenCeiling(composeUserContent(opts)) +
+		2 * MESSAGE_FRAMING_TOKENS +
+		(opts.maxTokens ?? 1024)
+	);
+}
+
+/** An LLM answer body past the provider ceiling (provider_body.ts). */
+function tooLarge(maxBytes: number): DedaloError {
+	return new DedaloError('rag.generation_failed', {
+		message: 'llm_response_too_large',
+		coordinates: { max_bytes: maxBytes },
+	});
+}
+
 export class HttpLlmProvider implements LlmProvider {
 	private readonly fetchImpl: typeof fetch;
 
@@ -110,10 +148,7 @@ export class HttpLlmProvider implements LlmProvider {
 
 	async generate(opts: LlmGenerateOptions): Promise<LlmResult> {
 		const maxTokens = opts.maxTokens ?? this.cfg.maxOutputTokens ?? 1024;
-		const userContent =
-			opts.context.trim() === ''
-				? opts.prompt
-				: `Context:\n${opts.context}\n\nQuestion: ${opts.prompt}`;
+		const userContent = composeUserContent(opts);
 
 		const payload: Record<string, unknown> = {
 			model: this.cfg.model,
@@ -128,27 +163,33 @@ export class HttpLlmProvider implements LlmProvider {
 		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 		if (this.cfg.apiKey) headers.Authorization = `Bearer ${this.cfg.apiKey}`;
 
+		// The deadline covers the BODY too (RCY-238): `fetch` resolves on the
+		// headers, so the timer stays armed until the capped read settles.
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), this.cfg.timeoutMs ?? 60_000);
-		let response: Response;
+		let decoded: unknown;
 		try {
-			response = await this.fetchImpl(this.cfg.endpoint, {
+			const response = await this.fetchImpl(this.cfg.endpoint, {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(payload),
 				signal: controller.signal,
 			});
+			if (!response.ok) {
+				throw new DedaloError('rag.generation_failed', {
+					message: `llm_http_${response.status}`,
+					coordinates: { status: response.status },
+				});
+			}
+			decoded = await readProviderJson(response, controller.signal, tooLarge);
+		} catch (error) {
+			if (controller.signal.aborted) {
+				throw new DedaloError('rag.generation_failed', { message: 'llm_timeout', cause: error });
+			}
+			throw error;
 		} finally {
 			clearTimeout(timeout);
 		}
-
-		if (!response.ok) {
-			throw new DedaloError('rag.generation_failed', {
-				message: `llm_http_${response.status}`,
-				coordinates: { status: response.status },
-			});
-		}
-		const decoded = (await response.json()) as unknown;
 		const answer = extractOpenAiAnswer(decoded);
 		if (answer === null) {
 			throw new DedaloError('rag.generation_failed', { message: 'llm_bad_response' });
@@ -203,6 +244,10 @@ function extractUsage(decoded: unknown): LlmUsage | undefined {
 	const outTok = usage.completion_tokens ?? usage.output_tokens;
 	if (typeof inTok === 'number') out.inputTokens = inTok;
 	if (typeof outTok === 'number') out.outputTokens = outTok;
+	// The BILLED figure from the whole object (RCY-082): the ask settlement
+	// charges it, so a category neither name above carries still counts.
+	const billed = billedTokensOf(usage);
+	if (billed !== null) out.totalTokens = billed;
 	return Object.keys(out).length > 0 ? out : undefined;
 }
 

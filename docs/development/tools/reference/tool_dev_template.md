@@ -4,7 +4,7 @@ The production-shaped **exemplar** tool: the reference implementation you copy (
 
 ## What it does / why & when to use it
 
-`tool_dev_template` is not a feature for cataloguers — it is the canonical **template** every new tool is built from. Its server module exercises the whole [server contract](../server_contract.md) in one file: `apiActions` in map form with all four permission kinds plus a `null`-spec action, the `backgroundRunnable` allowlist, the `isAvailable` toolbar hook, and the `onRegister` / `onRemove` lifecycle hooks. Its client half shows the standard `init → build → render → destroy` lifecycle, `wire_tool` wiring, `this.tool_request(...)` server calls, and two file-upload integrations.
+`tool_dev_template` is not a feature for cataloguers — it is the canonical **template** every new tool is built from. Its server module exercises the whole [server contract](../server_contract.md) in one file: `apiActions` in map form with every declarative permission kind plus a `null`-spec action, the `backgroundRunnable` allowlist, the `isAvailable` toolbar hook, and the `onRegister` / `onRemove` lifecycle hooks. Its client half shows the standard `init → build → render → destroy` lifecycle, `wire_tool` wiring, `this.tool_request(...)` server calls, and two file-upload integrations.
 
 Use it when you are **creating a tool**: either run the CLI scaffolder (preferred), which copies this directory and renames everything, or copy it by hand. Read it alongside [Creating new tools](../creating_tools.md), the [server contract](../server_contract.md), the [register.json reference](../register_json.md), [security](../security.md) and the [JS lifecycle](../js_lifecycle.md) — this page is the annotated map of what those documents describe in the abstract.
 
@@ -19,19 +19,25 @@ Use it when you are **creating a tool**: either run the CLI scaffolder (preferre
 export const tool: ToolServerModule = {
 	name: 'tool_dev_template',
 	apiActions: {
-		status: { permission: null, handler: status },
-		read_demo: { permission: 'tipo', minLevel: 1, handler: readDemo },
+		status: { permission: null, gatedInHandler: '…why it is ungated…', handler: status },
+		read_demo: { permission: 'tipo', minLevel: 1, readOnly: true, handler: readDemo },
 		write_demo: { permission: 'record', minLevel: 2, handler: writeDemo },
+		component_write_demo: { permission: 'record_tipo', minLevel: 2, handler: componentWriteDemo },
 		long_job: { permission: 'section', minLevel: 2, handler: longJob },
+		developer_demo: { permission: 'developer', handler: developerDemo },
+		global_admin_demo: { permission: 'global_admin', handler: globalAdminDemo },
+		batch_demo: { permission: 'section_list', minLevel: 2, sectionTipos: (options) => …, handler: batchDemo },
+		scoped_batch_demo: { permission: 'targets', minLevel: 2, targets: (options) => …, handler: scopedBatchDemo },
 	},
 	backgroundRunnable: ['long_job'],
+	backgroundLanes: { long_job: 'maintenance' },
 	isAvailable: (context) => context.callerModel !== 'component_relation_children',
 	onRegister: async () => { console.log('[tool_dev_template] registered'); },
 	onRemove: async () => { console.log('[tool_dev_template] removed'); },
 };
 ```
 
-The four actions map one-to-one onto the four declarative permission kinds (see [server contract](../server_contract.md#permission-kinds-srccoretoolssecurityts)): `status` gates itself (`permission: null`), `read_demo` uses a `tipo`/1 read gate, `write_demo` a `record`/2 write gate, `long_job` a `section`/2 gate. Only `long_job` is listed in `backgroundRunnable`, so it is the one action the framework may run detached. Each handler returns a `{ result, msg, errors }` envelope that **replaces the API response wholesale**; the declarative gate has already run before the handler, so inside it the caller is trusted. `server/` is never statically served.
+The actions map one-to-one onto the declarative permission kinds (see [server contract](../server_contract.md#permission-kinds-srccoretoolssecurityts)), and `test/unit/tool_dev_template.test.ts` fails if a kind the contract declares is not demonstrated: `status` gates itself (`permission: null`, with the `gatedInHandler` reason the type requires), `read_demo` uses a `tipo`/1 read gate, `write_demo` a `record`/2 write gate, `component_write_demo` a `record_tipo`/2 gate (the component pair *and* the record scope), `long_job` a `section`/2 gate, `developer_demo` and `global_admin_demo` the caller-only gates, `batch_demo` a `section_list`/2 gate over the targets its `sectionTipos` extractor pulls from the payload, and `scoped_batch_demo` a `targets`/2 gate over every (section, component) pair. Only `long_job` is listed in `backgroundRunnable`, so it is the one action the framework may run detached. Each handler succeeds by returning `ok(data, { requestId: toolRequestId(context) })` — the envelope v2 body `{ ok: true, request_id, data }` — which **replaces the API response wholesale**; a body without `ok` is refused by the dispatcher as `internal.unexpected`. A handler refuses by throwing a registered `DedaloError` (`scoped_batch_demo` throws `request.invalid_options` when `sqo` is missing), never by returning a failure body. The declarative gate has already run before the handler, so inside it the caller is trusted. `server/` is never statically served.
 
 **Client** (`tools/tool_dev_template/js/`):
 
@@ -39,7 +45,7 @@ The four actions map one-to-one onto the four declarative permission kinds (see 
 - `render_tool_dev_template.js` builds the body: an info block, the `main_element` component rendered inline, and four demo buttons feeding a shared output area — reading a component's in-memory value, fetching from the server, a generic `service_upload` flow, and a `component_image` + `open_tool(tool_upload)` flow. It is annotated as the canonical starting point for a new tool's render layer.
 
 !!! note "The scaffold's client is a reference, not a wired demo"
-    The client's `js/` is intentionally illustrative — its demo buttons show the *patterns* (component render, `tool_request`, `service_upload`, `open_tool`). When you scaffold a real tool, replace the demo action names and payloads with your own module's actions (the four above are the server contract you build on).
+    The client's `js/` is intentionally illustrative — its demo buttons show the *patterns* (component render, `tool_request`, `service_upload`, `open_tool`). When you scaffold a real tool, replace the demo action names and payloads with your own module's actions (the actions above are the server contract you build on).
 
 ## Actions & options
 
@@ -104,7 +110,7 @@ const response = await self.tool_request({
 ## Related
 
 - [Creating new tools](../creating_tools.md) — the end-to-end tutorial that uses this template as its starting point.
-- [Server contract](../server_contract.md) — the `ToolServerModule` contract, the four permission kinds, `backgroundRunnable`, and the lifecycle hooks demonstrated here.
+- [Server contract](../server_contract.md) — the `ToolServerModule` contract, the declarative permission kinds, `backgroundRunnable`, and the lifecycle hooks demonstrated here.
 - [register.json reference](../register_json.md) — the authoring format the scaffolder writes (vs. the seeded dump this tool ships).
 - [Security](../security.md) — what the framework enforces around these gates and what your handler must still do.
 - [JS lifecycle](../js_lifecycle.md) — the client `init → build → render → destroy` contract the client half implements.

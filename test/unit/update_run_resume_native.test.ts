@@ -86,6 +86,8 @@ interface World {
 	rolledBack: number;
 	needsRestore: number[];
 	reported: string[];
+	/** AB10: the journal states the online lane was handed back on. */
+	laneBack: string[];
 }
 
 /** One "process": its effects over the shared world. `hangAt` = the call index whose runner never returns. */
@@ -160,6 +162,7 @@ function processOf(
 			world.needsRestore.push(world.calls.length);
 		},
 		report: (journal) => void world.reported.push(journal.state),
+		onEndedOnPreviousTree: (journal) => void world.laneBack.push(journal.state),
 		bootedRelease: () => options.booted ?? '7.0.1',
 		bootedDigest: () => options.digest ?? null,
 		plans: PLANS,
@@ -178,6 +181,7 @@ function world(maintenance = false): World {
 		rolledBack: 0,
 		needsRestore: [],
 		reported: [],
+		laneBack: [],
 	};
 }
 
@@ -260,6 +264,72 @@ describe('killed inside every phase, resumed from the journal alone', () => {
 		expect(resumed?.journal.state).toBe('FAILED_PRE_SWAP');
 		expect(w.calls).toEqual(EXPECTED.slice(0, 2));
 		expect(w.maintenance).toBe(false);
+		// AB10: the previous tree keeps serving — the online lane its boot gave up is back
+		expect(w.laneBack).toEqual(['FAILED_PRE_SWAP']);
+	});
+});
+
+describe('RCY-080: the previous tree resuming a run that already swapped code ends it — never drives', () => {
+	test('a model-crossing phase interrupted, the supervisor put 7.0.1 back: NEEDS_DB_RESTORE, nothing runs, no confirm, maintenance stays ON', async () => {
+		const w = world(false);
+		await startUpdateRun(INPUT, processOf(w).effects);
+		// the target boots, settles the code phase, and dies inside the crossing ontology phase
+		const dying = processOf(w, { booted: '7.1.0', hangAt: 3 });
+		void resumeUpdateRun(dying.effects);
+		await dying.reached;
+		const callsBefore = [...w.calls];
+		const resumed = await resumeUpdateRun(processOf(w, { booted: '7.0.1' }).effects);
+		expect(resumed?.journal.state).toBe('NEEDS_DB_RESTORE');
+		expect(w.calls).toEqual(callsBefore);
+		expect(w.confirmed).toBe(0);
+		expect(w.rolledBack).toBe(0);
+		expect(w.maintenance).toBe(true);
+		// AB10: a database waiting for a human restore gets no online lane
+		expect(w.laneBack).toEqual([]);
+		const journal = await journalOf(w);
+		expect(journal.restore?.backup).toBe('/backups/run.custom.backup');
+		expect(journal.phases.some((phase) => phase.outcome === 'running')).toBe(false);
+		expect(String(journal.note)).toContain('7.0.1');
+	});
+
+	test('a compatible phase interrupted, the supervisor put the previous tree back: ROLLED_BACK_CODE, no second rollback, maintenance restored', async () => {
+		const w = world(false);
+		const within = { ...INPUT, target: '7.0.2', targetData: [7, 0, 0] };
+		await startUpdateRun(within, processOf(w).effects);
+		const dying = processOf(w, { booted: '7.0.2', hangAt: 1 });
+		void resumeUpdateRun(dying.effects);
+		await dying.reached;
+		const callsBefore = [...w.calls];
+		const resumed = await resumeUpdateRun(processOf(w, { booted: '7.0.1' }).effects);
+		expect(resumed).toMatchObject({ state: 'ended', journal: { state: 'ROLLED_BACK_CODE' } });
+		expect(w.calls).toEqual(callsBefore);
+		expect(w.confirmed).toBe(0);
+		expect(w.rolledBack).toBe(0);
+		expect(w.maintenance).toBe(false);
+		// AB10: the previous tree keeps serving — the online lane its boot gave up is back
+		expect(w.laneBack).toEqual(['ROLLED_BACK_CODE']);
+		// the order names the TARGET: the previous tree's run door is not blocked by it
+		const retry = await startUpdateRun(within, processOf(w, { booted: '7.0.1' }).effects);
+		expect(retry.state).toBe('restarting');
+	});
+});
+
+describe('RCY-078: the ordered-out tree may not start a run (the order is never withdrawn by one)', () => {
+	test('target tree → update.refused rollback_ordered; nothing journaled', async () => {
+		const w = world(false);
+		const within = { ...INPUT, target: '7.0.2', targetData: [7, 0, 0] };
+		await startUpdateRun(within, processOf(w).effects);
+		await resumeUpdateRun(processOf(w, { booted: '7.0.2', fail: '7.0.2 schema' }).effects);
+		expect((await journalOf(w)).state).toBe('ROLLED_BACK_CODE');
+		// the ordered-out TARGET stands still: no lane handed back (RCX-152)
+		expect(w.laneBack).toEqual([]);
+		const files = (await readRunJournals(w.root)).length;
+		const thrown = await startUpdateRun(within, processOf(w, { booted: '7.0.2' }).effects).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(isDedaloError(thrown) ? thrown.coordinates : null).toEqual({ rule: 'rollback_ordered' });
+		expect((await readRunJournals(w.root)).length).toBe(files);
 	});
 });
 

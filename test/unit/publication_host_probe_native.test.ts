@@ -229,12 +229,10 @@ describe('proposeProbePaths (C8 F6): two files the validation accepts, found in 
 		for (let index = 10; index < 40; index++) plantMedia(`${QUALITY}/0/test99_test3_${index}.jpg`);
 		plantMedia(`${QUALITY}/9/${PUB_FILE}`);
 		const bounded = await proposeProbePaths(record(), 8);
-		expect(bounded).toEqual({
-			published: null,
-			unpublished: `${QUALITY}/0/test99_test3_10.jpg`,
-			examined: 8,
-			capped: true,
-		});
+		// 2 entries of the quality folder + 6 of `0/` — WHICH 6 is the filesystem's listing
+		// order (the listing stops at the budget, so only the slice read is sorted: RCY-415).
+		expect(bounded).toMatchObject({ published: null, examined: 8, capped: true });
+		expect(bounded.unpublished).toMatch(/^image\/1\.5MB\/0\/test99_test3_[1-3]\d\.jpg$/);
 		const whole = await proposeProbePaths(record());
 		expect(whole).toMatchObject({ published: `${QUALITY}/9/${PUB_FILE}`, capped: false });
 	});
@@ -1071,10 +1069,10 @@ describe('publication_hosts widget: probe_public (root-only) and the triggers', 
 		return action;
 	})();
 
-	test('a global admin who is not root → perm.denied, no probe, no runtime write', async () => {
+	test('a global admin who is not root → perm.superuser_required, no probe, no runtime write', async () => {
 		saveRegistry({ version: 1, hosts: [record({ public_url: null })] });
 		await expect(probePublic({ name: 'probe_host' }, ADMIN)).rejects.toMatchObject({
-			code: 'perm.denied',
+			code: 'perm.superuser_required',
 		});
 		expect((await loadRuntime()).probe_host).toBeUndefined();
 	});

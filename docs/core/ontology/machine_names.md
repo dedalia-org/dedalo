@@ -125,7 +125,11 @@ The problems the banner can name:
 Two more problems are never introduced by a save; a save that would introduce
 them is refused: a machine name that is **not valid** (several values,
 surrounding spaces, control characters), and, on a local override, a change to
-*Use machine name* (see [Local overrides](#local-overrides)). A record restored
+*Use machine name* (see [Local overrides](#local-overrides)). *Valid* is judged
+on the name the node will actually **get**, not only on the *Machine name*
+field: on a node whose *Use machine name* is *Yes* and whose *Machine name* is
+empty, the Spanish (`lg-spa`) **Term** is still read as the name, so a Spanish
+Term with a trailing space is refused there too. A record restored
 from its history, or written before these rules, can still carry them; the
 banner then names them too.
 
@@ -170,6 +174,16 @@ A [local override](local_ontology_overrides.md) (a record of the
 **Machine name**. It may **not**
 change *Use machine name*: that stays the shared node's decision. Leave the
 override's *Use machine name* empty.
+
+!!! warning "An override's Spanish Term renames a machine-name node"
+    While the override's own **Machine name** is empty, its Spanish (`lg-spa`)
+    **Term** is not a label on a node that uses a machine name: it **is** the
+    machine name, and it wins over the shared one. This is how an override
+    written before machine names keeps renaming its node. To give the node a
+    Spanish label without renaming it, fill the override's **Machine name**
+    first (with the name the node should keep). A Spanish Term that is not a
+    valid name (surrounding spaces, control characters) is refused while it
+    would be the name.
 
 Overrides are stricter than the shared records: an override save that would
 leave the override incomplete is refused instead of being saved. A shared node

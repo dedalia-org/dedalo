@@ -314,6 +314,14 @@ ONTOLOGY_SERVER_CODE="x3a0B4Y020Eg9w"
 DEDALO_UPDATE_HTTP_SOURCES_DEV=true
 \`\`\``,
 	},
+	DEDALO_IMAGE_UPDATE_DIR: {
+		type: 'string',
+		scope: 'test_seam',
+		default: undefined,
+		heading: 'Image-update channel directory (test seam — not an administrator setting)',
+		typeLabel: 'string',
+		doc: `**Do not set this.** On a Docker installation the update panel and the host updater talk through \`image_update\` inside the private directory: the panel writes a request there, the host updater claims it and writes back its heartbeat and outcome. This key redirects the engine's side of that folder, so the test suite reads and writes its own empty copy and never sees — or answers — a real request; the suite sets it for every run (\`test/preload/session_db.ts\`). It is read from the process environment only, never from the configuration file: the host updater does not read it, so on an installation it would only split the two sides. It must stay unset.`,
+	},
 	ONTOLOGY_SERVERS: {
 		type: 'server_list',
 		scope: 'operator',

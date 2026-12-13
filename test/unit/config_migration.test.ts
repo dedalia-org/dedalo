@@ -14,11 +14,17 @@
  *    Baking a guess would write a wrong path into the .env and look like it worked.
  */
 
-import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseEnvFile } from '../../src/config/env.ts';
+import {
+	mergeMigratedEnv,
+	migratedEnvLine,
+	type PlannedKey,
+	planV6Migration,
+} from '../../scripts/lib/v6_config_migration.ts';
+import { EnvValueRefusal, formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { extractDefines } from '../../src/config/php_defines.ts';
 
@@ -279,29 +285,122 @@ define('DEDALO_BACKUP_PATH_DB', DEDALO_BACKUP_PATH . '/db/');`;
 	});
 });
 
-describe('the .env writer MERGES (../private/.env is append-only)', () => {
-	test('an existing key is never rewritten, and new keys are appended', () => {
+/**
+ * The .env WRITER (RCY-310 / RCY-402) — driven through the SAME library the CLI runs
+ * (scripts/lib/v6_config_migration.ts), never a re-implementation in the gate: the old
+ * leg re-wrote the merge rule here and wrote `${key}=${value}` raw, so it stayed green
+ * while the real script emitted lines the engine's own reader refused or misread.
+ */
+/** A planned line as planV6Migration produces it. */
+const plannedKey = (key: string, value: string): PlannedKey => ({
+	key,
+	value,
+	from: key,
+	rule: { cls: 'SAME', target: key },
+});
+
+describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {
+	/** Values a v6 config really carries, and the shapes that break a naive writer. */
+	const ADVERSARIAL: readonly string[] = [
+		'',
+		'plain',
+		'with space',
+		'trailing space ',
+		' leading',
+		'a # b',
+		'a #b',
+		'#hash-first',
+		'x#y',
+		'"double"',
+		"'single'",
+		`both ' and "`,
+		"it's # here",
+		'["glb","gltf"]',
+		'{"db_name":"web","code":"a b"}',
+		'[{"a":"x # y"}]',
+		'$HOME/not/expanded',
+		'back\\slash',
+		'=equals=',
+		'ünïcödé — dash',
+	];
+
+	test('every value reads back EXACTLY through the engine reader (round-trip)', () => {
+		for (const value of ADVERSARIAL) {
+			const line = migratedEnvLine({ key: 'K', value });
+			expect({ value, read: parseEnvFile(line).K }).toEqual({ value, read: value });
+		}
+	});
+
+	test('JSON and plain values are written bare (readable by hand), not wrapped', () => {
+		expect(formatEnvValue('["glb","gltf"]')).toBe('["glb","gltf"]');
+		expect(formatEnvValue('plain')).toBe('plain');
+		expect(formatEnvValue('')).toBe('""');
+	});
+
+	test('a value no .env line can carry is REFUSED, not mangled', () => {
+		for (const value of ['line\nbreak', 'carriage\rreturn', 'nul\0byte']) {
+			expect(() => formatEnvValue(value)).toThrow(EnvValueRefusal);
+		}
+	});
+
+	/** Every merge leg's scratch dir, removed after the file (a .env + backups each). */
+	const scratchDirs: string[] = [];
+	const scratch = (): string => {
 		const dir = mkdtempSync(join(tmpdir(), 'dedalo-mig-'));
+		scratchDirs.push(dir);
+		return dir;
+	};
+	afterAll(() => {
+		for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('merge: an existing key is never rewritten, new keys appended, comments kept, backup copied', () => {
+		const dir = scratch();
 		const target = join(dir, '.env');
-		writeFileSync(target, '# operator notes\nENTITY=mine\nDB_HOST=db.internal\n');
-
-		// The merge rule the CLI applies: skip keys already present, append the rest.
-		const existing = parseEnvFile(readFileSync(target, 'utf8'));
-		const planned = [
-			{ key: 'ENTITY', value: 'from_v6' }, // already set — must NOT win
-			{ key: 'DB_NAME', value: 'dedalo' }, // new — appended
-		];
-		const fresh = planned.filter((p) => !(p.key in existing));
-		expect(fresh.map((f) => f.key)).toEqual(['DB_NAME']);
-
-		const merged = `${readFileSync(target, 'utf8')}\n${fresh.map((f) => `${f.key}=${f.value}`).join('\n')}\n`;
-		writeFileSync(target, merged);
-
+		const original = '# operator notes\nENTITY=mine\nDB_HOST=db.internal\n';
+		writeFileSync(target, original);
+		const result = mergeMigratedEnv({
+			target,
+			header: ['migrated from v6 (gate)'],
+			now: 1,
+			planned: [plannedKey('ENTITY', 'from_v6'), plannedKey('DB_NAME', 'a # b')],
+		});
+		expect(result.fresh.map((p) => p.key)).toEqual(['DB_NAME']);
+		expect(result.already.map((p) => p.key)).toEqual(['ENTITY']);
 		const after = parseEnvFile(readFileSync(target, 'utf8'));
 		expect(after.ENTITY).toBe('mine'); // the operator's line stands
 		expect(after.DB_HOST).toBe('db.internal');
-		expect(after.DB_NAME).toBe('dedalo');
-		expect(readFileSync(target, 'utf8')).toContain('# operator notes'); // comments kept
-		expect(existsSync(target)).toBe(true);
+		expect(after.DB_NAME).toBe('a # b'); // quoted by the writer, read back whole
+		expect(readFileSync(target, 'utf8')).toContain('# operator notes');
+		expect(result.backupPath).toBe(`${target}.bak.1`);
+		expect(readFileSync(`${target}.bak.1`, 'utf8')).toBe(original); // a COPY: target never moved away
+		expect(statSync(target).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dir).sort()).toEqual(['.env', '.env.bak.1']); // no tmp left behind
+	});
+
+	test('merge: a refused value leaves the target untouched (formatted before any write)', () => {
+		const dir = scratch();
+		const target = join(dir, '.env');
+		writeFileSync(target, 'ENTITY=mine\n');
+		expect(() =>
+			mergeMigratedEnv({
+				target,
+				header: [],
+				planned: [plannedKey('GOOD', 'ok'), plannedKey('BAD', 'two\nlines')],
+			}),
+		).toThrow(EnvValueRefusal);
+		expect(readFileSync(target, 'utf8')).toBe('ENTITY=mine\n');
+		expect(readdirSync(dir)).toEqual(['.env']); // no tmp, no backup
+	});
+
+	test('the real v6 fixture: every planned line reads back as planned', () => {
+		const files = ['config.php', 'config_db.php', 'config_core.php', 'config_areas.php'].map(
+			(name) => ({ path: name, content: readFileSync(join(FIXTURE_DIR, name), 'utf8') }),
+		);
+		const plan = planV6Migration(extractDefines(files).records);
+		expect(plan.planned.length).toBeGreaterThan(50);
+		const env = parseEnvFile(plan.planned.map(migratedEnvLine).join('\n'));
+		for (const p of plan.planned)
+			expect({ key: p.key, read: env[p.key] }).toEqual({ key: p.key, read: p.value });
 	});
 });

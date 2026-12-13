@@ -175,6 +175,7 @@ import {
 	projectionGuardArmed,
 } from '../section_record/ontology_projection.ts';
 import { isAliasWiredTargetModel } from './alias.ts';
+import { requireReconcileActor } from './apply_actor.ts';
 import {
 	isNameClassNode,
 	type MachineNameDefectKind,
@@ -1990,7 +1991,10 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 	scopeLabel: 'tld',
 	schedule: 'operator',
 	sources: ['src/core/ontology/ontology_state.ts'],
-	async run({ apply, scope }) {
+	async run({ apply, scope, actorUserId }) {
+		// An operator-only apply (schedule 'operator'): its main-node writes are the
+		// pressing person's, never the superuser's (RCY-070).
+		const actor = apply ? requireReconcileActor('ontology', actorUserId) : undefined;
 		const tlds = scope === undefined ? await listProjectedTlds() : [...scope];
 		const states: Record<string, OntologyState> = {};
 		const rebuilt: Record<string, OntologyWriteResult> = {};
@@ -2004,8 +2008,8 @@ export const ONTOLOGY_RECONCILE: ReconcileDefinition = {
 			Object.assign(held, heldTally(tld, state));
 			const units = ontologyDriftUnits(state);
 			drift += units;
-			if (apply && units > 0) {
-				const outcome = await rebuildOntology(tld);
+			if (actor !== undefined && units > 0) {
+				const outcome = await rebuildOntology(tld, actor);
 				rebuilt[tld] = outcome;
 				if (outcome.ok) applied += units;
 			}

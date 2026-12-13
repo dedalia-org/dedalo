@@ -39,9 +39,11 @@
  * sweeps exactly those ids.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { build_related_records_filter } from '../../client/dedalo/core/relation_list/js/related_records_filter.js';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import * as requestBudget from '../../src/core/api/request_budget.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
 import {
 	CLIENT_MAX_LIMIT,
@@ -55,6 +57,7 @@ import {
 	insertMatrixRecordWithExplicitId,
 } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { buildRelationList } from '../../src/core/resolve/relation_list.ts';
 import { assertNoTmReferencedBy } from '../../src/core/resolve/tm_filter.ts';
 import { runSearch } from '../../src/core/search/search_statement.ts';
@@ -64,6 +67,8 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
+import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import {
@@ -593,6 +598,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 	let ownerA2: number;
 	let ownerB: number;
 	let ownerHidden: number;
+	let hostB: number;
 
 	beforeAll(async () => {
 		await assertTestDatabase('search_references_leaf_native persona');
@@ -606,6 +612,8 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 			...projectRelation(CRAWL_PROJECT_A),
 			...toHost(CRAWL_HIDDEN_COMPONENT),
 		});
+		// a host OUTSIDE the editor's projects, cited by an owner she can read
+		hostB = await mintT3(projectRelation(CRAWL_PROJECT_B));
 		editor = await resolvePrincipal(CRAWL_EDITOR_USER_ID);
 		admin = await resolvePrincipal(CRAWL_ADMIN_USER_ID);
 	}, SLOW);
@@ -622,7 +630,7 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		} finally {
 			await removeCrawlPersonaFixture();
 		}
-		expect(MINTED.length).toBe(5);
+		expect(MINTED.length).toBe(6);
 		const residue = (await sql.unsafe(
 			`SELECT (SELECT count(*)::int FROM "${T3_TABLE}" WHERE section_tipo = $1 AND section_id = ANY($2::int[]))
 			      + (SELECT count(*)::int FROM matrix_relation_index
@@ -673,6 +681,84 @@ describe.if(DB_READY)('references leaf — a project-scoped persona sees exactly
 		expect(panel).toEqual(sorted([ownerA1, ownerA2, ownerB, ownerHidden]));
 		expect(window.ids).toEqual(panel);
 		expect(window.count).toBe(panel.length);
+	});
+
+	test('RCY-385 editor: a target RECORD outside her scope → perm.denied, as the panel refuses its host', async () => {
+		// the panel's host gate (read_facade assertRelatedHostReadable) asks the record
+		// scope after the section grant: the editor reads test3 but not this record
+		expect(await getPermissions(editor, T3, T3)).toBeGreaterThan(0);
+		expect(await principalCanAccessRecord(T3, hostB, editor)).toBe(false);
+		const asked = (principal: Principal) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() => codeOf(() => buildSearchSql(windowSqo(T3, clientFilter(T3, hostB)), { principal })),
+			);
+		expect(await asked(editor)).toBe('perm.denied');
+		// controls: her own-project host is answered; the admin reads the out-of-scope one
+		expect(await asked(admin)).toBe('NO THROW');
+		expect(
+			await runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal: editor },
+				() =>
+					codeOf(() =>
+						buildSearchSql(windowSqo(T3, clientFilter(T3, host)), { principal: editor }),
+					),
+			),
+		).toBe('NO THROW');
+	});
+
+	test('RCY-385 review: a ZERO-PADDED id names the same record — judged, never skipped', async () => {
+		const padded = {
+			$and: [{ references: { locators: [{ section_tipo: T3, section_id: `0${hostB}` }] } }],
+		};
+		const asked = (principal: Principal) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal },
+				() => codeOf(() => buildSearchSql(windowSqo(T3, padded), { principal })),
+			);
+		expect(await asked(editor)).toBe('perm.denied');
+		expect(await asked(admin)).toBe('NO THROW'); // control: the spelling is admitted
+	});
+
+	test('RCY-385: one record-scope probe per DISTINCT target, charged BEFORE any probe runs', async () => {
+		const ids = [host, hostB, host + 100_000, host + 100_001];
+		const many = {
+			$and: [
+				{
+					references: {
+						locators: [...ids, host].map((id) => ({ section_tipo: T3, section_id: id })),
+					},
+				},
+			],
+		};
+		const probes = spyOn(recordScope, 'principalCanAccessRecord');
+		const charges = spyOn(requestBudget, 'chargeRequestBudget');
+		const build = () =>
+			runWithRequestContext(
+				{ session: null, requestId: 'zzrefs-persona', clientIp: '', principal: admin },
+				() =>
+					runWithRequestBudget(new RequestBudget(), () =>
+						codeOf(() => buildSearchSql(windowSqo(T3, many), { principal: admin })),
+					),
+			);
+		try {
+			expect(await build()).toBe('NO THROW');
+			const charged = charges.mock.calls.filter(([, site]) => site === 'search.references_hosts');
+			expect(charged.map(([units]) => units)).toEqual([ids.length]); // distinct, the repeat dedup'd
+			expect(probes.mock.calls.length).toBe(ids.length);
+			// the charge refusing → NO probe ran (charged before, never after, the probes)
+			probes.mockClear();
+			charges.mockImplementation(((units: number, site: string) => {
+				if (site === 'search.references_hosts') {
+					throw new DedaloError('request.budget_exceeded', { message: `planted: ${units}` });
+				}
+			}) as never);
+			expect(await build()).toBe('request.budget_exceeded');
+			expect(probes.mock.calls.length).toBe(0);
+		} finally {
+			probes.mockRestore();
+			charges.mockRestore();
+		}
 	});
 
 	test('editor: no read on the target section → perm.denied (the panel host gate)', async () => {

@@ -16,11 +16,13 @@
  * sweep is bounded by the temp's UNIQUE stem, which is what makes it
  * concurrency-safe: it can only ever match files this call produced.
  *
- * WHY A SYNC TWIN EXISTS: its ONE caller is
- * `ingest/staged_name_record.ts`, which stages a record of the uploader's own
- * FILE NAME — a fixed-size string of a few dozen bytes, best-effort, beside a
- * file that has already been moved. Its cost does not scale with a media file,
- * so it cannot stall the event loop the way a whole-file copy does.
+ * WHY A SYNC TWIN EXISTS: its callers write small records whose size is fixed
+ * by the engine, never by a media file — `ingest/staged_name_record.ts` (the
+ * uploader's own FILE NAME, a few dozen bytes, beside a file already moved),
+ * `component_lock.ts` (a lock heartbeat) and `protection.ts` (the generated
+ * web-server rule files, a few KiB: a truncated gate serves the whole tree, so
+ * they must be replaced atomically — RCX-103). Their cost does not scale with a
+ * media file, so they cannot stall the event loop the way a whole-file copy does.
  *
  * IT IS NOT A GENERAL ESCAPE HATCH, and it used to be defended as one:
  * `processing.ts::copyToQuality` used it to copy WHOLE MEDIA FILES, arguing that
@@ -79,8 +81,9 @@ export function ensureDir(absolutePath: string): void {
  *
  * `beforeRename` (optional, SYNCHRONOUS by type): a last veto run after the
  * producer and immediately before the rename, with no promise step between the
- * two — a long producer's "is my output still wanted" check (pdf_ocr.ts). A
- * throw discards the temp like a producer throw.
+ * two — a long producer's "is my output still wanted" check (pdf_ocr.ts), or a
+ * backup of the file about to be replaced (rotation.ts, which restores it when
+ * the rename then fails). A throw discards the temp like a producer throw.
  */
 export async function writeAtomically(
 	target: string,
@@ -91,11 +94,12 @@ export async function writeAtomically(
 	const temp = tempSibling(target);
 	try {
 		await produce(temp);
-		beforeRename?.();
 		// A job that LOST its component hold (another instance reclaimed it) must
-		// not publish: checked at the last moment before the one publication step
+		// not publish: checked before the caller's hook — which may move the live
+		// file aside (a master backup) — and the one publication step
 		// (job_scope.ts assertJobHold — a no-op outside a held job).
 		assertJobHold();
+		beforeRename?.();
 		renameSync(temp, target);
 		return target;
 	} finally {
@@ -107,8 +111,11 @@ export async function writeAtomically(
  * Synchronous twin of `writeAtomically`, for a FIXED-SIZE payload only (see the
  * header). Its callers write a short string: `ingest/staged_name_record.ts`
  * (the uploader's display name) and `component_lock.ts` (a lock's heartbeat —
- * synchronous by design, see that header). Never use it for bytes that scale
- * with a media file or a subprocess — that blocks the event loop.
+ * synchronous by design, see that header) — and one bounded document:
+ * `repair.ts` fixEnvelopeRasterPath, an SVG envelope (at most the save door's
+ * body cap), the same synchronous write its in-place writeFileSync made before
+ * RCY-217, now atomic. Never use it for bytes that scale with a media file or a
+ * subprocess — that blocks the event loop.
  */
 export function writeAtomicallySync(target: string, produce: (temp: string) => void): string {
 	ensureDir(target);

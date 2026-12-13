@@ -18,11 +18,13 @@
  * the re-run command (renderNeedsAction).
  *
  * THE OUTPUT LAW (spec §1.2, §8 row Output): every line init prints passes
- *   redactLine (on text that came from an operator file: diffs and facts) → sanitizeLine → the
+ *   redactLine (on text that came from an operator file: diffs and facts at print, an operator
+ *   line an item carries as a command where it is built — operatorText, the one door) → sanitizeLine → the
  *   cli.ts `guarded` sink (the caller's). redactLine replaces the VALUE of every directive that
  *   can carry a credential (SetEnv/PassEnv/SetEnvIf, env[...], php_value/php_admin_value with a
- *   credential-shaped key, fastcgi_param, proxy_set_header/RequestHeader naming Authorization or
- *   Cookie, any KEY/TOKEN/SECRET/PASS assignment) with REDACTED, which is short on purpose: the
+ *   credential-shaped key, fastcgi_param, proxy_set_header/RequestHeader/Header naming Authorization,
+ *   Cookie or a credential-shaped header, systemd Environment=, a directive named like a password,
+ *   secret or token (AuthLDAPBindPassword), any KEY/TOKEN/SECRET/PASS assignment) with REDACTED, which is short on purpose: the
  *   guard refuses a credential-shaped assignment of 8 characters or more, and the placeholder
  *   must never trip it. sanitizeLine strips C0/C1 controls (`\n` aside) and ESC sequences
  *   (CSI, OSC — OSC 52 writes the clipboard —, DCS, single-character escapes), so an operator
@@ -57,6 +59,14 @@ export function sanitizeLine(line: string): string {
 
 /** A name that may hold a credential. */
 const CREDENTIAL_NAME = /(KEY|TOKEN|SECRET|PASS|PWD|AUTH|COOKIE|CREDENTIAL)/i;
+/** A header that carries a credential: Authorization, Cookie, or any credential-shaped name. */
+const CREDENTIAL_HEADER = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL/i;
+/**
+ * A directive valued after whitespace whose name says it is a credential: Apache's CamelCase,
+ * the credential word after a prefix (AuthLDAPBindPassword). Never ProxyPass (a URL), never a
+ * sentence that starts with the word ("passwd and group come from local files").
+ */
+const CREDENTIAL_DIRECTIVE = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token|Credential)/;
 
 interface Rule {
   readonly pattern: RegExp;
@@ -81,10 +91,22 @@ const RULES: readonly Rule[] = Object.freeze([
   },
   // nginx: every fastcgi_param value (they carry DB credentials in hand-written vhosts).
   { pattern: /\b(fastcgi_param)(\s+)(\S+)(\s+)([^;]*)(;?.*)$/i, replace: (_m, d, s1, name, s2, _v, tail) => `${d}${s1}${name}${s2}${REDACTED}${tail.startsWith(';') ? ';' : ''}` },
-  // proxy_set_header / RequestHeader / Header naming Authorization or Cookie.
+  // proxy_set_header / RequestHeader / Header naming Authorization, Cookie, or any credential-shaped
+  // header (X-Api-Key, X-Auth-Token…).
   {
-    pattern: /\b(proxy_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)(Authorization|Proxy-Authorization|Cookie|Set-Cookie)(\s+)(.+)$/i,
-    replace: (_m, d, mid, name, s) => `${d}${mid}${name}${s}${REDACTED}`,
+    pattern: /\b(proxy_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
+    replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(name) ? `${d}${mid}${name}${s}${REDACTED}` : m),
+  },
+  // systemd: Environment=NAME=value… — every value (a unit's environment carries what SetEnv does).
+  {
+    pattern: /\b(Environment)(\s*=\s*)(.+)$/,
+    replace: (_m, d, eq, assignments) => `${d}${eq}${assignments.replace(/([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s"']+)/g, `$1=${REDACTED}`)}`,
+  },
+  // A directive whose NAME holds a password, secret or token, valued after whitespace (Apache's
+  // AuthLDAPBindPassword, SSLPassPhrase…). Not `ProxyPass` (a URL): PASS alone is not enough here.
+  {
+    pattern: /^([+\- ]?\s*)([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S.*)$/,
+    replace: (m, lead, name, s) => (CREDENTIAL_DIRECTIVE.test(name) ? `${lead}${name}${s}${REDACTED}` : m),
   },
   // Any KEY/TOKEN/SECRET/PASS-shaped name assigned with '=' or ':' (shell, env files, JSON, define()).
   {
@@ -113,10 +135,18 @@ export interface RenderOptions {
   readonly interactive: boolean;
 }
 
-/** Text from an operator file or a host fact: redacted, then sanitized. */
-function factLine(text: string): string {
+/**
+ * THE ONE DOOR for text that came from an operator file or a host fact: redacted, then sanitized.
+ * Facts and diffs pass it here, at print; a line of an operator file that an item carries as a
+ * COMMAND (compare.ts web.manual_lines: `remove line N: <the line>`) passes it where the item is
+ * built — init's own commands do not (redactLine would mangle prose such as "the token: read it
+ * here"), so a command never passes it twice and never not at all (RCY-371).
+ */
+export function operatorText(text: string): string {
   return sanitizeLine(redactLine(text));
 }
+
+const factLine = operatorText;
 
 function bullet(prefix: string, text: string): string[] {
   return factLine(text)

@@ -99,10 +99,22 @@ export class RagQueue {
 	 * the load-bearing guarantee: a queue write must never fail a save.
 	 */
 	async enqueue(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<void> {
-		if (locator.sectionId < 1 || locator.sectionTipo === '') return;
 		try {
-			await this.db.query(
-				`INSERT INTO rag_index_queue
+			await this.enqueueOrThrow(locator, op);
+		} catch {
+			// Never propagate — a queue failure must not fail the save.
+		}
+	}
+
+	/**
+	 * The same marker write, for an OPERATOR job that must report what it really
+	 * queued (rag_drain --reindex): a failed write rejects instead of vanishing.
+	 * Never call it from a save path — that is what `enqueue` is for.
+	 */
+	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<void> {
+		if (locator.sectionId < 1 || locator.sectionTipo === '') return;
+		await this.db.query(
+			`INSERT INTO rag_index_queue
 						(section_tipo, section_id, op, attempts, last_error, next_attempt_at, enqueued_at)
 					VALUES ($1, $2, $3, 0, NULL, now(), now())
 					ON CONFLICT (section_tipo, section_id)
@@ -112,11 +124,8 @@ export class RagQueue {
 						last_error = NULL,
 						next_attempt_at = now(),
 						enqueued_at = now()`,
-				[locator.sectionTipo, locator.sectionId, op],
-			);
-		} catch {
-			// Never propagate — a queue failure must not fail the save.
-		}
+			[locator.sectionTipo, locator.sectionId, op],
+		);
 	}
 
 	/**

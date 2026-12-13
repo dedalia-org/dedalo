@@ -29,7 +29,7 @@ export const INIT_FLAGS: readonly InitFlag[] = Object.freeze([
   { flag: '--yes', value: null, repeatable: false, help: "apply every 'will change' item; never resolves a decision" },
   { flag: '--decide', value: '<item-id>=<option>', repeatable: true, help: 'answer one decision (repeatable)' },
   { flag: '--resume', value: null, repeatable: false, help: 'continue a run the journal shows unfinished' },
-  { flag: '--dry-run', value: null, repeatable: false, help: 'discover and compare only; write nothing' },
+  { flag: '--dry-run', value: null, repeatable: false, help: 'discover and compare only; no journal, nothing compared is changed (the guided install\'s own fapolicyd rule file is still withdrawn on the way out)' },
   { flag: '--questions', value: null, repeatable: false, help: 'list every question this host would be asked, with why and what each answer does; write nothing' },
   { flag: '--pair-name', value: '<name>', repeatable: false, help: "the engine's name for this agent (default: the instance)" },
   { flag: '--no-pair', value: null, repeatable: false, help: 'print the pairing instructions instead of pairing' },

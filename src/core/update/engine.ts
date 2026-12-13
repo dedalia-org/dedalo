@@ -227,12 +227,24 @@ async function writeVersionRowReal(version: string): Promise<void> {
 	await appendMatrixUpdateRow({ dedalo_version: version, update_date: stamp });
 }
 
-function resolveLogPath(seams: UpdateEngineSeams): string {
-	return (
-		seams.logPath ??
-		(readEnv('UPDATE_LOG_FILE') as string | undefined) ??
-		join(privateDir, 'update.log')
-	);
+/** The path a run appends update.log to: the injected seam, else updateLogPath(). Exported for its gate. */
+export function resolveLogPath(seams: Pick<UpdateEngineSeams, 'logPath'>): string {
+	return seams.logPath ?? updateLogPath();
+}
+
+/**
+ * THE update.log path — UPDATE_LOG_FILE, else `<private>/update.log`; the ONE
+ * resolver of the engine's append (resolveLogPath's default). An EMPTY value
+ * means UNSET (the config readers' rule): it used to pass through, so the
+ * engine appended to '' and lost every line. The runtime-path census has no
+ * update.log entry at this revision; when it gets one it must resolve through
+ * this function (or the leaf it moves to), never a copy.
+ */
+export function updateLogPath(): string {
+	const configured = readEnv('UPDATE_LOG_FILE');
+	return configured === undefined || configured === ''
+		? join(privateDir, 'update.log')
+		: configured;
 }
 
 /**

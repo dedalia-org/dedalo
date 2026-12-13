@@ -13,8 +13,9 @@
  *              stores, media rules)
  *
  *   backup     the newest PROVEN restorable dump (preconditions.ts
- *              backupFreshness) or a journaled waiver — its mtime opens the
- *              loss window a NEEDS_DB_RESTORE report names
+ *              backupFreshness), journaled under the run's OWN name
+ *              (run_backup.ts, RCY-081), or a journaled waiver — its mtime
+ *              opens the loss window a NEEDS_DB_RESTORE report names
  *   confirm    boot_confirm.ts confirmBootedCodeUpdate, then the online lane
  *   rollback   ordered through /health (health_payload.ts: ROLLED_BACK_CODE on
  *              the target tree is red), so the supervisor's own watchdog and
@@ -24,6 +25,7 @@
  */
 
 import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { runMigrations, startOnlineMigrations } from '../../../../install/db/migrate.ts';
 import { getCurrentDataVersion } from '../../area_maintenance/backup.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -44,10 +46,19 @@ import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import { backupFreshness, checkUpdatePreconditions, freshBackupRefusal } from '../preconditions.ts';
 import { runAncillaryPhase } from './ancillary.ts';
 import { rungVerdict } from './data_rung.ts';
-import { type PhaseResult, type RunEffects, runsTargetTree } from './executor.ts';
-import { failureSentence, type RunJournal, updateRunsRoot } from './journal.ts';
+import type { PhaseResult, RunEffects } from './executor.ts';
+import {
+	type BootedTree,
+	failureSentence,
+	type RunJournal,
+	runsTargetTree,
+	thisTree,
+	unclosedRestore,
+	updateRunsRoot,
+} from './journal.ts';
 import { tryAcquireUpdateRunLock } from './lock.ts';
 import { runOntologyPhase } from './ontology_phase.ts';
+import { ownRunBackup, reclaimRunBackups } from './run_backup.ts';
 import { isTerminal } from './states.ts';
 import { verifyRun } from './verify.ts';
 
@@ -192,8 +203,15 @@ function codePhase(context: RunStartContext | null): () => Promise<PhaseResult> 
 	};
 }
 
-/** The /health facts of a journal: the run, its target, whether it owns this boot. */
-export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateRunFacts>[0] {
+/**
+ * The /health facts of a journal: the run, its target, whether it owns this boot.
+ * `booted`: the tree the facts are judged on — THIS process's (production); a
+ * gate names another and still runs this rule, never a copy of it (RCY-396).
+ */
+export function runFactsOf(
+	journal: RunJournal,
+	booted: BootedTree = thisTree(),
+): Parameters<typeof recordUpdateRunFacts>[0] {
 	return {
 		run_id: journal.run_id,
 		state: journal.state,
@@ -202,10 +220,7 @@ export function runFactsOf(journal: RunJournal): Parameters<typeof recordUpdateR
 		// still reported, but the boot runner applied this boot's migrations).
 		owns_boot:
 			!isTerminal(journal.state) && journal.phases.some((phase) => phase.step.kind === 'code'),
-		on_target: runsTargetTree(journal, {
-			release: DEDALO_ENGINE_VERSION,
-			digest: INSTALLED_DIGEST,
-		}),
+		on_target: runsTargetTree(journal, booted),
 		terminal: isTerminal(journal.state),
 		phase: runningPhaseOf(journal),
 	};
@@ -226,6 +241,34 @@ export interface ProductionSeams {
 	freshness?: typeof backupFreshness;
 	dataPhase?: DataPhaseDeps;
 	sentinelPath?: string | null;
+	/** The run journals' root (default: the production one). */
+	runsRoot?: string;
+	/** Start the post-listen online migration lane (default: migrate.ts startOnlineMigrations). */
+	startOnlineLane?: () => void;
+}
+
+/**
+ * Start the online lane this boot gave up to the run — unless the process is
+ * shutting down (R2-6): stopOnlineMigrations has then snapshotted the live runs,
+ * and a CREATE INDEX CONCURRENTLY (statement_timeout 0) started after it is
+ * cancelled by nobody while closeDatabasePool waits for it. LEFTOVER (migrate.ts
+ * is not this lane's file): the latch belongs in migrate.ts itself — set by
+ * stopOnlineMigrations, refused by startOnlineMigrations — so no caller can miss it.
+ */
+function startLaneUnlessStopping(stopping: (() => boolean) | undefined, start: () => void): void {
+	if (stopping?.() === true) {
+		console.warn(
+			'[update run] the process is shutting down: the online migration lane is not started',
+		);
+		return;
+	}
+	start();
+}
+
+/** The runs whose own backup the next reclaim keeps: this one, and any unclosed NEEDS_DB_RESTORE run. */
+async function runBackupsToKeep(root: string, journal: RunJournal): Promise<Set<string>> {
+	const pending = await unclosedRestore(root);
+	return new Set([journal.run_id, ...(pending === null ? [] : [pending.run_id])]);
 }
 
 /** The production effects; `context` null = a run resumed at boot (`afterConfirmed` then given apart). */
@@ -239,9 +282,18 @@ export function productionRunEffects(
 	const sentinelPath =
 		seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath;
 	const freshnessOf = seams.freshness ?? backupFreshness;
+	const runsRoot = seams.runsRoot ?? updateRunsRoot();
+	const startLane = () =>
+		startLaneUnlessStopping(
+			stopping,
+			seams.startOnlineLane ??
+				(() => {
+					void startOnlineMigrations();
+				}),
+		);
 	return {
 		...(stopping === undefined ? {} : { stopping }),
-		root: updateRunsRoot(),
+		root: runsRoot,
 		lock: tryAcquireUpdateRunLock,
 		maintenance: {
 			get: () => getServerState().maintenance_mode === true,
@@ -255,7 +307,7 @@ export function productionRunEffects(
 				return failureSentence('the update preflight refused', error);
 			}
 		},
-		backup: async () => {
+		backup: async (journal) => {
 			if (context?.waiveBackup === true)
 				return { path: null, taken: null, waivedBy: principal.userId };
 			const freshness = await freshnessOf();
@@ -265,8 +317,12 @@ export function productionRunEffects(
 			if (refusal !== null || freshness.verdict === null) {
 				throw refusal ?? new DedaloError('update.refused');
 			}
+			// RCY-081: the run's OWN name for the dump (run_backup.ts) — the nightly
+			// series' retention may delete the adopted file; never the run's link.
+			const source = freshness.verdict.filePath;
+			await reclaimRunBackups(dirname(source), await runBackupsToKeep(runsRoot, journal));
 			return {
-				path: freshness.verdict.filePath,
+				path: await ownRunBackup(source, journal.run_id),
 				taken: new Date(freshness.verdict.mtimeMs).toISOString(),
 				waivedBy: null,
 			};
@@ -302,8 +358,11 @@ export function productionRunEffects(
 				},
 			);
 			await assertSentinelConfirmed(sentinelPath);
-			void startOnlineMigrations();
+			startLane();
 		},
+		// AB10: the boot gave the online lane up to this run's confirm; ended on the
+		// previous tree, which keeps serving, the lane is started here instead.
+		onEndedOnPreviousTree: startLane,
 		rollbackCode: async (journal) => {
 			console.error(
 				`[update run] ${journal.run_id}: code rollback ORDERED (${journal.note ?? 'a phase failed'}) — /health is red on this tree, the supervisor puts ${journal.from.release} back`,

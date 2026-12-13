@@ -1,12 +1,18 @@
 /**
  * MEDIA INGEST EVENT — the "a record's media just changed on disk" seam.
  *
- * Why this exists at all: an upload does NOT go through the record save path.
- * `persistUploadedMedia` writes `files_info` with a direct per-key jsonb write —
- * deliberately, since files_info is a filesystem-derived cache and not
- * authoritative history — so it fires no save event and leaves no Time Machine
- * entry. Anything that must react to new media (the RAG image index) therefore
- * has nothing to listen to unless this event exists.
+ * What it is, now that the write-back is audited: since the owner ruling of
+ * 2026-12-06 an upload's `files_info` write-back IS a user edit —
+ * `persistUploadedMedia` → `transformStoredMediaItems` (files_info_persist.ts)
+ * writes it through the record chokepoint, with its Time Machine row, the
+ * dd197/dd201 modification stamps and `afterRecordWrite` (save event included).
+ * This event is NOT that: it is the INGEST-TIME signal, fired once from
+ * `processUploadedFile` — the one chokepoint every upload route passes (tool_upload,
+ * the batch importer, the MCP media tool) — after the derivatives exist on disk and
+ * BEFORE the write-back commits. A listener that reads the files (the RAG image
+ * index) gets them as soon as they exist, and gets them even when the write-back
+ * later fails; the RAG queue is keyed per record, so the save event's enqueue of
+ * the same record is the same marker, not a second index.
  *
  * SHAPE: the same inversion `section_record/save_event.ts` uses for record
  * saves — a nullable module-level hook, registered once at boot by the

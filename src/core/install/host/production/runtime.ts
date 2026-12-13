@@ -65,6 +65,7 @@ import {
 	hasFapolicyd,
 	undoFapolicyd,
 } from './fapolicyd.ts';
+import { serverDropinPin } from './instance_record.ts';
 import {
 	assertNotDowngrade,
 	provenancePath,
@@ -371,12 +372,24 @@ async function removeRelease(ctx: HostCtx): Promise<void> {
 	);
 }
 
+/**
+ * Does another instance run `pin`? Its registry `bun_pin`, OR the runtime its own server
+ * drop-in's ExecStart names (RCY-119: an operator who moved a pin by hand left the
+ * registry stale until its next re-render); a drop-in whose ExecStart cannot be read
+ * counts as using it — the shared runtime is never removed on a guess.
+ */
+function anotherInstanceRuns(ctx: HostCtx, pin: string): boolean {
+	return otherEntries(ctx.fs, ctx.paths).some((entry) => {
+		if (entry.bun_pin === pin) return true;
+		const running = serverDropinPin(ctx.fs, entry.instance);
+		return running.kind === 'unreadable' || (running.kind === 'pin' && running.pin === pin);
+	});
+}
+
 /** Undo Bun: only when this install created it and no other instance runs the same pin. */
 async function undoBun(ctx: HostCtx): Promise<string> {
 	if (!ctx.created.bun_dir) return '';
-	if (otherEntries(ctx.fs, ctx.paths).some((entry) => entry.bun_pin === pinOf(ctx))) {
-		return '; Bun kept (another instance uses it)';
-	}
+	if (anotherInstanceRuns(ctx, pinOf(ctx))) return '; Bun kept (another instance uses it)';
 	await removeTree(ctx, ctx.paths.bunDir, `remove ${ctx.paths.bunDir}`);
 	return '; Bun removed';
 }

@@ -83,8 +83,14 @@ import type { ReconcileDefinition } from '../reconcile/registry.ts';
 import { getParentTipo } from '../relations/children.ts';
 import { applyAddNewElement } from '../relations/save.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
-import { type Principal, resolvePrincipal } from '../security/permissions.ts';
+import {
+	getSectionPermissions,
+	type Principal,
+	resolvePrincipal,
+} from '../security/permissions.ts';
+import { type BoundRows, rowScopeFor } from '../security/record_scope.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
+import { requireReconcileActor } from './apply_actor.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { generateVirtualSection } from './hierarchy_provision.ts';
 import { deleteOwnedHierarchyOntology } from './ontology_delete.ts';
@@ -251,45 +257,100 @@ function declaredTargets(row: RegistryRow | null, tld: string): { terms: string;
 	};
 }
 
-/** Does a record exist? The question the old code never asked. */
-async function recordExists(sectionTipo: string, sectionId: number): Promise<boolean> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return false;
+/**
+ * WHOSE VIEW A RECORD PROBE ANSWERS FOR (RCY-222). hierarchy53/58 may declare ANY
+ * section, so "does S hold records / does S/k exist / which record of S has no
+ * parent" is an existence oracle on S unless it is asked inside the asker's own
+ * scope. A probe builds its candidate rows as a bound SELECT and lets the view
+ * narrow them: {@link SYSTEM_VIEW} keeps every row (the system's own converge,
+ * an own provisioned section); a principal's view is security/record_scope
+ * `rowScopeFor` — the section read grant + projects + record ACL, the list's
+ * rule, never a second one (a global admin passes unscoped through it).
+ */
+export type ProbeView = (rows: BoundRows) => Promise<BoundRows>;
+
+/** Every row: the system, or a section this hierarchy owns. */
+const SYSTEM_VIEW: ProbeView = async (rows) => rows;
+
+/** The rows of `sectionTipo` in `table` matching `where` ($1 = the section), narrowed by `view`. */
+async function viewedRows(
+	view: ProbeView,
+	table: string,
+	sectionTipo: string,
+	where: string,
+	params: readonly unknown[],
+): Promise<BoundRows> {
+	return view({
+		sql: `SELECT section_tipo, section_id FROM "${table}" WHERE section_tipo = $1${where}`,
+		params: [sectionTipo, ...params],
+	});
+}
+
+/** Does any row of the bound set exist? */
+async function anyViewedRow(scoped: BoundRows): Promise<boolean> {
 	const rows = (await sql.unsafe(
-		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 LIMIT 1`,
-		[sectionTipo, sectionId],
+		`SELECT 1 FROM (${scoped.sql}) AS probe LIMIT 1`,
+		scoped.params as (string | number)[],
 	)) as unknown[];
 	return rows.length > 0;
 }
 
-/** Does the section hold any record at all? */
-async function sectionHasRecords(sectionTipo: string): Promise<boolean> {
+/** Does a record exist (in `view`)? The question the old code never asked. */
+async function recordExists(
+	sectionTipo: string,
+	sectionId: number,
+	view: ProbeView = SYSTEM_VIEW,
+): Promise<boolean> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return false;
-	const rows = (await sql.unsafe(`SELECT 1 FROM "${table}" WHERE section_tipo = $1 LIMIT 1`, [
-		sectionTipo,
-	])) as unknown[];
-	return rows.length > 0;
+	return anyViewedRow(
+		await viewedRows(view, table, sectionTipo, ' AND section_id = $2', [sectionId]),
+	);
+}
+
+/** Does the section hold any record at all (in `view`)? */
+async function sectionHasRecords(
+	sectionTipo: string,
+	view: ProbeView = SYSTEM_VIEW,
+): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return false;
+	return anyViewedRow(await viewedRows(view, table, sectionTipo, '', []));
 }
 
 /**
- * Up to `limit` records of a section that have NO parent — the root candidates.
- * "Parent" is the section's component_relation_parent (hierarchy36 on a
- * hierarchy20-based section): a record whose key holds no locator is parentless.
- * A section without a parent component has no tree, so every record is.
+ * The bound "has no parent" predicate of a section's rows. "Parent" is the
+ * section's component_relation_parent (hierarchy36 on a hierarchy20-based
+ * section): a record whose key holds no locator is parentless. A section without
+ * a parent component has no tree, so every record is. `next` = the first free
+ * placeholder number.
  */
-async function parentlessRecordIds(sectionTipo: string, limit: number): Promise<number[]> {
+async function parentlessWhere(
+	sectionTipo: string,
+	next: number,
+): Promise<{ where: string; params: unknown[] }> {
+	const parentTipo = await getParentTipo(sectionTipo);
+	if (parentTipo === null) return { where: '', params: [] };
+	const column = getColumnNameByModel('component_relation_parent') ?? 'relation';
+	return {
+		where: ` AND NOT COALESCE("${column}"->$${next} @> '[{}]'::jsonb, false)`,
+		params: [parentTipo],
+	};
+}
+
+/** Up to `limit` records of a section (in `view`) that have NO parent — the root candidates. */
+async function parentlessRecordIds(
+	sectionTipo: string,
+	limit: number,
+	view: ProbeView = SYSTEM_VIEW,
+): Promise<number[]> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return [];
-	const parentTipo = await getParentTipo(sectionTipo);
-	const column = getColumnNameByModel('component_relation_parent') ?? 'relation';
+	const parentless = await parentlessWhere(sectionTipo, 2);
+	const scoped = await viewedRows(view, table, sectionTipo, parentless.where, parentless.params);
 	const rows = (await sql.unsafe(
-		parentTipo === null
-			? `SELECT section_id FROM "${table}" WHERE section_tipo = $1 ORDER BY section_id LIMIT $2`
-			: `SELECT section_id FROM "${table}" WHERE section_tipo = $1
-			     AND NOT COALESCE("${column}"->$3 @> '[{}]'::jsonb, false)
-			   ORDER BY section_id LIMIT $2`,
-		parentTipo === null ? [sectionTipo, limit] : [sectionTipo, limit, parentTipo],
+		`SELECT section_id FROM (${scoped.sql}) AS probe ORDER BY section_id LIMIT ${Math.trunc(limit)}`,
+		scoped.params as (string | number)[],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }
@@ -364,24 +425,52 @@ async function pickRootRecord(sectionTipo: string): Promise<RootPick> {
 }
 
 /**
- * Does record `sectionId` of `sectionTipo` exist and have NO parent? The import
- * fallback's guard: record 1 is linked only when it could be a root at all (a
- * record 1 that is some other record's child is never one). Same parent
- * predicate as {@link parentlessRecordIds}.
+ * THE ROOT LINK RULE IN A PRINCIPAL'S VIEW (RCY-222 review DE4). The rule is
+ * decided over the WHOLE section — never over the asker's partial view, where a
+ * visible orphan would read as 'one' and be written into the shared registry, or
+ * a hidden root as 'empty' and be minted a second time. A scoped asker may then
+ * act only on what they could act on anyway: an empty section (a mint under
+ * their create rule), or a single root they can see. Anything else — an
+ * ambiguous section, a root outside their view — is ONE neutral answer
+ * (`withheld`): which of those it is, and any id, stays untold.
+ *
+ * ONE DISCLOSURE, ACCEPTED (review R2-2): for a scoped asker 'empty' means the
+ * section holds NO record at all — theirs or anyone's — so 'empty' vs `withheld`
+ * tells a curator whether records they cannot see exist there (never how many,
+ * nor which). Accepted because the mint needs it: refusing 'empty' too would
+ * stop a non-admin from starting the root of an empty section they may create
+ * in. Pinned by hierarchy_root_name_grant_native E.
+ */
+async function rootPickIn(sectionTipo: string, probe: RootProbe): Promise<RootPick | 'withheld'> {
+	const pick = await pickRootRecord(sectionTipo);
+	if (!probe.scoped || pick.kind === 'empty') return pick;
+	if (pick.kind === 'one' && (await recordExists(sectionTipo, pick.sectionId, probe.view))) {
+		return pick;
+	}
+	return 'withheld';
+}
+
+/** The one answer a scoped asker gets when the root cannot be chosen for them (DE4). */
+function rootWithheld(targetSectionTipo: string): string {
+	return `the root of ${targetSectionTipo} is not set — an administrator must link it`;
+}
+
+/**
+ * Does record `sectionId` of `sectionTipo` exist and have NO parent?
+ * The import fallback's guard: record 1 is linked only when it could be a root
+ * at all (a record 1 that is some other record's child is never one). Same
+ * parent predicate as {@link parentlessRecordIds}.
  */
 async function isParentlessRecord(sectionTipo: string, sectionId: number): Promise<boolean> {
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return false;
-	const parentTipo = await getParentTipo(sectionTipo);
-	const column = getColumnNameByModel('component_relation_parent') ?? 'relation';
-	const rows = (await sql.unsafe(
-		parentTipo === null
-			? `SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`
-			: `SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2
-			     AND NOT COALESCE("${column}"->$3 @> '[{}]'::jsonb, false)`,
-		parentTipo === null ? [sectionTipo, sectionId] : [sectionTipo, sectionId, parentTipo],
-	)) as unknown[];
-	return rows.length > 0;
+	const parentless = await parentlessWhere(sectionTipo, 3);
+	return anyViewedRow(
+		await viewedRows(SYSTEM_VIEW, table, sectionTipo, ` AND section_id = $2${parentless.where}`, [
+			sectionId,
+			...parentless.params,
+		]),
+	);
 }
 
 /** The record the import fallback links (see EnsureOptions.ambiguousRootFallback). */
@@ -401,6 +490,48 @@ function rootAmbiguous(
 }
 
 /**
+ * The view one root key's probes run in (RCY-222). `scoped` = a principal's
+ * record scope, where "not found" cannot be told from "not yours".
+ */
+interface RootProbe {
+	view: ProbeView;
+	scoped: boolean;
+}
+
+const SYSTEM_PROBE: RootProbe = { view: SYSTEM_VIEW, scoped: false };
+
+/**
+ * WHO ASKS ABOUT A DECLARED ROOT SECTION, AND WHAT THEY MAY LEARN (RCY-222).
+ * `asker` null = the system (installer, import, the converge's own reads). The
+ * hierarchy's OWN provisioned section, and a global admin anywhere, probe every
+ * row. A section the operator DECLARED (hierarchy53/58 — any section) is probed
+ * only inside the asker's scope, and not at all without a section read grant
+ * there: 'unreadable' — nothing about it is said or done.
+ */
+async function rootProbeFor(
+	asker: Principal | null,
+	targetSectionTipo: string,
+	owner: { tld: string; row: RegistryRow | null; sectionId: number },
+): Promise<RootProbe | 'unreadable'> {
+	if (asker === null || asker.isGlobalAdmin) return SYSTEM_PROBE;
+	if (await isOwnProvisionedSection(targetSectionTipo, owner.tld, owner.row, owner.sectionId)) {
+		return SYSTEM_PROBE;
+	}
+	if ((await getSectionPermissions(asker, targetSectionTipo)) < 1) return 'unreadable';
+	return { view: rowScopeFor(asker), scoped: true };
+}
+
+/** The sentence for a declared section the asker may not read (no probe ran). */
+function unreadableTarget(targetSectionTipo: string): string {
+	return `${targetSectionTipo} is not this hierarchy’s own section and you may not read it — not inspected`;
+}
+
+/** The sentence for a root key holding locators the asker cannot see. */
+function unseenRoots(roots: string, unseen: readonly string[]): string {
+	return `${roots === '' ? '' : `${roots}; `}${unseen.join('; ')} — left as it is`;
+}
+
+/**
  * A root key's stored locators, split (T2 OX4-03): `valid` = each locator that
  * names an EXISTING record of the declared section (first occurrence of a
  * record only, stored order kept); `invalid` = why every other one is not a
@@ -409,13 +540,21 @@ function rootAmbiguous(
 interface RootLocatorSplit {
 	valid: { item: Record<string, unknown>; sectionId: number }[];
 	invalid: string[];
+	/**
+	 * In a principal's view only: locators of the declared section that name no
+	 * record THIS asker can see — missing or out of their scope, deliberately not
+	 * told apart (that difference is the oracle, RCY-222). Never dropped: ensure
+	 * leaves a key holding one as it is.
+	 */
+	unseen: string[];
 }
 
 async function splitRootLocators(
 	items: readonly Record<string, unknown>[],
 	targetSectionTipo: string,
+	probe: RootProbe = SYSTEM_PROBE,
 ): Promise<RootLocatorSplit> {
-	const split: RootLocatorSplit = { valid: [], invalid: [] };
+	const split: RootLocatorSplit = { valid: [], invalid: [], unseen: [] };
 	const seen = new Set<number>();
 	for (const item of items) {
 		const tipo = String(item.section_tipo ?? '');
@@ -425,8 +564,9 @@ async function splitRootLocators(
 			split.invalid.push(`${address} (not a record of ${targetSectionTipo})`);
 		} else if (seen.has(id)) {
 			split.invalid.push(`${address} (duplicate)`);
-		} else if (!(await recordExists(tipo, id))) {
-			split.invalid.push(`DANGLING → ${address} does not exist`);
+		} else if (!(await recordExists(tipo, id, probe.view))) {
+			if (probe.scoped) split.unseen.push(`${address} (not a record you can see)`);
+			else split.invalid.push(`DANGLING → ${address} does not exist`);
 		} else {
 			seen.add(id);
 			split.valid.push({ item, sectionId: id });
@@ -482,17 +622,22 @@ async function rootTermCheck(
 	row: RegistryRow | null,
 	componentTipo: string,
 	targetSectionTipo: string,
+	probe: RootProbe | 'unreadable' = SYSTEM_PROBE,
 ): Promise<{ ok: boolean; detail: string }> {
+	if (probe === 'unreadable') return { ok: false, detail: unreadableTarget(targetSectionTipo) };
 	const items = locators(row, componentTipo);
-	const split = await splitRootLocators(items, targetSectionTipo);
+	const split = await splitRootLocators(items, targetSectionTipo, probe);
 	const roots = split.valid.map((root) => `${targetSectionTipo}/${root.sectionId}`).join(', ');
+	if (split.unseen.length > 0) return { ok: false, detail: unseenRoots(roots, split.unseen) };
 	if (split.valid.length > 0) {
 		return split.invalid.length === 0
 			? { ok: true, detail: roots }
 			: { ok: false, detail: `${roots}; ensure drops ${split.invalid.join('; ')}` };
 	}
 	const head = items.length === 0 ? 'not set' : split.invalid.join('; ');
-	const pick = await pickRootRecord(targetSectionTipo);
+	const pick = await rootPickIn(targetSectionTipo, probe);
+	if (pick === 'withheld')
+		return { ok: false, detail: `${head} — ${rootWithheld(targetSectionTipo)}` };
 	const next =
 		pick.kind === 'empty'
 			? 'ensure creates the root'
@@ -537,18 +682,27 @@ async function modelChecks(
 	rootOnly: boolean,
 	modelTarget: string,
 	targetCheck: (value: string, fallback: string) => Promise<[boolean, string]>,
+	probe: RootProbe | 'unreadable' = SYSTEM_PROBE,
 ): Promise<{ target: [boolean, string]; root: { ok: boolean; detail: string } }> {
 	if (!hasModelRoot(row, rootOnly)) {
 		return { target: [true, NO_MODEL_ROOT], root: { ok: true, detail: NO_MODEL_ROOT } };
 	}
 	return {
 		target: await targetCheck(literal(row, HIERARCHY_TARGET_SECTION_MODEL), modelTarget),
-		root: await rootTermCheck(row, HIERARCHY_GENERAL_TERM_MODEL, modelTarget),
+		root: await rootTermCheck(row, HIERARCHY_GENERAL_TERM_MODEL, modelTarget, probe),
 	};
 }
 
-/** Read the full state of ONE hierarchy. Pure — no writes, safe to call on every render. */
-export async function inspectHierarchy(sectionId: number): Promise<HierarchyState> {
+/**
+ * Read the full state of ONE hierarchy. Pure — no writes, safe to call on every render.
+ * `viewer` = who will SEE the answer (a request's principal): the root checks of
+ * a declared section are then asked inside that principal's scope (rootProbeFor,
+ * RCY-222). Omitted = the system (installer, import, the converge's own reads).
+ */
+export async function inspectHierarchy(
+	sectionId: number,
+	viewer: Principal | null = null,
+): Promise<HierarchyState> {
 	const row = await readRegistry(sectionId);
 	const checks: HierarchyCheck[] = [];
 	const add = (id: HierarchyCheckId, label: string, ok: boolean, detail: string) =>
@@ -649,7 +803,14 @@ export async function inspectHierarchy(sectionId: number): Promise<HierarchyStat
 	);
 	// C1: a root-only hierarchy with hierarchy58 UNSET has no model root — not a
 	// defect (a SET hierarchy58 naming a non-section still is).
-	const model = await modelChecks(row, ontology.rootOnly, targets.model, targetCheck);
+	const owner = { tld, row, sectionId };
+	const model = await modelChecks(
+		row,
+		ontology.rootOnly,
+		targets.model,
+		targetCheck,
+		await rootProbeFor(viewer, targets.model, owner),
+	);
 	const [targetModelOk, targetModelDetail] = model.target;
 	add(
 		'targets',
@@ -658,7 +819,12 @@ export async function inspectHierarchy(sectionId: number): Promise<HierarchyStat
 		`${targetDetail} / ${targetModelDetail}`,
 	);
 
-	const rootTerm = await rootTermCheck(row, HIERARCHY_GENERAL_TERM, targets.terms);
+	const rootTerm = await rootTermCheck(
+		row,
+		HIERARCHY_GENERAL_TERM,
+		targets.terms,
+		await rootProbeFor(viewer, targets.terms, owner),
+	);
 	add('root_term', 'General term', rootTerm.ok, rootTerm.detail);
 	const rootModel = model.root;
 	add('root_model', 'General term model', rootModel.ok, rootModel.detail);
@@ -1411,6 +1577,40 @@ async function mintDeclaredRootTerm(
 }
 
 /**
+ * Mint the root of an EMPTY target section: as the system in the hierarchy's OWN
+ * provisioned section, else under the acting principal's create rule (F2 — a
+ * steered target). A permission refusal comes back as the error text.
+ */
+async function mintRootTerm(
+	sectionId: number,
+	componentTipo: string,
+	targetSectionTipo: string,
+	row: RegistryRow | null,
+	actor: { tld: string; userId: number },
+): Promise<{ sectionId: number } | { error: string }> {
+	let outcome: { sectionId: number } | null;
+	if (await isOwnProvisionedSection(targetSectionTipo, actor.tld, row, sectionId)) {
+		outcome = await mintProvisionedRootTerm(sectionId, componentTipo, targetSectionTipo);
+	} else {
+		try {
+			outcome = await mintDeclaredRootTerm(
+				sectionId,
+				componentTipo,
+				targetSectionTipo,
+				await resolvePrincipal(actor.userId),
+			);
+		} catch (error) {
+			if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
+			// The refusal's CODE on the payload (SEC-18: never raw exception text).
+			return {
+				error: `${componentTipo}: may not create a root in ${targetSectionTipo} — it is not this hierarchy’s own section and the acting user may not create there (${error.code})`,
+			};
+		}
+	}
+	return outcome ?? { error: `${componentTipo}: could not create a root in ${targetSectionTipo}` };
+}
+
+/**
  * Make `componentTipo` point at REAL, NAMED root record(s) in `targetSectionTipo`:
  *   - stored locators naming existing records → KEEP EVERY ONE (re-stamped to the
  *     canonical shape); only the dangling / foreign / duplicate ones are dropped,
@@ -1437,8 +1637,22 @@ async function ensureRootTerm(
 	const warnings: string[] = [];
 
 	// --- 1. resolve the root record(s) -------------------------------------
+	// In the ACTING principal's view (RCY-222): a declared section they may not
+	// read is left as it is, and they link only records they can see.
+	const probe = await rootProbeFor(await resolvePrincipal(actor.userId), targetSectionTipo, {
+		tld: actor.tld,
+		row,
+		sectionId,
+	});
+	if (probe === 'unreadable') {
+		return { changed, warnings, error: `${componentTipo}: ${unreadableTarget(targetSectionTipo)}` };
+	}
 	const stored = locators(row, componentTipo);
-	const split = await splitRootLocators(stored, targetSectionTipo);
+	const split = await splitRootLocators(stored, targetSectionTipo, probe);
+	if (split.unseen.length > 0) {
+		// Never dropped, never re-stamped: what the actor cannot see is not theirs to judge.
+		return { changed, warnings, error: `${componentTipo}: ${unseenRoots('', split.unseen)}` };
+	}
 	let rootId: number;
 	if (split.valid.length > 0) {
 		rootId = (split.valid[0] as RootLocatorSplit['valid'][number]).sectionId;
@@ -1456,7 +1670,10 @@ async function ensureRootTerm(
 		}
 	} else {
 		await lockRootLink(targetSectionTipo);
-		const pick = await pickRootRecord(targetSectionTipo);
+		const pick = await rootPickIn(targetSectionTipo, probe);
+		if (pick === 'withheld') {
+			return { changed, warnings, error: `${componentTipo}: ${rootWithheld(targetSectionTipo)}` };
+		}
 		const fallback =
 			pick.kind === 'ambiguous' &&
 			pick.parentless === 'several' &&
@@ -1489,37 +1706,9 @@ async function ensureRootTerm(
 				`${componentTipo}: linked the existing root ${targetSectionTipo}/${rootId} (its only record without a parent)`,
 			);
 		} else {
-			// The section is empty — mint the root the tree hangs its children on:
-			// as the system in the hierarchy's OWN provisioned section, else under
-			// the acting principal's create rule (F2 — a steered target).
-			let outcome: { items: unknown[]; sectionId: number } | null;
-			if (await isOwnProvisionedSection(targetSectionTipo, actor.tld, row, sectionId)) {
-				outcome = await mintProvisionedRootTerm(sectionId, componentTipo, targetSectionTipo);
-			} else {
-				try {
-					outcome = await mintDeclaredRootTerm(
-						sectionId,
-						componentTipo,
-						targetSectionTipo,
-						await resolvePrincipal(actor.userId),
-					);
-				} catch (error) {
-					if (!(error instanceof DedaloError) || !error.code.startsWith('perm.')) throw error;
-					// The refusal's CODE on the payload (SEC-18: never raw exception text).
-					return {
-						changed,
-						warnings,
-						error: `${componentTipo}: may not create a root in ${targetSectionTipo} — it is not this hierarchy’s own section and the acting user may not create there (${error.code})`,
-					};
-				}
-			}
-			if (outcome === null) {
-				return {
-					changed,
-					warnings,
-					error: `${componentTipo}: could not create a root in ${targetSectionTipo}`,
-				};
-			}
+			// The section is empty — mint the root the tree hangs its children on.
+			const outcome = await mintRootTerm(sectionId, componentTipo, targetSectionTipo, row, actor);
+			if ('error' in outcome) return { changed, warnings, error: outcome.error };
 			rootId = outcome.sectionId;
 			await write(sectionId, 'relation', componentTipo, [
 				rootLocatorItem(componentTipo, targetSectionTipo, rootId),
@@ -1732,11 +1921,13 @@ async function convergeHierarchy(
 	const applied: string[] = [];
 	const errors: string[] = [];
 	const warnings: string[] = [];
+	// The state goes back to the actor: its root checks answer in THEIR view (RCY-222).
+	const viewer = await resolvePrincipal(userId);
 	const fail = async (msg: string): Promise<EnsureResult> => ({
 		ok: false,
 		msg,
 		errors: [...errors, msg],
-		state: await inspectHierarchy(sectionId),
+		state: await inspectHierarchy(sectionId, viewer),
 		applied,
 		warnings,
 	});
@@ -1845,7 +2036,7 @@ async function convergeHierarchy(
 		await fireSaveEvent(HIERARCHY_SECTION);
 	}
 
-	const state = await inspectHierarchy(sectionId);
+	const state = await inspectHierarchy(sectionId, viewer);
 	return {
 		ok: state.usable && errors.length === 0,
 		msg: state.usable
@@ -1910,7 +2101,7 @@ async function lockTeardownRows(tld: string): Promise<void> {
  * under all of them and throw the refusal — with the checklist `state` —
  * unless owned. Answers the owned tld.
  */
-async function lockAndAdmitRebuild(sectionId: number): Promise<string> {
+async function lockAndAdmitRebuild(sectionId: number, viewer: Principal): Promise<string> {
 	const row = await lockRegistryRow(sectionId);
 	const declared = registryTld(row);
 	if (declared !== null) {
@@ -1922,7 +2113,7 @@ async function lockAndAdmitRebuild(sectionId: number): Promise<string> {
 	throw teardownRefused(verdict.tld ?? '', verdict.reason ?? 'invalid_source', {
 		detail: verdict.detail,
 		coordinates: { section_tipo: HIERARCHY_SECTION, section_id: sectionId },
-		state: await inspectHierarchy(sectionId),
+		state: await inspectHierarchy(sectionId, viewer),
 	});
 }
 
@@ -1959,9 +2150,10 @@ export async function rebuildHierarchy(
 	options: EnsureOptions = {},
 ): Promise<EnsureResult> {
 	const ambient = isInTransaction();
+	const viewer = await resolvePrincipal(userId);
 	try {
 		return await withTransaction(async () => {
-			const tld = await lockAndAdmitRebuild(sectionId);
+			const tld = await lockAndAdmitRebuild(sectionId, viewer);
 			await deleteOwnedHierarchyOntology({ owned: true, tld }, deleteRecord);
 			const ensured = await ensureHierarchy(sectionId, userId, options);
 			if (!ensured.ok) throw new RebuildRolledBack(ensured);
@@ -1980,33 +2172,39 @@ export async function rebuildHierarchy(
 		// Reads inside the rolled-back transaction may have cached its state.
 		await clearOntologyDerivedCaches();
 		if (ambient || isTeardownRefusal(error)) throw error;
-		return rolledBackOutcome(error, sectionId);
+		return rolledBackOutcome(error, sectionId, viewer);
 	}
 }
 
 /** The `ok:false` answer of a rolled-back rebuild — the state read AFTER the rollback. */
-async function rolledBackOutcome(error: unknown, sectionId: number): Promise<EnsureResult> {
+async function rolledBackOutcome(
+	error: unknown,
+	sectionId: number,
+	viewer: Principal,
+): Promise<EnsureResult> {
 	const outcome = error instanceof RebuildRolledBack ? error.outcome : null;
 	const cause = outcome === null ? String((error as Error)?.message ?? error) : outcome.msg;
 	return {
 		ok: false,
 		msg: `rebuild failed and was rolled back — nothing changed (${cause})`,
 		errors: outcome === null ? [cause] : outcome.errors,
-		state: await inspectHierarchy(sectionId),
+		state: await inspectHierarchy(sectionId, viewer),
 		applied: [],
 		warnings: [],
 	};
 }
 
-/** Every hierarchy1 record's state — the maintenance overview. */
-export async function inspectAllHierarchies(): Promise<HierarchyState[]> {
+/** Every hierarchy1 record's state — the maintenance overview (`viewer`: as inspectHierarchy). */
+export async function inspectAllHierarchies(
+	viewer: Principal | null = null,
+): Promise<HierarchyState[]> {
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "${HIERARCHY_MAIN_TABLE}" WHERE section_tipo = $1 ORDER BY section_id`,
 		[HIERARCHY_SECTION],
 	)) as { section_id: number }[];
 	const states: HierarchyState[] = [];
 	for (const row of rows) {
-		states.push(await inspectHierarchy(Number(row.section_id)));
+		states.push(await inspectHierarchy(Number(row.section_id), viewer));
 	}
 	return states;
 }
@@ -2041,17 +2239,22 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 	scopeLabel: 'hierarchy1 section id',
 	schedule: 'operator',
 	sources: ['src/core/ontology/hierarchy_state.ts'],
-	async run({ apply, scope }) {
+	async run({ apply, scope, actorUserId }) {
+		// RCY-070: ensure WRITES (registry defaults, a root link, a root name in a
+		// declared section, a minted root) — as the person who pressed apply, under
+		// their grants, never as the superuser. A system run reports only.
+		const actor = apply ? requireReconcileActor('hierarchy', actorUserId) : actorUserId;
+		const viewer = actor === undefined ? null : await resolvePrincipal(actor);
 		const states =
 			scope === undefined
-				? await inspectAllHierarchies()
-				: await Promise.all(scope.map((id) => inspectHierarchy(Number(id))));
+				? await inspectAllHierarchies(viewer)
+				: await Promise.all(scope.map((id) => inspectHierarchy(Number(id), viewer)));
 		const drifted = states.filter(hierarchyIsDrifted);
 		const ensured: Record<number, EnsureResult> = {};
 		let applied = 0;
-		if (apply) {
+		if (actor !== undefined && apply) {
 			for (const state of drifted) {
-				const outcome = await ensureHierarchy(state.section_id, -1);
+				const outcome = await ensureHierarchy(state.section_id, actor);
 				ensured[state.section_id] = outcome;
 				if (outcome.ok) applied++;
 			}

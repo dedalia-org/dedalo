@@ -1,0 +1,62 @@
+# WC-2026-12-11-media-served-tree-allowlist — only the media type folders are a media URL; `deleted/` never is; the gate wins over any server regex
+
+- **Date:** 2026-12-11 (Phase C, workstream C5: RCX-096, RCX-245, RCX-251, RCX-254, RCY-219).
+- **Decision:** owner ruling RCX-245 (2026-12-10: the web server serves root's copy, addons a
+  closed grammar); the rest are fail-closed fixes under the media-protection definition
+  (`engineering/MEDIA_PROTECTION.md` §7, §9).
+- **Shape before:** every path under `/dedalo/<media dir>/` was gated only by rule A/B, so a
+  logged-in user (rule A) read `upload/` (other users' un-ingested staging files), the
+  generated rule files and anything else under the root, and a published record's
+  `deleted/` (soft-deleted versions keep grammar-valid names) was served by rule B. On
+  nginx the gate was a plain-prefix location: any server-level regex location
+  (`location ~* \.(jpg|mp4)$`) won, serving masters and unpublished files. Rule B did not
+  cross a section's `initial_media_path` segment, so those published files 404ed
+  anonymously. `MEDIA_HTACCESS_ADDONS` lines were appended verbatim.
+- **Shape after:** in every mode, on Apache and nginx, work and publication-host profiles:
+  a path outside the media type folders (`mediaTypeFolderNames()`: `image av pdf svg 3d` by
+  default) answers **404**, and so does any path with a `deleted` segment (any case, any
+  depth). nginx serves ONE outer `location ^~ /dedalo/<media dir>/` with hardening and rule
+  B nested (rule A its default). Rule B crosses non-master, non-hidden, non-`deleted`
+  segments between the type folder and the quality and between the quality and the file
+  (`ruleBPathPattern`). Addons pass a closed grammar or none is emitted
+  (`validateHtaccessAddons`). The generated files are written in every mode (mode unset or
+  `false` writes the `off` render), atomically. `TEMPLATE_VERSION` 5.
+- **Reason:** the media root holds more than media; an allowlist keeps whatever is beside the
+  type folders unreachable by default, and the soft-delete store is not a publication.
+- **Engine payload additions (additive):** `addonRefusal()` (string | null — NOT a
+  `getRulesStatus()` key: that stays a map of rule files, read entry-wise by the update);
+  `markerStoreFacts().markers_capped` (boolean; `markers` counts at most
+  `MARKER_COUNT_CAP` = 1000 entries, RCY-257). Not yet forwarded by `media_control`.
+- **Gate reconciliation:** no parity fixture serves media files; no re-harvest. Outcome gates:
+  `test/unit/media_protection_served_drill.test.ts` (real nginx with a hostile regex
+  location + real Apache under `AllowOverride None` with a planted `.htaccess`),
+  `media_protection_tripwire.test.ts` `GATE_CASES` (4 surfaces), `media_protection.test.ts`
+  (addon grammar, marker cap), `served_rule_copies_native.test.ts` (Apache copy verdict).
+
+## Addendum 2026-12-11 — template 6 (RCX-095)
+
+- **Shape before:** without `mod_headers`, the Apache rules granted the image envelope
+  (`image/…/svg/…/x.svg`) with no CSP; `writeSvgEnvelope` refused a payload only by the
+  `ENVELOPE_REFUSALS` spelling table.
+- **Shape after:** without `mod_headers` every SVG/XML is denied, the envelope included
+  (`TEMPLATE_VERSION` 6). `writeSvgEnvelope` also refuses by structure
+  (`svgEnvelopeRefusal`: XML parse, namespace-resolved element allowlist, XHTML elements,
+  DOCTYPE/ENTITY, `on…` attributes, entity-decoded script URLs) — same code
+  (`media.upload_rejected`), more payloads refused (`<x:script xmlns:x=…svg>`,
+  `&#106;avascript:`).
+- **Gates:** `media_protection_tripwire` (the no-`mod_headers` branch grants nothing),
+  `media_lifecycle_native` RCX-095 leg (7 table-invisible payloads refused, SVG-Edit-shaped
+  drawing + template written).
+
+## Addendum (same day — review of C5, TEMPLATE_VERSION 7)
+
+- **Shape after (narrowed):** the gap BEFORE the public quality crosses no
+  quality-position name of that type folder either (`qualityPositionNames`: every
+  configured quality, the masters, the thumb, `posterframe`, and the public list's own
+  names under that folder). `image/6MB/1.5MB/<stem>.jpg` (a bucket named `1.5MB` under the
+  private `6MB` tier) answers 404 anonymously; a file under a PUBLIC tier's own bucket
+  (`image/thumb/1.5MB/…` when the thumb is public) is that tier's and is served.
+- **Gates:** `media_protection_tripwire` (rows on all four surfaces), the served drill
+  (`image/6MB/1.5MB/…` → 404 on a real nginx and Apache);
+  `engineering/derivation_versions.json` re-recorded at version 7.
+

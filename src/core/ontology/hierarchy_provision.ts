@@ -39,8 +39,13 @@
  */
 
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import { currentCounterFloor, EXPLICIT_ID_MAX_GAP } from '../db/explicit_id_guard.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
-import { updateMatrixKeyData, updateMatrixRecord } from '../db/matrix_write.ts';
+import {
+	type MatrixWriteValues,
+	updateMatrixKeyData,
+	updateMatrixRecord,
+} from '../db/matrix_write.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
@@ -57,6 +62,7 @@ import {
 	HIERARCHY_TLD,
 	HIERARCHY_TYPE_GROUP,
 	HIERARCHY_TYPE_TLD,
+	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
 	ONTOLOGY_CONNECTED_TO,
 	ONTOLOGY_IS_DESCRIPTOR,
@@ -146,6 +152,39 @@ function relLocator(fields: {
 }
 
 /**
+ * Why `typologyId` may not become the grouper records' explicit id — null when
+ * it may (RCY-376). It must name an EXISTING hierarchy13 typology record (the
+ * typologies are a closed, counter-allocated list), and it must stay within the
+ * explicit-id headroom of each grouper section (db/explicit_id_guard.ts: an id
+ * far above a section's counter would raise it irreversibly). The sentence is
+ * built from those facts here — never a caught error's text (review DE13).
+ */
+async function typologyIdRefusal(typologyId: number): Promise<string | null> {
+	const table = (await getMatrixTableFromTipo(HIERARCHY_TYPES_SECTION)) ?? 'matrix_dd';
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 LIMIT 1`,
+		[HIERARCHY_TYPES_SECTION, typologyId],
+	)) as unknown[];
+	if (rows.length === 0) {
+		return `typology ${HIERARCHY_TYPES_SECTION}/${typologyId} does not exist (choose a typology of the list)`;
+	}
+	for (const grouperTld of [HIERARCHY_TYPE_TLD, HIERARCHY_MODEL_TYPE_TLD]) {
+		const current = await currentCounterFloor(MATRIX_ONTOLOGY, `${grouperTld}0`);
+		if (typologyId - current > EXPLICIT_ID_MAX_GAP) {
+			return `typology ${HIERARCHY_TYPES_SECTION}/${typologyId} is far above the typology groupers (${grouperTld}0 stands at ${current}) — choose a typology of the list`;
+		}
+	}
+	return null;
+}
+
+/** Does a yes/no locator say YES (dd64/1, loose ==)? */
+function isYesLocator(
+	locator: { section_tipo?: string; section_id?: unknown } | undefined,
+): boolean {
+	return locator?.section_tipo === YES_NO_SECTION && Number(locator.section_id) === SI_NO_YES;
+}
+
+/**
  * Provision the two virtual sections + dd_ontology nodes for a hierarchy1 record
  * (PHP hierarchy::generate_virtual_section). Validations first, then ONE tx.
  */
@@ -178,11 +217,7 @@ export async function generateVirtualSection(
 	const activeLocator = (
 		relation[HIERARCHY_ACTIVE] as { section_tipo?: string; section_id?: unknown }[] | undefined
 	)?.[0];
-	if (
-		activeLocator === undefined ||
-		activeLocator.section_tipo !== YES_NO_SECTION ||
-		Number(activeLocator.section_id) !== SI_NO_YES
-	) {
+	if (!isYesLocator(activeLocator)) {
 		response.msg += 'Current hierarchy is not active';
 		response.errors.push(`Empty hierarchy active value: ${HIERARCHY_ACTIVE}`);
 		return response;
@@ -225,6 +260,17 @@ export async function generateVirtualSection(
 	if (typologyId < 1) {
 		response.msg += 'Error on get typology. Empty value (typology is mandatory)';
 		response.errors.push('Invalid typology');
+		return response;
+	}
+	// 4a. The typology id becomes an EXPLICIT record id of the two grouper
+	// sections (createParentGrouper → ensureMatrixRecord(hierarchytype0 /
+	// hierarchymtype0, typologyId)) — and it is editor data (hierarchy9, a
+	// dangling locator is allowed to SAVE). RCY-376: it must name a real typology
+	// and pass the explicit-id headroom rule, before any write.
+	const typologyRefusal = await typologyIdRefusal(typologyId);
+	if (typologyRefusal !== null) {
+		response.msg += `Error on get typology. ${typologyRefusal}`;
+		response.errors.push(typologyRefusal);
 		return response;
 	}
 
@@ -451,13 +497,13 @@ async function provisionVirtualSections(args: ProvisionArgs): Promise<void> {
 	const record1 = await readMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 1);
 	if (record1 !== null) {
 		// copy the ontology component columns from record 1 to record 2
-		const copyValues: Record<string, unknown> = {};
+		const copyValues: MatrixWriteValues = {};
 		for (const column of ['relation', 'string', 'number', 'misc'] as const) {
 			const value = record1.columns[column];
 			if (value !== null && value !== undefined) copyValues[column] = value;
 		}
 		if (Object.keys(copyValues).length > 0) {
-			await updateMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 2, copyValues as never);
+			await updateMatrixRecord(MATRIX_ONTOLOGY, nodeSectionTipo, 2, copyValues);
 		}
 	}
 	const writeModel = (column: 'relation' | 'string', tipo: string, value: unknown): Promise<void> =>

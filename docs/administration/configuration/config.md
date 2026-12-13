@@ -723,9 +723,9 @@ DEDALO_3D_AR_QUALITY=["original","web"]
 
 DEDALO_3D_EXTENSION `string`
 
-This parameter defines the standard file type of 3d files.
+This parameter defines the file type of the 3D files Dédalo serves and publishes.
 
-By default Dédalo use glb standard definition for the 3d files. All other formats will be exported to this standard.
+The default is `glb` (binary glTF), the format the 3D viewer reads. Dédalo does NOT convert other 3D formats: the served copy is made from an uploaded file of this type only.
 
 ```bash
 DEDALO_3D_EXTENSION="glb"
@@ -739,17 +739,15 @@ DEDALO_3D_EXTENSION="glb"
 
 DEDALO_3D_EXTENSIONS_SUPPORTED `array`
 
-This parameter defines the standards file type admitted for the 3d files.
+This parameter defines the file types a user may upload to a 3D field.
 
-Dédalo will use this parameter to identify the file format of the original files uploaded by the users before transform it to the standard defined in the DEDALO_3D_EXTENSION parameter.
+The default accepts `glb` only. Dédalo has no 3D converter: a model in another format (`gltf`, `obj`, `fbx`, `dae`, a `zip`) cannot become the `glb` the viewer reads and the site publishes. Convert it to `glb` before uploading. Adding another type here does not convert it either: the upload is copied UNCONVERTED into the served `glb` slot, which the viewer and the published site cannot read. Keep the default.
 
 ```bash
 DEDALO_3D_EXTENSIONS_SUPPORTED=["glb"]
 ```
 
-> Note: in current version only glb files are available, in future versions other format files will be supported: as 'gltf', 'obj', 'fbx', 'dae', 'zip'
-
-*Default: ["glb","gltf","obj","fbx","dae","zip"]*
+*Default: ["glb"]*
 
 ---
 
@@ -1587,6 +1585,44 @@ DEDALO_MEDIA_CONVERT_CONCURRENCY=2
 
 ---
 
+### Defining how much output a media helper program may return
+
+DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES `int (bytes)`
+
+This parameter defines the largest answer, in BYTES, that Dédalo reads back from a media helper program (`ffprobe`, `identify`, `pdfinfo`, …) it runs on a file.
+
+These programs describe a file the user uploaded, so the size of their answer is set by the file. A video can carry a metadata tag that is mostly control characters, which `ffprobe` writes back six times larger than it is stored: an ordinary-looking 300 MB upload once produced a 1.9 GB answer that the server tried to hold in memory. Past this limit the program is stopped and the operation is refused with a "too large" error, before the answer is read.
+
+The engine asks these programs only for the few values it uses, so a real answer is a few kilobytes. The default of 4 MB (`4194304`) is far above anything a genuine file needs; there is normally no reason to change it. The value is never allowed below 64 KB.
+
+Programs that write a file (conversions, encodes) are not limited by this key: their progress messages are kept as a short tail for the error report, never in full. The text extracted from a PDF has its own limit, `DEDALO_PDF_TEXT_MAX_BYTES`.
+
+```bash
+DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES=4194304
+```
+
+*Default: 4194304*
+
+---
+
+### Defining the largest text extracted from a PDF
+
+DEDALO_PDF_TEXT_MAX_BYTES `int (bytes)`
+
+This parameter defines the largest text, in BYTES, that Dédalo extracts from one PDF — for the automatic transcription of an uploaded PDF and for the PDF extractor tool.
+
+The size of a PDF's text is not bounded by the size of the file: a PDF of a few hundred kilobytes whose pages all repeat one compressed block of text expands to hundreds of megabytes. Past this limit the extraction is stopped and refused with a "too large" error, and nothing is written to the record — a half transcription is never stored as if it were the whole one.
+
+The default of 32 MB (`33554432`) holds the text of a book of many thousands of dense pages. Raise it only for collections of very large scanned documents, keeping in mind that the extracted text is held in memory and stored as one value. The value is never allowed below 64 KB.
+
+```bash
+DEDALO_PDF_TEXT_MAX_BYTES=33554432
+```
+
+*Default: 33554432*
+
+---
+
 ### Defining how long a conversion waits for a free lane
 
 DEDALO_MEDIA_CONVERT_QUEUE_SECONDS `int (seconds)`
@@ -2058,13 +2094,11 @@ DEDALO_THUMB_EXTENSION="jpg"
 
 DEDALO_TOOL_EXPORT_FOLDER_PATH `string` *optional — unset means the default location inside the media directory*
 
-This parameter defines where the export tool writes the bundles it produces.
+A folder of the media tree reserved for export bundles. **Nothing writes to it**: the export tool writes every bundle and its working copy to `DEDALO_EXPORT_ARTIFACTS_DIR` (default `<private dir>/export_artifacts`). To keep large exports off the system disk, set THAT key.
 
-Left unset — the normal case — the bundles go to `export/files` inside the media directory, and that directory is created and verified with the rest of the media tree when the server starts.
+Left unset, the reserved folder is `export/files` inside the media directory, created with the rest of the media tree when the server starts. Set to an ABSOLUTE path, that directory is created instead (its parent must already exist; a relative value is refused). Either way it stays empty.
 
-Set it to an ABSOLUTE path to put exports somewhere else entirely, which is the reason the setting exists: an export bundle can be large, is regenerated rather than curated, and an institution often wants it on a scratch volume, a shared mount, or a disk that is backed up on a different schedule from the archive itself. A relative value is refused rather than guessed at.
-
-When the path lands OUTSIDE the media directory, Dédalo will create the directory itself but not the volume above it: its parent must already exist, so that a mount that has not come up is reported as a problem you can see instead of quietly recreated as an empty local directory — which is how an export lands on the system disk and fills it.
+The v6 configuration migrator does not carry the v6 value of this key: v6 wrote export bundles here, v7 does not. It reports the key and names `DEDALO_EXPORT_ARTIFACTS_DIR` instead.
 
 ```bash
 DEDALO_TOOL_EXPORT_FOLDER_PATH="/srv/exports/dedalo"
@@ -2082,9 +2116,9 @@ This parameter defines the largest file, in BYTES, that Dédalo will accept in a
 
 The limit is enforced at three points, and it is a ceiling on the FILE, not on one request. The server publishes it to the client (the upload service reads it when it starts), so the interface can refuse an oversize file before a single byte travels and tell the user why; the server checks the size of every part it receives, so a single oversize request is refused whatever the client believes; and, because a chunked upload is many requests, the server also keeps a running total per transfer and sums the parts before it assembles them, so a file that only exceeds the limit once its chunks are added together is refused too.
 
-A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or by the ordinary 24 h sweep of staged files.
+A transfer refused for size is QUARANTINED, never deleted: the parts already received stay on disk under a rejection marker, and are released by cancelling the upload or collected once nothing has touched them for 24 hours (see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` for when that sweep runs). Until then they count against the user's staging quota.
 
-By default the limit is 2 GB (`2147483648`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to `SERVER_MAX_BODY_BYTES` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling.
+By default the limit is 2 GB (`2147483648`). Raise it for collections of long, high-resolution video. The web server in front of Dédalo limits each upload REQUEST, not the file: the client sends a file in chunks (DEDALO_UPLOAD_SERVICE_CHUNK_FILES), and the shipped sites allow one chunk up to `SERVER_MAX_BODY_BYTES` plus headroom. Chunking is what keeps a single request small; it does not raise this ceiling. With chunking switched off (`0`) a file is one request, so `SERVER_MAX_BODY_BYTES` is the effective limit whenever it is lower.
 
 ```bash
 DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
@@ -2094,23 +2128,37 @@ DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
 
 ---
 
-### Defining upload split files in chunks
+### Defining the upload staging quota per user
 
-DEDALO_UPLOAD_SERVICE_CHUNK_FILES `int || false`
+DEDALO_UPLOAD_STAGING_QUOTA_BYTES `int`
 
-Defines the size at which files are split into chunks for upload.
+This parameter defines how many bytes of uploaded files one user may hold on the server, waiting to be processed, at the same time.
 
-This parameter allows you to break large files into smaller, more manageable pieces for reliable resumable uploads.
+An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area at most once an hour, whenever anyone uploads or opens an upload list. Finished files waiting for import are never removed by it.
 
-This parameter will use to split files at specific size into small chunks or blobs. The value is expressed in MB, but do not use the MB string, the value is a integer, for ex: 5 will be interpreted as 5MB.
-
-When an integer is provided, any file larger than this value will be automatically segmented into chunks. The value is interpreted as Megabytes (MB). For example, chunkSize: 95 will create chunks of approximately 95MB each.
-
-When set to `false`, the chunking feature is disabled, and all files are uploaded in a single request.
+Twenty gigabytes by default — ten files of the default maximum upload size. A value smaller than `DEDALO_UPLOAD_MAX_SIZE_BYTES` acts as that size: one file of the maximum size always fits. Set `0` to switch the quota off; size the media volume for this amount times the number of users who upload at once.
 
 ```bash
-# integer = split threshold in MB (e.g. 5 = 5MB); false = disable chunking
-DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false
+DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
+```
+
+*Default: 21474836480*
+
+---
+
+### Defining upload split files in chunks
+
+DEDALO_UPLOAD_SERVICE_CHUNK_FILES `int`
+
+The size, in megabytes, of the pieces the client splits an upload into. A whole number without a unit: `5` means 5 MB. Every file larger than this travels as several requests and is reassembled on the server, which is what lets an upload far larger than one request's limit succeed and resume.
+
+`0` switches chunking off: every file then travels as ONE request, so no single upload can be larger than `SERVER_MAX_BODY_BYTES` or the web server's limit for an upload request (headroom included), whatever `DEDALO_UPLOAD_MAX_SIZE_BYTES` allows. Leave chunking on unless something between the browser and Dédalo cannot handle it.
+
+The value is a number: `false` (the v6 spelling) is not one and is ignored with a boot log line, which leaves the default 4 MB chunks in force. The v6 configuration migrator writes a v6 `false` as `0`.
+
+```bash
+# whole megabytes per chunk; 0 = no chunking (one request per file)
+DEDALO_UPLOAD_SERVICE_CHUNK_FILES=4
 ```
 
 *Default: 4*
@@ -2149,7 +2197,7 @@ DEDALO_UPLOAD_TMP_SUBDIR `string`
 
 This parameter defines the staging directory where an upload is assembled, RELATIVE to the media root (MEDIA_PATH).
 
-A file arriving in chunks is written there piece by piece, under a subdirectory of the user who is uploading it, and only when the last chunk has landed and the content has been verified is the finished file moved into its media folder. Nothing outside the staging tree is ever written by an upload in flight, and the path is confined to the media root: a value that escapes it is refused.
+A file arriving in chunks is written there piece by piece, under a subdirectory of the user who is uploading it, and only when the last chunk has landed and the content has been verified is the finished file moved into its media folder. Nothing outside the staging tree is ever written by an upload in flight, and the path is confined: it must be a subdirectory of the media root (not the root itself) and must not lie inside a media type folder (`image`, `av`, `pdf`, `svg`, `3d`), which the web server serves. Any other value is refused as a configuration error, and no upload is accepted until it is corrected.
 
 The default is `upload/service_upload/tmp`, and there is normally no reason to change it. A change is only useful to move the staging tree to a different subdirectory of the media volume — it must stay inside it, because the final move has to be a rename on the same filesystem, not a copy.
 
@@ -2685,8 +2733,20 @@ LOGIN_MAX_ATTEMPTS=10
 
 MEDIA_HTACCESS_ADDONS `string[]` (optional, Apache only)
 
-Raw Apache rewrite directives appended to the generated `.htaccess` immediately before the
-final deny rule. You own their syntax; Dédalo only places them.
+Apache directives appended to the generated `.htaccess` immediately before the final deny
+rule, from a **closed grammar** (the web server serves root's copy of that file, and root's
+copy script applies the same grammar):
+
+- `RewriteRule <regex> - [L]` or `- [R=404,L]` (the substitution is always `-`);
+- `RewriteCond %{VAR} <regex> [NC|OR]` on `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR` — never a file or integer test;
+- `AddHandler default-handler .<ext>…`;
+- the CORS shape: `SetEnvIf <request attribute> "<regex>" DEDALO_<NAME>[=value]`, `Header [always] set|unset|append|merge <CORS, Vary or Cache-Control name> [value] [env=[!]DEDALO_<NAME>]`, inside balanced `<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>`;
+- blank lines and `#` comments.
+
+**One line outside the grammar refuses the whole set**: the generated file carries none of
+them, and the server log names the line (`[media_protection] MEDIA_HTACCESS_ADDONS line N
+has …`) each time the rules are written. A half-applied set would be a different policy
+from the one you wrote.
 
 The value is **JSON only** — a directive legitimately contains commas (`[R=404,L]`), so a
 comma-separated list would tear one directive into two invalid ones. That means **every
@@ -2813,7 +2873,7 @@ click failing. Every authenticated response carries `session_expires_in`; the cl
 warns once that value drops below this threshold.
 
 Default `300` (5 minutes). Set `0` to disable the warning: expiry then surfaces only
-through the re-login modal, which the client already raises on the `not_logged` error.
+through the re-login modal, which the client already raises on the `auth.not_logged` refusal (HTTP 401).
 
 ```bash
 SESSION_WARNING_SECONDS=300
@@ -2893,10 +2953,12 @@ The ceiling, in bytes, on the body of any single request the engine accepts. Eve
 is buffered whole in a long-lived process, so an unbounded one is a memory-exhaustion
 hazard — this is the cap that bounds it.
 
-Default `268435456` (256 MiB). It does **not** limit the size of a media file: the client
-always uploads large files in chunks, so a single request only ever has to carry one chunk.
-The per-file limit is `DEDALO_UPLOAD_MAX_SIZE_BYTES`, and the chunk size is
-`DEDALO_UPLOAD_SERVICE_CHUNK_FILES`.
+Default `268435456` (256 MiB). With chunking on (the default) it does **not** limit the size
+of a media file: the client uploads a large file in chunks, so a single request only ever
+carries one chunk. The per-file limit is `DEDALO_UPLOAD_MAX_SIZE_BYTES`, and the chunk size
+is `DEDALO_UPLOAD_SERVICE_CHUNK_FILES`. With chunking switched off
+(`DEDALO_UPLOAD_SERVICE_CHUNK_FILES=0`) every file is one request, and this cap (and the web
+server's upload limit) becomes the largest file anyone can upload.
 
 Raise it only if a legitimate single request genuinely needs more. The web server has its own
 limit on an upload request, which refuses it first if it is lower. The production installer writes the web server's limit
@@ -2987,6 +3049,102 @@ SERVER_JSON_BODY_READ_TIMEOUT_MS=120000
 ```
 
 *Default: 120000*
+
+---
+
+### Defining how many values one API request may carry
+
+SERVER_REQUEST_MAX_NODES `int`
+
+The most JSON values (objects, arrays, numbers, strings…) one API request body may hold in
+all. It is checked on the parsed body BEFORE the request is validated, so the cost of validating
+a body is bounded by this number rather than by the body's size. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `10000`: an ordinary read or save carries a few hundred.
+
+```bash
+SERVER_REQUEST_MAX_NODES=10000
+```
+
+*Default: 10000*
+
+---
+
+### Defining how deeply one API request may nest
+
+SERVER_REQUEST_MAX_DEPTH `int`
+
+The deepest nesting of objects and arrays one API request body may have (the body itself
+is level 1). A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `64`: real search filters nest a handful of levels.
+
+```bash
+SERVER_REQUEST_MAX_DEPTH=64
+```
+
+*Default: 64*
+
+---
+
+### Defining how many items one list in an API request may hold
+
+SERVER_REQUEST_MAX_ARRAY `int`
+
+The most items one list (and the most fields one object) in an API request body may hold:
+a list of changes in a save, the columns of a read, the sections of a search. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `2000`. A drawn map shape with more points than this in one ring is refused too;
+raise the key if your installation stores such shapes.
+
+```bash
+SERVER_REQUEST_MAX_ARRAY=2000
+```
+
+*Default: 2000*
+
+---
+
+### Defining how much text one API request may carry
+
+SERVER_REQUEST_MAX_STRING_BYTES `int`
+
+The most text, in bytes, one API request body may carry across all its values and field
+names together. The image attachments of the assistant and of identification by photograph are
+not counted here: they have their own limits. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `4194304` (4 MiB), far above the text of any record save.
+
+```bash
+SERVER_REQUEST_MAX_STRING_BYTES=4194304
+```
+
+*Default: 4194304*
+
+---
+
+### Defining how much work one API request may ask for
+
+SERVER_REQUEST_WORK_UNITS `int`
+
+The work budget of one API request, in work units. Each step the engine takes over what a
+request asked for — one column of one row, one change applied, one search condition checked —
+costs a unit, and a costly step (building the configuration of a component) costs more. The
+budget is charged before the work, so a request that asks for too much is refused at once
+instead of running for minutes. A request past it is refused with `request.budget_exceeded` before any validation or
+work runs, and the refusal names this key.
+
+Default `1000000`: the widest list page the client asks for uses a small part of it.
+
+```bash
+SERVER_REQUEST_WORK_UNITS=1000000
+```
+
+*Default: 1000000*
 
 ---
 
@@ -3412,11 +3570,17 @@ outside the served tree for security. Defaults to `<install>/../backups/code`.
 This is distinct from `DEDALO_BACKUP_DIR`, which sets the directory for database
 backups (see [Database connection](config_db.md)).
 
-**On an instance the installer set up, leave it unset.** That instance's rollback and
-watchdog units are pinned to `<install>/../backups/code` and never read this file. A
-code update whose root is anywhere else is refused, because no supervisor would find
-its restore point. To keep code backups on other storage, mount that storage at the
-pinned directory instead.
+**Every shipped unit set pins this directory, so normally leave it unset.** The rollback
+and watchdog units look for restore points in one fixed place: an installer instance
+uses the directory its writable-roots manifest names, and the single-unit `deploy/` set
+passes `--backup-root <instance>/backups/code`. A code update whose root differs from
+that pin is refused, by the update panel and again by the swap, because no supervisor
+would find its restore point. That includes a value set only in this file: the
+engine accepts a relocated root only when `DEDALO_BACKUP_PATH` is declared in the
+server's PROCESS environment (a unit's `Environment=`, compose's `environment:`), and
+whoever declares it there must change `--backup-root` in every rollback and watchdog
+unit to match. To keep code backups on other storage, mount that storage at the pinned
+directory instead.
 
 ```bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"
@@ -4522,7 +4686,7 @@ succeeds.
 Read the default carefully. **UNSET means no narrowing at all** — with
 `DEDALO_AGENT_ALLOW_WRITE=true` and this key absent, a confirmed plan may write to any
 section the logged-in user could already edit through the client. But **PRESENT AND EMPTY
-(`[]`) means NOTHING is writable**, which is what an empty allowlist reads as everywhere
+(`[]`, or the key written with no value at all) means NOTHING is writable**, which is what an empty allowlist reads as everywhere
 else; the two are deliberately different, because "no narrowing" is already expressible by
 leaving the key out. The allowlist is a restriction, not a grant: it can only take sections
 away, never add permission the user does not have. It has no effect while write mode is off.
@@ -4646,7 +4810,7 @@ write still succeeds.
 As with the assistant's twin setting, **UNSET means no narrowing**: with
 `DEDALO_MCP_ALLOW_WRITE=true` and this key absent, the tool server may write to every section
 its service user (`DEDALO_MCP_USER_ID`) is already allowed to edit. **PRESENT AND EMPTY
-(`[]`) means NOTHING is writable.** The list only ever removes sections — it cannot grant
+(`[]`, or the key written with no value at all) means NOTHING is writable.** The list only ever removes sections — it cannot grant
 permission that user does not have. It has no effect while write mode is off.
 
 ```bash
@@ -6196,8 +6360,9 @@ run v1. Only an `http(s)://` or a root-relative address is accepted. An entry wi
 reported at boot. The v6 configuration migrator carries the v6 value across, leaving
 out the empty entry a stock v6 configuration ships.
 
-Empty by default: no buttons are shown. The codes are only sent to global administrators,
-the only users who can open the maintenance area. The publication server API v2 is configured in its own `.env`;
+Empty by default: no buttons are shown. The codes are sent to EVERY user who can open the
+maintenance area: the superuser, and every global administrator or developer whose profile
+grants the maintenance area. Give that grant only to people you would also give these codes. The publication server API v2 is configured in its own `.env`;
 its documentation buttons come from the paired publication hosts (or
 `DEDALO_PUBLICATION_API_V2_URL` for an API not paired through the panel).
 

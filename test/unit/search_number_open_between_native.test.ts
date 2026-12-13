@@ -157,3 +157,23 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 		expect(classifyNumber('!=5', null).kind).toBe('neq');
 	});
 });
+
+describe('a number q past Postgres’ numeric domain is refused typed, never bound (RCY-156)', () => {
+	const fraction = (digits: number) => `0.${'1'.repeat(digits)}`;
+	test('16 384 fractional digits (or 131 073 integer digits) → search.invalid_sqo, on every operator shape', () => {
+		for (const q of [
+			`=${fraction(16_384)}`,
+			`>${fraction(16_384)}`,
+			`1...${fraction(16_384)}`,
+			`${fraction(16_384)}...`,
+			`=${'9'.repeat(131_073)}`,
+		]) {
+			expect(() => buildNumberFragment(q, null, ctx), q.slice(0, 12)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+		}
+	});
+	test('AT the domain bound Postgres still compares it (control: the literal runs)', async () => {
+		expect(await matching(`>${fraction(16_383)}`)).toEqual(['k3', 'k4', 'k5', 'k6', 'k7', 'k8']);
+	});
+});

@@ -195,10 +195,10 @@ Node definition (illustrative):
 
 ```json
 {
-    "tipo"         : "rsc85",
+    "tipo"         : "rsc89",
     "model"        : "component_date",
-    "parent"       : "rsc197",
-    "section_tipo" : "rsc197",
+    "parent"       : "rsc76",
+    "section_tipo" : "rsc75",
     "translatable" : false
 }
 ```
@@ -288,7 +288,7 @@ Enables a paired [dataframe](component_dataframe.md) subdatum for the component 
 Required for literal mains (relation mains activate the dataframe from the slot ddo alone). The control also renders in read-only contexts — Time Machine previews and read-only users. For the complete ontology setup including a coloured rating, see the [dataframe](component_dataframe.md) "Worked example — uncertainty rating on a literal".
 
 !!! note "Date input order is global, not a property"
-    The day/month/year *display order* (`dmy` / `ymd` / `mdy`) is **not** a per-component property: it comes from the application setting `page_globals.dedalo_date_order` and from the optional CSV header suffix on import (e.g. `rsc85_dmy`). Verify any other custom keys in the ontology before relying on them.
+    The day/month/year *display order* (`dmy` / `ymd` / `mdy`) is **not** a per-component property: it comes from the application setting `page_globals.dedalo_date_order` and from the optional CSV header suffix on import (e.g. `rsc89_dmy`). Verify any other custom keys in the ontology before relying on them.
 
 ## Render views & modes
 
@@ -319,7 +319,7 @@ The import contract also defines **flat-string** shorthands in the CSV cell (see
 - Multiple records with `|`: `1852/12/22 | 1853/02/18`
 - Range + multi-value combined: `1852/12/22 <> 1852/12/25 | 1853/02/18`
 - Alternative separators `-` and `.`: `2012-12-22`, `2012.12.22`
-- Alternative field order via the column-header suffix: `rsc85_dmy` (`22/12/2023`), `rsc85_mdy` (`12/22/2023`); default is `ymd`.
+- Alternative field order via the column-header suffix: `rsc89_dmy` (`22/12/2023`), `rsc89_mdy` (`12/22/2023`); default is `ymd`.
 
 Negative (BCE) years are supported at either edge of the string (`-200/05/01` or `01/05/-200`). Malformed items are skipped and reported in the import response's `errors` rather than stored.
 

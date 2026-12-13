@@ -32,6 +32,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readEnv } from '../../config/env.ts';
 import { readString } from '../../config/readers.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { boundedTransport } from '../provider_body.ts';
+import { billedTokensOf } from '../usage_tokens.ts';
 import { assertJudgedTurn } from './egress_door.ts';
 import type {
 	AgentAssistantTurn,
@@ -40,6 +42,7 @@ import type {
 	AgentToolUse,
 	AgentTranscriptEntry,
 	AgentTurnDelta,
+	AgentTurnUsage,
 	JudgedTurnRequest,
 } from './llm_provider.ts';
 
@@ -55,24 +58,77 @@ export interface AnthropicProviderOptions {
 	apiKeyEnvKey?: string;
 	/** Per-turn output-token cap (default DEDALO_AGENT_MAX_TOKENS, then 16000). */
 	maxTokens?: number;
+	/**
+	 * TRANSPORT SEAM (tests only): a client whose `messages.stream` answers
+	 * offline, so a gate drives THIS class's request/usage mapping without a
+	 * network or a key. Production never passes it: the key stays mandatory.
+	 */
+	client?: Pick<Anthropic, 'messages'>;
+	/**
+	 * TRANSPORT SEAM (tests only): the `fetch` UNDER the real SDK — the bounded
+	 * transport still wraps it, so a gate drives the production body bounds
+	 * offline. The key stays mandatory.
+	 */
+	fetchImpl?: typeof fetch;
+	/**
+	 * Idle deadline PER ATTEMPT: an attempt fails when the provider sends nothing
+	 * this long (default 300 s). The SDK retries a request that failed before its
+	 * headers (`maxRetries`, SDK default 2), so a provider that never answers ends
+	 * the turn after at most (maxRetries + 1) × this, plus the SDK's backoff.
+	 */
+	idleTimeoutMs?: number;
+	/** The SDK's retry count for a failed attempt (default: the SDK's own, 2). */
+	maxRetries?: number;
+}
+
+/**
+ * Default idle deadline of a turn. Idle, not total: a long adaptive-thinking
+ * turn keeps streaming (events, pings) and is never cut; a provider that stops
+ * sending is (RCY-238 — the SDK's own timer covers only the headers).
+ */
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+
+/** The typed error a bounded-transport failure carries, however the SDK wrapped it. */
+function typedCause(error: unknown): DedaloError | null {
+	let at: unknown = error;
+	for (let depth = 0; depth < 4 && at !== null && typeof at === 'object'; depth++) {
+		if (at instanceof DedaloError) return at;
+		at = (at as { cause?: unknown }).cause;
+	}
+	return null;
+}
+
+/** The configured API key, or a typed refusal: the agent never runs keyless. */
+function requiredApiKey(options: AnthropicProviderOptions): string {
+	const keyName = options.apiKeyEnvKey ?? 'ANTHROPIC_API_KEY';
+	const apiKey = readEnv(keyName);
+	if (apiKey === undefined || apiKey === '') {
+		throw new DedaloError('ai.provider_failed', {
+			message: `AnthropicProvider requires ${keyName} (private/.env or process env). The agent fails closed without credentials.`,
+			coordinates: { env_key: keyName },
+		});
+	}
+	return apiKey;
 }
 
 export class AnthropicProvider implements AgentLlmProvider {
 	readonly name = 'anthropic';
-	private readonly client: Anthropic;
+	private readonly client: Pick<Anthropic, 'messages'>;
 	private readonly model: string;
 	private readonly maxTokens: number;
 
 	constructor(options: AnthropicProviderOptions = {}) {
-		const keyName = options.apiKeyEnvKey ?? 'ANTHROPIC_API_KEY';
-		const apiKey = readEnv(keyName);
-		if (apiKey === undefined || apiKey === '') {
-			throw new DedaloError('ai.provider_failed', {
-				message: `AnthropicProvider requires ${keyName} (private/.env or process env). The agent fails closed without credentials.`,
-				coordinates: { env_key: keyName },
+		// Every body byte the SDK reads passes the bounded transport (RCY-238).
+		this.client =
+			options.client ??
+			new Anthropic({
+				apiKey: requiredApiKey(options),
+				...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
+				fetch: boundedTransport(
+					options.fetchImpl,
+					options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+				),
 			});
-		}
-		this.client = new Anthropic({ apiKey });
 		this.model = options.model ?? readString('AGENT_MODEL');
 		this.maxTokens = options.maxTokens ?? defaultMaxTokens();
 	}
@@ -115,7 +171,14 @@ export class AnthropicProvider implements AgentLlmProvider {
 			});
 		}
 
-		const response = await stream.finalMessage();
+		let response: Awaited<ReturnType<typeof stream.finalMessage>>;
+		try {
+			response = await stream.finalMessage();
+		} catch (error) {
+			// A bounded-transport refusal (idle deadline, body ceiling) is the typed
+			// error the SDK wrapped; anything else propagates as it came.
+			throw typedCause(error) ?? error;
+		}
 
 		let text = '';
 		const toolUses: AgentToolUse[] = [];
@@ -143,13 +206,27 @@ export class AnthropicProvider implements AgentLlmProvider {
 			stop_reason: stopReason,
 			// Echoed verbatim on replay — this is how thinking blocks survive.
 			provider_content: response.content,
-			usage: {
-				input_tokens: response.usage.input_tokens,
-				output_tokens: response.usage.output_tokens,
-				cache_read_input_tokens: response.usage.cache_read_input_tokens ?? undefined,
-			},
+			usage: turnUsageFromAnthropic(response.usage),
 		};
 	}
+}
+
+/**
+ * The SDK's usage as an AgentTurnUsage. `total_tokens` is derived from the WHOLE
+ * usage object (`billedTokensOf`): under the cache breakpoints below
+ * `input_tokens` is only what follows the last breakpoint, and everything
+ * written to the cache is the separate `cache_creation_input_tokens` — a
+ * settlement that summed named fields refunded it (RCY-082).
+ */
+export function turnUsageFromAnthropic(usage: Anthropic.Usage): AgentTurnUsage {
+	const billed = billedTokensOf(usage);
+	return {
+		input_tokens: usage.input_tokens,
+		output_tokens: usage.output_tokens,
+		cache_creation_input_tokens: usage.cache_creation_input_tokens ?? undefined,
+		cache_read_input_tokens: usage.cache_read_input_tokens ?? undefined,
+		...(billed !== null ? { total_tokens: billed } : {}),
+	};
 }
 
 /** The per-turn output cap from config (shared by catalog-built providers). */

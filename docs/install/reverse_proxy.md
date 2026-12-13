@@ -47,24 +47,26 @@ The `host_web_http` and `host_web_site` steps write **one site file** for the in
 | Apache (Debian, Ubuntu) | `/etc/apache2/sites-available/dedalo-<i>.conf`, enabled with `a2ensite` |
 | Apache (RHEL family) | `/etc/httpd/conf.d/dedalo-<i>.conf` |
 
-It is rendered from the routes of the shipped reference configurations (`deploy/nginx.conf`, `deploy/apache.conf`), with:
+The shipped reference Apache site, `deploy/apache.conf`, is this same render for a single-instance layout; the nginx reference files under `deploy/` follow the same rules. The site has:
 
 - **every name made the instance's own** — the nginx `upstream dedalo_<i>`, the rate-limit zone `dedalo_<i>_api`, the log files `dedalo-<i>.*.log` — so two instances on one host never share a name;
 - **the instance's paths** — the socket `/run/dedalo-<i>/dedalo_ts.sock`, the client the engine publishes at `/srv/dedalo/<i>/client` (the web server never reads the code tree), the site's `root /srv/dedalo/<i>`;
 - **the certificate** — `/etc/letsencrypt/live/dedalo-<i>/` for Let's Encrypt, `/opt/dedalo/instances/<i>/tls/` for a local certificate authority (whose other addresses join the server name), or your institution's files where they are;
-- `http2 on;` (nginx 1.25.1 or newer), `server_tokens off`, and the security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) in every location that sets its own headers.
+- `http2 on;` (nginx 1.25.1 or newer), `server_tokens off`, and the security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) in every location that sets its own headers;
+- **the app page proxied to the engine**: `/dedalo/core/page/` and every `.html` document under `/dedalo/` are served by the engine, with its `Content-Security-Policy`, and only the scripts, styles and images come from the client folder. Served from the folder, the page would carry no policy;
+- **request bodies streamed to the engine** (`proxy_request_buffering off` on nginx; Apache streams by default), so the engine refuses an anonymous body on its headers before nginx stores it.
 
 Before every reload the configuration is tested, and a failed test puts the files back as they were. A reload applies every pending change of the web server's configuration, not only this site's, which the Review says next to the command.
 
-### nginx: validated copies of the media rules
+### The media rules: root's own copy
 
-nginx's master process parses every included file as root, and `MEDIA_PATH` belongs to the instance user. Including the engine's generated files from there would let the web-facing engine write root-parsed configuration. So the site **never includes a file the instance can write**: `/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh` copies the generated rules — validated line by line against the forms the engine writes — to the root-owned `/etc/nginx/dedalo/<i>/`, and the site includes the copies.
+The web server's configuration is read as root, and `MEDIA_PATH` belongs to the instance user. Reading the engine's generated rule files from there would let the web-facing engine write configuration that root parses. So the site **never reads a file the instance can write**, on either web server: `/opt/dedalo/instances/<i>/bin/dedalo-media-rules.sh`, run as root, renders its own copy of the generated rules into `/etc/nginx/dedalo/<i>/` (Apache: `/etc/apache2/dedalo/<i>/`, `/etc/httpd/dedalo/<i>/` on the RHEL family, with `--apache`), and the site includes the copy. The script accepts a generated file only when it is this release's rules byte for byte, apart from the values the engine fills in (the config hash, the public qualities, the media URL prefix), and those values must have their fixed form. The Apache addons of `MEDIA_HTACCESS_ADDONS` pass only in the engine's own closed grammar ([`MEDIA_HTACCESS_ADDONS`](../administration/configuration/media_protection.md#media_htaccess_addons)): `RewriteRule` to `-`, `RewriteCond` and `SetEnvIf` on fixed request variables, `Header` on the CORS and caching headers only, balanced `<IfModule>`, `AddHandler default-handler`. The script judges the copied set again with the same grammar; one line outside it refuses the copy, and nothing is installed. The script is stricter in one point: a non-ASCII character outside a comment line.
 
-The media map's variables are global to nginx, so exactly one instance's map copy is included host-wide, by `/etc/nginx/conf.d/dedalo-00-media-map.conf`. Because every instance's media headers and session check depend on it, the map is not merely validated line by line: the script accepts it only when it is byte for byte the map this release generates, apart from its `# config-hash:` line and the media URL prefix (`<DEDALO_MEDIA_DIR>/<image folder>`, a literal path). An instance whose map differs (another release) is refused: keep same-host instances at the same release. After you change the media access mode, refresh the copies — [Production › Changing the media access mode](production.md#changing-the-media-access-mode).
+The site always includes the copy, whatever the media access mode. Before the engine's first start, when it has written no rule file yet, and with the gate off (the engine then writes the OFF rules), the copy holds the hardening alone: no access gate, but never the staging tree, a script or an active document. Changing the mode is therefore a refresh of the copy, never a new site: [Production › Changing the media access mode](production.md#changing-the-media-access-mode).
 
-### Apache: the `.htaccess` gate
+On Apache, no `.htaccess` is read anywhere (`AllowOverride None`): a file the instance writes into its media tree changes nothing. On nginx, the media map's variables are global, so exactly one instance's map copy is included host-wide, by `/etc/nginx/conf.d/dedalo-00-media-map.conf`. Every instance's media headers depend on it, so the script accepts a map only when it is byte for byte the map this release generates, apart from its `# config-hash:` line and the media URL prefix (`<DEDALO_MEDIA_DIR>/<image folder>`, a literal path under the media folder). An instance whose map differs (another release) is refused: keep same-host instances at the same release.
 
-On Apache the generated `.htaccess` inside `MEDIA_PATH` is the gate. The site allows only the overrides it uses (`AuthConfig FileInfo Options=Indexes,ExecCGI`, never `All`) and turns directory listing and CGI off again after it. The installer **checks** the modules the site needs (`ssl headers http2 rewrite proxy proxy_http`) and never enables one. It lists the command on the Review's *To do* list before the install. When a module is still missing at the web step, the run stops with the same command: run it, then resume.
+The installer **checks** the Apache modules the site needs (`ssl headers http2 rewrite proxy proxy_http`) and never enables one. It lists the command on the Review's *To do* list before the install. When a module is still missing at the web step, the run stops with the same command: run it, then resume.
 
 The installer never sets `ServerTokens`, because it is a server-wide directive and changing it would change every site on the host. `ServerTokens Prod` in the global configuration keeps the `Server:` header from naming the operating system and version.
 
@@ -121,9 +123,9 @@ The **engine generates** the web-server rules; the **web server enforces** them.
 
 | Generated file (in `MEDIA_PATH`) | Web server | Included |
 | --- | --- | --- |
-| `.htaccess` | Apache | read by Apache on every request, where the directory allows overrides |
-| `dedalo_media_protection.nginx.conf` | nginx | in the media `server{}` |
-| `dedalo_media_protection_map.nginx.conf` | nginx | at `http{}` scope |
+| `.htaccess` | Apache | never read itself: root's copy (`media_protection.conf`) is included in the media `<Directory>` |
+| `dedalo_media_protection.nginx.conf` | nginx | root's copy (`media_protection.conf`) in the `server{}` |
+| `dedalo_media_protection_map.nginx.conf` | nginx | root's copy (`media_protection_map.conf`) at `http{}` scope |
 
 !!! danger "Both nginx includes, or none"
     The map file defines `$dedalo_auth_key`, and a `map` cannot live inside `server{}`. Include the server file without the map and **nginx refuses to start** (`unknown "dedalo_auth_key" variable`). That is deliberate: a half-wired gate must never boot half-open.
@@ -131,12 +133,12 @@ The **engine generates** the web-server rules; the **web server enforces** them.
     On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand. See [publication host agent](publication_host_manual.md#9-map-the-apis-into-the-sites-virtual-host).
 
 !!! note "Reloads: what needs one and what does not"
-    - **A mode change needs an nginx reload** of fresh copies (above). Apache re-reads `.htaccess` on every request and needs nothing.
+    - **A mode change needs a refresh of root's copy** and a reload, on both web servers (above).
     - **Logins and logouts need no reload, ever.** The cookie *name* is fixed and only its *value* changes from session to session: the rules never name a value, they only test whether the file named by the cookie exists.
 
 ### Media without access control
 
-An internal instance, or one whose media is public by policy, can serve the media tree openly: set the media access mode to `false`. The engine then writes no rule files, and the installer's site serves `/dedalo/media/` as an open location, with a comment saying so.
+An internal instance, or one whose media is public by policy, can serve the media tree openly: set the media access mode to `false`. The engine then writes the OFF rules, and root's copy of them holds the hardening alone, so every media file is served to anyone, while the staging tree, scripts and active documents stay refused.
 
 !!! danger "Open means open"
     No login is required and no per-record or per-project rule applies: anyone who can reach the server reads every image, document and recording. Decide this deliberately for the collection you actually hold — a restricted fonds, an embargoed deposit or personal data makes it the wrong choice.
@@ -162,7 +164,7 @@ Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
 | --- | --- | --- |
 | read timeout | **≥ `SERVER_IDLE_TIMEOUT_S`** (255 s; the site uses 300 s) | a large export or a long tool action is killed by the web server one hop before the engine would have finished it |
 | response buffering | **off** on the API location | the assistant chat (SSE), diffusion progress and NDJSON exports stall or die |
-| request rate | **`limit_req` on the API location** (nginx; on Apache, `mod_ratelimit` or `mod_evasive`) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
+| request rate | **`limit_req` per source address** (nginx): 20 requests a second, burst 40, on the API; 100 a second, burst 100, on multipart uploads. Each location counts every request against one zone keyed by the source address, whatever headers it carries. **Apache sites have no request-rate ceiling**: `mod_ratelimit` limits bandwidth, not requests. If you need one on Apache, put a rate limiter in front (a load balancer, or a module such as `mod_qos` that you configure and test yourself) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
 | max request body | **the engine's caps + headroom, split by request**: an API multipart upload (one chunk) `SERVER_MAX_BODY_BYTES` + headroom (288 MiB with the defaults), everything else `SERVER_MAX_JSON_BODY_AUTH_BYTES` + headroom (9 MiB). The installer derives both from the instance's `private/.env` when it plans the install; the `deploy/` files carry the defaults. The installer records the limits it wrote as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card reports a mismatch and names the limit to set (the new value + an eighth, at least 1 MiB). A cap raised later on a production instance has ONE path: the installer's `--refresh-units` (as root) re-renders the site, that record and the install record together from `private/.env`, then restart the instance. On the Docker stack, raise the nginx limit and set the record in `.dedalo.env`. On Apache, `LimitRequestBody` is **not** applied to a proxied request: the sites refuse the declared `Content-Length` with mod_rewrite instead | too low: every upload fails with `413` (nginx's default is 1 MB; the client uploads in ~4 MB chunks). Too high: an oversized body reaches the engine, which then has to refuse it itself |
 | `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`) | the login throttle keys on the wrong address |
 | `open_file_cache` | **off** on the media locations | unpublishing a record does not take effect until the cache expires |
@@ -200,16 +202,19 @@ A `/health` that is green over the socket but `404`s or `403`s through the domai
 
 A host [installed by hand](manual_install.md) writes the installer's own site file, printed in full in [`host_web_site`](manual_install.md#manual-host_web_site). The reference configurations below, `deploy/nginx.conf` and `deploy/apache.conf`, are for a host on [the single-unit set](manual_install.md#the-single-unit-set) of before 2026-10-12, with its single-instance layout (`MEDIA_PATH=/srv/dedalo/media`, so `root /srv;`). Obtain the certificate with your distribution's `certbot` (`certbot certonly --webroot`, as the installer does) or use your institution's.
 
-!!! warning "The hand-written nginx site includes the generated files directly"
-    The reference `deploy/nginx.conf` includes the rule files from `MEDIA_PATH`, a directory the service user writes, which nginx's master parses as root. The installer avoids this with validated root-owned copies ([above](#nginx-validated-copies-of-the-media-rules)); on a hand-written site, `deploy/dedalo-media-rules.sh` can maintain the same copies.
+Both samples include **root's copy** of the media rules, never the files the engine writes into `MEDIA_PATH` ([The media rules: root's own copy](#the-media-rules-roots-own-copy)). Install `deploy/dedalo-media-rules.sh` as a root-owned file (`/usr/local/sbin/dedalo-media-rules.sh` below), then render the copy before the site's first test, and again after every change of the media access mode (add `--require-source` to every render after the engine's first boot, so a missing generated file is refused instead of replacing the gate with the hardening alone). It renders even before the engine's first boot: with no generated file it writes the hardening alone, which the site can include.
+
+```shell
+sudo install -d -o root -g root -m 0755 /etc/nginx/dedalo
+sudo /usr/local/sbin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/dedalo --media-dir media
+# Apache: --dest /etc/apache2/dedalo/dedalo (RHEL family: /etc/httpd/dedalo/dedalo) and --apache
+```
 
 ### nginx
 
-The two media `include` lines point at files the engine writes on its **first boot**, so they ship commented out. Install the configuration as shown, start the engine once, check that `MEDIA_PATH` holds `dedalo_media_protection.nginx.conf` and `dedalo_media_protection_map.nginx.conf`, then uncomment **both** lines and `nginx -t && systemctl reload nginx`. Until then media is not served at all — the safe failure.
-
 ```nginx
 # --- http{} scope (a conf.d file is already inside http{}) -------------------
-# include /srv/dedalo/media/dedalo_media_protection_map.nginx.conf;   # ← uncomment after the first boot
+include /etc/nginx/dedalo/dedalo/media_protection_map.conf;   # root's copy (above)
 
 upstream dedalo_ts {
 	server unix:/run/dedalo/dedalo_ts.sock;
@@ -219,12 +224,12 @@ upstream dedalo_ts {
 # what one request may carry; this bounds how many arrive, and it costs the
 # engine nothing because nginx refuses before the proxy hop. `nodelay` releases
 # the burst immediately — a page load fans out into a dozen parallel component
-# reads, so a burst is normal and only a flood is refused. Upload chunks (they
-# carry Content-Range) get their own, larger zone: the client sends up to 50 at once.
-map $http_content_range $dedalo_api_key { "" $binary_remote_addr; default ""; }
-map $http_content_range $dedalo_upload_key { "" ""; default $binary_remote_addr; }
-limit_req_zone $dedalo_api_key zone=dedalo_api:10m rate=20r/s;
-limit_req_zone $dedalo_upload_key zone=dedalo_upload:10m rate=100r/s;
+# reads, so a burst is normal and only a flood is refused. A multipart upload
+# (each chunk of one) gets its own, larger zone in its own location: the client
+# sends up to 50 at once. Both zones are keyed by the source address, never by a
+# header the client chooses.
+limit_req_zone $binary_remote_addr zone=dedalo_api:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
 
 server {
 	listen 80;
@@ -242,6 +247,7 @@ server {
 	ssl_protocols       TLSv1.2 TLSv1.3;
 
 	root /srv;                      # THE ROOT RULE — see above
+	disable_symlinks if_not_owner;  # a link to a file another account owns is never served
 	# Request bodies: the engine's caps + headroom (see the table above). 9m for
 	# everything; an API multipart upload is moved to its own location (288m).
 	# SERVER scope on purpose: nginx checks the limit when it picks a location,
@@ -256,8 +262,8 @@ server {
 	add_header X-Frame-Options           "SAMEORIGIN" always;
 	add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
 
-	# Media — the GENERATED gate (written on first boot). Uncomment after the first boot.
-	# include /srv/dedalo/media/dedalo_media_protection.nginx.conf;
+	# Media — root's copy of the generated gate (above).
+	include /etc/nginx/dedalo/dedalo/media_protection.conf;
 	open_file_cache off;            # a stat() cache delays an unpublish
 
 	# Liveness probe. The engine serves its health check at the ORIGIN ROOT
@@ -275,7 +281,7 @@ server {
 	# this keeps precedence over the /dedalo/ static alias below.
 	location ~ ^/(api/v1/|dedalo/core/api/) {
 		limit_req zone=dedalo_api burst=40 nodelay;
-		limit_req zone=dedalo_upload burst=100 nodelay;
+		proxy_request_buffering off; # the engine refuses a body on its headers
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host              $host;
@@ -293,8 +299,8 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_api burst=40 nodelay;
 		limit_req zone=dedalo_upload burst=100 nodelay;
+		proxy_request_buffering off;
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host              $host;
@@ -322,16 +328,33 @@ server {
 	location /dedalo/upload_tmp/                     { proxy_pass http://dedalo_ts; }
 	location /dedalo/export/artifact/                { proxy_buffering off; proxy_pass http://dedalo_ts; }
 
+	# The app page and every HTML document: the engine, with its
+	# Content-Security-Policy. Served from the folder below they would carry none.
+	location ~ "^/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?$" {
+		proxy_pass http://dedalo_ts;
+		proxy_http_version 1.1;
+		proxy_set_header Host $host;
+	}
+
 	# Client static files. Served IN PLACE (not content-hashed) — they must
-	# revalidate, so they are NEVER immutable.
+	# revalidate, so they are NEVER immutable. A location that sets its own header
+	# inherits none of the server's: each repeats the security headers.
 	location /dedalo/ {
 		alias /opt/dedalo/master_dedalo/client/dedalo/;
 		etag on;
+		add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+		add_header X-Content-Type-Options    "nosniff"    always;
+		add_header X-Frame-Options           "SAMEORIGIN" always;
+		add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
 		add_header Cache-Control "no-cache";
 		gzip on;
 		gzip_types text/css application/javascript application/json image/svg+xml;
 		gzip_min_length 1024;
 		location ~* \.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf)$ {
+			add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+			add_header X-Content-Type-Options    "nosniff"    always;
+			add_header X-Frame-Options           "SAMEORIGIN" always;
+			add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
 			add_header Cache-Control "public, max-age=3600";
 		}
 	}
@@ -361,91 +384,16 @@ server {
 
 ### Apache
 
-The reference vhost is **`deploy/apache.conf`**. Enable the modules, copy it, and adjust the names and paths. The `ProxyPass` rules must come **before** the aliases, and `Alias /dedalo/media` must come before `Alias /dedalo`: the first match wins. The abridged shape:
+The reference vhost is **`deploy/apache.conf`**: the installer's own render for the single-instance layout, generated from the same code, so it carries every rule an installed site does. Enable the modules, render root's copy of the media rules (above, with `--apache`), copy the file and adjust the names and paths its header lists:
 
 ```shell
 a2enmod ssl headers http2 rewrite proxy proxy_http
 ```
 
-```apache
-<VirtualHost *:80>
-    ServerName dedalo.example.org
-    Redirect permanent / https://dedalo.example.org/
-</VirtualHost>
+Read it before you change it: in `mod_proxy` and `mod_alias` the first match wins, so the `ProxyPass` lines come before the aliases and `Alias /dedalo/media` before `Alias /dedalo`. Three of its lines are the security boundary, never a style choice:
 
-<VirtualHost *:443>
-    ServerName dedalo.example.org
-    Protocols h2 http/1.1
-
-    SSLEngine on
-    SSLCertificateFile    /etc/letsencrypt/live/dedalo.example.org/fullchain.pem
-    SSLCertificateKeyFile /etc/letsencrypt/live/dedalo.example.org/privkey.pem
-    Include /etc/letsencrypt/options-ssl-apache.conf
-
-    ProxyPreserveHost On
-    # >= SERVER_IDLE_TIMEOUT_S (255). Apache honours `#` only at the start of a
-    # line — a comment appended to a directive is parsed as an argument.
-    ProxyTimeout 300
-
-    # --- Liveness probe → the unix socket ---------------------------------
-    # The engine serves /health at the ORIGIN ROOT and the browser client
-    # probes it there. Omit this and Apache resolves /health against the
-    # DocumentRoot and denies it (AH01630), so the maintenance widget reports
-    # a healthy engine as down and the post-update restart poll never confirms.
-    ProxyPass        /health unix:/run/dedalo/dedalo_ts.sock|http://localhost/health
-    ProxyPassReverse /health unix:/run/dedalo/dedalo_ts.sock|http://localhost/health
-
-    # --- API + dynamic routes → the unix socket ---------------------------
-    ProxyPass /api/v1/                              unix:/run/dedalo/dedalo_ts.sock|http://localhost/api/v1/
-    ProxyPass /dedalo/core/api/                     unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/core/api/
-    ProxyPass /dedalo/lib/                          unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/lib/
-    ProxyPass /dedalo/tools/                        unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/tools/
-    ProxyPass /dedalo/core/tools_common/            unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/core/tools_common/
-    ProxyPass /dedalo/core/component_text_area/tag/ unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/core/component_text_area/tag/
-    ProxyPass /dedalo/install/import/ontology/      unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/install/import/ontology/
-    ProxyPass /dedalo/install/code/                 unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/install/code/
-    ProxyPass /dedalo/install/import/hierarchy/     unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/install/import/hierarchy/
-    ProxyPass /dedalo/install/seed_build/           unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/install/seed_build/
-    ProxyPass /dedalo/ai_models/                    unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/ai_models/
-    ProxyPass /dedalo/upload_tmp/                   unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/upload_tmp/
-    ProxyPass /dedalo/export/artifact/              unix:/run/dedalo/dedalo_ts.sock|http://localhost/dedalo/export/artifact/
-
-    # --- Entry points: the client tree has no index.html above core/page/ --
-    RedirectMatch 302 "^/dedalo/?$"      /dedalo/core/page/
-    RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
-    RedirectMatch 302 "^/$"              /dedalo/core/page/
-
-    # --- Media: the generated .htaccess lives inside MEDIA_PATH -----------
-    Alias /dedalo/media /srv/dedalo/media
-    <Directory /srv/dedalo/media>
-        # WITHOUT AllowOverride the generated .htaccess is ignored — silently,
-        # and OPEN. This single line is the whole media gate on Apache.
-        AllowOverride All
-        Options -Indexes -ExecCGI
-        Require all granted
-    </Directory>
-
-    # --- Client static files ----------------------------------------------
-    # Served IN PLACE (not content-hashed): without no-cache the browser
-    # caches heuristically and keeps old CSS/JS after a code update.
-    Alias /dedalo /opt/dedalo/master_dedalo/client/dedalo
-    <Directory /opt/dedalo/master_dedalo/client/dedalo>
-        Options -Indexes
-        AllowOverride None
-        Require all granted
-        Header set Cache-Control "no-cache"
-        <FilesMatch "\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf)$">
-            Header set Cache-Control "public, max-age=3600"
-        </FilesMatch>
-    </Directory>
-
-    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "SAMEORIGIN"
-</VirtualHost>
-```
-
-!!! danger "Overrides on the media directory are not a style choice"
-    Apache reads the generated `.htaccess` only if the directory allows overrides. Without them the file is ignored **silently**, and the whole media tree — originals included — is world-readable. `mod_rewrite` must be enabled for the same reason. The installer's site allows only the overrides the file uses; `AllowOverride All` works too, with a wider grant.
+- `AllowOverride None` on every directory, with the media gate an `Include` of root's copy. A `.htaccess` the instance writes into its media tree is never read, so it can neither open the gate nor switch CGI or symbolic links back on.
+- `Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch` on the media and client trees.
+- The `ProxyPassMatch` line that sends the app page and every HTML document to the engine, for its `Content-Security-Policy`.
 
 Serving audiovisual fragments by time range needs an extra Apache module; nginx has the equivalent built in. See [H.264 streaming module](install_h264_module.md).

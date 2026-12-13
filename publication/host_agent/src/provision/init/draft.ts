@@ -52,7 +52,9 @@ import {
   V1_PHP_FLOOR,
   webLogBase,
 } from '../layout';
+import { v2ScratchBand } from '../render/unit_v2';
 import { labelScope } from '../selinux';
+import { heldLoopbackPorts, v2PortSet } from '../siblings';
 import { ApiConfigRefused, checkValue, databaseNamesProblem, VALUE_GRAMMARS } from './api_config';
 import { BY_HAND, BY_HAND_ONLY_STOP, SOCKET_GROUP_WHY } from './item_text';
 import { unitOptionId, workUnitLabel } from './pair';
@@ -203,6 +205,7 @@ export interface DraftDeclaration {
   readonly bun_bin?: string;
   readonly v2?: Partial<HostDeclaration['v2']>;
   readonly releases_retained?: number;
+  readonly audit_retention_months?: number;
   readonly paths?: HostDeclaration['paths'];
   /** Draft-only (one machine): the work system this instance pairs with, as its panel knows itself. */
   readonly work?: DraftWork;
@@ -210,6 +213,19 @@ export interface DraftDeclaration {
   readonly databases?: DraftDatabases;
   /** Draft-only: the work system's entity name, written as API v1's API_ENTITY (draftEntityProblem). */
   readonly entity?: string;
+}
+
+/**
+ * The declaration keys init never reads, proposes nor asks: the draft's value is the declaration's,
+ * verbatim, when it states one (a re-run's draft IS the existing declaration, run.ts). A key the
+ * schema accepts and this list forgets is DROPPED on every re-run (RCY-263: audit_retention_months)
+ * — tests/init_draft.test.ts 'DECLARATION_KEY_ORDER census' round-trips every key.
+ */
+const CARRIED_VERBATIM = Object.freeze(['releases_retained', 'audit_retention_months', 'paths'] as const);
+
+/** The CARRIED_VERBATIM keys the draft states. */
+function carriedVerbatim(draft: DraftDeclaration): Partial<Pick<HostDeclaration, (typeof CARRIED_VERBATIM)[number]>> {
+  return Object.fromEntries(CARRIED_VERBATIM.filter(key => draft[key] !== undefined).map(key => [key, draft[key]]));
 }
 
 /**
@@ -667,13 +683,29 @@ function chooseVhost(domain: string, facts: HostFacts, answer: string | undefine
   };
 }
 
+/**
+ * The first v2 port above `from` whose WHOLE set — itself and its scratch band (siblings.ts
+ * v2PortSet) — is free, untyped and held by no sibling (RCY-104): never the next port up alone,
+ * which sits in the scratch band of the instance below it and `provision check` would refuse.
+ */
 function nextFreePort(facts: HostFacts, from: number, taken: ReadonlySet<number>): number | null {
   for (let port = from + 1; port <= 65535; port += 1) {
-    if (facts.ports.includes(port) || taken.has(port)) continue;
-    if (selinuxRegisters(facts) && facts.selinux.portTypes.has(port)) continue;
-    return port;
+    if (v2PortSet(port).every(each => portUsable(facts, each, taken))) return port;
   }
   return null;
+}
+
+/** Not listening, not a sibling's, not typed by the SELinux policy. */
+function portUsable(facts: HostFacts, port: number, taken: ReadonlySet<number>): boolean {
+  if (facts.ports.includes(port) || taken.has(port)) return false;
+  return !(selinuxRegisters(facts) && facts.selinux.portTypes.has(port));
+}
+
+/** Why `port` cannot be this instance's v2 port because of a sibling, or null (RCY-104, RCY-265). */
+function siblingPortFact(port: number, held: ReadonlySet<number>): string | null {
+  if (!v2PortSet(port).some(each => held.has(each))) return null;
+  const band = v2ScratchBand(port);
+  return `port ${port} or its scratch band ${band.first}-${band.last} meets a sibling instance's loopback ports (its v2 port, scratch band or loopback agent listener)`;
 }
 
 /** What siteWebLogs reads: the site as completed so far, its vhost blocks and the package's rotation. */
@@ -1059,12 +1091,13 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
   const givenPort = draft.v2?.port;
   const basePort = givenPort ?? existing?.v2.port ?? DEFAULTS.v2Port;
   const ours = existing !== null && existing.v2.port === basePort;
-  const siblingPorts = new Set((declared?.siblings ?? []).map(sibling => sibling.layout.v2.port));
+  const siblingPorts = heldLoopbackPorts((declared?.siblings ?? []).map(sibling => sibling.layout));
+  const siblingFact = siblingPortFact(basePort, siblingPorts);
   const busy = facts.ports.includes(basePort) && !ours;
   const typed = portTypedOtherwise(facts, basePort);
   let v2Port = basePort;
   if (givenPort === undefined) sources.set('v2.port', existing !== null && existing.v2.port === basePort ? 'the existing declaration' : 'default');
-  if (busy || typed !== null || siblingPorts.has(basePort)) {
+  if (busy || typed !== null || siblingFact !== null) {
     const proposal = nextFreePort(facts, basePort, siblingPorts);
     const answer = answers.get('declaration.v2_port')?.match(/^port-(\d{1,5})$/)?.[1];
     const answered = answer === undefined ? null : Number(answer);
@@ -1073,8 +1106,8 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
       area: 'declaration',
       title: "the loopback port v2 listens on",
       facts: [
-        busy ? `port ${basePort} is in use` : siblingPorts.has(basePort) ? `port ${basePort} is a sibling instance's v2 port` : `port ${basePort} is typed ${typed} by the SELinux policy`,
-        ...(proposal === null ? ['no free, untyped port found above it'] : [`proposed: ${proposal} (free and untyped)`]),
+        busy ? `port ${basePort} is in use` : (siblingFact ?? `port ${basePort} is typed ${typed} by the SELinux policy`),
+        ...(proposal === null ? ['no free, untyped port found above it (with its scratch band)'] : [`proposed: ${proposal} (free and untyped, its scratch band too)`]),
       ],
       commands: [],
       options:
@@ -1182,8 +1215,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
     ...(phpBin === undefined ? {} : { php_bin: phpBin }),
     bun_bin: bunBin,
     v2: { ...v2, user: v2User, group: v2Group },
-    ...(draft.releases_retained === undefined ? {} : { releases_retained: draft.releases_retained }),
-    ...(draft.paths === undefined ? {} : { paths: draft.paths }),
+    ...carriedVerbatim(draft),
   };
   let layout: AgentLayout | null = null;
   let layoutError: string | null = null;

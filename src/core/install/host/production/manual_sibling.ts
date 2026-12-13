@@ -15,17 +15,35 @@
  * render over the page's `@@NAME@@` placeholders and fixed places (the media
  * and socket under `/srv/dedalo/<i>` and `/run/dedalo-<i>/`, the PostgreSQL
  * socket dir), stamped `manual`, then the page's `render` substitution from
- * the registry entry (user, group, folder, backup dir, bun pin) and this host's
+ * the registry entry (user, group, folder, backup dir) and this host's
  * PostgreSQL binary dir. docs_manual_install_tripwire proves the page prints
  * exactly that placeholder render, so a stale hand instance's remedy — rewrite the
  * named files from this release's page, `daemon-reload` — is one that makes
  * the next judgment READY.
+ *
+ * TWO VALUES ARE THE INSTANCE'S OWN, read from its server drop-in, never from
+ * the page's defaults or the registry:
+ *  - the RUNTIME PIN (RCY-119): the `ExecStart=` it runs (instance_record.ts
+ *    serverDropinPin — the one source of the running pin). bun_runtime.md moves
+ *    a pin by repointing that line; the registry's `bun_pin` is the abort's
+ *    refcount, and judging by it named every hand-moved instance stale with a
+ *    remedy that undid the move;
+ *  - the WEB SERVER'S BODY-LIMIT RECORD (RCY-206): `DEDALO_PROXY_BODY_LIMITS`,
+ *    what its web server was given. Check config tells a hand operator who
+ *    raised a cap to raise the web server's limit and this record with it;
+ *    judged against the page's DEFAULT record, that consistent raise blocked
+ *    every shared-template upgrade on the host, and the remedy (the page's
+ *    default line) turned Check config red again. The record is not paired
+ *    with any template — whether it matches the engine's caps is Check
+ *    config's question, never the sibling law's — so the expected bytes carry
+ *    the instance's own record when it is one (`api=<bytes>,upload=<bytes>`).
  */
 
 import { type InstallAnswers, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
 import type { HostPlanCtx } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { instancePaths } from '../layout.ts';
+import { systemdEnvironment } from '../quote.ts';
 import type { InstanceEntry } from '../registry.ts';
 import {
 	dropinPath,
@@ -34,7 +52,14 @@ import {
 	SYSTEMD_DIR,
 	siteBuilderBackupUnit,
 } from '../systemd/render.ts';
-import { DEFAULT_BODY_CAPS } from '../web/body_limits.ts';
+import {
+	DEFAULT_BODY_CAPS,
+	DEFAULT_PROXY_LIMITS,
+	formatProxyBodyLimits,
+	PROXY_LIMITS_KEY,
+	parseProxyBodyLimits,
+} from '../web/body_limits.ts';
+import { serverDropinPin } from './instance_record.ts';
 import type { SiblingBlocker } from './units.ts';
 
 /** The stamp line every file of a hand install starts with (manual_install.md › Files). */
@@ -90,6 +115,37 @@ function pageRender(entry: InstanceEntry, ctx: HostPlanCtx, bunPin: string) {
 		values.reduce((out, [placeholder, value]) => out.replaceAll(placeholder, value), text);
 }
 
+/** The body-limit record line as the page prints it, for one record value. */
+function proxyLimitsLine(value: string): string {
+	return systemdEnvironment({ key: PROXY_LIMITS_KEY, value });
+}
+
+/**
+ * The hand instance's own body-limit record (RCY-206): the value of its server
+ * drop-in's ONE record line, in its canonical form — or null (no such line,
+ * several, a value not in the `api=<bytes>,upload=<bytes>` form): the page's
+ * default is expected then.
+ */
+export function manualProxyLimitsRecord(fs: HostFs, instance: string): string | null {
+	const text = fs.readText(dropinPath('dedalo-ts@.service', instance)) ?? '';
+	// the line's shape around the value (systemdEnvironment's quoting), split at a sentinel
+	const [head, tail] = proxyLimitsLine('\u0000').split('\u0000') as [string, string];
+	const lines = text.split('\n').filter((line) => line.startsWith(head) && line.endsWith(tail));
+	if (lines.length !== 1) return null;
+	const line = lines[0] as string;
+	const limits = parseProxyBodyLimits(line.slice(head.length, line.length - tail.length));
+	return limits === null ? null : formatProxyBodyLimits(limits);
+}
+
+/** The page's server drop-in with the instance's own record in place of the page's default. */
+function withOwnRecord(content: string, record: string | null): string {
+	if (record === null) return content;
+	return content.replace(
+		proxyLimitsLine(formatProxyBodyLimits(DEFAULT_PROXY_LIMITS)),
+		proxyLimitsLine(record),
+	);
+}
+
 /** Every file this release's page writes for the hand instance: path → text. */
 export function manualSiblingFiles(
 	entry: InstanceEntry,
@@ -105,16 +161,25 @@ export function manualSiblingFiles(
 	const row = { ...ctx.row, pgBinDir: '@@PG_BIN@@' };
 	const stamp = manualStamp('@@INSTANCE@@');
 	const fill = pageRender(entry, ctx, bunPin);
+	const server = dropinPath('dedalo-ts@.service', entry.instance);
+	const record = manualProxyLimitsRecord(fs, entry.instance);
 	return [
-		// the page prints the default render (a hand instance's site is the page's: the defaults)
+		// the page prints the default render; the record line is the instance's own (RCY-206)
 		...instanceDropins(paths, row, answers, stamp, DEFAULT_BODY_CAPS),
 		...instanceManifests(paths, answers, stamp),
-	].map((file) => ({ path: fill(file.path), content: fill(file.content) }));
+	].map((file) => {
+		const path = fill(file.path);
+		const content = fill(file.content);
+		return { path, content: path === server ? withOwnRecord(content, record) : content };
+	});
 }
 
-/** The remedy a stale hand instance is given: satisfiable — the page prints exactly these bytes. */
+/**
+ * The remedy a stale hand instance is given: satisfiable — the page prints exactly
+ * these bytes, but for the two lines that stay the instance's own (see the header).
+ */
 function manualRemedy(stale: readonly string[]): string {
-	return `rewrite ${stale.join(', ')} from this release's Install by hand page (manual_install.md › host_units), then run systemctl daemon-reload as root — the next re-render of any instance judges it again`;
+	return `rewrite ${stale.join(', ')} from this release's Install by hand page (manual_install.md › host_units), keeping the runtime its ExecStart= runs (@@PIN@@) and its ${PROXY_LIMITS_KEY} record (the limits its web server was given — Check config names them when a cap moved), then run systemctl daemon-reload as root — the next re-render of any instance judges it again`;
 }
 
 /** ONE hand sibling's judgment: null = ready (its files are this release's page render). */
@@ -124,13 +189,17 @@ export function manualSiblingBlocker(
 	fs: HostFs,
 ): SiblingBlocker | null {
 	const instance = entry.instance;
-	if (entry.bun_pin === null) {
+	// the pin it RUNS (RCY-119): its own ExecStart=, never the registry's refcount
+	const running = serverDropinPin(fs, instance);
+	if (running.kind !== 'pin') {
+		const file = dropinPath('dedalo-ts@.service', instance);
 		return {
 			instance,
-			reason: `it was installed by hand (manual_install.md) and its host-registry entry names no bun pin (/var/lib/dedalo-install/instances/${instance}.json) — set "bun_pin" there to the runtime its server drop-in runs`,
+			reason: `it was installed by hand (manual_install.md) and its server drop-in names no runtime the installer can read (${file}: exactly one ExecStart=/opt/dedalo/bun/<x.y.z>/bun run src/server.ts line, after the empty ExecStart= reset)`,
+			remedy: manualRemedy([file.slice(SYSTEMD_DIR.length + 1)]),
 		};
 	}
-	const stale = manualSiblingFiles(entry, ctx, fs, entry.bun_pin)
+	const stale = manualSiblingFiles(entry, ctx, fs, running.pin)
 		.filter((file) => fs.readText(file.path) !== file.content)
 		.map((file) => file.path.slice(SYSTEMD_DIR.length + 1));
 	if (stale.length === 0) return null;

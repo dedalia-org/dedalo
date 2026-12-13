@@ -19,8 +19,11 @@
  * alone, the pre-2026-11-09 behaviour), never to a slow or failed page:
  *  - a record that is not a real, readable record (non-integer id, id < 1,
  *    deleted, out of scope) is refused by a one-row pin probe BEFORE any scan;
- *  - the stored-offset probe AND the numbering scan share ONE
- *    DEEP_LINK_POSITION_BUDGET_MS deadline (RCX-284).
+ *  - the WHOLE resolution — the pin probe, the stored found set's offset probe
+ *    and scan, then the whole-section fallback — shares ONE
+ *    DEEP_LINK_POSITION_BUDGET_MS deadline (RCX-284, RCY-388): a fallback
+ *    never opens a fresh budget, and once it is spent every later step is
+ *    skipped. Gate: start_deep_link_navigation_native (RCY-388 legs).
  */
 
 import { compareLocators } from '../concepts/locator.ts';
@@ -117,11 +120,12 @@ export async function findRecordPosition(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	deadline: number = Date.now() + DEEP_LINK_POSITION_BUDGET_MS,
 ): Promise<number | null> {
 	// ONE deadline for the stored-offset probe AND the numbering scan (RCX-284):
 	// the probe over a session SQO (a jsonb sort, a '!!' filter, a deep offset
-	// into Activity) used to run unbudgeted — up to the 60 s pool ceiling.
-	const deadline = Date.now() + DEEP_LINK_POSITION_BUDGET_MS;
+	// into Activity) used to run unbudgeted — up to the 60 s pool ceiling. A
+	// deep link hands in ITS deadline, shared by every step (RCY-388).
 	const label = `${sectionTipo}/${sectionId}`;
 	const storedOffset = storedOffsetOf(sqo);
 	if (storedOffset !== null) {
@@ -220,11 +224,20 @@ export async function resolveDeepLinkNavigation(
 	sectionId: unknown,
 	principal: Principal,
 	storedSqo: unknown,
+	budgetMs: number = DEEP_LINK_POSITION_BUDGET_MS,
 ): Promise<Sqo | null> {
 	if (!isRecordId(sectionId)) return null;
-	if (!(await recordIsReadable(sectionTipo, sectionId, principal))) return null;
-	const stored = await storedNavigation(storedSqo, sectionTipo, sectionId, principal);
-	return stored ?? (await wholeSectionNavigation(sectionTipo, sectionId, principal));
+	// ONE deadline for every step below (RCY-388): the stored path running out
+	// leaves the fallback nothing, never a fresh budget
+	const deadline = Date.now() + budgetMs;
+	const readable = await withinPositionBudget(
+		deadline,
+		`pin probe of ${sectionTipo}/${sectionId}`,
+		() => recordIsReadable(sectionTipo, sectionId, principal),
+	);
+	if (readable !== true) return null;
+	const stored = await storedNavigation(storedSqo, sectionTipo, sectionId, principal, deadline);
+	return stored ?? (await wholeSectionNavigation(sectionTipo, sectionId, principal, deadline));
 }
 
 /** Step 1: the navigation inside the stored found set, or null. */
@@ -233,10 +246,17 @@ async function storedNavigation(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	deadline: number,
 ): Promise<Sqo | null> {
 	if (!isFoundSetSqoOf(storedSqo, sectionTipo)) return null;
 	const stored = structuredClone(storedSqo);
-	const position = await storedFoundSetPosition(stored, sectionTipo, sectionId, principal);
+	const position = await storedFoundSetPosition(
+		stored,
+		sectionTipo,
+		sectionId,
+		principal,
+		deadline,
+	);
 	return position === null ? null : navigationAt(stored, position);
 }
 
@@ -249,6 +269,7 @@ async function wholeSectionNavigation(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	deadline: number,
 ): Promise<Sqo | null> {
 	const wholeSection = {
 		section_tipo: [sectionTipo],
@@ -258,7 +279,13 @@ async function wholeSectionNavigation(
 		children_recursive: false,
 		offset: null,
 	} as unknown as Sqo;
-	const position = await findRecordPosition(wholeSection, sectionTipo, sectionId, principal);
+	const position = await findRecordPosition(
+		wholeSection,
+		sectionTipo,
+		sectionId,
+		principal,
+		deadline,
+	);
 	return position === null ? null : navigationAt(wholeSection, position);
 }
 
@@ -282,9 +309,10 @@ async function storedFoundSetPosition(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	deadline: number,
 ): Promise<number | null> {
 	try {
-		return await findRecordPosition(stored, sectionTipo, sectionId, principal);
+		return await findRecordPosition(stored, sectionTipo, sectionId, principal, deadline);
 	} catch (error) {
 		console.warn(
 			`[record_position] stored session SQO of ${sectionTipo} does not build — deep link to ${sectionId} falls back to the whole section`,

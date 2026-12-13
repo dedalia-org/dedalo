@@ -46,39 +46,20 @@
     <script src="./swagger-ui/swagger-ui-bundle.js" charset="UTF-8"> </script>
     <script src="./swagger-ui/swagger-ui-standalone-preset.js" charset="UTF-8"> </script>
     <script>
-      function getQueryVariable(variable) {
-         var query = window.location.search.substring(1);
-         var vars = query.split("&");
-         for (var i=0;i<vars.length;i++) {
-                 var pair = vars[i].split("=");
-                 if(pair[0] == variable){return pair[1];}
-         }
-         return(false);
-      }
-
-      function updateQueryStringParameter(uri, key, value) {
-        var re = new RegExp("([?&])" + key + "=.*?(&|$)", "i");
-        var separator = uri.indexOf('?') !== -1 ? "&" : "?";
-        if (uri.match(re)) {
-          return uri.replace(re, '$1' + key + "=" + value + '$2');
-        }
-        else {
-          return uri + separator + key + "=" + value;
-        }
-      }
-
     window.onload = function() {
 
-      let url = window.location.origin + window.location.pathname + "json/json.php" + window.location.search
-      if (!getQueryVariable("host")) {
-        url = updateQueryStringParameter(url, 'host', window.location.host)
+      // Only the spec's own example defaults travel from this page's query to json.php — never the
+      // query wholesale: a ?host= used to name the server every "Try it out" request (and the
+      // visitor's access code) went to (RCY-268). The spec names no host, so Swagger UI calls the
+      // host serving this page. Gate: publication_api_v1_docs_no_third_party.
+      const page = new URLSearchParams(window.location.search)
+      const spec = new URLSearchParams()
+      for (const key of ['code', 'db_name', 'lang']) {
+        if (page.has(key)) spec.set(key, page.get(key))
       }
-      if (!getQueryVariable("code")) {
-        url = updateQueryStringParameter(url, 'code', 'XXXX')
-      }
-      if (!getQueryVariable("lang")) {
-        url = updateQueryStringParameter(url, 'lang', 'lg-spa')
-      }
+      if (!spec.has('code')) spec.set('code', 'XXXX')
+      if (!spec.has('lang')) spec.set('lang', 'lg-spa')
+      const url = window.location.origin + window.location.pathname + "json/json.php?" + spec.toString()
 
       // Begin Swagger UI call region
       const ui = SwaggerUIBundle({

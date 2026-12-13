@@ -22,7 +22,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -42,6 +42,7 @@ import {
 	isDefaultOntologyStep,
 	productionRunEffects,
 } from '../../src/core/update/run/production.ts';
+import { runBackupPath } from '../../src/core/update/run/run_backup.ts';
 
 const rung = (to: number[], from: number[]): UpdateDescriptor => ({
 	updateData: true,
@@ -300,7 +301,12 @@ describe('the REAL production effects, seams injected ((5) #2/#4)', () => {
 	});
 
 	test('backup: stale or unproven refuses; fresh names the dump; a waiver journals the user and reads nothing', async () => {
-		const verdict = { filePath: '/backups/x.custom.backup', mtimeMs: Date.UTC(2026, 9, 30) };
+		// a REAL dump file: the step gives the run its own name for it (RCY-081)
+		const dumps = join(dir, 'dumps');
+		mkdirSync(dumps, { recursive: true });
+		const dumpPath = join(dumps, 'x.custom.backup');
+		writeFileSync(dumpPath, 'DUMP');
+		const verdict = { filePath: dumpPath, mtimeMs: Date.UTC(2026, 9, 30) };
 		const freshness = (over: Partial<Freshness>) => async () =>
 			({
 				newest: 0,
@@ -320,8 +326,9 @@ describe('the REAL production effects, seams injected ((5) #2/#4)', () => {
 				},
 				null,
 				undefined,
-				{ freshness: fresh },
-			).backup(run([]));
+				{ freshness: fresh, runsRoot: join(dir, 'runs') },
+			).backup(journal);
+		const journal = run([]);
 		await expect(backupWith(freshness({ stale: true }))).rejects.toThrow('backup');
 		await expect(backupWith(freshness({ verdict: null }))).rejects.toThrow('backup');
 		// The refusal NAMES the dump and why (preconditions.ts freshBackupRefusal),
@@ -359,7 +366,7 @@ describe('the REAL production effects, seams injected ((5) #2/#4)', () => {
 		expect(slow.code).toBe('update.refused');
 		expect(slow.publicMessage).toContain('DEDALO_BACKUP_VERIFY_SECONDS_PER_GB');
 		expect(await backupWith(freshness({}))).toEqual({
-			path: '/backups/x.custom.backup',
+			path: runBackupPath(dumpPath, journal.run_id),
 			taken: '2026-10-30T00:00:00.000Z',
 			waivedBy: null,
 		});

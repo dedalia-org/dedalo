@@ -392,8 +392,20 @@ LOGIN_MAX_ATTEMPTS=10
 		heading: 'Defining protect media files for external access',
 		typeLabel: 'string[]',
 		typeSuffix: '(optional, Apache only)',
-		doc: `Raw Apache rewrite directives appended to the generated \`.htaccess\` immediately before the
-final deny rule. You own their syntax; Dédalo only places them.
+		doc: `Apache directives appended to the generated \`.htaccess\` immediately before the final deny
+rule, from a **closed grammar** (the web server serves root's copy of that file, and root's
+copy script applies the same grammar):
+
+- \`RewriteRule <regex> - [L]\` or \`- [R=404,L]\` (the substitution is always \`-\`);
+- \`RewriteCond %{VAR} <regex> [NC|OR]\` on \`HTTP_COOKIE\`, \`REQUEST_URI\`, \`QUERY_STRING\`, \`HTTP_REFERER\`, \`HTTP_USER_AGENT\` or \`REMOTE_ADDR\` — never a file or integer test;
+- \`AddHandler default-handler .<ext>…\`;
+- the CORS shape: \`SetEnvIf <request attribute> "<regex>" DEDALO_<NAME>[=value]\`, \`Header [always] set|unset|append|merge <CORS, Vary or Cache-Control name> [value] [env=[!]DEDALO_<NAME>]\`, inside balanced \`<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>\`;
+- blank lines and \`#\` comments.
+
+**One line outside the grammar refuses the whole set**: the generated file carries none of
+them, and the server log names the line (\`[media_protection] MEDIA_HTACCESS_ADDONS line N
+has …\`) each time the rules are written. A half-applied set would be a different policy
+from the one you wrote.
 
 The value is **JSON only** — a directive legitimately contains commas (\`[R=404,L]\`), so a
 comma-separated list would tear one directive into two invalid ones. That means **every
@@ -513,7 +525,7 @@ click failing. Every authenticated response carries \`session_expires_in\`; the 
 warns once that value drops below this threshold.
 
 Default \`300\` (5 minutes). Set \`0\` to disable the warning: expiry then surfaces only
-through the re-login modal, which the client already raises on the \`not_logged\` error.
+through the re-login modal, which the client already raises on the \`auth.not_logged\` refusal (HTTP 401).
 
 \`\`\`bash
 SESSION_WARNING_SECONDS=300

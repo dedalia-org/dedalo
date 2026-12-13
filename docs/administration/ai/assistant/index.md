@@ -7,7 +7,7 @@ The AI Assistant is a **chat panel inside the Dédalo work application** that le
 This section is written for **two readers**:
 
 - **Operators and administrators** — who install, connect a model, configure and secure the assistant for a real institution. Start at [Installing & enabling](install.md).
-- **Integrators and developers** — who want to drive the assistant from their own code or understand its wire protocol. Jump to the [Cookbook](cookbook.md#part-b--for-integrators).
+- **Integrators and developers** — who want to drive the assistant from their own code or understand its wire protocol. Jump to the [Cookbook](cookbook.md#part-b-for-integrators).
 
 If you read only one paragraph: the assistant is a **thin chat client over a server-side agent**. The model, the tools, the prompt, the audit trail and the privacy controls all live on the Dédalo server. The browser sends a question and renders the streamed answer; it never runs a model and never holds an API key. This is what makes the assistant *safe to point at a real archive* — including archives whose data may never leave the building.
 

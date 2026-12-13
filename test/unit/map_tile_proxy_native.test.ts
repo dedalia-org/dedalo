@@ -580,6 +580,80 @@ function pngBytes(total = 80): Uint8Array {
 	return pngHeader(256, 256, total);
 }
 
+/** One PNG chunk: 32-bit length, type, data, a (unchecked) CRC. */
+function pngChunk(type: string, data: number[] = []): number[] {
+	const length = data.length;
+	return [
+		(length >>> 24) & 0xff,
+		(length >>> 16) & 0xff,
+		(length >>> 8) & 0xff,
+		length & 0xff,
+		...[...type].map((char) => char.charCodeAt(0)),
+		...data,
+		0,
+		0,
+		0,
+		0,
+	];
+}
+
+/**
+ * A 256×256 PNG whose IHDR is followed by `beforeData` chunks and then IDAT/IEND (RCY-254).
+ * With an acTL in `beforeData` it is an APNG: the canvas is small, the frame count is not.
+ */
+function pngWithChunks(beforeData: number[][]): Uint8Array {
+	return Uint8Array.from([
+		...pngHeader(256, 256),
+		...beforeData.flat(),
+		...pngChunk('IDAT', [0x78, 0x9c, 0x03, 0x00]),
+		...pngChunk('IEND'),
+	]);
+}
+
+/** acTL: num_frames, num_plays. */
+const acTL = (frames: number): number[] =>
+	pngChunk('acTL', [
+		(frames >>> 24) & 0xff,
+		(frames >>> 16) & 0xff,
+		(frames >>> 8) & 0xff,
+		frames & 0xff,
+		0,
+		0,
+		0,
+		0,
+	]);
+
+/** One RIFF chunk: fourcc, 32-bit little-endian size, data padded to an even length. */
+function riffChunk(type: string, data: number[]): number[] {
+	const size = data.length;
+	return [
+		...[...type].map((char) => char.charCodeAt(0)),
+		size & 0xff,
+		(size >>> 8) & 0xff,
+		(size >>> 16) & 0xff,
+		(size >>> 24) & 0xff,
+		...data,
+		...(size % 2 === 1 ? [0] : []),
+	];
+}
+
+/** A 256×256 VP8X WebP with `flags` and the chunks `after` its header (RCY-254). */
+function webpExtended(flags: number, after: number[][]): Uint8Array {
+	const head = webpHeader('VP8X', 256, 256);
+	head[20] = flags;
+	const body = [...head.subarray(12), ...after.flat()];
+	const riffSize = 4 + body.length;
+	return Uint8Array.from([
+		...head.subarray(0, 4),
+		riffSize & 0xff,
+		(riffSize >>> 8) & 0xff,
+		(riffSize >>> 16) & 0xff,
+		(riffSize >>> 24) & 0xff,
+		...head.subarray(8, 12),
+		...body,
+	]);
+}
+
 function imageResponse(
 	body: Uint8Array | string,
 	type = 'image/png',
@@ -1296,6 +1370,25 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 					]),
 				],
 				['image/gif', 'a screen and no frame', gifHeader(256, 256, 4_096, [])],
+				// RCY-254: the one-frame law holds for EVERY relayed type — an APNG (acTL before
+				// the image data, after another ancillary chunk too) and an animated WebP (the
+				// VP8X animation flag, or an ANMF frame chunk with the flag unset) are no size
+				['image/png', 'an apng', pngWithChunks([acTL(5_000)])],
+				[
+					'image/png',
+					'an apng behind an ancillary chunk',
+					pngWithChunks([pngChunk('tEXt', [0x61, 0, 0x62]), acTL(2)]),
+				],
+				[
+					'image/webp',
+					'a webp with the animation flag',
+					webpExtended(0x02, [riffChunk('ANIM', [0, 0, 0, 0, 0, 0])]),
+				],
+				[
+					'image/webp',
+					'a webp with an ANMF frame and no flag',
+					webpExtended(0x00, [riffChunk('ANMF', new Array(17).fill(0))]),
+				],
 				[
 					'image/gif',
 					'an unknown block',
@@ -1323,6 +1416,12 @@ describe.if(DB_READY)('map tile proxy — gates, door and memory, end to end', (
 					'image/gif',
 				);
 			expect((await ask(stored(1, 'z=8&x=9&y=0'))).status, 'still gif, inner frame').toBe(200);
+			// …and so are a still PNG with ancillary chunks and a still extended WebP with alpha
+			peer.respond = () => imageResponse(pngWithChunks([pngChunk('tEXt', [0x61, 0, 0x62])]));
+			expect((await ask(stored(1, 'z=8&x=10&y=0'))).status, 'still png, tEXt').toBe(200);
+			peer.respond = () =>
+				imageResponse(webpExtended(0x10, [riffChunk('ALPH', [0, 1, 2])]), 'image/webp');
+			expect((await ask(stored(1, 'z=8&x=11&y=0'))).status, 'still webp, ALPH').toBe(200);
 		} finally {
 			warn.mockRestore();
 		}

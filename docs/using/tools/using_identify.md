@@ -130,7 +130,7 @@ Press **Group these records**. It compares the records of your current filter (u
 - **the links themselves** — the literal list of "A and B, 94%, because their photographs are near-identical".
 
 !!! warning
-    A group can be a **chain**: A resembles B and B resembles C, so all three are grouped, even when A and C have nothing in common. Those groups are marked, and the "longest chain" number tells you how far the chaining went. Read the links before accepting a chained group whole.
+    A group can be a **chain**: A resembles B and B resembles C, so all three are grouped, even when A and C have nothing in common. Those groups are marked, and the "longest chain" number tells you how far the chaining went. In a very large group the chain is not measured to the end: the number then reads "≥ n" (at least that long) and the group is marked as a chain. Read the links before accepting a chained group whole.
 
 Records that grouped with nothing are listed too. "This one is on its own" is an answer.
 

@@ -228,6 +228,45 @@ until someone happens to log in.
 **Bump `TEMPLATE_VERSION` whenever a template changes**, or existing installs — whose other
 inputs are unchanged — never regenerate.
 
+**The web server serves ROOT-OWNED COPIES, never these files** (RC remediation, 2026-12):
+nginx includes `/etc/nginx/dedalo/<instance>/`, and Apache's media `<Directory>` is
+`AllowOverride None` and Includes `/etc/<apache2|httpd>/dedalo/<instance>/media_protection.conf`
+(owner ruling RCX-245). The instance user writes the media root, so a served `.htaccess`
+was a per-directory config it could change at will — `SetHandler server-status` on a public
+URL, `Options +ExecCGI`. Root's copy script (`deploy/dedalo-media-rules.sh`) refuses any
+file that is not this release's render with only the instance's holes filled, and
+`served_rule_copies.ts` judges each served copy by its config hash
+(`servedRulesState` / `servedApacheRulesState`): a mode change is a root copy refresh. The engine therefore writes its files in **every** mode
+(unset/`false` writes the `off` template: there is always a current file to copy), and
+writes them **atomically** (temp sibling, fsync, rename; compared whole, not by the hash
+line): a failed write leaves the previous gate, never a truncated one.
+
+**`MEDIA_HTACCESS_ADDONS` is a CLOSED GRAMMAR** (`validateHtaccessAddons`, protection.ts):
+the gate's own rewrite shapes (`RewriteRule <re> - [L]` or `- [R=404,L]`; `RewriteCond` on
+`HTTP_COOKIE`/`REQUEST_URI`/`QUERY_STRING`/`HTTP_REFERER`/`HTTP_USER_AGENT`/`REMOTE_ADDR`,
+never a file test), `AddHandler default-handler .<ext>…`, and the CORS shape (`SetEnvIf
+<request attribute> "<re>" DEDALO_<NAME>`, `Header [always] set|unset|append|merge` on a
+CORS/`Vary`/`Cache-Control` name with an optional `env=[!]DEDALO_<NAME>`, balanced
+`<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>`), blank lines and comments. ONE
+line outside it refuses the whole set (a half-applied set is a different policy), the
+generated file carries none, the log names the line on every write, and
+`addonRefusal()` returns it (`getRulesStatus()` stays a map of rule files only).
+
+**What a media URL is.** Only the media TYPE folders (`image/`, `av/`, `pdf/`, `svg/`,
+`3d/` — `mediaTypeFolderNames()`) are served, and no `deleted/` directory at any depth, in
+every mode including `off` (RCX-251/254). The media root also holds the upload staging tree
+(another user's un-ingested files), the generated rule files and whatever a future feature
+puts beside them: an allowlist keeps each of those unreachable by default. The soft-delete
+store keeps grammar-valid file names, so without the deny rule B served a published
+record's retired versions.
+
+**nginx: ONE outer `location ^~ <media url>/`** with the hardening and rule B NESTED inside
+and rule A as its own default (RCX-096). A plain-prefix location loses to any regex location
+the server declares, so the old shape — plain-prefix rule A beside a sibling rule B — let an
+operator's `location ~* \.(jpg|mp4)$ { expires 30d; }` serve masters and unpublished files
+straight from the server root. A `^~` stops nginx searching SIBLING regexes; regexes nested
+inside it are still evaluated, first match wins.
+
 `'off'` writes the **hardening-only** template. It must NEVER unlink the files: the media
 root is full of user-uploaded files, and an `.htaccess`-less media dir is one where Apache
 will execute an uploaded `.php`. The SEC-088 script-execution block, the MEDIA-03 response
@@ -250,8 +289,16 @@ the Bun media route consumes too:
 Two things about this are load-bearing. The envelope lives one bucket directory BELOW its
 `svg/` segment, so a pattern anchoring the file directly inside `svg/` matches no real
 envelope and blanks every edit view. And **headers may not fail open**: without
-`mod_headers`, Apache cannot emit the CSP, so that branch DENIES the uploader-supplied
-population rather than serving it inline unprotected.
+`mod_headers`, Apache cannot emit the CSP, so that branch DENIES every SVG/XML — the
+image envelope included (template 6, RCX-095) — rather than serving it inline
+unprotected. The envelope is NOT a fixed template: its bytes are the curator's drawing
+(`svg_file_data`), judged at write by `svg_safety.svgEnvelopeRefusal` — PARSED as XML,
+prefixes resolved through their `xmlns`, entities decoded: SVG-namespace elements must be
+drawing markup (an allowlist), XHTML-namespace elements, DOCTYPE/ENTITY, `on…` attributes
+and script URLs are refused. The regex table `ENVELOPE_REFUSALS` stays as the cheap first
+pass and the upload notice; it is not the law (a `<x:script xmlns:x=…svg>` or
+`&#106;avascript:` passes it). An envelope written before that law is still behind the
+CSP, which is why the no-`mod_headers` branch may not grant it.
 
 Uploaded SVG is never refused or sanitized — refusing a curator's vector file is data
 loss, and the quarantine is what makes it inert. Active content in an upload is NOTICED in
@@ -259,9 +306,9 @@ the log so it can be found. Wire contract: `WC-2026-08-24-media-svg-response-hea
 
 ### The nginx asymmetry — read this before switching modes
 
-Apache reads `.htaccess` per request: a mode change applies **immediately**. nginx reads
-its include at **reload**: a mode change does **nothing** until `nginx -t && nginx -s
-reload`. An operator who flips `off → publication` and does not reload keeps serving
+Both servers serve root's COPIES (§7), so on both a mode change applies only after root's
+copy refresh; nginx then also needs a **reload**: a mode change does **nothing** until
+`nginx -t && nginx -s reload`. An operator who flips `off → publication` and does not reload keeps serving
 everything, with a green widget. The widget says so in its success message and reports
 `rules.nginx.reload_required`.
 
@@ -331,6 +378,18 @@ rule files (never hand-written ones) over a scratch media tree, then:
 | uploaded `.html` / `.swf` under the media root | valid | **404 — denied outright** (also in mode `off`) |
 | working file (`.deleted`/`.temp`/`.tmp`/`.import`/`.csv`, any case) of a **published** record | any | **404 — denied outright**, before rule B (also in mode `off`) |
 | published file, then `rm` its `pub/` marker | none | **404 on the very next request**; `touch` it back → 200 |
+| published file under an `initial_media_path` segment (`image/<path>/thumb/…`) | none | **200**; its master under the same segment **404** |
+| a private tier holding a bucket named like the public one (`image/6MB/1.5MB/…`), record published | none | **404** |
+| `deleted/` (any case, any depth) of a published record | none / valid | **404** |
+| `upload/…`, the rule files, anything outside the type folders | none / valid | **404** |
+| a server-level `location ~* \.(jpg\|mp4)$` the operator added (nginx) | none | master / unpublished still **404** |
+| a planted permissive `<media>/.htaccess` (Apache, `AllowOverride None`) | none | **no effect** |
+
+**Mechanised (2026-12-11):** `test/unit/media_protection_served_drill.test.ts` boots a real
+nginx (with the hostile regex location above) and a real Apache (the copy Included under
+`AllowOverride None`, a permissive `.htaccess` planted beside it) against the generated
+rules and walks the rows above plus rule A, `Range → 206` and a bogus cookie. It needs local
+`nginx`/`httpd` binaries.
 
 **Status (2026-08-24): the whole matrix, including the five MEDIA-03 header rows, was run
 end-to-end against a live Apache 2.4.66 AND a live nginx — the first time the nginx block

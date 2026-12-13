@@ -26,7 +26,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DedaloError } from '../../src/core/errors/index.ts';
+import { holdFileLock } from '../../src/core/files/atomic_json.ts';
 import {
+	codeRunLockPath,
 	type DeletableFacts,
 	deletabilityOf,
 	liveRollbackName,
@@ -338,6 +340,40 @@ describe('retention keeps the newest and never the rollback', () => {
 		const report = pruneRestorePoints({ points, backupRoot: root, keep: 1 });
 		expect(report.deleted).toEqual([`${RESTORE_POINT_PREFIX}absent`]);
 		expect(report.failed).toEqual([]);
+	});
+});
+
+describe('RCX-304 class: retention removes nothing while the code-update run lock is held', () => {
+	test('lock held (a restore between its listing and its swap) → nothing deleted; free → the prune runs', () => {
+		const points: DeletableFacts[] = [];
+		for (let i = 1; i <= 3; i++) {
+			const name = `${RESTORE_POINT_PREFIX}l${i}`;
+			plant(name, { bootable: true });
+			points.push(facts(name, i * 100, true));
+		}
+		// the lock a restore (and the panel's delete) holds — the SAME file, by its one path
+		const held = holdFileLock(codeRunLockPath(root));
+		expect(held, 'the scratch lock must be free').not.toBeNull();
+		try {
+			const report = pruneRestorePoints({ points, backupRoot: root, keep: 1 });
+			expect(report).toEqual({ deleted: [], kept: 3, failed: [] });
+			for (const point of points) expect(existsSync(join(root, point.name))).toBe(true);
+		} finally {
+			held?.release();
+		}
+		// control: the same call once the lock is free deletes the two oldest
+		const report = pruneRestorePoints({ points, backupRoot: root, keep: 1 });
+		expect(report.deleted.sort()).toEqual([
+			`${RESTORE_POINT_PREFIX}l1`,
+			`${RESTORE_POINT_PREFIX}l2`,
+		]);
+	});
+
+	test('the prune RELEASES the lock it took (a restore after retention is not refused)', () => {
+		pruneRestorePoints({ points: [], backupRoot: root, keep: 1 });
+		const again = holdFileLock(codeRunLockPath(root));
+		expect(again).not.toBeNull();
+		again?.release();
 	});
 });
 

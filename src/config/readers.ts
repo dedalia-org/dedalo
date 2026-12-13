@@ -21,7 +21,7 @@
  */
 
 import { trimEndChars } from '../core/concepts/linear_text.ts';
-import { catalogEntry } from './catalog/index.ts';
+import { CONFIG_CATALOG, catalogEntry } from './catalog/index.ts';
 import type { CatalogEntry, ComputedDefault } from './catalog_types.ts';
 import { readEnv, requireEnv } from './env.ts';
 import { UNCONFIGURED } from './install_state.ts';
@@ -174,6 +174,56 @@ function warnNonNumeric(key: string): void {
 	);
 }
 
+/**
+ * A boolean key whose configured value has no single reading — a BOOT refusal, like
+ * ConfigValueRefusal (RCY-326). Names the key, never the value.
+ */
+export class ConfigBooleanRefusal extends Error {
+	constructor(
+		readonly key: string,
+		readonly empty: boolean,
+	) {
+		super(
+			empty
+				? `Config key '${key}' is set to an EMPTY value. It is a true/false setting whose default is true, and the engine's readers do not agree on what empty means: write ${key}=true or ${key}=false, or delete the line to use the default. See install/sample.env.`
+				: `Config key '${key}' must be exactly true or false (lower-case, no quotes needed). Another spelling (TRUE, 1, yes, on) is not read as true. See install/sample.env.`,
+		);
+		this.name = 'ConfigBooleanRefusal';
+	}
+}
+
+/**
+ * EVERY `type: 'boolean'` key's configured value is checked ONCE, at config build (i.e.
+ * at boot), and anything without one reading refuses the boot (RCY-326).
+ *
+ * Why at the value and not at each reader: the engine reads its 34 boolean keys at ~50
+ * sites spelled three ways (`=== 'true'`, `!== 'true'`, `!== 'false'`), through
+ * readString, readBool and raw readEnv. Each of those spellings is right for exactly two
+ * values — `true` and `false` — and silently wrong for every other: `DEDALO_SINGLE_SESSION=TRUE`
+ * booted green with single-session OFF, `DEDALO_ACCESS_LOG=1` logged nothing,
+ * `DEDALO_LOCK_COMPONENTS=TRUE` turned the default-on lock OFF. Holding the VALUE to those
+ * two spellings makes every reader correct at once, including readers this file never
+ * sees, so no new site can reintroduce the class. The rule is exact — no trim, no case
+ * fold — because the sites compare exactly.
+ *
+ * EMPTY is a value for a boolean (see emptyIsUnset): on a key whose default is `false`
+ * every reader takes it as false — the default — so it stands. On a key whose default is
+ * TRUE the readers split (`=== 'true'` reads off, `!== 'false'` reads on), so it refuses
+ * rather than pick one. `read` is injectable so a gate drives it without the environment.
+ * Gate: test/unit/config_boolean_refusal_native.test.ts.
+ */
+export function assertBooleanConfigValues(
+	read: (key: string) => string | undefined = readEnv,
+): void {
+	for (const [key, entry] of Object.entries(CONFIG_CATALOG)) {
+		if (entry.type !== 'boolean') continue;
+		const value = read(key);
+		if (value === undefined || value === 'true' || value === 'false') continue;
+		if (value === '' && entry.default === false) continue;
+		throw new ConfigBooleanRefusal(key, value.trim() === '');
+	}
+}
+
 export function readBool(key: string): boolean {
 	const configured = raw(key);
 	if (configured === undefined) return defaultOf(key) === true;
@@ -281,7 +331,8 @@ export function readMap(key: string): Readonly<Record<string, string>> {
 
 /**
  * Media access mode: DEDALO_MEDIA_ACCESS_MODE when it names a real mode, an explicit
- * opt-out on EITHER key when the operator asked for none, else the FAIL-CLOSED default
+ * opt-out on THAT key when the operator asked for none, the legacy
+ * DEDALO_PROTECT_MEDIA_FILES=true as 'private', else the FAIL-CLOSED default
  * 'publication'. Two keys, one answer — which is why it cannot be a generic reader.
  *
  * THE DEFAULT IS CLOSED (2026-08-24). It used to be `false`, and
@@ -298,9 +349,10 @@ export function readMap(key: string): Readonly<Record<string, string>> {
  * default that becomes wrong once the system is used as intended is a trap; this one
  * is closed now and still correct then.
  *
- * An explicit `false` on either key stays a real opt-out: an operator who deliberately
+ * An explicit `false` on the MODE key stays a real opt-out: an operator who deliberately
  * serves an open media tree (a fully public collection behind its own web server rules)
- * said so, and this must not silently overrule them. What is refused is SILENCE.
+ * said so, and this must not silently overrule them. What is refused is SILENCE — and
+ * the legacy key's `false`, which is the v6 sample default, not a choice (E6).
  */
 export function readMediaAccessMode(
 	read: (key: string) => string | undefined = readEnv,
@@ -312,17 +364,21 @@ export function readMediaAccessMode(
 	// injects a map to drive true absence, which process.env + the private file cannot.
 	const mode = read('DEDALO_MEDIA_ACCESS_MODE')?.trim();
 	if (mode === 'private' || mode === 'publication') return mode;
-	// The EXPLICIT opt-out, on either key. `readBool` is not used for the mode key
+	// The EXPLICIT opt-out, on the mode key. `readBool` is not used for the mode key
 	// because it must distinguish "the operator wrote false" from "unset".
 	if (mode === 'false' || mode === 'off' || mode === '0') return false;
-	// The legacy key, consulted whenever the mode key is absent OR empty. Its EMPTY value
-	// is absence and not an opt-out — an append-only .env accumulates empty keys, and
-	// reading one as "the operator chose an open tree" would hand the old world-readable
-	// behaviour back to exactly the installs this default exists for.
+	// The legacy key, consulted whenever the mode key is absent OR empty, and ONLY for its
+	// `true` (→ 'private'). Its `false` is NOT an opt-out (owner ruling E6, 2026-12-11,
+	// RCY-418): `define('DEDALO_PROTECT_MEDIA_FILES', false)` is the v6 SAMPLE default, so
+	// the `false` every migrated install carries is a value nobody chose — reading it as
+	// "the operator chose an open tree" handed the world-readable v6 behaviour back to
+	// exactly the installs this default exists for. Legacy `false` (and its empty value,
+	// which is absence) falls through to the fail-closed default; an install that really
+	// wants open media says so on the v7 key (`DEDALO_MEDIA_ACCESS_MODE=false`). The v6
+	// config migration warns about it (scripts/lib/v6_config_migration.ts), and the
+	// media_control widget names the ignored key (core/media/protection.ts).
 	const legacy = read('DEDALO_PROTECT_MEDIA_FILES')?.trim();
-	if (legacy !== undefined && legacy !== '' && (mode === undefined || mode === '')) {
-		return legacy === 'true' ? 'private' : false;
-	}
+	if (legacy === 'true' && (mode === undefined || mode === '')) return 'private';
 	// A non-empty value that is neither a known mode nor an opt-out is almost
 	// certainly a typo ('privat', 'public'). It used to coerce to OFF — a typo that
 	// opened the whole media tree. It now falls through to the fail-closed default,

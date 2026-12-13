@@ -12,8 +12,16 @@
  *    child.
  *  - SECRETS ON STDIN, NEVER ARGV (a command's argv is printed on the Review and
  *    logged; stdin is not).
- *  - BOUNDED: output capped per stream, a timeout per command (SIGKILL), every
- *    child registered in the run's child set so ctrl+c stops apt, dnf and
+ *  - BOUNDED (RCY-201, RCY-204): a timeout per command (SIGKILL of the child's
+ *    group), and the READS bounded too, not only the child: once the child has
+ *    exited (by itself or killed at the timeout) its group is killed and its
+ *    pipes get PIPE_DRAIN_GRACE_MS to drain, then the runner closes them and
+ *    returns — a grandchild that left the group (setsid) and kept stdout open
+ *    cannot hold root's run past timeout + grace. Output kept per stream is
+ *    capped (OUTPUT_CAP_BYTES), and so is the line a listener is handed
+ *    (LINE_CAP_CHARS: a longer one arrives cut, marked LINE_TRUNCATED_MARK, the
+ *    rest of it dropped) — a newline-free stream never grows a buffer. Every
+ *    child is registered in the run's child set so ctrl+c stops apt, dnf and
  *    certbot too (the executor kills the set on SIGINT/SIGTERM).
  *  - REDACTED: every supplied secret is masked in what comes back.
  *  - NO CONTROLLING TERMINAL (RCX-088): every child starts in a NEW SESSION
@@ -25,7 +33,8 @@
  *    process group, and that GROUP is killed when the command ends (exit or
  *    timeout), so a grandchild that closed its stdio does not outlive its step.
  *    (A grandchild that calls setsid itself leaves the group: it is the service
- *    user's own process, holding nothing of root's.) The ctrl+c path is the
+ *    user's own process, holding nothing of root's — its pipes are closed at the
+ *    drain grace, so it does not hold the step either.) The ctrl+c path is the
  *    executor's explicit kill of the child set — a new session gets no
  *    terminal SIGINT.
  *
@@ -100,40 +109,125 @@ function assertAbsolute(argv: readonly string[]): void {
 	}
 }
 
-/** Splits arriving text into complete lines for a listener (the tail kept until it ends). */
-function lineSplitter(onLine: ((line: string) => void) | undefined): {
+/**
+ * After the child exited (or was killed at its timeout), how long its pipes may
+ * still drain before the runner closes them (RCY-201). Output already written is
+ * read at once; only a writer OUTSIDE the killed group (a setsid grandchild) can
+ * keep a pipe open past this — and it is not waited for.
+ */
+export const PIPE_DRAIN_GRACE_MS = 2_000;
+
+/** The longest line a listener is handed (RCY-204): a JSONL event of the engine fits. */
+export const LINE_CAP_CHARS = 64 * 1024;
+
+/** Ends a line cut at LINE_CAP_CHARS (the rest of that line is dropped, never buffered). */
+export const LINE_TRUNCATED_MARK = ' [... line cut by the installer: longer than 64 KiB]';
+
+/** Appended to stderr when the runner closed a pipe that a process outside the step held open. */
+export const STREAM_HELD_NOTE =
+	"[the installer closed this command's output: a process outside the step's process group still held it open after the command ended]";
+
+type LineListener = (line: string) => void;
+
+/** The line state of one stream: the open line (never past the cap) and whether it was cut. */
+interface OpenLine {
+	text: string;
+	cut: boolean;
+}
+
+/** Add `segment` (no newline in it) to the open line; past the cap: hand it over cut, drop the rest. */
+function appendSegment(line: OpenLine, segment: string, onLine: LineListener): void {
+	if (line.cut) return;
+	const room = LINE_CAP_CHARS - line.text.length;
+	if (segment.length <= room) {
+		line.text += segment;
+		return;
+	}
+	onLine(`${line.text}${segment.slice(0, room)}${LINE_TRUNCATED_MARK}`);
+	line.text = '';
+	line.cut = true;
+}
+
+/** A newline closed the open line: hand it over (unless it already went, cut). */
+function closeLine(line: OpenLine, onLine: LineListener): void {
+	if (!line.cut) onLine(line.text);
+	line.text = '';
+	line.cut = false;
+}
+
+/**
+ * Splits arriving text into complete lines for a listener. Only the ARRIVING
+ * piece is split (never the open line again: linear, not quadratic), and the
+ * open line never exceeds LINE_CAP_CHARS (RCY-204).
+ */
+function lineSplitter(onLine: LineListener | undefined): {
 	push(piece: string): void;
 	end(): void;
 } {
-	let pending = '';
+	if (onLine === undefined) return { push: () => undefined, end: () => undefined };
+	const line: OpenLine = { text: '', cut: false };
 	return {
 		push: (piece) => {
-			if (onLine === undefined) return;
-			const lines = (pending + piece).split('\n');
-			pending = lines.pop() ?? '';
-			for (const line of lines) onLine(line);
+			const segments = piece.split('\n');
+			const last = segments.length - 1;
+			for (let i = 0; i < last; i++) {
+				appendSegment(line, segments[i] as string, onLine);
+				closeLine(line, onLine);
+			}
+			appendSegment(line, segments[last] as string, onLine);
 		},
 		end: () => {
-			if (onLine !== undefined && pending !== '') onLine(pending);
+			if (!line.cut && line.text !== '') onLine(line.text);
 		},
 	};
 }
 
-/** A stream read to text, capped; each complete line handed to `onLine`. */
+/** One stream as read: its capped text, and whether the runner had to close it (RCY-201). */
+interface StreamRead {
+	text: string;
+	held: boolean;
+}
+
+/** Every chunk of `reader` to `onChunk`, until the end of the stream. */
+async function drain(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	onChunk: (chunk: Uint8Array) => void,
+): Promise<void> {
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return;
+		onChunk(value);
+	}
+}
+
+/**
+ * A stream read to text, capped; each complete line handed to `onLine`. Ends at
+ * the stream's end or at `closeAt`, whichever comes first — then the reader is
+ * cancelled (the pipe closed) and what was read is kept.
+ */
 async function readCapped(
 	stream: ReadableStream<Uint8Array>,
-	onLine?: (line: string) => void,
-): Promise<string> {
+	closeAt: Promise<void>,
+	onLine?: LineListener,
+): Promise<StreamRead> {
 	const decoder = new TextDecoder();
 	const lines = lineSplitter(onLine);
+	const reader = stream.getReader();
 	let text = '';
-	for await (const chunk of stream) {
+	let ended = false;
+	const reading = drain(reader, (chunk) => {
 		const piece = decoder.decode(chunk, { stream: true });
 		if (text.length < OUTPUT_CAP_BYTES) text += piece.slice(0, OUTPUT_CAP_BYTES - text.length);
 		lines.push(piece);
-	}
+	}).then(() => {
+		ended = true;
+	});
+	await Promise.race([reading, closeAt]);
+	// Decided BEFORE the cancel: a cancelled read also ends `reading`.
+	const held = !ended;
+	if (held) await reader.cancel().catch(() => undefined);
 	lines.end();
-	return text;
+	return { text, held };
 }
 
 /** The child's environment: the fixed one plus the command's own entries. */
@@ -160,6 +254,48 @@ function feedStdin(child: Subprocess<'pipe', 'pipe', 'pipe'>, text: string | und
 	child.stdin.end();
 }
 
+/** The command's timeout: SIGKILL the group and the child; `fired()` says whether it did. */
+function armTimeout(child: Subprocess, timeoutMs: number): { fired(): boolean; clear(): void } {
+	let fired = false;
+	const timer = setTimeout(() => {
+		fired = true;
+		killProcessGroup(child.pid);
+		child.kill('SIGKILL');
+	}, timeoutMs);
+	return { fired: () => fired, clear: () => clearTimeout(timer) };
+}
+
+/**
+ * When the pipes are closed whatever holds them (RCY-201): the child exited (by
+ * itself or at its timeout) → its group is killed at once (every in-group
+ * writer gone, so their pipe ends close) → PIPE_DRAIN_GRACE_MS for the output
+ * already written to be read. `clear()` (the run is over) drops the grace timer,
+ * so no finished command keeps the process alive.
+ */
+function drainDeadline(child: Subprocess): { at: Promise<void>; clear(): void } {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cleared = false;
+	const at = child.exited.then(() => {
+		killProcessGroup(child.pid);
+		return new Promise<void>((resolve) => {
+			if (!cleared) timer = setTimeout(resolve, PIPE_DRAIN_GRACE_MS);
+		});
+	});
+	return {
+		at,
+		clear: () => {
+			cleared = true;
+			clearTimeout(timer);
+		},
+	};
+}
+
+/** stderr as returned: a note appended when a pipe had to be closed (the operator sees why). */
+function stderrWithNote(stdout: StreamRead, stderr: StreamRead): string {
+	if (!stdout.held && !stderr.held) return stderr.text;
+	return `${stderr.text}${stderr.text === '' || stderr.text.endsWith('\n') ? '' : '\n'}${STREAM_HELD_NOTE}\n`;
+}
+
 /**
  * THE REAL RUNNER: Bun.spawn, async (the front end stays responsive to
  * ctrl+c), every child in `children` while it lives.
@@ -182,32 +318,71 @@ export function systemRunner(options: {
 			});
 			options.children.add(child);
 			feedStdin(child, request.stdin);
-			let timedOut = false;
-			const timer = setTimeout(() => {
-				timedOut = true;
-				killProcessGroup(child.pid);
-				child.kill('SIGKILL');
-			}, request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+			const timeout = armTimeout(child, request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+			const deadline = drainDeadline(child);
 			try {
 				const [stdout, stderr, exitCode] = await Promise.all([
-					readCapped(child.stdout, request.onStdoutLine),
-					readCapped(child.stderr, request.onStderrLine),
+					readCapped(child.stdout, deadline.at, request.onStdoutLine),
+					readCapped(child.stderr, deadline.at, request.onStderrLine),
 					child.exited,
 				]);
 				const secrets = options.redactions();
 				return {
 					exitCode,
-					stdout: redactSecrets(stdout, secrets),
-					stderr: redactSecrets(stderr, secrets),
-					timedOut,
+					stdout: redactSecrets(stdout.text, secrets),
+					stderr: redactSecrets(stderrWithNote(stdout, stderr), secrets),
+					timedOut: timeout.fired(),
 				};
 			} finally {
-				clearTimeout(timer);
+				timeout.clear();
+				deadline.clear();
 				// No grandchild outlives its step (RCX-088).
 				killProcessGroup(child.pid);
 				options.children.delete(child);
 			}
 		},
+	};
+}
+
+/** One bounded root command run SYNCHRONOUSLY (a verb whose seams are synchronous). */
+export interface BoundedSyncResult {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	timedOut: boolean;
+}
+
+/**
+ * THE SYNCHRONOUS DOOR (RCY-186): the same law as systemRunner for a caller that
+ * cannot await (the --refresh-units verb). The child starts in a NEW SESSION
+ * (`detached`: no controlling terminal, its own process group), and when
+ * Bun.spawnSync returns — exited, or SIGKILLed at `timeoutMs` — the whole GROUP
+ * is killed: a grandchild (a script's `cat`) never runs on orphaned as root, which
+ * a SIGKILL of the child alone would leave. Bun.spawnSync itself returns at the
+ * timeout even when a grandchild still holds a pipe (measured, Bun 1.4.5). The
+ * environment is FIXED_CHILD_ENV. Throws when the binary cannot be started (the
+ * caller names it).
+ */
+export function runBoundedSync(
+	argv: readonly string[],
+	options: { timeoutMs: number; output: 'pipe' | 'inherit' },
+): BoundedSyncResult {
+	const run = Bun.spawnSync([...argv], {
+		cwd: '/',
+		env: { ...FIXED_CHILD_ENV },
+		stdin: 'ignore',
+		stdout: options.output,
+		stderr: options.output,
+		timeout: options.timeoutMs,
+		killSignal: 'SIGKILL',
+		detached: true,
+	});
+	killProcessGroup(run.pid);
+	return {
+		exitCode: run.exitCode ?? 1,
+		stdout: run.stdout?.toString() ?? '',
+		stderr: run.stderr?.toString() ?? '',
+		timedOut: run.exitedDueToTimeout === true,
 	};
 }
 

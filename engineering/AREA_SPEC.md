@@ -172,7 +172,11 @@ not earn.
   literal `0` is a real answer ("none may be linked") and is honoured as such.
 - `remaining` = `selection_limit − (locators the caller already holds)`. **This, never the
   raw limit, is what a picker session may add**, and it is deliberately not clamped at 0 —
-  "over capacity by 2" is information an operator needs.
+  "over capacity by 2" is information an operator needs. On the READ path the held count is
+  taken only from a caller record the reader's record scope admits (`scopeRecords`); any
+  other record answers as one holding nothing (`remaining = selection_limit`), exactly like
+  a missing record (RCY-221, `area/read.ts` `readerPickerConstraint`). The write path
+  re-resolves the real count.
 - `targets` = the caller's resolved sqo sections, kept as DECLARED — deliberately NOT
   collapsed through `getSectionRealTipo`. Every thesaurus is a virtual section over the
   same real node (`es1`, `ad1`, `fr1` … all resolve to `hierarchy20`), so real-resolving

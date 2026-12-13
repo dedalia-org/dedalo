@@ -190,6 +190,19 @@ describe('the engine and the daemon compute the same pairing fingerprint', () =>
 		expect(fingerprintMatches(expected.toUpperCase(), expected)).toBe(false);
 		expect(fingerprintMatches({ toString: () => expected }, expected)).toBe(false);
 	});
+
+	test('a same-LENGTH value that is not hex is a mismatch, never a throw (RCY-282)', () => {
+		// `.length` counts UTF-16 units, timingSafeEqual counts UTF-8 bytes: 'é' is one unit
+		// and two bytes, so 'é' + 63 hex passes a length guard and then throws a RangeError —
+		// an untyped internal error in place of the site_builder.instance_mismatch refusal.
+		const expected = instanceFingerprint(INSTANCE, TOKEN);
+		const multibyte = `é${expected.slice(1)}`;
+		expect(multibyte.length).toBe(expected.length);
+		expect(() => fingerprintMatches(multibyte, expected)).not.toThrow();
+		expect(fingerprintMatches(multibyte, expected)).toBe(false);
+		expect(fingerprintMatches(`😀${expected.slice(2)}`, expected)).toBe(false);
+		expect(fingerprintMatches(`${expected.slice(0, -1)}g`, expected)).toBe(false);
+	});
 });
 
 // ---------------------------------------------------------------------------

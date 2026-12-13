@@ -153,7 +153,10 @@ compose themselves (`scripts/ci/hosted_env.sh`), which is the property under tes
   by its name `postgres` (`DB_HOST=postgres`) as a hosted container job reaches it;
   hermetic with no database at all;
   every tier command as BARE uid 1001, gid 0 — what `--user 1001` makes on GitHub and
-  GitLab: no passwd entry, no user name (a named account once hid a GitLab-only red).
+  GitLab: no passwd entry, no user name (a named account once hid a GitLab-only red);
+  supplementary groups exactly the tier's hosted job's (`--group-add`; the db job's gid
+  100 for RCY-414's chgrp leg, none elsewhere — `TIERS.supplementaryGroups`, held equal
+  to the workflows by ci_workflow_tripwire).
   Nothing is read from `../private`. The tree judged is the working tree made into one
   commit on HEAD, or `--ref` exactly; the host repo is mounted read-only. It runs as a
   push to the host's current branch (`GITHUB_REF`, the checkout's branch name), a

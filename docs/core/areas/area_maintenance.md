@@ -110,7 +110,11 @@ export const widget: WidgetModule = {
 > click. If the work is unbounded or scales with table size, it belongs in
 > `apiActions` behind a button, not in `getValue`.
 
-Every handler returns the same envelope: `{ result, msg, errors }`.
+A widget handler returns a `WidgetResponse` `{ data, msg?, errors?, extend? }`
+(`widgets/support.ts`); `dd_area_maintenance_api` turns it into envelope v2
+`{ ok: true, request_id, data, … }`, with `msg`, a non-empty `errors` and the
+`extend` keys as top-level extension keys. A widget fails by throwing a
+`DedaloError`; there is no `result` key.
 
 Adding a widget is **one new module file plus one import line** in
 `registry.ts`. There is nothing else to register.
@@ -214,10 +218,10 @@ server applies.
 | `export_hierarchy.sync_hierarchy_active_status` | reversible_admin | a maintenance admin |
 | `legacy_passwords.migrate` | reversible_admin | a maintenance admin |
 | `make_backup.get_dedalo_backup_files` | read | a maintenance admin |
-| `make_backup.make_psql_backup` | reversible_admin | a maintenance admin |
+| `make_backup.make_psql_backup` | reversible_admin | the superuser |
 | `media_control.get_value` | read | a maintenance admin |
 | `media_control.rebuild_media_index` | reversible_admin | a maintenance admin |
-| `media_control.set_media_access_mode` | reversible_admin | a maintenance admin |
+| `media_control.set_media_access_mode` | superuser_state | the superuser |
 | `menu_skip_tipos.save_menu_skip_tipos` | reversible_admin | a maintenance admin |
 | `move_lang.move_lang` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
 | `move_locator.move_locator` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight; its dry run (the default): a maintenance admin |
@@ -239,7 +243,7 @@ server applies.
 | `publication_hosts.rollback_api` | reversible_admin | the superuser |
 | `publication_hosts.save_draft` | reversible_admin | the superuser |
 | `publication_hosts.set_host_fields` | reversible_admin | the superuser |
-| `reconcile_status.run_reconcile` | reversible_admin | a maintenance admin |
+| `reconcile_status.run_reconcile` | reversible_admin | a maintenance admin; the superuser when it APPLIES a reconcile whose definition declares `applyRootOnly` (e.g. media_copy) |
 | `register_tools.register_tools` | reversible_admin | a maintenance admin |
 | `runtime_info.clear_cache_files` | reversible_admin | a maintenance admin |
 | `runtime_info.clear_session_files` | reversible_admin | a maintenance admin |
@@ -307,7 +311,7 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | widget | category | registered actions |
 | --- | --- | --- |
 | `make_backup` | data | `make_psql_backup`, `get_dedalo_backup_files` |
-| `build_database_version` | data | `build_install_version` — compile the install seed from the repository's own sources plus a chosen ontology release (this master's export, a configured master, or the shipped one) and verify it with a fresh install, as a background job into `<private>/seed_builds/` or this checkout; reads no database (same as `bun run seed:build [--from <master>]`, see [the seed](../../development/ts_install_internals.md#seed)) · `seed_preflight` — what a build needs, each failed check with its fix · download: `GET /dedalo/install/seed_build/<file>` (the newest private build's seed, manifest or `build.json`; maintenance-area callers only) · `build_recovery_version_file` (superuser only) — rebuild the dd_ontology recovery file the offline repair restores from; the file it replaces is kept (the newest 3 generations, `<file>.<time>.prev`), and a build whose ontology looks degraded against the previous file's per-TLD counts (`<file>.counts.json`: rows left out, `dd` empty, a TLD emptied, a TLD shrunk below half) is refused and leaves the file untouched — `accept_shrink: true` lets a shrink through, never an emptied TLD · `restore_dd_ontology_recovery_from_file` |
+| `build_database_version` | data | `build_install_version` — compile the install seed from the repository's own sources plus a chosen ontology release (this master's export, a configured master, or the shipped one) and verify it with a fresh install, as a background job into `<private>/seed_builds/` or this checkout; reads no database (same as `bun run seed:build [--from <master>]`, see [the seed](../../development/ts_install_internals.md#the-install-seed)) · `seed_preflight` — what a build needs, each failed check with its fix · download: `GET /dedalo/install/seed_build/<file>` (the newest private build's seed, manifest or `build.json`; maintenance-area callers only) · `build_recovery_version_file` (superuser only) — rebuild the dd_ontology recovery file the offline repair restores from; the file it replaces is kept (the newest 3 generations, `<file>.<time>.prev`), and a build whose ontology looks degraded against the previous file's per-TLD counts (`<file>.counts.json`: rows left out, `dd` empty, a TLD emptied, a TLD shrunk below half) is refused and leaves the file untouched — `accept_shrink: true` lets a shrink through, never an emptied TLD · `restore_dd_ontology_recovery_from_file` |
 | `update_data_version` | data | `update_data_version` |
 | `export_hierarchy` | data | `sync_hierarchy_active_status`, `export_hierarchy` (an explicit list of section tipos of ACTIVE hierarchies; the core `lg` is refused), `export_hierarchy_json` (writes the `hierarchy.json` manifest: active hierarchies + the sha256 of the data files present) — everything lands in the engine's own `install/import/hierarchy`, the directory `add_hierarchy` imports from; see [moving a hierarchy between installations](../../administration/install_new_hierarchies.md#moving-a-hierarchy-between-installations) |
 | `add_hierarchy` | data | `install_hierarchies`, `reset_hierarchies` — import + activate the selected TLDs; `reset` is the destructive re-import (Import with an installed TLD ticked, behind an acknowledged warning; optional `waive_backup`) |

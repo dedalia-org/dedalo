@@ -37,8 +37,8 @@ export interface WriteBatchResult {
 	deleted: number;
 	/**
 	 * removeRecords only: ids whose unpublish this call could NOT prove complete
-	 * (their rows are gone but a part of the unpublish — the media markers —
-	 * was not withdrawn). The runner turns them into a run error AND durable
+	 * — their rows are gone but a part of the unpublish (the media markers) was
+	 * not withdrawn, OR a row DELETE threw and their rows may remain (RCY-244). The runner turns them into a run error AND durable
 	 * dd1758 unpublish_pending debt the retry drain re-runs (ruling D7,
 	 * RCX-065): never only a log line.
 	 */

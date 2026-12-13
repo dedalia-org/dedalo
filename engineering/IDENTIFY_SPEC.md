@@ -477,6 +477,14 @@ chain inside it) beside `confidence` (the plain mean of its link strengths) and
 `weakestLink`. Folding chaining into one confidence number would remove exactly
 what a curator must look at before accepting thirty records at once.
 
+**Both numbers are bounded (RCY-084).** A cluster can be the whole pool
+(`CLUSTER_POOL_CAP_MAX` = 2000, clamped in `clusterRecords`, × 2·top-k links), so
+`maxChainHops` is measured by iFUB (one BFS from the most central member, then
+only the outermost fringes) within `CLUSTER_DIAMETER_WORK_MAX` adjacency visits
+(`src/ai/bounds.ts`, `src/ai/identify/graph_diameter.ts`). Past the budget the
+value is a proven LOWER bound and `maxChainHopsExact` is false — the client shows
+`≥ n` and treats the group as a chain to read. WC-2026-12-11-identify-cluster-chain-bound.
+
 - **Both legs are additive, and which one produced a group is reported.** A
   record with no indexed image still clusters, on criteria alone — the image leg
   simply contributes no edge for it. §8.1's "a fallback nobody can see is a
@@ -543,7 +551,18 @@ Both proposal sources — §8.1's neighbour vote and the vision model
 
 - **The vision source never runs by default.** It calls a paid model and, under
   `allow_external`, sends the record's photograph off the host — that is not a
-  side effect of opening a panel. An unrequested source still appears in
+  side effect of opening a panel.
+- **Two egress questions, two policies.** `DEDALO_RAG_IMAGE_EGRESS_POLICY` rules
+  on the PHOTOGRAPH leaving the host. Which RECORDS may reach an external model
+  is the record egress policy the agent uses (`buildAgentEgressPolicy`:
+  `DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS` + `DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT`,
+  fail-closed): an external model is declined (`egress_forbidden`) when the
+  seed's own section is restricted, before its photograph is read, and a
+  criterion whose vocabulary names restricted records is skipped
+  (`vocabulary_egress_restricted`) — its labels are never sent. The request is
+  minted through the provider door's `recordContentEntry` with every source
+  record, so the door, not this module, clears it (RCY-083,
+  WC-2026-12-11-identify-vision-record-egress). A local model is never gated. An unrequested source still appears in
   `sources` with `declined:{reason:'not_requested'}`, so "no model proposals"
   can never be read as "the model looked and found nothing". An unknown source
   name is REFUSED (`invalid_source`), never narrowed to the default.

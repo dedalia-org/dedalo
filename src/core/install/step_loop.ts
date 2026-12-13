@@ -101,8 +101,6 @@ export interface LoopContext {
 	redactions: string[];
 	currentStep: StepId | null;
 	ranAny: boolean;
-	/** True only while the ONE unredacted line (the salt) is printed. */
-	unredacted: boolean;
 	/** The run's interruption once a SIGINT/SIGTERM arrived (interruptOnce), else null. */
 	interruption: Promise<never> | null;
 	stepOf(step: StepId): LoopStep;
@@ -430,7 +428,6 @@ const CONSOLE_METHODS = ['log', 'info', 'debug', 'trace', 'warn', 'error'] as co
  * credential. Other values pass as they are.
  */
 function cleanArg(ctx: LoopContext, arg: unknown): unknown {
-	if (ctx.unredacted) return arg;
 	if (typeof arg === 'string') return redact(ctx, arg);
 	if (arg instanceof Error) return redact(ctx, arg.stack ?? `${arg.name}: ${arg.message}`);
 	return arg;

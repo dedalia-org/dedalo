@@ -22,6 +22,8 @@ import {
   MAP_RENDERER_BUNFIG,
   MAP_RENDERER_ENTRY,
   MAP_RENDERER_FILES,
+  MAP_RENDERER_HISTORY,
+  MAP_RENDERER_REVISION,
   parseRendererVersion,
   rendererDigest,
   rendererInstallDecision,
@@ -90,6 +92,56 @@ describe('the renderer closure', () => {
     expect([...MAP_RENDERER_FILES]).toEqual([...MAP_RENDERER_FILES].sort());
   });
 
+  // RCY-267: a closure byte changed without a new revision would let two same-revision copies with
+  // different behaviour replace each other host-wide (or a fix be reverted by an older agent). The
+  // last revision pins the closure's digest; the history only grows.
+  test('the closure bytes are the LAST revision of MAP_RENDERER_HISTORY (append a revision on any change)', () => {
+    const digest = rendererDigest(MAP_RENDERER_FILES.map(path => ({ path, bytes: readFileSync(join(PACKAGE, path)) })));
+    const last = MAP_RENDERER_HISTORY.at(-1);
+    expect(
+      last?.digest,
+      `the renderer closure changed: APPEND { revision: ${(last?.revision ?? 0) + 1}, digest: '${digest}' } to MAP_RENDERER_HISTORY (never edit an entry)`,
+    ).toBe(digest);
+    expect(MAP_RENDERER_REVISION).toBe(last?.revision as number);
+    MAP_RENDERER_HISTORY.forEach((entry, index) => {
+      expect(entry.revision).toBe(index + 1);
+      expect(entry.digest).toMatch(/^[0-9a-f]{64}$/);
+    });
+    expect(new Set(MAP_RENDERER_HISTORY.map(entry => entry.digest)).size).toBe(MAP_RENDERER_HISTORY.length);
+  });
+
+  // Review of 3b21825d40 (S2): the last-entry check alone is green when a developer REWRITES the last
+  // digest in place instead of appending — every host holding that revision then keeps the old copy
+  // ('mismatch'), and the fix never lands. The released history lives outside the edited file: in
+  // git. EVERY committed version of host_map_renderer.ts must still be a prefix of today's history
+  // (CI checks out with fetch-depth 0, so a shallow run cannot pass by seeing nothing).
+  const SOURCE = 'src/provision/host_map_renderer.ts';
+  const ENTRY = /\{ revision: (\d+), digest: '([0-9a-f]{64})' \}/g;
+  const historyIn = (text: string): string[] => [...text.matchAll(ENTRY)].map(m => `${m[1]}:${m[2]}`);
+  const git = (...args: string[]): string => {
+    const run = Bun.spawnSync(['git', '-C', PACKAGE, ...args]);
+    if (run.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr.toString()}`);
+    return run.stdout.toString();
+  };
+
+  test('every COMMITTED MAP_RENDERER_HISTORY is a prefix of today\'s (append-only, never an entry edited)', () => {
+    const today = MAP_RENDERER_HISTORY.map(entry => `${entry.revision}:${entry.digest}`);
+    expect(historyIn(readFileSync(join(PACKAGE, SOURCE), 'utf8'))).toEqual(today); // the parse reads the real list
+    // second review (S3 #6/#12/#13): a shallow clone shows only the tip, which equals today: the
+    // gate would judge one commit and pass whatever was rewritten before it. Refuse to run blind.
+    expect(git('rev-parse', '--is-shallow-repository').trim(), 'a shallow clone cannot judge the history').toBe('false');
+    const shas = git('log', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
+    expect(shas.length, 'no committed version visible').toBeGreaterThan(0);
+    let judged = 0;
+    for (const sha of shas) {
+      const committed = historyIn(git('show', `${sha}:publication/host_agent/${SOURCE}`));
+      if (committed.length === 0) continue; // before RCY-267: no history yet
+      judged += 1;
+      expect(today.slice(0, committed.length), `${sha.slice(0, 10)}'s history was edited, not appended to`).toEqual(committed);
+    }
+    expect(judged).toBeGreaterThan(0);
+  });
+
   test('src/config.ts and every package import stay outside it', () => {
     const { files, packages } = closure(MAP_RENDERER_ENTRY);
     expect(files).not.toContain('src/config.ts');
@@ -113,13 +165,20 @@ describe('the renderer closure', () => {
 /* ── the version record and the install decision ──────────────────────────────────── */
 
 describe('rendererInstallDecision (never downgrade)', () => {
-  test('absent, higher, equal-different, equal-same, lower', () => {
-    const own = { grammar: 2, digest: D1 };
+  test('ordered by (grammar, revision): absent, newer, same, older, and one revision with other bytes kept (RCY-267)', () => {
+    const own = { grammar: 2, revision: 5, digest: D1 };
     expect(rendererInstallDecision(null, own)).toEqual({ install: true, why: 'absent' });
-    expect(rendererInstallDecision({ grammar: 1, digest: D1 }, own)).toEqual({ install: true, why: 'newer' });
-    expect(rendererInstallDecision({ grammar: 2, digest: D2 }, own)).toEqual({ install: true, why: 'digest' });
-    expect(rendererInstallDecision({ grammar: 2, digest: D1 }, own)).toEqual({ install: false, why: 'same' });
-    expect(rendererInstallDecision({ grammar: 3, digest: D2 }, own)).toEqual({ install: false, why: 'older' });
+    expect(rendererInstallDecision({ grammar: 1, revision: 9, digest: D2 }, own)).toEqual({ install: true, why: 'newer' });
+    expect(rendererInstallDecision({ grammar: 2, revision: 4, digest: D2 }, own)).toEqual({ install: true, why: 'newer' });
+    // a copy written before revisions existed is revision 0: any revisioned agent of its grammar upgrades it
+    expect(rendererInstallDecision({ grammar: 2, digest: D2 }, own)).toEqual({ install: true, why: 'newer' });
+    expect(rendererInstallDecision({ grammar: 2, revision: 5, digest: D1 }, own)).toEqual({ install: false, why: 'same' });
+    // the finding's case: a sibling on an OLDER agent of the same grammar never reverts the newer copy…
+    expect(rendererInstallDecision({ grammar: 2, revision: 6, digest: D2 }, own)).toEqual({ install: false, why: 'older' });
+    expect(rendererInstallDecision({ grammar: 3, revision: 1, digest: D2 }, own)).toEqual({ install: false, why: 'older' });
+    // …and two copies of ONE revision never replace each other (no oscillation with whoever applied last)
+    expect(rendererInstallDecision({ grammar: 2, revision: 5, digest: D2 }, own)).toEqual({ install: false, why: 'mismatch' });
+    expect(rendererInstallDecision({ grammar: 2, revision: 5, digest: D1 }, { ...own, digest: D2 })).toEqual({ install: false, why: 'mismatch' });
   });
 
   test('MAP_GRAMMAR is the grammar module\'s', () => {
@@ -136,6 +195,14 @@ describe('rendererInstallDecision (never downgrade)', () => {
     expect(() => renderRendererVersion({ ...version, grammar: 0 })).toThrow(/positive/);
     expect(() => renderRendererVersion({ ...version, digest: 'x' })).toThrow(/hex/);
     expect(() => renderRendererVersion({ ...version, from: '../x' })).toThrow(/instance/);
+    // the revision (RCY-267) round-trips; a bad one is refused, and read as absent
+    const revisioned = { ...version, revision: 3 };
+    expect(renderRendererVersion(revisioned)).toBe(`{"digest":"${D1}","from":"alpha","grammar":${MAP_GRAMMAR},"revision":3}\n`);
+    expect(parseRendererVersion(renderRendererVersion(revisioned))).toEqual(revisioned);
+    expect(() => renderRendererVersion({ ...version, revision: 0 })).toThrow(/revision/);
+    for (const revision of ['0', '1.5', '"2"', '-1']) {
+      expect(parseRendererVersion(`{"digest":"${D1}","from":"alpha","grammar":1,"revision":${revision}}`)).toBeNull();
+    }
   });
 
   test('the digest depends on every path and byte, not on the order given', () => {
@@ -180,11 +247,10 @@ describe('hostMapUnitRenderer', () => {
         `WorkingDirectory=${dir}`,
         `ExecStart=${dir}/${MAP_RENDERER_BUN} --no-env-file --no-install --config=${dir}/${MAP_RENDERER_BUNFIG} ${dir}/${MAP_RENDERER_ENTRY}`,
         'Environment=',
+        'TimeoutStartSec=600',
         'UMask=0022',
         'NoNewPrivileges=yes',
         'PrivateTmp=yes',
-        'ProtectSystem=full',
-        'ProtectHome=read-only',
         'ProtectKernelTunables=yes',
         'ProtectKernelModules=yes',
         'ProtectControlGroups=yes',

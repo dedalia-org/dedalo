@@ -60,6 +60,7 @@ import {
 	toAgentToolDefinition,
 } from '../mcp/registry.ts';
 import { retrievePassages, semanticSearch } from '../rag/retrieval.ts';
+import { utf8TokenCeiling } from '../usage_tokens.ts';
 import { type ValidatedChangePlan, validateChangePlan } from './change_plan.ts';
 import {
 	type AgentEgressOptions,
@@ -139,7 +140,7 @@ export function requestTokenCeiling(request: JudgedTurnRequest): number {
 		}
 		return value;
 	});
-	const bytes = Buffer.byteLength(textual, 'utf8');
+	const bytes = utf8TokenCeiling(textual);
 	return bytes + images * IMAGE_TOKEN_CEILING + request.transcript.length * ENTRY_FRAMING_TOKENS;
 }
 
@@ -164,16 +165,39 @@ async function meteredTurn(
 }
 
 /**
- * A turn's reported usage as ONE token count (input + output + cache reads:
- * every token the provider says it processed), or null when the provider
- * reported none — which keeps the full reservation charged.
+ * Every count field of AgentTurnUsage. `satisfies` + the exhaustiveness check
+ * below make a field added to the interface and left out here a COMPILE error,
+ * so no reported category can fall out of settlement or the run's totals
+ * (RCY-082: cache writes did).
+ */
+export const AGENT_USAGE_KEYS = [
+	'input_tokens',
+	'output_tokens',
+	'cache_creation_input_tokens',
+	'cache_read_input_tokens',
+	'total_tokens',
+] as const satisfies readonly (keyof AgentTurnUsage)[];
+type _UsageKeysExhaustive =
+	Exclude<keyof AgentTurnUsage, (typeof AGENT_USAGE_KEYS)[number]> extends never ? true : never;
+const _usageKeysExhaustive: _UsageKeysExhaustive = true;
+void _usageKeysExhaustive;
+
+/**
+ * A turn's reported usage as ONE token count — every token the provider
+ * billed: the sum of the named categories (input + output + cache writes +
+ * cache reads), floored by the provider's own billed total — or null when the
+ * provider reported none, which keeps the full reservation charged.
  */
 export function reportedRunTokens(usage: AgentTurnUsage | undefined): number | null {
 	if (usage === undefined) return null;
-	const parts = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens].filter(
-		(value): value is number => typeof value === 'number' && Number.isFinite(value),
-	);
-	return parts.length === 0 ? null : parts.reduce((sum, value) => sum + value, 0);
+	const parts = AGENT_USAGE_KEYS.filter((key) => key !== 'total_tokens')
+		.map((key) => usage[key])
+		.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+	const total = usage.total_tokens;
+	const hasTotal = typeof total === 'number' && Number.isFinite(total);
+	if (parts.length === 0 && !hasTotal) return null;
+	const named = parts.reduce((sum, value) => sum + value, 0);
+	return hasTotal ? Math.max(total, named) : named;
 }
 
 /** The RAG tools are loop-local (they are not part of the MCP registry). */
@@ -255,8 +279,9 @@ const PROPOSE_TOOL: AgentToolDefinition = {
 	description:
 		'Propose a change plan for human confirmation. NOTHING is written when ' +
 		'you call this — a human reviews the resolved plan first. Each op is one ' +
-		'write tool call; {ref: "<op_id>"} chains onto records created by earlier ' +
-		'ops. Call it at most once, with the COMPLETE plan.',
+		'write tool call; {ref: "<op_id>"} is the section_id of a record an earlier ' +
+		"op created, always beside that record's own section_tipo. Call it at most " +
+		'once, with the COMPLETE plan.',
 	input_schema: {
 		type: 'object',
 		properties: {
@@ -530,7 +555,7 @@ export async function runAgent(
 	const usage: AgentTurnUsage = {};
 	const addUsage = (turnUsage?: AgentTurnUsage) => {
 		if (turnUsage === undefined) return;
-		for (const key of ['input_tokens', 'output_tokens', 'cache_read_input_tokens'] as const) {
+		for (const key of AGENT_USAGE_KEYS) {
 			const value = turnUsage[key];
 			if (typeof value === 'number') usage[key] = (usage[key] ?? 0) + value;
 		}

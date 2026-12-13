@@ -7,7 +7,7 @@
  * every statement: each statement is sent with a MariaDB time limit no longer than what is
  * left of the request, and none is sent once the deadline has passed (db/pool.ts). The 504
  * and the end of the database work therefore coincide (RCD-26). The per-statement limit
- * DB_STATEMENT_TIMEOUT_MS applies under it, and alone on the exempt MCP path.
+ * DB_STATEMENT_TIMEOUT_MS applies under it.
  */
 
 import { config } from '../config';
@@ -15,9 +15,10 @@ import { TimeoutError } from '../errors';
 import { withRequestDeadline } from '../security/request-deadline';
 import { stripBasePath } from '../utils/base-path';
 
-// The MCP endpoint is exempt: its reply is a `text/event-stream` that stays open for the life
-// of an agent's JSON-RPC exchange, so a deadline would not bound a hang — it would guillotine
-// a healthy session. Its statements stay bounded one by one (DB_STATEMENT_TIMEOUT_MS).
+// The MCP endpoint is exempt from the RESPONSE race only: its reply is a `text/event-stream`,
+// so a race would guillotine the stream rather than bound a hang. Its tool calls still run
+// inside the same deadline scope, opened by mcp/server.ts (mcpDeadline, RCX-116), so their
+// statements are bounded by what is left of REQUEST_TIMEOUT_MS — DB_STATEMENT_TIMEOUT_MS under it.
 // The BASE_PATH strip mirrors the router's, since MCP_PATH is a route path.
 function isStreamingPath(req: Request): boolean {
   if (!config.MCP_ENABLED) return false;

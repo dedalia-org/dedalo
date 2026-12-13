@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { type HtmlQuery, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import { cleanText, getQueryParam, parseBiddrDateText } from '../../extraction/parser-utils.ts';
 import { biddrSearchIdentifier, biddrSingleLotIdentifier } from './identifiers.ts';
@@ -15,7 +15,7 @@ export interface AuctionParseInput {
  * fall back to OpenGraph metadata for title/image when present.
  */
 export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 
 	const auctionIdentifier = getQueryParam(sourceUrl, 'a') ?? '';
 	const sourceDomain = safeHostname(sourceUrl);
@@ -72,7 +72,7 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
  * still shows which real auction it came from, in `category` (see parseSearchResultLots).
  */
 export function parseSearchAuction(html: string, sourceUrl: string): ExtractedAuction {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	const lotCount = $(".catalog-grid > [id^='lot']").length;
 
 	let searchTerm = '';
@@ -114,7 +114,7 @@ export function parseSingleLotAuction(html: string, sourceUrl: string): Extracte
 	};
 }
 
-function parseTimetable($: cheerio.CheerioAPI): {
+function parseTimetable($: HtmlQuery): {
 	status: AuctionStatus;
 	startDate: string | null;
 	endDate: string | null;
@@ -161,7 +161,7 @@ function safeHostname(url: string): string {
 
 /** Total number of listing pages, derived from the pagination <select>. Defaults to 1. */
 export function parseTotalPages(html: string): number {
-	const $ = cheerio.load(html);
+	const $ = loadHtml(html);
 	let max = 1;
 	$('.pagination-1 option').each((_, el) => {
 		const value = Number.parseInt(($(el).text() ?? '').trim(), 10);

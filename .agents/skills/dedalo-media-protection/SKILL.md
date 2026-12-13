@@ -104,8 +104,23 @@ generation were PHP-owned and died with the cutover.
 - **Apache rule B uses `$1_$2`** (captures of the FOLLOWING RewriteRule), **not `%1`**
   (rule A's last RewriteCond capture). The RewriteRule must immediately follow its
   RewriteCond.
-- **The nginx rule-A location is a PLAIN prefix.** A `^~` there makes nginx skip the rule-B
-  regex location entirely, and every anonymous request for published media 404s.
+- **The nginx gate is ONE outer `location ^~ <media url>/`, hardening + rule B NESTED inside,
+  rule A its own default** (RCX-096, 2026-12-11). The old plain-prefix rule A beside a sibling
+  rule B lost to ANY server-level regex location (`location ~* \.(jpg|mp4)$`), so masters and
+  unpublished files were served from the server root. Nested regexes under `^~` still run;
+  a `^~` on a SIBLING would skip them — that was the earlier trap.
+- **Only the media TYPE folders are a media URL; no `deleted/` directory is** (RCX-251/254):
+  `upload/` (other users' staging), the rule files, everything else under the root 404s in
+  every mode. Rule B crosses `initial_media_path` segments but never a master tier, `deleted`
+  or a hidden segment, in any case (`ruleBPathPattern`, RCY-219) — and, BEFORE the public
+  quality, never another quality-position name (`qualityPositionNames`), or a bucket named
+  like the public tier under a private one is served anonymously.
+- **The web server serves ROOT-OWNED COPIES** (nginx `/etc/nginx/dedalo/<i>/`, Apache
+  `AllowOverride None` + Include `/etc/<apache2|httpd>/dedalo/<i>/media_protection.conf`, RCX-245) — a
+  mode change is a root refresh. The engine writes its files in EVERY mode, atomically.
+  `MEDIA_HTACCESS_ADDONS` is a CLOSED GRAMMAR (`validateHtaccessAddons`; a bad line refuses
+  the whole set). The real-server drill `test/unit/media_protection_served_drill.test.ts`
+  boots nginx + Apache against the generated copies.
 - **nginx rule B needs NAMED captures** (`dd_s`/`dd_i`): the inner `if (-f …)` runs its own
   regex and resets the numeric captures.
 - **The generated rules emit HEADERS as well as access control** (MEDIA-03, 2026-08-24):
@@ -126,8 +141,8 @@ generation were PHP-owned and died with the cutover.
   world-open media). Never comma-fold Set-Cookie (RFC 6265 §3).
 - **`MEDIA_HTACCESS_ADDONS` is JSON-only.** A comma-list reader shreds
   `RewriteRule ^ - [R=404,L]` into two broken directives.
-- **nginx needs a RELOAD on a mode change**; Apache's `.htaccess` does not. A new per-session
-  cookie value needs no reload.
+- **A mode change needs root's copy refresh** (both servers serve root-owned copies) and, on
+  nginx, a reload. A new per-session cookie value needs neither.
 
 ## Operational gotchas
 

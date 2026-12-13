@@ -57,6 +57,7 @@ import { WITHHELD_ANSWER } from '../../src/ai/agent/egress_door.ts';
 import { setField } from '../../src/ai/mcp/tools/fields_write.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import type { MultimodalEmbeddingProvider } from '../../src/ai/rag/multimodal_embedding_provider.ts';
+import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { coreApiActions } from '../../src/core/api/handlers/dd_core_api.ts';
@@ -109,6 +110,7 @@ import {
 	AUTHZ_PROJECT_P,
 	AUTHZ_SECTION,
 	AUTHZ_SECTION_ONLY_USER_ID,
+	AUTHZ_TEXT_AREA,
 	AUTHZ_TEXT_ONLY_USER_ID,
 	AUTHZ_TOOL_GRANTED_USER_ID,
 	AUTHZ_USER_MANAGER_PROFILE_ID,
@@ -149,6 +151,7 @@ const OTHER_KEYS = [
 	'DEDALO_RAG_LLM_MODEL',
 	'DEDALO_RAG_LLM_API_KEY',
 	'DEDALO_RAG_EMBEDDING_PROVIDER',
+	'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
 	// The D-census legs arm the embedding sidecars at the counting stand-in.
 	'DEDALO_RAG_EMBEDDING_ENDPOINT',
 	'DEDALO_RAG_EMBEDDING_MODEL',
@@ -184,6 +187,8 @@ const chatBodies: string[] = [];
 const EXTERNAL_ANSWER = 'ZZSPEND-EXTERNAL-EARLIER-ANSWER';
 /** Embedding calls the stand-in answered (text sidecar `/embed`, multimodal `/text` + `/image`). */
 let embedCalls = 0;
+/** The billed total the stand-in reported for its LAST chat turn (the RCY-381 settlement check). */
+let lastChatTotal = 0;
 /** The stand-in's embedding paths (sidecar contracts: embedding_provider.ts, multimodal_embedding_provider.ts). */
 const EMBED_PATHS: Record<string, string> = {
 	'/zzembed/embed': 'input',
@@ -333,6 +338,7 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 					completion_tokens: 2,
 					total_tokens: promptTokens + 2,
 				};
+				lastChatTotal = usage.total_tokens;
 				if (body.stream === true) {
 					const chunk = {
 						choices: [{ index: 0, delta: { content: answer }, finish_reason: 'stop' }],
@@ -1057,8 +1063,10 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 		// S2, 2026-10-01). The census is OUTCOME-DERIVED and TOTAL over the action
 		// table: both embedding sidecars point at the counting stand-in, every
 		// action in ragApiActions is driven once, and a door that made a model
-		// call (an embedding or a chat turn) without moving the caller's ledger is
-		// RED. A new action without a row here is RED (the table must equal the
+		// call without moving the ledger column OF THAT CALL'S KIND is RED (an
+		// embedding → embeds; a chat turn → runs, and tokens settled to exactly
+		// the reported usage — RCY-381: a door total let `ask`'s embedding hide a
+		// refunded chat turn). One passage is planted so `ask` really grounds. A new action without a row here is RED (the table must equal the
 		// registry), and every door MEASURED to spend an embedding gets the
 		// budget-1 leg below — derived from the census, never a hand list.
 		const RAG_DOORS: Record<
@@ -1100,8 +1108,49 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				who: () => ids.control,
 			},
 		};
-		/** The census result: per door, the model calls it made and the ledger it moved. */
-		const measured = new Map<string, { modelCalls: number; embeds: number; spent: number }>();
+		/**
+		 * The census result: per door, the model calls it made BY KIND and the
+		 * ledger columns it moved. Per kind, not per door (RCY-381): `ask` makes an
+		 * embedding AND a chat turn, and a door total let the embedding alone
+		 * satisfy "spent", so a refunded chat turn stayed green.
+		 */
+		const measured = new Map<
+			string,
+			{
+				embedCalls: number;
+				chatCalls: number;
+				embeds: number;
+				runs: number;
+				tokens: number;
+				chatTotal: number;
+			}
+		>();
+		/**
+		 * One indexed passage on the census seed, in the sidecar stand-in's model
+		 * partition (every stand-in vector is the same unit vector, so the dense
+		 * leg finds it): the census `ask` is GROUNDED and makes its chat turn.
+		 * Words disjoint from every other query of this file, so no lexical leg
+		 * elsewhere grounds by accident.
+		 */
+		const plantCensusPassage = () =>
+			upsertEmbeddingRows([
+				{
+					sectionTipo: AUTHZ_SECTION,
+					sectionId: seedId,
+					componentTipo: AUTHZ_TEXT_AREA,
+					lang: 'lg-spa',
+					chunkIndex: 0,
+					provider: 'sidecar',
+					model: 'zzspend-embed',
+					dimension: 8,
+					embedding: [1, 0, 0, 0, 0, 0, 0, 0],
+					sourceHash: 'zzspend-census-passage',
+					sourceText: 'Ceramica vidriada con decoracion vegetal',
+					tokenCount: null,
+					parentKey: null,
+					chunkMeta: null,
+				},
+			]);
 		const armSidecars = () => {
 			process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'sidecar';
 			process.env.DEDALO_RAG_EMBEDDING_ENDPOINT = `http://127.0.0.1:${provider?.port}/zzembed`;
@@ -1110,6 +1159,9 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 			process.env.DEDALO_RAG_MULTIMODAL_ENDPOINT = `http://127.0.0.1:${provider?.port}/zzmm`;
 			process.env.DEDALO_RAG_MULTIMODAL_PROVIDER = 'local';
 			process.env.DEDALO_RAG_MULTIMODAL_MODEL = 'zzspend-mm';
+			// The census ask's LLM endpoint is off-box by configuration: external
+			// generation is opted in, so the grounded ask reaches its chat turn.
+			process.env.DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT = 'true';
 		};
 		const disarmSidecars = () => {
 			process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'stub';
@@ -1120,46 +1172,57 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 				'DEDALO_RAG_MULTIMODAL_ENDPOINT',
 				'DEDALO_RAG_MULTIMODAL_PROVIDER',
 				'DEDALO_RAG_MULTIMODAL_MODEL',
+				'DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT',
 			]) {
 				delete process.env[key];
 			}
 		};
-		const ledgerTotal = (spend: Awaited<ReturnType<typeof readAiSpend>>) =>
-			spend.runs + spend.tokens + spend.embeds + spend.vision;
 
 		test('CENSUS: the door table is the dd_rag_api registry — a new action needs its row', () => {
 			expect(Object.keys(RAG_DOORS).sort()).toEqual(Object.keys(ragApiActions).sort());
 		});
 
-		test("CENSUS: every dd_rag_api door that calls a model moves the caller's ledger", async () => {
+		test("CENSUS: every dd_rag_api door that calls a model moves the caller's ledger — per call kind", async () => {
 			await budgets({});
 			armSidecars();
+			await plantCensusPassage();
 			try {
 				for (const [action, door] of Object.entries(RAG_DOORS)) {
 					const principal = door.who();
 					await sweepAiSpendLedger([principal.userId]);
-					const before = embedCalls + providerCalls;
+					const embedBefore = embedCalls;
+					const chatBefore = providerCalls;
+					lastChatTotal = 0;
 					const result = await call('dd_rag_api', action, door.options(), principal);
 					// Served — a door that answered with an error proved nothing about its spend.
 					expect({ action, status: result.status }).toEqual({ action, status: 200 });
 					const spend = await readAiSpend(principal);
 					measured.set(action, {
-						modelCalls: embedCalls + providerCalls - before,
+						embedCalls: embedCalls - embedBefore,
+						chatCalls: providerCalls - chatBefore,
 						embeds: spend.embeds,
-						spent: ledgerTotal(spend),
+						runs: spend.runs,
+						tokens: spend.tokens,
+						chatTotal: lastChatTotal,
 					});
 				}
 			} finally {
 				disarmSidecars();
+				await deleteRecordChunks(AUTHZ_SECTION, seedId);
 			}
-			const unmetered = [...measured]
-				.filter(([, row]) => row.modelCalls > 0 && row.spent === 0)
-				.map(([action]) => action);
+			// An embedding moves `embeds`; a chat turn moves `runs` AND settles
+			// `tokens` to exactly the usage the provider reported.
+			const unmetered = [...measured].flatMap(([action, row]) => [
+				...(row.embedCalls > 0 && row.embeds === 0 ? [`${action}: embedding`] : []),
+				...(row.chatCalls > 0 && (row.runs === 0 || row.tokens !== row.chatTotal)
+					? [`${action}: chat turn (runs ${row.runs}, tokens ${row.tokens} ≠ ${row.chatTotal})`]
+					: []),
+			]);
 			expect(unmetered).toEqual([]);
-			// Non-degeneracy: the census really saw the model doors call a model (a
-			// stand-in nobody reached would make every row "no call, no spend").
-			const calling = [...measured].filter(([, row]) => row.modelCalls > 0).map(([a]) => a);
-			expect(calling).toEqual(
+			// Non-degeneracy: the census really saw the model doors call a model of
+			// EACH kind (a stand-in nobody reached would make every row "no call, no spend").
+			const embedding = [...measured].filter(([, row]) => row.embedCalls > 0).map(([a]) => a);
+			expect(embedding).toEqual(
 				expect.arrayContaining([
 					'semantic_search',
 					'retrieve',
@@ -1168,6 +1231,9 @@ describe.if(DB_READY)('TOOLS-4 — AI spend is granted and metered', () => {
 					'ask',
 				]),
 			);
+			const chatting = [...measured].filter(([, row]) => row.chatCalls > 0).map(([a]) => a);
+			expect(chatting).toEqual(['ask']);
+			expect(measured.get('ask')?.chatTotal).toBeGreaterThan(0);
 		});
 
 		test('embed budget 1: for EVERY door the census measured spending an embedding, the SECOND call is ai.budget_exhausted (429)', async () => {

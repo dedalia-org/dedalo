@@ -148,7 +148,7 @@ beforeAll(async () => {
 		const textContributor = id === SEED_DENIED ? DENIED_TEXT_COMPONENT : TEXT_COMPONENT;
 		rows.push(
 			row(id, 'text', textVector, GROUP_TIPO, {
-				contributors: [{ componentTipo: textContributor, sectionTipos: [SECTION] }],
+				contributors: [{ componentTipo: textContributor, sectionTipos: [SECTION], gated: [] }],
 			}),
 			row(id, 'image', imageVector, id === SEED_DENIED ? DENIED_IMAGE_COMPONENT : IMAGE_COMPONENT, {
 				view: 'obverse',

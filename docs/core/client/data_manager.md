@@ -431,7 +431,6 @@ All in `core/common/js/data_manager.js` unless noted.
 | `error_text`, `render_error_toast` / `_inline` / `_panel` / `_modal` | `render_api_error.js` | text-only rendering, labels first |
 | `get_element_context(source)` | method | `get_element_context` action, always `prevent_lock:true` (context, no data) |
 | `resolve_model(tipo, section_tipo)` | method | model class for a tipo; cached in `page_globals.models` |
-| `get_matrix_ontology_locator(tipo)` | method | `{section_tipo, section_id}` for a tipo; cached in `page_globals.ontology_info` |
 | `get_page_element(options)` | method | fully rendered page element (`get_page_element` action) |
 | `request_stream` / `request_fetch_stream` / `read_stream` | methods | SSE / NDJSON streaming (`read_stream` returns its reader) |
 | `release_stream_reader(reader, reason)` | exported | cancel one reader and splice it out of `page_globals.stream_readers` — the teardown that gives the connection back |

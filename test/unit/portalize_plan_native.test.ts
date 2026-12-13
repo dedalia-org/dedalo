@@ -12,10 +12,12 @@
  * data loss. Four cases below pin exactly that.
  *
  * SCRATCH SURFACES (this file's namespace only — other agents write the same DB
- * concurrently): matrix_test rows with section_tipo='test3' and section_id in
- * 941000-941999; component tipos `zztportsrc1` / `zztporttgt1` (unique to this
- * file, so no other row in test3 can contribute a move). No table-global count
- * is asserted anywhere.
+ * concurrently): the DRY-RUN and refusal legs use matrix_test rows with
+ * section_tipo='test3' and section_id in 941000-941999 and component tipos
+ * `zztportsrc1` / `zztporttgt1` (unique to this file, so no other row in test3
+ * can contribute a move); the EXECUTED legs (section 9) run on the file's own
+ * scratch situation `zztpx` (counter-allocated records, swept, residue 0). No
+ * table-global count is asserted anywhere.
  *
  * ------------------------------------------------------------------------
  * STILL UNGATED after this file (stated per the plan's requirement):
@@ -23,11 +25,10 @@
  *    zzt* tipo has no ontology node, so the ONLY way to reach the guard is a
  *    section that resolves for one side and not the other — not constructible
  *    on a scratch surface without an ontology write);
- *  - the EXECUTE path entirely: the create→write-flat→link-portal→null-source
- *    →relocate-TM ORDER, and the partial-application window (there is NO
- *    transaction around those five steps; a failure between 1 and 3 leaves the
- *    data duplicated, between 3 and 4 leaves the TM orphaned). Executing it
- *    here would create real records through createSectionRecord + counters;
+ *  - the EXECUTE path is gated in section 9 (RCY-235: the chokepoint for source
+ *    and target, the actor, the paging, the walk ceiling) and by
+ *    obligation_ledger_native 7h/7i (observer mirrors, the relocation posture);
+ *    the TM relocation step's outcome is not asserted here;
  *  - PARTIAL: the four dry-run deltas ARE asserted below, but only for one
  *    scratch row (the delta ORDER and per-op detail strings are pinned; the
  *    multi-row accumulation is not).
@@ -50,7 +51,21 @@
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import {
+	type RagRecordEvent,
+	registeredRagRecordHook,
+	registerRagRecordHook,
+	registerSectionDataListener,
+	unregisterSectionDataListener,
+} from '../../src/core/section_record/save_event.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { executePortalize, portalizeOne } from '../../src/core/update/transform/portalize.ts';
 import {
 	collectPortalizeMoves,
@@ -61,6 +76,9 @@ import {
 	portalValueRefusal,
 } from '../../src/core/update/transform/portalize_plan.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
+import { countActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 const SRC = 'zztportsrc1';
 const TGT = 'zztporttgt1';
@@ -340,7 +358,7 @@ beforeAll(async () => {
 	const id = rows[0]?.id;
 	if (typeof id !== 'number') throw new Error('scratch seed failed — no id returned');
 	scratchRowId = id;
-});
+}, 60_000);
 
 afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
@@ -358,7 +376,7 @@ afterAll(async () => {
 	)) as { rows: string | number; tm: string | number }[];
 	const left = Number(residue[0]?.rows) + Number(residue[0]?.tm);
 	if (left !== 0) throw new Error(`portalize scratch residue left behind: ${left}`);
-});
+}, 60_000);
 
 test('portalizeOne dry-run: 4 deltas for the scratch row, nothing written', async () => {
 	if (scratchRowId === null) throw new Error('scratch row missing — seed did not run');
@@ -597,7 +615,7 @@ beforeAll(async () => {
 			JSON.stringify({ test99: 'not-a-locator-array' }),
 		] as (string | number)[],
 	);
-});
+}, 60_000);
 
 afterAll(async () => {
 	await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
@@ -608,7 +626,7 @@ afterAll(async () => {
 		SCRATCH_TIPO,
 		REFUSE_ID,
 	]);
-});
+}, 60_000);
 
 test('D6: a row whose portal holds a non-array is reported and SKIPPED, not clobbered', async () => {
 	const recorder = new TransformRecorder(true);
@@ -634,3 +652,225 @@ test('D6: a row whose portal holds a non-array is reported and SKIPPED, not clob
 	expect(JSON.parse(after[0]?.data ?? 'null')).toEqual({ [REFUSE_SRC]: 'keep me' });
 	expect(JSON.parse(after[0]?.relation ?? 'null')).toEqual({ test99: 'not-a-locator-array' });
 });
+
+// ---------------------------------------------------------------------------
+// 9. RCY-235: an EXECUTED portalize is a record write — obligations, actor, paging
+// ---------------------------------------------------------------------------
+
+const EXEC_SRC = 'zztportx1';
+const EXEC_TGT = 'zztportxt1';
+const EXEC_PORTAL = 'zztportxp1';
+/** A user id that is not root: the run's actor must be the operator's, never -1. */
+const OPERATOR = 4242;
+/**
+ * The executed legs' OWN section (review C15): a scratch `zz` situation torn
+ * down after — never the shared test3 playground, never a fixed section_id. Its
+ * records are counter-allocated creates, every one swept with its history and
+ * activity, residue asserted 0.
+ */
+const EXEC_SITUATION = situation({
+	tld: 'zztpx',
+	name: 'portalize executed legs',
+	nodes: [
+		{ tipo: 'zztpx1', parent: 'test1', model: 'section', term: { 'lg-eng': 'portalize exec' } },
+	],
+});
+const EXEC_SECTION = 'zztpx1';
+let EXEC_TABLE = '';
+/** Every record the executed legs created or seeded (swept: activity rows). */
+const execRecords: number[] = [];
+let execSeeds: number[] = [];
+
+const EXEC_ITEM = {
+	source_section: EXEC_SECTION,
+	target_section: EXEC_SECTION,
+	portal: EXEC_PORTAL,
+	components: [{ source_tipo: EXEC_SRC, target_tipo: EXEC_TGT }],
+};
+
+beforeAll(async () => {
+	await ensureSituation(EXEC_SITUATION);
+	EXEC_TABLE = (await getMatrixTableFromTipo(EXEC_SECTION)) ?? '';
+	expect(EXEC_TABLE, 'FLOOR: the scratch section resolves a matrix table').not.toBe('');
+}, 60_000);
+
+afterAll(async () => {
+	await sweepRecordActivityRows(EXEC_SECTION, execRecords);
+	expect(await countActivityRows(EXEC_SECTION, execRecords), 'activity residue').toBe(0);
+	expect(await dropSituation(EXEC_SITUATION), 'zztpx residue after drop').toBe(0);
+	const [history] = (await sql.unsafe(
+		'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1',
+		[EXEC_SECTION],
+	)) as { n: number }[];
+	expect(history?.n, 'history residue').toBe(0);
+}, 60_000);
+
+/** `count` source records of the scratch section, each holding `key` (counter-allocated). */
+async function seedExecRows(count = 2, key = EXEC_SRC): Promise<number[]> {
+	const ids: number[] = [];
+	for (let index = 0; index < count; index++) {
+		const id = await createSectionRecord(EXEC_SECTION, OPERATOR);
+		await sql.unsafe(
+			`UPDATE "${EXEC_TABLE}" SET data = COALESCE(data, '{}'::jsonb) || $3::text::jsonb
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[EXEC_SECTION, id, JSON.stringify({ [key]: [{ id: 1, value: `moved ${index}` }] })],
+		);
+		ids.push(id);
+	}
+	execRecords.push(...ids);
+	execSeeds = ids;
+	return ids;
+}
+
+/** The new records a portalize made: the ids its portal links on the source rows name. */
+async function linkedTargets(): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT relation::text AS relation FROM "${EXEC_TABLE}"
+		  WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[]) ORDER BY section_id`,
+		[EXEC_SECTION, execSeeds.join(',')],
+	)) as { relation: string | null }[];
+	return rows.flatMap((row) =>
+		((JSON.parse(row.relation ?? '{}')[EXEC_PORTAL] ?? []) as { section_id: number }[]).map(
+			(locator) => Number(locator.section_id),
+		),
+	);
+}
+
+/** Every record of the scratch section (the walk's whole universe). */
+async function execSectionIds(): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM "${EXEC_TABLE}" WHERE section_tipo = $1 ORDER BY section_id`,
+		[EXEC_SECTION],
+	)) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
+/** Sweep the scratch section's records (rows + history) between legs; activity rows in afterAll. */
+async function cleanExec(): Promise<void> {
+	for (const id of await execSectionIds()) {
+		if (!execRecords.includes(id)) execRecords.push(id);
+		await cleanScratchRecord(EXEC_SECTION, id, EXEC_TABLE);
+	}
+	expect(await execSectionIds(), 'the scratch section is empty between legs').toEqual([]);
+}
+
+test('RCY-235: an executed portalize runs the record chokepoint for source AND target, as the operator', async () => {
+	await cleanExec();
+	const seeds = await seedExecRows();
+	const ragEvents: RagRecordEvent[] = [];
+	const notified: string[] = [];
+	const listener = (tipo: string): void => void notified.push(tipo);
+	const previousRag = registeredRagRecordHook();
+	registerSectionDataListener(listener);
+	registerRagRecordHook(async (event) => void ragEvents.push(event));
+	const pages: number[] = [];
+	let targets: number[] = [];
+	try {
+		const recorder = new TransformRecorder(false);
+		await asTransformOperator(
+			() =>
+				withTransaction(() =>
+					portalizeOne(EXEC_ITEM, recorder, {
+						pageSize: 3,
+						onPage: (rows) => void pages.push(rows),
+					}),
+				),
+			OPERATOR,
+		);
+		targets = await linkedTargets();
+		expect(recorder.errors).toEqual([]);
+		// FLOOR: both rows moved — one new record each
+		expect(targets.length).toBe(2);
+		// the source rows lost the moved key; each new record holds it
+		const sources = (await sql.unsafe(
+			`SELECT data::text AS data FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
+			[EXEC_SECTION, seeds.join(',')],
+		)) as { data: string }[];
+		for (const row of sources) expect(JSON.parse(row.data)[EXEC_SRC] ?? null).toBeNull();
+		for (const id of targets) {
+			const [born] = (await sql.unsafe(
+				`SELECT data::text AS data, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				[EXEC_SECTION, id],
+			)) as { data: string; relation: string }[];
+			expect(JSON.parse(born?.data ?? '{}')[EXEC_TGT]?.[0]?.value).toMatch(/^moved /);
+			// the actor is the OPERATOR the run carries, never the constant -1
+			expect(JSON.parse(born?.relation ?? '{}').dd200?.[0]?.section_id).toBe(OPERATOR);
+		}
+		// THE OUTCOME: each source row and each new record was re-indexed, and the
+		// section's data caches fanned out — the chokepoint's hook ran for both
+		const indexed = ragEvents
+			.filter((event) => event.kind === 'index' && event.sectionTipo === EXEC_SECTION)
+			.map((event) => Number(event.sectionId));
+		for (const id of [...seeds, ...targets]) expect(indexed).toContain(id);
+		expect(notified).toContain(EXEC_SECTION);
+		// paged: no page above the bound, and the walk ends on an EMPTY page
+		expect(Math.max(...pages)).toBeLessThanOrEqual(3);
+		expect(pages.at(-1)).toBe(0);
+	} finally {
+		unregisterSectionDataListener(listener);
+		registerRagRecordHook(previousRag);
+		await cleanExec();
+	}
+}, 60_000);
+
+test('RCY-235: an EXECUTE with no acting principal is refused before any write', async () => {
+	await cleanExec();
+	await seedExecRows();
+	try {
+		await expect(portalizeOne(EXEC_ITEM, new TransformRecorder(false))).rejects.toMatchObject({
+			code: 'update.refused',
+			coordinates: { rule: 'move_to_portal_no_principal' },
+		});
+		expect(await linkedTargets()).toEqual([]);
+		expect(await execSectionIds(), 'nothing was created').toEqual(execSeeds);
+	} finally {
+		await cleanExec();
+	}
+});
+
+test('the walk CEILING: a record the run creates in the SAME section is never walked as a source (a component mapped onto itself)', async () => {
+	await cleanExec();
+	// the moved key IS the kept key: a born record holds what a source holds
+	const seeds = await seedExecRows(3, EXEC_SRC);
+	const pages: number[] = [];
+	try {
+		await asTransformOperator(
+			() =>
+				withTransaction(() =>
+					portalizeOne(
+						{ ...EXEC_ITEM, components: [{ source_tipo: EXEC_SRC, target_tipo: EXEC_SRC }] },
+						new TransformRecorder(false),
+						{
+							pageSize: 1,
+							onPage: (rows) => {
+								pages.push(rows);
+								// a walk feeding on its own births never ends: stop it, red
+								if (pages.length > 20)
+									throw new Error(`the walk did not end: ${pages.length} pages`);
+							},
+						},
+					),
+				),
+			OPERATOR,
+		);
+		const targets = await linkedTargets();
+		// exactly ONE new record per seeded source — none born from a born record
+		expect(targets.length).toBe(seeds.length);
+		expect((await execSectionIds()).length).toBe(seeds.length * 2);
+		// the walk read the seeded rows only (one per page) and ended on an empty page
+		expect(pages).toEqual([1, 1, 1, 0]);
+		for (const id of targets) {
+			const [born] = (await sql.unsafe(
+				`SELECT data::text AS data, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				[EXEC_SECTION, id],
+			)) as { data: string | null; relation: string | null }[];
+			expect(JSON.parse(born?.data ?? '{}')[EXEC_SRC]?.[0]?.value).toMatch(/^moved /);
+			expect(
+				JSON.parse(born?.relation ?? '{}')[EXEC_PORTAL],
+				'a born record was portalized again',
+			).toBeUndefined();
+		}
+	} finally {
+		await cleanExec();
+	}
+}, 60_000);

@@ -438,6 +438,15 @@ password file, but the one place a credential value exists in the adoption path 
 `PreInstance.credentials`, kept in its own field so that "does this record carry a secret" is
 answerable by reading a type, and leaving it exactly once — into a `0600` file.
 
+**Every io the CLI wires reaches its directory pinned.** `hostIo()` walks each mutating
+door's parent from `/` (`pinned_path.ts`): a link at an intermediate component, in a directory
+that is not root's alone, is refused, never followed. `adoptIo()` and `removalIo()` spread
+`hostIo()` and add only reads, except removal's `unlink`. That `unlink` is pinned as well,
+and it may remove a link entry (the `sites-enabled` link) without following it. Adoption's
+relocate moves only a real directory or regular file owned by the pre-instance service user.
+`tests/provision_host_io.test.ts` probes every mutating door of every `*Io` factory in
+`hostDeps()`, so an override that goes back to a by-path call is red.
+
 Operator-facing procedure (declaring, provisioning, adopting, decommissioning, backups) is in
 the [site builder management page](../administration/site_builder.md).
 
@@ -685,8 +694,10 @@ skills, the MCP servers of its account file) is closed by the PLANT argv
 The daemon checks the shape, as a closed world, inside conformance — at admission, at the
 run's open and at boot — and refuses a site whose HOME differs (`unit_nonconformant`, naming
 the path). `provision apply` rebuilds exactly the HOMEs that check refuses (one predicate,
-`turnHomeShapeProblems`, shared by the daemon and the plan): the daemon is stopped, the
-identity proved idle, the skeleton staged at `s<k>/turn.next`, the CLI's STATE — an allowlist:
+`turnHomeShapeProblems`, shared by the daemon and the plan): the daemon is stopped (always,
+even when `is-active` says it is not running: a crashed `Restart=always` daemon waiting to
+restart reads inactive, and `stop` cancels the pending restart), the identity and the service
+user proved idle (`pgrep -U`), the skeleton staged at `s<k>/turn.next`, the CLI's STATE — an allowlist:
 its session transcripts, account file and login — carried into `state/claude` by rename, the
 old HOME closed root-only and archived into `<agent state root>/retired/` (masked by every
 unit; the rename is proved to stay on one filesystem first), then swapped in — never re-owned

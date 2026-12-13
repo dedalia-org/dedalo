@@ -22,9 +22,9 @@
 
 import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
-import { NotFoundError, isRequestStop } from '../errors';
+import { NotFoundError, ValidationError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
-import { stripMarkup, tcMarks } from '../utils/timecode';
+import { firstMarkMatch, stripMarkup, tcMarks } from '../utils/timecode';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
 import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
 import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
@@ -47,7 +47,9 @@ export async function getAvIndexationFragment(
   const { tcIn: tc_in, tcOut: tc_out } = passage;
 
   const speakers = await getSpeakers(db, section_id, source.lang);
-  const terms = await getTermsForLocator(db, locator);
+  // In the language of the transcription served (as the speakers): a thesaurus is published
+  // one row per (term, lang), and a lang-less read listed every variant (RCY-266).
+  const terms = await getTermsForLocator(db, locator, source.lang);
 
   return {
     locator: { section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out },
@@ -79,6 +81,9 @@ function cutPassage(transcription: string, locator: Locator): { text: string; tc
 
 /** An index mark of `tagId` in the text_area grammar (constants DEDALO_MARK_PATTERN): `[index-<state>-<id>(-label)(-data:…:data)]`. */
 function indexMark(tagId: number, closing: boolean): RegExp {
+  // Interpolated into a pattern: only an integer may get there — `1.5` would be `1<any>5`
+  // and match tag 105 (RCY-278). The doors refuse it first; this is the backstop.
+  if (!Number.isSafeInteger(tagId)) throw new ValidationError(`tag_id must be an integer, got ${tagId}`);
   return new RegExp(`\\[${closing ? '\\/' : ''}index-[a-z]-${tagId}(?:-[^\\-\\]]{0,22})?(?:-data:[\\s\\S]{0,4096}?:data)?\\]`);
 }
 
@@ -89,10 +94,12 @@ function indexMark(tagId: number, closing: boolean): RegExp {
  * missing. EXPORTED FOR THE TESTS.
  */
 export function tagPassage(transcription: string, tagId: number): { text: string; tcIn: number; tcOut: number } | null {
-  const open = indexMark(tagId, false).exec(transcription);
+  // Found on the scan text (utils/timecode firstMarkMatch): an unterminated `-data:` flood
+  // costs a linear pass, never 4096 steps per opener (RCY-269).
+  const open = firstMarkMatch(transcription, indexMark(tagId, false));
   if (open === null) return null;
-  const from = open.index + open[0].length;
-  const close = indexMark(tagId, true).exec(transcription.slice(from));
+  const from = open.index + open.length;
+  const close = firstMarkMatch(transcription.slice(from), indexMark(tagId, true));
   if (close === null) return null;
   const to = from + close.index;
   const marks = tcMarks(transcription);
@@ -220,7 +227,15 @@ export interface TermLocatorKey {
   section_tipo?: string;
   component_tipo: string;
   tag_id: number;
+  /** The language whose rows label the terms — in every thesaurus table that has a `lang` column. */
+  lang?: string;
 }
+
+/**
+ * A thesaurus table of the UNION: its quoted name, and whether it has a `lang` column (a
+ * published table is one row per (term, lang)). A bare string is a table without one.
+ */
+export type ThesaurusSource = string | { table: string; hasLang: boolean };
 
 /** A LIKE pattern that matches `text` literally (its `%`, `_` and `\` escaped). */
 function likeLiteral(text: string): string {
@@ -240,18 +255,33 @@ function likeLiteral(text: string): string {
  * popular term's multi-megabyte indexation never leaves the database, and no candidate cap
  * can drop a term that really indexes the locator.
  *
+ * The cap counts TERMS, not language rows (RCY-266): rows are grouped by term_id before the
+ * LIMIT, so a 3-language thesaurus no longer spends 3 of the 10 places on one term. With
+ * `key.lang` the LABEL is that language's (MIN(term) of the term's rows in it, or of a
+ * lang-less table's rows) and, for a term with no row in it, FALLS BACK to MIN(term) of every
+ * language — an untranslated term stays listed (review 2026-12-11: filtering its rows out
+ * dropped an indexation fact from the public answer with no notice). Deterministic either way;
+ * one row per term_id.
+ *
  * The LIKE on the quoted component_tipo is a cheap PRE-filter only (form-agnostic: a tipo is
  * always a JSON string); the JSON_TABLE match decides.
  */
 export function termsForLocatorSql(
-  thesaurusTables: readonly string[],
+  thesaurusTables: readonly ThesaurusSource[],
   key: TermLocatorKey,
 ): { sql: string; params: string[] } | null {
   if (thesaurusTables.length === 0) return null;
   const union = thesaurusTables
-    .map(table => `SELECT term_id, term, indexation FROM ${table}`)
+    .map(source => (typeof source === 'string' ? { table: source, hasLang: false } : source))
+    .map(({ table, hasLang }) => `SELECT term_id, term, indexation, ${hasLang ? 'lang' : 'NULL'} AS term_lang FROM ${table}`)
     .join('\n        UNION ALL\n        ');
+  // The label's language, bound FIRST: its placeholder is in the SELECT list, before WHERE's.
+  const label =
+    key.lang === undefined
+      ? 'MIN(t.term)'
+      : 'COALESCE(MIN(CASE WHEN t.term_lang = ? OR t.term_lang IS NULL THEN t.term END), MIN(t.term))';
   const params = [
+    ...(key.lang === undefined ? [] : [key.lang]),
     `%${likeLiteral(JSON.stringify(key.component_tipo))}%`,
     String(key.section_id),
     key.component_tipo,
@@ -263,7 +293,7 @@ export function termsForLocatorSql(
     params.push(key.section_tipo);
   }
   const sql = `
-      SELECT DISTINCT t.term_id, t.term
+      SELECT t.term_id, ${label} AS term
       FROM (
         ${union}
       ) t,
@@ -278,6 +308,7 @@ export function termsForLocatorSql(
       ) AS loc
       WHERE t.indexation LIKE ?
         AND loc.section_id = ? AND loc.component_tipo = ? AND loc.tag_id = ?${sectionTipoClause}
+      GROUP BY t.term_id
       ORDER BY t.term_id
       LIMIT ${MAX_TERMS}
     `;
@@ -293,6 +324,13 @@ async function thesaurusTables(db: string): Promise<string[]> {
   return avSchema.thesaurusTables ?? thesaurusTablesOf(await listTables(db));
 }
 
+/** Each thesaurus table quoted, with whether it has a `lang` column (the cached schema lookup). */
+async function thesaurusSources(db: string, tables: readonly string[]): Promise<ThesaurusSource[]> {
+  const sources: ThesaurusSource[] = [];
+  for (const table of tables) sources.push({ table: `\`${table}\``, hasLang: await tableHasColumn(db, table, COLUMNS.LANG) });
+  return sources;
+}
+
 /** The tables of a schema listing that have the thesaurus shape (and a name safe to interpolate). EXPORTED FOR THE TESTS. */
 export function thesaurusTablesOf(tables: readonly TableInfo[]): string[] {
   const shape = [COLUMNS.TERM_ID, COLUMNS.TERM, COLUMNS.INDEXATION];
@@ -305,22 +343,18 @@ export function thesaurusTablesOf(tables: readonly TableInfo[]): string[] {
 async function getTermsForLocator(
   db: string,
   locator: Locator,
+  lang: string | undefined,
 ): Promise<Array<{ term_id: string; term: string }>> {
   const { section_id, section_tipo, component_tipo, tag_id } = locator;
   if (!component_tipo || !tag_id) return [];
 
   try {
-    const tables = (await thesaurusTables(db)).map(table => `\`${table}\``);
-    const statement = termsForLocatorSql(tables, {
-      section_id,
-      section_tipo,
-      component_tipo,
-      tag_id,
-    });
+    const sources = await thesaurusSources(db, await thesaurusTables(db));
+    const statement = termsForLocatorSql(sources, { section_id, section_tipo, component_tipo, tag_id, lang });
     if (statement === null) return [];
-    // 'bounded': at most MAX_TERMS rows of two short columns (term_id, term).
+    // 'bounded': at most MAX_TERMS rows (one per term_id) of two short columns (term_id, term).
     const rows = await dbExecute<DbRow[]>(db, statement.sql, statement.params, 'bounded');
-    return oncePerTerm(rows as unknown as Array<{ term_id: string; term: string }>);
+    return (rows as unknown as Array<{ term_id: string; term: string }>).map(({ term_id, term }) => ({ term_id, term }));
   } catch (error) {
     // A request stop (budget 429 / statement time limit 504) is not a missing thesaurus:
     // serving the fragment without terms would turn it into a silent 200.
@@ -335,13 +369,4 @@ async function getTermsForLocator(
     );
     return [];
   }
-}
-
-/** Once per term_id (a term id published in two thesaurus tables is one term). */
-function oncePerTerm(rows: Array<{ term_id: string; term: string }>): Array<{ term_id: string; term: string }> {
-  const terms = new Map<string, { term_id: string; term: string }>();
-  for (const row of rows) {
-    if (!terms.has(row.term_id)) terms.set(row.term_id, { term_id: row.term_id, term: row.term });
-  }
-  return [...terms.values()];
 }

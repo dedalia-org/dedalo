@@ -70,3 +70,26 @@ entry ledgers.
 Operational note: `rebuild_media_index` is idempotent — markers are derived from
 the published rows — so an install that lost a table's markers to the old key
 recovers with one global-admin rebuild. No migration ships with this change.
+
+## Addendum 2026-12-11 — the node selection is per ELEMENT, applied once by the target walk (RCY-253)
+
+The real-preferred / first-alias rule above was applied per DATABASE, here, and
+nowhere else: the delete door and the shared-table owner rule
+(`markSharedSourceTables`) read the raw target list, which carried an alias
+node the compile never writes (compile publishes a section through ONE node per
+element, `getSectionNodeForElement`: a real table wins, the first alias is the
+fallback). Three doors, three owner rules — and a never-written alias of
+section S marked section T's own table `shared_with`, so every record delete of
+T became terminal (rows and media stayed public).
+
+Now the target walk applies the compile's rule ONCE, per (section, element)
+(`keepWrittenTargets`), before `markSharedSourceTables`; every consumer —
+delete, reconcile, owner rule and this selection — reads that list. This
+selection only dedupes by (database, table).
+
+Shape change for the marker rebuild: an alias table that a DIFFERENT element
+writes (its only node for the section) in a database that also holds another
+element's real table is now indexed — it holds published rows. A real table's
+alias under the SAME element is still never indexed. Gate: `test/unit/diffusion_graph_native.test.ts` (selection legs updated; the
+walk leg 'RCY-253: a real table's alias under the SAME element … marks no other
+section shared' builds the compile-accepted shape → no `shared_with`).

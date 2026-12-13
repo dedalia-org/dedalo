@@ -59,6 +59,7 @@ import {
 	type ApiRequestContext,
 	requirePrincipal,
 } from '../handler_context.ts';
+import { chargeRequestBudget } from '../request_budget.ts';
 import type { ApiResult } from '../response.ts';
 import { relationTargetsAction } from './relation_targets.ts';
 import { normalizeTermLocators } from './section_terms.ts';
@@ -742,6 +743,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 			// since this branch deliberately short-circuits the level-2 gate, the
 			// record-scope gate and refuseAreaWrite below. So the required level is
 			// a function of what the batch actually does.
+			chargeChangedData(dataPayload.changed_data, 'save.temporal');
 			const temporalCreates = dataPayload.changed_data.some(
 				(change) => change.action === 'add_new_element',
 			);
@@ -874,6 +876,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 				message: 'save: data.changed_data must be an array',
 			});
 		}
+		chargeChangedData(dataPayload.changed_data, 'save');
 
 		// The lang this request speaks: source.lang, or — when it names none —
 		// the request's data lang for a translatable main, lg-nolan otherwise
@@ -2276,6 +2279,24 @@ export const coreApiActions: Record<string, ActionHandler> = {
 const ACTIVITY_EXCLUDED_PRESET_TIPOS: ReadonlySet<string> = new Set(['dd655', 'dd623']);
 
 /**
+ * RCY-012 (E2): a save's WEIGHT is charged to the request budget BEFORE the
+ * transaction, at every save door (persisted, temporal, non-record): one unit
+ * per change plus one per item of an array value (a set_data carries the whole
+ * value — a profile's permission matrix, a portal's every locator). The
+ * changed_data LENGTH is also bounded by the parse door's structural walk
+ * (SERVER_REQUEST_MAX_ARRAY); the values are payload the walk does not count,
+ * so this charge is what bounds them, shared with the request's other fan-outs.
+ */
+function chargeChangedData(changedData: readonly unknown[], door: string): void {
+	let units = changedData.length;
+	for (const change of changedData) {
+		const value = (change as { value?: unknown } | null)?.value;
+		if (Array.isArray(value)) units += value.length;
+	}
+	chargeRequestBudget(units, `dd_core_api.${door}.changed_data`);
+}
+
+/**
  * LOAD activity for a section/area read (PHP dd_core_api::log_activity :3603).
  * Appends a 'LOAD EDIT'/'LOAD LIST' audit row keyed by the read's SECTION/AREA
  * tipo — the stream the dashboard timeline aggregates. Fire-and-swallow: an
@@ -2306,6 +2327,7 @@ async function resolveNonRecordSave(
 			message: 'save: data.changed_data must be an array',
 		});
 	}
+	chargeChangedData(dataPayload.changed_data, 'save.non_record');
 	const { getColumnNameByModel: columnOf, getModelByTipo: modelOf } = await import(
 		'../../ontology/resolver.ts'
 	);

@@ -1,6 +1,6 @@
 # Server-side observers
 
-> See also: [Events](../events.md) (the client-side `event_manager`) · [SQO](../../api/sqo.md) · [search](search.md) · [tm_record](tm_record.md) · [component_info](../components/component_info.md) · [component_info cookbook R6](../components/component_info_cookbook.md#r6--wire-observers-so-the-widget-recomputes-on-saves) · [component_portal](../components/component_portal.md) · [System hub](index.md)
+> See also: [Events](../events.md) (the client-side `event_manager`) · [SQO](../../api/sqo.md) · [search](search.md) · [tm_record](tm_record.md) · [component_info](../components/component_info.md) · [component_info cookbook R6](../components/component_info_cookbook.md#r6-wire-observers-so-the-widget-recomputes-on-saves) · [component_portal](../components/component_portal.md) · [System hub](index.md)
 
 Some component values are not typed by anyone — they are **derived**. A type
 record's *Coins* portal lists every coin that points at it. A thesaurus term's

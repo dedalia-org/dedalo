@@ -319,6 +319,13 @@ export const REGISTRY: readonly RatchetEntry[] = [
 			'its census lives INSIDE test/unit/client_keyboard_activation_tripwire.test.ts and has no generator yet; a fall is lowered by hand until that census moves to scripts/lib/ with a --check --json',
 	},
 	{
+		id: 'doc_example_tipo_bank',
+		artifacts: ['engineering/doc_example_tipo_bank.json'],
+		tier: 'manual',
+		reason:
+			'a hand-curated, shrink-only list of manual examples not yet corrected (RCY-340), each with its reason; doc_example_tipo_tripwire reds on an entry that no longer fires and on any finding outside it, so a fall is removed by hand with the doc fix',
+	},
+	{
 		id: 'observer_shrink_budget',
 		artifacts: ['engineering/observer_shrink_budget.json'],
 		tier: 'manual',

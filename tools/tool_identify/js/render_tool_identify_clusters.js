@@ -430,7 +430,11 @@ const render_cluster = function(self, cluster, promotion) {
 	const members		= Array.isArray(cluster.members) ? cluster.members : []
 	const ratio			= (typeof cluster.direct_edge_ratio==='number') ? cluster.direct_edge_ratio : 1
 	const hops			= (typeof cluster.max_chain_hops==='number') ? cluster.max_chain_hops : 1
-	const chained		= hops>1 || ratio<0.5
+	// a group too large to measure within the server's work budget ships a
+	// proven LOWER bound (max_chain_hops_exact false): shown as "≥ n" and read
+	// as a chain, never as a measurement (RCY-084)
+	const hops_exact	= cluster.max_chain_hops_exact!==false
+	const chained		= hops>1 || ratio<0.5 || !hops_exact
 
 	const card = ui.create_dom_element({
 		element_type	: 'div',
@@ -476,7 +480,7 @@ const render_cluster = function(self, cluster, promotion) {
 			text_content	: (self.get_tool_label('identify_cluster_shape') || 'Directly linked pairs')
 				+ ': ' + format_share(ratio)
 				+ ' · ' + (self.get_tool_label('identify_cluster_hops') || 'longest chain')
-				+ ': ' + hops
+				+ ': ' + (hops_exact ? '' : '≥ ') + hops
 				+ ' · ' + (self.get_tool_label('identify_cluster_weakest') || 'weakest link')
 				+ ': ' + format_share(cluster.weakest_link),
 			parent			: card

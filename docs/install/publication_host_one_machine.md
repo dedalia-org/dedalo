@@ -55,12 +55,13 @@ describes each field. Under the draft, **Install on this server** shows one bloc
 ## 2. Run it, as root {#run-it}
 
 Paste the block into a root shell on this server. It writes the draft to
-`/root/museum_org.draft.json` and starts the guided install from the work system's own
-checkout:
+`/root/museum_org.draft.json`, copies `install.sh` to `/root/museum_org.install.sh`, checks
+the copy against the sha256 the panel read when it showed the block, and starts the guided install
+from that copy, with the work system's own checkout as the source:
 
 ```bash
 # publication host, as root — the first run, from the source (one machine shown)
-sh /opt/dedalo/master_dedalo/publication/host_agent/deploy/install.sh museum_org \
+sh /root/museum_org.install.sh museum_org \
   --source /opt/dedalo/master_dedalo --draft /root/museum_org.draft.json
 ```
 
@@ -85,8 +86,16 @@ the panel shows this step, which reinstalls `node_modules/`.
 
 `install.sh` shows the source's digest (and, only when the source is a git checkout, a line
 above it with its git commit and the number of uncommitted changes; a work system installed by
-the production installer is not one) and asks you to confirm it before any of its code runs as root:
-[whoever can write the source can become root](publication_host_init.md). Type `y` once the
+the production installer is not one) and asks you to confirm it before any other code from the
+source runs as root. `install.sh` itself runs before that question, so the block never runs it
+from the release tree, which the account that runs Dédalo can write
+([whoever can write the source can become root](publication_host_init.md)). The block copies it
+to a file only root can write, checks the copy against the sha256 the panel pinned and runs the
+copy. If `install.sh` changed after the panel showed the block, the block prints *install.sh
+changed since the panel showed this block: nothing ran*, removes the copy and runs nothing: reload
+the panel and read the new block. The copy stays beside the draft, because the command `install.sh`
+prints for running it again names it. If the panel cannot read `install.sh` as a regular file, the
+block says so and contains nothing to run. Type `y` once the
 question is on the screen: the answer is read from the terminal after the question is printed,
 so whatever the paste carried after the last command (an empty line, for example) is discarded
 and never answers it. init then reads
@@ -335,8 +344,11 @@ GRANT SELECT ON `web\_shop`.* TO 'museum_ro'@'localhost';
   the statements for both host parts. This is about the statements you run by hand: an account
   init creates itself is always at `'localhost'`.
 - **A database name** is letters, digits, `_`, `.`, `@` and `-`, at most 64 characters
-  (MariaDB's own limit). Init, the API configurations and the agent's release check all read
-  it under that one rule.
+  (MariaDB's own limit), and never one of MariaDB's own schemas (`mysql`,
+  `information_schema`, `performance_schema`, `sys`, in any case): the public APIs' account
+  is anonymous, and `mysql` holds every account's password hash. Init, the API
+  configurations, the panel's draft and the agent's release check all read it under that one
+  rule.
 - **A `_` in a database name is written `\_`.** In a `GRANT … ON` a bare `_` means "any one
   character", so `web_museum` would also grant `webXmuseum`.
 - **One `GRANT` per database.** The account reads the databases named and no other.

@@ -12,7 +12,7 @@ Because it rewrites the rows that drive the live data model, the tool is **stric
 
 Concrete heritage scenario: a numismatics project (`dmm`) ontology engineer adds a new component to the *Coin* section in the ontology editor — say a new "countermark position" select. They save the editorial record. The new component is still invisible to the running application because no `dd_ontology` row describes it yet. The engineer opens `tool_ontology` on that ontology record, presses **Process** (or hits Ctrl+S), and the tool calls `set_records_in_dd_ontology` for that single record: a new `dd_ontology` node is inserted, the active-elements cache is dropped, and the component immediately appears in the *Coin* edit form and in the thesaurus tree. To rebuild a whole branch after a larger refactor, the engineer instead filters the ontology list to the affected records and runs the tool from the inspector in **list mode**, which re-syncs every matched record in one batch with partial-success reporting.
 
-Use it when: you have edited ontology records (single or in bulk) and need the `dd_ontology` runtime projection to reflect them — typically right after an ontology editor save, or to repair/regenerate a TLD branch. Use `tool_ontology_parser` instead when you want to *export* ontology records to JSON or regenerate from a JSON snapshot.
+Use it when: you have edited ontology records (single or in bulk) and need the `dd_ontology` runtime projection to reflect them — typically right after an ontology editor save, or to repair/regenerate a TLD branch. Use `tool_ontology_parser` instead when you want to *export* the ontology as files (per-TLD COPY dumps plus `ontology.json`) or rebuild whole TLDs from `matrix_ontology`.
 
 ## How it works (server + client)
 
@@ -44,7 +44,7 @@ The tool opens **as a modal** and registers a `keyup` event so **Ctrl+S** trigge
 
 | `apiActions` (declarative) | Permission gate | Reads from `options` | Returns |
 | --- | --- | --- | --- |
-| `set_records_in_dd_ontology` | `permission: 'developer'` (dispatcher-enforced before the handler) **plus** an imperative `isDeveloper` re-check inside the handler (defense in depth). | `section_tipo` (**required**, `ontology35` or a `<tld>0` section); `section_id` (optional — its presence selects edit vs. list mode); `sqo` (**required in list mode**, its `section_tipo` exactly `[section_tipo]`, no `children_recursive`). `mode` is sent by the client but the server infers edit/list from `section_id`. | `{ summary, errors }` on success (*Partial success* when some records were refused); a refusal is `request.invalid_options` (admission, missing or misaimed sqo) or `tool.action_failed` (no record processed). |
+| `set_records_in_dd_ontology` | `permission: 'developer'` (dispatcher-enforced before the handler) **plus** an imperative `isDeveloper` re-check inside the handler (defense in depth). | `section_tipo` (**required**, `ontology35` or a `<tld>0` section); `section_id` (optional — its presence selects edit vs. list mode); `sqo` (**required in list mode**, its `section_tipo` exactly `[section_tipo]`, no `children_recursive`). `mode` is sent by the client but the server infers edit/list from `section_id`. | `{ summary, errors, held }` on success (*Partial success* when some records were refused). `held` is `[{ section_tipo, section_id, node, detail }]`: the records whose machine-name configuration is incomplete, so they were **not** applied (the node keeps its last good row); `[]` when none. The client links each one from its `section_tipo` / `section_id`. A refusal is `request.invalid_options` (admission, missing or misaimed sqo) or `tool.action_failed` (no record processed). |
 
 Two operating modes of the single action:
 
@@ -92,7 +92,7 @@ const response = await data_manager.request({
     retries : 1,
     timeout : 60 * 1000
 })
-// response → { ok:true, request_id:"…", data:{ summary:"OK. Request completed … | 12 ms", errors:[] } }
+// response → { ok:true, request_id:"…", data:{ summary:"OK. Request completed … | 12 ms", errors:[], held:[] } }
 ```
 
 **List / batch mode** is the same call with `section_id` omitted and the caller list's live sqo attached — the server re-syncs every record that sqo matches in one partial-success batch:
@@ -104,15 +104,16 @@ options : {
     sqo          : structuredClone(list_sqo),  // its section_tipo must be exactly ['dmm0']
     mode         : self.caller.mode
 }
-// response → { ok:true, request_id:"…", data:{ summary:"OK. … | 84 ms", errors:[] } }
-// or partial:  { ok:true, request_id:"…", data:{ summary:"… Partial success", errors:["Failed to process dd_ontology record …"] } }
+// response → { ok:true, request_id:"…", data:{ summary:"OK. … | 84 ms", errors:[], held:[] } }
+// or partial:  { ok:true, request_id:"…", data:{ summary:"… Partial success", errors:["Failed to process dd_ontology record …"], held:[] } }
+// a held record: { …, held:[{ section_tipo:"dmm0", section_id:12, node:"dmm12", detail:"node 'dmm12' held — …" }] }
 ```
 
 A non-developer (or an unauthenticated caller) is refused before any work: the dispatcher's `developer` permission check answers the standard `perm.denied` refusal (`ok:false`, non-2xx), and the handler's own re-check throws `perm.developer_required`.
 
 ## Related
 
-- [`tool_ontology_parser`](index.md) — the companion developer tool: retrieve/export ontology records to JSON (`get_ontologies`, `export_ontologies`) and regenerate `dd_ontology` from a snapshot (`regenerate_ontologies`). Use it to dump/restore; use `tool_ontology` to re-sync edited records.
+- [`tool_ontology_parser`](tool_ontology_parser.md) — the companion developer tool: inspect the drift per TLD (`inspect_ontologies`), rebuild a TLD's `dd_ontology` from its current `matrix_ontology` records (`regenerate_ontologies` — a re-derive from the source as it stands now, never a roll-back to a snapshot) and export the ontology files (`export_ontologies`: per-TLD COPY dumps, private lists, `ontology.json`, LLM map). Use `tool_ontology` to re-sync edited records.
 - [`tool_hierarchy`](tool_hierarchy.md) — generates custom ontologies / virtual sections (creating hierarchy elements and thesaurus general terms) rather than syncing existing ontology records.
 - [`tool_diffusion`](tool_diffusion.md) — also reads from the ontology, but to publish *work data* to external targets; contrast its `is_available`-gated surfacing with `tool_ontology`'s `affected_tipos` + developer gate.
 - [Creating new tools](../creating_tools.md) — the end-to-end tool tutorial.

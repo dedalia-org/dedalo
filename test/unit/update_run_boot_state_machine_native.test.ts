@@ -24,7 +24,7 @@
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BootSchemaVerdict } from '../../install/db/migrate.ts';
@@ -52,6 +52,7 @@ import {
 	closeRollback,
 	createRunJournal,
 	type RunJournal,
+	runDoorBlock,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
 import { runFactsOf } from '../../src/core/update/run/production.ts';
@@ -160,9 +161,14 @@ interface BootOutcome {
 }
 
 /** One boot of `booted` over `journals` (oldest first), exactly as server.ts composes it. */
-async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOutcome> {
+async function boot(
+	journals: RunJournal[],
+	booted: BootedTree,
+	plant: (root: string) => void = () => {},
+): Promise<BootOutcome> {
 	const root = scratch();
 	for (const journal of journals) await writeRunJournal(root, journal);
+	plant(root);
 	const sentinelPath = plantSentinel();
 	const quiet = [spyOn(console, 'error'), spyOn(console, 'log'), spyOn(console, 'warn')];
 	for (const spy of quiet) spy.mockImplementation(() => {});
@@ -201,19 +207,14 @@ async function boot(journals: RunJournal[], booted: BootedTree): Promise<BootOut
 			},
 		);
 		expect(outcome).toBe('settled');
-		const facts = run === null ? null : runFactsOf(run.journal);
+		// RCY-396: production's facts AND production's on_target rule, judged on
+		// the tree this boot plays — never a test-side copy of the rule.
 		const health = buildHealthPayload({
 			dbOk: true,
 			entity: 'test',
 			installDigest: booted.digest,
 			requestId: 'r',
-			updateRun:
-				facts === null
-					? null
-					: {
-							...facts,
-							on_target: booted.release === TARGET.release && booted.digest === TARGET.digest,
-						},
+			updateRun: run === null ? null : runFactsOf(run.journal, booted),
 		});
 		return {
 			claimed: run !== null,
@@ -307,6 +308,95 @@ describe('boot × run-journal state machine', () => {
 	});
 });
 
+/** A run that never swapped code, ended at `state` (REFUSED at preflight, FAILED_PRE_SWAP, an ontology-only run). */
+function noSwapRun(state: RunState, runId: string, kind: 'code' | 'ontology' = 'code'): RunJournal {
+	const swapped = runAt(state, runId);
+	const now = new Date().toISOString();
+	return {
+		...swapped,
+		phases:
+			state === 'REFUSED'
+				? []
+				: [
+						{
+							release: DEDALO_ENGINE_VERSION,
+							step: { kind },
+							started: now,
+							finished: now,
+							outcome: 'failed',
+							evidence: {},
+						},
+					],
+	};
+}
+
+describe('RCY-078: one policy for an unclosed ROLLED_BACK_CODE — every journal is read', () => {
+	const ORDER = '20261130T000000000Z_aaaaaaaa';
+	const LATER = '20261130T000001000Z_bbbbbbbb';
+	const laterRuns: [string, (root: string) => RunJournal | null][] = [
+		['a later run REFUSED at preflight', () => noSwapRun('REFUSED', LATER)],
+		['a later FAILED_PRE_SWAP (code phase failed)', () => noSwapRun('FAILED_PRE_SWAP', LATER)],
+		['a later ontology-only run', () => noSwapRun('FAILED_PRE_SWAP', LATER, 'ontology')],
+		[
+			'a later TORN journal',
+			(root) => {
+				writeFileSync(join(root, `${LATER}.json`), '{"run_id": "torn');
+				return null;
+			},
+		],
+	];
+	for (const [label, later] of laterRuns) {
+		test(`${label} does not withdraw the order: red, never confirms, moves nothing`, async () => {
+			// (the order alone is red: P1 above — this leg differs only by the later file)
+			const withLater = await boot([runAt('ROLLED_BACK_CODE', ORDER)], TARGET, (root) => {
+				const journal = later(root);
+				if (journal !== null)
+					writeFileSync(join(root, `${journal.run_id}.json`), JSON.stringify(journal));
+			});
+			expect({ label, ordered: withLater.rollbackOrdered }).toEqual({ label, ordered: true });
+			expect({ label, red: withLater.healthRed }).toEqual({ label, red: true });
+			expect({ label, sentinel: withLater.sentinel }).toEqual({ label, sentinel: 'pending' });
+			expect({ label, hook: withLater.hookCalls }).toEqual({ label, hook: 0 });
+			expect(withLater.decision.bootMigrations).toBe(false);
+		});
+	}
+
+	test('the run door refuses a new run on the ordered-out tree — and only there', async () => {
+		const root = scratch();
+		await writeRunJournal(root, runAt('ROLLED_BACK_CODE', ORDER));
+		await writeRunJournal(root, noSwapRun('REFUSED', LATER));
+		expect(await runDoorBlock(root, TARGET)).toEqual({
+			reason: 'rollback_ordered',
+			run_id: ORDER,
+			state: 'ROLLED_BACK_CODE',
+		});
+		// the previous tree the supervisor put back may start the retry
+		expect(await runDoorBlock(root, PREVIOUS)).toBeNull();
+		// the human's close withdraws it
+		await writeRunJournal(root, closeRollback(runAt('ROLLED_BACK_CODE', ORDER), 'kept'));
+		expect(await runDoorBlock(root, TARGET)).toBeNull();
+	});
+});
+
+describe('RCY-396: /health judges on_target by the ENGINE rule (runFactsOf → runsTargetTree)', () => {
+	// a run whose target carries a digest (a developer build's identity)
+	const ordered = runAt('ROLLED_BACK_CODE');
+	const run = { ...ordered, to: { ...ordered.to, digest: 'd'.repeat(64) } };
+	const red = (tree: BootedTree) =>
+		buildHealthPayload({
+			dbOk: true,
+			entity: 'test',
+			installDigest: tree.digest,
+			requestId: 'r',
+			updateRun: runFactsOf(run, tree),
+		}).result === 'error';
+	test('the ordered-out tree is red; the previous tree and a same-version build on another digest are not', () => {
+		expect(red({ release: run.to.release, digest: 'd'.repeat(64) })).toBe(true);
+		expect(red(PREVIOUS)).toBe(false);
+		expect(red({ release: run.to.release, digest: 'e'.repeat(64) })).toBe(false);
+	});
+});
+
 describe('RCX-153: the post-listen confirmation is retried until the database answers', () => {
 	async function drive(misses: number, stopAfter = Number.POSITIVE_INFINITY) {
 		let probes = 0;
@@ -380,6 +470,8 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		answersAfter: number;
 		stopAfterWaits?: number;
 		resumeRun?: boolean;
+		/** RCY-315: the first N confirmations FAIL (the sentinel write did not land). */
+		confirmFails?: number;
 	}) {
 		let probes = 0;
 		let confirms = 0;
@@ -412,6 +504,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 					},
 					confirm: async () => {
 						confirms++;
+						return confirms <= (options.confirmFails ?? 0) ? 'failed' : 'confirmed';
 					},
 					resume: async (_hook, resumeStopping) => {
 						resumedWith.push(resumeStopping === stopping);
@@ -430,6 +523,107 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 		expect(run.probes).toBe(4);
 		expect(run.confirms).toBe(1);
 		expect(run.waits).toEqual([0, 1, 2].map(bootConfirmRetryDelay));
+	});
+
+	test('RCY-315: a confirmation whose sentinel write FAILED is retried on the same backoff until it lands', async () => {
+		const run = await compose({ answersAfter: 0, confirmFails: 2 });
+		expect(run.outcome).toBe('settled');
+		expect(run.confirms).toBe(3);
+		expect(run.probes).toBe(3);
+		expect(run.waits).toEqual([0, 1].map(bootConfirmRetryDelay));
+		// control: a refused or nothing-to-do outcome is final (no retry loop)
+		const once = await compose({ answersAfter: 0 });
+		expect(once.confirms).toBe(1);
+		expect(once.waits).toEqual([]);
+	});
+
+	// AB7: root ignores the 0555 mode (a root dev container, an install-test VM):
+	// there the first REAL write lands and the leg would be red for the environment
+	test.if(process.getuid?.() !== 0)(
+		'RCY-315 (non-root only: root ignores the mode): the REAL confirm reports `failed` on an unwritable sentinel dir, then confirms once it is writable',
+		async () => {
+			const sentinelPath = plantSentinel();
+			const dir = join(sentinelPath, '..');
+			const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
+			for (const spy of quiet) spy.mockImplementation(() => {});
+			chmodSync(dir, 0o555);
+			try {
+				const waits: number[] = [];
+				const outcome = await confirmBootWhenReachable(
+					{
+						decision: bootRunDecision(false, null, OK_VERSION),
+						bootRun: null,
+						verdict: () => OK_VERDICT,
+						afterConfirmed: null,
+						stopping: () => false,
+					},
+					{
+						probe: async () => true,
+						wait: async (ms) => {
+							waits.push(ms);
+							chmodSync(dir, 0o755); // the disk comes back between two attempts
+						},
+						confirm: (hook, verdict, needsRestore) =>
+							confirmBootedCodeUpdate(
+								sentinelPath,
+								TARGET.release,
+								TARGET.digest,
+								hook,
+								verdict,
+								needsRestore,
+							),
+					},
+				);
+				expect(outcome).toBe('settled');
+				expect(waits).toEqual([bootConfirmRetryDelay(0)]);
+				expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status).toBe(
+					'confirmed',
+				);
+			} finally {
+				chmodSync(dir, 0o755);
+				for (const spy of quiet) spy.mockRestore();
+			}
+		},
+	);
+
+	test('AB6: the flip landed but its directory fsync failed — the attempt is CONFIRMED, the hook runs exactly once, a retry finds nothing to do', async () => {
+		const sentinelPath = plantSentinel();
+		const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
+		for (const spy of quiet) spy.mockImplementation(() => {});
+		try {
+			let hooks = 0;
+			let dirSyncs = 0;
+			const confirm = () =>
+				confirmBootedCodeUpdate(
+					sentinelPath,
+					TARGET.release,
+					TARGET.digest,
+					() => {
+						hooks++;
+					},
+					OK_VERDICT,
+					true,
+					{
+						syncDirectory: async () => {
+							dirSyncs++;
+							throw Object.assign(new Error('planted EIO'), { code: 'EIO' });
+						},
+					},
+				);
+			expect(await confirm()).toBe('confirmed');
+			expect(dirSyncs).toBe(1);
+			expect((JSON.parse(readFileSync(sentinelPath, 'utf8')) as CodeUpdateSentinel).status).toBe(
+				'confirmed',
+			);
+			expect(hooks).toBe(1);
+			// the retry RCY-315 would run: nothing to do, and the hook is not run twice
+			expect(await confirm()).toBe('nothing_to_do');
+			expect(hooks).toBe(1);
+			// no temp sibling left beside the sentinel
+			expect(readdirSync(join(sentinelPath, '..'))).toEqual(['last_code_update.json']);
+		} finally {
+			for (const spy of quiet) spy.mockRestore();
+		}
 	});
 
 	test('the boot composition stops when stopping flips — nothing confirmed', async () => {
@@ -467,6 +661,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 					},
 					confirm: async () => {
 						confirms++;
+						return 'confirmed';
 					},
 				},
 			),
@@ -515,6 +710,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 			confirm: async (hook) => {
 				order.push('flipped');
 				hook?.();
+				return 'confirmed';
 			},
 		});
 		await Bun.sleep(0);
@@ -559,6 +755,7 @@ describe('RCX-153: the post-listen confirmation is retried until the database an
 				},
 				confirm: async () => {
 					confirms++;
+					return 'confirmed';
 				},
 			});
 			expect(outcome).toBe('stopped');

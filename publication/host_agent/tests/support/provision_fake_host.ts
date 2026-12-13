@@ -18,7 +18,7 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements, listedScratchInstances } from '../../src/exec';
 import { dirname, join } from 'node:path';
 import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -111,6 +111,9 @@ export class FakeHost implements ProvisionIo {
   readonly unlistable = new Set<string>();
   protected readonly agentDir: string;
   readonly units = new Map<string, UnitFacts>();
+  /** v2 scratch template instances systemd lists (`list-units --all`), by full unit name. */
+  readonly scratchListed = new Set<string>();
+  protected readonly v2Unit: string;
   /** Files carrying the append-only attribute (chown/chmod on them fail, like the kernel). */
   readonly appendOnlyPaths = new Set<string>();
   /** A call name (as pushed to `calls`) that answers exit 1. */
@@ -150,6 +153,7 @@ export class FakeHost implements ProvisionIo {
 
   constructor(layout: AgentLayout) {
     this.agentDir = layout.agentDir;
+    this.v2Unit = layout.v2.unit;
     for (const path of [
       dirname(layout.configBase),
       dirname(layout.state.root),
@@ -324,6 +328,17 @@ export class FakeHost implements ProvisionIo {
         }
         const index = this.modules.findIndex(m => m.name === SELINUX_MODULE_NAME && m.priority === 400);
         if (index >= 0) this.modules.splice(index, 1);
+        return result;
+      },
+      // 30-31: the v2 scratch template's instances. The listing is a read (not recorded, like unitState).
+      scratchInstances: v2Unit => ({
+        code: 0,
+        stdout: [...this.scratchListed].filter(unit => unit.startsWith(`${v2Unit}-scratch@`)).map(unit => `${unit} loaded failed failed scratch\n`).join(''),
+        stderr: '',
+      }),
+      clearScratchInstance: unit => {
+        const result = this.command(`clear-scratch ${unit}`);
+        if (result.code === 0) this.scratchListed.delete(unit);
         return result;
       },
       restorecon: (targets, dryRun) => this.restorecon(targets, dryRun),
@@ -651,6 +666,7 @@ export class FakeHost implements ProvisionIo {
       units: new Map(this.units),
       accountGroups: new Map(this.accountGroups),
       agentTree: { paths: tree, incomplete },
+      scratchInstances: listedScratchInstances(this.exec.scratchInstances(this.v2Unit).stdout, this.v2Unit),
     };
   }
 
@@ -1309,9 +1325,26 @@ export class FakeInitHost extends FakeHost implements InitIo {
     this.entries.delete(path);
   }
 
+  /**
+   * The real door's RCY-102 judgement (host_io.ts refuseStranger): an entry of the tree that is not
+   * root's, or a directory (the parent included) another account can write — refused WHOLE, first.
+   * `leaf` (a non-directory removeTree unlinks): a root-owned STICKY parent is not judged — the
+   * real door's one exemption (host_io.ts parentProblem; contrib/ at MODES.hostNginxContrib).
+   */
+  private strangerIn(verb: string, path: string, tree = true, leaf = false): void {
+    const parent = this.entries.get(dirname(path));
+    const exempt = leaf && parent !== undefined && parent.uid === 0 && (parent.mode & 0o1000) !== 0;
+    const judged = [...(parent === undefined || exempt ? [] : [[dirname(path), parent] as const]), ...(tree ? this.children(path).map(child => [child, this.entries.get(child) as Entry] as const) : [])];
+    const bad = judged.find(([, entry]) => entry.uid !== 0 || (entry.type === 'dir' && (entry.mode & 0o022) !== 0));
+    if (bad !== undefined) throw new Error(`init io: refusing to ${verb} '${path}': '${bad[0]}' is not root's alone (uid ${bad[1].uid}, mode ${bad[1].mode.toString(8)})`);
+  }
+
   removeTree(path: string, mustBeUnder: string): void {
     this.calls.push(`removeTree ${path}`);
     if (!path.startsWith(`${mustBeUnder}/`)) throw new Error(`init io: refusing to remove '${path}': it is not under '${mustBeUnder}'`);
+    const entry = this.entries.get(path);
+    if (entry === undefined) return;
+    this.strangerIn('remove', path, true, entry.type !== 'dir');
     for (const child of this.children(path)) this.entries.delete(child);
   }
 
@@ -1320,6 +1353,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
     if (this.failOn === `renameDir ${from} ${to}`) throw new Error(`EIO: simulated rename failure`);
     if (this.entries.get(from)?.type !== 'dir') throw new Error(`init io: refusing to rename '${from}': not a real directory`);
     if (this.entries.has(to)) throw new Error(`init io: refusing to rename onto '${to}': it exists`);
+    this.strangerIn('rename', from);
+    this.strangerIn('rename onto', to, false);
     for (const child of this.children(from)) {
       const entry = this.entries.get(child) as Entry;
       this.entries.delete(child);

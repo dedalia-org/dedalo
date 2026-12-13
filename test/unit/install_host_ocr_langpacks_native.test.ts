@@ -1,6 +1,6 @@
 /**
  * T0-11 D3 — the production installer installs one Tesseract language pack per
- * WORKING language plus `osd`, named by the ONE map (media/engine/ocr_langs.ts):
+ * WORKING language plus `osd`, named by the ONE map (media/engine/ocr_lang_table.ts):
  * Debian/Ubuntu `tesseract-ocr-<model>` in the main transaction (ocrmypdf is
  * mandatory there), EL `tesseract-langpack-<model>` + `tesseract-osd` in the
  * warn-only `optional` lane — ocrmypdf in its own transaction, ONE per pack (a

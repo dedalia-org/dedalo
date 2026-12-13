@@ -7,6 +7,8 @@
  * the full list in its journal either way.
  *
  * The predicates of the phases that exist today:
+ *   - booted_is_target  a run that swapped code is verified by its target tree
+ *                       only (RCY-080);
  *   - schema_clean      no boot migration pending (ONLINE ones run post-confirm),
  *                       and every recorded hash equals the frozen ledger's (U-23);
  *   - data_version      the database's data version equals the target's (U-04);
@@ -46,7 +48,13 @@ import {
 	readHostUnitsState,
 	UNNAMED_INSTANCE,
 } from './host_units.ts';
-import { failureSentence, type RunJournal } from './journal.ts';
+import {
+	type BootedTree,
+	failureSentence,
+	type RunJournal,
+	runsTargetTree,
+	thisTree,
+} from './journal.ts';
 
 export interface PredicateVerdict {
 	id: string;
@@ -65,6 +73,8 @@ export interface VerifyReads {
 	ledger: () => Promise<MigrationLedger>;
 	installedDataVersion: () => Promise<number[]>;
 	hostUnits: () => Promise<HostUnitsState>;
+	/** The tree this process runs (RCY-080: VERIFIED is a fact of the target tree only). */
+	bootedTree: () => BootedTree;
 }
 
 /** The pending files the BOOT runner owns (ONLINE files are post-confirm). */
@@ -87,6 +97,7 @@ export const PRODUCTION_VERIFY_READS: VerifyReads = {
 	ledger: () => readMigrationLedger(),
 	installedDataVersion: readInstalledDataVersionStrict,
 	hostUnits: () => readHostUnitsState(),
+	bootedTree: thisTree,
 };
 
 /** One named check: its verdict's `ok` and `detail` (the id is the predicate's). */
@@ -176,7 +187,7 @@ const HOST_UNITS_DETAIL: {
 	manifest_predates_plan: (state) =>
 		`the host's systemd unit templates are this release's render, but the writable-roots manifest ${state.path} predates the plan's places (no \`planned\`): a start refused on a moved MEDIA_PATH, DEDALO_BACKUP_DIR or SERVER_UNIX_SOCKET could not name the value to put back — re-render the units as root (it rewrites the manifest from the install's plan), then restart the instance: ${unitsRefreshClauseOf(state.refresh)}`,
 	media_rules_stale: (state) =>
-		`the media gate nginx serves is a root-owned COPY of the engine's rules, and it is older than the rules this release generated (${state.copies.join(', ')}): the update ran as the service user and never writes /etc/nginx — until root copies them again nginx keeps serving the old gate. Re-render as root (it copies the rules, validated, and reloads nginx): ${unitsRefreshClauseOf(state.refresh)}`,
+		`the media gate the web server serves is a root-owned COPY of the engine's rules, and it is older than the rules this release generated (${state.copies.join(', ')}): the update ran as the service user and never writes /etc/nginx, /etc/apache2 or /etc/httpd — until root copies them again the web server keeps serving the old gate. Re-render as root (it copies the rules, validated, and reloads the web server): ${unitsRefreshClauseOf(state.refresh)}`,
 	current: () => "the host's systemd unit templates are this release's render",
 	differs: (state) =>
 		`the host's systemd unit templates are not this release's render (${state.templates.join(', ')}): the update ran as the service user and never writes /etc/systemd — re-render them as root, then restart the instance: ${unitsRefreshClauseOf(state.refresh)}${SIBLING_LAW_CLAUSE}`,
@@ -227,8 +238,26 @@ const hostUnits: Predicate['check'] = async (_journal, reads) => {
 	};
 };
 
+/**
+ * RCY-080, the second fence: a run that swapped code is VERIFIED only by its
+ * target tree. The resume door already ends a run the previous tree resumes
+ * (executor.ts endOnPreviousTree); this keeps any other path from verifying the
+ * wrong tree. A run with no code phase (ontology-only) runs on the tree it found.
+ */
+const bootedIsTarget: Predicate['check'] = async (journal, reads) => {
+	if (!journal.plan.some((entry) => entry.step.kind === 'code')) {
+		return { ok: true, detail: 'no code phase: the run applies to the tree it started on' };
+	}
+	const booted = reads.bootedTree();
+	return {
+		ok: runsTargetTree(journal, booted),
+		detail: `running ${booted.release} (digest ${booted.digest ?? 'none'}), target ${journal.to.release} (digest ${journal.to.digest ?? 'none'})`,
+	};
+};
+
 /** The predicates VERIFIED requires, in report order. */
 export const RUN_VERIFY_PREDICATES: readonly Predicate[] = [
+	{ id: 'booted_is_target', check: bootedIsTarget },
 	{ id: 'schema_clean', check: schemaClean },
 	{ id: 'data_version', check: dataVersion },
 	{ id: 'data_model', check: dataModel },

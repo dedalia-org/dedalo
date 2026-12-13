@@ -30,13 +30,20 @@ import {
 	mayMemoizeAt,
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
-import { getOrderedSubtree, type OntologySubtreeNode } from '../ontology/resolver.ts';
+import {
+	getChildrenNodes,
+	getOrderedSubtree,
+	getPropertiesByTipo,
+	type OntologySubtreeNode,
+} from '../ontology/resolver.ts';
 import {
 	type DiffusionGraph,
 	type DiffusionNode,
 	type DiffusionSqlTarget,
+	type ElementIdentity,
 	type MediaIndexTarget,
 	resolveDomainTipo,
+	resolveElementIdentity,
 	selectMediaIndexTargets,
 	walkDiffusionSections,
 	walkDiffusionTargets,
@@ -101,11 +108,7 @@ async function createDbDiffusionGraph(): Promise<DiffusionGraph> {
 			if (inTree !== undefined) return inTree;
 			const cached = external.get(tipo);
 			if (cached !== undefined) return cached;
-			const found = (await sql.unsafe(
-				'SELECT tipo, parent, model, term, machine_name, use_machine_name, relations FROM dd_ontology WHERE tipo = $1',
-				[tipo],
-			)) as DiffusionNode[];
-			const node = found[0] ?? null;
+			const node = await readDiffusionNode(tipo);
 			external.set(tipo, node);
 			return node;
 		},
@@ -114,21 +117,58 @@ async function createDbDiffusionGraph(): Promise<DiffusionGraph> {
 			if (inTree !== undefined || byTipo.has(tipo)) return inTree ?? [];
 			const cached = externalChildren.get(tipo);
 			if (cached !== undefined) return cached;
-			const found = (await sql.unsafe('SELECT tipo FROM dd_ontology WHERE parent = $1', [
-				tipo,
-			])) as {
-				tipo: string;
-			}[];
-			const list = found.map((row) => row.tipo);
+			const list = await readChildTipos(tipo);
 			externalChildren.set(tipo, list);
 			return list;
 		},
-		async properties(tipo: string): Promise<Record<string, unknown> | null> {
-			const found = (await sql.unsafe('SELECT properties FROM dd_ontology WHERE tipo = $1', [
-				tipo,
-			])) as { properties: Record<string, unknown> | null }[];
-			return found[0]?.properties ?? null;
+		properties: readProperties,
+	};
+}
+
+/**
+ * The ONE direct dd_ontology node read of this file (T3 ratchet, S2-19): the
+ * resolver's cached getNode carries no term/machine_name, which the diffusion
+ * labels need. Children and properties go through the canonical accessors.
+ */
+async function readDiffusionNode(tipo: string): Promise<DiffusionNode | null> {
+	const found = (await sql.unsafe(
+		'SELECT tipo, parent, model, term, machine_name, use_machine_name, relations FROM dd_ontology WHERE tipo = $1',
+		[tipo],
+	)) as DiffusionNode[];
+	return found[0] ?? null;
+}
+
+/** Direct children, canonical sibling order (resolver getChildrenNodes). */
+async function readChildTipos(tipo: string): Promise<string[]> {
+	return (await getChildrenNodes(tipo)).map((child) => child.tipo);
+}
+
+/** Raw properties through the cached node loader (resolver getPropertiesByTipo). */
+async function readProperties(tipo: string): Promise<Record<string, unknown> | null> {
+	return ((await getPropertiesByTipo(tipo)) as Record<string, unknown> | null) ?? null;
+}
+
+/**
+ * An element's publication identity (diffusion_graph.ts resolveElementIdentity)
+ * read through a LAZY graph — a handful of dd_ontology rows, never the whole
+ * dd1190 subtree: the delete door asks it once per file target of a record.
+ */
+export async function getElementIdentity(elementTipo: string): Promise<ElementIdentity> {
+	return resolveElementIdentity(lazyOntologyGraph(), elementTipo);
+}
+
+/** A DiffusionGraph over dd_ontology alone (no subtree preload), memoized per call. */
+function lazyOntologyGraph(): DiffusionGraph {
+	const nodes = new Map<string, DiffusionNode | null>();
+	return {
+		async node(tipo: string): Promise<DiffusionNode | null> {
+			if (nodes.has(tipo)) return nodes.get(tipo) ?? null;
+			const node = await readDiffusionNode(tipo);
+			nodes.set(tipo, node);
+			return node;
 		},
+		children: readChildTipos,
+		properties: readProperties,
 	};
 }
 

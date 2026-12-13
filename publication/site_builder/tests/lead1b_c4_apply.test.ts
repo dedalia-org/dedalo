@@ -84,6 +84,16 @@ interface FakeHost {
   nextGid: number;
   /** Accounts with a process still running (what `pgrep -U` finds). */
   liveUids?: Set<string>;
+  /**
+   * A Restart=always daemon in its RestartSec gap after a crash — 'activating (auto-restart)':
+   * `is-active` says no, and systemd starts it again unless a `systemctl stop` cancels that.
+   * Here it fires at the first workspace walk (the earliest it can hurt): the daemon is up again.
+   */
+  restartPending?: boolean;
+  /** false: the daemon unit is not loaded — `systemctl stop` on it exits 5, as systemd does. */
+  unitLoaded?: boolean;
+  /** Workspace walks (`chown -R`, `find`) that ran while the daemon was up — must stay 0. */
+  walksWhileLive?: number;
 }
 
 interface Op {
@@ -208,6 +218,14 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
       else record('exec', [...argv], inDir);
       const host = s.host;
       const name = argv[argv.length - 1] as string;
+      if (argv[0] === 'chown' || argv[0] === 'find') {
+        if (host.restartPending) {
+          host.restartPending = false;
+          host.unitActive = true;
+          host.liveUids = new Set([...(host.liveUids ?? []), SVC]);
+        }
+        if (host.unitActive) host.walksWhileLive = (host.walksWhileLive ?? 0) + 1;
+      }
       if (argv[0] === 'groupadd') host.groups.set(name, { name, gid: host.nextGid++, members: [] });
       if (argv[0] === 'useradd') {
         const primary = host.groups.get(flagValue(argv, '--gid') ?? '');
@@ -265,7 +283,11 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
         if (verb === 'enable' && daemon) host.unitEnabled = true;
         if ((verb === 'start' || verb === 'restart') && daemon) host.unitActive = true;
         if (verb === 'enable' && argv.includes('--now') && daemon) host.unitActive = true;
-        if (verb === 'stop' && daemon) host.unitActive = false;
+        if (verb === 'stop' && daemon && host.unitLoaded === false) return { code: 5, stdout: '', stderr: `Failed to stop ${s.layout.unitName}: Unit ${s.layout.unitName} not loaded.\n` };
+        if (verb === 'stop' && daemon) {
+          host.unitActive = false;
+          host.restartPending = false;
+        }
         for (const unit of units) {
           if (!unit.endsWith('.socket')) continue;
           if (verb === 'enable') host.enabledSockets.add(unit);
@@ -540,11 +562,23 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       expect(carried.filter(path => prefixed.some(tree => path === tree || path.startsWith(`${tree}/`))).length).toBeGreaterThanOrEqual(2);
       const commands = own.filter(action => action.kind === 'exec' || action.kind === 'user' || action.kind === 'group') as { argv: readonly string[] }[];
       expect(commands.length).toBeGreaterThan(10);
-      const under = (word: string): boolean => ownTrees.some(tree => word === tree || word.includes(`${tree}/`) || word.endsWith(`=${tree}`));
+      // A tree ANYWHERE in the word, at a path boundary (RCY-372: `-d<tree>` exactly has no '/'
+      // after it and no '=' before it) — not the law's own parse.
+      const under = (word: string): boolean =>
+        ownTrees.some(tree => {
+          for (let at = word.indexOf(tree); at >= 0; at = word.indexOf(tree, at + 1)) {
+            if ([undefined, '/'].includes(word[at + tree.length])) return true;
+          }
+          return false;
+        });
+      // the census SEES the attached spellings (and a boundary: `<tree>x` is another name)
+      const tree0 = prefixed[0] as string;
+      expect([`-d${tree0}`, `-t${tree0}/x`, `--x=${tree0}`, `${tree0}x`].map(under)).toEqual([true, true, true, false]);
       expect(commands.flatMap(command => command.argv.filter(under))).toEqual([]);
     }
 
-    // …and the law BITES: the old spelling, and each other way of naming a tree, refuses the plan.
+    // …and the law BITES: the old spelling, and each other way of naming a tree (bare, '=', KEY=,
+    // nested, attached short option), refuses the plan.
     const walk = actions.find(action => action.kind === 'exec' && action.step === 'normalise_ownership') as Extract<Action, { kind: 'exec' }>;
     const alpha = join(s.layout.roots.workspaces, 'alpha');
     // In the walk's own place, so no other law (the phase order) is what refuses.
@@ -557,6 +591,11 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       ['chown', `--reference=${join(s.layout.agentStateRoot, 's1')}`, 'x'], // as a flag's value
       ['chmod', 'g+w', `/nowhere/..${alpha}`], // not normalised
       ['chmod', 'g+w', join((made[0] as { path: string }).path, 'x')], // under a directory this plan hands to an account
+      // RCY-372: a getopt short option with its value ATTACHED — no '=', no leading '/'
+      ['install', `-d${join(webspace, 'x')}`], // -d<tree>/x
+      ['install', `-t${s.layout.agentStateRoot}`, 'x'], // -t<tree>, exactly
+      ['tar', '-x', `-C${alpha}`], // -C<tree>, exactly
+      ['cp', `-Rt${alpha}`, 'x'], // bundled: -R then -t<tree>
     ]) {
       expect(() => assertPlanIsCoherent(planted(argv), s.layout), argv.join(' ')).toThrow(/names '.*', a path under a tree this instance declares/);
     }
@@ -576,6 +615,7 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       [group, [...group.argv.slice(0, -1), '--prefix', alpha, group.name]], // a group command naming a workspace (groupadd -P)
       [user, [...user.argv.slice(0, -1), '-K', `HOME_X=${join(s.layout.agentStateRoot, 'x')}`, user.name]], // a bare KEY=<path> (useradd -K)
       [user, [...user.argv.slice(0, -1), `--key=HOME_X=${join(webspace, 'x')}`, user.name]], // nested --flag=KEY=<path>
+      [user, withHome([`-d${join(s.layout.agentStateRoot, 's1')}`])], // RCY-372: useradd -d<path>, attached
     ] as const) {
       expect(() => assertPlanIsCoherent(plantedIn(target, [...argv]), s.layout), `${target.kind}: ${argv.join(' ')}`).toThrow(/names '.*', a path under a tree this instance declares/);
     }
@@ -838,6 +878,25 @@ describe('G18 — provision apply, in the spec §5 order', () => {
     expect({ walks: steps.filter(step => step === 'normalise_modes'), stops: steps.includes('daemon_stop') }).toEqual({ walks: [], stops: false });
   });
 
+  // RCY-285 made the quiesce stop UNCONDITIONAL, so on a host where the unit is not loaded systemd
+  // answers 5 — and only `succeedsOn: [0, 5]` keeps that from halting every such apply at
+  // daemon_stop, before any walk (second review of C7b, S3 #5).
+  test('quiesce on a host whose daemon unit is not loaded: stop exits 5, the apply goes on and the walks run', async () => {
+    const { svcModesArgvs } = await import('../src/provision/plan');
+    const s = synthetic(['alpha', 'beta']);
+    svcEraHost(s);
+    s.host.unitLoaded = false;
+    s.host.unitActive = false;
+    const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+    const stop = report.outcomes.find(outcome => outcome.action.kind === 'exec' && outcome.action.step === 'daemon_stop');
+    const finds = execs(s).filter(({ op }) => (op.args[0] as string[])[0] === 'find');
+    expect({ ok: report.ok, stop: stop?.status, walks: finds.map(({ op }) => op.args[0]) }).toEqual({
+      ok: true,
+      stop: 'done',
+      walks: svcModesArgvs(SVC),
+    });
+  });
+
   test('a live process of the old owner HALTS the upgrade before anything is re-owned: daemon left stopped, nothing chowned, nothing started', () => {
     const s = synthetic(['alpha', 'beta']);
     legacyHost(s);
@@ -852,6 +911,50 @@ describe('G18 — provision apply, in the spec §5 order', () => {
       chowned: execs(s).filter(({ op }) => (op.args[0] as string[])[0] === 'chown').length,
       started: firstIndex(s, isExec(new RegExp(`^systemctl (start|restart) ${unitName}$`))),
     }).toEqual({ ok: false, failedAt: 'quiesce_proof', stopped: true, chowned: 0, started: -1 });
+  });
+
+  /**
+   * RCY-285: THE QUIESCE STOPS THE DAEMON WHATEVER `is-active` SAID. A Restart=always daemon
+   * that crashed is in its RestartSec gap — `is-active` exits non-zero — and systemd restarts
+   * it a few seconds later, in the middle of the re-own / re-mode walk that assumes no writer.
+   */
+  test('RCY-285: a daemon in its auto-restart gap (is-active: no) is STOPPED before the walk — no walk runs with it up', () => {
+    for (const [name, build] of [
+      ['legacy migration', legacyHost],
+      ['service-user era', (s: Synthetic) => void svcEraHost(s)],
+    ] as const) {
+      const s = synthetic(['alpha', 'beta']);
+      build(s);
+      s.host.unitActive = false;
+      s.host.restartPending = true;
+      const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+      const walks = execs(s).filter(({ op }) => ['chown', 'find'].includes((op.args[0] as string[])[0] as string)).length;
+      expect({ name, ok: report.ok, walked: walks > 0, walksWhileLive: s.host.walksWhileLive ?? 0, restartStillPending: s.host.restartPending }).toEqual({
+        name,
+        ok: true,
+        walked: true,
+        walksWhileLive: 0,
+        restartStillPending: false,
+      });
+    }
+  });
+
+  test('RCY-285: a live process of the SERVICE USER (the daemon restarted, or anything else of its uid) HALTS the quiesce before anything is walked', () => {
+    for (const [name, build] of [
+      ['legacy migration', legacyHost],
+      ['service-user era', (s: Synthetic) => void svcEraHost(s)],
+    ] as const) {
+      const s = synthetic(['alpha', 'beta']);
+      build(s);
+      s.host.liveUids = new Set([SVC]);
+      const report = apply(plan(s.layout, s.manifest, observe(s)), s.io);
+      expect({
+        name,
+        ok: report.ok,
+        failedAt: report.failure?.action.kind === 'exec' ? report.failure.action.argv.join(' ') : null,
+        walks: execs(s).filter(({ op }) => ['chown', 'find'].includes((op.args[0] as string[])[0] as string)).length,
+      }).toEqual({ name, ok: false, failedAt: `pgrep -U ${SVC}`, walks: 0 });
+    }
   });
 
   /**

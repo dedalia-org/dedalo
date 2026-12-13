@@ -42,7 +42,7 @@ describe('install.log', () => {
 		]);
 	});
 
-	test('the one-time display is not teed; close() stops the file', () => {
+	test('the failure block reaches the file through note(); close() stops the file', () => {
 		const dir = join(scratch, 'run2');
 		mkdirSync(dir);
 		const file = join(dir, LOG_FILE);
@@ -50,9 +50,7 @@ describe('install.log', () => {
 		const io = transcript.tee({
 			log: () => undefined,
 			warn: () => undefined,
-			showOnce: () => true,
 		} as RunIo);
-		io.showOnce?.(['generated DEDALO_SALT_STRING = abc']);
 		io.log('done');
 		// The failure block the front end draws itself reaches the file through note().
 		transcript.note(['✖ install failed at step [stack_image]: pull refused']);
@@ -61,7 +59,6 @@ describe('install.log', () => {
 		const text = readFileSync(file, 'utf8');
 		expect(text).toContain('done');
 		expect(text).toContain('✖ install failed at step [stack_image]: pull refused');
-		expect(text).not.toContain('DEDALO_SALT_STRING');
 		expect(text).not.toContain('after abort');
 	});
 });

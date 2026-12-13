@@ -68,7 +68,9 @@ const INT4_MAX = 2147483647;
 export const MEDIA_WITNESS_MAX_JUMP = 1_000_000;
 
 /** One media file name, back to the (section_tipo, section_id) it carries. */
-function parseMediaIdentifier(fileName: string): { sectionTipo: string; sectionId: number } | null {
+export function parseMediaIdentifier(
+	fileName: string,
+): { sectionTipo: string; sectionId: number } | null {
 	const match = MEDIA_IDENTIFIER.exec(fileName);
 	if (match === null) return null;
 	const sectionId = Number(match[3]);

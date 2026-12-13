@@ -21,6 +21,7 @@
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRelatedParentTipo } from '../../relations/children.ts';
+import { decodeRelationQString, isLocatorObject } from './builder_relation.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
 
 /**
@@ -46,15 +47,18 @@ const SPECIFIC_CHILD =
 
 /**
  * PHP extract_normalized_relation_q (:111-142): strip the client-side `id`
- * from a locator object, JSON-encode non-strings, unwrap a single-element
- * array's brackets. Anything without '{' THROWS (request.invalid) — PHP
+ * from a locator object, unwrap a single-element array. A STRING q is DECODED
+ * here (builder_relation's decodeRelationQString — RCY-157: a string merely
+ * containing '{' was bound verbatim, so '{x' 22P02'd the whole list at
+ * `_Q2_::jsonb`); whatever is not a locator object THROWS (request.invalid) — PHP
  * swapped it for '[]', which ran but answered a search nobody asked ('!='
  * over '[]' matched every parent with children). Only reached for the value
  * operators: '*'/'!*' return before q is read, so 'only_operator' is refused
  * here too (a value operator with no value).
  */
 function normalizeRelationQ(rawQ: unknown): string {
-	let source = rawQ;
+	const given = Array.isArray(rawQ) && rawQ.length === 1 ? rawQ[0] : rawQ;
+	let source = typeof given === 'string' ? decodedOrRefused(given) : given;
 	if (Array.isArray(source) && source.length === 1) source = source[0];
 	if (Array.isArray(source) && source.length > 1) {
 		// PHP's bracket-strip yields '{…},{…}' → invalid _Q2_::jsonb → runtime
@@ -64,19 +68,30 @@ function normalizeRelationQ(rawQ: unknown): string {
 				'relation_children search: multi-locator q is not supported (PHP emits invalid jsonb)',
 		});
 	}
-	if (source !== null && typeof source === 'object') {
-		const { id: _clientDomId, ...locator } = source as Record<string, unknown>;
+	if (isLocatorObject(source)) {
+		const { id: _clientDomId, ...locator } = source;
 		return JSON.stringify(locator);
 	}
-	const text = typeof source === 'string' ? source : JSON.stringify(source);
-	if (!text?.includes('{')) {
-		throw new DedaloError('request.invalid', {
-			message: `relation_children search: invalid q ${JSON.stringify(text)?.slice(0, 200)} — q must be a locator; operators go in q_operator`,
-			publicMessage:
-				'Relation search q must be a locator; operators (*, !*, !=, !==) go in q_operator',
-		});
+	throw invalidChildrenQ(given);
+}
+
+/** A q string as the JSON it must hold (builder_relation's decoder), else this family's refusal. */
+function decodedOrRefused(text: string): unknown {
+	try {
+		return decodeRelationQString(text);
+	} catch {
+		throw invalidChildrenQ(text);
 	}
-	return text;
+}
+
+/** The family's request.invalid, naming the q as it arrived. */
+function invalidChildrenQ(given: unknown): DedaloError {
+	const text = typeof given === 'string' ? given : JSON.stringify(given);
+	return new DedaloError('request.invalid', {
+		message: `relation_children search: invalid q ${JSON.stringify(text)?.slice(0, 200)} — q must be a locator; operators go in q_operator`,
+		publicMessage:
+			'Relation search q must be a locator; operators (*, !*, !=, !==) go in q_operator',
+	});
 }
 
 /** The one parsed operator of a relation_children leaf. */

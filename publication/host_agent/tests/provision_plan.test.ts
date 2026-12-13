@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { apply } from '../src/provision/apply';
 import { stamp } from '../src/provision/hash';
-import { MAP_GRAMMAR, MAP_RENDERER_FILES } from '../src/provision/host_map_renderer';
+import { MAP_GRAMMAR, MAP_RENDERER_FILES, MAP_RENDERER_REVISION } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, markerContent, PUBHOST_GROUP } from '../src/provision/layout';
 import type {
@@ -131,6 +131,10 @@ describe('plan on a fresh host', () => {
       ['/var/lib', '/var/.lib.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host', '/var/lib/.dedalo_publication_host.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host', '/var/lib/dedalo_publication_host/._host.dedalo-provision.tmp', 'root', 'root', 0o755],
+      // The audit rotator's root-owned copies (RCY-100): the host-wide base via a temporary name, the
+      // instance's own directory below it plainly (no other instance creates that name).
+      ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],
+      ['/var/lib/dedalo_publication_host/_host/audit_rotator/test', undefined, 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'dedalo_pubhost', 0o750],
     ]);
     expect(mkdirs.find(a => a.path === l.credentialsDir)).toMatchObject({ owner: 'root', group: 'root', mode: 0o700 });
@@ -657,13 +661,13 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
     );
   });
 
-  test('a host systemd below SYSTEMD_FLOOR (247) is refused; 247 and newer plan; the report names no profile', () => {
+  test('a host systemd below SYSTEMD_FLOOR (249) is refused; 249 and newer plan; the report names no profile', () => {
     const l = layout();
     const state = new FakeHost(l).state();
     expect(refusalsOf(l, { ...state, systemdVersion: 239 }).join('\n')).toContain(
-      'systemd 239 is older than 247, the oldest systemd the units are rendered for — this host is not supported',
+      'systemd 239 is older than 249, the oldest systemd the units are rendered for — this host is not supported',
     );
-    expect(refusalsOf(l, { ...state, systemdVersion: 246 }).join('\n')).toContain('systemd 246 is older than 247');
+    expect(refusalsOf(l, { ...state, systemdVersion: 248 }).join('\n')).toContain('systemd 248 is older than 249');
     const reasonsAt = (version: number): string => {
       try {
         plan(l, { ...state, systemdVersion: version });
@@ -673,7 +677,7 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
         throw error;
       }
     };
-    for (const version of [247, 252, 257]) expect(reasonsAt(version)).not.toContain('systemd');
+    for (const version of [249, 252, 257]) expect(reasonsAt(version)).not.toContain('systemd');
     expect(planReport(l, { ...state, systemdVersion: 252 }).facts.join('\n')).not.toContain('profile');
   });
 
@@ -902,7 +906,7 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     expect(write.mode).toBe(0o644);
   });
 
-  test('the sweep: an undeclared instance, a foreign owner, a non-file → removed; the root _seed and own file kept; the renderer started', () => {
+  test('the sweep: an undeclared instance, a foreign owner, a non-file, a name that is no contribution → removed; the root _seed, own file and dot-temps kept; the renderer started', () => {
     const { l, host } = nginxHost();
     const contributions = [
       { name: 'test.json', type: 'file' as const, uid: 990 },
@@ -911,6 +915,9 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       { name: 'other.json', type: 'file' as const, uid: 990 },
       { name: 'odd.json', type: 'symlink' as const, uid: 2001 },
       { name: '.test.json.tmp', type: 'file' as const, uid: 990 },
+      // RCY-264: names the renderer never reads — swept, whoever owns them
+      { name: 'test', type: 'file' as const, uid: 990 },
+      { name: 'other.json.bak', type: 'file' as const, uid: 2001 },
     ];
     const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' } }));
     const actions = plan(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }], contributions });
@@ -919,6 +926,8 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       ['gone.json', "no nginx conf_d declaration names instance 'gone'"],
       ['other.json', "owned by uid 990, not instance 'other''s agent (uid 2001)"],
       ['odd.json', 'a symlink, not a contribution file'],
+      ['test', 'not a contribution name (<instance>.json)'],
+      ['other.json.bak', 'not a contribution name (<instance>.json)'],
     ]);
     expect(actions.filter(a => a.op === 'start').map(a => (a as { unit: string }).unit)).toContain('dedalo-pubhost-map');
   });
@@ -930,9 +939,19 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     expect(install).toMatchObject({ dir: l.host.mapRendererDir, sourceDir: l.agentDir, bun: l.bunBin, why: 'absent' });
     expect(install.files).toEqual([...MAP_RENDERER_FILES]);
     expect(install.subdirs).toEqual(['src', 'src/instance', 'src/media', 'src/provision', 'src/rules']);
-    expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR });
+    expect(JSON.parse(install.versionBody)).toEqual({ digest, from: 'test', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
     const newer = JSON.stringify({ digest: 'b'.repeat(64), from: 'other', grammar: MAP_GRAMMAR + 1 });
     expect(plan(l, { ...host.state(), renderer: { installed: newer, ownDigest: digest } }).some(a => a.op === 'renderer-install')).toBe(false);
+    // RCY-267: a sibling on an older agent of the SAME grammar never reverts a newer revision; a copy
+    // from before revisions (none recorded) is upgraded; one revision with other bytes is kept
+    const at = (revision: number | undefined, bytes: string) =>
+      JSON.stringify({ digest: bytes.repeat(64), from: 'other', grammar: MAP_GRAMMAR, ...(revision === undefined ? {} : { revision }) });
+    const installs = (installed: string) =>
+      plan(l, { ...host.state(), renderer: { installed, ownDigest: digest } }).find(a => a.op === 'renderer-install') as RendererInstallAction | undefined;
+    expect(installs(at(MAP_RENDERER_REVISION + 1, 'b'))).toBeUndefined();
+    expect(installs(at(undefined, 'b'))?.why).toBe('newer');
+    expect(installs(at(MAP_RENDERER_REVISION, 'b'))).toBeUndefined();
+    expect(installs(at(MAP_RENDERER_REVISION, 'a'))).toBeUndefined();
     expect(refusalsOf(l, { ...host.state(), renderer: { installed: null, ownDigest: null } }).join('\n')).toContain('could not be read whole');
   });
 
@@ -952,6 +971,17 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
 });
 
 describe('planReport (spec §5.9 check facts)', () => {
+  test('nginx conf_d: one renderer revision with other bytes than this agent is drift, never replaced (RCY-267)', () => {
+    const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
+    const state = new FakeHost(l).state();
+    const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'other', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
+    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null }, renderer: { installed, ownDigest } }).drift.join('\n');
+    expect(drift('e'.repeat(64))).toContain(
+      `root's host map renderer copy (${l.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by 'other') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION}`,
+    );
+    expect(drift('d'.repeat(64))).not.toContain('holds other bytes');
+  });
+
   test('nginx conf_d: the live map, the last render, the renderer copy; a newer-grammar refusal is drift', () => {
     const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
     const state = new FakeHost(l).state();
@@ -962,9 +992,9 @@ describe('planReport (spec §5.9 check facts)', () => {
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'test', grammar: 1 });
     const report = planReport(l, { ...state, hostMap: { live: true, result }, renderer: { installed, ownDigest: 'd'.repeat(64) } });
     expect(report.facts).toContain('host map: the live map exists; last render map_contribution_newer, 0 contribution(s), 1 invalid');
-    expect(report.facts).toContain(`host map renderer: grammar 1, digest ${'d'.repeat(12)}, installed by 'test'`);
+    expect(report.facts).toContain(`host map renderer: grammar 1, revision 0, digest ${'d'.repeat(12)}, installed by 'test'`);
     expect(report.facts).toContain("the host map renderer refused 'third': map_envelope_rebind");
-    expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for that newer instance");
+    expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for instance 'other' (it upgrades the renderer); its previous map entry is kept");
     expect(planReport(l, { ...state, hostMap: { live: false, result: null } }).facts).toContain(
       'host map: no live map yet (nothing pushed: the variables are undefined); the renderer has not run',
     );

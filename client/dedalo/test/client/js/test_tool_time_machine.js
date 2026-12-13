@@ -22,7 +22,7 @@ import {data_manager} from '../../../core/common/js/data_manager.js'
 import {add_instance, delete_instance, get_instance_by_id, key_instances_builder} from '../../../core/common/js/instances.js'
 import {printf} from '../../../core/common/js/utils/util.js'
 import {load_component} from '../../../core/tools_common/js/tool_common.js'
-import {bulk_revert_name, bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
+import {add_component, bulk_revert_name, bulk_revert_summary_message} from '../../../tools/tool_time_machine/js/render_tool_time_machine.js'
 import {bulk_process_label_from_response, tool_time_machine} from '../../../tools/tool_time_machine/js/tool_time_machine.js'
 
 
@@ -446,6 +446,48 @@ describe('TOOL_TIME_MACHINE CLIENT TEST', function() {
 				bulk_revert_name('Reversed the process with id', tool.selected_bulk_process_id, tool.selected_bulk_process_label),
 				'Reversed the process with id 12 > Import A & B <2024>'
 			)
+		})
+	})
+
+
+	// RCY-302: a row clicked before the last one must leave NOTHING in the
+	// preview — not its node (the spinner drops that) and not its time label
+	describe('add_component preview (RCY-302)', function() {
+
+		it('a superseded load appends no time label; the current row owns the container', async function() {
+			const container = document.createElement('div')
+			document.body.appendChild(container)
+			const resolvers = {}
+			const fake_component = (matrix_id) => ({
+				context			: {},
+				show_interface	: {},
+				render			: async () => {
+					const node = document.createElement('div')
+					node.className = 'snapshot_' + matrix_id
+					return node
+				}
+			})
+			const self = {
+				get_component : (lang, mode, matrix_id) => new Promise((resolve) => {
+					resolvers[matrix_id] = () => resolve(fake_component(matrix_id))
+				})
+			}
+			try {
+				const first		= add_component(self, container, 'lg-eng', '2026-01-01 10:00:00', 'edit', 1)
+				const second	= add_component(self, container, 'lg-eng', '2026-02-02 20:00:00', 'edit', 2)
+				resolvers[2]()
+				await second
+				resolvers[1]() // the earlier row's read lands LAST
+				await first
+				// the spinner swaps the node in on the next animation frame
+				await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+				const labels = [...container.querySelectorAll('.time_label')].map(el => el.textContent)
+				assert.deepEqual(labels, ['2026-02-02 20:00:00'], 'one label: the current row\'s')
+				assert.isNull(container.querySelector('.snapshot_1'), 'the superseded snapshot is dropped')
+				assert.ok(container.querySelector('.snapshot_2'), 'the current snapshot is shown')
+			} finally {
+				container.remove()
+			}
 		})
 	})
 

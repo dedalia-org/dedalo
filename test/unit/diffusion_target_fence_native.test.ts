@@ -52,9 +52,14 @@
  *       written at the end of a fenced unit held past the stale bound leave the
  *       row live at commit (the sweeper revokes nothing) and finished_at is the
  *       completion, not the unit start.
- *   G.  a runner in a pool of ONE connection (the real runJob, in a process of
- *       its own) fails loudly before it touches the target; in a pool of two it
- *       publishes.
+ *   G.  a runner in a pool of fewer than THREE connections (the real runJob, in
+ *       a process of its own) fails loudly before it touches the target — the
+ *       run-start drain's lock + delete transaction and the heartbeat need three
+ *       (RCX-212); in a pool of three it publishes.
+ *   K.  the writer's additive ALTER keeps the LIVE table under the 64-key cap
+ *       (RCX-209), and the phantom-lang audit/sweep classify byte-exactly under a
+ *       real case-insensitive PAD SPACE collation (RCX-206) — both on this
+ *       database's real MariaDB.
  *   +   the rdf/xml `abort()` sweeps no temps, while a FENCED close does
  *       (writer level: diffusion_rdfxml_writers.test.ts).
  *
@@ -76,7 +81,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { widget as diffusionServerControl } from '../../src/core/area_maintenance/widgets/diffusion_server_control.ts';
-import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
+import { getPoolStats, runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
 	DIFFUSION_ACTION,
@@ -87,6 +92,7 @@ import {
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
 	DELETE_TARGET_LOCK_BOUND_MS,
+	OPERATOR_FENCE_BOUND_MS,
 	withPatientDeleteWait,
 	withTargetLock,
 } from '../../src/core/diffusion_bridge/target_lock.ts';
@@ -112,12 +118,24 @@ import {
 	DIFFUSION_JOB_LEDGER_TABLE,
 	DIFFUSION_JOBS_TABLE,
 } from '../../src/diffusion/jobs/schema.ts';
-import { withFencedBatch } from '../../src/diffusion/jobs/target_fence.ts';
+import {
+	assertRunnerPool,
+	RUNNER_POOL_MIN,
+	withFencedBatch,
+} from '../../src/diffusion/jobs/target_fence.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
+import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
+import {
+	auditPublishedLangs,
+	type LangSweepDependencies,
+	OPERATOR_AUDIT_BUDGET,
+	sweepPhantomLangs,
+} from '../../src/diffusion/targets/mariadb/lang_sweep.ts';
 import { unpublishGhosts } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
+import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
 import {
 	claimThisJob,
@@ -148,6 +166,19 @@ import {
 /** The fence's two-int advisory key space: (class, hashtext(target key)). */
 const DIFFUSION_TARGET_LOCK_CLASS = 17580002;
 const SQL_DATABASE = 'zzdif_publication_db';
+/**
+ * The ghosts this gate unpublishes are PLANTED (ids in the 940000s): their matrix
+ * verdict is planted too. unpublishGhosts re-asks each ghost's verdict under the
+ * fence (RCY-251) — and the suite DB's counter may hold a LIVE record at such an id,
+ * which the real re-check rightly keeps. A plain (non-literal) options object
+ * naming the default bound, so it also type-checks against a door without the
+ * option.
+ */
+const PLANTED_GHOSTS = {
+	boundMs: OPERATOR_FENCE_BOUND_MS,
+	recheck: async (_sectionTipo: string, ids: number[]) =>
+		new Map(ids.map((id) => [id, 'absent' as const])),
+};
 const SQL_PRIMARY_TABLE = 'zzdif_primary';
 /** A dedalo_ts_* name: the media-index marker store no-ops on it (no marker writes). */
 const PROBE_TABLE = 'dedalo_ts_zzdif_fence_probe';
@@ -699,7 +730,7 @@ describe('DIFF-2 H2 — a liveness stamp NEVER moves the heartbeat backwards', (
 	});
 });
 
-describe('DIFF-2 G — a runner needs two connections (its fenced batch + the heartbeat beside it)', () => {
+describe('DIFF-2 G — a runner needs three connections (the run-start drain: lock + delete transaction, and the heartbeat beside them)', () => {
 	/** The REAL runJob on `job`, in a process whose pool holds `max` connections. */
 	async function runInPool(max: number, job: DiffusionJobRow): Promise<string> {
 		const child = Bun.spawn(
@@ -736,28 +767,43 @@ describe('DIFF-2 G — a runner needs two connections (its fenced batch + the he
 		return err;
 	}
 
-	test('a pool of ONE: the run fails loudly (internal.invariant naming DB_POOL_MAX) and nothing reaches the target; a pool of two publishes', async () => {
-		resetOutput();
-		await clearActivity();
-		const job = await seedJob(ZZDIF_FILE_ELEMENT, ZZDIF_FILE_FORMAT);
-		const stderr = await runInPool(1, job);
-		const refused = await getJobById(job.job_id);
-		expect(
-			refused?.state,
-			'a runner ran in a pool of one (its heartbeat would queue behind its own batch)',
-		).toBe('failed');
-		expect((refused?.result as { error?: { code?: string } } | null)?.error?.code).toBe(
-			'internal.invariant',
-		);
-		expect(stderr).toContain('DB_POOL_MAX');
-		expect(publishedIds()).toEqual([]);
-		expect(await publishedActivityIds()).toEqual([]);
+	/**
+	 * RCX-212: the run-start pending-unpublish drain pins one connection (its
+	 * session lock) and holds a second (each row's delete-door transaction) while
+	 * the heartbeat needs a third — a pool of TWO, which the floor used to accept,
+	 * starved the heartbeat past STALE_AFTER_SECONDS and ended as runner_lost.
+	 */
+	for (const max of [1, 2]) {
+		test(`a pool of ${max}: the run fails loudly (internal.invariant naming DB_POOL_MAX and the drain) and nothing reaches the target`, async () => {
+			resetOutput();
+			await clearActivity();
+			const job = await seedJob(ZZDIF_FILE_ELEMENT, ZZDIF_FILE_FORMAT);
+			const stderr = await runInPool(max, job);
+			const refused = await getJobById(job.job_id);
+			expect(
+				refused?.state,
+				`a runner ran in a pool of ${max} (its heartbeat would starve beside the drain or its batch)`,
+			).toBe('failed');
+			expect((refused?.result as { error?: { code?: string } } | null)?.error?.code).toBe(
+				'internal.invariant',
+			);
+			expect(stderr).toContain('DB_POOL_MAX');
+			expect(stderr).toContain('drain');
+			expect(publishedIds()).toEqual([]);
+			expect(await publishedActivityIds()).toEqual([]);
 
-		// POSITIVE CONTROL — the same job, a pool of two.
-		await runInPool(2, await requeueAndClaim(job.job_id));
-		expect((await getJobById(job.job_id))?.state).toBe('completed');
-		expect(publishedIds()).toEqual(PUBLISHABLE_IDS);
-	}, 120_000);
+			// POSITIVE CONTROL — the same job, a pool of RUNNER_POOL_MIN.
+			await runInPool(RUNNER_POOL_MIN, await requeueAndClaim(job.job_id));
+			expect((await getJobById(job.job_id))?.state).toBe('completed');
+			expect(publishedIds()).toEqual(PUBLISHABLE_IDS);
+		}, 120_000);
+	}
+
+	test('RUNNER_POOL_MIN is three, and the floor refuses below it by its own arithmetic', () => {
+		expect(RUNNER_POOL_MIN).toBe(3);
+		expect(() => assertRunnerPool(2)).toThrow(/at least 3 .*drain.*DB_POOL_MAX/);
+		expect(() => assertRunnerPool(3)).not.toThrow();
+	});
 });
 
 describe('DIFF-2 B — a runner INSIDE its batch cannot be revoked', () => {
@@ -919,15 +965,18 @@ describe('DIFF-2 D — the other target doors take the same fence', () => {
 		let pending: Promise<unknown> | null = null;
 		let whileHeld: number[] = [];
 		try {
-			pending = unpublishGhosts([
-				{
-					store: 'mariadb',
-					target: `${SQL_DATABASE}|${PROBE_TABLE}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940002,
-					reason: 'record_absent',
-				},
-			]);
+			pending = unpublishGhosts(
+				[
+					{
+						store: 'mariadb',
+						target: `${SQL_DATABASE}|${PROBE_TABLE}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940002,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			await Bun.sleep(1_500);
 			whileHeld = await sqlTableIds(PROBE_TABLE);
@@ -953,16 +1002,19 @@ describe('DIFF-2 D — the other target doors take the same fence', () => {
 		let pending: Promise<unknown> | null = null;
 		let presentWhileHeld = false;
 		try {
-			pending = unpublishGhosts([
-				{
-					store: 'file',
-					target: `${ZZDIF_FILE_FORMAT}:${ZZDIF_FILE_SERVICE_NAME}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940003,
-					path: ghostPath,
-					reason: 'record_absent',
-				},
-			]);
+			pending = unpublishGhosts(
+				[
+					{
+						store: 'file',
+						target: `${ZZDIF_FILE_FORMAT}:${ZZDIF_FILE_SERVICE_NAME}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940003,
+						path: ghostPath,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			await Bun.sleep(1_500);
 			presentWhileHeld = existsSync(ghostPath);
@@ -1011,15 +1063,18 @@ describe('DIFF-2 D3 — unpublishers never exclude each other, only exclusive wr
 			result = await executeSqlDeleteTargets([
 				{ database_name: SQL_DATABASE, table_name: PROBE_TABLE, section_ids: [940001] },
 			]);
-			const pending = unpublishGhosts([
-				{
-					store: 'mariadb',
-					target: `${SQL_DATABASE}|${PROBE_TABLE}`,
-					section_tipo: ZZDIF_SECTION,
-					section_id: 940002,
-					reason: 'record_absent',
-				},
-			]);
+			const pending = unpublishGhosts(
+				[
+					{
+						store: 'mariadb',
+						target: `${SQL_DATABASE}|${PROBE_TABLE}`,
+						section_tipo: ZZDIF_SECTION,
+						section_id: 940002,
+						reason: 'record_absent',
+					},
+				],
+				PLANTED_GHOSTS,
+			);
 			runnersInFlight.push(pending);
 			ghost = await Promise.race([pending, Bun.sleep(5_000).then(() => 'still waiting' as const)]);
 		} finally {
@@ -1367,28 +1422,77 @@ describe('the lock key is one contract', () => {
 });
 
 describe('a fence unit is BOUNDED (a frozen holder cannot keep a target forever)', () => {
+	/**
+	 * RCY-411: "outside it" is measured on the CONNECTION THE UNIT RAN ON, for BOTH
+	 * bounds. A pooled probe lands on whichever connection the pool hands out, so
+	 * a leaked session-level SET passed whenever it landed elsewhere. Here every
+	 * connection of the pool is reserved at once (the unit's backend pid must be
+	 * among them — else the probe proves nothing), and each must answer exactly
+	 * what it answered before the unit, for idle AND lock.
+	 */
 	test('inside a unit the session is killed after 5 min idle and waits at most 5 s for a lock; outside it, neither bound leaks', async () => {
 		const fence = await import('../../src/core/diffusion_bridge/target_lock.ts');
-		const show = async (): Promise<{ idle: string; lock: string }> => {
-			const [idle] = (await sql.unsafe('SHOW idle_in_transaction_session_timeout')) as {
-				idle_in_transaction_session_timeout: string;
-			}[];
-			const [lock] = (await sql.unsafe('SHOW lock_timeout')) as { lock_timeout: string }[];
-			return {
-				idle: String(idle?.idle_in_transaction_session_timeout),
-				lock: String(lock?.lock_timeout),
-			};
+		type Bounds = { pid: number; idle: string; lock: string };
+		const show = async (on: { unsafe: (q: string) => Promise<unknown> }): Promise<Bounds> => {
+			const [row] = (await on.unsafe(
+				`SELECT pg_backend_pid() AS pid,
+				        current_setting('idle_in_transaction_session_timeout') AS idle,
+				        current_setting('lock_timeout') AS lock`,
+			)) as { pid: number; idle: string; lock: string }[];
+			return { pid: Number(row?.pid), idle: String(row?.idle), lock: String(row?.lock) };
 		};
-		const inside = await fence.withTargetLock('files:zzdif_probe/bound', show, { mode: 'try' });
+		/** Every pooled connection at once: its bounds, by backend pid. */
+		const everyConnection = async (): Promise<Map<number, Bounds>> => {
+			const { max } = getPoolStats();
+			const reserved: Awaited<ReturnType<typeof sql.reserve>>[] = [];
+			try {
+				for (let index = 0; index < max; index++) reserved.push(await sql.reserve());
+				const seen = new Map<number, Bounds>();
+				for (const connection of reserved) {
+					const bounds = await show(connection as never);
+					seen.set(bounds.pid, bounds);
+				}
+				return seen;
+			} finally {
+				for (const connection of reserved) connection.release();
+			}
+		};
+
+		const before = await everyConnection();
+		for (const bounds of before.values()) {
+			// Vacuity guard: a pool already AT the unit's bounds could not show a leak.
+			expect(bounds.idle).not.toBe('5min');
+			expect(bounds.lock).not.toBe('5s');
+		}
+		const inside = await fence.withTargetLock('files:zzdif_probe/bound', () => show(sql as never), {
+			mode: 'try',
+		});
 		expect(inside.acquired).toBe(true);
+		const unit = (inside as { value: Bounds }).value;
 		expect(
-			(inside as { value: { idle: string } }).value.idle,
+			unit.idle,
 			'a fence unit runs without the idle-in-transaction bound: a frozen runner holds its target forever',
 		).toBe('5min');
-		expect((inside as { value: { lock: string } }).value.lock).toBe('5s');
-		// SET LOCAL: the pooled connection goes back without the unit's bounds.
-		const outside = await runDetachedFromTransaction(show);
-		expect(outside.idle).not.toBe('5min');
+		expect(unit.lock).toBe('5s');
+
+		// SET LOCAL: the unit's own connection goes back to the pool without them.
+		const after = await runDetachedFromTransaction(everyConnection);
+		const unitConnection = after.get(unit.pid);
+		expect(
+			unitConnection,
+			`the unit's backend (pid ${unit.pid}) is not in the pool any more — the probe would prove nothing`,
+		).toBeDefined();
+		const baseline = before.get(unit.pid) ?? [...before.values()][0];
+		expect(unitConnection?.idle, "the idle bound LEAKED onto the unit's pooled connection").toBe(
+			baseline?.idle,
+		);
+		expect(unitConnection?.lock, "the lock bound LEAKED onto the unit's pooled connection").toBe(
+			baseline?.lock,
+		);
+		for (const bounds of after.values()) {
+			expect(bounds.idle).not.toBe('5min');
+			expect(bounds.lock).not.toBe('5s');
+		}
 	});
 });
 
@@ -1434,4 +1538,161 @@ describe('DIFF-2 F — a LIVE unit never loses its fence to the idle bound', () 
 			'the idle bound killed a LIVE unit — another session took its target mid-step',
 		).toBe(false);
 	}, 30_000);
+});
+
+/**
+ * K (RCX-209) — THE 64-KEY CAP COUNTS THE LIVE TABLE. A wide section (60
+ * indexable INT fields — narrow, so InnoDB row size is no factor) is published:
+ * its table holds 50 secondary keys + PRIMARY. The ontology then gains 14
+ * indexable fields AHEAD of the old ones — all inside the new plan's first 50.
+ * Before the fix the additive ALTER added an index per new column (the cap was
+ * the plan's): the ALTER making the 65th key failed with errno 1069, the earlier
+ * ALTERs had autocommitted, and every later run re-hit it at ensureSchema.
+ */
+describe('K — the additive ALTER keeps the LIVE table under the key cap (RCX-209)', () => {
+	const WIDE_TABLE = 'zz_rcx209_wide';
+	const intField = (i: number): FieldPlan => ({
+		id: `test${i}`,
+		columnName: `col_${i}`,
+		sourceChain: [],
+		transform: [],
+		column: { fieldModel: 'field_int' },
+		policy: {} as FieldPlan['policy'],
+		outputFormat: 'string',
+	});
+	const widePlan = (fields: FieldPlan[]): PublicationPlan =>
+		({
+			planId: 'rcx209',
+			elementTipo: 'test6097',
+			format: 'sql',
+			serviceName: null,
+			target: { kind: 'table', database: SQL_DATABASE },
+			sections: [
+				{
+					sectionTipo: 'test6098',
+					tableName: WIDE_TABLE,
+					tableTipo: 'testT',
+					fields,
+				} as SectionPlan,
+			],
+			warnings: [],
+		}) as unknown as PublicationPlan;
+	async function liveKeys(): Promise<{ secondary: number; columns: number }> {
+		const pool = getTargetPool(SQL_DATABASE);
+		const keys = (await pool.unsafe(
+			`SELECT COUNT(DISTINCT INDEX_NAME) AS n FROM INFORMATION_SCHEMA.STATISTICS
+			 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY'`,
+			[SQL_DATABASE, WIDE_TABLE],
+		)) as { n: number | bigint }[];
+		const columns = (await pool.unsafe(
+			'SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+			[SQL_DATABASE, WIDE_TABLE],
+		)) as { n: number | bigint }[];
+		return { secondary: Number(keys[0]?.n ?? 0), columns: Number(columns[0]?.n ?? 0) };
+	}
+
+	test('14 indexable fields added ahead of a 50-key table: columns added, keys stay ≤ 50, the next run is not wedged', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${WIDE_TABLE}\``, []);
+		try {
+			const old = Array.from({ length: 60 }, (_, i) => intField(i + 1));
+			await (await mariadbSqlWriter.open(widePlan(old))).ensureSchema();
+			expect(await liveKeys()).toEqual({ secondary: 50, columns: 62 }); // + section_id, lang
+
+			const fresh = Array.from({ length: 14 }, (_, i) => intField(100 + i));
+			const v2 = widePlan([...fresh, ...old]);
+			await (await mariadbSqlWriter.open(v2)).ensureSchema(); // old code: errno 1069
+			const evolved = await liveKeys();
+			expect(evolved.columns).toBe(76);
+			expect(evolved.secondary).toBeLessThanOrEqual(50);
+
+			// The next run's ensureSchema: nothing left to add, nothing wedged.
+			await (await mariadbSqlWriter.open(v2)).ensureSchema();
+			expect(await liveKeys()).toEqual(evolved);
+		} finally {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${WIDE_TABLE}\``, []).catch(() => {});
+		}
+	}, 60_000);
+});
+
+/**
+ * K (RCX-206) — THE LANG AUDIT CLASSIFIES BYTE-EXACTLY on a real collation. A
+ * `GROUP BY lang` under a case-insensitive PAD SPACE collation folded `lg-spa`,
+ * `LG-SPA` and `lg-spa ` into ONE group: the phantom spellings were hidden behind
+ * the genuine policy value (never listed, never sweepable). The audit groups on
+ * `BINARY lang` — the sweep DELETE's own terms.
+ */
+describe('K — the phantom-lang audit is byte-exact on a real collation (RCX-206)', () => {
+	const LANG_TABLE = 'zz_rcx206_langs';
+	const ROWS: [number, string][] = [
+		[1, 'lg-spa'],
+		[2, 'lg-spa'],
+		[3, 'lg-spa'],
+		[4, 'LG-SPA'],
+		[5, 'LG-SPA'],
+		[6, 'lg-spa '],
+		[7, 'lg-eng'],
+	];
+	const dependencies: LangSweepDependencies = {
+		getPool: (name) => getTargetPool(name),
+		listTargetDatabases: async () => ({ databases: [SQL_DATABASE], invalid: [] }),
+		listDeclaredTables: async () => new Set([LANG_TABLE]),
+		policyLangs: () => ['lg-spa', 'lg-eng'],
+	};
+	const tableAudit = async () =>
+		(await auditPublishedLangs(OPERATOR_AUDIT_BUDGET, dependencies)).databases
+			.find((entry) => entry.database === SQL_DATABASE)
+			?.tables.find((entry) => entry.table === LANG_TABLE);
+	const byLang = (entries: { lang: string; rows: number }[] | undefined) =>
+		Object.fromEntries((entries ?? []).map((entry) => [entry.lang, entry.rows]));
+
+	test('each spelling is its own entry with its own count; sweeping the listed phantoms keeps every genuine row', async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${LANG_TABLE}\``, []);
+		try {
+			// The generator's marker anatomy (PK (section_id, lang)), an explicit
+			// case-insensitive PAD SPACE collation (each spelling under its own id).
+			await pool.unsafe(
+				`CREATE TABLE \`${LANG_TABLE}\` (
+					section_id INT NOT NULL,
+					lang VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL,
+					PRIMARY KEY (section_id, lang)
+				)`,
+				[],
+			);
+			for (const [sectionId, lang] of ROWS) {
+				await pool.unsafe(`INSERT INTO \`${LANG_TABLE}\` (section_id, lang) VALUES (?, ?)`, [
+					sectionId,
+					lang,
+				]);
+			}
+			// Vacuity guard: the collation really folds the spellings.
+			const [folded] = (await pool.unsafe(
+				`SELECT COUNT(*) AS n FROM \`${LANG_TABLE}\` WHERE lang = 'lg-spa'`,
+				[],
+			)) as { n: number | bigint }[];
+			expect(Number(folded?.n)).toBe(6);
+
+			const audit = await tableAudit();
+			expect(byLang(audit?.published)).toEqual({
+				'lg-spa': 3,
+				'LG-SPA': 2,
+				'lg-spa ': 1,
+				'lg-eng': 1,
+			});
+			expect(byLang(audit?.phantom)).toEqual({ 'LG-SPA': 2, 'lg-spa ': 1 });
+
+			const result = await sweepPhantomLangs({ langs: ['LG-SPA', 'lg-spa '] }, dependencies);
+			expect(result.errors).toEqual([]);
+			expect(result.total_rows).toBe(3);
+			const left = (await pool.unsafe(
+				`SELECT lang FROM \`${LANG_TABLE}\` ORDER BY section_id`,
+				[],
+			)) as { lang: string }[];
+			expect(left.map((row) => row.lang)).toEqual(['lg-spa', 'lg-spa', 'lg-spa', 'lg-eng']);
+			expect((await tableAudit())?.phantom).toEqual([]);
+		} finally {
+			await pool.unsafe(`DROP TABLE IF EXISTS \`${LANG_TABLE}\``, []).catch(() => {});
+		}
+	}, 60_000);
 });

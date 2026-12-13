@@ -56,3 +56,29 @@
   dev-mode guard → installed guard → reset.
 - **Fixture interaction (DEC-14b):** none (no frozen fixture exercises the
   action on a database without the node).
+
+## Addendum 2026-12-11 — the reset refuses on a database without the suite marker
+
+- **Why:** RCY-390 made the reset door itself (`resetTestSection`,
+  `src/core/test_data/seed.ts`) ask the suite marker. A dev database still
+  carrying test3 from before installer unification, but no marker row, then
+  answered `ok:false`, `internal.invariant` (500, operator disclosure, registry
+  text only) — the remedy stayed in the log.
+- **Shape before:** (since RCY-390) `internal.invariant`, 500. (Before RCY-390)
+  `{data: true}` — the reset ran on an unmarked database.
+- **Shape after (TS):** with `DEDALO_DEV_MODE` on, the test3 node present and NO
+  marker row: `ok:false`, `maintenance.action_refused` (400, public),
+  `publicMessage` "This database carries no suite marker: it is not the suite
+  database, and the test3 playground is reset only there (bun run
+  test:db:setup, browse it with bun run test:client:server). Nothing was
+  written.", coordinates `{widget_action: 'unit_test.create_test_record'}`.
+  ABSENCE only: a marker naming another database (a misrouted restore) or a
+  forged one is NOT relabelled — it answers the marker module's own
+  `internal.invariant` alarm. Order: dev-mode → test TLD installed → marker →
+  reset.
+- **Gate:** `test/unit/unit_test_dev_gate_native.test.ts` — marker deleted in a
+  rolled-back transaction → `maintenance.action_refused`, `matrix_test`
+  unchanged; marker `database_name` rewritten in a rolled-back transaction →
+  `internal.invariant` naming the other database, `matrix_test` unchanged;
+  source order dev-mode → installed → marker → reset.
+- **Fixture interaction (DEC-14b):** none.

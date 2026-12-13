@@ -25,17 +25,12 @@
  *   - it refuses to `--execute` when a boot-critical key is unresolved
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { parseEnvFile, privateDir } from '../src/config/env.ts';
-import {
-	encodeEnvValue,
-	type MigrationRule,
-	planToolConfigMoves,
-	type ToolConfigMovePlan,
-	V6_MIGRATION,
-} from '../src/config/migration_map.ts';
+import { EnvValueRefusal, privateDir } from '../src/config/env.ts';
+import { planToolConfigMoves, type ToolConfigMovePlan } from '../src/config/migration_map.ts';
 import { type DefineRecord, extractDefines } from '../src/config/php_defines.ts';
+import { mergeMigratedEnv, planV6Migration } from './lib/v6_config_migration.ts';
 
 const SOURCE_FILES = ['config.php', 'config_db.php', 'config_areas.php', 'config_core.php'];
 
@@ -63,13 +58,6 @@ function fail(message: string): never {
 function arg(name: string): string | undefined {
 	const hit = Bun.argv.slice(2).find((a) => a.startsWith(`--${name}=`));
 	return hit?.slice(name.length + 3);
-}
-
-interface Planned {
-	readonly key: string;
-	readonly value: string;
-	readonly from: string;
-	readonly rule: MigrationRule;
 }
 
 /**
@@ -121,41 +109,9 @@ async function main(): Promise<void> {
 
 	const extracted = extractDefines(files);
 
-	// --- classify ----------------------------------------------------------------
-	const planned: Planned[] = [];
-	const skippedNull: string[] = [];
-	const notMigratable: string[] = []; // a real target, but the value is runtime-computed
-	const droppedByReason = new Map<string, string[]>();
-	const unknown: string[] = [];
-
-	for (const [name, record] of extracted.records) {
-		const rule = V6_MIGRATION[name];
-		if (rule === undefined) {
-			unknown.push(name);
-			continue;
-		}
-		// Moved into a tool's configuration, not the .env — planned below.
-		if (rule.cls === 'TOOL_CONFIG') continue;
-		if (rule.cls === 'DROPPED') {
-			const reason = rule.reason ?? 'no reason recorded';
-			const bucket = droppedByReason.get(reason) ?? [];
-			bucket.push(name);
-			droppedByReason.set(reason, bucket);
-			continue;
-		}
-		// A key we DO want, whose v6 value is computed at runtime ($_SERVER, dirname(),
-		// a function call): it cannot be baked. Never guess — name it and move on.
-		if (record.kind === 'runtime') {
-			notMigratable.push(`${name} → ${rule.target}`);
-			continue;
-		}
-		const value = encodeEnvValue(rule.transform ? rule.transform(record.value) : record.value);
-		if (value === null) {
-			skippedNull.push(name);
-			continue;
-		}
-		planned.push({ key: rule.target as string, value, from: name, rule });
-	}
+	// --- classify (scripts/lib/v6_config_migration.ts — the same code the gate drives) ---
+	const plan = planV6Migration(extracted.records);
+	const { planned, skippedNull, notMigratable, droppedByReason, unknown } = plan;
 
 	// --- TOOL_CONFIG: moved into a tool's configuration (the database) ------------
 	const toolConfig = planToolConfigMoves(extracted.records);
@@ -163,33 +119,9 @@ async function main(): Promise<void> {
 	// set by hand in Tools configuration (dd996), never in the .env.
 	const toolConfigNotMoved = [...toolConfig.runtime, ...toolConfig.invalid];
 
-	// --- DEDALO_DIFFUSION_LANGS: DERIVED, never pinned ----------------------------
-	// A stock v6 config says `define('DEDALO_DIFFUSION_LANGS', DEDALO_PROJECTS_DEFAULT_LANGS)`
-	// — the constant is a pure ALIAS of the project languages, and the extractor
-	// faithfully resolves it to the SAME array. Copying it across would freeze a
-	// derivation into a snapshot: v7 resolves an unset DEDALO_DIFFUSION_LANGS to the
-	// project languages (`config.diffusion`), so a pinned copy means that adding a
-	// project language later leaves publication silently behind, still emitting the
-	// four languages of migration day. So we write the key ONLY when the v6 install
-	// really overrode it.
-	//
-	// THE COMPARISON IS ON THE ENCODED VALUES — the exact bytes each key would get in
-	// the .env — not on the parsed arrays: that is what v7 will read back, and it
-	// makes a REORDERING count as an override (the order is load-bearing; the first
-	// language is the main one). A different array, a subset, or a different order is
-	// therefore a genuine override and IS written.
-	const diffusionLangs = planned.find((p) => p.key === 'DEDALO_DIFFUSION_LANGS');
-	const projectLangs = planned.find((p) => p.from === 'DEDALO_PROJECTS_DEFAULT_LANGS');
-	// No project langs to compare against (absent, null, or runtime-computed) means we
-	// cannot prove the value is derived — keep it, and let the boot-critical section
-	// below complain about the missing DEDALO_PROJECTS_DEFAULT_LANGS.
-	const diffusionLangsDerived =
-		diffusionLangs !== undefined &&
-		projectLangs !== undefined &&
-		diffusionLangs.value === projectLangs.value;
-	if (diffusionLangsDerived && diffusionLangs !== undefined) {
-		planned.splice(planned.indexOf(diffusionLangs), 1);
-	}
+	// DEDALO_DIFFUSION_LANGS is DERIVED, never pinned, when it equals the project
+	// languages — decided in planV6Migration (the reasoning lives there).
+	const { diffusionLangsDerived } = plan;
 
 	// --- report (values are NEVER printed) ---------------------------------------
 	const byClass = (c: string): string[] =>
@@ -232,11 +164,11 @@ async function main(): Promise<void> {
 		console.log(
 			"\x1b[2mDERIVED, NOT PINNED\x1b[0m (1): DEDALO_DIFFUSION_LANGS — the v6 value is exactly\n   DEDALO_PROJECTS_DEFAULT_LANGS, which is what v7 derives it from when it is unset.\n   Writing it would freeze today's languages; adding a project language later would\n   not reach publication. Set it by hand ONLY to diffuse a different set.\n",
 		);
-	} else if (diffusionLangs !== undefined && projectLangs !== undefined) {
+	} else if (plan.diffusionLangsPlanned && plan.projectLangsPlanned) {
 		console.log(
 			'\x1b[2mDEDALO_DIFFUSION_LANGS is a genuine OVERRIDE in this v6 config (it differs from\n   DEDALO_PROJECTS_DEFAULT_LANGS in content or order) — migrated as-is.\x1b[0m\n',
 		);
-	} else if (diffusionLangs !== undefined) {
+	} else if (plan.diffusionLangsPlanned) {
 		console.log(
 			'\x1b[2mDEDALO_DIFFUSION_LANGS migrated as-is: this config has no usable\n   DEDALO_PROJECTS_DEFAULT_LANGS to compare it against, so it cannot be shown to be\n   the derived default.\x1b[0m\n',
 		);
@@ -311,6 +243,9 @@ async function main(): Promise<void> {
 		);
 	}
 
+	// Values deliberately NOT carried with their v6 meaning (E6: the legacy media flag).
+	for (const notice of plan.notices) console.log(`\x1b[33m!! ${notice}\x1b[0m\n`);
+
 	if (extracted.duplicates.length > 0) {
 		console.log(
 			`\x1b[33m!! DEFINED MORE THAN ONCE\x1b[0m (${extracted.duplicates.length}) — PHP keeps the first; a static\n   parse cannot know which branch ran. Check these by hand: ${extracted.duplicates.join(', ')}\n`,
@@ -377,10 +312,23 @@ async function main(): Promise<void> {
 		fail('refusing to --execute with unresolved UNKNOWN or boot-critical keys (see above)');
 	}
 
-	// MERGE, never rewrite: ../private/.env is append-only.
-	const existing = existsSync(target) ? parseEnvFile(readFileSync(target, 'utf8')) : {};
-	const fresh = planned.filter((p) => !(p.key in existing));
-	const already = planned.filter((p) => p.key in existing);
+	// MERGE, never rewrite: ../private/.env is append-only (mergeMigratedEnv).
+	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+	let merged: ReturnType<typeof mergeMigratedEnv>;
+	try {
+		merged = mergeMigratedEnv({
+			target,
+			planned,
+			header: [
+				`--- migrated from the v6 config (${SOURCE_FILES.filter((f) => existsSync(join(configDir, f))).join(', ')}) ---`,
+				`by scripts/migrate_v6_config.ts on ${stamp}. Classification: src/config/migration_map.ts`,
+			],
+		});
+	} catch (error) {
+		if (error instanceof EnvValueRefusal) fail(`nothing written: ${error.message}`);
+		throw error;
+	}
+	const { fresh, already } = merged;
 
 	if (already.length > 0) {
 		console.log(
@@ -394,24 +342,6 @@ async function main(): Promise<void> {
 		if (execute) await applyToolConfigMoves(toolConfig.moves);
 		process.exit(0);
 	}
-
-	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-	const block = [
-		'',
-		`# --- migrated from the v6 config (${SOURCE_FILES.filter((f) => existsSync(join(configDir, f))).join(', ')}) ---`,
-		`# by scripts/migrate_v6_config.ts on ${stamp}. Classification: src/config/migration_map.ts`,
-		...fresh.map((p) => `${p.key}=${p.value}`),
-		'',
-	].join('\n');
-
-	const body =
-		(existsSync(target) ? readFileSync(target, 'utf8').replace(/\n*$/, '\n') : '') + block;
-
-	mkdirSync(join(target, '..'), { recursive: true, mode: 0o700 });
-	const tmp = `${target}.tmp.${process.pid}`;
-	writeFileSync(tmp, body, { mode: 0o600 });
-	if (existsSync(target)) renameSync(target, `${target}.bak.${Date.now()}`);
-	renameSync(tmp, target);
 
 	console.log(`\n✔ wrote ${fresh.length} key(s) to ${target}`);
 	if (notMigratable.length > 0 || missing.length > 0 || toolConfigNotMoved.length > 0) {

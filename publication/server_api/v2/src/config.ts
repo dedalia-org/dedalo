@@ -175,7 +175,8 @@ const envSchema = z.object({
   REQUEST_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
   // The per-STATEMENT bound, enforced by MariaDB itself (max_statement_time): a statement
   // running longer is killed, its connection returns to the pool, the caller gets a 504.
-  // The only bound on the MCP endpoint, which the request deadline exempts. 0 disables it.
+  // Applies under REQUEST_TIMEOUT_MS on every path — MCP tool calls run inside the same
+  // deadline scope (mcp/server.ts mcpDeadline); only the RESPONSE race skips /mcp. 0 disables it.
   DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).default(10000),
 
   // Empty means the API is OPEN — see isAuthRequired below. That is the intended state for
@@ -238,7 +239,30 @@ const envSchema = z.object({
 // below decides whether a deployment may believe a spoofable header, and a boot that takes
 // the default never exercises it. Asserting on the schema is the only way to prove the
 // refusal still refuses.
-export const environmentSchema = envSchema.superRefine((env, ctx) => {
+/** Every key the environment schema reads. EXPORTED FOR THE GATES (the census of RCY-350). */
+export const ENVIRONMENT_KEYS = Object.keys(envSchema.shape) as ReadonlyArray<keyof typeof envSchema.shape>;
+
+/**
+ * The keys whose EMPTY value means something of its own, so it is kept: `BASE_PATH=` serves
+ * the API from the root (no prefix), and `DB_NAMES=` is an empty allowlist, refused at boot
+ * below — never silently `dedalo_web`.
+ */
+export const EMPTY_VALUE_KEPT: ReadonlySet<string> = new Set(['BASE_PATH', 'DB_NAMES']);
+
+/**
+ * "Absent or empty = the default" (deployment.md), for EVERY key at once (RCY-350): `.default()`
+ * fires on `undefined` only, and `z.coerce.number()` reads `''` as 0 — so `REQUEST_TIMEOUT_MS=`
+ * in a .env turned the anonymous API's time bounds OFF. A blank value of any key outside
+ * EMPTY_VALUE_KEPT is removed before the schema sees it; a key added later is covered too.
+ */
+function withoutBlankValues(env: unknown): unknown {
+  if (typeof env !== 'object' || env === null) return env;
+  return Object.fromEntries(
+    Object.entries(env).filter(([key, value]) => EMPTY_VALUE_KEPT.has(key) || emptyToUndefined(value) !== undefined),
+  );
+}
+
+export const environmentSchema = z.preprocess(withoutBlankValues, envSchema.superRefine((env, ctx) => {
   // The cross-field refine PUB-09 asks for. It cannot be a field-level check: whether
   // believing a forwarding header is safe is a fact about the DEPLOYMENT, not about the
   // value. Refusing to boot is the right severity — a server that reads spoofable headers
@@ -251,7 +275,7 @@ export const environmentSchema = envSchema.superRefine((env, ctx) => {
         'TRUST_PROXY=true with DEPLOYMENT_MODE=standalone lets any client forge X-Forwarded-For and get a fresh rate-limit bucket per request. Put the API behind the proxy it claims to be behind (DEPLOYMENT_MODE=apache|nginx), drop TRUST_PROXY, or set TRUST_PROXY_IN_STANDALONE=true to state that a proxy you control terminates every request.',
     });
   }
-});
+}));
 
 const parsed = environmentSchema.safeParse(process.env);
 

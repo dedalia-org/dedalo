@@ -227,14 +227,7 @@ function hostHint(ctx: HostRunContext): string[] {
 		`  Progress saved: ${join(ctx.runDir, STATE_FILE)} (plan: ${PLAN_FILE}, log: ${LOG_FILE})`,
 		`  Fix the cause, then resume:  ${hostCommand(plan.answers, `${recordFlags(plan.answers)} --resume`)}`,
 		undoHint(ctx, plan.answers),
-		...stepHintLines(ctx, plan),
 	];
-}
-
-/** What the plan's steps repeat in a failure block (the engine's salt read command — campaign 3e E3). */
-function stepHintLines(ctx: HostRunContext, plan: PlanFile): string[] {
-	const host = hostContext(ctx);
-	return plan.steps.flatMap((step) => hostStep(ctx, step).hintLines?.(host) ?? []);
 }
 
 // ── the host context of a step ───────────────────────────────────────────────
@@ -424,7 +417,6 @@ function hostPreflight(): InstallPreflight {
 		env_backups_before: [],
 		env_existed: false,
 		env_sha256: null,
-		env_had_salt: true,
 		sample_env_existed: false,
 		install_status_before: null,
 		directories_missing: [],
@@ -762,9 +754,8 @@ export interface RunTranscript {
 /**
  * Every log and warning line of the run, appended to `file` (0600 on creation)
  * once `dir` exists — lines said before it was created (the preflight) are held
- * and written then. The salt never reaches it: the host routes show it only
- * through `showOnce`, which is not teed, and every line is redacted once more
- * against the run's secrets. Writing it never fails the run.
+ * and written then. Every line is redacted once more against the run's
+ * secrets. Writing it never fails the run.
  */
 export function runTranscript(
 	file: string,
@@ -984,7 +975,6 @@ function newContext(
 		redactions,
 		currentStep: null,
 		ranAny: false,
-		unredacted: false,
 		interruption: null,
 		request,
 		runner: trackedRunner(seams.runner, inflight),
@@ -1019,30 +1009,14 @@ function newContext(
 	return ctx;
 }
 
-/**
- * Every plan step's end-of-install task (the engine steps: the salt shown once
- * — C3-18); the lines they answer join the closing To-do (campaign 3c D3).
- */
-async function afterComplete(ctx: HostRunContext): Promise<void> {
-	for (const step of (ctx.plan as PlanFile).steps) {
-		const lines = await hostStep(ctx, step).afterComplete?.(hostContext(ctx));
-		if (lines !== undefined) tell(ctx, lines);
-	}
-	saveState(ctx);
-}
-
 /** Does the record at `dir` say complete? */
 function recordComplete(dir: string): boolean {
 	return existsSync(join(dir, STATE_FILE)) && readStateFile(dir)?.outcome === 'complete';
 }
 
 /** The end of a run that completed the install: its closing tasks, the record, the result. */
-async function completeRun(
-	ctx: HostRunContext,
-	wasComplete: boolean,
-): Promise<'complete' | 'already_complete'> {
+function completeRun(ctx: HostRunContext, wasComplete: boolean): 'complete' | 'already_complete' {
 	ctx.currentStep = null;
-	await afterComplete(ctx);
 	tellEveryStep(ctx);
 	(ctx.state as InstallState).outcome = 'complete';
 	closeRun(ctx, 'complete');
@@ -1074,7 +1048,7 @@ async function runMode(
 	await (ctx.request.mode === 'fresh'
 		? freshRun(ctx, options.skipPrivilegeCheck === true)
 		: resumeRun(ctx));
-	const result = await completeRun(ctx, wasComplete);
+	const result = completeRun(ctx, wasComplete);
 	return {
 		exitCode: 0,
 		result,

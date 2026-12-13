@@ -649,6 +649,34 @@ describe.if(DB_READY)('the picker read — mode and constraint are DERIVED from 
 		expect(picker?.targets.length).toBeGreaterThan(0);
 	});
 
+	// RC delta re-audit RCY-221: `remaining` is counted from the CALLER RECORD,
+	// whose section_id is client input. A reader the record scope does not admit
+	// (the reader holds no project — test3 is project-filtered by test101 — and
+	// no section grant on HOST) is answered as for a record holding nothing:
+	// never data_limit minus a count of locators it may not see.
+	test('remaining counts only a caller record the reader may see (RCY-221)', async () => {
+		const held = [1, 2].map((id) => ({
+			id,
+			type: 'dd151',
+			section_tipo: TERMS,
+			section_id: id,
+			from_component_tipo: PICKER_CALLER,
+		}));
+		await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', PICKER_CALLER, held);
+		try {
+			const admin = await readTree(superuser, callerAddress);
+			expect(admin.body.data?.context?.[0]?.picker?.remaining).toBe(1);
+			expect(reader).toBeDefined();
+			const hidden = await readTree(reader?.principal as Principal, callerAddress);
+			expect(hidden.body.data?.context?.[0]?.thesaurus_mode).toBe('relation');
+			const picker = hidden.body.data?.context?.[0]?.picker;
+			expect(picker?.selection_limit).toBe(3);
+			expect(picker?.remaining).toBe(3);
+		} finally {
+			await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', PICKER_CALLER, null);
+		}
+	});
+
 	test('a caller that declares no picker view stays in DEFAULT mode', async () => {
 		const { status, body } = await readTree(superuser, {
 			section_tipo: HOST,

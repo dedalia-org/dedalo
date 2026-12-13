@@ -91,7 +91,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/ts_theme
   "title": "Validation Error",
   "status": 400,
   "detail": "Table \"ts_themes\" has no \"lang\" column; the lang parameter is not supported",
-  "instance": "/dedalo_web/tables/ts_themes/records/1?lang=lg-eng"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/ts_themes/records/1?lang=lg-eng"
 }
 ```
 
@@ -122,7 +122,7 @@ A missing record (or a missing variant when `lang` is given) returns `404` with 
   "title": "Not Found",
   "status": 404,
   "detail": "Record not found: interview/9999 (lang: lg-eng)",
-  "instance": "/dedalo_web/tables/interview/records/9999?lang=lg-eng"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records/9999?lang=lg-eng"
 }
 ```
 

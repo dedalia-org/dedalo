@@ -25,7 +25,7 @@
  *      the CLI really runs the module, not a copy of it;
  *  (c) persistConfig, run in two scratch private dirs from the CLI-derived and
  *      the raw record answers, writes .env files whose parsed keys AND values are
- *      identical except the generated DEDALO_SALT_STRING;
+ *      identical (no generated secret sets them apart since RCY-184);
  *  (d) the default .env carries the official servers, and the plan's official
  *      constants equal the fenced examples the config catalog documents (one
  *      truth); air-gapped writes `[]`; a prior custom server list survives a
@@ -440,7 +440,7 @@ describe('install plan — the CLI runs the module (b)', () => {
 // ── (c) + (d) the written .env ───────────────────────────────────────────────
 
 describe('install plan — the written .env (c, d)', () => {
-	test('CLI-derived (plan-normalized) and raw record answers write the same .env (salt aside)', () => {
+	test('CLI-derived (plan-normalized) and raw record answers write the same .env', () => {
 		const answerCase = {
 			argv: [...BASE_ARGV, ...DIFFUSION_ARGV, ...MAILER_ARGV],
 			record: { ...BASE_RECORD, ...DIFFUSION_RECORD, ...MAILER_RECORD },
@@ -458,10 +458,9 @@ describe('install plan — the written .env (c, d)', () => {
 		// dir (DEV_ROUTE_SERVE §1.2): the two runs differ only by that prefix.
 		expect(recordEnv.SERVER_TCP_TLS_CERT_FILE).toBe('<private>/tls/fullchain.pem');
 		expect(Object.keys(cliEnv).length).toBeGreaterThan(30);
-		expect(cliEnv.DEDALO_SALT_STRING).toMatch(/^[0-9a-f]{64}$/);
-		const { DEDALO_SALT_STRING: _cliSalt, ...cliRest } = cliEnv;
-		const { DEDALO_SALT_STRING: _recordSalt, ...recordRest } = recordEnv;
-		expect(cliRest).toEqual(recordRest);
+		// RCY-184: no salt is minted, so nothing differs between the two runs.
+		expect(cliEnv.DEDALO_SALT_STRING).toBeUndefined();
+		expect(cliEnv).toEqual(recordEnv);
 		// The default domain ontology, after the core — and that written list maps
 		// back to the very request the CLI stages.
 		const active = JSON.parse(recordEnv.ACTIVE_ONTOLOGY_TLDS as string) as string[];

@@ -1,4 +1,4 @@
-# dedalo-provision: example audit_rotate_unit f059d2c0385fc3b5a1e7ac2e2e5d4b09f9afd269b72369f78da3c001f673b0ec
+# dedalo-provision: example audit_rotate_unit b86f49cfa8fc1ac3d03f3c5853f3f436f0b9164840fc6b9725089f2c1b42c0f1
 # Rotates and seals instance example's audit trail (/home/example.org/dedalo/audit/audit.jsonl); started by its timer.
 [Unit]
 Description=Dédalo publication host example: rotate and seal the audit trail
@@ -7,8 +7,8 @@ Description=Dédalo publication host example: rotate and seal the audit trail
 Type=oneshot
 User=root
 Group=root
-WorkingDirectory=/opt/dedalo/publication/host_agent
-ExecStart=/home/example.org/.bun/bin/bun --no-env-file --no-install /opt/dedalo/publication/host_agent/src/audit_rotate_main.ts rotate --audit-dir /home/example.org/dedalo/audit
+WorkingDirectory=/var/lib/dedalo_publication_host/_host/audit_rotator/example
+ExecStart=/var/lib/dedalo_publication_host/_host/audit_rotator/example/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/audit_rotator/example/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/audit_rotator/example/src/audit_rotate_main.ts rotate --audit-dir /home/example.org/dedalo/audit
 TimeoutStartSec=15min
 Environment=
 UMask=0022

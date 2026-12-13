@@ -12,6 +12,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -260,6 +261,53 @@ describe('sha cache — (path, size, mtime) → sha256 in <private>/media_copy',
 		expect(JSON.parse(lines[0] as string).p).toBe(IMG1);
 		expect(statSync(cacheFile()).mode & 0o777).toBe(0o600);
 	});
+
+	test('RCX-203: concurrent compactions (two planners, one state dir) never share a temp: none fails, the file stays whole, no temp is left', async () => {
+		const files = Array.from({ length: 120 }, (_, i) => `image/1.5MB/0/test94_test3_${i + 1}.jpg`);
+		for (const rel of files) plant(rel, `bytes-${rel}`);
+		const first = await openShaCache();
+		for (const [i, rel] of files.entries()) await first.sha256(desired(rel, `test3_${i + 1}`));
+		const second = await openShaCache(); // another host's planner on the same file
+		const third = await openShaCache();
+
+		const outcomes = await Promise.allSettled([
+			first.compact(),
+			second.compact(),
+			third.compact(),
+			first.compact(),
+		]);
+		expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toEqual([]);
+		const kept = outcomes.map((outcome) => (outcome.status === 'fulfilled' ? outcome.value : -1));
+		expect(kept).toContain(files.length); // at least one compaction ran …
+		for (const value of kept) expect(value === null || value === files.length).toBe(true); // … the others skipped
+
+		const lines = readFileSync(cacheFile(), 'utf8').trim().split('\n');
+		expect(new Set(lines.map((line) => JSON.parse(line).p))).toEqual(new Set(files));
+		expect(lines).toHaveLength(files.length);
+		expect(
+			readdirSync(stateDir)
+				.filter((name) => name.includes('.tmp'))
+				.sort(),
+		).toEqual([]);
+	});
+
+	test('RCX-203: a compaction sweeps the temp a crashed one left, and re-reads lines another planner appended', async () => {
+		plant(IMG1, 'one');
+		plant(IMG2, 'two');
+		const mine = await openShaCache();
+		await mine.sha256(desired(IMG1, 'test3_1'));
+		const other = await openShaCache();
+		await other.sha256(desired(IMG2, 'test3_2')); // appended after `mine` loaded the file
+		writeFileSync(`${cacheFile()}.tmp-crashed1`, 'half a compaction');
+
+		expect(await mine.compact()).toBe(2);
+		const paths = readFileSync(cacheFile(), 'utf8')
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line).p);
+		expect(paths.sort()).toEqual([IMG1, IMG2].sort());
+		expect(existsSync(`${cacheFile()}.tmp-crashed1`)).toBe(false);
+	});
 });
 
 describe('diffCopyPlan — the pure planner', () => {
@@ -475,6 +523,60 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		} finally {
 			rmSync(volume, { recursive: true, force: true });
 		}
+	});
+
+	test('RCY-096: an EMPTY media root (an unmounted volume) is refused, never "nothing is public" — no withdrawal, no deletion planned', async () => {
+		const agentHolds = async () => ({
+			entries: [{ path: IMG1, size: 3, sha256: sha('aaa') }],
+			irregular: [],
+			markers: ['test3_1'],
+		});
+		await expect(
+			planCopy('scratch', { qualities: () => QUALITIES, manifest: agentHolds }),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+	});
+
+	test('RCY-096: a public quality folder with NO local file while the host holds files under it is refused (a dropped av/ volume)', async () => {
+		plant(IMG1, 'aaa');
+		publish('test3_1');
+		await expect(
+			planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: AV1, size: 5, sha256: sha('vvvvv') },
+					],
+					irregular: [],
+					markers: ['test3_1'],
+				}),
+			}),
+		).rejects.toMatchObject({ code: 'media.not_configured' });
+	});
+
+	test('RCY-096: no false refusal — a record whose files left a populated quality is still deleted; a fresh install (no pub/, nothing held) plans nothing', async () => {
+		plant(IMG1, 'aaa');
+		plant('av/404/test95_test3_7.mp4', 'other'); // the av folder is mounted: it holds a file
+		publish('test3_1');
+		const plan = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({
+				entries: [
+					{ path: IMG1, size: 3, sha256: sha('aaa') },
+					{ path: AV1, size: 5, sha256: sha('vvvvv') },
+				],
+				irregular: [],
+				markers: ['test3_1'],
+			}),
+		});
+		expect(plan.del).toEqual([AV1]);
+
+		rmSync(join(root, '.publication'), { recursive: true, force: true });
+		const fresh = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({ entries: [], irregular: [], markers: [] }),
+		});
+		expect(fresh).toMatchObject({ put: [], del: [], mark: [] });
 	});
 
 	test('a malformed agent manifest aborts the plan', async () => {

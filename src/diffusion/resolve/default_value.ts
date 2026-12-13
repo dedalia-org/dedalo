@@ -48,6 +48,7 @@ import { readComponentItems } from '../../core/resolve/component_data.ts';
 import { phpTrim } from '../parsers/php_string.ts';
 import type { MetaValueIR, ValueMeta } from '../parsers/types.ts';
 import { hasCoordinate, isStudioDefault, toCoordinate } from './geo_coordinate.ts';
+import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 
 /** A stored literal item ({id?, value, lang?} — component_data.ts contract). */
 interface StoredItem {
@@ -168,6 +169,21 @@ export function decodeHtmlEntities(input: string): string {
 		}
 		return MARKUP_SIGNIFICANT.has(decoded) ? full : decoded;
 	});
+}
+
+/**
+ * THE marker of a markup-safe value (RCY-248): every PRODUCER whose output went
+ * through {@link decodeHtmlEntities} — the text_area branch below,
+ * resolveComponentFnAtoms 'parse_tag_to_html' and
+ * 'get_diffusion_v5_references_html' (both over ddo_fns parseTagValueToHtml) —
+ * returns its atoms under this meta, so a plain-text sink (an rdf literal, a
+ * mapCustom map) completes the decode for each of them. An unmarked
+ * producer published the kept entities as text (`Tom &amp; Jerry`, then
+ * serialised `&amp;amp;`). Census: published_text_area_entities_native
+ * §producers.
+ */
+export function markupSafeMeta(meta: ValueMeta): ValueMeta {
+	return { ...meta, markupSafe: true };
 }
 
 /**
@@ -324,6 +340,8 @@ export function defaultPublicationValue(
 			coordinates: { tipo: componentTipo, model },
 		});
 	}
+	// D3 (RCY-319): a secretValue model's stored slice is never a publication value.
+	refuseSecretValuePublication(componentTipo, model);
 	const meta = metaFrom(provenance);
 	const mediaSpec = mediaTypeOf(model);
 	// Validated BEFORE the empty-slice return: an option the engine does not
@@ -491,7 +509,7 @@ export function defaultPublicationValue(
 
 		case 'component_text_area': {
 			// markupSafe: a plain-text sink completes the decode (ValueMeta.markupSafe)
-			const textMeta: ValueMeta = { ...meta, markupSafe: true };
+			const textMeta = markupSafeMeta(meta);
 			return items.map((item) => {
 				const raw = item.value;
 				const decoded = typeof raw === 'string' ? decodeHtmlEntities(raw) : (raw ?? null);

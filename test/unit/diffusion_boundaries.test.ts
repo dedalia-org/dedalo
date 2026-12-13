@@ -72,6 +72,18 @@ const DIFFUSION_IMPORT_SEAMS = new Set([
 	// publicationTargetDatabases, names only), lazily, the check_config shape. A
 	// work system without diffusion pays nothing until a draft is proposed.
 	'core/area_maintenance/widgets/publication_host_setup.ts',
+	// The delete door's settle (RCY-093): a pending unpublish of a flagless record
+	// in an `is_publishable: true` table is judged under the COMPILED table
+	// override — read through the diffusion FACADE
+	// (src/diffusion/api/publication_override.ts sectionPublishableOverride),
+	// lazily, only when a row is settled; the matrix flag alone would remove a
+	// copy the plan keeps public.
+	'core/diffusion_bridge/diffusion_delete.ts',
+	// The thesaurus reset's debt (RCY-056 review): the reset unit holds the dd1758
+	// drain's own advisory lock, whose key (PENDING_RETRY_LOCK_KEY) the diffusion
+	// FACADE re-exports (src/diffusion/api/actions.ts) — imported lazily, only when
+	// a published thesaurus is reset.
+	'core/install/hierarchy_reset_debt.ts',
 ]);
 const DISPATCH_SEAM = 'core/api/handlers/dd_diffusion_api.ts';
 
@@ -107,8 +119,21 @@ const MARIADB_CLIENT_PATTERNS: { name: string; regex: RegExp }[] = [
  */
 const STATIC_DIFFUSION_IMPORT =
 	/(?:^|\n)(?:import(?!\s+type\b)|export)\s[\w\s{},*]*?from\s*['"][^'"]*\/diffusion\//g;
-/** Dynamic import of src/diffusion. */
+/**
+ * Dynamic import of src/diffusion. `\s*` spans newlines, so a formatter-wrapped
+ * `await import(\n\t'…/diffusion/…')` matches too — the scan runs on FULL FILE
+ * TEXT (review 2026-12-11: the per-line scan let a split call through).
+ */
 const DYNAMIC_DIFFUSION_IMPORT = /import\s*\(\s*['"`][^'"`]*\/diffusion\//;
+const DYNAMIC_DIFFUSION_IMPORT_ALL = new RegExp(DYNAMIC_DIFFUSION_IMPORT.source, 'g');
+
+/** Every dynamic src/diffusion import in `content`, with the line its `import(` starts on. */
+function dynamicDiffusionImports(content: string): { line: number; text: string }[] {
+	return [...content.matchAll(DYNAMIC_DIFFUSION_IMPORT_ALL)].map((match) => ({
+		line: content.slice(0, match.index ?? 0).split('\n').length,
+		text: match[0].replace(/\s+/g, ' '),
+	}));
+}
 /** A Bun SQL client construction. */
 const NEW_SQL_CONSTRUCTION = /new\s+SQL\s*\(/;
 
@@ -154,6 +179,18 @@ function scanSources(): {
 			}
 		}
 
+		// (c) dynamic imports: FULL-TEXT too (a split `import(\n'…')` evaded the per-line scan).
+		if (isCore && !DIFFUSION_IMPORT_SEAMS.has(relativePath)) {
+			for (const { line, text } of dynamicDiffusionImports(content)) {
+				coreDynamicDiffusionImportsOffSeam.push({
+					file: relativePath,
+					line,
+					rule: 'dynamic import of src/diffusion outside the dispatch seam',
+					text,
+				});
+			}
+		}
+
 		lines.forEach((lineText, index) => {
 			const lineNumber = index + 1;
 
@@ -168,18 +205,6 @@ function scanSources(): {
 				};
 				if (isCore) mariadbInCore.push(violation);
 				if (!isMariadbTarget) mariadbOutsideTarget.push(violation);
-			}
-
-			// (c): core → diffusion DYNAMIC imports (static ones scanned full-text above).
-			if (isCore) {
-				if (DYNAMIC_DIFFUSION_IMPORT.test(lineText) && !DIFFUSION_IMPORT_SEAMS.has(relativePath)) {
-					coreDynamicDiffusionImportsOffSeam.push({
-						file: relativePath,
-						line: lineNumber,
-						rule: 'dynamic import of src/diffusion outside the dispatch seam',
-						text: lineText.trim(),
-					});
-				}
 			}
 
 			// (d): SQL client construction in diffusion outside the target module.
@@ -241,6 +266,24 @@ describe('diffusion module boundaries (SPEC §2.5 / PLAN D1 gate)', () => {
 		}
 		expect(scan.coreStaticDiffusionImports).toEqual([]);
 		expect(scan.coreDynamicDiffusionImportsOffSeam).toEqual([]);
+	});
+
+	test('(c-control) a formatter-split dynamic import is still seen (planted)', () => {
+		const planted =
+			"const x = 1;\nconst { f } = await import(\n\t'../../diffusion/api/thing.ts'\n);\n";
+		expect(dynamicDiffusionImports(planted)).toEqual([
+			{ line: 2, text: "import( '../../diffusion/" },
+		]);
+		expect(dynamicDiffusionImports("await import('../db/x.ts');")).toEqual([]);
+	});
+
+	test('(c-seam-live) every listed seam still imports diffusion (a stale entry is a silent widening)', () => {
+		// Corpus floor: the live tree holds the sanctioned seams the scan must see.
+		expect(DIFFUSION_IMPORT_SEAMS.size).toBeGreaterThan(5);
+		const stale = [...DIFFUSION_IMPORT_SEAMS].filter(
+			(seam) => dynamicDiffusionImports(readFileSync(join(SRC_DIR, seam), 'utf8')).length === 0,
+		);
+		expect(stale).toEqual([]);
 	});
 
 	test('(c-seam) the dd_diffusion_api handler seam actually exists (gate stays honest if it moves)', () => {

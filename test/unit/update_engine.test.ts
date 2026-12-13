@@ -807,24 +807,41 @@ describe('no shipped door lifts the rung-above-code ceiling', () => {
 });
 
 describe('readInstalledDataVersionStrict (the engine re-read), built in a rolled-back transaction', () => {
-	test('the newest version row; [] only when matrix_updates is absent; any other failure throws (the panel read degrades to [])', async () => {
+	test('the newest version row; [] only when matrix_updates is absent (asked of the catalog: the tx survives); a REAL read failure throws (the panel read degrades to [])', async () => {
 		await assertTestDatabase('update_engine:strict_reader');
 		const probeRollback = new Error('update_engine strict-reader probe: roll back');
 		const seen: Record<string, unknown> = {};
+		const failureOf = (read: Promise<number[]>) =>
+			read.then(
+				(value) => ({ value }),
+				(error: { errno?: string; code?: string }) => ({
+					failed: error?.errno ?? error?.code ?? 'unknown',
+				}),
+			);
 		// Every write below is undone by the ROLLBACK: nothing of the suite DB's
 		// matrix_updates changes, and nothing ambient is read — the situation
-		// (a newest row 7.9.99; then no table; then a failed read) is built here.
+		// (a newest row 7.9.99; then no table; then a table of no known shape; then
+		// a version column that does not cast) is built here.
 		const outcome = await withTransaction(async () => {
 			await appendMatrixUpdateRow({ dedalo_version: '7.9.99', update_date: '2026-09-30 00:00:00' });
 			seen.newest = await readInstalledDataVersionStrict();
 			await sql.unsafe('ALTER TABLE "matrix_updates" RENAME TO "matrix_updates_zz_probe"', []);
 			seen.absent = await readInstalledDataVersionStrict();
-			// The 42P01 above aborted the transaction: the next read fails (25P02).
-			seen.strictAfterAbort = await readInstalledDataVersionStrict().then(
-				(value) => ({ value }),
-				(error: { errno?: string }) => ({ errno: error?.errno }),
-			);
-			seen.panelAfterAbort = await getCurrentDataVersion();
+			// RCY-079: the absence is asked of the catalog (to_regclass), so nothing
+			// aborted the transaction — the same tx reads on, and sees the table back
+			seen.absentAgain = await readInstalledDataVersionStrict();
+			await sql.unsafe('ALTER TABLE "matrix_updates_zz_probe" RENAME TO "matrix_updates"', []);
+			seen.backAgain = await readInstalledDataVersionStrict();
+			// the strict contract: a REAL failure propagates, never [] (a fresh install migrates)
+			await sql.unsafe('ALTER TABLE "matrix_updates" RENAME TO "matrix_updates_zz_probe"', []);
+			await sql.unsafe('CREATE TABLE "matrix_updates" (id int)', []);
+			seen.neitherColumn = await failureOf(readInstalledDataVersionStrict());
+			await sql.unsafe('DROP TABLE "matrix_updates"', []);
+			await sql.unsafe('CREATE TABLE "matrix_updates" (id int, datos text)', []);
+			await sql.unsafe(`INSERT INTO "matrix_updates" VALUES (1, '{not json')`, []);
+			seen.uncastable = await failureOf(readInstalledDataVersionStrict());
+			// the panel read degrades to [] after it (the cast error aborted the tx)
+			seen.panelAfterFailure = await getCurrentDataVersion();
 			throw probeRollback;
 		}).then(
 			() => 'committed',
@@ -833,8 +850,11 @@ describe('readInstalledDataVersionStrict (the engine re-read), built in a rolled
 		expect(outcome).toBe(probeRollback);
 		expect(seen.newest).toEqual([7, 9, 99]);
 		expect(seen.absent).toEqual([]);
-		expect(seen.strictAfterAbort).toEqual({ errno: '25P02' });
-		expect(seen.panelAfterAbort).toEqual([]);
+		expect(seen.absentAgain).toEqual([]);
+		expect(seen.backAgain).toEqual([7, 9, 99]);
+		expect(seen.neitherColumn).toEqual({ failed: 'internal.invariant' });
+		expect(seen.uncastable).toEqual({ failed: '22P02' });
+		expect(seen.panelAfterFailure).toEqual([]);
 		const rows = (await sql.unsafe(
 			`SELECT count(*)::int AS n FROM "matrix_updates" WHERE data->>'dedalo_version' = '7.9.99'`,
 			[],

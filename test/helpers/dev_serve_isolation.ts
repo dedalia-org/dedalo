@@ -30,27 +30,25 @@
  *
  * Everything lives in a scratch dir of its own — OUTSIDE the install's private
  * dir, whose listing the install gates compare — removed when the test
- * process exits. Writes only the declared markers (the media helpers' doors).
+ * RUN ends (./run_end.ts). Writes only the declared markers (the media helpers' doors).
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { markExportArtifactsRoot, markMediaRoot } from './media_scratch_root.ts';
+import { atRunEnd } from './run_end.ts';
 import { markProcessesDir } from './test_media_root.ts';
 
-/** This process's scratch dirs, removed by ONE exit hook (a drill asks for many). */
-const made: string[] = [];
-
-/** A scratch dir of this process's, removed at exit. Short: macOS caps a unix socket path at 104 bytes. */
+/**
+ * A scratch dir of this process's, removed when the RUN ends — through the run-end
+ * door (./run_end.ts), never `process.once('exit')`, which `bun test` never emits
+ * (RCY-377: one `zzserve_*` was left per test process). Short: macOS caps a unix
+ * socket path at 104 bytes.
+ */
 function scratchDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), 'zzserve_'));
-	if (made.length === 0) {
-		process.once('exit', () => {
-			for (const path of made) rmSync(path, { recursive: true, force: true });
-		});
-	}
-	made.push(dir);
+	atRunEnd('dev-serve scratch dir', () => rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
 

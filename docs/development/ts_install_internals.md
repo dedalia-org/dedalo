@@ -26,7 +26,7 @@ server on a box that is not installed refuses to start
 ## The install plan (one module, every front end)
 
 `install_plan.ts` is the ONE place that turns raw answers into an install:
-`buildInstallPlan(raw, {salt, priorEnv, ontologyCatalog})` normalizes them
+`buildInstallPlan(raw, {priorEnv, ontologyCatalog})` normalizes them
 (`normalizeInstallAnswers` — every default lives here and nowhere else), and
 returns the `.env` sections in file order, the keys the plan owns, the ordered
 step ids, the optional thesauri, the domain-ontology choice (`ontologies`, its
@@ -340,9 +340,11 @@ restart crash-loops.
   always wins when both are set. The install plan writes only canonical names,
   and `config_persist.ts` drops a prior `.env`'s legacy line for every key the
   plan writes, so a re-run never leaves one value under two names.
-  `DEDALO_SALT_STRING` is generated (or preserved)
-  on write for continuity, but nothing in the server reads it — it is not a
-  password salt and never was (see `src/core/security/password_hash.ts`).
+  The installer generates no secret: every key the plan owns is a config-catalog
+  key (gate: `install_env_catalog_native`). `DEDALO_SALT_STRING` is retired —
+  nothing in the server reads it, it is not a password salt and never was (see
+  `src/core/security/password_hash.ts`); a prior `.env`'s line is preserved
+  verbatim like any key the plan does not own, and never required.
 - `DEDALO_PRIVATE_DIR` relocates the whole private tree — both `env.ts` (read)
   and the installer (write) honor it. `installPrivateDir()` (`paths.ts`) adds a
   write-only test override `DEDALO_INSTALL_PRIVATE_DIR`.
@@ -620,7 +622,7 @@ real emitters; no root-run token inside an instance dir) +
 | --- | --- |
 | `host/contract.ts` | what a host step is: a PURE `commands(ctx)` (plan + frozen facts → the exact commands), `run`, `verify`, `undo`, `intent`, `created`. **Review equals run**: the Review lists `commands()`, the run executes exactly them; an `unless` probe makes a re-run after a kill converge. Nothing secret is in a command — a secret reaches a child only as `stdin: {secrets}` |
 | `host/execute.ts` | the one place a command becomes an effect and the one place it becomes a Review line; `as: instance\|postgres` becomes a `runuser -u <user> --` prefix |
-| `host/runner.ts` | the one spawner: absolute binaries only (from the OS row's closed table, never a `PATH` lookup), a fixed environment (no `DEDALO_INSTALL_*` reaches a child), secrets on stdin, bounded output and time, every child registered so a signal stops apt, dnf and certbot too. Its recording twin answers argv from a response table and logs every request |
+| `host/runner.ts` | the one spawner: absolute binaries only (from the OS row's closed table, never a `PATH` lookup), a fixed environment (no `DEDALO_INSTALL_*` reaches a child), secrets on stdin, bounded time (the child's process group killed at its timeout) and bounded READS: once the child has exited its pipes get a short drain grace and are then closed, so a grandchild that left the group and kept a pipe open never holds the step; kept output and each line handed to a listener are capped. Every child is registered so a signal stops apt, dnf and certbot too. Its recording twin answers argv from a response table and logs every request |
 | `host/fs.ts` | every file a host step touches: atomic writes, mode and owner set by descriptor before the rename, no symlink followed, owners by name from the root's own `passwd`/`group` |
 | `host/facts.ts`, `host/os_support.ts` | the read-only measurement of the machine (OS row, privilege, web server, PostgreSQL, what already exists under this instance's names, SELinux, the firewall) and the supported OS rows — exact `ID` and major version, newest releases only |
 | `host/layout.ts` | every path and name of one production instance, from the instance name |
@@ -641,8 +643,8 @@ and `stack_engine` runs the same command in a throw-away container
 host answers minus `HOST_ONLY_ANSWER_KEYS`, plus `engine_only` and, on production,
 the OS row's `pg_bin_path` — and the secrets) is ONE JSON object on the child's
 standard input. Its log lines and step events come back as JSON lines and are
-relayed, redacted; the one-time salt arrives as a `show_once` frame the front end
-shows once and never stores. `verify` asks the child (`--status --json`); `undo`
+relayed, redacted; no secret comes back (an older child's `show_once` frame is
+dropped, never printed). `verify` asks the child (`--status --json`); `undo`
 is the child's own `--abort`, which refuses a sealed install.
 
 ### Seams
@@ -720,7 +722,7 @@ The interactive front ends: `install_screen_model_tripwire` (the model), the
 plain mode's `install_plain_parity_tripwire` / `install_plain_secrets_tripwire`,
 and the full screen's `install_tui_parity_tripwire` (driven by key presses over
 the same matrix: the same plan, the same asks), `install_tui_secrets_tripwire`
-(no secret on any frame or renderable; the salt only on Done),
+(no secret on any frame or renderable; a retired salt on none),
 `install_tui_restore_tripwire` (every exit path on a real pseudo-terminal: the
 code, every terminal mode undone, `stty` sane), `opentui_confinement_tripwire`,
 `install_tui_frames` (the mockup's layout at 104×30, 96×27 and 80×24) and

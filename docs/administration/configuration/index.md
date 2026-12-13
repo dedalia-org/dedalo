@@ -43,7 +43,7 @@ route or mode you run it in, writes the same keys ([what `.env` gets](../../inst
 ## The essentials
 
 **The file.** `../private/.env`, mode `0600`, outside the web root. One
-`KEY=value` per line. Lists and maps are JSON; booleans are `true`/`false`.
+`KEY=value` per line. Lists and maps are JSON; booleans are exactly `true`/`false` (any other spelling refuses the boot).
 
 **Precedence.** The process environment beats the file; the file beats the
 engine's built-in default.

@@ -423,12 +423,20 @@ describe('spawn integrity', () => {
 		);
 		// Nothing in src/ passes spawnOptions to an encode, so the DEFAULT is the
 		// policy the archive actually runs under: it must carry no total budget.
-		expect(producerSpawnOptions()).toEqual({ idleTimeoutMs: PRODUCER_IDLE_TIMEOUT_MS });
+		// Its stdout (the -progress channel) is kept as a TAIL, never capped into a
+		// kill (engine/spawn.ts, RCY-019).
+		expect(producerSpawnOptions()).toEqual({
+			stdoutCapture: 'tail',
+			idleTimeoutMs: PRODUCER_IDLE_TIMEOUT_MS,
+		});
 		expect(producerSpawnOptions().timeoutMs).toBeUndefined();
 		// A caller that states its own policy replaces the default (it cannot ADD to
 		// it — runBinary refuses both caps).
-		expect(producerSpawnOptions({ timeoutMs: 5 })).toEqual({ timeoutMs: 5 });
-		expect(producerSpawnOptions({ idleTimeoutMs: 5 })).toEqual({ idleTimeoutMs: 5 });
+		expect(producerSpawnOptions({ timeoutMs: 5 })).toEqual({ stdoutCapture: 'tail', timeoutMs: 5 });
+		expect(producerSpawnOptions({ idleTimeoutMs: 5 })).toEqual({
+			stdoutCapture: 'tail',
+			idleTimeoutMs: 5,
+		});
 	});
 
 	test('no media runner may AND-away a timeout to claim success', () => {

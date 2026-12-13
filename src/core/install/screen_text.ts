@@ -10,13 +10,15 @@
  * and lives in src/core/labels/master.json (`password_rule_*`) — read there,
  * never copied (screen_model.ts passwordFeedback).
  *
- * Plain data: no imports but the leaf bootstrap door (units_refresh_command.ts), no logic beyond string templates. Every value is
+ * Plain data: no imports but two pure leaves (the bootstrap door units_refresh_command.ts and the
+ * encoding policy database_encoding.ts), no logic beyond string templates. Every value is
  * passed through the plain UI's sanitizer before it reaches a terminal; what
  * comes from a catalog (an ontology server's names) is untrusted and is never
  * part of this file.
  */
 
 import { bootstrapMention, routeInstallerCommand } from '../../config/units_refresh_command.ts';
+import { CREATE_DATABASE_ENCODING_CLAUSE } from './database_encoding.ts';
 
 /** The docs the Install-type and Review screens link (the docs site's own URLs). */
 export const HELP_LINKS = Object.freeze({
@@ -241,7 +243,8 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		},
 		mysql_database: {
 			label: 'Website database',
-			description: 'The MariaDB database publication writes to.',
+			description:
+				'A MariaDB database the connection check opens (each publication names its own target database).',
 		},
 		mysql_username: {
 			label: 'MariaDB user',
@@ -598,8 +601,9 @@ export const NOTICE_TEXT = Object.freeze({
 	toponymyExample: 'np',
 	toponymy: (example: string) =>
 		`No country toponymy selected. Type a country code (e.g. ${example}) to add one, or press enter to skip.`,
-	databasePrerequisite:
-		'The database must exist and be EMPTY, owned by the role below (it creates tables, indexes and functions): CREATE DATABASE <name> OWNER <role>.',
+	// The clause is the encoding policy's own (database_encoding.ts — RCY-122): a database
+	// created exactly as this says is one the preflight and the boot accept.
+	databasePrerequisite: `The database must exist, be EMPTY and UTF8, owned by the role below (it creates tables, indexes and functions): CREATE DATABASE <name> OWNER <role> ${CREATE_DATABASE_ENCODING_CLAUSE}.`,
 	databaseCreated:
 		'The installer creates the role and the database on this host (PostgreSQL 18, peer login over the local socket: no database password is stored).',
 	stackDbPassword:
@@ -771,9 +775,6 @@ export const DONE_TEXT = Object.freeze({
 		outcome.result === 'refused'
 			? `refused: ${outcome.message ?? ''}`
 			: `install failed${outcome.failedStep === null ? '' : ` at step [${outcome.failedStep}]`}: ${outcome.message ?? ''}`,
-	/** What the closing block repeats after a salt shown on this terminal (campaign 3b N28). */
-	saltKeep:
-		'The generated DEDALO_SALT_STRING shown above is also kept in the private .env (0600) — keep a copy with your backups: the stored passwords cannot be verified without it.',
 	/** The engine-only run's next step (a host route says its own: `next`). */
 	supervisor: DONE_TEXT_ENGINE_SUPERVISOR,
 	aborted: DONE_TEXT_ENGINE_ABORTED,
@@ -785,7 +786,6 @@ export const DONE_TEXT = Object.freeze({
 		`answers not written to ${path}: the session ended before the Review showed a valid plan (--write-answers writes at a valid Review)`,
 	writtenNext: (route: string) =>
 		`Run the install from them (the passwords via DEDALO_INSTALL_* or --secrets-stdin): ${entryCommand(route, '--answers <file>')}`,
-	saltStored: "A generated secret is also stored in the install's private .env (0600).",
 	/**
 	 * A run refused after the typed yes (campaign 3c D2): the reviewed answers
 	 * are kept in a file, and the command that runs them again is printed.

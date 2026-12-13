@@ -44,6 +44,7 @@ import {
 	STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
+import { bundle } from './fixtures/ustar_writer';
 import {
 	INSTALL_SH,
 	LOCK_IDENTITY_SHIMS,
@@ -1416,6 +1417,63 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 		expect(wrong.err).toContain('refusing it (nothing was extracted)');
 		expect(h.seen()).toEqual(before);
 	}, 60000);
+
+	// RCY-370: the kit's trust anchor, by OUTCOME. The third branch — no terminal, no --kit-sha256 —
+	// is a refusal that extracts nothing (nothing else ran it); and the order of the guards is proven
+	// by which one speaks on a REAL archive, not by where their spellings sit in the script: a kit
+	// whose sha256 is the one given but which holds a '..' member is stopped by the name check, one
+	// holding a symlink member by the type check — each guard's own words, exit 3, nothing extracted
+	// (were a guard a no-op, tar or verify_kit would speak instead); and a '..' kit whose sha256 is
+	// NOT the one given is stopped by the hash, before tar reads a byte.
+	const hostileKit = (h: ReturnType<typeof host>, name: string, entries: Parameters<typeof bundle>[0]) => {
+		const kit = join(h.root, name);
+		const bytes = bundle(entries);
+		writeFileSync(kit, bytes);
+		return { kit, sha: createHash('sha256').update(bytes).digest('hex') };
+	};
+	const MANIFEST_ENTRY = { path: 'MANIFEST', data: '# dedalo publication-host kit 1\n' } as const;
+
+	test('a kit off a terminal without --kit-sha256: refused, nothing extracted, INIT_BASE as before (RCY-370)', () => {
+		const h = host({ fapolicyd: false });
+		const { kit, sha } = hostileKit(h, 'museo-kit.tar.gz', [MANIFEST_ENTRY]);
+		const before = h.seen();
+		const run = h.runWith(['museo', '--kit', kit, '--', '--dry-run']);
+		expect(run.code).toBe(3);
+		expect(run.err).toContain(`not a terminal: confirm the kit with --kit-sha256 <the sha256 the work host printed> (this file is ${sha})`);
+		expect(run.err).not.toContain('MANIFEST verified');
+		expect(run.out).not.toContain('MANIFEST verified');
+		expect(h.seen()).toEqual(before);
+	});
+
+	test("the kit's guards in order, each by its own refusal on a real archive (RCY-370)", () => {
+		const h = host({ fapolicyd: false });
+		const dots = hostileKit(h, 'dots.tar.gz', [MANIFEST_ENTRY, { path: 'source/../escape', data: 'x\n' }]);
+		const named = h.runWith(['museo', '--kit', dots.kit, '--kit-sha256', dots.sha, '--', '--dry-run']);
+		expect(named.code).toBe(3);
+		expect(named.err).toContain("the kit holds a member with a '.' or '..' segment: 'source/../escape'");
+		const linked = hostileKit(h, 'link.tar.gz', [MANIFEST_ENTRY, { path: 'draft.json', type: '2', linkname: '/etc/passwd' }]);
+		const typed = h.runWith(['museo', '--kit', linked.kit, '--kit-sha256', linked.sha, '--', '--dry-run']);
+		expect(typed.code).toBe(3);
+		expect(typed.err).toContain('the kit holds a member that is not a regular file or directory:');
+		expect(typed.err).toContain('draft.json');
+		// Names and types clean, the sha256 the one given, a file its MANIFEST does not list:
+		// verify_kit speaks, before anything of the kit is staged as the source.
+		const unlisted = hostileKit(h, 'unlisted.tar.gz', [
+			MANIFEST_ENTRY,
+			{ path: 'draft.json', data: '{}\n' },
+			{ path: 'source/', type: '5' },
+			{ path: 'source/extra.ts', data: 'export {};\n' },
+		]);
+		const verified = h.runWith(['museo', '--kit', unlisted.kit, '--kit-sha256', unlisted.sha, '--', '--dry-run']);
+		expect(verified.code).toBe(3);
+		expect(verified.err).toContain("the kit holds 'draft.json', which its MANIFEST does not list");
+		// The hash speaks first: the same '..' kit, its sha256 not the one given.
+		const hashed = h.runWith(['museo', '--kit', dots.kit, '--kit-sha256', 'c'.repeat(64), '--', '--dry-run']);
+		expect(hashed.code).toBe(3);
+		expect(hashed.err).toContain('refusing it (nothing was extracted)');
+		expect(hashed.err).not.toContain('segment');
+		for (const run of [named, typed, verified, hashed]) expect(`${run.out}${run.err}`).not.toContain('MANIFEST verified');
+	});
 
 	test('an instance with a state already (lock, journal): declined — its files as they were, no stage left', async () => {
 		const h = host({ fapolicyd: false });

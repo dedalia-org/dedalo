@@ -144,7 +144,7 @@ import { getSectionMapValue } from 'src/core/ontology/section_map.ts';
 
 // Activate a hierarchy: create its {tld}1/{tld}2 virtual sections.
 const response = await generateVirtualSection({ section_id: 3, section_tipo: 'hierarchy1' });
-// response = { result, msg, errors }
+// response = { ok, msg, errors } — an internal outcome object, never a wire body
 
 // Resolve the 'term' element tipo of a thesaurus section (scope chain
 // main → thesaurus → relation_list).
@@ -192,7 +192,7 @@ the install-time activation, the `tool_hierarchy` button, a repair script — go
 
 | function | module | purpose |
 | --- | --- | --- |
-| `generateVirtualSection(options)` | `ontology/hierarchy_provision.ts` | Validates the master record (active / tld / source-section / typology / name, in that order), then — inside **one transaction** — provisions the descriptor + model virtual sections, their `dd_ontology` nodes, parent groupers, and writes the master record's target-section pointers back. Grants the creating user's profile level `2` over both new sections (`setSectionPermissions()`); a failed grant is non-fatal. Refuses an already-provisioned tld (*"already generated"*), so a second run cannot collide on `matrix_ontology`'s unique key. Call it through `ensureHierarchy`, not directly. |
+| `generateVirtualSection(options)` | `ontology/hierarchy_provision.ts` | Validates the master record (active / tld / source-section / typology / name, in that order; the typology must be an existing `hierarchy13` record within the grouper sections' explicit-id headroom, because it becomes their record id), then — inside **one transaction** — provisions the descriptor + model virtual sections, their `dd_ontology` nodes, parent groupers, and writes the master record's target-section pointers back. Grants the creating user's profile level `2` over both new sections (`setSectionPermissions()`); a failed grant is non-fatal. Refuses an already-provisioned tld (*"already generated"*), so a second run cannot collide on `matrix_ontology`'s unique key. Call it through `ensureHierarchy`, not directly. |
 | *(inline)* `` `${tld}1` `` / `` `${tld}2` `` | `ontology/hierarchy_provision.ts` | The descriptor / model section tipos are pure string concatenation from the TLD — not exposed as named helpers. |
 
 ### Configuration lookups (the hot path)
@@ -245,6 +245,20 @@ column can carry the name; any other model is reported and left untouched. Namin
 an existing term (imported, or edited by a curator) is never overwritten, which is also what
 makes it safe to run on every `ensureHierarchy` and lets it backfill roots created earlier.
 
+A hierarchy may declare (`hierarchy53` / `hierarchy58`) a section that is **not its own**
+provisioned one. Such a section is looked into **with the rights of the user who asked**
+(the tool's *Inspect*, a repair, a reconcile from Maintenance): its records are probed in that
+user's record scope, and a user who may not read the section gets *not inspected* — no record
+id is shown, nothing is linked, dropped or named. A stored root the user cannot see is reported
+*not a record you can see* and left as it is. When the root is not set, *which* record becomes
+it is always decided over the **whole** section, never over the part the user sees: a user acts
+only on an empty section (a new root, under their create grant) or on a single root they can see;
+otherwise they are told *the root … is not set — an administrator must link it*, the same words
+whatever they cannot see, and nothing changes. Naming such a root needs that user's **write**
+grant (level 2); with read only, the root is linked and left unnamed. A global admin and the
+system (install, update) see everything. The reconcile's *apply* writes as the user who pressed
+it and is refused without one.
+
 ### Schema diffing (ontology updates)
 
 | function | module | purpose |
@@ -255,7 +269,7 @@ makes it safe to run on every `ensureHierarchy` and lets it backfill roots creat
 
 | action | module | purpose |
 | --- | --- | --- |
-| `sync_hierarchy_active_status` | `area_maintenance/widgets/export_hierarchy.ts` | Deactivates every active hierarchy whose "active in thesaurus" flag is not yes (People/`rsc197` exempt), writing through the standard component save path (Time Machine row included). |
+| `sync_hierarchy_active_status` | `area_maintenance/widgets/export_hierarchy.ts` | Deactivates every active hierarchy whose "active in thesaurus" flag is not yes (People/`rsc197` exempt), writing through the standard component save path as the user who pressed it (Time Machine row included; refused with no user). |
 | `export_hierarchy` | `area_maintenance/widgets/export_hierarchy.ts` | Dumps the listed section tipos (each the `hierarchy53`/`hierarchy58` section of an ACTIVE hierarchy; `lg` refused) to `<tipo>.copy.gz` in `install/import/hierarchy/`. One error line per refused tipo. |
 | `export_hierarchy_json` | `area_maintenance/widgets/export_hierarchy.ts` | Writes `install/import/hierarchy/hierarchy.json`: the census of the active registry (`ontology/hierarchy_census.ts`) plus the sha256 of the data files present. The installer reads this manifest. |
 
@@ -333,7 +347,7 @@ const state = await inspectHierarchy(3); // the master (hierarchy1) record id
 import { ensureHierarchy } from 'src/core/ontology/hierarchy_state.ts';
 
 const outcome = await ensureHierarchy(3, userId);
-// outcome.result  → true
+// outcome.ok      → true   (internal outcome, never a wire body)
 // outcome.msg     → "Hierarchy 'al' is ready"
 // outcome.applied → [
 //   "provisioned the ontology (al0, al1, al2)",

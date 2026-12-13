@@ -52,6 +52,7 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import { requestOutstanding } from './image_update_channel.ts';
 import { requireFreshBackup } from './preconditions.ts';
 import { blockingRun, updateRunsRoot } from './run/journal.ts';
 import { tryAcquireUpdateRunLock, type UpdateRunLock } from './run/lock.ts';
@@ -80,6 +81,14 @@ export interface DoorDeclaration {
 	reason?: string;
 	/** reversible_admin / read: the superuser only, enforced by enterDoor (RCX-295). */
 	superuser?: true;
+	/**
+	 * reversible_admin / read: the door is a maintenance admin's, but its handler
+	 * refuses some requests to anyone but the superuser — the condition, in words
+	 * the rendered table prints (RCY-399: a handler-level root rule is never
+	 * invisible to the table). The census in maintenance_door_doc_table_native
+	 * admits a conditional identity check only in a door that declares this.
+	 */
+	superuserWhen?: string;
 }
 
 const D: DoorDeclaration = { class: 'destructive_shared' };
@@ -157,13 +166,21 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'counters_status.repair_all_counters': A,
 	'counters_status.reconcile_media_counters': A,
 	'media_control.rebuild_media_index': { ...A, reason: 'a derived index, rebuildable' },
-	'media_control.set_media_access_mode': A,
+	'media_control.set_media_access_mode': {
+		class: 'superuser_state',
+		reason:
+			'opens or closes every media file to the web server, for every user; root-only (RCY-399)',
+	},
 	'diffusion_server_control.cancel_process': A,
 	'diffusion_server_control.requeue_job': A,
 	'diffusion_server_control.purge_jobs': A,
 	'diffusion_server_control.set_scheduler': A,
 	'diffusion_server_control.retry_pending_deletions': A,
-	'make_backup.make_psql_backup': A,
+	'make_backup.make_psql_backup': {
+		...AS,
+		reason:
+			'a FORCED full pg_dump of the live database with no deadline on the 2-slot maintenance lane: queued without limit by any admin it starved the superuser’s update/backup jobs and filled the backup volume (RCY-226)',
+	},
 	'check_config.set_maintenance_mode': {
 		class: 'superuser_state',
 		reason: 'the switch the destructive class requires; root-only (D5)',
@@ -199,7 +216,11 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 		reason: 'derived assets from the declared definitions',
 	},
 	'database_info.backfill_search_stores': { ...A, reason: 'derived stores, rebuildable' },
-	'reconcile_status.run_reconcile': A,
+	'reconcile_status.run_reconcile': {
+		...A,
+		superuserWhen:
+			'it APPLIES a reconcile whose definition declares `applyRootOnly` (e.g. media_copy)',
+	},
 	'legacy_passwords.migrate': {
 		...A,
 		reason:
@@ -266,6 +287,11 @@ export interface DoorDeps {
 	runsRoot: string;
 	requireBackup: () => Promise<void>;
 	acquire: () => Promise<UpdateRunLock | null>;
+	/**
+	 * An image update request is pending or claimed (image_update_channel requestOutstanding).
+	 * REQUIRED: a seam that left it out would read the installation's own channel.
+	 */
+	imageRequestOutstanding: () => boolean;
 }
 
 function productionDeps(): DoorDeps {
@@ -273,7 +299,23 @@ function productionDeps(): DoorDeps {
 		runsRoot: updateRunsRoot(),
 		requireBackup: () => requireFreshBackup(),
 		acquire: tryAcquireUpdateRunLock,
+		imageRequestOutstanding: () => requestOutstanding(),
 	};
+}
+
+/**
+ * No IMAGE update may be outstanding beside a destructive door (RCY-076 class, the image
+ * side): between the panel's request and the host's outcome the host updater swaps the
+ * container, which kills whatever the door started half-way. Pending (not yet claimed) or
+ * claimed, valid or not — the channel's own reading (`requestOutstanding`).
+ */
+function refuseWhileImageRequestOutstanding(outstanding: () => boolean): void {
+	if (outstanding()) {
+		throw refused(
+			'image_update_outstanding',
+			'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
+		);
+	}
 }
 
 /** No update run may be in flight beside a destructive door (an unreadable journal counts). */
@@ -298,8 +340,8 @@ async function backupOrWaiver(
 }
 
 /**
- * The destructive_shared rules (superuser, maintenance, no run in flight,
- * backup or waiver), then the lock — held until the returned release is
+ * The destructive_shared rules (superuser, maintenance, no run in flight, no
+ * image update outstanding, backup or waiver), then the lock — held until the returned release is
  * called. A job door gets the lock probed and released at once: its job holds
  * it (holdUpdateRunLock).
  */
@@ -312,16 +354,34 @@ export async function enterDestructiveDoor(
 	requireSuperuser(principal, what);
 	requireMaintenance(what);
 	await refuseWhileRunInFlight(deps.runsRoot);
+	refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
 	await backupOrWaiver(what, principal, options, deps);
 	const lock = await deps.acquire();
 	if (lock === null) {
 		throw refused('run_locked', 'An update or another destructive operation holds the update lock');
 	}
+	// UNDER the lock, again (review F4/F5): the backup proof above can take minutes, and an
+	// image request (underRunDoor) or a run written in that window would otherwise let a
+	// synchronous door start beside a container swap. The early checks stay as fast refusals.
+	await underLockOrRelease(lock, async () => {
+		await refuseWhileRunInFlight(deps.runsRoot);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	});
 	if (submitsJob(what, options)) {
 		await lock.release();
 		return async () => {};
 	}
 	return () => lock.release();
+}
+
+/** Run `checks` holding `lock`; a refusal releases the lock before it propagates. */
+async function underLockOrRelease(lock: UpdateRunLock, checks: () => Promise<void>): Promise<void> {
+	try {
+		await checks();
+	} catch (error) {
+		await lock.release();
+		throw error;
+	}
 }
 
 /**
@@ -359,6 +419,31 @@ function superuserOnly(what: string, declared: DoorClass): boolean {
 	return SUPERUSER_CLASSES.has(declared) || DOOR_CLASSES[what]?.superuser === true;
 }
 
+/** Whether the door `what` is DECLARED the superuser's (its class, or `superuser: true`). */
+export function doorIsSuperusers(what: string): boolean {
+	const declared = DOOR_CLASSES[what];
+	if (declared === undefined) return false;
+	return declared.class === 'destructive_shared' || superuserOnly(what, declared.class);
+}
+
+/**
+ * A HANDLER's own superuser rule — defence in depth behind enterDoor, and the
+ * ONE form a maintenance handler may write it in (RCY-399). It refuses with the
+ * door's own code, and it throws `internal.invariant` when the door is not
+ * DECLARED the superuser's here: a root check inside a handler can then never
+ * sit on a door the rendered table (door_class_table.ts) calls "a maintenance
+ * admin". Gate: maintenance_door_doc_table_native (census of handler identity
+ * checks + every literal call's door refuses a non-superuser at enterDoor).
+ */
+export function requireDoorSuperuser(what: string, principal: Principal): void {
+	if (!doorIsSuperusers(what)) {
+		throw new DedaloError('internal.invariant', {
+			message: `maintenance handler ${what} requires the superuser, but its door is not declared the superuser's (src/core/update/door_class.ts)`,
+		});
+	}
+	requireSuperuser(principal, what);
+}
+
 /**
  * Enforce `what`'s class for one request. Returns the release to call when the
  * handler ends. An unclassified door is refused (the tripwire keeps that from
@@ -391,6 +476,7 @@ export async function holdUpdateRunLock<T>(
 	body: () => Promise<T>,
 	acquire: () => Promise<UpdateRunLock | null> = tryAcquireUpdateRunLock,
 	runsRoot: string = updateRunsRoot(),
+	imageRequestOutstanding: () => boolean = requestOutstanding,
 ): Promise<T> {
 	const lock = await acquire();
 	if (lock === null) {
@@ -405,6 +491,8 @@ export async function holdUpdateRunLock<T>(
 		// lock cannot — a job queued at the door re-checks it once it holds the
 		// lock (review 2026-10-30 #9).
 		await refuseWhileRunInFlight(runsRoot);
+		// …and an image update requested while the job waited in the queue (RCY-076 class)
+		refuseWhileImageRequestOutstanding(imageRequestOutstanding);
 		return await body();
 	} finally {
 		await lock.release();

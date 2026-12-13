@@ -31,7 +31,11 @@ const CLASS_RULE: Readonly<Record<DoorDeclaration['class'], string>> = {
 
 /** One row's rule sentence. */
 function ruleOf(declared: DoorDeclaration): string {
-	const rule = declared.superuser === true ? 'the superuser' : CLASS_RULE[declared.class];
+	const base = declared.superuser === true ? 'the superuser' : CLASS_RULE[declared.class];
+	const rule =
+		declared.superuserWhen === undefined
+			? base
+			: `${base}; the superuser when ${declared.superuserWhen}`;
 	return declared.dryRun === undefined
 		? rule
 		: `${rule}; its dry run${declared.dryRun.absentMeansDry ? ' (the default)' : ''}: a maintenance admin`;

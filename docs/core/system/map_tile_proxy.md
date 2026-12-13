@@ -392,7 +392,7 @@ zoom 8; above a source's last zoom its last tiles are scaled up. A source overla
 base map whatever order the two were added in (switching the theme re-adds the OpenStreetMap base layer
 and would otherwise cover it).
 
-Dédalo names no third-party tile provider of its own. ArcGIS, DARE and Google left the client together with the `geo_provider` setting that selected them. An installation that wants a provider whose terms forbid a relay declares it as an ontology default with `"delivery": "direct"` ([component_geolocation › map_sources](../components/component_geolocation.md#properties--options)). The page then draws that default from the template the server sent for it (`get_direct_tile_url`, the only layer the page builds from an address it did not form itself).
+Dédalo names no third-party tile provider of its own. ArcGIS, DARE and Google left the client together with the `geo_provider` setting that selected them. An installation that wants a provider whose terms forbid a relay declares it as an ontology default with `"delivery": "direct"` ([component_geolocation › map_sources](../components/component_geolocation.md#properties-options)). The page then draws that default from the template the server sent for it (`get_direct_tile_url`, the only layer the page builds from an address it did not form itself).
 
 The page's `img-src` policy is therefore built from two parts:
 

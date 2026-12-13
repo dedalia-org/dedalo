@@ -225,6 +225,12 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   const bunDir = dedicatedBunDir(layout.bunBin);
   if (bunDir !== null) rules.push(rule('dirname(B)', bunDir, 'a', 'usr_t', true));
   rules.push(rule('B', layout.bunBin, 'f', 'bin_t', false));
+  // Root's audit-rotator copy (RCY-100): what the instance's root audit-rotate unit runs — the
+  // host-map renderer copy's labels (R, R/bun), every instance.
+  rules.push(
+    rule('Q', layout.auditRotatorDir, 'a', 'usr_t', true),
+    rule('Q/bun', join(layout.auditRotatorDir, 'bun'), 'f', 'bin_t', false),
+  );
   // No rule for the site's web logs: they live in /var/log/<server>/<domain> (layout.ts webLogBase),
   // which the policy's own `/var/log/(httpd|nginx)(/.*)?` rule already types httpd_log_t.
   if (layout.site?.v1 != null) {

@@ -38,6 +38,7 @@
 // imports
 	import {component_portal} from '../../component_portal/js/component_portal.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
 	import {same_section_id} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
@@ -121,7 +122,8 @@ component_dataframe.prototype.create_new_section = async function(options) {
 			section_tipo : target_section_tipo
 		}
 	}
-	const api_response = await data_manager.request({
+	// ONCE (RCY-288): an unknown-outcome creation is replayed, never re-run
+	const api_response = await request_once('dataframe.create|' + self.id_base + '|' + String(data.id_key), {
 		body : rqo
 	})
 

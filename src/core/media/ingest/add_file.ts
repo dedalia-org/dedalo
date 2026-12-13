@@ -22,9 +22,12 @@ import {
 	assertAllowedExtension,
 	assertValidQuality,
 	type MediaTypeSpec,
+	mediaTypeOf,
+	THUMB_SOURCE_BY_MODEL,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { renameOldFiles } from '../file_ops.ts';
+import { tempSibling } from '../atomic.ts';
+import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -54,17 +57,50 @@ export function sanitizeSegment(value: string): string {
 	return value;
 }
 
+/**
+ * THE staging base, `<media root>/<DEDALO_UPLOAD_TMP_SUBDIR>`, CONFINED (RCY-213):
+ * strictly below the media root — the final move of an upload is a rename on the
+ * media volume, and a value that resolves outside it (`../../other`, an absolute
+ * path on another device) made every re-upload back the LIVE master up into
+ * deleted/ and then fail the cross-device move — and never inside a media type's
+ * folder (`image/tmp`), which the web server serves. Refused loudly, as a
+ * configuration fault, by every door that resolves it (stagingDir, the sweeper,
+ * the quota).
+ */
+export function stagingBaseOf(
+	mediaRoot?: string,
+	subdir: string = config.media.upload.tmpSubdir,
+): string {
+	const root = requireMediaRoot(mediaRoot);
+	const base = resolve(root, subdir);
+	const first = base.startsWith(root + sep) ? base.slice(root.length + 1).split(sep)[0] : null;
+	if (first === null || first === undefined || SERVED_TYPE_FOLDERS().has(first)) {
+		throw new DedaloError('media.not_configured', {
+			message: `DEDALO_UPLOAD_TMP_SUBDIR '${subdir}' resolves to ${base}: it must be a subdirectory of the media root (${root}) outside every media type folder`,
+		});
+	}
+	return base;
+}
+
+/** The media type folders (image, av, pdf, svg, 3d) — the tree the web server serves. */
+function SERVED_TYPE_FOLDERS(): Set<string> {
+	return new Set(
+		Object.keys(THUMB_SOURCE_BY_MODEL)
+			.map((model) => mediaTypeOf(model)?.folder.replace(/^\//, ''))
+			.filter((folder): folder is string => folder !== undefined && folder !== ''),
+	);
+}
+
 /** The staging root for a user + key_dir (PHP DEDALO_UPLOAD_TMP_DIR/<user>/<key_dir>). */
 export function stagingDir(userId: number, keyDir: string, mediaRoot?: string): string {
-	const root = requireMediaRoot(mediaRoot);
+	const stagingBase = stagingBaseOf(mediaRoot);
 	const safeKey = sanitizeSegment(keyDir);
 	// The user id becomes a path segment. Reject only non-integers and 0 — the
 	// ROOT user is -1 (PHP logged_user_id()), a legitimate authenticated caller;
 	// String(-1)='-1' is a safe segment (the confinement check below still holds).
 	if (!Number.isInteger(userId) || userId === 0) throw new Error('Invalid user id for staging dir');
-	const dir = resolve(root, config.media.upload.tmpSubdir, String(userId), safeKey);
+	const dir = resolve(stagingBase, String(userId), safeKey);
 	// Confine to the staging subtree under the media root.
-	const stagingBase = resolve(root, config.media.upload.tmpSubdir);
 	if (dir !== stagingBase && !dir.startsWith(stagingBase + sep)) {
 		throw new DedaloError('media.invalid_path', {
 			message: 'Staging dir escapes the upload root',
@@ -168,11 +204,6 @@ export function humanFileNameOf(input: {
 }
 
 /**
- * Move a staged file into `<target quality dir>/<id>.<ext>` (the ORIGINAL tier
- * unless `quality` says otherwise) after confinement and extension validation,
- * backing up any existing file first.
- */
-/**
  * THE extension a staged file is bound under (RCX-252): the suffix of the name
  * the SERVER allocated when it received the bytes — the one the receiver sniffed
  * and verified them against (upload.ts receiveUpload) — never a second
@@ -202,17 +233,80 @@ export function stagedFileExtension(
 	return assertAllowedExtension(spec, staged);
 }
 
+/**
+ * Move a staged file into `<target quality dir>/<id>.<ext>` (the ORIGINAL tier
+ * unless `quality` says otherwise) after confinement and extension validation,
+ * backing up any existing file first — prepare + commit in one step, for a
+ * caller with nothing to do between them.
+ */
 export function addFile(input: AddFileInput): AddFileResult {
+	return commitAddFile(prepareAddFile(input));
+}
+
+/**
+ * An ingest that has passed EVERY refusal and whose staged bytes already sit beside
+ * their target (`incoming`) — nothing live has moved yet. {@link commitAddFile}
+ * publishes it; {@link abortAddFile} puts the bytes back where they were staged.
+ */
+export interface PreparedAddFile {
+	readonly source: string;
+	readonly incoming: string;
+	readonly target: string;
+	readonly result: AddFileResult;
+	readonly now: Date;
+	readonly mediaRoot: string | undefined;
+}
+
+/**
+ * Phase 1 of the ingest move: every refusal, then the staged file renamed to a temp
+ * name IN THE TARGET'S DIRECTORY (RCY-213). The order is the point:
+ *  - every refusal (extension, quality, confinement, a missing staged file) runs
+ *    before anything else — so the caller can do what must only follow an accepted
+ *    upload (supersede the record's live OCR, RCY-216) between this and the commit;
+ *  - the cross-volume move happens HERE, on the staged file: a staging area on
+ *    another device fails with EXDEV while the live master is still untouched. It
+ *    used to back the master up into deleted/ FIRST and then fail the move, leaving
+ *    the record with no master at all.
+ */
+export function prepareAddFile(input: AddFileInput): PreparedAddFile {
 	const extension = stagedFileExtension(input.spec, input.tmpName, input.extension);
 	const quality =
 		input.quality === undefined
 			? input.spec.originalQuality
 			: assertValidQuality(input.spec, input.quality);
-	// Rebuild the source path from the allowlisted staging root (SEC-063).
+	const source = stagedSource(input);
+	// Target = the requested quality tier (original by default), raw extension.
+	const target = buildMediaLocation(
+		input.spec,
+		input.identity,
+		quality,
+		extension,
+		input.pathOpts,
+	).absolutePath;
+	const targetDir = target.slice(0, target.lastIndexOf('/'));
+	if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true, mode: 0o775 });
+	const incoming = tempSibling(target);
+	renameSync(source, incoming);
+	return {
+		source,
+		incoming,
+		target,
+		now: input.now ?? new Date(),
+		mediaRoot: input.pathOpts.mediaRoot,
+		result: {
+			originalFilePath: target,
+			extension,
+			fileName: target.slice(target.lastIndexOf('/') + 1),
+			humanFileName: humanFileNameOf(input),
+		},
+	};
+}
+
+/** The staged file of an ingest, rebuilt from the staging allowlist (SEC-063), confined, present. */
+function stagedSource(input: AddFileInput): string {
 	const dir = stagingDir(input.userId, input.keyDir, input.pathOpts.mediaRoot);
-	const tmpName = sanitizeSegment(input.tmpName);
-	const source = resolve(dir, tmpName);
-	if (source !== resolve(dir, tmpName) || !source.startsWith(dir + sep)) {
+	const source = resolve(dir, sanitizeSegment(input.tmpName));
+	if (!source.startsWith(dir + sep)) {
 		throw new DedaloError('media.invalid_path', {
 			message: 'Staged source escapes the staging dir',
 			coordinates: { source },
@@ -225,23 +319,49 @@ export function addFile(input: AddFileInput): AddFileResult {
 			coordinates: { source },
 		});
 	}
-	// Target = the requested quality tier (original by default), raw extension.
-	const target = buildMediaLocation(
-		input.spec,
-		input.identity,
-		quality,
-		extension,
-		input.pathOpts,
-	).absolutePath;
-	const targetDir = target.slice(0, target.lastIndexOf('/'));
-	if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true, mode: 0o775 });
-	// Back up any existing target (rename_old_files) then move the staged file in.
-	renameOldFiles(target, input.now ?? new Date(), input.pathOpts.mediaRoot);
-	renameSync(source, target);
-	return {
-		originalFilePath: target,
-		extension,
-		fileName: target.slice(target.lastIndexOf('/') + 1),
-		humanFileName: humanFileNameOf(input),
-	};
+	return source;
+}
+
+/**
+ * Phase 2: `beforeCommit` (what must follow an ACCEPTED upload and precede the move —
+ * the OCR supersede, RCY-216), then back up any existing target (rename_old_files) and rename the incoming
+ * bytes into place — renames on one volume. A failed backup leaves the master where
+ * it was; a failed final rename puts the master back; either way the bytes return
+ * to the staging area (the upload can be retried) and the error is rethrown.
+ */
+export function commitAddFile(
+	prepared: PreparedAddFile,
+	beforeCommit: () => void = () => undefined,
+): AddFileResult {
+	let backup: string | null;
+	try {
+		beforeCommit();
+		backup = renameOldFiles(prepared.target, prepared.now, prepared.mediaRoot);
+	} catch (error) {
+		abortAddFile(prepared);
+		throw error;
+	}
+	try {
+		renameSync(prepared.incoming, prepared.target);
+	} catch (error) {
+		// The previous master back in place before anything else: a failed ingest
+		// must leave the record as it was. A restore that fails too is LOGGED (the
+		// backup's path names where the master is) and never replaces the ingest's
+		// own error, nor skips returning the staged bytes.
+		if (backup !== null) restoreBackedUp(backup, prepared.target, 'add_file');
+		abortAddFile(prepared);
+		throw error;
+	}
+	return prepared.result;
+}
+
+/** Return a prepared ingest's bytes to their staged name; best-effort, never throws. */
+export function abortAddFile(prepared: PreparedAddFile): void {
+	try {
+		if (existsSync(prepared.incoming)) renameSync(prepared.incoming, prepared.source);
+	} catch (error) {
+		console.error(
+			`[add_file] staged bytes left at ${prepared.incoming} (could not return them to staging): ${(error as Error).message}`,
+		);
+	}
 }

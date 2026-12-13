@@ -8,8 +8,9 @@
  *      after the run started keeps the answers in a file + the command; an
  *      image version not the installer's is refused at the Image field; a
  *      published port already held is a stack preflight refusal.
- *  D3  every completing host run's To-do names the salt's read command — also
- *      when an earlier run showed it.
+ *  D3  RETIRED with the salt (RCY-184): no run generates DEDALO_SALT_STRING, so
+ *      no To-do names a read command for it — install_stack_steps_native (c)
+ *      proves an older child's salt frame is printed nowhere.
  *  D4  a gate made stale by a later screen is re-checked right after THAT
  *      screen, not before the Review.
  *  D5  the full-screen Done card (and the main screen after it) carries the
@@ -47,10 +48,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { interruptLine } from '../../src/core/install/executor.ts';
 import { keptAnswersLines, withKeptAnswers } from '../../src/core/install/front_end.ts';
-import type { HostCtx } from '../../src/core/install/host/contract.ts';
-import { host_engine } from '../../src/core/install/host/production/engine_delegate.ts';
 import { instanceTakenSentence } from '../../src/core/install/host/production/identity_rules.ts';
-import { stack_engine } from '../../src/core/install/host/stack/engine_delegate.ts';
 import { pendingStackFacts } from '../../src/core/install/host/stack/facts.ts';
 import { imageLabel } from '../../src/core/install/host/stack/image.ts';
 import { BUILD_DURATION } from '../../src/core/install/host/stack/layout.ts';
@@ -251,60 +249,6 @@ describe('D2: what the run would refuse is said before yes, and a refusal keeps 
 	});
 });
 
-describe('D3: every completing host run names the salt’s read command', () => {
-	test('stack and production: an earlier run showed it — the To-do still names the command', async () => {
-		const stack = (await stack_engine.afterComplete?.({
-			answers: { route: 'docker' },
-			created: { salt_shown: true },
-		} as unknown as HostCtx)) as string[];
-		expect(stack.join('\n')).toContain(
-			'run --rm --no-deps dedalo grep ^DEDALO_SALT_STRING= /private/.env',
-		);
-		const production = (await host_engine.afterComplete?.({
-			paths: { privateDir: '/home/ded_museo/private', user: 'ded_museo' },
-			created: { salt_shown: true },
-		} as unknown as HostCtx)) as string[];
-		// RCD-04: read as the service user, never root
-		expect(production.join('\n')).toContain(
-			'sudo -u ded_museo grep ^DEDALO_SALT_STRING= /home/ded_museo/private/.env',
-		);
-	});
-});
-
-describe('C4 S4: the docker host record says the engine generated the salt', () => {
-	test("the container's status salt_generated:true reaches the host's created record", async () => {
-		const argvs: string[][] = [];
-		const ctx = {
-			answers: buildInstallPlan({ route: 'docker', entity: 'museo', server_name: 'x.example.org' })
-				.answers,
-			facts: {},
-			paths: {},
-			secrets: {},
-			created: { salt_shown: false },
-			io: { showOnce: () => true },
-			say: () => undefined,
-			runner: {
-				run: async (request: { argv: string[] }) => {
-					argvs.push(request.argv);
-					const status = request.argv.includes('--status');
-					return {
-						exitCode: 0,
-						timedOut: false,
-						stdout: status
-							? '{"outcome":"complete","salt_generated":true}\n'
-							: 'DEDALO_SALT_STRING=abc\n',
-						stderr: '',
-					};
-				},
-			},
-		} as unknown as HostCtx;
-		await stack_engine.afterComplete?.(ctx);
-		expect(argvs.some((argv) => argv.includes('--status'))).toBe(true);
-		expect(ctx.created.salt_generated).toBe(true);
-		expect(ctx.created.salt_shown).toBe(true);
-	});
-});
-
 describe('D4: a gate made stale by a later answer is re-checked right after that screen', () => {
 	test('the Identity re-check comes before the Services screen, not after the Administrator', async () => {
 		const { script } = walked('route production + instance (derived names as shown)', ['quit']);
@@ -325,7 +269,6 @@ describe('D4: a gate made stale by a later answer is re-checked right after that
 		await session('route production + instance (derived names as shown)', ['quit'], undefined, {
 			...prompter,
 			asked: base.asked,
-			shown: base.shown,
 			said: base.said,
 		});
 		const recheck = events.indexOf(
@@ -352,10 +295,7 @@ describe('D5: the closing To-do on every front end', () => {
 	};
 
 	test('the full-screen Done card lists it', () => {
-		const card = doneCard(
-			{ kind: 'run', outcome, mode: 'fresh', rootVerified: true, shownOnce: [], ending },
-			100,
-		);
+		const card = doneCard({ kind: 'run', outcome, mode: 'fresh', rootVerified: true, ending }, 100);
 		const below = card.below.map((line) => line.map((part) => part.text).join('')).join('\n');
 		expect(below).toContain(DONE_TEXT.todoHeading);
 		expect(below).toContain('ufw allow 80,443/tcp');
@@ -364,7 +304,7 @@ describe('D5: the closing To-do on every front end', () => {
 	test('the plain closing block lists it', async () => {
 		const logged: string[] = [];
 		const sinks = { log: (l: string) => logged.push(l), warn: () => {}, error: () => {} };
-		await plainReporter({ sinks, terminal: { isTTY: false, write: () => true } }).finish(outcome, {
+		await plainReporter({ sinks }).finish(outcome, {
 			mode: 'fresh',
 			rootVerified: true,
 			ending,
@@ -763,7 +703,7 @@ describe('E2: the refused Review re-check leaves no frozen running line', () => 
 			overlay: null,
 			cancel: null,
 			stopped: null,
-			run: { shownOnce: [] },
+			run: {},
 			draw: () => {},
 		} as unknown as App;
 		const tui = tuiPrompter(app);

@@ -315,12 +315,23 @@ describe('the closed exec set', () => {
 			'scratch started in /x',
 			`${SYSTEMCTL} start ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
 			`${SYSTEMCTL} stop ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
+			// RCY-373: the orphan sweep each v2 install runs; RCY-104: the identity proof's User=
+			`${SYSTEMCTL} list-units --all --plain --no-legend ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`,
+			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`,
+			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
 		];
 		for (const line of releaseLines) {
 			expect(inClosedSet(scene, line)).toBe(true);
 			expect(inClosedSet(scene, line, { releases: false })).toBe(false);
 		}
 		expect(inClosedSet(scene, configtestCall('apache'))).toBe(false);
+		for (const line of [
+			`${SYSTEMCTL} show --property=User --value apache2`,
+			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}99.service`,
+			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}x`,
+			`${SYSTEMCTL} list-units --all other${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`,
+		])
+			expect(inClosedSet(scene, line)).toBe(false);
 	});
 	test('php -l is in only on a release pass with a lint root, only for a .php under that root', () => {
 		const root = '/s/publication_api/v1';

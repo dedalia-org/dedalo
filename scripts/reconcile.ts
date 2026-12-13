@@ -28,6 +28,7 @@
 import '../src/core/components/registry.ts';
 import { registerAllReconciles } from '../src/core/reconcile/catalog.ts';
 import { runReconcile } from '../src/core/reconcile/registry.ts';
+import { SUPERUSER_ID } from '../src/core/security/permissions.ts';
 
 function usage(message?: string): never {
 	if (message !== undefined) console.error(`error: ${message}\n`);
@@ -102,6 +103,9 @@ async function main(): Promise<number> {
 
 	const { report, record } = await runReconcile(name, {
 		apply,
+		// The CLI runs as the install's OS owner — the superuser, named, not defaulted
+		// (RCY-070: a writing apply is refused without an actor).
+		actorUserId: SUPERUSER_ID,
 		...(scope === undefined ? {} : { scope }),
 	});
 	if (json) {

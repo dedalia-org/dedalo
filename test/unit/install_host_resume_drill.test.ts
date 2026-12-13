@@ -105,7 +105,7 @@ function writeDriver(name: string, raw: Record<string, unknown>): string {
 			'\t? { mode, execute: true, planFile: buildPlanFile(plan, secrets), secrets }',
 			`\t: { mode, execute: true, givenAnswers: plan.answers, givenKeys: [], secrets, confirmDatabase: ${JSON.stringify(DB)} };`,
 			'const lines = [];',
-			'const outcome = await executeHostInstall(request, { log: (l) => lines.push(l), warn: (l) => lines.push(l), showOnce: () => true },',
+			'const outcome = await executeHostInstall(request, { log: (l) => lines.push(l), warn: (l) => lines.push(l) },',
 			`\t{ source: ${JSON.stringify(SOURCE)}, sleep: async () => {} });`,
 			'console.log(JSON.stringify({ result: outcome.result, failedStep: outcome.failedStep, message: outcome.message, undoing: lines.find((l) => l.startsWith("→ undoing:")) ?? null }));',
 			'',

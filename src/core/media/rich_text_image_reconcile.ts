@@ -30,8 +30,9 @@
  *    stat + one record read per parsing name), so it runs dry at boot.
  *
  * Async file IO only: this module is reached from the maintenance request path
- * (sync_io_on_request_path_tripwire). The one sync step is claimKeyedWebImage,
- * the upload's own ledgered allocator.
+ * (sync_io_on_request_path_tripwire). The sync steps are the upload's own:
+ * confinedWebFolderFile (one lstat — the copy source's confinement, RCY-066) and
+ * claimKeyedWebImage, the ledgered allocator.
  */
 
 import { constants } from 'node:fs';
@@ -47,6 +48,8 @@ import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
 import {
 	claimKeyedWebImage,
+	confinedWebFolderFile,
+	isPlainFileName,
 	NO_HARDLINK_ERRNOS,
 	stagedTmpName,
 	webImageRelDir,
@@ -119,8 +122,11 @@ export function parseLegacyWebImageSrc(
 	if (at === -1) return null;
 	// A linear strip, never `/[?#].*$/` (RCX-102 — see dropQueryAndFragment).
 	const rest = decodeHtmlSpecialChars(dropQueryAndFragment(path.slice(at + marker.length)));
-	if (rest === '' || rest.includes('/')) return null;
-	return decodeFileName(rest);
+	if (rest.includes('/')) return null; // a subfolder
+	// DECODE FIRST, THEN JUDGE (RCY-066): checked before decoding, `..%2F..%2F.env`
+	// passed and came back as a path the root's apply copied into the public folder.
+	const fileName = decodeFileName(rest);
+	return isPlainFileName(fileName) ? fileName : null;
 }
 
 /**
@@ -556,7 +562,8 @@ async function mintCopy(
 	plan: SlicePlan,
 ): Promise<string | null> {
 	try {
-		const path = claimKeyedWebImage(join(ctx.webDir, fileName), stagedTmpName(fileName), {
+		const source = confinedWebFolderFile(ctx.webDir, fileName);
+		const path = claimKeyedWebImage(source, stagedTmpName(fileName), {
 			sectionTipo: slice.sectionTipo,
 			sectionId: slice.sectionId,
 		});

@@ -42,7 +42,7 @@ import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from
 import { mariadbNotReached, parseDatabases } from './grants';
 import { parseUnitShow } from './parse/systemd';
 import { shellWord } from './item_rules';
-import { configtestLines } from './web_txn';
+import { configtestLines, hostMapSeedFiles } from './web_txn';
 import { restartByHandLine } from './item_text';
 import { KEPT_DIR_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
@@ -1104,12 +1104,15 @@ function settleTxn(result: TxnResult, detail: Record<string, unknown>): StepDone
   });
 }
 
-/** The files the hand-map seed creates (spec §5.10): the live map, `_seed.json`, and the include when absent now. */
+/**
+ * The files the hand-map seed creates (spec §5.10) — the live map, `_seed.json` and the include —
+ * each ONLY when absent now: what a rollback or a resume may remove, so a file that was there
+ * before is never removed as "created" (RCY-262; the transaction refuses a live map or seed anyway).
+ */
 export function seededPaths(ctx: ActContext): string[] {
   const host = ctx.layout.host;
-  const seeded = [join(host.nginxMapDir, 'dedalo_media_map.nginx.conf'), join(host.nginxContribDir, '_seed.json')];
-  if (ctx.lstat(host.nginxMapInclude) === null) seeded.push(host.nginxMapInclude);
-  return seeded;
+  const { live, seed } = hostMapSeedFiles(host);
+  return [live, seed, host.nginxMapInclude].filter(path => ctx.lstat(path) === null);
 }
 
 function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'nginx_map_seed' }>): StepDone {

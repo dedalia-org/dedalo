@@ -43,6 +43,7 @@ import {
 } from '../../config/pg_transport.ts';
 import { suiteDatabaseRefusal } from '../../config/suite_database.ts';
 import { recordPoolWait } from '../api/counters.ts';
+import { runOutsideRequestBudget } from '../api/request_budget.ts';
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { DEDICATED_CONNECTIONS_MAX } from './connection_budget.ts';
@@ -1681,11 +1682,14 @@ export async function withTransaction<T>(
 		// writes) and must never fire for state that does not exist.
 		// Each action is awaited: async actions are first-class, a rejection is
 		// logged and the remainder still drains (never an unhandled rejection).
+		// OUTSIDE the request's work budget (request_budget.ts): the write it
+		// follows has COMMITTED, so a budget refusal here could only leave the
+		// committed state's mirrors stale — never undo the write.
 		commitQueue.closed = true;
 		if (committed) {
 			for (const action of commitQueue.actions) {
 				try {
-					await action();
+					await runOutsideRequestBudget(action);
 				} catch (error) {
 					console.error(
 						'withTransaction: commit-only action failed (remainder still drains):',
@@ -1869,17 +1873,21 @@ export function isTransactionEndedMidUnit(error: unknown): error is DedaloError 
  * running on the pool. A job outlives its submitter by construction; it must
  * therefore own no part of the submitter's connection state.
  *
- * Exits ALL FOUR stores: the tx handle (queries route to the pool), the
+ * Exits ALL FIVE stores: the tx handle (queries route to the pool), the
  * deferred queue (a job's cache clears must fire on their own, not be appended
  * to a queue that has already been replayed), the commit-only lane (a
  * detached job's registerCommitAction must return false — run inline — never
  * append to a queue whose fate was decided long ago) and the unbounded scope
  * (a job never inherits a lift; one that must be unbounded declares its own
- * withUnboundedStatements).
+ * withUnboundedStatements). And it leaves the submitting REQUEST's work budget
+ * (api/request_budget.ts): a job must not charge, nor read the memo of, a
+ * request that has already answered.
  */
 export function runDetachedFromTransaction<T>(work: () => T): T {
-	return transactionStore.exit(() =>
-		deferredActionStore.exit(() => commitActionStore.exit(() => ceilingLiftStore.exit(work))),
+	return runOutsideRequestBudget(() =>
+		transactionStore.exit(() =>
+			deferredActionStore.exit(() => commitActionStore.exit(() => ceilingLiftStore.exit(work))),
+		),
 	);
 }
 

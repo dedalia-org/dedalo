@@ -16,11 +16,19 @@
  * WHAT ROOT TRUSTS: nothing a contribution says about itself. A file is kept only when its
  * name is `_seed` and root owns it, or its name is an instance in `identities.json` (root-written
  * by `provision apply`) and its lstat uid is that instance's agent uid; then its JSON must pass
- * judgeContribution (./directives.ts). A grammar or pin set this code does not know refuses the
- * WHOLE render (`map_contribution_newer`) — never skipped: skipping would drop a newer
- * instance's envelope from the host file. Each instance is BOUND to the envelope it first
- * contributed (`bindings.json`); a different envelope is refused (`map_envelope_rebind`) and
- * the bound one keeps being served, until that instance's `provision apply` clears the binding.
+ * judgeContribution (./directives.ts). A grammar or pin set this code does not know is judged PER
+ * INSTANCE (RCY-258): that instance is refused (`map_contribution_newer`) and its PREVIOUS entry
+ * keeps being served (never dropped: dropping would take a newer instance's envelope off the host
+ * file), while every sibling still renders — one instance's contribution can never freeze the
+ * others' (a fabricated pin id is no different from a newer one). Each instance is BOUND to the
+ * envelope it first contributed (`bindings.json`); a different envelope is refused
+ * (`map_envelope_rebind`) and the bound one keeps being served, until that instance's
+ * `provision apply` clears the binding.
+ *
+ * WHAT ROOT RECORDS (RCY-264): a refusal names an instance only when the entry is exactly
+ * `<instance>.json` (or `_seed.json`) — any other name is counted `invalid`, never recorded, so no
+ * file a sibling plants can speak for another instance; and refusals for UNDECLARED names are
+ * capped (UNDECLARED_REFUSALS_CAP), so result.json stays far below what root reads back.
  *
  * ZERO-DEPENDENCY (it is part of root's renderer copy, src/provision/host_map_renderer.ts):
  * node: builtins and ./directives.
@@ -51,6 +59,12 @@ export const IDENTITIES_FILE = 'identities.json';
 export const MAX_CONTRIBUTION_BYTES = 64 * 1024;
 /** Owner-valid contributions read per render (RCX-265: skipped/foreign entries never count); the rest are counted invalid unread. */
 export const CONTRIB_SCAN_CAP = 256;
+/**
+ * Refusals recorded for names identities.json does not declare (RCY-264): any agent can create
+ * entries in contrib/, so their number is not bounded by the host's instances; past the cap they
+ * are counted `invalid` only. Declared names (one entry each) are always recorded.
+ */
+export const UNDECLARED_REFUSALS_CAP = 16;
 const HOST_HASH_DOMAIN = 'dedalo-host-map\n';
 
 /* ── rendering ────────────────────────────────────────────────────────────────────── */
@@ -155,6 +169,7 @@ export const HOST_MAP_OUTCOMES = [
   'reload_failed',
   'host_busy',
   'lock_missing',
+  // Written only by a renderer older than RCY-258 (it refused the whole render); still parsed.
   'map_contribution_newer',
   'identities_invalid',
 ] as const;
@@ -276,40 +291,53 @@ export interface ContribEntry {
   readonly json?: unknown;
 }
 
-export type HostMapPlan =
-  | {
-      readonly kind: 'newer';
-      readonly newer: HostMapRefusal;
-      readonly refused: readonly HostMapRefusal[];
-      readonly invalid: number;
-    }
-  | {
-      readonly kind: 'render';
-      /** In instance order; the seed alone when no real contribution was kept. */
-      readonly kept: readonly HostMapEntry[];
-      /** A seed file is present and a real contribution exists: remove it after a successful render. */
-      readonly dropSeed: boolean;
-      readonly bindings: Readonly<Record<string, string>>;
-      readonly bindingsChanged: boolean;
-      readonly refused: readonly HostMapRefusal[];
-      readonly invalid: number;
-    };
+export interface HostMapPlan {
+  readonly kind: 'render';
+  /** In instance order; the seed alone when no real contribution was kept. */
+  readonly kept: readonly HostMapEntry[];
+  /** A seed file is present and a real contribution exists: remove it after a successful render. */
+  readonly dropSeed: boolean;
+  readonly bindings: Readonly<Record<string, string>>;
+  readonly bindingsChanged: boolean;
+  readonly refused: readonly HostMapRefusal[];
+  readonly invalid: number;
+}
 
-/** Which name/owner pair may carry a contribution; null = keep reading it, else why not. */
+/** The instance (or `_seed`) a directory entry speaks for: only an exact `<instance>.json` name, else null. */
+export function contributionStem(name: string): string | null {
+  if (!name.endsWith('.json')) return null;
+  const stem = name.slice(0, -'.json'.length);
+  return CONTRIBUTION_INSTANCE.test(stem) || stem === SEED_CONTRIBUTION ? stem : null;
+}
+
+/** The uid that may own `stem`'s contribution (root for the seed); undefined = not declared. */
+function ownerUid(stem: string, identities: Readonly<Record<string, number>>): number | undefined {
+  if (stem === SEED_CONTRIBUTION) return 0;
+  return Object.hasOwn(identities, stem) ? identities[stem] : undefined;
+}
+
+/**
+ * Which name/owner pair may carry a contribution; null = keep reading it, `invalid` = counted,
+ * never recorded (not a contribution name), else the refusal recorded under the instance. The
+ * owner is judged before the size: a sibling's oversized file in a victim's name is `foreign`.
+ */
 export function ownerProblem(
   entry: ContribEntry,
   identities: Readonly<Record<string, number>>,
-): HostMapRefusalReason | 'skip' | null {
-  const stem = entry.name.endsWith('.json') ? entry.name.slice(0, -'.json'.length) : null;
-  if (entry.name.startsWith('.')) return 'skip'; // an agent's own `.<instance>.json.tmp` mid-write
-  if (stem === null) return 'map_refused';
-  if (entry.facts === null) return 'skip'; // removed between readdir and lstat
-  if (entry.facts.type !== 'file') return 'map_contribution_foreign';
-  if (entry.facts.size > MAX_CONTRIBUTION_BYTES) return 'map_refused';
-  if (stem === SEED_CONTRIBUTION) return entry.facts.uid === 0 ? null : 'map_contribution_foreign';
-  const uid = identities[stem];
+): HostMapRefusalReason | 'skip' | 'invalid' | null {
+  if (entry.name.startsWith('.')) return 'skip'; // an agent's own `.<instance>.json.<random>.tmp` mid-write
+  const stem = contributionStem(entry.name);
+  if (stem === null) return 'invalid';
+  // facts null: removed between readdir and lstat
+  return entry.facts === null ? 'skip' : factsProblem(entry.facts, ownerUid(stem, identities));
+}
+
+/** A contribution-named entry's facts against the uid that may own it (undefined: not declared). */
+function factsProblem(facts: NonNullable<ContribEntry['facts']>, uid: number | undefined): HostMapRefusalReason | null {
+  if (facts.type !== 'file') return 'map_contribution_foreign';
   if (uid === undefined) return 'undeclared';
-  return entry.facts.uid === uid ? null : 'map_contribution_foreign';
+  if (facts.uid !== uid) return 'map_contribution_foreign';
+  return facts.size > MAX_CONTRIBUTION_BYTES ? 'map_refused' : null;
 }
 
 function entryOf(contribution: MapContribution): HostMapEntry {
@@ -320,11 +348,6 @@ function entryOf(contribution: MapContribution): HostMapEntry {
     pins_id: contribution.pinsId,
     envelope: contribution.envelope,
   };
-}
-
-function shownName(name: string): string | null {
-  const stem = name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
-  return CONTRIBUTION_INSTANCE.test(stem) || stem === SEED_CONTRIBUTION ? stem : null;
 }
 
 /**
@@ -338,6 +361,71 @@ function boundEntry(instance: string, envelope: string, rejected: MapContributio
   return { instance, hash: rejected.hash, grammar: rejected.grammar, pins_id: rejected.pinsId, envelope };
 }
 
+/**
+ * An instance whose contribution is `newer` keeps its PREVIOUS entry (RCY-258): the one the last
+ * result served, when its pin set is known here and it carries the envelope the instance is bound to.
+ */
+function heldEntry(instance: string, bindings: Readonly<Record<string, string>>, previous: HostMapResult | null): HostMapEntry | null {
+  const before = previous?.contributions.find(entry => entry.instance === instance);
+  if (before === undefined || pinsById(before.pins_id) === null) return null;
+  const bound = Object.hasOwn(bindings, instance) ? bindings[instance] : undefined;
+  return bound === undefined || bound === before.envelope ? before : null;
+}
+
+/** One verdict per read entry, in name order. */
+type Judged =
+  | { readonly kind: 'accepted'; readonly contribution: MapContribution }
+  | { readonly kind: 'held'; readonly instance: string };
+
+/** The refusals and the invalid count of one listing (RCY-264: undeclared names recorded up to a cap). */
+class Ledger {
+  readonly refused: HostMapRefusal[] = [];
+  invalid = 0;
+  private undeclared = 0;
+
+  reject(stem: string | null, reason: HostMapRefusalReason | 'invalid', extra: Partial<HostMapRefusal> = {}): void {
+    this.invalid++;
+    if (stem === null || reason === 'invalid') return;
+    if (reason === 'undeclared' && this.undeclared++ >= UNDECLARED_REFUSALS_CAP) return;
+    this.refused.push({ instance: stem, reason, ...extra });
+  }
+}
+
+/** Steps 1–2 of planHostMap: judge each entry by name/owner, then (capped) by its JSON. */
+function judgeEntries(entries: readonly ContribEntry[], identities: Readonly<Record<string, number>>, ledger: Ledger) {
+  const judged: Judged[] = [];
+  let seed: MapContribution | null = null;
+  // RCX-265: the cap bounds the contributions READ, so it counts only entries that passed the
+  // name/owner judgement (at most one per declared instance, plus the seed). Counting every
+  // entry let one agent plant 256 dotfiles or foreign names that sorted first and pushed every
+  // sibling's real contribution past the cap.
+  let read = 0;
+  for (const entry of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    const owner = ownerProblem(entry, identities);
+    if (owner === 'skip') continue;
+    const stem = contributionStem(entry.name);
+    if (owner !== null) ledger.reject(stem, owner);
+    else if (read++ >= CONTRIB_SCAN_CAP) ledger.invalid++;
+    else seed = judgeRead(entry, stem as string, ledger, judged) ?? seed;
+  }
+  return { judged, seed };
+}
+
+/** One owner-valid entry's JSON: accepted, held (newer: RCY-258) or refused; returns the seed's contribution. */
+function judgeRead(entry: ContribEntry, stem: string, ledger: Ledger, judged: Judged[]): MapContribution | null {
+  const verdict = judgeContribution(entry.json, stem);
+  if (verdict.ok) {
+    if (stem === SEED_CONTRIBUTION) return verdict.contribution;
+    judged.push({ kind: 'accepted', contribution: verdict.contribution });
+  } else if (verdict.newer) {
+    ledger.reject(stem, 'map_contribution_newer', { grammar: verdict.grammar, pins_id: verdict.pinsId });
+    if (stem !== SEED_CONTRIBUTION) judged.push({ kind: 'held', instance: stem });
+  } else {
+    ledger.reject(stem, 'map_refused');
+  }
+  return null;
+}
+
 /** Root's decision over one directory listing (pure: every fact is an input). */
 export function planHostMap(input: {
   readonly entries: readonly ContribEntry[];
@@ -345,72 +433,43 @@ export function planHostMap(input: {
   readonly bindings: Readonly<Record<string, string>>;
   readonly previous: HostMapResult | null;
 }): HostMapPlan {
-  const refused: HostMapRefusal[] = [];
-  let invalid = 0;
-  const reject = (name: string, reason: HostMapRefusalReason) => {
-    invalid++;
-    const instance = shownName(name);
-    if (instance !== null) refused.push({ instance, reason });
-  };
-  const accepted: MapContribution[] = [];
-  let seed: MapContribution | null = null;
-  const sorted = [...input.entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  // RCX-265: the cap bounds the contributions READ, so it counts only entries that passed the
-  // name/owner judgement (at most one per declared instance, plus the seed). Counting every
-  // entry let one agent plant 256 dotfiles or foreign names that sorted first and pushed every
-  // sibling's real contribution past the cap.
-  let read = 0;
-  for (const entry of sorted) {
-    const owner = ownerProblem(entry, input.identities);
-    if (owner === 'skip') continue;
-    if (owner !== null) {
-      reject(entry.name, owner);
-      continue;
-    }
-    if (read >= CONTRIB_SCAN_CAP) {
-      invalid++;
-      continue;
-    }
-    read++;
-    const stem = entry.name.slice(0, -'.json'.length);
-    const verdict = judgeContribution(entry.json, stem);
-    if (!verdict.ok && verdict.newer) {
-      const newer: HostMapRefusal = { instance: stem, reason: 'map_contribution_newer', grammar: verdict.grammar, pins_id: verdict.pinsId };
-      return { kind: 'newer', newer, refused: [...refused, newer], invalid: invalid + 1 };
-    }
-    if (!verdict.ok) {
-      reject(entry.name, 'map_refused');
-      continue;
-    }
-    if (stem === SEED_CONTRIBUTION) seed = verdict.contribution;
-    else accepted.push(verdict.contribution);
-  }
-
-  // The cap: one contribution per declared nginx instance (names are unique per directory, and
-  // only declared names reach here), so this can only fail if identities were read wrongly.
-  if (accepted.length > Object.keys(input.identities).length) {
+  const ledger = new Ledger();
+  const { judged, seed } = judgeEntries(input.entries, input.identities, ledger);
+  // One entry per declared nginx instance (names are unique per directory, and only declared
+  // names reach here), so this can only fail if identities were read wrongly.
+  if (judged.length > Object.keys(input.identities).length) {
     throw new Error('planHostMap: more contributions than declared nginx instances');
   }
   const bindings: Record<string, string> = { ...input.bindings };
-  let bindingsChanged = false;
+  const before = JSON.stringify(bindings);
+  const kept = keptEntries(judged, input, bindings, ledger);
+  const common = { kind: 'render' as const, bindings, bindingsChanged: JSON.stringify(bindings) !== before, refused: ledger.refused, invalid: ledger.invalid };
+  if (kept.length === 0 && seed !== null) return { ...common, kept: [entryOf(seed)], dropSeed: false };
+  return { ...common, kept, dropSeed: seed !== null };
+}
+
+/** The entries the host file serves, in instance order (an accepted contribution, or a newer one's held entry). */
+function keptEntries(
+  judged: readonly Judged[],
+  input: { readonly bindings: Readonly<Record<string, string>>; readonly previous: HostMapResult | null },
+  bindings: Record<string, string>,
+  ledger: Ledger,
+): HostMapEntry[] {
   const kept: HostMapEntry[] = [];
-  for (const contribution of accepted) {
-    const bound = bindings[contribution.instance];
-    if (bound === undefined) {
-      bindings[contribution.instance] = contribution.envelope;
-      bindingsChanged = true;
-      kept.push(entryOf(contribution));
-    } else if (bound === contribution.envelope) {
-      kept.push(entryOf(contribution));
-    } else {
-      refused.push({ instance: contribution.instance, reason: 'map_envelope_rebind' });
-      kept.push(boundEntry(contribution.instance, bound, contribution, input.previous));
-    }
+  for (const item of judged) {
+    const entry = item.kind === 'held' ? heldEntry(item.instance, input.bindings, input.previous) : keptEntry(item.contribution, bindings, ledger, input.previous);
+    if (entry !== null) kept.push(entry);
   }
-  if (kept.length === 0 && seed !== null) {
-    return { kind: 'render', kept: [entryOf(seed)], dropSeed: false, bindings, bindingsChanged, refused, invalid };
-  }
-  return { kind: 'render', kept, dropSeed: seed !== null, bindings, bindingsChanged, refused, invalid };
+  return kept;
+}
+
+/** An accepted contribution against its binding: bound at first acceptance, the bound envelope kept on a rebind. */
+function keptEntry(contribution: MapContribution, bindings: Record<string, string>, ledger: Ledger, previous: HostMapResult | null): HostMapEntry {
+  const bound = Object.hasOwn(bindings, contribution.instance) ? bindings[contribution.instance] : undefined;
+  if (bound === undefined) bindings[contribution.instance] = contribution.envelope;
+  if (bound === undefined || bound === contribution.envelope) return entryOf(contribution);
+  ledger.refused.push({ instance: contribution.instance, reason: 'map_envelope_rebind' });
+  return boundEntry(contribution.instance, bound, contribution, previous);
 }
 
 /** renderHostMap over plan entries. */

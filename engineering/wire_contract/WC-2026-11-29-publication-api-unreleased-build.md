@@ -150,3 +150,39 @@ retired: `WC-2026-11-30-publication-host-fapolicyd-rules`). The agent's grammar 
 `releases/store.ts RELEASE_ID`; `test/unit/publication_host_unreleased_build_native.test.ts`
 reads it from that file's source and holds it equal to the engine's union. "The trust derivation"
 in the entry above no longer applies to either kind: nothing is trusted per release.
+
+## Addendum 2026-12-11 — no secret ever ships: one policy for the bundles and the kit (RCY-256)
+
+The "Shape after" line above — the census's file set is "the one a release manifests (no `.env`,
+no `server_config_api.php`, no `node_modules`)" — is true of the TOLERANCE RULE only, and that rule
+matches EXACT basenames (`publication_manifest.ts PUBLICATION_TREE_TOLERATED`, bound to the ignore
+files). A verified release never meets anything else (its tree is a git archive); an unreleased
+build ships the tree as it stands, so `v2/.env.bak`, `.env.development`, a
+`server_config_api.php.orig` beside the live v1 config or a key left in the tree were censused,
+packed and installed on the publication host. The kit door refused such files; the bundle door did
+not.
+
+- **one policy** (`src/core/publication_host/secret_policy.ts`), applied to every byte the engine
+  ships to a publication host: the kit (`kitProblems`, both builders) and the Publication API
+  bundles, on BOTH roads (verified and unreleased). By NAME (the last path segment): the kit's
+  credential names (`isSecretPath`: `.env.*`, `*.pem|key|p12|pfx|jks`, `id_rsa*`…, `credentials`,
+  `SERVICE_TOKEN`), plus any env file (`.env…`) but `.env.example`, plus any name starting
+  `server_config_api` (every copy of the v1 operator config; the tracked
+  `sample.server_config_api.php` does not). By CONTENT: a PEM private key with a body.
+- **bundles**: names are judged over the manifest's files before anything is packed (after the
+  agent-reserved check: `.env.local` stays `reserved_path`), then over v2's installed
+  `node_modules`; content as the packer reads each file (tree file or dependency).
+  New refusal reason **`secret`** (`ApiBundleReason`): `Publication API bundle refused (secret):
+  <every file named> — a file named like a credential or holding a private key is never shipped
+  to a publication host (secret_policy.ts): move it out of the tree`; a content refusal names its
+  one file and says `holds a PEM private key`. No bundle is left. On the panel/report it surfaces
+  as `bundle_refused:secret` (api_reconcile's existing `bundle_refused:<reason>` grammar).
+- **kit**: the same names; the kit now also refuses `.env~`/`.envrc`-style names and
+  `server_config_api*` copies (it carried neither before; nothing tracked is affected).
+- **cache**: the bundle sidecar is `version: 2`; a bundle packed before the policy (version 1) is
+  never served from the cache — it is rebuilt, under the policy.
+- **Gate reconciliation:** TS-only, no parity gate or fixture. New:
+  `test/unit/publication_host_shipped_secret_native.test.ts` (unreleased census with `v2/.env.bak`,
+  v1 config copies, a PEM under an innocent name, deps by name and content — each refused
+  `secret`, named, no bundle; the verified road; a version-1 cache entry never served; the kit's
+  same names; a clean tree still ships `.env.example` and the sample, never `.env`).

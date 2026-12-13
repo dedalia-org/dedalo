@@ -767,14 +767,22 @@ describe('under sudo: the production OS gate, and the dependencies as the checko
 			join(bin, 'runuser'),
 			`#!/bin/sh\nprintf 'runuser %s\\n' "$*" >> "${log}"\n[ "$1" = -u ] && shift 2\n[ "$1" = -- ] && shift\nexec "$@"\n`,
 		);
+		// setsid (RCX-088; absent on macOS): records its argv, then runs the command.
+		writeFileSync(
+			join(bin, 'setsid'),
+			`#!/bin/sh\nprintf 'setsid %s\\n' "$*" >> "${log}"\n[ "$1" = -w ] && shift\nexec "$@"\n`,
+		);
 		chmodSync(join(bin, 'getent'), 0o755);
 		chmodSync(join(bin, 'runuser'), 0o755);
+		chmodSync(join(bin, 'setsid'), 0o755);
 		const env = { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` };
 		const done = lib(`install_deps "${bun}" "${tree}" 0 "${cache}" Linux ${PIN}`, env, work);
 		expect(done.code, done.stderr).toBe(0);
 		const shared = join(cache, 'bun-shared', PIN, 'bun');
 		const lines = readFileSync(log, 'utf8').trim().split('\n');
+		// A NEW session, waited for (setsid -w): no controlling terminal of root's (RCX-088)
 		expect(lines).toEqual([
+			`setsid -w runuser -u operator -- ${shared} install --frozen-lockfile --production --ignore-scripts`,
 			`runuser -u operator -- ${shared} install --frozen-lockfile --production --ignore-scripts`,
 			'bun install --frozen-lockfile --production --ignore-scripts|',
 		]);

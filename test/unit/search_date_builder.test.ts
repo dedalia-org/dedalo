@@ -299,4 +299,42 @@ describe('builder_date — timestamp bounds: padded, in the date domain, no 19xx
 			);
 		}
 	});
+	const dayBounds = (year: number, month: number, day: number) =>
+		buildDateFragment([{ start: { year, month, day } }], '=', tm());
+	test('RCY-129: a day the month does not have is refused, never rendered (02-30, 04-31, 2023-02-29)', () => {
+		for (const [year, month, day] of [
+			[2025, 2, 30],
+			[2025, 4, 31],
+			[2023, 2, 29],
+			[1900, 2, 29],
+		] as const) {
+			expect(() => dayBounds(year, month, day), `${year}-${month}-${day}`).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+		}
+		// leap days that exist (the 400-year rule) and every rollover
+		for (const [year, month, day, upper] of [
+			[2024, 2, 29, '2024-03-01'],
+			[2000, 2, 29, '2000-03-01'],
+			[2025, 1, 31, '2025-02-01'],
+			[2025, 4, 30, '2025-05-01'],
+			[2025, 12, 31, '2026-01-01'],
+		] as const) {
+			expect(
+				(dayBounds(year, month, day) as { tokenValues: Record<string, unknown> }).tokenValues._Q2_,
+			).toBe(upper);
+		}
+	});
+	test('RCY-153: a day-precision year past a JS Date (275760) bounds by calendar arithmetic, never NaN', () => {
+		expect(
+			(dayBounds(300_000, 6, 15) as { tokenValues: Record<string, unknown> }).tokenValues,
+		).toEqual({
+			_Q1_: '300000-06-15',
+			_Q2_: '300000-06-16',
+		});
+		// the domain's last day: its upper bound is the first day Postgres still holds
+		expect(
+			(dayBounds(5_874_896, 12, 31) as { tokenValues: Record<string, unknown> }).tokenValues._Q2_,
+		).toBe('5874897-01-01');
+	});
 });

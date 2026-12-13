@@ -75,6 +75,7 @@
 	import { request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { common, create_source, rebuild_component_in_lang } from '../../../core/common/js/common.js'
+	import { has_pending_edit } from '../../../core/component_common/js/component_common.js'
 	import { tool_common } from '../../../core/tools_common/js/tool_common.js'
 	import { render_tool_transcription } from './render_tool_transcription.js'
 	import { parse_transcript, segments_to_html, tc_to_seconds } from '../transcribers/lib/paragraphs.js'
@@ -595,7 +596,7 @@ tool_transcription.prototype.automatic_transcription = async function(options) {
 	// The key partial results are stored under (partial_id — ONE spelling, shared
 	// with the render layer, which reads the same store to announce an
 	// interrupted run before the button is pressed).
-		const resume_id = partial_id( self )
+		const resume_id = partial_id( self, source_lang )
 
 	// source. Note that second argument is the name of the function to manage the tool request like 'apply_value'
 	// this generates a call as my_tool_name::my_function_name(options)
@@ -1310,16 +1311,21 @@ export const resume_seconds_of = function( segments ) {
 /**
 * PARTIAL_ID
 * The ONE spelling of the resume key. Per record AND per component, so two
-* transcriptions open at once never overwrite each other's progress.
+* transcriptions open at once never overwrite each other's progress — AND per
+* LANGUAGE (RCY-303): a run's result belongs to the language it transcribed
+* (RCX-037), so an interrupted lg-spa run is never resumed into an lg-eng one
+* (its recognised segments would be saved as the English transcription).
 *
 * Exported because the render layer reads the same store to state, before the
 * button is pressed, that an interrupted run is waiting — and two spellings of
 * one key is a store that silently never matches.
 *
 * @param {Object} self - the tool_transcription instance
+* @param {string} [lang] - the language transcribed (default: the one the
+*   editor shows — what the readiness line describes)
 * @returns {string}
 */
-export const partial_id = function( self ) {
+export const partial_id = function( self, lang ) {
 
 	// THE PRINCIPAL IS PART OF THE KEY (P2-3 / CLI-08).
 	//
@@ -1342,7 +1348,8 @@ export const partial_id = function( self ) {
 		+ user_id + '_'
 		+ self.media_component.section_tipo + '_'
 		+ self.media_component.section_id + '_'
-		+ self.transcription_component.tipo
+		+ self.transcription_component.tipo + '_'
+		+ (lang || self.transcription_component.lang)
 }//end partial_id
 
 
@@ -1628,18 +1635,65 @@ tool_transcription.prototype.save_transcription = function( html, lang ) {
 
 
 
+// a component in one of these states is (re)loading its data: what it holds is
+// the PREVIOUS read (a language switch keeps the old language's entries while
+// the new ones are fetched)
+const LOADING_STATES = new Set(['initializing', 'initialized', 'building'])
+
+/**
+* SHOWN_TRANSCRIPTION
+* THE one reader of "the transcription the editor shows" (RCY-306) — every
+* caller (has_transcription_text, assign_speakers, the browser run's
+* edited-meanwhile check) reads the SAME item: item 1 of the component's
+* entries, else the first. Returns its text, the language the ITEM belongs to,
+* and whether that read can be acted on now.
+* WHY THE ITEM'S OWN LANG. The language selector sets component.lang FIRST and
+* refreshes after; the build keeps the old data while it fetches (and on a
+* failed build). In that window the entries are the OLD language's while
+* component.lang already names the NEW one — a save into component.lang would
+* write one language's text over the other's. `settled` is false then: the
+* component is loading, or its item belongs to another language.
+* @returns {{value:string, lang:(string|null), key:number, settled:boolean}}
+*   key: the item's index in entries (0 when there is none) — the set_value key
+*/
+tool_transcription.prototype.shown_transcription = function() {
+
+	const component		= this.transcription_component || null
+	const entries		= (component && component.data && Array.isArray(component.data.entries))
+		? component.data.entries
+		: []
+	const item			= entries.find(el => el && el.id===1) || entries[0] || null
+	const value			= (item && typeof item.value==='string') ? item.value : ''
+	const shown_lang	= (component && component.lang) || null
+	const item_lang		= (item && typeof item.lang==='string' && item.lang!=='') ? item.lang : shown_lang
+	const loading		= !!component && LOADING_STATES.has(component.status)
+
+	return {
+		value		: value,
+		lang		: item_lang,
+		key			: item ? entries.indexOf(item) : 0,
+		settled		: !loading && item_lang===shown_lang
+	}
+}//end shown_transcription
+
+
+
 /**
 * HAS_TRANSCRIPTION_TEXT
-* Does the shown language already hold a transcription (item 1, or the first
+* Does the shown language already hold a transcription (shown_transcription's
 * item) with any visible text? A run replaces it, so the run asks first
-* (RCX-037). Tags and whitespace alone are not text.
+* (RCX-037). Tags and whitespace alone are not text. A read that is not
+* settled (the editor is loading another language) counts as text: the run
+* asks rather than replacing something it could not see (RCY-306).
 * @returns {boolean}
 */
 tool_transcription.prototype.has_transcription_text = function() {
 
-	const entries	= ((this.transcription_component && this.transcription_component.data) || {}).entries || []
-	const item		= entries.find(el => el && el.id===1) || entries[0] || null
-	const value		= (item && typeof item.value==='string') ? item.value : ''
+	const shown = this.shown_transcription()
+	if (!shown.settled) {
+		return true
+	}
+	const value = shown.value
 
 	const text = value
 		.replace(/\[[^\]]*\]/g, '')	// dedalo tags ([TC_…], [person-…], [index-…])
@@ -1648,6 +1702,27 @@ tool_transcription.prototype.has_transcription_text = function() {
 
 	return text.trim().length > 0
 }//end has_transcription_text
+
+
+
+/**
+* EDITED_SINCE
+* Was the shown transcription changed since `started_from` (a
+* shown_transcription().value captured when a run started) — saved by the
+* archivist in the editor, or still pending in it? A browser run that ends
+* over such an edit must not replace it silently (RCY-112).
+* @param {string} started_from
+* @returns {boolean}
+*/
+tool_transcription.prototype.edited_since = function(started_from) {
+
+	const component = this.transcription_component || null
+	if (component && has_pending_edit(component)) {
+		return true
+	}
+
+	return this.shown_transcription().value!==started_from
+}//end edited_since
 
 
 
@@ -1723,9 +1798,11 @@ export const collect_person_tags = function( value ) {
 * voice belongs to.
 *
 * @param {Object} [options]
-* @param {number} [options.key=0] - which value of the component to bind
 * @param {string} [options.value] - the text to scan, when the caller already
-*   holds it (the just-saved run) — the component's stored entries otherwise.
+*   holds it (the just-saved run) — otherwise shown_transcription's item, whose
+*   OWN language is the one the binding is saved into; a read that is not
+*   settled (a language switch still loading) is refused, nothing opened
+*   (RCY-306).
 *   Right after a save the instance refresh is still in flight, so the
 *   auto-offer MUST pass the html it saved instead of racing the refresh.
 * @param {Array<Object>} [options.persons] - the tags_persons feed, when the
@@ -1738,7 +1815,6 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 
 	const self	= this
 	const opts	= options || {}
-	const key	= opts.key || 0
 
 	const persons = Array.isArray(opts.persons) && opts.persons.length>0
 		? opts.persons
@@ -1746,15 +1822,25 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 			&& Array.isArray(self.transcription_component.data.tags_persons))
 				? self.transcription_component.data.tags_persons
 				: [])
-	const entries	= ((self.transcription_component && self.transcription_component.data) || {}).entries || []
-	const value		= (typeof opts.value==='string' && opts.value!=='')
-		? opts.value
-		: ((entries[key] || {}).value || '')
-	// the language `value` belongs to, fixed NOW (RCX-037): the binding is saved
-	// into it, never into whatever the selector shows when the dialog closes
+	// the text and the language it belongs to, fixed NOW (RCX-037): the binding
+	// is saved into that language, never into whatever the selector shows when
+	// the dialog closes. Read from the stored item, the language is the ITEM's
+	// (RCY-306): while a language switch loads, component.lang already names
+	// the new language over the old language's text — refused, nothing opened.
+	const given_value	= typeof opts.value==='string' && opts.value!==''
+	const shown			= given_value ? null : self.shown_transcription()
+	if (shown && !shown.settled) {
+		const shown_lang = (self.transcription_component && self.transcription_component.lang) || ''
+		return Promise.reject(new Error(
+			`The ${shown_lang} transcription is still loading: assign the speakers once it shows.`
+		))
+	}
+	const value		= given_value ? opts.value : shown.value
 	const value_lang = (typeof opts.lang==='string' && opts.lang!=='')
 		? opts.lang
-		: ((self.transcription_component && self.transcription_component.lang) || null)
+		: (given_value
+			? ((self.transcription_component && self.transcription_component.lang) || null)
+			: shown.lang)
 
 	// Every DISTINCT person tag in the stored text (linear scan).
 	const found = collect_person_tags( value )
@@ -2046,18 +2132,24 @@ const lost_tags = function(before, after) {
 *
 * @param {Object} [options]
 * @param {Object} [options.format_options] - paragraph/timecode options (lib/paragraphs.js)
-* @param {number} [options.key=0] - which value of the component to rebuild
 * @returns {boolean} false ONLY when there is nothing to rebuild (the caller shows
 *   the "no transcription" message on false). A rebuild the operator cancels, and
 *   a rebuild that would change nothing, both return true and write nothing.
+*   It rebuilds shown_transcription's item; while that read is not settled (a
+*   language switch still loading) nothing is rebuilt and the operator is told
+*   (RCY-306: never one language's text written over another's).
 */
 tool_transcription.prototype.regroup_paragraphs = function(options) {
 
 	const self		= this
 	const opts		= options || {}
-	const key		= opts.key || 0
-	const entries	= (self.transcription_component.data || {}).entries || []
-	const current	= (entries[key] || {}).value || ''
+	const shown		= self.shown_transcription()
+	if (!shown.settled) {
+		alert(`The ${self.transcription_component.lang} transcription is still loading: rebuild it once it shows.`)
+		return true
+	}
+	const key		= shown.key
+	const current	= shown.value
 
 	if (current.trim()===''){
 		return false

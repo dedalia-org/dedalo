@@ -73,6 +73,11 @@ export const boundedMaxOccurrences = z.coerce.number().int().min(1).max(10);
 // downstream (utils/fragments.ts).
 export const boundedQuery = z.string().min(1, 'q is required').max(512);
 export const boundedTerms = z.string().min(1, 'terms is required').max(512);
+// The indexation locator's tag and window (RCY-278): a tag id is an INTEGER (it is matched
+// inside the `[index-<state>-<id>]` mark), a timecode a non-negative number of SECONDS —
+// fractional on purpose ([TC_00:00:12.500_TC], TC_TAG_PATTERN).
+export const boundedTagId = z.coerce.number().int();
+export const boundedTimecode = z.coerce.number().min(0);
 
 const limitSchema = boundedLimit.default(DEFAULT_LIMIT);
 const offsetSchema = boundedOffset.default(DEFAULT_OFFSET);
@@ -92,6 +97,9 @@ export const mcpBounded = {
   max_occurrences: boundedMaxOccurrences.optional().describe(`Maximum fragments per term (default: ${DEFAULT_MAX_OCCURRENCES}, 1-10)`),
   q: boundedQuery.describe('Search query (max 512 characters). Supports boolean operators (+, -, "", etc.)'),
   terms: boundedTerms.describe('Search terms to find in the text (max 512 characters)'),
+  tag_id: boundedTagId.optional().describe('Tag ID from indexation (an integer)'),
+  tc_in: boundedTimecode.optional().describe('Timecode in (seconds, >= 0)'),
+  tc_out: boundedTimecode.optional().describe('Timecode out (seconds, >= 0)'),
 } as const;
 
 /**
@@ -107,6 +115,9 @@ export const BOUNDED_PARAMETERS = {
   max_occurrences: boundedMaxOccurrences,
   q: boundedQuery,
   terms: boundedTerms,
+  tag_id: boundedTagId,
+  tc_in: boundedTimecode,
+  tc_out: boundedTimecode,
 } as const;
 
 export type BoundedParameterName = keyof typeof BOUNDED_PARAMETERS;
@@ -196,13 +207,14 @@ export type AvFragmentsQuery = z.infer<typeof avFragmentsQuerySchema>;
 // tc_in/tc_out are media timecodes in SECONDS, so unlike every other numeric param here they
 // are deliberately not .int() — a timecode is fractional ([TC_00:00:12.500_TC], see
 // TC_TAG_PATTERN). They are non-negative, since they index into a media file from its start.
+// The SAME objects the MCP tool declares (mcpBounded), so the doors cannot drift (RCY-278).
 export const avIndexationParamsSchema = z.object({
   section_id: boundedSectionId,
   section_tipo: z.string().optional(),
   component_tipo: z.string().optional(),
-  tag_id: z.coerce.number().int().optional(),
-  tc_in: z.coerce.number().min(0).optional(),
-  tc_out: z.coerce.number().min(0).optional(),
+  tag_id: boundedTagId.optional(),
+  tc_in: boundedTimecode.optional(),
+  tc_out: boundedTimecode.optional(),
   // One language row of the audiovisual record; without it the first in lang order.
   lang: langSchema.optional(),
 });

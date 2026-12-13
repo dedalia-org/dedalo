@@ -49,6 +49,7 @@
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {create_source} from '../../common/js/common.js'
 	import {open_window, url_vars_to_object, object_to_url_vars} from '../../common/js/utils/index.js'
 	import {response_data} from '../../common/js/api_error.js'
@@ -662,7 +663,8 @@ const get_graph = async function(options) {
 							section_tipo : self.section_tipo
 						}
 					}
-					const api_response = await data_manager.request({
+					// ONCE (RCY-288): an unknown-outcome creation is replayed
+					const api_response = await request_once('graph.create|' + self.section_tipo, {
 						body : rqo
 					})
 					// if the server response is ok, it will send the new section_id

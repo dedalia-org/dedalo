@@ -38,6 +38,7 @@ import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
 	avComponentTarget,
 	withAvComponentClaim,
@@ -54,6 +55,7 @@ import {
 } from '../../src/core/media/path.ts';
 import { regenerateMediaDerivatives } from '../../src/core/media/repair.ts';
 import { posterframeAbsolutePath } from '../../src/core/media/tools/posterframe.ts';
+import { wireReason } from '../../src/core/media/wire_line.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -62,7 +64,7 @@ import { mustGet } from '../helpers/assert.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
 const av = mustGet(mediaTypeOf('component_av'), 'component_av spec');
-const image = mustGet(mediaTypeOf('component_image'), 'component_image spec');
+const pdf = mustGet(mediaTypeOf('component_pdf'), 'component_pdf spec');
 const HAVE_FFMPEG = Bun.which(config.media.binaries.ffmpeg) !== null;
 const SECTION = 'test3';
 const AV_COMPONENT = 'test94';
@@ -261,7 +263,7 @@ describe('withAvComponentClaim', () => {
 		expect(componentFree(s)).toBe(true);
 	});
 
-	test('another model runs unheld — no claim taken, none needed', async () => {
+	test('a pdf runs unheld — no claim taken, none needed (its OCR is superseded, never a holder; RCX-094 keeps that exception)', async () => {
 		let ran = false;
 		let freeDuring = false;
 		const identity: MediaIdentity = {
@@ -270,18 +272,19 @@ describe('withAvComponentClaim', () => {
 			sectionId: 1,
 			lang: null,
 		};
-		// Hold the component FIRST: a non-av operation must neither take the
-		// av hold nor be refused by it (the rule is av's).
+		// Hold the component FIRST: a pdf operation must neither take the hold nor
+		// be refused by it. (image/svg/3d DO hold since RCX-094 —
+		// media_ingest_component_hold_native.)
 		const held = mediaJobs.claimTarget(avComponentTarget(identity, 'other'));
 		expect(held).not.toBeNull();
 		try {
-			await withAvComponentClaim(image, identity, 'probe', async () => {
+			await withAvComponentClaim(pdf, identity, 'probe', async () => {
 				ran = true;
 			});
 		} finally {
 			held?.release();
 		}
-		await withAvComponentClaim(image, identity, 'probe', async () => {
+		await withAvComponentClaim(pdf, identity, 'probe', async () => {
 			const probe = mediaJobs.claimTarget(avComponentTarget(identity, 'probe'));
 			probe?.release();
 			freeDuring = probe !== null;
@@ -381,7 +384,11 @@ describe('each av operation refuses while the component is held, the disk untouc
 					items: [{ lang: null }],
 					pathOpts: s.pathOpts,
 				});
-				expect(errors.join(' ')).toContain('a build or another operation holds');
+				// the wire SENTENCE of media.build_running (RCY-229: the LOG-only text,
+				// which names the lock target, stays in the log)
+				expect(errors.join(' ')).toContain(
+					wireReason(new DedaloError('media.build_running', { message: 'held' })),
+				);
 				expect(diskOf(s)).toEqual(before);
 			} finally {
 				release();

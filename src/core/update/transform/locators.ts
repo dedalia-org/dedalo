@@ -16,12 +16,24 @@
  * is ADVANCED past the ids the move consumed, the matrix_time_machine tail is
  * re-keyed with the move, and a malformed section item is REPORTED instead of
  * silently dropped. See each helper's docblock.
+ *
+ * ONT-5 (review C4/C13, 2026-12-11): a move can bring a tree edge ALIVE. The
+ * records land at addresses above the destination counter, and a DANGLING
+ * parent locator elsewhere (legal — a save never refuses one) may already name
+ * one of them; if the moved record's own ancestry reaches that holder, the move
+ * closes a loop no locator rewrite touched. So after the rebase every moved
+ * record has its stored parent links checked as added (link_cycle_check.ts) —
+ * tree.cycle rolls the file back. Gate: tree_cycle_race_native C6
+ * `update.move_locator`.
  */
 
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
+import { counterFloorExpression, counterTableFor } from '../../db/matrix_write.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
+import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
 import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import {
 	carryPendingTaskAddresses,
@@ -32,6 +44,7 @@ import { afterRecordWrite, wholeRowCoveredSlots } from '../../section_record/rec
 import { fireRagRecordEvent } from '../../section_record/save_event.ts';
 import { transformActorUserId } from './actor.ts';
 import type { TipoMoveItem } from './definitions.ts';
+import { assertSectionLinksAcyclic } from './link_cycle_check.ts';
 import { rebaseLocatorsInValue } from './locator_rewrite.ts';
 import {
 	type MovedRecords,
@@ -199,9 +212,16 @@ async function advanceDestinationCounter(
 	});
 }
 
+/** Test seam of a move_locator run — production passes none. */
+export interface LocatorMoveOptions {
+	/** Observes each primary page's moved-row count, inside the file's transaction (awaited). */
+	onPrimaryPage?: (rows: number) => void | Promise<void>;
+}
+
 export async function executeChangesInLocators(
 	rawItems: unknown,
 	recorder: TransformRecorder,
+	options: LocatorMoveOptions = {},
 ): Promise<void> {
 	const items = Array.isArray(rawItems) ? (rawItems as TipoMoveItem[]) : [];
 	const sections = collectSectionMoves(items, recorder);
@@ -216,7 +236,6 @@ export async function executeChangesInLocators(
 		const touched: string[] = [];
 		/** The moved records' NEW ids (execute) / how many would move (dry run). */
 		const movedIds: number[] = [];
-		let movedCount = 0;
 
 		// 0. the Pending tasks: their store carries them (the walks below cannot).
 		//    FIRST, before this move enqueues obligations of its own (W9 review3
@@ -230,25 +249,17 @@ export async function executeChangesInLocators(
 		);
 
 		// 1. move the primary records: section_tipo→new, section_id += base.
-		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
-			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			const count = recorder.dryRun
-				? await scalarCount(
-						`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
-						[oldTipo],
-					)
-				: await movePrimaryRows(table, { oldTipo, newTipo, base }, movedIds);
-			movedCount += count;
-			if (count > 0) {
-				touched.push(table);
-				recorder.record({
-					op: 'update',
-					table,
-					target: oldTipo,
-					detail: `→${newTipo}, id+=${base} (${count} rows)`,
-				});
-			}
-		}
+		//    RCY-077: the source section's counter rows are locked FIRST (no
+		//    record of it can be born while it moves), and the walk must leave
+		//    the source EMPTY — the rebase below rewrites by tipo, so a row left
+		//    behind would have every reference to it rebased onto an id that
+		//    does not exist. A source that is not empty refuses the file.
+		const movedCount = await moveSectionPrimaries(
+			{ oldTipo, newTipo, base },
+			{ movedIds, touched },
+			recorder,
+			options,
+		);
 
 		// 1b. the Time Machine tail (D2) and the destination counter (D1). The
 		//     counter MUST be advanced here, before the next entry reads its
@@ -257,16 +268,10 @@ export async function executeChangesInLocators(
 		await advanceDestinationCounter(oldTipo, newTipo, base, touched, recorder);
 
 		// 2. rebase referencing locators in every jsonb column of every table
-		//    (app-layer walk — the id offset is per-reference).
-		for (const table of BULK_WRITABLE_MATRIX_TABLES) {
-			if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
-			await rebaseReferencingLocators(table, oldTipo, newTipo, base, recorder);
-		}
-		// TM payloads carry locators too (D2, second face). MATRIX_JSONB_COLUMNS
-		// does not describe TM, so its one payload column is passed explicitly.
-		await rebaseReferencingLocators('matrix_time_machine', oldTipo, newTipo, base, recorder, {
-			columns: ['data'],
-		});
+		//    (app-layer walk — the id offset is per-reference), then (2b) ONT-5:
+		//    no edge the move brought alive closes a loop.
+		await rebaseEverywhere({ oldTipo, newTipo, base }, recorder);
+		for (const table of touched) await assertSectionLinksAcyclic(table, newTipo, movedIds);
 		// 3. set_move_identification_value hooks (append a "Moved from X" locator
 		//    to every moved record — move_identification.ts, RCX-148).
 		await applyIdentificationHooks(
@@ -278,8 +283,27 @@ export async function executeChangesInLocators(
 	}
 }
 
+/**
+ * Step 2 — every locator naming the moved section is rebased, in every record
+ * table and in the Time Machine payloads (D2, second face: MATRIX_JSONB_COLUMNS
+ * does not describe TM, so its one payload column is passed explicitly).
+ */
+async function rebaseEverywhere(move: SectionMove, recorder: TransformRecorder): Promise<void> {
+	for (const table of RECORD_TABLES) {
+		await rebaseReferencingLocators(table, move.oldTipo, move.newTipo, move.base, recorder);
+	}
+	await rebaseReferencingLocators(
+		'matrix_time_machine',
+		move.oldTipo,
+		move.newTipo,
+		move.base,
+		recorder,
+		{ columns: ['data'] },
+	);
+}
+
 /** One section move: the old tipo, the new one, the id offset (the destination counter). */
-interface SectionMove {
+export interface SectionMove {
 	oldTipo: string;
 	newTipo: string;
 	base: number;
@@ -289,10 +313,84 @@ interface SectionMove {
 type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
 
 /**
+ * Step 1 of a section move — the primary records, every table: section_tipo →
+ * new, section_id += base (a dry run counts them). RCY-077: the source
+ * section's counter rows are locked FIRST, and the source must be EMPTY after
+ * the walk, else the file is refused (assertSectionVacated). Answers how many
+ * rows moved; fills `out.movedIds` (execute) and `out.touched` (tables that
+ * held rows — the D1 counter input).
+ */
+async function moveSectionPrimaries(
+	move: SectionMove,
+	out: { movedIds: number[]; touched: string[] },
+	recorder: TransformRecorder,
+	options: LocatorMoveOptions,
+): Promise<number> {
+	if (!recorder.dryRun) await fenceSourceCounters(move.oldTipo);
+	let movedCount = 0;
+	for (const table of RECORD_TABLES) {
+		const count = await primaryRowsOf(table, move, out.movedIds, recorder, options);
+		movedCount += count;
+		if (count > 0) recordPrimaryMove(table, move, count, out.touched, recorder);
+	}
+	if (!recorder.dryRun) await assertSectionVacated(move.oldTipo);
+	return movedCount;
+}
+
+/** The record tables a section's rows live in (the counter tables are not records). */
+const RECORD_TABLES = BULK_WRITABLE_MATRIX_TABLES.filter(
+	(table) => table !== 'matrix_counter' && table !== 'matrix_counter_dd',
+);
+
+/** One table's primary rows: moved (execute) or counted (dry run). */
+async function primaryRowsOf(
+	table: string,
+	move: SectionMove,
+	movedIds: number[],
+	recorder: TransformRecorder,
+	options: LocatorMoveOptions,
+): Promise<number> {
+	if (!recorder.dryRun)
+		return movePrimaryRows(table, move, movedIds, { onPage: options.onPrimaryPage });
+	return scalarCount(`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`, [
+		move.oldTipo,
+	]);
+}
+
+/** A table that held rows of the moved section: the D1 input and the report line. */
+function recordPrimaryMove(
+	table: string,
+	move: SectionMove,
+	count: number,
+	touched: string[],
+	recorder: TransformRecorder,
+): void {
+	touched.push(table);
+	recorder.record({
+		op: 'update',
+		table,
+		target: move.oldTipo,
+		detail: `→${move.newTipo}, id+=${move.base} (${count} rows)`,
+	});
+}
+
+/** The primary walk's bound and observer — production passes none (test seam). */
+export interface PrimaryMoveOptions {
+	pageSize?: number;
+	/** Observes each page's moved-row count (awaited). */
+	onPage?: (rows: number) => void | Promise<void>;
+}
+
+/**
  * Move one table's rows of the section, page by page (the walk's bound —
  * RCX-303: never a whole section's records in one array), and discharge each
  * moved row's post-write obligations (W9 review3 S2-1). Answers how many moved;
  * pushes their NEW ids onto `movedIds`.
+ *
+ * RCY-236 (OPEN): the pages bound the walk's own reads and writes, not the
+ * obligations each moved row leaves until the file's COMMIT — the one statement
+ * of that gap is lang.ts's header. `movedIds` is O(rows moved) too (the
+ * provenance stamp's input and the cycle check's).
  *
  * A move CHANGES A RECORD'S ADDRESS: to everything downstream the record at the
  * old address is gone and one at the new address is born. So each row is a
@@ -301,18 +399,26 @@ type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
  * BIRTH at the new one (the targets list it; the RAG index indexes it) — the
  * same two declarations the record delete and create make.
  *
- * No page lock is needed: the UPDATE takes the row locks itself, and its
- * re-checked `section_tipo = $3` (READ COMMITTED re-evaluates the WHERE on a
- * row a concurrent writer changed) keeps a row moved once. The RETURNING image
- * is the row as the UPDATE wrote it — the latest committed content.
+ * RCY-077 (2026-12-11): the page is LOCKED IN ITS OWN SELECT (`LIMIT n FOR
+ * UPDATE` — the write changes the row's key, section_tipo/section_id, so the
+ * key-changing lock mode). An unlocked page CTE snapshotted ids, and a row a
+ * concurrent delete removed while the UPDATE waited on it was skipped: the page
+ * came back SHORT and the walk, which ended on a short page, stopped with every
+ * higher row of the section unmoved. Locked, PostgreSQL's LockRows skips the
+ * deleted row and refills the page from the next one. And the walk now ends
+ * only on an EMPTY page, never on a short one — whatever shortened a page, the
+ * next pass looks again. The caller then asserts the source is empty
+ * (assertSectionVacated).
  */
-async function movePrimaryRows(
+export async function movePrimaryRows(
 	table: string,
 	move: SectionMove,
 	movedIds: number[],
+	options: PrimaryMoveOptions = {},
 ): Promise<number> {
 	const actor = transformActorUserId('move_locator');
 	const columns = MATRIX_JSONB_COLUMNS.map((column) => `t."${column}"`).join(', ');
+	const pageSize = Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 	let moved = 0;
 	// keyset on id (W9 review4 #1/#5): every pass starts past the last row it
 	// took, so the walk progresses whatever the write does to the page predicate
@@ -320,19 +426,87 @@ async function movePrimaryRows(
 	for (;;) {
 		const rows = (await sql.unsafe(
 			`WITH page AS (SELECT id FROM "${table}" WHERE section_tipo = $3 AND id > $4
-			                ORDER BY id LIMIT ${REBASE_PAGE_SIZE})
+			                ORDER BY id LIMIT ${pageSize} FOR UPDATE)
 			 UPDATE "${table}" t SET section_tipo = $1, section_id = t.section_id + $2
 			   FROM page WHERE t.id = page.id AND t.section_tipo = $3
 			 RETURNING t.id, t.section_id, ${columns}`,
 			[move.newTipo, move.base, move.oldTipo, after],
 		)) as (MovedPrimaryRow & { id: number | string })[];
+		await options.onPage?.(rows.length);
+		if (rows.length === 0) return moved;
 		for (const row of rows) {
 			after = Math.max(after, Number(row.id));
 			movedIds.push(Number(row.section_id));
 			await dischargeAddressMove(table, move, row, actor);
 		}
 		moved += rows.length;
-		if (rows.length < REBASE_PAGE_SIZE) return moved;
+	}
+}
+
+/**
+ * RCY-077 — FENCE the moving section's births until the file commits: hold its
+ * counter row(s) locked. Every counter-allocated create upserts that row
+ * (matrix_write.ts insertMatrixRecordWithCounter), so a concurrent create of the
+ * SOURCE section waits for this transaction instead of committing a row the walk
+ * has already passed. A fence must lock a row that EXISTS (review C16): a section
+ * with no counter row (rows seeded or imported past the allocator) would lock
+ * nothing, and the allocator's missing-counter branch would INSERT one and go on.
+ * So the row is MATERIALIZED first, at the counter floor (the highest id ever
+ * minted — exactly the value that branch would start from, so nothing is
+ * re-minted and nothing skipped) — an upsert whose conflict arm locks the row
+ * either way, GREATEST-raised (never lowered: matrix_counter_monotonic_tripwire).
+ * The counters fenced are those governing every table holding a row of the
+ * section, and the table a create of it would use (the ontology's); a tipo with
+ * neither has nothing a create could allocate.
+ */
+async function fenceSourceCounters(oldTipo: string): Promise<void> {
+	for (const table of await sourceTablesOf(oldTipo)) {
+		const counterTable = counterTableFor(table);
+		const floor = counterFloorExpression(table, '$1::text');
+		await sql.unsafe(
+			`INSERT INTO ${counterTable} (tipo, value) VALUES ($1::text, ${floor})
+			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)`,
+			[oldTipo],
+		);
+	}
+}
+
+/** The record tables holding a row of `tipo`, plus the one the ontology resolves for it. */
+async function sourceTablesOf(tipo: string): Promise<string[]> {
+	const tables = new Set<string>();
+	const resolved = await getMatrixTableFromTipo(tipo);
+	if (resolved !== null) tables.add(resolved);
+	for (const table of RECORD_TABLES) {
+		const held = await scalarCount(
+			`SELECT count(*)::int AS count FROM (SELECT 1 FROM "${table}" WHERE section_tipo = $1 LIMIT 1) AS one`,
+			[tipo],
+		);
+		if (held > 0) tables.add(table);
+	}
+	return [...tables];
+}
+
+/**
+ * RCY-077 — after the primary walk, NO row of the old section may remain in any
+ * table: the rebase that follows rewrites every locator naming `oldTipo`, by
+ * tipo, so a row left behind would keep its data while every reference to it
+ * names `newTipo`/(id + base), a record that does not exist — silent reference
+ * corruption across the install. Refused instead: `update.refused` (rule
+ * `move_locator_incomplete`), and the file's transaction rolls the whole move
+ * back (engine.ts — one definition file, one atomic unit).
+ */
+export async function assertSectionVacated(oldTipo: string): Promise<void> {
+	for (const table of BULK_WRITABLE_MATRIX_TABLES) {
+		if (table === 'matrix_counter' || table === 'matrix_counter_dd') continue;
+		const remaining = await scalarCount(
+			`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1`,
+			[oldTipo],
+		);
+		if (remaining === 0) continue;
+		throw new DedaloError('update.refused', {
+			message: `changes_in_locators: ${remaining} row(s) of ${oldTipo} in ${table} were not moved — the move is refused and rolled back (a reference rebase over a partly moved section corrupts every locator to the rows left behind)`,
+			coordinates: { rule: 'move_locator_incomplete', table, section_tipo: oldTipo, remaining },
+		});
 	}
 }
 
@@ -494,6 +668,9 @@ export async function rebaseReferencingLocators(
 		const rows = (await sql.unsafe(pageSql, [`%"${oldTipo}"%`, after])) as RebaseRow[];
 		await options.onPage?.(rows.length);
 		for (const row of rows) await rebaseRow(table, row, { columns, rebase, actor }, recorder);
+		// A short page IS the end (RCY-077 class, checked): an executing walk
+		// locks its page in the SELECT, so LockRows refills a page a concurrent
+		// delete thinned; a dry run writes nothing.
 		const last = rows[rows.length - 1];
 		if (last === undefined || rows.length < pageSize) return;
 		after = last.id;

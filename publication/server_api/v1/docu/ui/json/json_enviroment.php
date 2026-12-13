@@ -30,10 +30,9 @@
 		}
 
 	# host
-		# Set current host as object config host
-		if (isset($_REQUEST['host'])) {
-			$json_content->host = $safe_xss($_REQUEST['host']);
-		}
+		# NEVER from the request (RCY-268): a ?host= named the server every "Try it out" call — and
+		# the visitor's access code — went to. Omitted, Swagger 2.0 uses the host serving the docs.
+		unset($json_content->host);
 
 	# lang
 		# Set current lang as object config lang
@@ -43,7 +42,8 @@
 
 	# basePath
 		# Create base path based on current url
-		$json_content->basePath = str_replace(['client_api','/docu/ui/json/json.php'], ['server_api','/json'], $_SERVER['PHP_SELF']);
+		# SCRIPT_NAME, not PHP_SELF: PHP_SELF carries the request's PATH_INFO (json.php/<anything>).
+		$json_content->basePath = str_replace(['client_api','/docu/ui/json/json.php'], ['server_api','/json'], $_SERVER['SCRIPT_NAME']);
 
 	# Protocols
 		# Create protocols selector based on current protocol

@@ -19,6 +19,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { CANONICAL_SECTION_TIPO } from '../../test_data/manifest.ts';
 import { resetTestSection } from '../../test_data/seed.ts';
+import { readTestDatabaseMarker } from '../../test_data/test_database_marker.ts';
 import { refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**
@@ -79,6 +80,18 @@ async function unitTestCreateTestRecord(): Promise<WidgetResponse> {
 	if ((await readDdOntologyRow(CANONICAL_SECTION_TIPO)) === null) {
 		refuseAction(
 			`The test TLD is not installed on this database: the ${CANONICAL_SECTION_TIPO} playground exists only in the suite database (bun run test:db:setup, browse it with bun run test:client:server). Nothing was written.`,
+			{ widget_action: 'unit_test.create_test_record' },
+		);
+	}
+	// …and the database must SAY it is the suite's: the marker row that
+	// bun run test:db:setup stamps. A dev copy still carrying test3 from before the
+	// installer was unified has the section and no marker. Refused publicly, like the
+	// check above (resetTestSection's own marker check is the backstop). ABSENCE only:
+	// a marker naming another database (a misrouted restore) or a forged one THROWS
+	// from readTestDatabaseMarker and reaches the operator as that alarm, unrelabelled.
+	if ((await readTestDatabaseMarker()) === null) {
+		refuseAction(
+			`This database carries no suite marker: it is not the suite database, and the ${CANONICAL_SECTION_TIPO} playground is reset only there (bun run test:db:setup, browse it with bun run test:client:server). Nothing was written.`,
 			{ widget_action: 'unit_test.create_test_record' },
 		);
 	}

@@ -132,15 +132,25 @@ export function withFencedBatch<T>(
 }
 
 /**
- * A runner needs two connections: the fence unit's transaction, and the
- * heartbeat that proves it alive meanwhile. A pool of one would deadlock the
- * heartbeat behind the batch — refused loudly at run start.
+ * The fewest Postgres connections a runner's pool may hold (RCX-212). Three run
+ * at once: the run-start pending-unpublish drain pins one for its session lock
+ * (jobs/pending_retry.ts defaultSingleFlight) and holds a second for each row's
+ * delete-door transaction (target_lock.ts withDeleteDoorLock, kept for the whole
+ * target DELETE) — and the heartbeat needs a third beside them, or it starves
+ * past STALE_AFTER_SECONDS and the sweeper revokes a healthy run. After the
+ * drain, a fenced batch holds one and the heartbeat another.
  */
-export function assertRunnerPool(): void {
-	const { max } = getPoolStats();
-	if (max < 2) {
+export const RUNNER_POOL_MIN = 3;
+
+/**
+ * Refuse a pool smaller than RUNNER_POOL_MIN loudly at run start (a pool too
+ * small to heartbeat beside the drain would end as diffusion.runner_lost — a
+ * crash diagnosis for a sizing precondition). `max` defaults to the live pool.
+ */
+export function assertRunnerPool(max: number = getPoolStats().max): void {
+	if (max < RUNNER_POOL_MIN) {
 		throw new DedaloError('internal.invariant', {
-			message: `diffusion runner: the database pool holds ${max} connection(s); a runner needs at least 2 (the fenced batch + its heartbeat) — raise DB_POOL_MAX`,
+			message: `diffusion runner: the database pool holds ${max} connection(s); a runner needs at least ${RUNNER_POOL_MIN} (the run-start pending-unpublish drain's lock + its delete transaction, and the heartbeat beside them) — raise DB_POOL_MAX`,
 		});
 	}
 }

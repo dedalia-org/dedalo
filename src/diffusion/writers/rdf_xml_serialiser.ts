@@ -15,7 +15,9 @@
  * - a literal carries `rdf:datatype` (full IRI) when typed, else `xml:lang`
  *   when it has a language;
  * - every value and attribute is escaped with htmlspecialchars(ENT_COMPAT):
- *   & < > and " (never ');
+ *   & < > and " (never '); DIVERGENCE (RCX-199): an XML-1.0-illegal code
+ *   point (C0 control but tab/LF/CR, U+FFFE/FFFF, lone surrogate) becomes
+ *   U+FFFD — EasyRdf copied it and the document was not well-formed;
  * - the envelope: `<?xml version="1.0" encoding="utf-8" ?>`, `<rdf:RDF` with
  *   `rdf` first and then every prefix in FIRST-USE order (types, predicates —
  *   never object IRIs), continuation `\n        ` before each further
@@ -35,14 +37,15 @@ import {
 	type RdfNamespaceTable,
 	type RdfTerm,
 } from '../resolve/rdf_graph_ir.ts';
+import { escapeXml } from './xml_text.ts';
 
-/** PHP htmlspecialchars($value, ENT_COMPAT): & < > " — never the single quote. */
+/**
+ * PHP htmlspecialchars($value, ENT_COMPAT): & < > " — never the single quote —
+ * through THE writers' escaper (xml_text.ts), which also replaces the
+ * XML-1.0-illegal code points EasyRdf copied verbatim (RCX-199).
+ */
 export function escapeRdfXml(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
+	return escapeXml(value, true);
 }
 
 /** One serialise() call's state (EasyRdf keeps it on the serialiser instance). */

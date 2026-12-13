@@ -211,7 +211,7 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 
 Modes:
 
-- **edit** — read/write a real record; supports add/remove of items, `unique` and `mandatory` UI, transliteration. Opening a record in edit never writes a value: a `dato_default` is written once, when the record is created (see [Ontology authoring](../ontology/authoring.md#dato_default--a-default-is-written-when-the-record-is-created)).
+- **edit** — read/write a real record; supports add/remove of items, `unique` and `mandatory` UI, transliteration. Opening a record in edit never writes a value: a `dato_default` is written once, when the record is created (see [Ontology authoring](../ontology/authoring.md#dato_default-a-default-is-written-when-the-record-is-created)).
 - **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render. The listed value has one special case: in `tm` mode, on the users section, the root user (`section_id = -1`) resolves to `Root`.
 - **search** — builds an SQO filter input; one text input per filter, with a language-behaviour checkbox for translatable components, and the `ontology7` TLD-split special case (a pasted/typed `rsc170` splits into `rsc` + `170`). Saves are blocked in search mode. Server-side the filter is turned into SQL by `src/core/search/builders/builder_string.ts` (shared by `component_input_text`, `component_text_area` and `component_email`), dispatched from `src/core/search/conform.ts`.
 
@@ -228,7 +228,7 @@ DOM (edit / default): `wrapper_component component_input_text <tipo> <mode>` -> 
 }
 ```
 
-It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"value":"x"}` — wrapped automatically, `component_input_text` is a `VALUE_PROPERTY_MODELS` member), and a plain string (auto-wrapped). A cell that looks like JSON but fails to parse is rejected and reported as `IGNORED: JSON decode failed` rather than stored. Bracketed literals such as `[Ac]` (not valid JSON) are accepted as plain text. See [importing data](../../using/importing_data.md#plain-text).
+It also accepts a v7 item array (`[{"value":"x"}]`), a single object item (`{"value":"x"}` — wrapped automatically, `component_input_text` is a `VALUE_PROPERTY_MODELS` member), and a plain string (auto-wrapped). A cell that looks like JSON but fails to parse is rejected and reported as `IGNORED: JSON decode failed` rather than stored. Bracketed literals such as `[Ac]` (not valid JSON) are accepted as plain text. See [importing data](../../using/importing_data.md#alternative-formats-to-import-text).
 
 **Export.** Flat display values (grid/export atoms) are produced by the generic cell resolver `resolveCellValue()` (`src/core/resolve/relation_list.ts`), consumed by `tools/tool_export/server/tool_export.ts`; it emits one leaf value per data item in the current language, falling back to `fallback_value` when the current language is empty. The exact atom-per-item / `cell_type` contract — one export atom per value item, `records_separator` as the leaf join — has not been independently verified for full parity in the TS export path; verify against `tool_export.ts` before relying on column-level details. See [exporting data](../../using/exporting_data.md).
 

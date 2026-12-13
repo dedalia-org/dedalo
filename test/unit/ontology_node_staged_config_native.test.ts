@@ -434,6 +434,7 @@ async function save(
 	value: unknown,
 	sectionTipo = SECTION,
 	action: 'set_data' | 'insert' = 'set_data',
+	lang = 'lg-nolan',
 ): Promise<Answer> {
 	const model = (await getModelByTipo(tipo)) ?? '';
 	const rqo = {
@@ -448,14 +449,14 @@ async function save(
 			section_tipo: sectionTipo,
 			section_id: sectionId,
 			mode: 'edit',
-			lang: 'lg-nolan',
+			lang,
 			action: null,
 		},
 		data: {
 			section_id: sectionId,
 			section_tipo: sectionTipo,
 			tipo,
-			lang: 'lg-nolan',
+			lang,
 			changed_data: [{ action, id: null, value }],
 		},
 	} as unknown as Rqo;
@@ -611,6 +612,28 @@ async function seedOverride(target: number): Promise<number> {
 	LOCAL_IDS.push(localId);
 	await clearOntologyDerivedCaches();
 	return localId;
+}
+
+/** Delete every localontology0 override of `zzsg0/<target>` and its TM rows (suite DB only). */
+async function sweepOverridesOf(target: number): Promise<void> {
+	await assertTestDatabase('ontology_node_staged_config_native sweepOverridesOf');
+	const gone = (await sql.unsafe(
+		`DELETE FROM matrix_ontology WHERE section_tipo = $1
+		   AND (relation->'ontology42' @> $2::text::jsonb OR relation->'ontology42' @> $3::text::jsonb)
+		 RETURNING section_id`,
+		[
+			LOCAL,
+			JSON.stringify([{ section_tipo: SECTION, section_id: String(target) }]),
+			JSON.stringify([{ section_tipo: SECTION, section_id: target }]),
+		],
+	)) as { section_id: number }[];
+	if (gone.length > 0) {
+		await sql.unsafe(
+			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = ANY($2::int[])',
+			[LOCAL, `{${gone.map((row) => row.section_id).join(',')}}`],
+		);
+	}
+	await clearOntologyDerivedCaches();
 }
 
 async function sweep(): Promise<void> {
@@ -1037,6 +1060,50 @@ describe('G3: the hard kinds are refused at the user door, the record byte-ident
 			'ontology.machine_name_invalid',
 		);
 		await overrideRefused(FLAG, [flagLocator(true)], 'ontology.machine_name_override_flag');
+	});
+
+	test('RCY-334 (review DE12): an override lg-spa Term of a flag-Yes node, no ontology43 — the derived name obeys the grammar', async () => {
+		await plantLocalRoot();
+		// Pre-sweep (review R2-9): a crashed earlier run's override of the same node would
+		// otherwise ride into this leg and into G5's converter census.
+		await sweepOverridesOf(ID.g3Hard);
+		// g3Hard is a flag-Yes node; its override states no ontology43, so its lg-spa Term
+		// is the rename rung the kernel would publish (machine_name_save overrideState).
+		const localId = await seedOverride(ID.g3Hard);
+		try {
+			const term = 'ontology5';
+			const bytes = () =>
+				sql.unsafe(
+					'SELECT string::text s, relation::text r FROM matrix_ontology WHERE section_tipo = $1 AND section_id = $2',
+					[LOCAL, localId],
+				);
+			const before = await bytes();
+			const refused = await save(
+				localId,
+				term,
+				[{ lang: 'lg-spa', value: 'Título ' }],
+				LOCAL,
+				'set_data',
+				'lg-spa',
+			);
+			expect(refused.ok).toBe(false);
+			expect(refused.errorCode, refused.errorMessage).toBe('ontology.machine_name_invalid');
+			expect(await bytes()).toEqual(before);
+			// the control: a Term that is a valid name is accepted through the same door
+			const accepted = await save(
+				localId,
+				term,
+				[{ lang: 'lg-spa', value: 'zzsg_renamed' }],
+				LOCAL,
+				'set_data',
+				'lg-spa',
+			);
+			expect(accepted.ok, accepted.errorMessage).toBe(true);
+		} finally {
+			// Leave no override behind, red or green: a legacy-shaped lg-spa rename is
+			// converter work (G5's applyClass census would count it).
+			await sweepOverridesOf(ID.g3Hard);
+		}
 	});
 });
 

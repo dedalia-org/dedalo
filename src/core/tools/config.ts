@@ -67,6 +67,7 @@ async function readConfigMap(sectionTipo: string, configTipo: string): Promise<C
 		SELECT string->${TIPO.NAME} AS name_items, misc->${configTipo} AS config_items
 		FROM matrix_tools
 		WHERE section_tipo = ${sectionTipo}
+		ORDER BY section_id
 	`) as {
 		name_items: { value?: string }[] | null;
 		config_items: { value?: unknown }[] | null;
@@ -75,6 +76,15 @@ async function readConfigMap(sectionTipo: string, configTipo: string): Promise<C
 	for (const row of rows) {
 		const name = configRecordToolName(row.name_items);
 		if (name === null) continue;
+		// The lowest record of a name wins (RCX-294 class: the row the registry writer
+		// addresses) — in dd1324 AND dd996. A duplicate is never silent: an edit made on a
+		// higher record does not reach the tool, and the log says which section holds twins.
+		if (map.has(name)) {
+			console.warn(
+				`[tools config] ${sectionTipo} holds more than one record for '${name}': the lowest section_id is used, the others are ignored`,
+			);
+			continue;
+		}
 		const value = row.config_items?.[0]?.value;
 		map.set(name, value !== undefined && value !== null ? (value as ConfigObject) : null);
 	}

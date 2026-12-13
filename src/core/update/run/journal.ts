@@ -25,7 +25,9 @@ import { privateDir } from '../../../config/env.ts';
 import { wireMessage } from '../../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { writeTextFileDurablyAsync } from '../../files/durable_async.ts';
+import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
+import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import type { DbRestoreReport } from './rollback.ts';
 import { canTransition, isTerminal, PHASE_STATE, type RunState } from './states.ts';
 
@@ -63,7 +65,11 @@ export interface PhaseRecord {
 }
 
 export interface RunBackup {
-	/** The verified dump the run took, or null when waived. */
+	/**
+	 * The run's OWN name for the verified dump it adopted
+	 * (`<dump dir>/update_runs/<run_id>/<dump>`, run_backup.ts — RCY-081: a
+	 * pruner of the series never deletes it), or null when waived.
+	 */
 	path: string | null;
 	/** When the dump's snapshot was taken (ISO) — the start of the loss window. */
 	taken: string | null;
@@ -339,21 +345,55 @@ export async function unclosedRestore(root: string): Promise<RunJournal | null> 
 }
 
 /**
- * THE CODE ROLLBACK A RUN ORDERED AND NOBODY CARRIED OUT (RCX-152), or null: the
- * NEWEST journal, when it ended ROLLED_BACK_CODE and no human closed it. The order
- * lives in the journal, not in the process that gave it — so a restart of the
- * target tree (Restart=always, a reboot) still boots red and never confirms. A
- * newer run supersedes it; whether THIS tree is the one ordered out is the boot's
- * question (run/boot.ts, runsTargetTree). An unreadable newest file → null here:
- * blockingRun already refuses on it.
+ * THE CODE ROLLBACK A RUN ORDERED AND NOBODY CARRIED OUT (RCX-152, RCY-078), or
+ * null: the newest run that SWAPPED CODE (its code phase finished ok), when it
+ * ended ROLLED_BACK_CODE and no human closed it. ONE POLICY with the unclosed
+ * NEEDS_DB_RESTORE run (unclosedRestore): every journal is read, not the newest
+ * file only — a later run that never swapped code (REFUSED at preflight,
+ * FAILED_PRE_SWAP, an ontology-only run) or a torn file does not withdraw the
+ * order; only the human's close (`bun run update abort`, closeRollback) or a
+ * later run that actually swapped code off the tree does. The order lives in the
+ * journal, not in the process that gave it — so a restart of the target tree
+ * (Restart=always, a reboot) still boots red and never confirms. Whether THIS
+ * tree is the one ordered out is {@link runsTargetTree}'s question.
  */
 export async function orderedRollback(root: string): Promise<RunJournal | null> {
-	const newest = (await readRunJournals(root)).at(-1);
-	if (newest?.ok !== true) return null;
-	const { journal } = newest;
-	return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
-		? journal
-		: null;
+	const reads = await readRunJournals(root);
+	for (let at = reads.length - 1; at >= 0; at--) {
+		const read = reads[at];
+		if (read?.ok !== true || !swappedCode(read.journal)) continue;
+		const { journal } = read;
+		return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
+			? journal
+			: null;
+	}
+	return null;
+}
+
+/** The run put its target tree in place (its code phase finished ok). */
+function swappedCode(journal: RunJournal): boolean {
+	return journal.phases.some((phase) => phase.step.kind === 'code' && phase.outcome === 'ok');
+}
+
+/** A code tree: its release identity and the archive digest it was installed from (null: none). */
+export interface BootedTree {
+	release: string;
+	digest: string | null;
+}
+
+/** The tree THIS process runs. */
+export function thisTree(): BootedTree {
+	return { release: DEDALO_ENGINE_VERSION, digest: INSTALLED_DIGEST };
+}
+
+/**
+ * Does the booted tree run what the run installs? The digest when the run
+ * recorded one (it alone tells a developer build from the tree it replaced),
+ * else the release identity.
+ */
+export function runsTargetTree(journal: RunJournal, booted: BootedTree): boolean {
+	const digest = journal.to.digest;
+	return digest === undefined ? booted.release === journal.to.release : booted.digest === digest;
 }
 
 /** The human's close of an ordered code rollback (pure; the caller writes it). */
@@ -371,10 +411,11 @@ export function closeRestore(journal: RunJournal, note: string): RunJournal {
  * the start door (executor.ts refuseWhileInFlight) and the panel's `update_run`
  * readiness line (status.ts) read, so the panel can never say ready while the
  * door refuses. Order is the door's: an unclosed database restore first (D-2),
- * then a torn journal, then a run in flight.
+ * then an open code-rollback order against this tree (RCY-078), then a torn
+ * journal, then a run in flight.
  */
 export interface RunDoorBlock {
-	reason: 'restore_pending' | 'journal_unreadable' | 'run_in_flight';
+	reason: 'restore_pending' | 'rollback_ordered' | 'journal_unreadable' | 'run_in_flight';
 	run_id: string | null;
 	state: RunState | null;
 	/** journal_unreadable: the file and why. */
@@ -382,9 +423,13 @@ export interface RunDoorBlock {
 	cause?: string;
 }
 
-export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
+export async function runDoorBlock(
+	root: string,
+	/** The tree the door runs on (a gate names another): an open order against it blocks. */
+	booted: BootedTree = thisTree(),
+): Promise<RunDoorBlock | null> {
 	try {
-		return await journalDoorBlock(root);
+		return await journalDoorBlock(root, booted);
 	} catch (error) {
 		// A runs root that cannot be LISTED (ENOTDIR, EACCES, EIO…) proves no run
 		// is out of flight either: the door's own typed answer, never a raw fs
@@ -396,11 +441,9 @@ export async function runDoorBlock(root: string): Promise<RunDoorBlock | null> {
 }
 
 /** {@link runDoorBlock} over a listable root. */
-async function journalDoorBlock(root: string): Promise<RunDoorBlock | null> {
-	const pending = await unclosedRestore(root);
-	if (pending !== null) {
-		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
-	}
+async function journalDoorBlock(root: string, booted: BootedTree): Promise<RunDoorBlock | null> {
+	const terminal = await terminalBlock(root, booted);
+	if (terminal !== null) return terminal;
 	const blocking = await blockingRun(root);
 	if (blocking === null) return null;
 	if (!blocking.ok) {
@@ -417,6 +460,24 @@ async function journalDoorBlock(root: string): Promise<RunDoorBlock | null> {
 		run_id: blocking.journal.run_id,
 		state: blocking.journal.state,
 	};
+}
+
+/**
+ * A TERMINAL run that still blocks the door: the unclosed database restore (D-2),
+ * then the open code-rollback order against the tree the door runs on (RCY-078):
+ * a new run on the ordered-out tree would put a fresh journal beside the order
+ * and run its phases with the failed code — only the supervisor's rollback or a
+ * human's close (`bun run update abort`) ends the order. A door on another tree
+ * (the previous one the supervisor put back) is not blocked by it.
+ */
+async function terminalBlock(root: string, booted: BootedTree): Promise<RunDoorBlock | null> {
+	const pending = await unclosedRestore(root);
+	if (pending !== null) {
+		return { reason: 'restore_pending', run_id: pending.run_id, state: pending.state };
+	}
+	const ordered = await orderedRollback(root);
+	if (ordered === null || !runsTargetTree(ordered, booted)) return null;
+	return { reason: 'rollback_ordered', run_id: ordered.run_id, state: ordered.state };
 }
 
 /**

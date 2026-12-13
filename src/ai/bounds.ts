@@ -18,6 +18,7 @@
  */
 
 import { readNumber } from '../config/readers.ts';
+import { DedaloError } from '../core/errors/dedalo_error.ts';
 
 /** Hard ceilings (the catalog clamps cite these). */
 export const AI_HARD_CEILINGS = Object.freeze({
@@ -64,8 +65,56 @@ export const AGENT_TURN_RESULTS_MAX_CHARS = 262_144;
  */
 export const CHUNK_TOKENS_CEILING = 8_192;
 
+/**
+ * The largest RAG QUERY (UTF-8 bytes) any retrieval door embeds, searches
+ * lexically, or sends to a generation model (RCY-086): a question, not a
+ * document. Before, only the 8 MiB body cap bounded it, and `ask` sent a query
+ * of any size whole to the external LLM after reserving a fixed amount.
+ * Enforced at the retrieval layer every caller goes through
+ * (`assertRagQueryBound`: hybridCandidates, searchByTextImage) and at the
+ * dd_rag_api doors before anything is charged.
+ */
+export const RAG_QUERY_MAX_BYTES = 4_096;
+
+/** Refuse a RAG query over RAG_QUERY_MAX_BYTES (typed, public, before any work). */
+export function assertRagQueryBound(query: string): void {
+	const bytes = Buffer.byteLength(query, 'utf8');
+	if (bytes <= RAG_QUERY_MAX_BYTES) return;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage: `The query is too long (${bytes} bytes; at most ${RAG_QUERY_MAX_BYTES}): ask a question, not a document.`,
+	});
+}
+
+/**
+ * The most records ONE clustering run considers, whatever cap a caller asks
+ * for (RCY-084): the run is quadratic in the pool. Clamped in `clusterRecords`,
+ * the one door every cluster run passes.
+ */
+export const CLUSTER_POOL_CAP_MAX = 2_000;
+
 /** The most neighbours a cluster node asks the image index for. */
 export const CLUSTER_NEIGHBOUR_TOP_K_MAX = 50;
+
+/**
+ * The most adjacency visits ONE cluster's `maxChainHops` may spend (RCY-084):
+ * a cluster can hold the whole pool (2000 members × 2·top-k links), and the
+ * all-pairs answer blocked the event loop for 10–24 s. Past this budget the
+ * diameter is reported as a proven lower bound, flagged not exact
+ * (`src/ai/identify/graph_diameter.ts`). ~4M visits ≈ 0.1 s.
+ */
+export const CLUSTER_DIAMETER_WORK_MAX = 4_000_000;
+
+/**
+ * The most bytes ONE model-provider response body may carry (RCY-238): the LLM
+ * answer, an embedding batch, a streamed agent turn. Read through
+ * `src/ai/provider_body.ts` under the caller's deadline; past it the read is
+ * cancelled and fails — a runaway or hostile endpoint cannot stream an
+ * unbounded body into memory.
+ */
+export const AI_PROVIDER_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** The most bytes of a provider's ERROR body kept for the diagnostic message. */
+export const AI_PROVIDER_ERROR_DETAIL_MAX_BYTES = 4_096;
 
 /**
  * The most rows ONE vector-store query returns, whatever LIMIT a caller

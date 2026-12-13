@@ -35,7 +35,7 @@ follow the [manual install](publication_host_manual.md) with the panel's own too
 
 #### `host.systemd` {#init-host-systemd}
 
-*systemd*. The units need systemd 247 or newer (`LoadCredential=`, `ProtectProc=`). **Fix:**
+*systemd*. The units need systemd 249 or newer (`LoadCredential=`, `ProtectProc=`, `SocketBindAllow=`). **Fix:**
 upgrade the host; EL 8 is [not supported](publication_host_rhel.md#el-8-is-not-supported).
 
 #### `host.polkit` {#init-host-polkit}
@@ -136,7 +136,9 @@ installed, and no Dédalo rule file lets the work system's Bun run and open its 
 pairing fails with `EPERM` (*Operation not permitted*). **Fix:** run the commands init prints, as
 root: they write `/etc/fapolicyd/rules.d/40-dedalo-work-<account>.rules` (directories only, no
 trust entry) and load it with `fagenrules --load`. When init prints no command and says *no rule
-is printed for the Bun at …*, that Bun's directory is not root's alone: install Bun under
+is printed for the Bun at …*, that Bun's directory is not root's alone, or it holds other
+programs (a Bun at `/usr/local/bin/bun`: the rule would let every account run everything in
+`/usr/local/bin`), or it could not be listed: install Bun under
 `/opt/dedalo/bun/<version>/`, point the work system's service at it, and run init again
 ([the work system under fapolicyd](publication_host_rhel.md#the-work-system-under-fapolicyd)).
 
@@ -269,9 +271,10 @@ draft.
 
 #### `declaration.state_root` {#init-declaration-state-root}
 
-*the state root*. The state root exists and is not an agent state tree: it is never taken
-over. In the home layout init proposes another name; otherwise do it by hand: move that
-directory aside, or declare another `state_root`.
+*the state root*. The state root exists and is not an agent state tree, or another account
+owns it (even empty: the state root is root's): it is never taken over. In the home layout init
+proposes another name; otherwise do it by hand: move that directory aside, or declare another
+`state_root`.
 
 #### `declaration.layout_dirs` {#init-declaration-layout-dirs}
 
@@ -527,6 +530,17 @@ production dependencies missing, development dependencies present, or a `.test-t
 the dependency install init prints ([run it](publication_host_one_machine.md#run-it)), then
 `install.sh` with `--source` again.
 
+It also stops when the code directory, or one of the names it is built and swapped under
+(`<agent_dir>.dedalo-init.new`, `<agent_dir>.dedalo-init.prev`), exists and another account
+owns it — in the home layout, the site account could have made it before init. Root removes and
+renames those trees, and runs the agent from the first: it never does so for a tree whose owner
+could change it under its feet. **Fix:** remove the directory init names as its owner (or move it
+out of the home), then run init again. Root's own removals hold the same rule: a tree with an
+entry another account owns, or a directory it can write, is refused whole and nothing in it is
+removed. One exception: a single file of root's in a root-owned sticky directory (the host map's
+`contrib/`, which the publication group writes by design) is removed — there no other account can
+rename it. That is how `init --resume` undoes an interrupted hand-map seed.
+
 #### `provision.apply` {#init-provision-apply}
 
 *provision apply*, after the steps above. It stops (*provision apply is refused*) when the plan
@@ -590,6 +604,13 @@ together and use only the later one, so one of the two would be ignored without 
 that holds only the map is removed; one that another file includes by name stays, without its map
 blocks. It stops when the file does not parse as the generated map: remove the three map blocks
 by hand, then re-run.
+
+It also stops, as *the hand-placed media map in <file>*, when the host map is already there
+(`/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf`, or its
+`contrib/_seed.json`): another instance on this server already has its rules in it. Moving the
+hand map in would replace the host map with the hand map alone and drop every other instance's
+rules, so init never does it. Remove the three map blocks from that file by hand, reload nginx,
+then re-run. The host map already defines the same variables.
 
 The map of a Dédalo work system on the same server (written by its installer, loaded by
 `/etc/nginx/conf.d/dedalo-00-media-map.conf`) never appears here: init leaves it as it is and
@@ -865,6 +886,7 @@ again.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | (v1 only) a v1 install is refused: `bundle_refused` (`reserved_path`), naming `config_api/server_config_headers.php` | a `server_config_headers.php` sits in `v1/shared/`, and the release ships its own | remove it from `/home/museum.org/dedalo/publication_api/v1/shared/` (step 5), then push again |
+| **Push API releases** is refused: `bundle_refused:secret`, naming files under `publication/server_api` (or `node_modules/…`) | a file there is named like a credential (an `.env` copy such as `.env.bak` or `.env.development`, a `server_config_api.php` copy such as `server_config_api.php.orig`, a `*.pem`/`*.key` file) or holds a private key. The work system never sends one to a publication host — most often on a work system cloned from git, which builds the APIs from its files as they are on disk | move every named file out of `publication/server_api` on the work system, then push again |
 | an API install is refused: `shared_config_missing` | the API's configuration file in `shared/` does not exist yet (for v1, also the headers file when the release ships none) | create it as root (step 5), then install again |
 | (v1 only) a v1 install is refused: `shared_config_exposed` | the v1 configuration file is readable by its group or by others, is owned by root (created as root and never given to the v1 user), or is not a regular file | `chown museum_org_v1` it and `chmod 0400` it (step 5), then install again |
 
@@ -913,7 +935,7 @@ again.
 | refused | the host refused the request, for example a failed configuration test | the message names the reason; the previous state is still active |
 | applying media rules fails | the web server's configuration test rejected the new include | the previous include is still active and nothing was reloaded; read the error and re-render the rules |
 | the media map is *not managed* (`map_unmanaged`) | the nginx host's declaration has no `"nginx_map": "conf_d"`: the map is placed by hand there | expected on such a host; the rules are applied without the map step. To let the panel push it, re-run `provision init` (or set the field and `apply`) |
-| the media map is refused: *a newer contribution* (`map_contribution_newer`) | another instance on the same host runs a newer Dédalo, and the host's map renderer is older than its map | run `provision apply` of that newer instance on the host: it upgrades the shared renderer |
+| the media map is refused: *a newer contribution* (`map_contribution_newer`) | this instance runs a newer Dédalo than the host's shared map renderer. Only this instance is refused: its previous map entry keeps being served, and the other instances on the host are not affected | run `provision apply` of this instance on the host: it upgrades the shared renderer |
 | the media map is refused: *rebind* (`map_envelope_rebind`) | this work system's media folder changed since the host first accepted its map | run `provision apply` of this instance on the host, then apply the rules again |
 | the media map is refused: *renderer missing* (`map_renderer_missing`) | the host's map service is not installed | run `provision apply` of this instance on the host |
 | **Host media map** is red with `none` or `drift` | nothing of this work system's map is loaded on that nginx host (`none`: never pushed, or the last push was rolled back), or another version of it is (`drift`) | **Apply media rules** pushes it. If it stays red, read `journalctl -u dedalo-pubhost-map` on the host |
@@ -932,6 +954,8 @@ again.
 | --- | --- | --- |
 | <a id="scratch-database-unreachable"></a>a v2 push fails with `scratch_database_unreachable` (the panel: *could not read a MariaDB database it is configured for*) | a database named for API v2 (`DB_NAMES` in its `v2.env`) does not exist yet on the publication host, or the public APIs' read-only account has no `SELECT` on it. The agent's journal names the database | nothing was switched. On the publication host, as a MariaDB administrator: ``CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`` and, if the account lacks it, ``GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';``. Then press **Push API releases** again. The database starts empty; the work system fills it when it publishes |
 | a v2 install fails with `scratch_health_failed` | the new release did not answer healthy in its scratch copy | nothing was switched: the release that was current still serves. Read `journalctl -u 'dedalo-publication-api-v2-museum_org-scratch@*'` (often `v2.env`) and the agent's own journal, which gives the last answer of the health check; fix it, push again |
+| <a id="scratch-outside-band"></a>the agent's journal says *v2 scratch unit(s) outside this instance's scratch band are still listed*; the audit line of an install or rollback carries `scratch_left` | a scratch copy left on a port the agent no longer controls: one an agent from before the scratch band started on a random port (often one that failed and stays listed), or one from the band of an earlier `v2.port`. The agent may stop scratch copies on its own four ports only, so it leaves this one alone; the install goes on | as root, run `provision apply` for the instance: it stops every scratch copy of this v2 outside the band and clears its failed state. By hand: `systemctl stop dedalo-publication-api-v2-museum_org-scratch@41234.service && systemctl reset-failed dedalo-publication-api-v2-museum_org-scratch@41234.service`, with the unit the journal names |
+| a v2 install fails with `scratch_stop_failed` | a scratch copy on one of the instance's own four ports could not be stopped (systemd or polkit refused, or the job hung). The install stops before it removes anything, so no release runs unseen | read the agent's journal for the unit and `systemctl status` of it; check that the polkit rule file is the one `provision apply` installed (`provision check`), then push again |
 | a v2 install fails its health check (`health_failed`), with a previous release | the new release did not answer healthy after the switch | the previous release is `current` again and serving; the audit log names both releases |
 | a v2 install fails its health check (`health_failed`), on the first release (*there was no previous release*) | the first release did not answer healthy after the switch, and there was nothing to go back to | `current` was removed and v2 is not serving. Read `journalctl -u dedalo-publication-api-v2-museum_org` (often `v2.env`), fix it, and push again |
 | a v2 install fails with `rollback_unhealthy` | the new release failed its health check, and the previous one, put back, failed too: v2 may be down | read `journalctl -u dedalo-publication-api-v2-museum_org` and fix the service (often `v2.env`) |

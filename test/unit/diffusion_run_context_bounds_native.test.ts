@@ -56,6 +56,7 @@ const POSTURE: Record<string, Posture> = {
 	termCache: { kind: 'lru', reason: 'per distinct thesaurus target record' },
 	ancestorCache: { kind: 'lru', reason: 'per distinct thesaurus target record' },
 	rootHierarchyParentCache: { kind: 'lru', reason: 'per distinct record' },
+	frontierTargetMemo: { kind: 'lru', reason: 'per distinct hop / link target record (RCY-242)' },
 	relationIndexConfigCache: { kind: 'ontology_keyed', reason: 'hop tipo x owner section_tipo' },
 	typologyElementCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },
 	sectionLabelCache: { kind: 'ontology_keyed', reason: 'section_tipo keyed' },

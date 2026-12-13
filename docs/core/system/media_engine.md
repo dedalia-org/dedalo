@@ -100,13 +100,13 @@ decides *which CLI command builds it*, and the OS does the work.
   with UTF-8 cleanup (optionally keeping the form-feed page breaks the
   transcription's page tags need), `pdfinfo` page counts, `ocrmypdf` forced
   OCR. The OCR language is a Dédalo code (`lg-spa`), mapped to its Tesseract
-  model by `src/core/media/engine/ocr_langs.ts` — the same map the installer
+  model by `src/core/media/engine/ocr_lang_table.ts` — the same map the installer
   reads to install the language packs; a language with no model is refused
   with `request.invalid_options`. The OCR itself runs as the `pdf_ocr` media
   job (`src/core/media/pdf_ocr.ts`); see
   [component_pdf › Transcription and OCR](../components/component_pdf.md#transcription-and-ocr).
 - **Run every binary through one spawn discipline** — argv arrays over
-  `Bun.spawn`, never a shell string (see [Statelessness & execution](#statelessness--execution)).
+  `Bun.spawn`, never a shell string (see [Statelessness & execution](#statelessness-execution)).
 
 The engine deliberately owns **none** of: file naming, where files live in the
 media tree, which qualities a record should have, save/delete of records, or

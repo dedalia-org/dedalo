@@ -24,7 +24,8 @@
 		],
 		"dedalo-ts-watchdog@.service": [
 			"9b3a0d1882098269c9f270d550eaaa6277ab6752d779514bfd2d52fe1306a24f",
-			"ecc5a53ab3c21bd6ae12a7d99d30d9229ca5e7d2b3223427993386e51ce2076c"
+			"ecc5a53ab3c21bd6ae12a7d99d30d9229ca5e7d2b3223427993386e51ce2076c",
+			"8c4a85bfe5f15a222a9c82d80aae444d05434f8b39b82d5c71d131fe90d0147f"
 		],
 		"dedalo-ts-watchdog@.timer": [
 			"73523578c21db833bc402f58ece18165ef0a8899995e8aa40d215aeb0c77e5f0"
@@ -47,7 +48,8 @@
 		],
 		"dedalo-tls-renew@.timer": ["82aaa6079b74b2648193d6ffeac01206799696fb0018dfd6bf683aaa586d6a81"],
 		"dedalo-backup-site-builder-alert@.service": [
-			"f2326ca3a3077183693fffd5dafe428bf5d87108ebedd312717b3e027d33d042"
+			"f2326ca3a3077183693fffd5dafe428bf5d87108ebedd312717b3e027d33d042",
+			"99b11611de8a28f44e1d70ef6dfe17e1da880ee1a29ecb4eaee981f5ba8c7f8f"
 		]
 	}
 }

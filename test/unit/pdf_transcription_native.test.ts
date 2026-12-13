@@ -835,6 +835,29 @@ describe.if(HAVE_PDF_TOOLS)(
 			expect(stillSameFile(file)()).toBe(false);
 		});
 
+		test("RCY-062: a PDF of a NAMED language transcribes into THAT language's slice, never the ambient one", async () => {
+			// An MCP upload may name the media language; the transcription used the
+			// AMBIENT lang's slice, so it overwrote another language's curated text.
+			const id = await newRecord();
+			await setText(id, 'AMBIENT LANG CURATED TEXT');
+			const other = config.menu.projectsDefaultLangs.find((code) => code !== lang) ?? 'lg-zzz';
+			const source = join(ROOT, 'named_lang_master.pdf');
+			await textPdf(source, ['NAMED LANG TEXT']);
+			const outcome = await transcribePdf({
+				spec,
+				identity: { ...identityOf(id), lang: other },
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				mode: 'overwrite',
+				source,
+				stillCurrent: () => true,
+			});
+			expect(outcome.status, outcome.messages.join(' ')).toBe('written');
+			expect(await sliceValue(id)).toContain('AMBIENT LANG CURATED TEXT');
+			const named = (await textItems(id)).filter((item) => item.lang === other);
+			expect(named.map((item) => String(item.value)).join('')).toContain('NAMED LANG TEXT');
+		}, 60_000);
+
 		test('a transcription whose master was replaced meanwhile is `superseded`: nothing written', async () => {
 			const id = await newRecord();
 			await setText(id, 'NEWER UPLOAD TEXT');
@@ -964,19 +987,24 @@ describe('gate 13 (review 3): OCR binds to the ingest, refuses what it cannot do
 	);
 
 	test.if(HAVE_OCR)(
-		'1 a live OCR is stopped BEFORE the move: even an upload whose move then fails stops it',
+		'1 a live OCR is stopped by an ACCEPTED new master, before its move — never by a refused upload (RCY-216)',
 		async () => {
 			const id = await newRecord();
 			await imagePdf(stagedPath('pre_move.pdf', ROOT), 'PRE MOVE');
 			const first = await ingest(id, 'pre_move.pdf', { ocr: true, ocrLang: 'lg-eng' });
 			const jobId = mustGet(first.startOcr, 'startOcr')();
 			await awaitRunning(jobId);
-			// No staged file: addFile refuses — after the stop, which is the point.
+			// No staged file: the upload is refused, and a refused upload supersedes
+			// nothing — the OCR of the master that stays keeps running.
 			const failed = await ingest(id, 'missing_staged.pdf').then(
 				() => null,
 				(caught: unknown) => caught,
 			);
 			expect(failed).not.toBeNull();
+			expect(mediaJobs.status(jobId)?.status).toBe('running');
+			// An accepted new master stops it (before the move: see supersedeLiveOcr).
+			await imagePdf(stagedPath('replacing.pdf', ROOT), 'REPLACING');
+			await ingest(id, 'replacing.pdf');
 			await awaitJob(jobId);
 			expect(mediaJobs.status(jobId)?.status).toBe('stopped');
 		},

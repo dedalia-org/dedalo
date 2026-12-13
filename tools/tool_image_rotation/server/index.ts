@@ -1,9 +1,12 @@
 /**
  * tool_image_rotation server module — rotate + crop non-original image tiers
- * (the original is never mutated). Level>=2 on the record.
+ * (the original is never mutated; a rewritten retouched master is backed up to
+ * deleted/ and gets a 'NEW VERSION' Activity row, RCX-098). Level>=2 on the record.
  */
 
+import { hostFromClientIp } from '../../../src/core/api/handlers/activity_log.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { withAvComponentClaim } from '../../../src/core/media/av_component_claim.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { reconcileStoredFilesInfo } from '../../../src/core/media/tools/files_info_persist.ts';
 import {
@@ -19,67 +22,77 @@ import {
 } from '../../../src/core/tools/module.ts';
 
 async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
-	const { spec, identity, pathOpts, items } = await resolveMediaToolContext(ctx.options);
+	const { spec, identity, pathOpts } = await resolveMediaToolContext(ctx.options);
 	if (spec.model !== 'component_image') {
 		throw new DedaloError('tool.unsupported_target', {
 			publicMessage: 'Rotation is image-only',
 			coordinates: { model: spec.model },
 		});
 	}
-	// The tiers to touch come from the stored files_info (all non-original).
-	const filesInfo = (items[0]?.files_info as RotationTargetEntry[] | undefined) ?? [];
-	const entries = filesInfo.length > 0 ? filesInfo : getFilesInfoCore(spec, identity, pathOpts);
-	const result = await applyRotationCore(
-		spec,
-		identity,
-		pathOpts,
-		entries as RotationTargetEntry[],
-		{
-			degrees: Number(ctx.options.rotation_degrees ?? 0),
-			mode: ctx.options.rotation_mode === 'default' ? 'default' : 'expanded',
-			// THE CLIENT'S 'Transparent' CHECKBOX IS WHAT DECIDES (2026-08-07).
-			// It has always been sent (`alpha`) and was READ NOWHERE — the same
-			// config-read-never-honoured shape this whole change exists to end, one
-			// layer up. The colour picker ALWAYS sends a value (it defaults to
-			// white), so taking it unconditionally made rotation.ts's per-file rule
-			// (D10) dead code from the only tool that reaches it.
-			//
-			//  - ticked  → `undefined`, i.e. PER FILE: an alpha-capable file keeps
-			//    transparent corners, and a jpg is still composited onto white —
-			//    never a transparent jpg, which is the nondeterministic-background
-			//    trap backgroundForTarget documents;
-			//  - unticked → the picker's colour for every file: the operator chose a
-			//    solid fill and can see it in the preview.
-			background:
-				ctx.options.alpha === true
-					? undefined
-					: typeof ctx.options.background_color === 'string'
-						? ctx.options.background_color
-						: undefined,
-			cropArea:
-				(ctx.options.crop_area as { x: number; y: number; width: number; height: number }) ?? null,
-		},
-	);
-	const freshFilesInfo = getFilesInfoCore(spec, identity, pathOpts);
-	// Refresh the stored files_info cache (rotation changes tier dimensions).
-	await reconcileStoredFilesInfo({
-		sectionTipo: identity.sectionTipo,
-		sectionId: identity.sectionId,
-		componentTipo: identity.componentTipo,
-		lang: identity.lang,
-		freshFilesInfo,
+	// The rewrite AND its write-back hold the component (RCX-094): an upload or a
+	// rebuild of the same image cannot interleave with it.
+	return withAvComponentClaim(spec, identity, 'rotation', async () => {
+		// The tiers to touch come from the stored files_info (all non-original), read
+		// UNDER the claim: read before it, an upload that landed in between would leave
+		// its fresh tiers out of the rotation.
+		const { items } = await resolveMediaToolContext(ctx.options);
+		const filesInfo = (items[0]?.files_info as RotationTargetEntry[] | undefined) ?? [];
+		const entries = filesInfo.length > 0 ? filesInfo : getFilesInfoCore(spec, identity, pathOpts);
+		const result = await applyRotationCore(
+			spec,
+			identity,
+			pathOpts,
+			entries as RotationTargetEntry[],
+			{
+				degrees: Number(ctx.options.rotation_degrees ?? 0),
+				mode: ctx.options.rotation_mode === 'default' ? 'default' : 'expanded',
+				// THE CLIENT'S 'Transparent' CHECKBOX IS WHAT DECIDES (2026-08-07).
+				// It has always been sent (`alpha`) and was READ NOWHERE — the same
+				// config-read-never-honoured shape this whole change exists to end, one
+				// layer up. The colour picker ALWAYS sends a value (it defaults to
+				// white), so taking it unconditionally made rotation.ts's per-file rule
+				// (D10) dead code from the only tool that reaches it.
+				//
+				//  - ticked  → `undefined`, i.e. PER FILE: an alpha-capable file keeps
+				//    transparent corners, and a jpg is still composited onto white —
+				//    never a transparent jpg, which is the nondeterministic-background
+				//    trap backgroundForTarget documents;
+				//  - unticked → the picker's colour for every file: the operator chose a
+				//    solid fill and can see it in the preview.
+				background:
+					ctx.options.alpha === true
+						? undefined
+						: typeof ctx.options.background_color === 'string'
+							? ctx.options.background_color
+							: undefined,
+				cropArea:
+					(ctx.options.crop_area as { x: number; y: number; width: number; height: number }) ??
+					null,
+				// the actor of the 'NEW VERSION' row a rewritten master tier gets (RCX-098)
+				audit: { userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
+			},
+		);
+		const freshFilesInfo = getFilesInfoCore(spec, identity, pathOpts);
+		// Refresh the stored files_info cache (rotation changes tier dimensions).
+		await reconcileStoredFilesInfo({
+			sectionTipo: identity.sectionTipo,
+			sectionId: identity.sectionId,
+			componentTipo: identity.componentTipo,
+			lang: identity.lang,
+			freshFilesInfo,
+		});
+		// Per-file failures do NOT fail the request (the tiers that DID rotate are
+		// written): they are payload, reported beside what landed.
+		return ok(
+			{
+				rotated: result.rotated,
+				cropped: result.cropped,
+				files_info: freshFilesInfo,
+				errors: result.errors,
+			},
+			{ requestId: toolRequestId(ctx) },
+		);
 	});
-	// Per-file failures do NOT fail the request (the tiers that DID rotate are
-	// written): they are payload, reported beside what landed.
-	return ok(
-		{
-			rotated: result.rotated,
-			cropped: result.cropped,
-			files_info: freshFilesInfo,
-			errors: result.errors,
-		},
-		{ requestId: toolRequestId(ctx) },
-	);
 }
 
 export const tool: ToolServerModule = {

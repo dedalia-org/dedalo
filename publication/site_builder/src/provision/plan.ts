@@ -205,6 +205,13 @@ export interface HostState {
    */
   readonly vhostDirEntries?: Readonly<Record<string, readonly string[]>>;
   /**
+   * THE INSTANCE STAMPED INSIDE each listed vhost whose name carries this instance's prefix,
+   * keyed by its path (an enabled link read through to its file); no entry = no readable stamp.
+   * The PROOF `orphanedVhosts()` needs (RCY-286): a name is not one — instance `ab-x`'s
+   * `dedalo-site-ab-x-….conf` starts with `ab`'s prefix, and both names are legal.
+   */
+  readonly vhostStamps?: Readonly<Record<string, string>>;
+  /**
    * THE NAMES IN EACH TURN HOME and in its `.config` (S3-HOME), keyed by directory — the closed
    * world `turnHomeShapeProblems` holds a HOME to. Optional in the TYPE (a hand-built state for
    * a host with no turn HOME has none to list), but NOT in the plan: a turn HOME (or its
@@ -502,9 +509,10 @@ export interface ExecAction extends ActionBase {
    */
   readonly absentOk?: string;
   /**
-   * The exit codes that mean SUCCESS, when 0 is not one of them — the quiesce proof's
+   * The exit codes that mean SUCCESS, when [0] is not the whole answer — the quiesce proof's
    * `pgrep`, whose 1 ("no process matched") is the fact it exists to establish, and whose 0
-   * (a process of that uid is still alive) must halt the run before anything is re-owned.
+   * (a process of that uid is still alive) must halt the run before anything is re-owned; and
+   * the quiesce's `systemctl stop`, whose 5 ("unit not loaded") means nothing can be running.
    */
   readonly succeedsOn?: readonly number[];
 }
@@ -1029,9 +1037,10 @@ export interface OrphanedVhost {
  * IT IS READ OFF THE DIRECTORIES, not out of the previous site table. The table is rewritten
  * by the same run that drops the site, so a memory kept there would last exactly one run and
  * then agree that nothing was wrong. The file names are this instance's own
- * (`<USER_PREFIX><instance>-…`), so what is on disk is a permanent record of every site this
- * declaration ever provisioned, and the answer is the same on the hundredth run as on the
- * first.
+ * (`<USER_PREFIX><instance>-…`) and each file is STAMPED with the instance that rendered it,
+ * so what is on disk is a permanent record of every site this declaration ever provisioned,
+ * and the answer is the same on the hundredth run as on the first. The name only selects a
+ * candidate; the stamp decides (`isOrphanOf`).
  *
  * IT IS REPORTED AND NEVER ACTED ON. Removing one would be a deletion, and this provisioner
  * does not delete — `provision remove` archives, and it works on a whole tenancy. So the
@@ -1057,15 +1066,24 @@ export function orphanedVhosts(layout: InstanceLayout, host: HostState): Orphane
   const found: OrphanedVhost[] = [];
   for (const [dir, names] of Object.entries(listing)) {
     for (const name of [...names].sort()) {
-      // OUR OWN NAMING, AND NOTHING ELSE'S. Another museum's vhosts, an operator's own, and
-      // the web server's defaults all live in these directories; a file is this instance's
-      // to speak about only when it carries this instance's generated prefix.
-      if (!name.startsWith(prefix) || !name.endsWith('.conf')) continue;
-      if (ours.has(name)) continue;
+      if (!isOrphanOf(layout, host, dir, name, prefix, ours)) continue;
       found.push(Object.freeze({ path: join(dir, name), enabled: dir === layout.vhostEnabledDir }));
     }
   }
   return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * ONE LISTED NAME: an undeclared vhost THIS instance wrote? Another museum's vhosts, an
+ * operator's own and the web server's defaults all live in these directories. The NAME selects
+ * (this instance's generated prefix, `.conf`, not a declared site's); the STAMP inside proves
+ * (RCY-286): a prefix is not ownership — instance `ab-x`'s files start `dedalo-site-ab-`, and
+ * reporting them would tell `ab`'s operator to retire a live museum's site by hand. A file with
+ * no readable stamp is not provably ours, and is not spoken about.
+ */
+function isOrphanOf(layout: InstanceLayout, host: HostState, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
+  if (!name.startsWith(prefix) || !name.endsWith('.conf') || ours.has(name)) return false;
+  return host.vhostStamps?.[join(dir, name)] === layout.instance;
 }
 
 /**
@@ -1699,12 +1717,15 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
  * per-museum agent still active, or its shared HOME still here) or when a site's identity
  * changed under it (a re-declared slug, or an env that binds another ordinal). In order:
  *
- *   1. the daemon is STOPPED (its runs are bound to it and die with it);
+ *   1. the daemon is STOPPED (its runs are bound to it and die with it) — ALWAYS, whatever
+ *      `is-active` said: a crashed Restart=always daemon in its RestartSec gap reads inactive
+ *      and would be restarted mid-walk; `stop` cancels the pending restart (RCY-285);
  *   2. while migrating, every PRE-LEAD-1b transient run of this museum is stopped as root —
  *      `<prefix><uuid>.service`, started by `systemd-run --uid=<agent>`, NOT bound to the
  *      daemon and able to outlive it; the glob is exact-length, so it reaches no other
  *      museum's units;
- *   3. PROOF: no process of any earlier owner is left (`pgrep -U`, success = exit 1). One that
+ *   3. PROOF: no process of any earlier owner, rebuilt identity or the SERVICE USER (the
+ *      daemon's own uid) is left (`pgrep -U`, success = exit 1). One that
  *      is HALTS the apply here, before anything is re-owned — a live writer in a workspace
  *      root is about to walk is exactly the race this phase exists to close;
  *   4. each earlier owner's files become the site identity's: `chown -R -h -P --from=<owner>`,
@@ -1722,23 +1743,29 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
  *
  * Idempotent: a second pass finds nothing to re-own and no process to refuse on.
  */
+/** `systemctl`'s exit status for a unit that is not loaded (LSB "not installed"): nothing to stop. */
+const SYSTEMCTL_UNIT_NOT_LOADED = 5;
+
 function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
   if (agents.normalise.length === 0 && agents.homeRebuild.length === 0) return [];
-  const actions: Action[] = [];
-  if (host.unitActive) {
-    actions.push({
+  // UNCONDITIONAL (RCY-285): `is-active` answers no for a Restart=always daemon waiting out its
+  // RestartSec after a crash, and systemd would start it again mid-walk. `stop` cancels that
+  // pending restart and exits 0 on an inactive unit; 5 is "not loaded" — no unit, nothing to run.
+  const actions: Action[] = [
+    {
       kind: 'exec',
       phase: 'quiesce',
       step: 'daemon_stop',
       argv: ['systemctl', 'stop', layout.unitName],
+      succeedsOn: [0, SYSTEMCTL_UNIT_NOT_LOADED],
       reason:
         agents.normalise.length > 0
           ? `the workspaces are re-owned to their sites' identities, and a live agent run must not race ` +
             `it; the daemon is started again after the rule, the units and the env are in place`
           : `the sites' turn HOMEs are rebuilt root's, and a live agent run must not race it; the daemon is ` +
             `started again once they are in place`,
-    });
-  }
+    },
+  ];
   if (agents.migrating) {
     actions.push({
       kind: 'exec',
@@ -1751,7 +1778,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
     });
   }
   const rebuilt = agents.homeRebuild.map(k => identityNameOf(layout, k));
-  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt])].sort();
+  // The SERVICE USER is proved idle too (RCY-285): it is the daemon's uid and owns the
+  // workspaces, so it is the writer the stop above must have ended.
+  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, layout.identity.user])].sort();
   for (const owner of owners) {
     actions.push({
       kind: 'exec',
@@ -2626,13 +2655,17 @@ export function declaredTrees(actions: readonly Action[], layout: InstanceLayout
 }
 
 /**
- * The absolute paths one argv word carries: the word itself, and the value after EVERY '=' in it
- * — `--flag=<path>`, a bare `KEY=<path>` (useradd -K, env-style operands) and the nested
- * `--flag=KEY=<path>` alike. A command reads such a value as a path whatever spells the key.
+ * The absolute paths one argv word carries: the word itself, the value after EVERY '=' in it —
+ * `--flag=<path>`, a bare `KEY=<path>` (useradd -K, env-style operands) and the nested
+ * `--flag=KEY=<path>` alike — and the suffix from its FIRST '/' (RCY-372): a getopt short option
+ * takes its value ATTACHED (`-d/<tree>`, `-t<tree>`, `-C<tree>`, bundled `-Rd/<tree>`), with no
+ * '=' and no leading '/'. A command reads such a value as a path whatever spells the option.
+ * Over-reading is a refusal of a plan that names no tree, never a tree let through.
  */
 function argvPaths(word: string): string[] {
   const values = [word];
   for (let at = word.indexOf('='); at >= 0; at = word.indexOf('=', at + 1)) values.push(word.slice(at + 1));
+  if (word.indexOf('/') > 0) values.push(word.slice(word.indexOf('/')));
   return values.filter(value => value.startsWith('/')).map(value => normalize(value));
 }
 

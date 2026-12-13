@@ -90,11 +90,13 @@ ACTIVE_ONTOLOGY_TLDS=dd,rsc,ontology,ontologytype,hierarchy,lg,oh
 ```
 
 - one `KEY=value` per line; the first `=` splits it
-- `#` starts a comment **only at the beginning of a line** — a `#` inside a value
-  is part of the value
+- `#` starts a comment **only at the beginning of a line**. A `#` glued to the
+  value (`a#b`, a URL fragment) is part of it; a `#` after whitespace on a value
+  line is **refused at boot**, because the readers of this file disagree on whether
+  it starts a comment — wrap such a value in single quotes
 - no interpolation, no multi-line values, no `export`
 - lists and maps are **JSON**; simple lists also accept a comma list
-- booleans are `true` / `false`
+- booleans are exactly `true` / `false`, lower-case — any other spelling refuses the boot
 
 ---
 
@@ -187,7 +189,9 @@ merges into it and backs the old one up.
 | The server refuses to boot naming a key | Read the message — it names the key and the fix. A retired key needs renaming (§7); a required key needs setting (§5). |
 | "Config key X is RETIRED" | Rename that line to the new key the error names. |
 | A value reads as empty when you meant "none" | Leave the key **out**. An empty value is not "unset" — it pins an empty string over the engine's default. |
-| A JSON value looks broken | It must be **one line**, and valid JSON. Do not wrap it in quotes. |
+| A JSON value looks broken | It must be **one line**, and valid JSON. Write it bare (`KEY=["a","b"]`) — unless it contains a space followed by `#`: then wrap the whole value in single quotes (`KEY='[{"label":"Model #2"}]'`); one matching pair of quotes is removed when the file is read. |
+| "`.env line N (KEY): a '#' after the value is not a comment here`" | A `#` after whitespace on a value line is refused, because the readers of this file disagree on whether it starts a comment. Move the comment to its own line, or — if the `#` belongs to the value — wrap the value in single quotes. A line with no value and a trailing comment (`KEY= # note`) is refused the same way: delete the comment or the line. |
+| "Config key X must be exactly true or false" | A true/false setting accepts only `true` or `false`, lower-case. `TRUE`, `1`, `yes` or `on` are refused at boot instead of being silently read as false. |
 | Media renders blank | `MEDIA_PATH` is almost certainly wrong or unset. |
 | It works under systemd but not by hand (or vice-versa) | The real environment beats `.env` (§3). Something is setting the key in one launch path and not the other. |
 | Which value is actually live? | **maintenance → check config**. |

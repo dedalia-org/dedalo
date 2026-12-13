@@ -55,3 +55,25 @@ First use chains them, as three bounded requests so none outruns the server's id
 ## Gate reconciliation
 
 No parity gate covers the publication-host channel (TS-only); no fixture changes, no re-harvest.
+
+## Addendum 2026-12-11: install.sh runs as a pinned root-only copy (RCY-117, drafts.ts half)
+
+- The draft row's `install` gains `install_sh_sha256: string | null`. It is the sha256 of the
+  tree's `install.sh` that the panel read when it rendered the row
+  (`publication_host_setup.ts installScriptPin`, which the C8-F half landed in e7e92fe2c1).
+- The `command` no longer runs `sh <tree>/publication/host_agent/deploy/install.sh …`. Its step 3
+  is now `(umask 077 && rm -f /root/<instance>.install.sh && cat < <tree install.sh> >
+  /root/<instance>.install.sh)`, then ONE last line. That line pipes the pin into `sha256sum -c
+  --status`; on a mismatch it removes the copy, prints the refusal and exits 3 in a subshell, so
+  nothing runs and the operator's shell stays open. Otherwise it runs `exec sh
+  /root/<instance>.install.sh <instance> --source <tree> --draft <file>[ -- --pair-name <name>]`.
+  The copy is kept, because install.sh's rerun text names its own `$0`.
+- With no pin (install.sh missing, unreadable or not a regular file) the row still has an
+  `install` object, but `install_sh_sha256` is null and `command` holds comment lines only. They
+  say why and give nothing to run.
+- Reason: root ran a file the engine account can write, before install.sh's own staging and
+  digest question. Gates: `test/unit/publication_host_setup_native.test.ts` (the exact last line;
+  RUN legs: the copy runs as `$0` and is kept 0600; a script rewritten after the pin exits 3 and
+  nothing ran; no pin means comments only, including a control character in the tree path) and
+  `test/unit/publication_host_widget_native.test.ts` (the row carries the pin and the copy's
+  run line). The client renders `command` as before; the new key is informative.

@@ -18,3 +18,16 @@
   inner frame → 200; the four-types sample now a real one-frame GIF — `test/helpers/image_headers.ts
   gifHeader` emits frames + trailer). Mutants red: screen-only size, animation allowed, frame
   offset ignored.
+
+## Addendum 2026-12-11 — the one-frame law holds for every type (RCY-254)
+
+- **Shape after** (`image_bytes.ts pngAnimated`, `webpExtendedSize`): an APNG (a PNG carrying
+  `acTL` before its first `IDAT`) and an animated WebP (VP8X with the animation flag `0x02`, or
+  any `ANMF` chunk) declare no size → `not_the_image_it_claims`, as the animated GIF. Before,
+  both were sized by their first frame and relayed: thousands of frames each cost a full decode
+  per viewer.
+- **Compatibility:** a still PNG (ancillary chunks included) and a still WebP (VP8X with
+  `ALPH`) are unchanged. Animated PNG / WebP tiles are no longer relayed (200 → the proxy's
+  refusal status, as for the GIF).
+- **Gates:** `test/unit/map_tile_proxy_native.test.ts` (APNG, VP8X animation flag, ANMF without
+  the flag, … refused; still controls → 200). Red on the prior HEAD; mutant red: ANMF ignored.

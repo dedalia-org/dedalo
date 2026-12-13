@@ -26,7 +26,12 @@ import {
 	registerMediaIngestHook,
 } from '../../src/core/media/ingest/ingest_event.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
-import { MediaJobManager, mediaJobs } from '../../src/core/media/jobs.ts';
+import {
+	JOB_ID_PATTERN,
+	jobFilePath,
+	MediaJobManager,
+	mediaJobs,
+} from '../../src/core/media/jobs.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -932,7 +937,11 @@ describe('job manager (supervised, capped, cancellable)', () => {
 		expect(done.data).toEqual({ ok: true });
 		const frame = mgr.frame(rec.id)!;
 		expect(frame.is_running).toBe(false);
-		expect(frame.pfile).toContain(`${rec.id}.json`);
+		// RCY-212: the served frame names the pfile by its BASENAME — the one
+		// process_status accepts back — never the private processes-dir path.
+		expect(frame.pfile).toBe(`${rec.id}.json`);
+		expect(frame.pfile).toMatch(new RegExp(`${JOB_ID_PATTERN.source.slice(0, -1)}\\.json$`));
+		expect(JSON.stringify(frame)).not.toContain(jobFilePath(rec.id));
 	});
 
 	test('concurrency cap: only N run at once', async () => {

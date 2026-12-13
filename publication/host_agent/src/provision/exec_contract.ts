@@ -138,8 +138,9 @@ export interface FapolicydExec {
 }
 
 /**
- * The provisioner's closed set (29 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
- * policy module's, selinux_module.ts). Synchronous: `provision` is a sync CLI.
+ * The provisioner's closed set (31 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
+ * policy module's, selinux_module.ts; 30-31 the v2 scratch instances outside the band, plan.ts
+ * `scratch-clear`). Synchronous: `provision` is a sync CLI.
  */
 export interface ProvisionExec {
   userId(name: string): number | null; //               ['id','-u',name]
@@ -183,7 +184,22 @@ export interface ProvisionExec {
   /** The module source (selinux_module.ts selinuxModulePath): a root-owned regular file named `dedalo_publication_host.cil`, not group/other-writable. */
   semoduleInstall(file: string): ExecResult; //          ['semodule','-X','400','-i',file]
   semoduleRemove(): ExecResult; //                       ['semodule','-X','400','-r','dedalo_publication_host']
+  // ── 30-31: the v2 scratch template's instances (plan.ts `scratch-clear`, RCY-104 × RCY-373) ──
+  /** `v2Unit`: a bare unit name (UNIT_NAME_PATTERN). Read-only: what systemd lists of its scratch template, failed ones included. */
+  scratchInstances(v2Unit: string): ExecResult; //       ['systemctl','list-units','--all','--plain','--no-legend','<v2Unit>-scratch@*.service']
+  /**
+   * Only `<unit>-scratch@<port>.service` (SCRATCH_INSTANCE_PATTERN): stop, then reset-failed (a
+   * failed instance stays listed until then; reset-failed's own result is not the step's).
+   */
+  clearScratchInstance(unit: string): ExecResult; //     ['systemctl','stop',unit] + ['systemctl','reset-failed',unit]
 }
+
+/**
+ * An instance of a v2 scratch TEMPLATE (`<v2 unit>-scratch@<port>.service`, layout.ts
+ * V2_SCRATCH_TEMPLATE_SUFFIX): the only name `clearScratchInstance` admits. The port is the polkit
+ * rule's shape (1-5 digits, no leading zero); the unit stem UNIT_NAME_PATTERN's alphabet.
+ */
+export const SCRATCH_INSTANCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}-scratch@[1-9][0-9]{0,4}\.service$/;
 
 /* ── the two doors of init's last screen (clarity plan P4) ─────────────────────────── */
 
@@ -272,12 +288,26 @@ export const MARIADB_OPTION_STALE_MS = 4 * MARIADB_GRANTS_TIMEOUT_MS;
  *     of the v1 and v2 configuration files, or to a JSON key of the v2 health answer;
  *   - no `$` (MariaDB allows it; the v2 env file is read by Bun, where `$NAME` is special even
  *     inside single quotes — api_config.ts), no backtick, quote, backslash or space;
- *   - at most 64 characters: MariaDB's own limit (`ERROR 1102 Incorrect database name` at 65).
+ *   - at most 64 characters: MariaDB's own limit (`ERROR 1102 Incorrect database name` at 65);
+ *   - never one of MariaDB's OWN schemas (MARIADB_SYSTEM_SCHEMAS, any case — RCY-261): the names
+ *     this grammar takes are the databases the public, anonymous API account is granted SELECT
+ *     on, and `mysql` holds every account's password hash, performance_schema and sys query text.
+ *     The refusal is IN the grammar, so every door that reads a name (the draft, the panel's
+ *     draft, the root admin door's GRANT, SHOW DATABASES, the release check) refuses it alike.
  *
  * It lives here because every reader may import this module (src/exec.ts and the agent's runtime
  * may not import init/api_config.ts). Gate: tests/database_name.test.ts.
  */
-export const DATABASE_NAME = /^[A-Za-z0-9_.@-]{1,64}$/;
+export const DATABASE_NAME = /^(?!(?:mysql|information_schema|performance_schema|sys)$)[A-Za-z0-9_.@-]{1,64}$/i;
+
+/** MariaDB's own schemas — DATABASE_NAME's lookahead, spelled for a refusal's words. */
+export const MARIADB_SYSTEM_SCHEMAS: readonly string[] = Object.freeze(['mysql', 'information_schema', 'performance_schema', 'sys']);
+
+/** The system schema a name spells (lower-cased), or null — for the refusal's words only. */
+export function mariadbSystemSchema(name: string): string | null {
+  const lower = name.toLowerCase();
+  return MARIADB_SYSTEM_SCHEMAS.includes(lower) ? lower : null;
+}
 
 /**
  * The grammars of the door's values — init/api_config.ts VALUE_GRAMMARS's, restated here because

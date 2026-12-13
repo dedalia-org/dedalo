@@ -32,7 +32,7 @@ Initialize the application, retrieve environment and session state.
 
 ### Returns
 
-`{ ok: true, request_id, data: { context: [ … ], data: [] }, environment: { page_globals, plain_vars } }`. `environment` is a top-level extension key, not part of `data`.
+`{ ok: true, request_id, data: { context: [ … ], data: [] }, environment: { … } }`. `environment` is a top-level extension key, not part of `data`, and its value is the whole block `buildEnvironment` returns (`src/core/resolve/environment.ts`): the variables sit one level down, at `environment.result.page_globals` and `environment.result.plain_vars` (beside the block's own `msg` and `errors` fields), which is what `page.js` reads (`set_environment(api_response.environment.result)`). That nested `result` is a field of the extension value, not the forbidden top-level envelope key. A `perm.denied` refusal of `start` carries the same `environment` key, so the no-access panel can load its labels.
 
 ### Usage
 
@@ -58,7 +58,7 @@ Typically called on page load. `data.context` describes the element the client i
   "ok": true,
   "request_id": "c0ffea00",
   "data": { "context": [ /* section/menu element contexts */ ], "data": [] },
-  "environment": { "page_globals": {}, "plain_vars": {} }
+  "environment": { /* the buildEnvironment block: page_globals and plain_vars under its own result field, see Returns */ }
 }
 ```
 
@@ -806,7 +806,7 @@ No arguments. The block is built for the current session (or the anonymous envir
 
 ### Returns
 
-`{ ok: true, request_id, data: { page_globals, plain_vars } }`, built by `src/core/resolve/environment.ts`. It is the same block `start` ships as its `environment` extension key.
+`{ ok: true, request_id, data: { page_globals, plain_vars } }`, built by `src/core/resolve/environment.ts`. It is the same `{ page_globals, plain_vars }` pair `start` ships as `environment.result`; here it is the payload itself.
 
 ### Usage
 

@@ -19,10 +19,10 @@ import {
 	POSTERFRAME_WRITER_BY_MODEL,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { writeAtomically } from '../atomic.ts';
+import { tempSibling, writeAtomically } from '../atomic.ts';
 import { createPosterframe, isMotionVideo, probeFormat, probeStreams } from '../engine/ffmpeg.ts';
 import { verifyFileContent } from '../engine/verify_content.ts';
-import { moveToDeleted } from '../file_ops.ts';
+import { moveToDeleted, renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { type FileInfoEntry, scanFilesInfo } from '../files_info.ts';
 import { sanitizeSegment, stagingDir } from '../ingest/add_file.ts';
 import {
@@ -57,15 +57,57 @@ export interface PosterframeResult {
 	filesInfo: FileInfoEntry[];
 }
 
+/** An AV source a frame can be taken from: its file and its video size. */
+export interface PosterframeSource {
+	path: string;
+	width: number;
+	height: number;
+}
+
 /**
- * Build the identifying image from an AV frame. Resolves the AV original (with
- * the PHP default-quality fallback), sizes the frame to the source video, writes
- * it to the image original path, and regenerates the image derivatives.
+ * THE PRECHECK of a posterframe (RCY-342): the AV file a frame is taken from — the
+ * original quality, else the default quality (PHP fallback) — and its motion-video
+ * size. Throws `media.file_not_found` when the AV has no file; null when it has no
+ * motion video (audio-only). Pure of writes, so a caller that must create something
+ * FIRST (tool_posterframe's portal record) asks it before, never after.
+ */
+export async function resolvePosterframeSource(
+	av: MediaContext,
+): Promise<PosterframeSource | null> {
+	if (av.spec.model !== 'component_av') throw notAvSource();
+	const path = resolveMasterSource(av.spec, av.identity, av.pathOpts) ?? defaultQualitySource(av);
+	if (path === null) {
+		throw new DedaloError('media.file_not_found', {
+			message: 'AV source file not found',
+			publicMessage: 'AV source file not found',
+		});
+	}
+	// Frame size = the source video dimensions (PHP derived it internally).
+	const probe = await probeStreams(path);
+	const video = probe?.streams?.find(isMotionVideo);
+	if (video?.width == null || video?.height == null) return null;
+	return { path, width: Number(video.width), height: Number(video.height) };
+}
+
+/** The AV's default-quality file (any allowed extension), or null. */
+function defaultQualitySource(av: MediaContext): string | null {
+	for (const ext of [av.spec.defaultExtension, ...av.spec.allowedExtensions]) {
+		const loc = buildMediaLocation(av.spec, av.identity, av.spec.defaultQuality, ext, av.pathOpts);
+		if (existsSync(loc.absolutePath)) return loc.absolutePath;
+	}
+	return null;
+}
+
+/**
+ * Build the identifying image from an AV frame. Resolves the AV source (or takes
+ * the caller's {@link resolvePosterframeSource} answer), writes the frame to the
+ * image original path, and regenerates the image derivatives.
  */
 export async function createIdentifyingImageCore(
 	av: MediaContext,
 	image: MediaContext,
 	timecode: string,
+	prepared?: PosterframeSource,
 ): Promise<PosterframeResult> {
 	if (av.spec.model !== 'component_av') throw notAvSource();
 	if (image.spec.model !== 'component_image') {
@@ -74,38 +116,8 @@ export async function createIdentifyingImageCore(
 			publicMessage: 'posterframe target must be component_image',
 		});
 	}
-
-	// AV source: original quality, else default quality (PHP fallback when the
-	// original file is absent).
-	let source = resolveMasterSource(av.spec, av.identity, av.pathOpts);
-	if (source === null) {
-		for (const ext of [av.spec.defaultExtension, ...av.spec.allowedExtensions]) {
-			const loc = buildMediaLocation(
-				av.spec,
-				av.identity,
-				av.spec.defaultQuality,
-				ext,
-				av.pathOpts,
-			);
-			if (existsSync(loc.absolutePath)) {
-				source = loc.absolutePath;
-				break;
-			}
-		}
-	}
-	if (source === null) {
-		throw new DedaloError('media.file_not_found', {
-			message: 'AV source file not found',
-			publicMessage: 'AV source file not found',
-		});
-	}
-
-	// Frame size = the source video dimensions (PHP derived it internally).
-	const probe = await probeStreams(source);
-	const video = probe?.streams?.find(isMotionVideo);
-	if (video?.width == null || video?.height == null) {
-		return { created: false, posterframePath: null, filesInfo: [] };
-	}
+	const source = prepared ?? (await resolvePosterframeSource(av));
+	if (source === null) return { created: false, posterframePath: null, filesInfo: [] };
 
 	const target = buildMediaLocation(
 		image.spec,
@@ -116,9 +128,9 @@ export async function createIdentifyingImageCore(
 	).absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o775 });
 
-	const created = await createPosterframe(source, timecode, target, {
-		width: Number(video.width),
-		height: Number(video.height),
+	const created = await createPosterframe(source.path, timecode, target, {
+		width: source.width,
+		height: source.height,
 	});
 	if (!created) return { created: false, posterframePath: null, filesInfo: [] };
 
@@ -251,18 +263,32 @@ export async function createAvPosterframe(av: MediaContext, timecode: string): P
 	// failed run left the debris behind. The posterframe is served directly to the
 	// client as `posterframe_url` — it is the one derivative a browser fetches by
 	// name without going through files_info — so a partial file there is visible.
+	//
+	// A REPLACED posterframe goes to deleted/ first (RCY-218, the No-hard-delete
+	// law): the rename used to land over the operator's previous frame choice and
+	// erase it. Backed up in the last synchronous step before the rename, so a
+	// failed extraction backs up nothing.
 	let created = false;
-	await writeAtomically(target, async (temp) => {
-		created = await createPosterframe(source as string, timecode, temp, {
-			width: Number(video.width),
-			height: Number(video.height),
-		});
-		if (!created) {
-			// Nothing to rename into place; the temp is swept by writeAtomically.
-			throw new PosterframeNotCreated();
-		}
-	}).catch((error) => {
+	const moved: { backup: string | null } = { backup: null };
+	await writeAtomically(
+		target,
+		async (temp) => {
+			created = await createPosterframe(source as string, timecode, temp, {
+				width: Number(video.width),
+				height: Number(video.height),
+			});
+			if (!created) {
+				// Nothing to rename into place; the temp is swept by writeAtomically.
+				throw new PosterframeNotCreated();
+			}
+		},
+		() => {
+			moved.backup = renameOldFiles(target, new Date(), av.pathOpts.mediaRoot);
+		},
+	).catch((error) => {
 		if (error instanceof PosterframeNotCreated) return '';
+		// the rename failed after the backup: the previous frame goes back
+		if (moved.backup !== null) restoreBackedUp(moved.backup, target, 'posterframe');
 		throw error;
 	});
 	if (!created) return false;
@@ -480,6 +506,40 @@ export async function deletePosterframe(ctx: MediaContext): Promise<DeletePoster
  * target is `posterframe` the thumb is regenerated from it (PHP create_thumb),
  * best-effort. Returns false when the staged source is missing.
  */
+/**
+ * Bind staged bytes at a segment path. The file being REPLACED goes to deleted/
+ * first (RCY-218, the No-hard-delete law). The staged bytes cross into the tier's
+ * own directory FIRST (an EXDEV staging mount, a vanished staged file fail here,
+ * nothing live touched); a final rename that fails puts the previous file back and
+ * the bytes back in staging — never an empty segment path.
+ */
+function placeStagedSegment(source: string, target: string, mediaRoot: string | undefined): void {
+	const incoming = tempSibling(target);
+	renameSync(source, incoming);
+	let backup: string | null = null;
+	try {
+		// the backup can throw too (deleted/ unwritable, its name ladder exhausted):
+		// the staged bytes go back to staging either way, never stranded as a temp
+		backup = renameOldFiles(target, new Date(), mediaRoot);
+		renameSync(incoming, target);
+	} catch (error) {
+		if (backup !== null) restoreBackedUp(backup, target, 'posterframe upload');
+		returnToStaging(incoming, source);
+		throw error;
+	}
+}
+
+/** The staged bytes back under their staged name; best-effort, logged. */
+function returnToStaging(incoming: string, source: string): void {
+	try {
+		renameSync(incoming, source);
+	} catch (error) {
+		console.error(
+			`[media] posterframe upload: staged bytes left at ${incoming}: ${(error as Error).message}`,
+		);
+	}
+}
+
 export async function moveUploadedToMediaDir(input: {
 	ctx: MediaContext;
 	userId: number;
@@ -538,7 +598,8 @@ export async function moveUploadedToMediaDir(input: {
 	}
 	const target = location.absolutePath;
 	mkdirSync(dirname(target), { recursive: true, mode: 0o750 });
-	renameSync(source, target);
+	// after every refusal above, so a refused upload backs up nothing
+	placeStagedSegment(source, target, ctx.pathOpts.mediaRoot);
 
 	// Regenerate the thumb from a freshly moved posterframe (PHP create_thumb) —
 	// FROM `target`, the file just bound, not from the configured posterframe path:

@@ -22,32 +22,102 @@
  * checkbox over a tool the import cannot reach" rule are all untested.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { widget } from '../../src/core/area_maintenance/widgets/register_tools.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
-import { TIPO, TOOLS_REGISTER_SECTION_TIPO } from '../../src/core/tools/ontology_map.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { getToolConfigValue, resetConfigCache } from '../../src/core/tools/config.ts';
+import {
+	TIPO,
+	TOOLS_CONFIG_SECTION_TIPO,
+	TOOLS_REGISTER_SECTION_TIPO,
+} from '../../src/core/tools/ontology_map.ts';
 import { listToolDirectories } from '../../src/core/tools/register.ts';
+import {
+	buildToolElementContext,
+	getSuperuserUserTools,
+	resetRegistryCache,
+} from '../../src/core/tools/registry.ts';
 
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
 /** Reserved scratch name — `^tool_[a-z0-9_]+$` yet never a real directory. */
 const GHOST = 'tool_zz_ghost_registry';
-const GHOST_SECTION_ID = 999_702;
 const GHOST_VERSION = '9.9.9';
 const GHOST_DEVELOPER = 'ghost row (test scratch)';
 
+/**
+ * RCX-294 class (the readers' half): a LEGACY TWIN — two dd1324 rows of one name.
+ * The LOW row is inactive (the admin switched the tool off: the writer addresses
+ * the lowest row), the HIGH twin still says active and is planted FIRST so heap
+ * order disagrees with id order. Every reader must treat the lowest row as the
+ * tool: the panel lists it once and names the twin, and no reader offers the
+ * tool on the twin's Active flag.
+ */
+const TWIN = 'tool_zz_twin_registry';
+const ACTIVE_YES = [{ section_tipo: 'dd64', section_id: '1', type: 'dd96' }];
+const ACTIVE_NO = [{ section_tipo: 'dd64', section_id: '2', type: 'dd96' }];
+/**
+ * The ghost and twin ids: past every existing row of BOTH sections (never a fixed id —
+ * review F14/R3-6), set in beforeAll. Rows are swept by NAME only, never by bare id.
+ */
+let GHOST_SECTION_ID = 0;
+let TWIN_LOW_ID = 0;
+let TWIN_HIGH_ID = 0;
+
+/** Every scratch row this file owns, by name (the ghost + the twin, both sections). */
 async function cleanGhost(): Promise<void> {
-	await sql`
-		DELETE FROM matrix_tools
-		WHERE section_tipo = ${TOOLS_REGISTER_SECTION_TIPO}
-		  AND section_id = ${GHOST_SECTION_ID}
-	`;
+	await sql.unsafe(
+		`DELETE FROM matrix_tools
+		 WHERE section_tipo IN ($1, $2)
+		   AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO, GHOST, TWIN],
+	);
+}
+
+/**
+ * One twin row: dd1324 (register: active flags, properties, DEFAULT_CONFIG) or dd996
+ * (per-install CONFIG). Each value names its row, so a reader's answer shows which it used.
+ */
+async function plantTwin(
+	sectionTipo: string,
+	sectionId: number,
+	active: typeof ACTIVE_YES,
+): Promise<void> {
+	const register = sectionTipo === TOOLS_REGISTER_SECTION_TIPO;
+	await sql.unsafe(
+		`INSERT INTO matrix_tools (section_tipo, section_id, string, relation, misc)
+		 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)`,
+		[
+			sectionTipo,
+			sectionId,
+			encodeForJsonb({ [TIPO.NAME]: [{ id: 1, value: TWIN }] }),
+			encodeForJsonb(register ? { [TIPO.ACTIVE]: active, [TIPO.ALWAYS_ACTIVE]: ACTIVE_YES } : {}),
+			encodeForJsonb(
+				register
+					? {
+							[TIPO.PROPERTIES]: [{ id: 1, value: { zz_row: sectionId } }],
+							[TIPO.DEFAULT_CONFIG]: [{ id: 1, value: { zz_default_row: sectionId } }],
+						}
+					: { [TIPO.CONFIG]: [{ id: 1, value: { zz_install_row: sectionId } }] },
+			),
+		],
+	);
 }
 
 beforeAll(async () => {
+	// FIRST, before any write of this file (review F8): a database without the marker is refused.
+	await assertTestDatabase('register_tools_panel');
 	await cleanGhost();
+	const [top] = (await sql.unsafe(
+		'SELECT COALESCE(MAX(section_id), 0)::int AS n FROM matrix_tools WHERE section_tipo IN ($1, $2)',
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO],
+	)) as { n: number }[];
+	GHOST_SECTION_ID = Number(top?.n ?? 0) + 1000;
+	TWIN_LOW_ID = GHOST_SECTION_ID + 1000;
+	TWIN_HIGH_ID = TWIN_LOW_ID + 1000;
 	// $3 needs the ::text::jsonb cast — a bare bind lands as a jsonb STRING
 	// scalar, not an object (matrix_write.ts uses the same cast for this reason).
 	await sql.unsafe(
@@ -63,9 +133,26 @@ beforeAll(async () => {
 			}),
 		],
 	);
+	// HIGH first: heap order disagrees with id order, so a reader without ORDER BY meets it first.
+	for (const section of [TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO]) {
+		await plantTwin(section, TWIN_HIGH_ID, ACTIVE_YES);
+		await plantTwin(section, TWIN_LOW_ID, ACTIVE_NO);
+	}
+	resetRegistryCache();
+	resetConfigCache();
 });
 
-afterAll(cleanGhost);
+afterAll(async () => {
+	await cleanGhost();
+	resetRegistryCache();
+	resetConfigCache();
+	const [left] = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM matrix_tools
+		 WHERE section_tipo IN ($1, $2) AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
+		[TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO, GHOST, TWIN],
+	)) as { n: number }[];
+	expect(left?.n).toBe(0);
+});
 
 interface ToolListItem {
 	name: string;
@@ -130,8 +217,8 @@ describe('register_tools get_value', () => {
 		for (const item of datalist) {
 			expect(item.on_disk).toBe(onDisk.has(item.name));
 			if (!item.on_disk) {
-				// The client keys the disabled checkbox off this warning.
-				expect(item.warning).toBe('Not found on disk');
+				// The warning names it (the client disables the checkbox off on_disk).
+				expect(item.warning?.startsWith('Not found on disk')).toBe(true);
 			}
 		}
 	});
@@ -155,6 +242,44 @@ describe('register_tools get_value', () => {
 			// No directory ⇒ the importer cannot reach it; the button is not the fix.
 			state: 'missing',
 		});
+	});
+
+	test('RCX-294: a legacy twin is listed ONCE, as its lowest row (inactive), with the twin named', async () => {
+		const { datalist } = await panel();
+		const rows = datalist.filter((item) => item.name === TWIN);
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.active).toBe(false);
+		expect(rows[0]?.warning).toBe(
+			`Not found on disk; Duplicate registry records ${TWIN_HIGH_ID} are ignored (the lowest record is the tool)`,
+		);
+	});
+
+	test('RCX-294: no reader offers the tool on the higher twin’s Active flag (always_active included)', async () => {
+		resetRegistryCache();
+		const names = (await getSuperuserUserTools()).map((tool) => tool.name);
+		expect(names).not.toContain(TWIN);
+		// the element context by name addresses the lowest row (never an arbitrary twin)
+		const context = await buildToolElementContext(TWIN);
+		expect(context?.properties).toEqual({ zz_row: TWIN_LOW_ID });
+	}, 30_000); // the element context loads the AI-capabilities module cold
+
+	test('RCX-294 (review F2/F6/F7): the config reader serves the LOWEST twin — dd1324 default AND dd996 install config', async () => {
+		resetConfigCache();
+		// review R3-3/R3-7: the twin is never silent — one warning per section, naming it
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(await getToolConfigValue<unknown>(TWIN, 'zz_default_row', null)).toBe(TWIN_LOW_ID);
+			expect(await getToolConfigValue<unknown>(TWIN, 'zz_install_row', null)).toBe(TWIN_LOW_ID);
+			const lines = warn.mock.calls
+				.map((call) => String(call[0]))
+				.filter((line) => line.includes(TWIN));
+			for (const section of [TOOLS_REGISTER_SECTION_TIPO, TOOLS_CONFIG_SECTION_TIPO]) {
+				expect(lines.filter((line) => line.includes(`] ${section} holds`))).toHaveLength(1);
+			}
+			expect(lines).toHaveLength(2);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	/**

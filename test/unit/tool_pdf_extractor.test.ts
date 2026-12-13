@@ -441,6 +441,35 @@ describe('get_pdf_data end to end — text and html methods', () => {
 		expect((response as { data?: unknown }).data).toEqual({ value: raw, render_class: 'text' });
 	});
 
+	test("RCY-064: the CLIENT'S exact payload (lang 'lg-nolan') reads a non-translatable PDF", async () => {
+		// tool_pdf_extractor.js sends `lang: component.lang`, which for a non-translatable
+		// component is 'lg-nolan'. The ontology decides the media's language, never the
+		// payload: test85 is non-translatable, so its file carries no lang suffix.
+		const { sectionId } = await plantHostilePdf();
+		const run = await handler();
+		const response = await run(
+			contextOf({
+				tipo: PDF_TIPO,
+				section_tipo: 'test3',
+				section_id: sectionId,
+				method: 'text',
+				lang: 'lg-nolan',
+			}),
+		);
+		expect((response as { data: { value: string } }).data.value).toContain('CAES<A>R');
+		// any other lang the caller names is ignored the same way, never a `_lg-xxx` file
+		const other = await run(
+			contextOf({
+				tipo: PDF_TIPO,
+				section_tipo: 'test3',
+				section_id: sectionId,
+				method: 'text',
+				lang: 'lg-zzz',
+			}),
+		);
+		expect((other as { data: { value: string } }).data.value).toContain('CAES<A>R');
+	});
+
 	test('the html method: the VALIDATED offset keys every page of a real extraction, and nothing is live', async () => {
 		const { sectionId } = await plantHostilePdf([`one ${HOSTILE_LINE}`, 'two']);
 		const run = await handler();

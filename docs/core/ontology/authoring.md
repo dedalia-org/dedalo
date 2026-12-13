@@ -49,7 +49,7 @@ This reference covers the three things an author touches:
 
 The editable layer is just sections and components, so curators edit the
 ontology with the *same* UI they use for any other data. The compiler
-([`parseSectionRecordToOntologyNode()`](ontology_write.md#compile-editable-records--dd_ontology),
+([`parseSectionRecordToOntologyNode()`](ontology_write.md#compile-editable-records-dd_ontology),
 `src/core/ontology/parser.ts`) turns each editable record into one `dd_ontology`
 row.
 
@@ -592,7 +592,8 @@ const state = await inspectOntology('oh');
 // re-derive the whole TLD from its source, in ONE transaction (readers keep
 // seeing the current ontology until it commits; a failure rolls the TLD back)
 const outcome = await rebuildOntology('oh');
-// outcome: { result, msg, errors, state, applied:['rebuilt 412 node(s)', 'main node oh0'] }
+// outcome: { ok, msg, errors, state, applied:['rebuilt 412 node(s)', 'main node oh0'] }
+// (OntologyWriteResult — an internal outcome object, never a wire body)
 ```
 
 ### Author a node's css / observers (the properties you write)

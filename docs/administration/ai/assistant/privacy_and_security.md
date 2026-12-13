@@ -45,7 +45,7 @@ Many institutions have a mix: a public numismatics catalogue that is fine to sen
 - `DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT=true` — external models *may* receive record content…
 - `DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS=oh1,memory9` — …except records in these sections, which are **never** sent externally.
 
-The forbidden-sections list is **shared with the [RAG subsystem](../rag.md)** on purpose: it is one classification of *the data*, honoured by both AI surfaces, so a section restricted for one is restricted for the other.
+The forbidden-sections list is **shared with the [RAG subsystem](../rag.md)** on purpose: it is one classification of *the data*, honoured by both AI surfaces, so a section restricted for one is restricted for the other. The two settings also rule object identification's **vision model** (`tool_identify`): an external vision model is not used for a record whose section is restricted, and a criterion whose list of values names restricted records is skipped — its labels are never sent. `DEDALO_RAG_IMAGE_EGRESS_POLICY` decides separately whether a photograph may leave the server at all.
 
 ### How the gate actually works (both ends)
 

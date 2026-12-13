@@ -16,8 +16,13 @@
  *
  * ── THE MEASURE ──────────────────────────────────────────────────────────────
  * The census (test/helpers/regex_census.ts) finds every site by AST: regex
- * literals and `new RegExp(…)` whose pattern constant-folds (literals, consts,
- * imports, `.source`, `String.raw`, joins). Each distinct pattern goes to
+ * literals; `new RegExp(…)` / `RegExp(…)` / a QUALIFIED `new globalThis.RegExp(…)`;
+ * the IMPLICIT compiles `.match/.search/.matchAll(<not provably a RegExp>)`;
+ * and any reference to the constructor used as a VALUE (`const R = RegExp`),
+ * which is a dynamic site itself. A pattern constant-folds through literals,
+ * `const`s RESOLVED IN THE SCOPE OF THE SITE (a parameter or `let` that shadows
+ * a same-named const elsewhere is a runtime value, RCY-375), imports,
+ * `.source`, `String.raw` and joins. Each distinct pattern goes to
  * `recheck` (pinned devDependency) in AUTOMATON mode (test/helpers/redos_worker.ts):
  *  - `safe`        — proven: no ambiguity backtracking can amplify;
  *  - `vulnerable`  — a polynomial/exponential attack exists: RED;
@@ -45,8 +50,12 @@
  * ── HONEST LIMITS ────────────────────────────────────────────────────────────
  * Static: a regex built by a helper in ANOTHER shape (a function returning a
  * RegExp from a parameter) is a dynamic site at the `new RegExp` line, which
- * is exactly where it must be exempted. `publication/*` (isolated daemon
- * packages with their own suites) and the browser `client/` are out of scope.
+ * is exactly where it must be exempted. An implicit compile is recognised by
+ * METHOD NAME (`.match/.search/.matchAll`), so a same-named method of a
+ * non-string receiver is counted too — the strict direction. Not followed:
+ * `Reflect.construct`, `Function.prototype.call/apply` on a String method, and an
+ * imported regex's `.source`. `publication/*` (isolated daemon packages with
+ * their own suites) and the browser `client/` are out of scope.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -458,6 +467,45 @@ describe('ReDoS lint — controls (the checker and the census can fail)', () => 
 		]);
 		expect(census.dynamics.map((site) => [site.line, site.expression])).toEqual([
 			[5, 'new RegExp(`^${name}=`)'],
+		]);
+	});
+
+	test('a name resolves to the binding VISIBLE at the site, and implicit / qualified / aliased compiles are sites (RCY-375)', () => {
+		const census = censusOfSource(
+			'control.ts',
+			[
+				// 1-2: a parameter SHADOWING another function's same-named const is a runtime value
+				"function a() { const pat = 'abc'; return pat; }",
+				'export function b(pat: string, s: string) { return new RegExp(pat).test(s); }',
+				// 3: String#match / #search / #matchAll compile a non-RegExp argument
+				'export function c(q: string, s: string) { return s.match(q) ?? s.search(q); }',
+				// 4: a qualified constructor
+				'export function d(q: string) { return new globalThis.RegExp(q); }',
+				// 5: an ALIASED constructor: the alias itself is the site
+				'const R = RegExp; export function e(q: string) { return new R(q); }',
+				// 6: a typed RegExp / a regex literal / a static string: no dynamic site
+				"export function f(s: string, re: RegExp) { return s.match(re) ?? s.search(/x/) ?? [...s.matchAll('a+')]; }",
+				// 7: a LOCAL const still folds (scope-aware, not scope-blind)
+				"function g() { const P = 'k'; return new RegExp(P); }",
+				// 8: a factory DECLARED `: RegExp` is not an implicit compile
+				'const make = (): RegExp => /m/g; export function h(s: string) { return s.matchAll(make()); }',
+				// 9: a let is never folded, even when initialised
+				"export function i() { let L = 'z'; return new RegExp(L); }",
+			].join('\n'),
+		);
+		expect(census.statics.map((site) => [site.line, site.source, site.flags, site.kind])).toEqual([
+			[6, 'x', '', 'literal'],
+			[6, 'a+', 'g', 'implicit'],
+			[7, 'k', '', 'folded'],
+			[8, 'm', 'g', 'literal'],
+		]);
+		expect(census.dynamics.map((site) => [site.line, site.expression])).toEqual([
+			[2, 'new RegExp(pat)'],
+			[3, 's.match(q)'],
+			[3, 's.search(q)'],
+			[4, 'new globalThis.RegExp(q)'],
+			[5, 'R = RegExp'],
+			[9, 'new RegExp(L)'],
 		]);
 	});
 });

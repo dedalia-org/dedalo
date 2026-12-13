@@ -110,6 +110,7 @@ export function emptyTarget(): TargetDatabaseState {
 		installSessions: [],
 		installStamp: null,
 		canStamp: true,
+		encoding: 'UTF8',
 	};
 }
 

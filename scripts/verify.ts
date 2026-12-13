@@ -36,7 +36,7 @@ import { removeScratchDir } from '../test/helpers/scratch_dir.ts';
 // One scratch root per verify run for the daemon suites (two lanes' verify in one tree used
 // to share <package>/.test-tmp and wipe each other's roots): test/helpers/suite_run_root.ts.
 import { makeRunRoot } from '../test/helpers/suite_run_root.ts';
-import { judgeBunTestRun } from './lib/bun_test_verdict.ts';
+import { judgeBunTestRun, judgeBunTestRunWithFrozen } from './lib/bun_test_verdict.ts';
 // The daemon stage's spawn lives in a lib so a gate can measure the env it hands the suite.
 import { daemonStageEnv, runDaemonStage } from './lib/daemon_stage.ts';
 // The neighbour selector lives in a lib so a gate can exercise it — verify.ts
@@ -152,6 +152,7 @@ const TRIPWIRES = [
 	'test/unit/docs_versioning_tripwire.test.ts',
 	'test/unit/docs_manual_install_tripwire.test.ts',
 	'test/unit/docs_locator_shape_tripwire.test.ts',
+	'test/unit/docs_account_sql_tripwire.test.ts',
 	'test/unit/css_build_tripwire.test.ts',
 	'test/unit/css_token_duplication_tripwire.test.ts',
 	'test/unit/css_corpus_tripwire.test.ts',
@@ -520,6 +521,11 @@ const TRIPWIRES = [
 	'test/unit/scope_records_native.test.ts',
 	// W11 / RCX-079 — every explicit-id create site classified; user-input ones ask the headroom under a gated door; confirmations come from the judge (2026-12-06).
 	'test/unit/explicit_id_headroom_census_tripwire.test.ts',
+	// C7a / RCX-245 + RCY-057/183/193/427 — root's media-rules copy, one nginx site policy, the reference Apache site as the installer's render, installer children spawned with an explicit env (2026-12-11).
+	'test/unit/media_rules_copy_native.test.ts',
+	'test/unit/nginx_site_policy_tripwire.test.ts',
+	'test/unit/reference_apache_site_tripwire.test.ts',
+	'test/unit/install_child_env_tripwire.test.ts',
 ];
 
 // ---------------------------------------------------------------------------
@@ -650,42 +656,19 @@ async function runTestFiles(name: string, files: string[], forgiven?: Set<string
 	// Sorted `./` paths (scripts/lib/test_order.ts): a bare name is a bun FILTER run in readdir order.
 	const r = await $`bun test ${TEST_TIMEOUT_FLAG} ${bunTestFileArgs(files)}`.quiet();
 	const output = r.stdout.toString() + r.stderr.toString();
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1b is the ANSI escape being stripped
-	const clean = output.replace(/\x1b\[[0-9;]*m/g, '');
-	// ANCHORED to bun's own summary lines (` 181 pass`, ` 0 fail`), never a bare
-	// substring: an unanchored /(\d+) fail/ matches log text a test EMITS — a
-	// media case logging `ffmpeg pass 1 failed` made a clean 181/0 run report
-	// "159 pass / 1 fail" while `ok` (the exit code) correctly said green.
-	// A gate's own tally must not be readable out of arbitrary stdout.
-	const passM = clean.match(/^\s*(\d+) pass$/m);
-
-	// Split the failures into the ones the baseline already froze and the ones
-	// it did not. A frozen failure is reported, not hidden — it just does not
-	// redden the stage.
-	const failedNames = clean
-		.split('\n')
-		.filter((l) => l.startsWith('(fail)'))
-		.map((l) =>
-			l
-				.replace(/^\(fail\)\s*/, '')
-				.replace(/\s*\[[\d.]+m?s\]\s*$/, '')
-				.trim(),
-		);
-	const unfrozen =
-		forgiven === undefined ? failedNames : failedNames.filter((n) => !forgiven.has(n));
-	const frozenSeen = failedNames.length - unfrozen.length;
-
-	const ok = r.exitCode === 0 || (failedNames.length > 0 && unfrozen.length === 0);
-	if (!ok) {
+	// ONE judge (scripts/lib/bun_test_verdict.ts, RCY-366): bun's summary block + exit code,
+	// with the frozen baseline forgiving ONLY named frozen failures. The old disjunction
+	// (`exit === 0 || every (fail) name is frozen`) overrode the exit code wholesale, so a
+	// load crash or an error between tests went green beside one frozen red.
+	const verdict = judgeBunTestRunWithFrozen(r.exitCode, output, forgiven);
+	if (!verdict.ok) {
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: \x1b is the ANSI escape being stripped
+		const clean = output.replace(/\x1b\[[0-9;]*m/g, '');
 		for (const l of clean.split('\n'))
-			if (l.startsWith('✗') || l.startsWith('(fail)')) console.log(l);
+			if (l.startsWith('✗') || l.startsWith('(fail)') || l.startsWith('# Unhandled error'))
+				console.log(l);
 	}
-	const frozenNote = frozenSeen > 0 ? ` (${frozenSeen} frozen)` : '';
-	results.push({
-		name,
-		ok,
-		detail: `${passM?.[1] ?? '?'} pass / ${unfrozen.length} fail${frozenNote}`,
-	});
+	results.push({ name, ok: verdict.ok, detail: verdict.detail });
 }
 
 // THIS verify run's scratch root for the daemon suites, made on first use (mkdtemp, 0700) and

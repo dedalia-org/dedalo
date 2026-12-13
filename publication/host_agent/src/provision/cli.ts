@@ -39,6 +39,8 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from '
 import { basename, join, resolve } from 'node:path';
 import type { ProvisionIo } from './apply';
 import { apply, hostIo, lockHostProvision, observeHost, writeAtomic } from './apply';
+import { provisionExec } from '../exec';
+import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
@@ -50,7 +52,7 @@ import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { PlanRefused, ancestorsBelow, describe, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { DeclarationError, parseDeclaration } from './schema';
-import type { Sibling } from './siblings';
+import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
 import type { TlsIo } from './tls';
 import { ensureTls } from './tls';
@@ -100,16 +102,52 @@ const MIN_SECRET_LENGTH = 8;
  * engine fragment's TOKEN_PLACEHOLDER (an impossible value, greppable on purpose).
  */
 export function secretShapedAssignment(line: string): string | null {
-  const assignments = /([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"\r\n]*)"|(\S+))/g;
+  // Overlapping (a zero-width match at each word start): `Environment=SECRET=v` is also read at SECRET.
+  const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"\r\n]*)"|(\S+)))/g;
   for (const match of line.matchAll(assignments)) {
     const key = match[1] ?? '';
     if (!CREDENTIAL_NAME_PATTERN.test(key)) continue;
-    const value = (match[2] ?? match[3] ?? '').trim();
-    if (value.length < MIN_SECRET_LENGTH) continue;
-    if (/\s/.test(value)) continue;
-    if (value === TOKEN_PLACEHOLDER) continue; // the fragment's impossible sentinel, greppable on purpose
-    if (value.startsWith('/')) continue;
-    return key;
+    if (secretValue(match[2] ?? match[3] ?? '')) return key;
+  }
+  return secretShapedDirective(line);
+}
+
+/** A value the guard refuses: 8+ characters, no whitespace, not a path, not the fragment's placeholder. */
+function secretValue(raw: string): boolean {
+  const value = raw.trim().replace(/;$/, '');
+  if (value.length < MIN_SECRET_LENGTH) return false;
+  if (/\s/.test(value)) return false;
+  if (value === TOKEN_PLACEHOLDER) return false; // the fragment's impossible sentinel, greppable on purpose
+  return !value.startsWith('/');
+}
+
+/** A header that carries a credential: Authorization, Cookie, or a credential-shaped name. */
+const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASSWORD/i;
+/** Apache's CamelCase credential directive (AuthLDAPBindPassword, SSLPassPhrase…): never ProxyPass. */
+const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
+
+/**
+ * THE DIRECTIVE SHAPES (RCY-371 class, the guard's half of init/report.ts redactLine): a credential
+ * written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
+ * `fastcgi_param NAME value;`, `env[NAME] = value`, `RequestHeader|Header|proxy_set_header … <header>
+ * value`, `AuthLDAPBindPassword value`. The name must be credential-shaped and the value pass
+ * secretValue, so init's prose and redacted lines (`***`, 3 characters) are never refused.
+ */
+function secretShapedDirective(line: string): string | null {
+  const shapes: readonly { readonly pattern: RegExp; readonly named: (name: string) => boolean }[] = [
+    { pattern: /\b(?:SetEnv|fastcgi_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    {
+      pattern: /\b(?:proxy_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
+      named: n => CREDENTIAL_HEADER_PATTERN.test(n),
+    },
+    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("[^"\r\n]*"|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+  ];
+  for (const { pattern, named } of shapes) {
+    for (const match of line.matchAll(pattern)) {
+      const name = match[1] ?? '';
+      if (named(name) && secretValue((match[2] ?? '').replace(/^"|"$/g, ''))) return name;
+    }
   }
   return null;
 }
@@ -218,6 +256,14 @@ export interface ProvisionDeps {
    * lock.ts acquireInstanceLockSync(instance, mode, {base: INIT_BASE, io: flockIo()}).
    */
   lock(instance: string, mode: LockMode, verb: string): LockHandle;
+  /**
+   * RCY-271: the host's group and account ids, so the sibling judgment (siblings.ts) compares
+   * groups BY gid — a principal's primary group has no name in any declaration. REQUIRED (second
+   * review of C7b, S2): an optional member let hostDeps drop it and the judgment fall back to names
+   * with every gate green; now omitting it is a tsc error. hostDeps answers the host's ids; a
+   * harness without a host says so explicitly with null (declared group NAMES only).
+   */
+  hostIds(): SiblingIds | null;
 }
 
 function readOrNull(path: string): string | null {
@@ -279,7 +325,13 @@ export function hostDeps(): ProvisionDeps {
     readRootFile: readOrNull,
     now: () => new Date(),
     lock: (instance, mode, verb) => acquireInstanceLockSync(instance, mode, { base: INIT_BASE, io: flockIo(), verb }),
+    hostIds: () => hostSiblingIds(provisionExec()),
   };
+}
+
+/** The sibling judgment's ids from the provisioner's own lookups (`getent group`, `id -g`/`id -G`). */
+export function hostSiblingIds(exec: Pick<ProvisionExec, 'groupId' | 'userGroups'>): SiblingIds {
+  return { groupId: name => exec.groupId(name), userGroups: user => exec.userGroups(user) };
 }
 
 /* ── the declaration trust law ────────────────────────────────────────────────────── */
@@ -424,7 +476,7 @@ function readSiblings(
       );
     }
   }
-  return { problems: [...problems, ...siblingRefusals(layout, siblings)], siblings };
+  return { problems: [...problems, ...siblingRefusals(layout, siblings, deps.hostIds())], siblings };
 }
 
 export interface RunOptions {

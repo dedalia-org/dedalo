@@ -1,12 +1,16 @@
+import { config } from '../config';
+import { publicPath } from './base-path';
+
 /**
  * The `Link` header (RFC 8288) that makes offset pagination navigable: a client
  * follows `rel="next"` rather than reconstructing the query it just sent.
  *
  * Building the links FROM the request URL, instead of composing them from the
- * parameters, is what keeps them correct: every filter, the sort, and any path
- * prefix the deployment is mounted under (BASE_PATH, or a reverse proxy's) are
- * carried over untouched, and only `offset` moves. Nothing here needs to know what
- * the other parameters mean.
+ * parameters, is what keeps them correct: every filter and the sort are carried over
+ * untouched, and only `offset` moves. Nothing here needs to know what the other
+ * parameters mean. The PATH is the public one — BASE_PATH + the route path
+ * (utils/base-path publicPath, RCY-107) — never the path as received: the shipped
+ * proxies strip the prefix, and a link built from what Bun saw left the API mount.
  *
  * Only the path and query are emitted — a relative reference. An absolute URL would
  * have to guess the public scheme and host, which a proxied service cannot do
@@ -18,6 +22,7 @@ export function buildLinkHeader(
   offset: number,
   rowCount: number,
   total?: number,
+  basePath: string = config.BASE_PATH,
 ): string | undefined {
   // limit=0 is the count-only request: there are no pages to walk.
   if (limit <= 0) return undefined;
@@ -38,7 +43,7 @@ export function buildLinkHeader(
     // `limit` is set explicitly because the request may have relied on the default;
     // a link that omitted it would silently re-page at whatever the default becomes.
     next.searchParams.set('limit', String(limit));
-    links.push(`<${next.pathname}${next.search}>; rel="next"`);
+    links.push(`<${publicPath(next.pathname, basePath)}${next.search}>; rel="next"`);
   }
 
   if (offset > 0) {
@@ -47,7 +52,7 @@ export function buildLinkHeader(
     // `limit` mid-traversal) must land on the first page, not on a negative offset.
     prev.searchParams.set('offset', String(Math.max(0, offset - limit)));
     prev.searchParams.set('limit', String(limit));
-    links.push(`<${prev.pathname}${prev.search}>; rel="prev"`);
+    links.push(`<${publicPath(prev.pathname, basePath)}${prev.search}>; rel="prev"`);
   }
 
   // No header at all when neither direction applies — an empty Link header is not a

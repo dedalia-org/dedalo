@@ -57,9 +57,12 @@ three behaviours layered on top of that plain string storage:
 1. **One-way hashing on write.** Plaintext entered by the user is hashed with
    Argon2id before it ever reaches the matrix write. The stored value is
    non-reversible.
-2. **Masked on every read.** The component is meant to never emit its real
-   stored value — the API datum, grid/list views, export and diffusion should
-   all substitute a constant mask (`****************`) instead of the hash.
+2. **Never served raw.** The component never emits its real stored value:
+   the API datum, grid/list views, the raw read and every export substitute a
+   constant mask (`****************`) for the hash, and diffusion refuses it
+   outright — an element that maps a password field does not compile, and the
+   publication value doors throw on the model
+   (`src/diffusion/resolve/secret_value_refusal.ts`).
 3. **Verification, not equality.** Because Argon2id incorporates a random salt, two
    hashes of the same password differ. Comparison must go through a
    constant-time verify call, never a string equality check.

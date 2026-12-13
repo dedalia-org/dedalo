@@ -18,6 +18,17 @@
  *   3. the host updater is ALIVE (its heartbeat) — a request nobody will
  *      claim would sit there until the next unrelated install;
  *   4. nothing is pending or in flight — one update at a time;
+ *   4b. the RUN DOOR (RCY-076): the door class is `update_run`, whose rules
+ *      are the update run's own — so it asks what run/start.ts asks
+ *      (journal.ts runDoorBlock: an unclosed NEEDS_DB_RESTORE run, an open
+ *      code-rollback order against this tree (RCY-078), a torn journal, a run
+ *      in flight) and takes the UPDATE_RUN lock (lock.ts) for
+ *      the write, re-asking the journal under it. A held lock is a destructive
+ *      job (move/reset/ontology import) or a run in progress: the host updater
+ *      would replace the container under it. Ids `restore_pending`,
+ *      `rollback_ordered`, `journal_unreadable`, `run_in_flight`, `run_locked`. The host updater
+ *      claims later; a destructive door that starts between the request and
+ *      the claim is the destructive door's own question (door_class.ts);
  *   5. a developer (-dev) target is refused, whatever the installation runs:
  *      Docker has no nightly images (VERSIONING_SPEC §2, §3, S3). Its own id,
  *      `nightly_image` (never `version_refused`: that one's remedy — install
@@ -35,9 +46,11 @@
  *      swap refuses on; RCX-150): a pending rung, a database ahead of the code,
  *      one from an unreachable older major or an unreadable version refuses
  *      with that verdict's own id (`data_version_<state>` — each needs its own
- *      remedy, W9 review3 #4), the door's sentence carried. NOT yet asked by the
- *      host's check-target (a DB-free leaf CLI) — a host-run `--version` update
- *      is still gated only by the walk (RCX-150 host half, open).
+ *      remedy, W9 review3 #4), the door's sentence carried. The host's
+ *      check-target (a DB-free leaf CLI) answers the same ids from the running
+ *      engine's /health `data_version.state` (scripts/ops/image_update_channel.ts,
+ *      RCY-075 — the RCX-150 host half), so a host-run `--version` update is
+ *      gated alike.
  * Refusals are returned as machine ids; the widget turns them into
  * `update.image_request_refused` with the id in `details.refusal`, the client
  * words them (update_code_image_refused_<id>).
@@ -65,6 +78,8 @@ import {
 } from './image_update_channel.ts';
 import { checkUpdatePreconditions, requireDataVersionCurrent } from './preconditions.ts';
 import { nightlyImageMessage, parseReleaseVersion } from './release_identity.ts';
+import { type RunDoorBlock, runDoorBlock, updateRunsRoot } from './run/journal.ts';
+import { tryAcquireUpdateRunLock, type UpdateRunLock } from './run/lock.ts';
 import { type ImageTag, parseImageTag, type WalkRefusal, walkRefusalOf } from './version_walk.ts';
 
 /** Why a request is refused — the closed id set the client labels. */
@@ -75,7 +90,11 @@ export type ImageRequestRefusal =
 	| 'malformed_version'
 	| 'version_refused'
 	| 'nightly_image'
+	| RunDoorRefusal
 	| DataVersionRefusal;
+
+/** Gate 4b's ids: the run door's own reasons (journal.ts RunDoorBlock) plus a held lock. */
+export type RunDoorRefusal = RunDoorBlock['reason'] | 'run_locked';
 
 /**
  * The data-version door's refusal, one id per verdict (each says its own
@@ -127,6 +146,10 @@ export interface ImageRequestSeams {
 	 * verdict, to prove it is thrown, never narrowed (W9 review5 #2/#4).
 	 */
 	dataVersionDoor?: (installedDataVersion?: () => Promise<number[]>) => Promise<unknown>;
+	/** The update-run journals root gate 4b reads (default: run/journal.ts updateRunsRoot). */
+	runsRoot?: string;
+	/** The UPDATE_RUN lock gate 4b takes (default: run/lock.ts tryAcquireUpdateRunLock). */
+	acquireRunLock?: () => Promise<UpdateRunLock | null>;
 }
 
 /** The tag suffix of each channel a manifest item can carry (an absent channel is a release). */
@@ -253,7 +276,54 @@ export async function requestImageUpdate(
 	if (devRefusal !== null) return devRefusal;
 	const dataRefusal = await dataVersionRefusal(seams);
 	if (dataRefusal !== null) return dataRefusal;
-	return recordTarget(target, principal, seams, dir);
+	return underRunDoor(seams, () => recordTarget(target, principal, seams, dir));
+}
+
+/**
+ * Gate 4b (RCY-076): the run door's answer before AND under the UPDATE_RUN lock,
+ * then `write` while the lock is held — the same order as executor.ts
+ * startPlannedRun (a run that released the lock in its restart window still
+ * shows in its journal).
+ */
+async function underRunDoor(
+	seams: ImageRequestSeams,
+	write: () => Promise<ImageRequestResult>,
+): Promise<ImageRequestResult> {
+	const root = seams.runsRoot ?? updateRunsRoot();
+	const before = await runDoorRefusal(root);
+	if (before !== null) return before;
+	const lock = await (seams.acquireRunLock ?? tryAcquireUpdateRunLock)();
+	if (lock === null) {
+		return {
+			ok: false,
+			reason: 'run_locked',
+			message:
+				'An update run or a destructive maintenance operation holds the update lock: let it end before requesting the image update.',
+		};
+	}
+	try {
+		return (await runDoorRefusal(root)) ?? (await write());
+	} finally {
+		await lock.release();
+	}
+}
+
+/** The run door's block as this module's refusal (its reason is the id), or null. */
+async function runDoorRefusal(root: string): Promise<ImageRequestResult | null> {
+	const block = await runDoorBlock(root);
+	if (block === null) return null;
+	return { ok: false, reason: block.reason, message: runDoorMessage(block) };
+}
+
+/** The operator sentence of a run-door block (the start door's own wording). */
+function runDoorMessage(block: RunDoorBlock): string {
+	if (block.reason === 'restore_pending')
+		return `Update run ${block.run_id} needs a database restore: restore it, then close the run with: bun run update abort <note>.`;
+	if (block.reason === 'rollback_ordered')
+		return `Update run ${block.run_id} ordered this code version out (ROLLED_BACK_CODE): wait until the previous version is back, or keep this one on purpose by closing the run (bun run update abort <note>), before requesting the image update.`;
+	if (block.reason === 'run_in_flight')
+		return `Update run ${block.run_id} is ${block.state}: resume or end it before requesting the image update.`;
+	return `The run journal ${block.file} cannot be read (${block.cause}): a human must look at it first.`;
 }
 
 /**

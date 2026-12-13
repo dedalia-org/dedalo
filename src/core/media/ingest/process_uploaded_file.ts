@@ -33,6 +33,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 // The av encoder lives in ../av_versions.ts — ONE encoder for ingest and for the
 // media-versions tool's per-quality build (see that module's header).
+import { avComponentTarget, holdsComponentClaim } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import { moveToDeleted } from '../file_ops.ts';
@@ -60,7 +61,14 @@ import {
 } from '../processing.ts';
 import { regenerateMissingDerivatives } from '../repair.ts';
 import { readStoredMediaItems } from '../tool_support.ts';
-import { type AddFileInput, addFile, stagedFileExtension, stagingDir } from './add_file.ts';
+import { wireLine } from '../wire_line.ts';
+import {
+	type AddFileInput,
+	commitAddFile,
+	prepareAddFile,
+	stagedFileExtension,
+	stagingDir,
+} from './add_file.ts';
 import { writeMediaCompanions } from './companion_writes.ts';
 import { fireMediaIngestEvent } from './ingest_event.ts';
 import { type PdfTranscriptionOutcome, transcribePdf } from './pdf_transcription.ts';
@@ -77,6 +85,15 @@ export interface IngestInput extends Omit<AddFileInput, 'spec'> {
 	 * gets a notice and no job. Every other caller passes nothing: OCR off.
 	 */
 	processOptions?: IngestProcessOptions;
+	/**
+	 * Keep the component claim past the ingest's return, until the caller's
+	 * `releaseBuildClaim` (RCX-094). The ingest DOOR sets it (ingest_and_persist.ts):
+	 * its files_info persist is part of the write the claim protects, and released
+	 * at return a second upload's write-back interleaved with the first one's.
+	 * Unset, an ingest that offers no transcode gives the claim back when it
+	 * returns (a direct caller has no persist to cover).
+	 */
+	holdThroughPersist?: boolean;
 }
 
 /** See IngestInput.processOptions. */
@@ -213,13 +230,12 @@ export interface IngestResult {
 	 */
 	startTranscode: (() => string) | null;
 	/**
-	 * Give back the av upload's hold on the component's build target (A1-01 —
-	 * see claimAvBuildTarget). startTranscode ADOPTS the hold; a caller that does
-	 * not reach it (its own persist threw) MUST release it, or every upload and
-	 * build of that component is refused until the process restarts. Call it in
-	 * a `finally` around persist + startTranscode: idempotent, a no-op after
-	 * startTranscode, after an ingest that offered no transcode, and for every
-	 * non-av model.
+	 * Give back the upload's hold on the component (A1-01, RCX-094 — see
+	 * claimIngestTarget). startTranscode ADOPTS the hold; otherwise the caller
+	 * MUST release it after its persist (always, under holdThroughPersist), or
+	 * every upload and build of that component is refused until the process
+	 * restarts. Call it in a `finally` around persist + startTranscode:
+	 * idempotent, a no-op after startTranscode and for pdf (which takes no hold).
 	 */
 	releaseBuildClaim: () => void;
 }
@@ -256,7 +272,7 @@ async function mintPosterframe(
 		return [];
 	} catch (error) {
 		// An unreadable source, or one ffmpeg cannot read a frame from: the reason travels.
-		return [`posterframe of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`];
+		return [wireLine(`posterframe of ${buildMediaIdentifier(identity)}`, error)];
 	}
 }
 
@@ -287,7 +303,10 @@ function retireStalePosterframeAndThumb(
 		return [];
 	} catch (error) {
 		return [
-			`retiring the previous posterframe/thumb of ${buildMediaIdentifier(identity)}: ${(error as Error).message}`,
+			wireLine(
+				`retiring the previous posterframe/thumb of ${buildMediaIdentifier(identity)}`,
+				error,
+			),
 		];
 	}
 }
@@ -320,7 +339,7 @@ async function noteMasterCopy(
 			rebuild: true,
 		});
 	} catch (error) {
-		derivativeErrors.push(`${targetQuality}.${spec.defaultExtension}: ${(error as Error).message}`);
+		derivativeErrors.push(wireLine(`${targetQuality}.${spec.defaultExtension}`, error));
 	}
 }
 
@@ -461,7 +480,8 @@ export function ocrRefusal(
 
 /**
  * A NEW MASTER of a component_pdf — a PDF or not — supersedes any OCR still
- * running on the old one: stopped BEFORE the move, so a job on the old file
+ * running on the old one: stopped AFTER every refusal of the upload (an upload
+ * that is refused supersedes nothing, RCY-216) and BEFORE the move, so a job on the old file
  * cannot pass its final check in the window the move and the derivative builds
  * open (a `.doc` over a `.pdf` leaves the old PDF on disk, so the job's own
  * fingerprint check would never see that change).
@@ -517,8 +537,40 @@ async function assertUploadStemUnique(
 	await assertUploadStemFree(identity, stem);
 }
 
+/**
+ * The requested tier, refused BEFORE the file is moved when it is impossible — a
+ * rejected upload must leave the staging dir and the media tree exactly as they
+ * were. '' is "unset", not a tier: the client sends an empty selector value, and
+ * tool_upload / tool_import_files must not disagree about what it means (one
+ * normalisation for every entry point). Both rules live beside assertValidQuality
+ * (concepts/media.ts) so their carve-out lists cannot drift from that one's: a
+ * DERIVED tier is unscannable, and a non-normalized extension in a derivative tier
+ * is shadowed by the tier's canonical file.
+ */
+function ingestQualityOf(input: IngestInput): string | undefined {
+	const { spec } = input;
+	const quality = input.quality === '' ? undefined : input.quality;
+	if (quality === undefined) return undefined;
+	assertIngestableQuality(spec, quality);
+	assertNormalizedExtensionForTier(
+		spec,
+		quality,
+		stagedFileExtension(spec, input.tmpName, input.extension),
+	);
+	return quality;
+}
+
+/** An ingest that offers no transcode gives its claim back on return — unless the
+ * caller holds it through its persist (holdThroughPersist, RCX-094). */
+function releasesOnReturn(
+	input: IngestInput,
+	ingested: Omit<IngestResult, 'releaseBuildClaim'>,
+): boolean {
+	return ingested.startTranscode === null && input.holdThroughPersist !== true;
+}
+
 export async function processUploadedFile(input: IngestInput): Promise<IngestResult> {
-	const { spec, identity } = input;
+	const { identity } = input;
 	// RECORD-SCOPED PATH OPTIONS. `properties.additional_path` names a sibling
 	// component whose value ON THIS RECORD is the bucket folder, so the options a
 	// caller resolved from (component, section) alone cannot carry it. Completing
@@ -527,33 +579,18 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	// stays authoritative (completeMediaPathOptions never overrides).
 	const pathOpts = await completeMediaPathOptions(identity, input.pathOpts);
 	await assertUploadStemUnique(identity, pathOpts);
-	// '' is "unset", not a tier: the client sends an empty selector value, and
-	// tool_upload / tool_import_files must not disagree about what it means. One
-	// normalisation for every entry point.
-	const quality = input.quality === undefined || input.quality === '' ? undefined : input.quality;
-	// Refuse an impossible target BEFORE the file is moved — a rejected upload
-	// must leave the staging dir and the media tree exactly as they were. Both
-	// rules live beside assertValidQuality (concepts/media.ts) so their carve-out
-	// lists cannot drift from that one's: a DERIVED tier is unscannable, and a
-	// non-normalized extension in a derivative tier is shadowed by the tier's
-	// canonical file.
-	if (quality !== undefined) {
-		assertIngestableQuality(spec, quality);
-		assertNormalizedExtensionForTier(
-			spec,
-			quality,
-			stagedFileExtension(spec, input.tmpName, input.extension),
-		);
-	}
-	// THE LAST PRE-MOVE REFUSAL (A1-01): an av build of this component is live.
-	// From here the claim occupies the whole component (one build per
-	// component, v6's build lock) until the job
-	// adopts it (startTranscode) or it is released — on a throw below, on an
-	// ingest that starts no transcode, or by the caller (releaseBuildClaim).
-	const claim = claimAvBuildTarget(input, pathOpts);
+	const quality = ingestQualityOf(input);
+	// THE LAST PRE-MOVE REFUSAL (A1-01, RCX-094): a build, an upload or another
+	// operation holds this component. From here the claim occupies the whole
+	// component (one writer per component, v6's build lock — every model but pdf)
+	// until the job adopts it (startTranscode), the CALLER releases it
+	// (releaseBuildClaim, after its persist — input.holdThroughPersist, the door's
+	// mode, RCX-094), an ingest that offers no transcode returns without that mode,
+	// or a throw below.
+	const claim = claimIngestTarget(input, pathOpts);
 	try {
 		const ingested = await ingestUnderClaim(input, pathOpts, quality, claim);
-		if (ingested.startTranscode === null) claim?.release();
+		if (releasesOnReturn(input, ingested)) claim?.release();
 		return { ...ingested, releaseBuildClaim: () => claim?.release() };
 	} catch (error) {
 		claim?.release();
@@ -587,13 +624,17 @@ function ingestUnderClaim(
  * preview, its name record), and touches nothing in the media tree. The claim,
  * not a bare hasLiveJobForTarget question, is what makes the refusal hold for
  * two concurrent uploads: the second one sees the first one's claim. The
- * target is COMPONENT-scoped (avIngestTarget): a per-quality build of any tier
- * refuses the upload, and the held claim refuses any build. null for every
- * non-av model.
+ * target is COMPONENT-scoped (avIngestTarget; avComponentTarget for image, svg
+ * and 3d — RCX-094): a per-quality build or another operation on the component
+ * refuses the upload, and the held claim refuses them. null for pdf
+ * (holdsComponentClaim).
  */
-function claimAvBuildTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim | null {
-	if (input.spec.model !== 'component_av') return null;
-	const target = avIngestTarget(input.spec, input.identity);
+function claimIngestTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim | null {
+	if (!holdsComponentClaim(input.spec)) return null;
+	const target =
+		input.spec.model === 'component_av'
+			? avIngestTarget(input.spec, input.identity)
+			: avComponentTarget(input.identity, 'ingest');
 	const claim = mediaJobs.claimTarget(target);
 	if (claim !== null) return claim;
 	deleteStagedFile(input.userId, input.keyDir, input.tmpName, pathOpts.mediaRoot);
@@ -623,8 +664,11 @@ async function ingestStaged(
 	// file, and the record is dropped with it.
 	const stagingRoot = stagingDir(input.userId, input.keyDir, pathOpts.mediaRoot);
 	const recordedFileName = readStagedDisplayName(stagingRoot, input.tmpName);
-	supersedeLiveOcr(spec, identity, quality);
-	const added = addFile({ ...input, pathOpts, quality, recordedFileName });
+	// Every refusal of the move first (prepareAddFile), THEN the OCR stop, THEN the
+	// move (RCY-216): a refused upload — a staged file gone, a contradicting or
+	// disallowed extension — used to stop the record's live OCR job anyway.
+	const prepared = prepareAddFile({ ...input, pathOpts, quality, recordedFileName });
+	const added = commitAddFile(prepared, () => supersedeLiveOcr(spec, identity, quality));
 	// The staged file is gone (add_file renamed it into the media tree), so its
 	// name record describes nothing. Dropped here rather than by the sweeper so an
 	// ingested file leaves no residue at all.
@@ -737,10 +781,11 @@ async function ingestStaged(
 		// Never swallowed: logged here for the operator's server log AND returned
 		// so the calling tool can put it in front of the user (the scan below
 		// records which tiers actually exist, so the record stays honest about it).
-		const message = (error as Error).message;
-		derivativeErrors.push(message);
-		console.warn(
-			`[process_uploaded_file] derivative build failed for ${spec.model} ${identity.componentTipo}_${identity.sectionTipo}_${identity.sectionId}: ${message}`,
+		derivativeErrors.push(
+			wireLine(
+				`derivative build of ${spec.model} ${identity.componentTipo}_${identity.sectionTipo}_${identity.sectionId}`,
+				error,
+			),
 		);
 	}
 

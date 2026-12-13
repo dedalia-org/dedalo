@@ -15,15 +15,621 @@ shape by the id under which the source tree records each one
 
 Merged since the last release; these ship with the next one.
 
+!!! warning "Action needed when you update"
+
+    - Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.
+    - A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.
+    - A database that is not UTF8 is refused by the installer and at server start.
+    - "Correction: after an in-app update, old database dumps are pruned only once the units are re-rendered, and nothing warns before that."
+    - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
+    - A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.
+    - The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.
+    - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
+    - Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.
+
 ### For users
 
+#### Security
+
+- **The "duplicated values" search (!!) no longer counts records the user cannot see, and oversized searches are refused.**
+
+    A user who could not see every record could still learn that a value was duplicated in records hidden from them. The `!!` search operator did not apply their project restriction in two cases: when it was not the first word of a split search, or when the search named another section or none. Each section of the list is now restricted by its own rules, whatever the search names. A search can hold at most 100 `!!` conditions. A search with more than 1 024 search words in all is refused with a clear message, so that one request can no longer make the server build an enormous query.
+
+    Wire contract: `WC-2026-12-11-duplicate-aggregate-and-term-budget`.
+
+- **A map layer name is shown as text, never run as markup.**
+
+    The layer switcher of the geolocation component displayed the stored layer identifier as
+    markup. It is now shown as plain text.
+
+- **The map tile relay refuses animated PNG and WebP images, as it already did animated GIFs.**
+
+    A map tile is one picture. The tile relay already refused an animated GIF, because each frame costs the browser a full decode, but an animated PNG or an animated WebP with thousands of frames was relayed to every viewer of the record. Animated images of every type are now refused like the GIF, and the map shows the tile as unavailable.
+
+    Wire contract: `WC-2026-12-06-tile-gif-frame-walk`.
+
+- **A "cited by" search no longer answers about a record the user cannot see.**
+
+    A user limited to some projects could ask which of their records cite a record of another project. The relation list refuses that record, but the search answered anyway. The search now checks the cited record with the same rule as the relation list, and refuses a record outside the user's scope.
+
+    Wire contract: `WC-2026-12-11-references-leaf-record-scope`.
+
+- **The thesaurus picker no longer reveals how many links a record outside your projects holds.**
+
+    When a relation field opens the thesaurus as a picker, the tree shows how many more terms
+    may still be linked. That count was taken from the record named in the request even when
+    the record lay outside the user's projects. Now such a record answers exactly like a record
+    that holds no links, so nothing about it can be learned. Saving still checks the real limit.
+
+    Wire contract: `WC-2026-08-14-thesaurus-picker-caller-declared`.
+
+- **A thesaurus picker opened on a readable branch no longer shows the hidden fields of terms it may only pick.**
+
+    When a term picker (a `view: tree` field) expanded a branch the user can read, a child term
+    that lives in a thesaurus the user may only reach through that picker came back with every
+    field the tree shows, not only what the picker's own configuration names. Such children are
+    now trimmed exactly as they already were under a branch the user reaches through the picker
+    alone.
+
+    Wire contract: `WC-2026-12-06-tree-node-record-scope`.
+
+- **The thesaurus tree no longer reveals which terms exist outside a user's projects when a move, a new term or a reorder names them.**
+
+    Adding a term, moving a term or saving an order names a parent node. Before, a user
+    limited to some projects got different answers for a node that did not exist, one
+    outside their projects, one that was an ancestor of the moved term, or one that had
+    children, and could even hang a new term under a node they could not see in the tree.
+    Now the node must be one the user can see, and a node they cannot see answers exactly
+    like one that does not exist ("outside your scope"). Administrators who see every
+    record get the same answers as before.
+
+    Wire contract: `WC-2026-11-28-update-parent-authz`.
+
+#### Changed
+
+- **A 3D field now accepts only `.glb` files by default, because no other 3D format can be shown or published.**
+
+    The default list of accepted 3D formats also offered `obj`, `fbx`, `dae`, `gltf` and `zip`. Dédalo has no 3D converter, so such a file was stored as the record's viewable model without being converted: the viewer could not open it and a published record served a broken file. Convert a model to `.glb` before uploading it. An administrator who set `DEDALO_3D_EXTENSIONS_SUPPORTED` keeps that setting, and a type added there is still copied without conversion. See [the configuration reference](./administration/configuration/config.md).
+
 #### Fixed
+
+- **Choosing a place no longer erases the shapes drawn on the record's map, and asks before moving a map you positioned yourself.**
+
+    Where a place field (for example a location picked from the toponymy thesaurus) moves the record's map, picking a place used to replace the whole map value with the place's: the shapes drawn on that record's map were deleted on save, and a position set by hand was overwritten without warning.
+
+    Now only the place's position and zoom are taken. The record's drawn shapes, tile layers and legend are always kept. If the map is still at a default position (empty, the configured default view, or a position taken from a place), it moves silently as before; if someone positioned it by hand, the editor asks whether to **Replace** that position or **Keep** it, once per picked place: refreshing or reordering the places does not ask again. See [component_geolocation](./core/components/component_geolocation.md#notes).
+
+- **The audiovisual build progress stops when you leave the record, and another user's build no longer reloads your editor.**
+
+    The progress readout of a media build kept counting after the record was closed or
+    re-rendered. A build started by another user also made your component reload as if it were
+    yours. The readout now stops with the record, and only your own build reloads the component;
+    another user's build is re-checked quietly.
+
+- **Creating a record when the connection drops no longer risks a second record.**
+
+    When the answer to a "new record" click (a new section record, a duplicate, a new portal or
+    list element, a new thesaurus child, a note, a preset or a print layout) was lost on the way back,
+    a second click could create a second record. The second click now repeats the first request,
+    and the server answers with the record it already created. An edit whose save had an unknown
+    outcome also now stays marked as unsaved until it is confirmed, even if the field is changed back.
+
+    Wire contract: `WC-2026-12-06-client-unknown-outcome-replay`.
+
+- **Area dashboards count their activity in the database, so a long range no longer loads the whole audit log.**
+
+    The activity chart of an area dashboard (1 month to 1 year) read every activity row of the
+    range into the server and only then kept the sections of the area the user may read. It now
+    asks the database for the counts per day, section and user, for those sections only. The
+    chart shows the same numbers, including activity stored in the older list-shaped format.
+
+- **Opening a record's link no longer waits twice when its position in the list cannot be found quickly.**
+
+    When a link to a record opens the edit page, the server looks up where the record sits in the user's last list, so that "previous" and "next" work. That lookup has three seconds. When the user's last list was slow to search, the server then tried the whole section with another three seconds, so the page could wait about six seconds before it opened. The lookup now has three seconds in total. When they run out, the record opens on its own at once.
+
+- **Deleting an image's last file no longer loses a drawing that had no saved history.**
+
+    When the last file of an image is deleted, Dédalo clears the vector drawing made over it, so the next picture does not open under the old layers. That clear wrote only the emptied value to Time Machine: a drawing that had never been saved through a recorded edit (for example one carried over from an older installation) could not be restored. The clear is now an ordinary audited save: the drawing as it stood is recorded first, so Time Machine can always bring it back, and the record's modification date and every other save step run as for an edit.
+
+- **Grouping a large set of records in the identification tool no longer freezes the server.**
+
+    To report how long the longest chain of resemblances in a group is, the identification tool's grouping measured it from every record of the group. On a large selection that held the whole server for 10 to 24 seconds, during which nobody else's request was answered. The measurement now has a fixed work limit. When a group is too large to measure within it, the tool shows the length as "≥ n", a proven minimum, and marks the group as a chain to read with care. The other results of the grouping are unchanged. See [using the identification tool](./using/tools/using_identify.md).
+
+    Wire contract: `WC-2026-12-11-identify-cluster-chain-bound`.
+
+- **An image file name can no longer take over another image's files.**
+
+    A file name set through `image_id` is now refused when it is the standard name of another component on the same record: the two images would have shared their files, so uploading or deleting one changed the other. Changing the folder value named by `additional_path` is now refused while files exist in the current folder, as renaming already was: the files stayed in the old folder and the record lost them. Delete the media first, then change the value. A media file name with a language suffix longer than 12 characters is no longer taken as a record's file by the record counter check.
+
+- **Thesaurus terms are easier to tap on a phone.**
+
+    A very short term in the thesaurus tree (one or two letters) was narrower than the 44-pixel
+    touch target on a phone. Every term is now at least that wide.
+
+- **The inspector shows the new modification date right after a save.**
+
+    When a save landed while the inspector was still loading the record information, the
+    inspector kept the information from before the save (modification date, configuration state).
+    It now reads it again.
+
+- **A file uploaded by an AI agent keeps its original name.**
+
+    A media file an AI agent uploaded showed Dédalo's internal file name (for example `test99_test3_41.jpg`) as its original name, instead of the name the file had when it was sent. The record now keeps the name the file arrived with, without any folder path.
+
+- **The PDF text extractor works again on PDFs without a language, and a media upload can no longer overwrite another language's transcription.**
+
+    The media tools took the language the browser or an AI agent sent as the language of the file. For a PDF field without languages the browser sends a neutral language code, so the PDF text extractor looked for a file that never exists and failed on every such PDF. Now the field's definition decides: a field without languages ignores any language sent, and a translatable field accepts only one of the installation's project languages (another is refused). A PDF uploaded in a named language now fills that language's transcription, never the one the user happens to be working in. An AI agent's upload result now also reports when the upload replaced existing transcription text (the previous text stays in Time Machine).
+
+    Wire contract: `WC-2026-12-11-media-tool-lang-rule`.
+
+- **Sorted lists over several sections, or sorted by a related record's id, no longer repeat or skip records between pages.**
+
+    Some sorted lists could show a record on two pages and leave another one out. This happened in a list over several sections that share storage (several thesauri, for example) sorted by a column where records tie, and in a list sorted only by a related record's id. Records that tie are now always kept in the same order, so the pages split the list exactly. A list sorted by a date no longer fails for everyone because one record stores an out-of-range date: that record now sorts last.
+
+    Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
+
+- **A refused or failed request no longer changes the operator notice banner, and read-only records take no edit lock.**
+
+    The notice banner at the top of the page could be cleared or replaced by the answer to a
+    request that had failed. It now changes only from a successful answer. Opening a record you can
+    only read no longer takes an edit lock on it.
+
+- **Creating an identifying image from a video no longer leaves empty records behind.**
+
+    **Create identifying image** in the posterframe tool now checks the video before it creates anything: a video with no file or with sound only is refused without adding a record to the portal. If the frame cannot be extracted after the record was created, that record is removed again. The image always goes to the image component the portal declares in its ontology. The list of records that can receive the image only shows records you can read, and a video referenced by more than 1000 records is refused with a message instead of loading them all.
+
+    Wire contract: `WC-2026-12-11-posterframe-judge-before-create`.
+
+- **Replacing a posterframe keeps the previous one in deleted/.**
+
+    Choosing a new frame for an audiovisual record, or uploading a new 3D capture, used to overwrite the existing posterframe permanently. The previous posterframe now goes to the `deleted/` folder first, as every other replaced media file does, so it can be recovered. An extraction or upload that fails moves nothing.
+
+- **Searches that named an impossible date, an enormous number or a malformed relation no longer fail the whole list, and paged multi-section lists no longer repeat or skip records.**
+
+    Several searches made the whole list fail with an internal error: a Time Machine or Activity date naming a day its month does not have (30 February), a very distant year searched by day, a number with tens of thousands of digits, or a relation-children search whose value was not a valid record reference. Each is now refused with a clear message saying what is wrong. Sorting by the id of a related record now sorts by that record's id (it sorted by the listed record's own id, and two id sorts in one list failed). A list over several sections stored in the same table (several thesauri, for example) could show the same record on two pages and never show another: its default order now separates records that share an id. Searching the same section several times over, or with thousands of relation values, no longer multiplies the permission checks.
+
+    Wire contract: `WC-2026-12-11-search-bounds-and-identity`.
+
+- **A list whose record count failed once shows its total again.**
+
+    When counting the records of a list failed (for example a slow count that timed out), the
+    list never showed a total again for that search until the page was reloaded. The next display
+    now counts again.
+
+- **Shifting all time codes of a transcription no longer merges marks that are out of order.**
+
+    The time-code tool's **change all time codes** rewrote the marks one value at a time, so a transcription whose marks were not in time order in the text (a correction, a pasted passage) ended with several different marks on the same time. Each mark is now shifted from its own value in one pass. A shift that rounds the milliseconds up now carries into the seconds instead of writing a four-digit millisecond value that is no longer a time-code mark, and every time code the engine writes stays between 00:00:00.000 and 99:59:59.999.
+
+    Wire contract: `WC-2026-12-11-grid-duration-tc`.
+
+- **Dropping a record on a thesaurus term creates a term only when the tool can link it.**
+
+    In the cataloging tool, dropping a record on a term created a new empty term even when the
+    tool was not configured to link the record into it. Such a drop is now refused before anything
+    is created.
+
+- **Two thesaurus fields on one record open their own picker.**
+
+    With two thesaurus-backed fields on the same record, the second field reused the picker of
+    the first one, so a term chosen there was added to the first field. Each field now opens its own
+    picker.
+
+- **A thesaurus search that cuts a long level now lets you see the rest of it.**
+
+    A thesaurus search shows at most 300 terms per level. A level cut there ended at the cut, and
+    there was no way to see its other terms from the search result. A cut level now offers
+    "Show more", which adds the rest of the level, and a notice says the result is cut.
+
+- **The Time Machine preview shows the date of the version it shows.**
+
+    Clicking several versions quickly in the Time Machine could leave the date of an earlier
+    click next to the preview of the last one. The preview now shows only the date of the version
+    displayed.
+
+- **Three Spain toponymy terms no longer show under two branches.**
+
+    The 7.0.0-beta.10 Spain toponymy data still gave three terms of Polopos (Granada) two parents:
+    Castillo de Baños, Haza del Trigo and La Guapa showed under both Polopos and La Mamola. They
+    now have the single parent La Mamola. A new installation gets the corrected data; an
+    installation that already has the Spain hierarchy gets it by re-importing it (this discards
+    the editors' changes to that hierarchy).
+
+- **Automatic transcription no longer overwrites text you typed during the run, nor mixes languages.**
+
+    Text you saved or typed in the transcription while an automatic transcription was running
+    was replaced by the result without asking. The tool now asks again before replacing it. An
+    interrupted transcription is resumed only in the language it was transcribing, and the readiness
+    line names that language. Assigning speakers or rebuilding paragraphs while another language is
+    still loading is refused instead of writing one language's text into the other. The values in
+    the Record selector are shown as text.
 
 - **Long values in the Activity list's Data column no longer widen the list past the window.**
 
     An upload entry stores its file details as one long unbroken line; the Data column grew to fit it and pushed the list wider than the window. The text now wraps inside the column.
 
 ### For administrators
+
+#### Security
+
+- **The app page is served by the engine, with its Content-Security-Policy, on every web server site.**
+
+    The installer's sites and the reference configurations served `/dedalo/core/page/` and the other HTML documents straight from the client folder, so the page reached the browser without the engine's `Content-Security-Policy`. Every site now proxies the page and every `.html` document under `/dedalo/` to the engine; scripts, styles and images are still served from the folder. Re-render an installed site with `--refresh-units`; a hand-written site needs the page location of the updated [reference configurations](./install/reverse_proxy.md#a-site-written-by-hand).
+
+- **Publication by a project-scoped user no longer copies values from records they cannot read.**
+
+    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged.
+
+    Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
+
+- **A password field can no longer be published by diffusion.**
+
+    A diffusion map that named the users' password field published the stored password hash to the public database and API. Such a map is now refused: the publication element does not compile and the error names the field to remove. See [component_password](./core/components/component_password.md).
+
+    Wire contract: `WC-2026-12-11-diffusion-refuses-secret-value`.
+
+- **Hierarchy checks and repairs only look into sections you may read, and maintenance repairs are recorded under the user who ran them.**
+
+    A hierarchy may declare a section that is not its own as the home of its terms or models. Checking
+    or repairing such a hierarchy (the hierarchy tool's *Inspect*, the repair, the reconcile from
+    Maintenance) used to look into that section with full rights, whoever ran it, and could show or link
+    record ids of a section the user may not read. It now looks only into what the user may read: a
+    section they cannot read is reported as *not inspected* and left as it is, and a root record they
+    cannot see is never dropped.
+
+    The Maintenance buttons that write records (*Run reconcile* with apply, *Sync active status* in the
+    hierarchy export panel, *Rebuild user stats*) now record their changes in the Time Machine under the
+    user who pressed them, instead of the superuser.
+
+    Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
+
+- **A hierarchy repair run by a user with partial access no longer links or creates a root from what that user happens to see.**
+
+    When a hierarchy's root term is not set, the repair picks it: the only record without a parent, or a
+    new one when the section is empty. For a user who sees only part of the section, that choice was made
+    over the part they see, so a stray record could be linked as the root for everyone, or a second root
+    created beside one they could not see. The choice is now always made over the whole section. When it
+    cannot be acted on for that user, the repair says that an administrator must link the root, and
+    changes nothing.
+
+    Wire contract: `WC-2026-12-11-hierarchy-foreign-target-read-judged`.
+
+- **Proposals from a vision model no longer send restricted records to an external provider.**
+
+    The identification tool's vision proposals checked only whether the photograph could leave the server. The list of terms it sends with the photograph (up to 200 labels per criterion, each the label of a record) was sent to an external model even when those records belong to a section that is forbidden to leave the server, or when the installation never allowed record content to go to external providers. Now, for an external model, a record whose section is restricted stops the vision proposal, and a criterion whose terms include a restricted record is skipped (the reason is shown as `vocabulary_egress_restricted`). A local model is not affected.
+
+    Wire contract: `WC-2026-12-11-identify-vision-record-egress`.
+
+- **A key or certificate with an upper-case extension (server.KEY, BACKUP.PFX) no longer enters a locally built Docker image.**
+
+    The build context of a local image build denies key and certificate files at every depth (`.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`), but only in lower case, while Docker matches names case-sensitively. A file such as `client/tls/SITE.KEY` or a Windows export `src/keys/BACKUP.PFX`, left untracked inside the code tree, was copied into the image — although a tree code update refuses the same file. The image build now matches those extensions in any letter case, exactly as the tree code update does, and a gate holds the two rules equal. Rebuild an image built on a host that held such a file, and treat the key as exposed.
+
+- **The developer route's serve check no longer hands the root password to its curl processes.**
+
+    When the root password was given through `DEDALO_INSTALL_ROOT_PASSWORD`, the developer route's last step (the check that `bun run dev` serves) started each of its `curl` requests with the installer's original environment, password included, where the same user or root could read it. Those requests now get only the path, home and locale variables. Every process the installer starts is now given its environment explicitly.
+
+- **Media failure messages shown to curators no longer reveal server file paths.**
+
+    When an upload, a cache rebuild or an audio/video version build partly failed, the messages returned to the user quoted the underlying error, which named absolute paths on the server. They now give the failing tier or record and a plain reason; the full error is written to the server log. Finished audio/video version jobs report their new files relative to the media folder.
+
+    Wire contract: `WC-2026-12-11-media-failure-lines-wire-safe`.
+
+- **A crafted audio/video or PDF upload can no longer exhaust the server's memory through the media helper programs.**
+
+    Dédalo runs helper programs (`ffprobe`, `pdftotext`, …) on every uploaded file, and read their whole answer into memory. The size of that answer is chosen by the file: a video whose metadata tag is mostly control characters, or a small PDF whose pages all repeat one compressed block of text, produced gigabytes and could stop the server for every user. Now every answer is read up to a limit and the helper is stopped past it: `DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES` (4 MB) for file descriptions, `DEDALO_PDF_TEXT_MAX_BYTES` (32 MB) for the text extracted from a PDF. A file over a limit is refused with a "too large" message and nothing is written. Video probes now ask only for the few values Dédalo uses, so the stream list the player reads carries those values only. Separately, *Conform headers* in the media versions tool now refuses the original (master) file, keeps every audio, subtitle and timecode track of the file it conforms, and never overwrites an earlier preserved copy — the earlier one goes to the `deleted` folder.
+
+    Wire contract: `WC-2026-12-11-media-streams-named-entries`, `WC-2026-12-11-media-child-output-caps`.
+
+- **The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.** *(action needed)*
+
+    Every v6 sample configuration shipped `DEDALO_PROTECT_MEDIA_FILES=false`, so an installation that never chose open media still carried the line, and the server read it as "media protection off": unpublished records and master-quality originals readable by anyone who guessed a URL. That value is now ignored, and the server uses the protected default (`publication`: logged-in users see everything, anonymous visitors only published records in the public quality folders). `DEDALO_PROTECT_MEDIA_FILES=true` still means `private`. The v6 configuration migrator now writes a v6 `true` as `DEDALO_MEDIA_ACCESS_MODE=private`, does not carry a `false`, and prints a warning that says so. **Action:** if this installation really must serve its whole media tree to anyone, set `DEDALO_MEDIA_ACCESS_MODE=false` in `private/.env` and regenerate the web server rules. See [Media access protection](./administration/configuration/media_protection.md).
+
+- **A private image or video quality can no longer be served to anonymous visitors through a folder named like a public one.**
+
+    The web-server rules that let anonymous visitors read published media matched the public quality name anywhere before the file. A record whose files sat in a sub-folder named like a public quality (for example a `1.5MB` folder inside the private `6MB` quality) had its private file served. The rules now accept only the section's own path prefix before the public quality, so these files answer 404 to anonymous visitors. The rule files regenerate on their own at the next login or update; nginx still needs a reload.
+
+- **Apache sites no longer read the instance's `.htaccess`; both web servers include root's own copy of the media rules.**
+
+    The media access rules the engine generates live in `MEDIA_PATH`, a folder the instance user writes. An Apache site used to read the generated `.htaccess` from there, so a file the web-facing engine wrote changed Apache's behaviour for the media tree (and, with the override list the site allowed, could switch CGI back on). Every Apache site now has `AllowOverride None` everywhere and includes root's own copy of the rules, which `dedalo-media-rules.sh --apache` renders into `/etc/apache2/dedalo/<instance>/` (`/etc/httpd/dedalo/<instance>/` on the RHEL family), as nginx sites already did. The script accepts a generated file only when it is this release's rules with the engine's values in their fixed form, and `MEDIA_HTACCESS_ADDONS` only in the engine's own closed grammar, judged again by the script.
+
+    The site now includes the copy whatever the media access mode: with the gate off the copy holds the hardening alone. **After changing the media access mode, refresh the copy as root and reload the web server**, on Apache too (the command is in [Production › Changing the media access mode](./install/production.md#changing-the-media-access-mode)). An existing install gets the new site with `--refresh-units`, on Apache and on nginx. On an nginx host where no instance included the media map yet (all installed with the gate off), the same run also writes the host-wide `/etc/nginx/conf.d/dedalo-00-media-map.conf`, which the rules need. The Docker full stack's nginx also includes the engine's rule files in every mode now; with the gate off they hold the hardening alone.
+
+    A refresh of a running instance (`--refresh-units`, or the command printed on Done) refuses when the engine's rule file is missing and keeps the current copy: it no longer installs the rules without the access gate.
+
+- **The web server now serves only media files — never upload staging, deleted versions or anything else under the media folder.**
+
+    The media folder holds more than media: the upload staging area (files other users have not finished importing), the soft-deleted versions in `deleted/` folders, and the generated web-server rules. Logged-in users could read all of it, and anonymous visitors could read the deleted versions of a published record. Now only the media type folders (`image`, `av`, `pdf`, `svg`, `3d`) are served, and no `deleted` folder ever is, in every protection mode. On nginx, a rule an administrator adds for caching images or video (`location ~* \.(jpg|mp4)$`) can no longer bypass the access gate. Published files of sections that use an initial media path are now visible to anonymous visitors, as intended. `MEDIA_HTACCESS_ADDONS` lines must follow a fixed grammar (rewrite allow/deny lines, CORS headers); a set with one line outside it is ignored entirely and the server log names the line.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
+- **The nginx request-rate ceiling can no longer be skipped by sending a `Content-Range` header.**
+
+    The API location counted a request against the per-address zone only when it carried no `Content-Range` header, so any client could send one and leave the 20-requests-a-second ceiling. Both zones are now keyed by the source address alone: the API location counts every request in the API zone, and the multipart-upload location every request in the upload zone. Apache sites have no request-rate ceiling, and the documentation no longer suggests `mod_ratelimit`, which limits bandwidth, not requests. Re-render an installed site with `--refresh-units`.
+
+- **Publication host: an Apache media rule can no longer serve a folder beside the media folder.**
+
+    The publication host's agent now refuses an Apache `Alias` whose web address ends in `/` but
+    whose folder does not. Apache adds the rest of the requested address to the folder name, so
+    `Alias /media/ "/var/www/media"` would have served `/media/_old/…` from the neighbouring folder
+    `/var/www/media_old/`. The rules Dédalo writes have never used this form, so existing hosts are
+    not affected. nginx's `alias` was already checked this way.
+
+- **Publication host: root's audit rotation runs from its own copy, never from the agent's tree.**
+
+    The hourly audit-rotation job runs as root. It used to run the agent's checkout with the
+    installed Bun, so an account able to change a file in `agent_dir`, or the Bun binary, could
+    run code as root. `apply` now copies the rotation code and a verified Bun into
+    `/var/lib/dedalo_publication_host/_host/audit_rotator/<instance>/`, root-owned, and the job
+    runs only that copy. `apply` refreshes the copy whenever the agent's code changes. It also
+    refuses an `agent_dir` that holds any file or directory owned or writable by an account
+    other than root, and names the `chown`/`chmod` that fixes it. The command that checks the
+    audit chain by hand changed to match: see the publication host operations guide.
+
+- **Publication host: a rotated audit segment can no longer be rewritten before it is sealed.**
+
+    When the publication host's audit trail rotates, the month being sealed was set aside as a
+    file the agent account still owned and could write, until root sealed and chain-hashed it.
+    Root now records the exact bytes of the trail under the rotation lock, makes the set-aside
+    file root's and append-only before the lock is released, and refuses to seal anything that
+    no longer begins with those bytes: the file is kept as evidence and every later run fails
+    loudly in the timer's journal. Bytes added after the capture by a writer that bypassed the
+    append lock are sealed too, with a warning.
+
+- **Publication host: a database named for the public APIs may no longer be one of MariaDB's own schemas.**
+
+    Before, a publication-host draft (or a hand edit of one) could name `mysql`,
+    `information_schema`, `performance_schema` or `sys` as a database for the public APIs, and
+    `provision init` granted the anonymous API account `SELECT` on it. The public API v2 then
+    served those tables, `mysql`'s account password hashes included. Every door that reads a
+    database name — the draft, the work system's panel, the statements init prints and the
+    grants it runs as the MariaDB administrator — now refuses those four names, in any case,
+    and says which schema was named. See
+    [when init asks for the account](./install/publication_host_one_machine.md#when-init-asks-for-the-account).
+
+- **Publication host: init no longer removes or renames, as root, a code tree another account owns.**
+
+    In the home layout the site account owns the home until init gives it to root. It could create
+    `host_agent.dedalo-init.new` (the name init builds the new code under), `.dedalo-init.prev`, or
+    the relocated `dedalo_host_agent` beforehand, and init — as root — removed or renamed that tree
+    by walking it by name. Whoever owns a directory in the tree can swap a name for a link to `/etc`
+    mid-walk and have root delete what the link names. Init now stops before acting when any of
+    those names, or the state root, exists and another account owns it, and every tree root removes
+    or renames must be root's alone — the tree and the directory it lives in — or it is refused whole,
+    nothing removed. A single file of root's in a root-owned sticky directory — the host map's
+    `contrib/`, which the publication group writes by design — is still removed: there no other
+    account can rename it, so `init --resume` can undo a hand-map seed. See [`code.install`](./install/publication_host_troubleshooting.md#init-code-install).
+
+- **Publication host: init no longer prints a credential from a vhost it may not edit.**
+
+    Before, when a vhost that is not root's (or is group-writable) still held the old manual
+    guide's lines, init listed each line to remove by hand with its value in clear —
+    `fastcgi_param DB_PASSWORD …` or `SetEnv DB_PASSWORD …` — in the report, in *needs your
+    action* and in `--questions`. Those lines are now redacted like every other line init reads
+    from your files: the line numbers stay, the values are shown as `***`. Redaction also covers
+    `AuthLDAPBindPassword`, a systemd `Environment=` line, and request or proxy headers with a
+    credential-shaped name such as `X-Api-Key`.
+
+- **Publication host install: the source checkout's git status no longer runs with root's terminal.**
+
+    `install.sh` prints the source checkout's git commit and its number of uncommitted changes.
+    It runs git as the checkout's owner, which is correct, but that child process still shared
+    root's terminal. A checkout configured to run a program from git (an fsmonitor hook, a
+    filter) could type into root's terminal or read from it. Git now runs in its own session
+    with no terminal, no system or user git configuration, no hooks and no fsmonitor. Its
+    output is shown only when it is a plain commit id and a plain count.
+
+- **Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.** *(action needed)*
+
+    When one server runs several publication host instances, each one's Publication API v2 now
+    owns a fixed set of local ports: its v2 port and the four ports right above it, where a new
+    release is test-started. The agent may start that test copy only on those four ports, and
+    `provision check`/`apply` refuses two instances whose ports meet — whichever instance is
+    applied second (a loopback agent listener counts too). systemd enforces it as well: each
+    instance's v2 service may bind only its own port and its test copy only those four, so the units
+    now need systemd 249 (every supported system ships 252 or newer). The setup panel and `init` now
+    propose a v2 port five above the instance before it (3100, 3105, 3110…) instead of the next one.
+    `provision check`/`apply` also refuses an instance whose v2 group, or the group that opens its
+    agent socket, is held by another instance's accounts, compared by group id (a user's own group
+    included), in both directions.
+
+    Installing or rolling back a v2 release now proves that the health answer came from that
+    instance's own service: if another process answers on its port, the release is refused as
+    unhealthy instead of being reported installed. Every v2 install and rollback also stops any
+    test copy left running, including one whose stop failed earlier.
+
+    **On update:** a second instance declared with a v2 port inside the first one's four test
+    ports (for example 3100 and 3101) is now refused; give it a port at least five above the other
+    (3105), then run `provision apply` again.
+
+- **Publication host: the media include check now closes Apache's word splitting and interpreted values, and an nginx alias that would serve outside the media root.**
+
+    The publication host agent checks every media include against a closed list before the web
+    server loads it. On Apache, a form feed, vertical tab or carriage return inside a line let a
+    proxy rewrite rule pass as a harmless one, and a `Header` value could read any file the web
+    server can read (`expr=%{file:…}`). Such lines are now refused: a directive line is plain
+    printable text, and `Header`, `<If>` and `RewriteCond` accept only the literal shapes Dédalo
+    writes. On nginx, an `alias` is now judged together with its `location`: a pairing that would
+    serve files beside the media folder (`location /m { alias <media root>/; }`) is refused. The
+    includes Dédalo renders are unchanged and keep passing.
+
+- **Publication host on one machine: the install block runs a checked, root-only copy of install.sh.**
+
+    The **Install on this server** block no longer runs `install.sh` straight from the release tree,
+    which the account that runs Dédalo can change. The block now copies the script to
+    `/root/<instance>.install.sh` and checks the copy against the sha256 the panel read when it showed
+    the block. It then runs that copy. If the script changed in between, the block runs nothing and
+    asks you to reload the panel. If the panel cannot read the script, the block says so and contains
+    nothing to run.
+
+- **Publication host and site builder: provisioning never prints a credential written as a directive.**
+
+    Before printing anything, `provision` on the publication host agent and on the site builder
+    checks that the line does not hold a credential value. That check used to catch only
+    `NAME=value`. It now also stops credentials written as web server or unit directives, such as
+    `SetEnv DB_PASSWORD …`, `fastcgi_param …`, `env[…] = …`, a request header such as
+    `X-Api-Key` or `Authorization`, `AuthLDAPBindPassword …`, and a key placed after
+    `Environment=`. When the check fires, the run stops and names the key, never the value.
+
+- **Publication host: init no longer prints a fapolicyd rule that lets every account run a shared program directory for the work system's Bun.**
+
+    When the work system on the same server runs a Bun from a directory that holds other programs
+    — a hand-installed `/usr/local/bin/bun` — the commands init printed for `host.fapolicyd_work`
+    wrote `allow perm=execute all : dir=/usr/local/bin/`, letting every account run every program
+    there past fapolicyd. The same rule already refused it for the publication host's own Bun. init
+    now holds the work system's Bun to it too: it lists that directory, and when it holds anything
+    but the Bun (or cannot be listed) prints no rule, names what else is there, and asks you to
+    install Bun under `/opt/dedalo/bun/<version>/`. See
+    [the work system under fapolicyd](./install/publication_host_rhel.md#the-work-system-under-fapolicyd).
+
+- **Pushing the Publication APIs never ships a credential file or a private key to a publication host.**
+
+    A work system with no verified release (an install from a git checkout) builds the Publication
+    API bundles from its own files as they stand. A copy of a credential file left in
+    `publication/server_api` — an edit backup such as `v2/.env.bak` or `.env.development`, a backup
+    copy of the v1 configuration file beside it — or a private key was packed into the
+    bundle and installed on the publication host with the work system's database credentials. The
+    bundles now apply the same rule the publication-host kit always applied: a file named like a
+    credential, any copy of the v1 configuration, or a file holding a private key stops the push with
+    `bundle_refused:secret`, naming every such file, and nothing is sent. Move the files out of
+    `publication/server_api` and push again. A bundle built before this update is rebuilt on the
+    next push instead of being reused.
+
+- **The publication API v1 documentation page only sends its "Try it out" requests to the site serving it.**
+
+    A link to the v1 documentation page could name another server in its address (`?host=…`), and every "Try it out" request — with the access code the visitor typed — was sent there. The page now always calls the server it is served from, whatever the link says, and the specification it loads no longer names a fixed host.
+
+- **The publication API's per-request data budget now counts what a response really carries, and a batch stops inside the budget.**
+
+    The public API v2 refuses a request that would read more than 20,000 rows or about 32 MB, but several paths were charged far less than they sent: a related record shared by many rows, a resolved JSON column, the excerpts a search adds to its results and the framing of an agent (MCP) answer were weighed as a few bytes each, so one anonymous request could still build a response hundreds of times the budget. Each is now charged at the size it is sent, and a read that would cross the budget is refused before it is sent — including when the sub-queries of one `POST /batch` read at the same time. In a batch, a sub-query stopped by the budget, the statement cap or the time limit now answers its own error inside the `200` envelope, like any other failed sub-query, instead of turning the whole batch into an error; the batch path guard also judges the path the router really runs. Agent (MCP) answers are compact one-line JSON. Scanning a long audiovisual transcription full of unterminated annotation marks, and finding the pages of many text excerpts, now take time proportional to the text, not seconds per request; a failed schema lookup is retried once for all the requests waiting on it, not once per request.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-batch-stops-inline`, `WC-2026-12-11-publication-api-v2-mcp-compact-text`.
+
+- **Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.** *(action needed)*
+
+    A search group can include text from linked records (for example, the name of a linked person). Semantic search checked the user's access to the record's own fields only, so a user who may not read that linked field still found the record by its text and read it in the result snippet. Every field a group includes is now checked at the section it comes from, in semantic search, retrieval, grounded answers and the AI assistant's search tools. **Action needed:** text indexed before this update does not record which fields it includes, so it is withheld from everyone until it is indexed again. On an installation with semantic search enabled, run `bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo>` for each section that has search groups; the regular drain then re-indexes them. See [the RAG guide](./administration/ai/rag.md).
+
+    Wire contract: `WC-2026-12-11-rag-group-nested-acl`.
+
+- **One oversized API request can no longer freeze or exhaust the server before it is refused.**
+
+    Every API request was limited in size (8 MB for a logged-in user), but not in shape: a request of a few megabytes holding millions of tiny items made the server spend seconds and gigabytes of memory checking it, freezing every other user, before it was refused. Each request is now measured before anything else is done with it — how many values it holds, how deeply they nest, how long its longest list is and how much text it carries — and one past a limit is refused at once with a "request exceeds its budget" message. Each request also has a work budget: what it asks the server to do is counted before it is done, and a request that asks for too much is refused instead of running for minutes. The limits are configuration keys (`SERVER_REQUEST_MAX_NODES`, `SERVER_REQUEST_MAX_DEPTH`, `SERVER_REQUEST_MAX_ARRAY`, `SERVER_REQUEST_MAX_STRING_BYTES`, `SERVER_REQUEST_WORK_UNITS`) far above anything the application sends; an installation with a legitimate need raises the key the message names. The values a save carries (a profile's whole permission matrix, a long transcription) are not counted against these shape limits — only their size and the work they cause are. Requests that named the same column many times, or a list of new entries without ids, are now handled in time proportional to their size instead of its square; and the relation graph view now labels graphs of any size (it asked for every label in one request, and past 1000 nodes some or all labels stayed provisional).
+
+    Wire contract: `WC-2026-12-11-request-weight-budget`.
+
+- **The rich-text image migration can no longer be tricked into publishing a file from outside the web image folder.**
+
+    The *rich text images* maintenance repair copies the images a text embeds into keyed, publishable names. An editor could write an image address with an encoded `../` in a text, and the repair, run by the root user, copied whatever file that address reached — another record's master, or the server's private settings — into the public web image folder. Image addresses are now decoded before they are judged, any address that leaves the web image folder is ignored, and the repair copies only regular files that sit directly in that folder (never a link).
+
+- **The root installer, the --refresh-units verb and the health watchdog can no longer be stalled or blown up by what the service user controls**
+
+    Hardening against a compromised instance account (code running as the service user).
+    Root-run pieces that waited on, or read, something that account controls now bound it
+    in time and in bytes:
+
+    - **The production installer's host steps** return at their timeout even when a process
+      that left the step's process group keeps the command's output open (the output is
+      closed after a short grace, and the step says so), and a command's output line is cut
+      at 64 KiB instead of growing without limit.
+    - **`--refresh-units`** kills a root command's whole process group at its bound, so a
+      script's helper (for example the copy of the media rules) never keeps running as root
+      after the verb reported the timeout. Its commands also run with the installer's fixed
+      environment, never the operator's.
+    - **The health watchdog** (it runs as root every 30 s) reads the boot marker, the code
+      update sentinel, the `.env` fallback and the `/health` answer only as small regular
+      files or bodies: a FIFO, a huge file or a symbolic link reads as "no marker" / "no
+      pending update", so the server is restarted rather than skipped or rolled back. Both
+      watchdog units now carry `TimeoutStartSec=300`, so a probe that hangs anyway fails and
+      the timer fires again — before, one stuck probe silently switched automatic restart
+      and rollback off.
+    - **The installer's first-backup check** (`host_backup_verify`) reads the instance's
+      `LAST_OK` verdict only as a small regular file: a FIFO, a link or an oversized file is
+      "no verdict" (the step fails, it never hangs).
+    - **`install.sh`**, run as root in a checkout another account owns, installs the
+      installer's dependencies as that owner in a new session with no access to root's
+      terminal; its output is shown once it ends, with control characters removed.
+
+    Installer-managed hosts get the new watchdog script and units with `--refresh-units`; a
+    hand-installed host installs the root-run scripts and the unit templates again, as after
+    any update ([Upgrading](./install/upgrading.md)).
+
+- **Site builder: `provision adopt` no longer moves a tree a planted link names**
+
+    Adopting a pre-instance install moves each release store and the audit trail into the new
+    layout, as root. Those trees sit under roots the old service user owns. Before, a symbolic
+    link planted on the way (for example `PREPROD_ROOT/.releases` pointing elsewhere) made root
+    move whatever it named — another museum's store, or a system directory — into this
+    museum's webspace. Now the move refuses a link in any directory root does not own alone,
+    and it moves only a real directory (or, for the audit trail, a regular file) owned by the
+    service user named in the old unit. A refused step names the path and moves nothing. The
+    same pinned walk now covers the files `provision remove` deletes. See
+    [Adopting an existing single install](./administration/site_builder.md#adopting-an-existing-single-install).
+
+- **Image drawings are checked by their structure before they are saved.**
+
+    The drawing layer saved over an image (its SVG overlay) is now read as XML before it is written: anything other than drawing markup — a script in any namespace, an HTML element, an event handler, a disguised `javascript:` link — refuses the save, where before only some spellings were caught. On Apache without `mod_headers`, the drawing overlays are no longer served at all (images show without their drawing) until `mod_headers` is enabled, because they could not be served with their protective headers.
+
+- **Each user's upload area now has a size limit, and abandoned uploads are cleaned up for everyone.**
+
+    Files uploaded but not yet imported, and unfinished uploads, now count against a per-user limit, `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` (20 GB by default, `0` switches it off). An upload that would go past it is refused with a message telling the user to import or remove staged files first. Unfinished uploads untouched for 24 hours are now collected for every user, by a sweep that runs at most once an hour when anyone uploads or opens an upload list. Before, they were only collected when the same user opened the same upload list again. Files waiting to be imported are never removed.
+
+    Wire contract: `WC-2026-12-11-upload-staging-quota`.
+
+- **An empty `DEDALO_AGENT_WRITE_SECTIONS=` or `DEDALO_MCP_WRITE_SECTIONS=` now means nothing is writable, as documented; it used to open every section.**
+
+    These settings narrow which sections the assistant and the MCP server may write. Left out, they narrow nothing. Written with an empty value — the way an administrator locks writes — they were read as "left out", so every section the user could write stayed writable. An empty value (or `[]`) now allows no section at all. A listed set of sections works as before. See [the assistant's configuration](./administration/ai/assistant/configuration.md).
+
+#### Changed
+
+- **The acquisition tools read auction and journal pages without cheerio, so a dependency audit no longer reports its css-what advisories.**
+
+    The numismatic and bibliographic acquisition tools used the `cheerio` library to read the pages they harvest. Its selector engine required an old `css-what` release with three published advisories and no fixed version that `cheerio` accepts, so a dependency audit of an installation kept reporting them. The tools now read pages with the same parser a browser uses (`parse5`) and current releases of the selector libraries, and `cheerio` is no longer installed. The tools' selectors are fixed in code, never taken from a page or a user, so the advisories were not reachable through them. What the tools extract is unchanged. The only difference is in badly broken markup: a raw `<` or `>` inside an attribute of a stored lot description is now written escaped, as the HTML standard requires.
+
+- **A true/false setting must now be written exactly `true` or `false`; any other spelling stops the server from starting.** *(action needed)*
+
+    Before, the server read a true/false setting in several places that disagreed: `TRUE`, `1` or `yes` switched a feature on in one place and left it off in another, and an empty value on a setting whose default is on meant "on" in one place and "off" in the next. Now each true/false setting in `private/.env` (or the environment) is checked once when the server starts. Anything other than exactly `true` or `false`, in lower case, stops the start with a message that names the setting. An empty value is still accepted where the default is off. **Action:** if the server refuses to start after the update, write the setting it names as `true` or `false`, or delete the line to use the default. See [Configuration › administration](./administration/configuration/administration.md).
+
+- **The installer no longer generates DEDALO_SALT_STRING, which nothing in v7 reads.**
+
+    The installer used to generate `DEDALO_SALT_STRING`, show it once, and ask you to keep it with your backups because "the stored passwords cannot be verified without it". That was wrong: v7 stores each password as an Argon2id hash that carries its own salt, and the v6 key only ever seeded a session token. Nothing in v7 reads it.
+
+    A new install no longer writes the key, and the installer no longer requires it to be in `.env`. A line already in your `.env` is kept as it is and ignored; you may delete it. The installer also stops writing `DEDALO_DIFFUSION_DB_NAME`, which nothing reads either: each publication names its own target database. Every key the installer writes is now a documented configuration key. For scripts: `install.sh --status --json` no longer reports `salt_generated`.
+
+- **The maintenance manual now lists changing the media access mode as the superuser's operation, which it always was.**
+
+    The table "Who may run each operation" in the maintenance manual said any maintenance admin
+    could switch the media access mode (`off`, `private`, `publication`), but the switch has
+    always refused anyone but the superuser. The switch is now refused at the door, the table
+    says "the superuser", and a non-superuser receives the same "superuser required" answer as
+    every other superuser-only operation. The table also says when a reconcile APPLY is the
+    superuser's (a reconcile whose definition is root-only, such as the publication-host media
+    copy). Nothing changes for the superuser; delegated admins never had this switch.
+
+    Wire contract: `WC-2026-12-11-media-access-mode-superuser-door`.
+
+- **nginx now streams request bodies to the engine instead of storing them first.**
+
+    The API and upload locations buffered each request body to disk before the engine saw the request, so an anonymous client could make nginx store up to the body limit (288 MB on an upload) before the engine refused it. With `proxy_request_buffering off` the engine refuses such a request on its headers. Re-render an installed site with `--refresh-units`.
+
+- **Only the superuser can start a database backup from the maintenance panel.**
+
+    "Make backup" in the maintenance panel starts a full copy of the live database that runs
+    until it ends, on the same two-slot queue the updates use. Any delegated maintenance admin
+    could start any number of them, which kept the superuser's update waiting for hours and could
+    fill the backup disk. The button is now the superuser's, like the other operations that use
+    shared resources; other maintenance admins can still see the list of backups. The nightly
+    backup is not affected.
+
+    Wire contract: `WC-2026-12-11-panel-backup-superuser-door`.
+
+- **"scripts/restore.ts exits with 3 when the database WAS restored but the step after the swap failed."**
+
+    The swap of the restored copy into place is the point of no return. If anything failed after
+    it (the reconcile, the restore report), the command used to say the restore had failed while
+    the live database already held the restored dump, and `--drop-previous` could already have
+    deleted the old database. Now the command ends with exit status `3` and a message that starts
+    `RESTORED, REPORT INCOMPLETE`: it names the database that holds the restored dump, keeps the
+    previous database (whatever `--drop-previous` said) and names it, and says that maintenance
+    mode stays on. The previous database is only dropped after the restore report is written.
+    Exit status `1` still means nothing was swapped. See Backup and restore for the full list.
 
 #### Added
 
@@ -60,6 +666,790 @@ Merged since the last release; these ship with the next one.
       **Logout** row names the account, who caused it and how many sessions ended.
 
     Never the code or the password. See [Logger](./core/system/logger.md).
+
+#### Fixed
+
+- **A slow or oversized answer from an AI provider can no longer hold a request forever.**
+
+    The grounded-answer action's time limit stopped counting as soon as the provider started answering, so a provider that stopped halfway kept the request open for ever, with its AI budget reservation held. No AI provider answer had a size limit either. Every answer from a language model, an embedding service or an image encoder is now read within its time limit and refused past 32 MiB. A grounded answer or an assistant turn that runs out of time now ends with the usual "could not be generated" or "assistant not available" error instead of waiting for ever; the server log says whether the provider stalled or sent too much.
+
+    Wire contract: `WC-2026-12-11-ai-provider-body-bounds`.
+
+- **The AI spending limit now counts every token the provider bills, including prompt-cache writes.**
+
+    The daily AI budget charged the assistant only for some of the token counts the provider reports. Anthropic reports the tokens written to its prompt cache separately, so a turn was charged for almost none of its input and the limit could be passed many times over. Every assistant turn and every grounded answer is now charged the whole billed usage the provider reports. The assistant's usage summary also shows the cache-write tokens and a total. See [the assistant configuration](./administration/ai/assistant/configuration.md).
+
+    Wire contract: `WC-2026-12-11-ai-usage-billed-total`.
+
+- **Site-builder backup failures raise their own alarm on hosts set up by hand, and are mailed again.** *(action needed)*
+
+    On a host that uses the single-unit reference set from `deploy/`, a failed site-builder backup raised the instance's backup alarm. That alarm was erased by the instance's next successful backup while the site-builder store kept failing, and it copied a root unit's journal into a file the service user owns. The store now has its own alarm unit, `dedalo-backup-site-builder-alert.service`, which runs as root and writes `BACKUP_FAILED` into `/var/lib/dedalo/backup-site-builder/`. Only a successful site-builder run removes it. In 7.0.0-beta.10 the installer's site-builder alarm also stopped mailing failures, because the mail address was set on another unit. Every backup alarm now reads one mail setting: `DEDALO_BACKUP_MAILTO=…` in `/etc/dedalo/backup-alert.conf`, owned by root. **Action:** if you set the address with `systemctl edit dedalo-backup-alert@.service`, also write it to that file, or site-builder failures are not mailed. Then run `--refresh-units` for each instance. On a host set up by hand, install `deploy/dedalo-backup-alert.sh` and the units again, including the new `deploy/dedalo-backup-site-builder-alert.service`. See [Backup › The nightly backup](./administration/backup.md#the-nightly-backup).
+
+- **A confirmed code update always runs its follow-up work, even when the disk refuses the last flush.**
+
+    When a new code version starts, it confirms the update, then pushes the publication API and
+    prunes old restore points. If the disk refused to flush the backup folder right after the
+    confirmation was written, the start counted the confirmation as failed and retried it, found
+    it already confirmed, and skipped the push and the pruning until the next restart. Now the
+    confirmation counts once it is written: the push and the pruning run, and the missing flush
+    is logged (after a power cut the next start simply confirms again).
+
+- **A server that starts while its database is unreachable, or on a Dédalo v6 database, no longer migrates it or reports a false red.**
+
+    At every start the server reads the database's data version before it changes anything.
+    Two cases went wrong. A database restored from a Dédalo v6 dump that never went through the
+    v6 → v7 migration stores that version where v7 does not look, so the read failed, and the
+    server applied its v7 migrations to the v6 database anyway, with `/health` green. It now
+    reads the v6 version, refuses to touch the database, and `/health` says the database must
+    first be migrated on v6 ([Migrating from v6](./install/migrating_from_v6.md)). And a server
+    that started while PostgreSQL was still starting or restarting could stay red, flagged as
+    needing a person, after the database came back — and could tell you to restore a database
+    backup after a code update. Now it waits about two minutes for the database and, if it
+    still does not answer, exits so its supervisor (systemd or Docker) starts it again; nothing
+    is migrated or recorded in between. A code update's confirmation that could not be written
+    to disk is also retried instead of being given up after one try.
+
+    Wire contract: `WC-2026-12-11-boot-unread-data-version`.
+
+- **A database that is not UTF8 is refused by the installer and at server start.** *(action needed)*
+
+    A PostgreSQL cluster set up under `LANG=C` creates `SQL_ASCII` databases by default, and a Latin locale creates `LATIN1` ones. Dédalo installed into them without a word: on `SQL_ASCII`, accent- and case-insensitive search quietly missed records and the server stopped checking the encoding of what was written; on `LATIN1`, the first non-Latin character failed.
+
+    The installer now refuses such a database, on the Database screen and when the run starts, and names the command that creates a correct one: `CREATE DATABASE <name> OWNER <role> ENCODING 'UTF8' TEMPLATE template0`. The server refuses to start on a database that is not UTF8 (exit 78, so systemd does not restart it) and says so in one log line. A database that cannot be reached still starts as before.
+
+    **Action needed** only if your server now refuses to start with *is not UTF8*: move the data into a new UTF8 database (dump, create it as above, restore), and point `DB_NAME` at it.
+
+- **The nightly database backup no longer loses its history after the clock ran ahead, and cleans up after failed runs.**
+
+    The nightly job keeps the newest dumps by the date in their file names. If the host's clock had once run ahead, the dumps written then carried future dates. They took every place the job keeps, so each run deleted the previous real dump and only one real dump remained. Dumps dated later than the clock at the time of the run are now left out of that count. They are kept, the run names them in a warning in the journal, and they rejoin the series once the real date passes theirs. A dump the job was killed while writing is removed when the job is stopped, and a damaged one that a later run set aside as `.orphaned` is removed by the run after that, so these files no longer pile up. The job also no longer says that it never deletes dumps: a file you copy into the backup directory under the nightly dumps' own name is pruned with them, so keep a dump you want under another name. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
+
+- **"Correction: after an in-app update, old database dumps are pruned only once the units are re-rendered, and nothing warns before that."** *(action needed)*
+
+    The 7.0.0-beta.10 note on pruning old database dumps said that a unit written before that release reports a failure until the units are re-rendered. On an install made by the installer this is not true. The units run root-owned copies of the backup scripts, and an in-app code update replaces neither those copies nor the unit settings that turn pruning on. So the nightly job keeps every dump, prunes nothing and reports success, and the disk keeps filling. **Action:** after updating in-app from a release before 7.0.0-beta.10, run the installer's `--refresh-units` as root once for each instance ([Re-rendering the units](./install/multi_instance.md#re-rendering-the-units)). On a host set up by hand, install the scripts and render the units again. Only a host that runs the current script with an old unit or compose file gets the failure the earlier note described. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
+
+- **Destructive maintenance operations wait while an image update is requested or running.**
+
+    A container (image) update replaces the running container. An operation such as resetting a
+    hierarchy, moving a TLD or updating the data version could start after the update was
+    requested and be cut off half-way when the container was swapped. These operations now refuse
+    while an image update is pending or running: cancel the pending request in the Update panel, or
+    let the host finish the update, then run them.
+
+    Wire contract: `WC-2026-12-11-destructive-door-image-update-outstanding`.
+
+- **A field that fails during publication no longer blanks the published value.**
+
+    When one field of a record could not be resolved during a publication run (a database timeout, a broken publication definition), the record was still published with that field empty, overwriting the value on the public site. The record is now held back instead: nothing is written or removed for it, the previous publication stays, and the run report names the field and says the record was skipped. The next run retries it.
+
+    Wire contract: `WC-2026-12-11-diffusion-field-failure-holds-record`.
+
+- **Plain-text publication values strip markup exactly as v6 did, and text processed by `parse_tag_to_html` no longer publishes `&amp;`.**
+
+    Text published as plain text — an RDF literal, a `parser_map` custom map — now removes markup with v6's rules: an unfinished tag such as `<img src=x onerror=…` (typed as text in a text area) is removed to the end of the value instead of being published, where a public page could have turned it into a live element. Text-area fields published through the `parse_tag_to_html` or `get_diffusion_v5_references_html` functions now publish `Tom & Jerry` in those plain-text places, where they published `Tom &amp; Jerry`.
+
+    Wire contract: `WC-2026-12-06-published-text-area-entities`.
+
+- **A scoped publication run no longer publishes iconography scenes, iconography terms or IRI labels of records its user cannot read; an RDF document that reaches a link limit is published.**
+
+    When a user who is not a global administrator publishes, the values a field copies from other records — the scenes and terms of an iconography field (including a term whose label is itself taken from another record), the label of an IRI, the parents of a term — now come only from records that user may read, like the related records of a portal already did. An iconography term stored without a valid record reference is left out, for every publisher: it no longer leaves an empty or `_<id>` part in the published value. The few value producers that still read another record unchecked are listed, with their reason, in the engine's own code.
+
+    An RDF document whose link reached its limit (too many skipped references, too many linked records) or links a record that has no identifier was held back on every run, so it was never published or never updated. It is now published without the part beyond the limit, and the run report names what was left out. A property or a linked record that fails to resolve (for example a database timeout), or a linked class with no base address in the publication services, still holds the document back, keeping the previous one.
+
+    Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`, `WC-2026-12-11-diffusion-field-failure-holds-record`, `WC-2026-12-11-rdf-link-depth-bound`.
+
+- **Requeuing a failed publication while another run of the same target is waiting or running now says the target is busy, instead of a server error.**
+
+    In the *Diffusion engine & queue* maintenance panel, requeuing a failed or cancelled run while a
+    newer run of the same element and section was already queued or running answered with a generic
+    server error. It now answers that the publication target is busy — the same message a new
+    publication gets for that conflict — and the failed run is left as it was; requeue it again once
+    the other run has finished.
+
+    Wire contract: `WC-2026-12-11-diffusion-requeue-target-busy`.
+
+- **Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.** *(action needed)*
+
+    Pressing *Retry* on the pending deletions (the diffusion tool or the *Diffusion engine & queue*
+    maintenance panel) while a publication was retrying the same queue attempted every record twice.
+    The explicit retry now waits its turn: when another retry is already running it does nothing and
+    says so ("a pending-deletion drain is already running"). One request retries at most 1000
+    records.
+
+    A publication runner retries the pending deletions when it starts, and that needs three database
+    connections at once, not two: with `DB_POOL_MAX=2` a run could be stopped as lost. A runner now
+    refuses to start below 3, naming the key — raise `DB_POOL_MAX` to at least 3 if you lowered it
+    (the default is 10). See [Database connection](./administration/configuration/config_db.md).
+
+    Wire contract: `WC-2026-12-11-retry-drain-single-flight`.
+
+- **The diffusion server panel no longer misses an update that arrives with the keep-alive signal.**
+
+    The live view of the diffusion server control widget skipped a status update when it arrived
+    in the same chunk as the server's keep-alive line, so the panel could stay on an old state. It
+    now reads the stream with the same parser as the rest of the client.
+
+- **A published value is no longer altered by `$` sequences or `${…}` text it contains.**
+
+    Publishing text with reference tags (`get_diffusion_v5_references_html`) copied a reference whose stored data contained `$'`, `$&` or `` $` `` incorrectly — the published text repeated parts of itself, and a record with many such tags could stop the publication run by exhausting its memory. An RDF property built from a `text_format` template also replaced `${…}` text that an editor had typed inside a value. Both now publish the stored text exactly as written.
+
+    Wire contract: `WC-2026-12-11-diffusion-single-pass-substitution`.
+
+- **Published XML and RDF files are always well-formed XML.**
+
+    A control character pasted into a field (a vertical tab from a word processor, for example) used to be copied into the published XML and RDF files, and every XML reader then refused the whole file and the merged feed. Such characters are now published as the replacement character `�`. The merged XML document of a publication that spans two sections no longer repeats the `<?xml …?>` declaration in the middle of the file.
+
+    Wire contract: `WC-2026-12-11-diffusion-xml-rdf-well-formed`.
+
+- **A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.** *(action needed)*
+
+    `private/.env` already refused a comment written after a value (`KEY=value # note`), because the reader cannot tell the value from the note. A line with an EMPTY value and a note (`KEY= # note`, or a tab before the `#`) still slipped through: the key was set to `# note`. That line now stops the server from starting, naming the line and the key, like the other ambiguous lines. The message no longer shows a key name that is not a valid name, in case the line was a pasted secret. **Action:** if the server refuses to start after the update, move the comment to its own line above the setting.
+
+- **A hand-installed instance whose body-size limits were raised, as Check config asks, no longer blocks shared unit template upgrades.**
+
+    Raising a body cap on an instance [installed by hand](./install/manual_install.md) means raising its web server's limit and the `DEDALO_PROXY_BODY_LIMITS` line in its server drop-in, as Check config says. The installer compared that drop-in with the page's default line, so every other instance's `--refresh-units` kept the host's unit templates at an earlier release, and the remedy it gave put the default line back and turned Check config red again. A hand-installed instance is now judged with its own `DEDALO_PROXY_BODY_LIMITS` line and the runtime its `ExecStart=` runs. The configuration reference also no longer says a hand-installed host has no such line.
+
+- **Ticking a new thesaurus no longer re-imports the installed thesauri it depends on.**
+
+    In Maintenance › Install hierarchies, ticking a new thesaurus also ticked the thesauri it
+    declares, including those already installed, which then were re-imported and their data
+    replaced. Installed dependencies are no longer ticked: only the hierarchies you tick yourself
+    are replaced.
+
+- **Re-importing a published hierarchy withdraws the terms it removes from the public site.**
+
+    Re-importing an installed hierarchy (Maintenance › Install hierarchies, with the re-import
+    warning accepted) deletes its current terms and copies the shipped ones back. When the
+    hierarchy was published, the terms it deleted and did not bring back (terms your editors had
+    added, or terms the shipped data no longer has) stayed on the public site. Nothing recorded
+    that they had to be removed, and the advice in the result, to publish the hierarchy again,
+    cannot remove a term that no longer exists.
+
+    Now the re-import removes those terms from the public site, as deleting each one would. Before
+    anything is deleted, each term is recorded in the publication ledger. A term the public site
+    does not confirm stays pending and is retried. The result line says how many terms were
+    withdrawn and how many are pending. If the publication configuration cannot be read, the
+    re-import is refused and nothing changes. See
+    [Re-importing an installed hierarchy](./administration/install_new_hierarchies.md#re-importing-an-installed-hierarchy).
+
+    Wire contract: `WC-2026-12-11-hierarchy-reset-unpublish-debt`.
+
+- **Generating a hierarchy refuses a typology that does not exist.**
+
+    A hierarchy's typology becomes a record id of the typology groupers when the hierarchy is
+    generated. A typology that does not exist in the typology list, or one far beyond the existing
+    groupers, is now refused with a message, before anything is written, instead of creating a grouper
+    record at that id and raising its counter for good.
+
+- **Docker: an image update can no longer be requested while an update run or a destructive maintenance job is in progress.**
+
+    On a Docker installation, **Request this update** used to be accepted while a destructive
+    maintenance job was running (a section or language move, a hierarchy reset, an ontology
+    import), while another update run was in progress, or while a failed update still waited for
+    its database restore. The host updater then replaced the container in the middle of that work.
+    The request now asks the same questions as **Update code**: it is refused, with the reason
+    named, until the job or run has ended — or, for a run that needs a database restore, until the
+    restore is done and the run is closed with `bun run update abort`.
+
+    Wire contract: `WC-2026-12-11-image-request-run-door`.
+
+- **Docker image update (build mode) always puts your branch back when an update does not succeed, and a dead update's lock no longer blocks the next one.**
+
+    `deploy/dedalo-image-update.sh` in `build` mode checks your stack checkout out at the release before it builds. Until now only a refused or failed build put it back: a third-party image pin that could not be pulled, a pin that could not be written, or a Ctrl-C or timeout during the backup or the build left the checkout detached at the release. The next update then took that release commit for your checkout, and its rollback went back to it instead of to your branch. Now the script writes where your checkout was before it moves it, and every outcome except a healthy update puts your branch back; a run killed with no chance to do so (`kill -9`, a power cut) has it put back by the next run or by `--recover`, which the host updater runs on its own. A run interrupted before it re-pinned `DEDALO_VERSION` now reports *failed / interrupted*.
+
+    The update lock (`.dedalo-image-update.lock`, and the host updater's own) is now taken over safely when its run is dead: exactly one of several runs starting together takes it, and on Linux a lock a power cut left empty is taken over after a minute instead of blocking every later update until removed by hand; a background process an update leaves behind (git's own maintenance after a fetch) no longer keeps the lock after the update ended. A `--recover` that refuses a marker (a pin changed by hand, an unreadable marker) now keeps the rollback image it names. See [Upgrading a Docker installation](./install/docker.md#upgrading).
+
+- **"Docker: the host's image update command now refuses while the database is not at the code's data version."**
+
+    Requesting an image update from the panel was already refused while a data update was pending,
+    while the database was newer than the code, or while the engine could not read its data
+    version. Running `./deploy/dedalo-image-update.sh --version <next>` on the Docker host only
+    checked that the version was the next step, so it went ahead in those cases. The command now
+    asks the running engine the same question before it changes anything, and refuses with the
+    reason (*data_version_pending*, *data_version_ahead*, *data_version_unreachable* or
+    *data_version_unknown*). An engine that does not answer counts as *data_version_unknown*.
+
+- **The published-languages check now lists every spelling of a stray language value, and a sweep interrupted midway reports the rows it already removed.**
+
+    The maintenance check of the languages published in a MariaDB publication target compared
+    language values the way the table does — ignoring case and trailing spaces — so a stray `LG-SPA`
+    or `lg-spa ` beside the genuine `lg-spa` was either hidden (and could never be swept) or the
+    genuine rows were reported as stray. Each exact spelling is now listed with its own row count,
+    on the same terms the sweep deletes by. And when a sweep fails partway through a large table, the
+    report now counts the rows already removed beside the error, instead of reporting none.
+
+- **"An instance on an older release than the host's unit templates is now told to update first, not to remove the templates."**
+
+    On a host with [several instances](./install/multi_instance.md), once one instance was updated and upgraded the shared unit templates, `--refresh-units` for an instance still on an earlier release called them "another installer's or an edited copy" and said to remove them. Removing them let the older release write its older template back under the updated instance. The installer now records which release wrote each template (`/var/lib/dedalo-install/template_provenance.json`), and refuses with *this instance runs an older release … than the host's templates*, naming the release to update to. A missing template is not written back either when a later release wrote it, or while an instance that is not ready runs a drop-in of it. Templates written before this release have no record: the refusal still reads "other content than any release shipped up to this one", and now says to update this instance first when another instance runs a later release. A deliberate rollback still works: `--refresh-units --allow-downgrade` writes this release's templates back, unless another instance runs a later release. Installs, `--abort` and re-renders on one host take a host-wide lock around the templates, so an older re-render can no longer write over a later one that ran at the same moment.
+
+- **Records changed through the stand-alone MCP server are re-indexed for semantic search.**
+
+    The stand-alone MCP server (started with `bun run src/ai/mcp/server.ts`) runs as its own process and never set up what the web server sets up for writes. An edit, a removal or a new record made through it was never queued for semantic indexing, so old or removed text stayed searchable, and deleting a record did not remove it from a publication target immediately. It now sets up the same write handling as the web server before it starts.
+
+- **Images, SVG files and 3D models can no longer be changed by two operations at once.**
+
+    Audio/video components already allowed only one upload, build or repair at a time. Images, SVG files and 3D models now follow the same rule: while one upload, version build, rotation or Regenerate is running on a component, a second one is refused with "a build is running" instead of mixing its files and file information with the first. PDF files are unchanged: a new PDF still stops the text recognition running on the previous one.
+
+    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
+
+- **A dropped media volume no longer wipes the media of the publication hosts**
+
+    When the media folder of the work server was briefly missing or empty — an external volume that dropped, or a mount that was not ready yet — the periodic copy of published media to the publication hosts read it as "nothing is published any more": it withdrew every record and deleted every copied file on every copy-mode publication host, and the public sites lost all their media until a full re-transfer. The same happened, on a smaller scale, when one temporary read error on a network volume made part of the publication markers look absent.
+
+    Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
+
+- **Replacing a media file twice within a minute no longer loses the first backup, and restores pick the right deleted version.**
+
+    A file moved to a `deleted/` folder is stamped to the minute. A second replacement of the same file within that minute used to overwrite the first backup, so the original was lost. The second move now takes the name `<stamp>-1` (then `-2`, and so on) and never replaces an existing backup. Deleted versions are now ordered by the time their name records. Before this, the seconds-precision names of earlier installs sorted above the minute-precision names of the same day, so a restore could bring back the wrong version.
+
+- **A published record whose media marker waited too long for the marker store's lock is now restored by the next media-index reconcile.**
+
+    When two publications on different databases updated the media marker store at once and one
+    waited past its bound, that record's media stayed private even after the periodic media-index
+    reconcile ran: the wait skipped the marker the reconcile reads. That marker is now always written,
+    so the next reconcile makes the media public. A media-index rebuild that cannot read a marker
+    directory now names the table and says the details are in the server log.
+
+- **Media jobs of several server instances sharing one processes directory no longer overwrite or interrupt each other.**
+
+    Media job identifiers now carry the server instance and the user instead of the process id. Two containers sharing a processes directory both run as process 1, so before this they could overwrite each other's jobs, and each restart marked the other's running jobs as interrupted. A running job now refreshes its process file every minute, and only a file from another machine that has stopped refreshing for ten minutes is treated as abandoned. The activity tray now reads only your own recent jobs, and old finished job files are removed while the server runs, not only at start-up.
+
+    Wire contract: `WC-2026-12-11-media-job-instance-owner-ids`.
+
+- **A record move (move_locator) is no longer left half done when a record of the moved section is deleted during it.**
+
+    Maintenance → *move_locator* moves every record of one section to another and then
+    rewrites every reference to them. If a record of the moved section was deleted while the
+    move ran, the move could stop early: part of the section moved, the rest stayed, and the
+    references to the records left behind were rewritten to records that do not exist — while
+    the report said the file applied cleanly. The move now locks each batch of records before it
+    moves them, keeps going until nothing of the section is left, and blocks new records of the
+    section from being created until it finishes. If any record of the section is still left
+    behind, the whole definition file is refused and rolled back, and the report says so.
+
+- **Moving fields into a portal (move_to_portal) now updates everything that depends on the moved records.**
+
+    Maintenance → *move_to_portal* copies chosen fields of each record into a new linked record
+    and empties them on the original. It wrote both records directly, so the values other
+    records derive from them (observer mirrors such as "used in" lists), the search index for
+    the assistant and the cached section data were not updated until something else touched
+    those records. Each moved record now goes through the same post-save steps as an ordinary
+    save. The new records are also stamped with the operator who ran the move instead of a
+    fixed system user, and large sections are read in batches (each batch locked while it is
+    moved) instead of all at once.
+    The values are moved as they are, never re-judged as new input: a moved link to a record that
+    was deleted long ago is kept (it is history, not a new link), and a derived list such as
+    "used in" is recalculated for each record instead of being copied, so neither stops the move.
+
+- **"The one-machine publication host page now says that install.sh itself runs as root before the digest question."**
+
+    The page said the source digest is confirmed before any of its code runs as root. The
+    install block runs `install.sh` as root straight from the release tree, which the account
+    that runs Dédalo can write, so `install.sh` itself runs before that question. The page now says
+    so and asks you to paste the block only on a release tree no other account has changed.
+
+- **A failed ontology update now restores the ontology it was importing when it failed.**
+
+    When an ontology update failed with an error in the middle of importing one ontology, the
+    ontologies imported before it were restored but the one being imported was not, while the message
+    said the previous state had been restored. Every failure now restores that ontology too.
+
+- **Failed database backups made from the maintenance panel no longer leave their partial files behind forever.**
+
+    When a database backup started from the maintenance panel fails, the partial dump is kept beside
+    the backups under a `.failed` name (or `.orphaned`, for a dump interrupted by a restart that could
+    not be completed) so you can look at it; it is never offered as a restore point. Nothing ever
+    removed these files, so a run of failures kept adding one partial dump each time — and when the
+    failure was a full disk, those files kept it full. Now the next panel backup removes the files
+    earlier failed backups left before it starts: the most recent failure's files stay until then, as
+    evidence. The nightly backup job already removes its own in the same way.
+
+- **Propose probe files reads at most 5 000 directory entries, however many files a media folder holds.**
+
+    On a publication host's panel, **Propose probe files** looks through the public-quality media
+    folders for one published and one unpublished file. It stopped after 5 000 entries, but it
+    first listed and sorted each folder whole, so a flat folder (a quality with no per-folder
+    item limit) holding hundreds of thousands of files was read in full on every click. Each
+    folder is now read one entry at a time and the reading stops at the 5 000-entry bound. The
+    files proposed are the first in name order among the entries read, rather than across the
+    whole folder; the panel still checks both files before it saves them.
+
+- **Several Dédalo instances running as different users can now share one media processes directory.**
+
+    The media processes directory and its lock directories are now created group-writable with the setgid bit (mode `2770`), whatever the umask. Before, they were created `0750`, so a second instance running as another user of the shared group could not take any audiovisual lock. A directory you created yourself keeps its mode: give it the shared group and `chmod 2770`.
+
+- **Publication host: the hourly audit trail rotation survives a power cut, and a Bun upgrade reaches it.**
+
+    The hourly rotation that seals the agent's audit trail now saves the trail's latest entries to
+    disk before it records what it is about to seal. Before this, a power cut at the wrong moment
+    could make the next run refuse the trail as rewritten, and every later run would refuse it
+    again. A rotation interrupted after the old file had been set aside also stopped every later
+    rotation. Both cases are now completed by the next run. `provision apply` now also refreshes
+    root's copy of the rotation program when only the instance's Bun changed.
+
+- **Publication host: an older instance can no longer roll back the host-wide nginx map renderer.**
+
+    On a host where several publication-host instances share the nginx map, root runs one copy of
+    the map renderer, installed by whichever instance's `provision apply` ran last. When two
+    instances ran different agent versions of the same map format, each apply replaced the copy
+    with its own code, so an older instance could undo a renderer fix. Each copy now records a
+    revision, and `apply` replaces it only with a newer one. If two copies claim the same revision
+    but differ, `apply` leaves the installed one in place and `check` reports it. Upgrade every
+    instance on a host together: an agent older than this release still decides the old way.
+
+- **Publication host: one instance can no longer stop the shared nginx media map of the others, and the map renders on hosts whose sites log under a home directory.**
+
+    On an nginx publication host that serves several Dédalo instances, the media map they share is
+    rendered by one root service. A contribution that service could not read as a known version
+    used to refuse the whole render, so one instance froze every other instance's map. Now only that
+    instance is refused and keeps its previous entry; the others still render. A file planted in the
+    shared folder under another instance's name no longer speaks for that instance, the list of
+    refusals stays small whatever is planted there, and a special file swapped in (a FIFO) can no
+    longer hang the service while it holds the host's web-server lock. The service also stops after
+    ten minutes at most. On a host where a site writes its nginx logs under a home directory
+    (Virtualmin, ISPConfig) or under `/usr/local`, every map push failed with *nginx configtest
+    refused the host map* although `nginx -t` passed in a shell; the service now tests nginx's
+    configuration with the same file access as that shell. Run `provision apply` on the host to
+    install the new service.
+
+- **Publication host: provision apply clears stray files from the shared nginx map store, and names the right instance to update.**
+
+    `provision apply` now also removes files in the shared nginx map's contribution folder
+    whose names are not `<instance>.json`. The map service never reads them, so they only took
+    up space. When the map service holds back one instance's map because it is newer than the
+    service understands, `provision check` now names that instance and says that its previous map
+    entry is still served.
+
+- **Publication host: re-running init no longer drops a declared `audit_retention_months`.**
+
+    Before, `install.sh` or `provision init` rewrote the instance declaration without
+    `audit_retention_months`, on the first run with a draft that held it and on every re-run
+    after it was added by hand. The audit rotation then went back to keeping every sealed
+    segment, with only a generic diff line in the plan (none under `--yes`). The key is now
+    carried like every other declaration key, and a gate round-trips every key the declaration
+    has through init. If you declared a retention, check that your declaration still holds it
+    after this update; see [the audit trail](./install/publication_host_operations.md#the-audit-trail).
+
+- **Publication hosts: the "newer media map" message now says only that instance is held back.**
+
+    The publication host's map renderer can be older than the map an instance sends it. The
+    Publication hosts panel used to report that "the shared map was left as it is" and to blame
+    another instance. Since the host now holds back only the instance with the newer map, the message
+    now says that this instance's entry keeps its previous state, that the other instances on the
+    host are served as before, and that running `provision apply` on the host for the instance with
+    the newer Dédalo upgrades the renderer.
+
+- **Publication host: init no longer replaces a live nginx host map with a hand-placed map.**
+
+    On an nginx host whose host media map already held another instance's rules, moving a map
+    you had placed by hand (`web.nginx_manual_map.<id>`) rewrote the host map from the hand map
+    alone, and a failed configuration test or a resumed run deleted the host map instead of putting
+    it back. init now moves a hand map only onto a host that has no host map yet; otherwise it
+    asks you to remove the hand map yourself, and it never removes a host-map file it did not
+    create. See [the troubleshooting entry](./install/publication_host_troubleshooting.md#init-web-nginx-manual-map).
+
+- **Publication host: an old v2 scratch copy no longer blocks every API v2 push.**
+
+    Each API v2 release is tested in a scratch copy of the v2 service, which now runs on one of
+    the instance's four ports above its v2 port. The agent may start and stop scratch copies only
+    on those ports. A scratch copy left on another port, for example by an agent from before this
+    change or after the v2 port was changed, could not be stopped, and every API v2 push and
+    rollback was refused with `scratch_stop_failed`.
+
+    The agent now stops only scratch copies on its own ports. It leaves any other copy running,
+    names it in its journal and in the audit line, and the push goes ahead. `provision apply` now
+    stops, as root, every scratch copy of the instance outside those ports. To clear one at once,
+    run `provision apply` for the instance.
+
+- **A publication API batch with one malformed path now answers that query alone with an error.**
+
+    In a `POST /batch` to the public API v2, a sub-query whose path could not be read as an address (for example `//[`) made the whole batch fail with an internal error, its valid sub-queries included. That sub-query now answers its own `400` inside the batch, and the others are served.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-batch-stops-inline`.
+
+- **A publication API setting left empty in its environment file takes its documented default.**
+
+    The deployment guide says an empty variable takes its default, but an empty number was read as `0`: `REQUEST_TIMEOUT_MS=` or `DB_STATEMENT_TIMEOUT_MS=` switched the public API's time limits off, and an empty `RATE_LIMIT_RPM=` its rate limit. Every variable left empty now takes its default; `0` written explicitly still disables a time limit. Two keep their own meaning: an empty `BASE_PATH` serves the API from the root, and an empty `DB_NAMES` stops startup.
+
+- **Copying media to a publication host keeps working on archives with about a million published records.**
+
+    Dédalo read the list of published records a copy-mode publication host holds as one block on the
+    first page of the host's media list. On an archive of roughly 0.8 to 1 million published records
+    with public media that block passed the 16 MiB a single answer may carry, and from then on every
+    copy round, every check of a removal and every withdrawal of a record unpublished elsewhere failed
+    for that host. Dédalo now reads that list page by page, 5 000 records at a time, within the same
+    limits as the media list (`DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES` and `…_MAX_CHARS`).
+    Update the publication host's agent together with Dédalo: an agent too old to page the list
+    answers that the route does not exist.
+
+    Wire contract: `WC-2026-12-11-publication-agent-media-markers-paged`.
+
+- **A failure of the embedding service no longer empties the semantic index of the records being indexed.**
+
+    When the service that computes the semantic index was unreachable or timed out while a changed record was being indexed, the indexer treated the record's search groups as removed and deleted everything stored for them. An outage during indexing therefore emptied the index of every record it touched. Now a failed embedding writes nothing and deletes nothing, and the record is retried later.
+
+- **RDF publication follows links only as deep as the configured resolution levels.**
+
+    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report.
+
+    Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
+
+- **The reference web server configurations now carry the installer's policy.**
+
+    `deploy/apache.conf` is now generated from the installer's own Apache renderer, so it has root's media-rules copy, `AllowOverride None`, the page proxied to the engine and the name guard. The nginx reference files and the sample in [The web server site](./install/reverse_proxy.md#a-site-written-by-hand) repeat the security headers in every location that sets its own headers, and the TLS template refuses a symbolic link to a file another account owns (`disable_symlinks if_not_owner`). A site written by hand from the older files should be compared with the new ones.
+
+- **"`--refresh-units` keeps the Bun runtime the instance runs: after a pin moved by hand, it no longer puts the old runtime back."**
+
+    [Updating the Bun runtime](./install/bun_runtime.md) moves a pin by repointing `ExecStart=` in the server drop-in. The re-render took the pin from the host registry instead, which that procedure does not touch: `--refresh-units` — offered after an update, or by another instance's re-render — wrote the old runtime back, or one the page had told you to delete, and the instance failed to start at its next restart. Another instance moved this way was also named as blocking a shared template upgrade. The pin now comes from the drop-in's `ExecStart=`, and the registry records it after each re-render. `--refresh-units` refuses, with nothing written, a drop-in line it cannot read, a pin that is neither the registry's nor the release's `.bun-version` (a move whose code update is not installed yet), and a runtime that is not installed. After moving a pin, run `--refresh-units` once the code update is installed ([Record the move](./install/bun_runtime.md#record-the-move)).
+
+- **An instance name that Dédalo already uses beside the instances' directories (`sites`, `media`, `code`…) is refused.**
+
+    The installer already refused instance names that are directories of its own state root
+    (`acme`, `instances`, `bun`…). Every other directory an instance's name lands in is shared too,
+    and some hold fixed names Dédalo ships: an instance named `sites` would have taken over the
+    site builder's socket directory `/run/dedalo-sites/` and had it removed whenever it stopped, one
+    named `media` the hand-installed layout's `/srv/dedalo/media/`. The installer now also refuses
+    `backups`, `client`, `code`, `egress`, `geoip`, `media`, `ontology`, `private` and `sites`, and
+    says so when you type one. The same rule holds wherever an instance name is read (`--refresh-units`,
+    the code update's units step): an instance installed under one of these names during the beta must be
+    reinstalled under another.
+    See [Several instances on one host](./install/multi_instance.md#the-named-instance-model).
+
+- **Rotating or cropping a retouched master keeps the previous file, and audio/video fragment downloads are bounded.**
+
+    Rotating or cropping an image used to overwrite the retouched master with no copy kept. The previous file is now moved to the tier's `deleted/` folder first, and the change is recorded as a new version in the Activity log. The *Download fragment* button no longer cuts from master files, and a cut ends at the end of the recording. Downloaded fragments are kept as a cache of the 64 most recent per folder, so repeated downloads no longer fill the disk.
+
+    Wire contract: `WC-2026-12-11-media-rotate-fragment-bounds`.
+
+- **A code version an update ordered out can no longer start a new update, nor request an image update.**
+
+    When an update run fails after the code swap, within one data model, it orders the new code
+    out and the supervisor puts the previous version back. Until then, the ordered-out code
+    could still start a new update run, or request an image update, and run its phases with the
+    failed code. Now both refuse with `rollback_ordered`, and the panel's update-run line shows
+    the same block. The previous version, once back, is not blocked. To keep the new code on
+    purpose, close the run with `bun run update abort <note>`. See
+    [the update run](./administration/updates/index.md#when-a-phase-fails).
+
+    Wire contract: `WC-2026-12-11-run-door-rollback-ordered`.
+
+- **Site builder: `provision apply` no longer exits 0 on a host that still serves a removed site**
+
+    After a site is removed from a declaration, its vhosts stay on the host until an operator
+    retires them. `provision apply` listed those files, but when it had nothing else to do it
+    still printed "converged — nothing to do" and exited 0, so a scheduled run read the host as
+    matching its declaration. Now it exits 3 whenever such a file is found, as the guide says,
+    and neither `apply` nor `check` prints "converged" while one is there. See
+    [the site builder guide](./administration/site_builder.md).
+
+- **Site builder: an instance whose name begins with another's is no longer reported as that one's undeclared site**
+
+    `provision check` and `provision apply` name the vhosts of sites that were removed from a
+    declaration but are still served. They chose those files by name alone. On a host with
+    instances `ab` and `ab-x`, every vhost of `ab-x` also starts with `ab`'s prefix, so `ab`
+    always reported them as its own, exited with drift or a refusal, and told the operator to
+    retire a live site of another museum by hand. Now a file counts only when the provisioner
+    stamp inside it names the instance being checked. See
+    [the site builder guide](./administration/site_builder.md).
+
+- **A site builder answering with a malformed pairing fingerprint is refused as a pairing mismatch, not as an internal error.**
+
+    Before, a wrong daemon at the configured site-builder address whose `/health` answered
+    with a 64-character fingerprint holding a non-ASCII character made every site-builder
+    action fail with an internal error and a cryptography message in the server log. Nothing
+    was sent to it, but the log did not say why. It is now refused like any other wrong daemon:
+    the curator gets the pairing refusal, and the server log carries the usual
+    `PAIRING REFUSED` line naming the configuration causes.
+
+- **Site builder: `provision` refuses a value given to an on/off flag**
+
+    Before, `provision` read a flag that takes no value as "on" even when a value followed it.
+    So `provision remove --purge-published=false` purged the published site. Now such a flag
+    (`--purge-published`, `--all`, `--engine`, `--help`) written as `--flag=value` is refused
+    with exit code 2, and nothing is read or written. See the exit codes in
+    [the site builder guide](./administration/site_builder.md).
+
+- **Site builder: `provision apply` always stops the daemon before it re-owns workspaces**
+
+    When `provision apply` moves a museum's sites to their own identities, or rebuilds a site's
+    agent home, it stops the daemon first so that nothing writes while files change owner.
+    Before, it stopped the daemon only if systemd reported it as running. A daemon that had just
+    crashed and was waiting to restart was missed, and systemd could start it again in the
+    middle of that work. Now the daemon is always stopped, which also cancels a pending restart.
+    The run also checks that no process of the service user is left. If one is, the run halts
+    before it changes anything, as it already did for the earlier owners.
+
+- **A tool switched off in Register tools stays off even when the registry holds a duplicate record for it.**
+
+    An older registry could hold two records for the same tool. Register tools changed the first
+    one, but the toolbars and the permission check kept reading the second, so a tool you
+    switched off could still appear and open. Every part of the application now reads only the
+    first record of each tool. The Register tools list shows such a tool once and names the
+    duplicate records it ignores, so you can delete them.
+
+    Wire contract: `WC-2026-12-11-tool-registry-one-row-per-name`.
+
+- **The move_tld, move_locator and move_to_portal maintenance moves can no longer store a loop in a hierarchy.**
+
+    A thesaurus parent field that points, through its parents, back to the record itself breaks
+    the tree. Every editing path already refuses such a loop. Three maintenance moves did not:
+    *move_tld*, when it renames a field onto a parent field or renames a section; *move_locator*,
+    when the records it moves land where an old link to a record that did not exist yet was waiting
+    for them; and *move_to_portal*, when it maps a field onto a parent field or links through a
+    parent field. All three now check the records they change. If the result would contain a loop, the whole definition file is refused and rolled
+    back, and the report names the record. That includes a loop that was already stored in a
+    record the move touches: repair it in the tree (cutting a loop still works) and run the move
+    again.
+
+- **Withdrawing a record from the public site is now judged the way it was published, so fewer withdrawn records stay online.**
+
+    Several cases could leave a deleted or unpublished record online while the system reported it
+    withdrawn, or remove one that was meant to stay:
+
+    - a record published through an element alias (an element re-using another element's tables
+      under its own name or folder) was looked for in the wrong place, so its withdrawal gave up;
+    - the combined download of a file publication (the merged document and the zip next to the
+      per-record files) kept a withdrawn record until the next publication run. It is now removed
+      together with the record's own file and rebuilt on the next run;
+    - a table set to publish every record (`is_publishable`) was ignored when checking whether a
+      removal was still owed, and when checking the public site;
+    - a record created again under the same number was taken for the deleted one, and the deleted
+      one's withdrawal was dropped;
+    - publishing through one element did not cancel the pending withdrawal of another element
+      that writes the same table;
+    - the public-site check removed what it had found earlier without checking again, so a record
+      published in between could be removed.
+
+    A record withdrawn by a publication run now shows as *unpublished* in its publication history.
+
+    Wire contract: `WC-2026-12-11-unpublish-identity-and-gate`.
+
+- **After an update, an Apache instance is told when the media rules it serves are out of date.**
+
+    Apache now serves a root-owned copy of the media rules, as nginx already did, and an update
+    rewrites only the engine's own files. The update's `host_units` check read only nginx's copies,
+    so on Apache it called the media gate current while Apache kept serving the old rules. It now
+    reads the Apache copy too and, when it is older than the rules the release generated, names it
+    and offers the instance's `--refresh-units` command. See
+    [Re-rendering the units](./install/multi_instance.md#re-rendering-the-units).
+
+- **A moved update log or export folder outside the server's writable folders is refused at start.**
+
+    On a production install, the server checks at start that every path it writes lies in a folder its systemd unit may write, and refuses to start otherwise. Two paths were not checked: `UPDATE_LOG_FILE` and an absolute `DEDALO_TOOL_EXPORT_FOLDER_PATH`. A moved update log passed the start, then every line of an update's progress log was silently lost, the log you read to resume a failed update. Both are now checked, and every configuration key that names a path is now either checked or documented as one the server never writes.
+
+- **An empty UPDATE_LOG_FILE now writes the update log to its default place instead of discarding it.**
+
+    When `UPDATE_LOG_FILE` was present in `../private/.env` but empty, a data update wrote its
+    step-by-step log nowhere: every line of `update.log` was lost, and an operator resuming a failed
+    update had nothing to read. An empty value now means the same as no value: the log goes to
+    `<private>/update.log`. If an earlier update left no log on an installation with this setting,
+    that is why.
+
+- **The code update panel reports a migration failure that is never rolled back, and the restore dialog offers the backup waiver when the backup has aged.**
+
+    When a new version failed its database migration without changing the database and the
+    automatic rollback did not come, the update panel kept waiting for ever. It now reports the
+    failure when the wait ends. The restore dialog decided whether to offer the "without a recent
+    database backup" option from the state the panel had when it was opened; a backup that aged
+    meanwhile was refused by the server with no option on screen. The dialog now checks again when
+    it opens and before it sends the restore.
+
+- **The update panel shows, before you press Update, the backup-folder problems that used to stop the update only after the database backup check.**
+
+    Two problems with where a code update puts the previous code were found only after the update
+    had turned maintenance mode on and waited for the database backup check: a code-backup folder
+    that the rollback services do not read, and a folder the server's user cannot write. The panel
+    said **Ready** over both. It now shows them as two lines, **Backup folder the rollback services
+    read** and **Folders the update writes**, and is not ready while either is blocked.
+
+    The rollback services of a host set up by hand (the single-unit set) also read only
+    `<install>/../backups/code`. Setting `DEDALO_BACKUP_PATH` in `../private/.env` on such a host
+    moved the restore point where they never look, with no warning: a new release that did not
+    start stayed down. That is now refused, as it already was on installer instances. **Action:**
+    delete any `DEDALO_BACKUP_PATH` line from `../private/.env`; to keep restore points on other
+    storage, mount it at `<install>/../backups/code`. When the code-backup folder is not writable,
+    the message now says only that: give the folder to the server's user.
+
+    Wire contract: `WC-2026-12-11-update-status-swap-location-lines`.
+
+- **The database backup an update run names now survives a power cut.**
+
+    An update run keeps its own name for the database dump it adopted, under
+    `update_runs/<run>/` in the backup directory, and its journal names that file. The journal
+    was written durably, but the file's own name was not: after a power cut at the wrong moment
+    the journal could point a human at a restore file that was not there. The new directories,
+    the hard link and — where the filesystem refuses a link — the copy are now flushed to disk
+    before the journal names them; a copy is written beside the final name, checked for size and
+    only then renamed in.
+
+- **The database backup an unfinished code update tells you to restore is no longer deleted by the nightly backup's retention.**
+
+    A code update records the backup a database restore would use: the newest proven dump in the
+    backup folder, usually one of the nightly dumps. The nightly backup keeps only a set number of
+    recent dumps and deletes older ones, so while an update that stopped in `NEEDS_DB_RESTORE` waited
+    for a person, its named dump could be deleted after that many nights — and the instructions then
+    pointed at a file that was gone. The update now gives that dump its own name,
+    `update_runs/<run id>/<dump name>` below the backup folder (a hard link, so no second copy of the
+    data where the filesystem allows it), and records that path. The nightly retention never touches
+    it. It is removed when the next update run takes its backup. See
+    [Updating code: options](./administration/updates/updating_code_options.md).
+
+- **When an update ends on the previous code version, that version runs its online migrations again.**
+
+    While an update run owns a start of the server, the run itself starts the online database
+    migrations once it confirms. When the run instead ended on the previous code version — the
+    code swap did not land, or the supervisor put the previous version back — nothing started
+    them for the life of that process. Now they start there. They do not start when the run ends
+    waiting for a database restore: that database is left untouched until you restore it. See
+    [the update run](./administration/updates/index.md#when-a-phase-fails).
+
+- **A code update that failed after the swap can no longer be confirmed, or carried on, by the wrong tree.**
+
+    When an update run fails after it swapped the code, within one data model, it orders the
+    new tree out: `/health` turns red on it and the supervisor puts the previous tree back.
+    Two paths undid that. A later run that never swapped the code — one refused at its checks,
+    one that failed before the swap, an ontology-only run — or a run journal that could not be
+    read silently withdrew the order, so the failed tree went green at its next start and
+    confirmed itself. And when the supervisor put the previous tree back while a run was still
+    in its phases after the swap, the previous tree carried on the run: it applied the new
+    release's remaining database phases with the old code and could confirm the update. Now
+    every journal is read, and only a later run that swaps the code again, or your
+    `bun run update abort <note>`, withdraws an order. The previous tree ends such a run
+    instead — rolled back, or waiting for a database restore when a change of data model had
+    started — and a run is verified only on the tree it installed (`booted_is_target`, a new
+    check in the run's verification list). See [the update run](./administration/updates/index.md#when-a-phase-fails).
+
+    Wire contract: `WC-2026-12-11-update-run-rollback-order-and-previous-tree`.
+
+- **A misplaced upload staging directory can no longer cost a record its master, and a refused PDF upload no longer stops OCR.**
+
+    `DEDALO_UPLOAD_TMP_SUBDIR` must now be a subdirectory of the media root that is not inside a media type folder. Any other value is refused as a configuration error, and no upload is accepted until it is corrected. Before this, a staging directory on another disk made every re-upload move the current master to `deleted/` and then fail to move the new file in, which left the record with no master. An upload now moves its file next to the target first, so a failure at that step leaves the current master untouched and the uploaded file in staging. A PDF upload that is refused (missing file, wrong or disallowed extension) no longer stops an OCR job already running on that record.
+
+- **The v6 configuration migrator now writes every value so the server reads it back exactly, and no longer carries two settings whose meaning changed.**
+
+    `scripts/migrate_v6_config.ts` wrote each value raw. A value with a ` #`, a leading or trailing space, or quotes was then refused or misread by the server's own reader. Each line is now written in the plainest form that reads back exactly, quoted only when it has to be, and a value no line can hold (a line break) stops the migration before anything is written. The existing `private/.env` is kept as a backup copy and is never moved away. Two settings changed meaning and are no longer copied: `DEDALO_TOOL_EXPORT_FOLDER_PATH` (v7 writes exports to `DEDALO_EXPORT_ARTIFACTS_DIR`; the report names it), and the old media protection switch (see the media access note in this release). A v6 `DEDALO_UPLOAD_SERVICE_CHUNK_FILES=false` is written as `0`, the v7 way to switch upload chunking off. See [Migrating from v6](./install/migrating_from_v6.md).
+
+### For developers
+
+#### Changed
+
+- **An AI assistant's change plan may point at a record it creates only as that record's id.**
+
+    A change plan proposed by the assistant can create a record and then refer to it before it exists, with `{ref: "<step id>"}`. The reference was accepted anywhere in the plan, so it could stand for a record of another section, or for a value that is not a record id. It is now accepted only as the `section_id` of a target whose `section_tipo` is the section the referenced step creates. Any other use refuses the whole plan before anything is written.
+
+    Wire contract: `WC-2026-10-01-change-plan-write-door`.
+
+- **A thesaurus search answer now says which levels it cut, and how far each one goes.**
+
+    A search tree shows at most 300 siblings per level and 5000 nodes in all. The answer now
+    carries `level_pagination`: for every level it cut, keyed by the parent's `ts_id`, the
+    level's `total`, `offset` 0 and the `limit` of leading positions it covers, so a client can
+    keep the level's pager and load the rest through `get_children_data`. A level under a
+    term the user may not see gets no entry: how many children it has is not theirs to know.
+
+    Wire contract: `WC-2026-12-06-tree-node-record-scope`.
+
+#### Fixed
+
+- **Manual examples name real ontology nodes, starting with the identification profile.**
+
+    Several examples in the manual named real ontology nodes with the wrong model, or in a section that does not hold them. The identification profile in the identification tool's reference was one the engine refuses, so copying it made every comparison fail. That profile and the menu, section tab, e-mail and date examples now use verified nodes of ontology release 7.0. A check now runs every example in the manual against the ontology release. See [the identification tool reference](./development/tools/reference/tool_identify.md).
+
+- **A Spanish Term that would become a malformed machine name is refused.**
+
+    On an ontology node that uses a machine name and whose *Machine name* field is empty, the Spanish
+    Term is still read as the name, and so is a local override's Spanish Term while the override states
+    no *Machine name*. A Term with surrounding spaces or a control character was published as the
+    machine name (a table or column name). Such a save is now refused, as it already was for the
+    *Machine name* field, and the [machine names](./core/ontology/machine_names.md#local-overrides)
+    page explains how an override's Spanish Term renames a node.
+
+    Wire contract: `WC-2026-12-11-machine-name-derived-grammar`.
+
+- **A malformed media entry can no longer break the reading of a record.**
+
+    Saving a media component now refuses an entry whose language code or stored file name could not be a media file address (`request.invalid_data`), instead of storing it. For audiovisual records that already hold such an entry, reading the record no longer fails: that one entry is shown with the file information it had, and everything else reads as usual.
+
+    Wire contract: `WC-2026-12-11-media-item-shape`.
+
+- **Audiovisual fragments list their thesaurus terms in the language of the transcription, and the agent tools accept exactly what the REST endpoints accept.**
+
+    On a publication in several languages, the terms of an audiovisual indexation fragment counted each language's row against the limit of ten, so as few as three or four terms were listed, labelled in an arbitrary language. Up to ten distinct terms are now listed, labelled in the language of the transcription served. The agent (MCP) tool for indexation fragments accepted a fractional `tag_id` — which could match another tag's passage — and negative timecodes; it now applies the same bounds as the REST endpoint. The agent tool for audiovisual fragments, called without a table, now reads the configured `AV_TABLE` instead of a table named `interview`.
+
+- **An audiovisual fragment keeps listing a thesaurus term that has no translation in the transcription's language.**
+
+    The terms of an audiovisual indexation fragment are labelled in the language of the transcription served. A term with no label in that language is now still listed, with its label in another language, instead of disappearing from the answer.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-av-terms-lang`.
+
+- **Behind the shipped Apache and nginx configurations, the publication API's "next page" links stay inside the API.**
+
+    The shipped proxy configurations remove the API's path prefix before forwarding a request, and the API built its pagination `Link` header (`rel="next"`, `rel="prev"`) and the `instance` of an error from the path it received — so every "next page" link pointed outside the API. Both now carry the public path (`BASE_PATH` followed by the route), whatever the proxy forwarded.
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-public-self-links`.
+
+- **The publication API resolves relation paths three levels deep as documented, and refuses a misspelled target column.**
+
+    A `resolve_relations` key with two dots (`eventos.documentos.image`) left the middle level as raw ids under a `200`. Every level of a path of up to three columns is now resolved — a level you did not name against the table of the same name — and a deeper path, or one with an empty segment, is a `400`. A `table.column` target naming a column that does not exist is a `400` (it was a logged server error), and a date column holding a Dédalo partial date (`1984-00-00`) is served as stored when named as a target or as the `column` of a text fragment (it was a server error).
+
+    Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
+
+- **Semantic search questions are limited to 4 KB, and a grounded answer reserves what it really sends to the model.**
+
+    The semantic search actions accepted a question of any size, and `ask` sent it whole to the language model. A question over 4096 bytes is now refused with `request.invalid_options` before anything is embedded or sent. `ask` reserves its spend from what it actually sends (question, passages and answer), counted so that text without spaces (Chinese, Japanese) is not under-counted, and the model is told to stop at the reserved answer size. Searching images by text now answers an error when the image encoder is unavailable, instead of an empty result. See [the RAG API](./administration/ai/rag.md).
+
+    Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
+
+??? note "Wire contract — 49 entries"
+
+    - `WC-2026-12-11-ai-provider-body-bounds`
+    - `WC-2026-12-11-ai-usage-billed-total`
+    - `WC-2026-12-11-boot-unread-data-version`
+    - `WC-2026-12-11-destructive-door-image-update-outstanding`
+    - `WC-2026-12-11-diffusion-field-failure-holds-record`
+    - `WC-2026-12-11-diffusion-hop-target-frontier`
+    - `WC-2026-12-11-diffusion-refuses-secret-value`
+    - `WC-2026-12-11-diffusion-requeue-target-busy`
+    - `WC-2026-12-11-diffusion-single-pass-substitution`
+    - `WC-2026-12-11-diffusion-xml-rdf-well-formed`
+    - `WC-2026-12-11-duplicate-aggregate-and-term-budget`
+    - `WC-2026-12-11-grid-duration-tc`
+    - `WC-2026-12-11-hierarchy-foreign-target-read-judged`
+    - `WC-2026-12-11-hierarchy-reset-unpublish-debt`
+    - `WC-2026-12-11-identify-cluster-chain-bound`
+    - `WC-2026-12-11-identify-vision-record-egress`
+    - `WC-2026-12-11-image-request-run-door`
+    - `WC-2026-12-11-machine-name-derived-grammar`
+    - `WC-2026-12-11-media-access-mode-superuser-door`
+    - `WC-2026-12-11-media-child-output-caps`
+    - `WC-2026-12-11-media-component-hold-all-models`
+    - `WC-2026-12-11-media-failure-lines-wire-safe`
+    - `WC-2026-12-11-media-item-shape`
+    - `WC-2026-12-11-media-job-instance-owner-ids`
+    - `WC-2026-12-11-media-rotate-fragment-bounds`
+    - `WC-2026-12-11-media-served-tree-allowlist`
+    - `WC-2026-12-11-media-streams-named-entries`
+    - `WC-2026-12-11-media-tool-lang-rule`
+    - `WC-2026-12-11-panel-backup-superuser-door`
+    - `WC-2026-12-11-posterframe-judge-before-create`
+    - `WC-2026-12-11-publication-agent-media-markers-paged`
+    - `WC-2026-12-11-publication-api-v2-av-terms-lang`
+    - `WC-2026-12-11-publication-api-v2-batch-stops-inline`
+    - `WC-2026-12-11-publication-api-v2-mcp-compact-text`
+    - `WC-2026-12-11-publication-api-v2-public-self-links`
+    - `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`
+    - `WC-2026-12-11-rag-group-nested-acl`
+    - `WC-2026-12-11-rag-query-bound-and-ask-ceiling`
+    - `WC-2026-12-11-rdf-link-depth-bound`
+    - `WC-2026-12-11-references-leaf-record-scope`
+    - `WC-2026-12-11-request-weight-budget`
+    - `WC-2026-12-11-retry-drain-single-flight`
+    - `WC-2026-12-11-run-door-rollback-ordered`
+    - `WC-2026-12-11-search-bounds-and-identity`
+    - `WC-2026-12-11-tool-registry-one-row-per-name`
+    - `WC-2026-12-11-unpublish-identity-and-gate`
+    - `WC-2026-12-11-update-run-rollback-order-and-previous-tree`
+    - `WC-2026-12-11-update-status-swap-location-lines`
+    - `WC-2026-12-11-upload-staging-quota`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
@@ -2782,7 +4172,7 @@ Merged since the last release; these ship with the next one.
 
 - **The nightly database backup now removes old dumps instead of filling the disk.** *(action needed)*
 
-    Each nightly run writes a full database dump, and nothing ever removed one, so a default install filled its disk in weeks or months, and PostgreSQL on the same disk then stopped writing. After a new dump is verified, `deploy/dedalo-db-backup.sh` now keeps the 14 newest nightly dumps plus the newest dump of each of the last 12 months, and removes the rest. It touches only its own nightly series. Dumps from the maintenance panel, from before a code update, and any other file in the directory are left alone. The installer's units pass `--keep 14 --keep-monthly 12`. The compose stacks pass `DEDALO_BACKUP_KEEP` and 12, and the Docker image updater keeps its own 5 newest pre-update dumps. **Action:** a unit written before this release has no `--keep`. Its runs still make and keep the dump, but they report a failure until you [re-render the units](./install/multi_instance.md#re-rendering-the-units). Docker stacks pick up the change on the next `up`. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
+    Each nightly run writes a full database dump, and nothing ever removed one, so a default install filled its disk in weeks or months, and PostgreSQL on the same disk then stopped writing. After a new dump is verified, `deploy/dedalo-db-backup.sh` now keeps the 14 newest nightly dumps plus the newest dump of each of the last 12 months, and removes the rest. It touches only its own nightly series. Dumps from the maintenance panel, from before a code update, and any other file in the directory are left alone. The installer's units pass `--keep 14 --keep-monthly 12`. The compose stacks pass `DEDALO_BACKUP_KEEP` and 12, and the Docker image updater keeps its own 5 newest pre-update dumps. **Action:** a unit written before this release has no `--keep`. Its runs still make and keep the dump, but they report a failure until you [re-render the units](./install/multi_instance.md#re-rendering-the-units). On a Docker stack the backup loop and the script it runs are files of your checkout (the compose file and `deploy/`), which the image updater never touches: update the checkout to this release, then `ddc up -d` — an image update alone keeps the old loop, which never removes a dump. See [Backup › How long the database dumps are kept](./administration/backup.md#the-nightly-backup).
 
 - **A record number near the database limit can no longer stop a section from creating records.**
 

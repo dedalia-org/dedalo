@@ -616,6 +616,8 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       semoduleExtract: () => ({ result: ok(), text: null }),
       semoduleInstall: () => ok(),
       semoduleRemove: () => ok(),
+      scratchInstances: () => ok(),
+      clearScratchInstance: () => ok(),
     };
   }
 

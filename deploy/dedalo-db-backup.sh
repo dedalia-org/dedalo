@@ -37,7 +37,27 @@
 #      lists perfectly. Only reading it through catches the truncation.
 #   c. renames into place only then, and syncs. The rename is atomic within the
 #      directory, so an artifact under the real name has always been read back.
-#   d. removes the .part on any failure, and exits non-zero.
+#   d. removes the .part on any failure — an INT/TERM/HUP while pg_dump is still
+#      writing included (systemd's stop, a Ctrl-C) — and exits non-zero.
+#
+# LEFTOVERS OF EARLIER FAILED RUNS (RCX-247). A run that dies before d. (SIGKILL,
+# the OOM killer, a power cut) leaves its `.part` under its own run-unique name.
+# A later run ADOPTS it after a day (below: a full read decides), and a part the
+# bytes disprove is kept aside as `<final>.orphaned[.<n>]` — evidence, never a
+# restore point, and a name no door reads again. Those kept-aside files are what
+# nothing used to reclaim: every run, a FAILING one included, now READS AGAIN the
+# ones of ITS OWN series that earlier runs (or the engine) left, before it adopts or
+# writes anything, and removes those whose bytes are damaged now; one that reads
+# back end to end takes its free final name again, one this host cannot read stays
+# (review #25: the engine keeps aside on a weaker verdict than the bytes). So a
+# kept-aside file is evidence until the next run. Never another label's, another
+# database's or the panel's, never a name off the exact grammar, never a symlink
+# — and never one whose final name is TAKEN: a COMPLETE part adopted into a taken
+# name is kept aside under the same `.orphaned` name, so while that name exists
+# the file may be a whole dump; it is reclaimed once the name is gone (pruned).
+# Two kinds are deliberately left: an EMPTY part (maybe a live dump still queued
+# behind a table lock) and an UNDECIDED one (the host could not read it — a
+# complete dump stays in the backup set until the bytes themselves decide).
 #
 # This makes the nightly artifact a VERIFIED RESTORE POINT in the only sense a
 # machine can check on its own: the bytes are a complete, readable archive.
@@ -67,10 +87,22 @@
 # newest dump of each of the last m calendar months that has one (PRODUCTION.md
 # §6.3: dailies plus monthlies). The SERIES is this database and this label
 # only — `<Y-m-d_His>.<db>.postgresql_<label>.custom.backup`, exactly — so a
-# panel dump, another label's series, another database's dumps, a `.part` and an
-# `.orphaned` file are never touched, and the dump just made is always kept.
+# panel dump, another label's series, another database's dumps and a `.part` are
+# never pruned (an `.orphaned` file of the series is reclaimed above, not
+# pruned), and the dump just made is always kept. A file an OPERATOR puts here
+# under the series' own name IS a series member and is pruned like any nightly:
+# a restore point to keep belongs under another label or name.
+# NEWEST MEANS BY THE NAME'S STAMP, so a stamp LATER than this run's own clock
+# (written while the host's clock ran ahead) is NOT counted (RCY-361): counted,
+# such dumps would take every keep and monthly slot, and each run would then
+# delete the previous genuine dump. They are left in place, named in a loud
+# warning, and rejoin the series by themselves once the real time passes them.
 # Without --keep the dump is still made and kept (a missing flag never costs a
 # restore point), nothing is pruned, and the run exits 3 so the alarm names it.
+# That exit needs THIS script: the installer's units run a root-owned COPY in
+# the instance's bin dir, which an in-app code update does not refresh (RCY-365)
+# — a copy from before RCX-086 keeps every dump and exits 0 until the units are
+# re-rendered as root (`--refresh-units`, which stages the scripts too).
 #
 # Exit 0 only when a verified artifact exists under its final name (and the
 # series was pruned).
@@ -271,10 +303,14 @@ umask 077
 # until it holds every table lock, so a dump queued behind a lock for a day is a
 # live 0-byte part — removing it would make that dump write into an unlinked file.
 # Every move is NO-CLOBBER (`ln`, which refuses a taken name atomically, then the
-# old name is dropped). Retention of real dumps is deliberately NOT this script's
-# business: the backup directory also holds artifacts an operator (and, in this
-# repo, a frozen oracle snapshot) put there, and a backup job that deletes files is
-# a backup job that can delete the wrong one.
+# old name is dropped). What this script DELETES is two things only, both of its
+# own series (`<stamp>.<db>.postgresql_<label>.custom.backup`, this database and
+# label, exactly): the `.orphaned` files earlier runs kept aside whose bytes are
+# damaged now (RCX-247, the header) and, after a verified dump, the series members beyond --keep N plus
+# the monthlies (RCX-086). The directory also holds files that are not that
+# series — the panel's dumps, an operator's copies, a frozen oracle snapshot — and
+# no rule here reaches them; but a file an operator puts under the series' own
+# name is a series member and is pruned with it.
 
 # pg_restore's words for damaged BYTES — the engine's ARCHIVE_DAMAGE, in ERE
 # (`unsupported version (<not 1>.<n>)`: garbage after the magic; a real archive's
@@ -341,6 +377,65 @@ keep_aside() {
 	echo "dedalo-db-backup: kept $aside — it is NOT a restore point" >&2
 }
 
+# A dump name's stamp: `<Y-m-d_His>`, exactly (the one shape the series knows).
+is_stamp() {
+	case "$1" in
+	[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]) return 0 ;;
+	esac
+	return 1
+}
+
+# The files earlier runs KEPT ASIDE from this series: exactly
+# `<stamp>.<db>.postgresql_<label>.custom.backup.orphaned` or `….orphaned.<n>`,
+# regular files only (a symlink is never followed into a delete), and only while
+# their final name is free (the header: a taken name may mean a complete twin).
+# $DB is quoted in the globs (a literal there) and LABEL is checked above.
+kept_aside_of_series() {
+	for file in "$DIR"/*."$DB".postgresql_"$LABEL".custom.backup.orphaned \
+		"$DIR"/*."$DB".postgresql_"$LABEL".custom.backup.orphaned.*; do
+		[ -f "$file" ] || continue
+		[ -L "$file" ] && continue
+		base=${file##*/}
+		stamp=${base%%.*}
+		is_stamp "$stamp" || continue
+		stem="$stamp.$DB.postgresql_$LABEL.custom.backup.orphaned"
+		case "$base" in
+		"$stem") ;;
+		"$stem".*)
+			case "${base#"$stem".}" in '' | *[!0-9]*) continue ;; esac
+			;;
+		*) continue ;;
+		esac
+		[ -e "$DIR/${stem%.orphaned}" ] && continue
+		printf '%s\n' "$base"
+	done
+}
+
+# RCX-247 (the header): reclaimed BEFORE this run adopts anything, so what this run
+# keeps aside below stays as evidence until the next run — and a failing run
+# reclaims as surely as a succeeding one, because nothing has failed yet here.
+# ONLY THE BYTES DISPROVE, here too: a file may have been kept aside by the ENGINE
+# (adoptOrphanedParts) on a weaker verdict than this script's, so each one is read
+# again and deleted only when its bytes are damaged NOW. A file that reads back end to
+# end is a complete dump: it takes its free final name again (adopted). One that
+# cannot be read here is left for the next pass (no verdict on its bytes).
+kept_aside_of_series | while IFS= read -r base; do
+	stem=${base%.orphaned*}
+	case "$(orphan_verdict "$DIR/$base")" in
+	damaged)
+		echo "dedalo-db-backup: reclaiming $base — its bytes are damaged, never a restore point (RCX-247)"
+		rm -f -- "$DIR/$base"
+		;;
+	proven)
+		if rename_no_clobber "$DIR/$base" "$DIR/$stem"; then
+			sync
+			echo "dedalo-db-backup: adopted $stem — kept aside earlier, but it reads back end to end"
+		fi
+		;;
+	*) echo "dedalo-db-backup: left $base in place — it could not be read back here (not a verdict on its bytes)" >&2 ;;
+	esac
+done
+
 find "$DIR" -maxdepth 1 -name '*.custom.backup.part' -mtime +1 2>/dev/null |
 	while IFS= read -r orphan; do
 		orphan_final=${orphan%.part}
@@ -381,10 +476,19 @@ set -- --format=custom --blobs --file="$PART"
 [ -n "$PORT" ] && set -- "$@" --port="$PORT"
 [ -n "$USER" ] && set -- "$@" --username="$USER"
 
+# A stop WHILE pg_dump writes (systemd's SIGTERM to the whole unit, a Ctrl-C) leaves
+# a part that is incomplete by construction: removed here, by the run that made it
+# (RCX-247 — before this, only a later run's adoption pass ever looked at it). The
+# shell runs the trap once the foreground pg_dump has ended, so nothing is still
+# writing into the name it removes. Only for the dump itself: once pg_dump has
+# exited 0 the part may be COMPLETE, and a stop during the read-back leaves it for
+# the adoption rule (a full read decides), never for a guess.
+trap 'rm -f "$PART"; echo "dedalo-db-backup: stopped while dumping — the partial dump was removed" >&2; exit 1' INT TERM HUP
 # NOT `if ! "$PG_DUMP" …`: inside such a branch `$?` is the status of the `!`
 # itself (always 1), so the message would report a number pg_dump never returned.
 "$PG_DUMP" "$@" "$DB"
 code=$?
+trap - INT TERM HUP
 if [ "$code" -ne 0 ]; then
 	rm -f "$PART"
 	fail "pg_dump exited $code — no artifact was left behind (a half dump under a backup's name is worse than no backup)"
@@ -434,19 +538,32 @@ series() {
 		[ -L "$file" ] && continue
 		base=${file##*/}
 		stamp=${base%%.*}
-		case "$stamp" in
-		[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
-		*) continue ;;
-		esac
+		is_stamp "$stamp" || continue
 		[ "$base" = "$stamp.$DB.postgresql_$LABEL.custom.backup" ] || continue
 		printf '%s\n' "$base"
-	done | sort -r
+	done | LC_ALL=C sort -r
 }
+
+# RCY-361: the series split at THIS run's clock. A name's first 17 bytes are its
+# stamp, and stamps compare as strings (fixed width, most significant first;
+# LC_ALL=C so a locale's collation cannot reorder them). The dump just made is
+# stamped STAMP, so it is always on the counted side.
+series_until_now() { series | LC_ALL=C awk -v now="$STAMP" 'substr($0, 1, 17) <= now'; }
+series_after_now() { series | LC_ALL=C awk -v now="$STAMP" 'substr($0, 1, 17) > now'; }
+
+future=$(series_after_now)
+if [ -n "$future" ]; then
+	{
+		echo "dedalo-db-backup: WARNING — dumps of this series are stamped LATER than this run's clock ($STAMP):"
+		printf '%s\n' "$future" | sed 's/^/  /'
+		echo "  They were written while this host's clock ran ahead (or were put here by hand). They are NOT counted toward --keep/--keep-monthly and NOT removed: counted, they would take every slot and each run would delete the previous genuine dump. The maintenance panel may also show one of them as the newest backup. Check the clock (timedatectl), then move or rename them once checked; when the real time passes their stamps they rejoin the series by themselves."
+	} >&2
+fi
 
 kept=0
 months=0
 last_month=''
-series | while IFS= read -r base; do
+series_until_now | while IFS= read -r base; do
 	month=$(printf '%s' "$base" | cut -c1-7)
 	# `months` = this month's place in the series (0 = the newest month present).
 	newest_of_month=false

@@ -381,7 +381,7 @@ describe('provision init constants (spec §2.2)', () => {
   test('the floors and the home mode (decision B; owner question 1 pending)', () => {
     expect(HOME_ROOT_MODE).toBe(0o755);
     expect([BUN_KERNEL_FLOOR, V1_PHP_FLOOR, NGINX_FLOOR]).toEqual(['5.1', '8.1', '1.14']);
-    expect(SYSTEMD_FLOOR).toBe(247);
+    expect(SYSTEMD_FLOOR).toBe(249);
     expect(APACHE_DUMP_CANDIDATES).toEqual(['/usr/sbin/apache2ctl', '/usr/sbin/httpd']);
   });
 
@@ -435,9 +435,11 @@ describe('derive — the site block (spec S5, S6)', () => {
       nginxMapDir: HOST_NGINX_MAP_DIR,
       nginxContribDir: HOST_NGINX_CONTRIB_DIR,
       mapRendererDir: HOST_MAP_RENDERER_DIR,
+      auditRotatorBase: `${HOST_BASE}/audit_rotator`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });
+    expect(layout.auditRotatorDir).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}`);
   });
 
   test.each([

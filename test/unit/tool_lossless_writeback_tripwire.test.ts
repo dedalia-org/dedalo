@@ -187,6 +187,7 @@ import {
 	deriveRawPrimitives,
 	hasPsqlDoorEdge,
 	isPsqlMatrixWriter,
+	isPsqlMatrixWriterIn,
 	MATRIX_WRITE,
 	moduleRuntimeExports,
 	RAW_PRIMITIVES,
@@ -1450,11 +1451,20 @@ else {
 					reason:
 						'creates and links a NEW media record through the portal (add_new_element). The posterframe never lands on top of an existing image record’s value.',
 				},
+				deleteRecordsThroughDoor: {
+					verdict: 'new-record',
+					reason:
+						'RCY-342 compensating delete: removes ONLY the record this same action created a few lines above (created_section_id of the add_new_element save) when the frame, regen or persist failed — and the portal locator to it — so a failed press leaves no empty record. Never an existing record.',
+				},
+			},
+		},
+		'tools/tool_posterframe/server/index.ts :: fillIdentifyingImage': {
+			doors: {
 				persistUploadedMedia: {
 					verdict: 'new-record',
 					bypass_reason: BYPASS.filesInfo,
 					reason:
-						'records the posterframe file on the image component of the record created a few lines above (created_section_id of the add_new_element save): the first files_info that record ever holds.',
+						'records the posterframe file on the image component of the record createIdentifyingImage created moments before (created_section_id of the add_new_element save): the first files_info that record ever holds.',
 				},
 			},
 		},
@@ -2637,14 +2647,13 @@ else {
 			// is a seed; this holds the two views equal on the tree, so a spelling the binder
 			// misses (or a local function that merely shares the name) is red, not a silent
 			// seed more or less.
-			const byName = [...CLOSURE.bodies]
+			const byName = [...CLOSURE.bodies.keys()]
 				.filter(
-					([key, body]) =>
+					(key) =>
 						!key.startsWith(`${MATRIX_WRITE}#`) &&
 						!key.includes('#<type:') &&
-						isPsqlMatrixWriter(body),
+						isPsqlMatrixWriterIn(key, CLOSURE.bodies),
 				)
-				.map(([key]) => key)
 				.sort();
 			// 5 since 2026-10-01: hierarchy_import's three psql writers (the reset DELETE,
 			// the `\copy`, the counter) became ONE atomic psql unit, runImportUnit.
@@ -3941,6 +3950,43 @@ else {
 				`${tool} :: local × ${tool}#local`,
 			]);
 			expect(judged.refused).toEqual(judged.raw);
+		});
+
+		test('a psql unit whose matrix DML is BUILT by a same-file sibling is a seed; a builder in another file is not', () => {
+			// hierarchy_import's runImportUnit streams what unitStatements builds: judging the
+			// runPsql caller's own body alone dropped it from the seeds (2026-12-11).
+			const { closure } = injected({
+				[MATRIX_WRITE]: MATRIX_WRITE_CONTROL,
+				'src/core/install/pg_exec.ts':
+					'export async function runPsql(args: string[]): Promise<number> {\n\treturn args.length;\n}',
+				'src/zz_s/sql.ts':
+					'export function foreignSql(): string {\n\treturn `DELETE FROM matrix_z`;\n}',
+				'src/zz_s/io.ts': [
+					"import { runPsql } from '../core/install/pg_exec.ts';",
+					"import { foreignSql } from './sql.ts';",
+					'function statements(): string {',
+					'\treturn `UPDATE matrix_x SET a = 1`;',
+					'}',
+					'function nested(): string {',
+					'\treturn statements();',
+					'}',
+					'export async function unit(): Promise<void> {',
+					'\tawait runPsql([nested()]);',
+					'}',
+					'export async function elsewhere(): Promise<void> {',
+					'\tawait runPsql([foreignSql()]);',
+					'}',
+					'export async function reader(): Promise<void> {',
+					"\tawait runPsql(['-c', 'SELECT 1']);",
+					'}',
+				].join('\n'),
+			});
+			expect(closure.psqlSeeds).toEqual(['src/zz_s/io.ts#unit']);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#unit', closure.bodies)).toBe(true);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#elsewhere', closure.bodies)).toBe(false);
+			expect(isPsqlMatrixWriterIn('src/zz_s/io.ts#reader', closure.bodies)).toBe(false);
+			// the body alone (the retired view) is blind to it
+			expect(isPsqlMatrixWriter(closure.bodies.get('src/zz_s/io.ts#unit') ?? '')).toBe(false);
 		});
 
 		test('a tool-server unit that IS a psql seed carries a SELF cell — an action and a same-tool helper — and the raw rule refuses it unreasoned', () => {

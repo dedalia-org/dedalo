@@ -189,7 +189,7 @@ out to wikidata.org). No existing model validates that, so you create
    `classSupportsTranslation: true` only if its items are lang-filtered; a QID
    is language-neutral, so omit it). It stores its own literal string, so the
    `string` column is right; see the
-   [decision guide](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend).
+   [decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model).
 2. Register it: add the import + array entry in
    `src/core/components/registry.ts`. The boot-time integrity check validates
    it.
@@ -226,7 +226,7 @@ code.
   [How changes apply live](../../core/ontology/authoring.md#how-changes-apply-live).
 - **Picking the wrong storage column.** Re-implementing datum load/save,
   permissions or search means you mismodelled the value. Walk the
-  [decision guide](../../core/components/base_classes.md#decision-guide-which-base-should-a-new-component-extend)
+  [decision guide](../../core/components/base_classes.md#decision-guide-writing-a-new-component-model)
   top-down and stop at the first match; a relation stores in `relation` and is
   emitted by a resolver, media in `media`, a literal in its typed column.
 - **Hard-coding one institution's tipos in the generic engine.** Code that

@@ -176,20 +176,53 @@ function parseConformedFilter(node: ConformedFilter, params: ParamsCollector): s
 }
 
 /**
+ * A multi-step order path whose last step names a structural `column` (no
+ * component) addresses the HOP's column (RCY-154): rewritten — on a copy, the
+ * caller's SQO is never mutated — to the `component_tipo` shortcut form, so it
+ * rides the join chain and its keys. Before, the column branch ordered by the
+ * MAIN row's column whatever the path named.
+ */
+function hopColumnPath<Step extends { component_tipo?: string }>(
+	path: readonly Step[],
+): readonly Step[] {
+	const lastStep = path[path.length - 1] as (Step & { column?: unknown }) | undefined;
+	if (path.length < 2 || lastStep === undefined || lastStep.component_tipo !== undefined)
+		return path;
+	if (typeof lastStep.column !== 'string') return path;
+	return [
+		...path.slice(0, -1),
+		{ ...lastStep, component_tipo: assertOrderColumn(lastStep.column) },
+	];
+}
+
+/**
  * Emit an ORDER BY on an exact structural/flat matrix column (PHP
  * `search::$ar_direct_columns` + the `column` order convention). `section_id` /
  * `section_tipo` (and the jsonb data columns) are already projected by the inner
  * SELECT; the matrix PK `id` is NOT among DEFAULT_SELECT_COLUMNS, so surface
  * `<alias>.id AS id` once so the outer windowed query
  * (`SELECT * FROM (…) main_select ORDER BY id`) can see it.
+ *
+ * A HOP's column (`orderAlias` is not the main alias) is projected under its
+ * own sort alias, `<hop>_<column>_order` (RCY-154): a bare `section_id` named
+ * the MAIN row's id, and a hop `id` beside a main `id` emitted two `AS id`
+ * output columns — an ambiguous ORDER BY (42702).
  */
 function pushDirectColumnOrder(
 	column: string,
 	orderAlias: string,
+	mainAlias: string,
 	direction: string,
 	selectExtra: string[],
 	orderClauses: string[],
 ): void {
+	if (orderAlias !== mainAlias) {
+		const sortAlias = `${orderAlias}_${column}_order`;
+		const hopSelect = `${orderAlias}.${column} AS ${sortAlias}`;
+		if (!selectExtra.includes(hopSelect)) selectExtra.push(hopSelect);
+		orderClauses.push(`${sortAlias} ${direction}`);
+		return;
+	}
 	if (column === 'id') {
 		const idSelect = `${orderAlias}.id AS id`;
 		if (!selectExtra.includes(idSelect)) selectExtra.push(idSelect);
@@ -231,7 +264,13 @@ async function orderSelectExpression(input: {
 }): Promise<string> {
 	const { model, column, source, sortAlias, orderAlias, langRaw } = input;
 	if (column === 'date') {
-		return `(jsonb_path_query_first(${source}, '$[*].start.time') #>> '{}')::bigint AS ${sortAlias}`;
+		// RCY-038: `time` is computed from the saved date's fields, which the save
+		// door types only as containers — a fractional or huge field stores a time
+		// no bigint holds, and one record's 22P02/22003 failed the whole sorted list.
+		// Typed like the number sort: a JSON number (or a numeric string, the legacy
+		// spelling) sorts as numeric; anything else is NULL (sorted last).
+		const time = `jsonb_path_query_first(${source}, '$[*].start.time')`;
+		return `(CASE jsonb_typeof(${time}) WHEN 'number' THEN (${time} #>> '{}')::numeric WHEN 'string' THEN (CASE WHEN (${time} #>> '{}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${time} #>> '{}')::numeric END) END) AS ${sortAlias}`;
 	}
 	if (column === 'section_id') {
 		return `${orderAlias}.section_id AS ${sortAlias}`;
@@ -352,7 +391,7 @@ async function buildOrderClauses(
 			.trim()
 			.toUpperCase();
 		const direction = rawDirection === 'DESC' ? 'DESC' : 'ASC';
-		const path = orderEntry.path ?? [];
+		const path = hopColumnPath(orderEntry.path ?? []);
 		const lastStep = path[path.length - 1];
 
 		// Order-by convention: `component_tipo` (a component value) WINS over an
@@ -363,7 +402,7 @@ async function buildOrderClauses(
 			const columnField = (lastStep as { column?: unknown })?.column;
 			if (typeof columnField === 'string') {
 				const column = assertOrderColumn(columnField);
-				pushDirectColumnOrder(column, alias, direction, selectExtra, orderClauses);
+				pushDirectColumnOrder(column, alias, alias, direction, selectExtra, orderClauses);
 			}
 			continue;
 		}
@@ -436,7 +475,7 @@ async function buildOrderClauses(
 			componentTipo === 'section_tipo' ||
 			componentTipo === 'id'
 		) {
-			pushDirectColumnOrder(componentTipo, orderAlias, direction, selectExtra, orderClauses);
+			pushDirectColumnOrder(componentTipo, orderAlias, alias, direction, selectExtra, orderClauses);
 			continue;
 		}
 
@@ -484,13 +523,32 @@ async function buildOrderClauses(
 		// nulls to reorder) and matches the section_id ASC default's shape.
 		// jsonb COMPONENT values ARE nullable (a missing component) → keep NULLS
 		// LAST for those. (WC-046.)
+		// The identity tail is decided on the clause KEYS, never a substring of the
+		// joined text: a hop's `<alias>_section_id_order` is not the row's
+		// section_id (review of f1b5a49046). A multi-section search adds
+		// `section_tipo`: sections sharing a table share ids, so (key, section_id)
+		// alone let LIMIT/OFFSET pages repeat one record and skip another (RCY-155).
+		const keys = new Set(orderClauses.map(orderClauseKey));
+		const typeTail = isMultiSection(sqo) && !keys.has('section_tipo') ? ', section_tipo ASC' : '';
 		if (/^(?:section_id|id) (?:asc|desc)$/i.test(flat)) {
-			return [flat];
+			return [`${flat}${typeTail}`];
 		}
 		const withNulls = `${flat} NULLS LAST`;
-		return [flat.includes('section_id') ? withNulls : `${withNulls}, section_id ASC`];
+		const idTail = keys.has('section_id') ? '' : ', section_id ASC';
+		return [`${withNulls}${idTail}${typeTail}`];
 	}
 	return orderClauses;
+}
+
+/** One ORDER clause's key, lower-cased: `section_id DESC` → `section_id`. */
+function orderClauseKey(clause: string): string {
+	return (clause.trim().split(/\s+/)[0] ?? '').toLowerCase();
+}
+
+/** The SQO names more than one section (after the door's dedupe). */
+function isMultiSection(sqo: Parameters<typeof buildSearchSql>[0]): boolean {
+	const sections = (sqo as { section_tipo?: unknown }).section_tipo;
+	return Array.isArray(sections) && new Set(sections).size > 1;
 }
 
 /** Strip a leading 'alias.' prefix (outer ORDER BY references bare columns). */
@@ -1520,7 +1578,10 @@ function identityShape(
 			: {
 					firstColumn: `${alias}.section_id`,
 					countColumn: `count(DISTINCT (${alias}.section_tipo, ${alias}.section_id)) as full_count`,
-					orderDefault: [`${alias}.section_id ASC`],
+					// TOTAL (RCY-155): sections sharing a table share ids (every
+					// hierarchy starts at 1) — section_id alone let LIMIT/OFFSET pages
+					// repeat one record and skip another.
+					orderDefault: [`${alias}.section_id ASC`, `${alias}.section_tipo ASC`],
 				};
 	}
 	return {

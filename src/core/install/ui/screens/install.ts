@@ -38,8 +38,6 @@ export interface RunView {
 	announcement: RunAnnouncement | null;
 	/** The latest log line (shown under the running step). */
 	lastLog: string | null;
-	/** The generated secret lines (shown once, in the accent box, from when they arrive). */
-	shownOnce: readonly string[];
 	outcome: RunOutcomeView | null;
 	showLog: boolean;
 }
@@ -50,7 +48,6 @@ export function newRunView(): RunView {
 		steps: [],
 		announcement: null,
 		lastLog: null,
-		shownOnce: [],
 		outcome: null,
 		showLog: false,
 	};
@@ -152,16 +149,6 @@ function announcementLines(announcement: RunAnnouncement | null, width: number):
 	];
 }
 
-/** The generated secret, shown once. */
-export function shownOnceLines(lines: readonly string[], width: number): Line[] {
-	if (lines.length === 0) return [];
-	return [
-		BLANK,
-		[seg('! shown ONCE — copy it now; it is not printed again', 'warn', { bold: true })],
-		...lines.flatMap((line) => wrapped(line.trim(), width, 'accent', '  ')),
-	];
-}
-
 /** The failure panel: the message, the resume hint. */
 function failureLines(outcome: RunOutcomeView | null, width: number): Line[] {
 	if (outcome === null || outcome.exitCode === 0) return [];
@@ -209,9 +196,9 @@ export function installPane(
 		...(run.preparing ? [PREPARING] : []),
 	];
 	const rows = stepRows(run, width, head.length, now);
-	const tail = [...failureLines(run.outcome, width), ...shownOnceLines(run.shownOnce, width)];
+	const tail = failureLines(run.outcome, width);
 	const lines = [...head, ...rows.lines, ...tail];
-	// A failure or a shown-once secret is what must be read: keep the end in view.
+	// A failure is what must be read: keep the end in view.
 	return { title: 'Installing', lines, focus: tail.length > 0 ? lines.length - 1 : rows.focus };
 }
 

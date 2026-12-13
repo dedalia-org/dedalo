@@ -36,13 +36,6 @@ export interface StepEvent {
 export interface RunIo {
 	log(line: string): void;
 	warn(line: string): void;
-	/**
-	 * The ONE-TIME display of a generated secret (the salt), when the front end
-	 * has a terminal for it. Answers whether the lines reached a TERMINAL — only
-	 * then is the secret recorded as shown. Absent (the headless CLI): the line
-	 * is logged once.
-	 */
-	showOnce?(lines: readonly string[]): boolean;
 	/** A step's progress (optional: the headless CLI has no listener). */
 	step?(event: StepEvent): void;
 	/**
@@ -113,8 +106,7 @@ export interface RunEnding {
 	/** The steps an abort actually undid (its closing sentence says so — C3-50); absent: none. */
 	undone?: readonly string[];
 	/**
-	 * A host route's closing To-do (firewall, modules, the outside check, the
-	 * salt's read command): what the operator does — on EVERY front end's
+	 * A host route's closing To-do (firewall, modules, the outside check): what the operator does — on EVERY front end's
 	 * closing screen (campaign 3c D5: the full screen showed none). Absent: none.
 	 */
 	told?: readonly string[];

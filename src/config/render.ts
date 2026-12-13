@@ -212,7 +212,7 @@ export function renderSampleEnv(): string {
 	out.push('#');
 	out.push(
 		...comment(
-			'FORMAT. KEY=value, one per line. No ${VAR} interpolation. Quote any value containing spaces or a #. List and map values are JSON — ["lg-eng","lg-spa"] or {"lg-eng":"English"}; simple lists also accept a comma list. Booleans are true/false.',
+			'FORMAT. KEY=value, one per line. No ${VAR} interpolation. Quote any value containing spaces or a #. List and map values are JSON — ["lg-eng","lg-spa"] or {"lg-eng":"English"}; simple lists also accept a comma list. Booleans are exactly true or false (lower-case); any other spelling refuses the boot.',
 		),
 	);
 	out.push('#');

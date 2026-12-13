@@ -38,19 +38,31 @@
  *    no marker can ever exist for one and a fragment is never anonymously
  *    reachable, whatever quality folder it sits in.
  *  - The name is a pure function of (component, record, tag), so re-cutting the
- *    same index entry REPLACES its fragment. The folder grows with the number of
- *    distinct index entries downloaded, never with the number of downloads.
+ *    same index entry REPLACES its fragment. But the tag id is the CALLER's (any
+ *    identifier-shaped value; it is not resolved against the record's index), so
+ *    the number of distinct names is not bounded by the index — the earlier claim
+ *    that the folder "grows with distinct index entries" was false (RCX-099). The
+ *    folder is therefore a bounded CACHE: after each cut the oldest fragments
+ *    beyond FRAGMENT_FOLDER_MAX are removed (a fragment is re-cut on its next
+ *    download; it is a derivative, not an archival file, so the No-hard-delete
+ *    law does not cover it). And each cut is bounded too: the source is a SERVED
+ *    tier (never a master), and tc_out is clamped to the source's probed length —
+ *    a reader (level 1) asked for `tc_out` far past the end and got a
+ *    full-length copy per distinct tag.
  */
 
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+/** How many fragments one quality bucket's `fragments/` keeps (the newest win). */
+export const FRAGMENT_FOLDER_MAX = 64;
+
+import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { assertValidQuality, type MediaTypeSpec } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { secondsToTc } from '../../resolve/tr_marks.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
 import { withAvSlot } from '../engine/admission.ts';
-import { buildFragmentArgv, producerSpawnOptions } from '../engine/ffmpeg.ts';
+import { buildFragmentArgv, probeFormat, producerSpawnOptions } from '../engine/ffmpeg.ts';
 import { assertSpawnOk, runBinary } from '../engine/spawn.ts';
 import {
 	assertInsideMediaRoot,
@@ -191,7 +203,7 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 			publicMessage: 'download_fragment: only supported for component_av',
 		});
 	}
-	const quality = assertValidQuality(spec, request.quality);
+	const quality = servedQuality(spec, request.quality);
 	const extension = request.extension ?? spec.defaultExtension;
 	const source = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
 	if (!existsSync(source)) {
@@ -212,9 +224,8 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 			publicMessage: 'download_fragment: tc_in_secs / tc_out_secs must be finite seconds',
 		});
 	}
-	const durationSeconds = tcOut - tcIn;
-	if (!(durationSeconds > 0)) {
-		const reason = `download_fragment: the fragment duration is ${String(durationSeconds)}s — tc_out_secs must be later than tc_in_secs`;
+	if (!(tcOut - tcIn > 0)) {
+		const reason = `download_fragment: the fragment duration is ${String(tcOut - tcIn)}s — tc_out_secs must be later than tc_in_secs`;
 		throw new DedaloError('media.invalid_timecode', { message: reason, publicMessage: reason });
 	}
 	// The IN-POINT goes to ffmpeg as an HH:MM:SS.mmm timecode (PHP
@@ -235,6 +246,8 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		});
 	}
 
+	// CLAMPED to the source (RCX-099): the cut ends at the file's end at most.
+	const durationSeconds = (await clampedFragmentEnd(source, tcIn, tcOut)) - tcIn;
 	const location = fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
 	await writeAtomically(location.absolutePath, async (temp) => {
 		if (watermarkFile === null) {
@@ -258,11 +271,76 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		});
 	});
 
+	pruneFragmentFolder(dirname(location.absolutePath), location.absolutePath);
 	return {
 		url: `${config.media.webBase}${location.relativePath}`,
 		relativePath: location.relativePath,
 		absolutePath: location.absolutePath,
 	};
+}
+
+/**
+ * The quality to cut from: a valid tier that is SERVED, never a master (RCX-099) —
+ * a level-1 reader would otherwise copy the archival file a fragment at a time.
+ */
+function servedQuality(spec: MediaTypeSpec, requested: string): string {
+	const quality = assertValidQuality(spec, requested);
+	if (spec.masterQualities.includes(quality)) {
+		const reason = `download_fragment: '${quality}' is a master tier — a fragment is cut from a served tier`;
+		throw new DedaloError('media.invalid_quality', { message: reason, publicMessage: reason });
+	}
+	return quality;
+}
+
+/**
+ * The cut's end: `tcOut`, clamped to the source's probed length. An in-point at
+ * or past the end is refused (there is nothing to cut). A source whose length
+ * cannot be probed is refused too — an unbounded request is exactly what the
+ * clamp exists to stop.
+ */
+async function clampedFragmentEnd(source: string, tcIn: number, tcOut: number): Promise<number> {
+	const probed = (await probeFormat(source)) as { format?: { duration?: unknown } } | null;
+	const length = Number(probed?.format?.duration);
+	if (!Number.isFinite(length) || length <= 0) {
+		throw new DedaloError('media.invalid_timecode', {
+			message: `download_fragment: the source length of ${source} could not be probed`,
+			publicMessage: 'download_fragment: the source length could not be probed',
+		});
+	}
+	if (tcIn >= length) {
+		const reason = `download_fragment: tc_in_secs ${String(tcIn)} is past the end of the source (${String(length)}s)`;
+		throw new DedaloError('media.invalid_timecode', { message: reason, publicMessage: reason });
+	}
+	return Math.min(tcOut, length);
+}
+
+/**
+ * Keep `fragments/` a bounded cache: the newest FRAGMENT_FOLDER_MAX files stay
+ * (`keep`, the one just cut, always). Best-effort — a race with another cut or an
+ * unreadable entry never fails the download that triggered it.
+ */
+export function pruneFragmentFolder(dir: string, keep: string): number {
+	let entries: { path: string; mtimeMs: number }[];
+	try {
+		entries = readdirSync(dir)
+			.filter((name) => name.startsWith('fragment_'))
+			.map((name) => join(dir, name))
+			.filter((path) => path !== keep)
+			.map((path) => ({ path, mtimeMs: statSync(path).mtimeMs }));
+	} catch {
+		return 0;
+	}
+	entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+	let removed = 0;
+	for (const entry of entries.slice(FRAGMENT_FOLDER_MAX - 1)) {
+		try {
+			unlinkSync(entry.path);
+			removed += 1;
+		} catch {
+			// gone already — another cut pruned it
+		}
+	}
+	return removed;
 }
 
 /**

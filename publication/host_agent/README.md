@@ -54,7 +54,7 @@ provisioner:
 | Grant | Allows | Why it cannot be narrower |
 |---|---|---|
 | sudoers | `<configtest> -t`, exactly that argv: `apache2ctl` (Debian/Ubuntu) or `apachectl` (RHEL), or `nginx`; the provisioner picks the real file present from a closed list | a configtest must read root-only TLS keys |
-| polkit | `reload` of `WEB_UNIT`, `restart` of `V2_UNIT`, `start`/`stop` of the `<V2_UNIT>-scratch@<port>` template; on nginx with a provisioned map (`NGINX_MAP_MODE=conf_d`), `start` of `dedalo-pubhost-map.service`; fapolicyd adds no pair (the releases run by the instance's rule file, by directory: `src/provision/fapolicyd_instance.ts`) | the same unit-scoped rule the site builder uses |
+| polkit | `reload` of `WEB_UNIT`, `restart` of `V2_UNIT`, `start`/`stop` of the `<V2_UNIT>-scratch@<port>` template on a port of the instance's scratch band (the four ports above `v2.port`, RCY-104); on nginx with a provisioned map (`NGINX_MAP_MODE=conf_d`), `start` of `dedalo-pubhost-map.service`; fapolicyd adds no pair (the releases run by the instance's rule file, by directory: `src/provision/fapolicyd_instance.ts`) | the same unit-scoped rule the site builder uses |
 
 Every child process goes through `src/exec.ts`, a closed set of named commands
 (`webConfigtest`, `webReload`, `v2Restart`, `phpLint`, `v2ScratchBoot`, `startHostMap`; the
@@ -70,7 +70,15 @@ Neither grant opens a path to root:
   allowlist parser that fails closed: a token nginx's own tokenizer could cut differently
   (a `${` that is not a whole `${name}`, a `\` before a separator, a quote inside a word, a
   non-ASCII or control byte) is refused, and so is every statement that is not a listed
-  directive with that directive's arguments.
+  directive with that directive's arguments. The Apache check follows the same laws: a
+  directive line is printable ASCII and tab only (Apache also splits words on a vertical tab,
+  a form feed and a carriage return), a `\` only where Apache's readers keep it, and the values
+  Apache interprets are closed to the literal shapes the renderers write: `Header always
+  set|unset <name> ["<literal>"]` (no `%`, no `expr=`), `<If>` only request-URI regex tests,
+  `RewriteCond` only `<path under MEDIA_ROOT> -f`. An nginx `alias` is judged with its
+  location, because nginx replaces the matched prefix with it: a prefix location and its alias
+  both end in `/`, a regex location's alias ends in one named capture that starts a URI segment
+  and runs to the end of the URI.
 - The provisioner runs as root and runs one program from a declared path, the pinned Bun
   (`bunVersion`). The exec door spawns it only when the file and every directory above it
   are root-owned, closed to group and other writes, and no symbolic link
@@ -81,7 +89,10 @@ Neither grant opens a path to root:
   `contrib/` store, and starts the root oneshot `dedalo-pubhost-map.service`
   (`src/rules/host_map_main.ts`, a root-owned copy of the zero-dependency renderer installed by
   `provision apply`), which re-validates every contribution against the declared agent uids,
-  merges them and is the only writer of the live map.
+  merges them and is the only writer of the live map. Root opens a contribution `O_NOFOLLOW |
+  O_NONBLOCK` and judges the opened file (a FIFO or link swapped in is refused, never waited
+  on); a contribution it cannot read as known refuses only that instance, never its siblings; a
+  refusal names an instance only from an exact `<instance>.json` entry, and the list is bounded.
 - `v2ScratchBoot` never runs pushed release code as the agent user, which owns `rules/`
   and holds the sudo grant, the TLS key and the bearer. It repoints `v2/scratch` at the
   committed `releases/<id>` and starts `<V2_UNIT>-scratch@<port>`, so the release under

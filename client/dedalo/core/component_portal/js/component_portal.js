@@ -50,6 +50,7 @@
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {data_manager} from '../../common/js/data_manager.js'
+	import {request_once} from '../../common/js/unknown_outcome.js'
 	import {
 		common,
 		set_context_vars,
@@ -1927,14 +1928,18 @@ const add_new_element_locked = async function(self, target_section_tipo) {
 			data	: data
 		}
 
-	// data_manager. create new record
-	// Short timeout (10 s) and a single retry: record creation must not be retried
-	// silently because a retry could create a duplicate record.
-		const api_response = await data_manager.request({
-			body : rqo,
-			retries : 1, // one try only
-			timeout : 10 * 1000 // 10 secs waiting response
-		})
+	// data_manager. create new record — ONCE (RCY-288). A creation whose outcome
+	// is unknown (a timeout: the server may have created and linked the record)
+	// is HELD; the operator's next '+' for the same target replays it under its
+	// own key instead of creating a second record (common/js/unknown_outcome.js).
+	// The call is stamped, so a transport resend is the same operation too.
+		const api_response = await request_once(
+			'portal.add_new_element|' + self.id_base + '|' + self.lang + '|' + target_section_tipo,
+			{
+				body	: rqo,
+				timeout	: 10 * 1000 // 10 secs waiting response
+			}
+		)
 		// add value to current data
 		const created_datum = response_data(api_response)
 		if (created_datum) {
@@ -3889,7 +3894,14 @@ const build_thesaurus_pane = async function(self, pane) {
 				// itself, which was rebuilt and re-rendered into the pane — the page
 				// tree vanished and no picker was wired. `key` names this one instance
 				// and, unlike id_variant, does not cascade.
-				key				: `${area_model}_${area_tipo}_picker`,
+				// (!) PER CALLER (RCY-292). The area folds THIS caller's declaration
+				// into its read at init (config.picker_caller → rqo.source.caller)
+				// and the server answers that caller's hierarchies, mode and
+				// selection cap. get_instance returns a cached instance for a known
+				// key and ignores the new options, so one fixed key handed the FIRST
+				// tree portal's area — its narrowing, its cap — to every other tree
+				// portal of the page, wired to link into the second.
+				key				: `${area_model}_${area_tipo}_picker_${self.id}`,
 				// (!) NO id_variant. It is tempting — it would key the area per
 				// component — but `id_variant` CASCADES: section.js:1191 forwards
 				// `options.id_variant || self.id_variant` to every section_record it

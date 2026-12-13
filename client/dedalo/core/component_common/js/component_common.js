@@ -78,6 +78,8 @@
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
+	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable } from '../../common/js/unknown_outcome.js'
+	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
 
 
@@ -1275,26 +1277,10 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 
 
 
-/**
-* UNKNOWN_SAVE_REPLAY_WINDOW_MS
-* How long a held unknown-outcome save may still be REPLAYED under its key.
-* Strictly inside the server ledger's reservation TTL (dispatch.ts
-* IDEMPOTENCY_TTL_MS, 15 min): past that the server forgets the key and a
-* replay would EXECUTE again — exactly the duplicate this guards against.
-* Gate: test/unit/client_unknown_outcome_save.test.ts pins window < TTL.
-*/
-export const UNKNOWN_SAVE_REPLAY_WINDOW_MS = 10 * 60 * 1000
-
-/**
-* NON_REPLAYABLE_CODES
-* Unknown outcomes a replay can never resolve: the server's ledger answers the
-* same refusal for the key's whole life (a leader that threw after it may have
-* written; a leader that ran but whose answer was too large to keep).
-*/
-const NON_REPLAYABLE_CODES = new Set([
-	'idempotency.outcome_unknown',
-	'idempotency.replay_unavailable'
-])
+// UNKNOWN_SAVE_REPLAY_WINDOW_MS / NON_REPLAYABLE_CODES / is_replayable: the
+// replay law has ONE home, common/js/unknown_outcome.js (shared with the
+// record-creating doors, RCY-288); re-exported here for existing importers.
+	export { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, has_pending_edit }
 
 
 
@@ -1336,27 +1322,6 @@ const keep_unknown_outcome = function(self, changed_data, api_response) {
 		self.unknown_outcome_save = null
 	}
 }//end keep_unknown_outcome
-
-
-
-/**
-* IS_REPLAYABLE
-* Whether a held unknown-outcome save may still be replayed: its last answer is
-* not one the ledger repeats forever, it is inside the replay window, and it
-* knows the ledger generation its call went to (RCX-035: the server refuses a
-* replay for a restarted ledger, `idempotency.replay_unavailable`; a handle with
-* no generation cannot be proven to reach the same ledger, so it is pinned —
-* reload and check the record — instead of sent).
-* @param {Object} held - self.unknown_outcome_save
-* @param {number} [now]
-* @returns {boolean}
-*/
-export const is_replayable = function(held, now=Date.now()) {
-	return !NON_REPLAYABLE_CODES.has(held?.error?.code)
-		&& typeof held?.replay?.generation==='string' && held.replay.generation.length > 0
-		&& typeof held?.replay?.created==='number'
-		&& (now - held.replay.created) < UNKNOWN_SAVE_REPLAY_WINDOW_MS
-}//end is_replayable
 
 
 
@@ -1531,7 +1496,9 @@ const field_key = function(instance) {
 /**
 * HAS_PENDING_EDIT
 * True when the instance still holds something to send: data.changed_data or
-* failed_changed_data non-empty.
+* failed_changed_data non-empty, OR a held unknown-outcome save (RCY-109): the
+* hold IS pending state — the next save replays it — so an instance holding one
+* is never deregistered nor un-marked while it is armed.
 *
 * @param {Object} instance
 * @returns {boolean}
@@ -1539,7 +1506,8 @@ const field_key = function(instance) {
 const has_pending_edit = function(instance) {
 
 	return (Array.isArray(instance?.data?.changed_data) && instance.data.changed_data.length > 0) ||
-		(Array.isArray(instance?.failed_changed_data) && instance.failed_changed_data.length > 0)
+		(Array.isArray(instance?.failed_changed_data) && instance.failed_changed_data.length > 0) ||
+		(Array.isArray(instance?.unknown_outcome_save?.items) && instance.unknown_outcome_save.items.length > 0)
 }//end has_pending_edit
 
 
@@ -1680,8 +1648,9 @@ const same_edit_target = function(a, b) {
 
 /**
 * PENDING_ITEMS
-* Every changed_data item an instance still holds to send (failed ones first),
-* each once.
+* Every changed_data item an instance still holds to send (failed ones first,
+* then the requested ones, then a held unknown-outcome save's items — RCY-110:
+* the next save replays those, so they are pending like any other), each once.
 *
 * @param {Object} instance
 * @returns {Array<Object>}
@@ -1690,8 +1659,9 @@ const pending_items = function(instance) {
 
 	const failed	= Array.isArray(instance?.failed_changed_data) ? instance.failed_changed_data : []
 	const requested	= Array.isArray(instance?.data?.changed_data) ? instance.data.changed_data : []
+	const held		= Array.isArray(instance?.unknown_outcome_save?.items) ? instance.unknown_outcome_save.items : []
 
-	return [...new Set([...failed, ...requested])]
+	return [...new Set([...failed, ...requested, ...held])]
 }//end pending_items
 
 
@@ -1718,7 +1688,52 @@ const drop_pending_items = function(instance, items) {
 	if (instance.data && Array.isArray(instance.data.changed_data)) {
 		instance.data.changed_data = instance.data.changed_data.filter(item => !items.includes(item))
 	}
+	// never drop items while the hold that would send them stays armed
+	release_or_pin_hold(instance, items)
 }//end drop_pending_items
+
+
+
+/**
+* RELEASE_OR_PIN_HOLD
+* The held unknown-outcome save (RCX-035) of an instance whose pending items
+* are being dropped (RCY-110). The hold is replayed VERBATIM, so it cannot
+* lose items: once a NEWER save of the same field covers held items, replaying
+* the hold would write the older value over the newer one whenever the
+* original never reached the server.
+*  - every held item dropped → the hold is RELEASED: the newer save is the
+*    field's last word on everything the unknown save could have written;
+*  - some held items dropped → the hold is PINNED (`superseded`): it is never
+*    replayed (is_replayable), and the next save shows "reload and check".
+* Items that are not held change nothing.
+*
+* @param {Object} instance
+* @param {Array<Object>} items - the items being dropped
+* @returns {void}
+*/
+const release_or_pin_hold = function(instance, items) {
+
+	const held = instance?.unknown_outcome_save
+	if (!held || !Array.isArray(held.items) || !Array.isArray(items)) {
+		return
+	}
+	const dropped = held.items.filter(item => items.includes(item))
+	if (dropped.length < 1) {
+		return
+	}
+	if (dropped.length===held.items.length) {
+		console.warn('[component_common] a newer save of the same field covers every item of a held unknown-outcome save: released, never replayed', {
+			instance : instance.id
+		})
+		instance.unknown_outcome_save = null
+		return
+	}
+	console.warn('[component_common] a newer save of the same field covers part of a held unknown-outcome save: pinned, never replayed', {
+		instance				: instance.id,
+		superseded_changed_data	: dropped
+	})
+	instance.unknown_outcome_save = {...held, superseded: true}
+}//end release_or_pin_hold
 
 
 
@@ -1732,8 +1747,10 @@ const drop_pending_items = function(instance, items) {
 *     one, whatever order a sweep reaches the instances in;
 *  2. an OLDER pending item of another instance that an outgoing item overlaps
 *     is retired (a later retry of it would write the stale value over this
-*     one): every pending item of an ORPHAN, only the failed_changed_data of a
-*     live sibling (its unsent edit of its own is the user's, on screen).
+*     one): every pending item of an ORPHAN, only the failed_changed_data (and
+*     held unknown-outcome items) of a live sibling (its unsent edit of its own
+*     is the user's, on screen). A held unknown-outcome save that loses items
+*     is released or pinned, never replayed (release_or_pin_hold, RCY-110).
 *     An instance left with nothing pending is deregistered — an orphan
 *     retired (destroyed). An orphan registered WITHOUT items (a
 *     component_password: its value is never kept) is retired by any save of
@@ -1796,9 +1813,14 @@ const resolve_supersession = function(self, changed_data) {
 	for (const other of others) {
 
 		const is_orphan		= orphaned_unsaved.has(other)
+		// a live sibling's held unknown-outcome save counts as failed (RCY-110):
+		// its replay would otherwise write the older value over this save
 		const candidates	= is_orphan
 			? pending_items(other)
-			: (Array.isArray(other.failed_changed_data) ? other.failed_changed_data : [])
+			: [...new Set([
+				...(Array.isArray(other.failed_changed_data) ? other.failed_changed_data : []),
+				...(Array.isArray(other.unknown_outcome_save?.items) ? other.unknown_outcome_save.items : [])
+			])]
 
 		// an orphan holding no items (component_password) is superseded whole
 		if (is_orphan && candidates.length===0) {
@@ -3099,7 +3121,12 @@ component_common.prototype.set_changed_data = function(changed_data_item) {
 			// console.log('new_value (changed_data_item):', clone(new_value));
 			// console.log('is_equal:', is_equal(clone(new_value), clone(original_value)));
 
-		if (is_equal(new_value, original_value)) {
+		// (!) NOT while an unknown-outcome save is held (RCY-109): db_data is
+		// then the baseline BEFORE that save, and the server may hold its value
+		// — "equal to db_data" proves nothing. The revert is a real edit: it
+		// stays pending (and registered) and goes out after the replay settles
+		// (replay_unknown_save), never dropped together with the held items.
+		if (!self.unknown_outcome_save && is_equal(new_value, original_value)) {
 			// this instance is back at its last-saved value: retire its OWN
 			// unsaved registration only. (!) Never clear the page-wide flag from
 			// here: window.unsaved_data is DERIVED from the events.js registry,
@@ -3540,10 +3567,8 @@ export const deactivate_components = function(e) {
 							}
 						})
 						.then(function(api_response) {
-							// update page_globals
-							page_globals.dedalo_notification = api_response.dedalo_notification || null
-							// dedalo_notification from config file
-							event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
+							// the operator's banner: adopted from a SUCCESS answer only (RCY-295)
+							adopt_dedalo_notification(api_response)
 						})
 					}
 				)

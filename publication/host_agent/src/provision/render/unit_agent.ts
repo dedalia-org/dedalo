@@ -43,7 +43,7 @@
  * host-wide write path, `-` prefixed). No existing account is ever modified to join it.
  *
  * THE systemd PROFILE (spec S10, ./systemd_floors.ts): every directive form is dated and at most
- * SYSTEMD_FLOOR (247: LoadCredential= delivers the token); `checkDirectives` throws otherwise.
+ * SYSTEMD_FLOOR (249; LoadCredential= delivers the token); `checkDirectives` throws otherwise.
  *
  * Apache's `-t` writes nothing while Apache runs. Debian's apache2ctl creates /run/apache2 and
  * /run/lock/apache2 only when they are MISSING (Apache not started since boot, /run is tmpfs);

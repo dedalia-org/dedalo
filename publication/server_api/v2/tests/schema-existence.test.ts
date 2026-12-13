@@ -95,11 +95,15 @@ describe('a cache miss is filled once, however many requests arrive (single-flig
 		columnsDelayMs = 10;
 		columnsFailures = 1;
 		const results = await Promise.allSettled(
-			Array.from({ length: 3 }, () => assertTableExists(DB, 'probe')),
+			Array.from({ length: 10 }, () => assertTableExists(DB, 'probe')),
 		);
-		// The leader's own fill failed; each waiter retried under its own bounds and succeeded.
-		expect(results.filter((r) => r.status === 'fulfilled').length).toBeGreaterThanOrEqual(2);
+		// The leader's own fill failed; the nine waiters succeeded through ONE retry, led by one
+		// of them under its own bounds (RCY-284: each used to run its own fill — 1 + 9 reads).
+		expect(results.filter((r) => r.status === 'fulfilled').length).toBe(9);
+		expect(counts().columns).toBe(2);
+		// …and the retry's value was cached: no further read.
 		await assertTableExists(DB, 'probe');
+		expect(counts().columns).toBe(2);
 	});
 });
 
