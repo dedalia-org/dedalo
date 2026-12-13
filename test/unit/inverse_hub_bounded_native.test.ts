@@ -58,6 +58,9 @@ const PORTAL_A = 'zzihb4';
 const OWNER_B = 'zzihb5';
 const PORTAL_B = 'zzihb6';
 const HUB = 1;
+/** The labels a refusal names (owner 2026-12-13, "Abort, name the record"). */
+const TARGET_LABEL = 'Hub target section';
+const INVERSE_LABEL = 'Hub backlinks field';
 const QUIET = 2;
 const A_OWNERS = 20;
 const B_OWNERS = 10;
@@ -85,8 +88,19 @@ const S = situation({
 	name: 'component_inverse hub bounded',
 	tld: 'zzihb',
 	nodes: [
-		{ tipo: TARGET, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
-		{ tipo: INVERSE, parent: TARGET, model: 'component_inverse' },
+		{
+			tipo: TARGET,
+			parent: 'test1',
+			model: 'section',
+			relations: [{ tipo: 'test24' }],
+			term: { 'lg-eng': TARGET_LABEL, 'lg-spa': TARGET_LABEL },
+		},
+		{
+			tipo: INVERSE,
+			parent: TARGET,
+			model: 'component_inverse',
+			term: { 'lg-eng': INVERSE_LABEL, 'lg-spa': INVERSE_LABEL },
+		},
 		{ tipo: OWNER_A, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
 		{ tipo: PORTAL_A, parent: OWNER_A, model: 'component_portal' },
 		{ tipo: OWNER_B, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
@@ -246,12 +260,13 @@ describe('a hub record costs a page of backlinks, not the hub (RCY-158)', () => 
 		try {
 			let refused: unknown = null;
 			try {
-				await resolveInverseEntries(TARGET, HUB);
+				await resolveInverseEntries(TARGET, HUB, INVERSE);
 			} catch (error) {
 				refused = error;
 			}
 			expect(read).toHaveBeenCalled(); // FLOOR: the read ran
 			expect((refused as { code?: string } | null)?.code).toBe('export.inverse_too_large');
+			expect((refused as { details?: { field?: unknown } }).details?.field).toBe(INVERSE_LABEL);
 		} finally {
 			probe.mockRestore();
 			read.mockRestore();
@@ -267,13 +282,20 @@ describe('a hub record costs a page of backlinks, not the hub (RCY-158)', () => 
 		try {
 			let refused: unknown = null;
 			try {
-				await resolveInverseEntries(TARGET, HUB);
+				await resolveInverseEntries(TARGET, HUB, INVERSE);
 			} catch (error) {
 				refused = error;
 			}
 			expect((refused as { code?: string } | null)?.code).toBe('export.inverse_too_large');
+			// the refusal NAMES the record and the field: what the user leaves out
+			expect((refused as { details?: unknown }).details).toEqual({
+				limit: INVERSE_EXPORT_CEILING,
+				section_id: HUB,
+				section: TARGET_LABEL,
+				field: INVERSE_LABEL,
+			});
 			expect(reads).not.toHaveBeenCalled();
-			const quiet = await resolveInverseEntries(TARGET, QUIET);
+			const quiet = await resolveInverseEntries(TARGET, QUIET, INVERSE);
 			expect(quiet.map((entry) => entry.from_section_id)).toEqual([A_OWNERS + 1, A_OWNERS + 2]);
 		} finally {
 			pinned.mockRestore();

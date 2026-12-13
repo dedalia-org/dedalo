@@ -2104,9 +2104,12 @@ async function computedRawSlice(
 	if (getFlatValueFamily(model) === 'info') return liveInfoRawItems(run, record, componentTipo);
 	if (!isDerivedModel(model)) return undefined;
 	if (getFlatValueFamily(model) === 'inverse') {
-		const entries = await resolveInverseEntries(record.section_tipo, Number(record.section_id), {
-			principal: run.atoms.frontier?.principal,
-		});
+		const entries = await resolveInverseEntries(
+			record.section_tipo,
+			Number(record.section_id),
+			componentTipo,
+			{ principal: run.atoms.frontier?.principal },
+		);
 		// every entry's owner section reaches the cell: re-asked on a later read
 		recordInverseCallerGrants(
 			run.atoms,

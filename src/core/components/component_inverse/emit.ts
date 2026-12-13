@@ -27,7 +27,9 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { termByTipo } from '../../ontology/labels.ts';
 import { buildDataItem } from '../../resolve/component_data.ts';
+import { currentApplicationLang } from '../../resolve/request_lang.ts';
 import {
 	findInverseReferenceLocators,
 	findInverseReferenceLocatorsBounded,
@@ -67,6 +69,8 @@ export const INVERSE_EXPORT_CEILING = 10_000;
 export async function resolveInverseEntries(
 	sectionTipo: string,
 	sectionId: number,
+	/** The component_inverse being exported: the FIELD a refusal names (owner: "Abort, name the record"). */
+	componentTipo: string,
 	/**
 	 * The principal the backlinks are scoped for, EXPLICITLY — for a caller
 	 * that may run outside the request's ALS (a detached export job). FAILS
@@ -81,7 +85,7 @@ export async function resolveInverseEntries(
 	if (!sectionId) return [];
 	const target = { section_tipo: sectionTipo, section_id: sectionId };
 	if (await inverseLocatorsExceed(target, INVERSE_EXPORT_CEILING)) {
-		throw inverseTooLarge(sectionTipo, sectionId);
+		throw await inverseTooLarge(sectionTipo, sectionId, componentTipo);
 	}
 	// CEILING + 1: a locator written between the probe and this read is caught
 	// here too — refused, never a silently cut cell.
@@ -89,16 +93,31 @@ export async function resolveInverseEntries(
 		order: 'section_id',
 		limit: INVERSE_EXPORT_CEILING + 1,
 	});
-	if (found.length > INVERSE_EXPORT_CEILING) throw inverseTooLarge(sectionTipo, sectionId);
+	if (found.length > INVERSE_EXPORT_CEILING) {
+		throw await inverseTooLarge(sectionTipo, sectionId, componentTipo);
+	}
 	return await scopedEntries(found, scope);
 }
 
-/** `export.inverse_too_large`: the record's backlinks exceed what one export cell takes. */
-function inverseTooLarge(sectionTipo: string, sectionId: number): DedaloError {
+/**
+ * `export.inverse_too_large`: the record's backlinks exceed what one export cell
+ * takes. The WHOLE export is refused (owner 2026-12-13, "Abort, name the
+ * record"): never a cut or marked cell. The refusal names what the user needs to
+ * narrow the export: the record (its section's label + id) and the FIELD (the
+ * inverse component's label), in the interface language.
+ */
+async function inverseTooLarge(
+	sectionTipo: string,
+	sectionId: number,
+	componentTipo: string,
+): Promise<DedaloError> {
+	const lang = currentApplicationLang();
+	const section = await termByTipo(sectionTipo, lang);
+	const field = await termByTipo(componentTipo, lang);
 	return new DedaloError('export.inverse_too_large', {
-		message: `component_inverse: record ${sectionTipo}/${sectionId} is pointed at by more than ${INVERSE_EXPORT_CEILING} locators — its backlinks are not exported whole (refused before reading; the Relations panel pages them)`,
-		details: { limit: INVERSE_EXPORT_CEILING, section_id: sectionId },
-		coordinates: { section_tipo: sectionTipo, record: sectionId },
+		message: `component_inverse: record ${sectionTipo}/${sectionId} (field ${componentTipo}) is pointed at by more than ${INVERSE_EXPORT_CEILING} locators — the export is refused, its backlinks are never exported cut (refused before reading; the Relations panel pages them)`,
+		details: { limit: INVERSE_EXPORT_CEILING, section_id: sectionId, section, field },
+		coordinates: { section_tipo: sectionTipo, record: sectionId, component_tipo: componentTipo },
 	});
 }
 

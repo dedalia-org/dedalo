@@ -61,3 +61,20 @@
   returns CEILING + 1) refuses; L2 (under the cap, clamped) ends with the exact `… (N)`.
 - OPEN, owner decision: the refusal aborts the whole export run on one hub record (never a cut
   cell); a per-cell marker instead is a format decision.
+
+## Addendum 2026-12-13 (3) — owner rulings: abort and name the record; the index is C4's
+
+- **Abort, name the record** (owner): the whole export is still refused. The refusal now names
+  what the user needs in order to narrow the export: `export.inverse_too_large` {limit,
+  section_id, **section**, **field**}. `section` is the record's section label and `field` is
+  the component_inverse's label, both in the interface language (`termByTipo`). The
+  coordinates add `component_tipo` (log only). `resolveInverseEntries` now takes the
+  component's tipo (the export grid cell and the atoms walk pass the column's own). Label
+  `error_export_inverse_too_large` (master + 17 catalogs) names the section, the id and the
+  field. Docs: `component_inverse.md`, `exporting_data.md` (what a backlinks column contains).
+  Gate `inverse_hub_bounded_native` X asserts the four details, X2 the field. Mutants red:
+  details unnamed (2), field labelled from the section (2). The previous addendum's OPEN
+  (abort vs a marker) is closed.
+- **Online index** (owner): the `matrix_relation_index (target_section_tipo, target_section_id,
+  section_id, section_tipo)` index of the OPEN above is ADOPTED. C4 builds it in the 7.0.0
+  migration set (`CREATE INDEX CONCURRENTLY`, next to E9). This entry takes no schema change.

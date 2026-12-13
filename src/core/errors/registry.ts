@@ -932,6 +932,9 @@ export const ERROR_REGISTRY = {
 	// export.record_too_large: that is the operator's per-record CHARACTER bound;
 	// this `limit` counts LOCATORS and is an engine constant, not a setting.
 	// `limit` = the ceiling, `section_id` = the record — always present.
+	// The WHOLE export is refused (owner 2026-12-13, "Abort, name the record"):
+	// `section` (the record's section label) and `field` (the inverse
+	// component's label), interface language, say what to leave out.
 	'export.inverse_too_large': {
 		category: 'limit',
 		status: 429,
@@ -940,7 +943,7 @@ export const ERROR_REGISTRY = {
 		severity: 'warn',
 		disclosure: 'operator',
 		retryable: false,
-		details_keys: ['limit', 'section_id'],
+		details_keys: ['limit', 'section_id', 'section', 'field'],
 	},
 	// The export exists but has not ended (still running, or it failed / was
 	// interrupted before its 'end' line): a file can only be built from a whole

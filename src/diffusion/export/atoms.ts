@@ -1250,13 +1250,13 @@ async function emitInverseAtoms(
 	ctx: WalkContext,
 	sectionTipo: string,
 	sectionId: number | string,
-	_componentTipo: string,
+	componentTipo: string,
 	model: string,
 	segments: ExportSegment[],
 ): Promise<void> {
 	const address = canonicalizeStoredSectionId(sectionId);
 	if (!isSectionId(address)) return;
-	const entries = await resolveInverseEntries(sectionTipo, address, {
+	const entries = await resolveInverseEntries(sectionTipo, address, componentTipo, {
 		principal: ctx.run.atoms.frontier?.principal,
 	});
 	const pairIndex = new Map<string, number>();

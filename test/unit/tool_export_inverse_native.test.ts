@@ -530,7 +530,7 @@ function expectedValueCell(persona: Persona): string {
 const editViewEntries = (principal: Principal, sectionId: number): Promise<InverseEntry[]> =>
 	runWithRequestContext(
 		{ principal, session: null, requestId: 'zzxi-entries', clientIp: '127.0.0.1' },
-		() => resolveInverseEntries(H, sectionId),
+		() => resolveInverseEntries(H, sectionId, INV),
 	);
 
 describe.if(DB_READY)('tool_export exports component_inverse (callers)', () => {

@@ -124,7 +124,10 @@ item: in the **Default** and **Rows** modes each calling field's column lists it
 callers one per row (the record takes as many rows as its busiest calling field), one `|n` column per
 caller in **Columns**. Callers
 from records you may not read are left out, exactly as in the record's edit view
-(a global administrator sees them all).
+(a global administrator sees them all). A record pointed at by more than 10,000
+records cannot be exported with its backlinks column: the whole export stops, and
+its message names that record (its section and id) and the field. Leave that column
+out of the export, or narrow the selection so the record is not in it.
 
 ## Export options
 

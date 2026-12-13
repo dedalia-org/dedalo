@@ -208,7 +208,7 @@
 	"error_export_consumer_idle": "Esportazioa gelditu egin da: inork ez du irakurri ${idle_s} segundoz. Abiarazi berriro",
 	"error_export_deadline_exceeded": "Esportazioak zerbitzari honek onartzen dituen ${limit_s} segundoak baino gehiago iraun du, eta gelditu egin da. Esportatu erregistro edo zutabe gutxiago, edo eskatu zure administratzaileari muga handitzeko",
 	"error_export_format_limit": "Esportazioak ${format} formatuaren muga bat gainditzen du (${limit}): erregistro gehiegi, zutabe gehiegi edo testu gehiegi duen gelaxka bat",
-	"error_export_inverse_too_large": "Ezin da ${section_id} erregistroa bere alderantzizko erreferentziekin esportatu: ${limit} erregistro baino gehiagok seinalatzen dute, gehiegi gelaxka batean zerrendatzeko. Utzi kanpoan bere Erlazioak zutabea esportaziotik, edo arakatu orrika erregistroaren Erlazioak panelean",
+	"error_export_inverse_too_large": "Ezin da ${section} ataleko ${section_id} erregistroa bere alderantzizko erreferentziekin esportatu: ${limit} erregistro baino gehiagok seinalatzen dute, gehiegi gelaxka batean zerrendatzeko. Utzi kanpoan «${field}» zutabea esportaziotik, edo arakatu orrika erregistroaren Erlazioak panelean",
 	"error_export_record_too_large": "${section_id} erregistroa handiegia da esportatzeko: bere irteerak zerbitzari honek erregistro bakarrerako onartzen dituen ${limit} karaktereak gaindituko lituzke. Esportatu zutabe gutxiago, edo eskatu administratzaileari muga igotzeko",
 	"error_export_storage_low": "Zerbitzariak ez du nahikoa biltegiratze-leku esportazioetarako. Saiatu berriro geroago, edo jakinarazi zure administratzaileari",
 	"error_export_store_unavailable": "Esportazioen biltegiratze-karpeta ez da erabilgarria",

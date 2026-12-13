@@ -200,7 +200,7 @@ describe('component_inverse — a list read emits the computed backlinks per row
 		const asPrincipal = (principal: Principal) =>
 			runWithRequestContext(
 				{ principal, session: null, requestId: 'zzinv-scope', clientIp: '127.0.0.1' },
-				() => resolveInverseEntries(TARGET, REFERENCED_ID),
+				() => resolveInverseEntries(TARGET, REFERENCED_ID, INVERSE),
 			);
 		const admin = await asPrincipal({ userId: -1, isGlobalAdmin: true, isDeveloper: false });
 		const stranger = await asPrincipal({
