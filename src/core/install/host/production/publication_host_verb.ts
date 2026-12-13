@@ -39,6 +39,22 @@
  *      its own root-owned directory, as it does for any source, and init pairs the host with this
  *      work system through the draft's `work` block. Its exit status is the verb's.
  *
+ * NEVER AN OLDER AGENT (RCX-246's class, review round 2 #6). Which release the block names comes
+ * from the engine's build identity — the service user's to write — so a compromised engine
+ * account could name an OLDER genuine release and have root install its agent (and its older
+ * root-run code). Root keeps its OWN record of the release this verb last installed the agent
+ * from: PUBLICATION_HOST_PROVENANCE_DIR/.release (release_provenance.ts, the --refresh-units
+ * floor's format and judge, assertNotDowngrade), ONE per host — a compromised engine also names
+ * the instance, and instances may share one agent directory. A stage ordering before it (or a
+ * different build of the same identity not provably later, or a record that is no record) is
+ * refused before anything runs unless the operator says `--allow-downgrade`; the record is
+ * written, root:root 0644, once the floor passed and the dependencies installed — BEFORE the
+ * agent's installer, whose failure the paired work system can cause after it left that release's
+ * root-run code on the host (so going back after a failed run needs `--allow-downgrade`). No
+ * record yet: no floor. The floor holds against every release that carries this verb (an older
+ * release's code is its own). Two operators running the verb at once: the last record wins
+ * (no lock — operator concurrency, not the threat).
+ *
  * LEAF-SIDE: root loads no engine module (install_host_privilege_tripwire walks this closure).
  * Gate: test/unit/publication_host_verb_native.test.ts.
  */
@@ -52,11 +68,21 @@ import {
 	UNITS_REFRESH_RECIPE,
 } from '../../../../config/units_refresh_command.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
+import { type HostFs, hostFs } from '../fs.ts';
+import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
 import { type CommandRunner, FIXED_CHILD_ENV, systemRunner } from '../runner.ts';
 import { readHostRootSeam } from '../scratch.ts';
 import { sourceTreeRoot } from '../source.ts';
 import { assertVerifiedStage, VERIFIED_STAGE_ROOT } from './refresh_units_verb.ts';
+import {
+	assertNotDowngrade,
+	type DowngradeWording,
+	provenancePath,
+	type ReleaseProvenance,
+	renderProvenance,
+} from './release_provenance.ts';
+import { stagedProvenance } from './runtime.ts';
 
 /** The agent's place in a release tree. */
 export const AGENT_REL = 'publication/host_agent';
@@ -122,6 +148,39 @@ export interface PublicationHostRequest {
 	readonly draft: string;
 	/** init's `--pair-name`, when the registry name is not the instance. */
 	readonly pairName: string | null;
+	/** `--allow-downgrade`: install from a release older than root's record (RCX-246's override). */
+	readonly allowDowngrade: boolean;
+}
+
+/**
+ * Root's record of the release this verb last installed the agent from (a HOST path, in the
+ * installer's state root: root's, outside every tree): `<dir>/.release`, release_provenance.ts's
+ * format. `publication-host`: a hyphen no instance name can spell, so no instance's run dir
+ * (`<state root>/<instance>`) is ever this one (RCX-241's class; TEMPLATE_LOCK_DIR's rule).
+ */
+export const PUBLICATION_HOST_PROVENANCE_DIR = `${INSTALL_STATE_ROOT}/publication-host`;
+
+/** The floor's refusals, in the agent's words: the record is per HOST, not an instance's. */
+const AGENT_DOWNGRADE_WORDING: DowngradeWording = {
+	place: "this host's publication host agent",
+	owner: "this host's publication host agent",
+	payload: 'publication host agent and its root-run code',
+	runs: 'this Dédalo runs',
+};
+
+/** The request the parsed command line asks for (install_main.ts dispatches it; the gate parses it). */
+export function publicationHostRequestOf(invocation: {
+	readonly publicationHost?: string;
+	readonly draft?: string;
+	readonly pairName?: string;
+	readonly allowDowngrade: boolean;
+}): PublicationHostRequest {
+	return {
+		instance: String(invocation.publicationHost),
+		draft: String(invocation.draft),
+		pairName: invocation.pairName ?? null,
+		allowDowngrade: invocation.allowDowngrade,
+	};
 }
 
 export interface PublicationHostVerbDeps {
@@ -140,6 +199,12 @@ export interface PublicationHostVerbDeps {
 	readonly interactive: (argv: readonly string[]) => Promise<number>;
 	/** A line for the operator (the release the stage holds). */
 	readonly note: (line: string) => void;
+	/** Root's filesystem (hostFs; the scratch root's under the seam): the release record. */
+	readonly fs: HostFs;
+	/** The record's directory, a host path (PUBLICATION_HOST_PROVENANCE_DIR). */
+	readonly provenanceDir: string;
+	/** What the stage IS (runtime.ts stagedProvenance: this process's identity + the stage's build). */
+	readonly provenance: (stage: string) => ReleaseProvenance;
 }
 
 /**
@@ -255,9 +320,33 @@ export async function publicationHostVerb(
 	if (!existsSync(join(stage, AGENT_REL, 'package.json'))) {
 		refuse(`the verified release's agent has no package.json (${join(stage, AGENT_REL)})`);
 	}
+	const staged = deps.provenance(stage);
+	assertNotDowngrade(
+		deps.fs,
+		deps.provenanceDir,
+		staged,
+		request.allowDowngrade,
+		AGENT_DOWNGRADE_WORDING,
+	);
 	deps.note(`from the verified release ${stage} (${stagedRelease(stage)})`);
 	await installAgentDeps(stage, deps);
+	// BEFORE the agent's installer: a run that fails half-way may still have left this release's
+	// root-run code on the host (init under its own base, reused by a rerun), and the party that
+	// can make it fail is the work system it pairs with — the floor rises with the attempt.
+	recordRelease(deps, staged);
 	return deps.interactive(stagedInstallArgv(stage, request));
+}
+
+/** Root's record of the release the agent is about to be installed from (the floor passed). */
+function recordRelease(deps: PublicationHostVerbDeps, staged: ReleaseProvenance): void {
+	deps.fs.mkdir(deps.provenanceDir, 0o755, 'root', 'root');
+	deps.fs.write(
+		provenancePath(deps.provenanceDir),
+		renderProvenance(staged),
+		0o644,
+		'root',
+		'root',
+	);
 }
 
 // ── the process side ─────────────────────────────────────────────────────────
@@ -298,6 +387,9 @@ export function realPublicationHostDeps(
 		env,
 		interactive: (argv) => onTerminal(argv, env),
 		note: (line) => console.log(line),
+		fs: seam === null ? hostFs('') : hostFs(seam.root, join(seam.markerDir, 'owners.json')),
+		provenanceDir: PUBLICATION_HOST_PROVENANCE_DIR,
+		provenance: stagedProvenance,
 	};
 }
 

@@ -112,3 +112,11 @@ tree.
   (empty `--release`/`--release-sha256` legs), `test/unit/operator_sudo_commands_tripwire.test.ts`
   (d5 + door census), `test/unit/install_host_privilege_tripwire.test.ts` (run + closure legs).
   The client renders `command` as before.
+- 2026-12-13 (review round 2 #6, RCX-246's class): the verb also takes `--allow-downgrade`
+  (install_plan.ts; `ALLOW_DOWNGRADE_ALONE_SENTENCE` now names both root verbs). Without it the
+  verb refuses (`install.state_conflict`, before anything runs) a stage older than root's record
+  `/var/lib/dedalo-install/publication-host/.release` (release_provenance.ts format and judge,
+  ONE per host; `publication-host`, a name no instance can spell), and writes that record once
+  the floor passed and the dependencies installed, BEFORE the agent installer (a failed run
+  still raises it). The panel's block is
+  unchanged (it never adds the flag). Gate: `publication_host_verb_native` "root's release record".

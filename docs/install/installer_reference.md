@@ -1499,17 +1499,26 @@ the sha256 differs or when `--release` or `--release-sha256` is empty (an unset
 1. checks that it runs from the release the bootstrap staged root-owned under
    `/var/lib/dedalo-install/release/<sha256>/`, with the same judge as
    `--refresh-units`, and refuses any other tree (a checkout included) before it
-   runs anything;
+   runs anything. It refuses, too, a release older than root's record of the one
+   the agent was last installed from (`/var/lib/dedalo-install/publication-host/.release`,
+   one per host, in the format of `--refresh-units`' `bin/.release`), or another
+   build of the same version not provably later, or a record it cannot read —
+   unless `--allow-downgrade` is given. No record yet: no floor;
 2. installs the agent's production dependencies into that copy
    (`bun install --frozen-lockfile --production --linker hoisted --ignore-scripts`,
    the kit build's own arguments), with Bun's package cache under
    `/var/lib/dedalo-install/`. It reaches the npm registry once; the proxy and
-   TLS-trust variables of your shell are passed on, nothing else;
+   TLS-trust variables it receives, a registry (`BUN_CONFIG_REGISTRY`,
+   `NPM_CONFIG_REGISTRY`) and `TERM` are passed on, nothing else (`sudo` drops them
+   unless kept by its `--preserve-env` option or `env_keep` in sudoers);
 3. runs the agent's own `install.sh` from that copy, on your terminal, with the
-   copy as `--source` and your draft as `--draft`. Its exit status is the verb's.
+   copy as `--source` and your draft as `--draft`. Its exit status is the verb's;
+   root writes the release record of step 1 just before it starts, so a failed
+   run still raises the floor.
 
 It takes `--publication-host <instance>` and `--draft <file>`, plus
-`--pair-name <name>` when the registry name is not the instance, and no other flag.
+`--pair-name <name>` when the registry name is not the instance and
+`--allow-downgrade` to install an older release on purpose, and no other flag.
 `--draft` and `--pair-name` are refused without it. Exit codes: the agent
 installer's own, 1 when the verb refuses or its dependency install fails, 77 when
 it does not run as root.

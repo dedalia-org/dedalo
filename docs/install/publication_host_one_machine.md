@@ -90,11 +90,22 @@ What happens then, in order:
    `/var/lib/dedalo-install/release/<sha256>/`. The `--publication-host` command checks that it
    runs from there, and refuses any other tree before it runs anything (*--publication-host runs
    only from a release install.sh verified and staged as root: … is not a verified stage*).
+   It also refuses a release OLDER than the one the agent was last installed from on this
+   server, which root records in `/var/lib/dedalo-install/publication-host/.release` (*the
+   staged release … is OLDER than the one root last staged …*): the version the panel names
+   comes from this Dédalo's own files, which its account can change. To go back on purpose,
+   add `--allow-downgrade` to the last line.
 3. It installs the agent's production dependencies into that copy, with the arguments the kit
    build uses: the release's lock file decides every package, and no package script runs. This
-   step reaches the npm registry once. Behind a proxy, the usual `https_proxy` variables are
-   passed on; nothing else of your shell's environment is.
-4. It runs the agent's `install.sh` from that copy, with the copy itself as the source.
+   step reaches the npm registry once. Of the environment only the proxy variables
+   (`https_proxy` and its family), the TLS-trust ones (`SSL_CERT_FILE`, `SSL_CERT_DIR`,
+   `NODE_EXTRA_CA_CERTS`), a registry (`BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY`) and `TERM`
+   are passed on; `sudo` drops them by
+   default, so keep them with its `--preserve-env=https_proxy,http_proxy,no_proxy` option (or
+   `env_keep` in sudoers).
+4. It runs the agent's `install.sh` from that copy, with the copy itself as the source. When
+   that starts, root has already recorded the release in the file named in step 2, so a run
+   that fails half-way still counts: going back after it needs `--allow-downgrade`.
 
 The agent's `install.sh` shows the source's digest and asks you to confirm it before any other
 code from the source runs as root. Type `y` once the

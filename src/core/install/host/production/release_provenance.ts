@@ -116,6 +116,26 @@ function laterBuild(staged: ReleaseProvenance, recorded: ReleaseProvenance): boo
 const buildName = (provenance: ReleaseProvenance): string =>
 	`${provenance.release} at ${(provenance.build_sha ?? '').slice(0, 12)}${provenance.build_date ? ` (${provenance.build_date})` : ''}`;
 
+/** What a refusal names: whose record it is and what an older stage would bring back. */
+export interface DowngradeWording {
+	/** Where root staged the recorded release ("this instance"). */
+	readonly place: string;
+	/** Whose release the operator must know ("this instance's root-run scripts"). */
+	readonly owner: string;
+	/** What an older stage would put back ("root-run scripts and units"). */
+	readonly payload: string;
+	/** Which release to stage instead ("the instance runs"). */
+	readonly runs: string;
+}
+
+/** The instance's bin/ record (install, --refresh-units). */
+export const INSTANCE_DOWNGRADE_WORDING: DowngradeWording = {
+	place: 'this instance',
+	owner: "this instance's root-run scripts",
+	payload: 'root-run scripts and units',
+	runs: 'the instance runs',
+};
+
 /**
  * Refuse a stage of `staged` over a bin dir that recorded a LATER release — or
  * a different build of the same identity not provably later — or an unreadable
@@ -126,6 +146,7 @@ export function assertNotDowngrade(
 	binDir: string,
 	staged: ReleaseProvenance,
 	allowDowngrade: boolean,
+	wording: DowngradeWording = INSTANCE_DOWNGRADE_WORDING,
 ): void {
 	if (allowDowngrade) return;
 	const recorded = readProvenanceRecord(fs, binDir);
@@ -134,11 +155,11 @@ export function assertNotDowngrade(
 	if (recorded === 'unreadable') {
 		hostRefuse(
 			'install.state_conflict',
-			`${path} is not a release record root wrote — nothing was written; if you know which release this instance's root-run scripts must be, run again with ${ALLOW_DOWNGRADE_FLAG} to stage this one (${staged.release}) over it`,
+			`${path} is not a release record root wrote — nothing was written; if you know which release ${wording.owner} must be, run again with ${ALLOW_DOWNGRADE_FLAG} to stage this one (${staged.release}) over it`,
 		);
 	}
-	assertIdentityNotOlder(staged, recorded, path);
-	assertBuildNotOlder(staged, recorded, path);
+	assertIdentityNotOlder(staged, recorded, path, wording);
+	assertBuildNotOlder(staged, recorded, path, wording);
 }
 
 /** The identity order (semver §11): an earlier identity is refused. */
@@ -146,11 +167,12 @@ function assertIdentityNotOlder(
 	staged: ReleaseProvenance,
 	recorded: ReleaseProvenance,
 	path: string,
+	wording: DowngradeWording,
 ): void {
 	if (compareReleaseIdentities(staged.release, recorded.release) >= 0) return;
 	hostRefuse(
 		'install.state_conflict',
-		`the staged release ${staged.release} is OLDER than the one root last staged into this instance (${recorded.release}, ${path}) — nothing was written: its root-run scripts and units would undo later fixes. Stage the release the instance runs (or a newer one); only if you mean to go back, run again with ${ALLOW_DOWNGRADE_FLAG}`,
+		`the staged release ${staged.release} is OLDER than the one root last staged into ${wording.place} (${recorded.release}, ${path}) — nothing was written: its ${wording.payload} would undo later fixes. Stage the release ${wording.runs} (or a newer one); only if you mean to go back, run again with ${ALLOW_DOWNGRADE_FLAG}`,
 	);
 }
 
@@ -168,12 +190,13 @@ function assertBuildNotOlder(
 	staged: ReleaseProvenance,
 	recorded: ReleaseProvenance,
 	path: string,
+	wording: DowngradeWording,
 ): void {
 	if (compareReleaseIdentities(staged.release, recorded.release) !== 0) return;
 	if (!differentBuilds(staged, recorded) || laterBuild(staged, recorded)) return;
 	hostRefuse(
 		'install.state_conflict',
-		`the staged build ${buildName(staged)} is not provably LATER than the build of the same release root last staged into this instance (${buildName(recorded)}, ${path}) — nothing was written: an older build's root-run scripts and units would undo later fixes, and two builds of one release are ordered only by a strictly later commit date. Stage the build the instance runs (or a later one); only if you mean this build, run again with ${ALLOW_DOWNGRADE_FLAG}`,
+		`the staged build ${buildName(staged)} is not provably LATER than the build of the same release root last staged into ${wording.place} (${buildName(recorded)}, ${path}) — nothing was written: an older build's ${wording.payload} would undo later fixes, and two builds of one release are ordered only by a strictly later commit date. Stage the build ${wording.runs} (or a later one); only if you mean this build, run again with ${ALLOW_DOWNGRADE_FLAG}`,
 	);
 }
 

@@ -509,15 +509,13 @@ unsetProcessEnv(Object.values(SECRET_ENV));
  * logic and every refusal: src/core/install/host/production/publication_host_verb.ts.
  */
 async function publicationHost(instance: string): Promise<never> {
-	const { runPublicationHostCli } = await import(
+	const { publicationHostRequestOf, runPublicationHostCli } = await import(
 		'../src/core/install/host/production/publication_host_verb.ts'
 	);
 	process.exit(
-		await runPublicationHostCli({
-			instance,
-			draft: String(invocation.draft),
-			pairName: invocation.pairName ?? null,
-		}),
+		await runPublicationHostCli(
+			publicationHostRequestOf({ ...invocation, publicationHost: instance }),
+		),
 	);
 }
 

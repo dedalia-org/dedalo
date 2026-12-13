@@ -2280,14 +2280,13 @@ const plainRefusal = (flags: readonly string[]): string =>
 export const REFRESH_UNITS_ALONE_SENTENCE = `--refresh-units takes exactly --route production --instance <i> and no other flag: ${bootstrapMention('--release <archive> --release-sha256 <sha256> -- --route production --instance <i> --refresh-units')}`;
 
 /** The publication-host verb's flag rule (its bootstrap line: units_refresh_command.ts, the one door). */
-export const PUBLICATION_HOST_ALONE_SENTENCE = `${PUBLICATION_HOST_FLAG} <instance> takes exactly --draft <file> (and --pair-name <name> when the registry name is not the instance) and no other flag: ${bootstrapMention(`--release <archive> --release-sha256 <sha256> -- ${PUBLICATION_HOST_FLAG} <instance> --draft <file>`)}`;
+export const PUBLICATION_HOST_ALONE_SENTENCE = `${PUBLICATION_HOST_FLAG} <instance> takes exactly --draft <file> (and --pair-name <name> when the registry name is not the instance; --allow-downgrade only to install an older release on purpose) and no other flag: ${bootstrapMention(`--release <archive> --release-sha256 <sha256> -- ${PUBLICATION_HOST_FLAG} <instance> --draft <file>`)}`;
 
 /** --draft and --pair-name belong to the publication-host verb alone (RCX-078). */
 export const PUBLICATION_HOST_FLAGS_SENTENCE = `--draft and --pair-name are choices of the ${PUBLICATION_HOST_FLAG} verb only`;
 
-/** --allow-downgrade belongs to the verb alone (RCX-246). */
-export const ALLOW_DOWNGRADE_ALONE_SENTENCE =
-	'--allow-downgrade is a choice of the --refresh-units verb only: it lets the verb stage a release older than the one root last staged into the instance (bin/.release)';
+/** --allow-downgrade belongs to the root verbs alone (RCX-246; the publication-host verb's floor: review round 2 #6). */
+export const ALLOW_DOWNGRADE_ALONE_SENTENCE = `--allow-downgrade is a choice of the --refresh-units and ${PUBLICATION_HOST_FLAG} verbs only: it lets the verb use a release older than the one root last recorded (the instance's bin/.release; the publication host agent's /var/lib/dedalo-install/publication-host/.release)`;
 
 /** The run-control combinations that cannot mean anything — each a parser error. */
 const COMBINATION_RULES: readonly {
@@ -2348,7 +2347,10 @@ const COMBINATION_RULES: readonly {
 		error: REFRESH_UNITS_ALONE_SENTENCE,
 	},
 	{
-		refuses: (invocation) => invocation.allowDowngrade && !invocation.refreshUnits,
+		refuses: (invocation) =>
+			invocation.allowDowngrade &&
+			!invocation.refreshUnits &&
+			invocation.publicationHost === undefined,
 		error: ALLOW_DOWNGRADE_ALONE_SENTENCE,
 	},
 	{
@@ -2386,7 +2388,6 @@ const PUBLICATION_HOST_EXCLUDES = verbExcludes(PUBLICATION_HOST_FLAG);
  */
 function publicationHostAlone(invocation: CliInstallInvocation): boolean {
 	if (Object.keys(invocation.raw).length > 0 || invocation.draft === undefined) return false;
-	if (invocation.allowDowngrade) return false;
 	return !PUBLICATION_HOST_EXCLUDES.some((excluded) => excluded(invocation));
 }
 
