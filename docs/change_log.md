@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - Another website can no longer sign your browser in to someone else's account.
     - Export presets, layout presets and layout templates are private to their owner unless marked public.
     - A misconfigured proxy setting can no longer lock every account out at once.
     - On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.
@@ -452,6 +453,14 @@ Merged since the last release; these ship with the next one.
 - **A request can no longer tie up the server by naming a huge list of sections in a field's configuration.**
 
     A signed-in user could send a field configuration whose section list held hundreds of thousands of made-up names. The server looked every one of them up before refusing the request, holding a database connection for minutes, writing a log line per name and pushing real entries out of the shared ontology cache. Such a list is now refused before any lookup, and the configuration a request may carry has a size limit.
+
+- **Another website can no longer sign your browser in to someone else's account.** *(action needed)*
+
+    A page on another site could post a hidden form to Dédalo's login and leave your browser signed in to an account the attacker controls. Anything you then catalogued would go into that account. The login, password recovery, start-up and update-server requests that work without a session token are now accepted only as JSON, which another site cannot send.
+
+    Scripts that call these requests directly must send the header `Content-Type: application/json`. Dédalo's own pages and servers already do.
+
+    Wire contract: `WC-2026-12-13-csrf-exempt-json-only`.
 
 - **Deleting several user accounts at once ends each account's sessions as soon as that account is deleted, even if a later one fails.**
 
@@ -1832,7 +1841,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 72 entries"
+??? note "Wire contract — 73 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1889,6 +1898,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-add-new-element-link-law`
     - `WC-2026-12-13-archive-structural-tables`
     - `WC-2026-12-13-client-column-mode`
+    - `WC-2026-12-13-csrf-exempt-json-only`
     - `WC-2026-12-13-export-record-tally`
     - `WC-2026-12-13-geo-layer-id-identifier`
     - `WC-2026-12-13-get-data-record-address`

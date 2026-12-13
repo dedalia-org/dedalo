@@ -1640,6 +1640,8 @@ export async function handleRequest(request: Request, context: RequestContext): 
 			// WC-2026-08-19-rqo-body-csrf-token.
 			csrfCandidate:
 				request.headers.get('x-dedalo-csrf-token') ?? parsedRqo.data.csrf_token ?? null,
+			// The CSRF-exempt gate's input (RCY-314) — see ApiRequestContext.bodyContentType.
+			bodyContentType: request.headers.get('content-type'),
 			// The same precedence, recorded — see ApiRequestContext.csrfSource.
 			csrfSource:
 				request.headers.get('x-dedalo-csrf-token') !== null

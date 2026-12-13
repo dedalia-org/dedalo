@@ -1542,6 +1542,7 @@ async function runAuthGates(
 	action: unknown,
 	context: ApiRequestContext,
 ): Promise<void> {
+	refuseSimpleCrossSiteBody(actionKey, action, context);
 	if (context.session === null) {
 		if (!NO_LOGIN_ACTIONS.has(actionKey)) throw new DedaloError('auth.not_logged');
 		if (maintenanceModeHeld() && !anonymousOpenUnderMaintenance(actionKey)) {
@@ -1566,6 +1567,33 @@ async function runAuthGates(
 		);
 		throw new DedaloError('auth.csrf_failed', { extend: { action } });
 	}
+}
+
+/**
+ * Gate 0 — A CSRF-EXEMPT ACTION ARRIVES AS JSON (RCY-314 / RCX-287). The exemption
+ * (CSRF_EXEMPT_ACTIONS) holds only while a cross-site page cannot send the action, and
+ * a body door that parsed ANY Content-Type made that false: an auto-submitted
+ * `<form enctype=text/plain>` whose one field spells an RQO parsed, so a cross-site
+ * page could log a visitor in as the attacker's account (login CSRF — the victim then
+ * catalogues into it). `application/json` needs a CORS preflight that the engine
+ * never grants, so it is the request a cross-site page cannot make. In-process
+ * dispatch (no HTTP door: `bodyContentType` undefined) is not a browser. Refused as
+ * `auth.csrf_failed`, the code a cross-site request is.
+ */
+function refuseSimpleCrossSiteBody(
+	actionKey: string,
+	action: unknown,
+	context: ApiRequestContext,
+): void {
+	if (!CSRF_EXEMPT_ACTIONS.has(actionKey) || context.bodyContentType === undefined) return;
+	if (isJsonContentType(context.bodyContentType)) return;
+	console.warn(`[csrf] refused ${actionKey}: a non-JSON body (a cross-site form can send one)`);
+	throw new DedaloError('auth.csrf_failed', { extend: { action } });
+}
+
+/** `application/json`, any parameters (charset) and case. */
+function isJsonContentType(value: string | null): boolean {
+	return value?.split(';')[0]?.trim().toLowerCase() === 'application/json';
 }
 
 /** Gate 2b (see runAuthGates): every non-superuser session is refused while maintenance is on. */

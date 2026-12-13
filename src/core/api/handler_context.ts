@@ -48,6 +48,15 @@ export interface ApiRequestContext {
 	 * a log line nobody can act on.
 	 */
 	csrfSource?: 'header' | 'body' | null;
+	/**
+	 * The body's Content-Type as the HTTP door received it (null: none sent), or
+	 * UNDEFINED for an in-process dispatch (MCP, jobs, tests: no browser, no form). The
+	 * CSRF-EXEMPT gate reads it (RCY-314): an exempt action is safe without a token only
+	 * because a cross-site page cannot send it, and `application/json` is what makes
+	 * that true — a cross-site page can POST text/plain, form-urlencoded or multipart
+	 * as a plain form (no preflight); JSON needs a CORS preflight the engine never grants.
+	 */
+	bodyContentType?: string | null;
 	/** Transport-layer receipt time (performance.now()), for the access log (S2-37). */
 	startedAt?: number;
 	/** Resolved authorization identity — seeded ONCE per request by dispatchRqo
