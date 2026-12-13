@@ -109,12 +109,6 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
-- **A text tag whose data holds a carriage return or a Unicode line or paragraph separator is now read as a tag everywhere.**
-
-    A tag in a transcription or text field (an index, a person, a note, an image, a reference…) whose data held a carriage return or a Unicode line or paragraph separator (U+2028, U+2029) was shown as plain text in the editor and was ignored by the tag tools, the subtitles and the tag counts. A front-end reading the published text, though, would still treat it as a tag, so publication sent its record address out unchecked. Only a line break now ends a tag's data. Such a tag shows as a badge, is removed and counted like any other, and in publication passes the same check as every other tag: a link the user may not publish is sent without its address. Data that holds a Unicode line or paragraph separator cannot be read as a record link, so publication always sends it without its address.
-
-    Wire contract: `WC-2026-11-30-tag-html-one-pass`, `WC-2026-12-11-diffusion-hop-target-frontier`.
-
 - **Choosing a place no longer erases the shapes drawn on the record's map, and asks before moving a map you positioned yourself.**
 
     Where a place field (for example a location picked from the toponymy thesaurus) moves the record's map, picking a place used to replace the whole map value with the place's: the shapes drawn on that record's map were deleted on save, and a position set by hand was overwritten without warning.
