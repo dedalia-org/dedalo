@@ -441,6 +441,8 @@ const BARE_SET_EXCEPTIONS: Record<string, string> = {
 		'eviction index, written only inside the mayMemoizeDerivedAt-guarded store block',
 	'src/core/ontology/resolver.ts#nodeCache':
 		"cacheSet: resolver's own door, in-tx + generation checked before the set",
+	'src/core/ontology/resolver.ts#unknownTipoCache':
+		'cacheSet: the same door — a tipo with no node lands here, never in nodeCache (UNKNOWN_TIPO_MEMO_CAP)',
 };
 
 const ROOT = `${import.meta.dir}/../..`;

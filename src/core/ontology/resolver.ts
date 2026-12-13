@@ -27,7 +27,11 @@ import { DD_ONTOLOGY_SIBLING_ORDER_SQL } from '../db/dd_ontology.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createOntologyCache } from './cache_factory.ts';
-import { currentOntologyGeneration, registerOntologyCacheClearer } from './cache_invalidation.ts';
+import {
+	currentOntologyGeneration,
+	mayMemoizeAt,
+	registerOntologyCacheClearer,
+} from './cache_invalidation.ts';
 import { refuseLabelNode } from './label_node_guard.ts';
 import { nameOrLabelOf, resolveLabel } from './labels.ts';
 import { retiredKeysOf } from './property_census.ts';
@@ -136,7 +140,40 @@ export interface ResolvedNode {
 
 /** Bounded module cache (mirrors PHP COMP-05 worker-safety cap). */
 const MAX_CACHE_ENTRIES = 10000;
-const nodeCache = createOntologyCache<string, ResolvedNode | null>();
+const nodeCache = createOntologyCache<string, ResolvedNode>();
+
+/**
+ * UNKNOWN TIPOS — THE CLASS RULE (C10 hand-over, the RCY-223 class on the ontology
+ * axis): a tipo with no dd_ontology node is whatever a request named — a CSV
+ * import's 16,384 header cells, an RQO's ddo, an SQO path — so an answer about it
+ * must never take a place in a process-wide cache the request can grow, nor push a
+ * KNOWN node out of one. Two halves:
+ *
+ *   - the node itself: "no such node" is remembered ONLY in this bounded memo
+ *     (UNKNOWN_TIPO_MEMO_CAP keys, oldest tenth dropped at the cap) — never in
+ *     nodeCache, whose keys are real nodes only (bounded by the ontology);
+ *   - every DERIVED cache (memoizeOntologyRead's `subject`, getChildTipoModels):
+ *     an answer about a subject with no node is served, never memoized.
+ *
+ * So request input can churn this memo — re-reads, nothing more — and no cache
+ * grows with it. `subject` covers the TIPO half of a key: the other half of a
+ * composite key (relatedTipoByModel*'s and findFirstDescendantTipoByModel's
+ * `model`) must stay an engine literal, never request input — those caches are
+ * unbounded. Gate: test/unit/resolver_unknown_tipo_bound_native.test.ts.
+ */
+export const UNKNOWN_TIPO_MEMO_CAP = 1024;
+const unknownTipoCache = createOntologyCache<string, true>();
+
+/** Drop the oldest tenth of `cache` when a NEW key would take it past `cap` (Map keeps insertion order). */
+function makeRoomFor<K, V>(cache: Map<K, V>, key: K, cap: number): void {
+	if (cache.size < cap || cache.has(key)) return;
+	const dropCount = Math.max(1, Math.floor(cap / 10));
+	let dropped = 0;
+	for (const oldest of cache.keys()) {
+		cache.delete(oldest);
+		if (++dropped >= dropCount) break;
+	}
+}
 
 /**
  * S1-14 in-tx-read guard: never SEED a shared cache from inside an open
@@ -169,14 +206,55 @@ function cacheWrite<K, V>(cache: Map<K, V>, key: K, value: V, generation: number
 async function memoizeOntologyRead<K, V>(
 	cache: Map<K, V>,
 	key: K,
+	subject: string | null,
 	read: () => Promise<V>,
 ): Promise<V> {
 	const cached = cache.get(key);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
 	const value = await read();
+	if (!(await mayMemoizeSubject(subject, generation))) return value;
 	cacheWrite(cache, key, value, generation);
 	return value;
+}
+
+/**
+ * May an answer about `subject` read under `generation` be memoized? The two guards
+ * FIRST (in-tx, generation moved — cacheWrite's): only then is the subject's node
+ * asked — asking it after a mid-read hub clear would re-seed nodeCache with a node
+ * read before the write the clear stood for (RCD-45). Then THE UNKNOWN-TIPO RULE
+ * (UNKNOWN_TIPO_MEMO_CAP): an answer about a tipo with no node is never memoized.
+ * `subject` null: the key names no tipo.
+ */
+async function mayMemoizeSubject(subject: string | null, generation: number): Promise<boolean> {
+	if (!mayMemoizeAt(generation)) return false;
+	return subject === null || (await isKnownTipo(subject));
+}
+
+/** Whether `tipo` has a dd_ontology node (through getNode: a hit for a known one, the bounded memo for an unknown one). */
+async function isKnownTipo(tipo: string): Promise<boolean> {
+	return (await getNode(tipo)) !== null;
+}
+
+/**
+ * Entries held by the resolver's caches, by cache — the unknown-tipo gate's
+ * measure (resolver_unknown_tipo_bound_native). Read-only.
+ */
+export function resolverCacheSizes(): Record<string, number> {
+	return {
+		node: nodeCache.size,
+		unknownTipo: unknownTipoCache.size,
+		matrixTable: matrixTableCache.size,
+		componentFilterTipo: componentFilterTipoCache.size,
+		descendantByModel: descendantByModelCache.size,
+		relatedTipoByModel: relatedTipoByModelCache.size,
+		relatedTipoByExactModel: relatedTipoByExactModelCache.size,
+		sectionRealTipo: sectionRealTipoCache.size,
+		ancestorSection: ancestorSectionCache.size,
+		containingSection: containingSectionCache.size,
+		sectionCensus: sectionCensusCache.size,
+		childTipoModels: childTipoModelsCache.size,
+	};
 }
 
 /**
@@ -190,6 +268,7 @@ async function memoizeOntologyRead<K, V>(
  */
 export function clearOntologyCaches(): void {
 	nodeCache.clear();
+	unknownTipoCache.clear();
 	matrixTableCache.clear();
 	componentFilterTipoCache.clear();
 	descendantByModelCache.clear();
@@ -206,16 +285,11 @@ registerOntologyCacheClearer(clearOntologyCaches);
 function cacheSet(tipo: string, node: ResolvedNode | null, generation: number): void {
 	if (isInTransaction()) return; // S1-14 guard — see cacheWrite
 	if (generation !== currentOntologyGeneration()) return; // RCD-45 — see cacheWrite
-	if (nodeCache.size >= MAX_CACHE_ENTRIES) {
-		// Drop the oldest entries (Map preserves insertion order).
-		const dropCount = Math.floor(MAX_CACHE_ENTRIES / 10);
-		let dropped = 0;
-		for (const key of nodeCache.keys()) {
-			nodeCache.delete(key);
-			if (++dropped >= dropCount) break;
-		}
-	}
-	nodeCache.set(tipo, node);
+	// No node: the bounded unknown-tipo memo, never nodeCache (see UNKNOWN_TIPO_MEMO_CAP).
+	const cache: Map<string, unknown> = node === null ? unknownTipoCache : nodeCache;
+	makeRoomFor(cache, tipo, node === null ? UNKNOWN_TIPO_MEMO_CAP : MAX_CACHE_ENTRIES);
+	if (node === null) unknownTipoCache.set(tipo, true);
+	else nodeCache.set(tipo, node);
 }
 
 /** Load one ontology node (cached). Returns null when the tipo does not exist. */
@@ -224,6 +298,7 @@ export async function getNode(tipo: string): Promise<ResolvedNode | null> {
 	if (cached !== undefined) {
 		return cached;
 	}
+	if (unknownTipoCache.has(tipo)) return null;
 	const generation = currentOntologyGeneration();
 	const rows = (await sql`
 		SELECT tipo, model, parent, is_translatable, properties, relations
@@ -948,7 +1023,9 @@ export async function getChildTipoModels(parentTipo: string): Promise<readonly C
 		rows.map((row) => Object.freeze({ tipo: row.tipo, model: row.model })),
 	);
 	// an ontology write cleared the caches while this SELECT was in flight: the
-	// list may be pre-write — cacheWrite serves it, never memoizes it
+	// list may be pre-write — cacheWrite serves it, never memoizes it. A parent with
+	// no node: served, never memoized (the unknown-tipo rule, UNKNOWN_TIPO_MEMO_CAP).
+	if (!(await mayMemoizeSubject(parentTipo, generation))) return children;
 	cacheWrite(childTipoModelsCache, parentTipo, children, generation);
 	return children;
 }
@@ -1049,7 +1126,7 @@ export async function findFirstDescendantTipoByModel(
 ): Promise<string | null> {
 	const virtualFallback = options.virtualFallback !== false;
 	const cacheKey = `${rootTipo}|${model}|${virtualFallback ? 'v' : 's'}`;
-	return memoizeOntologyRead(descendantByModelCache, cacheKey, () =>
+	return memoizeOntologyRead(descendantByModelCache, cacheKey, rootTipo, () =>
 		firstOfModel(rootTipo, model, virtualFallback),
 	);
 }
@@ -1139,7 +1216,7 @@ async function refuseParkedSecuritySingleton(
 const componentFilterTipoCache = createOntologyCache<string, string | null>();
 
 export async function getComponentFilterTipo(sectionTipo: string): Promise<string | null> {
-	return memoizeOntologyRead(componentFilterTipoCache, sectionTipo, () =>
+	return memoizeOntologyRead(componentFilterTipoCache, sectionTipo, sectionTipo, () =>
 		findFirstDescendantTipoByModel(sectionTipo, 'component_filter', { virtualFallback: true }),
 	);
 }
@@ -1169,7 +1246,7 @@ export async function getComponentFilterTipo(sectionTipo: string): Promise<strin
 const sectionRealTipoCache = createOntologyCache<string, string>();
 
 export async function getSectionRealTipo(sectionTipo: string): Promise<string> {
-	return memoizeOntologyRead(sectionRealTipoCache, sectionTipo, async () =>
+	return memoizeOntologyRead(sectionRealTipoCache, sectionTipo, sectionTipo, async () =>
 		sectionRealTipoFromRelations(
 			sectionTipo,
 			(await getNode(sectionTipo))?.relations,
@@ -1235,7 +1312,7 @@ async function firstRelatedTipoMatching(
 const relatedTipoByModelCache = createOntologyCache<string, string | null>();
 
 export async function relatedTipoByModel(tipo: string, model: string): Promise<string | null> {
-	return memoizeOntologyRead(relatedTipoByModelCache, `${tipo}|${model}`, () =>
+	return memoizeOntologyRead(relatedTipoByModelCache, `${tipo}|${model}`, tipo, () =>
 		firstRelatedTipoMatching(tipo, (relatedModel) => relatedModel?.includes(model) === true),
 	);
 }
@@ -1257,7 +1334,7 @@ export async function relatedTipoByModel(tipo: string, model: string): Promise<s
 const relatedTipoByExactModelCache = createOntologyCache<string, string | null>();
 
 export async function relatedTipoByExactModel(tipo: string, model: string): Promise<string | null> {
-	return memoizeOntologyRead(relatedTipoByExactModelCache, `${tipo}|${model}`, () =>
+	return memoizeOntologyRead(relatedTipoByExactModelCache, `${tipo}|${model}`, tipo, () =>
 		firstRelatedTipoMatching(tipo, (relatedModel) => relatedModel === model),
 	);
 }
@@ -1271,7 +1348,9 @@ export async function relatedTipoByExactModel(tipo: string, model: string): Prom
 const matrixTableCache = createOntologyCache<string, string | null>();
 
 export async function getMatrixTableFromTipo(sectionTipo: string): Promise<string | null> {
-	return memoizeOntologyRead(matrixTableCache, sectionTipo, () => readMatrixTable(sectionTipo));
+	return memoizeOntologyRead(matrixTableCache, sectionTipo, sectionTipo, () =>
+		readMatrixTable(sectionTipo),
+	);
 }
 
 /** getMatrixTableFromTipo's uncached answer (see there). */
@@ -1380,7 +1459,7 @@ async function relatedMatrixTable(sectionTipo: string): Promise<string | null> {
 const ancestorSectionCache = createOntologyCache<string, string | null>();
 
 export async function getAncestorSectionTipo(tipo: string): Promise<string | null> {
-	return memoizeOntologyRead(ancestorSectionCache, tipo, async () => {
+	return memoizeOntologyRead(ancestorSectionCache, tipo, tipo, async () => {
 		const chain = await readSectionwardChain(tipo);
 		return chain.find((link) => link.model === 'section')?.tipo ?? null;
 	});
@@ -1445,7 +1524,7 @@ export async function tipoBelongsToSection(tipo: string, sectionTipo: string): P
 const containingSectionCache = createOntologyCache<string, string | null>();
 
 export async function getContainingSectionTipo(tipo: string): Promise<string | null> {
-	return memoizeOntologyRead(containingSectionCache, tipo, async () =>
+	return memoizeOntologyRead(containingSectionCache, tipo, tipo, async () =>
 		containingSectionOfChain(await readSectionwardChain(tipo)),
 	);
 }
@@ -1493,7 +1572,7 @@ export interface SectionNodeEntry {
 const sectionCensusCache = createOntologyCache<string, SectionNodeEntry[]>();
 
 export async function listSectionNodes(): Promise<SectionNodeEntry[]> {
-	return memoizeOntologyRead(sectionCensusCache, 'census', async () => {
+	return memoizeOntologyRead(sectionCensusCache, 'census', null, async () => {
 		const rows = (await sql`
 			SELECT tipo, term FROM dd_ontology WHERE model = 'section' ORDER BY tipo
 		`) as { tipo: string; term: Record<string, string> | null }[];
