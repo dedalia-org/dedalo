@@ -161,6 +161,15 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     [the root password](#changing-the-root-password), which has its own procedure
     and its own step to end the sessions.
 
+!!! note "Changing a user's email ends their sessions"
+    The email field (`dd134`) is where the password recovery code goes, so saving
+    a new address in the Users section works like a password change: every open
+    session of that account ends, any pending recovery code stops working, and the
+    previous address receives a notice that the recovery email was changed. An
+    administrator changing another account is not asked for a password. A person
+    changing their own address must type their current password (see
+    [Password recovery](password_recovery.md#changing-the-recovery-address)).
+
 !!! note "Who can create whom"
     Per the [management index](index.md), root creates the first general admin;
     general admins can then create other admins, developers and ordinary users

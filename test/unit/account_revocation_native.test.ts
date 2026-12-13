@@ -121,6 +121,7 @@ const USERS = 'dd128';
 const ACTIVE_ACCOUNT = 'dd131';
 const USERNAME = 'dd132';
 const PASSWORD = 'dd133';
+const RECOVERY_EMAIL = 'dd134';
 const GLOBAL_ADMIN = 'dd244';
 /** dd64 yes/no list: entry 1 = Yes, entry 2 = No (read out of matrix_dd.string.dd62). */
 const YES = 1;
@@ -356,6 +357,17 @@ const TRANSITIONS: TransitionRow[] = [
 		},
 		loginAfter: 'refused',
 		why: '"this account is compromised, change its password" — the reflex that revoked nothing',
+	},
+	{
+		id: 'admin recovery-email change (dd134, by someone else)',
+		component: RECOVERY_EMAIL,
+		apply: async (userId) => {
+			await saveAsAdmin(userId, RECOVERY_EMAIL, [
+				{ id: 1, lang: 'lg-nolan', value: `${RUN_TAG}_${String(userId)}@example.test` },
+			]);
+		},
+		loginAfter: 'allowed',
+		why: 'the recovery address holds the password (RCY-160, owner ruling E8): its change ends the other sessions and the pending codes like a password change; the password itself is unchanged',
 	},
 	{
 		id: 'demote (dd244 = No)',

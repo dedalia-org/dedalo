@@ -102,6 +102,14 @@ export const PROFILES_SECTION_TIPO = 'dd234';
  *                           identity, and the old sessions still speak the old one.
  *  dd133 Password         — "this account is compromised, change its password" is the
  *                           standard operator reflex, and it revoked NOTHING.
+ *  dd134 Recovery email   — where the password-recovery code is mailed: whoever holds
+ *                           it holds the password (RCY-160, owner ruling E8 2026-12-11
+ *                           — WC-2026-12-13-recovery-email-current-password). A change
+ *                           ends the account's other sessions and drops its pending
+ *                           recovery codes like a password change; the self-service
+ *                           change also proves the current password, and the PREVIOUS
+ *                           address is told after COMMIT — both owned by
+ *                           security/recovery_email_change.ts, not by this seam.
  *  dd244 Security admin   — the AUTHORITY transition. Since 2026-09-03 no route reads
  *                           the session row's login-time `is_global_admin` stamp any
  *                           more (the two that did — the thesaurus dump download and
@@ -129,6 +137,7 @@ export const ACCOUNT_TRANSITION_COMPONENTS: ReadonlySet<string> = new Set([
 	'dd131',
 	'dd132',
 	'dd133',
+	'dd134',
 	'dd244',
 ]);
 

@@ -1085,11 +1085,17 @@ describe('the rule is part of the resolution, not a helper', () => {
 describe('the revocation trigger set is stated ONCE', () => {
 	test('the transition set lives in security/revocation.ts and nowhere else', async () => {
 		const { ACCOUNT_TRANSITION_COMPONENTS } = await import('../../src/core/security/revocation.ts');
-		expect([...ACCOUNT_TRANSITION_COMPONENTS].sort()).toEqual(['dd131', 'dd132', 'dd133', 'dd244']);
+		expect([...ACCOUNT_TRANSITION_COMPONENTS].sort()).toEqual([
+			'dd131',
+			'dd132',
+			'dd133',
+			'dd134',
+			'dd244',
+		]);
 		// A second COPY of the set would drift silently — the files would then disagree
 		// about what an account transition IS. Individual tipos may of course appear
 		// elsewhere (permissions.ts names dd132 in its own self-elevation rule); what may
-		// not appear anywhere else is all FOUR together, which is the set.
+		// not appear anywhere else is all FIVE together, which is the set.
 		const owner = 'src/core/security/revocation.ts';
 		for (const file of walk(join(ROOT, 'src'))) {
 			const relPath = relative(ROOT, file);
@@ -1100,7 +1106,7 @@ describe('the revocation trigger set is stated ONCE', () => {
 			);
 			expect(
 				carriesAll,
-				`${relPath} spells out all four transition tipos — that set belongs to ${owner} alone`,
+				`${relPath} spells out all five transition tipos — that set belongs to ${owner} alone`,
 			).toBe(false);
 		}
 	});

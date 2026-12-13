@@ -62,6 +62,10 @@ export const CORE_POLICY = Object.freeze({
 	// generic inline box would say it twice. component_password is the only
 	// client door that writes a password.
 	'validation.password_policy'	: {action:'silent'},
+	// The save door asks for the current password itself and resends
+	// (component_common recover_save_error, RCY-160): a page toast
+	// beside that dialog would say it twice.
+	'auth.current_password_required'	: {action:'silent'},
 	// transport
 	'client.network'			: {action:'toast', severity:'warning'},
 	'client.timeout'			: {action:'toast', severity:'warning'},

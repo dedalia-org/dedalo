@@ -888,3 +888,78 @@ async function mintLoginSession(
 	if (isRefusedForInactivity(again.activeAccount) && again.section_id !== -1) return null;
 	return await insertAt(epoch);
 }
+
+// ---------------------------------------------------------------------------
+// THE CURRENT-PASSWORD PROOF (RCY-160, owner ruling E8 —
+// WC-2026-12-13-recovery-email-current-password)
+//
+// A self-service change of a recovery credential (security/recovery_email_change.ts
+// CURRENT_PASSWORD_PROOF_COMPONENTS) proves the account's password FIRST. It is the
+// LOGIN's proof, so it may never be a cheaper oracle than the login door:
+//   - the SAME three throttle buckets (per-(username, source), account-global,
+//     source-global — the `login` namespace, keyed on the account's stored
+//     username, which is the identity its login keys on), reserved BEFORE the
+//     verify in one synchronous step; a locked bucket refuses without a verify;
+//   - the SAME Argon2id verify (password_hash.ts verifyStoredPassword);
+//   - the SAME cost whether or not a password is stored (AUTHZ-03: the decoy).
+// A wrong proof KEEPS its slots (a counted failure, exactly as a wrong login); a
+// right one gives back only the slots it took — it never clears failures before
+// it, so a proof door cannot reset the login's lockout.
+// ---------------------------------------------------------------------------
+
+/** `match` — proven; `refused` — wrong, absent or unverifiable; `throttled` — not tried. */
+export type CurrentPasswordVerdict = 'match' | 'refused' | 'throttled';
+
+/** One account's login identity and stored dd133 value, read by id. */
+interface AccountCredential {
+	username: string;
+	passwordHash: unknown;
+}
+
+/**
+ * Read the account's username (its login throttle identity) and stored password.
+ * An account with no username still gets ONE stable bucket of its own.
+ */
+async function readAccountCredential(userId: number): Promise<AccountCredential> {
+	const rows = (await sql.unsafe(
+		'SELECT string FROM matrix_users WHERE section_tipo = $1 AND section_id = $2',
+		[USERS_SECTION_TIPO, userId],
+	)) as { string: Record<string, { value?: unknown }[] | undefined> | null }[];
+	const bag = rows[0]?.string ?? {};
+	const username = bag[USERNAME_COMPONENT]?.[0]?.value;
+	return {
+		username: typeof username === 'string' && username !== '' ? username : `#user:${userId}`,
+		passwordHash: bag[PASSWORD_COMPONENT]?.[0]?.value ?? null,
+	};
+}
+
+/** Does `password` match the stored value? Costs one Argon2id verify on EVERY path. */
+async function storedPasswordMatches(password: string, stored: unknown): Promise<boolean> {
+	if (!isArgon2Hash(stored)) {
+		await normalizeTiming(password); // AUTHZ-03: none / legacy costs what a verify costs
+		return false;
+	}
+	const check = await verifyStoredPassword(password, stored);
+	if (check.outcome === 'malformed') await normalizeTiming(password);
+	return check.outcome === 'match';
+}
+
+/**
+ * PROVE an account's current password — counted on the login's own buckets (see the
+ * block above). Never logs nor stores `password`.
+ */
+export async function proveCurrentPassword(
+	userId: number,
+	password: string,
+	clientIp: string,
+): Promise<CurrentPasswordVerdict> {
+	const account = await readAccountCredential(userId);
+	const throttleKey = buildThrottleKey('login', account.username, clientIp);
+	const accountKey = buildAccountThrottleKey('login', account.username);
+	const sourceKey = sourceThrottleKey('login', clientIp);
+	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) return 'throttled';
+	if (!(await storedPasswordMatches(password, account.passwordHash))) return 'refused';
+	returnAccountSlots(throttleKey, accountKey);
+	releaseAttempt(sourceKey);
+	return 'match';
+}

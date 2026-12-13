@@ -24,6 +24,8 @@ The behaviour that lets a low-privilege user edit their own data regardless of t
 | `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id, `dd478` record allow-list, `dd692`–`dd695` AI spend limits | 1 (read) for non-global-admins | anti self-elevation: each is an authorization input the engine enforces |
 | `dd244` security administrator | 1 (read), global admins included | anti self-elevation |
 
+The email `dd134` is also the password-recovery address, so its write is guarded at the record-write chokepoint (`src/core/section_record/record_write.ts` §3m → `src/core/security/recovery_email_change.ts`): on the caller's **own** record a change needs the current password, sent as the RQO field `current_password` (see [current_password](../../../api/rqo.md#current_password-string-optional)); a missing or wrong one answers `auth.current_password_required`, a locked login bucket `auth.current_password_throttled`. The client's save asks for it and resends (`client/dedalo/core/common/js/current_password.js`, `component_common` `recover_save_error`). Any `dd134` change, by anyone, is an account transition (`ACCOUNT_TRANSITION_COMPONENTS`, `src/core/security/revocation.ts`) and mails a notice to the previous address after COMMIT. Gate: `test/unit/recovery_email_change_native.test.ts`.
+
 Every door onto these components consults the rule: the `read` action's source gate (`gateReadSource`, `src/core/api/handlers/dd_core_api.ts`), the component `get_data` gate (`src/core/section/read_facade.ts`), the per-element context stamp (`src/core/section/read.ts`) and the save write door. Another user's record keeps the profile level. Up to 7.0.0-beta.7 the two read gates skipped the rule, so the panel failed with *Insufficient permissions* for any user with no `dd128` grant. Gate: `test/unit/user_self_record_permissions.test.ts`.
 
 **Client** (`tools/tool_user_admin/js/`). The instance is `tool_user_admin.js`; `render_tool_user_admin.js` builds the body; `index.js` re-exports the module. Notable points:
@@ -39,7 +41,7 @@ Every door onto these components consults the rule: the `read` action's source g
   | `dd1725` | `component_select` | user profile — read-only |
   | `dd452` | `component_input_text` | full user name — editable |
   | `dd133` | `component_password` | password — editable |
-  | `dd134` | `component_email` | email — editable |
+  | `dd134` | `component_email` | email — editable; a change asks the current password (see above) |
   | `dd522` | `component_image` | user image — editable (upload tool enabled via `show_interface.tools: true`) |
 
   All non-image components set `show_interface.tools: false` to hide inline tooling; the image keeps `tools: true` so the upload tool is available. These declarations are applied by the client, not the server (see [`properties.show_interface` on a client-sent ddo](../../../api/dd_object.md#propertiesshow_interface-on-a-client-sent-ddo)). (A `dd170` projects/filter ddo is present but commented out.)

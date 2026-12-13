@@ -28,6 +28,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { CurrentPasswordProof } from './current_password_proof.ts';
 import type { FrontierRefusal } from './frontier_scope.ts';
 import type { Principal } from './permissions.ts';
 import type { RecordScopeLedger } from './scope_ledger.ts';
@@ -104,6 +105,14 @@ export interface RequestContext {
 	 * the query to the model). Absent outside a dispatched request.
 	 */
 	readonly resendReexecutes?: boolean;
+	/**
+	 * The request's CURRENT-PASSWORD PROOF (RCY-160 — security/current_password_proof.ts):
+	 * the RQO's `current_password`, taken OUT of the RQO by the dispatch door before
+	 * anything logs or fingerprints it. Read by the one guard that needs it
+	 * (security/recovery_email_change.ts). Set by the dispatch door only; every other
+	 * context (a job, a replay, a scheduler) is a fresh literal and carries none.
+	 */
+	readonly currentPasswordProof?: CurrentPasswordProof;
 }
 
 /**

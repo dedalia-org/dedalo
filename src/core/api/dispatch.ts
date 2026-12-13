@@ -44,6 +44,7 @@ import {
 	drainStagedConfigNotices,
 	newStagedConfigCollector,
 } from '../section_record/staged_config_notices.ts';
+import { takeCurrentPasswordProof } from '../security/current_password_proof.ts';
 import { resolvePrincipal } from '../security/permissions.ts';
 import { RECORD_SCOPE_POSTURE } from '../security/record_scope_doors.ts';
 import type { StagedConfigCollector } from '../security/request_context.ts';
@@ -232,6 +233,9 @@ export function actionTableFor(apiClass: string): Record<string, ActionHandler> 
  */
 export async function dispatchRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResult> {
 	const startedAt = context.startedAt ?? performance.now();
+	// THE SECRET LEAVES THE RQO FIRST (RCY-160, security/current_password_proof.ts):
+	// before the idempotency fingerprint, the access log and any handler can read it.
+	context.currentPasswordProof = takeCurrentPasswordProof(rqo);
 	// E2 — EVERY dispatch runs inside ONE request budget: the HTTP door opens it
 	// before the parse (server.ts handleRequest) and keeps it; any other caller
 	// (an in-process dispatch, a gate) gets its own here, so no request entry is
@@ -1665,6 +1669,7 @@ async function runHandlerScoped(
 			recordScope,
 			stagedConfig,
 			resendReexecutes,
+			currentPasswordProof: context.currentPasswordProof,
 		},
 		() =>
 			runWithRequestLangs(

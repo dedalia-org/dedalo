@@ -20,7 +20,7 @@
  *   3. SAVE EVENT — dependent caches invalidated after every persist
  *      (save_event.ts).
  *   3b. THE SECURITY REACTION — a write onto a USERS (dd128) or PROFILES (dd234)
- *      record drops the security caches AND, for the four account-transition
+ *      record drops the security caches AND, for the account-transition
  *      components, ends that account's live credentials (security/revocation.ts
  *      reactToRecordComponentWrite). It hangs off THIS chokepoint for the same
  *      reason the audit stamps do: the alternative was one door remembering.
@@ -157,6 +157,19 @@
  *      and the INSERT doors' birth judge (assertBirthLocatorTargetsLive). Login
  *      fails closed on a shared name, so a collision written was a lockout.
  *      Gate: test/unit/username_unique_save_native.test.ts.
+ *   3m. THE RECOVERY EMAIL IS A CREDENTIAL (RCY-160, owner ruling E8 —
+ *      WC-2026-12-13-recovery-email-current-password;
+ *      security/recovery_email_change.ts): a write onto a users record (dd128)
+ *      that changes dd134 is judged BEFORE it lands by every entry that can carry
+ *      it — the key entries and the atomic append (the keys they name), the
+ *      whole-record write (the keys whose stored value differs, under its row
+ *      lock): a SELF-SERVICE change without the proven current password is
+ *      refused (`auth.current_password_required` / `_throttled`, nothing
+ *      written), and the previous address is captured; once the write has
+ *      landed, the notice to that address is queued on the COMMIT-only lane. The
+ *      transition itself (sessions, recovery codes) is §3b's. The birth is not
+ *      asked (no previous address; no self-service birth).
+ *      Gate: test/unit/recovery_email_change_native.test.ts.
  *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write turns any
  *      `svg_file_data` its items carry into the .svg overlay file (PHP
  *      component_image::save → create_svg_file). It is here, and not in one
@@ -202,6 +215,7 @@ import { machineNameScope } from '../ontology/machine_name_rules.ts';
 import { componentDeclaresOrder, sortByDeclaredOrder } from '../relations/order_locators.ts';
 import type { RelationSearchLaw } from '../relations/save.ts';
 import { auditDateItem, auditUserLocator } from '../section/record/create_record.ts';
+import type { AfterCredentialWrite } from '../security/recovery_email_change.ts';
 import {
 	assertAddedLocatorTargetsLive,
 	locatorTargetsOf,
@@ -1108,16 +1122,7 @@ async function writeKeyEntry(
 	derived: WriteDerivation,
 	mode: KeyWriteMode,
 ): Promise<void> {
-	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts): the rules below work on the
-	// door's own copy — the caller's values are never written.
-	const givenPath = ownedCopy(callerPath);
-	assertSavePathNotEmpty(target, givenPath, mode.door);
-	// 3j. ROOT'S PASSWORD — before anything is read, locked or hashed further.
-	await refuseRootPasswordChange(
-		target,
-		givenPath.map((item) => item.key),
-		mode.door,
-	);
+	const { givenPath, afterCredential } = await refuseKeyEntry(target, callerPath, mode.door);
 	// 3f. THE KEY SAVE RULES — before anything reads the values: the envelope,
 	//    the observed `after`, the derived index and the UPDATE all see the key
 	//    as it will be STORED (a declared-order portal: sorted).
@@ -1133,11 +1138,35 @@ async function writeKeyEntry(
 			const savePath = await machineNameRuledPath(target, ruledPath, mode);
 			await writeKeys(target, savePath, audit, derived, mode);
 		});
-		return;
+	} else {
+		await writeUsernameRuledKeys(target, ruledPath, mode, () =>
+			writeKeys(target, ruledPath, audit, derived, mode),
+		);
 	}
-	await writeUsernameRuledKeys(target, ruledPath, mode, () =>
-		writeKeys(target, ruledPath, audit, derived, mode),
-	);
+	// §3m — the recovery-email notice, queued once the write has landed (on the
+	//    commit lane of its transaction).
+	await afterCredential?.();
+}
+
+/**
+ * writeKeyEntry's pre-write refusals, on the door's own copy of the path: an
+ * empty path, root's password (§3j), the recovery-email proof (§3m — judged
+ * before anything is locked). Answers the copy and what to run after the write.
+ */
+async function refuseKeyEntry(
+	target: RecordWriteTarget,
+	callerPath: readonly SavePathItem[],
+	door: string,
+): Promise<{ givenPath: readonly SavePathItem[]; afterCredential: AfterCredentialWrite | null }> {
+	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts): the rules below work on the
+	// door's own copy — the caller's values are never written.
+	const givenPath = ownedCopy(callerPath);
+	assertSavePathNotEmpty(target, givenPath, door);
+	const keys = givenPath.map((item) => item.key);
+	// 3j. ROOT'S PASSWORD — before anything is read, locked or hashed further.
+	await refuseRootPasswordChange(target, keys, door);
+	const afterCredential = await judgeCredentialWrite(target, keys, door);
+	return { givenPath, afterCredential };
 }
 
 /**
@@ -1468,6 +1497,8 @@ export async function persistAppendedKeyItems(
 	// THE COPY-ON-WRITE LAW (RCX-026, owned_value.ts).
 	const inserts = ownedCopy(callerInserts);
 	await refuseRootPasswordChange(target, [key], 'persistAppendedKeyItems');
+	// §3m — the appended key is the key the append changes.
+	const afterCredential = await judgeCredentialWrite(target, [key], 'persistAppendedKeyItems');
 	// §3k — an append ADDS: a covered observer slot is never appended to by hand.
 	await assertNotCoveredSlot(target, column, key, 'persistAppendedKeyItems');
 	await assertAppendableKey(target, column, key);
@@ -1520,6 +1551,7 @@ export async function persistAppendedKeyItems(
 			observed: { kind: 'keys', changes, actor: derived.actor, now: derived.now },
 			receipt: derived.receipt,
 		});
+		await afterCredential?.();
 	});
 }
 
@@ -1734,6 +1766,33 @@ async function refuseRootPasswordColumns(
 ): Promise<void> {
 	if (!isRootUserTarget(target)) return;
 	await refuseRootPasswordChange(target, changedComponentKeys(values, liveColumns), door);
+}
+
+/**
+ * §3m — judge a users-record write that may change the recovery email
+ * (security/recovery_email_change.ts — dynamic import: only a dd128 write pays
+ * it). Answers what to run once the write has landed, or null.
+ */
+async function judgeCredentialWrite(
+	target: RecordWriteTarget,
+	changedKeys: readonly string[],
+	door: string,
+	liveColumns?: Record<string, unknown>,
+): Promise<AfterCredentialWrite | null> {
+	if (target.sectionTipo !== 'dd128') return null;
+	const { judgeAccountCredentialWrite } = await import('../security/recovery_email_change.ts');
+	return judgeAccountCredentialWrite(target, changedKeys, door, liveColumns);
+}
+
+/** §3m for the whole-record write: the keys whose stored value `values` changes. */
+async function judgeCredentialColumns(
+	target: RecordWriteTarget,
+	values: MatrixWriteValues,
+	liveColumns: Record<string, unknown>,
+): Promise<AfterCredentialWrite | null> {
+	if (target.sectionTipo !== 'dd128') return null;
+	const changed = changedComponentKeys(values, liveColumns);
+	return judgeCredentialWrite(target, changed, 'persistRecordColumns', liveColumns);
 }
 
 /**
@@ -2242,6 +2301,8 @@ export async function persistRecordColumns(
 		//    The Time Machine's restore of root keeps the live one (S07-Q7) first.
 		const keptKeys = keepLiveRootPassword(target, values, liveColumns, derived);
 		await refuseRootPasswordColumns(target, values, liveColumns, 'persistRecordColumns');
+		// §3m — the recovery email the image changes, judged against the LIVE row.
+		const afterCredential = await judgeCredentialColumns(target, values, liveColumns);
 		// §3l — the names the image ADDS against the live row, under its lock.
 		await assertUsernamesFree(
 			target,
@@ -2270,6 +2331,7 @@ export async function persistRecordColumns(
 			},
 			receipt: derived.receipt,
 		});
+		await afterCredential?.();
 		notifyKept(derived, keptKeys);
 		return 'updated';
 	});

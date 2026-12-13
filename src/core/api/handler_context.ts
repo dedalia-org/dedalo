@@ -14,6 +14,7 @@
 
 import type { Rqo } from '../concepts/rqo.ts';
 import { DedaloError } from '../errors/index.ts';
+import type { CurrentPasswordProof } from '../security/current_password_proof.ts';
 import type { Principal } from '../security/permissions.ts';
 import type { Session } from '../security/session_store.ts';
 import type { ApiResult } from './response.ts';
@@ -38,6 +39,11 @@ export interface ApiRequestContext {
 	preauthLang?: string | null;
 	/** Raw CSRF token from header/body, if any. */
 	csrfCandidate: string | null;
+	/**
+	 * The CURRENT-PASSWORD PROOF the RQO carried (RCY-160), taken out of the RQO by
+	 * dispatchRqo before anything reads it (security/current_password_proof.ts).
+	 */
+	currentPasswordProof?: CurrentPasswordProof;
 	/**
 	 * WHICH CHANNEL carried the token — `'header'` (every XHR the client makes),
 	 * `'body'` (the rqo field, the ONE door sendBeacon can use: beforeunload cannot

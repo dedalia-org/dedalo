@@ -42,7 +42,7 @@ There are no settings to configure — the panel simply renders your own account
 | Profile | Read-only (context) |
 | Full name | Editable |
 | Password | Editable; read-only for the root user (a change asks no current password and root has no emailed recovery) |
-| Email | Editable |
+| Email | Editable; saving a new address asks for your current password |
 | User image | Editable (with upload); read-only for the root user, whose account record cannot hold media files |
 | Active field style | Editable (saved in your User interface preferences) |
 
@@ -66,6 +66,16 @@ The style describes how a form marks **one active field among many**, so it appl
 
 !!! note
     Your profile does not need any access to the Users section. On your **own** record you can always edit your name, password, email and image, and you can never change your username, profile or administrator status — whatever your profile grants. Other users' records stay governed by your profile. (Up to version 7.0.0-beta.7 the panel failed with *Insufficient permissions* for users without Users-section access; this is fixed.)
+
+!!! note "Changing your email asks for your password"
+    Your email is where password recovery codes are sent, so whoever controls it
+    controls your password. When you save a new address, Dédalo asks for your
+    **current password** first and saves only if it is correct. Wrong passwords
+    count towards the same lockout as wrong logins. Once the new address is saved,
+    your other open sessions (other browsers, other devices) are signed out, any
+    recovery code you had requested stops working, and your **previous** address
+    receives a *"Your Dédalo recovery email was changed"* notice. If you get that
+    notice without having changed your email, contact your administrator at once.
 
 !!! note
     On a shared demonstration account the panel refuses to edit, so the demo's credentials cannot be changed.

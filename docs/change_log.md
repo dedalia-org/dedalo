@@ -104,6 +104,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-tag-marks-data-state-only`.
 
+- **Changing your own email now asks for your current password, and the previous address is told.**
+
+    The email on your user record is where password recovery codes are sent. Before, anyone using one of your open sessions could change it without knowing your password, then reset your password through the recovery. Now saving a new address for your own account asks for your current password; wrong attempts count towards the same lockout as wrong logins. Whoever changes the address, you or an administrator, your other open sessions are signed out, any pending recovery code stops working, and your previous address receives a *"Your Dédalo recovery email was changed"* notice. An administrator changing another person's address is not asked for a password. See [Password recovery](./administration/password_recovery.md#changing-the-recovery-address).
+
+    Wire contract: `WC-2026-12-13-recovery-email-current-password`.
+
 - **Saved search presets are now private to their owner unless marked public, and a public preset can be changed only by its owner.**
 
     Any user who could open the search presets could also list, load, overwrite or delete every other user's saved searches; only the search panel's own "public" filter hid private presets, and the server did not enforce it. Now a preset is listed and loaded for its owner, for the user who created it, and — when marked public — for everyone; saving over a preset or deleting it is refused for anyone but its owner (a global administrator can still manage all presets). The same applies to the owner field: a preset can only be assigned to the user who saves it. See [security](./core/system/security.md).
@@ -1984,7 +1990,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 86 entries"
+??? note "Wire contract — 87 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2063,6 +2069,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-obligation-ledger-spill`
     - `WC-2026-12-13-pin-reads-no-navigation`
     - `WC-2026-12-13-rdf-namespace-and-plan-bounds`
+    - `WC-2026-12-13-recovery-email-current-password`
     - `WC-2026-12-13-related-feed-bounded`
     - `WC-2026-12-13-relation-link-identity`
     - `WC-2026-12-13-rule-grant-containment`

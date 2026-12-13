@@ -289,6 +289,10 @@ Heterogeneous extra parameters for components and tools — e.g. upload descript
 
 Files POSTed as `multipart/form-data` (e.g. image upload) never reach the RQO path at all: `src/server.ts` routes that content type to a separate handler (`handleMediaUpload()`, `src/core/media/ingest/upload_endpoint.ts`) before any JSON parsing runs. That handler reads the session from the request cookie and the CSRF token from the `X-Dedalo-Csrf-Token` header (with a form-field fallback).
 
+### current_password : `string` *Optional*
+
+The user's current password, sent with a `save` the server refused as `auth.current_password_required`: a change of a person's **own** recovery email (`dd134` in the Users section) needs it. The browser asks for it and sends the same save again with this field; any other client does the same. At most 1024 characters. The server takes it out of the RQO first, before the access log, the idempotency ledger or any handler reads the request, checks it with the login's own Argon2id verify, and counts a wrong one on the login's own lockout buckets. A locked bucket answers `auth.current_password_throttled` (HTTP 429) without checking the password. The value is never stored, logged or echoed.
+
 ### prevent_lock : `bool` *Optional*
 
 Accepted on the wire but **deliberately INERT** (`src/core/concepts/rqo.ts`) — sessions are an in-memory/SQLite store, not file-locked per request, so there is nothing for this flag to prevent. The client and the MCP write tools still set it; the server neither needs nor honors it. Unrelated to the component EDIT locks (`src/core/section/locks.ts`, the soft-lock focus/blur mechanism) despite the similar name.

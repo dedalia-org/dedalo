@@ -78,6 +78,7 @@
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
+	import { CURRENT_PASSWORD_REQUIRED, request_current_password } from '../../common/js/current_password.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable } from '../../common/js/unknown_outcome.js'
 	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
@@ -1021,6 +1022,16 @@ const run_save = async function(self, new_changed_data, own) {
 						data	: data
 					}
 
+				// current password (RCY-160). The proof the user typed for THIS
+				// resend (recover_save_error) travels once and is
+				// forgotten: never kept on the instance past this request.
+					const current_password = self.current_password_proof
+					self.current_password_proof = null
+					self.current_password_sent = typeof current_password==='string'
+					if (self.current_password_sent) {
+						rqo.current_password = current_password
+					}
+
 				// data_manager API request
 					const api_response = await data_manager.request({
 						use_worker	: false,
@@ -1063,6 +1074,36 @@ const run_save = async function(self, new_changed_data, own) {
 
 	return settle_save_response(self, changed_data, api_response, own)
 }//end run_save
+
+
+
+/**
+* RECOVER_SAVE_ERROR
+* The failure handler of a save: `{recovered:true}` means the cause is gone and
+* the save is worth repeating. A save refused as `auth.current_password_required`
+* (RCY-160) asks the user for their current password (current_password.js) and
+* is recovered once one is typed: the proof rides the repeated request only
+* (run_save forgets it after that send). A previous attempt that already carried
+* a proof is told it was not accepted. Cancelled: not recovered — the edit stays
+* unsaved and marked, like any refused save. Every other code: the error policy
+* (handle_api_error).
+* @param {Object} self - The component instance
+* @param {Object} error - The refused request's ApiError
+* @returns {Promise<{recovered: boolean}>}
+*/
+const recover_save_error = async function(self, error) {
+
+	if (error?.code!==CURRENT_PASSWORD_REQUIRED) {
+		return handle_api_error(error, {wrapper: self.node})
+	}
+
+	const retry_note = self.current_password_sent===true
+	self.current_password_sent = false
+	const current_password = await request_current_password({retry: retry_note})
+	self.current_password_proof = current_password
+
+	return {recovered: current_password!==null}
+}//end recover_save_error
 
 
 
@@ -1124,9 +1165,10 @@ const settle_save_response = async function(self, changed_data, api_response, ow
 				keep_unknown_outcome(self, changed_data, api_response)
 
 			// THE handler. `recovered:true` means the cause is gone (the user
-			// re-logged in), so the save is worth repeating; anything else was
-			// already shown to the user by the policy.
-			const {recovered} = await handle_api_error(api_response.error, {wrapper: self.node})
+			// re-logged in, or typed the current password a credential change
+			// asked for — recover_save_error), so the save is worth repeating;
+			// anything else was already shown to the user by the policy.
+			const {recovered} = await recover_save_error(self, api_response.error)
 			if (recovered===true) {
 				// restore styles
 				self.node?.classList.remove('error')

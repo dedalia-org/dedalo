@@ -135,6 +135,35 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: true,
 	},
+	// RCY-160 (owner ruling E8 — WC-2026-12-13-recovery-email-current-password): a
+	// SELF-SERVICE change of an account credential (the recovery email dd134) whose
+	// request did not prove the account's current password — absent or wrong, ONE
+	// answer (security/recovery_email_change.ts). Category `permission` (403) like
+	// auth.csrf_failed: the session is valid, the proof is missing. The domain stays
+	// `auth` so the client's `perm.*` no-access page never fires for it; the save
+	// door prompts for the password and resends (component_common.js).
+	'auth.current_password_required': {
+		category: 'permission',
+		status: 403,
+		label_key: 'error_auth_current_password_required',
+		message: 'The current password is required to change this field',
+		severity: 'info',
+		disclosure: 'operator',
+		retryable: false,
+	},
+	// The same door, refused BEFORE any verify: one of the LOGIN's throttle buckets
+	// for the account is locked (auth.ts proveCurrentPassword — the proof counts on
+	// them, so it is never a cheaper guessing oracle than the login). Not retryable:
+	// a transport resend would only meet the same lock.
+	'auth.current_password_throttled': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_auth_current_password_throttled',
+		message: 'Too many failed password attempts; try again later',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
 
 	// ── permission ──────────────────────────────────────────────────────────
 	'perm.denied': {

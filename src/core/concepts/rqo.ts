@@ -453,6 +453,15 @@ export const rqoSchema = z
 		 */
 		csrf_token: boundedLabel().nullable().optional(),
 		/**
+		 * THE CURRENT-PASSWORD PROOF (RCY-160, owner ruling E8 —
+		 * WC-2026-12-13-recovery-email-current-password): the account's password,
+		 * sent with a save the engine refused as `auth.current_password_required`.
+		 * api/dispatch.ts dispatchRqo TAKES it out of the RQO before anything else
+		 * reads the request (security/current_password_proof.ts): no handler, log,
+		 * fingerprint or error envelope ever sees it.
+		 */
+		current_password: boundedLabel().optional(),
+		/**
 		 * TOP-LEVEL keys a handler reads (RCY-001). They rode through `.passthrough()`
 		 * UNDECLARED, so no bound reached them: a 7.9 MB `lang` became part of every
 		 * key of the process-lifetime term cache. Declared here so each carries the

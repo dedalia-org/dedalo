@@ -70,6 +70,25 @@ account.
     password, whoever was using it is cut off at the same moment the password
     changes. The user simply logs in again with the new password.
 
+### Changing the recovery address
+
+The email on the user record (`dd134`) receives the recovery code, so changing it
+is treated like changing the password:
+
+- **A person changing their own address** must type their current password. The
+  check is the login's own: a wrong password counts towards the login lockout, and
+  a locked account is refused without checking. Without it, anyone holding one of
+  the user's open sessions could point the recovery to their own mailbox and then
+  reset the password.
+- **An administrator changing another account's address** is not asked for a
+  password.
+- **Either way**, once the change is saved the account's other open sessions end
+  (the session that made a person's own change stays open), any pending recovery
+  code stops working, and the **previous** address receives a *"Your Dédalo
+  recovery email was changed"* notice. The notice names no address. If the mail
+  relay fails, the change stands and the server log says the notice failed, naming
+  the user id.
+
 ## How it works
 
 Understanding the mechanics helps when something appears "not to work" —
