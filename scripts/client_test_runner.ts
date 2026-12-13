@@ -552,9 +552,19 @@ async function sweepRunCreatedRecords(): Promise<void> {
 
 /** The run's one signal path (armSignalSweep): null until main() arms it. */
 let runSignal: { signalling: () => boolean } | null = null;
+/** Settles when main's own `finally` cleanup has run; null until it starts. */
+let mainCleanup: Promise<void> | null = null;
 
 function sweepOnSignal(): void {
 	runSignal = armSignalSweep(async (signal) => {
+		// main's own cleanup already started: it sweeps the same rows and stops
+		// the same server — wait for it rather than race it ("deleted 0 rows",
+		// a reseed cut off), then exit with the signal's status
+		if (mainCleanup !== null) {
+			error(`${signal} — the run's own cleanup is running: waiting for it, then exiting.`);
+			await mainCleanup;
+			return;
+		}
 		error(`${signal} — sweeping scratch fixtures before exit.`);
 		// The pointer is a test3 row at or below the run's mark: swept by its
 		// own door (the run-created sweep never reaches it).
@@ -1008,60 +1018,65 @@ async function main(): Promise<ScrapedRun> {
 		// repeated its sweeps, started a reseed its exit cut off, or exited 1
 		// over the signal. Park: the sweep exits the process.
 		if (runSignal?.signalling()) await new Promise<never>(() => {});
-		if (browser) {
-			await browser.close();
-		}
-		// BEFORE the post-run reseed, which deletes every test3 row and would make
-		// this sweep refuse ("deleted 0 rows").
-		if (indexPointerFixtureInstalled) {
-			try {
-				await removeSuiteIndexPointerFixture();
-			} catch (err) {
-				error(`post-run relation index pointer sweep failed: ${(err as Error).message}`);
+		// …and a signal that arrives DURING this cleanup waits for it to end
+		// (mainCleanup) instead of running its own sweep alongside it
+		mainCleanup = (async () => {
+			if (browser) {
+				await browser.close();
 			}
-		}
-		// Whatever the reseed flag says: these rows are the run's own.
-		try {
-			await sweepRunCreatedRecords();
-		} catch (err) {
-			error(`post-run sweep of run-created records failed: ${(err as Error).message}`);
-		}
-		if (reseedEnabled) {
-			// Never mask the test exit code with a reseed failure.
-			try {
-				await reseedCanonicalTest3('post-run');
-			} catch (err) {
-				error(`post-run reseed failed: ${(err as Error).message}`);
+			// BEFORE the post-run reseed, which deletes every test3 row and would make
+			// this sweep refuse ("deleted 0 rows").
+			if (indexPointerFixtureInstalled) {
+				try {
+					await removeSuiteIndexPointerFixture();
+				} catch (err) {
+					error(`post-run relation index pointer sweep failed: ${(err as Error).message}`);
+				}
 			}
-		}
-		// Swept whatever the reseed flag says, because it is INSTALLED whatever the
-		// reseed flag says (see above). This row widens the authorized-projects
-		// catalog on the SHARED suite database, so leaving it behind changes what
-		// the unit and parity tiers see.
-		if (projectsFixtureInstalled) {
+			// Whatever the reseed flag says: these rows are the run's own.
 			try {
-				await removeSuiteProjectsFixture();
+				await sweepRunCreatedRecords();
 			} catch (err) {
-				error(`post-run projects fixture sweep failed: ${(err as Error).message}`);
+				error(`post-run sweep of run-created records failed: ${(err as Error).message}`);
 			}
-		}
-		if (nestedPortalFixtureInstalled) {
-			try {
-				await removeNestedPortalFixture();
-			} catch (err) {
-				error(`post-run nested portal fixture sweep failed: ${(err as Error).message}`);
+			if (reseedEnabled) {
+				// Never mask the test exit code with a reseed failure.
+				try {
+					await reseedCanonicalTest3('post-run');
+				} catch (err) {
+					error(`post-run reseed failed: ${(err as Error).message}`);
+				}
 			}
-		}
-		// The run owns its server: it must not outlive the run (an orphan holds
-		// the port and the next run picks a different one, silently).
-		if (server !== undefined) {
-			try {
-				await server.stop();
-				log("The run's own server stopped.");
-			} catch (err) {
-				error(`stopping the client-test server failed: ${(err as Error).message}`);
+			// Swept whatever the reseed flag says, because it is INSTALLED whatever the
+			// reseed flag says (see above). This row widens the authorized-projects
+			// catalog on the SHARED suite database, so leaving it behind changes what
+			// the unit and parity tiers see.
+			if (projectsFixtureInstalled) {
+				try {
+					await removeSuiteProjectsFixture();
+				} catch (err) {
+					error(`post-run projects fixture sweep failed: ${(err as Error).message}`);
+				}
 			}
-		}
+			if (nestedPortalFixtureInstalled) {
+				try {
+					await removeNestedPortalFixture();
+				} catch (err) {
+					error(`post-run nested portal fixture sweep failed: ${(err as Error).message}`);
+				}
+			}
+			// The run owns its server: it must not outlive the run (an orphan holds
+			// the port and the next run picks a different one, silently).
+			if (server !== undefined) {
+				try {
+					await server.stop();
+					log("The run's own server stopped.");
+				} catch (err) {
+					error(`stopping the client-test server failed: ${(err as Error).message}`);
+				}
+			}
+		})();
+		await mainCleanup;
 	}
 }
 
@@ -1294,11 +1309,18 @@ if (args.includes('--check') && args.includes('--json')) {
 	log(`--replay: ${replayFile} (no browser, no server)`);
 	conclude(JSON.parse(readFileSync(replayFile, 'utf8')) as ScrapedRun);
 } else {
-	main().then(conclude, (err: Error) => {
-		// a signal's sweep owns the exit status (armSignalSweep)
-		if (runSignal?.signalling()) return;
-		error(`Unexpected error: ${err.message}`);
-		if (err.stack) error(err.stack);
-		process.exit(1);
-	});
+	main().then(
+		(run) => {
+			// a signal's sweep owns the exit status (armSignalSweep)
+			if (runSignal?.signalling()) return;
+			conclude(run);
+		},
+		(err: Error) => {
+			// a signal's sweep owns the exit status (armSignalSweep)
+			if (runSignal?.signalling()) return;
+			error(`Unexpected error: ${err.message}`);
+			if (err.stack) error(err.stack);
+			process.exit(1);
+		},
+	);
 }

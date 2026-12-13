@@ -1453,9 +1453,9 @@ export const render_automatic_transcription = function (options) {
 			// type = browser -> (Default) the engine will be use the default transformer process in client browser
 			// type = server -> the engine will call to any API server to process the av.
 			// EVERY run retires a result kept from an earlier declined one (RCY-112
-			// review): a server run writes its own result, and the older run's
-			// offer, still on screen, must never write over it
-			retire_declined_run(self)
+			// review) — once it is ACCEPTED: the browser run in
+			// run_browser_transcription, the server run when its job is submitted
+			// (a refused submit writes nothing: the kept result stays offered)
 			switch (engine.type) {
 				case 'server':
 					// return a Promise to be resolved by the API response of the server
@@ -1478,6 +1478,10 @@ export const render_automatic_transcription = function (options) {
 						}
 
 						if(!submit_failed){
+
+							// the job runs and writes its own result: the older run's
+							// offer, still on screen, must never write over it
+							retire_declined_run(self)
 
 							const pid = response_data(response)?.pid
 

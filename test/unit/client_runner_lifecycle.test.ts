@@ -218,7 +218,7 @@ setInterval(() => {}, 1000);
 		expect(launch.slice(0, launch.indexOf('});'))).toContain('...SUITE_BROWSER_SIGNALS,');
 	});
 
-	test('the run’s finally and its rejection yield to a running sweep (no race, no exit 1 over the signal)', () => {
+	test('the run’s finally, its fulfilment and its rejection yield to a running sweep; a late signal waits for the cleanup', () => {
 		const runner = readFileSync(join(REPO, 'scripts', 'client_test_runner.ts'), 'utf8');
 		const fin = runner.slice(
 			runner.indexOf('} finally {', runner.indexOf('async function main(): Promise<ScrapedRun> {')),
@@ -227,10 +227,23 @@ setInterval(() => {}, 1000);
 		expect(
 			firstStatement.startsWith('if (runSignal?.signalling()) await new Promise<never>(() => {});'),
 		).toBe(true);
-		const rejection = runner.slice(runner.indexOf('main().then(conclude, (err: Error) => {'));
-		expect(rejection.slice(0, rejection.indexOf('process.exit(1)'))).toContain(
-			'if (runSignal?.signalling()) return;',
+		// the cleanup is ONE promise a late signal can wait on
+		expect(fin).toMatch(/mainCleanup = \(async \(\) => \{[\s\S]*?\}\)\(\);\s*await mainCleanup;/);
+		// both settlements of main() yield to a running sweep (no conclude/exit 1 over it)
+		const settle = runner.slice(runner.indexOf('main().then('));
+		const beforeExit = settle.slice(0, settle.indexOf('process.exit(1)'));
+		expect(beforeExit.match(/if \(runSignal\?\.signalling\(\)\) return;/g) ?? []).toHaveLength(2);
+		expect(beforeExit.indexOf('if (runSignal?.signalling()) return;')).toBeLessThan(
+			beforeExit.indexOf('conclude(run)'),
 		);
+		// a signal during main's own cleanup waits for it, never sweeps alongside it
+		const handler = runner.slice(
+			runner.indexOf('function sweepOnSignal'),
+			runner.indexOf('function report('),
+		);
+		const waits = handler.indexOf('await mainCleanup;');
+		expect(waits).toBeGreaterThan(-1);
+		expect(waits).toBeLessThan(handler.indexOf('await sweepRunCreatedRecords()'));
 		expect(runner).toMatch(/runSignal = armSignalSweep\(/);
 	});
 });

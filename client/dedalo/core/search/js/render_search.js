@@ -328,6 +328,11 @@ render_search.prototype.render_base = function() {
 					self			: self,
 					section_tipo	: presets_section_tipo
 				})
+				// false: nothing created (a failure, or an EARLIER attempt's record
+				// the notice already named) — never open the editor on it
+				if (!section_id) {
+					return
+				}
 
 				// launch the editor
 				const section = await edit_user_search_preset(self, section_id)

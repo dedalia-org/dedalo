@@ -603,17 +603,19 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				await (await run_browser_transcription(instance, {}, 'lg-spa')).saved
 				assert.isNull(instance.declined_run, 'retired by the new run')
 
-				// …and by a run of EITHER engine: the run trigger retires it before
-				// it picks the engine (a server run writes its own result)
+				// …and by a SERVER run once its job is accepted (it writes its own
+				// result); a refused submit writes nothing and keeps the offer
 				instance.declined_run = { html: '<p>viejo</p>', lang: 'lg-spa' }
 				retire_declined_run(instance)
 				assert.isNull(instance.declined_run)
 				const source = await (await fetch(new URL('../../../tools/tool_transcription/js/render_tool_transcription.js', import.meta.url))).text()
-				const trigger = source.slice(source.indexOf('retire_declined_run(self)\n\t\t\tswitch (engine.type) {'))
-				assert.isAbove(source.indexOf('retire_declined_run(self)\n\t\t\tswitch (engine.type) {'), -1,
-					'retired before the engine switch')
-				assert.include(trigger.slice(0, trigger.indexOf("case 'browser'")), "case 'server'",
-					'the server branch runs after the retirement')
+				const server_branch = source.slice(source.indexOf("case 'server':"), source.indexOf("case 'browser':"))
+				const accepted = server_branch.indexOf('if(!submit_failed){')
+				assert.isAbove(accepted, -1)
+				assert.include(server_branch.slice(accepted, accepted + 400), 'retire_declined_run(self)',
+					'retired when the server job is accepted')
+				assert.notInclude(server_branch.slice(0, accepted), 'retire_declined_run(',
+					'never before the submit is accepted')
 			} finally {
 				ui.confirm = original_confirm
 			}

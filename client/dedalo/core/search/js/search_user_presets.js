@@ -214,7 +214,9 @@ export const get_editing_preset_json_filter = async function(self) {
 	// default_json_filter. no section exist case. Create a new one and get new the section_id
 		const section_id = await create_new_search_preset({
 			self			: self,
-			section_tipo	: temp_presets_section_tipo
+			section_tipo	: temp_presets_section_tipo,
+			// the temp copy is scratch: an earlier attempt's is adopted (see the option)
+			adopt_earlier	: true
 		})
 
 		// default_json_filter create
@@ -691,6 +693,10 @@ export const load_default_preset = async function(self) {
 * @param {Object} options - Options object.
 * @param {Object} options.self - The search instance. Must expose section_tipo and parse_dom_to_json_filter().
 * @param {string} options.section_tipo - The section tipo for the new record ('dd623' or 'dd655').
+* @param {boolean} [options.adopt_earlier=false] - The TEMP editing preset (dd655) only:
+*   an earlier attempt's record is adopted (it is the same per-user scratch copy,
+*   rewritten by every autosave — nothing catalogued to protect); stopped, the
+*   page would hold section_id false and refuse every autosave silently.
 * @returns {Promise<string|boolean>} The new section_id string, or false on creation failure.
 */
 export const create_new_search_preset = async function(options) {
@@ -698,6 +704,7 @@ export const create_new_search_preset = async function(options) {
 	// options
 	const self			= options.self
 	const section_tipo	= options.section_tipo // temp or user preset section
+	const adopt_earlier	= options.adopt_earlier===true
 
 	// short vars
 	// dd128 is the users section; user_id identifies the record for the authenticated user.
@@ -719,7 +726,7 @@ export const create_new_search_preset = async function(options) {
 	})
 
 	// the earlier record (RCY-288 review): this gesture created nothing; never write into a record the operator may have catalogued since — the notice said so, the repeat creates anew
-	if (is_earlier_creation(api_response)) {
+	if (is_earlier_creation(api_response) && !adopt_earlier) {
 		return false
 	}
 	const new_section_id = response_data(api_response)
