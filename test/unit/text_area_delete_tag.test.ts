@@ -8,11 +8,12 @@
  * locator and left orphan marks behind in every language. These tests pin:
  *
  *   - all-langs reach: every language slice that holds the tag is cleaned, in
- *     ONE save per language, and the sibling language's items are neither
- *     dropped nor relocated;
+ *     ONE save per language inside one transaction (all or nothing — RCY-391,
+ *     text_area_delete_tag_atomic_native), and the sibling language's items are
+ *     neither dropped nor relocated;
  *   - surgical scope: another tag id in the same text survives untouched, and
  *     so does the surrounding markup;
- *   - IDEMPOTENCY — the property the per-lang (non-atomic) design rests on: a
+ *   - IDEMPOTENCY — what makes re-issuing a failed delete safe: a
  *     second delete removes nothing, reports result:false, and writes NO new
  *     Time Machine row;
  *   - one TM row per changed language on the first call;
@@ -125,7 +126,6 @@ describe('deleteTagFromAllLangs', () => {
 
 		const outcome = await deleteTagFromAllLangs(request('7'));
 
-		expect(outcome.error).toBeUndefined();
 		// 2 marks (open + close) x 2 langs
 		expect(outcome.removedCount).toBe(4);
 		expect(outcome.langsChanged.sort()).toEqual([ENG, SPA].sort());
@@ -157,7 +157,6 @@ describe('deleteTagFromAllLangs', () => {
 
 		expect(outcome.removedCount).toBe(0);
 		expect(outcome.langsChanged).toEqual([]);
-		expect(outcome.error).toBeUndefined();
 		expect(await textOf(SPA)).toBe(spanishBefore);
 		expect(await tmRowCount()).toBe(tmBefore);
 	});

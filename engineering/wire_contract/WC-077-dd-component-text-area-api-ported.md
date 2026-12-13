@@ -131,3 +131,35 @@ a type outside `ID_TARGETED_MARK_TYPES` or an id outside `TAG_ID_SHAPE`).
 - **Shape:** UNCHANGED — every door's output is byte-identical (gate:
   `tr_mark_scan_native.test.ts`, the retired regexes verbatim as the oracle).
   No wire change, no fixture change.
+
+## Addendum 2026-12-13 — delete_tag is ALL OR NOTHING (RCX-176 → RCY-391)
+
+The "**ONE save per language, NO outer transaction**" bullet above is REPEALED.
+RCX-176 (bfe90fe86d) already ran every language's save inside ONE transaction
+(the locked read and the saves join it), but kept the old partial-write
+answer: an `ok:false` refusal on language N RETURNED, so the joined transaction
+COMMITTED languages < N (plus the refused save's own pre-refusal writes), and a
+THROWN failure — which did roll everything back — was relabelled by the
+handler's catch-all as `request.invalid_options` "options.tag_id is malformed".
+
+- **Shape before:** a failing language → `ok:true`, `data:false`,
+  `langs_changed` = the languages already written, one `record.save_failed`
+  notice; or `request.invalid_options` for any throw.
+- **Shape after (TS):** a failing language → the request FAILS with that
+  save's own code (`ok:false`; an `ok:false` save becomes
+  `record.save_failed`; a thrown one keeps its code, e.g.
+  `request.invalid_data` from the item-id law) and NOTHING is written — every
+  language rolls back. An unaddressable component/record is
+  `resource.not_found` (was an `ok:true` notice). The tag-id grammar is judged
+  in the handler before the delete (`TAG_ID_SHAPE`), so only a malformed id is
+  "options.tag_id is malformed". Success shape UNCHANGED (`data` = removed > 0,
+  `langs_changed`, `removed_count`; nothing matched = falsy success).
+- **Reason:** retrying an idempotent delete is safe whatever the atomicity;
+  a half-committed answer the curator cannot see, and a mislabelled failure,
+  are not. The client already keys its markup removal on `request_failed`
+  (component_text_area.js `delete_tag`), so a failure leaves the editor's tags
+  in place — consistent with the stored text. Post-commit hooks run once at
+  the outer COMMIT, never on a rollback.
+- **Gate:** `test/unit/text_area_delete_tag_atomic_native.test.ts` (thrown
+  failure through the handler, `ok:false` failure through the module's save
+  seam, control). No fixture change (write path, no parity gate).

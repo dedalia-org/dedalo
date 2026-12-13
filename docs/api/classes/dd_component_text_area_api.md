@@ -121,7 +121,7 @@ The canonical write gate, identical to a component save: permission level **≥ 
 
 - `langs_changed` — the languages whose text was rewritten (extension key).
 - `removed_count` — how many marks were removed (extension key).
-- A **partial** write (some languages cleaned, one failed) still answers `ok: true` with the languages that did change, plus one coded notice `record.save_failed` in `notices[]`. It is never swallowed and never inflated into a request failure.
+- **All or nothing.** Every language is cleaned in one transaction. If any language's save fails, nothing is written — the languages before it are rolled back too — and the request fails with that save's own code (`record.save_failed`, `request.invalid_data`, …). The editor keeps its markup on a failure, and re-issuing the request is safe.
 
 ### Deleting the whole indexation
 
@@ -133,6 +133,9 @@ This action removes the **marks in the text** only. The tag's locator in the ind
 | --- | --- |
 | `request.invalid_source` | `tipo` / `section_tipo` missing, or `section_id` is not a positive int. |
 | `request.invalid_options` | `tag_id` empty or malformed, or `type` outside `index` / `reference`. |
+| `record.save_failed` | a language's save was refused; nothing was written. |
+| `request.invalid_data` | a language's stored items cannot be written back (e.g. a malformed item id); nothing was written. |
+| `resource.not_found` | the record, or the component's storage, cannot be addressed. |
 | `perm.denied` | permission level < 2 on the component. |
 | `perm.out_of_scope` | a non-admin whose projects do not contain the record. |
 

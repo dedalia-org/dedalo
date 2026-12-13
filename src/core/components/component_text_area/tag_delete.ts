@@ -12,20 +12,25 @@
  * deliberately moved out of this flow and the client already calls right after
  * this one (tool_indexation.js:853).
  *
- * WHY ONE SAVE PER LANGUAGE, not one transaction over all of them (WC-077):
- * mark deletion is IDEMPOTENT — a retry re-runs a pattern that no longer
- * matches — so a failure part-way through is fully recoverable by re-issuing
- * the request, and the response names exactly which languages changed. This is
- * the opposite of the timecode bulk-offset (WC-061), where a retry would
- * DOUBLE-apply the offset and atomicity was therefore mandatory. Wrapping the
- * loop in an outer transaction would also drag saveComponentData's deliberately
- * post-commit hooks (permissions-cache invalidation, observer propagation —
- * rsc36 declares `observers`) inside the transaction.
+ * ALL OR NOTHING (RCX-176 → RCY-391; WC-077 addendum 2026-12-13): ONE
+ * transaction from the locked read to the last language's save —
+ * saveComponentData JOINS it. A language whose save fails (a thrown refusal —
+ * the item-id law, a lock/statement timeout — or an `ok:false` answer, turned
+ * into a `record.save_failed` throw here) rolls EVERY language back, the ones
+ * already saved included: the caller gets the failure and nothing is written.
+ * An `ok:false` must throw: under a caller's transaction the refused save's
+ * own partial writes stay in that transaction ("its owner decides",
+ * save_component.ts), so returning normally would COMMIT them with the
+ * languages before it. Mark deletion is idempotent, so the request is simply
+ * re-issued. saveComponentData's post-commit lanes (permissions-cache
+ * invalidation, observer propagation) run at the outer COMMIT, once, and not
+ * at all on a rollback.
  */
 
 import { type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { withTransaction } from '../../db/postgres.ts';
+import { DedaloError } from '../../errors/index.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -47,14 +52,19 @@ export interface DeleteTagRequest {
 	userId: number;
 }
 
+/**
+ * A COMMITTED delete: every language that held the tag was cleaned. A failure is
+ * never a result — it is a throw, and nothing was written (module header).
+ */
 export interface DeleteTagResult {
 	/** The langs whose text actually changed (PHP $ar_langs_changed). */
 	langsChanged: string[];
 	/** Total marks removed across every lang. */
 	removedCount: number;
-	/** Set when a lang's save failed — the langs before it are already written. */
-	error?: string;
 }
+
+/** The one save door a language slice goes through (the gate's seam: a refusing save). */
+export type DeleteTagSave = typeof saveComponentData;
 
 /**
  * Remove every mark of `tagId` from every language slice that holds data.
@@ -65,42 +75,27 @@ export interface DeleteTagResult {
  * that hold text. Iterating every project lang instead would read (and
  * potentially write) slices that do not exist.
  */
-export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<DeleteTagResult> {
+export async function deleteTagFromAllLangs(
+	request: DeleteTagRequest,
+	save: DeleteTagSave = saveComponentData,
+): Promise<DeleteTagResult> {
 	// Throws on a bad type/id BEFORE any read — the validation is the guard.
 	const shape = markShapeById(request.tagType, request.tagId);
 	const target = await deleteTagTarget(request);
-	if ('error' in target) return { langsChanged: [], removedCount: 0, error: target.error };
 	// ONE transaction from the locked read to the last save (RCD-40's lesson,
 	// RCX-176): every lang's slice is computed from the row AS IT STANDS under
 	// the lock and saved whole; saveComponentData JOINS the transaction. An
 	// unlocked snapshot let a transcription autosave committed in between be
-	// silently reverted by the slice replace.
+	// silently reverted by the slice replace. Any failure throws out of it:
+	// every language rolls back (module header).
 	return await withTransaction(async () => {
 		const storedItems = await lockedComponentItems(request, target);
-		if (storedItems === null) {
-			return { langsChanged: [], removedCount: 0, error: 'record not found' };
-		}
 		const result: DeleteTagResult = { langsChanged: [], removedCount: 0 };
 		for (const { lang, slice, removed } of strippedSlices(storedItems, shape)) {
 			// ONE save for the whole slice (PHP set_dato + Save per lang). 'set_data'
 			// is lang-sliced for translation-supporting literals, so the sibling
-			// languages are untouched; the data write + TM row land in one tx.
-			const saved = await saveComponentData({
-				componentTipo: request.componentTipo,
-				sectionTipo: request.sectionTipo,
-				sectionId: request.sectionId,
-				lang,
-				changedData: [{ action: 'set_data', value: slice }],
-				userId: request.userId,
-			});
-			if (!saved.ok) {
-				// Loud + honest: report what DID change rather than claiming a clean
-				// failure. The operation is idempotent, so a retry finishes the job.
-				return {
-					...result,
-					error: `save failed for lang '${lang}': ${saved.message ?? 'unknown error'}`,
-				};
-			}
+			// languages are untouched; the data write + TM row land in the one tx.
+			await saveSliceOrThrow(request, lang, slice, save);
 			result.langsChanged.push(lang);
 			result.removedCount += removed;
 		}
@@ -108,23 +103,63 @@ export async function deleteTagFromAllLangs(request: DeleteTagRequest): Promise<
 	});
 }
 
-/** Where the component lives: its model, table and matrix column — or why it cannot be addressed. */
+/** One language's slice saved — or a `record.save_failed` throw that rolls the whole delete back. */
+async function saveSliceOrThrow(
+	request: DeleteTagRequest,
+	lang: string,
+	slice: unknown[],
+	save: DeleteTagSave,
+): Promise<void> {
+	const saved = await save({
+		componentTipo: request.componentTipo,
+		sectionTipo: request.sectionTipo,
+		sectionId: request.sectionId,
+		lang,
+		changedData: [{ action: 'set_data', value: slice }],
+		userId: request.userId,
+	});
+	if (saved.ok) return;
+	throw new DedaloError('record.save_failed', {
+		message: `delete_tag: save refused for lang '${lang}', nothing written: ${saved.message ?? 'unknown error'}`,
+		coordinates: deleteTagCoordinates(request, lang),
+	});
+}
+
+/** The coordinates every delete_tag failure names (log-only). */
+function deleteTagCoordinates(
+	request: DeleteTagRequest,
+	lang?: string,
+): Record<string, string | number> {
+	return {
+		tipo: request.componentTipo,
+		section_tipo: request.sectionTipo,
+		section_id: request.sectionId,
+		tag_id: request.tagId,
+		...(lang === undefined ? {} : { lang }),
+	};
+}
+
+/** Where the component lives: its model, table and matrix column — or a throw naming why it cannot be addressed. */
 async function deleteTagTarget(
 	request: DeleteTagRequest,
-): Promise<{ model: string; table: string; column: string } | { error: string }> {
+): Promise<{ model: string; table: string; column: string }> {
 	const model = await getModelByTipo(request.componentTipo);
 	const table = await getMatrixTableFromTipo(request.sectionTipo);
-	if (model === null || table === null) return { error: 'component or section not found' };
-	const column = getColumnNameByModel(model);
-	if (column === null) return { error: 'component has no matrix column' };
+	const column = model === null ? null : getColumnNameByModel(model);
+	if (model === null || table === null || column === null) {
+		throw new DedaloError('resource.not_found', {
+			message: 'delete_tag: component, section or matrix column not found',
+			coordinates: deleteTagCoordinates(request),
+		});
+	}
 	return { model, table, column };
 }
 
-/** The component's stored items read UNDER THE ROW LOCK (null: no record). */
+/** The component's stored items read UNDER THE ROW LOCK (a missing record throws). */
 async function lockedComponentItems(
 	request: DeleteTagRequest,
 	target: { model: string; table: string; column: string },
-): Promise<unknown[] | null> {
+): Promise<unknown[]> {
 	const { sectionTipo, sectionId, componentTipo } = request;
 	const locked = await readMatrixKeyForUpdate(
 		target.table,
@@ -133,9 +168,14 @@ async function lockedComponentItems(
 		target.column as MatrixJsonbColumn,
 		componentTipo,
 	);
-	if (locked === null) return null;
-	const record = await readMatrixRecord(target.table, sectionTipo, sectionId);
-	if (record === null) return null;
+	const record =
+		locked === null ? null : await readMatrixRecord(target.table, sectionTipo, sectionId);
+	if (record === null) {
+		throw new DedaloError('resource.not_found', {
+			message: 'delete_tag: record not found',
+			coordinates: deleteTagCoordinates(request),
+		});
+	}
 	return readComponentItems(record, componentTipo, target.model) ?? [];
 }
 

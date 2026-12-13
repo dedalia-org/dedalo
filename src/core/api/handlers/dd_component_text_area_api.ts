@@ -19,14 +19,14 @@
  * is still the BOOLEAN PHP computed ($n_deleted > 0) — that falsiness is
  * LOAD-BEARING: the client only removes the editor's own tag markup when the
  * answer is not false (component_text_area.js:1372), so "nothing matched" must
- * stay a falsy SUCCESS, never an error.
+ * stay a falsy SUCCESS, never an error. A FAILED delete is all-or-nothing
+ * (WC-077 addendum 2026-12-13): a thrown code, nothing written, and the client
+ * keeps its own markup (request_failed).
  */
 
 import { coerceSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { specOf } from '../../errors/registry.ts';
-import type { ApiNotice } from '../../errors/schema.ts';
 import type { ActionHandler } from '../handler_context.ts';
 import { requirePrincipal } from '../handler_context.ts';
 
@@ -193,7 +193,7 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 
 		// Only the paired mark families are deletable by id (WC-077). An
 		// unsupported type is NAMED, never treated as a no-op success.
-		const { ID_TARGETED_MARK_TYPES } = await import('../../resolve/tr_marks.ts');
+		const { ID_TARGETED_MARK_TYPES, TAG_ID_SHAPE } = await import('../../resolve/tr_marks.ts');
 		if (!(ID_TARGETED_MARK_TYPES as readonly string[]).includes(tagType)) {
 			throw new DedaloError('request.invalid_options', {
 				// Public: the sentence states the CLOSED supported set, never the
@@ -202,31 +202,31 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 				message: `delete_tag: tag type '${tagType}' is not deletable by id`,
 			});
 		}
+		// The id grammar, judged HERE and only here (RCY-391): the old catch around
+		// the whole delete relabelled ANY throw — a save refused mid-loop, a lock
+		// timeout — as "tag_id is malformed". Past this line a throw is what it is.
+		if (!TAG_ID_SHAPE.test(tagId)) {
+			throw new DedaloError('request.invalid_options', {
+				publicMessage: 'options.tag_id is malformed',
+				coordinates: { tipo, section_tipo: sectionTipo, section_id: sectionId },
+			});
+		}
 
 		const { deleteTagFromAllLangs } = await import(
 			'../../components/component_text_area/tag_delete.ts'
 		);
 		const { getModelByTipo } = await import('../../ontology/resolver.ts');
-		let outcome: Awaited<ReturnType<typeof deleteTagFromAllLangs>>;
-		try {
-			// The effect addresses what was AUTHORIZED — the grant, never the rqo.
-			outcome = await deleteTagFromAllLangs({
-				componentTipo: grant.componentTipo,
-				sectionTipo: grant.sectionTipo,
-				sectionId: grant.sectionId,
-				tagId,
-				tagType: tagType as 'index' | 'reference',
-				userId: principal.userId,
-			});
-		} catch (error) {
-			// markShapeById throws on a malformed tag_id — a rejected request,
-			// not a server fault. Its message names the offending id: LOG-ONLY.
-			throw new DedaloError('request.invalid_options', {
-				cause: error,
-				publicMessage: 'options.tag_id is malformed',
-				coordinates: { tipo, section_tipo: sectionTipo, section_id: sectionId },
-			});
-		}
+		// ALL OR NOTHING (WC-077 addendum 2026-12-13): a failing language throws
+		// (record.save_failed, …) and NOTHING was written — the dispatch catch
+		// converts it. The effect addresses what was AUTHORIZED — the grant, never the rqo.
+		const outcome = await deleteTagFromAllLangs({
+			componentTipo: grant.componentTipo,
+			sectionTipo: grant.sectionTipo,
+			sectionId: grant.sectionId,
+			tagId,
+			tagType: tagType as 'index' | 'reference',
+			userId: principal.userId,
+		});
 
 		// PHP message bytes (class.dd_component_text_area_api.php:71-74) — now the
 		// LOG line: the wire carries the boolean + the two owned counters.
@@ -242,9 +242,8 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 			// PHP: result = ($n_deleted > 0). The client's editor-tag removal depends
 			// on this exact falsiness (see the module doc) — it reads the compat
 			// mirror today and `data` after the client half lands.
-			body: ok(outcome.removedCount > 0 && outcome.error === undefined, {
+			body: ok(outcome.removedCount > 0, {
 				requestId: context.requestId,
-				notices: partialWriteNotices(outcome.error),
 				extend: {
 					langs_changed: outcome.langsChanged,
 					removed_count: outcome.removedCount,
@@ -277,16 +276,3 @@ export const componentTextAreaApiActions: Record<string, ActionHandler> = {
 		};
 	},
 };
-
-/**
- * A PARTIAL write is reported, never swallowed: the langs already cleaned ride
- * in `langs_changed`, the failure as a coded NOTICE — the answer is a FALSY
- * SUCCESS, not a failed request (re-issuing it is safe), so it cannot be a
- * throw. The engine's own message is the log line, never a wire field.
- */
-function partialWriteNotices(error: string | undefined): ApiNotice[] | undefined {
-	if (error === undefined) return undefined;
-	console.error(`[delete_tag] partial write: ${error}`);
-	const spec = specOf('record.save_failed');
-	return [{ code: 'record.save_failed', label_key: spec.label_key, retryable: spec.retryable }];
-}

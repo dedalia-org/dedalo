@@ -127,9 +127,8 @@ describe('RCX-176 — delete_tag strips the row as it stands under the lock', ()
 		const blocked = await waitUntilBlockedBy(curatorPid, 20_000);
 		release();
 		await curator;
-		const result = await door;
+		await door;
 		expect(blocked, 'FLOOR: the door waited on the curator’s lock').toBe(true);
-		expect(result.error).toBeUndefined();
 		const items = await storedItems(id);
 		expect(items.find((item) => item.lang === 'lg-spa')?.value).toBe('ES EDITED A');
 		expect(items.find((item) => item.lang === 'lg-eng')?.value).toBe('EN x');

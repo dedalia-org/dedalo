@@ -184,8 +184,7 @@ something the user should know did not go the obvious way: a record kept
 because one of its children refused to be deleted
 (`record.delete_children_refused`, `details.not_deleted` = the refused ids), an
 external source that answered nothing because it is down or switched off
-(`external.<kind>`), a partial write that cleaned some languages and not
-others.
+(`external.<kind>`).
 
 `data_manager.request` publishes them once, generically, as the `api_notices`
 event `{notices, api_response}`. `page.js` subscribes to it at init, so a
