@@ -18,7 +18,11 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { addTagImgOnTheFly } from '../../src/core/components/component_text_area/tag_html.ts';
+import {
+	addTagImgOnTheFly,
+	createSvgTagPathMemo,
+	renderTagsWithResolvedSvg,
+} from '../../src/core/components/component_text_area/tag_html.ts';
 
 const ALLOWED = new Set([
 	'id',
@@ -97,4 +101,63 @@ describe('the tag renderer never re-scans its own output (RCX-041)', () => {
 			});
 		}
 	}
+});
+
+describe('a refused target ADDRESS is blanked on the gated tier (owner 2026-12-13 "blank in both"; review B1-B3)', () => {
+	const refused = new Set(['zzw1/1']);
+	const asked: string[] = [];
+	const reachable = async (sectionTipo: string, sectionId: number) => {
+		asked.push(`${sectionTipo}/${sectionId}`);
+		return !refused.has(`${sectionTipo}/${sectionId}`);
+	};
+	const render = (text: string) =>
+		renderTagsWithResolvedSvg(text, 'published', createSvgTagPathMemo(), {}, reachable);
+	const reference = (payload: string) =>
+		`[reference-n-1-r1-data:${payload}:data]x[/reference-n-1-r1-data:${payload}:data]`;
+
+	test('a reference array mixing an allowed and a refused locator: one refusal withholds it', async () => {
+		const html = await render(
+			reference(
+				"[{'section_tipo':'zzw2','section_id':'2'},{'section_tipo':'zzw1','section_id':'1'}]",
+			),
+		);
+		expect(html).toContain('data-type="reference"');
+		expect(html).toContain('data-data=""');
+		expect(html).not.toContain('zzw2');
+		expect(html).not.toContain('zzw1');
+	});
+
+	test('an allowed payload is kept, entity-encoded quotes included', async () => {
+		const html = await render(
+			'[person-a-1-Ana-data:{&#39;section_tipo&#39;:&#39;zzw2&#39;,&#39;section_id&#39;:&#39;2&#39;}:data]',
+		);
+		expect(html).toContain('zzw2');
+		const refusedHtml = await render(
+			'[note-a-2-n-data:{&quot;section_tipo&quot;:&quot;zzw1&quot;,&quot;section_id&quot;:&quot;1&quot;}:data]',
+		);
+		expect(refusedHtml).toContain('data-type="note"');
+		expect(refusedHtml).not.toContain('zzw1');
+	});
+
+	test('FAILS CLOSED: a payload that cannot be asked (unparseable, misshapen) is withheld; an empty one is not asked', async () => {
+		for (const payload of [
+			"{'section_tipo':'zzw3','section_id':'it's'}",
+			"{'section_tipo':'zzw3'}",
+			"[{'section_tipo':'zzw2','section_id':'2'},'zzw3']",
+		]) {
+			const html = await render(`[person-a-1-Ana-data:${payload}:data]`);
+			expect(html, payload).toContain('data-type="person"');
+			expect(html, payload).not.toContain('zzw3');
+		}
+		asked.length = 0;
+		expect(await render('[note-a-2-n-data::data]')).toContain('data-type="note"');
+		expect(asked).toEqual([]);
+	});
+
+	test('a text without an address-family mark asks nothing and renders as the ungated renderer does', async () => {
+		asked.length = 0;
+		const text = '[index-n-1-i1-data::data]a[/index-n-1-i1-data::data][TC_00:00:01.000_TC]';
+		expect(await render(text)).toBe(addTagImgOnTheFly(text));
+		expect(asked).toEqual([]);
+	});
 });

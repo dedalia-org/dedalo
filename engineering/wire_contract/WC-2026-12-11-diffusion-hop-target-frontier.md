@@ -111,3 +111,10 @@ audience (no hook), a global admin and a run with no principal: byte-identical. 
 `diffusion_reached_target_frontier` "parse_tag_to_html + v5 references" — refused: no address
 (zzrtf20/22/26/28) in either producer's text, every tag kept; allowed control: every address
 present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
+- **Review fold (same day):** a non-empty address payload that cannot be asked (unparseable,
+  an entry without a usable section_tipo/section_id) FAILS CLOSED — withheld on the gated tier;
+  stored entity-encoded quotes (`&#39;` `&apos;` `&quot;`) are decoded before the parse; a text
+  without an address-family head skips the collect pass. Gate: `tag_html_one_pass_native` "a
+  refused target ADDRESS is blanked…" (mixed allowed+refused array, entity-encoded payloads,
+  fail-closed shapes, empty payload not asked, no-address text byte-identical). Mutants: fail
+  open 1, entity decode off 1, first locator only 1.

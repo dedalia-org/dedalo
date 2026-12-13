@@ -290,6 +290,8 @@ async function withheldPayloads(
 	reachable: SvgTagReachable,
 ): Promise<Set<string>> {
 	const payloads = new Set<string>();
+	// No address-family head in the text → no collect pass (every run asks every text).
+	if (!ADDRESS_MARK_HEAD.test(text)) return payloads;
 	addTagImgOnTheFly(text, {
 		...options,
 		svgUrl: () => null,
@@ -297,7 +299,14 @@ async function withheldPayloads(
 	});
 	const withheld = new Set<string>();
 	for (const payload of payloads) {
-		for (const target of payloadTargets(payload)) {
+		const targets = payloadTargets(payload);
+		// FAILS CLOSED: a non-empty payload naming no readable address (unparseable,
+		// misshapen) cannot be asked, so it is withheld — never published unasked.
+		if (targets === null) {
+			withheld.add(payload);
+			continue;
+		}
+		for (const target of targets) {
 			if (!(await reachable(target.sectionTipo, target.sectionId))) {
 				withheld.add(payload);
 				break;
@@ -307,20 +316,33 @@ async function withheldPayloads(
 	return withheld;
 }
 
-/** The record addresses a tag payload names (single-quoted JSON, an object or an array); unparseable → none. */
-function payloadTargets(payload: string): { sectionTipo: string; sectionId: number }[] {
+/** An address-family mark head (svg, reference in/out, person, note) — withheldPayloads' cheap pre-check. */
+const ADDRESS_MARK_HEAD = /\[\/?(?:svg|reference|person|note)-/;
+
+/**
+ * The record addresses a tag payload names (single-quoted JSON, an object or an
+ * array; stored entity-encoded quotes decoded first). '' → none to ask ([]);
+ * a payload that does not parse or names an entry without a usable address → null.
+ */
+function payloadTargets(payload: string): { sectionTipo: string; sectionId: number }[] | null {
+	if (payload.trim() === '') return [];
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(payload.replace(/'/g, '"'));
+		parsed = JSON.parse(
+			payload
+				.replace(/&(?:#0*39|apos);/g, "'")
+				.replace(/&(?:#0*34|quot);/g, '"')
+				.replace(/'/g, '"'),
+		);
 	} catch {
-		return [];
+		return null;
 	}
 	const targets: { sectionTipo: string; sectionId: number }[] = [];
 	for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
 		const record = entry as { section_tipo?: unknown; section_id?: unknown } | null;
-		if (record === null || typeof record !== 'object') continue;
+		if (record === null || typeof record !== 'object') return null;
 		const sectionId = Number(record.section_id);
-		if (typeof record.section_tipo !== 'string' || !Number.isInteger(sectionId)) continue;
+		if (typeof record.section_tipo !== 'string' || !Number.isInteger(sectionId)) return null;
 		targets.push({ sectionTipo: record.section_tipo, sectionId });
 	}
 	return targets;
