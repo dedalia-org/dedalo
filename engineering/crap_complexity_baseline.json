@@ -6,7 +6,7 @@
 	"summary": {
 		"files": 1049,
 		"functions": 20191,
-		"functionsOverCap": 615,
+		"functionsOverCap": 614,
 		"filesOverCap": 241
 	},
 	"ledger": [
@@ -333,7 +333,7 @@
 		},
 		{
 			"generated": "2026-12-13",
-			"functionsOverCap": 615,
+			"functionsOverCap": 614,
 			"filesOverCap": 241
 		}
 	],

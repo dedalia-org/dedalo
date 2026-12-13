@@ -41,6 +41,7 @@ import {
 import { buildTmOrderSql, TM_ORDER_COLUMN } from '../../src/core/resolve/read_tm.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
+import { secretFreeSnapshotValue } from '../../src/core/resolve/tm_filter.ts';
 import { buildOrderPath } from '../../src/core/search/order_path.ts';
 import {
 	dropSituation,
@@ -157,7 +158,13 @@ describe('time machine (dd15) sort policy', () => {
 		expect(buildTmOrderSql('id', 'DESC')).toBe('tm."id" DESC');
 		expect(buildTmOrderSql('section_id', 'ASC')).toBe('tm."section_id" ASC');
 		// EVERY mapped column is qualified — no bare identifier may reach the SQL.
+		// The Value sort ranks no secret snapshot (RCY-025): its key is the
+		// secret-free projection of tm.data, qualified inside.
+		expect(buildTmOrderSql('data', 'ASC')).toBe(
+			`${secretFreeSnapshotValue('tm')} ASC, tm."id" ASC`,
+		);
 		for (const column of new Set(Object.values(TM_ORDER_COLUMN))) {
+			if (column === 'data') continue;
 			const sql = buildTmOrderSql(column, 'DESC');
 			expect(sql.startsWith(`tm."${column}"`), `${column} not qualified: ${sql}`).toBe(true);
 			expect(/(^|[ ,])(?!tm\.)[a-z_]+ (ASC|DESC)/.test(sql), `bare identifier in: ${sql}`).toBe(

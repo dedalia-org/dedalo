@@ -14,7 +14,7 @@
  *   Section tipo dd1772 → section_tipo    string (scalar varchar)
  *   Section id   dd1212 → section_id      number
  *   Process      dd1371 → bulk_process_id number
- *   Value        dd1574 → data            json (CAST-to-text contains)
+ *   Value        dd1574 → data            json (secret-free text contains — RCY-025)
  *   (tipo)       dd577  → tipo            string  (also the record-snapshot key)
  *
  * Before this, buildTmWhere ignored every component clause and returned ALL
@@ -27,6 +27,7 @@
  * client input); every comparison VALUE travels as a bound `$N` parameter.
  */
 
+import { allComponentModels } from '../components/registry.ts';
 import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
@@ -185,31 +186,105 @@ function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSin
 	return `${col} = ${bind(sink, effective)}`;
 }
 
-/** The `data` jsonb column (Value): compared as its text projection. */
+/**
+ * A SECRET VALUE IS NEVER A SEARCH OPERAND (owner ruling D3 — RC deep audit
+ * RCY-025, WC-2026-12-13-tm-value-filter-secret-free). Every display door masks a
+ * `secretValue` model (security/secret_value.ts), but the Value filter and the
+ * Value sort compare the RAW snapshot: an ILIKE on a dd133 row's `data` is a
+ * prefix oracle on the stored credential hash (and on a v6 AES blob), for any
+ * reader of the unscoped browse, global admins included; a jsonb sort ranks the
+ * hash among known ones. So whenever a predicate or an order reads `data`, a row
+ * that may hold a secret contributes NULL instead of its bytes:
+ *  - a per-component row whose `tipo`'s ONTOLOGY model is a secretValue model;
+ *  - a record-level row (`tipo = section_tipo`: the delete snapshot of a whole
+ *    record) whose text names a secret component tipo anywhere — its column map
+ *    carries the slice whatever the era's shape.
+ * NULL matches neither ILIKE nor NOT ILIKE and sorts last: a secret row is never
+ * an operand. Model names are engine constants (the descriptor registry), never
+ * client input — inlined, shape-checked.
+ */
+function secretValueModelsSql(): string {
+	const models = allComponentModels()
+		.filter((model) => model.secretValue === true)
+		.map((model) => model.model);
+	for (const model of models) {
+		if (!/^[a-z0-9_]+$/.test(model)) {
+			throw new DedaloError('internal.invariant', {
+				message: `time machine: secretValue model name '${model}' is not an SQL-safe identifier`,
+			});
+		}
+	}
+	return models.length === 0 ? "('')" : `(${models.map((model) => `'${model}'`).join(', ')})`;
+}
+
+/**
+ * SQL: may this matrix_time_machine row's `data` hold a secret value? (see
+ * above). `table` qualifies the row's columns ('' in an unaliased WHERE).
+ */
+function snapshotMayHoldSecret(table: string): string {
+	const prefix = table === '' ? '' : `${table}.`;
+	const secretTipos = `(SELECT o.tipo FROM dd_ontology o WHERE o.model IN ${secretValueModelsSql()})`;
+	return (
+		`(${prefix}tipo IN ${secretTipos} OR (${prefix}tipo = ${prefix}section_tipo AND EXISTS (SELECT 1 FROM ${secretTipos} s(tipo)` +
+		` WHERE position('"' || s.tipo || '"' IN CAST(${prefix}data AS text)) > 0)))`
+	);
+}
+
+/** The snapshot's text projection, NULL on a row that may hold a secret (RCY-025). */
+export function secretFreeSnapshotText(table = ''): string {
+	const prefix = table === '' ? '' : `${table}.`;
+	return `(CASE WHEN ${snapshotMayHoldSecret(table)} THEN NULL ELSE CAST(${prefix}data AS text) END)`;
+}
+
+/** The snapshot jsonb for an ORDER BY, NULL on a row that may hold a secret (RCY-025). */
+export function secretFreeSnapshotValue(table: string): string {
+	const prefix = table === '' ? '' : `${table}.`;
+	return `(CASE WHEN ${snapshotMayHoldSecret(table)} THEN NULL ELSE ${prefix}data END)`;
+}
+
+/** The `data` jsonb column (Value): compared as its SECRET-FREE text projection. */
 function emitJson(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
-	const text = `CAST(${col} AS text)`;
-	if (operator === '!*') return `${col} IS NULL`;
-	if (operator === '*') return `${col} IS NOT NULL`;
+	const presence = presencePredicate(col, operator);
+	if (presence !== null) return presence;
 	const q = String(firstQ(rawQ) ?? '');
 	const effective = operator !== '' ? operator + q : q;
 	if (effective === '') return null;
-	if (effective.startsWith('==')) return `${text} ILIKE ${bind(sink, effective.slice(2))}`;
-	if (effective.startsWith('!=') || effective.startsWith('-')) {
-		const inner = (effective.startsWith('!=') ? effective.slice(2) : effective.slice(1)).replaceAll(
-			'*',
-			'',
-		);
-		return `${text} NOT ILIKE ${bind(sink, containsPattern(inner))}`;
-	}
+	const { negated, pattern } = jsonLikePattern(effective);
+	// `col` is the fixed TM_FILTER_COLUMNS entry for dd1574 — always `data`.
+	return `${secretFreeSnapshotText()} ${negated ? 'NOT ILIKE' : 'ILIKE'} ${bind(sink, pattern)}`;
+}
+
+/** `!*` / `*`: the column's emptiness (no comparison of its bytes), else null. */
+function presencePredicate(col: string, operator: string): string | null {
+	if (operator === '!*') return `${col} IS NULL`;
+	if (operator === '*') return `${col} IS NOT NULL`;
+	return null;
+}
+
+/** The Value q as an ILIKE pattern: `==` exact, `!=`/`-` negated contains, `*` anchors, else contains. */
+function jsonLikePattern(effective: string): { negated: boolean; pattern: string } {
+	if (effective.startsWith('==')) return { negated: false, pattern: effective.slice(2) };
+	const negatedInner = negatedQ(effective);
+	if (negatedInner !== null) return { negated: true, pattern: containsPattern(negatedInner) };
+	return { negated: false, pattern: wildcardPattern(effective) };
+}
+
+/** The inner text of a negated q (`!=x` / `-x`, `*` stripped), or null. */
+function negatedQ(effective: string): string | null {
+	if (effective.startsWith('!=')) return effective.slice(2).replaceAll('*', '');
+	if (effective.startsWith('-')) return effective.slice(1).replaceAll('*', '');
+	return null;
+}
+
+/** `*x*` / `*x` / `x*` → the anchored LIKE pattern; a bare q → contains. */
+function wildcardPattern(effective: string): string {
 	const hasLead = effective.startsWith('*');
 	const hasTrail = effective.endsWith('*');
-	if (hasLead || hasTrail) {
-		const inner = effective.replaceAll('*', '');
-		const pattern = hasLead && hasTrail ? `%${inner}%` : hasLead ? `%${inner}` : `${inner}%`;
-		return `${text} ILIKE ${bind(sink, pattern)}`;
-	}
-	// Default: contains.
-	return `${text} ILIKE ${bind(sink, containsPattern(effective))}`;
+	const inner = effective.replaceAll('*', '');
+	if (hasLead && hasTrail) return `%${inner}%`;
+	if (hasLead) return `%${inner}`;
+	if (hasTrail) return `${inner}%`;
+	return containsPattern(effective);
 }
 
 /** user_id scalar column (Who): a portal locator's section_id, or a bare id. */

@@ -368,6 +368,116 @@ describe('the SQO dev console (convert_search_object_to_sql_query)', () => {
 });
 
 /**
+ * THE TIME MACHINE VALUE FILTER AND SORT (RCY-025). Not a value door — a
+ * PREDICATE door: dd1574 (Value) compares the RAW snapshot, so an ILIKE on a
+ * dd133 row's `data` answered "does the stored hash start with <prefix>?" by its
+ * count (the hash recovered a character at a time), and a Value sort ranked a
+ * hash among known ones. The strongest principal (root) is the probe: a
+ * per-component dd133 row AND a record-level (delete) snapshot carrying dd133,
+ * both holding the sentinel; the same filter on a non-secret row counts 1 (the
+ * leg is not vacuous). Mutants: secretFreeSnapshotText → raw CAST (count 2);
+ * the record-level clause dropped (count 1); buildTmOrderSql on raw tm.data
+ * (the sort follows the hash, not the id).
+ */
+describe('the Time Machine Value filter + sort never compare a secret (RCY-025)', () => {
+	const tmIds: number[] = [];
+	const control = `zz-tm-control-${crypto.randomUUID()}`;
+	let orderedIds: number[] = [];
+
+	async function insertTm(tipo: string, data: unknown): Promise<number> {
+		const rows = (await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES ($1, $2, $3, 'lg-nolan', now(), -1, $4::text::jsonb) RETURNING id`,
+			[ACL_NON_ADMIN_USER_ID, USERS, tipo, JSON.stringify(data)],
+		)) as { id: number | string }[];
+		const id = Number(rows[0]?.id);
+		tmIds.push(id);
+		return id;
+	}
+
+	beforeAll(async () => {
+		const item = (value: string) => [{ id: 1, lang: 'lg-nolan', value }];
+		await insertTm(PASSWORD, item(sentinel));
+		await insertTm(USERS, { string: { [PASSWORD]: item(sentinel) } });
+		await insertTm('dd132', item(control));
+		// Two secret rows whose HASH order is the reverse of their id order.
+		const tag = crypto.randomUUID();
+		orderedIds = [
+			await insertTm(PASSWORD, item(`$argon2id$zzzz-${tag}`)),
+			await insertTm(PASSWORD, item(`$argon2id$aaaa-${tag}`)),
+		];
+	});
+
+	afterAll(async () => {
+		for (const id of tmIds) await sql.unsafe('DELETE FROM matrix_time_machine WHERE id = $1', [id]);
+		const left = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE id = ANY($1::int8[])',
+			[tmIds],
+		)) as { n: number }[];
+		expect(left[0]?.n).toBe(0);
+	});
+
+	const leaf = (componentTipo: string, q: string, operator = '') => ({
+		path: [{ section_tipo: 'dd15', component_tipo: componentTipo }],
+		q: [q],
+		q_operator: operator,
+	});
+
+	function tmRqo(action: 'read' | 'count', leaves: object[], order?: string): Rqo {
+		return {
+			action,
+			source: {
+				model: 'section',
+				tipo: 'dd15',
+				section_tipo: 'dd15',
+				mode: 'list',
+				lang: 'lg-eng',
+				session_save: false,
+			},
+			sqo: {
+				id: 'secret_value_tm_probe',
+				mode: 'tm',
+				section_tipo: ['dd15'],
+				limit: 10,
+				offset: 0,
+				...(order === undefined
+					? {}
+					: { order: [{ direction: 'ASC', path: [{ component_tipo: order }] }] }),
+				filter: { $and: [leaf('dd1772', USERS, '=='), ...leaves] },
+			},
+			show: {},
+		} as unknown as Rqo;
+	}
+
+	async function tmCount(value: string): Promise<number> {
+		const result = await dispatchRqo(tmRqo('count', [leaf('dd1574', value)]), rootContext());
+		const body = result.body as { ok: boolean; data: { total?: unknown } };
+		expect(body.ok).toBe(true);
+		return Number(body.data.total);
+	}
+
+	test('a dd1574 ILIKE on the stored hash counts 0 — per-component AND record-level rows', async () => {
+		expect(await tmCount(`*${digestOf(sentinel).slice(0, 12)}*`)).toBe(0);
+		expect(await tmCount('*$argon2id$*')).toBe(0);
+		// The same filter on a non-secret row of the same section finds it.
+		expect(await tmCount(`*${control}*`)).toBe(1);
+	});
+
+	test('a Value (dd1574) sort never ranks a secret: secret rows tie, the id decides', async () => {
+		const leaves = [leaf('dd577', PASSWORD, '=='), leaf('dd1573', `>=${orderedIds[0]}`)];
+		const result = await dispatchRqo(tmRqo('read', leaves, 'dd1574'), rootContext());
+		const body = result.body as {
+			ok: boolean;
+			data: { data?: { typo?: string; entries?: { section_id?: unknown }[] }[] };
+		};
+		expect(body.ok).toBe(true);
+		const entries = body.data.data?.find((item) => item.typo === 'sections')?.entries ?? [];
+		expect(entries.map((entry) => Number(entry.section_id))).toEqual(orderedIds);
+		expectNoLeak(body);
+	});
+});
+
+/**
  * THE PUBLICATION PATH (RCY-319). READ_DOOR_POSTURE lists the API's read doors;
  * diffusion is not one of them, yet it is the door to an ANONYMOUS reader (the
  * MariaDB target, the public API). A secretValue model is not masked there —

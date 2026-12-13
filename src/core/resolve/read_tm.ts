@@ -100,7 +100,12 @@ import {
 import { EmissionContext } from './component_data.ts';
 import { currentDataLang } from './request_lang.ts';
 import type { ContextConfigSource, StructureContextEntry } from './structure_context.ts';
-import { assertNoTmReferencedBy, conformTmFilter, type ParamSink } from './tm_filter.ts';
+import {
+	assertNoTmReferencedBy,
+	conformTmFilter,
+	type ParamSink,
+	secretFreeSnapshotValue,
+} from './tm_filter.ts';
 
 /**
  * The section-record TM list filters by a `tipo` COLUMN filter whose value is the
@@ -428,7 +433,9 @@ async function buildTmWhere(sqo: Record<string, unknown>): Promise<{
  * Extracted + exported so tm_sort_policy.test.ts can pin the qualification.
  */
 export function buildTmOrderSql(orderColumn: string, direction: 'ASC' | 'DESC'): string {
-	const col = `tm."${orderColumn}"`;
+	// The Value sort never ranks a secret snapshot (RCY-025 — a jsonb sort over
+	// stored hashes is a comparison oracle): such rows sort as NULL.
+	const col = orderColumn === 'data' ? secretFreeSnapshotValue('tm') : `tm."${orderColumn}"`;
 	// Stable ORDER BY: the non-unique sort columns (bulk saves share a timestamp,
 	// bulk_process_id, section_tipo, …) get the PK `id` as tiebreaker so OFFSET
 	// pages don't shuffle under ties. 'id'/'section_id' keep their exact prior

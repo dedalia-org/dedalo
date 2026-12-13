@@ -62,7 +62,11 @@ three behaviours layered on top of that plain string storage:
    constant mask (`****************`) for the hash, and diffusion refuses it
    outright — an element that maps a password field does not compile, and the
    publication value doors throw on the model
-   (`src/diffusion/resolve/secret_value_refusal.ts`).
+   (`src/diffusion/resolve/secret_value_refusal.ts`). It is never a search
+   operand either: the live search has no builder for it, and the Time
+   Machine Value filter and Value sort treat a password row (or a deleted user
+   record that contains one) as empty instead of comparing its stored bytes
+   (`src/core/resolve/tm_filter.ts`).
 3. **Verification, not equality.** Because Argon2id incorporates a random salt, two
    hashes of the same password differ. Comparison must go through a
    constant-time verify call, never a string equality check.

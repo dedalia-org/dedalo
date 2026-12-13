@@ -14,7 +14,11 @@ import { describe, expect, test } from 'bun:test';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { countTimeMachineData } from '../../src/core/resolve/read_tm.ts';
-import { assertNoTmReferencedBy, conformTmFilter } from '../../src/core/resolve/tm_filter.ts';
+import {
+	assertNoTmReferencedBy,
+	conformTmFilter,
+	secretFreeSnapshotText,
+} from '../../src/core/resolve/tm_filter.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { countRecordActivityRows, sweepRecordActivityRows } from '../helpers/activity_rows.ts';
@@ -86,11 +90,15 @@ describe('conformTmFilter — string columns (tipo/section_tipo)', () => {
 });
 
 describe('conformTmFilter — json (data) and relation (user_id)', () => {
-	test('Value (dd1574) contains → CAST text ILIKE', () => {
+	test('Value (dd1574) contains → the SECRET-FREE text ILIKE (RCY-025)', () => {
 		expect(one('dd1574', ['test6099'], '')).toEqual({
-			sql: 'CAST(data AS text) ILIKE $1',
+			sql: `${secretFreeSnapshotText()} ILIKE $1`,
 			params: ['%test6099%'],
 		});
+		// A row that may hold a secret projects NULL: per-component by its tipo's
+		// model, record-level by a secret tipo named in its text.
+		expect(secretFreeSnapshotText()).toContain("o.model IN ('component_password')");
+		expect(secretFreeSnapshotText()).toContain('tipo = section_tipo AND EXISTS');
 	});
 	test('Who (dd578) = locator → user_id = section_id', () => {
 		expect(one('dd578', [{ section_tipo: 'dd128', section_id: 2 }], '=')).toEqual({
