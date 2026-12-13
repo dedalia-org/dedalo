@@ -49,6 +49,19 @@ transaction per file — or a bulk tool's loop under one wrap) held all three pe
   entry queued after the first spill is not write order. First-order mirrors are
   order-independent (the ledger's DEDUP statement).
 
+- After COMMIT, the group's rows are read a page at a time. A marker or a page that fails (a lost
+  connection, a statement timeout) never fails anything and never drains unshielded: the group
+  stops, logged, counted (`observers_obligation_group_left`), and its pending rows wait for the next
+  boot's replay — which marks the whole group before draining it. A failed MARKER drains nothing of
+  the group (an unmarked drain could clear a slot the transaction wrote). Review fold of
+  b408f1aad3; gate leg C (`LEDGER_SPILL_MARK_FAULT_KEY`, a gate-only memo seam).
+- Ordering past the budget: the group drains at the FIRST spill's position on the commit lane, so a
+  spilled row drains before another door's commit action (e.g. a dataframe delete policy) queued
+  by a later write. Every drain recomputes from committed truth, so the outcome converges.
+- A spilled entry's `now` (the stamp of a derived write it causes) is the drain instant; an
+  in-memory entry's is the write instant. Both are post-write instants of the same transaction's
+  effects.
+
 ## Gate reconciliation
 
 No wire change: observer outcomes are the ones the in-memory drain produced. No parity fixture is

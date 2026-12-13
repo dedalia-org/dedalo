@@ -22,6 +22,12 @@
  *      (its rows, and the group drain it registered) does not lose a LATER
  *      spill: the group drain registers again, the later write propagates,
  *      its row is settled; the rolled-back writes leave nothing.
+ *   C  a spill MARKER that fails (LEDGER_SPILL_MARK_FAULT_KEY — a lost
+ *      connection's shape) never fails the commit, never drains the group
+ *      unshielded: the in-memory writes propagate, the spilled rows stay
+ *      pending for the boot replay, `observers_obligation_group_left` counts
+ *      it once (review fold of b408f1aad3: one error abandoned the group, and
+ *      a failed marker let the drain run unmarked).
  *
  * SITUATION: the `zzot` observer term fixture (test/helpers/observer_term_seed.ts)
  * — referencers created at runtime, the fixture dropped whole in afterAll, its
@@ -29,6 +35,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { getCounters } from '../../src/core/api/counters.ts';
 import {
 	getTransactionMemo,
 	pendingTransactionActions,
@@ -40,6 +47,7 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	LEDGER_MEMORY_BUDGET_KEY,
+	LEDGER_SPILL_MARK_FAULT_KEY,
 	OBSERVER_OBLIGATION_KIND,
 } from '../../src/core/section_record/obligation_ledger.ts';
 import {
@@ -208,5 +216,28 @@ describe('B. a savepoint rollback of the first spill does not lose a later one',
 		});
 		expect(await mirrorOf(term)).toEqual([...kept, ...later].sort((a, b) => a - b));
 		expect(await rowsFor(refs), 'rows left after the drain').toBe(0);
+	}, 120_000);
+});
+
+describe('C. a failed spill marker leaves the group pending, never drained unshielded', () => {
+	test('in-memory writes propagate; the spilled rows wait; counted once', async () => {
+		const term = await newTerm();
+		const refs = await newRefs(BUDGET + 3);
+		const inMemory = refs.slice(0, BUDGET);
+		const spilled = refs.slice(BUDGET);
+		const counted = () => getCounters().observers_obligation_group_left ?? 0;
+		const before = counted();
+		await withTransaction(async () => {
+			getTransactionMemo()?.set(LEDGER_MEMORY_BUDGET_KEY, BUDGET);
+			getTransactionMemo()?.set(LEDGER_SPILL_MARK_FAULT_KEY, true);
+			for (const ref of refs) await saveIndexer(ref, [term]);
+		});
+		expect(counted() - before, 'observers_obligation_group_left').toBe(1);
+		// the in-memory drains recompute the term from truth (the spilled writes are
+		// committed), so the mirror converges anyway; the ROWS are what stay owed
+		expect(await mirrorOf(term)).toEqual(expect.arrayContaining(inMemory));
+		expect(await rowsFor(inMemory), 'in-memory rows settled').toBe(0);
+		expect(await rowsFor(spilled), 'spilled rows left for the boot replay').toBe(spilled.length);
+		await sweepFixtureTasks();
 	}, 120_000);
 });

@@ -831,7 +831,12 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   a drain whose row could not be deleted or updated (it stays pending and is
   replayed); `observers_obligation_carried_in_flight` a drain whose task an update
   transform carried to a new address meanwhile (it stays, the next replay
-  recomputes the new address — non-zero only beside a maintenance move). All but
+  recomputes the new address — non-zero only beside a maintenance move);
+  `observers_obligation_group_left` a bulk transaction's spilled group (more than
+  1000 propagating writes in one transaction) that could not be marked or paged
+  after COMMIT (a lost connection, a statement timeout) — its rows stay pending
+  and the next boot replays them; `scripts/observer_reconcile.ts` repairs a
+  mirror before then. All but
   the first and the last should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host
   re-sorted after a linked record's ordering value changed) that THREW for one

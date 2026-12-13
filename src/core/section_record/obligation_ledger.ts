@@ -134,6 +134,14 @@ export const LEDGER_MEMORY_ENTRIES = 1_000;
  */
 export const LEDGER_MEMORY_BUDGET_KEY = Symbol('obligation_ledger.memory_budget');
 
+/**
+ * Transaction-memo key a GATE sets (to `true`) so this transaction's spill
+ * MARKER fails as a lost connection would — the failure path of
+ * markSpilled is otherwise unreachable on a healthy database. Taken into the
+ * spill state at the first spill; never set by the engine.
+ */
+export const LEDGER_SPILL_MARK_FAULT_KEY = Symbol('obligation_ledger.spill_mark_fault');
+
 /** The dd1604 kind of a durable observer obligation (pending_task_store.ts). */
 export const OBSERVER_OBLIGATION_KIND = 'observer_obligation';
 
@@ -1344,6 +1352,10 @@ interface SpillState {
 	/** The first and the last spilled row (the group's id range). */
 	firstId?: number;
 	lastId?: number;
+	/** Set once the MARKER has marked every spilled row: the group drain runs only then. */
+	marked?: boolean;
+	/** The gate's injected marker failure (LEDGER_SPILL_MARK_FAULT_KEY). */
+	markFault?: boolean;
 }
 
 /** The ambient transaction's spill state (created on first use). */
@@ -1351,7 +1363,10 @@ function spillState(): SpillState {
 	const memo = getTransactionMemo();
 	const known = memo?.get(LEDGER_SPILL) as SpillState | undefined;
 	if (known !== undefined) return known;
-	const fresh: SpillState = { queued: 0 };
+	const fresh: SpillState = {
+		queued: 0,
+		markFault: memo?.get(LEDGER_SPILL_MARK_FAULT_KEY) === true,
+	};
 	memo?.set(LEDGER_SPILL, fresh);
 	return fresh;
 }
@@ -1435,15 +1450,25 @@ async function eachSpilledPage(
 /**
  * THE MARKER (after COMMIT, before the first in-memory drain): every spilled
  * row's slots marked on the transaction guard, as enqueue marks an in-memory
- * entry. A no-op for a transaction that never spilled.
+ * entry. A no-op for a transaction that never spilled. A marker that FAILS
+ * (a lost connection, a statement timeout) leaves `marked` unset: the group
+ * drain then drains nothing — an unshielded drain could clear a slot the
+ * transaction wrote — and the rows wait, pending, for the next boot's replay,
+ * which marks the whole group first. Logged and counted, never thrown.
  */
 async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
-	await eachSpilledPage(spill, REPLAY_LIST_FIELDS, async (rows) => {
-		for (const row of rows) {
-			const marks = marksOf(row.fields);
-			if (marks !== null) markSlots(guard, marks);
-		}
-	});
+	try {
+		if (spill.markFault === true) throw new Error('injected spill-marker fault (gate)');
+		await eachSpilledPage(spill, REPLAY_LIST_FIELDS, async (rows) => {
+			for (const row of rows) {
+				const marks = marksOf(row.fields);
+				if (marks !== null) markSlots(guard, marks);
+			}
+		});
+		spill.marked = true;
+	} catch (error) {
+		reportGroupLeft(spill, 'marking', error);
+	}
 }
 
 /**
@@ -1451,16 +1476,38 @@ async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void
  * queued before the first spill): each spilled row drained and settled under
  * the transaction guard exactly as an in-memory entry is (its first attempt,
  * fenced by its stored payload) — no claim: the rows are this LIVE process's,
- * which a peer's replay never lists. Tracked as one unit (awaitObligationDrains).
+ * which a peer's replay never lists. A row's drain never throws (settleEntry);
+ * a PAGE that cannot be read stops the group, logged and counted, its rows left
+ * pending for the next boot's replay (as an unmarked group). Tracked as one
+ * unit (awaitObligationDrains).
  */
 function drainSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
-	return tracked(
-		eachSpilledPage(spill, [], async (rows) => {
+	return tracked(drainMarkedGroup(guard, spill));
+}
+
+/** {@link drainSpilled}'s work. */
+async function drainMarkedGroup(guard: CascadeGuard, spill: SpillState): Promise<void> {
+	// unmarked = the marker failed (and said so): an unshielded drain could clear
+	// a slot this transaction wrote, so the group waits for the boot replay
+	if (spill.marked !== true) return;
+	try {
+		await eachSpilledPage(spill, [], async (rows) => {
 			const ids = rows.map((row) => row.sectionId);
 			for (const item of await readReplayPage(ids, emptyReplayOutcome())) {
 				const durable = { taskId: item.taskId, attempts: 1, payload: item.payload };
 				await settleEntry(entryOfPayload(item.payload), guard, durable);
 			}
-		}),
+		});
+	} catch (error) {
+		reportGroupLeft(spill, 'draining', error);
+	}
+}
+
+/** A spilled group this process could not finish: its pending rows wait for the next boot's replay. */
+function reportGroupLeft(spill: SpillState, step: string, error: unknown): void {
+	console.error(
+		`[obligation_ledger] ${step} the spilled group ${String(spill.group)} (dd1604 rows ${String(spill.firstId)}–${String(spill.lastId)}) failed — its pending rows are replayed by the next boot (observer_reconcile repairs a mirror before then):`,
+		error,
 	);
+	incrementCounter('observers_obligation_group_left');
 }
