@@ -297,8 +297,9 @@ tool_numisdata_order_coins.prototype.assign_element = function(options){
 *       {section_id: '2', section_tipo: 'numisdata341'}
 *       (section_id '2' in numisdata341 = "copy" code value)
 *
-* After writing, the radio node is unchecked and its sibling label gains the
-* appropriate CSS class ('label_original' or 'label_copy') for visual feedback.
+* After writing, the radio node is unchecked and its sibling label shows EXACTLY
+* the stored status ('label_original' or 'label_copy', the other one removed —
+* mark_coin_status, RCY-307) for visual feedback.
 *
 * (!) `discard_context` is read once from `self.coins.datum.context`; each coin's
 *     instance is built WITH its data (autoload) and every write is awaited.
@@ -370,7 +371,7 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		// reset node
 			original_node.checked = false
 			if (stored) {
-				original_node.label.classList.add('label_original')
+				mark_coin_status(original_node.label, 'original')
 			}
 
 		// equivalents
@@ -415,7 +416,7 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 		// reset node
 			copy_node.checked = false
 			if (stored) {
-				copy_node.label.classList.add('label_copy')
+				mark_coin_status(copy_node.label, 'copy')
 			}
 	}//end for (let i = ar_copies_len - 1; i >= 0; i--)
 
@@ -425,6 +426,37 @@ tool_numisdata_order_coins.prototype.set_original_copy = async function(options)
 	}
 }//end set_original_copy
 
+
+
+/**
+* COIN_STATUS_CLASSES
+* The label class of each stored Original/Copy status (set_original_copy).
+*/
+export const COIN_STATUS_CLASSES = Object.freeze({
+	original	: 'label_original',
+	copy		: 'label_copy'
+})
+
+
+
+/**
+* MARK_COIN_STATUS
+* Makes a coin's label show EXACTLY one stored status: the class of `status`
+* added, every other status class removed. A coin re-classified Copy → Original
+* must not keep showing both (RCY-307).
+* @param {HTMLElement} label - the coin's radio label
+* @param {string} status - a COIN_STATUS_CLASSES key ('original' | 'copy')
+* @returns {void}
+*/
+export const mark_coin_status = function(label, status) {
+	for (const [key, class_name] of Object.entries(COIN_STATUS_CLASSES)) {
+		if (key===status) {
+			label.classList.add(class_name)
+		}else{
+			label.classList.remove(class_name)
+		}
+	}
+}//end mark_coin_status
 
 
 // @license-end

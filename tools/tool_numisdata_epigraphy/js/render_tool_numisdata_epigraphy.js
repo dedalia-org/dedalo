@@ -28,9 +28,10 @@
 *                         edge design/legend) together with read-only text containers
 *                         that mirror each autocomplete's current saved value.
 *
-* The text containers are kept in sync via `update_text_nodes`, which is called on
-* the initial render and re-called each time a portal component fires a 'save_*'
-* event through event_manager.
+* The text containers are kept in sync via `update_text_nodes`
+* (→ the exported `mirror_portal_text_nodes`), which is called on the initial render
+* and re-called each time a portal component fires a 'save_*' event through
+* event_manager; overlapping calls leave exactly one set of nodes (RCY-304).
 *
 * Prototype methods mixed into tool_numisdata_epigraphy:
 *   edit — builds and returns the full wrapper HTMLElement (or content_data only
@@ -154,71 +155,15 @@ const get_content_data_edit = async function(self) {
 	// common update nodes function, use for autocompletes to generate the target text_areas
 		/**
 		* UPDATE_TEXT_NODES
-		* Clears and repopulates a read-only text container to reflect the current saved
-		* value of a portal (autocomplete) sub-component.
-		*
-		* Called on initial render and on every 'save_<id_base>' event emitted by the
-		* matching portal. For each item in caller.data.value the function:
-		*   1. Calls self.get_component() to load (or reuse) a text component instance
-		*      for that specific section_tipo/section_id pair.
-		*   2. Renders the component and appends the resulting node to `node`.
-		*   3. Issues a related_search 'count' request and appends a <span class="count">
-		*      that reads "Used in: N" so editors know how widely used the epigraphy is.
-		*
-		* @param {Object} options
-		*   @param {Object} options.caller - The portal sub-component whose data is being mirrored
-		*                                    (e.g. self.obverse_legend). Must have .data.value array.
-		*   @param {HTMLElement} options.node   - The container element to repopulate.
-		*   @param {string}      options.role   - ddo_map role key used to look up the text
-		*                                         component descriptor (e.g. 'legend_text').
-		*   @param {string}      options.name   - Property name on self to store the loaded
-		*                                         component instance (e.g. 'obverse_legend_text').
-		* @returns {Promise<void>}
+		* Repopulates a read-only text container from the current saved value of a
+		* portal (autocomplete) sub-component — see mirror_portal_text_nodes.
+		* Called on initial render and on every 'save_<id_base>' event emitted by
+		* the matching portal.
+		* @param {Object} options - {caller, node, role, name} (mirror_portal_text_nodes)
+		* @returns {Promise<boolean>}
 		*/
-		const update_text_nodes = async function (options){
-			// options
-			const caller		= options.caller
-			const node			= options.node
-			const role			= options.role
-			const name			= options.name
-
-			// clean the text container
-			while (node.firstChild) {
-				node.removeChild(node.firstChild);
-			}
-			// create and render new nodes and add to text container
-			// the portal's locators are its data item's `entries` (WC-001): the
-			// pre-WC-001 `value` key is never sent, so every mirror stayed blank
-			// and the panel emptied after each save (RCX-175)
-			const value = portal_locators(caller)
-			if(value.length > 0){
-				const value_len = value.length
-				for (let i = 0; i < value_len; i++) {
-					const current_value = value[i]
-					// load or reuse a component instance that represents this locator's text field
-					const new_component = await self.get_component({
-						data : current_value,
-						role : role,
-						name : name
-					})
-					const new_text_node = await new_component.render()
-					node.appendChild(new_text_node)
-
-					// append a usage-count badge so editors can judge how often this glyph/legend is used
-					const result_relations = await self.get_relations({
-						data : current_value,
-						role : role,
-						name : name,
-						count: true
-					})
-					const count_node = ui.create_dom_element({
-						element_type	: 'span',
-						class_name 		: 'count',
-						text_content	: self.get_tool_label('used_in') +': '+result_relations.total,
-						parent 			: new_text_node
-					})
-				}
-			}// end if(data)
+		const update_text_nodes = function (options){
+			return mirror_portal_text_nodes(self, options)
 		}// end update_text_nodes()
 
 
@@ -671,6 +616,105 @@ const render_activity_info = function(self) {
 
 	return activity_info_body
 }//end render_activity_info
+
+
+
+/**
+* MIRROR_PORTAL_TEXT_NODES
+* Rebuilds a read-only text container so it mirrors the current saved value of a
+* portal (autocomplete) sub-component (RCY-304).
+*
+* For each locator of options.caller (portal_locators) it loads (or reuses) the
+* text component of that record, renders it and adds a "Used in: N" count badge
+* (render_mirror_text_node). Every 'save_<id_base>' event calls it again, and
+* each locator costs two round trips, so calls OVERLAP. Two rules keep one set
+* of nodes on screen whatever the interleaving:
+*   - the new children are built into a fragment and swapped in ONCE, at the end
+*     (`replaceChildren`), never appended into the live container as they arrive;
+*   - a per-container generation counter: a call superseded by a later one
+*     (the container's generation moved on while it awaited) appends NOTHING.
+*
+* @param {Object} self - the tool_numisdata_epigraphy instance (get_component,
+*   get_relations, get_tool_label)
+* @param {Object} options
+*   @param {Object}      options.caller - the portal sub-component being mirrored
+*   @param {HTMLElement} options.node   - the container to repopulate
+*   @param {string}      options.role   - ddo_map role of the text component (e.g. 'legend_text')
+*   @param {string}      options.name   - property name on self holding the loaded instance
+* @returns {Promise<boolean>} true when this call's nodes were applied; false when
+*   a later call superseded it (nothing appended)
+*/
+export const mirror_portal_text_nodes = async function(self, options) {
+
+	const node			= options.node
+	const generation	= next_mirror_generation(node)
+	const fragment		= new DocumentFragment()
+
+	for (const locator of portal_locators(options.caller)) {
+		const text_node = await render_mirror_text_node(self, locator, options)
+		if (node.text_mirror_generation !== generation) {
+			return false // superseded: the newer call owns the container
+		}
+		fragment.appendChild(text_node)
+	}
+	if (node.text_mirror_generation !== generation) {
+		return false
+	}
+	node.replaceChildren(fragment)
+
+	return true
+}//end mirror_portal_text_nodes
+
+
+
+/**
+* NEXT_MIRROR_GENERATION
+* Advances and returns the container's mirror generation (stored on the node, so
+* each text container counts its own calls).
+* @param {HTMLElement} node
+* @returns {number}
+*/
+const next_mirror_generation = function(node) {
+	node.text_mirror_generation = (node.text_mirror_generation ?? 0) + 1
+	return node.text_mirror_generation
+}//end next_mirror_generation
+
+
+
+/**
+* RENDER_MIRROR_TEXT_NODE
+* Renders the text component of one locator and appends its usage-count badge
+* ("Used in: N") so editors can judge how often the glyph/legend is used. A
+* failed count (no `total`) only omits the badge: it never aborts the remaining
+* mirrors.
+* @param {Object} self - the tool instance
+* @param {Object} locator - {section_tipo, section_id}
+* @param {Object} options - {role, name} (see mirror_portal_text_nodes)
+* @returns {Promise<HTMLElement>} the rendered text node (not yet attached)
+*/
+const render_mirror_text_node = async function(self, locator, options) {
+
+	const request = {
+		data : locator,
+		role : options.role,
+		name : options.name
+	}
+	const new_component	= await self.get_component(request)
+	const text_node		= await new_component.render()
+
+	const result_relations	= await self.get_relations({...request, count : true})
+	const total				= result_relations?.total
+	if (total !== undefined && total !== null) {
+		ui.create_dom_element({
+			element_type	: 'span',
+			class_name		: 'count',
+			text_content	: self.get_tool_label('used_in') +': '+ total,
+			parent			: text_node
+		})
+	}
+
+	return text_node
+}//end render_mirror_text_node
 
 
 

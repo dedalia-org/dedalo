@@ -547,6 +547,10 @@ describe('commit_lots writes through the engine, once per lot', () => {
 	}, 120000);
 
 	test('(f) the batch is ONE bulk run: every TM row of every record it wrote carries its dd800 id (RCX-146)', async () => {
+		// The run CREATES an Entity ('Zz Run House' — a name no other leg uses): it is
+		// a record the run wrote, so it joins `written` and the revert must remove it
+		// (RCY-395 — the leg used to commit it and never look at it again).
+		const entitiesBefore = await idsOf(TARGETS.entitySection);
 		const [result] = await commit({
 			lots: [lot('316')],
 			auction: { ...AUCTION, auctionNumber: '181' },
@@ -560,9 +564,16 @@ describe('commit_lots writes through the engine, once per lot', () => {
 			[lastBulkProcessId],
 		)) as { n: number }[];
 		expect(minted[0]?.n).toBe(1);
+		const createdEntities = (await idsOf(TARGETS.entitySection)).filter(
+			(id) => !entitiesBefore.includes(id),
+		);
+		expect(createdEntities.length, 'FLOOR: the run created its Entity').toBe(1);
+		const entityId = createdEntities[0] as number;
+		const auctionId = result?.auction_section_id as number;
 		const written: [string, number][] = [
 			[TARGETS.object, result?.section_id as number],
-			[TARGETS.auctionSection, result?.auction_section_id as number],
+			[TARGETS.auctionSection, auctionId],
+			[TARGETS.entitySection, entityId],
 		];
 		// the image records the faces created through add_new_element are born INTO
 		// the run too (W5 review part 1 #5) — the save's bulk id reaches the create
@@ -605,12 +616,16 @@ describe('commit_lots writes through the engine, once per lot', () => {
 			skipped: { reason: string; section_tipo: string; section_id: number }[];
 		};
 		bulkProcessIds.push(Number(revert.bulk_process_id));
+		// NOTHING the run wrote is kept, in ANY section (the bibliography sibling's
+		// shape): a created record the revert skipped would be a record of the run
+		// surviving its revert.
 		const reported = revert.skipped
-			.filter((entry) => entry.section_tipo === TARGETS.imageSection)
-			.map((entry) => `${entry.reason}:${entry.section_id}`)
+			.map((entry) => `${entry.section_tipo}/${entry.section_id}:${entry.reason}`)
 			.sort();
 		expect(reported).toEqual([]);
 		for (const image of images) expect(await idsOf(TARGETS.imageSection)).not.toContain(image);
 		expect(await idsOf(TARGETS.object)).not.toContain(result?.section_id as number);
+		expect(await idsOf(TARGETS.auctionSection)).not.toContain(auctionId);
+		expect(await idsOf(TARGETS.entitySection)).not.toContain(entityId);
 	}, 120000);
 });

@@ -113,6 +113,7 @@ export const REGISTERED_NAMES: readonly string[] = [
 	'session_store',
 	'rag_index',
 	'ontology_projection',
+	'sitebuilder_session_owner',
 ];
 
 const definitions = new Map<string, RetentionDefinition>();

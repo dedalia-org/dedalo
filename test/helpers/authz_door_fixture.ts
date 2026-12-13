@@ -108,6 +108,12 @@
  *   944032/944042 PROPAGATOR_NO_PAIR No    P        = PROPAGATOR with test9 at an EXPLICIT 0 (the control:
  *                                                   only the pair separates it)
  *
+ *   944043/944053 DEVELOPER        No      P        = CONTROL, plus dd1067 → the TOOL_GRANTED tools; dd515
+ *                                                   (developer) = YES — a DEVELOPER who is NOT a global admin,
+ *                                                   every grant, in scope: the flag kinds' contrast (RCY-384 —
+ *                                                   a 'global_admin' door that also admits isDeveloper is red
+ *                                                   on it, a 'developer' door serves it)
+ *
  *   (User ids skip 944021/944022 — the projects — so a profile id, N + 10,
  *   never lands on another record of the band.)
  *
@@ -173,6 +179,7 @@ export const AUTHZ_IRI_EDITOR_USER_ID = 944029;
 export const AUTHZ_IRI_READER_USER_ID = 944030;
 export const AUTHZ_PROPAGATOR_USER_ID = 944031;
 export const AUTHZ_PROPAGATOR_NO_PAIR_USER_ID = 944032;
+export const AUTHZ_DEVELOPER_USER_ID = 944043;
 /**
  * test3's component_autocomplete_hi — its targets are the hierarchy_types-2
  * thesauri, which on the suite DB include the synthetic `testgeob1`.
@@ -323,6 +330,8 @@ interface IdentitySpec {
 	userId: number;
 	name: string;
 	admin: boolean;
+	/** The dd515 developer flag (default No). */
+	developer?: boolean;
 	project: number;
 	grants: [string, string, number][];
 	tools?: readonly string[];
@@ -623,6 +632,17 @@ const IDENTITIES: readonly IdentitySpec[] = [
 		grants: CONTROL_GRANTS,
 		tools: [AUTHZ_GRANTED_TOOL, AUTHZ_GRANTED_VISION_TOOL, AUTHZ_GRANTED_RAG_TOOL],
 	},
+	{
+		// RCY-384: the developer flag WITHOUT the global-admin one, holding every
+		// grant in scope — what separates the two flag kinds.
+		userId: AUTHZ_DEVELOPER_USER_ID,
+		name: 'zzauthz_developer',
+		admin: false,
+		developer: true,
+		project: AUTHZ_PROJECT_P,
+		grants: CONTROL_GRANTS,
+		tools: [AUTHZ_GRANTED_TOOL, AUTHZ_GRANTED_VISION_TOOL, AUTHZ_GRANTED_RAG_TOOL],
+	},
 ];
 
 const OWNED: { table: string; sectionTipo: string; sectionId: number }[] = [
@@ -745,7 +765,7 @@ export async function installAuthzDoorFixture(): Promise<void> {
 			relation: {
 				dd131: [locator('dd131', YES_NO_SECTION, YES)],
 				dd244: [locator('dd244', YES_NO_SECTION, identity.admin ? YES : NO)],
-				dd515: [locator('dd515', YES_NO_SECTION, NO)],
+				dd515: [locator('dd515', YES_NO_SECTION, identity.developer === true ? YES : NO)],
 				dd1725: [locator('dd1725', PROFILES_SECTION, profileOf(identity.userId))],
 				dd170: [locator('dd170', PROJECTS_SECTION, identity.project)],
 			},
@@ -858,6 +878,7 @@ export interface AuthzIdentities {
 	iriReader: Principal;
 	propagator: Principal;
 	propagatorNoPair: Principal;
+	developer: Principal;
 }
 
 export async function resolveAuthzIdentities(): Promise<AuthzIdentities> {
@@ -882,6 +903,7 @@ export async function resolveAuthzIdentities(): Promise<AuthzIdentities> {
 		iriReader: await resolvePrincipal(AUTHZ_IRI_READER_USER_ID),
 		propagator: await resolvePrincipal(AUTHZ_PROPAGATOR_USER_ID),
 		propagatorNoPair: await resolvePrincipal(AUTHZ_PROPAGATOR_NO_PAIR_USER_ID),
+		developer: await resolvePrincipal(AUTHZ_DEVELOPER_USER_ID),
 	};
 }
 
@@ -1010,6 +1032,16 @@ export async function assertAuthzDoorContrast(ids: AuthzIdentities): Promise<voi
 		await expectLevel(label, p, AUTHZ_SECTION, AUTHZ_SECTION, 2);
 		await expectLevel(label, p, AUTHZ_SECTION, AUTHZ_RELATION, pairLevel);
 		await expectLevel(label, p, AUTHZ_RELATION_TARGET, AUTHZ_RELATION_TARGET, 0);
+	}
+	// The flag kinds' contrast (RCY-384): a developer, NOT a global admin, every grant.
+	if (!ids.developer.isDeveloper) problems.push('developer is not a developer');
+	if (ids.developer.isGlobalAdmin) problems.push('developer is a global admin');
+	await expectLevel('developer', ids.developer, AUTHZ_SECTION, AUTHZ_SECTION, 2);
+	for (const [label, p] of [
+		['control', ids.control],
+		['dd128Admin', ids.dd128Admin],
+	] as const) {
+		if (p.isDeveloper) problems.push(`${label} is a developer`);
 	}
 	if (problems.length > 0) {
 		throw new Error(`authz_door_fixture: the contrast is degraded — ${problems.join('; ')}`);

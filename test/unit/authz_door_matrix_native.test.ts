@@ -48,6 +48,9 @@
  *                WRITABLE (2) — past a write door's pair, so ONLY the section
  *                floor can refuse it (the media writes keep HEAD's floor 2)
 
+ *   DEVELOPER    the developer flag WITHOUT the global-admin one, every grant, in
+ *                scope (RCY-384): served by a 'developer' door, REFUSED by a
+ *                'global_admin' one (the kind check and the bulk revert's own)
  *   CONTROL      every grant, in scope (the tool-granted twin at the agent door)
  * — and CONTROL is the anti-vacuity column: a door that refuses everything is
  * red on it.
@@ -114,7 +117,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { planCsvImport } from '../../src/core/tools/import_csv.ts';
+import { planCsvImport, plannedCsvSource } from '../../src/core/tools/import_csv.ts';
 import { executeCsvImport } from '../../src/core/tools/import_csv_execute.ts';
 import { importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import { loadToolModules } from '../../src/core/tools/loader.ts';
@@ -193,6 +196,7 @@ type IdentityKey =
 	| 'TRANSCRIBER'
 	| 'READ_COMPONENT'
 	| 'READ_SECTION'
+	| 'DEVELOPER'
 	| 'CONTROL';
 type Verdict = 'refused' | 'served';
 interface Outcome {
@@ -416,6 +420,8 @@ function principalOf(identity: IdentityKey): Principal {
 			return ids.readComponent;
 		case 'READ_SECTION':
 			return ids.readSection;
+		case 'DEVELOPER':
+			return ids.developer;
 
 		case 'CONTROL':
 			return ids.control;
@@ -555,12 +561,19 @@ function sectionKindProbe(spec: GatedToolActionSpec): Probe {
 
 /**
  * The `developer` kind: the developer flag is the whole gate (no section or
- * record target — module.ts). CONTROL is the SUPERUSER (a developer); every
- * fixture identity is a non-developer and is refused.
+ * record target — module.ts). CONTROL is the SUPERUSER (a developer); DEVELOPER
+ * (a developer who is NOT a global admin) is served on the flag alone; every
+ * other fixture identity is a non-developer and is refused — ADMIN_ID0 is a
+ * global admin, so the global-admin flag never stands in for this one.
  */
 function developerKindProbe(spec: GatedToolActionSpec): Probe {
 	return {
-		expect: { NO_SECTION: 'refused', ADMIN_ID0: 'refused', CONTROL: 'served' },
+		expect: {
+			NO_SECTION: 'refused',
+			ADMIN_ID0: 'refused',
+			DEVELOPER: 'served',
+			CONTROL: 'served',
+		},
 		run: (identity) =>
 			outcomeOf(() =>
 				assertActionPermission(
@@ -575,12 +588,13 @@ function developerKindProbe(spec: GatedToolActionSpec): Probe {
 /**
  * The 'global_admin' kind (owner ruling D5): the global-administrator flag, no
  * section target. Every non-admin is refused whatever its grants (NO_TOOL holds
- * every grant, in scope); CONTROL runs as the matrix's global admin (ADMIN_ID0's
- * principal — a global admin who is NOT the superuser).
+ * every grant, in scope) — a DEVELOPER too: the developer flag is not the
+ * administrator one (RCY-384); CONTROL runs as the matrix's global admin
+ * (ADMIN_ID0's principal — a global admin who is NOT the superuser).
  */
 function globalAdminKindProbe(spec: GatedToolActionSpec): Probe {
 	return {
-		expect: { NO_SECTION: 'refused', NO_TOOL: 'refused', CONTROL: 'served' },
+		expect: { NO_SECTION: 'refused', NO_TOOL: 'refused', DEVELOPER: 'refused', CONTROL: 'served' },
 		run: (identity) =>
 			outcomeOf(() =>
 				assertActionPermission(
@@ -1202,7 +1216,7 @@ function csvImportProbe(): Probe {
 				const bulkProcessId = await createSectionRecord('dd800', -1);
 				disposable.push({ sectionTipo: 'dd800', sectionId: bulkProcessId });
 				const report = await executeCsvImport({
-					plan,
+					plan: plannedCsvSource(plan),
 					sectionTipo: target.section_tipo,
 					principal,
 					bulkProcessId,
@@ -1353,7 +1367,8 @@ function bulkRevertProbe(): Probe {
  * batch is administrator-only, decided as the handler's FIRST statement —
  * before the revert claim, the run load and the dd800 mint. Every non-admin is
  * refused `perm.denied` whatever its grants (NO_TOOL holds every grant, in
- * scope); CONTROL runs as the matrix's GLOBAL ADMIN (ADMIN_ID0's principal, not
+ * scope) — a DEVELOPER who is not a global admin included (RCY-384); CONTROL
+ * runs as the matrix's GLOBAL ADMIN (ADMIN_ID0's principal, not
  * the superuser) and is admitted. A run of one root save on the scratch record
  * is built per cell, so an admitted call has real work; both dd800 records are
  * swept. The refusal must leave no revert dd800 behind. BOTH LAYERS are asked
@@ -1364,7 +1379,7 @@ function bulkRevertProbe(): Probe {
 function bulkRevertDoorProbe(spec: ToolActionSpec): Probe {
 	const handler = spec.handler;
 	return {
-		expect: { NO_SECTION: 'refused', NO_TOOL: 'refused', CONTROL: 'served' },
+		expect: { NO_SECTION: 'refused', NO_TOOL: 'refused', DEVELOPER: 'refused', CONTROL: 'served' },
 		run: async (identity) => {
 			const principal = principalOf(identity === 'CONTROL' ? 'ADMIN_ID0' : identity);
 			const runId = await createSectionRecord('dd800', -1);
@@ -1803,7 +1818,7 @@ const ACQUISITION_CASES: Readonly<Record<string, AcquisitionCase>> = {
 
 /** A spec's constant target list, read through its own extractor (the gate's input). */
 function specTargets(spec: GatedToolActionSpec): { section_tipo: string; tipo?: string }[] {
-	const targets = spec.targets?.({}) ?? [];
+	const targets = [...(spec.targets?.({}) ?? [])];
 	if (targets.length === 0) throw new Error('acquisition spec names no targets');
 	return targets as { section_tipo: string; tipo?: string }[];
 }
@@ -2102,7 +2117,7 @@ function acquisitionProbe(
 							{
 								...spec,
 								targets: (o: Record<string, unknown>) =>
-									(spec.targets?.(o) ?? []).filter(
+									[...(spec.targets?.(o) ?? [])].filter(
 										(t) => !(t.section_tipo === short.section_tipo && t.tipo === short.tipo),
 									),
 							} as ToolActionSpec,

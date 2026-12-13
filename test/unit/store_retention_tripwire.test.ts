@@ -13,8 +13,11 @@
  * "the durable audit trail" — so the store expected to hold history was the one
  * with no policy for it. All of it inside the database `pg_dump` copies.
  *
- * CENSUS: TOTAL, derived from the tree. Every `INSERT INTO` site under `src/` is
- * found by scanning, and the FILE it lives in must be claimed by a registry
+ * CENSUS: TOTAL, derived from the tree. Every `INSERT INTO` site of the code a
+ * running engine executes — `src/` PLUS every `tools/<tool>/server/` tree (a tool
+ * server writes the same Postgres; RCY-389: the census once walked `src/` only,
+ * and the site-builder session ledger grew one row per session_start, unseen) —
+ * is found by scanning, and the FILE it lives in must be claimed by a registry
  * entry's `writers` — or sit in a shrink-only exemption with a reason. A file
  * classification (rather than a table one) is what makes the census total:
  * two thirds of the sites interpolate their table name, and a gate that could
@@ -41,6 +44,7 @@ import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { listRetentions, REGISTERED_NAMES } from '../../src/core/retention/registry.ts';
 import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
+import { writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 import '../../src/core/retention/prune.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -58,9 +62,24 @@ interface InsertSite {
 	line: number;
 }
 
+/** A tool's SERVER tree: code the engine loads and runs (never its js/ client). */
+const TOOL_SERVER_FILE = /^tools\/[^/]+\/server\//;
+
+/**
+ * The census corpus (RCY-389): the engine (`src/`) plus every tool's server tree,
+ * DERIVED from the shared write-path lister — never a walk of this gate's own.
+ * `scripts/` is out: a script is an operator's one-off, not a store the running
+ * engine appends to.
+ */
+function retentionCorpus(): string[] {
+	return writePathSourceFiles().filter(
+		(file) => file.startsWith('src/') || TOOL_SERVER_FILE.test(file),
+	);
+}
+
 function insertSites(): InsertSite[] {
 	const sites: InsertSite[] = [];
-	for (const file of engineSourceFilesRelative()) {
+	for (const file of retentionCorpus()) {
 		const lines = readFileSync(join(REPO_ROOT, file), 'utf8').split('\n');
 		lines.forEach((text, index) => {
 			if (!COMMENT_LINE.test(text) && INSERT_SITE.test(text)) {
@@ -100,7 +119,7 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 		// vacuously.
 		expect(
 			sites.length,
-			`only ${sites.length} INSERT site(s) found under src/ — the census is not scanning the tree`,
+			`only ${sites.length} INSERT site(s) found under src/ + tools/*/server/ — the census is not scanning the tree`,
 		).toBeGreaterThan(30);
 		const files = new Set(sites.map((site) => site.file));
 		expect(files.size).toBeGreaterThan(15);
@@ -109,6 +128,20 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 		// and the dd1758 ledger's owner.
 		expect(files.has('src/core/db/matrix_write.ts')).toBe(true);
 		expect(files.has('src/core/diffusion_bridge/diffusion_delete.ts')).toBe(true);
+		// …and a TOOL SERVER writer (RCY-389): the site-builder session ownership
+		// ledger. A corpus back on src/ alone is red here.
+		expect(files.has('tools/tool_sitebuilder/server/session_owner.ts')).toBe(true);
+	});
+
+	test('the corpus is src/ plus the tool servers — never a tool client, never scripts/', () => {
+		const corpus = retentionCorpus();
+		const src = engineSourceFilesRelative().filter((file) => !file.endsWith('.test.ts'));
+		expect(src.length).toBeGreaterThan(500);
+		expect(src.filter((file) => !corpus.includes(file))).toEqual([]);
+		const toolServers = corpus.filter((file) => file.startsWith('tools/'));
+		expect(toolServers.length).toBeGreaterThan(20);
+		expect(toolServers.every((file) => TOOL_SERVER_FILE.test(file))).toBe(true);
+		expect(corpus.some((file) => file.startsWith('scripts/'))).toBe(false);
 	});
 
 	test('every INSERT site belongs to a store with a stated retention rule', () => {

@@ -88,6 +88,19 @@ export function registerRetentionCatalog(): void {
 		},
 	});
 
+	registerRetention({
+		name: 'sitebuilder_session_owner',
+		store: 'the site-builder session ownership table (tool_sitebuilder session_owner.ts)',
+		description:
+			'Who owns each site-builder agent session: the authorization fact session_message / session_stop / session_stream check (RCY-389).',
+		writers: ['tools/tool_sitebuilder/server/session_owner.ts'],
+		policy: {
+			kind: 'forever',
+			reason:
+				"One row per agent session the site-builder daemon keeps, and the daemon expires none: a row lives exactly as long as its session and is deleted with its site (forgetSiteSessions). A time window would revoke the owner of a session that still exists — the session turns admin-only and leaves its owner's history — so the store is bounded by the sessions, not by the clock.",
+		},
+	});
+
 	// ---------------------------------------------------------------------
 	// OPERATIONAL STORES — they accumulate with USE, so each names its window.
 	// ---------------------------------------------------------------------
