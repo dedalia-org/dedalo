@@ -31,8 +31,9 @@ The server has no `page` model: the `start` action handler in
 `src/core/api/handlers/dd_core_api.ts` assembles the page context (the login
 context when not logged, via `buildLoginContext()`; otherwise the `menu`
 element plus the section/area/tool resolved from the URL, via
-`buildStructureContext()`) and returns it as `result.context` along with an
-`environment` payload (`buildEnvironment()`, `src/core/resolve/environment.ts`).
+`buildStructureContext()`) and returns it as the envelope's `data.context` (the
+client reads it as `response_data(api_response).context`) along with an
+`environment` extension key (`buildEnvironment()`, `src/core/resolve/environment.ts`).
 The `page` instance consumes both.
 
 !!! note "No inheritance from a server base"
@@ -226,7 +227,7 @@ window.page_globals = { page_error:null, request_message:null, csrf_token:null }
 // 1. instance the page model (dynamically imports client/dedalo/core/page/js/page.js → init())
 const page_instance = await get_instance({ model:'page' })
 
-// 2. build: run the server `start` request and store result.context + environment
+// 2. build: run the server `start` request and store response_data(api_response).context + environment
 await page_instance.build(true)
 
 // 3. render: produce the .wrapper.page DOM and its content_data

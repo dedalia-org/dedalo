@@ -283,6 +283,10 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 	// pretty-printed envelope: `{` on one line, `"result": [` on the next). The opening-brace
 	// pattern above only sees the one-line form, so a multi-line v1 body passed.
 	/^\s*"result"\s*:/,
+	// RCY-337 — reading the v1 `result` payload's context (`result.context`): v2 is the
+	// envelope's `data` (`response_data(api_response).context`). A property of another
+	// value (`environment.result…`) is not the envelope, hence the look-behind.
+	/(?<![\w.])result\.context\b/,
 ];
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
