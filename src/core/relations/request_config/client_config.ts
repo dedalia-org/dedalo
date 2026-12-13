@@ -276,13 +276,18 @@ async function requestedSubset(
 
 /**
  * The client's section NAMES (a plain string, a `{source:'section'}` value) are
- * no more than the base's and each one of them (`self` aside — it resolves to
- * the owner, judged after) is a base section. No ontology lookup.
+ * no more than the base's and each one of them is a base section; `self` (at
+ * most once, outside the count — it resolves to the owner, judged after). No
+ * ontology lookup. Exported for its gate (client_config_door_native).
  */
-function clientNamesWithin(clientValue: unknown, configured: readonly string[]): boolean {
+export function clientNamesWithin(clientValue: unknown, configured: readonly string[]): boolean {
 	const names = clientSectionNames(clientValue);
-	if (names.length > Math.max(configured.length, 1)) return false;
-	return names.every((name) => name === 'self' || configured.includes(name as string));
+	const named = names.filter((name) => name !== 'self');
+	// `self` rides beside the cap once (a narrowing [self, T1] over a base [T1]);
+	// repeats of anything still count, so the resolution stays bounded by the base.
+	if (named.length > Math.max(configured.length, 1) || names.length - named.length > 1)
+		return false;
+	return named.every((name) => configured.includes(name as string));
 }
 
 /** Every section name a client section_tipo declaration spells (grammar already judged). */

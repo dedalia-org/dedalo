@@ -434,15 +434,19 @@ async function buildTmWhere(sqo: Record<string, unknown>): Promise<{
  */
 export function buildTmOrderSql(orderColumn: string, direction: 'ASC' | 'DESC'): string {
 	// The Value sort never ranks a secret snapshot (RCY-025 — a jsonb sort over
-	// stored hashes is a comparison oracle): such rows sort as NULL.
-	const col = orderColumn === 'data' ? secretFreeSnapshotValue('tm') : `tm."${orderColumn}"`;
+	// stored hashes is a comparison oracle): such rows sort as NULL, LAST in both
+	// directions (PostgreSQL puts NULLs FIRST on DESC, the TM default).
+	const col =
+		orderColumn === 'data'
+			? `${secretFreeSnapshotValue('tm')} ${direction} NULLS LAST`
+			: `tm."${orderColumn}" ${direction}`;
 	// Stable ORDER BY: the non-unique sort columns (bulk saves share a timestamp,
 	// bulk_process_id, section_tipo, …) get the PK `id` as tiebreaker so OFFSET
 	// pages don't shuffle under ties. 'id'/'section_id' keep their exact prior
 	// single-column SQL (section_id's tie behaviour is byte-gated — don't perturb).
 	return orderColumn === 'id' || orderColumn === 'section_id'
-		? `${col} ${direction}`
-		: `${col} ${direction}, tm."id" ${direction}`;
+		? col
+		: `${col}, tm."id" ${direction}`;
 }
 
 export interface TmReadData {

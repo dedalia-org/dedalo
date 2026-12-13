@@ -382,6 +382,7 @@ describe('the SQO dev console (convert_search_object_to_sql_query)', () => {
 describe('the Time Machine Value filter + sort never compare a secret (RCY-025)', () => {
 	const tmIds: number[] = [];
 	const control = `zz-tm-control-${crypto.randomUUID()}`;
+	const namesSecret = `zz-tm-names-secret-${crypto.randomUUID()}`;
 	let orderedIds: number[] = [];
 
 	async function insertTm(tipo: string, data: unknown): Promise<number> {
@@ -400,6 +401,9 @@ describe('the Time Machine Value filter + sort never compare a secret (RCY-025)'
 		await insertTm(PASSWORD, item(sentinel));
 		await insertTm(USERS, { string: { [PASSWORD]: item(sentinel) } });
 		await insertTm('dd132', item(control));
+		// A whole-record snapshot WITHOUT a secret slice whose TEXT names the secret
+		// tipo (a profile's access entry, a preset's config): never redacted.
+		await insertTm(USERS, { relation: { dd1725: [{ tipo: PASSWORD, value: namesSecret }] } });
 		// Two secret rows whose HASH order is the reverse of their id order.
 		const tag = crypto.randomUUID();
 		orderedIds = [
@@ -423,7 +427,12 @@ describe('the Time Machine Value filter + sort never compare a secret (RCY-025)'
 		q_operator: operator,
 	});
 
-	function tmRqo(action: 'read' | 'count', leaves: object[], order?: string): Rqo {
+	function tmRqo(
+		action: 'read' | 'count',
+		leaves: object[],
+		order?: string,
+		direction: 'ASC' | 'DESC' = 'ASC',
+	): Rqo {
 		return {
 			action,
 			source: {
@@ -442,7 +451,7 @@ describe('the Time Machine Value filter + sort never compare a secret (RCY-025)'
 				offset: 0,
 				...(order === undefined
 					? {}
-					: { order: [{ direction: 'ASC', path: [{ component_tipo: order }] }] }),
+					: { order: [{ direction, path: [{ component_tipo: order }] }] }),
 				filter: { $and: [leaf('dd1772', USERS, '=='), ...leaves] },
 			},
 			show: {},
@@ -463,8 +472,41 @@ describe('the Time Machine Value filter + sort never compare a secret (RCY-025)'
 		expect(await tmCount(`*${control}*`)).toBe(1);
 	});
 
+	test('a whole-record row that only NAMES the secret tipo is still an operand (no over-redaction)', async () => {
+		expect(await tmCount(`*${namesSecret}*`)).toBe(1);
+	});
+
+	test('a DESC Value sort puts the secret (NULL) rows LAST, not first', async () => {
+		const tag = crypto.randomUUID();
+		const plain = await insertTm('dd132', [{ id: 1, lang: 'lg-nolan', value: `plain-${tag}` }]);
+		const secret = await insertTm(PASSWORD, [
+			{ id: 1, lang: 'lg-nolan', value: `$argon2id$${tag}` },
+		]);
+		const leaves = [leaf('dd1573', `>=${plain}`)];
+		const rqo = tmRqo('read', leaves, 'dd1574', 'DESC');
+		const result = await dispatchRqo(rqo, rootContext());
+		const body = result.body as {
+			ok: boolean;
+			data: { data?: { typo?: string; entries?: { section_id?: unknown; id?: unknown }[] }[] };
+		};
+		expect(body.ok).toBe(true);
+		const rows = (await sql.unsafe(
+			'SELECT id FROM matrix_time_machine WHERE id = ANY($1::int8[]) ORDER BY id',
+			[[plain, secret]],
+		)) as { id: number }[];
+		expect(rows.length).toBe(2); // FLOOR: both rows exist
+		const entries = body.data.data?.find((item) => item.typo === 'sections')?.entries ?? [];
+		expect(entries.length).toBe(2);
+		expect(entries.map((entry) => Number(entry.section_id))).toEqual([plain, secret]);
+		expectNoLeak(body);
+	});
+
 	test('a Value (dd1574) sort never ranks a secret: secret rows tie, the id decides', async () => {
-		const leaves = [leaf('dd577', PASSWORD, '=='), leaf('dd1573', `>=${orderedIds[0]}`)];
+		const leaves = [
+			leaf('dd577', PASSWORD, '=='),
+			leaf('dd1573', `>=${orderedIds[0]}`),
+			leaf('dd1573', `<=${orderedIds[1]}`),
+		];
 		const result = await dispatchRqo(tmRqo('read', leaves, 'dd1574'), rootContext());
 		const body = result.body as {
 			ok: boolean;

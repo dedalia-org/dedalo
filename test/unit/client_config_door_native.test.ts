@@ -31,7 +31,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { rqoSchema, SOURCE_PROPERTIES_BYTES } from '../../src/core/concepts/rqo.ts';
 import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
-import { resolveClientConfig } from '../../src/core/relations/request_config/client_config.ts';
+import {
+	clientNamesWithin,
+	resolveClientConfig,
+} from '../../src/core/relations/request_config/client_config.ts';
 import { readComponentData, readSection } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
@@ -353,6 +356,21 @@ describe('RCY-027: client section names judged before resolution, bounded', () =
 		const { value, lookups } = await withWarns(() => narrowedSections(forged, 'own'));
 		expect(value).toBe(REFUSED_CODE);
 		expect(lookups).toBe(0);
+	});
+
+	test('a section-source object naming an unknown tipo: refused, no lookup', async () => {
+		const { value, lookups } = await withWarns(() =>
+			narrowedSections([{ source: 'section', value: [T1, `${TLD}x0`] }], 'own'),
+		);
+		expect(value).toBe(REFUSED_CODE);
+		expect(lookups).toBe(0);
+	});
+
+	test("'self' does not count toward the name cap; a repeated 'self' does", () => {
+		expect(clientNamesWithin(['self', T1], [T1])).toBe(true);
+		expect(clientNamesWithin([{ source: 'self' }, T1], [T1])).toBe(true);
+		expect(clientNamesWithin(['self', 'self', T1], [T1])).toBe(false);
+		expect(clientNamesWithin([T1, T1], [T1])).toBe(false);
 	});
 
 	test('more names than the base holds (a configured tipo repeated): refused', async () => {

@@ -161,7 +161,7 @@ describe('time machine (dd15) sort policy', () => {
 		// The Value sort ranks no secret snapshot (RCY-025): its key is the
 		// secret-free projection of tm.data, qualified inside.
 		expect(buildTmOrderSql('data', 'ASC')).toBe(
-			`${secretFreeSnapshotValue('tm')} ASC, tm."id" ASC`,
+			`${secretFreeSnapshotValue('tm')} ASC NULLS LAST, tm."id" ASC`,
 		);
 		for (const column of new Set(Object.values(TM_ORDER_COLUMN))) {
 			if (column === 'data') continue;

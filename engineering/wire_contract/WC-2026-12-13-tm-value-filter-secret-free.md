@@ -32,3 +32,16 @@ sort (the `id` tiebreaker decides). `!*` / `*` (emptiness of the column) are unc
 digest / `$argon2id$` counts 0 over a per-component AND a record-level row, a control row counts 1;
 Value sort over secret rows follows id order). `tm_filter.test.ts`, `tm_sort_policy.test.ts`
 updated. Mutants: raw CAST (count 2), record-level clause dropped (count 1), raw sort (hash order).
+
+## Addendum 2026-12-13 — key test, NULLS LAST (review fold)
+
+- The record-level leg tested the SPELLING `"<secret tipo>"` anywhere in the snapshot text: it
+  redacted whole-record rows that merely NAME the tipo (a profile's access entry, a preset's
+  config) and missed escaped spellings. Now: the secret tipo must be a KEY of a column bag
+  (`jsonb_each(data)` → `bag ?| <secret tipos>`, any column, so any era's column map).
+- A secret row's NULL sorted FIRST on DESC (the TM default). The Value sort is now
+  `… NULLS LAST` in both directions.
+- Gate legs (`secret_value_never_raw_native`): a whole-record row naming dd133 in a value is
+  still matched (count 1 — kills "blank every whole-record row" and the spelling test); a DESC
+  Value sort lists the plain row before the secret one. Mutants red: spelling test restored,
+  whole-record blanket, key test dropped, NULLS LAST dropped.

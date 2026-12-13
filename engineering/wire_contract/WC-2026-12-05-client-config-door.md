@@ -114,3 +114,11 @@ Gate: `client_config_door_native` RCY-027 legs (unknown beside configured / 5,00
 refused with zero resolver lookups; configured tipo ×5,000 refused, ×2 narrows; oversize
 properties fail `rqoSchema`). Mutants: name check off, count cap off, ceiling off, resolve-first
 order — each red.
+
+## Addendum 2026-12-13 (2) — `self` outside the name cap (review fold, RCY-027)
+
+`self` counted toward "no more names than the base": `['self', T1]` over a base `[T1]` (owner
+T1) was refused. Now `self` rides outside the count, at most once; every other name (repeats
+included) still counts. Gate `client_config_door_native` RCY-027 (+ a `{source:'section',
+value:[T1, unknown]}` leg: refused, 0 lookups). Mutants red: self counted; section-source names
+dropped.

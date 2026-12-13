@@ -96,9 +96,10 @@ describe('conformTmFilter — json (data) and relation (user_id)', () => {
 			params: ['%test6099%'],
 		});
 		// A row that may hold a secret projects NULL: per-component by its tipo's
-		// model, record-level by a secret tipo named in its text.
+		// model, record-level by a secret tipo held as a KEY of its column map
+		// (the outcome legs live in secret_value_never_raw_native).
 		expect(secretFreeSnapshotText()).toContain("o.model IN ('component_password')");
-		expect(secretFreeSnapshotText()).toContain('tipo = section_tipo AND EXISTS');
+		expect(secretFreeSnapshotText()).toContain('tipo = section_tipo AND CASE');
 	});
 	test('Who (dd578) = locator → user_id = section_id', () => {
 		expect(one('dd578', [{ section_tipo: 'dd128', section_id: 2 }], '=')).toEqual({

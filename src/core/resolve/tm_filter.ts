@@ -197,10 +197,13 @@ function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSin
  * that may hold a secret contributes NULL instead of its bytes:
  *  - a per-component row whose `tipo`'s ONTOLOGY model is a secretValue model;
  *  - a record-level row (`tipo = section_tipo`: the delete snapshot of a whole
- *    record) whose text names a secret component tipo anywhere — its column map
- *    carries the slice whatever the era's shape.
- * NULL matches neither ILIKE nor NOT ILIKE and sorts last: a secret row is never
- * an operand. Model names are engine constants (the descriptor registry), never
+ *    record) whose COLUMN MAP holds a secret tipo as a KEY — `data -> <column>
+ *    ? <tipo>`, any column (the v7 `string` bag, a legacy era's own bag): where a
+ *    slice lives. A row whose text merely NAMES the tipo (a profile's access
+ *    entry, a preset's config) is not redacted — a spelling test over-redacted
+ *    those and missed escaped spellings.
+ * NULL matches neither ILIKE nor NOT ILIKE and sorts LAST in either direction
+ * (buildTmOrderSql NULLS LAST): a secret row is never an operand. Model names are engine constants (the descriptor registry), never
  * client input — inlined, shape-checked.
  */
 function secretValueModelsSql(): string {
@@ -224,10 +227,11 @@ function secretValueModelsSql(): string {
 function snapshotMayHoldSecret(table: string): string {
 	const prefix = table === '' ? '' : `${table}.`;
 	const secretTipos = `(SELECT o.tipo FROM dd_ontology o WHERE o.model IN ${secretValueModelsSql()})`;
-	return (
-		`(${prefix}tipo IN ${secretTipos} OR (${prefix}tipo = ${prefix}section_tipo AND EXISTS (SELECT 1 FROM ${secretTipos} s(tipo)` +
-		` WHERE position('"' || s.tipo || '"' IN CAST(${prefix}data AS text)) > 0)))`
-	);
+	// CASE guards the jsonb_each: a non-object snapshot has no column map.
+	const columnMapHoldsSecret =
+		`CASE WHEN jsonb_typeof(${prefix}data) = 'object' THEN EXISTS (SELECT 1 FROM jsonb_each(${prefix}data) c(col, bag)` +
+		` WHERE jsonb_typeof(c.bag) = 'object' AND c.bag ?| ARRAY(SELECT s.tipo::text FROM ${secretTipos} s(tipo))) ELSE false END`;
+	return `(${prefix}tipo IN ${secretTipos} OR (${prefix}tipo = ${prefix}section_tipo AND ${columnMapHoldsSecret}))`;
 }
 
 /** The snapshot's text projection, NULL on a row that may hold a secret (RCY-025). */
