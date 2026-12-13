@@ -15,7 +15,11 @@
  * names the position, never the value.
  *
  *   P. PURE: markup / word / float / negative / object / absent → refused; 1, 0
- *      and '2' accepted; the reason does not echo the value.
+ *      and '2' accepted; the reason does not echo the value; a layer stored
+ *      byte-identical is trusted (a legacy odd id does not lock the component),
+ *      an edited one is judged.
+ *   (NOT the history doors — TM restore / revert / archive / duplicate copy
+ *   stored bytes by design; WC entry.)
  *   S. THE SAVE DOOR (test3 / test100, a fresh record): a markup layer id is
  *      refused and the record stores nothing; an integer id saves (control).
  *   I. THE IMPORT: the conform step lets the markup cell through, the save door
@@ -59,10 +63,11 @@ const entry = (layers: unknown[]) => ({
 	lib_data: layers,
 });
 
-async function gate(layers: unknown[]): Promise<string | null> {
+async function gate(layers: unknown[], storedLayers: unknown[] = []): Promise<string | null> {
 	let minted = 0;
+	const stored = storedLayers.length > 0 ? [entry(storedLayers)] : [];
 	try {
-		await gateGeoEntries([entry(layers)], [], async () => ++minted, { test: 'rcy290' });
+		await gateGeoEntries([entry(layers)], stored, async () => ++minted, { test: 'rcy290' });
 		return null;
 	} catch (error) {
 		expect(error).toBeInstanceOf(DedaloError);
@@ -130,6 +135,13 @@ describe('P. the layer id law (pure)', () => {
 		const reason = (await gate([layer(MARKUP)])) ?? '';
 		expect(reason).toContain('lib_data[0].layer_id');
 		expect(reason).not.toContain('iframe');
+	});
+
+	test('a layer stored byte-identical is trusted (a legacy record stays editable); an edit of it is judged', async () => {
+		const legacy = layer(null);
+		expect(await gate([legacy, layer(1)], [legacy])).toBeNull();
+		expect(await gate([{ ...legacy, user_layer_name: 'renamed' }], [legacy])).not.toBeNull();
+		expect(await gate([layer(MARKUP)], [legacy])).not.toBeNull();
 	});
 });
 

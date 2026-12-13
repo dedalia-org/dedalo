@@ -19,3 +19,13 @@
   dev copy holds only integers (1501 layers, ids 1–3).
 - **Gate reconciliation:** `test/unit/geo_layer_id_gate_native.test.ts` (pure law, save door,
   import). No parity fixture saves a non-integer layer id → no fixture change.
+
+## Addendum 2026-12-13 — review fold: unchanged layers trusted; history doors not covered
+
+- A layer byte-identical to one the component already stores is TRUSTED, not re-judged
+  (the gate's trust-unchanged law of step 1): a record holding a legacy odd id (null, a
+  word) stays editable — its view, its other layers — instead of every save answering
+  `request.invalid_data`. An edited or new layer is judged.
+- "Every writer" above means every SAVE door. The history doors (TM restore, bulk revert,
+  archive restore, duplicate) copy stored bytes by design and do not meet the gate: a value
+  stored before this rule comes back as it was; the client's `escape_markup` covers it.

@@ -82,8 +82,13 @@
  *     text: a non-negative integer, or its decimal-digit string (the form
  *     older records may hold). Anything else — markup, a word, a float, an
  *     object — is refused `request.invalid_data` like any other gate refusal;
- *     every writer of the component meets it (the import's conform step only
- *     asks that the id be present; the append merge renumbers integers).
+ *     every SAVE door meets it (the import's conform step only asks that the id
+ *     be present; the append merge renumbers integers). A layer byte-identical
+ *     to a stored one is TRUSTED (the trust-unchanged law of step 1), so a
+ *     legacy record with an odd id stays editable — its lat/lon, its other
+ *     layers — and the client escapes what it shows. NOT met by the history
+ *     doors (TM restore / bulk revert / archive restore / duplicate copy stored
+ *     bytes by design): a value stored before this rule comes back as it was.
  *
  * REPLACE SEMANTICS. The save of an entry replaces the entry (monovalue update):
  * a value sent without `sources` stores no sources. The client always sends the
@@ -139,10 +144,16 @@ interface StoredSource {
 	content: string;
 }
 
-/** What a component already stores: its sources by id (in stored order) and its legends. */
+/** What a component already stores: its sources by id (in stored order), its legends, its layers. */
 interface StoredSiblings {
 	sources: Map<number, StoredSource>;
 	legends: Set<string>;
+	/**
+	 * Every stored lib_data layer (step 5's trusted set). Raw: canonicalized only
+	 * when an incoming layer is refusable — a layer's GeoJSON may be large, and a
+	 * well-formed save must not pay for it under the row lock.
+	 */
+	layers: unknown[];
 }
 
 /** Log-only identifiers of the save (never serialized to the client). */
@@ -187,12 +198,18 @@ function rememberSources(known: StoredSiblings, entry: Entry): void {
 	}
 }
 
+function rememberLayers(known: StoredSiblings, entry: Entry): void {
+	if (!Array.isArray(entry.lib_data)) return;
+	known.layers.push(...entry.lib_data);
+}
+
 function storedSiblings(stored: readonly unknown[]): StoredSiblings {
-	const known: StoredSiblings = { sources: new Map(), legends: new Set() };
+	const known: StoredSiblings = { sources: new Map(), legends: new Set(), layers: [] };
 	for (const entry of stored) {
 		if (!isRecord(entry)) continue;
 		rememberSources(known, entry);
 		if (isRecord(entry.legend)) known.legends.add(canonicalJson(entry.legend));
+		rememberLayers(known, entry);
 	}
 	return known;
 }
@@ -330,21 +347,28 @@ function isLayerId(id: unknown): boolean {
 	return typeof id === 'string' && /^\d{1,15}$/.test(id);
 }
 
+/** A layer step 5 refuses: not an object, or an odd id — unless stored byte-identical. */
+function isRefusedLayer(layer: unknown, known: StoredSiblings): boolean {
+	if (isRecord(layer) && isLayerId(layer.layer_id)) return false;
+	const text = canonicalJson(layer);
+	return !known.layers.some((stored) => canonicalJson(stored) === text);
+}
+
 /**
  * Every layer of `lib_data` names an identifier as its `layer_id` (header, 5).
  * The reason names the position, never the value (checked.ts: a refusal does
  * not echo what it refused).
  */
-function gateLayerIds(entry: Entry): Checked<true> {
+function gateLayerIds(entry: Entry, known: StoredSiblings): Checked<true> {
 	if (!Array.isArray(entry.lib_data)) return pass(true);
-	const index = entry.lib_data.findIndex((layer) => !isRecord(layer) || !isLayerId(layer.layer_id));
+	const index = entry.lib_data.findIndex((layer) => isRefusedLayer(layer, known));
 	return index === -1
 		? pass(true)
 		: fail(`lib_data[${index}].layer_id: a layer id is a non-negative integer`);
 }
 
 function gateEntry(entry: Entry, kept: readonly (number | null)[], run: GateRun): Checked<true> {
-	const layers = gateLayerIds(entry);
+	const layers = gateLayerIds(entry, run.known);
 	if (!layers.ok) return layers;
 	const sources = gateSources(entry, kept, run);
 	return sources.ok ? gateLegend(entry, run.known) : sources;
