@@ -89,6 +89,20 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **After a lost "new record" answer, Dédalo now finds out by itself whether the record was created.**
+
+    When the answer to a "new record" click was lost on the way back, Dédalo used to wait for your next
+    click at the same place to find out what had happened — so a deliberate "New" minutes later could
+    open the record the earlier attempt had made instead of creating one. Now it asks the server right
+    away, with no click, and tells you: either your earlier attempt did create a record (its answer had
+    been lost), or it created nothing and never will. From then on, a new click always creates a new
+    record. If you click again before that answer arrives, you still get the earlier record, with the
+    notice that says so. Also: saving a print layout in that situation no longer shows "✕ Error" beside
+    the notice, and declining a second time to replace your transcription with a run's result is no
+    longer reported as a transcription error, and is said in your language.
+
+    Wire contract: `WC-2026-12-13-idempotency-probe`.
+
 - **A 3D field now accepts only `.glb` files by default, because no other 3D format can be shown or published.**
 
     The default list of accepted 3D formats also offered `obj`, `fbx`, `dae`, `gltf` and `zip`. Dédalo has no 3D converter, so such a file was stored as the record's viewable model without being converted: the viewer could not open it and a published record served a broken file. Convert a model to `.glb` before uploading it. An administrator who set `DEDALO_3D_EXTENSIONS_SUPPORTED` keeps that setting, but a file of a type added there is now only stored as an original: the record keeps showing and publishing the `.glb` it already had (or no model), its preview is kept, and the upload says so. See [the configuration reference](./administration/configuration/config.md).
@@ -303,7 +317,7 @@ Merged since the last release; these ship with the next one.
 
 - **Publication by a project-scoped user no longer copies values from records they cannot read.**
 
-    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged. The same now holds for the image glyphs (svg) placed inside a published text and for the references of a v5-style text: a glyph or a referenced record outside the user's projects is published without its link.
+    A user limited to some projects who published their own records also published values taken from linked records outside their projects (a portal's target names, terms and their parents). Those values are now left out of the published record, and each refused link is logged. Publication by a global administrator is unchanged. The same now holds for the image glyphs (svg) placed inside a published text and for the references of a v5-style text: a glyph, a referenced record, a person or a note outside the user's projects is published without its link (the tag stays, its record address is left empty).
 
     Wire contract: `WC-2026-12-11-diffusion-hop-target-frontier`.
 
@@ -676,13 +690,13 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
-- **A publication run that fails after withdrawing records no longer forgets those withdrawals.**
+- **A publication run that fails part-way no longer forgets the records it already withdrew or published.**
 
     When a publication run withdrew records from the public site and then failed before it could
     save its progress, the note that a withdrawal was still owed was lost with the failed step, while
     the withdrawal itself had already happened on the site. A withdrawal the run could not complete
     was then never retried, and a completed one did not show as *unpublished* in the record's
-    publication history. Both are now recorded even when the run fails.
+    publication history. Likewise, records the failed run had already published lost the entry recording that publication. All of these are now recorded even when the run fails.
 
     Wire contract: `WC-2026-10-21-unpublish-markers-durable`.
 
@@ -1440,7 +1454,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 52 entries"
+??? note "Wire contract — 53 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1494,6 +1508,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-inline-images-multipart-door`
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
+    - `WC-2026-12-13-idempotency-probe`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
