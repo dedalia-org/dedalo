@@ -131,6 +131,7 @@
 	"earlier_creation_none": "Ihr früherer Versuch (um ${time}) hat nichts angelegt: Er hat den Server nie erreicht. Wiederholen Sie die Aktion, um den Datensatz anzulegen.",
 	"earlier_creation_replayed": "Ihr früherer Versuch (um ${time}) hatte bereits einen Datensatz angelegt: Seine Antwort war verloren gegangen. Diese Aktion hat nichts Neues angelegt – wiederholen Sie sie, um einen weiteren anzulegen.",
 	"earlier_creation_settled": "Ihr früherer Versuch (um ${time}) hat einen Datensatz angelegt: Seine Antwort war verloren gegangen und ist jetzt bestätigt. Eine neue Aktion legt einen neuen Datensatz an.",
+	"earlier_creation_unknown": "Ihr früherer Versuch (um ${time}) konnte nicht bestätigt werden: Er hat möglicherweise einen Datensatz angelegt. Laden Sie neu und prüfen Sie, bevor Sie ihn erneut anlegen.",
 	"edit": "Bearbeiten",
 	"email": "E-Mail",
 	"email_limit_explanation": "Die zum Versand ausgewählten E-Mails überschreiten das maximale Limit Ihres Betriebssystems, daher wurden Pakete erstellt, die dieses Maximum nicht überschreiten. Klicken Sie auf die folgenden Schaltflächen, um die E-Mails zu erstellen.",

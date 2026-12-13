@@ -134,6 +134,7 @@ import {
 	actionTableFor,
 	awaitLeaderBounded,
 	dispatchRqo,
+	evictionMemoryForTests,
 	idempotencyLedgerKey,
 	idempotencyLedgerStats,
 	ledgerGenerationForTests,
@@ -2555,6 +2556,138 @@ describe('E3 — a probe asks the ledger and never executes', () => {
 		});
 		expect(codeOf(probe)).toBe('idempotency.key_reused');
 		expect(await recordCount()).toBe(before);
+	}, 60000);
+
+	test("a probe JOINS an in-flight leader: it waits and answers the leader's answer; nothing runs twice", async () => {
+		resetIdempotencyLedgerForTests();
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.create;
+		let calls = 0;
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			table.create = async () => {
+				calls++;
+				await held;
+				return { status: 200, body: ok(424242, { requestId: 'probe-join' }) } as ApiResult;
+			};
+			const ctx = context();
+			ctx.principal = await resolvePrincipal(USER_ID);
+			const leader = dispatchRqo(parsedCreateRqo(KEY_P), ctx);
+			for (let turn = 0; turn < 1000 && idempotencyLedgerStats().entries === 0; turn++) {
+				await Promise.resolve();
+			}
+			expect(idempotencyLedgerStats().entries).toBe(1);
+			const probe = dispatchProbe(KEY_P, ledgerGenerationForTests());
+			release();
+			const [, probeResult] = await Promise.all([leader, probe]);
+			expect(calls).toBe(1);
+			expect((probeResult.body as Record<string, unknown>).idempotent_replay).toBe(true);
+			expect((probeResult.body as { data?: unknown }).data).toBe(424242);
+		} finally {
+			table.create = original as never;
+			resetIdempotencyLedgerForTests();
+		}
+	}, 60000);
+
+	test('a probe of an AMBIGUOUS entry (the leader threw) is outcome_unknown, never run', async () => {
+		resetIdempotencyLedgerForTests();
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.create;
+		let calls = 0;
+		try {
+			table.create = async () => {
+				calls++;
+				throw new Error('committed, then failed');
+			};
+			await dispatchCreate(KEY_P);
+			const probe = await dispatchProbe(KEY_P, ledgerGenerationForTests());
+			expect(codeOf(probe)).toBe('idempotency.outcome_unknown');
+			expect(calls).toBe(1);
+		} finally {
+			table.create = original as never;
+			resetIdempotencyLedgerForTests();
+		}
+	}, 60000);
+
+	test('a probe of an IDEMPOTENT action (not ledgered) is refused, never run', async () => {
+		resetIdempotencyLedgerForTests();
+		const table = actionTableFor('dd_core_api');
+		if (table === undefined) throw new Error('dd_core_api is not registered');
+		const original = table.count;
+		let calls = 0;
+		try {
+			table.count = async () => {
+				calls++;
+				return { status: 200, body: ok(0, { requestId: 'probe-count' }) } as ApiResult;
+			};
+			const ctx = context();
+			ctx.principal = await resolvePrincipal(USER_ID);
+			const rqo = rqoSchema.parse({
+				action: 'count',
+				dd_api: 'dd_core_api',
+				source: { model: 'section', tipo: SECTION, section_tipo: SECTION },
+				idempotency_key: KEY_Q,
+				idempotency_generation: ledgerGenerationForTests(),
+				idempotency_probe: true,
+			});
+			const probe = await dispatchRqo(rqo, ctx);
+			expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
+			expect(calls).toBe(0);
+		} finally {
+			table.count = original as never;
+		}
+	}, 60000);
+
+	test('a key EVICTED for capacity (it ran, its answer is gone) is never called "abandoned" by a probe, nor re-run by a resend', async () => {
+		resetIdempotencyLedgerForTests();
+		await dispatchCreate(KEY_P);
+		const ctx = context();
+		const ledgerKey = idempotencyLedgerKey(parsedCreateRqo(KEY_P), ctx, 'dd_core_api:create');
+		// the process-wide backstop pushes the (oldest) create entry out
+		seedIdempotencyLedgerForTests(idempotencyLedgerStats().maxEntries + 1, 8);
+		sweepIdempotencyLedgerForTests(Date.now());
+		expect(evictionMemoryForTests(ledgerKey ?? undefined).has, 'remembered').toBe(true);
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_P, ledgerGenerationForTests());
+		expect(codeOf(probe), 'not abandoned: it RAN').toBe('idempotency.replay_unavailable');
+		const resend = await dispatchReplay(KEY_P, ledgerGenerationForTests());
+		expect(codeOf(resend), 'not executed again').toBe('idempotency.replay_unavailable');
+		expect(await recordCount()).toBe(before);
+		resetIdempotencyLedgerForTests();
+	}, 60000);
+
+	test('a TOMBSTONE the sweeps drop is remembered: the late original is still refused, never run', async () => {
+		resetIdempotencyLedgerForTests();
+		const before = await recordCount();
+		expect(codeOf(await dispatchProbe(KEY_Q, ledgerGenerationForTests()))).toBe(
+			'idempotency.abandoned',
+		);
+		seedIdempotencyLedgerForTests(idempotencyLedgerStats().maxEntries + 1, 8);
+		sweepIdempotencyLedgerForTests(Date.now());
+		const late = await dispatchCreate(KEY_Q);
+		expect((late.body as { ok?: unknown }).ok).toBe(false);
+		expect(await recordCount()).toBe(before);
+		resetIdempotencyLedgerForTests();
+	}, 60000);
+
+	test('when the eviction memory itself OVERFLOWED, a probe of an unknown key is not definite: refused, nothing closed', async () => {
+		resetIdempotencyLedgerForTests();
+		const stats = idempotencyLedgerStats();
+		seedIdempotencyLedgerForTests(stats.maxEntries * 5 + 1, 8);
+		sweepIdempotencyLedgerForTests(Date.now());
+		expect(evictionMemoryForTests().overflowAt).not.toBeNull();
+		const before = await recordCount();
+		const probe = await dispatchProbe(KEY_Q, ledgerGenerationForTests());
+		expect(codeOf(probe)).toBe('idempotency.replay_unavailable');
+		const ledgerKey = idempotencyLedgerKey(parsedCreateRqo(KEY_Q), context(), 'dd_core_api:create');
+		expect(evictionMemoryForTests(ledgerKey ?? undefined).has).toBe(false);
+		expect(await recordCount()).toBe(before);
+		resetIdempotencyLedgerForTests();
 	}, 60000);
 });
 

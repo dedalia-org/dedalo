@@ -452,7 +452,7 @@ export const ERROR_REGISTRY = {
 		category: 'conflict',
 		status: 409,
 		label_key: 'error_idempotency_abandoned',
-		message: 'The first attempt never arrived; it was closed and will not run',
+		message: 'The first attempt had not arrived when its key was closed; it will not run',
 		severity: 'info',
 		disclosure: 'operator',
 		retryable: false,

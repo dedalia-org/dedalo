@@ -412,6 +412,12 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// LIFECYCLE: incremented when a leader stores its outcome, decremented by
 	// dropLedgerEntry on every eviction, and zeroed with the map by the test seam.
 	'core/api/dispatch.ts:idempotencyLedgerBytes',
+	// IDEMPOTENCY eviction-memory overflow mark (WC-2026-12-13-idempotency-probe):
+	// a TIMESTAMP (or null) of when the eviction memory last forgot a key inside
+	// the TTL — never request identity. LIFECYCLE: set by evictLedgerEntry at the
+	// bound, read by closeProbedKey, ignored once a TTL has passed, nulled by the
+	// test seam.
+	'core/api/dispatch.ts:evictionMemoryOverflowAt',
 	// RFC 7050 NAT64 prefix discovery cache (the SSRF guard, security/ssrf_guard.ts).
 	// Holds the NAT64 prefixes of the NETWORK this process sits on — install/host
 	// state, never a user, session, language, record or request. It is TIGHTEN-ONLY
@@ -829,6 +835,14 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// is KEPT on purpose, marked ambiguous, because a thrown handler may already
 	// have committed. Cleared wholesale only by resetIdempotencyLedgerForTests.
 	'core/api/dispatch.ts:idempotencyLedger',
+	// IDEMPOTENCY eviction memory (WC-2026-12-13-idempotency-probe): ledger keys
+	// dropped for CAPACITY inside the TTL → their createdAt, so a probe never
+	// calls a key that RAN "abandoned" and a resend never executes it again. Keys
+	// embed the AUTHENTICATED principal (same law as idempotencyLedger): no entry
+	// answers another user. LIFECYCLE: written only by evictLedgerEntry, pruned
+	// there past the TTL and at IDEMPOTENCY_MAX_EVICTED_KEYS, read and pruned by
+	// refuseEvictedKey, cleared wholesale only by resetIdempotencyLedgerForTests.
+	'core/api/dispatch.ts:evictedLedgerKeys',
 ]);
 
 /**

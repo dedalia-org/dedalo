@@ -131,6 +131,7 @@
 	"earlier_creation_none": "您之前的尝试（${time}）没有创建任何内容：它从未到达服务器。请重复该操作以创建记录。",
 	"earlier_creation_replayed": "您之前的尝试（${time}）已创建了一条记录：其响应已丢失。此操作未创建任何新内容——请重复操作以创建另一条。",
 	"earlier_creation_settled": "您之前的尝试（${time}）确实创建了一条记录：其响应曾丢失，现已确认。新的操作将创建新记录。",
+	"earlier_creation_unknown": "无法确认您之前的尝试（${time}）：它可能已创建了一条记录。请重新加载并检查后再创建。",
 	"edit": "编辑",
 	"email": "电子邮件",
 	"email_limit_explanation": "选择发送的邮件已超出操作系统的最大限制，我们已创建不超过此最大值的邮件包。请点击以下按钮创建邮件。",

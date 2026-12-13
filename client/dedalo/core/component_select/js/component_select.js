@@ -33,7 +33,7 @@
 	import {common, create_source} from '../../common/js/common.js'
 	import {component_common} from '../../component_common/js/component_common.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
 	import {clone} from '../../common/js/utils/index.js'
 	import {render_edit_component_select} from './render_edit_component_select.js'
 	import {render_list_component_select} from './render_list_component_select.js'
@@ -235,7 +235,12 @@ component_select.prototype.add_new_element = async function(target_section_tipo)
 	// own key (common/js/unknown_outcome.js), never a second record
 		const api_response = await request_once(
 			'select.add_new_element|' + self.id_base + '|' + self.lang + '|' + target_section_tipo,
-			{body : rqo}
+			{
+				body		: rqo,
+				// the AUTOMATIC settle found the record a lost answer had created:
+				// the field re-reads (unknown_outcome.js refresh_after_settle)
+				on_settled	: () => refresh_after_settle(self)
+			}
 		)
 		if(SHOW_DEBUG===true) {
 			console.log('add_new_element api_response:', api_response);

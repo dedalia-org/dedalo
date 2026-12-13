@@ -685,6 +685,46 @@ describe(`COMPONENT_PORTAL DATA OPERATIONS`, async function() {
 			}
 		})
 
+		it(`${portal_model} a lost add_new_element answer settled by itself: the field re-reads, with no second '+'`, async function() {
+
+			const instance = await get_portal_instance('edit', 'default', portal_section_id)
+			await instance.render()
+			const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+			const original_fetch = window.fetch
+			const sent = []
+			window.fetch = async (url, init) => {
+				let body = null
+				try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+				if (body?.action==='save' && body?.data?.changed_data?.[0]?.action==='add_new_element') {
+					sent.push(body)
+					return body.idempotency_probe===true
+						? envelope(200, {ok: true, request_id: 'rq-ps', ledger_generation: 'gen-p', idempotent_replay: true, data: { created_section_id: 987655, context: [], data: [] }})
+						: envelope(409, {ok: false, request_id: 'rq-p0', ledger_generation: 'gen-p', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+				}
+				return original_fetch(url, init)
+			}
+			const refreshes = []
+			const original_refresh = instance.refresh
+			instance.refresh = async (options) => { refreshes.push(options); return true }
+			try {
+				assert.isFalse(await instance.add_new_element(portal_section), 'unknown outcome')
+				const deadline = Date.now() + 5000
+				while (refreshes.length===0 && Date.now() < deadline) {
+					await new Promise((resolve) => setTimeout(resolve, 50))
+				}
+				assert.lengthOf(sent, 2, 'the original and ONE probe')
+				assert.isTrue(sent[1].idempotency_probe)
+				assert.lengthOf(refreshes, 1, 'the field re-reads by itself')
+				assert.isTrue(refreshes[0].build_autoload)
+				assert.isUndefined(refreshes[0].tmp_api_response, 'never the stored (earlier) answer')
+			} finally {
+				window.fetch = original_fetch
+				instance.refresh = original_refresh
+				clear_create_holds()
+				await instance.destroy(true, true, true)
+			}
+		})
+
 		it(`${portal_model} CONTROL: a fresh add_new_element still renders its own answer (no extra read)`, async function() {
 
 			const instance = await get_portal_instance('edit', 'default', portal_section_id)

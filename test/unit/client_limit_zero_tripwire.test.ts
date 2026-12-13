@@ -177,7 +177,9 @@ describe('client_limit_zero_tripwire', () => {
 			// which refuses limit/offset, and the server answers the whole set) — the
 			// limit:0 scan above still covers it like every client file
 			'client/dedalo/core/ts_object/js/render_ts_line.js',
-			'client/dedalo/core/ts_object/js/render_ts_id_column.js',
+			// render_ts_id_column.js left this list 2026-12-13: its children reload after
+			// an add MOVED to ts_object.reload_children_after_add (the automatic settle
+			// of a lost add runs it too), so the bound is resolved in ts_object.js below
 			'client/dedalo/core/ts_object/js/ts_object.js',
 			'client/dedalo/core/component_email/js/component_email.js',
 			// relation_list.js left this list 2026-12-05: its "open related records"

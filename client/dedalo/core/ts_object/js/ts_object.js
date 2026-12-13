@@ -26,7 +26,7 @@
 	import {ApiError, CLIENT_ERROR, request_failed, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {error_text, render_build_failure} from '../../common/js/render_api_error.js'
-	import {request_complete, max_page_limit} from '../../common/js/sqo_limit.js'
+	import {request_complete, max_page_limit, bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
 
 
@@ -1603,8 +1603,12 @@ ts_object.prototype.add_child = async function() {
 
 	// API request — ONCE (RCY-288): an add_child whose outcome is unknown is
 	// replayed by the next add under the same parent, never a second empty term
+		const self = this
 		const api_response = await request_once('ts.add_child|' + this.section_tipo + '|' + this.section_id, {
-			body : rqo
+			body		: rqo,
+			// the AUTOMATIC settle found the term a lost answer had created: the
+			// children re-read, so the tree shows the term the notice names
+			on_settled	: () => (self.status==='destroyed' ? null : self.reload_children_after_add())
 		})
 
 		// debug
@@ -1630,6 +1634,55 @@ ts_object.prototype.add_child = async function() {
 
 	return api_response
 }//end add_child
+
+
+
+/**
+* RELOAD_CHILDREN_AFTER_ADD
+* Re-reads this node's children after a child was added and re-renders them:
+* the '+' button after its add, and the AUTOMATIC settle of a lost add_child
+* answer (unknown_outcome.js on_settled — the tree shows the term the notice
+* names).
+* Pagination is built by value (never mutate the cached
+* self.children_data.pagination): with a page held, restart at offset 0 with the
+* SAME page size so the list reveals the new child (audit P2-31 / CLI-30: this
+* sent `limit: 0` — the whole branch — exactly when the node was paginated). A
+* SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts the
+* positions the search covered — ask the door's own page instead.
+* Then update_children_state syncs children_data AND has_descriptor_children,
+* re-renders the children and refreshes the term line so the expand arrow
+* appears on a former leaf node.
+* @returns {Promise<boolean>} whether the children state was updated
+*/
+ts_object.prototype.reload_children_after_add = async function() {
+
+	const self = this
+
+	const held_page = self.children_data?.pagination
+	const pagination = held_page
+		? (held_page.cut===true
+			? { offset: 0 }
+			: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
+		: null
+
+	// cache:false forces a fresh server request so the new child appears
+	const children_data = await self.get_children_data({
+		pagination	: pagination,
+		children	: null,
+		cache		: false
+	})
+	if (!children_data) {
+		console.warn("[ts_object.reload_children_after_add] Error, children_data is null");
+		return false
+	}
+
+	return self.update_children_state({
+		children_data	: children_data,
+		render			: true,
+		refresh_content	: true,
+		show_children	: true
+	})
+}//end reload_children_after_add
 
 
 

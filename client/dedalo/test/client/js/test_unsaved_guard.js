@@ -42,8 +42,8 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {events_init, reset_unsaved_data, register_unsaved_instance} from '../../../core/common/js/events.js'
 import {check_unsaved_data, is_replayable, UNKNOWN_SAVE_REPLAY_WINDOW_MS} from '../../../core/component_common/js/component_common.js'
-import {data_manager} from '../../../core/common/js/data_manager.js'
-import {request_once, has_create_hold, clear_create_holds, settle_pending} from '../../../core/common/js/unknown_outcome.js'
+import {data_manager, request_activity} from '../../../core/common/js/data_manager.js'
+import {request_once, has_create_hold, clear_create_holds, settle_pending, SETTLE_DELAYS_MS} from '../../../core/common/js/unknown_outcome.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 
 
@@ -829,6 +829,7 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 	const said_earlier = () => said('earlier_creation_replayed', /created nothing new/)
 	const said_settled = () => said('earlier_creation_settled', /did create a record/)
 	const said_none = () => said('earlier_creation_none', /created nothing: it never reached/)
+	const said_unknown = () => said('earlier_creation_unknown', /could not be confirmed/)
 
 	const body = {action: 'rcy288_create', dd_api: 'dd_core_api', source: {section_tipo: 'test3'}}
 
@@ -873,9 +874,13 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 		}, () => abandoned())
 	})
 
-	it('a probe answered "still running" is asked again later, then settles (no click)', async function() {
+	it('a probe answered "still running" is asked again later, then settles (no click); its failures are never announced', async function() {
+		assert.isBelow(SETTLE_DELAYS_MS[0], 6000, 'the wait below covers the first re-ask')
+		const api_errors = []
+		const error_token = event_manager.subscribe('api_error', (e) => api_errors.push(e))
 		await with_creates(() => in_progress(), async (sent, probes) => {
 			await request_once('rcy288|later', {body})
+			assert.lengthOf(api_errors, 1, 'the original failure is announced')
 			await settle_pending('rcy288|later')
 			assert.isTrue(has_create_hold('rcy288|later'), 'still unknown: held')
 			const deadline = Date.now() + 8000
@@ -886,7 +891,8 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 			assert.isFalse(has_create_hold('rcy288|later'), 'settled on the second answer')
 			assert.lengthOf(said_settled(), 1)
 			assert.lengthOf(sent, 1, 'nothing re-sent as a creation')
-		}, (n) => n === 1 ? in_progress() : earlier(88))
+			assert.lengthOf(api_errors, 1, 'the background probe\'s own refusal is not')
+		}, (n) => n === 1 ? in_progress() : earlier(88)).finally(() => event_manager.unsubscribe(error_token))
 	})
 
 	// The owner kept the earlier-record notice for an operator who acts BEFORE
@@ -903,9 +909,14 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 			: created(500 + n), async (sent, probes) => {
 			const before = Date.now()
 			await request_once('rcy288|earlier', {body})
+			const pending_before = request_activity.pending()
 			const gesture = request_once('rcy288|earlier', {body: {...body, source: {section_tipo: 'test3', other: 1}}})
+			const double_click = request_once('rcy288|earlier', {body})
+			assert.isAbove(request_activity.pending(), pending_before, 'the waiting gesture shows the busy cue')
 			release_probe()
 			const replayed = await gesture
+			const doubled = await double_click
+			assert.strictEqual(doubled.data, 77, 'a double-click gets the same earlier record')
 			assert.lengthOf(probes, 1)
 			assert.lengthOf(sent, 1, 'nothing new sent for the gesture')
 			assert.strictEqual(replayed.data, 77, 'the earlier creation\'s own answer')
@@ -962,23 +973,63 @@ describe('UNKNOWN-OUTCOME CREATION (RCY-288): a record-creating door settles a l
 		})
 	})
 
-	it('a PINNED creation hold (the probe met a restarted ledger) answers once with nothing sent, then frees the door', async function() {
+	it('a hold the probe CANNOT settle (a restarted ledger) is said once and RELEASED by itself: the next New creates', async function() {
 		await with_creates((n) => n === 1 ? in_progress() : created(500 + n), async (sent, probes) => {
 			await request_once('rcy288|pin', {body})
 			await settle_pending('rcy288|pin')
 			assert.lengthOf(probes, 1)
-			assert.isTrue(has_create_hold('rcy288|pin'), 'pinned: never replayable again')
-
-			const told = await request_once('rcy288|pin', {body})
-			assert.isTrue(told.held_unknown_outcome === true && told.ok === false, 'reload and check, once more')
-			assert.lengthOf(sent, 1, 'nothing sent for the pinned hold')
 			assert.isFalse(has_create_hold('rcy288|pin'), 'released: nothing can resolve it any more')
+			assert.lengthOf(said_unknown(), 1, 'reload and check, said once, with no click')
 
 			const next = await request_once('rcy288|pin', {body})
 			assert.lengthOf(sent, 2, 'the next gesture is sent')
 			assert.notStrictEqual(sent[1].idempotency_key, sent[0].idempotency_key, 'a NEW operation')
 			assert.strictEqual(next.data, 502)
 		}, () => replay_unavailable())
+	})
+
+	it('a gesture that waited on a probe the ledger cannot answer is told reload-and-check (nothing sent), then the door is free', async function() {
+		let release_probe = null
+		const gate = new Promise((resolve) => { release_probe = resolve })
+		await with_creates((n) => n === 1 ? in_progress() : created(700 + n), async (sent) => {
+			await request_once('rcy288|pin2', {body})
+			const gesture = request_once('rcy288|pin2', {body})
+			release_probe()
+			const told = await gesture
+			assert.isTrue(told.held_unknown_outcome === true && told.ok === false)
+			assert.lengthOf(sent, 1, 'nothing sent for it')
+			assert.isFalse(has_create_hold('rcy288|pin2'))
+			const next = await request_once('rcy288|pin2', {body})
+			assert.strictEqual(next.data, 702)
+		}, () => gate.then(() => replay_unavailable()))
+	})
+
+	it('a FAILURE the ledger answered for the earlier attempt settles it as "created nothing"', async function() {
+		const stored_failure = () => envelope(400, {ok: false, request_id: 'rq-288-sf', ledger_generation: GENERATION, idempotent_replay: true, error: {code: 'request.invalid', message: 'invalid', retryable: false}})
+		await with_creates((n) => n === 1 ? in_progress() : created(800 + n), async (sent, probes) => {
+			await request_once('rcy288|sf', {body})
+			await settle_pending('rcy288|sf')
+			assert.lengthOf(probes, 1, 'asked once, not again every minute')
+			assert.isFalse(has_create_hold('rcy288|sf'))
+			assert.lengthOf(said_none(), 1)
+		}, () => stored_failure())
+	})
+
+	it('the door\'s own refresh (on_settled) runs when the settle finds the record — not when the operator\'s gesture got it, nor for nothing created', async function() {
+		const refreshed = []
+		await with_creates((n) => n === 1 ? in_progress() : created(900 + n), async () => {
+			await request_once('rcy288|ref', {body, on_settled: (r) => refreshed.push(r.data)})
+			await settle_pending('rcy288|ref')
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			assert.deepEqual(refreshed, [77], 'the field/tree shows the record the notice names')
+		}, () => earlier(77))
+		refreshed.length = 0
+		await with_creates((n) => n === 1 ? in_progress() : created(900 + n), async () => {
+			await request_once('rcy288|ref2', {body, on_settled: () => refreshed.push('x')})
+			await settle_pending('rcy288|ref2')
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			assert.deepEqual(refreshed, [], 'nothing created: nothing to show')
+		}, () => abandoned())
 	})
 
 	it('a REAL door: section New after a lost answer is settled by itself — the next New creates a NEW record', async function() {

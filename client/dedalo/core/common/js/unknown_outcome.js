@@ -32,7 +32,7 @@
 import { request_failed } from './api_error.js';
 import { format_label } from './common.js';
 // imports
-import { data_manager } from './data_manager.js';
+import { data_manager, request_activity } from './data_manager.js';
 import { outcome_unknown } from './error_dispatch.js';
 import { event_manager } from './event_manager.js';
 
@@ -166,16 +166,32 @@ export const SETTLE_DELAYS_MS = Object.freeze([2000, 5000, 15000, 30000, 60000])
  * @param {Object} options - data_manager.request options (body, timeout, …)
  * @returns {Promise<Object>} the envelope, like data_manager.request
  */
-export const request_once = async function (door_key, options) {
+export const request_once = async function (door_key, request_options) {
+	// on_settled: the door's own refresh when the AUTOMATIC settle finds that the
+	// earlier attempt created a record (the field or tree shows it) — not a
+	// data_manager option
+	const { on_settled = null, ...options } = request_options ?? {};
 	const held = create_holds.get(door_key);
 	if (held) {
 		// the operator acts: the automatic settle stops here (a probe in flight
 		// is awaited — its answer is this gesture's — and no later one is sent)
 		take_hold(held);
-		if (held.settling) await held.settling;
+		if (held.settling) {
+			// the probe is a background call: the operator waiting on it sees the
+			// page's busy cue, like for any request
+			const end_wait = request_activity.begin();
+			try {
+				await held.settling;
+			} finally {
+				end_wait();
+			}
+		}
 		if (held.outcome?.state === 'created') {
-			// the settle found the earlier record while the operator acted
-			return mark_earlier_creation(held, held.outcome.api_response);
+			// the settle found the earlier record while the operator acted: said
+			// once (a double-click gets the same record, unsaid)
+			const tell = held.outcome.told !== true;
+			held.outcome.told = true;
+			return mark_earlier_creation(held, held.outcome.api_response, tell);
 		}
 	}
 	if (held && held.outcome?.state !== 'none') {
@@ -191,7 +207,7 @@ export const request_once = async function (door_key, options) {
 		}
 		const api_response = await data_manager.replay(held.replay);
 		if (api_response?.error?.code !== ABANDONED_CODE) {
-			settle_hold(door_key, held, api_response);
+			settle_hold(door_key, held, api_response, on_settled);
 			return mark_earlier_creation(held, api_response);
 		}
 		// a probe closed the key before: the earlier attempt created nothing,
@@ -207,7 +223,7 @@ export const request_once = async function (door_key, options) {
 		...options,
 		retries: asked === undefined || asked === null ? asked : Math.max(2, Number(asked) || 2),
 	});
-	settle_hold(door_key, null, api_response);
+	settle_hold(door_key, null, api_response, on_settled);
 
 	return api_response;
 }; //end request_once
@@ -239,15 +255,16 @@ const EARLIER_CREATION_REMOVE_MS = 20000;
  * request_once). Anything else is returned untouched.
  * @param {Object} held - the hold that was replayed ({replay, error})
  * @param {Object} api_response
+ * @param {boolean} [tell=true] - say it (false: already said for this hold)
  * @returns {Object} the envelope (a marked copy for an earlier creation)
  */
-export const mark_earlier_creation = function (held, api_response) {
+export const mark_earlier_creation = function (held, api_response, tell = true) {
 	if (request_failed(api_response) || api_response?.idempotent_replay !== true) {
 		return api_response;
 	}
 	const created = typeof held?.replay?.created === 'number' ? held.replay.created : null;
 	const marked = { ...api_response, earlier_creation: { created } };
-	tell_earlier_creation(created);
+	if (tell) tell_earlier_creation(created);
 	return marked;
 }; //end mark_earlier_creation
 
@@ -281,9 +298,10 @@ const tell_earlier_creation = function (created) {
  * @param {string} door_key
  * @param {Object|null} held - the hold this answer replayed, or null
  * @param {Object} api_response
+ * @param {Function|null} [on_settled] - the door's refresh (see start_settle)
  * @returns {void}
  */
-const settle_hold = function (door_key, held, api_response) {
+const settle_hold = function (door_key, held, api_response, on_settled = null) {
 	if (!request_failed(api_response)) {
 		create_holds.delete(door_key);
 		return;
@@ -291,7 +309,15 @@ const settle_hold = function (door_key, held, api_response) {
 	if (outcome_unknown(api_response.error)) {
 		const replay = held ? held.replay : api_response.replay || null;
 		if (replay) {
-			const hold = { replay, error: api_response.error, settling: null, timer: null, taken: false, outcome: null };
+			const hold = {
+				replay,
+				error: api_response.error,
+				on_settled: typeof on_settled === 'function' ? on_settled : null,
+				settling: null,
+				timer: null,
+				taken: false,
+				outcome: null,
+			};
 			create_holds.set(door_key, hold);
 			// RESOLVED AT ONCE (RCY-288 owner ruling 2026-12-13): no click needed
 			start_settle(door_key, hold, 0);
@@ -352,7 +378,12 @@ const take_hold = function (hold) {
 const start_settle = function (door_key, hold, attempt) {
 	const run = () => {
 		hold.timer = null;
-		if (hold.taken || create_holds.get(door_key) !== hold || !is_replayable(hold)) return;
+		if (hold.taken || create_holds.get(door_key) !== hold) return;
+		if (!is_replayable(hold)) {
+			// the window closed with the outcome still unknown: said, released
+			release_unknown(door_key, hold);
+			return;
+		}
 		hold.settling = settle_once(door_key, hold, attempt).finally(() => {
 			hold.settling = null;
 		});
@@ -386,30 +417,72 @@ const settle_once = async function (door_key, hold, attempt) {
 		// the ledger's own answer: the earlier attempt created this record
 		create_holds.delete(door_key);
 		hold.outcome = { state: 'created', api_response };
-		if (!hold.taken) tell_settled('earlier_creation_settled', hold);
+		if (!hold.taken) {
+			tell_settled('earlier_creation_settled', hold);
+			refresh_door(door_key, hold);
+		}
 		return;
 	}
 	const code = api_response?.error?.code;
-	if (code === ABANDONED_CODE) {
+	// abandoned (the key closed: it never ran), or a FAILURE the ledger itself
+	// answered (`idempotent_replay`: the earlier attempt's own definite refusal)
+	if (code === ABANDONED_CODE || api_response?.idempotent_replay === true) {
 		create_holds.delete(door_key);
 		hold.outcome = { state: 'none' };
 		if (!hold.taken) tell_settled('earlier_creation_none', hold);
 		return;
 	}
 	if (NON_REPLAYABLE_CODES.has(code)) {
-		// pinned: the next gesture says reload-and-check once (request_once)
+		// the ledger cannot tell (the earlier attempt threw after it may have
+		// written; a restarted ledger): said once, released — the operator
+		// reloads and checks, and the next gesture is a new creation
 		hold.error = api_response.error;
+		if (!hold.taken) release_unknown(door_key, hold);
 		return;
 	}
 	if (!hold.taken) start_settle(door_key, hold, attempt + 1);
 }; //end settle_once
 
 /**
+ * RELEASE_UNKNOWN
+ * The settle cannot learn the outcome (a non-replayable answer, or the replay
+ * window closed): the operator is told to reload and check — once — and the
+ * hold is released, so the next deliberate gesture creates (owner ruling: a
+ * later New always creates a new record).
+ * @param {string} door_key
+ * @param {Object} hold
+ * @returns {void}
+ */
+const release_unknown = function (door_key, hold) {
+	create_holds.delete(door_key);
+	hold.outcome = { state: 'unknown' };
+	tell_settled('earlier_creation_unknown', hold);
+}; //end release_unknown
+
+/**
+ * REFRESH_DOOR
+ * The door's own refresh after the automatic settle found the earlier record
+ * (portal/select field, thesaurus children): it shows the record the notice
+ * names. A throwing refresh is logged, never propagated into the settle.
+ * @param {string} door_key
+ * @param {Object} hold
+ * @returns {void}
+ */
+const refresh_door = function (door_key, hold) {
+	if (typeof hold.on_settled !== 'function') return;
+	Promise.resolve()
+		.then(() => hold.on_settled(hold.outcome.api_response))
+		.catch((error) => {
+			console.warn('[unknown_outcome] the door refresh after the settle failed', { door_key, error });
+		});
+}; //end refresh_door
+
+/**
  * TELL_SETTLED
  * What the automatic settle found, said once: the earlier attempt DID create a
  * record (its answer had been lost), or it created nothing. Either way a new
  * action now creates a new record.
- * @param {string} label_key - earlier_creation_settled | earlier_creation_none
+ * @param {string} label_key - earlier_creation_settled | _none | _unknown
  * @param {Object} hold
  * @returns {Object} the published payload
  */
@@ -419,10 +492,14 @@ const tell_settled = function (label_key, hold) {
 		typeof created === 'number'
 			? new Date(created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 			: '?';
-	const fallback =
-		label_key === 'earlier_creation_settled'
-			? 'Your earlier attempt (at ${time}) did create a record: its answer had been lost and has now been confirmed. A new action creates a new record.'
-			: 'Your earlier attempt (at ${time}) created nothing: it never reached the server. Repeat the action to create the record.';
+	const fallback = {
+		earlier_creation_settled:
+			'Your earlier attempt (at ${time}) did create a record: its answer had been lost and has now been confirmed. A new action creates a new record.',
+		earlier_creation_none:
+			'Your earlier attempt (at ${time}) created nothing: it never reached the server. Repeat the action to create the record.',
+		earlier_creation_unknown:
+			'Your earlier attempt (at ${time}) could not be confirmed: it may have created a record. Reload and check before creating it again.',
+	}[label_key];
 	const template = (typeof get_label !== 'undefined' && get_label?.[label_key]) || fallback;
 	const payload = {
 		msg: format_label(template, { time }),
@@ -432,6 +509,21 @@ const tell_settled = function (label_key, hold) {
 	event_manager.publish('notification', payload);
 	return payload;
 }; //end tell_settled
+
+/**
+ * REFRESH_AFTER_SETTLE
+ * A field door's `on_settled` (portal/select '+'): the automatic settle found
+ * that the earlier attempt created and linked a record, so the field re-reads
+ * its current state and shows it. A destroyed instance is left alone.
+ * @param {Object} instance - a component instance
+ * @returns {Promise<boolean>|null}
+ */
+export const refresh_after_settle = function (instance) {
+	if (!instance || instance.status === 'destroyed' || typeof instance.refresh !== 'function') {
+		return null;
+	}
+	return instance.refresh({ destroy: false, build_autoload: true });
+}; //end refresh_after_settle
 
 /**
  * SETTLE_PENDING

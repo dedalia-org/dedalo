@@ -131,6 +131,7 @@
 	"earlier_creation_none": "El vostre intent anterior (a les ${time}) no va crear res: no va arribar mai al servidor. Repetiu l'acció per crear el registre.",
 	"earlier_creation_replayed": "El vostre intent anterior (a les ${time}) ja havia creat un registre: se n'havia perdut la resposta. Aquesta acció no ha creat res de nou; repetiu-la per crear-ne un altre.",
 	"earlier_creation_settled": "El vostre intent anterior (a les ${time}) sí que va crear un registre: se n'havia perdut la resposta i ara s'ha confirmat. Una acció nova crea un registre nou.",
+	"earlier_creation_unknown": "No s'ha pogut confirmar el vostre intent anterior (a les ${time}): potser va crear un registre. Torneu a carregar i comproveu-ho abans de crear-lo de nou.",
 	"edit": "Editar",
 	"email": "E-mail",
 	"email_limit_explanation": "Els correus seleccionats per enviar superen el límit màxim del vostre sistema operatiu, per la qual cosa s'ha procedit a crear paquets que no superin aquest màxim. Feu clic als botons següents per crear els correus.",

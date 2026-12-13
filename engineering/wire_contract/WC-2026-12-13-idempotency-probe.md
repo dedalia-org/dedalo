@@ -51,3 +51,32 @@ unkeyed → refused, nothing closed; different bytes → key_reused; positive co
 flag executes), `client/dedalo/test/client/js/test_unsaved_guard.js` ('UNKNOWN-OUTCOME CREATION':
 automatic settle → the next New creates a new record, abandoned, asked again, operator mid-probe,
 pinned, the real section New door).
+
+## Addendum 2026-12-13 — review fold (eviction memory, release, door refresh)
+
+- **Eviction memory (server).** A ledger entry dropped for CAPACITY (per-principal or
+  process-wide) while inside the TTL leaves its key in `evictedLedgerKeys` (key → createdAt,
+  pruned at the TTL, bounded at 4 × the entry cap). Such a key RAN here, so any request under it
+  — a probe or a resend — is refused `idempotency.replay_unavailable`: a probe never answers
+  `abandoned` for it (the client would say "created nothing" and the next New would make a
+  second record), and a resend never executes it again (this closes the eviction half of the
+  ledger's documented residual (b)). If the memory itself overflows, probes of unknown keys are
+  refused for one TTL instead of closing them. A swept tombstone is remembered the same way, so
+  the late original stays refused.
+- **Release (client).** A hold the probe cannot settle (`outcome_unknown`, `replay_unavailable`)
+  or whose replay window closes is released with one notice (`earlier_creation_unknown`:
+  reload and check) — the next deliberate New creates. A failure the LEDGER answered
+  (`ok:false` + `idempotent_replay`) settles as "created nothing". An operator gesture taken
+  while the hold is pinned still gets `held_unknown_outcome` once.
+- **Door refresh (client).** `request_once(door_key, {on_settled})`: when the automatic settle
+  finds the record, the portal/select field re-reads (`refresh_after_settle`) and the thesaurus
+  parent re-reads its children (`ts_object.reload_children_after_add`, also the '+' button's
+  own reload). A gesture waiting on a probe in flight shows the page's busy cue; a double-click
+  then gets the earlier record twice, said once.
+
+Gates added: `client_idempotency_tripwire` §E3 (probe joins an in-flight leader; probe of an
+ambiguous entry; idempotent action refused; evicted key → probe and resend refused; swept
+tombstone still refuses; memory overflow → probe refused), `client_unknown_outcome_save`
+(refreshing doors pass `on_settled`), `test_unsaved_guard` (released pinned hold, waited gesture
+on a pinned probe, stored failure, on_settled, busy cue, double-click, silent probe failures),
+`test_component_portal` (field re-reads by itself), `test_ts_object` (children re-read).

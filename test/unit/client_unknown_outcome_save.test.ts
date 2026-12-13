@@ -282,3 +282,30 @@ describe('no door writes into an earlier creation', () => {
 		expect(publish).toBeGreaterThan(guard);
 	});
 });
+
+// RCY-288 owner ruling (2026-12-13): the AUTOMATIC settle of a lost answer may
+// find that the earlier attempt DID create the record. A door whose result is
+// VISIBLE in place (the portal/select '+' links a record into the field, the
+// thesaurus '+' adds a term under its parent) must then show it — the notice
+// names a record the operator can see — so it hands request_once its own
+// refresh (`on_settled`). Opening doors (section New/Duplicate) and two-step
+// writing doors show nothing in place.
+const REFRESHING_DOORS: Readonly<Record<string, string>> = {
+	'portal.add_new_element': 'client/dedalo/core/component_portal/js/component_portal.js',
+	'select.add_new_element': 'client/dedalo/core/component_select/js/component_select.js',
+	'ts.add_child': 'client/dedalo/core/ts_object/js/ts_object.js',
+};
+
+describe('a door showing its creation in place refreshes when the settle finds it', () => {
+	for (const [key, file] of Object.entries(REFRESHING_DOORS)) {
+		test(`${key} passes on_settled to request_once`, () => {
+			const source = read(file);
+			const at = source.indexOf(`'${key}|`);
+			expect(at, `${key} door found`).toBeGreaterThan(-1);
+			const call = source.slice(source.lastIndexOf('request_once(', at), source.indexOf('\n\t\t)', at) + 4);
+			const options = source.slice(at, source.indexOf('})', at) + 2);
+			expect(`${call}${options}`).toMatch(/\bon_settled\s*:/);
+		});
+	}
+});
+

@@ -50,7 +50,7 @@
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {data_manager} from '../../common/js/data_manager.js'
-	import {request_once} from '../../common/js/unknown_outcome.js'
+	import {request_once, refresh_after_settle} from '../../common/js/unknown_outcome.js'
 	import {
 		common,
 		set_context_vars,
@@ -1937,7 +1937,10 @@ const add_new_element_locked = async function(self, target_section_tipo) {
 			'portal.add_new_element|' + self.id_base + '|' + self.lang + '|' + target_section_tipo,
 			{
 				body	: rqo,
-				timeout	: 10 * 1000 // 10 secs waiting response
+				timeout	: 10 * 1000, // 10 secs waiting response
+				// the AUTOMATIC settle found the record a lost answer had created:
+				// the field re-reads, so it shows the record the notice names
+				on_settled	: () => refresh_after_settle(self)
 			}
 		)
 		// add value to current data

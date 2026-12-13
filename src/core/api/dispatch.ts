@@ -676,6 +676,29 @@ interface LedgerEntry {
 const idempotencyLedger = new Map<string, LedgerEntry>();
 
 /**
+ * THE EVICTION MEMORY (RCY-288 review of WC-2026-12-13-idempotency-probe): the
+ * ledger keys dropped for CAPACITY (per-principal or process-wide) while still
+ * inside the TTL, mapped to the dropped entry's createdAt. Such a key RAN here —
+ * only its answer is gone — so a probe must not call it "never arrived"
+ * (`abandoned` would tell the client nothing was created and the next New would
+ * make a second record), and a resend must not execute it again (residual (b)).
+ * Both are refused `idempotency.replay_unavailable` (refuseEvictedKey): the hold
+ * is pinned, the operator reloads and checks. Key strings only, no answer bytes;
+ * dropped at the TTL, bounded by IDEMPOTENCY_MAX_EVICTED_KEYS.
+ */
+const evictedLedgerKeys = new Map<string, number>();
+
+/** The eviction memory's own bound: keys only, so generous against the entry cap. */
+const IDEMPOTENCY_MAX_EVICTED_KEYS = 4 * IDEMPOTENCY_MAX_ENTRIES;
+
+/**
+ * When the eviction memory last OVERFLOWED (forgot a key still inside the TTL),
+ * or null. Until a TTL has passed since, a probe of an unknown key cannot be
+ * definite: it is refused instead of closing the key (closeProbedKey).
+ */
+let evictionMemoryOverflowAt: number | null = null;
+
+/**
  * THE LEDGER'S GENERATION (RCX-035): one opaque id per process life, i.e. per
  * ledger. Sent beside `csrf_token` on every KEYED authenticated answer
  * (`ledger_generation`, executeRqo), carried back by every client RESEND
@@ -701,6 +724,24 @@ let idempotencyLedgerBytes = 0;
 export function resetIdempotencyLedgerForTests(): void {
 	idempotencyLedger.clear();
 	idempotencyLedgerBytes = 0;
+	evictedLedgerKeys.clear();
+	evictionMemoryOverflowAt = null;
+}
+
+/**
+ * TEST SEAM (same gate): what the eviction memory holds — the keys remembered
+ * (their count, and whether one ledger key is among them) and the overflow mark.
+ */
+export function evictionMemoryForTests(ledgerKey?: string): {
+	keys: number;
+	has: boolean;
+	overflowAt: number | null;
+} {
+	return {
+		keys: evictedLedgerKeys.size,
+		has: ledgerKey !== undefined && evictedLedgerKeys.has(ledgerKey),
+		overflowAt: evictionMemoryOverflowAt,
+	};
 }
 
 /** TEST SEAM (same gate): the bounds are real numbers a gate can drive against. */
@@ -789,6 +830,26 @@ function dropLedgerEntry(key: string, entry: LedgerEntry): void {
 }
 
 /**
+ * Drop one entry for CAPACITY while it is still inside the TTL: remember its key
+ * (see evictedLedgerKeys). Entries remembered past the TTL are forgotten first;
+ * at the bound the oldest is forgotten and the overflow marked.
+ */
+function evictLedgerEntry(key: string, entry: LedgerEntry, now: number): void {
+	dropLedgerEntry(key, entry);
+	for (const [rememberedKey, createdAt] of evictedLedgerKeys) {
+		if (now - createdAt <= IDEMPOTENCY_TTL_MS) break;
+		evictedLedgerKeys.delete(rememberedKey);
+	}
+	evictedLedgerKeys.delete(key);
+	while (evictedLedgerKeys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS) {
+		const oldest = evictedLedgerKeys.keys().next().value as string;
+		evictedLedgerKeys.delete(oldest);
+		evictionMemoryOverflowAt = now;
+	}
+	evictedLedgerKeys.set(key, entry.createdAt);
+}
+
+/**
  * THE PER-PRINCIPAL BOUND — the one that makes "an operator cannot evict another
  * operator's entries" true. Walks this principal's own entries oldest-first (Map
  * iteration is insertion order) and drops the oldest COMPLETED ones until the
@@ -807,7 +868,7 @@ function sweepPrincipalEntries(principalKey: string): void {
 			return;
 		}
 		if (entry.pending !== null) continue; // in flight — its twin still has to be answered
-		dropLedgerEntry(key, entry);
+		evictLedgerEntry(key, entry, Date.now());
 		entries--;
 		bytes -= entry.bytes;
 	}
@@ -846,7 +907,8 @@ function sweepIdempotencyLedger(now: number): void {
 		const expired = isExpiredEntry(entry, now);
 		if (!expired && !ledgerOverCapacity()) return;
 		if (entry.pending !== null) continue;
-		dropLedgerEntry(key, entry);
+		if (expired) dropLedgerEntry(key, entry);
+		else evictLedgerEntry(key, entry, now);
 	}
 }
 
@@ -958,7 +1020,7 @@ function replayStoredResult(stored: StoredResult, actionKey: string): ApiResult 
 /** The answer for a key a probe CLOSED (closeProbedKey): definite, nothing ran. */
 function abandonedRefusal(probeRequestId: string, actionKey: string): DedaloError {
 	return new DedaloError('idempotency.abandoned', {
-		message: `The key of this '${actionKey}' was closed by a probe (request_id ${probeRequestId}) before any attempt reached the server; it is not executed.`,
+		message: `The key of this '${actionKey}' was closed by a probe (request_id ${probeRequestId}) before the original attempt arrived; it is not executed.`,
 		coordinates: { action: actionKey, probe_request_id: probeRequestId },
 	});
 }
@@ -1188,6 +1250,9 @@ async function withIdempotency(
 		}
 		dropLedgerEntry(ledgerKey, existing);
 	}
+	// A key dropped for CAPACITY inside the TTL ran here, its answer is gone:
+	// refused, never led again, never called "abandoned" by a probe.
+	refuseEvictedKey(ledgerKey, actionKey, now);
 	// No entry here: a RESEND fenced to another ledger generation may already have
 	// run there — refused, never led (RCX-035). A key this ledger DOES hold was
 	// answered above whatever generation the resend names.
@@ -1203,6 +1268,19 @@ async function withIdempotency(
  * replay it stands in for (`idempotency.replay_unavailable`): the client keeps
  * its hold pinned and the operator reloads and checks.
  */
+function refuseEvictedKey(ledgerKey: string, actionKey: string, now: number): void {
+	const createdAt = evictedLedgerKeys.get(ledgerKey);
+	if (createdAt === undefined) return;
+	if (now - createdAt > IDEMPOTENCY_TTL_MS) {
+		evictedLedgerKeys.delete(ledgerKey);
+		return;
+	}
+	throw new DedaloError('idempotency.replay_unavailable', {
+		message: `The answer of this '${actionKey}' was dropped from the idempotency ledger for capacity; it ran, and is not executed again.`,
+		coordinates: { action: actionKey, reason: 'evicted' },
+	});
+}
+
 function refuseUnanswerableProbe(actionKey: string, reason: string): never {
 	throw new DedaloError('idempotency.replay_unavailable', {
 		message: `The probe of '${actionKey}' cannot be answered by the idempotency ledger (${reason}); nothing was executed.`,
@@ -1229,6 +1307,14 @@ function closeProbedKey(
 	actionKey: string,
 ): never {
 	if (rqo.idempotency_generation === undefined) refuseUnanswerableProbe(actionKey, 'unfenced');
+	// the eviction memory forgot keys inside the TTL: an unknown key may be one
+	// that RAN — no definite "never arrived" until that window has passed
+	if (
+		evictionMemoryOverflowAt !== null &&
+		Date.now() - evictionMemoryOverflowAt <= IDEMPOTENCY_TTL_MS
+	) {
+		refuseUnanswerableProbe(actionKey, 'eviction_memory_overflow');
+	}
 	idempotencyLedger.set(ledgerKey, {
 		fingerprint,
 		principalKey,
@@ -1237,7 +1323,10 @@ function closeProbedKey(
 		stored: { abandoned: { requestId } },
 		bytes: 0,
 	});
+	// a tombstone the sweeps drop is REMEMBERED (evictLedgerEntry): the late
+	// original is still refused, never run
 	sweepPrincipalEntries(principalKey);
+	sweepIdempotencyLedger(Date.now());
 	throw abandonedRefusal(requestId, actionKey);
 }
 

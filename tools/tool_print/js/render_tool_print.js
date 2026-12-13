@@ -1383,8 +1383,13 @@ const do_save_as = async function(self) {
 	self.layout.name = base + ' copy'
 	if (self.name_input) self.name_input.value = self.layout.name
 	const new_id = await create_new_layout({ self, name: self.layout.name, layout: serialize_layout(self) })
-	// the earlier attempt's record (RCY-288): the notice says so, no error flash
-	if (create_feedback(new_id) === 'none') return
+	// the earlier attempt's record (RCY-288): the notice says so, no error flash;
+	// the name goes back to what it was, so a repeat is not 'X copy copy'
+	if (create_feedback(new_id) === 'none') {
+		self.layout.name = base
+		if (self.name_input) self.name_input.value = base
+		return
+	}
 	if (new_id) {
 		self.current_template_id = new_id
 		self.dirty = false

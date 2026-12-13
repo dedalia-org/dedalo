@@ -40,7 +40,6 @@
 		render_term_pick_control,
 		term_selectability
 	} from '../../area_thesaurus/js/thesaurus_picker.js'
-	import {bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {a11y} from '../../common/js/a11y.js'
 
 
@@ -185,46 +184,9 @@ export const render_id_column = function(self) {
 								return
 							}
 
-						// pagination. Built by value: never mutate the cached
-						// self.children_data.pagination object.
-						// When a pagination object is present (children were previously loaded
-						// with limit/offset) restart at offset 0 with the SAME page size so
-						// the refreshed list starts from the beginning, revealing the newly
-						// added child (audit P2-31 / CLI-30: this sent `limit: 0` — the
-						// whole branch — exactly when the node was known to be paginated).
-							// A SEARCH-CUT level (`cut`, RCY-224) has no page size: its limit counts
-							// the positions the search covered — ask the door's own page instead.
-							const held_page = self.children_data?.pagination
-							const pagination = held_page
-								? (held_page.cut===true
-									? { offset: 0 }
-									: { limit: bound_sqo_limit(held_page.limit), offset: 0 })
-								: null
-
-						// children_data - get_children_data from API
-						// cache:false forces a fresh server request so the new child appears.
-							const children_data = await self.get_children_data({
-								pagination	: pagination,
-								children	: null,
-								cache		: false // Forces call API again
-							})
-							if (!children_data) {
-								// error case
-								console.warn("[ts_object.render_children] Error, children_data is null");
-								return false
-							}
-
-						// update children state
-						// Syncs children_data AND has_descriptor_children (instance + self.data),
-						// re-renders the children and refreshes the term line so the expand
-						// arrow appears on a former leaf node. Setting children_data alone left
-						// the arrow hidden (and a later content refresh rebuilt it from stale data).
-							const updated = await self.update_children_state({
-								children_data	: children_data,
-								render			: true,
-								refresh_content	: true,
-								show_children	: true
-							})
+						// children reload + state (ts_object.reload_children_after_add):
+						// the same refresh the automatic settle of a lost add runs
+							const updated = await self.reload_children_after_add()
 
 						// Open editor in new window
 						// Only open the record editor when the update succeeded;

@@ -10,6 +10,7 @@ import {same_section_id} from '../../../core/common/js/utils/index.js'
 import {add_instance, delete_instance, get_instance_by_id} from '../../../core/common/js/instances.js'
 import {register_term_link_guard, term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
 import * as touch_pick from '../../../core/common/js/touch_pick.js'
+import {clear_create_holds, settle_pending} from '../../../core/common/js/unknown_outcome.js'
 
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -1281,6 +1282,57 @@ describe('TS_OBJECT : ', function() {
 	});//end describe term drop shapes
 
 });//describe build
+
+
+// RCY-288 owner ruling (2026-12-13): a lost add_child answer is settled by
+// itself; when the ledger had created the term, the TREE shows it (the parent
+// re-reads its children) with no click — the notice names a term the operator
+// can see.
+describe('TS_OBJECT add_child: the automatic settle of a lost answer refreshes the children', function() {
+
+	this.timeout(15000)
+
+	it('the settle found the term: reload_children_after_add runs, with no second +', async function() {
+		const envelope = (status, body) => new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}})
+		const original_fetch = window.fetch
+		const adds = []
+		const probes = []
+		window.fetch = async (url, init) => {
+			let body = null
+			try { body = JSON.parse(init?.body ?? 'null') } catch (_e) { body = null }
+			if (body?.action==='add_child') {
+				if (body.idempotency_probe===true) {
+					probes.push(body)
+					return envelope(200, {ok: true, request_id: 'rq-ts-p', ledger_generation: 'gen-ts', idempotent_replay: true, data: 900777})
+				}
+				adds.push(body)
+				return envelope(409, {ok: false, request_id: 'rq-ts-1', ledger_generation: 'gen-ts', error: {code: 'idempotency.in_progress', message: 'in_progress', retryable: false}})
+			}
+			return original_fetch(url, init)
+		}
+		const node = Object.create(ts_object.prototype)
+		node.section_tipo	= 'test3'
+		node.section_id		= 'rcy288ts'
+		node.node			= document.createElement('div')
+		node.status			= 'rendered'
+		let reloads = 0
+		node.reload_children_after_add = async () => { reloads++; return true }
+		try {
+			const first = await node.add_child()
+			assert.isFalse(first.ok, 'the answer was lost')
+			const door_key = 'ts.add_child|test3|rcy288ts'
+			if (settle_pending(door_key)) await settle_pending(door_key)
+			await new Promise((resolve) => setTimeout(resolve, 0))
+			assert.lengthOf(adds, 1)
+			assert.lengthOf(probes, 1)
+			assert.strictEqual(reloads, 1, 'the children re-read: the tree shows the term')
+		} finally {
+			window.fetch = original_fetch
+			clear_create_holds()
+		}
+	})
+})
+
 
 
 
