@@ -896,6 +896,23 @@ export const ERROR_REGISTRY = {
 		retryable: false,
 		details_keys: ['limit', 'section_id'],
 	},
+	// ONE record pointed at by more locators than a whole-set export cell takes
+	// (component_inverse INVERSE_EXPORT_CEILING — RC deep audit RCY-158): its
+	// backlinks column would list every one of them (a hub: 10^5-10^6), so the
+	// export refuses before reading any, never a cut cell. Not
+	// export.record_too_large: that is the operator's per-record CHARACTER bound;
+	// this `limit` counts LOCATORS and is an engine constant, not a setting.
+	// `limit` = the ceiling, `section_id` = the record — always present.
+	'export.inverse_too_large': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_export_inverse_too_large',
+		message: 'A record is referenced by too many records to export its backlinks',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+		details_keys: ['limit', 'section_id'],
+	},
 	// The export exists but has not ended (still running, or it failed / was
 	// interrupted before its 'end' line): a file can only be built from a whole
 	// spool. Retryable — a running export finishes.

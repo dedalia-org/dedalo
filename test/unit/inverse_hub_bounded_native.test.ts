@@ -25,17 +25,20 @@
  *   L. FLAT CELL — the relation_list cell over the hub lists the page's ids and
  *      then `… (N+)`; under the cap with a clamp: `… (N)`; quiet: just the ids.
  *   X. EXPORT — the whole-set reader REFUSES past its ceiling
- *      (export.record_too_large) before any breakdown row is read; the quiet
+ *      (export.inverse_too_large) before any breakdown row is read; the quiet
  *      control exports every backlink.
  *
  * Mutants (each red, 2026-12-13): hub branch removed (always the under-cap
  * read) → H; total not flagged a lower bound → H+E+L; `entries_total_capped`
- * not emitted → E; flat cell drops the `… (N)` part → L; export exceed check
- * removed → X.
+ * not emitted → E; flat cell drops the `… (N)` part → L+L2; export exceed check
+ * removed → X; read back to CEILING (no +1 / no re-check) → X2.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { resolveInverseEntries } from '../../src/core/components/component_inverse/emit.ts';
+import {
+	INVERSE_EXPORT_CEILING,
+	resolveInverseEntries,
+} from '../../src/core/components/component_inverse/emit.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { resolveCellItems } from '../../src/core/resolve/relation_list.ts';
@@ -218,6 +221,43 @@ describe('a hub record costs a page of backlinks, not the hub (RCY-158)', () => 
 		expect(quiet).toEqual([String(A_OWNERS + 1), String(A_OWNERS + 2)]);
 	}, 60_000);
 
+	test('L2. under the cap, a clamped flat cell ends with the EXACT total', async () => {
+		const original = searchRelated.findInverseReferenceLocatorsBounded;
+		const spy = spyOn(searchRelated, 'findInverseReferenceLocatorsBounded').mockImplementation(
+			(locator) => original(locator, PAGE),
+		);
+		try {
+			const cell = await resolveCellItems(TARGET, HUB, INVERSE, 'lg-eng', []);
+			expect(cell?.length).toBe(PAGE + 1);
+			expect(cell?.at(-1)).toBe(`\u2026 (${TOTAL})`);
+		} finally {
+			spy.mockRestore();
+		}
+	}, 60_000);
+
+	test('X2. a locator landing between the probe and the read still refuses (CEILING + 1 read)', async () => {
+		const probe = spyOn(searchRelated, 'inverseLocatorsExceed').mockImplementation(
+			async () => false,
+		);
+		const hit = { section_tipo: OWNER_A, section_id: 1, table: 'matrix', locator_data: {} };
+		const read = spyOn(searchRelated, 'findInverseReferenceLocators').mockImplementation(async () =>
+			Array.from({ length: INVERSE_EXPORT_CEILING + 1 }, () => ({ ...hit })),
+		);
+		try {
+			let refused: unknown = null;
+			try {
+				await resolveInverseEntries(TARGET, HUB);
+			} catch (error) {
+				refused = error;
+			}
+			expect(read).toHaveBeenCalled(); // FLOOR: the read ran
+			expect((refused as { code?: string } | null)?.code).toBe('export.inverse_too_large');
+		} finally {
+			probe.mockRestore();
+			read.mockRestore();
+		}
+	}, 60_000);
+
 	test('X. the export reader refuses a hub before reading a row; quiet exports whole', async () => {
 		const exceed = searchRelated.inverseLocatorsExceed;
 		const pinned = spyOn(searchRelated, 'inverseLocatorsExceed').mockImplementation((locator) =>
@@ -231,7 +271,7 @@ describe('a hub record costs a page of backlinks, not the hub (RCY-158)', () => 
 			} catch (error) {
 				refused = error;
 			}
-			expect((refused as { code?: string } | null)?.code).toBe('export.record_too_large');
+			expect((refused as { code?: string } | null)?.code).toBe('export.inverse_too_large');
 			expect(reads).not.toHaveBeenCalled();
 			const quiet = await resolveInverseEntries(TARGET, QUIET);
 			expect(quiet.map((entry) => entry.from_section_id)).toEqual([A_OWNERS + 1, A_OWNERS + 2]);

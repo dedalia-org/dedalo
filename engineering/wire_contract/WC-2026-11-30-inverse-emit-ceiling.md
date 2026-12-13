@@ -39,7 +39,7 @@
     ids, then ONE closing part `… (N)` (exact total) or `… (N+)` (hub); unclamped cells
     byte-identical.
   - **export (dedalo_raw grid cell, atoms walk):** whole set kept up to `INVERSE_EXPORT_CEILING`
-    (10,000 referencing locators); past it the record is REFUSED `export.record_too_large`
+    (10,000 referencing locators); past it the record is REFUSED `export.inverse_too_large`
     {limit, section_id} before any backlink row is read (never a cut cell).
 - **Gate reconciliation:** no parity fixture holds a record with more than 500 backlinks; no
   fixture change.
@@ -47,3 +47,17 @@
   (target, section_id) order — measured 1.5 s on a 1.1M-locator target against 2 × 3.6 s before).
   A `matrix_relation_index (target_section_tipo, target_section_id, section_id, section_tipo)`
   index would make it a LIMITed index scan — a schema decision, proposed, not taken.
+
+## Addendum 2026-12-13 (2) — own refusal code, race-free read (RCY-158 review fold)
+
+- The export refusal now has its OWN code, `export.inverse_too_large` {limit, section_id}
+  (label `error_export_inverse_too_large`): `export.record_too_large` is the operator's
+  per-record CHARACTER bound (DEDALO_EXPORT_RECORD_MAX_CHARS), and its label told the user to
+  ask for a setting that does not govern this — the 10,000 here counts LOCATORS and is an engine
+  constant.
+- The whole-set read takes CEILING + 1 rows and refuses past CEILING: a locator written between
+  the probe and the read can no longer be silently cut.
+- Gate legs (`inverse_hub_bounded_native`): X asserts the new code; X2 (probe passes, read
+  returns CEILING + 1) refuses; L2 (under the cap, clamped) ends with the exact `… (N)`.
+- OPEN, owner decision: the refusal aborts the whole export run on one hub record (never a cut
+  cell); a per-cell marker instead is a format decision.

@@ -48,7 +48,7 @@ export type InverseEntry = Record<string, unknown> & {
  * The most backlinks a WHOLE-SET reader (the export cells: dedalo_raw grid and
  * the atoms walk) takes from ONE record (RC deep audit RCY-158). Those readers
  * need every backlink — a cut cell would pass for the record's real value — so
- * past this they REFUSE (`export.record_too_large`) before reading any: a hub
+ * past this they REFUSE (`export.inverse_too_large`) before reading any: a hub
  * (a project, a thesaurus term, a mint pointed at by 10^5-10^6 records) loaded
  * every locator into the Bun heap. The owner carrier's own bound
  * (search_related BREAKDOWN_OWNER_CAP), so an accepted read stays on the
@@ -61,7 +61,8 @@ export const INVERSE_EXPORT_CEILING = 10_000;
  * WHOLE set — for the export readers. Order: section_id ASC — PHP's default
  * related-search order (build_sql_query_order_default), with the breakdown's
  * total tiebreak. More than INVERSE_EXPORT_CEILING referencing locators →
- * `export.record_too_large`, decided by the index probe before any row is read.
+ * `export.inverse_too_large`, decided by the index probe before any row is read
+ * (and re-checked on the read itself: CEILING + 1 rows).
  */
 export async function resolveInverseEntries(
 	sectionTipo: string,
@@ -80,17 +81,25 @@ export async function resolveInverseEntries(
 	if (!sectionId) return [];
 	const target = { section_tipo: sectionTipo, section_id: sectionId };
 	if (await inverseLocatorsExceed(target, INVERSE_EXPORT_CEILING)) {
-		throw new DedaloError('export.record_too_large', {
-			message: `component_inverse: record ${sectionTipo}/${sectionId} is pointed at by more than ${INVERSE_EXPORT_CEILING} locators — its backlinks are not exported whole (refused before reading; the Relations panel pages them)`,
-			details: { limit: INVERSE_EXPORT_CEILING, section_id: sectionId },
-			coordinates: { section_tipo: sectionTipo, record: sectionId },
-		});
+		throw inverseTooLarge(sectionTipo, sectionId);
 	}
+	// CEILING + 1: a locator written between the probe and this read is caught
+	// here too — refused, never a silently cut cell.
 	const found = await findInverseReferenceLocators([target], {
 		order: 'section_id',
-		limit: INVERSE_EXPORT_CEILING,
+		limit: INVERSE_EXPORT_CEILING + 1,
 	});
+	if (found.length > INVERSE_EXPORT_CEILING) throw inverseTooLarge(sectionTipo, sectionId);
 	return await scopedEntries(found, scope);
+}
+
+/** `export.inverse_too_large`: the record's backlinks exceed what one export cell takes. */
+function inverseTooLarge(sectionTipo: string, sectionId: number): DedaloError {
+	return new DedaloError('export.inverse_too_large', {
+		message: `component_inverse: record ${sectionTipo}/${sectionId} is pointed at by more than ${INVERSE_EXPORT_CEILING} locators — its backlinks are not exported whole (refused before reading; the Relations panel pages them)`,
+		details: { limit: INVERSE_EXPORT_CEILING, section_id: sectionId },
+		coordinates: { section_tipo: sectionTipo, record: sectionId },
+	});
 }
 
 /**
