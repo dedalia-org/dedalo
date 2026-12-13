@@ -17,6 +17,10 @@
  *      section's map is still a hit.        (red before: the cap evicted it)
  *   C  the door itself: an answer about a KNOWN tipo is memoized; about an unknown
  *      one (alone, or one of a pair) never; a subject naming no tipo always.
+ *   E  N vs 4N INVENTED modes on the known section (the mode is the client's
+ *      text): the structure-core cache holds what the real modes left, the real
+ *      cores are kept, and each entry still carries the caller's own mode.
+ *                                    (red before: one cached core per mode text)
  *   D  census over every door call (src + tools, code only): each names its
  *      subject, and a `null` subject goes only with a CONSTANT (string literal)
  *      key — a request-keyed memo can never opt out of the rule. The flood (A)
@@ -24,7 +28,8 @@
  *
  * Read-only (dd_ontology SELECTs); the known section is the suite's own `test3`.
  * Mutants: the door memoizes whatever its subject → A + C red; the resolver never
- * registers its node probe (the door memoizes nothing about a tipo) → C red.
+ * registers its node probe (the door memoizes nothing about a tipo) → C red;
+ * the structural core keyed by the raw mode text → E red.
  */
 
 import { beforeAll, describe, expect, test } from 'bun:test';
@@ -50,6 +55,10 @@ import { getVirtualSectionsOf } from '../../src/core/ontology/virtual_sections.t
 import { getChildrenTipo, getParentTipo } from '../../src/core/relations/children.ts';
 import { findSectionListChild } from '../../src/core/relations/request_config/build.ts';
 import { isThesaurusTarget } from '../../src/core/resolve/dd_info.ts';
+import {
+	buildStructureContext,
+	structureContextCacheSize,
+} from '../../src/core/resolve/structure_context.ts';
 import { sectionButtonRows, sectionRelationListTipo } from '../../src/core/section/buttons.ts';
 import { getDataframeChildTipos } from '../../src/core/section/list_definitions/section_list.ts';
 import { getExternalLaw } from '../../src/core/section/record/external_laws/classify.ts';
@@ -86,6 +95,8 @@ function callArguments(code: string, from: number): string[] {
 	return args;
 }
 const N = UNKNOWN_TIPO_MEMO_CAP;
+/** The modes the structural core tells apart (structureCoreModeOf). */
+const REAL_MODES = ['edit', 'list', 'list_thesaurus', 'search'] as const;
 const BATCH = 32;
 
 /** i → a letter string (0 → a, 25 → z, 26 → ba …): a tipo stem no install uses. */
@@ -198,6 +209,37 @@ describe('the hub memo door: an unknown tipo never takes (or frees) a place', ()
 		await getSectionMap(KNOWN);
 		expect(heldEntries()).toBe(before); // a hit: test3's entry survived the flood
 	}, 300_000);
+
+	test('E: N vs 4N INVENTED modes on a known section → the structure-core cache unchanged, real cores kept, each mode echoed', async () => {
+		const build = (mode: string) =>
+			buildStructureContext({
+				configFrom: { source: 'own', reason: 'unit-test' },
+				tipo: KNOWN,
+				sectionTipo: KNOWN,
+				mode,
+				lang: 'lg-eng',
+				permissions: 1,
+				addRequestConfig: false,
+			});
+		for (const mode of REAL_MODES) await build(mode);
+		const warmCores = structureContextCacheSize();
+		const invent = async (from: number, count: number) => {
+			for (let at = from; at < from + count; at += BATCH) {
+				const modes = Array.from({ length: BATCH }, (_, i) => `zzqwmode${letters(at + i)}`);
+				const entries = await Promise.all(modes.map(build));
+				// the wire is unchanged: each entry carries the caller's own mode
+				expect(entries.map((entry) => entry?.mode)).toEqual(modes);
+			}
+		};
+		await invent(0, N);
+		const afterN = structureContextCacheSize();
+		await invent(N, 4 * N);
+		expect(structureContextCacheSize()).toBe(afterN);
+		expect(afterN).toBe(warmCores);
+		// the real cores are kept: re-building every real mode adds nothing
+		for (const mode of REAL_MODES) expect((await build(mode))?.mode).toBe(mode);
+		expect(structureContextCacheSize()).toBe(warmCores);
+	}, 600_000);
 
 	test('D: census — a door call names its subject; `null` only for a CONSTANT key', async () => {
 		const calls: { site: string; key: string; subject: string | undefined }[] = [];

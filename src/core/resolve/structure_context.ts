@@ -270,8 +270,9 @@ export interface StructureContextEntry extends StructureContextCore {
 }
 
 /**
- * Cached structural cores, keyed `applicationLang_tipo_sectionTipo_mode` (the
- * core bakes the localized `label`, so lang is in the key — see buildCore). The
+ * Cached structural cores, keyed `applicationLang_tipo_sectionTipo_coreMode` —
+ * the mode CLASS (structureCoreModeOf), never the client's mode text. The
+ * core bakes the localized `label`, so lang is in the key (see buildCore). The
  * core is USER-INDEPENDENT: per-user data (`permissions`) is applied on the
  * per-call stamp (`StructureContextEntry`), never cached here.
  *
@@ -395,11 +396,30 @@ export function resolveDefaultChildrenView(
 	}
 }
 
+/**
+ * The modes the structural core TELLS APART — every `mode` decision the core
+ * build makes (the Site-A list swap and list view, the list_thesaurus
+ * section_list_thesaurus swap, the list/search css keys) asks one of these;
+ * every other mode (edit, mini, solved, related_list, a stale client's 'tm' …)
+ * builds the same core as 'edit'. The core is built and cached by this CLASS,
+ * never by the request's mode text: the mode is the client's string, and keying
+ * by it let a caller mint a cache entry per invented mode (the RCX-162 /
+ * RCY-223 class — request input growing, or at the cap evicting, a process
+ * cache). The caller's own mode is stamped back on the entry, so the wire is
+ * unchanged. Typed closed: a core decision on another mode literal is a type
+ * error (no overlap), so this set and the build cannot drift apart.
+ */
+export type StructureCoreMode = 'list' | 'list_thesaurus' | 'search' | 'edit';
+
+export function structureCoreModeOf(mode: string): StructureCoreMode {
+	return mode === 'list' || mode === 'list_thesaurus' || mode === 'search' ? mode : 'edit';
+}
+
 /** Build (or fetch) the cached structural core for one element. */
 async function buildCore(
 	tipo: string,
 	sectionTipo: string,
-	mode: string,
+	mode: StructureCoreMode,
 ): Promise<StructureContextCoreInternal | null> {
 	// The application language is part of the key: the core bakes the resolved
 	// `label` (ontology term in the caller's interface language), so two users on
@@ -1167,7 +1187,11 @@ export async function buildStructureContext(options: {
 	 */
 	configSectionTipo?: string;
 }): Promise<StructureContextEntry | null> {
-	const core = await buildCore(options.tipo, options.sectionTipo, options.mode);
+	const core = await buildCore(
+		options.tipo,
+		options.sectionTipo,
+		structureCoreModeOf(options.mode),
+	);
 	if (core === null) return null;
 
 	// CONSULTATION-ONLY CAP (single chokepoint for client editability): every
@@ -1224,6 +1248,9 @@ export async function buildStructureContext(options: {
 		sectionListChildView,
 		...coreFields
 	} = core;
+	// the core is cached by mode CLASS (structureCoreModeOf): the wire carries the
+	// caller's own mode, in the core's key position
+	coreFields.mode = options.mode;
 	const entry: StructureContextEntry = {
 		...coreFields,
 		// Wire markers (PHP dd_object): the client keys its wrapper CSS classes
