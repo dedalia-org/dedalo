@@ -15,7 +15,7 @@
  *  4. The runtime half (the dispatch door check + the emitter check) is MEASURED
  *     by scope_records_native's probes, which this file requires to exist.
  *  5. The emitters that call the emitter check are EXACTLY
- *     scope_ledger.ts SCOPE_CHECKED_EMITTERS (RCY-429): the call sites in src/
+ *     scope_ledger.ts SCOPE_CHECKED_EMITTERS (RCY-429): the call sites in src/ + tools/
  *     are collected and must equal the set — a documented emitter without its
  *     call, or a call outside the set, is red.
  */
@@ -190,13 +190,21 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 	});
 
 	test('the emitter check is called by EXACTLY the documented emitters (RCY-429)', () => {
-		const src = join(REPO, 'src');
+		// src/ AND tools/ (a tool's server is engine code too — review fold A6), and every
+		// call counted: a door named by anything but a string literal is reported as such,
+		// never skipped by the pattern.
 		const called: string[] = [];
-		for (const file of readdirSync(src, { recursive: true }) as string[]) {
-			if (!file.endsWith('.ts') || file.endsWith('security/scope_ledger.ts')) continue;
-			const code = stripComments(readFileSync(join(src, file), 'utf8'));
-			for (const call of code.matchAll(/assertEmissionScoped\(\s*'([^']+)'/g)) {
-				called.push(call[1] as string);
+		for (const root of ['src', 'tools']) {
+			const dir = join(REPO, root);
+			for (const file of readdirSync(dir, { recursive: true }) as string[]) {
+				if (!file.endsWith('.ts') || file.endsWith('security/scope_ledger.ts')) continue;
+				const code = stripComments(readFileSync(join(dir, file), 'utf8'));
+				for (const call of code.matchAll(/\bassertEmissionScoped\(\s*([^,)]*)/g)) {
+					const literal = /^'([^']+)'$/.exec((call[1] as string).trim());
+					called.push(
+						literal === null ? `<non-literal in ${root}/${file}>` : (literal[1] as string),
+					);
+				}
 			}
 		}
 		expect(called.length, 'non-vacuous').toBeGreaterThan(0);
