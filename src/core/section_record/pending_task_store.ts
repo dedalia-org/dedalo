@@ -388,7 +388,9 @@ export type PendingTaskClaim =
 
 /**
  * THE REPLAY CLAIM — compare-and-set (RCY-144). ONE transaction: the row is
- * read `FOR UPDATE` and taken only when it is still what the replay listed —
+ * read `FOR NO KEY UPDATE` (the claim rewrites slots, never deletes the row: the
+ * lock-mode law, delete_inverse_lost_update_native G5 — it still serializes with
+ * a carry's and another claim's NO KEY lock and with the settle's FOR UPDATE) and taken only when it is still what the replay listed —
  * state `pending` or `running`, `attempts` equal to `attemptsBefore` — AND its
  * owner (PENDING_TASK_OWNER_KEY) is absent, this process, or DEAD. Then, under
  * the same lock: a drain claim (`abandon` absent) writes `running`, attempts +
@@ -431,14 +433,14 @@ interface ClaimState {
 	owner: string | null;
 }
 
-/** The row's state / attempts / owner `FOR UPDATE`; undefined = no row. */
+/** The row's state / attempts / owner under `FOR NO KEY UPDATE`; undefined = no row. */
 async function lockedClaimState(sectionId: number): Promise<ClaimState | undefined> {
 	const t = PENDING_TASK_TIPOS;
 	const rows = (await sql.unsafe(
 		`SELECT "string"->'${t.state}'->0->>'value' AS state,
 		        "number"->'${t.attempts}'->0->>'value' AS attempts,
 		        data->>'${PENDING_TASK_OWNER_KEY}' AS owner
-		   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR UPDATE`,
+		   FROM "${PENDING_TASK_TABLE}" WHERE section_tipo = $1 AND section_id = $2 FOR NO KEY UPDATE`,
 		[PENDING_TASK_SECTION_TIPO, sectionId],
 	)) as { state: string | null; attempts: string | number | null; owner: string | null }[];
 	const row = rows[0];
