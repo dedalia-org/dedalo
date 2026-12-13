@@ -40,6 +40,10 @@
  *    nothing; the operator run (dry, then apply) inside a transaction reports
  *    the drift and sorts, a rolled-back run leaves the host unsorted. (The
  *    reconcile's own dry/plant pair is reconcile_registry_native's PLANTER.)
+ *    ONE RECORD, ONE SAVEPOINT (RCY-391 review): inside the run's transaction a
+ *    save that WROTE and then answered ok:false leaves its record as stored, and
+ *    a save whose statement FAILED does not abort the run — the holder after it
+ *    is still re-sorted. Mutant (applyRecord's savepoint dropped) → red.
  *
  * Scratch surface: test3 records created at runtime (the generic `test` TLD:
  * `test52` component_input_text is the ordering column) and two scratch portal
@@ -109,6 +113,7 @@ import {
 	recomputeExternalRelation,
 	resaveObserverThroughSaveRules,
 } from '../../src/core/section/record/observers.ts';
+import * as saveComponentModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	ontologyNodeAddress,
@@ -1864,6 +1869,47 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 				[TRIGGER_HOST, poisoned, PORTAL],
 			);
 		}
+	}, 120000);
+
+	test('inside the run’s transaction, one record’s failure rolls back to ITS savepoint: a refused write is undone, a failed statement does not abort the run', async () => {
+		await seedPortalRecord('asc');
+		expectRebuilt(await rebuildOntology(PORTAL_TLD, USER_ID, { mainNode: 'existing' }));
+		const refused = await hostRecord();
+		await seedHost(refused, [charlie, alpha, bravo]);
+		const failing = await hostRecord();
+		await seedHost(failing, [bravo, charlie, alpha]);
+		const healthy = await hostRecord();
+		await seedHost(healthy, [charlie, bravo, alpha]);
+		const real = saveComponentModule.saveComponentData;
+		// `refused`: the REAL save writes, then the door answers ok:false.
+		// `failing`: a statement fails inside the save (a Postgres error).
+		const save = spyOn(saveComponentModule, 'saveComponentData').mockImplementation(
+			async (request) => {
+				if (request.sectionId === refused) {
+					await real(request);
+					return { ok: false, message: 'zz refused', data: [] } as never;
+				}
+				if (request.sectionId === failing) await sql.unsafe('SELECT 1/0', []);
+				return real(request);
+			},
+		);
+		let applied: Awaited<ReturnType<typeof reconcilePortalDeclaredOrder>>;
+		try {
+			applied = await withTransaction(() =>
+				reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL] }),
+			);
+		} finally {
+			save.mockRestore();
+		}
+		const report = applied.portals.find((portal) => portal.tipo === PORTAL);
+		expect(report?.failed.map((entry) => [entry.section_id, entry.error])).toEqual([
+			[refused, 'zz refused'],
+			[failing, 'internal.unexpected'],
+		]);
+		expect(await hostIds(refused)).toEqual([charlie, alpha, bravo]);
+		expect(await hostIds(failing)).toEqual([bravo, charlie, alpha]);
+		// the holder AFTER both was still re-sorted, in the same (committed) run
+		expect(await hostIds(healthy)).toEqual([alpha, bravo, charlie]);
 	}, 120000);
 
 	test('the sweep is STOPPABLE: an abort ends it at the next record (typed update.failed) — records before it rewritten, the rest left as drift; the SIGTERM drain stops a registry run in flight', async () => {

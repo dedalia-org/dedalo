@@ -59,7 +59,12 @@ import {
 	type MatrixJsonbColumn,
 } from '../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
-import { registerCommitAction, sql, withTransaction } from '../db/postgres.ts';
+import {
+	registerCommitAction,
+	sql,
+	withSavepointIfInTransaction,
+	withTransaction,
+} from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { currentJobSignal } from '../media/job_scope.ts';
 import { mediaJobs } from '../media/jobs.ts';
@@ -366,40 +371,67 @@ async function rankedIfDrifted(
 }
 
 /**
- * APPLY one record: re-read the key FOR UPDATE inside the record's transaction
- * (joins an ambient one — the update run's), rank the LOCKED array, and save
- * it through the normal door when it is still out of order. Returns null on
- * success / nothing to do, else the failure sentence.
+ * APPLY one record: re-read the key FOR UPDATE, rank the LOCKED array, and save
+ * it through the normal door when it is still out of order. Returns written /
+ * the failure sentence of a refused save; a THROWN failure propagates (the
+ * caller isolates it).
+ *
+ * ONE RECORD, ONE SAVEPOINT (RCY-391 review): under an ambient transaction (the
+ * update run's) the record's work runs in a savepoint, else in its own
+ * transaction. The save JOINS it, so its own refusal rollback no longer
+ * applies: a refused save (ok:false) THROWS here and the savepoint rolls back
+ * whatever it wrote, and a failed statement rolls back to the savepoint instead
+ * of aborting the run's transaction for every record after it.
  */
 async function applyRecord(
 	storage: { table: string; column: MatrixJsonbColumn },
 	portal: string,
 	address: RecordAddress,
 ): Promise<{ written: boolean; error: string | null }> {
-	return withTransaction(async () => {
-		const locked = await readMatrixKeyForUpdate(
-			storage.table,
-			address.section_tipo,
-			address.section_id,
-			storage.column,
-			portal,
+	try {
+		return await withSavepointIfInTransaction(() =>
+			withTransaction(() => rewriteLocked(storage, portal, address)),
 		);
-		if (locked === null) return { written: false, error: null };
-		const ranked = await rankedIfDrifted(locked, portal, address.section_tipo);
-		if (ranked === null) return { written: false, error: null };
-		const saved = await saveComponentData({
-			componentTipo: portal,
-			sectionTipo: address.section_tipo,
-			sectionId: address.section_id,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'set_data', value: ranked }],
-			userId: RECONCILE_PRINCIPAL.userId,
-			principal: RECONCILE_PRINCIPAL,
-		});
-		return saved.ok
-			? { written: true, error: null }
-			: { written: false, error: saved.message || 'save refused' };
+	} catch (error) {
+		if (error instanceof ReconcileSaveRefused) return { written: false, error: error.refusal };
+		throw error;
+	}
+}
+
+/** A reconcile save that answered ok:false inside the record's savepoint; carries the refusal. */
+class ReconcileSaveRefused extends Error {
+	constructor(readonly refusal: string) {
+		super(refusal);
+	}
+}
+
+/** applyRecord's locked half (inside the record's savepoint / transaction). */
+async function rewriteLocked(
+	storage: { table: string; column: MatrixJsonbColumn },
+	portal: string,
+	address: RecordAddress,
+): Promise<{ written: boolean; error: string | null }> {
+	const locked = await readMatrixKeyForUpdate(
+		storage.table,
+		address.section_tipo,
+		address.section_id,
+		storage.column,
+		portal,
+	);
+	if (locked === null) return { written: false, error: null };
+	const ranked = await rankedIfDrifted(locked, portal, address.section_tipo);
+	if (ranked === null) return { written: false, error: null };
+	const saved = await saveComponentData({
+		componentTipo: portal,
+		sectionTipo: address.section_tipo,
+		sectionId: address.section_id,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'set_data', value: ranked }],
+		userId: RECONCILE_PRINCIPAL.userId,
+		principal: RECONCILE_PRINCIPAL,
 	});
+	if (!saved.ok) throw new ReconcileSaveRefused(saved.message || 'save refused');
+	return { written: true, error: null };
 }
 
 /** Throw the run's abort reason (the SIGTERM drain, or the caller job's stop / deadline). */
