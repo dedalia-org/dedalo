@@ -280,10 +280,14 @@ describe('permissions differential: TS vs dd774 matrix (Phase 5b gate)', () => {
 		const principal = await resolvePrincipal(NON_ADMIN_USER);
 		// time machine → admin-only → 0 for non-admin
 		expect(await getPermissions(principal, seed('dd', 15), 'anything')).toBe(0);
-		// tools register → 1
-		expect(await getPermissions(principal, seed('dd', 1324), 'x1')).toBe(1);
-		// temp preset → 2
-		expect(await getPermissions(principal, seed('dd', 655), 'x1')).toBe(2);
+		// tools register → 1, temp preset → 2 — on the section ITSELF (and its own
+		// elements). E1 (owner ruling 2026-12-11): a rule grant admits only the
+		// granting section's own elements, so a foreign tipo is 0
+		// (rule_grant_matrix_native judges every rule section × element).
+		expect(await getPermissions(principal, seed('dd', 1324), seed('dd', 1324))).toBe(1);
+		expect(await getPermissions(principal, seed('dd', 1324), 'x1')).toBe(0);
+		expect(await getPermissions(principal, seed('dd', 655), seed('dd', 655))).toBe(2);
+		expect(await getPermissions(principal, seed('dd', 655), 'x1')).toBe(0);
 		// inverse relations / 'all' → 1
 		expect(await getPermissions(principal, SECTION, 'all')).toBe(1);
 		expect(await getPermissions(principal, SECTION, seed('dd', 1596))).toBe(1);

@@ -42,22 +42,21 @@
  * an owner-derived target source added later fails closed.
  */
 
-import { logSectionSuppressesSectionInfo } from '../concepts/section.ts';
 import { classifyWireSectionId } from '../concepts/section_id.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
-import { getNode } from '../ontology/resolver.ts';
 import { getVirtualSectionsOf } from '../ontology/virtual_sections.ts';
 import { getElementTargetSectionTipos } from '../relations/request_config/build.ts';
 import {
+	getPermissionGrant,
 	getPermissions,
-	getSectionPermissions,
 	isFixedDataframeSlot,
+	isSectionInfoElement,
 	type Principal,
 } from './permissions.ts';
 import { sourceComponentLevel } from './write_door.ts';
 
-/** section_info group (dd196) — its components are every section's info elements (PHP :3768). */
-export const SECTION_INFO_GROUP_TIPO = 'dd196';
+/** section_info group (dd196) — stated in permissions.ts (the rule-grant containment asks it too). */
+export { SECTION_INFO_GROUP_TIPO } from './permissions.ts';
 
 /** The read actions that build ONE search-panel field (search.js get_component_instance). */
 const FIELD_BUILD_ACTIONS: ReadonlySet<string> = new Set(['get_data', 'resolve_data']);
@@ -77,9 +76,25 @@ export async function familyElementLevel(
 ): Promise<number> {
 	let highest = isInfoElement && principal.isGlobalAdmin ? 1 : 0;
 	for (const member of members) {
-		highest = Math.max(highest, await getPermissions(principal, member, tipo));
+		highest = Math.max(highest, await grantedLevel(principal, member, tipo));
 	}
 	return highest;
+}
+
+/**
+ * The level `principal` holds on (`sectionTipo`, `tipo`) by a PROFILE (or
+ * superuser) grant — 0 for a RULE basis (RCY-011, the read_floor.ts law). The
+ * family grant EXTENDS a grant from one section to the build of another
+ * (a virtual's field built on its real section, and the targets resolved
+ * there); a rule grant is bounded where it was written (dd655 by the owner
+ * predicate, a public list to its values, E1 to its section's own elements),
+ * and none of those bounds travels with the extension. Through the
+ * rule-granted virtuals dd655 (of dd623) and dd1324 (of dd73) it handed every
+ * logged-in user level 2/1 on ANY tipo built on dd623/dd73.
+ */
+async function grantedLevel(principal: Principal, sectionTipo: string, tipo: string) {
+	const grant = await getPermissionGrant(principal, sectionTipo, tipo);
+	return grant.basis === 'rule' ? 0 : grant.level;
 }
 
 /**
@@ -93,19 +108,9 @@ export async function searchGrantMembers(
 ): Promise<string[]> {
 	const members = [sectionTipo];
 	for (const virtual of await getVirtualSectionsOf(sectionTipo)) {
-		if ((await getSectionPermissions(principal, virtual)) >= 1) members.push(virtual);
+		if ((await grantedLevel(principal, virtual, virtual)) >= 1) members.push(virtual);
 	}
 	return members;
-}
-
-/**
- * Whether `tipo` is a section-info element of `sectionTipo`: a component of
- * the dd196 group, on a section that does not suppress the group (WC-045).
- */
-async function isSectionInfoElement(sectionTipo: string, tipo: string): Promise<boolean> {
-	if (logSectionSuppressesSectionInfo(sectionTipo)) return false;
-	const node = await getNode(tipo);
-	return node?.parent === SECTION_INFO_GROUP_TIPO && (node.model ?? '').startsWith('component_');
 }
 
 /**
@@ -119,7 +124,8 @@ export async function searchElementGrant(
 	tipo: string,
 ): Promise<number> {
 	const members = await searchGrantMembers(principal, sectionTipo);
-	const readable = members.length > 1 || (await getSectionPermissions(principal, sectionTipo)) >= 1;
+	const readable =
+		members.length > 1 || (await grantedLevel(principal, sectionTipo, sectionTipo)) >= 1;
 	const isInfo = readable && (await isSectionInfoElement(sectionTipo, tipo));
 	return familyElementLevel(principal, members, tipo, isInfo);
 }
@@ -196,8 +202,8 @@ async function grantingMembers(
 	const infoFloor = principal.isGlobalAdmin && (await isSectionInfoElement(sectionTipo, tipo));
 	const granting: string[] = [];
 	for (const member of members) {
-		if ((await getPermissions(principal, member, tipo)) >= 1) granting.push(member);
-		else if (infoFloor && (await getSectionPermissions(principal, member)) >= 1) {
+		if ((await grantedLevel(principal, member, tipo)) >= 1) granting.push(member);
+		else if (infoFloor && (await grantedLevel(principal, member, member)) >= 1) {
 			granting.push(member);
 		}
 	}

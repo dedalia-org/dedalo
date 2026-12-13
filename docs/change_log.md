@@ -109,9 +109,21 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Deleting an index tag is now all or nothing across the transcription's languages.**
+
+    When removing a tag from a transcription failed in one language, the languages before it could stay cleaned while the editor reported a success, or the failure was reported as a malformed tag id. Now a failure in any language leaves the text unchanged in every language, the editor keeps its tag, and the error names what actually failed. Re-issuing the delete is safe. See [dd_component_text_area_api](./api/classes/dd_component_text_area_api.md).
+
 - **A list whose records are linked into one large related group no longer recomputes the whole group for every row.**
 
     When the rows of a list page belong to one group of records linked through a multidirectional related field, the group is now worked out once for the page instead of once per row, so such a list no longer stalls the server for seconds or minutes. Each row still shows the same references and count. In a list, the references of the second and later rows of one group may appear in a different order than when the record is opened on its own.
+
+- **Restoring or undeleting a record can no longer make two records share an image's file name.**
+
+    When an image takes its file name from another field of the record, saving that field
+    already refused a name another record uses, and refused renaming it while files existed
+    under it. A Time Machine restore of the whole record, or the undelete of a deleted record,
+    skipped both checks: two records could end up showing the same picture, and deleting one
+    then moved the other's files away. Both are now refused with the same message as a save.
 
 - **Cancelling a Time Machine restore of an image's drawing no longer replaces the drawing shown over the image.**
 
@@ -1429,6 +1441,18 @@ Merged since the last release; these ship with the next one.
 
 ### For developers
 
+#### Security
+
+- **A list or search field can no longer show a linked record's field the user may not read through a crafted column map.**
+
+    A nested column (a field of the records a portal links to) is now judged at the section its value
+    actually comes from. A hand-built request could before name a linked field under a self-linking
+    portal, a search chip outside the field's targets, or a `get_ddo_map` column carrying its own
+    `tipo` / `section_tipo` / `parent`, and read a field the user holds no grant on. The application's
+    own screens are unchanged.
+
+    Wire contract: `WC-2026-12-13-nested-emission-judged`.
+
 #### Changed
 
 - **Large photographs for object identification and the assistant go through the upload, not inside the request.** *(action needed)*
@@ -1510,7 +1534,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 53 entries"
+??? note "Wire contract — 54 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1565,6 +1589,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-media-control-config-layer`
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-idempotency-probe`
+    - `WC-2026-12-13-nested-emission-judged`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

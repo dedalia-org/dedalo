@@ -34,7 +34,7 @@ import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '..
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { runSearch } from '../search/search_statement.ts';
-import { buildRowsInScopeSql, buildSearchSql } from '../search/sql_assembler.ts';
+import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 
@@ -65,8 +65,9 @@ export async function isRecordInScope(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	intent: RecordIntent = 'read',
 ): Promise<boolean> {
-	const visible = await visibleSectionIds(sectionTipo, [sectionId], principal);
+	const visible = await visibleSectionIds(sectionTipo, [sectionId], principal, intent);
 	return visible.has(Number(sectionId));
 }
 
@@ -109,6 +110,7 @@ async function visibleSectionIds(
 	sectionTipo: string,
 	sectionIds: readonly number[],
 	principal: Principal,
+	intent: RecordIntent = 'read',
 ): Promise<Set<number>> {
 	noteScopeConsulted();
 	const visible = new Set<number>();
@@ -129,7 +131,7 @@ async function visibleSectionIds(
 		// — section_id_int_tripwire ratchets this file at zero), and every use
 		// below canonicalizes through Number() anyway.
 		const rows = await runSearch<{ section_id: unknown }>(
-			await buildSearchSql(scopeSqo, { principal, idsOnly: true }),
+			await buildSearchSql(scopeSqo, { principal, idsOnly: true, recordIntent: intent }),
 		);
 		for (const row of rows) visible.add(Number(row.section_id));
 	}
@@ -151,6 +153,7 @@ export async function principalCanAccessRecord(
 	sectionTipo: string,
 	sectionId: number,
 	principal: Principal,
+	intent: RecordIntent = 'read',
 ): Promise<boolean> {
 	// PHP security::user_can_access_record (class.security.php:1007-1009): a
 	// non-positive section_id is never accessible as a record, checked BEFORE
@@ -159,7 +162,7 @@ export async function principalCanAccessRecord(
 	noteScopeConsulted();
 	if (sectionId < 1) return false;
 	if (principal.isGlobalAdmin) return true;
-	return isRecordInScope(sectionTipo, sectionId, principal);
+	return isRecordInScope(sectionTipo, sectionId, principal, intent);
 }
 
 /**
@@ -223,7 +226,10 @@ export async function assertRecordWriteTarget(
 	} = {},
 ): Promise<void> {
 	if (options.selfServiceAccountWrite === true && sectionId === principal.userId) return;
-	if (await principalCanAccessRecord(sectionTipo, sectionId, principal)) return;
+	// WRITE intent: an owner-bound section (the search presets) admits only the
+	// rows the principal OWNS here, not the public ones it may read (E3, RCY-040)
+	// — the assembler states which (sql_assembler.ts buildPresetOwnerFilter).
+	if (await principalCanAccessRecord(sectionTipo, sectionId, principal, 'write')) return;
 	throw new DedaloError('perm.out_of_scope', {
 		message:
 			sectionId < 1

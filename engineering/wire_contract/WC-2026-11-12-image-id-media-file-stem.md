@@ -353,3 +353,26 @@ the media server" — record 5's masters — and record 7 stayed locked while re
   owner renames, named record's file untouched; control — once the named record sets its own stem
   the same file locks the owner again. RED before (stem_locked); mutations red (named-record
   exclusion dropped, named record's address built without its own stem).
+
+## Addendum 2026-12-13 — the whole-record write and the birth are ruled too (RCY-061)
+
+"Every chokepoint key entry is judged" was true of the KEY entries only. The two
+whole-column entries wrote the sibling unruled: `persistRecordColumns` (the Time Machine
+section restore) and `persistRecordBirth` / the absent-row branch of `persistRecordColumns`
+(the undelete). So an undelete could write a stem another live record had taken since (two
+live records sharing files), and a section restore could change a stem while files existed
+under it (orphaning them).
+
+Both now judge §3i (`record_write.ts columnStemRuledKeys` → `assertImageIdStemRules`): every
+image_id sibling and bucket sibling whose COLUMN the write carries is ruled — a sibling key
+absent from a carried column is written empty, so it is ruled as empty (C22 on a dropped
+stem). The whole-record write judges under its row lock; the birth judges BEFORE its insert,
+while the address holds no row (a judge after it would read the born value as stored).
+Refusals are the existing ones: `media.stem_in_use` (C20 / the address claim),
+`media.stem_locked` (C22), nothing written. The stored form is trimmed as on the key path.
+
+Not changed here (hand-off to the media lane, RCY-061 c): the undelete's FILE half
+(`file_ops.ts restoreDeletedSectionMediaFiles`) still takes the newest `deleted/` version BY
+STEM, so a stem reused by another record and deleted after this one can hand its bytes back.
+
+Gate: `test/unit/stem_rules_whole_record_native.test.ts`.

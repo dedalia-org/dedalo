@@ -42,3 +42,10 @@
   re-harvest). `relation_insert_target_native`'s filter-editor case now picks between two
   projects the editor belongs to (its premise: "the datalist was built from THEIR OWN authorized
   projects").
+
+## Addendum 2026-12-13 — the rule is shared
+
+`refuseProjectOutsideMembership` moved from `relations/save.ts` to
+`src/core/security/added_relation_locators.ts` (one rule for every door that ADDS relation
+locators — the insert door's gate 2b and the Time Machine restores, RCY-073). Wire unchanged.
+Gate: `test/unit/added_relation_locators_native.test.ts` beside `filter_project_pick_native`.

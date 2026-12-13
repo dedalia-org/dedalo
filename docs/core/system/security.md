@@ -245,7 +245,7 @@ Grouped by concern. All functions listed below are exported from
 
 | function | purpose |
 | --- | --- |
-| `getPermissions(principal, parentTipo, tipo)` | Resolve the 0–3 level for a `(parent_tipo, tipo)` pair. First-match order: time machine (`dd15`) → admin-only (`1`/`0`); empty tipo → `0`; superuser → `3`; tools register (`dd1324`) → `1`; temp-preset (`dd655`) → `2`; inverse relations (`dd1596`) or `'all'` → `1` (only under a *concrete* parent section tipo — the wildcard can never grant on `'all'` itself); maintenance area (`dd88`) → `0` for non-admin/non-dev; a `component_alias` resolves to its **target** tipo's rights; then the `"<parent>_<tipo>"` matrix lookup (absent → `0`), with a fallback to `1` for public list tables (`matrix_list` / `matrix_dd` / `matrix_notes`). A global-admin flag grants **no** level here — admins resolve through their matrix like everyone; only the superuser short-circuits. |
+| `getPermissions(principal, parentTipo, tipo)` | Resolve the 0–3 level for a `(parent_tipo, tipo)` pair. First-match order: time machine (`dd15`) → admin-only (`1`/`0`); empty tipo → `0`; superuser → `3`; tools register (`dd1324`) → `1`; temp-preset (`dd655`) → `2`; inverse relations (`dd1596`) or `'all'` → `1` (only under a *concrete* parent section tipo — the wildcard can never grant on `'all'` itself); maintenance area (`dd88`) → `0` for non-admin/non-dev; a `component_alias` resolves to its **target** tipo's rights; then the `"<parent>_<tipo>"` matrix lookup (absent → `0`), with a fallback to `1` for public list tables (`matrix_list` / `matrix_dd` / `matrix_notes`). **A rule grant is contained:** the tools register, the temp-preset, the public-list fallback and the Time Machine notes section (`rsc832`) answer their level only for the section itself, its own elements (virtual-aware) and its section-info components — any other tipo paired with them is `0`. A global-admin flag grants **no** level here — admins resolve through their matrix like everyone; only the superuser short-circuits. |
 | `getSectionPermissions(principal, sectionTipo)` | The section-level ACL: `getPermissions(sectionTipo, sectionTipo)`, capped at read (`1`) for consultation-only sections (Activity, Time Machine) — the value the section's own context entry carries. |
 | `ddoIsAuthorized(principal, sectionTipo, componentTipo)` | The per-component READ gate: `true` when the level is ≥ 1. An `undefined` principal (internal resolutions, harnesses) applies no filter; there is **no global-admin bypass**. Used to drop denied elements from the read response — context *and* data. |
 | `inheritSubdatumPermission(childLevel, callerLevel)` | Subdatum inheritance for children expanded *through* an authorized component (portal/autocomplete targets): a child below read is **floored to `1`** (the caller must see the resolved values), and a writable child under a read-only caller is **capped at `1`**. Applies only to derived children — top-level elements at `0` are dropped, never floored. |
@@ -274,6 +274,15 @@ principal, params)` returns the `EXISTS (…component_filter ∩ user projects�
 WHERE fragment for a gated section, or `''` when the section is not
 project-gated. A non-admin with **no** projects yields an impossible clause, so
 gated records return empty — never leaked.
+
+**Search presets are bound to their owner, not to projects.** The editing
+preset (`dd655`) and the saved search presets (`dd623`) live in a shared list
+table, so the projects filter does not apply to them; the same module applies an
+owner predicate instead (`buildPresetOwnerFilter`): a row belongs to the user its
+owner locator (`dd654`) names, or to the user who created it. On `dd623` a row
+marked public (`dd640` = yes) is also **readable** by everyone — listed and
+loaded — but only its owner may save over it or delete it. A global admin
+reaches every row.
 
 ## How permissions are enforced
 

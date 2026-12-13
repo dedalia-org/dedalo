@@ -114,6 +114,20 @@
  *      ambient owner lock deadlocks against its delete). The lock-mode law beside it: every writer's row lock is
  *      `FOR NO KEY UPDATE` (never conflicts with KEY SHARE); `FOR UPDATE` only
  *      where the row is deleted.
+ *   3i. THE IMAGE_ID STEM RULES (T1-10 C20/C22 + RCD-37 —
+ *      WC-2026-11-12-image-id-media-file-stem; media/stem_rules.ts): a write of
+ *      a key a component_image names its FILES by (an image_id sibling, or its
+ *      bucket sibling) is judged under the owner's row lock: the stem is held
+ *      by no other record (C20) or media address (RCD-37), and is not changed
+ *      while files exist under the current one (C22) — `media.stem_in_use` /
+ *      `media.stem_locked`, nothing written. By EVERY entry that writes one:
+ *      the key entries (writeKeys), the whole-record write (persistRecordColumns
+ *      — a sibling its carried column lacks is written EMPTY, so ruled as
+ *      empty) and the birth (writeBirth — judged BEFORE the insert, while the
+ *      address holds no row). The atomic append never carries one (refused in
+ *      assertAppendableKey). Until 2026-12-13 (RCY-061) only the key entries
+ *      ruled it: a Time Machine section restore or undelete wrote a stem two
+ *      live records then shared. Gate: test/unit/stem_rules_whole_record_native.test.ts.
  *   3j. ROOT'S PASSWORD IS NOT WRITTEN HERE (S07, owner ruling 2026-11-19 —
  *      WC-2026-11-21-root-password-write-refused; security/root_password_guard.ts):
  *      a write that CHANGES dd133 of the root user record (dd128/-1) is refused
@@ -1236,6 +1250,55 @@ async function stemRuledPath(
 }
 
 /**
+ * §3i FOR THE WHOLE-COLUMN DOORS (RCY-061): the stem-ruled keys of a write that
+ * REPLACES whole column bags — the whole-record write (persistRecordColumns,
+ * the Time Machine section restore) and the birth (writeBirth, the undelete).
+ * Every image_id sibling (and bucket sibling) whose COLUMN the write carries is
+ * ruled; a sibling key absent from a carried column is written EMPTY (the column
+ * is replaced), so it is ruled as `[]` — a restore that drops a stem while files
+ * exist under it is C22 exactly as a save that empties it. The sibling's stored
+ * form (trimmed — normalizeStemRuledItems) is written back into its bag in
+ * place, so what is stored is what the probe reads. Columns the write does not
+ * carry are not touched by it and are not ruled.
+ */
+async function columnStemRuledKeys(
+	target: RecordWriteTarget,
+	values: MatrixWriteValues,
+): Promise<import('../media/stem_rules.ts').StemRuledKey[]> {
+	const { imageIdSiblingsOf, imageIdBucketSiblingsOf } = await import(
+		'../media/image_id_siblings.ts'
+	);
+	const siblings = new Map([
+		...(await imageIdSiblingsOf(target.sectionTipo)),
+		...(await imageIdBucketSiblingsOf(target.sectionTipo)),
+	]);
+	const carried = [...siblings.values()].filter((sibling) => values[sibling.column] != null);
+	if (carried.length === 0) return [];
+	const items = carried.map((sibling) => ({
+		key: sibling.tipo,
+		column: sibling.column,
+		value: bagOf(values[sibling.column])[sibling.tipo] ?? [],
+	}));
+	const { normalizeStemRuledItems } = await import('../media/stem_rules.ts');
+	const { items: stored, ruled } = await normalizeStemRuledItems(target.sectionTipo, items);
+	for (const item of stored) {
+		const bag = values[item.column as MatrixJsonbColumn] as Record<string, unknown>;
+		if (bag[item.key] !== undefined) bag[item.key] = item.value;
+	}
+	return ruled;
+}
+
+/** §3i over a whole-column write, judged under the caller's row lock / claim locks (stem_rules.ts). */
+async function assertColumnStemRules(
+	target: RecordWriteTarget,
+	values: MatrixWriteValues,
+	door: string,
+): Promise<void> {
+	const ruled = await columnStemRuledKeys(target, values);
+	if (ruled.length > 0) await assertStemRuledKeys(target, ruled, door);
+}
+
+/**
  * §3h for the two INSERT doors that bypass the chokepoint by design
  * (create_record.ts create-with-values, duplicate_record.ts — owner ruling
  * 2026-11-13 C28 a: births are judged under the same law as every save): every
@@ -2152,6 +2215,12 @@ export async function persistRecordColumns(
 		const liveColumns = live ?? {};
 		await assertRelationBagAcyclic(target, columns.relation, 'replace');
 		const values: MatrixWriteValues = { ...columns };
+		// §3i — THE STEM RULES (RCY-061): a whole-record restore that changes an
+		//    image_id stem (or its bucket) is judged as a save that does — C22
+		//    against the LIVE row under this lock, C20 / the address claim under
+		//    the value's claim lock. A restore is otherwise never refused; this is
+		//    the files' integrity, which no restore may trade away.
+		await assertColumnStemRules(target, values, 'persistRecordColumns');
 		// §3f — a restored relation bag stores every declared-order key sorted.
 		await applySaveRulesToBag(target, values);
 		// §3g — a restore is never refused: an ontology node's legacy name is
@@ -2413,6 +2482,13 @@ async function writeBirth(
 		...new Set([...kept, ...(await declaredCoveredSlots(target.sectionTipo))]),
 	];
 	mergeAuditStamps(values, target.sectionTipo, audit);
+	// §3i — THE STEM RULES of a birth (RCY-061): judged BEFORE the insert, while
+	//    the address holds no row (a judge after it would read the born value as
+	//    "stored" and see no change). C20 / the address claim, under the value's
+	//    claim lock, so a stem another live record took while this one was gone is
+	//    refused (media.stem_in_use) instead of shared; C22 against files left live
+	//    under the identifier. A concurrent birth at the address loses the insert.
+	await assertColumnStemRules(target, values, door);
 	if (
 		!(await insertMatrixRecordIfAbsent(
 			target.table,

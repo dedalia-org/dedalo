@@ -34,7 +34,6 @@
  * matcher over-deleted (stored '7' vs sent 7) against the oracle.
  */
 
-import { config } from '../../config/config.ts';
 import { getComponentModel } from '../components/registry.ts';
 import { compareLocators, isLocatorInArray } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
@@ -48,12 +47,8 @@ import {
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
-import {
-	PRESET_OWNER_COMPONENT,
-	type Principal,
-	resolvePrincipal,
-	TEMP_PRESET_SECTION,
-} from '../security/permissions.ts';
+import { refuseAddedRelationLocator } from '../security/added_relation_locators.ts';
+import { type Principal, resolvePrincipal } from '../security/permissions.ts';
 import type { RecordGrant } from '../security/write_door.ts';
 import {
 	applyDataframeDeletePolicy,
@@ -62,7 +57,6 @@ import {
 	dataframeTargetsOf,
 } from './dataframe.ts';
 import { historyStamp, readMainSlots, recordKeyChangeRows } from './dataframe_slots.ts';
-import { resolveProjectsScope } from './filter_projects.ts';
 import { componentDeclaresOrder } from './order_locators.ts';
 import {
 	inCapScope,
@@ -1290,18 +1284,19 @@ async function refuseByPickerConstraint(
 	// (permissions.inheritSubdatumPermission).
 
 	// 2b. PROJECT MEMBERSHIP (owner decision 2026-10-21, D2) — the WRITE TWIN of
-	// the projects datalist (what is OFFERED and what is PERSISTED are one law).
-	const membershipRefusal = await refuseProjectOutsideMembership(
-		value,
-		context,
-		targetSectionTipo,
+	// the projects datalist (what is OFFERED and what is PERSISTED are one law) —
+	// and 2c. PRESET OWNER (RCX-120, E3): THE ADDED-RELATION-LOCATORS RULE,
+	// stated once for every door that adds relation locators
+	// (security/added_relation_locators.ts). Gate 0 above already returned for a
+	// re-persist, so this locator IS net-new.
+	const addedRefusal = await refuseAddedRelationLocator(value, {
+		componentTipo: context.componentTipo,
+		hostSectionTipo: context.hostSectionTipo,
+		model: context.model,
 		actor,
-	);
-	if (membershipRefusal !== null) return membershipRefusal;
-
-	// 2c. PRESET OWNER (RCX-120, WC-2026-12-06-preset-owner-locator).
-	const ownerRefusal = await refusePresetOwnerOfAnother(value, context, actor);
-	if (ownerRefusal !== null) return ownerRefusal;
+		attributedUserId: context.attributedUserId,
+	});
+	if (addedRefusal !== null) return addedRefusal;
 
 	// 3. SELECTABILITY — the term's own answer, re-asked because a rendered
 	// affordance is not an authorization (picker plan §2a).
@@ -1486,115 +1481,6 @@ async function callerDeclaresTreePicker(componentTipo: string): Promise<boolean>
 		((await getNode(componentTipo))?.properties as { view?: unknown } | null | undefined)?.view ===
 		'tree'
 	);
-}
-
-/**
- * GATE 2b — a NET-NEW project assignment must name a project the ACTOR is a
- * member of (owner decision 2026-10-21, D2). Returns the refusal, or null.
- *
- * WHAT A PROJECT LOCATOR IS. The projects-filter family (`resolveData:
- * 'filter'` — component_filter on a record, component_filter_master on a user)
- * stores dd153 locators that ARE the projects ACL: adding one hands the record
- * to that project's members (or, on dd170, grants a user the project). The
- * option set the client renders is the actor's OWN projects
- * (filter_projects.ts getFilterDatalist → resolveProjectsScope), so this asks
- * the SAME scope constructor — one law for what is offered and what is
- * persisted; a forged or stale request cannot assign a project the actor could
- * never have ticked.
- *
- * SCOPE, derived on the server: the caller's MODEL is in the filter family.
- * That alone confines the gate to project locators: the family's targets are
- * pinned to the projects section by its implicit request_config
- * (request_config/implicit.ts SECTION_PROJECTS_TIPO), so gate 1 has already
- * refused any other section. Any other dd153 link — dd153's own project tree
- * (dd1593 parent), a portal into the catalog — comes from another model: a
- * relation, not an assignment, authorized by the caller grant (the retired
- * gate 2's note).
- *
- * NEVER RE-JUDGES A STORED LOCATOR: gate 0 has already returned for a
- * re-persist, so a colleague's project on a shared record survives every save
- * this actor makes (refusing to ADD is a refusal; dropping a stored assignment
- * would be data loss). REMOVAL is not this gate's question.
- *
- * THE ACTOR: the threaded principal, else the ambient one, else the user the
- * save is ATTRIBUTED to (`attributedUserId` — see its field). GLOBAL ADMINS are
- * exempt — their scope is `all`, the whole catalog, exactly as their datalist.
- * FAIL-CLOSED otherwise: with no identity at all the assignment is a refusal,
- * never an exemption — a write-authorization gate that answers "allowed"
- * because it could not see who was asking is not a gate.
- */
-async function refuseProjectOutsideMembership(
-	value: Record<string, unknown>,
-	context: RelationInsertContext,
-	targetSectionTipo: string,
-	actor: Principal | undefined,
-): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
-	if (getComponentModel(context.model)?.resolveData !== 'filter') return null;
-	const projectId = String(value.section_id);
-	const judged = await resolveMembershipJudge(actor, context);
-	if (judged === undefined) {
-		return {
-			code: 'project_not_member',
-			reason: `no principal to judge membership of project ${targetSectionTipo}/${projectId} (write refused fail-closed)`,
-		};
-	}
-	const scope = await resolveProjectsScope(judged);
-	if (scope.kind === 'all') return null;
-	if (scope.ids.includes(Number(value.section_id))) return null;
-	return {
-		code: 'project_not_member',
-		// Names only the project the actor itself sent — nothing is disclosed.
-		reason: `the actor is not a member of project ${targetSectionTipo}/${projectId}`,
-	};
-}
-
-/**
- * Gate 2c — the dd654 OWNER locator of a dd655 editing preset names its WRITER
- * (RCX-120, WC-2026-12-06-preset-owner-locator). Ownership of a dd655 row is
- * `dd654 = me OR created_by = me` (search/sql_assembler.ts
- * buildPresetOwnerFilter) and every principal holds the dd655 rule level 2, so
- * a dd654 pointing at ANOTHER user planted a row in that user's scope: their
- * client took it as their own editing preset, applied its filter and saved
- * their searches into it — readable back by its creator through created_by.
- * Only the writer's own dd128 locator is accepted; a global admin may set any
- * (the admin manages presets). Judged as gate 2b's actor (threaded, ambient,
- * else the attributed user); no identity at all refuses, fail-closed.
- */
-async function refusePresetOwnerOfAnother(
-	value: Record<string, unknown>,
-	context: RelationInsertContext,
-	actor: Principal | undefined,
-): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
-	if (context.componentTipo !== PRESET_OWNER_COMPONENT) return null;
-	if (context.hostSectionTipo !== TEMP_PRESET_SECTION) return null;
-	const judge = await resolveMembershipJudge(actor, context);
-	if (judge?.isGlobalAdmin === true) return null;
-	if (judge !== undefined && namesUser(value, judge.userId)) return null;
-	return { code: 'preset_not_owner', reason: 'an editing preset owner names its writer only' };
-}
-
-/** Is `value` the dd128 (users) locator of `userId`? */
-function namesUser(value: Record<string, unknown>, userId: number): boolean {
-	return compareLocators(
-		value as never,
-		{ section_tipo: config.usersSectionTipo, section_id: userId } as never,
-		['section_tipo', 'section_id'],
-	);
-}
-
-/**
- * Who gate 2b judges: the threaded principal, else the ambient one (already
- * folded into `actor` by the caller), else the user the save is ATTRIBUTED to
- * (`attributedUserId`). Undefined only when no identity exists at all — gate
- * 2b refuses that fail-closed.
- */
-async function resolveMembershipJudge(
-	actor: Principal | undefined,
-	context: RelationInsertContext,
-): Promise<Principal | undefined> {
-	if (actor !== undefined) return actor;
-	if (context.attributedUserId === undefined) return undefined;
-	return await resolvePrincipal(context.attributedUserId);
 }
 
 /**

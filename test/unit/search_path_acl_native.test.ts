@@ -1645,25 +1645,34 @@ describe.if(DB_READY)('SEC-1 — the ROOT step of a search path is keyed too', (
 		);
 		return Number((result.body as { data?: { total?: unknown } }).data?.total);
 	};
-	for (const [label, sectionTipo, tipo] of [
-		['the audit repro: a test3 portal named under dd655', 'dd655', FLOOR_FIXED_FILTER_SOURCE],
-		['a dd655 MEMBER (the blanket preset grant)', 'dd655', FLOOR_PRESET_SOURCE],
-		['a dd1324 MEMBER (the blanket tools-register grant)', 'dd1324', FLOOR_TOOLS_SOURCE],
+	// `rawLevel`: what getPermissions answers for the forged pair. Since E1
+	// (owner ruling 2026-12-11, permissions.ts containedRule) a rule grant
+	// admits only the granting section's OWN elements, so the audit repro (a
+	// test3 portal under dd655) is already 0 at the raw level — the floor's own
+	// basis check stays the defense for the rule's own members (dd655/dd1324).
+	for (const [label, sectionTipo, tipo, rawLevel] of [
+		['the audit repro: a test3 portal named under dd655', 'dd655', FLOOR_FIXED_FILTER_SOURCE, 0],
+		['a dd655 MEMBER (the blanket preset grant)', 'dd655', FLOOR_PRESET_SOURCE, 'granted'],
+		['a dd1324 MEMBER (the blanket tools-register grant)', 'dd1324', FLOOR_TOOLS_SOURCE, 'granted'],
 		[
 			'a component of test65 paired with test3 (a stray matrix pair)',
 			SECTION,
 			FLOOR_FOREIGN_SOURCE,
+			'granted',
 		],
 		[
 			'a member of test65, component granted but NOT the section',
 			SPOOF_GRANTED_SECTION,
 			FLOOR_FOREIGN_SOURCE,
+			'granted',
 		],
 	] as const) {
 		test(`FORGED SOURCE (${label}): mints no floor — read and count stay KEYED`, async () => {
-			// Non-degeneracy: the RAW level the old floor asked is >= 1 for each, so
-			// a floor that trusted it would serve test162 (the CONTROL below).
-			expect(await getPermissions(FLOOR_USER, sectionTipo, tipo)).toBeGreaterThanOrEqual(1);
+			// Non-degeneracy: where the RAW level is >= 1, a floor that trusted it
+			// would serve test162 (the CONTROL below); the repro is 0 by E1.
+			const raw = await getPermissions(FLOOR_USER, sectionTipo, tipo);
+			if (rawLevel === 'granted') expect(raw).toBeGreaterThanOrEqual(1);
+			else expect(raw).toBe(rawLevel);
 			expect(await getPermissions(FLOOR_USER, SECTION, ROOT_HIDDEN_LEAF)).toBe(0);
 			const source = { ...portalSource, section_tipo: sectionTipo, tipo };
 			const hitRqo = autocomplete('zzroot alpha*', ROOT_HIDDEN_LEAF, source);

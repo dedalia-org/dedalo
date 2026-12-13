@@ -2453,12 +2453,23 @@ async function readMenu(
 	const source = rqo.source ?? {};
 	const menuTipo = source.tipo ?? 'dd85';
 	const lang = source.lang ?? currentApplicationLang();
+	// The fixed level 2 below is the MENU's, so it may describe only a MENU node
+	// (RCY-011 tail, G1-R9): a client-named tipo of any other model (a component,
+	// a section) got its structure context built at level 2 with no grant asked.
+	// The section is the menu itself — never a client-chosen one.
+	const { getModelByTipo } = await import('../../ontology/resolver.ts');
+	if ((await getModelByTipo(menuTipo)) !== 'menu') {
+		throw new DedaloError('request.invalid_source', {
+			message: `read: source.model 'menu' names '${menuTipo}', which is not a menu node`,
+			coordinates: { tipo: menuTipo },
+		});
+	}
 
 	// The menu is always rendered at permission level 2 (PHP menu_json.php).
 	const menuContext = await buildStructureContext({
 		configFrom: { source: 'own', reason: 'area-or-menu' },
 		tipo: menuTipo,
-		sectionTipo: source.section_tipo ?? menuTipo,
+		sectionTipo: menuTipo,
 		mode: 'list',
 		lang,
 		permissions: 2,

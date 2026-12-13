@@ -36,6 +36,7 @@ import { assertMatrixTable, isMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { SI_NO_YES, YES_NO_SECTION } from '../ontology/ontology_tipos.ts';
 import {
 	getColumnNameByModel,
 	getComponentFilterTipo,
@@ -49,9 +50,11 @@ import { FRONTIER_VISIBLE_TABLES, type SqlFrontierScope } from '../security/fron
 import {
 	getUserProjects,
 	PRESET_OWNER_COMPONENT,
+	PRESET_PUBLIC_COMPONENT,
+	PRESET_SECTIONS,
 	PROFILES_SECTION,
 	type Principal,
-	TEMP_PRESET_SECTION,
+	SEARCH_PRESET_SECTION,
 	FILTER_MASTER_COMPONENT as USERS_FILTER_MASTER_COMPONENT,
 } from '../security/permissions.ts';
 import { noteScopeConsulted } from '../security/scope_ledger.ts';
@@ -693,7 +696,18 @@ export interface SearchOptions {
 	 * INCLUDE_ROOT_USER_CALLERS): a new door passing it reddens that gate.
 	 */
 	includeRootUser?: boolean;
+	/**
+	 * WHAT THE PRINCIPAL WILL DO WITH THE ROWS — server-only, never from the SQO.
+	 * 'write' (the write doors' existence probe, security/record_scope.ts
+	 * assertRecordWriteTarget) narrows an OWNER-BOUND section to the rows its
+	 * principal OWNS: a dd623 preset a user may READ because it is public is
+	 * not one they may rewrite or delete (E3, RCY-040). Absent = 'read'.
+	 */
+	recordIntent?: RecordIntent;
 }
+
+/** What a per-record ACL predicate admits rows FOR (SearchOptions.recordIntent). */
+export type RecordIntent = 'read' | 'write';
 
 /**
  * Tables EXEMPT from the projects filter (PHP search::$ar_tables_skip_projects).
@@ -823,11 +837,20 @@ async function buildUsersProjectsFilter(
 }
 
 /**
- * THE EDITING-PRESET (dd655) OWNER RULE — audit CARRY-07 (TOOLS-03), and the
- * ONLY statement of that rule in the engine:
+ * THE SEARCH-PRESET OWNER RULE (dd655 editing presets — audit CARRY-07,
+ * TOOLS-03; dd623 named presets — E3, owner ruling 2026-12-11, RCY-040), and
+ * the ONLY statement of that rule in the engine:
  *
  *   section_id > 0 AND ( its dd654 owner locator IS me
- *                        OR I created it   (data.created_by_user_id = me) )
+ *                        OR I created it   (data.created_by_user_id = me)
+ *                        OR [dd623, READ only] it is PUBLIC (dd640 → dd64/1) )
+ *
+ * dd623 lives in matrix_list too, but it is user-owned: before E3 every
+ * logged-in user listed every other user's PRIVATE presets (name, owner, the
+ * full dd625 filter with its q values) and any dd623 writer rewrote or deleted
+ * them by id. A public preset is readable by all (the client's own preset
+ * panel offers public presets beside one's own) and writable by its owner only
+ * — the `recordIntent: 'write'` probe drops the public arm.
  *
  * dd655 resolves to matrix_list, a PROJECTS_FILTER_EXEMPT table, and every
  * principal holds level 2 on it by rule (permissions.ts TEMP_PRESET_SECTION —
@@ -847,9 +870,11 @@ async function buildUsersProjectsFilter(
  * (WC-2026-08-10-section-id-int-canonical), as everywhere in this file.
  */
 function buildPresetOwnerFilter(
+	sectionTipo: string,
 	alias: string,
 	principal: Principal,
 	params: ParamsCollector,
+	intent: RecordIntent,
 ): string {
 	const bind = (payload: string) => params.getPlaceholder(payload);
 	const owner = [
@@ -863,6 +888,17 @@ function buildPresetOwnerFilter(
 		`${alias}.data @> ${bind(`{"created_by_user_id":${principal.userId}}`)}::text::jsonb`,
 		`${alias}.data @> ${bind(`{"created_by_user_id":"${principal.userId}"}`)}::text::jsonb`,
 	];
+	if (sectionTipo === SEARCH_PRESET_SECTION && intent === 'read') {
+		owner.push(
+			composeContains(
+				`${alias}.relation`,
+				relationProbeGroups(PRESET_PUBLIC_COMPONENT, [
+					{ section_tipo: YES_NO_SECTION, section_id: SI_NO_YES },
+				]),
+				bind,
+			),
+		);
+	}
 	return `(${alias}.section_id > 0 AND (${owner.join(' OR ')}))`;
 }
 
@@ -874,7 +910,7 @@ function buildPresetOwnerFilter(
  * live in one of them.
  */
 function sectionIsOwnerBound(sectionTipo: string): boolean {
-	return sectionTipo === TEMP_PRESET_SECTION;
+	return PRESET_SECTIONS.has(sectionTipo);
 }
 
 /**
@@ -899,8 +935,11 @@ async function buildRecordAclFilter(
 	alias: string,
 	principal: Principal,
 	params: ParamsCollector,
+	intent: RecordIntent = 'read',
 ): Promise<string> {
-	if (sectionIsOwnerBound(sectionTipo)) return buildPresetOwnerFilter(alias, principal, params);
+	if (sectionIsOwnerBound(sectionTipo)) {
+		return buildPresetOwnerFilter(sectionTipo, alias, principal, params, intent);
+	}
 	return buildProjectsFilter(sectionTipo, alias, principal, params);
 }
 
@@ -966,6 +1005,7 @@ async function buildMultiSectionProjectsFilter(
 	alias: string,
 	principal: Principal,
 	params: ParamsCollector,
+	intent: RecordIntent,
 ): Promise<string> {
 	const gateable = new Set(gateableSections);
 	const disjuncts: string[] = [];
@@ -974,7 +1014,7 @@ async function buildMultiSectionProjectsFilter(
 		// PHP $ar_tables_skip_projects sections (thesaurus/vocabulary tables)
 		// pass with a bare guard — they are never project-gated.
 		const sectionPredicate = gateable.has(sectionTipo)
-			? await buildRecordAclFilter(sectionTipo, alias, principal, params)
+			? await buildRecordAclFilter(sectionTipo, alias, principal, params, intent)
 			: '';
 		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
 		if (sectionPredicate === '') {
@@ -1741,6 +1781,8 @@ interface WhereOptions {
 	readFloor?: ReadonlySet<string>;
 	/** SearchOptions.includeRootUser — main searches only. */
 	includeRootUser?: boolean;
+	/** SearchOptions.recordIntent — main searches only (a nested row set reads). */
+	recordIntent?: RecordIntent;
 	/** Enclosing `referenced_by` leaves (0 = a main search). */
 	depth: number;
 }
@@ -1774,7 +1816,13 @@ async function composeSearchWhere(
 	const whereParts: string[] = [];
 	const filterSql = await composeFilterWhere(sqo, target, options, params);
 	pushFragment(whereParts, filterSql);
-	const projectsFilter = await composeRecordAclWhere(sqo, target, options.principal, params);
+	const projectsFilter = await composeRecordAclWhere(
+		sqo,
+		target,
+		options.principal,
+		params,
+		options.recordIntent ?? 'read',
+	);
 	pushFragment(whereParts, projectsFilter);
 	// --- filter_records (row-level ACL by id, PHP build_filter_by_user_records)
 	// The caller's own component_filter_records datum (dd478), ANDed on top of
@@ -1936,6 +1984,7 @@ async function composeRecordAclWhere(
 	target: SearchTarget,
 	principal: Principal | undefined,
 	params: ParamsCollector,
+	intent: RecordIntent,
 ): Promise<string> {
 	if (principal === undefined || principal.isGlobalAdmin || sqo.skip_projects_filter === true) {
 		return '';
@@ -1949,8 +1998,9 @@ async function composeRecordAclWhere(
 				target.alias,
 				principal,
 				params,
+				intent,
 			)
-		: await buildRecordAclFilter(target.mainSectionTipo, target.alias, principal, params);
+		: await buildRecordAclFilter(target.mainSectionTipo, target.alias, principal, params, intent);
 }
 
 /**
@@ -2116,6 +2166,7 @@ async function assemblePlainSearch(
 				...(principal === undefined ? {} : { principal }),
 				...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
 				includeRootUser: options.includeRootUser === true,
+				...(options.recordIntent === undefined ? {} : { recordIntent: options.recordIntent }),
 				depth: 0,
 			},
 			params,

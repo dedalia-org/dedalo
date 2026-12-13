@@ -29,3 +29,12 @@ user as owner.
 `test/unit/preset_owner_locator_native.test.ts` (scope-binding personas A, B, root): A sets
 A → 200; A sets B → 400 `preset_not_owner`, not stored, absent from B's preset list; admin
 sets B → 200. Mutant (gate off) → the A=B leg red.
+
+## Addendum 2026-12-13 — one shared rule; dd623 too (E3)
+
+The constraint moved out of `relations/save.ts` into the shared rule
+`src/core/security/added_relation_locators.ts` (`refuseAddedRelationLocator`, the judge
+`resolveJudge`), so every door that persists a relation bag judges it the same way (the insert
+door's gate 2c; the Time Machine restores, RCY-073, via `assertAddedRelationLocatorsAllowed`).
+It now applies on both preset sections — dd655 AND dd623 (`PRESET_SECTIONS`; owner ruling E3,
+WC-2026-12-13-search-preset-ownership). Gate: `test/unit/added_relation_locators_native.test.ts`.

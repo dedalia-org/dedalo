@@ -37,8 +37,13 @@
  *
  * Which siblings are ruled is an ontology fact (image_id_siblings.ts).
  *
+ * The whole-column entries (the Time Machine section restore, the undelete) are
+ * ruled at the chokepoint too since 2026-12-13 (RCY-061, record_write.ts
+ * columnStemRuledKeys).
+ *
  * Gate: test/unit/media_image_id_native.test.ts L12 (unique: save + upload),
- * L13 (locked), L8 (duplicate clears); media_stem_address_native (the address).
+ * L13 (locked), L8 (duplicate clears); media_stem_address_native (the address);
+ * stem_rules_whole_record_native (the whole-record write and the birth).
  */
 
 import { existsSync } from 'node:fs';

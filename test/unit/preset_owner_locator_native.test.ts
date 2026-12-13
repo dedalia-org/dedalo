@@ -1,7 +1,7 @@
 /**
  * THE dd655 OWNER LOCATOR NAMES ITS WRITER (RC deep audit W1: RCX-120,
- * WC-2026-12-06-preset-owner-locator; relations/save.ts gate 2c
- * refusePresetOwnerOfAnother).
+ * WC-2026-12-06-preset-owner-locator; relations/save.ts gate 2c →
+ * security/added_relation_locators.ts refuseAddedRelationLocator).
  *
  * A dd655 row belongs to `dd654 = me OR created_by = me`
  * (search/sql_assembler.ts buildPresetOwnerFilter), and every principal holds

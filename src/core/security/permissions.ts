@@ -26,6 +26,7 @@ import { AREA_ONTOLOGY_TIPO, areaBehaviorOf } from '../concepts/area.ts';
 import {
 	AUDIT_TIPOS,
 	isConsultationOnlySection,
+	logSectionSuppressesSectionInfo,
 	TEMP_PRESET_SECTION_TIPO,
 	TIME_MACHINE_SECTION_TIPO,
 	TM_NOTES_CODE_TIPO,
@@ -39,7 +40,12 @@ import { readTimeMachineRow } from '../db/time_machine.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import {
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNode,
+	tipoBelongsToSection,
+} from '../ontology/resolver.ts';
 import { scheduleAccountTransitionRevocation } from './revocation.ts';
 import { createSecurityCache } from './security_cache.ts';
 
@@ -106,6 +112,22 @@ const TOOLS_REGISTER_SECTION = 'dd1324';
 export const TEMP_PRESET_SECTION = TEMP_PRESET_SECTION_TIPO; // dd655
 /** dd654 — the owner locator (→ dd128) on a dd655/dd623 preset record. */
 export const PRESET_OWNER_COMPONENT = 'dd654';
+/**
+ * dd623 — the NAMED saved-search presets (search_user_presets.js
+ * `presets_section_tipo`). It lives in matrix_list, a public-list table, but it
+ * is USER-OWNED, not a shared value list: E3 (owner ruling 2026-12-11, RCY-040)
+ * — read = owner/creator OR public (dd640 = yes); write/delete = owner/creator
+ * only (a global admin manages all). Bound by the assembler's owner predicate
+ * (sql_assembler.ts buildPresetOwnerFilter) like dd655.
+ */
+export const SEARCH_PRESET_SECTION = 'dd623';
+/** dd640 — the "public" flag (→ dd64 yes/no) of a dd623 preset. */
+export const PRESET_PUBLIC_COMPONENT = 'dd640';
+/** Both preset sections: rows owned by their dd654 owner / creator (E3, CARRY-07). */
+export const PRESET_SECTIONS: ReadonlySet<string> = new Set([
+	TEMP_PRESET_SECTION_TIPO,
+	SEARCH_PRESET_SECTION,
+]);
 const INVERSE_RELATIONS_COMPONENT = 'dd1596';
 /**
  * Sections whose list values are publicly readable when the matrix says 0.
@@ -629,10 +651,10 @@ async function ruleOrderGrant(
 
 	// Core resolver order.
 	if (principal.userId === SUPERUSER_ID) return SUPERUSER_GRANT;
-	if (parentTipo === TOOLS_REGISTER_SECTION) return RULE_READ;
+	if (parentTipo === TOOLS_REGISTER_SECTION) return containedRule(RULE_READ, parentTipo, tipo);
 	// The blanket editing-preset grant — bounded to the caller's OWN rows by the
 	// assembler's owner predicate (see TEMP_PRESET_SECTION).
-	if (parentTipo === TEMP_PRESET_SECTION) return RULE_EDIT;
+	if (parentTipo === TEMP_PRESET_SECTION) return containedRule(RULE_EDIT, parentTipo, tipo);
 	// Inverse-relations / 'all' read wildcard (the related "who-calls-me" path).
 	// AUTHZ-05 guard: the wildcard grant requires a CONCRETE parent section tipo,
 	// so getPermissions(_, 'all', 'all') can NEVER inherit a blanket level-1 grant
@@ -699,10 +721,55 @@ async function matrixGrant(
 	// is a public-list table, but a note's text is not a list value — the
 	// fallback below gave every user read on every note at every door built on
 	// this function. Its own rule instead: tmNotesSectionGrant.
-	if (parentTipo === TM_NOTES_SECTION_TIPO) return tmNotesSectionGrant(principal);
+	if (parentTipo === TM_NOTES_SECTION_TIPO) {
+		return containedRule(tmNotesSectionGrant(principal), parentTipo, tipo);
+	}
 	// List/dd/notes fallback: publicly readable list values.
-	if (await isPublicListSection(parentTipo)) return RULE_READ;
+	if (await isPublicListSection(parentTipo)) return containedRule(RULE_READ, parentTipo, tipo);
 	return { level, basis: 'profile' };
+}
+
+/**
+ * E1 — A RULE GRANT ADMITS ONLY THE GRANTING SECTION'S OWN ELEMENTS (owner
+ * ruling 2026-12-11, RCY-011 / RCX-003 / RCX-004 / RCX-228). Every rule above is
+ * a grant ON A SECTION — dd1324 the tools register, dd655 the editing preset,
+ * a public-list section's values, rsc832 the TM notes — and each was answered
+ * for ANY `tipo` paired with that section: getPermissions(anyUser, 'dd655', T)
+ * = 2 for every T in the ontology. A door that judged a client's (section,
+ * tipo) PAIR at that level (the search-family grant, the temporal save door's
+ * datalist, get_element_context, start) then served T's data — the label values
+ * of records in sections the caller holds 0 on.
+ *
+ * The rule now holds for the section itself (`tipo === parentTipo`), its own
+ * nodes (ontology ancestry, virtual-aware — resolver.ts tipoBelongsToSection:
+ * a virtual borrows its real section's children) and the section-info
+ * components every section carries (dd196's, unless the section suppresses the
+ * group). Anything else is DENIED, basis 'rule' — it never falls through to the
+ * matrix (that would hand a stray matrix pair the rule's authority). Gate:
+ * test/unit/rule_grant_matrix_native.test.ts (every rule-granted section × own
+ * tipo / foreign tipo / other-section component; the containment mutant).
+ */
+async function containedRule(
+	grant: PermissionGrant,
+	parentTipo: string,
+	tipo: string,
+): Promise<PermissionGrant> {
+	if (grant.level === 0 || tipo === parentTipo) return grant;
+	if (await isSectionInfoElement(parentTipo, tipo)) return grant;
+	return (await tipoBelongsToSection(tipo, parentTipo)) ? grant : RULE_DENIED;
+}
+
+/** section_info group (dd196) — its components are every section's info elements (PHP :3768). */
+export const SECTION_INFO_GROUP_TIPO = 'dd196';
+
+/**
+ * Whether `tipo` is a section-info element of `sectionTipo`: a component of
+ * the dd196 group, on a section that does not suppress the group (WC-045).
+ */
+export async function isSectionInfoElement(sectionTipo: string, tipo: string): Promise<boolean> {
+	if (logSectionSuppressesSectionInfo(sectionTipo)) return false;
+	const node = await getNode(tipo);
+	return node?.parent === SECTION_INFO_GROUP_TIPO && (node.model ?? '').startsWith('component_');
 }
 
 /** A SECTION stored in a {@link PUBLIC_LIST_TABLES} table (its list values are public). */
