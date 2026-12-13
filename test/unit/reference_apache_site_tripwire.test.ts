@@ -33,7 +33,11 @@ import {
 	referenceApacheBackendConf,
 	referenceApacheSite,
 } from '../../scripts/reference_apache_site.ts';
-import { BACKEND_SECRET_HEADER } from '../../src/core/install/host/web/apache_backend.ts';
+import {
+	BACKEND_SECRET_HEADER,
+	PUBLICATION_MEDIA_HOST,
+	PUBLICATION_RULES_FILE,
+} from '../../src/core/install/host/web/apache_backend.ts';
 import { enginePagePattern } from '../../src/core/install/host/web/site.ts';
 
 /** The backend: what reads the instance's files. The host: what faces the network. */
@@ -82,12 +86,45 @@ function policyProblems(text: string): string[] {
 	const listens = lines.filter((line) => /^Listen\s/i.test(line));
 	if (listens.length !== 1 || !/^Listen 127\.0\.0\.1:\d+$/.test(listens[0] as string))
 		out.push(`the backend listens beyond loopback: ${listens.join(' | ')}`);
-	const secret = lines.findIndex((line) => /^Include \/etc\/\S+\/backend_secret\.conf$/.test(line));
-	const firstRoute = lines.findIndex((line) => /^(ProxyPass|Alias|RedirectMatch)\b/.test(line));
+	// Judged PER VHOST: the work site (the first, the default) and the publication media one.
+	const hosts = vhosts(text);
+	if (hosts.length !== 2)
+		out.push(`not exactly two vhosts (work, publication media): ${hosts.length}`);
+	const [work = [], publication = []] = hosts;
+	const secret = work.findIndex((line) => /^Include \/etc\/\S+\/backend_secret\.conf$/.test(line));
+	const firstRoute = work.findIndex((line) => /^(ProxyPass|Alias|RedirectMatch)\b/.test(line));
 	if (secret < 0 || firstRoute < 0 || secret > firstRoute)
 		out.push('the proxy secret is not judged before every route');
-	if (!lines.includes(`RequestHeader unset ${BACKEND_SECRET_HEADER}`))
-		out.push('the proxy secret is passed on to the engine');
+	for (const [name, host] of [
+		['work', work],
+		['publication media', publication],
+	] as const)
+		if (!host.includes(`RequestHeader unset ${BACKEND_SECRET_HEADER}`))
+			out.push(`the proxy secret is passed on (${name} vhost)`);
+	// The publication media vhost: the reserved Host only, nothing outside media, Rule B alone.
+	if (!publication.includes(`ServerName ${PUBLICATION_MEDIA_HOST}`))
+		out.push('the publication media vhost does not answer the reserved Host alone');
+	if (!publication.includes('RedirectMatch 404 "^(?!/dedalo/media/)"'))
+		out.push('the publication media vhost serves outside /dedalo/media/');
+	const reads = publication.filter((line) =>
+		/^(Alias|ProxyPass\S*|Include(Optional)?|<Directory)\b/.test(line),
+	);
+	if (reads.length !== 1 || !reads[0]?.endsWith(`/publication/${PUBLICATION_RULES_FILE}`))
+		out.push(`the publication media vhost reads more than its rules include: ${reads.join(' | ')}`);
+	return out;
+}
+
+/** The directive lines of each `<VirtualHost>` (in order, the tags dropped). */
+function vhosts(text: string): string[][] {
+	const out: string[][] = [];
+	let current: string[] | null = null;
+	for (const line of directives(text)) {
+		if (line.startsWith('<VirtualHost ')) current = [];
+		else if (line === '</VirtualHost>') {
+			if (current !== null) out.push(current);
+			current = null;
+		} else current?.push(line);
+	}
 	return out;
 }
 
@@ -128,8 +165,8 @@ describe('deploy/apache.conf + deploy/apache-backend.conf are the installer rend
 		};
 		test('the override list the hand file had (CGI re-enabled by the instance .htaccess)', () => {
 			const text = broken(
-				'\tAllowOverride None\n\tOptions -Indexes -ExecCGI',
-				'\tAllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI\n\tOptions -Indexes -ExecCGI',
+				'\t\tAllowOverride None\n\t\tOptions -Indexes -ExecCGI',
+				'\t\tAllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI\n\t\tOptions -Indexes -ExecCGI',
 			);
 			expect(policyProblems(text)).toContain(
 				'reads .htaccess: AllowOverride AuthConfig FileInfo Options=Indexes,ExecCGI',
@@ -143,7 +180,7 @@ describe('deploy/apache.conf + deploy/apache-backend.conf are the installer rend
 			expect(policyProblems(text)).toContain('the media gate is a file in MEDIA_PATH');
 		});
 		test('the page served from the client alias', () => {
-			const text = SHIPPED.replace(/^ProxyPassMatch .*\n/m, '');
+			const text = SHIPPED.replace(/^\tProxyPassMatch .*\n/m, '');
 			expect(text).not.toBe(SHIPPED);
 			expect(policyProblems(text)).toContain(
 				'the app page is served from disk, without the engine CSP',
@@ -157,9 +194,35 @@ describe('deploy/apache.conf + deploy/apache-backend.conf are the installer rend
 			expect(
 				policyProblems(broken('Include /etc/apache2/dedalo/dedalo/backend_secret.conf\n', '')),
 			).toContain('the proxy secret is not judged before every route');
+			// the header is unset in BOTH vhosts: each deletion is reported on its own
+			const unset = `\tRequestHeader unset ${BACKEND_SECRET_HEADER}\n`;
+			expect(SHIPPED.split(unset).length).toBe(3);
+			const [head, mid, tail] = SHIPPED.split(unset) as [string, string, string];
+			expect(policyProblems(head + mid + unset + tail)).toEqual([
+				'the proxy secret is passed on (work vhost)',
+			]);
+			expect(policyProblems(head + unset + mid + tail)).toEqual([
+				'the proxy secret is passed on (publication media vhost)',
+			]);
+		});
+		test('E4: the publication media vhost widened (any Host, beyond media, more than its rules)', () => {
+			expect(policyProblems(broken(`\tServerName ${PUBLICATION_MEDIA_HOST}\n`, ''))).toContain(
+				'the publication media vhost does not answer the reserved Host alone',
+			);
+			expect(policyProblems(broken('\tRedirectMatch 404 "^(?!/dedalo/media/)"\n', ''))).toContain(
+				'the publication media vhost serves outside /dedalo/media/',
+			);
+			const aliased = broken(
+				'\tIncludeOptional ',
+				'\tAlias /dedalo/media /srv/dedalo/media\n\tIncludeOptional ',
+			);
 			expect(
-				policyProblems(broken(`RequestHeader unset ${BACKEND_SECRET_HEADER}\n`, '')),
-			).toContain('the proxy secret is passed on to the engine');
+				policyProblems(aliased).some((p) => p.startsWith('the publication media vhost reads more')),
+			).toBe(true);
+			const third = `${SHIPPED}<VirtualHost 127.0.0.1:648>\n</VirtualHost>\n`;
+			expect(policyProblems(third)).toContain(
+				'not exactly two vhosts (work, publication media): 3',
+			);
 		});
 		test('E4: the host vhost serving the media itself (the pre-E4 single-instance shape)', () => {
 			const host = SHIPPED_HOST.replace(

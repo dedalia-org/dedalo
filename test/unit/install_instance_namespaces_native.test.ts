@@ -84,8 +84,13 @@ const EXAMPLE_INSTANCES: Readonly<Record<string, ExampleInstance>> = Object.free
 	},
 	dedalo: {
 		reason:
-			'deploy/apache.conf (scripts/reference_apache_site.ts) and deploy/nginx.conf: the reference sites RENDERED for the single-instance layout, its instance named `dedalo` — its root rule copies (/etc/<server>/dedalo/dedalo), log names and bin dir; an operator substitutes the name (RCY-193)',
-		files: /^(deploy\/(apache|nginx)\.conf|scripts\/reference_apache_site\.ts)$/,
+			"deploy/apache.conf + deploy/apache-backend.conf (scripts/reference_apache_site.ts) and deploy/nginx.conf: the reference sites RENDERED for the single-instance layout, its instance named `dedalo` — its root rule copies (/etc/<server>/dedalo/dedalo), the backend's config and runtime dir (/etc/apache2/dedalo/dedalo/backend.conf, /run/dedalo-web-dedalo), log names and bin dir; an operator substitutes the name (RCY-193)",
+		files: /^(deploy\/(apache|apache-backend|nginx)\.conf|scripts\/reference_apache_site\.ts)$/,
+	},
+	museo: {
+		reason:
+			"publication/host_agent/deploy/examples/rendered/site-apache-backend: the publication agent's example RENDERED beside a work instance named `museo` (its backend's publication rules dir /etc/apache2/dedalo/museo/publication) — the example declaration's instance, never a place Dédalo uses",
+		files: /^publication\/host_agent\/deploy\/examples\/rendered\/site-apache-backend\//,
 	},
 });
 

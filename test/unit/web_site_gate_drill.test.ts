@@ -629,10 +629,10 @@ async function withPublicationSite(
 	mkdirSync(join(root, 'www'), { recursive: true });
 	const v2Port = freePort();
 	const layout = derive({
-		instance: 'zzpub',
+		instance: 'pubgate',
 		listen: { kind: 'unix' },
-		agent_user: 'zzpub_agent',
-		engine_group: 'zzpub_pubagent',
+		agent_user: 'pubgate_agent',
+		engine_group: 'pubgate_pubagent',
 		agent_dir: join(root, 'agent'),
 		web: { server: 'apache', unit: 'apache2' },
 		site: { domain: 'pub.example.org', os_family: 'debian' },
@@ -652,9 +652,9 @@ async function withPublicationSite(
 		},
 		bun_bin: join(root, 'bun'),
 		v2: {
-			unit: 'dedalo-publication-api-v2-zzpub',
-			user: 'zzpub_v2',
-			group: 'zzpub_v2',
+			unit: 'dedalo-publication-api-v2-pubgate',
+			user: 'pubgate_v2',
+			group: 'pubgate_v2',
 			port: v2Port,
 			health_url: `http://127.0.0.1:${v2Port}/health`,
 		},

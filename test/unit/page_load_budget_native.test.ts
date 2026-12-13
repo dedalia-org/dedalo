@@ -297,6 +297,8 @@ function declaresHttp2(source: string): boolean {
  * h2. Shrink-only: a second entry means a second stack chose cleartext.
  */
 const PLAIN_HTTP_ENUMERATED: Readonly<Record<string, string>> = {
+	'deploy/apache-backend.conf':
+		"the instance's OWN backend httpd (owner ruling E4): it listens on 127.0.0.1 only and no browser reaches it — the host vhost (deploy/apache.conf) terminates TLS and serves h2, and proxies over loopback with mod_proxy_http, which speaks HTTP/1.1 to a backend; its TRANSPORT block records this.",
 	[SIMPLE_CONF]:
 		'installer TLS mode 4 (tls_none) only — a throwaway trial on port 80. Browsers negotiate HTTP/2 through the TLS handshake, so h2 is impossible here rather than unchosen; the TRANSPORT block records the decision, the measured cost and the escape (modes 1-3 render nginx.simple-tls.conf.tpl).',
 };

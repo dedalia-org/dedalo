@@ -43,7 +43,7 @@ import {
 	PUBLICATION_RULES_FILE,
 } from '../../src/core/install/host/web/apache_backend.ts';
 
-const MEDIA = '/srv/dedalo/zzx/dedalo/media';
+const MEDIA = '/srv/dedalo/twinx/dedalo/media';
 
 /** A registry entry as the work installer writes it (registry.ts InstanceEntry). */
 function registryEntry(instance: string, port: number): InstanceEntry {
@@ -88,7 +88,7 @@ describe('the publication agent and the work installer spell the media backend a
 	});
 
 	test('the configuration and the agent directory beside it', () => {
-		const files = backendFiles('/etc/apache2/dedalo/zzx');
+		const files = backendFiles('/etc/apache2/dedalo/twinx');
 		expect(basename(files.conf)).toBe(BACKEND_CONFIG_NAME);
 		expect(files.publicationDir).toBe(`${dirname(files.conf)}/${BACKEND_RULES_DIR_NAME}`);
 		expect(files.publicationRules).toBe(`${files.publicationDir}/${PUBLICATION_RULES_FILE}`);
@@ -101,7 +101,7 @@ describe('the publication agent and the work installer spell the media backend a
 		for (const row of apacheRows) {
 			for (const id of row.ids) {
 				const family = osFamily(parseOsRelease(`ID=${id}\nVERSION_ID=${row.versionMajor}\n`));
-				const [found] = observeWorkBackends(registryPorts(registryEntry('zzx', 650)), family);
+				const [found] = observeWorkBackends(registryPorts(registryEntry('twinx', 650)), family);
 				expect({
 					row: row.id,
 					id,
@@ -110,7 +110,7 @@ describe('the publication agent and the work installer spell the media backend a
 				}).toEqual({
 					row: row.id,
 					id,
-					config: backendFiles(row.web.apache.rulesDir.replace('<i>', 'zzx')).conf,
+					config: backendFiles(row.web.apache.rulesDir.replace('<i>', 'twinx')).conf,
 					httpd: row.web.apache.backend?.httpd,
 				});
 				expect(BACKEND_HTTPD_CANDIDATES).toContain(found?.backend.httpd as string);
@@ -123,15 +123,15 @@ describe('the publication agent and the work installer spell the media backend a
 	test('the registry an installer writes is read back as the backend it runs', () => {
 		expect(WORK_INSTALLER_REGISTRY).toBe(`${INSTALL_STATE_ROOT}/instances`);
 		for (const family of ['debian', 'el'] as const) {
-			const [found] = observeWorkBackends(registryPorts(registryEntry('zzx', 650)), family);
-			const rulesDir = `${WORK_BACKEND_ROWS[family].rulesDir}/zzx`;
+			const [found] = observeWorkBackends(registryPorts(registryEntry('twinx', 650)), family);
+			const rulesDir = `${WORK_BACKEND_ROWS[family].rulesDir}/twinx`;
 			expect(found).toEqual({
-				instance: 'zzx',
+				instance: 'twinx',
 				media: MEDIA,
 				backend: {
-					unit: backendUnit('zzx').replace(/\.service$/, ''),
-					user: backendUser('zzx'),
-					group: 'ded_zzx',
+					unit: backendUnit('twinx').replace(/\.service$/, ''),
+					user: backendUser('twinx'),
+					group: 'ded_twinx',
 					port: 650,
 					config: backendFiles(rulesDir).conf,
 					httpd: WORK_BACKEND_ROWS[family].httpd,

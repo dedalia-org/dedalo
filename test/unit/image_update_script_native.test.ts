@@ -2124,11 +2124,13 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 	const verdicts = (result: Result): string[] =>
 		result.stderr
 			.split('\n')
-			.filter((line) => /^== image-update: (GREEN|FAILED|ROLLED BACK|ROLLBACK FAILED) \(/.test(line));
+			.filter((line) =>
+				/^== image-update: (GREEN|FAILED|ROLLED BACK|ROLLBACK FAILED) \(/.test(line),
+			);
 
 	// Review C7a R3 #13: a signal inside finish()'s settlement (FINISHING) lets it finish —
 	// never a rollback of a release already judged healthy, never a second finish.
-	test('SIGTERM during a GREEN run\'s final settlement: still green, ONE verdict, nothing rolled back', () => {
+	test("SIGTERM during a GREEN run's final settlement: still green, ONE verdict, nothing rolled back", () => {
 		const stack = operatorStack({ signal_on_dir_sync: 'TERM' });
 		const result = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
 		expect(existsSync(join(stack.state, 'signal_on_dir_sync'))).toBe(false); // it fired
@@ -2142,7 +2144,7 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
 	});
 
-	test('SIGTERM during a FAILED run\'s settlement (the checkout put back): failed with ITS detail, ONE verdict', () => {
+	test("SIGTERM during a FAILED run's settlement (the checkout put back): failed with ITS detail, ONE verdict", () => {
 		const stack = operatorStack({ service_pull_fail: '', signal_on_dir_sync: 'TERM' });
 		const before = checkoutOf(stack);
 		const result = runUpdate(stack, ['--version', '7.0.1']);
@@ -2150,7 +2152,9 @@ describe('build mode: every outcome but green puts the operator checkout back (R
 		expect(result.code).toBe(1);
 		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'service_pin_failed' });
 		expect(verdicts(result)).toHaveLength(1);
-		expect(result.stderr).toContain('during the rollback or the final settlement — letting it finish');
+		expect(result.stderr).toContain(
+			'during the rollback or the final settlement — letting it finish',
+		);
 		expectPutBack(stack, result, before);
 	});
 

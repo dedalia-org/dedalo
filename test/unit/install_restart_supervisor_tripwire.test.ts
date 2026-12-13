@@ -48,12 +48,18 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NOT_INSTALLED_EXIT_CODE } from '../../src/config/install_state.ts';
 import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
-import { certificatePaths, siteText } from '../../src/core/install/host/production/web.ts';
+import {
+	certificatePaths,
+	siteInputOf,
+	siteText,
+} from '../../src/core/install/host/production/web.ts';
+import { backendOf } from '../../src/core/install/host/production/web_backend.ts';
 import {
 	dropinStamp,
 	renderTemplate,
 	watchdogDropin,
 } from '../../src/core/install/host/systemd/render.ts';
+import { renderApacheBackend } from '../../src/core/install/host/web/apache_backend.ts';
 import { bootMarkerPath, writeBootMarker } from '../../src/core/update/boot_marker.ts';
 import type {
 	BootSchemaStateName,
@@ -70,19 +76,76 @@ import { HOST_VARIANTS, productionPlanCtx, REPO_ROOT } from '../helpers/install_
  */
 const INSTALLER_SITE_NGINX = 'installer site (nginx, instance site1)';
 const INSTALLER_SITE_APACHE = 'installer site (apache, instance site1)';
-function installerSite(web: 'nginx' | 'apache'): string {
+const INSTALLER_BACKEND_APACHE = 'installer backend (apache, instance site1)';
+function installerCtx(web: 'nginx' | 'apache') {
 	const variant = HOST_VARIANTS.find((v) => v.web === web && v.tls === 'letsencrypt');
 	if (variant === undefined) throw new Error(`no ${web} host variant`);
-	const ctx = productionPlanCtx(variant, REPO_ROOT, {
+	return productionPlanCtx(variant, REPO_ROOT, {
 		instance: 'site1',
 		server_name: 'site1.example.org',
 	});
+}
+function installerSite(web: 'nginx' | 'apache'): string {
+	const ctx = installerCtx(web);
 	return siteText(ctx, certificatePaths(ctx));
+}
+/** The instance's own backend the installer writes beside its Apache site (owner ruling E4). */
+function installerBackend(): string {
+	const ctx = installerCtx('apache');
+	return renderApacheBackend(siteInputOf(ctx, certificatePaths(ctx)), backendOf(ctx));
 }
 const RENDERED_SITES: ReadonlyMap<string, () => string> = new Map([
 	[INSTALLER_SITE_NGINX, () => installerSite('nginx')],
 	[INSTALLER_SITE_APACHE, () => installerSite('apache')],
+	[INSTALLER_BACKEND_APACHE, installerBackend],
 ]);
+
+/**
+ * APACHE IS TWO HOPS (owner ruling E4): the host vhost reads no file of the instance and
+ * proxies EVERYTHING to the instance's own backend on 127.0.0.1:<port>; that backend's WORK
+ * vhost (its first, the default) routes each engine path to the socket. So a route reaches
+ * the engine iff hop 1 forwards it whole and hop 2 routes it. Each pair: [host, backend, socket].
+ */
+const APACHE_TWO_HOP: ReadonlyArray<readonly [string, string, string]> = [
+	['deploy/apache.conf', 'deploy/apache-backend.conf', '/run/dedalo/dedalo_ts.sock'],
+	[INSTALLER_SITE_APACHE, INSTALLER_BACKEND_APACHE, '/run/dedalo-site1/dedalo_ts.sock'],
+];
+
+/** Live (non-comment) lines, trimmed. */
+function liveLines(text: string): string[] {
+	return text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => line !== '' && !line.startsWith('#'));
+}
+
+/**
+ * Hop 1: the host forwards every path to the backend — its ONE proxy rule is `ProxyPass /`
+ * to a loopback port (no exclusion `!`, no second rule), and the backend's work vhost (the
+ * first) is on that very port, as is its one Listen.
+ */
+function frontHopProblems(host: string, backend: string): string[] {
+	const out: string[] = [];
+	const rules = liveLines(host).filter((line) => /^ProxyPass(Match)?\s/.test(line));
+	const port = /^ProxyPass \/ http:\/\/127\.0\.0\.1:(\d+)\/$/.exec(rules[0] ?? '')?.[1];
+	if (rules.length !== 1 || port === undefined)
+		out.push(`the host does not forward every path to a loopback backend: ${rules.join(' | ')}`);
+	const lines = liveLines(backend);
+	const listens = lines.filter((line) => line.startsWith('Listen '));
+	if (listens.length !== 1 || listens[0] !== `Listen 127.0.0.1:${port}`)
+		out.push(`the backend does not listen on the host's port ${port}: ${listens.join(' | ')}`);
+	const first = lines.find((line) => line.startsWith('<VirtualHost '));
+	if (first !== `<VirtualHost 127.0.0.1:${port}>`)
+		out.push(`the backend's work vhost is not on the host's port ${port}: ${first}`);
+	return out;
+}
+
+/** Hop 2's scope: the backend's WORK vhost (its first) — a route in another vhost serves no one. */
+function workVhost(backend: string): string {
+	const start = backend.indexOf('<VirtualHost ');
+	const end = backend.indexOf('</VirtualHost>', start);
+	return start < 0 || end < 0 ? '' : backend.slice(start, end);
+}
 
 const pkg = (await Bun.file(new URL('../../package.json', import.meta.url)).json()) as {
 	scripts: Record<string, string>;
@@ -286,10 +349,13 @@ describe('restart supervisor contract', () => {
 		expect(nginx).toContain(CANONICAL_SOCKET);
 		expect(nginx).not.toContain(STALE_SOCKET);
 
-		// Same for the Apache twin: a drifted socket there is the same 502.
-		const apache = await Bun.file(new URL('../../deploy/apache.conf', import.meta.url)).text();
-		expect(apache).toContain(CANONICAL_SOCKET);
-		expect(apache).not.toContain(STALE_SOCKET);
+		// Same for the Apache twin: a drifted socket there is the same 502. The socket is
+		// hop 2's (the instance's backend); the host vhost names none (APACHE_TWO_HOP).
+		const backend = await Bun.file(
+			new URL('../../deploy/apache-backend.conf', import.meta.url),
+		).text();
+		expect(workVhost(backend)).toContain(`unix:${CANONICAL_SOCKET}|`);
+		expect(backend).not.toContain(STALE_SOCKET);
 	});
 
 	// THE /health ROUTE (2026-08-24): the engine serves its liveness check at the
@@ -310,8 +376,16 @@ describe('restart supervisor contract', () => {
 			const conf = await Bun.file(new URL(`../../${path}`, import.meta.url)).text();
 			expect(conf, `${path} must route /health`).toMatch(/location\s*=\s*\/health\s*\{/);
 		}
-		const apache = await Bun.file(new URL('../../deploy/apache.conf', import.meta.url)).text();
-		expect(apache).toMatch(/^\s*ProxyPass\s+\/health\s+unix:/m);
+		// Apache (two hops): the host forwards every path, the backend's work vhost routes /health.
+		for (const [host, backend] of APACHE_TWO_HOP) {
+			const [hostText, backendText] = [RENDERED_SITES.get(host), RENDERED_SITES.get(backend)];
+			const front = hostText?.() ?? readFileSync(join(REPO_ROOT, host), 'utf8');
+			const back = backendText?.() ?? readFileSync(join(REPO_ROOT, backend), 'utf8');
+			expect(frontHopProblems(front, back), `${host} → ${backend}`).toEqual([]);
+			expect(workVhost(back), `${backend} must route /health`).toMatch(
+				/^\s*ProxyPass\s+\/health\s+unix:/m,
+			);
+		}
 
 		// docs/: the page ships BOTH flavours, so it must carry both rules — and so must
 		// the site the production installer renders for an instance.
@@ -319,12 +393,8 @@ describe('restart supervisor contract', () => {
 			new URL('../../docs/install/reverse_proxy.md', import.meta.url),
 		).text();
 		const nginxSite = installerSite('nginx');
-		const apacheSite = installerSite('apache');
 		expect(nginxSite, `${INSTALLER_SITE_NGINX} must route /health`).toMatch(
 			/location\s*=\s*\/health\s*\{/,
-		);
-		expect(apacheSite, `${INSTALLER_SITE_APACHE} must route /health`).toMatch(
-			/^\s*ProxyPass\s+\/health\s+unix:/m,
 		);
 		for (const path of ['docs/install/reverse_proxy.md']) {
 			expect(page, `${path}: the nginx sample must route /health`).toMatch(
@@ -332,8 +402,11 @@ describe('restart supervisor contract', () => {
 			);
 			// The page's Apache reference IS deploy/apache.conf, the installer's render
 			// (RCY-193, reference_apache_site_tripwire): it prints no hand vhost to drift.
-			expect(page, `${path}: the Apache reference is deploy/apache.conf`).toContain(
-				'The reference vhost is **`deploy/apache.conf`**',
+			expect(
+				page,
+				`${path}: the Apache reference is deploy/apache.conf + deploy/apache-backend.conf`,
+			).toContain(
+				"The reference files are **`deploy/apache.conf`** (the host's site) and **`deploy/apache-backend.conf`**",
 			);
 			expect(page, `${path}: no hand-written Apache vhost`).not.toMatch(/^\s*<VirtualHost\b/m);
 		}
@@ -456,10 +529,6 @@ describe('restart supervisor contract', () => {
 			['docs/install/reverse_proxy.md', 'dedalo_ts'],
 			[INSTALLER_SITE_NGINX, 'dedalo_site1'],
 		];
-		const apacheFiles: ReadonlyArray<readonly [string, string]> = [
-			['deploy/apache.conf', '/run/dedalo/dedalo_ts.sock'],
-			[INSTALLER_SITE_APACHE, '/run/dedalo-site1/dedalo_ts.sock'],
-		];
 		const all = [...prefixes, ...LITERAL_ROUTES.keys()]
 			.map((p) => p.replace(/\/$/, ''))
 			// The API prefix is served by a regex location in nginx; asserted below.
@@ -481,12 +550,15 @@ describe('restart supervisor contract', () => {
 				).toBe(true);
 			}
 		}
-		for (const [path, socket] of apacheFiles) {
-			const text = await repoText(path);
+		// Apache: hop 1 forwards every path whole, hop 2 (the backend's work vhost) routes each.
+		for (const [host, backend, socket] of APACHE_TWO_HOP) {
+			const back = await repoText(backend);
+			expect(frontHopProblems(await repoText(host), back), `${host} → ${backend}`).toEqual([]);
+			const text = workVhost(back);
 			for (const prefix of all) {
 				expect(
 					hasLiveRule(text, new RegExp(`^\\s*ProxyPass\\s+${prefix}/?\\s+unix:${socket}\\|`)),
-					`${path}: Apache must proxy ${prefix} to ${socket}`,
+					`${backend}: Apache must proxy ${prefix} to ${socket}`,
 				).toBe(true);
 			}
 		}

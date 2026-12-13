@@ -1434,7 +1434,7 @@ describe('owner ruling E4: a proxy secret that is not 64 hex digits is refused, 
 				'A'.repeat(64),
 				'a'.repeat(63),
 				`${'a'.repeat(64)}\n`,
-				'zz'.repeat(32),
+				'yy'.repeat(32),
 			]) {
 				let caught: unknown = null;
 				try {
