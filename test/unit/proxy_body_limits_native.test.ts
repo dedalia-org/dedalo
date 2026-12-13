@@ -122,6 +122,52 @@ describe('(a) the proxy limits are the catalog caps + headroom', () => {
 		expect(bodyCapsFromEnvText('SERVER_MAX_JSON_BODY_AUTH_BYTES=1\n').jsonAuthBytes).toBe(clampMin);
 	});
 
+	// RCY-356: server.ts read the key as `Number(readString(k)) || 256 MiB` — a reading of
+	// its own that kept 256 MiB for a 0 the installer and the check clamp to 1. ONE reading now.
+	test('ONE reading: the cap server.ts hands Bun is the catalog reader’s, and the installer reads every awkward value alike', async () => {
+		const { MAX_REQUEST_BODY_BYTES } = await import('../../src/server.ts');
+		const { config } = await import('../../src/config/config.ts');
+		const { readNumber } = await import('../../src/config/readers.ts');
+		expect(MAX_REQUEST_BODY_BYTES).toBe(config.ops.requestBodyBytes);
+		expect(MAX_REQUEST_BODY_BYTES).toBe(readNumber('SERVER_MAX_BODY_BYTES'));
+		// the server's OWN module, loaded in a fresh process under awkward values: what it
+		// hands Bun equals the installer's reading of the same .env line
+		for (const value of ['0', 'abc', '-5', '1e3']) {
+			const probe = Bun.spawnSync(
+				[
+					process.execPath,
+					'-e',
+					"const s = await import('./src/server.ts'); console.log('CAP=' + s.MAX_REQUEST_BODY_BYTES); process.exit(0)",
+				],
+				{
+					cwd: join(import.meta.dir, '../..'),
+					env: { ...process.env, SERVER_MAX_BODY_BYTES: value },
+					stdout: 'pipe',
+					stderr: 'pipe',
+					timeout: 60_000,
+				},
+			);
+			const cap = /CAP=(\d+)/.exec(probe.stdout.toString())?.[1];
+			expect({ value, server: Number(cap) }).toEqual({
+				value,
+				server: bodyCapsFromEnvText(`SERVER_MAX_BODY_BYTES=${value}\n`).uploadBytes,
+			});
+		}
+		const kept = process.env.SERVER_MAX_BODY_BYTES;
+		try {
+			for (const value of ['0', '', 'abc', '-5', '1e3', '536870912', ' 7 ']) {
+				process.env.SERVER_MAX_BODY_BYTES = value;
+				expect({ value, engine: readNumber('SERVER_MAX_BODY_BYTES') }).toEqual({
+					value,
+					engine: bodyCapsFromEnvText(`SERVER_MAX_BODY_BYTES=${value}\n`).uploadBytes,
+				});
+			}
+		} finally {
+			if (kept === undefined) delete process.env.SERVER_MAX_BODY_BYTES;
+			else process.env.SERVER_MAX_BODY_BYTES = kept;
+		}
+	});
+
 	test("the host fact reads the instance's own private/.env (none yet: the defaults)", () => {
 		const root = mkdtempSync(join(tmpdir(), 'zz-body-caps-fact-'));
 		try {

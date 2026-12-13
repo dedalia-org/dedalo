@@ -21,7 +21,7 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { readNumber, readOptionalString } from '../../../config/readers.ts';
+import { readOptionalString } from '../../../config/readers.ts';
 import {
 	type EngineBodyCaps,
 	formatProxyBodyLimits,
@@ -79,7 +79,7 @@ export function proxyBodyLimitErrors(recorded: string | undefined, caps: EngineB
 export function liveProxyBodyLimitErrors(): string[] {
 	return proxyBodyLimitErrors(readOptionalString('DEDALO_PROXY_BODY_LIMITS'), {
 		jsonAuthBytes: config.ops.apiJsonBodyAuthBytes,
-		// server.ts MAX_REQUEST_BODY_BYTES reads the same key the same way (readString → readNumber)
-		uploadBytes: readNumber('SERVER_MAX_BODY_BYTES'),
+		// THE value server.ts hands Bun (MAX_REQUEST_BODY_BYTES = config.ops.requestBodyBytes)
+		uploadBytes: config.ops.requestBodyBytes,
 	});
 }

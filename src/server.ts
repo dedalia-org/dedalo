@@ -418,11 +418,11 @@ const SESSION_COOKIE_SECURE = readString('SESSION_COOKIE_SECURE') !== 'false';
  * vendored client ALWAYS chunks large uploads, so a single request never needs
  * the full per-FILE cap (advertised separately by get_system_info); 256 MiB is
  * generous for one chunk while bounding abuse. Tune via SERVER_MAX_BODY_BYTES.
+ * Read ONCE, by the catalog reader (config.ops.requestBodyBytes): the proxy check
+ * and the installer's derivation read the same value (RCY-356 — this site's own
+ * `Number(…) || 256 MiB` once kept 256 MiB for a 0 the other two clamped to 1).
  */
-const MAX_REQUEST_BODY_BYTES = Math.max(
-	1,
-	Number(readString('SERVER_MAX_BODY_BYTES')) || 256 * 1024 * 1024,
-);
+export const MAX_REQUEST_BODY_BYTES = config.ops.requestBodyBytes;
 
 /** The API JSON body caps by caller class (RCX-001 / D2), checked before the parse. */
 const API_JSON_BODY_CAPS: JsonBodyCaps = {

@@ -685,6 +685,13 @@ export interface OpsConfig {
 	readonly apiJsonBodyAnonBytes: number;
 	/** The same cap for a request WITH a live session (SERVER_MAX_JSON_BODY_AUTH_BYTES). */
 	readonly apiJsonBodyAuthBytes: number;
+	/**
+	 * The largest single request the server reads, bytes — Bun's `maxRequestBodySize`
+	 * (SERVER_MAX_BODY_BYTES, catalog clamp included). THE one reading: server.ts hands
+	 * it to Bun and the proxy check compares the web server's record with it, so the two
+	 * cannot read the key differently (RCY-356).
+	 */
+	readonly requestBodyBytes: number;
 	/** The wall-clock deadline for the whole API JSON body (SERVER_JSON_BODY_READ_TIMEOUT_MS). */
 	readonly apiJsonBodyReadMs: number;
 	/** Backup directory override (DEDALO_BACKUP_DIR); default derives from privateDir. */
@@ -1405,6 +1412,7 @@ export const config: DedaloConfig = Object.freeze({
 		shutdownGraceMs: Math.max(0, readNumber('SERVER_SHUTDOWN_GRACE_MS')),
 		apiJsonBodyAnonBytes: readNumber('SERVER_MAX_JSON_BODY_ANON_BYTES'),
 		apiJsonBodyAuthBytes: readNumber('SERVER_MAX_JSON_BODY_AUTH_BYTES'),
+		requestBodyBytes: readNumber('SERVER_MAX_BODY_BYTES'),
 		apiJsonBodyReadMs: readNumber('SERVER_JSON_BODY_READ_TIMEOUT_MS'),
 		backupDir: readEnv('DEDALO_BACKUP_DIR'),
 		pgBinPath: readEnv('DEDALO_PG_BIN_PATH'),
