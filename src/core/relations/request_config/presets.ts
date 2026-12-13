@@ -282,7 +282,9 @@ export function selectMatchingPreset(
  * mode) for the CURRENT user, or null when none applies (PHP
  * request_config_presets::get_request_config). The current user comes from the
  * request-context ALS at CALL TIME (never module-hoisted); the pure selector
- * above applies the two-pass ownership rule.
+ * above applies the two-pass ownership rule, then preset_judge.ts judges every
+ * name the payload carries against that user (narrowed, or null when a name
+ * cannot be narrowed — the section's ontology map then applies).
  */
 export async function resolvePresetRequestConfig(
 	tipo: string,
@@ -291,6 +293,11 @@ export async function resolvePresetRequestConfig(
 ): Promise<unknown[] | null> {
 	const presets = await getActiveRequestConfigPresets();
 	if (presets.length === 0) return null;
-	const match = selectMatchingPreset(presets, tipo, sectionTipo, mode, currentPrincipal()?.userId);
-	return match?.data ?? null;
+	const principal = currentPrincipal();
+	const match = selectMatchingPreset(presets, tipo, sectionTipo, mode, principal?.userId);
+	if (match === null) return null;
+	// JUDGED AT USE (owner 2026-12-13): every name is judged against the user
+	// applying the preset, never its author; null = the ontology map applies.
+	const { judgePresetAtUse } = await import('./preset_judge.ts');
+	return judgePresetAtUse(match.data, sectionTipo, principal);
 }

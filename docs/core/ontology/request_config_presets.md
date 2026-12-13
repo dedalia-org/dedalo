@@ -16,6 +16,22 @@
     the V6 oracle, it gates on the element being a `section`), so a preset
     redefines a section's layout but does not overlay an ordinary component.
 
+!!! warning "A preset is checked against the user who opens the section"
+    A preset is applied to everyone it matches: a public preset to every user.
+    So each name in its payload is checked against the user **applying** it,
+    never against its author:
+
+    - a column (`ddo_map` entry) whose component that user may not read is
+      left out, together with every entry nested under it;
+    - a section in `sqo.section_tipo` that user may not read is left out. If
+      every named section is left out, the preset is not used;
+    - if a filter (`fixed_filter`, `filter_by_list`, a filter or order path)
+      names a component that user may not read, the preset is not used. A
+      filter is never applied with a part removed, because that would show
+      more records, not fewer.
+
+    When a preset is not used, the section shows its default ontology layout.
+
 Request config presets let administrators and privileged users override the
 default ontology definition for a section's layout — that is, redefine which
 elements (components, section groups, etc.) are displayed when the browser loads a

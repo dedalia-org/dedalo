@@ -1,0 +1,283 @@
+/**
+ * A dd1244 PRESET IS JUDGED AT USE (owner, 2026-12-13: "Yes, judge at use").
+ *
+ * A layout preset's dd625 payload REPLACES a section's request_config
+ * (presets.ts → build.ts withSectionPreset). It is stored JSON that an admin
+ * wrote, but it is APPLIED to whoever opens the section: a public preset to
+ * everyone. Who wrote it decides nothing. Every name it carries is judged
+ * against the user APPLYING it, the way a client-sent request config is:
+ *
+ * - a ddo (show / search / choose ddo_map, any depth) whose component the user
+ *   may not read at every section it names is DROPPED, its descendants with it
+ *   (the column the user may not read is never configured for them);
+ * - a section named in `sqo.section_tipo` (a plain name or a
+ *   `{source:'section', value:[…]}` entry) the user may not read is DROPPED;
+ *   other source entries (`self`, `hierarchy_types`, …) name no section and
+ *   resolve downstream. When names were given and none is left, the preset
+ *   does not apply;
+ * - a component any other sqo key names (`fixed_filter`, `filter_by_list`, a
+ *   filter or order path: every `{section_tipo, component_tipo}`) that the user
+ *   may not read makes the preset NOT APPLY. A filter is never applied with a
+ *   name removed: removing a restriction widens the result.
+ *
+ * "Not applied" = the section falls back to its ontology map, exactly what a
+ * user with no preset sees. No principal (an internal build) = no filter, the
+ * posture of every grant door (ddoIsAuthorized, readableSections).
+ *
+ * Gate: test/unit/preset_judged_at_use_native.test.ts.
+ */
+
+import type { Principal } from '../../security/permissions.ts';
+
+/** The ddo-map slots of a request_config item (client_config.ts DDO_SLOTS). */
+const DDO_SLOTS = ['show', 'search', 'choose'] as const;
+
+/** A preset name the applying user may not have: the preset does not apply. */
+const NOT_APPLIED = Symbol('preset not applied');
+
+type Judged<T> = T | typeof NOT_APPLIED;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The preset's request_config items as the APPLYING user may use them, or null
+ * when the preset does not apply to them (see the module header).
+ */
+export async function judgePresetAtUse(
+	data: readonly unknown[],
+	ownerSectionTipo: string,
+	principal: Principal | undefined,
+): Promise<unknown[] | null> {
+	if (principal === undefined) return [...data];
+	const judged: unknown[] = [];
+	for (const item of data) {
+		const kept = await judgeItem(item, ownerSectionTipo, principal);
+		if (kept === NOT_APPLIED) return null;
+		judged.push(kept);
+	}
+	return judged;
+}
+
+/** One request_config item: its ddo slots narrowed, its sqo judged. */
+async function judgeItem(
+	item: unknown,
+	owner: string,
+	principal: Principal,
+): Promise<Judged<unknown>> {
+	if (!isRecord(item)) return item;
+	const out: Record<string, unknown> = { ...item };
+	for (const slot of DDO_SLOTS) {
+		const value = item[slot];
+		if (isRecord(value)) out[slot] = await judgeSlot(value, owner, principal);
+	}
+	if (item.sqo === undefined) return out;
+	const sqo = await judgeSqo(item.sqo, owner, principal);
+	if (sqo === NOT_APPLIED) return NOT_APPLIED;
+	out.sqo = sqo;
+	return out;
+}
+
+/** A show / search / choose slot: its ddo_map narrowed to what the user may read. */
+async function judgeSlot(
+	slot: Record<string, unknown>,
+	owner: string,
+	principal: Principal,
+): Promise<Record<string, unknown>> {
+	if (!Array.isArray(slot.ddo_map)) return { ...slot };
+	return { ...slot, ddo_map: await readableDdoMap(slot.ddo_map, owner, principal) };
+}
+
+/**
+ * The ddos the user may read, a dropped ddo's descendants dropped with it
+ * (whatever order the map lists them in). A ddo that is not an object, or names
+ * no tipo, is dropped: it cannot be judged.
+ */
+async function readableDdoMap(
+	ddoMap: readonly unknown[],
+	owner: string,
+	principal: Principal,
+): Promise<unknown[]> {
+	const refused = new Set<string>();
+	for (const ddo of ddoMap) {
+		if (!(await ddoReadable(ddo, owner, principal)) && isRecord(ddo)) {
+			refused.add(String(ddo.tipo));
+		}
+	}
+	const dropped = withDescendants(ddoMap, refused);
+	return ddoMap.filter(
+		(ddo) => isRecord(ddo) && typeof ddo.tipo === 'string' && !dropped.has(ddo.tipo),
+	);
+}
+
+/** The refused tipos plus every ddo whose parent chain (through the map) reaches one. */
+function withDescendants(ddoMap: readonly unknown[], refused: Set<string>): Set<string> {
+	const parentOf = parentIndex(ddoMap);
+	const dropped = new Set(refused);
+	for (const tipo of parentOf.keys()) {
+		if (reachesRefused(tipo, parentOf, refused)) dropped.add(tipo);
+	}
+	return dropped;
+}
+
+/** tipo → its parent tipo, for every ddo of the map that names a tipo. */
+function parentIndex(ddoMap: readonly unknown[]): Map<string, string | undefined> {
+	const index = new Map<string, string | undefined>();
+	for (const ddo of ddoMap) {
+		if (!isRecord(ddo) || typeof ddo.tipo !== 'string') continue;
+		index.set(ddo.tipo, typeof ddo.parent === 'string' ? ddo.parent : undefined);
+	}
+	return index;
+}
+
+/** Does the tipo's parent chain reach a refused ddo? (cycle-guarded) */
+function reachesRefused(
+	tipo: string,
+	parentOf: ReadonlyMap<string, string | undefined>,
+	refused: ReadonlySet<string>,
+): boolean {
+	const seen = new Set<string>();
+	let current: string | undefined = tipo;
+	while (current !== undefined && !seen.has(current)) {
+		if (refused.has(current)) return true;
+		seen.add(current);
+		current = parentOf.get(current);
+	}
+	return false;
+}
+
+/** May the user read this ddo's component at EVERY section it names? */
+async function ddoReadable(ddo: unknown, owner: string, principal: Principal): Promise<boolean> {
+	if (!isRecord(ddo) || typeof ddo.tipo !== 'string') return false;
+	return componentReadableAt(principal, namedSections(ddo.section_tipo, owner), ddo.tipo);
+}
+
+/** A ddo / path section declaration as names ('self' and absent = the owner). */
+function namedSections(declared: unknown, owner: string): unknown[] {
+	const entries = Array.isArray(declared) ? declared : [declared];
+	return entries.map((entry) => (entry === undefined || entry === 'self' ? owner : entry));
+}
+
+/** The component is readable at every named section (a non-string name fails closed). */
+async function componentReadableAt(
+	principal: Principal,
+	sections: readonly unknown[],
+	componentTipo: string,
+): Promise<boolean> {
+	const { ddoIsAuthorized } = await import('../../security/permissions.ts');
+	for (const section of sections) {
+		if (typeof section !== 'string') return false;
+		if (!(await ddoIsAuthorized(principal, section, componentTipo))) return false;
+	}
+	return sections.length > 0;
+}
+
+/** The item's sqo: its sections narrowed, every other name it carries judged. */
+async function judgeSqo(
+	sqo: unknown,
+	owner: string,
+	principal: Principal,
+): Promise<Judged<unknown>> {
+	if (!isRecord(sqo)) return sqo;
+	const { section_tipo: declared, ...rest } = sqo;
+	for (const pair of componentPairs(rest, owner)) {
+		if (!(await componentReadableAt(principal, [pair.sectionTipo], pair.componentTipo))) {
+			return NOT_APPLIED;
+		}
+	}
+	if (declared === undefined) return { ...sqo };
+	const sections = await narrowSections(declared, principal);
+	return sections === NOT_APPLIED ? NOT_APPLIED : { ...sqo, section_tipo: sections };
+}
+
+/** Every `{section_tipo?, component_tipo}` an sqo value carries, at any depth. */
+function componentPairs(
+	value: unknown,
+	owner: string,
+): { sectionTipo: unknown; componentTipo: string }[] {
+	const pairs: { sectionTipo: unknown; componentTipo: string }[] = [];
+	const visit = (node: unknown): void => {
+		if (Array.isArray(node)) {
+			for (const entry of node) visit(entry);
+			return;
+		}
+		if (!isRecord(node)) return;
+		if (typeof node.component_tipo === 'string') {
+			const [sectionTipo] = namedSections(node.section_tipo, owner);
+			pairs.push({ sectionTipo, componentTipo: node.component_tipo });
+		}
+		for (const entry of Object.values(node)) visit(entry);
+	};
+	visit(value);
+	return pairs;
+}
+
+/**
+ * The sqo's section names the user may read. Plain names and
+ * `{source:'section', value}` names are judged (section grant ≥ 1); other
+ * entries name no section and are kept. Names given, none left → not applied.
+ */
+async function narrowSections(declared: unknown, principal: Principal): Promise<Judged<unknown>> {
+	const { kept, named } = await judgeSectionEntries(
+		Array.isArray(declared) ? declared : [declared],
+		principal,
+	);
+	if (named > 0 && kept.length === 0) return NOT_APPLIED;
+	// a single entry is kept unless it named sections the user may not read (above)
+	return Array.isArray(declared) ? kept : kept[0];
+}
+
+/** Each entry judged: the kept ones, and how many section names they carried. */
+async function judgeSectionEntries(
+	entries: readonly unknown[],
+	principal: Principal,
+): Promise<{ kept: unknown[]; named: number }> {
+	const kept: unknown[] = [];
+	let named = 0;
+	for (const entry of entries) {
+		const judged = await judgeSectionEntry(entry, principal);
+		named += judged.named;
+		if (judged.entry !== undefined) kept.push(judged.entry);
+	}
+	return { kept, named };
+}
+
+/** One section_tipo entry: a name judged, a `section` source's names narrowed, others kept. */
+async function judgeSectionEntry(
+	entry: unknown,
+	principal: Principal,
+): Promise<{ entry: unknown; named: number }> {
+	if (typeof entry === 'string') {
+		return { entry: (await sectionReadable(principal, entry)) ? entry : undefined, named: 1 };
+	}
+	if (!isSectionSource(entry)) return { entry, named: 0 };
+	const value = await readableSectionNames(entry.value, principal);
+	return { entry: value.length > 0 ? { ...entry, value } : undefined, named: entry.value.length };
+}
+
+/** A `{source:'section', value:[…]}` entry: the one source that names sections. */
+function isSectionSource(
+	entry: unknown,
+): entry is Record<string, unknown> & { source: 'section'; value: unknown[] } {
+	return isRecord(entry) && entry.source === 'section' && Array.isArray(entry.value);
+}
+
+/** The names (strings) the user may read, in order. */
+async function readableSectionNames(
+	names: readonly unknown[],
+	principal: Principal,
+): Promise<string[]> {
+	const readable: string[] = [];
+	for (const name of names) {
+		if (typeof name === 'string' && (await sectionReadable(principal, name))) readable.push(name);
+	}
+	return readable;
+}
+
+/** Section read grant (≥ 1); 'self' is the owner the read itself already judges. */
+async function sectionReadable(principal: Principal, sectionTipo: string): Promise<boolean> {
+	if (sectionTipo === 'self') return true;
+	const { getSectionPermissions } = await import('../../security/permissions.ts');
+	return (await getSectionPermissions(principal, sectionTipo)) >= 1;
+}

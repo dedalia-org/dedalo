@@ -1,0 +1,227 @@
+/**
+ * GATE (suite DB) — a dd1244 layout preset is JUDGED AT USE (owner 2026-12-13:
+ * "Yes, judge at use"). Every name its payload carries is judged against the
+ * user APPLYING it, like a client-sent request config; who wrote it decides
+ * nothing (src/core/relations/request_config/preset_judge.ts).
+ *
+ * The identities are the shared ACL fixture's (test/helpers/acl_identity_fixture.ts):
+ * the reader profile grants test3 = 1, test3.test92 = 1 and nothing on test91
+ * (ACL_DENIED_COMPONENT) or on any other section. The control is root (-1).
+ *
+ *   1. COLUMNS: a ddo the reader may not read is dropped with its descendants
+ *      (listed before or after it); the readable column stays; root and an
+ *      internal build (no principal) keep every ddo.
+ *   2. SECTIONS: sqo.section_tipo names the reader may not read are dropped
+ *      (plain names and `{source:'section'}` values); a non-naming source entry
+ *      stays; names given and none left → the preset does not apply (null).
+ *   3. FILTER NAMES: a component a filter names that the reader may not read →
+ *      the preset does not apply (never a widened filter); the readable control
+ *      applies.
+ *   4. END TO END: a PUBLIC, ACTIVE dd1244 record naming the denied column,
+ *      resolved by resolvePresetRequestConfig in the reader's request scope,
+ *      comes back without it; root's scope gets the payload as stored.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import {
+	getColumnNameByModel,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+} from '../../src/core/ontology/resolver.ts';
+import { judgePresetAtUse } from '../../src/core/relations/request_config/preset_judge.ts';
+import {
+	clearRequestConfigPresetsCache,
+	REQUEST_CONFIG_PRESETS_SECTION_TIPO,
+	resolvePresetRequestConfig,
+} from '../../src/core/relations/request_config/presets.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	ACL_DENIED_COMPONENT,
+	ACL_GRANTED_COMPONENT,
+	ACL_GRANTED_SECTION,
+	ACL_NON_ADMIN_USER_ID,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
+import { DB_READY } from '../helpers/db_ready.ts';
+
+const SECTION = ACL_GRANTED_SECTION; // test3: reader 1
+const GRANTED = ACL_GRANTED_COMPONENT; // test92: reader 1
+const DENIED = ACL_DENIED_COMPONENT; // test91: reader 0
+const FOREIGN_SECTION = 'test2'; // no reader grant
+/** A mode no real preset uses: the record this file plants matches nothing else. */
+const MODE = 'zz_preset_judge';
+
+const READER: Principal = {
+	userId: ACL_NON_ADMIN_USER_ID,
+	isGlobalAdmin: false,
+	isDeveloper: false,
+};
+/** The control: root reads everything (a global admin's grants are still its profile's). */
+const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+
+const column = (tipo: string, extra: Record<string, unknown> = {}) => ({
+	tipo,
+	section_tipo: SECTION,
+	parent: SECTION,
+	...extra,
+});
+const tiposOf = (data: unknown[] | null): string[] =>
+	((data?.[0] as { show?: { ddo_map?: { tipo: string }[] } } | undefined)?.show?.ddo_map ?? []).map(
+		(ddo) => ddo.tipo,
+	);
+const sqoOf = (data: unknown[] | null): Record<string, unknown> | undefined =>
+	(data?.[0] as { sqo?: Record<string, unknown> } | undefined)?.sqo;
+
+let presetId: number | null = null;
+
+describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)', () => {
+	beforeAll(installAclIdentityFixture);
+	afterAll(async () => {
+		if (presetId !== null)
+			await deleteSectionRecord(REQUEST_CONFIG_PRESETS_SECTION_TIPO, presetId, -1);
+		clearRequestConfigPresetsCache();
+		await removeAclIdentityFixture();
+	});
+
+	test('columns: an unreadable ddo is dropped with its descendants; root and internal keep all', async () => {
+		const map = (ddoMap: unknown[]) => [{ show: { ddo_map: ddoMap } }];
+		// the readable column, alone
+		expect(tiposOf(await judgePresetAtUse(map([column(GRANTED)]), SECTION, READER))).toEqual([
+			GRANTED,
+		]);
+		// the SAME readable column as a descendant of a refused one — listed BEFORE
+		// its parent — is dropped for its parent alone, its own child with it
+		const nested = map([
+			column(GRANTED, { parent: DENIED }),
+			column(DENIED),
+			column('test1002', { parent: GRANTED }),
+		]);
+		expect(tiposOf(await judgePresetAtUse(nested, SECTION, READER))).toEqual([]);
+		expect(tiposOf(await judgePresetAtUse(nested, SECTION, ROOT))).toEqual([
+			GRANTED,
+			DENIED,
+			'test1002',
+		]);
+		expect(await judgePresetAtUse(nested, SECTION, undefined)).toEqual(nested);
+		// a GRANDCHILD the reader could read (the section node itself, level 1), listed
+		// before the child that links it to the refused column: the walk reaches it
+		const deep = map([
+			column(SECTION, { parent: GRANTED }),
+			column(GRANTED, { parent: DENIED }),
+			column(DENIED),
+		]);
+		expect(tiposOf(await judgePresetAtUse(deep, SECTION, READER))).toEqual([]);
+		expect(tiposOf(await judgePresetAtUse(deep, SECTION, ROOT))).toEqual([
+			SECTION,
+			GRANTED,
+			DENIED,
+		]);
+	});
+
+	test('sections: unreadable names dropped, a non-naming source kept, none left = not applied', async () => {
+		const narrowed = await judgePresetAtUse(
+			[
+				{
+					sqo: {
+						section_tipo: [
+							SECTION,
+							FOREIGN_SECTION,
+							{ source: 'section', value: [SECTION, FOREIGN_SECTION] },
+							{ source: 'self' },
+						],
+					},
+				},
+			],
+			SECTION,
+			READER,
+		);
+		expect(sqoOf(narrowed)?.section_tipo).toEqual([
+			SECTION,
+			{ source: 'section', value: [SECTION] },
+			{ source: 'self' },
+		]);
+		expect(
+			await judgePresetAtUse([{ sqo: { section_tipo: [FOREIGN_SECTION] } }], SECTION, READER),
+		).toBeNull();
+		expect(
+			await judgePresetAtUse(
+				[{ sqo: { section_tipo: [{ source: 'section', value: [FOREIGN_SECTION] }] } }],
+				SECTION,
+				READER,
+			),
+		).toBeNull();
+		// control: root keeps every name
+		expect(
+			sqoOf(await judgePresetAtUse([{ sqo: { section_tipo: [FOREIGN_SECTION] } }], SECTION, ROOT))
+				?.section_tipo,
+		).toEqual([FOREIGN_SECTION]);
+	});
+
+	test('filter names: an unreadable filter component = not applied; the readable control applies', async () => {
+		const filtered = (componentTipo: string) => [
+			{
+				sqo: {
+					section_tipo: [SECTION],
+					fixed_filter: [
+						{
+							$and: [{ q: 'x', path: [{ section_tipo: SECTION, component_tipo: componentTipo }] }],
+						},
+					],
+				},
+			},
+		];
+		expect(await judgePresetAtUse(filtered(DENIED), SECTION, READER)).toBeNull();
+		expect(await judgePresetAtUse(filtered(GRANTED), SECTION, READER)).toEqual(filtered(GRANTED));
+		expect(await judgePresetAtUse(filtered(DENIED), SECTION, ROOT)).toEqual(filtered(DENIED));
+		// filter_by_list names a component too (no section_tipo: the owner's)
+		expect(
+			await judgePresetAtUse(
+				[{ sqo: { filter_by_list: [{ component_tipo: DENIED, value: [] }] } }],
+				SECTION,
+				READER,
+			),
+		).toBeNull();
+	});
+
+	test('end to end: a public active dd1244 record is judged against the reader applying it', async () => {
+		const table = await getMatrixTableFromTipo(REQUEST_CONFIG_PRESETS_SECTION_TIPO);
+		expect(table).not.toBeNull();
+		presetId = await createSectionRecord(REQUEST_CONFIG_PRESETS_SECTION_TIPO, -1);
+		const payload = [{ show: { ddo_map: [column(GRANTED), column(DENIED)] } }];
+		const values: Record<string, unknown[]> = {
+			dd1242: [{ id: 1, lang: 'lg-nolan', value: SECTION }],
+			dd642: [{ id: 1, lang: 'lg-nolan', value: SECTION }],
+			dd1246: [{ id: 1, lang: 'lg-nolan', value: MODE }],
+			dd640: [{ type: 'dd151', section_tipo: 'dd64', section_id: 1, from_component_tipo: 'dd640' }],
+			dd1566: [
+				{ type: 'dd151', section_tipo: 'dd64', section_id: 1, from_component_tipo: 'dd1566' },
+			],
+			dd625: [{ id: 1, lang: 'lg-nolan', value: payload }],
+		};
+		for (const [tipo, items] of Object.entries(values)) {
+			const model = await getModelByTipo(tipo);
+			const columnName = model === null ? null : getColumnNameByModel(model);
+			expect(columnName, `${tipo} column`).not.toBeNull();
+			await sql.unsafe(
+				`UPDATE "${table}" SET "${columnName}" = jsonb_set(COALESCE("${columnName}", '{}'::jsonb), $3::text[], $4::text::jsonb)
+				 WHERE section_tipo = $1 AND section_id = $2`,
+				[REQUEST_CONFIG_PRESETS_SECTION_TIPO, presetId, `{${tipo}}`, encodeForJsonb(items)],
+			);
+		}
+		clearRequestConfigPresetsCache();
+		const resolveAs = (principal: Principal) =>
+			runWithRequestContext(
+				{ principal, session: null, requestId: 'preset_judge', clientIp: '127.0.0.1' },
+				() => resolvePresetRequestConfig(SECTION, SECTION, MODE),
+			);
+		// non-vacuous: the planted record IS the active public preset
+		expect(tiposOf(await resolveAs(ROOT))).toEqual([GRANTED, DENIED]);
+		expect(tiposOf(await resolveAs(READER))).toEqual([GRANTED]);
+	});
+});
