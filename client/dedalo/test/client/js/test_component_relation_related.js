@@ -8,6 +8,7 @@ import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {response_data} from '../../../core/common/js/api_error.js'
+import {render_references, render_list_after} from '../../../core/component_portal/js/render_edit_component_portal.js'
 
 
 
@@ -503,6 +504,52 @@ describe(`COMPONENT_RELATION_RELATED SEARCH DATA OPERATIONS`, async function() {
 	})
 
 })//end SEARCH DATA OPERATIONS
+
+
+
+// RCY-148: the references PAGE contract — a bounded page + `references_total`, and
+// `label: null` for a reference the viewer may not read (existence only). The
+// list says how many exist and gives a withheld reference no record opener.
+describe(`COMPONENT_RELATION_RELATED REFERENCES PAGE (RCY-148)`, function() {
+
+	const readable = { label: 'Readable record', value: { section_tipo: related_section, section_id: '1' } }
+	const withheld = { label: null, value: { section_tipo: related_section, section_id: '2' } }
+
+	it(`a withheld reference renders the existence cell and no opener`, function() {
+		const fragment = render_references([readable, withheld])
+		const items = fragment.querySelectorAll('ul.references > li')
+		assert.equal(items.length, 2, 'one li per reference')
+		assert.isOk(items[0].querySelector('.button.link'), 'a readable reference keeps its opener')
+		assert.equal(items[1].querySelector('.button.link'), null, 'a withheld reference has no opener')
+		const existence = items[1].querySelector('.target_existence')
+		assert.isOk(existence, 'a withheld reference shows the existence cell')
+		assert.equal(existence.querySelector('.target_existence_id').textContent, '2')
+	});
+
+	it(`a clamped page says "N of TOTAL"`, function() {
+		const fragment = render_references([readable, withheld], { references_total: 250 })
+		const total = fragment.querySelector('ul.references > .references_total')
+		assert.isOk(total, '.references_total expected when references_total > page')
+		assert.isOk(
+			total.textContent.startsWith('2 ') && total.textContent.endsWith(' 250'),
+			`total text expected "2 of 250", got "${total.textContent}"`
+		)
+	});
+
+	it(`render_list_after passes the server's references_total through`, function() {
+		const node = render_list_after(
+			{ data: { references: [readable], references_total: 101 }, context: {} },
+			{ order_indicator: false }
+		)
+		assert.isOk(node, '.list_after expected')
+		assert.isOk(node.querySelector('.references_total'), 'the total reaches the list')
+	});
+
+	it(`control: a complete page renders no total`, function() {
+		const fragment = render_references([readable], { references_total: 1 })
+		assert.equal(fragment.querySelector('.references_total'), null, 'no .references_total expected')
+	});
+});
 
 
 

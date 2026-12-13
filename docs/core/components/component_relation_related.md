@@ -214,7 +214,7 @@ On the client the component is an alias of [component_portal](component_portal.m
 
 Modes:
 
-- **edit** — read/write the related-term locators; add via the thesaurus/autocomplete picker, remove via the delete-link buttons. Calculated back-references are attached to the item (`item.references`) so bidirectional/multidirectional associations are visible.
+- **edit** — read/write the related-term locators; add via the thesaurus/autocomplete picker, remove via the delete-link buttons. Calculated back-references are attached to the item (`item.references`) so bidirectional/multidirectional associations are visible. At most 100 are sent per read; when more exist the item carries `references_total` and the list under the field ends with "N of TOTAL". A back-reference from a record the user may not read arrives with `label: null` and is shown as its section name and id, with no button to open it (WC-2026-12-06-related-references-page-scope).
 - **list / tm** — read-only listing of resolved term labels; `tm` (Time Machine) reuses the list render, with `parent_tipo` / `parent_section_id` injected into each subdata item.
 - **search** — builds an SQO filter input. Reference calculation is **skipped** in search mode.
 

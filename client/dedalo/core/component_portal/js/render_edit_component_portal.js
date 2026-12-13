@@ -1535,12 +1535,23 @@ export const build_header = function(columns_map, ar_section_record, self) {
 *
 * @see numisdata3 > numisdata36  (canonical example in the ontology)
 *
+* THE PAGE CONTRACT (WC-2026-12-06-related-references-page-scope, RCY-148). The
+* server sends a bounded page; when more references exist the item carries
+* `references_total`, and the list says so (`.references_total`: "N of TOTAL")
+* instead of passing the page for the whole set. A reference the viewer may not
+* read arrives with `label: null` (existence only): it renders the EXISTENCE
+* cell (section name + section_id, render_target_existence) and NO opener — the
+* record behind it would refuse the read anyway.
+*
 * @param {Array} ar_references - Array of reference descriptors; each must have
-*   `{ label: string, value: { section_tipo: string, section_id: string } }`.
+*   `{ label: string|null, value: { section_tipo: string, section_id: string } }`.
+* @param {Object} [options={}]
+* @param {Object} [options.caller] - The portal instance (existence cell's section label).
+* @param {number} [options.references_total] - Every reference, when the page holds fewer.
 * @returns {DocumentFragment} Fragment containing a `.references` `<ul>` list, or an
 *   empty fragment when `ar_references` is empty.
 */
-export const render_references = function(ar_references) {
+export const render_references = function(ar_references, options={}) {
 
 	const fragment = new DocumentFragment()
 
@@ -1568,6 +1579,21 @@ export const render_references = function(ar_references) {
 				element_type	: 'li',
 				parent			: ul
 			})
+
+		// existence only (label null): section name + section_id, no opener
+			if (reference.label===null) {
+				li.classList.add('existence_only')
+				const existence = render_target_existence(
+					options.caller,
+					reference.value.section_tipo,
+					reference.value.section_id,
+					{existence_only: true}
+				)
+				if (existence) {
+					li.appendChild(existence)
+				}
+				continue
+			}
 
 		// button_link
 			const button_link = ui.create_dom_element({
@@ -1600,6 +1626,17 @@ export const render_references = function(ar_references) {
 				parent			: li
 			})
 	}//end for (let i = 0; i < ref_length; i++)
+
+	// total. The page holds fewer than exist: say how many (never a silent cut)
+		const references_total = options.references_total
+		if (Number.isInteger(references_total) && references_total > ref_length) {
+			ui.create_dom_element({
+				element_type	: 'li',
+				class_name		: 'references_total',
+				text_content	: ref_length + ' ' + (get_label.of || 'of') + ' ' + references_total,
+				parent			: ul
+			})
+		}
 
 
 	return fragment
@@ -1655,7 +1692,10 @@ export const render_list_after = function(self, parts={}) {
 	// references
 		const references = self.data?.references || []
 		if (parts.references!==false && references.length > 0) {
-			nodes.push( render_references(references) )
+			nodes.push( render_references(references, {
+				caller				: self,
+				references_total	: self.data?.references_total
+			}) )
 		}
 
 	// list_footer, error, placeholder

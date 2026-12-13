@@ -38,3 +38,16 @@ visits only the frame's own inverse hits).
 - **Gate:** `test/unit/related_class_memo_native.test.ts` (A: raw IO O(N + C); B: derived =
   alone, first member byte-identical; C: chain one frame per node). Mutants: memo ignored (A),
   root-only targets not skipped (A+B), inverse hits not subtracted (B), old c=a slice loop (C).
+
+## Addendum 2026-12-13 — the client reads the page contract (RCY-148)
+
+The wire above shipped server-side only: the client never read `references_total` and drew a
+`label: null` reference as a blank row whose button opened a record the viewer may not read.
+`render_references` (client `render_edit_component_portal.js`) now ends a clamped page with
+`li.references_total` ("N of TOTAL") and renders a `label: null` reference as the existence
+cell (section name + section_id, `render_target_existence`) with no opener.
+
+- **Wire:** unchanged (client-side reading only).
+- **Gate:** client `test_component_relation_related.js` — *REFERENCES PAGE (RCY-148)*: withheld
+  reference has no opener + existence cell; clamped page says "N of TOTAL"; `render_list_after`
+  passes the total through; control (complete page) no total.
