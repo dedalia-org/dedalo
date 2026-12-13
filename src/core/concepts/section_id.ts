@@ -131,6 +131,67 @@ export function isConvertibleSectionIdString(value: string): boolean {
 }
 
 /**
+ * THE ADDRESS A SECTION MOVE RE-ADDRESSES (move_locator: `section_id += base`), or
+ * null. Only a POSITIVE record address — a safe integer ≥ 1, as an int or a strict
+ * numeric string — is shifted: the move's base is the destination's counter floor
+ * (its highest live or Time Machine id), so an id ≤ 0 shifted by it lands ON or
+ * BELOW the destination's newest record. And a non-address (null, '', '05', 'Q42',
+ * 5.5, true) must never be coerced into one: `Number(null|'')` is 0, which shifted
+ * is exactly that newest live record (C8 review round 2, RCY-400 class — a rebased
+ * holder link coming alive where no cycle check looks). The rebase leaves such a
+ * locator untouched; the move refuses a source row at an id ≤ 0.
+ */
+export function movableSectionIdOf(value: unknown): number | null {
+	const numeric =
+		typeof value === 'number'
+			? value
+			: typeof value === 'string' && isConvertibleSectionIdString(value)
+				? Number(value)
+				: Number.NaN;
+	return Number.isSafeInteger(numeric) && numeric >= 1 ? numeric : null;
+}
+
+/** A section move as one address pair sees it: the tipo it leaves, the one it takes, the id offset. */
+export interface SectionAddressMove {
+	oldTipo: string;
+	newTipo: string;
+	offset: number;
+}
+
+/**
+ * Re-address ONE (tipo key, id key) pair of an object through a section move — THE
+ * rule the locator rebase (update/transform/locator_rewrite.ts) and the Pending
+ * tasks carry (section_record/pending_task_store.ts) share; false when untouched.
+ *
+ *   - tipo is not the moved one       → untouched.
+ *   - NO id key, or an id of `null`   → a reference to the section itself (no
+ *                                        record — every record's own header carries
+ *                                        `section_id: null`): it follows the tipo, the
+ *                                        id stays as it was (never shifted, never 0).
+ *   - a movable id (movableSectionIdOf) → tipo moved, id + offset, its int/string
+ *                                        shape kept.
+ *   - any other id ('', 0, < 0, junk)  → the WHOLE pair untouched: it names the
+ *                                        vacated old section, where it reaches nothing
+ *                                        (kept under the new tipo, a reader coercing
+ *                                        '' to 0 could reach a destination record 0).
+ */
+export function moveSectionAddressPair(
+	node: Record<string, unknown>,
+	keys: { tipo: string; id: string },
+	move: SectionAddressMove,
+): boolean {
+	if (node[keys.tipo] !== move.oldTipo) return false;
+	if (Object.hasOwn(node, keys.id) && node[keys.id] !== null) {
+		const id = node[keys.id];
+		const movable = movableSectionIdOf(id);
+		if (movable === null) return false;
+		node[keys.id] = typeof id === 'string' ? String(movable + move.offset) : movable + move.offset;
+	}
+	node[keys.tipo] = move.newTipo;
+	return true;
+}
+
+/**
  * WRITE-SIDE CANONICALIZATION — the one rule every locator writer applies to
  * the section_id it is about to persist (replaces the repealed
  * `String(section_id)` law of relations/save.ts:391 et al.):

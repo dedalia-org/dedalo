@@ -39,6 +39,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { MATRIX_TABLE_ALLOWLIST } from '../../src/core/db/matrix.ts';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import {
 	type RagRecordEvent,
 	registeredRagRecordHook,
@@ -494,6 +495,69 @@ test(
 		expect(recorder.sample.find((delta) => delta.op === 'update')?.detail).toBe(
 			`→${NEW_TIPO}, id+=0 (1 rows)`,
 		);
+	},
+	RUN_TIMEOUT,
+);
+
+// ---------------------------------------------------------------------------
+// C8 review round 2 — a source id below 1 is not movable: the move refuses
+// ---------------------------------------------------------------------------
+
+/** The code + rule a refused move threw (or a failure naming that nothing threw). */
+async function refusedRule(run: () => Promise<void>): Promise<string> {
+	try {
+		await run();
+	} catch (error) {
+		const typed = error as { code?: string; coordinates?: Record<string, unknown> };
+		return `${typed.code}/${String(typed.coordinates?.rule)}/${String(typed.coordinates?.table)}`;
+	}
+	return 'not refused';
+}
+
+test(
+	'a source record, history or generation-fence row at a section_id below 1 refuses the move (execute and dry run) BEFORE the destination counter is fenced — nothing written',
+	async () => {
+		// `section_id += base` with base = the destination's highest id: a 0 or a -1 lands ON
+		// or BELOW the destination's newest record. Refused before the first write.
+		await ensureRecordGenerationTable();
+		const sweepGeneration = () =>
+			sql.unsafe(`DELETE FROM dedalo_ts_record_generation WHERE section_tipo LIKE 'zztloc%'`, []);
+		for (const [where, low] of [
+			['matrix_test', 0],
+			['matrix_test', -1],
+			['matrix_time_machine', 0],
+			['dedalo_ts_record_generation', 0],
+		] as const) {
+			await cleanScratch();
+			await sweepGeneration();
+			expect(await scratchRowCount()).toBe(0);
+			await setCounter(NEW_TIPO, BASE);
+			// PLACEMENT PIN: the destination's history reaches 901500, so destinationBase —
+			// which FENCES (writes) the destination counter at its floor — would leave it at
+			// 901500. The counter still at BASE proves the refusal ran first.
+			await seedTmRow(901500, NEW_TIPO, KEY_TIPO);
+			await seedRow({ section_id: 901081, section_tipo: OLD_TIPO });
+			if (where === 'matrix_test') await seedRow({ section_id: low, section_tipo: OLD_TIPO });
+			else if (where === 'matrix_time_machine') await seedTmRow(low, OLD_TIPO, KEY_TIPO);
+			else
+				await sql.unsafe(
+					'INSERT INTO dedalo_ts_record_generation (section_tipo, section_id, epoch_tm_id) VALUES ($1, $2, 1)',
+					[OLD_TIPO, low],
+				);
+			const before = await readSection(OLD_TIPO);
+			for (const dryRun of [true, false]) {
+				const recorder = new TransformRecorder(dryRun);
+				expect(
+					await refusedRule(() => executeChangesInLocators([moveItem()], recorder)),
+					`${where} ${low} dryRun=${dryRun}`,
+				).toBe(`update.refused/move_locator_nonpositive_id/${where}`);
+				expect(await readSection(OLD_TIPO)).toEqual(before);
+				expect(await readSection(NEW_TIPO)).toEqual([]);
+				expect(await counterValue(NEW_TIPO)).toBe(BASE);
+			}
+		}
+		await cleanScratch();
+		await sweepGeneration();
 	},
 	RUN_TIMEOUT,
 );

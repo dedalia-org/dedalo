@@ -35,9 +35,14 @@
  * old/k moved — the SAME edge, renamed, never a new one. A dangling holder link stays
  * dangling. Every edge that is new therefore points at a moved record (checked), and
  * a cycle through a moved record uses one of its own parent links. That makes the
- * check total ONLY with the floored base: tree_cycle_race_native C6b plants a
- * destination record past a stale counter that the raw counter would rebase a
- * dangling holder link onto (red on the raw base).
+ * check total ONLY with the floored base AND only for k ≥ 1 (C8 review round 2): a
+ * holder id that is not a movable address (null, '', 0, a negative, junk) is never
+ * rebased — `Number(null|'')` + base named the destination's newest live record —
+ * and a source row at an id ≤ 0 refuses the move (assertMovableSourceIds), so k + base
+ * is always above every pre-existing destination id. Gates: tree_cycle_race_native
+ * C6b (a destination record past a stale counter the raw counter would rebase a
+ * dangling holder link onto) and C6c (holder ids null / '' / 0 against the newest
+ * live destination record); transform_locators_native (the source refusal).
  */
 
 import { encodeForJsonb } from '../../db/json_codec.ts';
@@ -276,6 +281,8 @@ export async function executeChangesInLocators(
 	for (const entry of sections) {
 		const oldTipo = entry.old;
 		const newTipo = entry.new;
+		// BEFORE the base: destinationBase already fences (writes) the destination counter.
+		await assertMovableSourceIds(oldTipo);
 		const base = await destinationBase(oldTipo, newTipo, recorder.dryRun);
 		/** Tables that actually held rows of the moved section (D1 input). */
 		const touched: string[] = [];
@@ -531,6 +538,43 @@ async function sourceTablesOf(tipo: string): Promise<string[]> {
 		if (held > 0) tables.add(table);
 	}
 	return [...tables];
+}
+
+/**
+ * C8 review round 2 — the move shifts EVERY source row (`section_id += base`) and
+ * `base` is the destination's counter floor, so a row at an id ≤ 0 (the -1 root
+ * record, a 0 seeded by hand) would land ON or BELOW the destination's newest record:
+ * a unique-key collision at best, a DEAD destination id re-minted (P0-14) with its
+ * Time Machine history at worst. Only ids ≥ 1 are movable (movableSectionIdOf, the
+ * same rule the locator rebase and the pending-task carry apply); a source holding
+ * any other — record, history or generation fence — is refused before anything is
+ * written, dry run included: `update.refused` (rule `move_locator_nonpositive_id`).
+ */
+export async function assertMovableSourceIds(oldTipo: string): Promise<void> {
+	// …and the generation fence, which moveTimeMachineRows re-keys the same way (a
+	// fence row may outlive its record and its history). Read-only: a table not yet
+	// created lazily holds nothing to move.
+	const generation = (await sql.unsafe(
+		"SELECT to_regclass('dedalo_ts_record_generation') IS NOT NULL AS present",
+	)) as { present: boolean }[];
+	const tables = [
+		...new Set([
+			...RECORD_TABLES,
+			'matrix_time_machine',
+			...(generation[0]?.present ? ['dedalo_ts_record_generation'] : []),
+		]),
+	];
+	for (const table of tables) {
+		const found = await scalarCount(
+			`SELECT count(*)::int AS count FROM "${table}" WHERE section_tipo = $1 AND section_id < 1`,
+			[oldTipo],
+		);
+		if (found === 0) continue;
+		throw new DedaloError('update.refused', {
+			message: `changes_in_locators: ${found} row(s) of ${oldTipo} in ${table} sit at a section_id below 1 — a move adds the destination's highest id to every id, so they would land on or below the destination's newest record; the move is refused, nothing was written`,
+			coordinates: { rule: 'move_locator_nonpositive_id', table, section_tipo: oldTipo, found },
+		});
+	}
 }
 
 /**

@@ -709,6 +709,19 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-21-unpublish-markers-durable`.
 
+- **A record move (move_locator) no longer points a reference with an empty or zero record id at the newest record of the destination.**
+
+    Maintenance → *move_locator* adds the destination's highest record id to the id of every
+    record it moves, and rewrites every reference to them the same way. A reference whose record
+    id was empty or `0` (left behind by an old import, for example) was read as `0`, so after the
+    move it pointed at the newest existing record of the destination, a record it had never named.
+    In a thesaurus that could make a term its own ancestor. Now a reference with an empty or zero
+    record id is left exactly as it was. A reference whose record id is null names no record:
+    it takes the new section and keeps its null id. Pending tasks follow the same rule. A
+    section that holds a record, a Time Machine entry or a history marker at an id below `1` is
+    refused before anything is written, because shifting those ids would land them on records
+    the destination already has.
+
 - **A publication site on the same Apache server serves shared media through the work instance's own backend.**
 
     Since each Apache instance runs its own web backend, the server's Apache account can no longer read an instance's media, so a publication site on the same machine sharing that media directory could not serve it. Now the instance's backend has a second, publication-only part, reached only under the reserved name `publication-media.dedalo.invalid`, which serves nothing but the media rules the publication agent applies there (published files, public qualities). `provision init` finds the backend in the installer's records and declares it as `media.backend`: the site's include sends `/dedalo/media/` to it, the agent writes its rules into `/etc/apache2/dedalo/<i>/publication/` (`/etc/httpd/` on the RHEL family), tests that backend's configuration and reloads `dedalo-web@<i>`. No account joins the instance's group. See [Media on Apache, served by the work system's own backend](./install/publication_host_one_machine.md#media-through-the-work-backend).

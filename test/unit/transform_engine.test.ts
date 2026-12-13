@@ -66,6 +66,44 @@ describe('rebaseLocatorsInValue', () => {
 			false,
 		);
 	});
+
+	// C8 review round 2 (RCY-400 class): `Number(null|'')` is 0, and 0 + base is the
+	// destination's newest LIVE record — a holder link coming alive unchecked. A non-movable
+	// id (not an address ≥ 1) leaves the WHOLE pair untouched, tipo included.
+	test("a non-movable id ('', 0, negatives, junk) is never rebased — the locator is untouched; null follows the tipo, unshifted", () => {
+		const spec = { oldTipo: 'zzlr1', newTipo: 'zzlr2', baseCounter: 1000 };
+		for (const id of ['', 0, '0', -1, '-1', '05', ' 5', 'Q42', 5.5, true, [5], {}]) {
+			const locator = { section_tipo: 'zzlr1', section_id: id, type: 'dd47' };
+			const frame = { section_tipo_key: 'zzlr1', section_id_key: id };
+			const before = structuredClone([locator, frame]);
+			expect(rebaseLocatorsInValue(locator, spec), JSON.stringify(id)).toBe(false);
+			expect(rebaseLocatorsInValue(frame, spec), JSON.stringify(id)).toBe(false);
+			expect([locator, frame]).toEqual(before);
+		}
+		// the movable controls beside them: 1 and '1' ARE shifted (shape kept)
+		const one = [
+			{ section_tipo: 'zzlr1', section_id: 1 },
+			{ section_tipo: 'zzlr1', section_id: '1' },
+		];
+		expect(rebaseLocatorsInValue(one, spec)).toBe(true);
+		expect(one).toEqual([
+			{ section_tipo: 'zzlr2', section_id: 1001 },
+			{ section_tipo: 'zzlr2', section_id: '1001' },
+		]);
+		// a NULL id (every record's own header) names no record: the tipo follows, the id
+		// stays null — never 0 + base, the destination's newest record
+		const header = { section_tipo: 'zzlr1', section_id: null, label: 'x' };
+		const nullFrame = { section_tipo_key: 'zzlr1', section_id_key: null };
+		expect(rebaseLocatorsInValue([header, nullFrame], spec)).toBe(true);
+		expect([header, nullFrame]).toEqual([
+			{ section_tipo: 'zzlr2', section_id: null, label: 'x' },
+			{ section_tipo_key: 'zzlr2', section_id_key: null },
+		]);
+		// a pair with NO id key names the section itself: it follows the tipo
+		const sectionRef = { section_tipo: 'zzlr1', from_component_tipo: 'zzlr9' };
+		expect(rebaseLocatorsInValue(sectionRef, spec)).toBe(true);
+		expect(sectionRef).toEqual({ section_tipo: 'zzlr2', from_component_tipo: 'zzlr9' });
+	});
 });
 
 // ---------------------------------------------------------------------------

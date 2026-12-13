@@ -11,6 +11,8 @@
  * process_locators_in_section_data).
  */
 
+import { moveSectionAddressPair } from '../../concepts/section_id.ts';
+
 export interface RebaseSpec {
 	oldTipo: string;
 	newTipo: string;
@@ -18,32 +20,21 @@ export interface RebaseSpec {
 }
 
 /**
- * Offset a section-id value by the base counter, preserving the string/number
- * shape PHP keeps. NOT locator MATCHING (the compareLocators law) — this is a
- * bulk-migration id REWRITE; the field is read into a local so it carries no
- * inline id-equality matcher (S2-04 ratchet stays clean).
+ * C8 review round 2: the pair rule is concepts/section_id.ts moveSectionAddressPair — only
+ * a movable id (an address ≥ 1) is shifted; any other id ('', 0, a negative,
+ * '05', 'Q42') leaves the WHOLE pair untouched, tipo included; a null id (a record's
+ * own header) follows the tipo and stays null. `Number(null|'')` +
+ * base named the destination's newest live record, and a rewritten tipo with a kept
+ * id could name a live destination record at that id (-1, 0) — either way a dangling
+ * link came alive in a holder no cycle check looks at. NOT locator MATCHING (the
+ * compareLocators law) — a bulk-migration id REWRITE.
  */
-function offsetId(current: unknown, base: number): unknown {
-	const value = current;
-	const numeric = Number(value);
-	if (!Number.isFinite(numeric)) return value;
-	return typeof value === 'string' ? String(numeric + base) : numeric + base;
-}
-
 function rebaseOneLocator(obj: Record<string, unknown>, spec: RebaseSpec): boolean {
-	let changed = false;
-	if (obj.section_tipo === spec.oldTipo) {
-		obj.section_tipo = spec.newTipo;
-		obj.section_id = offsetId(obj.section_id, spec.baseCounter);
-		changed = true;
-	}
+	const move = { oldTipo: spec.oldTipo, newTipo: spec.newTipo, offset: spec.baseCounter };
+	const main = moveSectionAddressPair(obj, { tipo: 'section_tipo', id: 'section_id' }, move);
 	// dataframe key pair (PHP section_tipo_key/section_id_key)
-	if (obj.section_tipo_key === spec.oldTipo) {
-		obj.section_tipo_key = spec.newTipo;
-		obj.section_id_key = offsetId(obj.section_id_key, spec.baseCounter);
-		changed = true;
-	}
-	return changed;
+	const key = moveSectionAddressPair(obj, { tipo: 'section_tipo_key', id: 'section_id_key' }, move);
+	return main || key;
 }
 
 /**

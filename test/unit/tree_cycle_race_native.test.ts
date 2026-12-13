@@ -1561,6 +1561,60 @@ describe('ONT-5: a rebased dangling holder link never lands on a live record (C6
 	});
 });
 
+/**
+ * C6c — a holder link whose id is NOT a record address (C8 review round 2). The
+ * old rebase read it with `Number()`: null, '' and 0 all became 0, and 0 + base is
+ * the destination's NEWEST LIVE record (base = its counter floor). Planted: L, the
+ * newest PLAIN record, has Z as parent; Z's link names the moved section at a
+ * non-address id. Rebased, it would be Z→L→Z — a live edge in a holder the cycle
+ * check never reads. The rebase must leave the whole locator untouched.
+ */
+describe('ONT-5: a holder link with a non-address id is never rebased (C6c)', () => {
+	for (const id of [null, '', 0] as const) {
+		test(`update.move_locator: Z’s link at section_id ${JSON.stringify(id)} stays as stored — no edge onto the newest record`, async () => {
+			const [z, other, newest] = await newNodes(PLAIN, 3);
+			const floor = z - 1; // every row this leg makes sits above it
+			expect((await nextSectionId(PLAIN)) - 1).toBe(newest);
+			await seedLinks(PLAIN, newest, [{ parent: z, itemId: 1 }]);
+			const holderLink = {
+				section_tipo: MOVED_SECTION,
+				section_id: id,
+				from_component_tipo: PLAIN.parent,
+				type: PARENT_LINK_TYPE,
+			};
+			await seedRawParents(PLAIN, z, [holderLink]);
+			await plantForeignNode(MOVED_SECTION, 1, other);
+			try {
+				await transformFile([z, newest], () =>
+					executeChangesInLocators(
+						[{ old: MOVED_SECTION, new: PLAIN.section, type: 'section', perform: [] }],
+						new TransformRecorder(false),
+					),
+				);
+				// the move ran (its record landed above the newest), Z's link is byte-for-byte kept
+				expect(await rowExists(PLAIN, newest + 1)).toBe(true);
+				const stored = (await sql.unsafe(
+					`SELECT relation->$3 AS links FROM "${PLAIN.table}" WHERE section_tipo = $1 AND section_id = $2`,
+					[PLAIN.section, z, PLAIN.parent],
+				)) as { links: unknown }[];
+				// '' and 0: untouched. null names no record: it follows the tipo and stays null
+				// (never 0 + base, the newest record).
+				expect(stored[0]?.links).toEqual([
+					id === null ? { ...holderLink, section_tipo: PLAIN.section } : holderLink,
+				]);
+				expect(await anyLoop(PLAIN, [z, newest])).toBe(false);
+			} finally {
+				await assertTestDatabase('tree_cycle_race C6c sweep');
+				await sql.unsafe(
+					`DELETE FROM "${PLAIN.table}" WHERE section_tipo = $1 AND section_id > $2`,
+					[PLAIN.section, floor],
+				);
+				await sweepForeign(MOVED_SECTION, newest + 1);
+			}
+		});
+	}
+});
+
 // ---------------------------------------------------------------------------
 // C8 — the chokepoint's transaction-less fast path
 // ---------------------------------------------------------------------------

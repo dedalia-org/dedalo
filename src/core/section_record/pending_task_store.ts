@@ -38,6 +38,7 @@
 
 import { ddDateToSeconds } from '../concepts/dd_date_time.ts';
 import { PENDING_TASK_SECTION_TIPO } from '../concepts/section.ts';
+import { movableSectionIdOf, moveSectionAddressPair } from '../concepts/section_id.ts';
 import { encodeForJsonb } from '../db/json_codec.ts';
 import {
 	deleteMatrixRecord,
@@ -504,18 +505,43 @@ function movedAddressWrites(
 	if (move.kind === 'table') return [];
 	const t = PENDING_TASK_TIPOS;
 	if (slotValue(row.string, t.sectionTipo) !== move.oldTipo) return [];
-	const writes: MatrixKeyWrite[] = [
-		{ column: 'string', key: t.sectionTipo, value: textItems(move.newTipo) },
+	const retipo: MatrixKeyWrite = {
+		column: 'string',
+		key: t.sectionTipo,
+		value: textItems(move.newTipo),
+	};
+	if (move.kind === 'tipo') return [retipo];
+	return sectionMoveAddressWrites(slotValue(row.number, t.sectionId), move, retipo);
+}
+
+/**
+ * A section move's address-slot writes, by the locator rebase's own pair rule
+ * (moveSectionAddressPair, C8 review round 2): only a movable id (≥ 1) is
+ * re-addressed — `Number(null)` + offset named the destination's newest live record.
+ * A task at any other id keeps its whole address (the vacated old section, where it
+ * reaches nothing); a task with NO id or a null one (section-scoped) follows the tipo,
+ * its id slot untouched (never written as 0).
+ */
+function sectionMoveAddressWrites(
+	id: unknown,
+	move: Extract<PendingTaskAddressMove, { kind: 'section' }>,
+	retipo: MatrixKeyWrite,
+): MatrixKeyWrite[] {
+	const node: Record<string, unknown> =
+		id === undefined ? { tipo: move.oldTipo } : { tipo: move.oldTipo, id };
+	const moved = moveSectionAddressPair(
+		node,
+		{ tipo: 'tipo', id: 'id' },
+		{ oldTipo: move.oldTipo, newTipo: move.newTipo, offset: move.idOffset },
+	);
+	if (!moved) return [];
+	// no id, a null id (it follows the tipo, unshifted) or no offset: the tipo alone
+	const shifted = movableSectionIdOf(node.id);
+	if (shifted === null || move.idOffset === 0) return [retipo];
+	return [
+		retipo,
+		{ column: 'number', key: PENDING_TASK_TIPOS.sectionId, value: numberItems(shifted) },
 	];
-	const sectionId = Number(slotValue(row.number, t.sectionId));
-	if (move.kind === 'section' && move.idOffset !== 0 && Number.isFinite(sectionId)) {
-		writes.push({
-			column: 'number',
-			key: t.sectionId,
-			value: numberItems(sectionId + move.idOffset),
-		});
-	}
-	return writes;
 }
 
 /** The payload slot (dd1611), rewritten when any reference in it names what moved. */
@@ -592,21 +618,17 @@ function moveOnePair(
 	move: Exclude<PendingTaskAddressMove, { kind: 'tipo' }>,
 ): boolean {
 	if (move.kind === 'section') {
-		if (node[tipoKey] !== move.oldTipo) return false;
-		node[tipoKey] = move.newTipo;
-		node[idKey] = offsetId(node[idKey], move.idOffset);
-		return true;
+		// C8 review round 2: the locator rebase's own pair rule — only a movable id (≥ 1)
+		// is re-addressed (old/0, old/null… landed on the destination's newest record).
+		return moveSectionAddressPair(
+			node,
+			{ tipo: tipoKey, id: idKey },
+			{ oldTipo: move.oldTipo, newTipo: move.newTipo, offset: move.idOffset },
+		);
 	}
 	if (node[tipoKey] !== move.sectionTipo || node.table !== move.fromTable) return false;
 	node.table = move.toTable;
 	return true;
-}
-
-/** A section_id + offset, keeping its stored type (int, or a numeric string). */
-function offsetId(id: unknown, offset: number): unknown {
-	if (typeof id === 'number') return id + offset;
-	if (typeof id === 'string' && /^-?\d+$/.test(id)) return String(Number(id) + offset);
-	return id;
 }
 
 /**

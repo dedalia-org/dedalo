@@ -2082,6 +2082,130 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 		}
 	});
 
+	// C8 review round 2: the carry's id offset read `Number(id)` — a task or payload
+	// address at null / '' / 0 became 0 + offset, i.e. the destination's newest live
+	// record under the floored base. Only an id ≥ 1 is re-addressed; any other keeps its
+	// WHOLE address (tipo included): the vacated old section, where it reaches nothing.
+	test("a task or payload address whose id is not a record address ('', 0) is never carried; a null id follows the tipo unshifted", async () => {
+		await sweepFixtureTasks();
+		const r = await newRef();
+		const now = new Date();
+		const odd = ['', 0].map((id) => ({
+			type: 'dd96',
+			section_tipo: MOVED,
+			section_id: id,
+			from_component_tipo: INDEXER,
+		}));
+		const pointer = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: REF_SECTION, sectionId: r },
+			payload: {
+				v: 2,
+				verbatim: false,
+				actor: USER_ID,
+				now: now.toISOString(),
+				langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+				group: `gate:${crypto.randomUUID()}`,
+				target: { table: TABLE, sectionTipo: REF_SECTION, sectionId: r },
+				changes: [{ tipo: INDEXER, saved: odd, removed: [], unchanged: false }],
+				selfRecompute: [],
+				origin: 'keys',
+				written: [INDEXER],
+			},
+			actor: USER_ID,
+			now,
+		});
+		planted.push(pointer);
+		// …and a task whose OWN address (dd1609/dd1610) is the moved section at id 0
+		const atZero = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: MOVED, sectionId: 0 },
+			payload: {
+				v: 2,
+				verbatim: false,
+				actor: USER_ID,
+				now: now.toISOString(),
+				langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+				group: `gate:${crypto.randomUUID()}`,
+				target: { table: TABLE, sectionTipo: REF_SECTION, sectionId: r },
+				changes: [],
+				selfRecompute: [MIRROR],
+				origin: 'recompute',
+				written: [],
+			},
+			actor: USER_ID,
+			now,
+		});
+		planted.push(atZero);
+		try {
+			const before = [await taskAddress(pointer), await taskAddress(atZero)];
+			expect(before[1]).toMatchObject({ tipo: MOVED, sid: 0 });
+			const move = {
+				kind: 'section',
+				oldTipo: MOVED,
+				newTipo: DESTINATION,
+				idOffset: 5000,
+			} as const;
+			expect(await withTransaction(() => carryPendingTaskAddresses(move, true))).toBe(0);
+			expect([await taskAddress(pointer), await taskAddress(atZero)]).toEqual(before);
+			// the control: the same carry DOES re-address a movable id
+			const moved = { ...odd[1], section_id: 7 };
+			const nullId = { ...odd[1], section_id: null };
+			const control = await insertPendingTask({
+				kind: OBSERVER_OBLIGATION_KIND,
+				target: { sectionTipo: REF_SECTION, sectionId: r },
+				payload: {
+					v: 2,
+					verbatim: false,
+					actor: USER_ID,
+					now: now.toISOString(),
+					langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+					group: `gate:${crypto.randomUUID()}`,
+					target: { table: TABLE, sectionTipo: REF_SECTION, sectionId: r },
+					changes: [{ tipo: INDEXER, saved: [moved, nullId], removed: [], unchanged: false }],
+					selfRecompute: [],
+					origin: 'keys',
+					written: [INDEXER],
+				},
+				actor: USER_ID,
+				now,
+			});
+			planted.push(control);
+			// …and a task whose OWN id slot is null: the tipo follows, the slot is never written 0
+			const atNull = await insertPendingTask({
+				kind: OBSERVER_OBLIGATION_KIND,
+				target: { sectionTipo: MOVED, sectionId: null as never },
+				payload: {
+					v: 2,
+					verbatim: false,
+					actor: USER_ID,
+					now: now.toISOString(),
+					langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+					group: `gate:${crypto.randomUUID()}`,
+					target: { table: TABLE, sectionTipo: REF_SECTION, sectionId: r },
+					changes: [],
+					selfRecompute: [MIRROR],
+					origin: 'recompute',
+					written: [],
+				},
+				actor: USER_ID,
+				now,
+			});
+			planted.push(atNull);
+			expect(await taskAddress(atNull)).toMatchObject({ tipo: MOVED, sid: null });
+			expect(await withTransaction(() => carryPendingTaskAddresses(move, true))).toBe(2);
+			expect(await taskAddress(atNull)).toMatchObject({ tipo: DESTINATION, sid: null });
+			const carried = (await taskAddress(control))?.payload.changes as {
+				saved: { section_tipo: string; section_id: unknown }[];
+			}[];
+			expect(carried[0]?.saved[0]).toMatchObject({ section_tipo: DESTINATION, section_id: 5007 });
+			// a null id names no record: the tipo follows, the id stays null (never 0 + offset)
+			expect(carried[0]?.saved[1]).toMatchObject({ section_tipo: DESTINATION, section_id: null });
+		} finally {
+			await sweepFixtureTasks();
+		}
+	});
+
 	test('the carry rides the transform transaction: a move that rolls back leaves every task where it was', async () => {
 		const situation = await situationOnMoved();
 		const before = {
