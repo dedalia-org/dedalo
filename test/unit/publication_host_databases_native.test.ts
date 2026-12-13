@@ -62,7 +62,6 @@ const SOURCE: InstallSource = {
 	bun: '/opt/dedalo/.bun/bin/bun',
 	user: 'dedalo',
 	privateDir: '/opt/dedalo/private',
-	release: '7.0.0-rc.1',
 };
 
 /** The databases the zzdif situation declares (test/helpers/zzdif_diffusion_domain.ts header). */
