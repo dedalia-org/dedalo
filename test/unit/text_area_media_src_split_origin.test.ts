@@ -241,9 +241,9 @@ const srcOf = (html) => {
   if (m === null) throw new Error('no <img src> in ' + html);
   return m[1];
 };
-const memo = createSvgTagPathMemo();
-const tagged = await servedFragmentText(fragmentFromTag('1', raw), raw, memo);
-const untagged = await servedFragmentText(null, raw, memo);
+const glyphs = { memo: createSvgTagPathMemo(), reader: async () => false };
+const tagged = await servedFragmentText(fragmentFromTag('1', raw), raw, glyphs);
+const untagged = await servedFragmentText(null, raw, glyphs);
 console.log(JSON.stringify({
   webBase: config.media.webBase,
   mediaDir: config.mediaDir,

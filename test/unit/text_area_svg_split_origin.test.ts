@@ -62,6 +62,8 @@ const { insertMatrixRecordWithCounter, deleteMatrixRecord } = await import(
 );
 const { getMatrixTableFromTipo } = await import('./src/core/ontology/resolver.ts');
 const { readSection } = await import('./src/core/section/read.ts');
+const { resolvePrincipal } = await import('./src/core/security/permissions.ts');
+const { runWithRequestContext } = await import('./src/core/security/request_context.ts');
 const { parseTagValueToHtml } = await import('./src/diffusion/resolve/ddo_fns.ts');
 
 const SECTION = 'zzsvgaud1';
@@ -112,7 +114,13 @@ try {
       offset: 0,
     },
   };
-  const { data } = await readSection(rqo);
+  // The served glyph is a read of ITS record by the READER (RCY-063): the list
+  // read runs as root, as the app serves it to a logged-in user.
+  const principal = await resolvePrincipal(-1);
+  const { data } = await runWithRequestContext(
+    { session: null, requestId: 'svg-audience', clientIp: '', principal },
+    () => readSection(rqo),
+  );
   const item = data.find((e) => e.tipo === TEXT_AREA && e.section_id === id);
   if (item === undefined) throw new Error('the list read emitted no ' + TEXT_AREA + ' item');
   const values = Array.isArray(item.value) ? item.value : item.entries;

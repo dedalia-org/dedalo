@@ -36,6 +36,10 @@ import { describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { resolveTagLocatorMediaPath } from '../../src/core/media/tag_locator.ts';
+
+/** An allowing glyph access — the path GRAMMAR is what these legs judge. */
+const ALLOW = async () => true;
+
 import {
 	addTagImgOnTheFly,
 	buildGeojsonLayers,
@@ -143,24 +147,32 @@ describe('parse_tag_to_html — TR::add_tag_img_on_the_fly + entity decode', () 
 		// hierarchy95 (seed-shipped component_svg) declares no max_items_folder,
 		// no additional_path, and testsccmk1 no initial_media_path — so the full
 		// grammar collapses to the bucketless form the PHP harvest published.
+		// (The access answer is the caller's — RCY-063; the grammar is judged here
+		// with an allowing one, the refusal in svg_glyph_reader_gated_native.)
 		expect(
-			await resolveTagLocatorMediaPath({
-				section_tipo: 'testsccmk1',
-				section_id: '382',
-				component_tipo: 'hierarchy95',
-			}),
+			await resolveTagLocatorMediaPath(
+				{
+					section_tipo: 'testsccmk1',
+					section_id: '382',
+					component_tipo: 'hierarchy95',
+				},
+				ALLOW,
+			),
 		).toBe('/svg/web/hierarchy95_testsccmk1_382.svg');
 		expect(
-			await resolveTagLocatorMediaPath({ section_tipo: 'testsccmk1', section_id: '382' }),
+			await resolveTagLocatorMediaPath({ section_tipo: 'testsccmk1', section_id: '382' }, ALLOW),
 		).toBe(null);
-		expect(await resolveTagLocatorMediaPath({ component_tipo: 'hierarchy95', section_id: 1 })).toBe(
-			null,
-		);
 		expect(
-			await resolveTagLocatorMediaPath({
-				component_tipo: 'hierarchy95',
-				section_tipo: 'testsccmk1',
-			}),
+			await resolveTagLocatorMediaPath({ component_tipo: 'hierarchy95', section_id: 1 }, ALLOW),
+		).toBe(null);
+		expect(
+			await resolveTagLocatorMediaPath(
+				{
+					component_tipo: 'hierarchy95',
+					section_tipo: 'testsccmk1',
+				},
+				ALLOW,
+			),
 		).toBe(null);
 	});
 

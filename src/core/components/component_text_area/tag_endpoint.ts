@@ -27,9 +27,10 @@
 
 import { config } from '../../../config/config.ts';
 import { DedaloError, logError, toDedaloError, toErrorEnvelope } from '../../errors/index.ts';
-import { resolveTagLocatorMediaPath } from '../../media/tag_locator.ts';
+import { resolveTagLocatorMediaPath, type TagLocatorAccess } from '../../media/tag_locator.ts';
 import { liveSessionFromCookie } from '../../security/session_gate.ts';
 import { type LocatorTag, parseTagId, safeDecodeTagId } from './tag_grammar.ts';
+import { readerTagLocatorAccess } from './tag_locator_access.ts';
 import { renderDrawTag, renderSpriteTag } from './tag_render.ts';
 
 /**
@@ -108,26 +109,16 @@ function svgResponse(svg: string, request: Request, versioned: boolean): Respons
 /** The READ door a locator tag passes (read_door: http:GET …/component_text_area/tag). */
 export const TAG_LOCATOR_DOOR = 'http:GET /dedalo/core/component_text_area/tag';
 
-/** May this request's session read the record the locator names? Every refusal is `false`. */
-async function mayReadTagLocator(tag: LocatorTag, request: Request): Promise<boolean> {
+/**
+ * This request's reader access to locator glyphs — the ONE reader-scoped answer
+ * (tag_locator_access.ts, shared with the served list). No live session = no
+ * principal = every locator refused.
+ */
+async function requestTagLocatorAccess(request: Request): Promise<TagLocatorAccess> {
 	const session = liveSessionFromCookie(request.headers.get('cookie'));
-	if (session === null) return false;
+	if (session === null) return readerTagLocatorAccess(undefined, TAG_LOCATOR_DOOR);
 	const { resolvePrincipal } = await import('../../security/permissions.ts');
-	const { authorizeRecordAccess } = await import('../../security/write_door.ts');
-	try {
-		await authorizeRecordAccess(
-			await resolvePrincipal(session.userId),
-			{
-				section_tipo: tag.section_tipo,
-				component_tipo: tag.component_tipo,
-				section_id: tag.section_id,
-			},
-			{ mode: 'read', level: 1, sectionFloor: 1, door: TAG_LOCATOR_DOOR },
-		);
-		return true;
-	} catch {
-		return false;
-	}
+	return readerTagLocatorAccess(await resolvePrincipal(session.userId), TAG_LOCATOR_DOOR);
 }
 
 /**
@@ -142,17 +133,23 @@ async function resolveLocatorTag(tag: LocatorTag, request: Request): Promise<Res
 	// record scope, the same door get_tags_info passes. Any refusal is the same
 	// generic miss as "does not exist". (The redirect target enforces
 	// media-protection again.)
-	if (!(await mayReadTagLocator(tag, request))) return notFound();
+	// The resolver asks it BEFORE any record is read (RCY-063: the one resolver
+	// cannot be called unasked).
+	const access = await requestTagLocatorAccess(request);
 
 	try {
-		// The ONE tag-locator resolver (T0-10): §7.6 shape gate, the locator's own
-		// media model, RECORD-scoped path options (additional_path included).
-		// Null = malformed or non-media — the same generic miss.
-		const relativePath = await resolveTagLocatorMediaPath({
-			section_tipo: tag.section_tipo,
-			section_id: tag.section_id,
-			component_tipo: tag.component_tipo,
-		});
+		// The ONE tag-locator resolver (T0-10): §7.6 shape gate, the reader's
+		// access, the locator's own media model, RECORD-scoped path options
+		// (additional_path included). Null = malformed, refused or non-media —
+		// the same generic miss.
+		const relativePath = await resolveTagLocatorMediaPath(
+			{
+				section_tipo: tag.section_tipo,
+				section_id: tag.section_id,
+				component_tipo: tag.component_tipo,
+			},
+			access,
+		);
 		if (relativePath === null) return notFound();
 		// Media web base: the redirect target is fetched by the BROWSER, so it must
 		// point at wherever media is actually served (split-origin dev included).

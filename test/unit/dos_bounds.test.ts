@@ -89,7 +89,10 @@ describe('DOS-01 — indexation grid untagged fragment is bounded before deleteM
 		const unit = '[index-a-1-data:[person-a-1-x-data:[lang-a-1-x-data:';
 		const evil = `${unit.repeat(Math.ceil(1_000_000 / unit.length))} tail`;
 		const t0 = performance.now();
-		const fragment = await servedFragmentText(null, evil, createSvgTagPathMemo());
+		const fragment = await servedFragmentText(null, evil, {
+			memo: createSvgTagPathMemo(),
+			reader: async () => false,
+		});
 		expect(performance.now() - t0).toBeLessThan(1000);
 		expect(typeof fragment).toBe('string');
 	});
@@ -102,7 +105,7 @@ describe('DOS-01 — indexation grid untagged fragment is bounded before deleteM
 		// At the cap, one adversarial preview still costs ~9 ms; 300 rows ≈ 2.6 s
 		// uncached. With the grid build's memo they cost one computation.
 		const evil = '[index-a-1-data:'.repeat(20_000);
-		const svgMemo = createSvgTagPathMemo();
+		const svgMemo = { memo: createSvgTagPathMemo(), reader: async () => false };
 		const previews = new Map<string, Promise<string>>();
 		const first = await servedFragmentText(null, evil, svgMemo, previews);
 		const t0 = performance.now();
@@ -121,7 +124,7 @@ describe('DOS-01 — indexation grid untagged fragment is bounded before deleteM
 		const fragment = await servedFragmentText(
 			null,
 			'<p>[TC_00:00:01.000_TC]Hola [index-a-1]mundo[/index-a-1]</p>',
-			createSvgTagPathMemo(),
+			{ memo: createSvgTagPathMemo(), reader: async () => false },
 		);
 		expect(fragment).toContain('Hola mundo');
 		expect(fragment).not.toMatch(/\[(TC_|\/?index-)/);

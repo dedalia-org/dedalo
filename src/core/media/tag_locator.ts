@@ -16,6 +16,15 @@
  * PHP component_svg::get_url_from_locator (:426-462) instantiates the locator's
  * OWN model (any media component, record-scoped) and calls its get_url() — so
  * the model comes from the ontology here too, and a non-media one is null.
+ *
+ * NEVER UNASKED (RCY-063, WC-2026-12-13-svg-glyph-reader-gated): the path is
+ * built from the NAMED record's own values (`image_id` stem, `additional_path`
+ * folder), and the locator is whatever an editor typed into a text — so
+ * resolving it IS a read of that record. The access answer is a REQUIRED
+ * argument, asked before any record is read: the endpoint and the served list
+ * pass the reader's record-read door (component_text_area/tag_locator_access.ts),
+ * the published cell the run's DIFF-C frontier. A refusal is null, the same miss
+ * as a malformed locator.
  */
 
 import { mediaTypeOf } from '../concepts/media.ts';
@@ -38,6 +47,12 @@ export interface TagLocatorIdentity {
 	readonly sectionTipo: string;
 	readonly sectionId: number;
 }
+
+/**
+ * May the record a tag locator names be READ to build its glyph path? Asked by
+ * {@link resolveTagLocatorMediaPath} before anything is read; false = null.
+ */
+export type TagLocatorAccess = (identity: TagLocatorIdentity) => Promise<boolean>;
 
 /**
  * The §7.6 identifier gate: tipos well-formed, section_id a positive integer
@@ -79,14 +94,20 @@ function positiveSectionId(value: unknown): number | null {
  * caller's failure posture — the endpoint answers a 404, a list/published
  * render degrades ONE mark to `src=""` and logs it.
  *
- * Record-scoped on purpose: `additional_path` is the value of a sibling
- * component on THIS record (one record read, only when the ontology declares
- * the property). PHP parity: the read is not principal-scoped — the folder is a
- * path segment, the file stays web-server-guarded (owner decision 2026-11-11).
+ * Record-scoped on purpose: `additional_path` / `image_id` are values of sibling
+ * components on THIS record (one record read, only when the ontology declares
+ * the property). That read is the caller's to allow: `mayRead` is asked FIRST
+ * and a refusal returns null with nothing read (RCY-063 — the owner decision of
+ * 2026-11-11 that the read was not principal-scoped is superseded: the stem
+ * and the folder ARE record values, an inventory number among them).
  */
-export async function resolveTagLocatorMediaPath(locator: TagLocator): Promise<string | null> {
+export async function resolveTagLocatorMediaPath(
+	locator: TagLocator,
+	mayRead: TagLocatorAccess,
+): Promise<string | null> {
 	const identity = tagLocatorIdentity(locator);
 	if (identity === null) return null;
+	if (!(await mayRead(identity))) return null;
 	const model = await getModelByTipo(identity.componentTipo);
 	const spec = model === null ? null : mediaTypeOf(model);
 	if (spec === null) return null;

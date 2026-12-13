@@ -16,6 +16,7 @@
  */
 
 import type { StoredSectionId } from '../../concepts/locator.ts';
+import type { TagLocatorAccess } from '../../media/tag_locator.ts';
 import { appServedMediaSrc } from '../../media/web_base_src.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { readComponentItems } from '../../resolve/component_data.ts';
@@ -32,6 +33,7 @@ import {
 	type SvgTagPathMemo,
 } from './tag_html.ts';
 import { repairBrokenTags } from './tag_integrity.ts';
+import { readerTagLocatorAccess } from './tag_locator_access.ts';
 
 /** text_area list values are HTML-truncated (PHP get_list_value max_chars=130). */
 const TEXT_AREA_LIST_MAX_CHARS = 130;
@@ -48,6 +50,35 @@ export const LIST_SOURCE_CAP = 16 * 1024;
  * transcripts point at the same few glyph records resolves each locator once.
  */
 const SVG_TAG_MEMO = Symbol('component_text_area.svg_tag_memo');
+
+/**
+ * What a served preview resolves svg glyphs with: the read's path memo and the
+ * READER's access (RCY-063 — both per read, so a verdict or a path never
+ * crosses readers).
+ */
+export interface ServedGlyphs {
+	readonly memo: SvgTagPathMemo;
+	readonly reader: TagLocatorAccess;
+}
+
+/** The READ door a served svg glyph's record passes (RCY-063). */
+export const SERVED_SVG_GLYPH_DOOR = 'section.emit.text_area_svg_glyph';
+
+/**
+ * The emission reader's glyph access, ONE per read on the emission's scratch
+ * (its verdicts memoized there — the principal is the read's). No principal =
+ * every glyph refused (EmitHookContext.principal: fail CLOSED).
+ */
+const SVG_GLYPH_READER = Symbol('component_text_area.svg_glyph_reader');
+
+function svgGlyphReaderOf(context: EmitHookContext): TagLocatorAccess {
+	let reader = context.emission.scratch.get(SVG_GLYPH_READER) as TagLocatorAccess | undefined;
+	if (reader === undefined) {
+		reader = readerTagLocatorAccess(context.principal, SERVED_SVG_GLYPH_DOOR);
+		context.emission.scratch.set(SVG_GLYPH_READER, reader);
+	}
+	return reader;
+}
 
 function svgTagMemoOf(context: EmitHookContext): SvgTagPathMemo {
 	let memo = context.emission.scratch.get(SVG_TAG_MEMO) as SvgTagPathMemo | undefined;
@@ -73,7 +104,7 @@ function svgTagMemoOf(context: EmitHookContext): SvgTagPathMemo {
 export async function servedTextPreview(
 	value: string,
 	maxChars: number,
-	memo: SvgTagPathMemo,
+	glyphs: ServedGlyphs,
 ): Promise<string> {
 	// DOS-01 (2026-07-28 audit): bound the input BEFORE the tag processors —
 	// addTagImgOnTheFly's mark/HTML regexes, like truncateHtml, are super-linear
@@ -84,14 +115,22 @@ export async function servedTextPreview(
 	// THE AUDIENCE: the engine's OWN client, so svg glyph URLs root on
 	// config.media.webBase (split-origin installs — WC-042; see SvgTagAudience).
 	// The path itself is the locator's full media path (T0-10,
-	// WC-2026-11-11-svg-tag-url-full-media-path).
-	const rendered = await renderTagsWithResolvedSvg(appServedMediaSrc(capped), 'served', memo);
+	// WC-2026-11-11-svg-tag-url-full-media-path), resolved only for a locator
+	// whose record the READER may read (RCY-063, WC-2026-12-13-svg-glyph-reader-gated).
+	const rendered = await renderTagsWithResolvedSvg(
+		appServedMediaSrc(capped),
+		{ audience: 'served', reader: glyphs.reader },
+		glyphs.memo,
+	);
 	return truncateHtml(maxChars, rendered);
 }
 
 /** The LIST rendering of one stored string (the 130-char served preview). */
 function renderListString(value: string, context: EmitHookContext): Promise<string> {
-	return servedTextPreview(value, TEXT_AREA_LIST_MAX_CHARS, svgTagMemoOf(context));
+	return servedTextPreview(value, TEXT_AREA_LIST_MAX_CHARS, {
+		memo: svgTagMemoOf(context),
+		reader: svgGlyphReaderOf(context),
+	});
 }
 
 /** PHP get_fallback_edit_value max_chars: the edit placeholder's length. */

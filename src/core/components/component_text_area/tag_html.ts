@@ -16,6 +16,7 @@ import { DedaloError, logError, toDedaloError } from '../../errors/index.ts';
 import {
 	resolveTagLocatorMediaPath,
 	type TagLocator,
+	type TagLocatorAccess,
 	tagLocatorIdentity,
 } from '../../media/tag_locator.ts';
 import {
@@ -85,6 +86,34 @@ export interface SvgTagPathMemo {
  */
 export type SvgTagReachable = (sectionTipo: string, sectionId: number) => Promise<boolean>;
 
+/**
+ * WHO READS + WHO MAY ASK (RCY-063, WC-2026-12-13-svg-glyph-reader-gated): an svg
+ * glyph's path is built from the NAMED record's own values, so every render
+ * states whose read it is — there is no unasked render.
+ *
+ * - `served`: the engine's own client; `reader` is the reader's record-read door
+ *   (tag_locator_access.ts readerTagLocatorAccess). Refused → `src=""`. The
+ *   payloads stay (the served text is the reader's own record's).
+ * - `published`: a diffusion cell; `frontier` is the run's DIFF-C frontier —
+ *   refused → `src=""` AND the payload of every refused address blanked
+ *   (withheldPayloads). `undefined` = a bare env with no run principal, which
+ *   diffusion treats as allowed (resolver.ts ComponentFnEnv.targetAllowed).
+ */
+export type SvgTagGate =
+	| { readonly audience: 'served'; readonly reader: TagLocatorAccess }
+	| { readonly audience: 'published'; readonly frontier: SvgTagReachable | undefined };
+
+/** A published render with no run principal: diffusion's own posture — every glyph allowed. */
+const UNGATED_PUBLICATION: TagLocatorAccess = async () => true;
+
+/** The glyph access a gate answers with (asked before the memo and before any read). */
+function glyphAccessOf(gate: SvgTagGate): TagLocatorAccess {
+	if (gate.audience === 'served') return gate.reader;
+	const frontier = gate.frontier;
+	if (frontier === undefined) return UNGATED_PUBLICATION;
+	return (identity) => frontier(identity.sectionTipo, identity.sectionId);
+}
+
 /** A fresh memo — one per read (emission scratch) or per diffusion run. */
 export function createSvgTagPathMemo(): SvgTagPathMemo {
 	return { paths: new Map(), loggedOnce: new Set() };
@@ -142,9 +171,10 @@ async function resolveOne(
 	key: string,
 	locator: SvgTagLocator,
 	memo: SvgTagPathMemo,
+	access: TagLocatorAccess,
 ): Promise<string | null> {
 	try {
-		return await resolveTagLocatorMediaPath(locator);
+		return await resolveTagLocatorMediaPath(locator, access);
 	} catch (error) {
 		const typed = toDedaloError(error);
 		if (INSTALL_WIDE_CODES.has(typed.code)) {
@@ -178,13 +208,13 @@ async function resolveOne(
 async function resolveTextLocators(
 	text: string,
 	memo: SvgTagPathMemo,
-	reachable?: SvgTagReachable,
+	access: TagLocatorAccess,
 ): Promise<Map<string, string | null>> {
 	const local = new Map<string, string | null>();
 	const fresh = new Map<string, string | null>();
 	let overCap = 0;
 	for (const [key, locator] of distinctSvgLocators(text)) {
-		const path = await textLocatorPath(key, locator, { memo, fresh, reachable });
+		const path = await textLocatorPath(key, locator, { memo, fresh, access });
 		if (path === OVER_CAP) overCap++;
 		local.set(key, path === OVER_CAP ? null : path);
 	}
@@ -207,21 +237,21 @@ async function textLocatorPath(
 	text: {
 		memo: SvgTagPathMemo;
 		fresh: Map<string, string | null>;
-		reachable: SvgTagReachable | undefined;
+		access: TagLocatorAccess;
 	},
 ): Promise<string | null | typeof OVER_CAP> {
-	if (text.reachable !== undefined && !(await isReachable(locator, text.reachable))) return null;
+	if (!(await isAllowed(locator, text.access))) return null;
 	if (text.memo.paths.has(key)) return text.memo.paths.get(key) ?? null;
 	if (text.fresh.size >= SVG_TAG_RESOLUTIONS_PER_TEXT) return OVER_CAP;
-	const path = await resolveOne(key, locator, text.memo);
+	const path = await resolveOne(key, locator, text.memo, text.access);
 	text.fresh.set(key, path);
 	return path;
 }
 
-/** The reachable hook over a shape-valid locator (distinctSvgLocators keeps only those). */
-async function isReachable(locator: SvgTagLocator, reachable: SvgTagReachable): Promise<boolean> {
+/** The gate's access over a shape-valid locator (distinctSvgLocators keeps only those). */
+async function isAllowed(locator: SvgTagLocator, access: TagLocatorAccess): Promise<boolean> {
 	const identity = tagLocatorIdentity(locator);
-	return identity !== null && (await reachable(identity.sectionTipo, identity.sectionId));
+	return identity !== null && (await access(identity));
 }
 
 /** Every distinct, shape-valid svg locator of a text, keyed, in document order. */
@@ -255,19 +285,20 @@ function writeBack(memo: SvgTagPathMemo, fresh: Map<string, string | null>): voi
  * `max_items_folder` bucket, the record's `additional_path`), via the one core
  * resolver. The renderer itself stays synchronous (one regex pass), so this
  * pre-scans the svg marks, resolves each DISTINCT locator once (through the
- * caller's memo), and hands the renderer a synchronous lookup.
+ * caller's memo), and hands the renderer a synchronous lookup. Every locator is
+ * asked of the `gate` FIRST — before the memo, before any read (RCY-063).
  */
 export async function renderTagsWithResolvedSvg(
 	text: string,
-	audience: SvgTagAudience,
+	gate: SvgTagGate,
 	memo: SvgTagPathMemo,
 	options: Omit<TagRenderOptions, 'svgUrl'> = {},
-	reachable?: SvgTagReachable,
 ): Promise<string> {
-	const local = await resolveTextLocators(text, memo, reachable);
-	const base = svgTagBase(audience);
+	const local = await resolveTextLocators(text, memo, glyphAccessOf(gate));
+	const base = svgTagBase(gate.audience);
+	const frontier = gate.audience === 'published' ? gate.frontier : undefined;
 	const withheld =
-		reachable === undefined ? undefined : await withheldPayloads(text, options, reachable);
+		frontier === undefined ? undefined : await withheldPayloads(text, options, frontier);
 	return addTagImgOnTheFly(text, {
 		...options,
 		...(withheld === undefined ? {} : { withheldPayload: (payload) => withheld.has(payload) }),

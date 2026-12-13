@@ -37,11 +37,13 @@ import {
 	dateModeOf,
 	type PeriodLabels,
 } from '../components/component_date/date_value.ts';
-import { LIST_SOURCE_CAP, servedTextPreview } from '../components/component_text_area/emit.ts';
 import {
-	createSvgTagPathMemo,
-	type SvgTagPathMemo,
-} from '../components/component_text_area/tag_html.ts';
+	LIST_SOURCE_CAP,
+	type ServedGlyphs,
+	servedTextPreview,
+} from '../components/component_text_area/emit.ts';
+import { createSvgTagPathMemo } from '../components/component_text_area/tag_html.ts';
+import { readerTagLocatorAccess } from '../components/component_text_area/tag_locator_access.ts';
 import { getComponentModel, getRenderClass } from '../components/registry.ts';
 import type { RenderClass } from '../components/types.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
@@ -227,8 +229,11 @@ interface GridContext {
 	 * read's STEP-11 rule (ddoIsAuthorized). Absent = an internal build.
 	 */
 	columnGate?: (sectionTipo: string, tipo: string) => Promise<boolean>;
-	/** The svg-glyph path memo of THIS grid build (servedFragmentText). */
-	svgTagMemo: SvgTagPathMemo;
+	/**
+	 * The svg-glyph path memo + THIS caller's glyph access of this grid build
+	 * (servedFragmentText; RCY-063 — a glyph record is a read of the caller's).
+	 */
+	servedGlyphs: ServedGlyphs;
 	/** Untagged fragment previews of THIS grid build, keyed by capped source text. */
 	untaggedPreviews: Map<string, Promise<string>>;
 }
@@ -890,6 +895,9 @@ function closesAtEveryStart(index: MarkIndex, closeShape: MarkShape): MarkMatch[
 	return closes;
 }
 
+/** The READ door a grid fragment's svg glyph record passes (RCY-063). */
+const INDEXATION_GRID_GLYPH_DOOR = 'indexation_grid.svg_glyph';
+
 /** PHP's untagged-fragment preview length (get_fragment_text_from_tag fallback). */
 const UNTAGGED_FRAGMENT_MAX_CHARS = 220;
 
@@ -911,7 +919,7 @@ const UNTAGGED_FRAGMENT_MAX_CHARS = 220;
 export async function servedFragmentText(
 	tagged: { text: string } | null,
 	rawText: string,
-	memo: SvgTagPathMemo,
+	glyphs: ServedGlyphs,
 	previews?: Map<string, Promise<string>>,
 ): Promise<string> {
 	if (tagged !== null) return appServedMediaSrc(tagged.text);
@@ -923,7 +931,7 @@ export async function servedFragmentText(
 	const capped = rawText.length > LIST_SOURCE_CAP ? rawText.slice(0, LIST_SOURCE_CAP) : rawText;
 	const known = previews?.get(capped);
 	if (known !== undefined) return known;
-	const preview = servedTextPreview(deleteMarks(capped), UNTAGGED_FRAGMENT_MAX_CHARS, memo);
+	const preview = servedTextPreview(deleteMarks(capped), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs);
 	previews?.set(capped, preview);
 	return preview;
 }
@@ -1025,7 +1033,7 @@ async function textAreaIndexationCell(
 		const textFragment = await servedFragmentText(
 			tagged,
 			fullRawText,
-			ctx.svgTagMemo,
+			ctx.servedGlyphs,
 			ctx.untaggedPreviews,
 		);
 
@@ -2094,7 +2102,10 @@ export async function buildIndexationGrid(
 		quoteGate,
 		quoteRefused: false,
 		columnGate: indexationColumnGate(principal),
-		svgTagMemo: createSvgTagPathMemo(),
+		servedGlyphs: {
+			memo: createSvgTagPathMemo(),
+			reader: readerTagLocatorAccess(principal, INDEXATION_GRID_GLYPH_DOOR),
+		},
 		untaggedPreviews: new Map(),
 	};
 

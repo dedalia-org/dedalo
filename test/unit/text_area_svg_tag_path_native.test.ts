@@ -41,6 +41,8 @@ import { handleTagRequest } from '../../src/core/components/component_text_area/
 import { SVG_TAG_RESOLUTIONS_PER_TEXT } from '../../src/core/components/component_text_area/tag_html.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readSection } from '../../src/core/section/read.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
 import {
 	dropSituation,
@@ -217,7 +219,14 @@ afterAll(async () => {
 
 describe('svg tag URL carries the full media path — every audience', () => {
 	test('LIST read (served audience: config.media.webBase)', async () => {
-		const { data } = await readSection({
+		// The served glyph is a read of ITS record by the READER (RCY-063): root here.
+		const principal = await resolvePrincipal(-1);
+		const read = (rqo: unknown) =>
+			runWithRequestContext(
+				{ session: null, requestId: 'svg-path-list', clientIp: '', principal },
+				() => readSection(rqo as never),
+			);
+		const { data } = await read({
 			action: 'read',
 			source: { tipo: SECTION, section_tipo: SECTION, mode: 'list', lang: 'lg-spa' },
 			sqo: {

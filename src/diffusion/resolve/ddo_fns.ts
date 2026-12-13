@@ -82,7 +82,12 @@ export async function parseTagValueToHtml(
 	// a throwaway one. `reachable` = the run's DIFF-C frontier (RCY-242 class): a
 	// glyph record the run's principal may not read is never read, src="".
 	const html = decodeHtmlEntities(
-		await renderTagsWithResolvedSvg(raw, 'published', memo, options, reachable),
+		await renderTagsWithResolvedSvg(
+			raw,
+			{ audience: 'published', frontier: reachable },
+			memo,
+			options,
+		),
 	);
 	// The decode can make an ENCODED mark (`&#91;person-…&#93;`) a live one the
 	// render never met: on the gated tier it passes the raw-text door too, the

@@ -111,7 +111,11 @@ describe('a refused target ADDRESS is blanked on the gated tier (owner 2026-12-1
 		return !refused.has(`${sectionTipo}/${sectionId}`);
 	};
 	const render = (text: string) =>
-		renderTagsWithResolvedSvg(text, 'published', createSvgTagPathMemo(), {}, reachable);
+		renderTagsWithResolvedSvg(
+			text,
+			{ audience: 'published', frontier: reachable },
+			createSvgTagPathMemo(),
+		);
 	const reference = (payload: string) =>
 		`[reference-n-1-r1-data:${payload}:data]x[/reference-n-1-r1-data:${payload}:data]`;
 
