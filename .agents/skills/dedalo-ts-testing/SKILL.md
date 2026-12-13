@@ -107,3 +107,48 @@ A test that fails **only in full-suite order** but passes standalone is almost a
 7. Uses `mock.module`? → spread snapshot + `afterEach` re-install; of a client module or a `Bun.plugin`? → an isolated gate (`test/helpers/isolated_gate.ts`).
 
 Write-path primitives you may assert against: `withTransaction` (`src/core/db/postgres.ts`), `insertMatrixRecordWithCounter` (`src/core/db/matrix_write.ts`), `encodeForJsonb` (`src/core/db/json_codec.ts`), `compareLocators` (`src/core/concepts/locator.ts`), `dbTimestamp` (`src/core/db/db_timestamp.ts`).
+
+
+## Client suite (`test:client`)
+
+Moved from AGENTS.md. `bun run test:client` starts its own server on the suite DB.
+
+- `bun run test:client:server` — the SAME suite server kept alive for BROWSING
+  the page by hand (`scripts/client_test_serve.ts`): same repoint, same login
+  credential, same projects fixture (installed on start, swept on Ctrl-C),
+  same `/health` fingerprint verification. It does NOT reseed test3 — a
+  browsed page is for inspecting state, not wiping it. The replacement for the
+  retired habit of opening the page on a dev server — fixture-bound suites
+  (e.g. test_additional_text_area's test480/506/507) refuse loudly there.
+- **Auth is real**: the run sets the suite database's own credential
+  (`src/core/test_data/suite_login.ts` — the install seed ships `root`
+  passwordless), calls `login()` in-process, injects the session cookie.
+  `--auth form` uses the login UI; `--auth mint --user <existing>` is the
+  no-password escape hatch. 
+- **`--url <page>`** still drives a server you started yourself — VERIFIED,
+  not trusted: any target must answer `/health` with the fingerprint of the
+  same `dedalo_test_marker` row this process reads (dev-mode-only, an opaque
+  hash, never the DB name), or the run refuses before Chrome launches.
+  **`--port`** moves the run's own listener (default 4390, next free). 
+- **The baseline is IN the runner**: `KNOWN_FAILING` (shrink-only, reasons
+  inline — a listed suite that PASSES is red too); `--strict` ignores it.
+  `KNOWN_FAILING` is currently EMPTY, so a plain run equals `--strict`. 
+- **The suite size is banked, not quoted**: `engineering/client_gate_inventory.json`
+  (`suite_floor`, `mocha_test_floor` — shrink-only, raised by `--update` after a
+  green run). ALWAYS measure with the reseed on — a polluted test3 fakes ~7 failures. 
+- **The run PINS what two suites need instead of borrowing it from the
+  machine**. The diffusion domain is `SUITE_DIFFUSION_DOMAIN` (`test`, the
+  repo-owned generic domain — the engine matches a domain BY TERM, so the
+  installation's name resolves to a truncated clone here and
+  `tool_diffusion` silently disappears), asserted before Chrome starts. The
+  second project the `dd153` `component_filter` needs (there is no unchecked
+  box without it) is installed pre-run and swept after
+  (`src/core/test_data/projects_fixture.ts`, at one explicit id it owns and
+  sweeps). Gate: `test/unit/client_situations_native.test.ts`.
+  (!) There is NO reserved `section_id` band. Test isolation is the dedicated
+  test DATABASE and its markers, never an id range: a real heritage section
+  may legitimately pass any id, so no range is ever "clear of genuine
+  records". An explicit id also does NOT keep the counter still — the
+  allocator raises it with GREATEST (`insertMatrixRecordWithExplicitId`),
+  which is why `test3`'s counter stands in the hundreds of thousands. That is
+  correct behaviour, not drift. 

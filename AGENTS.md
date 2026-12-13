@@ -1,4 +1,4 @@
-# Dédalo v7 — TypeScript/Bun (master_dedalo) — THE engine since 2026-07-11 
+# Project: Dédalo v7 — TypeScript/Bun (master_dedalo) — THE engine since 2026-07-11 
 
 Native TS/Bun Dédalo server. **CUTOVER EXECUTED 2026-07-11** (`rewrite/CUTOVER_RUNBOOK.md`): the PHP engine is decommissioned, unmaintained DEAD CODE (`../../v7_php_frozen/master_dedalo` — historical reference only); TS is the single engine and sole writer, and `client/` is the PRIMARY, TS-OWNED client source. 
 
@@ -80,45 +80,7 @@ The live-oracle era is over. The baselines of record are FROZEN:
   roots only). CI: `db_tier.sh` starts it (EXIT trap stops it) and runs `scripts/ci/mariadb_tier.ts`
   LAST. Canon: `engineering/CI.md` → *Suite MariaDB target*.
 - `bun run test:client` — the browser client suite (Mocha in headless Chrome).   It STARTS ITS OWN SERVER on the dedicated SUITE database and stops it again:   no dev server to start first, no port to pass, no client test can reach the   application's data (`scripts/client_test_server.ts`; build the database once   with `bun run test:db:setup`). 
-  - `bun run test:client:server` — the SAME suite server kept alive for BROWSING
-    the page by hand (`scripts/client_test_serve.ts`): same repoint, same login
-    credential, same projects fixture (installed on start, swept on Ctrl-C),
-    same `/health` fingerprint verification. It does NOT reseed test3 — a
-    browsed page is for inspecting state, not wiping it. The replacement for the
-    retired habit of opening the page on a dev server — fixture-bound suites
-    (e.g. test_additional_text_area's test480/506/507) refuse loudly there.
-  - **Auth is real**: the run sets the suite database's own credential
-    (`src/core/test_data/suite_login.ts` — the install seed ships `root`
-    passwordless), calls `login()` in-process, injects the session cookie.
-    `--auth form` uses the login UI; `--auth mint --user <existing>` is the
-    no-password escape hatch. 
-  - **`--url <page>`** still drives a server you started yourself — VERIFIED,
-    not trusted: any target must answer `/health` with the fingerprint of the
-    same `dedalo_test_marker` row this process reads (dev-mode-only, an opaque
-    hash, never the DB name), or the run refuses before Chrome launches.
-    **`--port`** moves the run's own listener (default 4390, next free). 
-  - **The baseline is IN the runner**: `KNOWN_FAILING` (shrink-only, reasons
-    inline — a listed suite that PASSES is red too); `--strict` ignores it.
-    `KNOWN_FAILING` is currently EMPTY, so a plain run equals `--strict`. 
-  - **The suite size is banked, not quoted**: `engineering/client_gate_inventory.json`
-    (`suite_floor`, `mocha_test_floor` — shrink-only, raised by `--update` after a
-    green run). ALWAYS measure with the reseed on — a polluted test3 fakes ~7 failures. 
-  - **The run PINS what two suites need instead of borrowing it from the
-    machine**. The diffusion domain is `SUITE_DIFFUSION_DOMAIN` (`test`, the
-    repo-owned generic domain — the engine matches a domain BY TERM, so the
-    installation's name resolves to a truncated clone here and
-    `tool_diffusion` silently disappears), asserted before Chrome starts. The
-    second project the `dd153` `component_filter` needs (there is no unchecked
-    box without it) is installed pre-run and swept after
-    (`src/core/test_data/projects_fixture.ts`, at one explicit id it owns and
-    sweeps). Gate: `test/unit/client_situations_native.test.ts`.
-    (!) There is NO reserved `section_id` band. Test isolation is the dedicated
-    test DATABASE and its markers, never an id range: a real heritage section
-    may legitimately pass any id, so no range is ever "clear of genuine
-    records". An explicit id also does NOT keep the counter still — the
-    allocator raises it with GREATEST (`insertMatrixRecordWithExplicitId`),
-    which is why `test3`'s counter stands in the hundreds of thousands. That is
-    correct behaviour, not drift. 
+  - Server-for-browsing (`test:client:server`), real auth, `--url`/`--port`, the `KNOWN_FAILING` + `client_gate_inventory.json` baselines, pinned fixtures: skill `dedalo-ts-testing` → *Client suite (`test:client`)*. 
 - `bun run test:crawl` — every feature AS EVERY PERSONA on the SUITE database (own
   server, minted sessions): root, a non-root global admin and a project-scoped editor
   (`test/helpers/crawl_persona_fixture.ts`) walk their own menu — list + first-record
@@ -135,17 +97,7 @@ The live-oracle era is over. The baselines of record are FROZEN:
   callers, `--overflow '<query>|<query>'` to find what widens a page. Ratchet:
   `test/helpers/tool_phone_ratchet.ts`.
 - `bunx tsc --noEmit` — zero-NEW-errors rule (pre-existing baseline is   ledgered in `rewrite/LEDGER.md`). 
-- `bun run test:update` — the code-updater's REAL-SCENARIO drill (opt-in, `scripts/update_drill.ts`): a scratch `git clone` gets the release commit (version bump + bun pin), a REAL master instance builds + serves the newest `UPDATE_CATALOG` release through the wire, a git-archive copy of this checkout under a supervisor loop installs it across the planned-death restart — panel probe → manifest → tampered-sha refusal → job frames → `/health` answering that version → sentinel confirmed. Needs the suite DB (`test:db:setup`) + network for the quarantine `bun install`; ~3–5 min; never touches the app DB or the live private state. 
-- `bun run test:update:dev` — the same drill on the DEVELOPER CHANNEL: the
-  release is cut from a branch that is not `master` (built and served as
-  `<v>-dev.zip`) and installed OVER THE SAME VERSION, which is how unreleased
-  branch work reaches a remote installation. The only pass that proves the
-  post-swap identity story — with the version fixed on both sides, `/health`'s
-  `install_digest` is what tells the new tree from a rolled-back one.
-  NOTE both drills bind a smoke-boot unix socket under the scratch dir and
-  macOS caps that path at 104 bytes: on a long default `TMPDIR` every run dies
-  at `preflight`. Use `TMPDIR=/tmp/dd bun run test:update…`.
-- `bun run probe:update` — the MUSEUM-CYCLE probe against the REAL stacks (`scripts/update_probe.ts`): the docker simple stack plays a museum install (recreated with its code tree bind-mounted, so the channel is `tree_swap`), the local dev server plays master; prepares origin consistency (LAN-IP `DEDALO_HOST`), cuts the next patch release (museum version +1) into `<repo>/code/`, materializes the museum tree + override, then verifies channel/serving/manifest — or drives the whole update with `--drive --user/--pass`. Touches the real docker install and appends to `../private/.env` when the advertised origin drifted. 
+- `bun run test:update` / `test:update:dev` / `probe:update` — the code-updater drills (real-scenario, developer channel, museum-cycle on the real docker stack). Details + the macOS `TMPDIR` socket-length trap: skill `dedalo-ts-ops-config` → *Updater drills*.
 - `bun run lint` — biome (burn-down owned by a dedicated pass).
 - `bun run seed:build` — COMPILE the install seed (`install/db/dedalo_install.pgsql.gz` + `install/db/dedalo_install.manifest.json`) from repo sources only (`install/db/seed/`, the migrations, the ontology release `install/import/ontology/<major.minor>/`) — NEVER from an installation's database; proven by a fresh install before it is written; commit seed + manifest together. A source change without a recompile is STALE (`install_seed_manifest_tripwire`). Same compiler as Maintenance → Build database version. Canon: `docs/development/ts_install_internals.md` §Seed.
 - `bun run changelog` — re-render `docs/change_log.md` (GENERATED — never edit it). A reader-visible change ships a fragment in the same commit: `bun run changelog new <slug>`, fill it, re-render. `bun run changelog release <version>` at a release cut. Rules: `changes/README.md`; gate: `change_log_tripwire`. 
@@ -186,14 +138,7 @@ Ontology-driven: `dd_ontology` defines everything; `src/core/ontology/resolver.t
 
 ## Virtual sections 
 
-A section is **virtual** when `getSectionRealTipo(tipo)` returns another tipo: its ontology `relations` name a node whose **model is `section`** (e.g. `rsc170` → `rsc2`, `es1` → `hierarchy20`). Real sections have no such relation (`numisdata3`). A `matrix_table` relation (`dd623` → `dd22`) does **not** make the section virtual. 
-
-Virtual sections borrow the real section's children. Never use a plain `WHERE parent = sectionTipo` for child-by-model lookup — use `findSectionChildByModel` / `getSectionRealTipo` (own children are often only `exclude_elements` / `section_list` / buttons). 
-
-- **Edit**: real children **minus** the FIRST `exclude_elements` child (skipping   a grouper drops its subtree). Without this the edit form is empty. 
-- **List columns**: inherit the real `section_list` **verbatim** (no `exclude_elements` subtraction). Own `section_list` wins when present; a   zero-children hierarchy instance (`es1`) still needs the real fallback or   only the built-in `Id` column renders. 
-
-Canon: `engineering/SECTION_SPEC.md` (§7.1 + virtual notes). Playbook: `dedalo-section-family-ts`. 
+A section is **virtual** when `getSectionRealTipo(tipo)` returns another tipo. Never use a plain `WHERE parent = sectionTipo` for child-by-model lookup — use `findSectionChildByModel` / `getSectionRealTipo`. Edit/list inheritance rules: skill `dedalo-section-family-ts`; canon `engineering/SECTION_SPEC.md` §7.1. 
 
 ## Tripwires 
 
@@ -217,3 +162,7 @@ Rules:
 - Git does not descend into a symlinked directory: ignore rules and any   tool config must name the **real** path (`.agents/…`), never the alias, or   they silently match nothing. 
 - Symlinks need `core.symlinks=true` on Windows checkouts; macOS/Linux (this   project's targets) get them for free. 
 - Pipe output through head, tail, or grep to reduce result size. Avoid cat on large files — use Read with offset/limit instead.
+
+## Keeping this current
+- When you get corrected twice on the same thing, propose adding a line here.
+- Use /memory to edit this file directly.
