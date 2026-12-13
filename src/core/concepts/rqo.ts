@@ -28,11 +28,21 @@ import {
 	boundedOptionsBag,
 	boundedShortName,
 	SCALAR_BOUNDS,
+	serializedSizeExceeds,
 } from './scalar_bounds.ts';
 import { wireSqoSchema } from './sqo.ts';
 
 /** A language code as the engine names it: `lg-` + a lowercase code (`lg-spa`, `lg-nolan`). */
 export const LANG_CODE_GRAMMAR = /^lg-[a-z]{2,8}$/;
+
+/**
+ * Serialized ceiling of `source.properties` (RC deep audit RCY-027). The
+ * override is an element's declared ontology properties echoed back (largest
+ * shipped node ≈ 60 KB, measured 2026-12-13); its values were bounded only by
+ * the authenticated body cap, and the client-config door then judged
+ * (and, before RCY-027, resolved) every entry. 4× the largest shipped node.
+ */
+export const SOURCE_PROPERTIES_BYTES = 256 * 1024;
 
 /**
  * The request target: what model/record/mode the action operates on.
@@ -71,7 +81,12 @@ export const rqoSourceSchema = z
 		 * sqo_config.limit 1 beats the ontology's 9). Nullish-tolerant like PHP
 		 * (`?? null`) — an explicit null is NOT an override.
 		 */
-		properties: z.record(boundedIdentifier(), z.unknown()).nullish(),
+		properties: z
+			.record(boundedIdentifier(), z.unknown())
+			.refine((bag) => !serializedSizeExceeds(bag, SOURCE_PROPERTIES_BYTES), {
+				message: 'source.properties: payload too large',
+			})
+			.nullish(),
 		/**
 		 * Time Machine read overrides (PHP dd_core_api :2372-2383,
 		 * `$element->matrix_id` / `$element->data_source`): when `data_source` is

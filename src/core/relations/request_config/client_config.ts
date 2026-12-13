@@ -245,7 +245,19 @@ async function judgeSectionTipo(
 	return readable;
 }
 
-/** The client's sections (client grammar), refused unless a non-empty subset of the base's. */
+/**
+ * The client's sections (client grammar), refused unless a non-empty subset of
+ * the base's.
+ *
+ * JUDGED BEFORE RESOLVED (RC deep audit RCY-027). Resolution is ontology work —
+ * one dd_ontology SELECT, one warn and one cached null per unknown tipo — and
+ * the client grammar capped only source OBJECTS: a plain-string array of any
+ * length (~760k tipos in one body) ran all of it before the subset refusal. Now
+ * the trusted base is resolved FIRST, and the client's own names are judged
+ * against it with no lookup: more names than the base has (a subset can never
+ * need more), or any plain name the base does not hold, is refused before one
+ * client string reaches the resolver.
+ */
 async function requestedSubset(
 	clientValue: unknown,
 	baseValue: unknown,
@@ -254,11 +266,40 @@ async function requestedSubset(
 ): Promise<string[]> {
 	const { clientSectionTipoRefusal } = await import('./explicit.ts');
 	if (clientSectionTipoRefusal(clientValue) !== null) refuse(keyPath);
-	const requested = await resolveSections(clientValue, context);
 	const configured = await configuredSections(baseValue, context);
+	if (!clientNamesWithin(clientValue, configured)) refuse(keyPath);
+	const requested = await resolveSections(clientValue, context);
 	if (requested.length === 0 || requested.some((section) => !configured.includes(section)))
 		refuse(keyPath);
 	return [...new Set(requested)];
+}
+
+/**
+ * The client's section NAMES (a plain string, a `{source:'section'}` value) are
+ * no more than the base's and each one of them (`self` aside — it resolves to
+ * the owner, judged after) is a base section. No ontology lookup.
+ */
+function clientNamesWithin(clientValue: unknown, configured: readonly string[]): boolean {
+	const names = clientSectionNames(clientValue);
+	if (names.length > Math.max(configured.length, 1)) return false;
+	return names.every((name) => name === 'self' || configured.includes(name as string));
+}
+
+/** Every section name a client section_tipo declaration spells (grammar already judged). */
+function clientSectionNames(clientValue: unknown): unknown[] {
+	const entries = Array.isArray(clientValue) ? clientValue : [clientValue];
+	const names: unknown[] = [];
+	for (const entry of entries) {
+		if (entry === null || typeof entry !== 'object') names.push(entry);
+		else names.push(...sourceEntryNames(entry as { source?: unknown; value?: unknown }));
+	}
+	return names;
+}
+
+/** A client source object's names: `self` for `{source:'self'}`, else its values. */
+function sourceEntryNames(entry: { source?: unknown; value?: unknown }): unknown[] {
+	if (entry.source === 'self') return ['self'];
+	return Array.isArray(entry.value) ? entry.value : [entry.value];
 }
 
 /** The base's sections; the item's own default targets when the base declares none. */

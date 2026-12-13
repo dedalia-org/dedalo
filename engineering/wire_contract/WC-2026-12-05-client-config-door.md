@@ -95,3 +95,22 @@ sends declared properties only, never the context echo, per instance family; a p
 sends none; the echo itself is refused by the real server.
 `test/unit/section_read_properties_override_native.test.ts` — a tool entry's declared layout
 is honoured; the same layout with no declaring entry is refused.
+
+## Addendum 2026-12-13 — narrowing judged before resolution; `source.properties` ceiling (RCY-027)
+
+A client `sqo.section_tipo` of plain strings was never size-checked (the 64-entry client cap
+covered source objects only) and was RESOLVED before the subset check: each unknown tipo cost a
+dd_ontology SELECT, a warn and a cached null, ~760k of them in one 8 MiB body. Now the base is
+resolved first and the client's own names are judged against it with no lookup:
+
+- more names than the base holds → `request.config_override_refused`;
+- any plain name (or `{source:'section'}` value) the base does not hold → refused. **Wire:** an
+  unknown tipo inside a narrowing (`[T1, unknown]`) was silently dropped and the rest served; it
+  is now refused like any other non-subset.
+- `source.properties` serialized ceiling `SOURCE_PROPERTIES_BYTES` (256 KiB, 4× the largest
+  shipped ontology node) at the RQO schema → `request.invalid` above it.
+
+Gate: `client_config_door_native` RCY-027 legs (unknown beside configured / 5,000 unknown:
+refused with zero resolver lookups; configured tipo ×5,000 refused, ×2 narrows; oversize
+properties fail `rqoSchema`). Mutants: name check off, count cap off, ceiling off, resolve-first
+order — each red.

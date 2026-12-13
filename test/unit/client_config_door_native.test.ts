@@ -29,6 +29,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { rqoSchema, SOURCE_PROPERTIES_BYTES } from '../../src/core/concepts/rqo.ts';
 import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
 import { resolveClientConfig } from '../../src/core/relations/request_config/client_config.ts';
 import { readComponentData, readSection } from '../../src/core/section/read.ts';
@@ -315,6 +316,64 @@ describe('narrowing the configured targets (owner addition to D1)', () => {
 			});
 		}
 	}
+});
+
+/**
+ * RCY-027: the client's section names are judged against the (trusted, resolved)
+ * base BEFORE any of them reaches the resolver — a plain-string array was never
+ * capped and each unknown tipo cost a dd_ontology SELECT + a warn + a cached
+ * null before the subset refusal. The resolver's per-unknown-tipo warn is the
+ * observable lookup. Mutants: name check dropped ([T1, unknown] accepted as
+ * [T1], one warn); count cap dropped ([T1 × 5000] accepted); properties
+ * ceiling dropped (the oversize RQO parses).
+ */
+describe('RCY-027: client section names judged before resolution, bounded', () => {
+	const REFUSED_CODE = 'request.config_override_refused';
+	async function withWarns<T>(run: () => Promise<T>): Promise<{ value: T; lookups: number }> {
+		const warn = console.warn;
+		let lookups = 0;
+		console.warn = (...args: unknown[]) => {
+			if (String(args[0]).includes('dropped sqo target')) lookups++;
+		};
+		try {
+			return { value: await run(), lookups };
+		} finally {
+			console.warn = warn;
+		}
+	}
+
+	test('an unknown plain tipo beside a configured one: refused, no lookup', async () => {
+		const { value, lookups } = await withWarns(() => narrowedSections([T1, `${TLD}x0`], 'own'));
+		expect(value).toBe(REFUSED_CODE);
+		expect(lookups).toBe(0);
+	});
+
+	test('5,000 unknown plain tipos: refused, no lookup', async () => {
+		const forged = Array.from({ length: 5_000 }, (_, i) => `${TLD}x${i}`);
+		const { value, lookups } = await withWarns(() => narrowedSections(forged, 'own'));
+		expect(value).toBe(REFUSED_CODE);
+		expect(lookups).toBe(0);
+	});
+
+	test('more names than the base holds (a configured tipo repeated): refused', async () => {
+		expect(await narrowedSections(Array(5_000).fill(T1), 'own')).toBe(REFUSED_CODE);
+		// Control: a duplicate within the base's size still narrows.
+		expect(await narrowedSections([T1, T1], 'own')).toEqual([T1]);
+	});
+
+	test('source.properties carries a serialized ceiling at the RQO door', () => {
+		const rqo = (properties: unknown) => ({
+			action: 'read',
+			dd_api: 'dd_core_api',
+			source: { tipo: P, section_tipo: S, properties },
+		});
+		expect(rqoSchema.safeParse(rqo(P_CONFIG)).success).toBe(true);
+		const oversize = {
+			source: { request_config: [{ sqo: { section_tipo: ['x'.repeat(100)] } }] },
+			pad: 'p'.repeat(SOURCE_PROPERTIES_BYTES),
+		};
+		expect(rqoSchema.safeParse(rqo(oversize)).success).toBe(false);
+	});
 });
 
 describe('what a client MAY change', () => {
