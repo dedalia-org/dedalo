@@ -23,3 +23,8 @@ the read answered empty or another record.
 `test/unit/start_deep_link_navigation_native.test.ts` "RCY-145": stored found set at offset 2; a pin
 read of the first record sending no offset → that record; control: a navigation read (no pin)
 re-enters the stored offset. Mutant (pin exclusion removed) red.
+
+## Addendum 2026-12-13 — every read-back key gated (review fold)
+
+The gate pinned only `offset`; it now also stores a `filter` that excludes the pinned record — the
+pin still answers its record, a navigation read re-enters the filter (control). Wire unchanged.

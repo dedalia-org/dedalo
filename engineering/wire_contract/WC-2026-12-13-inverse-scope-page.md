@@ -33,3 +33,13 @@ children, page 10 → 10 asked); a view order never hands a withheld record to t
 `paginated_key`. Mutants red: scope-all, rank-all (×2). `scope_records_native` §B "relation_children
 content" stays green through the moved boundary; mutant `withheldRecords` not forwarded in
 expandPortal → its two legs red.
+
+## Addendum 2026-12-13 — end-to-end weight gate (review fold)
+
+`scope_records_native` B "RCY-151": a children `get_data` page of 2 out of 4 asks the record scope
+about ≤ 2 locators (spy on `scopeRecords`); scoping the whole set — e.g. a precomputed boundary —
+asks 4 (mutant red). Wire unchanged. OPEN (weight, partial): one scope statement per emitted ROW
+(a 1000-row list with a children column issues 1000) — batching per emission is not done; and
+`assertViewOrder` still validates over every locator's section and the configured targets (a
+column unreadable only in a withheld record's section refuses the sort) — not changed: the
+configured-target arm refuses the same section on its own, so the fix needs both arms decided.

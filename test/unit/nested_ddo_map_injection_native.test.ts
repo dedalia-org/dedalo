@@ -907,6 +907,21 @@ describe('section_list governs list and TM (own sqo + limit); caller children re
 	});
 });
 
+describe("TM: a caller child mode is never the client's (RCY-032, every level — review fold)", () => {
+	test("TM, caller child [B 'edit']: B emits in 'list' (a TM history list is list-shaped; the dd15 literal is not judged by stage 1)", async () => {
+		const { ok, items } = await readTm(PORTAL_SL, [
+			{ tipo: PORTAL_SL, section_tipo: HOST },
+			{ tipo: TEXT_B, section_tipo: TARGET, parent: PORTAL_SL, mode: 'edit' },
+		]);
+		expect(ok).toBe(true);
+		const emitted = items.filter((item) => item.section_tipo === TARGET && item.tipo === TEXT_B);
+		expect(emitted.length).toBeGreaterThan(0);
+		expect(new Set(emitted.map((item) => (item as { mode?: unknown }).mode))).toEqual(
+			new Set(['list']),
+		);
+	});
+});
+
 describe('slots: per-slot replacement (plan E3)', () => {
 	test('preconditions: N own show [A, B], hide [DF], no choose', async () => {
 		const node = await resolveOnHost(PORTAL_N, null);

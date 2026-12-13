@@ -549,6 +549,33 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		const navigation = { section_tipo: [SECTION], limit: 1 };
 		expect(await sessionReadIds(navigation, context)).toEqual([last]);
 	});
+
+	test('RCY-145 review fold: a pinned record read is not narrowed by a stored FILTER that excludes it', async () => {
+		// the WC's claim covers every read-back key, not only offset: the MCP
+		// record reader answered empty whenever the user's list filter excluded it
+		const context = freshContext();
+		const [first] = recordIds as [number, number, number];
+		const excluding = {
+			$and: [
+				{
+					q: ['zz_rcy145_no_record_matches'],
+					path: [
+						{ section_tipo: SECTION, component_tipo: 'test162', model: 'component_input_text' },
+					],
+				},
+			],
+		};
+		setSessionSqo(context.session!, SECTION, {
+			section_tipo: [SECTION],
+			filter: excluding,
+			limit: 1,
+			offset: 0,
+		});
+		const pin = { section_tipo: [SECTION], filter_by_locators: pinsOf([first]), limit: 1 };
+		expect(await sessionReadIds(pin, context)).toEqual([first]);
+		// control: a NAVIGATION read re-enters the stored filter — it matches nothing
+		expect(await sessionReadIds({ section_tipo: [SECTION], limit: 1 }, context)).toEqual([]);
+	});
 });
 
 describe('record_position predicates (the client is_pinned_record_view rule)', () => {

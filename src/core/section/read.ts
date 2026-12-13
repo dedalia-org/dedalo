@@ -3592,9 +3592,12 @@ function clientShowDdoMap(rqo: Rqo): Ddo[] | null {
  *    in sqo.section_tipo as a SECTION element (stageOneTargetSectionsMap) —
  *    the client ddos are validated, consolidated and read-judged exactly as
  *    for a section read; never the component's own element.
- * One read keeps the literal verbatim: a Time Machine read (dd15) — its
+ * One read keeps the literal's SHAPE: a Time Machine read (dd15) — its
  * columns are judged by the dd15 floor (WC-2026-08-14-tm-permission-floor),
  * which a stage-1 section judgement on the subject section would contradict.
+ * Its MODES are not the client's (RCY-032, every level): a TM history list is
+ * list-shaped (WC-2026-08-14-tm-ddo-mode-retired), so every literal ddo is
+ * 'list' — a nested child sent 'edit' shipped a datalist per target per row.
  */
 async function stageOneSectionMap(
 	rqo: Rqo,
@@ -3605,7 +3608,7 @@ async function stageOneSectionMap(
 	principal: Principal | undefined,
 ): Promise<SectionColumnMap> {
 	if (sectionTipo === TIME_MACHINE_SECTION_TIPO || rqo.sqo?.mode === 'tm') {
-		return { ddoMap: literal, stageOneConfig: null };
+		return { ddoMap: literal.map(listModeDdo), stageOneConfig: null };
 	}
 	if ((await getModelByTipo(callerTipo)) !== 'section') {
 		return {
@@ -3625,6 +3628,11 @@ async function stageOneSectionMap(
 	// and stops — :2964-2975), so the section entry ships exactly what the data
 	// half read (buildSectionEntry).
 	return { ddoMap: (built[0]?.show.ddo_map ?? []) as unknown as Ddo[], stageOneConfig: built };
+}
+
+/** A ddo in 'list' (a copy when it named another mode; a mode-less ddo stays mode-less). */
+function listModeDdo(ddo: Ddo): Ddo {
+	return ddo.mode === undefined || ddo.mode === 'list' ? ddo : { ...ddo, mode: 'list' };
 }
 
 /**
@@ -4123,7 +4131,10 @@ export async function readSectionRowsEmission(
 			// PHP's edit clamp is SECTION-only (dd_core_api.php:2259-61:
 			// model==='section' && limit missing-or->1 → 1). Component-source edit
 			// searches (the input_text find_equal probe) keep their explicit limit.
-			const callerModel = source.model ?? (await getModelByTipo(callerTipo));
+			// The ontology's model, never the client's `source.model` (RCY-032
+			// review fold: a section read naming another model skipped the clamp
+			// and kept a multi-row EDIT read — every column's datalist per row).
+			const callerModel = (await getModelByTipo(callerTipo)) ?? source.model;
 			if (callerModel === 'section' && Number(clientLimit) > 1) {
 				sqo.limit = 1;
 			}

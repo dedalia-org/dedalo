@@ -49,3 +49,43 @@ list cells, no datalist; [P → TE 'edit'], P's config declares it → kept, dat
 `request_config_from_rqo` consolidation leg: an undeclared grandchild `edit` under a `list` parent
 → `list`. Mutants red: judge direct columns only (nested flip), always judge against the element
 (nested declared).
+
+## Addendum 2026-12-13 (2) — never by echoing a client-chosen mode (review fold)
+
+The every-level rule above kept a ddo whose mode EQUALLED its parent's — but the element's mode is
+`source.mode`, client input: a `list_thesaurus` section read kept `list_thesaurus` columns (a
+datalist per row, up to the client page ceiling), and under an `edit` portal an undeclared child
+kept `edit` (a portal's children default to `list` — explicit.ts `ownerDefaultDdoMode`). The rule
+is now (from_rqo.ts `ModeJudge`): a client ddo keeps a non-`list` mode only when
+
+- a config of its DECLARING CHAIN states it EXPLICITLY — its parent's own config, or any ancestor's
+  up to the element (a deep ddo_map declares a grandchild under the map that holds it); a mode
+  equal to the default that config fills in is not a declaration; or
+- it is a DIRECT column of a SECTION EDIT read in `edit` (one row); or
+- it is a `component_dataframe` in its main's judged mode (the dataframe contract; one frame per
+  main item).
+
+Everything else is `list`. Two doors the class also reached:
+
+- **Time Machine** (`read.ts stageOneSectionMap`): the dd15 literal keeps its shape (dd15 floor)
+  but every ddo is `list` — a nested caller child sent `edit` shipped a datalist per target per row.
+- **The edit clamp** (`read.ts`, one record for a section edit read) asks the ONTOLOGY model of the
+  caller, never `source.model`: a section edit read naming another model kept a multi-row edit read.
+
+| Client ddo mode | Before (addendum 1) | After |
+|---|---|---|
+| equal to a non-list element / parent mode, not declared | kept | `list` |
+| an invented mode under an `edit` portal | the portal's `edit` | `list` |
+| declared by an ancestor's deep map (not the parent's) | `list` | kept |
+| dataframe in its main's mode | kept (equal) | kept |
+| TM caller child in `edit` | kept (verbatim) | `list` |
+| section edit read with `source.model` ≠ section, limit > 1 | many rows | one row |
+
+Gates: `client_mode_flip_native` "never by echoing" (list_thesaurus element; edit parent:
+undeclared child, invented mode, declared child + the edit column itself), "declared by ANY config
+of the chain" (TX declared under P by S's own section_list), "edit clamp reads the ONTOLOGY model";
+`nested_ddo_map_injection_native` TM caller child `edit` → `list`; `read_record_address_native`
+RCY-146 fixture's portal now DECLARES its `edit` child. Mutants red: keep-if-equal-to-parent (2),
+coerce-to-parent (3), immediate-parent-only (1), edit column off (2), clamp on `source.model` (1),
+TM verbatim (1), dataframe rule off (`nested_ddo_data` (l)). Equivalent on this fixture: counting
+filled defaults as declarations (it matters only for a portal targeting its own section).

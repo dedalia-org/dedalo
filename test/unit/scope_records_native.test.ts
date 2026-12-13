@@ -62,6 +62,7 @@ import {
 	type Principal,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import * as recordScopeModule from '../../src/core/security/record_scope.ts';
 import { scopeRecords } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -840,8 +841,9 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 	};
 
 	describe('B. relation_children content (RCX-274)', () => {
-		const childrenRead = async (userId: number) => {
+		const childrenRead = async (userId: number, sqo?: Record<string, unknown>) => {
 			const result = await call(userId, {
+				...(sqo !== undefined ? { sqo } : {}),
 				action: 'read',
 				dd_api: 'dd_core_api',
 				prevent_lock: true,
@@ -881,6 +883,27 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 
 		/** The records the scoped reader may not read: each entry carries its OWN marker (fold S2 #1). */
 		const WITHHELD = [`${SECTION}/${CHILD_OUT_ID}`, `${DENIED_SECTION}/${CHILD_DENIED_ID}`].sort();
+
+		test('RCY-151 (review fold): the boundary is asked of the PAGE only, end to end', async () => {
+			// a page of 2 out of 4 children: the scope is asked about those 2 —
+			// asking the whole set (a precomputed boundary) would ask 4
+			const asked: number[] = [];
+			const original = recordScopeModule.scopeRecords;
+			const spy = spyOn(recordScopeModule, 'scopeRecords').mockImplementation((async (
+				...args: Parameters<typeof original>
+			) => {
+				asked.push((args[1] as unknown[]).length);
+				return original(...args);
+			}) as typeof original);
+			try {
+				const page = await childrenRead(USER_ID, { section_tipo: [SECTION], limit: 2, offset: 0 });
+				expect(page.total).toBe(4);
+			} finally {
+				spy.mockRestore();
+			}
+			expect(asked.length).toBeGreaterThan(0);
+			expect(Math.max(...asked)).toBeLessThanOrEqual(2);
+		});
 
 		test('every child stays an entry; only the in-scope child expands its content', async () => {
 			const scoped = await childrenRead(USER_ID);
@@ -1032,7 +1055,8 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					// the index's own cells: items emitted from the index
 					cells: items
 						.filter(
-							(item) => (item as { from_component_tipo?: string }).from_component_tipo === CONF_INDEX,
+							(item) =>
+								(item as { from_component_tipo?: string }).from_component_tipo === CONF_INDEX,
 						)
 						.map((item) => `${item.section_tipo}/${Number(item.section_id)}`),
 				};

@@ -84,7 +84,13 @@ const link = (from: string, section: string, id: number, type = 'dd151') => ({
 	from_component_tipo: from,
 });
 const project = (filter: string, id: number) => link(filter, 'dd153', id, 'dd675');
-const portal = (tipo: string, parent: string, target: string, extraSqo = {}) => ({
+const portal = (
+	tipo: string,
+	parent: string,
+	target: string,
+	extraSqo = {},
+	extraShow: object[] = [],
+) => ({
 	tipo,
 	parent,
 	model: 'component_portal',
@@ -93,7 +99,7 @@ const portal = (tipo: string, parent: string, target: string, extraSqo = {}) => 
 			request_config: [
 				{
 					sqo: { section_tipo: [{ source: 'section', value: [target] }], ...extraSqo },
-					show: { ddo_map: [{ tipo: SN, parent: 'self', section_tipo: target }] },
+					show: { ddo_map: [{ tipo: SN, parent: 'self', section_tipo: target }, ...extraShow] },
 				},
 			],
 		},
@@ -155,7 +161,9 @@ const SITUATION = situation({
 			],
 		}),
 		{ tipo: SI, parent: S, model: 'component_inverse' },
-		portal(SP2, S, T),
+		// SP2 DECLARES TX in 'edit' (a curator's choice): a client may nest it in
+		// 'edit' (RCY-032 — an undeclared nested mode is list)
+		portal(SP2, S, T, {}, [{ tipo: TX, parent: 'self', section_tipo: T, mode: 'edit' }]),
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TF, parent: T, model: 'component_filter' },
 		{ tipo: TL, parent: T, model: 'component_select_lang' },

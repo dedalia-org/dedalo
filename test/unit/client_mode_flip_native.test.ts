@@ -41,6 +41,7 @@ const T = `${TLD}5`;
 const TL = `${TLD}6`;
 const TE = `${TLD}7`;
 const P = `${TLD}8`;
+const TX = `${TLD}9`; // declared 'edit' under P by S's OWN section_list (an ancestor's deep map)
 
 const LANG_SPA = 17344; // lg1 'spa' (vendored lg thesaurus)
 const langLocator = (from: string) => ({
@@ -72,6 +73,8 @@ const SITUATION = situation({
 								ddo_map: [
 									{ tipo: CL, parent: 'self', section_tipo: 'self' },
 									{ tipo: CE, parent: 'self', section_tipo: 'self', mode: 'edit' },
+									{ tipo: P, parent: 'self', section_tipo: 'self' },
+									{ tipo: TX, parent: P, section_tipo: T, mode: 'edit' },
 								],
 							},
 						},
@@ -82,6 +85,7 @@ const SITUATION = situation({
 		{ tipo: T, model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] },
 		{ tipo: TL, parent: T, model: 'component_select_lang', order_number: 1 },
 		{ tipo: TE, parent: T, model: 'component_select_lang', order_number: 2 },
+		{ tipo: TX, parent: T, model: 'component_select_lang', order_number: 3 },
 		{
 			tipo: P,
 			parent: S,
@@ -119,7 +123,9 @@ const SITUATION = situation({
 		{
 			section_tipo: T,
 			section_id: 1,
-			columns: { relation: { [TL]: [langLocator(TL)], [TE]: [langLocator(TE)] } },
+			columns: {
+				relation: { [TL]: [langLocator(TL)], [TE]: [langLocator(TE)], [TX]: [langLocator(TX)] },
+			},
 		},
 	],
 });
@@ -146,19 +152,31 @@ async function columnItems(mode: string, ddoMode: string, tipo: string): Promise
 	return readItems(mode, [{ tipo, parent: S, section_tipo: S, mode: ddoMode }], tipo);
 }
 
-/** A LIST read of S whose client map nests [P → `tipo` in `ddoMode`]; the items of `tipo`. */
-async function nestedItems(ddoMode: string, tipo: string): Promise<Item[]> {
+/** A read of S (`mode`, default list) whose client map nests [P (`mode`) → `tipo` in `ddoMode`]. */
+async function nestedItems(ddoMode: string, tipo: string, mode = 'list'): Promise<Item[]> {
 	const map = [
-		{ tipo: P, parent: S, section_tipo: S, mode: 'list' },
+		{ tipo: P, parent: S, section_tipo: S, mode },
 		{ tipo, parent: P, section_tipo: T, mode: ddoMode },
 	];
-	return readItems('list', map, tipo);
+	return readItems(mode, map, tipo);
 }
 
-async function readItems(mode: string, ddoMap: object[], tipo: string): Promise<Item[]> {
+async function readItems(
+	mode: string,
+	ddoMap: object[],
+	tipo: string,
+	sourceModel = 'section',
+): Promise<Item[]> {
 	const rqo = {
 		action: 'read',
-		source: { typo: 'source', action: 'search', model: 'section', tipo: S, section_tipo: S, mode },
+		source: {
+			typo: 'source',
+			action: 'search',
+			model: sourceModel,
+			tipo: S,
+			section_tipo: S,
+			mode,
+		},
 		sqo: { section_tipo: [S], limit: 10, offset: 0 },
 		show: { ddo_map: ddoMap },
 	};
@@ -218,5 +236,74 @@ describe('…and so does a portal child, judged against its parent (RCY-032, eve
 		expect(items.length).toBeGreaterThan(0);
 		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['edit']));
 		expect(datalistSize(items)).toBeGreaterThan(5);
+	});
+});
+
+describe('…never by echoing a client-chosen mode (RCY-032 review fold)', () => {
+	test("a 'list_thesaurus' element read: its columns in 'list_thesaurus' or 'edit' are list cells", async () => {
+		// the element's mode is source.mode — client input: matching it admitted
+		// any mode a multi-row read chose (datalists per row)
+		for (const ddoMode of ['list_thesaurus', 'edit']) {
+			const items = await columnItems('list_thesaurus', ddoMode, CL);
+			expect(items.length).toBe(2);
+			expect(items.map((item) => item.mode)).toEqual(['list', 'list']);
+			expect(datalistSize(items)).toBe(0);
+		}
+	});
+
+	test("an EDIT parent: [P 'edit' → TL 'edit'] (undeclared) is list — a portal's children default to list", async () => {
+		const items = await nestedItems('edit', TL, 'edit');
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['list']));
+		expect(datalistSize(items)).toBe(0);
+	});
+
+	test("an EDIT parent: an invented mode under it is list, never the parent's 'edit'", async () => {
+		const items = await nestedItems('zz_any_mode', TL, 'edit');
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['list']));
+	});
+
+	test("an EDIT parent: [P 'edit' → TE 'edit'] (P declares it) keeps 'edit'; the edit column P stays 'edit'", async () => {
+		const items = await nestedItems('edit', TE, 'edit');
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['edit']));
+		expect(datalistSize(items)).toBeGreaterThan(5);
+		const portal = await readItems(
+			'edit',
+			[
+				{ tipo: P, parent: S, section_tipo: S, mode: 'edit' },
+				{ tipo: TE, parent: P, section_tipo: T, mode: 'edit' },
+			],
+			P,
+		);
+		expect(new Set(portal.map((item) => item.mode))).toEqual(new Set(['edit']));
+	});
+});
+
+describe('…declared by ANY config of the chain (RCY-032 review fold)', () => {
+	test("[P → TX 'edit']: P declares nothing, S's own section_list declares TX 'edit' under P → kept", async () => {
+		const items = await nestedItems('edit', TX);
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['edit']));
+	});
+});
+
+describe('…and the one-row edit clamp reads the ONTOLOGY model (RCY-032 review fold)', () => {
+	test("a section EDIT read naming source.model 'component_portal' is still one row", async () => {
+		// before: the clamp asked source.model (client input) — a lie kept a
+		// 10-row EDIT read, every 'edit' column's datalist per row
+		const items = await readItems(
+			'edit',
+			[{ tipo: CL, parent: S, section_tipo: S, mode: 'edit' }],
+			CL,
+			'component_portal',
+		);
+		expect(items.length).toBe(1);
+		const control = await readItems(
+			'edit',
+			[{ tipo: CL, parent: S, section_tipo: S, mode: 'edit' }],
+			CL,
+		);
+		expect(control.length).toBe(1);
 	});
 });
