@@ -26,6 +26,13 @@
 /** Dedicated (cancel / transaction-status) connections one process may hold at once. */
 export const DEDICATED_CONNECTIONS_MAX = 2;
 
+/**
+ * The PROCESS LIVENESS LEASE (RCY-144, postgres.ts holdProcessLiveness): one
+ * connection held for the process lifetime, on its own one-connection client —
+ * outside the request pool and its slot gate, so the gate's count stays true.
+ */
+export const LIVENESS_LEASE_CONNECTIONS = 1;
+
 /** Physical backends the maintenance lane may hold: BOTH of its pools. */
 export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): number {
 	return 2 * Math.max(1, maintenancePoolMax);
@@ -33,8 +40,13 @@ export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): nu
 
 /**
  * Physical matrix-database backends ONE process may hold: the request pool,
- * both maintenance pools, and the dedicated connections.
+ * both maintenance pools, the dedicated connections and the liveness lease.
  */
 export function connectionsPerProcess(poolMax: number, maintenancePoolMax: number): number {
-	return poolMax + maintenanceConnectionsPerProcess(maintenancePoolMax) + DEDICATED_CONNECTIONS_MAX;
+	return (
+		poolMax +
+		maintenanceConnectionsPerProcess(maintenancePoolMax) +
+		DEDICATED_CONNECTIONS_MAX +
+		LIVENESS_LEASE_CONNECTIONS
+	);
 }

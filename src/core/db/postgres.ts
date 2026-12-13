@@ -2156,64 +2156,130 @@ export const PROCESS_LIVENESS_LOCK_CLASS = 17580007;
  */
 const PROCESS_BOOT_ID: string = randomUUID();
 
-/** A connection reserved off the pool (Bun SQL `reserve()`). */
-type ReservedSQL = Awaited<ReturnType<SQL['reserve']>>;
-
 /** This process's boot id (see PROCESS_BOOT_ID). */
 export function processBootId(): string {
 	return PROCESS_BOOT_ID;
 }
 
-/** The held lease: its reserved connection, or null when it could not be taken. */
-let livenessLease: Promise<ReservedSQL | null> | null = null;
+/** The held lease: its OWN one-connection client, and when it was last verified. */
+interface LivenessLease {
+	client: SQL;
+	verifiedAt: number;
+}
+
+/** The held lease, or null when it could not be taken (a hash collision). */
+let livenessLease: Promise<LivenessLease | null> | null = null;
+
+/** How often a holder re-verifies that its session still holds the lease. */
+const LEASE_REVERIFY_MS = 30_000;
 
 /**
  * HOLD THIS PROCESS'S LIVENESS LEASE: a session advisory lock on (class,
- * hashtext(boot id)), held on a RESERVED connection for the process lifetime.
- * The database releases it when the session ends — a crash, a kill, a lost
- * connection — so a probe that can take it ({@link isProcessAlive}) proves the
- * owner gone, with no clock, heartbeat or lease expiry to tune. Idempotent;
- * detached from any ambient transaction (the reserve must never ride the
- * caller's connection). False when it could not be held (no database; a
- * 32-bit hash collision with another live process): the process then simply
- * reads as dead to a peer — the pre-RCY-144 behaviour, never a false "alive"
- * on its own account. Released by {@link closeDatabasePool} (a held reserved
- * connection would otherwise keep `pool.end()` waiting forever).
+ * hashtext(boot id)), held for the process lifetime on its OWN one-connection
+ * client — never a pool connection: a lease held off the request pool kept one
+ * Bun connection out of the slot gate's count, so the gate admitted POOL_MAX
+ * while Bun had POOL_MAX − 1 and the last statement hung in Bun's own queue
+ * (the PERF-11 class; connection_budget.ts counts it). The database releases
+ * the lock when the session ends — a crash, a kill, a lost connection — so a
+ * probe that can take it ({@link isProcessAlive}) proves the owner gone, with
+ * no clock, heartbeat or expiry to tune. A LOST lease (the session ended
+ * under a live process: a server restart, a terminated backend) is noticed:
+ * every call re-verifies at most every LEASE_REVERIFY_MS and re-takes it,
+ * loudly. False when it cannot be held (no database; a 32-bit hash collision
+ * with another live process): the process then reads as dead to a peer — the
+ * pre-RCY-144 behaviour, never a false "alive" on its own account. Released by
+ * {@link closeDatabasePool}.
  */
 export function holdProcessLiveness(): Promise<boolean> {
 	if (livenessLease === null) {
-		livenessLease = runDetachedFromTransaction(() => takeLivenessLease()).catch(
-			(error: unknown) => {
-				console.error('[liveness] holding the process liveness lease failed:', error);
-				livenessLease = null;
-				return null;
-			},
-		);
+		livenessLease = takeLivenessLease().catch((error: unknown) => {
+			console.error('[liveness] holding the process liveness lease failed:', error);
+			livenessLease = null;
+			return null;
+		});
+		return livenessLease.then((lease) => lease !== null);
 	}
-	return livenessLease.then((lease) => lease !== null);
+	return livenessLease.then((lease) => {
+		if (lease === null) return false;
+		if (Date.now() - lease.verifiedAt < LEASE_REVERIFY_MS) return true;
+		return verifyLivenessLease(lease);
+	});
 }
 
-/** Reserve a connection and take the lease on it (see holdProcessLiveness). */
-async function takeLivenessLease(): Promise<ReservedSQL | null> {
-	const reserved = await pool.reserve();
+/** Verify the lease NOW, whatever its age (test seam + the shutdown-free re-check). */
+export async function reverifyProcessLiveness(): Promise<boolean> {
+	const lease = livenessLease === null ? null : await livenessLease;
+	return lease === null ? holdProcessLiveness() : verifyLivenessLease(lease);
+}
+
+/** Open the lease's own client and take the lock on it (see holdProcessLiveness). */
+async function takeLivenessLease(): Promise<LivenessLease | null> {
+	const client = new SQL(buildSqlOptions(1, undefined, `dedalo_liveness:${process.pid}`));
 	try {
-		// An idle holder must never be reaped (it is idle by design, for hours).
-		await reserved.unsafe('SET idle_session_timeout = 0');
-		await reserved.unsafe('SET idle_in_transaction_session_timeout = 0');
-		const [row] = (await reserved.unsafe(
-			'SELECT pg_try_advisory_lock($1::int, hashtext($2)) AS got',
-			[PROCESS_LIVENESS_LOCK_CLASS, PROCESS_BOOT_ID],
-		)) as { got: boolean }[];
-		if (row?.got === true) return reserved;
+		if (await armLease(client)) return { client, verifiedAt: Date.now() };
 		console.error(
 			'[liveness] the liveness lease key is held by another session (hash collision) — this process reads as dead to its peers',
 		);
 	} catch (error) {
-		reserved.release();
+		await client.close({ timeout: 1 }).catch(() => undefined);
 		throw error;
 	}
-	reserved.release();
+	await client.close({ timeout: 1 }).catch(() => undefined);
 	return null;
+}
+
+/** On the lease's session: never reaped while idle, then take the lock. */
+async function armLease(client: SQL): Promise<boolean> {
+	// An idle holder must never be reaped (it is idle by design, for hours).
+	await client.unsafe('SET idle_session_timeout = 0');
+	await client.unsafe('SET idle_in_transaction_session_timeout = 0');
+	const [row] = (await client.unsafe('SELECT pg_try_advisory_lock($1::int, hashtext($2)) AS got', [
+		PROCESS_LIVENESS_LOCK_CLASS,
+		PROCESS_BOOT_ID,
+	])) as { got: boolean }[];
+	return row?.got === true;
+}
+
+/**
+ * Does the lease's session still hold the lock? If not (its session ended and
+ * the client reconnected), re-take it — loudly — on the new session. The first
+ * statement after a lost session fails on the dead socket, so the check is
+ * tried twice (the client reconnects in between); a database still unreachable
+ * answers false and is retried on the next call.
+ */
+async function verifyLivenessLease(lease: LivenessLease): Promise<boolean> {
+	let failure: unknown;
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			return await checkOrRetakeLease(lease);
+		} catch (error) {
+			failure = error;
+		}
+	}
+	console.error('[liveness] verifying the liveness lease failed:', failure);
+	return false;
+}
+
+/** One check of the lease's lock on its session; re-takes it when the session lost it. */
+async function checkOrRetakeLease(lease: LivenessLease): Promise<boolean> {
+	const [row] = (await lease.client.unsafe(
+		`SELECT EXISTS (SELECT 1 FROM pg_locks
+		   WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted
+		     AND classid = $1 AND objid = hashtext($2)::oid AND objsubid = 2) AS held`,
+		[PROCESS_LIVENESS_LOCK_CLASS, PROCESS_BOOT_ID],
+	)) as { held: boolean }[];
+	if (row?.held === true) {
+		lease.verifiedAt = Date.now();
+		return true;
+	}
+	const retaken = await armLease(lease.client);
+	console.error(
+		retaken
+			? '[liveness] the liveness lease was LOST (its session ended) — re-taken; peers may have read this process as dead in between'
+			: '[liveness] the liveness lease was LOST and could not be re-taken (held by another session) — this process reads as dead to its peers',
+	);
+	if (retaken) lease.verifiedAt = Date.now();
+	return retaken;
 }
 
 /** Release the lease (closeDatabasePool, before `pool.end()`); never throws. */
@@ -2223,7 +2289,7 @@ async function releaseProcessLiveness(): Promise<void> {
 	const lease = held === null ? null : await held.catch(() => null);
 	if (lease === null) return;
 	try {
-		await lease.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
+		await lease.client.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
 			PROCESS_LIVENESS_LOCK_CLASS,
 			PROCESS_BOOT_ID,
 		]);
@@ -2231,26 +2297,27 @@ async function releaseProcessLiveness(): Promise<void> {
 		// The session is gone: it took the lock with it.
 		console.warn('[liveness] unlock on a dead session (the lease went with it):', error);
 	} finally {
-		lease.release();
+		await lease.client.close({ timeout: 1 }).catch(() => undefined);
 	}
 }
 
 /**
  * Is the process of `bootId` alive — does a session still hold its liveness
- * lease? THIS process always is. Probed in ONE statement on a pool connection
- * (take the lock; if taken, give it straight back): a lease nobody holds is a
- * dead owner. A probe racing another prober may read "alive" for an instant —
- * the safe answer (the work is left, never taken twice).
+ * lease? THIS process always is. Probed in ONE statement (take the lock; if
+ * taken, give it straight back) through the gated `sql`: inside a claim's
+ * transaction it runs on THAT connection (a session lock taken and released in
+ * one statement leaves nothing behind), never a second connection held across
+ * the claim's row lock. A lease nobody holds is a dead owner. A probe racing
+ * another prober may read "alive" for an instant — the safe answer (the work
+ * is left, never taken twice).
  */
 export async function isProcessAlive(bootId: string): Promise<boolean> {
 	if (bootId === PROCESS_BOOT_ID) return true;
-	const [row] = (await runDetachedFromTransaction(() =>
-		pool.unsafe(
-			`SELECT CASE WHEN pg_try_advisory_lock($1::int, hashtext($2))
-			             THEN NOT pg_advisory_unlock($1::int, hashtext($2))
-			             ELSE true END AS alive`,
-			[PROCESS_LIVENESS_LOCK_CLASS, bootId],
-		),
+	const [row] = (await sql.unsafe(
+		`SELECT CASE WHEN pg_try_advisory_lock($1::int, hashtext($2))
+		             THEN NOT pg_advisory_unlock($1::int, hashtext($2))
+		             ELSE true END AS alive`,
+		[PROCESS_LIVENESS_LOCK_CLASS, bootId],
 	)) as { alive: boolean }[];
 	return row?.alive === true;
 }

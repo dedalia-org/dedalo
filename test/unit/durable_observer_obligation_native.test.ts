@@ -65,9 +65,11 @@ import {
 	updateMatrixRecord,
 } from '../../src/core/db/matrix_write.ts';
 import {
+	holdProcessLiveness,
 	isProcessAlive,
 	PROCESS_LIVENESS_LOCK_CLASS,
 	processBootId,
+	reverifyProcessLiveness,
 	sql,
 	withTransaction,
 } from '../../src/core/db/postgres.ts';
@@ -1737,6 +1739,31 @@ describe("M: a LIVE peer owns its rows — the replay lists, claims and drains o
 		}
 		expect(await isProcessAlive(peer), 'the probe kept the lock it tested').toBe(false);
 		await deletePendingTask(id);
+	});
+
+	/** The backend holding THIS process's lease: its pid and application_name. */
+	async function leaseHolder(): Promise<{ pid: number; app: string } | undefined> {
+		const [row] = (await sql.unsafe(
+			`SELECT l.pid, a.application_name AS app FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+			  WHERE l.locktype = 'advisory' AND l.classid = $1 AND l.objid = hashtext($2)::oid AND l.granted`,
+			[PROCESS_LIVENESS_LOCK_CLASS, processBootId()],
+		)) as { pid: number; app: string }[];
+		return row;
+	}
+
+	// Review fold of RCY-144: the lease sat on a pool.reserve() connection — one Bun
+	// connection outside the slot gate's count — and a lost lease was never noticed.
+	test('the lease is held OFF the request pool (its own client), and a LOST lease is re-taken', async () => {
+		expect(await holdProcessLiveness()).toBe(true);
+		const first = await leaseHolder();
+		expect(first?.app).toBe(`dedalo_liveness:${process.pid}`);
+		// the session ends under a live process (a restart, a terminated backend)
+		await sql.unsafe('SELECT pg_terminate_backend($1)', [first?.pid]);
+		expect(await isProcessAlive(processBootId())).toBe(true); // own account: always
+		expect(await reverifyProcessLiveness()).toBe(true);
+		const second = await leaseHolder();
+		expect(second?.app).toBe(`dedalo_liveness:${process.pid}`);
+		expect(second?.pid).not.toBe(first?.pid);
 	});
 
 	test('a LIVE peer’s row is neither listed nor claimed nor drained; once the peer is dead it is', async () => {
