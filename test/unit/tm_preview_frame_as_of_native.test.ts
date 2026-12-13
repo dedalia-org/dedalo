@@ -342,8 +342,20 @@ const PERSONAS = profileIdentities('tm_preview_frame_as_of_native', {
 		project: 945621,
 		grants: [...SIBLING_READ, [SECTION, SMAIN, 1], [TSECTION, TTML, 1]],
 	},
+	// the TARGET HISTORIAN minus RATING's value grant on TSECTION (review fold of
+	// 1ff0c87a32): RATING still emits LIVE — an ontology frame child is raised
+	// to read (decision (d)) — but its PAST value is not this profile's
+	norating: {
+		userId: 945604,
+		project: 945621,
+		grants: [
+			...SIBLING_READ.filter(([section, tipo]) => !(section === TSECTION && tipo === RATING)),
+			[SECTION, SMAIN, 1],
+			[TSECTION, TTML, 1],
+		],
+	},
 });
-let personas: Record<'historian' | 'nomain' | 'targethistorian', Principal>;
+let personas: Record<'historian' | 'nomain' | 'targethistorian' | 'norating', Principal>;
 
 // ---------------------------------------------------------------- lifecycle
 
@@ -929,6 +941,16 @@ describe('(c) a SIBLING-anchored frame bag previews as of the bound', () => {
 			read(SSLOT, SIBLING, id, ra, { caller }),
 		);
 		expect(childValues(targetHistorian, RATING, SSLOT, t1)).toEqual([3]);
+	}, 60_000);
+
+	test("(c') E5 review fold: a past value needs the profile's VALUE grant on the child — else LIVE", async () => {
+		const caller = { main_component_tipo: SMAIN, id_key: 1 };
+		const noRating = await asPrincipal(personas.norating, () =>
+			read(SSLOT, SIBLING, id, ra, { caller }),
+		);
+		expect(frameTargets(noRating, SSLOT).ids).toEqual([t1]);
+		// the TM list refuses RATING's cell to this profile: never its past 3
+		expect(childValues(noRating, RATING, SSLOT, t1)).toEqual([9]);
 	}, 60_000);
 
 	test("(c') without the main's value grant at the row's section the sibling slot previews nothing", async () => {

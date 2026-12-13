@@ -446,11 +446,30 @@ stays green.
 - **Shape after (TS):** `loadFrameTargetAsOf` (`src/core/tm_record/frame_as_of.ts`) replays a
   target only for a reader holding `canAccessTimeMachineList` on the TARGET section (no principal
   = internal read; global admin = every history). Otherwise the target is served LIVE — its
-  current values, nothing reconstructed (no as-of graft, no dead-generation blanking). The
-  per-child value grant is the child's live read grant, which the emission already required
-  (`relations/nested_admission.ts`, the column gate); it is not asked twice.
+  current values, nothing reconstructed (no as-of graft, no dead-generation blanking). Each
+  child's PAST value also needs the profile's value grant (addendum 2 below — the claim that
+  the emission already required it was wrong for ontology frame children).
 - **Compatibility:** an admin and a reader holding both sections' history grants see exactly the
   previous shape.
 - **Gate:** `tm_preview_frame_as_of_native` (c') E5 leg — the historian (TML on the main's
   section only) previews t1's rating LIVE (9); the target historian (plus TML on TSECTION)
   replays it (3). Mutant: the check removed → red.
+
+## Addendum 2026-12-13 (2) — a past value needs the profile's value grant on the child (review fold)
+
+- **Why:** the first E5 addendum skipped `canReadTimeMachineValue` on the grounds that the
+  emission already required the child's live read grant. False for an ONTOLOGY-declared frame
+  child: decision (d) raises it to read (`nested_admission.ts` admits a non-client child,
+  `node_permissions` lifts own < 1 to 1), so a profile holding 0 on RATING in TSECTION, with
+  TSECTION's history grant, was served RATING's PAST value (3) — the TM list refuses that cell
+  (WC-2026-10-22 r2: a history surface never serves a field the profile holds 0 on).
+- **Shape after (TS):** `graftChildAsOf` asks `pastValueReadable` (= `canReadTimeMachineValue` on
+  the child's DATA tipo, the TM list's rule; no principal = internal read) before replaying a
+  child; refused → the LIVE value stays (the emission's own decision).
+- **Ruling recorded (review note):** the frame BAG's as-of reconstruction (`frameBagAsOf` /
+  `buildFrameBagAsOf` / `bagByAnchorLifecycle`) reads the sibling anchor's TM rows without the
+  anchor section's history grant. Kept: the content is filtered to the MAIN's own frames
+  (`main_component_tipo` + `id_key`), so it is the main's history, admitted by the main row's
+  grants — not the anchor section's.
+- **Gate:** `tm_preview_frame_as_of_native` (c') "E5 review fold" — persona `norating`
+  (target historian minus `[TSECTION, RATING]`) previews RATING LIVE (9). Mutant (check removed) red.

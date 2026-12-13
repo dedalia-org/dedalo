@@ -269,10 +269,11 @@ export async function rowFrameState(
  * WC-2026-09-29-tm-preview-frame-children-as-of addendum 2026-12-13): the
  * main row's grants admit the main's history, never the target's. A reader
  * without the time_machine_list grant on the TARGET section gets the target
- * LIVE (nothing replayed). The per-child value grant (canReadTimeMachineValue)
- * is the child's live read grant — the emission already required it before a
- * child reaches here (relations/nested_admission.ts and the column gate), so it
- * is not asked twice.
+ * LIVE (nothing replayed). And each child's PAST value needs the profile's own
+ * value grant on it (canReadTimeMachineValue — the TM list's per-component
+ * rule): an ONTOLOGY-declared frame child is raised to read for its live value
+ * (decision (d)), so the emission's admission is not that grant (review fold:
+ * a past value was served for a component the profile holds 0 on).
  */
 export async function loadFrameTargetAsOf(
 	emission: EmissionContext,
@@ -364,6 +365,21 @@ async function restoreFloorAt(
 	return (await wholeRowIsDelete(address, whole.id, liveExists)) ? null : whole;
 }
 
+/**
+ * The model and matrix jsonb column a child's history lives in — null for a model
+ * with no such column (component_section_id, derived and external values): no
+ * history to read, and injectComponentData would throw on it. It stays live.
+ */
+async function storedHistoryColumn(
+	dataTipo: string,
+): Promise<{ model: string; column: string } | null> {
+	const model = await getModelByTipo(dataTipo);
+	if (model === null) return null;
+	const column = getColumnNameByModel(model);
+	if (column === null || !MATRIX_JSONB_COLUMNS.includes(column as MatrixJsonbColumn)) return null;
+	return { model, column };
+}
+
 /** One child key of a target, as of the bound, put on the entry's clone. */
 async function graftChildAsOf(
 	entry: TargetEntry,
@@ -374,13 +390,10 @@ async function graftChildAsOf(
 ): Promise<void> {
 	// TM is recorded under the DATA tipo (component_alias, WC-020).
 	const dataTipo = await resolveDataTipo(childTipo);
-	const model = await getModelByTipo(dataTipo);
-	if (model === null) return;
-	// A model with no matrix jsonb column (component_section_id, derived and
-	// external values) has no history to read — and injectComponentData would
-	// throw on it. It stays live.
-	const column = getColumnNameByModel(model);
-	if (column === null || !MATRIX_JSONB_COLUMNS.includes(column as MatrixJsonbColumn)) return;
+	if (!(await pastValueReadable(sectionTipo, dataTipo))) return; // the live value stays
+	const stored = await storedHistoryColumn(dataTipo);
+	if (stored === null) return;
+	const { model, column } = stored;
 	const { keyLaneLaw } = await import('../components/registry.ts');
 	const law = keyLaneLaw(model, await getTranslatableByTipo(dataTipo));
 	const asOf = await childValueAt(
@@ -394,6 +407,22 @@ async function graftChildAsOf(
 	// A target whose live row is gone renders only when some child spoke.
 	entry.record ??= makeVirtualRecord(sectionTipo, sectionId);
 	injectComponentData(entry.record, dataTipo, model, asOf.value ?? null);
+}
+
+/**
+ * The reader may read a PAST value of `dataTipo` (the TM list's per-component
+ * rule, time_machine_list.ts canReadTimeMachineValue — WC-2026-10-22 r2: a
+ * history surface never serves a field the profile holds 0 on). No principal =
+ * an internal read.
+ */
+async function pastValueReadable(sectionTipo: string, dataTipo: string): Promise<boolean> {
+	const { currentPrincipal } = await import('../security/request_context.ts');
+	const principal = currentPrincipal();
+	if (principal === undefined) return true;
+	const { canReadTimeMachineValue } = await import(
+		'../section/list_definitions/time_machine_list.ts'
+	);
+	return canReadTimeMachineValue(principal, sectionTipo, dataTipo);
 }
 
 /**
