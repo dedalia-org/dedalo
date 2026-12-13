@@ -502,7 +502,13 @@ function sessionRowIsLive(row: SessionClocks, now: number): boolean {
 export function getSession(rawToken: string): Session | null {
 	const row = database
 		.query(
-			'SELECT user_id, username, is_global_admin, csrf_token, created_at, last_seen, application_lang, data_lang, sqo_session, media_key FROM sessions WHERE token_hash = ?',
+			// an over-cap navigation map is never READ (RCY-386): the column comes back
+			// NULL with its length flagged, and the touch below clears it for good
+			`SELECT user_id, username, is_global_admin, csrf_token, created_at, last_seen, application_lang, data_lang,
+			        CASE WHEN length(sqo_session) > ${SESSION_SQO_MAX_CHARS} THEN NULL ELSE sqo_session END AS sqo_session,
+			        coalesce(length(sqo_session) > ${SESSION_SQO_MAX_CHARS}, 0) AS sqo_oversized,
+			        media_key
+			   FROM sessions WHERE token_hash = ?`,
 		)
 		.get(sha256Hex(rawToken)) as {
 		user_id: number;
@@ -514,6 +520,7 @@ export function getSession(rawToken: string): Session | null {
 		application_lang: string | null;
 		data_lang: string | null;
 		sqo_session: string | null;
+		sqo_oversized: number;
 		media_key: string | null;
 	} | null;
 	if (row === null) return null;
@@ -524,8 +531,16 @@ export function getSession(rawToken: string): Session | null {
 	}
 	const touchedAt = nowSeconds();
 	database
-		.query('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')
+		.query(
+			// the same touch drops an over-cap map ONCE (RCY-386): left in place, every
+			// later request of the session re-selected it and re-logged the warning
+			`UPDATE sessions SET last_seen = ?,
+			        sqo_session = CASE WHEN length(sqo_session) > ${SESSION_SQO_MAX_CHARS} THEN NULL ELSE sqo_session END
+			  WHERE token_hash = ?`,
+		)
 		.run(touchedAt, sha256Hex(rawToken));
+	if (row.sqo_oversized === 1)
+		console.warn('[session_store] oversized sqo_session dropped (cleared from the session row)');
 	const sqoSession = parseSessionSqoMap(row.sqo_session);
 	return {
 		userId: row.user_id,

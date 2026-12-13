@@ -80,9 +80,34 @@ describe('the store door', () => {
 		} finally {
 			db.close();
 		}
-		const session = await quietly(async () => getSession(token));
-		expect(session).not.toBe(null);
-		expect(session?.sqoSession ?? {}).toEqual({});
+		const warned: string[] = [];
+		const realWarn = console.warn;
+		console.warn = (...args: unknown[]) => {
+			warned.push(args.map(String).join(' '));
+		};
+		try {
+			const session = getSession(token);
+			expect(session).not.toBe(null);
+			expect(session?.sqoSession ?? {}).toEqual({});
+			expect(warned.filter((line) => line.includes('oversized sqo_session'))).toHaveLength(1);
+			// RCY-386: dropped from the ROW, once — not re-selected and re-logged per request
+			const check = new Database(SESSION_DB_PATH, { readonly: true });
+			try {
+				const row = check
+					.query('SELECT sqo_session FROM sessions WHERE token_hash = ?')
+					.get(new Bun.CryptoHasher('sha256').update(token).digest('hex')) as {
+					sqo_session: string | null;
+				};
+				expect(row.sqo_session).toBeNull();
+			} finally {
+				check.close();
+			}
+			warned.length = 0;
+			expect(getSession(token)?.sqoSession ?? {}).toEqual({});
+			expect(warned.filter((line) => line.includes('oversized sqo_session'))).toHaveLength(0);
+		} finally {
+			console.warn = realWarn;
+		}
 	});
 });
 
