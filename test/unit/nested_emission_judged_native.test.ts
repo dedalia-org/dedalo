@@ -59,6 +59,8 @@ const U = `${TLD}7`;
 const HF = `${TLD}8`;
 const HF2 = `${TLD}9`;
 const HMAP = `${TLD}10`;
+const HS = `${TLD}11`; // component_select in H → R (its own config names RN only)
+const HDF = `${TLD}12`; // component_dataframe slot of HS (frames → R)
 const RULE_SECTION = 'dd1324'; // tools register: RULE_READ for every user
 
 const LINKED_NAME = 'zzjsx linked name';
@@ -112,6 +114,36 @@ const SITUATION = situation({
 		{ tipo: HF, parent: H, model: 'component_input_text' },
 		{ tipo: HF2, parent: H, model: 'component_input_text' },
 		{ tipo: HMAP, parent: H, model: 'section_map', properties: { main: { term: HF, model: HF2 } } },
+		{
+			tipo: HS,
+			parent: H,
+			model: 'component_select',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ source: 'section', value: [R] }] },
+							show: { ddo_map: [{ tipo: RN, parent: 'self', section_tipo: R }] },
+						},
+					],
+				},
+			},
+		},
+		{
+			tipo: HDF,
+			parent: HS,
+			model: 'component_dataframe',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ source: 'section', value: [R] }] },
+							show: { ddo_map: [{ tipo: RN, parent: 'self', section_tipo: 'self' }] },
+						},
+					],
+				},
+			},
+		},
 		{ tipo: U, model: 'section', parent: 'dd14', relations: [{ tipo: R }] },
 	],
 	records: [
@@ -124,7 +156,25 @@ const SITUATION = situation({
 		{
 			section_tipo: H,
 			section_id: 1,
-			columns: { string: { [HF]: text('zzjsx hf') }, relation: { [HP]: link(HP, R, 2) } },
+			columns: {
+				string: { [HF]: text('zzjsx hf') },
+				relation: {
+					[HP]: link(HP, R, 2),
+					[HS]: [{ id: 1, type: 'dd151', section_tipo: R, section_id: 2, from_component_tipo: HS }],
+					// H/1's frame on HS's item 1 — read from H/1, so judged at H
+					[HDF]: [
+						{
+							id: 1,
+							type: 'dd490',
+							id_key: 1,
+							section_tipo: R,
+							section_id: 2,
+							from_component_tipo: HDF,
+							main_component_tipo: HS,
+						},
+					],
+				},
+			},
 		},
 		{ section_tipo: U, section_id: 1, columns: { string: { [RN]: text(FOREIGN_NAME) } } },
 	],
@@ -135,6 +185,7 @@ const SHARED_GRANTS: Grant[] = [
 	[H, HP, 1],
 	[H, HF, 1],
 	[H, HF2, 1],
+	[H, HS, 1],
 	[R, R, 1],
 	[R, RN, 1],
 	[R, RP, 1],
@@ -144,7 +195,7 @@ const IDENTITIES = profileIdentities('nested_emission_judged_native', {
 	full: {
 		userId: 945301,
 		project: PROJECT,
-		grants: [...SHARED_GRANTS, [R, RS, 1], [U, U, 1], [U, RN, 1]],
+		grants: [...SHARED_GRANTS, [R, RS, 1], [U, U, 1], [U, RN, 1], [H, HDF, 1], [R, HDF, 1]],
 	},
 	// [H, RP] / [H, RS]: grants keyed on the WRONG section — a portal declared at H
 	// passes stage 1 there, and the old parent-target judgment (targets of the
@@ -152,7 +203,8 @@ const IDENTITIES = profileIdentities('nested_emission_judged_native', {
 	restricted: {
 		userId: 945302,
 		project: PROJECT,
-		grants: [...SHARED_GRANTS, [H, RP, 1], [H, RS, 1]],
+		// [R, HDF]: the select's TARGET section — a frame is read from the MAIN (H)
+		grants: [...SHARED_GRANTS, [H, RP, 1], [H, RS, 1], [R, HDF, 1]],
 	},
 });
 
@@ -326,6 +378,39 @@ function clientParent(): ElementNode {
 	};
 }
 
+/** An EDIT read of H/1 with the client's `show` block; the data items. */
+async function hostEditRead(who: Who, show: Record<string, unknown>) {
+	const rqo = {
+		action: 'read',
+		source: { action: 'search', model: 'section', tipo: H, section_tipo: H, mode: 'edit' },
+		sqo: { section_tipo: [H], filter_by_locators: [{ section_tipo: H, section_id: 1 }], limit: 1 },
+		show,
+	};
+	const principal = principals[who];
+	const result = await asPrincipal(principal, () => readSection(rqo as never, principal));
+	return ((result.data ?? []) as { tipo?: string }[]).filter((item) => item.tipo === HDF);
+}
+
+describe('a select-family frame is judged at the MAIN record section (review fold of RCY-005)', () => {
+	// HDF undeclared under HS: stage 1 judges it at HS's TARGETS (R) — so both
+	// personas hold [R, HDF] — but a frame is read from H/1, so the frame
+	// emitter's door judges it at H
+	const show = {
+		ddo_map: [
+			{ tipo: HS, parent: 'self', section_tipo: H, mode: 'edit' },
+			{ tipo: HDF, parent: HS, mode: 'edit' },
+		],
+	};
+
+	test('control: FULL (holds [H, HDF]) gets the frame of H/1', async () => {
+		expect((await hostEditRead('full', show)).length).toBeGreaterThan(0);
+	});
+
+	test('RESTRICTED (holds [R, HDF] only — the wrong section) gets no frame', async () => {
+		expect(await hostEditRead('restricted', show)).toEqual([]);
+	});
+});
+
 describe('the JudgedSections invariant (by construction)', () => {
 	const emitNested = (emission: EmissionContext, parentNode: ElementNode) =>
 		emitDdoData(
@@ -345,7 +430,47 @@ describe('the JudgedSections invariant (by construction)', () => {
 	test('a client-map child emitted with no door verdict is refused (internal.invariant)', async () => {
 		const error = await emitNested(new EmissionContext(), clientParent()).catch((e: unknown) => e);
 		expect(isErrorInDomain(error, 'internal')).toBe(true);
-		expect(String((error as Error).message)).toContain('never judged');
+		expect(String((error as Error).message)).toContain('never admitted');
+	});
+
+	test('a door that ASKED, was refused and emitted anyway is refused (review fold)', async () => {
+		const emission = new EmissionContext();
+		const parent = clientParent();
+		const verdict = await asPrincipal(principals.restricted, async () => {
+			const admitted = await admitNestedChild(emission, parent, { tipo: RN } as Ddo, U);
+			// U: RESTRICTED holds no grant there — the door says no …
+			const error = await asPrincipal(principals.restricted, () =>
+				emitDdoData(
+					{ tipo: RN, section_tipo: U, parent: HP, mode: 'list' } as Ddo,
+					[],
+					{ section_tipo: U, section_id: 1, columns: {} } as never,
+					{ section_tipo: U, section_id: 1 },
+					'list',
+					'lg-nolan',
+					HP,
+					emission,
+					true,
+					1,
+					{ parentNode: parent, path: [] },
+				).catch((e: unknown) => e),
+			);
+			return { admitted, error };
+		});
+		expect(verdict.admitted).toBe(false);
+		// … and emitting it regardless trips the invariant
+		expect(isErrorInDomain(verdict.error, 'internal')).toBe(true);
+	});
+
+	test('an admission under ONE parent does not cover another parent (review fold)', async () => {
+		const emission = new EmissionContext();
+		await admitNestedChild(
+			emission,
+			{ ...clientParent(), key: 'other-parent' },
+			{ tipo: RN } as Ddo,
+			R,
+		);
+		const error = await emitNested(emission, clientParent()).catch((e: unknown) => e);
+		expect(isErrorInDomain(error, 'internal')).toBe(true);
 	});
 
 	test('control: the same emission after the door judged (R, RN) passes the invariant', async () => {

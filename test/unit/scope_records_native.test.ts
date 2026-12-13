@@ -892,7 +892,9 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			const spy = spyOn(recordScopeModule, 'scopeRecords').mockImplementation((async (
 				...args: Parameters<typeof original>
 			) => {
-				asked.push((args[1] as unknown[]).length);
+				// scopeRecords is overloaded (address list | section ids | bound rows): this
+				// door passes an address list
+				asked.push((args[1] as unknown as readonly unknown[]).length);
 				return original(...args);
 			}) as typeof original);
 			try {

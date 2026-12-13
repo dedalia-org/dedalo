@@ -467,14 +467,19 @@ const NONE_WITHHELD: ReadonlySet<string> = new Set();
 
 /**
  * The CURRENT principal's record withholding (security/record_scope.ts
- * scopeRecords: section grant + projects + record ACL), or undefined for a
- * global admin and an internal read (no principal) — both unscoped. Shared by
+ * scopeRecords: section grant + projects + record ACL; a global admin's own dd478
+ * list), or undefined for an unrestricted global admin and an internal read (no
+ * principal) — both unscoped. Shared by
  * every inverse engine that withholds records: one boundary, never re-derived.
  */
 export async function currentRecordWithholding(): Promise<RecordWithholding | undefined> {
 	const { currentPrincipal } = await import('../security/request_context.ts');
 	const principal = currentPrincipal();
-	if (principal === undefined || principal.isGlobalAdmin) return undefined;
+	if (principal === undefined) return undefined;
+	// a global admin is unscoped EXCEPT by their own dd478 list (RCY-163): with one,
+	// scopeRecords applies it
+	const { globalAdminAllowList } = await import('../security/filter_records.ts');
+	if ((await globalAdminAllowList(principal))?.unrestricted === true) return undefined;
 	return async (locators) => {
 		if (locators.length === 0) return NONE_WITHHELD;
 		// CONVENTIONS §2 rationale 1 (cycle): record_scope reaches the search
@@ -510,7 +515,10 @@ export async function scopedPortalPage(
 ): Promise<{ page: Record<string, unknown>[]; withheld: ReadonlySet<string> }> {
 	if (withhold === undefined) {
 		const ordered = await rank(locators, viewOrder);
-		return { page: paginateLocators(locators, ordered, pageOffset, limit), withheld: NONE_WITHHELD };
+		return {
+			page: paginateLocators(locators, ordered, pageOffset, limit),
+			withheld: NONE_WITHHELD,
+		};
 	}
 	if (viewOrder === null) {
 		const page = paginateLocators(locators, locators, pageOffset, limit);
@@ -1050,6 +1058,22 @@ async function frameChildEmits(
 }
 
 /**
+ * THE NESTED-EMISSION DOOR at the ONE frame emitter (review fold of RCY-005): a
+ * frame is read from the MAIN record, so it is judged at the main's section — for
+ * every main (portal, select family, literal). The select family's frames skipped
+ * the door: a wrong-section grant (the select's TARGET) read the host's frame.
+ * No scope = no element above (nothing to judge against).
+ */
+async function frameAdmitted(
+	emission: EmissionContext,
+	scope: EmitScope | undefined,
+	frameDdo: Ddo,
+	mainSection: string,
+): Promise<boolean> {
+	return scope === undefined || admitNestedChild(emission, scope.parentNode, frameDdo, mainSection);
+}
+
+/**
  * The key a frame pairs with on a RELATION main (PHP get_subdatum dataframe
  * branch, class.common.php ~2425-2440: `$locator->id ?? $locator->section_id`):
  * the stored item's `id`, the legacy target section_id for an id-less item.
@@ -1357,6 +1381,7 @@ export async function emitDataframeItem(
 	emitDdo: EmitDdoFn,
 	scope?: EmitScope,
 ): Promise<void> {
+	if (!(await frameAdmitted(emission, scope, frameDdo, row.section_tipo))) return;
 	// THE FRAME'S NODE (element_node.ts resolveElement) — a component_dataframe
 	// is an element like any other in PHP get_subdatum (class.common.php
 	// :2512-2681): its governing ddo's `limit` is its page size (:2592-2596)

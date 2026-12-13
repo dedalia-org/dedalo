@@ -34,3 +34,20 @@
 - **Gate reconciliation:** no parity fixture carries a crafted map or a directive extra; no
   re-harvest. Gate: `test/unit/nested_emission_judged_native.test.ts` (matrix + invariant probe,
   mutants in its header).
+
+## Addendum 2026-12-13 — the frame door at the ONE frame emitter; the invariant proves admission (review fold)
+
+- **Select-family frames** (`models/select_family.ts emitStoredItemFrames`) called the frame emitter
+  without the door: a client slot left undeclared under a select is judged by stage 1 at the select's
+  TARGETS, so a principal holding the slot there (a wrong-section grant) read the host record's frame.
+  The door now sits IN `relation_core.ts emitDataframeItem` (`frameAdmitted`): every frame (portal,
+  select family, literal main) is judged at the MAIN record's section. Gate:
+  `nested_emission_judged_native` "a select-family frame is judged at the MAIN record section"
+  (RESTRICTED holds `[R, HDF]` only → no frame; FULL holds `[H, HDF]` → served). Mutant (door off) red.
+- **The invariant** recorded every (section, tipo) the door was ASKED about, before the verdict:
+  a door that asked, ignored a refusal and emitted stayed green, and an admission under one parent
+  covered another. It now holds ADMITTED verdicts keyed (parent node, child, section). Legs "asked,
+  refused, emitted anyway" and "an admission under ONE parent does not cover another"; mutants
+  (record before the verdict / drop the parent from the key) red.
+- OPEN (availability, not a leak): stage 1 still judges an undeclared slot at the select's targets,
+  so a principal holding the slot only at the host is refused the frame before this door runs.
