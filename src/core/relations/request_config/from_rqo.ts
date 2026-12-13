@@ -1043,7 +1043,7 @@ async function buildRequestedMap(
 		if (!('why' in outcome)) built.push(outcome.ddo);
 	}
 	reportMapIssues(element.tipo, mapType, dropped, clamped);
-	return element.kind === 'section' ? withDeclaredModes(built, element) : built;
+	return withDeclaredModes(built, element);
 }
 
 /**
@@ -1052,57 +1052,135 @@ async function buildRequestedMap(
  * decides what each of its items carries — in any mode but 'list' a select
  * ships its WHOLE option datalist, a related column its references page — so a
  * column flipped from 'list' to 'edit' in a 1000-row list multiplied the
- * response by the option count while the emission budget counted items. A
- * SECTION element's client COLUMN (a direct child — consolidated to parent =
- * the section) keeps its mode only when it is the element's own, 'list'
- * (labels: the lightest any model emits), or a mode the section's OWN config
- * declares for that tipo (a curator's `mode: 'edit'` column in a
- * section_list); any other mode is the element's. A deeper ddo keeps its mode
- * (a portal's children may legitimately differ — its own config declares
- * them); its weight is bounded by the emission budget. The section's config is
- * built only when some ddo asks for another mode. A coerced ddo is a COPY
- * (a target-independent outcome is shared across targets, sharedOrBuiltOutcome).
+ * response by the option count while the emission budget counted items.
+ *
+ * JUDGED AT EVERY EMITTED LEVEL (owner ruling 2026-12-13): each client ddo is
+ * judged against its PARENT — the element for a direct column, the parent ddo
+ * (as judged) for a portal's child. It keeps its mode only when it is the
+ * parent's own, 'list' (labels: the lightest any model emits), or a mode the
+ * parent's OWN config declares for that tipo (a curator's `mode: 'edit'`
+ * column in a section_list, a portal's declared child mode); any other mode
+ * is the parent's. A ddo whose parent is not in the map (or a parent cycle)
+ * is judged against the element. A parent's config is built only when some
+ * child asks for another mode, once per (parent, section, mode). A coerced
+ * ddo is a COPY (a target-independent outcome is shared across targets,
+ * sharedOrBuiltOutcome).
  */
 async function withDeclaredModes(
 	built: ConsolidatedDdo[],
-	element: RqoElement & { kind: 'section' },
+	element: RqoElement,
 ): Promise<ConsolidatedDdo[]> {
-	let declared: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+	const judge = new ModeJudge(built, element);
 	const out: ConsolidatedDdo[] = [];
-	for (const ddo of built) {
-		if (ddo.parent !== element.tipo || ddo.mode === element.mode || ddo.mode === 'list') {
-			out.push(ddo);
-			continue;
-		}
-		declared ??= await sectionDeclaredModes(element);
-		out.push(declared.get(ddo.tipo)?.has(ddo.mode) === true ? ddo : { ...ddo, mode: element.mode });
-	}
+	for (const ddo of built) out.push(await judge.judged(ddo));
 	return out;
 }
 
-/** Every mode the section's OWN config (for the element's mode) declares, per ddo tipo. */
-async function sectionDeclaredModes(
-	element: RqoElement & { kind: 'section' },
+/** The config that may declare a child's mode: the element, or a parent ddo as judged. */
+interface ModeOwner {
+	readonly tipo: string;
+	readonly sectionTipo: string;
+	readonly mode: string;
+	readonly model?: string;
+}
+
+/** Per-map memo of judged modes and of each owner's declared modes (RCY-032). */
+class ModeJudge {
+	private readonly byTipo = new Map<string, ConsolidatedDdo>();
+	private readonly modes = new Map<ConsolidatedDdo, string>();
+	private readonly declared = new Map<string, Promise<ReadonlyMap<string, ReadonlySet<string>>>>();
+
+	constructor(
+		built: readonly ConsolidatedDdo[],
+		private readonly element: RqoElement,
+	) {
+		for (const ddo of built) if (!this.byTipo.has(ddo.tipo)) this.byTipo.set(ddo.tipo, ddo);
+	}
+
+	async judged(ddo: ConsolidatedDdo): Promise<ConsolidatedDdo> {
+		const mode = await this.modeOf(ddo, new Set());
+		return mode === ddo.mode ? ddo : { ...ddo, mode };
+	}
+
+	private async modeOf(ddo: ConsolidatedDdo, seen: Set<string>): Promise<string> {
+		const known = this.modes.get(ddo);
+		if (known !== undefined) return known;
+		const owner = await this.ownerOf(ddo, seen);
+		const mode = await this.admitted(ddo, owner);
+		this.modes.set(ddo, mode);
+		return mode;
+	}
+
+	private async ownerOf(ddo: ConsolidatedDdo, seen: Set<string>): Promise<ModeOwner> {
+		const parent =
+			ddo.parent === this.element.tipo ? undefined : this.byTipo.get(String(ddo.parent));
+		if (parent === undefined || parent === ddo || seen.has(parent.tipo)) return this.rootOwner();
+		seen.add(ddo.tipo);
+		return {
+			tipo: parent.tipo,
+			sectionTipo: this.sectionOf(parent),
+			mode: await this.modeOf(parent, seen),
+		};
+	}
+
+	private async admitted(ddo: ConsolidatedDdo, owner: ModeOwner): Promise<string> {
+		if (ddo.mode === owner.mode || ddo.mode === 'list') return ddo.mode;
+		const declared = await this.declaredBy(owner);
+		return declared.get(ddo.tipo)?.has(ddo.mode) === true ? ddo.mode : owner.mode;
+	}
+
+	private declaredBy(owner: ModeOwner): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+		const key = `${owner.tipo}\u0000${owner.sectionTipo}\u0000${owner.mode}`;
+		let modes = this.declared.get(key);
+		if (modes === undefined) this.declared.set(key, (modes = ownDeclaredModes(owner)));
+		return modes;
+	}
+
+	private rootOwner(): ModeOwner {
+		const { element } = this;
+		return element.kind === 'section'
+			? { tipo: element.tipo, sectionTipo: element.tipo, mode: element.mode, model: 'section' }
+			: { tipo: element.tipo, sectionTipo: element.sectionTipo, mode: element.mode };
+	}
+
+	/** The section a parent ddo lives in (its own section_tipo; 'self' → the element's). */
+	private sectionOf(parent: ConsolidatedDdo): string {
+		const named = Array.isArray(parent.section_tipo) ? parent.section_tipo[0] : parent.section_tipo;
+		if (typeof named === 'string' && named !== 'self') return named;
+		const { element } = this;
+		return element.kind === 'section'
+			? element.tipo
+			: (element.targetSectionTipos[0] ?? element.sectionTipo);
+	}
+}
+
+/** Every mode the owner's OWN config (for the owner's mode) declares, per ddo tipo. */
+async function ownDeclaredModes(
+	owner: ModeOwner,
 ): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
 	const { resolveOwnRequestConfig } = await import('./own_config.ts');
 	const items = await resolveOwnRequestConfig({
-		tipo: element.tipo,
-		sectionTipo: element.tipo,
-		mode: element.mode,
-		model: 'section',
+		tipo: owner.tipo,
+		sectionTipo: owner.sectionTipo,
+		mode: owner.mode,
+		...(owner.model !== undefined ? { model: owner.model } : {}),
 	});
 	const modes = new Map<string, Set<string>>();
 	for (const item of items) {
 		const maps = [item.show?.ddo_map, item.search?.ddo_map];
-		for (const ddo of maps.flatMap((map) => (Array.isArray(map) ? map : []))) {
-			const { tipo, mode } = ddo as { tipo?: unknown; mode?: unknown };
-			if (typeof tipo !== 'string' || typeof mode !== 'string') continue;
-			let set = modes.get(tipo);
-			if (set === undefined) modes.set(tipo, (set = new Set()));
-			set.add(mode);
-		}
+		for (const ddo of maps.flatMap((map) => (Array.isArray(map) ? map : [])))
+			noteDeclaredMode(modes, ddo);
 	}
 	return modes;
+}
+
+/** Record one config ddo's declared `mode` under its tipo (a ddo without both is skipped). */
+function noteDeclaredMode(modes: Map<string, Set<string>>, ddo: unknown): void {
+	const { tipo, mode } = ddo as { tipo?: unknown; mode?: unknown };
+	if (typeof tipo !== 'string' || typeof mode !== 'string') return;
+	let set = modes.get(tipo);
+	if (set === undefined) modes.set(tipo, (set = new Set()));
+	set.add(mode);
 }
 
 /** A target-independent ddo's outcome from `outcomes` when built already; else built (and kept when shareable). */

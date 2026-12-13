@@ -15,6 +15,11 @@
  *   - flip:     list read, show [CL mode 'edit'] → CL items in 'list', no datalist
  *   - declared: list read, show [CE mode 'edit'] → CE keeps 'edit' (datalist ships)
  *   - control:  the edit read of CL ships its datalist (the cost is real)
+ *
+ * EVERY LEVEL (owner ruling 2026-12-13): a portal P in S points at T (zzcmf5),
+ * whose columns TL / TE are select_lang too; P's own config declares TE
+ * `mode: 'edit'`, TL nothing. A list read whose client map nests [P → TL
+ * 'edit'] gets TL in 'list' (judged against P), [P → TE 'edit'] keeps it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
@@ -32,6 +37,10 @@ const S = `${TLD}1`;
 const CL = `${TLD}2`;
 const CE = `${TLD}3`;
 const LIST = `${TLD}4`;
+const T = `${TLD}5`;
+const TL = `${TLD}6`;
+const TE = `${TLD}7`;
+const P = `${TLD}8`;
 
 const LANG_SPA = 17344; // lg1 'spa' (vendored lg thesaurus)
 const langLocator = (from: string) => ({
@@ -70,15 +79,57 @@ const SITUATION = situation({
 				},
 			},
 		},
+		{ tipo: T, model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] },
+		{ tipo: TL, parent: T, model: 'component_select_lang', order_number: 1 },
+		{ tipo: TE, parent: T, model: 'component_select_lang', order_number: 2 },
+		{
+			tipo: P,
+			parent: S,
+			model: 'component_portal',
+			order_number: 4,
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ source: 'section', value: [T] }] },
+							show: {
+								ddo_map: [
+									{ tipo: TL, parent: 'self', section_tipo: 'self' },
+									{ tipo: TE, parent: 'self', section_tipo: 'self', mode: 'edit' },
+								],
+							},
+						},
+					],
+				},
+			},
+		},
 	],
-	records: [1, 2].map((id) => ({
-		section_tipo: S,
-		section_id: id,
-		columns: { relation: { [CL]: [langLocator(CL)], [CE]: [langLocator(CE)] } },
-	})),
+	records: [
+		...[1, 2].map((id) => ({
+			section_tipo: S,
+			section_id: id,
+			columns: {
+				relation: {
+					[CL]: [langLocator(CL)],
+					[CE]: [langLocator(CE)],
+					[P]: [{ id: 1, type: 'dd151', section_tipo: T, section_id: 1, from_component_tipo: P }],
+				},
+			},
+		})),
+		{
+			section_tipo: T,
+			section_id: 1,
+			columns: { relation: { [TL]: [langLocator(TL)], [TE]: [langLocator(TE)] } },
+		},
+	],
 });
 
-const ROOT = { userId: -1, username: 'root', isAdmin: true, isGlobalAdmin: true } as unknown as Principal;
+const ROOT = {
+	userId: -1,
+	username: 'root',
+	isAdmin: true,
+	isGlobalAdmin: true,
+} as unknown as Principal;
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
@@ -92,11 +143,24 @@ type Item = { tipo?: string; mode?: string; datalist?: unknown[] };
 
 /** A section read of S in `mode` with the client's show map; the column items of `tipo`. */
 async function columnItems(mode: string, ddoMode: string, tipo: string): Promise<Item[]> {
+	return readItems(mode, [{ tipo, parent: S, section_tipo: S, mode: ddoMode }], tipo);
+}
+
+/** A LIST read of S whose client map nests [P → `tipo` in `ddoMode`]; the items of `tipo`. */
+async function nestedItems(ddoMode: string, tipo: string): Promise<Item[]> {
+	const map = [
+		{ tipo: P, parent: S, section_tipo: S, mode: 'list' },
+		{ tipo, parent: P, section_tipo: T, mode: ddoMode },
+	];
+	return readItems('list', map, tipo);
+}
+
+async function readItems(mode: string, ddoMap: object[], tipo: string): Promise<Item[]> {
 	const rqo = {
 		action: 'read',
 		source: { typo: 'source', action: 'search', model: 'section', tipo: S, section_tipo: S, mode },
 		sqo: { section_tipo: [S], limit: 10, offset: 0 },
-		show: { ddo_map: [{ tipo, parent: S, section_tipo: S, mode: ddoMode }] },
+		show: { ddo_map: ddoMap },
 	};
 	const result = await runWithRequestContext(
 		{
@@ -138,5 +202,21 @@ describe('a section column keeps a mode only the element or its own config gives
 		const items = await columnItems('list', 'zz_any_mode', CL);
 		expect(items.map((item) => item.mode)).toEqual(['list', 'list']);
 		expect(datalistSize(items)).toBe(0);
+	});
+});
+
+describe('…and so does a portal child, judged against its parent (RCY-032, every level)', () => {
+	test("nested flip: [P → TL 'edit'] (P declares nothing for TL) emits list cells", async () => {
+		const items = await nestedItems('edit', TL);
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['list']));
+		expect(datalistSize(items)).toBe(0);
+	});
+
+	test("nested declared: [P → TE 'edit'] (P's config declares it) keeps 'edit'", async () => {
+		const items = await nestedItems('edit', TE);
+		expect(items.length).toBeGreaterThan(0);
+		expect(new Set(items.map((item) => item.mode))).toEqual(new Set(['edit']));
+		expect(datalistSize(items)).toBeGreaterThan(5);
 	});
 });

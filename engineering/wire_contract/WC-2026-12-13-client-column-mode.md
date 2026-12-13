@@ -28,3 +28,24 @@ copy (a target-independent outcome is shared across targets).
 read with an undeclared column flipped to `edit` → list cells, no datalist; a section_list-declared
 `edit` column keeps it; an invented mode → the element's. Mutants red: rule off (2), always coerce
 (declared leg), no early keep (2).
+
+## Addendum 2026-12-13 — every emitted level (owner ruling)
+
+Owner ruling: the mode is judged at EVERY emitted level, not only the section's direct columns.
+Each client ddo is judged against its PARENT — the element (section or component read) for a
+direct column, the parent ddo AS JUDGED for a portal's child. It keeps its mode when it is the
+parent's mode, `list`, or a mode the parent's OWN config (for the parent's judged mode) declares
+for that tipo — a portal's `request_config` ddo_map `mode: 'edit'` child; otherwise it takes the
+parent's mode. A ddo whose parent is not in the map (or a parent cycle) is judged against the
+element. Component-element reads (a portal read directly) now follow the same rule.
+
+| Client ddo mode | Before (first entry) | After |
+|---|---|---|
+| a portal child: its parent's mode, `list`, or declared by the parent's own config | kept | kept |
+| a portal child: any other | kept | the parent's judged mode |
+
+Gates: `client_mode_flip_native` "every level" describe — [P → TL 'edit'], P declares nothing →
+list cells, no datalist; [P → TE 'edit'], P's config declares it → kept, datalist ships.
+`request_config_from_rqo` consolidation leg: an undeclared grandchild `edit` under a `list` parent
+→ `list`. Mutants red: judge direct columns only (nested flip), always judge against the element
+(nested declared).

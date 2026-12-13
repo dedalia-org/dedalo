@@ -174,7 +174,7 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 		expect(Object.keys(item ?? {}).sort()).toEqual(['api_engine', 'search', 'show', 'type']);
 	});
 
-	test('consolidation: direct child self → element; label + mode filled; grandchild untouched; rqo not mutated', async () => {
+	test('consolidation: direct child self → element; label + mode filled; grandchild keeps parent/section/label, its mode judged (RCY-032); rqo not mutated', async () => {
 		const rqo = {
 			source: { tipo: SECTION },
 			show: {
@@ -194,7 +194,9 @@ describe.if(dbReady)('buildRequestConfigFromRqo — stage 1', () => {
 		expect(direct?.mode).toBe('list');
 		expect(grandchild?.parent).toBe(GRANTED);
 		expect(grandchild?.section_tipo).toBe('self');
-		expect(grandchild?.mode).toBe('edit');
+		// RCY-032 (every level): 'edit' is neither the parent's mode nor declared
+		// by its config → the parent's ('list')
+		expect(grandchild?.mode).toBe('list');
 		expect(grandchild?.label).toBe('own');
 		expect(rqo).toEqual(snapshot);
 	});
