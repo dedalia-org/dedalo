@@ -27,3 +27,22 @@
 - **Gate reconciliation:** `test/unit/related_feed_bounded_native.test.ts` (isolated,
   ceiling pinned to 3). No parity fixture covers these feeds over more than three
   referencing records or duplicate note marks → no fixture change.
+
+## Addendum 2026-12-13 (self-review) — persons feed weighed; tree inverse probe paged
+
+- **Persons feed** (`tags_persons`, edit emit + `get_tags_info`): weighed in two phases, each
+  BEFORE its work — every owner record read 10 units (the host's own, already loaded, is
+  free), then every distinct person's label 10 units. Past the budget:
+  `request.budget_exceeded`, with none of that phase's reads done. Payload unchanged.
+- **Weighed before = nothing done:** the gate now spies the doors (note/owner record reads,
+  cell resolutions, person labels) and proves each is entered 0 times when the budget is one
+  unit short.
+- **Thesaurus tree node** (`get_node_data` / `get_children_data`): a
+  `component_relation_related` element's one-hop inverse references (`getReferences`, run per
+  node per paint) are the FIRST 100 (`RELATED_REFERENCES_PAGE`) by section_id, no longer every
+  referencing record. The EQ/BI icon (presence) is unchanged; a non-icon element over a hub
+  carries the first page only.
+- **Not covered here:** `buildRelationList` (the `relation_list` read through
+  `read_facade`) still charges no cells — its file is held by another lane; reported.
+- **Gate:** `related_feed_bounded_native` B (spied, three feeds) +
+  `ts_object_related_inverse_icon_native` 7 (hub of 101 referrers → page of 100, icon shown).

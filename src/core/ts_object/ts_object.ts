@@ -526,6 +526,8 @@ async function getComponentDataLang(
  * unknown ones included. ONE hop, as PHP (get_references, not the recursive
  * closure): for icon presence it is equivalent — a node sits in a non-trivial
  * equivalence class iff its stored bag or its one-hop inverse is non-empty.
+ * The inverse is the FIRST page only (getReferences, RCY-130 review): this runs
+ * per node per paint, and presence is all the icon reads.
  */
 async function relatedInverseReferences(
 	tipo: string,

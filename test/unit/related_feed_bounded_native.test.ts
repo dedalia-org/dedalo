@@ -22,23 +22,30 @@
  *      host none.
  *   N. NOTES: 40 copies of one note mark + one other note → TWO notes served,
  *      each once.
- *   B. BUDGET (D2 — weighed before the work): the note resolution and the
- *      related cells charge the request budget BEFORE reading; a budget one
- *      unit short refuses with request.budget_exceeded, the exact budget serves.
+ *   B. BUDGET (D2 — weighed before the work): the note resolution, the
+ *      related cells and the persons feed (owner reads, then labels) charge the
+ *      request budget BEFORE the work; a budget one unit short refuses with
+ *      request.budget_exceeded having done NONE of the charged work (spied:
+ *      note/owner record reads, cell resolutions, person labels = 0), the exact
+ *      budget serves.
  *
  * Mutants (each red, run 2026-12-13):
  *   - relatedRecordsFeed without the ceiling slice → F, E red;
  *   - tags_info feed notice dropped → F red; emit notice dropped → E red;
  *   - positiveWindowLimit passes `false` through → W red;
  *   - distinctNoteLocators without the seen-set → N red;
- *   - either chargeRequestBudget removed → B red.
+ *   - either chargeRequestBudget removed → B red;
+ *   - (review fold) notes charge moved after the loop → B red (note reads > 0);
+ *     cells charge moved after the loop → B red (cell resolutions > 0); persons
+ *     owner charge after the reads → B red (owner reads > 0); persons label
+ *     charge after the labels → B red (labels > 0).
  *
  * SITUATION: the `zzrfb` scratch ontology (host section + text_area declaring
  * tags_persons/tags_notes, a referencing section with a persons portal, a title
  * and a relation_list); records seeded by the situation, swept with residue 0.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
 // ISOLATED GATE (test/helpers/isolated_gate.ts): CLIENT_MAX_LIMIT is read once at
@@ -61,7 +68,13 @@ else {
 	const { buildRelatedSections, RELATED_CELL_UNITS } = await import(
 		'../../src/core/resolve/related_sections.ts'
 	);
-	const { buildRelationList } = await import('../../src/core/resolve/relation_list.ts');
+	const relationListModule = await import('../../src/core/resolve/relation_list.ts');
+	const { buildRelationList } = relationListModule;
+	const matrixModule = await import('../../src/core/db/matrix.ts');
+	const termResolverModule = await import('../../src/core/ts_object/term_resolver.ts');
+	const { buildTagsPersons, PERSON_LABEL_UNITS, PERSON_OWNER_UNITS } = await import(
+		'../../src/core/components/component_text_area/tags_persons.ts'
+	);
 	const { resolvePrincipal, SUPERUSER_ID } = await import('../../src/core/security/permissions.ts');
 	const { createSession, getSession } = await import('../../src/core/security/session_store.ts');
 	const { dropSituation, ensureSituation, situation } = await import(
@@ -214,6 +227,29 @@ else {
 		return { records, body: response.body };
 	}
 
+	/** Runs `call` under a budget of `units`; the outcome + how often each spied door was entered. */
+	async function weighed(
+		units: number,
+		call: () => Promise<unknown>,
+	): Promise<{ outcome: string; refReads: number; cells: number; labels: number }> {
+		const reads = spyOn(matrixModule, 'readMatrixRecord');
+		const cells = spyOn(relationListModule, 'resolveCellValue');
+		const labels = spyOn(termResolverModule, 'getTermTipos');
+		try {
+			const outcome = await refusalOf(() => runWithRequestBudget(new RequestBudget(units), call));
+			return {
+				outcome,
+				refReads: reads.mock.calls.filter((args) => args[1] === REF).length,
+				cells: cells.mock.calls.length,
+				labels: labels.mock.calls.length,
+			};
+		} finally {
+			reads.mockRestore();
+			cells.mockRestore();
+			labels.mockRestore();
+		}
+	}
+
 	async function refusalOf(call: () => Promise<unknown>): Promise<string> {
 		try {
 			await call();
@@ -284,7 +320,7 @@ else {
 			expect(notes.map((note) => Number(note.data.section_id))).toEqual([NOTE_A, NOTE_B]);
 		}, 30_000);
 
-		test('B. notes and related cells are charged BEFORE the work (one unit short refuses)', async () => {
+		test('B. notes, related cells and persons are charged BEFORE the work (one unit short refuses, nothing read)', async () => {
 			const notesCall = () =>
 				buildTagsInfo(
 					['note'],
@@ -293,22 +329,45 @@ else {
 					undefined,
 				);
 			const notesCost = 2 * NOTE_RESOLUTION_UNITS;
-			expect(
-				await refusalOf(() => runWithRequestBudget(new RequestBudget(notesCost - 1), notesCall)),
-			).toBe('request.budget_exceeded');
-			expect(
-				await refusalOf(() => runWithRequestBudget(new RequestBudget(notesCost), notesCall)),
-			).toBe('served');
+			const notesShort = await weighed(notesCost - 1, notesCall);
+			expect(notesShort.outcome).toBe('request.budget_exceeded');
+			expect(notesShort.refReads, 'no note record read before the charge').toBe(0);
+			const notesExact = await weighed(notesCost, notesCall);
+			expect(notesExact.outcome).toBe('served');
+			expect(notesExact.refReads, 'non-vacuity: the notes are read').toBeGreaterThan(0);
 
 			const host = [{ section_tipo: HOST, section_id: HOST_WHOLE }];
 			const cellsCall = () => buildRelatedSections(host, { callerTipo: HOST, limit: 10 });
 			const cellsCost = WHOLE_REFS.length * 1 * RELATED_CELL_UNITS; // one relation_list column
-			expect(
-				await refusalOf(() => runWithRequestBudget(new RequestBudget(cellsCost - 1), cellsCall)),
-			).toBe('request.budget_exceeded');
-			expect(
-				await refusalOf(() => runWithRequestBudget(new RequestBudget(cellsCost), cellsCall)),
-			).toBe('served');
+			const cellsShort = await weighed(cellsCost - 1, cellsCall);
+			expect(cellsShort.outcome).toBe('request.budget_exceeded');
+			expect(cellsShort.cells, 'no cell resolved before the charge').toBe(0);
+			const cellsExact = await weighed(cellsCost, cellsCall);
+			expect(cellsExact.outcome).toBe('served');
+			expect(cellsExact.cells, 'non-vacuity: every cell resolved').toBe(WHOLE_REFS.length);
+
+			// Persons: three owners (21-23) read, four distinct persons labelled
+			// (HOST/2 shared by all three, deduped, + 921/922/923).
+			const personsCall = () =>
+				buildTagsPersons(
+					{ [REF]: [{ state: 'a', section_tipo: REF, component_tipo: PERSONS }] },
+					{ section_tipo: HOST, section_id: HOST_WHOLE },
+					null,
+					WHOLE_REFS.map((id) => ({ section_tipo: REF, section_id: id })),
+					undefined,
+				);
+			const ownersCost = WHOLE_REFS.length * PERSON_OWNER_UNITS;
+			const personsCost = ownersCost + 4 * PERSON_LABEL_UNITS;
+			const ownersShort = await weighed(ownersCost - 1, personsCall);
+			expect(ownersShort.outcome).toBe('request.budget_exceeded');
+			expect(ownersShort.refReads, 'no owner record read before the charge').toBe(0);
+			const labelsShort = await weighed(personsCost - 1, personsCall);
+			expect(labelsShort.outcome).toBe('request.budget_exceeded');
+			expect(labelsShort.refReads, 'the owners are read (their charge paid)').toBe(3);
+			expect(labelsShort.labels, 'no person label resolved before the charge').toBe(0);
+			const personsExact = await weighed(personsCost, personsCall);
+			expect(personsExact.outcome).toBe('served');
+			expect(personsExact.labels, 'non-vacuity: four labels').toBe(4);
 		}, 30_000);
 	});
 }

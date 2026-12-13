@@ -37,6 +37,7 @@
  */
 
 import { chargeRequestBudget } from '../api/request_budget.ts';
+import type { StoredSectionId } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, pageClampedNotice } from '../concepts/sqo.ts';
 import type { ApiNotice } from '../errors/schema.ts';
@@ -106,7 +107,7 @@ export async function buildRelatedSections(
 	// transcription/indexation tools (legacy string ids) and may name an
 	// external-service host whose remote id is a string by nature. The probe
 	// below canonicalizes each locator; nothing upstream does.
-	locators: { section_tipo: string; section_id: number | string }[],
+	locators: { section_tipo: string; section_id: StoredSectionId }[],
 	options: RelatedSectionsOptions,
 ): Promise<RelatedSectionsResult> {
 	const hits = await scopedHits(
@@ -123,7 +124,7 @@ export async function buildRelatedSections(
  * `clamped` when more exist (one extra hit is asked to know it).
  */
 export async function relatedRecordsFeed(
-	locators: { section_tipo: string; section_id: number | string }[],
+	locators: { section_tipo: string; section_id: StoredSectionId }[],
 	options: RelatedFeedOptions,
 ): Promise<{ records: RelatedRecord[]; clamped: boolean }> {
 	const hits = await scopedHits(locators, options, RELATED_FEED_CEILING + 1, 0);
@@ -133,7 +134,7 @@ export async function relatedRecordsFeed(
 
 /** The related payload of a feed (the text_area edit emit's `related_sections`). */
 export async function buildRelatedSectionsFeed(
-	locators: { section_tipo: string; section_id: number | string }[],
+	locators: { section_tipo: string; section_id: StoredSectionId }[],
 	options: RelatedFeedOptions,
 ): Promise<{ related: RelatedSectionsResult; clamped: boolean }> {
 	const { records, clamped } = await relatedRecordsFeed(locators, options);
@@ -151,7 +152,7 @@ export function relatedFeedClampedNotice(door: string): ApiNotice {
 
 /** The scoped related search: hits (one per relation edge) in the caller's window. */
 async function scopedHits(
-	locators: { section_tipo: string; section_id: number | string }[],
+	locators: { section_tipo: string; section_id: StoredSectionId }[],
 	options: RelatedFeedOptions,
 	limit: number,
 	offset: number | undefined,

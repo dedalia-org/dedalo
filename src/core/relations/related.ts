@@ -56,6 +56,12 @@ export function getRelationTypeRel(properties: unknown): string {
  * pointing at (sectionTipo, sectionId) from this component (PHP
  * get_references :387). from_component_tipo on the results is always the
  * querying component — the recursion instantiates the same component type.
+ *
+ * BOUNDED (RCY-130 review, WC-2026-12-13-tree-related-inverse-page): the FIRST
+ * {@link RELATED_REFERENCES_PAGE} by section_id — the component's own page. Its
+ * one caller, the tree node builder, runs it on EVERY node of every paint, and
+ * only needs presence (the EQ/BI icon); unbounded, a hub term pointed at by
+ * thousands of records materialized them all per paint.
  */
 export async function getReferences(
 	tipo: string,
@@ -64,7 +70,7 @@ export async function getReferences(
 ): Promise<RelatedReference[]> {
 	const hits = await findInverseReferences(
 		[{ section_tipo: sectionTipo, section_id: Number(sectionId), from_component_tipo: tipo }],
-		{ limit: false, order: 'section_id', sectionTipos: [sectionTipo] },
+		{ limit: RELATED_REFERENCES_PAGE, order: 'section_id', sectionTipos: [sectionTipo] },
 	);
 	return hits.map((hit) => ({
 		section_tipo: hit.section_tipo,

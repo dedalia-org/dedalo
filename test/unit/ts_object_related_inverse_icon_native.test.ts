@@ -19,12 +19,17 @@
  *      stored links and inverse referrers emits exactly [...stored, ...inverse]
  *      (PHP :1451 order — no sort, no dedupe, never itself);
  *   5. an isolated node shows none;
- *   6. a referrer in ANOTHER section never counts (same-section scope).
+ *   6. a referrer in ANOTHER section never counts (same-section scope);
+ *   7. BOUNDED (RCY-130 review): a hub with RELATED_REFERENCES_PAGE + 1
+ *      referrers shows its icon and carries the FIRST page by section_id —
+ *      never the whole backlink set (the probe runs per node per paint).
+ *      Mutant (getReferences limit:false) → 7 red.
  *
  * SITUATION. `zztri*` scratch TLD, built and dropped by this file.
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { RELATED_REFERENCES_PAGE } from '../../src/core/relations/related.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -61,6 +66,10 @@ const link = (tipo: string, sectionTipo: string, sectionId: number) => ({
 
 const term = (value: string) =>
 	['lg-nolan', 'lg-spa', 'lg-eng'].map((lang, index) => ({ id: index + 1, lang, value }));
+
+// HUB: pointed at by one referrer past the page (ids HUB_REFERRERS).
+const HUB = 999;
+const HUB_REFERRERS = Array.from({ length: RELATED_REFERENCES_PAGE + 1 }, (_, i) => 1000 + i);
 
 const S = situation({
 	name: 'ts_object related inverse icon',
@@ -148,6 +157,12 @@ const S = situation({
 			section_id: 1,
 			columns: { relation: { [EQ]: [link(EQ, SECTION, 5)] } },
 		},
+		{ section_tipo: SECTION, section_id: HUB, columns: { string: { [TERM]: term('HUB') } } },
+		...HUB_REFERRERS.map((id) => ({
+			section_tipo: SECTION,
+			section_id: id,
+			columns: { relation: { [EQ]: [link(EQ, SECTION, HUB)] } },
+		})),
 	],
 });
 
@@ -227,4 +242,17 @@ test('a referrer in another section never counts', async () => {
 	const { icons } = await nodeOf(5);
 
 	expect(icons).not.toContain('EQ');
+});
+
+test('a hub past the page shows its icon and carries the FIRST page only', async () => {
+	const { icons, value } = await nodeOf(HUB);
+
+	expect(icons).toContain('EQ');
+	expect(value).toEqual(
+		HUB_REFERRERS.slice(0, RELATED_REFERENCES_PAGE).map((id) => ({
+			section_tipo: SECTION,
+			section_id: id,
+			from_component_tipo: EQ,
+		})),
+	);
 });

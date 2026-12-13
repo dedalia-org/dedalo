@@ -31,6 +31,7 @@
  * two sides with loose `==` (view_default_edit_text_area.js:1170).
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import type { MatrixRecord } from '../../db/matrix.ts';
@@ -217,7 +218,229 @@ async function grantedOwners<Owner extends { section_tipo: string; section_id: S
 }
 
 /**
+ * One owner record read on the request budget (the host's own row is already
+ * loaded and costs nothing). WEIGHED BEFORE THE WORK (RCY-130 review, D2).
+ */
+export const PERSON_OWNER_UNITS = 10;
+
+/** One distinct person's label (section_map term or legacy pair read + role label). */
+export const PERSON_LABEL_UNITS = 10;
+
+type Address = { section_tipo: string; section_id: StoredSectionId };
+
+/** One config entry's readable owners — what phase 1 reads. */
+interface OwnerPlan {
+	/** The config key: the dedup scope (PHP resets $ar_resolved per key). */
+	key: string;
+	componentTipo: string;
+	model: string;
+	state: string;
+	tagId: number | string;
+	owners: Address[];
+}
+
+/** One distinct person of one owner — what phase 2 labels. */
+interface PersonCandidate {
+	plan: OwnerPlan;
+	owner: Address;
+	personLocator: { section_tipo: string; section_id: StoredSectionId; component_tipo: string };
+	marker: PersonMarkerLocator;
+}
+
+/** The owners an entry reads: the host itself for a self entry (stale ontology id ignored — PHP :1454). */
+function entryOwners(entry: TagsPersonsConfigEntry, host: Address, refs: Address[]): Address[] {
+	return entry.section_tipo === host.section_tipo ? [host] : refs;
+}
+
+/** The related locators of one config key, canonicalized at the door (the feed may hand pre-sweep strings). */
+function refsOf(relatedLocators: Address[], sectionTipo: string): Address[] {
+	return relatedLocators
+		.filter((l) => l.section_tipo === sectionTipo)
+		.map((l) => ({
+			section_tipo: l.section_tipo,
+			section_id: canonicalizeStoredSectionId(l.section_id) as StoredSectionId,
+		}));
+}
+
+/** The entry's tag state ('a' when unset or empty). */
+function entryState(entry: TagsPersonsConfigEntry): string {
+	return typeof entry.state === 'string' && entry.state.length > 0 ? entry.state : 'a';
+}
+
+/** A well-formed entry's plan (null when it names no component or its model is unknown). */
+async function entryPlan(
+	key: string,
+	entry: TagsPersonsConfigEntry,
+	owners: () => Promise<Address[]>,
+): Promise<OwnerPlan | null> {
+	if (typeof entry?.component_tipo !== 'string' || typeof entry.section_tipo !== 'string') {
+		return null;
+	}
+	// Grants first (the door records each refusal), then the model — PHP order.
+	const readable = await owners();
+	const model = await getModelByTipo(entry.component_tipo);
+	if (model === null) return null;
+	return {
+		key,
+		componentTipo: entry.component_tipo,
+		model,
+		state: entryState(entry),
+		tagId: entry.tag_id ?? 1,
+		owners: readable,
+	};
+}
+
+/** Every entry's plan, config order; each owner kept only when the caller may read its persons component. */
+async function ownerPlans(
+	config: Record<string, TagsPersonsConfigEntry[]>,
+	host: Address,
+	relatedLocators: Address[],
+	scope: ReadDoorScope | undefined,
+): Promise<OwnerPlan[]> {
+	// Per-call memo of the owner (section, component) grants — dies with the call.
+	const granted = new Map<string, boolean>();
+	const plans: OwnerPlan[] = [];
+	for (const [key, entries] of Object.entries(config)) {
+		if (!Array.isArray(entries)) continue;
+		const refs = refsOf(relatedLocators, key);
+		for (const entry of entries) {
+			const plan = await entryPlan(key, entry, () =>
+				grantedOwners(
+					scope,
+					granted,
+					entry.component_tipo as string,
+					entryOwners(entry, host, refs),
+				),
+			);
+			if (plan !== null) plans.push(plan);
+		}
+	}
+	return plans;
+}
+
+/** Identity of an address among owners (both sides canonicalized first). */
+const addressKey = (address: Address): string => `${address.section_tipo}_${address.section_id}`;
+
+/** The owner reads phase 1 will pay: every owner but the already-loaded host. */
+function ownerReadCount(plans: OwnerPlan[], hostKey: string, hostLoaded: boolean): number {
+	let reads = 0;
+	for (const plan of plans) {
+		for (const owner of plan.owners) {
+			if (!hostLoaded || addressKey(owner) !== hostKey) reads++;
+		}
+	}
+	return reads;
+}
+
+/** An owner's row: the host's already-loaded one, else one read (null when gone or unaddressable). */
+async function ownerRecord(
+	owner: Address,
+	hostKey: string,
+	hostRecord: MatrixRecord | null,
+): Promise<MatrixRecord | null> {
+	if (hostRecord !== null && addressKey(owner) === hostKey) return hostRecord;
+	const table = await getMatrixTableFromTipo(owner.section_tipo);
+	if (table === null) return null;
+	return readMatrixRecord(table, owner.section_tipo, Number(owner.section_id));
+}
+
+/** One stored portal item as a person candidate (null when it is no locator). */
+function personCandidate(plan: OwnerPlan, owner: Address, item: unknown): PersonCandidate | null {
+	const stored = item as {
+		section_tipo?: unknown;
+		section_id?: unknown;
+		from_component_tipo?: unknown;
+	};
+	if (typeof stored.section_tipo !== 'string' || stored.section_id === undefined) return null;
+	const componentTipo =
+		typeof stored.from_component_tipo === 'string'
+			? stored.from_component_tipo
+			: plan.componentTipo;
+	return {
+		plan,
+		owner,
+		// PAYLOAD form — canonical id (int for a matrix address, verbatim for a
+		// remote id). This is what `data` carries.
+		personLocator: {
+			section_tipo: stored.section_tipo,
+			section_id: canonicalizeStoredSectionId(stored.section_id) as StoredSectionId,
+			component_tipo: componentTipo,
+		},
+		// IN-TEXT MARKER form — string id, historical bytes (see header).
+		// Deliberately NOT derived from `personLocator` so the type keeps the two apart.
+		marker: {
+			section_tipo: stored.section_tipo,
+			section_id: String(stored.section_id),
+			component_tipo: componentTipo,
+		},
+	};
+}
+
+/** One owner's persons not yet seen under its config key (marks them seen). */
+function ownerCandidates(
+	plan: OwnerPlan,
+	owner: Address,
+	record: MatrixRecord | null,
+	seen: Set<string>,
+): PersonCandidate[] {
+	if (record === null) return [];
+	const candidates: PersonCandidate[] = [];
+	for (const item of readComponentItems(record, plan.componentTipo, plan.model) ?? []) {
+		const candidate = personCandidate(plan, owner, item);
+		if (candidate === null || seen.has(addressKey(candidate.personLocator))) continue;
+		seen.add(addressKey(candidate.personLocator));
+		candidates.push(candidate);
+	}
+	return candidates;
+}
+
+/**
+ * Phase 1: read every owner and collect its persons, DEDUPED PER CONFIG KEY
+ * (PHP resets $ar_resolved per key: one person may appear under two groups).
+ */
+async function collectCandidates(
+	plans: OwnerPlan[],
+	hostKey: string,
+	hostRecord: MatrixRecord | null,
+): Promise<PersonCandidate[]> {
+	const resolved = new Map<string, Set<string>>();
+	const candidates: PersonCandidate[] = [];
+	for (const plan of plans) {
+		const seen = resolved.get(plan.key) ?? new Set<string>();
+		resolved.set(plan.key, seen);
+		for (const owner of plan.owners) {
+			const record = await ownerRecord(owner, hostKey, hostRecord);
+			candidates.push(...ownerCandidates(plan, owner, record, seen));
+		}
+	}
+	return candidates;
+}
+
+/** Phase 2: one candidate's wire element. */
+async function personElement(candidate: PersonCandidate): Promise<PersonTagElement> {
+	const { plan, owner, personLocator, marker } = candidate;
+	const label = await getTagPersonLabel(personLocator);
+	return {
+		type: 'person',
+		section_tipo: owner.section_tipo,
+		section_id: owner.section_id,
+		tag: buildTagPerson(plan.state, plan.tagId, label.initials, marker),
+		role: label.role,
+		full_name: label.full_name,
+		state: plan.state,
+		tag_id: plan.tagId,
+		label: label.initials.trim().replace(/-/g, '_').slice(0, 22),
+		data: personLocator,
+	};
+}
+
+/**
  * The full tags_persons payload for one host record (PHP get_tags_persons).
+ *
+ * WEIGHED BEFORE THE WORK (RCY-130 review, D2): the owner reads are charged on
+ * the request budget before any is read, and the distinct persons' labels
+ * before any is resolved — a related feed of thousands of owners refuses
+ * request.budget_exceeded instead of reading them.
  *
  * @param config the text_area's `properties.tags_persons` object.
  * @param host the record the text_area belongs to (e.g. rsc167/528).
@@ -227,117 +450,26 @@ async function grantedOwners<Owner extends { section_tipo: string; section_id: S
  */
 export async function buildTagsPersons(
 	config: Record<string, TagsPersonsConfigEntry[]>,
-	host: { section_tipo: string; section_id: StoredSectionId },
+	host: Address,
 	hostRecord: MatrixRecord | null,
-	relatedLocators: { section_tipo: string; section_id: StoredSectionId }[],
+	relatedLocators: Address[],
 	scope: ReadDoorScope | undefined,
 ): Promise<PersonTagElement[]> {
+	// Both sides of the host identity go through the SAME canonicalization, so a
+	// pre-sweep '528' and a post-sweep 528 land on one key instead of two.
+	const self = {
+		section_tipo: host.section_tipo,
+		section_id: canonicalizeStoredSectionId(host.section_id) as StoredSectionId,
+	};
+	const hostKey = addressKey(self);
+	const plans = await ownerPlans(config, self, relatedLocators, scope);
+	chargeRequestBudget(
+		ownerReadCount(plans, hostKey, hostRecord !== null) * PERSON_OWNER_UNITS,
+		'tags_persons.owners',
+	);
+	const candidates = await collectCandidates(plans, hostKey, hostRecord);
+	chargeRequestBudget(candidates.length * PERSON_LABEL_UNITS, 'tags_persons.labels');
 	const result: PersonTagElement[] = [];
-	// Per-call memo of the owner (section, component) grants — dies with the call.
-	const granted = new Map<string, boolean>();
-	// Identity of the host row among owners. Both sides go through the SAME
-	// canonicalization before being stringified into the key, so a pre-sweep
-	// '528' and a post-sweep 528 land on one key instead of two.
-	const hostSectionId = canonicalizeStoredSectionId(host.section_id) as StoredSectionId;
-	const hostKey = `${host.section_tipo}_${hostSectionId}`;
-
-	for (const [relatedSectionTipo, entries] of Object.entries(config)) {
-		if (!Array.isArray(entries)) continue;
-		// Dedup is scoped PER CONFIG KEY (PHP resets $ar_resolved per
-		// get_tags_persons call): the same person may legitimately appear
-		// under two different related-section groups.
-		const resolved = new Set<string>();
-		const refs = relatedLocators
-			.filter((l) => l.section_tipo === relatedSectionTipo)
-			.map((l) => ({
-				section_tipo: l.section_tipo,
-				// The related feed may still hand us pre-sweep strings; the owner
-				// id is echoed as the grouping key, so canonicalize at the door.
-				section_id: canonicalizeStoredSectionId(l.section_id) as StoredSectionId,
-			}));
-
-		for (const entry of entries) {
-			if (typeof entry?.component_tipo !== 'string' || typeof entry.section_tipo !== 'string') {
-				continue;
-			}
-			// Owners: the host itself for self entries (stale ontology
-			// section_id ignored — PHP :1454), one per related record otherwise;
-			// each kept only when the caller may read its persons component.
-			const owners = await grantedOwners(
-				scope,
-				granted,
-				entry.component_tipo,
-				entry.section_tipo === host.section_tipo
-					? [{ section_tipo: host.section_tipo, section_id: hostSectionId }]
-					: refs,
-			);
-
-			const state = typeof entry.state === 'string' && entry.state.length > 0 ? entry.state : 'a';
-			const tagId = entry.tag_id !== undefined && entry.tag_id !== null ? entry.tag_id : 1;
-			const model = await getModelByTipo(entry.component_tipo);
-			if (model === null) continue;
-
-			for (const owner of owners) {
-				let record: MatrixRecord | null;
-				if (hostRecord !== null && `${owner.section_tipo}_${owner.section_id}` === hostKey) {
-					record = hostRecord;
-				} else {
-					const table = await getMatrixTableFromTipo(owner.section_tipo);
-					if (table === null) continue;
-					record = await readMatrixRecord(table, owner.section_tipo, Number(owner.section_id));
-				}
-				if (record === null) continue;
-
-				const items = readComponentItems(record, entry.component_tipo, model) ?? [];
-				for (const item of items) {
-					const stored = item as {
-						section_tipo?: unknown;
-						section_id?: unknown;
-						from_component_tipo?: unknown;
-					};
-					if (typeof stored.section_tipo !== 'string' || stored.section_id === undefined) {
-						continue;
-					}
-					const componentTipo =
-						typeof stored.from_component_tipo === 'string'
-							? stored.from_component_tipo
-							: entry.component_tipo;
-					// PAYLOAD form — canonical id (int for a matrix address, verbatim
-					// for a remote id). This is what `data` carries.
-					const personLocator = {
-						section_tipo: stored.section_tipo,
-						section_id: canonicalizeStoredSectionId(stored.section_id) as StoredSectionId,
-						component_tipo: componentTipo,
-					};
-					// IN-TEXT MARKER form — string id, historical bytes (see header).
-					// Deliberately NOT derived from `personLocator` so the type keeps
-					// the two apart.
-					const personMarkerLocator: PersonMarkerLocator = {
-						section_tipo: stored.section_tipo,
-						section_id: String(stored.section_id),
-						component_tipo: componentTipo,
-					};
-					const dedupKey = `${personLocator.section_tipo}_${personLocator.section_id}`;
-					if (resolved.has(dedupKey)) continue;
-					resolved.add(dedupKey);
-
-					const label = await getTagPersonLabel(personLocator);
-					result.push({
-						type: 'person',
-						section_tipo: owner.section_tipo,
-						section_id: owner.section_id,
-						tag: buildTagPerson(state, tagId, label.initials, personMarkerLocator),
-						role: label.role,
-						full_name: label.full_name,
-						state,
-						tag_id: tagId,
-						label: label.initials.trim().replace(/-/g, '_').slice(0, 22),
-						data: personLocator,
-					});
-				}
-			}
-		}
-	}
-
+	for (const candidate of candidates) result.push(await personElement(candidate));
 	return result;
 }
