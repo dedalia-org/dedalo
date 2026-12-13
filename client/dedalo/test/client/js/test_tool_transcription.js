@@ -27,7 +27,7 @@
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {apply_declined_run, retire_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 import {create_status_panel} from '../../../tools/tool_transcription/js/render_transcription_status.js'
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
 
@@ -567,14 +567,27 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 
 				// the caller keeps it (render_automatic_transcription) — then the remedy
 				instance.declined_run = error.run_result
+				const reports = []
+				instance.status_panel = { report: (r) => reports.push(r) }
 				asked.length = 0
 				answer = false
 				assert.isFalse(await apply_declined_run(instance), 'declined again: nothing written')
 				assert.equal(asked.length, 1, 'asked again before writing')
 				assert.equal(calls.length, 0)
 				assert.deepEqual(instance.declined_run, error.run_result, 'still kept')
+				assert.equal(reports.at(-1)?.action_key, 'action_apply_run_result',
+					'still kept: OFFERED again (the pressed button disabled itself)')
 
+				// a refused write keeps it AND offers it again
+				const original_save = instance.save_transcription
+				instance.save_transcription = async () => { throw new Error('language no longer shown') }
 				answer = true
+				reports.length = 0
+				assert.isFalse(await apply_declined_run(instance), 'refused write: false')
+				assert.deepEqual(instance.declined_run, error.run_result, 'refused write: still kept')
+				assert.equal(reports.at(-1)?.action_key, 'action_apply_run_result', 'refused write: offered again')
+				instance.save_transcription = original_save
+
 				assert.isTrue(await apply_declined_run(instance), 'accepted: written')
 				assert.equal(calls.length, 1)
 				assert.equal(calls[0].changed_data[0].value.value, '<p>hola resultado</p>')
@@ -589,6 +602,18 @@ describe('TOOL_TRANSCRIPTION CLIENT TEST', function() {
 				instance.transcription_component.data.entries = []
 				await (await run_browser_transcription(instance, {}, 'lg-spa')).saved
 				assert.isNull(instance.declined_run, 'retired by the new run')
+
+				// …and by a run of EITHER engine: the run trigger retires it before
+				// it picks the engine (a server run writes its own result)
+				instance.declined_run = { html: '<p>viejo</p>', lang: 'lg-spa' }
+				retire_declined_run(instance)
+				assert.isNull(instance.declined_run)
+				const source = await (await fetch(new URL('../../../tools/tool_transcription/js/render_tool_transcription.js', import.meta.url))).text()
+				const trigger = source.slice(source.indexOf('retire_declined_run(self)\n\t\t\tswitch (engine.type) {'))
+				assert.isAbove(source.indexOf('retire_declined_run(self)\n\t\t\tswitch (engine.type) {'), -1,
+					'retired before the engine switch')
+				assert.include(trigger.slice(0, trigger.indexOf("case 'browser'")), "case 'server'",
+					'the server branch runs after the retirement')
 			} finally {
 				ui.confirm = original_confirm
 			}

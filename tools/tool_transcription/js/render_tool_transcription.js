@@ -1452,6 +1452,10 @@ export const render_automatic_transcription = function (options) {
 			// Two options:
 			// type = browser -> (Default) the engine will be use the default transformer process in client browser
 			// type = server -> the engine will call to any API server to process the av.
+			// EVERY run retires a result kept from an earlier declined one (RCY-112
+			// review): a server run writes its own result, and the older run's
+			// offer, still on screen, must never write over it
+			retire_declined_run(self)
 			switch (engine.type) {
 				case 'server':
 					// return a Promise to be resolved by the API response of the server
@@ -3019,7 +3023,7 @@ export const run_browser_transcription = async function(self, run_options, lang,
 	const started_from = self.shown_transcription().value
 	// a new run retires an earlier declined result: its offer (a button left in
 	// the status panel) must never write an OLDER run over this one
-	self.declined_run = null
+	retire_declined_run(self)
 
 	set_lang_locked(self, true)
 	let response
@@ -3059,11 +3063,26 @@ export const run_browser_transcription = async function(self, run_options, lang,
 
 
 /**
+* RETIRE_DECLINED_RUN
+* A new run (either engine) retires the result kept from an earlier declined
+* browser run: from now on the newest run's result is the one on record, and
+* the old offer must never write over it (RCY-112 review).
+* @param {object} self - tool_transcription instance
+* @returns {void}
+*/
+export const retire_declined_run = function(self) {
+	self.declined_run = null
+}//end retire_declined_run
+
+
+
+/**
 * APPLY_DECLINED_RUN
 * Writes the result of a browser run whose save the archivist DECLINED over
 * their own edits (RCY-112): run_browser_transcription keeps it on
 * `self.declined_run` ({html, lang}) instead of discarding it. Asked again
-* first (the same replace question); declined again, it stays kept. Written,
+* first (the same replace question); declined again, it stays kept — and is
+* OFFERED again on the status panel, as after a refused write. Written,
 * it is gone from the instance. save_transcription still refuses a language the
 * editor no longer shows (RCX-037): a failed write keeps it too.
 * @param {object} self - tool_transcription instance
@@ -3075,20 +3094,29 @@ export const apply_declined_run = async function(self) {
 	if (!kept || typeof kept.html!=='string' || !kept.lang) {
 		return false
 	}
+	// still kept after a second decline or a refused write: OFFERED again (the
+	// pressed button disabled itself — without a new offer nothing on screen
+	// could apply the result that "stays kept")
+	const offer_again = function(severity, detail) {
+		self.status_panel?.report({
+			phase		: 'done',
+			severity	: severity,
+			message		: self.get_tool_label('transcription_error') || 'Transcription error',
+			detail		: detail,
+			action		: action_label(self, 'action_apply_run_result'),
+			action_key	: 'action_apply_run_result'
+		})
+	}
 	const accepted = await confirm_replace_edited(self, kept.lang)
 	if (accepted!==true) {
+		offer_again('warning', `Your ${kept.lang} text was kept; the run's result is still kept.`)
 		return false
 	}
 	try {
 		await self.save_transcription( kept.html, kept.lang )
 	} catch (error) {
 		console.error('[tool_transcription] the kept run result could not be saved:', error);
-		self.status_panel?.report({
-			phase		: 'done',
-			severity	: 'error',
-			message		: self.get_tool_label('transcription_error') || 'Transcription error',
-			detail		: (error && error.message) ? error.message : String(error)
-		})
+		offer_again('error', (error && error.message) ? error.message : String(error))
 		return false
 	}
 	if (self.declined_run===kept) {
