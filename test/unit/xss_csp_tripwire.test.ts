@@ -43,6 +43,13 @@
  *     the served policy carries at run time: the CONFIGURED half of img-src
  *     (geo/direct_tile_hosts.ts), pinned by the configured-host tests (static policy + exactly
  *     those hosts, img-src only, plain DNS names only).
+ * (6) EXACT, NEVER DENIED BY LIST (RCY-397): EVERY directive of the static policy — `script-src`
+ *     and `connect-src` above all — equals an allowlist whose every non-keyword source names
+ *     where it comes from (index.html's importmap hash, DEDALO_MEDIA_WEB_BASE, ONTOLOGY_SERVERS +
+ *     CODE_SERVERS, DIRECT_TILE_HOSTS), read from config here rather than from the builder. A
+ *     `'unsafe-inline'`/`://` denylist passed `https:`, `*`, `data:` and a bare host — each of
+ *     which re-opens stored XSS (script-src) or exfiltration (connect-src). The check itself is
+ *     driven on synthetic widened lists.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -112,6 +119,124 @@ function imgSrcProblems(
 	return problems;
 }
 
+/**
+ * What is wrong with a directive's source list against its EXACT allowlist: every source the
+ * allowlist does not name, every source repeated beyond its one place, and every allowed source
+ * that is absent. An allowlist, never a denylist (RCY-397): a scheme-wide source (`https:`), a
+ * wildcard, `data:`, a bare host (`cdn.example.org`) or a duplicated `blob:` spells nothing a
+ * denylist of `'unsafe-inline'` / `://` looks for, and each one re-opens stored XSS in
+ * `script-src` (or exfiltration in `connect-src`).
+ */
+function exactListProblems(sources: readonly string[], allowed: readonly string[]): string[] {
+	const allowedSet = new Set(allowed);
+	const seen = new Set<string>();
+	const problems: string[] = [];
+	for (const source of sources) {
+		if (!allowedSet.has(source) || seen.has(source)) problems.push(source);
+		seen.add(source);
+	}
+	for (const source of allowed) {
+		if (!seen.has(source)) problems.push(`missing ${source}`);
+	}
+	return problems;
+}
+
+/** The fresh sha256 source of the ONE inline script the page ships (index.html's importmap). */
+function importmapHashSource(): string {
+	const html = readFileSync(join(ROOT, 'client/dedalo/core/page/index.html'), 'utf8');
+	const importmap = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '';
+	return `'sha256-${createHash('sha256').update(importmap).digest('base64')}'`;
+}
+
+/**
+ * The media origin read from its CONFIG source (`DEDALO_MEDIA_WEB_BASE` → config.media.webBase),
+ * not from the builder's own constant: an absolute base on another origin is the one media host
+ * a directive may name; a relative base is same-origin and `'self'` covers it.
+ */
+function configuredMediaOrigin(): string {
+	const base = config.media.webBase;
+	return /^https?:\/\//.test(base) ? (URL.parse(base)?.origin ?? '') : '';
+}
+
+/** The configured update masters (ONTOLOGY_SERVERS / CODE_SERVERS), by the rule pinned on synthetic entries below. */
+function configuredUpdateMasterOrigins(): readonly string[] {
+	return deriveUpdateMasterOrigins([...config.ontologyIo.servers, ...config.update.codeServers]);
+}
+
+/** The envelope prefix (object-src + frame-src): the configured media base + the image folder. */
+function configuredEmbedSource(): string {
+	return configuredMediaOrigin() === ''
+		? ''
+		: `${config.media.webBase}${config.media.image.folder}/`;
+}
+
+/**
+ * The WHOLE static page policy (no configured direct tile host), directive by directive, each an
+ * EXACT allowlist whose every non-keyword value names where it comes from: the importmap hash
+ * from index.html, the media origin / envelope prefix from DEDALO_MEDIA_WEB_BASE, the update
+ * masters from ONTOLOGY_SERVERS + CODE_SERVERS, the tile hosts from DIRECT_TILE_HOSTS. Nothing
+ * else — no scheme-wide source, wildcard or literal host — is in any list.
+ */
+function expectedStaticPolicy(): [string, string[]][] {
+	const media = configuredMediaOrigin();
+	const withMediaOrigin = (sources: string[]): string[] =>
+		media === '' ? sources : [...sources, media];
+	const embed = configuredEmbedSource();
+	const withEmbed = (sources: string[]): string[] => (embed === '' ? sources : [...sources, embed]);
+	return [
+		['default-src', ["'self'"]],
+		// 'unsafe-eval': ledgered residue (third-party libs build functions from strings — see the
+		// static_asset.ts header census); it does not weaken the no-unsafe-inline control
+		['script-src', ["'self'", "'unsafe-eval'", 'blob:', importmapHashSource()]],
+		['worker-src', ["'self'", 'blob:']],
+		['style-src', ["'self'", "'unsafe-inline'"]],
+		['img-src', [...withMediaOrigin(["'self'", 'data:', 'blob:']), ...DIRECT_TILE_HOSTS]],
+		['media-src', withMediaOrigin(["'self'", 'blob:'])],
+		['font-src', ["'self'", 'data:']],
+		['connect-src', [...withMediaOrigin(["'self'", 'blob:']), ...configuredUpdateMasterOrigins()]],
+		['frame-src', withEmbed(["'self'", 'blob:'])],
+		['frame-ancestors', ["'self'"]],
+		['object-src', withEmbed(["'self'"])],
+		['base-uri', ["'self'"]],
+		['form-action', ["'self'"]],
+	];
+}
+
+/** A policy as ordered [directive, sources] pairs — every directive, a repeated one included. */
+function parsePolicy(csp: string): [string, string[]][] {
+	return csp
+		.split(';')
+		.map((segment) => segment.trim())
+		.filter((segment) => segment !== '')
+		.map((segment) => {
+			const [name = '', ...sources] = segment.split(/\s+/);
+			return [name, sources];
+		});
+}
+
+/** The exact allowlist of one directive of the static policy. */
+function allowedFor(name: string): string[] {
+	return expectedStaticPolicy().find(([directiveName]) => directiveName === name)?.[1] ?? [];
+}
+
+/** The widenings no code- or data-carrying directive may gain, whatever the denylist would say. */
+const WIDENINGS: readonly string[] = [
+	'https:',
+	'http:',
+	'ws:',
+	'wss:',
+	'*',
+	'data:',
+	'filesystem:',
+	'cdn.example.org',
+	'*.example.org',
+	'https://cdn.example.org',
+	"'unsafe-inline'",
+	"'unsafe-hashes'",
+	"'strict-dynamic'",
+	"'nonce-abc'",
+];
+
 describe('XSS-02 — enforcing app CSP', () => {
 	test('script-src forbids unsafe-inline / unsafe-hashes (the stored-XSS control)', () => {
 		const scriptSrc = directive(APP_CSP, 'script-src');
@@ -120,24 +245,65 @@ describe('XSS-02 — enforcing app CSP', () => {
 		expect(scriptSrc).not.toContain("'unsafe-hashes'");
 	});
 
-	test('no third-party origin in script-src / connect-src (no-remote-code, RC-01)', () => {
-		// script-src: ABSOLUTE — code loads from this app origin only, ever.
-		for (const src of directive(APP_CSP, 'script-src')) {
-			expect(src.includes('://'), `script-src must not allow a remote origin: ${src}`).toBe(false);
+	test("script-src is EXACTLY 'self', 'unsafe-eval', blob: and the importmap hash (no-remote-code, RC-01)", () => {
+		// ABSOLUTE: code loads from this app origin only, ever. An exact list, not a '://' denylist
+		// (RCY-397): `https:`, `*`, `data:` or a bare `cdn.example.org` carry no '://' and would let
+		// a stored `<script src=…>` run in a curator's session.
+		const scriptSrc = directive(APP_CSP, 'script-src');
+		expect(exactListProblems(scriptSrc, allowedFor('script-src'))).toEqual([]);
+		expect(scriptSrc).toEqual(["'self'", "'unsafe-eval'", 'blob:', importmapHashSource()]);
+	});
+
+	test('connect-src is EXACTLY self, blob:, the configured media origin and the configured update masters', () => {
+		// Two CONFIG-DERIVED classes, never a hardcoded one: the install's OWN media host
+		// (DEDALO_MEDIA_WEB_BASE — split-origin installs fetch the transcription WAV from it) and the
+		// update masters it is configured to pull from (ONTOLOGY_SERVERS / CODE_SERVERS — both panels
+		// interrogate them FROM THE BROWSER). Read from config here, not from the builder's constants,
+		// so the builder cannot both widen and agree with itself. Anything else — a scheme-wide source,
+		// a wildcard, data:, a bare or scheme-qualified host — is an exfiltration channel and fails.
+		const connectSrc = directive(APP_CSP, 'connect-src');
+		expect(exactListProblems(connectSrc, allowedFor('connect-src'))).toEqual([]);
+		expect(connectSrc).toEqual(allowedFor('connect-src'));
+		// the builder's config-derived constants ARE the config (no second source of a host)
+		expect(MEDIA_CSP_ORIGIN).toBe(configuredMediaOrigin());
+		expect([...UPDATE_MASTER_CSP_ORIGINS]).toEqual([...configuredUpdateMasterOrigins()]);
+	});
+
+	test('EVERY directive of the static policy is EXACTLY its allowlist — none added, dropped, repeated or widened', () => {
+		// The whole policy, so no directive is left on a denylist: a second `script-src` segment, a
+		// new directive, or a widened worker-src/style-src/media-src/font-src/default-src goes red.
+		expect(parsePolicy(APP_CSP)).toEqual(expectedStaticPolicy());
+	});
+
+	test('the exact-list check refuses every widening of script-src and connect-src (SYNTHETIC, box-independent)', () => {
+		// Driven on synthetic lists so the check itself is proved, not only today's policy: a
+		// widening wherever it sits in the list, a repeated allowed source, a missing one.
+		for (const name of ['script-src', 'connect-src']) {
+			const sound = allowedFor(name);
+			expect(sound.length, name).toBeGreaterThan(0);
+			expect(exactListProblems(sound, sound), name).toEqual([]);
+			for (const wide of WIDENINGS) {
+				expect(exactListProblems([...sound, wide], sound), `${name} + ${wide}`).toEqual([wide]);
+				expect(exactListProblems([wide, ...sound], sound), `${wide} + ${name}`).toEqual([wide]);
+			}
+			// blob: is allowed once; a second one (or any repeat) is still a problem
+			expect(exactListProblems([...sound, 'blob:'], sound), `${name} blob: twice`).toEqual([
+				'blob:',
+			]);
+			expect(exactListProblems(sound.slice(1), sound), `${name} missing`).toEqual([
+				`missing ${sound[0]}`,
+			]);
 		}
-		// connect-src tolerates exactly two CONFIG-DERIVED classes, never a
-		// hardcoded one: the install's OWN media host (DEDALO_MEDIA_WEB_BASE —
-		// split-origin installs fetch the transcription WAV from it) and the
-		// update masters it is configured to pull from (ONTOLOGY_SERVERS /
-		// CODE_SERVERS — both panels interrogate them FROM THE BROWSER). Anything
-		// else with a scheme is a third party and fails here.
-		const tolerated = new Set(
-			[MEDIA_CSP_ORIGIN, ...UPDATE_MASTER_CSP_ORIGINS].filter((origin) => origin !== ''),
-		);
-		for (const src of directive(APP_CSP, 'connect-src')) {
-			if (tolerated.has(src)) continue;
-			expect(src.includes('://'), `connect-src must not allow a remote origin: ${src}`).toBe(false);
-		}
+		// a master is admitted only when configured: an unconfigured one is a stray host
+		const master = 'https://master.example.org';
+		expect(
+			exactListProblems([...allowedFor('connect-src'), master], allowedFor('connect-src')),
+		).toEqual([master]);
+		expect(exactListProblems(["'self'", 'blob:', master], ["'self'", 'blob:', master])).toEqual([]);
+		// …and the whole-policy comparison sees a repeated directive the per-directive reader skips
+		const doubled = `${APP_CSP}; script-src https:`;
+		expect(directive(doubled, 'script-src')).toEqual(directive(APP_CSP, 'script-src'));
+		expect(parsePolicy(doubled)).not.toEqual(expectedStaticPolicy());
 	});
 
 	test('every configured update master reaches connect-src — and never script-src', () => {
