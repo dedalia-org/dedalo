@@ -233,6 +233,11 @@ function qualifiedTargets(rows: readonly UserRow[]): { userId: number; email: st
 	return [...targets.values()];
 }
 
+/** Long enough to name an account, and in its ONE canonical spelling (RCY-162). */
+function isRecoverableIdentifier(trimmed: string): boolean {
+	return trimmed.length >= 2 && isCanonicalRecoveryIdentifier(trimmed);
+}
+
 /**
  * Step 1: resolve the identifier, store a one-time code (hash only) and email
  * it. ALWAYS returns the same generic response so the caller cannot tell
@@ -272,7 +277,7 @@ export async function requestPasswordReset(
 	// ONE canonical form (RCY-162): every bucket below and the lookup read the same
 	// string, or a display name / control character would mint a fresh "per-account"
 	// bucket per spelling of one address — the OPS-06 inbox cap gone.
-	if (trimmed.length < 2 || !isCanonicalRecoveryIdentifier(trimmed)) {
+	if (!isRecoverableIdentifier(trimmed)) {
 		await normalizeTiming(trimmed);
 		return response;
 	}

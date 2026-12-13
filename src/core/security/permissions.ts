@@ -701,10 +701,8 @@ async function ruleOrderGrant(
 	// holds on a SECTION that carries section info (not a component tipo, not a
 	// log section that suppresses the group). 'all' names no element: no read is
 	// built on it (it is kept for its AUTHZ-05 shape only).
-	if (tipo === 'all' && /^[a-z]+[0-9]+$/.test(parentTipo)) return RULE_READ;
-	if (tipo === INVERSE_RELATIONS_COMPONENT && /^[a-z]+[0-9]+$/.test(parentTipo)) {
-		return containedRule(RULE_READ, parentTipo, tipo);
-	}
+	const wildcard = await relatedWildcardGrant(parentTipo, tipo);
+	if (wildcard !== null) return wildcard;
 
 	// Maintenance-area gate: BLOCKS non-admin/non-dev (does not grant; admins
 	// fall through to the matrix).
@@ -712,6 +710,20 @@ async function ruleOrderGrant(
 		return RULE_DENIED;
 	}
 	return null;
+}
+
+/**
+ * The related "who-calls-me" read wildcards of {@link ruleOrderGrant} (AUTHZ-05 +
+ * E1, see the comment there): null when `tipo` is neither, or the parent is not a
+ * concrete section tipo.
+ */
+async function relatedWildcardGrant(
+	parentTipo: string,
+	tipo: string,
+): Promise<PermissionGrant | null> {
+	if (!/^[a-z]+[0-9]+$/.test(parentTipo)) return null;
+	if (tipo === 'all') return RULE_READ;
+	return tipo === INVERSE_RELATIONS_COMPONENT ? containedRule(RULE_READ, parentTipo, tipo) : null;
 }
 
 /** {@link getPermissions} with the authority that answered (see {@link GrantBasis}). */
@@ -799,14 +811,18 @@ async function containedRule(
 ): Promise<PermissionGrant> {
 	if (grant.level === 0 || tipo === parentTipo) return grant;
 	if (!(await ownElement(parentTipo, tipo))) return RULE_DENIED;
-	// An ALIAS inside the section whose TARGET is foreign reads the target's
-	// data: contained on both sides (C2 review), whichever path judged it.
+	return (await aliasTargetIsForeign(parentTipo, tipo)) ? RULE_DENIED : grant;
+}
+
+/**
+ * An ALIAS inside the section whose TARGET is foreign reads the target's data:
+ * contained on both sides (C2 review), whichever path judged it.
+ */
+async function aliasTargetIsForeign(parentTipo: string, tipo: string): Promise<boolean> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
 	const target = await resolveAliasTargetTipo(tipo).catch(() => null);
-	if (target !== null && target !== tipo && !(await ownElement(parentTipo, target))) {
-		return RULE_DENIED;
-	}
-	return grant;
+	if (target === null || target === tipo) return false;
+	return !(await ownElement(parentTipo, target));
 }
 
 /** `tipo` is the section's own node or one of its section-info components (a SECTION parent). */

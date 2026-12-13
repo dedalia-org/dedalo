@@ -2174,7 +2174,7 @@ async function assemblePlainSearch(
 				...(principal === undefined ? {} : { principal }),
 				...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
 				includeRootUser: options.includeRootUser === true,
-				...(options.recordIntent === undefined ? {} : { recordIntent: options.recordIntent }),
+				recordIntent: options.recordIntent,
 				depth: 0,
 			},
 			params,
