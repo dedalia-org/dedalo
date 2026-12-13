@@ -502,6 +502,53 @@ describe.if(DB_READY)('start: a section record deep link reopens inside its navi
 		expect(stored.offset).toBe(1);
 		expect(stored.filter_by_locators).toEqual(pinsOf([first, middle]));
 	});
+
+	// RCY-145: a single-pin read reads back no navigation.
+	/** A read of `sqo` with session navigation ON (the MCP dedalo_read_record / agent shape: no offset sent); the row ids. */
+	async function sessionReadIds(
+		sqo: Record<string, unknown>,
+		context: ApiRequestContext,
+	): Promise<number[]> {
+		const outcome = await dispatchRqo(
+			{
+				action: 'read',
+				dd_api: 'dd_core_api',
+				source: {
+					action: 'list',
+					model: 'section',
+					tipo: SECTION,
+					section_tipo: SECTION,
+					mode: 'edit',
+					lang: 'lg-spa',
+				},
+				sqo,
+			} as unknown as Rqo,
+			context,
+		);
+		expect(outcome.status).toBe(200);
+		const data = (
+			outcome.body.data as { data: { typo?: string; entries?: { section_id: number }[] }[] }
+		).data;
+		return (data.find((item) => item.typo === 'sections')?.entries ?? []).map((entry) =>
+			Number(entry.section_id),
+		);
+	}
+
+	test('RCY-145: a pinned record read sending no offset is not moved by the stored offset', async () => {
+		const context = freshContext();
+		const [first, middle, last] = recordIds as [number, number, number];
+		setSessionSqo(context.session!, SECTION, {
+			section_tipo: [SECTION],
+			filter_by_locators: pinsOf([first, middle, last]),
+			limit: 1,
+			offset: 2,
+		});
+		const pin = { section_tipo: [SECTION], filter_by_locators: pinsOf([first]), limit: 1 };
+		expect(await sessionReadIds(pin, context)).toEqual([first]);
+		// control: a NAVIGATION read (no pin) still re-enters the stored offset
+		const navigation = { section_tipo: [SECTION], limit: 1 };
+		expect(await sessionReadIds(navigation, context)).toEqual([last]);
+	});
 });
 
 describe('record_position predicates (the client is_pinned_record_view rule)', () => {

@@ -4055,8 +4055,13 @@ export async function readSectionRowsEmission(
 	// re-enter the user's navigation. Runs BEFORE the limit/order capture
 	// below so a merged session value counts as client-sent (PHP passes the
 	// merged sqo straight to sections). ALS session read at call time.
+	// A SINGLE-RECORD PIN is not navigation (RCY-145 — the store-side rule
+	// below, concepts/sqo.ts isSingleRecordPin): it reads back nothing, or a
+	// pinned read that sends no offset/filter (the MCP dedalo_read_record, the
+	// in-app agent) inherited the user's list offset and filter and answered
+	// empty or another record set.
 	const sessionSave = (source as { session_save?: boolean }).session_save ?? true;
-	if (sessionSave) {
+	if (sessionSave && !isSingleRecordPin(rqo.sqo)) {
 		const { currentRequestContext } = await import('../security/request_context.ts');
 		const storedSqo = currentRequestContext()?.session?.sqoSession?.[callerTipo];
 		if (storedSqo !== undefined) {

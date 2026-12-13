@@ -78,7 +78,7 @@ const SITUATION = situation({
 	})),
 });
 
-const ROOT = { userId: -1, username: 'root', isAdmin: true, isGlobalAdmin: true } as Principal;
+const ROOT = { userId: -1, username: 'root', isAdmin: true, isGlobalAdmin: true } as unknown as Principal;
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
