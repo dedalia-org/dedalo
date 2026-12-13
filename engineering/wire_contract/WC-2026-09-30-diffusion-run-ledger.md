@@ -155,3 +155,12 @@ Mutation-verified per fsync. Wire shape unchanged; no fixture interaction.
   TARGET LEDGER follows the target …" (sql: tail fails after writeRows → 'published' rows,
   supersede done, a later delete settle removes the record). Mutants: ledger back in the tail
   3 red, no savepoint 7 red.
+- **Review fold (same day):** a unit that cannot COMMIT at all after writing the target (its own
+  supersede / 'published' insert / removal failing, the connection lost) replays its publication
+  ledger like its removal ledger (`runner.ts` `PublicationLedger`, `replayTargetLedgers`, in a
+  fenced unit of its own), only for the records still present under the lock (one deleted since
+  was handled by its delete door). Gates: `diffusion_runner_native` "the TARGET LEDGER, review:
+  a unit that cannot COMMIT …" (first supersede throws → 'published' rows + supersede replayed)
+  and "… ledgers only the records still present". Mutants: publication not kept 1, presence
+  ignored 1. The 'failing dd1758 insert … nothing of it commits' leg of the resume gate still
+  holds: the replay meets the same refused insert, is logged, and commits nothing.

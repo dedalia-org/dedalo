@@ -108,7 +108,7 @@ import {
 import { readRunLedger } from '../../src/diffusion/jobs/run_ledger.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
-import { runJob } from '../../src/diffusion/runner.ts';
+import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import { executeSqlDeleteTargets } from '../../src/diffusion/targets/mariadb/delete_record.ts';
 import * as mediaIndex from '../../src/diffusion/targets/mediastore/media_index.ts';
@@ -782,6 +782,71 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 		}
 	}, 120_000);
 
+	test("the TARGET LEDGER, review: a unit that cannot COMMIT after writeRows (its own supersede fails) replays its 'published' rows and the supersede in a fenced unit of their own", async () => {
+		const pool = getTargetPool(SQL_DATABASE);
+		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
+		await pool.unsafe(`DROP TABLE IF EXISTS \`${SQL_PRIMARY_TABLE}\``, []);
+		await sweepZzdifLedger();
+		const owedId = await logDiffusionActivity({
+			sectionTipo: ZZDIF_SECTION,
+			sectionId: ZZDIF_PUBLISHABLE_ID,
+			elementTipo: ZZDIF_ELEMENT,
+			action: DIFFUSION_ACTION.unpublishPending,
+			userId: OWNER,
+			decidedBy: DECIDED_BY_RUNNER,
+		});
+		const original = bridge.supersedeOwedUnpublishesOnPublish;
+		let calls = 0;
+		const supersede = spyOn(bridge, 'supersedeOwedUnpublishesOnPublish').mockImplementation(
+			async (...args) => {
+				calls++;
+				if (calls === 1) throw new Error('injected: the unit cannot write its publication ledger');
+				return original(...args);
+			},
+		);
+		try {
+			let run: DiffusionJobRow;
+			try {
+				run = await runSql();
+			} finally {
+				supersede.mockRestore();
+			}
+			expect(run.state).toBe('failed');
+			expect(calls, 'the publication ledger was never replayed').toBeGreaterThan(1);
+			expect(await tableIds()).toEqual(PUBLISHABLE_IDS);
+			expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
+			expect((await owedRow(owedId)).stamp.superseded).toBe(REPUBLISHED_REASON);
+		} finally {
+			await sweepZzdifLedger();
+			await runSql().catch(() => undefined);
+			await sweepZzdifLedger();
+		}
+	}, 120_000);
+
+	test('the TARGET LEDGER, review: a replayed publication ledgers only the records still present (one deleted since was handled by its delete door)', async () => {
+		await sweepZzdifLedger();
+		const fence = async (work: () => Promise<void>) => {
+			await work();
+			return { acquired: true };
+		};
+		const ledger = {
+			kind: 'publication' as const,
+			sectionTipo: ZZDIF_SECTION,
+			elementTipo: ZZDIF_ELEMENT,
+			userId: OWNER,
+			published: [...PUBLISHABLE_IDS],
+			logged: true,
+		};
+		try {
+			const [gone, ...kept] = PUBLISHABLE_IDS;
+			await replayTargetLedgers([ledger], fence, async () => new Set(kept.map(String)));
+			expect(await publishedActivityIds()).toEqual(kept);
+			expect(gone).toBeDefined();
+		} finally {
+			await sweepZzdifLedger();
+		}
+	}, 60_000);
+
 	test("the TARGET LEDGER follows the target (owner 2026-12-13): a unit whose tail fails AFTER writeRows still commits the 'published' rows and the supersede of what it published — and a later delete removes the record", async () => {
 		const pool = getTargetPool(SQL_DATABASE);
 		sqlTablesCreated.add(SQL_PRIMARY_TABLE);
@@ -821,7 +886,9 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 			// … and the debt the publication outran is settled.
 			expect((await owedRow(owedId)).stamp.superseded).toBe(REPUBLISHED_REASON);
 
-			// The record is deleted later: its intent's settle removes the public row.
+			// The record is deleted later: its intent's settle removes the public row
+			// (targets come from the ontology map, not from 'published' rows — this half
+			// pins that the failed run left nothing that blocks the withdrawal).
 			intent = await logDiffusionActivity({
 				sectionTipo: ZZDIF_SECTION,
 				sectionId: ZZDIF_PUBLISHABLE_ID,

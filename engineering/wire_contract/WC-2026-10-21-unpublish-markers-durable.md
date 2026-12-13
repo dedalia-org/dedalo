@@ -44,7 +44,7 @@
   target lock, then the run fails — the rows are ordered before any later publish of the
   record (whose supersede settles them). (2) A unit that cannot commit (connection lost,
   COMMIT refused, the ledger write itself failing) gets its ledgers written by
-  `replayRemovalLedgers` in a fenced unit of their own (lease re-read: a revoked runner writes
+  `replayTargetLedgers` (formerly `replayRemovalLedgers`) in a fenced unit of their own (lease re-read: a revoked runner writes
   nothing and the new epoch repeats the batch; target lock taken), failure logged, the unit's
   error rethrown. `unpublished` stays idempotent; a lost-COMMIT-answer replay may add a
   second `unpublish_pending` row — harmless, never a lost one. A crash mid-unit is covered by

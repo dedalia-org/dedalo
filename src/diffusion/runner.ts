@@ -289,7 +289,7 @@ export function publishedRecordsOf(
  * - THE REPLAY, for a unit that cannot commit at all (the connection lost, the
  *   COMMIT refused, the ledger write itself failing): the runner kept each
  *   ledger and writes it again after the rollback IN ITS OWN FENCED UNIT
- *   (replayRemovalLedgers) — the lease re-read (a revoked runner writes
+ *   (replayTargetLedgers — removals and publications alike) — the lease re-read (a revoked runner writes
  *   nothing; the new epoch repeats the batch) and the target lock taken.
  *   RESIDUAL (narrow, ledgered here): between the rollback and that unit
  *   another job may take the lock and republish the record; the replayed debt
@@ -300,6 +300,7 @@ export function publishedRecordsOf(
  * checkpoint and repeats the removal.
  */
 export interface RemovalLedger {
+	kind: 'removal';
 	sectionTipo: string;
 	elementTipo: string;
 	userId: number;
@@ -307,6 +308,51 @@ export interface RemovalLedger {
 	confirmed: (number | string)[];
 	/** Not proved removed → one unpublish_pending row each. */
 	pending: (number | string)[];
+}
+
+/**
+ * The publication half of a unit's target ledger: the records its target phase
+ * published (rows / documents written), whose 'published' rows (primary only)
+ * and supersede of owed runner debt follow the target like the removal's.
+ */
+export interface PublicationLedger {
+	kind: 'publication';
+	sectionTipo: string;
+	elementTipo: string;
+	userId: number;
+	/** The records written to the target (vanished ones already filtered out). */
+	published: number[];
+	/** A PRIMARY batch: one 'published' row per record (linked records ride their primary's). */
+	logged: boolean;
+}
+
+/** One entry of a unit's target ledger (what its target phase committed apart from it). */
+export type TargetLedger = RemovalLedger | PublicationLedger;
+
+/**
+ * Write one publication's dd1758 rows on the ambient connection: the supersede
+ * first (W7 review 2 #1 — a retry can never remove what was just made public),
+ * then one 'published' row per primary record. FATAL on failure (the unit fails;
+ * a unit that cannot commit replays it).
+ */
+async function writePublicationLedger(ledger: PublicationLedger): Promise<void> {
+	await supersedeOwedUnpublishesOnPublish(ledger.sectionTipo, ledger.published, ledger.elementTipo);
+	if (!ledger.logged) return;
+	for (const sectionId of ledger.published) {
+		await logDiffusionActivity({
+			sectionTipo: ledger.sectionTipo,
+			sectionId,
+			elementTipo: ledger.elementTipo,
+			action: DIFFUSION_ACTION.published,
+			userId: ledger.userId,
+		});
+	}
+}
+
+/** Write one target-ledger entry (removal or publication). */
+async function writeTargetLedger(ledger: TargetLedger): Promise<void> {
+	if (ledger.kind === 'removal') await writeRemovalLedger(ledger);
+	else await writePublicationLedger(ledger);
 }
 
 /** Write one removal's dd1758 rows on the ambient connection (the unit's, in the runner). */
@@ -332,26 +378,42 @@ async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
 }
 
 /**
- * A unit that could not commit: its removal ledgers, written again after its
+ * A unit that could not commit: its target ledger, written again after its
  * rollback inside `fence` (the runner's fenced unit: lease + target lock — see
  * RemovalLedger). A failure is logged, never thrown (the caller rethrows the
  * unit's own error). 'unpublished' is idempotent (ledgerConfirmedWithdrawals
  * skips a record already recorded so). A pending row is not: when the
  * COMMIT's answer was lost after the server committed, the replay adds a
  * second one — harmless (the retry is idempotent), whereas skipping it could
- * lose the only debt.
+ * lose the only debt. A publication is replayed only for the records still
+ * present (`stillPresent`, asked under the lock): one deleted since was
+ * handled by its delete door, and a 'published' row after its withdrawal would
+ * show it public again; a duplicate 'published' row is accepted (owner,
+ * 2026-12-13).
  */
-export async function replayRemovalLedgers(
-	ledgers: readonly RemovalLedger[],
+export async function replayTargetLedgers(
+	ledgers: readonly TargetLedger[],
 	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
 ): Promise<void> {
 	if (ledgers.length === 0) return;
-	const pending = ledgers.reduce((sum, ledger) => sum + ledger.pending.length, 0);
-	const confirmed = ledgers.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
-	const lost = `a failed unit's removal ledger was NOT replayed (${pending} pending, ${confirmed} confirmed)`;
+	const removals = ledgers.filter((ledger) => ledger.kind === 'removal');
+	const publications = ledgers.filter((ledger) => ledger.kind === 'publication');
+	const pending = removals.reduce((sum, ledger) => sum + ledger.pending.length, 0);
+	const confirmed = removals.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
+	const published = publications.reduce((sum, ledger) => sum + ledger.published.length, 0);
+	const lost = `a failed unit's target ledger was NOT replayed (${pending} pending, ${confirmed} confirmed, ${published} published)`;
 	try {
 		const outcome = await fence(async () => {
-			for (const ledger of ledgers) await writeRemovalLedger(ledger);
+			for (const ledger of ledgers) {
+				if (ledger.kind === 'removal') {
+					await writeRemovalLedger(ledger);
+					continue;
+				}
+				const present = await stillPresent(ledger.sectionTipo, ledger.published);
+				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
+				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept });
+			}
 		});
 		if (!outcome.acquired)
 			console.error(`[diffusion runner] ${lost}: the target fence was not acquired`);
@@ -383,12 +445,13 @@ export async function removeOrLedgerDebt(
 		elementTipo: string;
 		userId: number;
 		errorLines: string[];
-		survivors?: RemovalLedger[];
+		survivors?: TargetLedger[];
 	},
 ): Promise<void> {
 	const removal = await session.removeRecords(section, sectionIds);
 	const unconfirmed = new Set((removal.unconfirmed?.sectionIds ?? []).map(String));
 	const ledger: RemovalLedger = {
+		kind: 'removal',
 		sectionTipo: section.sectionTipo,
 		elementTipo: context.elementTipo,
 		userId: context.userId,
@@ -396,7 +459,7 @@ export async function removeOrLedgerDebt(
 		pending: [...(removal.unconfirmed?.sectionIds ?? [])],
 	};
 	context.survivors?.push(ledger);
-	await writeRemovalLedger(ledger);
+	await writeTargetLedger(ledger);
 	if (removal.unconfirmed === undefined) return;
 	context.errorLines.push(
 		`${section.sectionTipo} ${removal.unconfirmed.sectionIds.length} record(s) not fully unpublished: ${removal.unconfirmed.reason} — ledgered pending for the retry queue`,
@@ -593,10 +656,11 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					`${fieldError.sectionTipo}:${fieldError.sectionId} ${fieldError.columnName}: ${fieldError.message}`,
 			);
 
-			// The removal ledgers of THIS unit (RemovalLedger — RCY-244): committed by
-			// it even when its tail fails (the savepoint below), written again in a
-			// fenced unit of their own when it cannot commit at all.
-			const survivors: RemovalLedger[] = [];
+			// The target ledger of THIS unit (RemovalLedger / PublicationLedger —
+			// RCY-244, owner 2026-12-13): committed by it even when its tail fails (the
+			// savepoint below), written again in a fenced unit of their own when it
+			// cannot commit at all.
+			const survivors: TargetLedger[] = [];
 			let tailFailure: { error: unknown } | null = null;
 			const unit = await fenced(async () => {
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
@@ -637,6 +701,19 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					}
 					await session.writeGraphs(batch.section, documents);
 				}
+				// What the target now holds is kept BEFORE anything else can fail (the
+				// removal below included): a unit that cannot commit replays it.
+				const publication: PublicationLedger = {
+					kind: 'publication',
+					sectionTipo: batch.section.sectionTipo,
+					elementTipo: job.spec.diffusion_element_tipo,
+					userId: job.owner_user_id,
+					published: publishing
+						.filter((record) => !vanished.has(String(record.sectionId)))
+						.map((record) => Number(record.sectionId)),
+					logged: isPrimary,
+				};
+				if (publication.published.length > 0) survivors.push(publication);
 				if (unpublishIds.length > 0) {
 					await removeOrLedgerDebt(session, batch.section, unpublishIds, {
 						elementTipo: job.spec.diffusion_element_tipo,
@@ -650,32 +727,12 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 				// 2026-12-13): written BEFORE the savepoint below, so a failing tail never
 				// rolls them back while the publication stands. A requeued resume repeats
 				// the batch and may add a second 'published' row: accepted.
-				// dd1758 publication ledger: one 'published' row per PRIMARY record
-				// per element (PHP diffusion_activity_logger convention; linked
-				// frontier records ride their primary's trail). FATAL on failure: a
-				// published record without its row is never unpublished on delete.
-				// W7 review 2 #1: the records this unit published settle any unpublish
-				// still owed for them on this element — committed with the write, so a
-				// retry can never remove what this run just made public.
-				await supersedeOwedUnpublishesOnPublish(
-					batch.section.sectionTipo,
-					publishing
-						.filter((record) => !vanished.has(String(record.sectionId)))
-						.map((record) => Number(record.sectionId)),
-					job.spec.diffusion_element_tipo,
-				);
-				if (isPrimary) {
-					for (const record of publishing) {
-						if (vanished.has(String(record.sectionId))) continue;
-						await logDiffusionActivity({
-							sectionTipo: record.sectionTipo,
-							sectionId: Number(record.sectionId),
-							elementTipo: job.spec.diffusion_element_tipo,
-							action: 1, // published
-							userId: job.owner_user_id,
-						});
-					}
-				}
+				// dd1758 publication ledger (PublicationLedger): one 'published' row per
+				// PRIMARY record per element (PHP diffusion_activity_logger convention;
+				// linked frontier records ride their primary's trail) — the inspector's
+				// publication history — and the supersede of any unpublish still owed
+				// for them on this element (W7 review 2 #1).
+				if (publication.published.length > 0) await writePublicationLedger(publication);
 				// ── TAIL ── (run ledger, progress, checkpoint) under a SAVEPOINT once the
 				// target was written: a tail that fails rolls back to it — nothing of the
 				// batch's RUN state commits (DIFF-1) — and the unit still COMMITS the target
@@ -744,9 +801,16 @@ async function runPublicationJob(job: DiffusionJobRow, lease: JobLease): Promise
 					return null;
 				}
 			}).catch(async (error: unknown) => {
-				// No shouldStop: a cancel must not drop the debt of what was already removed.
-				await replayRemovalLedgers(survivors, (work) =>
-					withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
+				// No shouldStop: a cancel must not drop the ledger of what the target already holds.
+				await replayTargetLedgers(
+					survivors,
+					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
+					async (sectionTipo, sectionIds) => {
+						const table = await getMatrixTableFromTipo(sectionTipo);
+						return table === null
+							? new Set(sectionIds.map(String))
+							: existingSectionIds(table, sectionTipo, sectionIds);
+					},
 				);
 				throw error;
 			});
