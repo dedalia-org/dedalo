@@ -157,16 +157,22 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
  * binding of `src/` or `tools/` (every declarator of a let/const/var, exported
  * or not, or a class) that an EXPORTED callable fills — a function declaration
  * (`export default` too), an arrow or function expression, a static method, a
- * method of a module-scope object literal or class singleton (`this` = the
- * binding; private methods are no door), or a name exported through
- * `export { a as b }` — from a value that can hold something CALLABLE: a
- * parameter, or a local that carries one (`const guarded = (x) => next(x)`,
+ * method of a module-scope object literal or of a class singleton
+ * (`new C<…>()`, `Object.freeze(new C())`, `export default new C()`, the class
+ * declared here or imported; `this` = the binding; private methods are no
+ * door), or a name exported through `export { a as b }` — from a value that
+ * can hold something CALLABLE: a parameter, or a local that carries one
+ * (`const guarded = (x) => next(x)`, `function guarded(x) { next(x) }`,
  * `for (const h of hooks)`, `const { onSave } = opts` — the value itself, not a
  * member of it, not a result computed by calling it). Filled = the binding
  * assigned (`=`, `??=`, `||=`, `&&=`), a property or index of it assigned, the
  * value handed to a storing method of it (`set` — the value, not the key —
  * `add/push/unshift/splice/on/once/addListener/subscribe/register/…`), or the
- * binding the target of `Object.assign`/`defineProperty`/`Reflect.set`.
+ * binding the target of `Object.assign`/`defineProperty`/`Reflect.set` — where
+ * what is stored IS the held value, a spread of it, a wrapper around it, or a
+ * member read off it as the whole stored value (`set(id, meta.onTerminal)`).
+ * A door that hands the value to a callable of its own file that stores it
+ * (an unexported helper, followed through helpers of helpers) fills it too.
  * "Callable" is read from the parameter's type, resolved through the file's own
  * declarations and imports: a function type, a method, a class, `typeof`,
  * `any`/`unknown`, or a name the derivation cannot resolve (a type parameter, a
@@ -175,11 +181,13 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
  * nothing to call and is not a slot. Its REFERENCES decide what it is:
  *
  * - every reference is a CALL made at module load — at module scope, not inside
- *   an arrow or function of its statement, or inside a named callable (not in a
- *   deferred arrow of it) whose own references all are — in a module that BOTH
- *   write processes load at start (the static import closure of
- *   `src/ai/mcp/server.ts` and of `src/server.ts`): IMPORT-TIME, nothing to
- *   boot. A load-time call in a module only one entry imports (a side-effect
+ *   an arrow or function of its statement and not behind a guard (`if (…)`,
+ *   `&&`, `?`), or inside a named callable (not in a deferred arrow of it, not
+ *   in a block a condition or loop opens) whose own references all are — in a
+ *   module that BOTH write processes load at start (the static import closure
+ *   of `src/ai/mcp/server.ts` and of `src/server.ts`, read on comment-free
+ *   code; an import whose bindings are used only as TYPES is no edge, because
+ *   Bun erases it): IMPORT-TIME, nothing to boot. A load-time call in a module only one entry imports (a side-effect
  *   wiring module) fills the slot in that process alone — that is RCY-239
  *   itself, so it is NOT import-time;
  * - no production reference: a test seam;
@@ -203,10 +211,14 @@ describe('the stdio MCP process registers the write-side hooks (RCY-239)', () =>
  *
  * KNOWN LIMITS (stated, not hidden): the reading is textual — a store through
  * an alias of the BINDING (`const m = map; m.set(k, h)`), through a storing
- * method outside the list above, or of a member read off a held value
- * (`slot = opts.onSave`) is not derived, nor a binding filled by a callable that
- * is not exported; a SELF_REGISTERED family admits any new load-time caller (a
- * wiring module that registers a foreign hook through it passes); REACH is a
+ * method outside the list above, through an object-literal setter
+ * (`set onSave(h)`), or of a member read off a held value when it is carried
+ * through a local or nested in a record (`const f = opts.onSave`,
+ * `{ fn: opts.onSave }`) is not derived, nor a store made by a helper in
+ * another module; the type-only reading of an import is positional (an
+ * unsure occurrence counts as a value, so the edge is kept); a SELF_REGISTERED
+ * family admits any new load-time caller (a wiring module that registers a
+ * foreign hook through it passes); REACH is a
  * textual call graph (a reference in a dead branch or an arrow nobody calls
  * counts), which the stdio entry backstops with the outcome leg and
  * `startServer` does not, until it calls `registerWriteProcessHooks` (C2,
@@ -354,6 +366,11 @@ function stripCode(raw: string): string {
 // ───────────────────────── structure of one file ─────────────────────────
 
 type Callable = {
+	/** Set when the body lives in another module (a singleton of an imported class). */
+	bodyFile?: string;
+	/** An instance method of a module-scope class (`Class#method`): a door only through a singleton. */
+	instanceOf?: string;
+	privateMember?: boolean;
 	name: string; // `fn`, or `Class.method` for a static method
 	exportedAs: string[]; // the names other modules import it by
 	params: string; // raw text of the parameter list
@@ -364,6 +381,8 @@ type Callable = {
 	classEnd?: number;
 };
 type FileInfo = {
+	/** `binding = new C()` whose class C is not declared in this file (resolved through imports later). */
+	foreignSingletons: Array<{ binding: string; exported: boolean; cls: string }>;
 	file: string;
 	raw: string;
 	code: string;
@@ -580,6 +599,21 @@ function fileInfo(file: string, raw: string): FileInfo {
 				classEnd,
 			});
 		}
+		for (const s of inner.matchAll(
+			/([{;}]\s*)((?:(?:public|private|protected|readonly|override|async)\s+)*)(?:\*\s*)?(#?[\w$]+)\s*(?:<[^(]*?>)?\s*\(/g,
+		)) {
+			const at = open + (s.index as number) + (s[1] as string).length;
+			const name = s[3] as string;
+			if (depth[at] !== 1 || /^(?:if|for|while|switch|catch|return|constructor|super)$/.test(name))
+				continue;
+			const paramsOpen = open + (s.index as number) + s[0].length - 1;
+			const close2 = matchClose(code, paramsOpen, '(', ')');
+			if (!/^\s*(?::[^;{]*?)?\{|^\s*:/.test(code.slice(close2, close2 + 200))) continue;
+			add(`${cls}#${name}`, false, paramsOpen, false, {
+				instanceOf: cls,
+				privateMember: /\b(?:private|protected)\b/.test(s[2] as string) || name.startsWith('#'),
+			});
+		}
 	}
 	// methods of a module-scope object literal (`export const hooks = { register(h) {…}, set: (h) => … }`)
 	// and of a class singleton (`export const registry = new Registry()`): `binding.method`, `this` = the binding
@@ -589,20 +623,24 @@ function fileInfo(file: string, raw: string): FileInfo {
 	};
 	const KEYWORDS =
 		/^(?:if|for|while|switch|catch|return|function|constructor|super|new|typeof|await|get|set)$/;
+	const foreignSingletons: FileInfo['foreignSingletons'] = [];
 	for (const m of code.matchAll(
-		/(?<![\w$.])(export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]*?)?=\s*(?:(\{)|new\s+([\w$]+)\s*\()/g,
+		/(?<![\w$.])(?:(export\s+)?(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]*?)?=|(export\s+default))\s*(?:(\{)|(?:Object\s*\.\s*freeze\s*\(\s*)?new\s+([\w$]+)\s*(?:<[^;(]*?>\s*)?\()/g,
 	)) {
 		if (depth[m.index as number] !== 0) continue;
-		const binding = m[2] as string;
-		const exported = m[1] !== undefined || listed.has(binding);
+		const binding = m[3] !== undefined ? 'default' : (m[2] as string);
+		const exported = m[1] !== undefined || m[3] !== undefined || listed.has(binding);
 		let open: number;
 		let close: number;
-		if (m[3] !== undefined) {
+		if (m[4] !== undefined) {
 			open = (m.index as number) + m[0].length - 1;
 			close = matchClose(code, open, '{', '}');
 		} else {
-			const cls = new RegExp(`(?<![\\w$.])class\\s+${m[4]}\\b[^{]*\\{`).exec(code);
-			if (cls === null || depth[cls.index] !== 0) continue;
+			const cls = new RegExp(`(?<![\\w$.])class\\s+${m[5]}\\b[^{]*\\{`).exec(code);
+			if (cls === null || depth[cls.index] !== 0) {
+				foreignSingletons.push({ binding, exported, cls: m[5] as string });
+				continue;
+			}
 			open = cls.index + cls[0].length - 1;
 			close = matchClose(code, open, '{', '}');
 		}
@@ -648,7 +686,7 @@ function fileInfo(file: string, raw: string): FileInfo {
 			}
 		}
 	}
-	const info: FileInfo = { file, raw, code, depth, stmt, bindings, callables };
+	const info: FileInfo = { file, raw, code, depth, stmt, bindings, callables, foreignSingletons };
 	infoMemo.set(memoKey, info);
 	return info;
 }
@@ -685,6 +723,8 @@ function definitionOf(
 	let out: Target | null = null;
 	const own = info.callables.find((c) => c.exportedAs.includes(name));
 	if (own !== undefined) out = { file, name: own.name };
+	else if (name === 'default' && /(?<![\w$.])export\s+default\b/.test(info.code))
+		out = { file, name };
 	else if (
 		new RegExp(
 			`(?<![\\w$.])export\\s+(?:declare\\s+)?(?:let|const|var|(?:abstract\\s+)?class|type|interface|enum)\\s+${name.replace(/\$/g, '\\$')}\\b`,
@@ -1062,123 +1102,244 @@ const STORES =
 
 type Slot = { key: string; file: string; door: string; binding: string; shape: string };
 
+type Store = { binding: string; shape: string };
+
+/** Parameter names by POSITION (every name a pattern binds). */
+const positionalParams = (params: string): string[][] =>
+	params.trim() === ''
+		? []
+		: splitTop(params, ',').map((piece) => {
+				const eq = defaultAt(piece);
+				const [pattern = ''] = splitTop(eq === -1 ? piece : piece.slice(0, eq), ':');
+				return [...pattern.matchAll(/[\w$]+/g)].map((m) => m[0]).filter((n) => n !== 'this');
+			});
+
+/** `name` as a value (a spread `...name` included), not a member of something else. */
+const heldPattern = (held: Iterable<string>, flags = '') =>
+	new RegExp(`(?<![\\w$])(?<![^.]\\.)(?:${[...held].map(esc).join('|')})(?![\\w$])`, flags);
+
+/**
+ * Does `fn` store a value it holds (its parameters `initial`, and every local
+ * that carries one) into a module binding — directly, or by handing it to a
+ * callable of the same file that does (`helpers`: callable → parameter
+ * position → what it stores)? The first store found, or null.
+ */
+function storeIn(
+	info: FileInfo,
+	fn: Callable,
+	initial: string[],
+	helpers: Map<string, Map<number, Store>>,
+	bindings: Map<string, number>,
+): Store | null {
+	if (initial.length === 0) return null;
+	const body = info.code.slice(fn.start, fn.end);
+	// a local that takes a held value (`const guarded = (x) => next(x)`, `function guarded(x) { next(x) }`,
+	// `for (const h of hooks)`, `const { onSave } = opts`) holds it too
+	const held = new Set(initial);
+	for (let grew = true; grew; ) {
+		grew = false;
+		const mentionsHeld = (text: string) => heldPattern(held).test(text);
+		const take = (names: string) => {
+			for (const id of names.matchAll(/[\w$]+/g))
+				if (!held.has(id[0])) {
+					held.add(id[0]);
+					grew = true;
+				}
+		};
+		for (const m of body.matchAll(
+			/(?<![\w$.])(?:(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s*(?::[^=;]*?)?=(?![=>])|for\s*\(\s*(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s+of\b)/g,
+		)) {
+			const from = (m.index as number) + m[0].length;
+			const init = body.slice(from, expressionEnd(body, from));
+			// a wrapper function around a held value holds it; a value COMPUTED by calling one does not
+			const wrapper = /^\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)/.test(
+				init,
+			);
+			// carried = the held value itself, outside any call's parentheses (`opts`, `{ fn: next }`,
+			// `[next]`, `[...hooks]`, `next ?? noop`) — not a member of it, not an argument of a computation
+			const carried = [
+				...init.matchAll(
+					new RegExp(`${heldPattern(held).source}(?!\\s*(?:\\?\\.|!?\\.|\\[|\\())`, 'g'),
+				),
+			].some((h) => {
+				let parens = 0;
+				for (let k = 0; k < (h.index as number); k++)
+					if (init[k] === '(') parens++;
+					else if (init[k] === ')') parens--;
+				return parens === 0;
+			});
+			if (wrapper ? mentionsHeld(init) : carried) take((m[1] ?? m[2]) as string);
+		}
+		for (const m of body.matchAll(/(?<![\w$.])function\s*\*?\s*([\w$]+)\s*(?:<[^(]*?>)?\s*\(/g)) {
+			const open = (m.index as number) + m[0].length - 1;
+			const inner = bodyAfter(body, matchClose(body, open, '(', ')'), false);
+			if (mentionsHeld(body.slice(inner.start, inner.end))) take(m[1] as string);
+		}
+	}
+	const holds = heldPattern(held);
+	const isHeldValue = (arg: string) =>
+		[
+			...arg.matchAll(
+				new RegExp(`${heldPattern(held).source}(?!\\s*(?:\\?\\.|!?\\.|\\[|\\())`, 'g'),
+			),
+		].length > 0;
+	/** What a store puts away holds a held value: the value itself or a member read off it (`next`, `{ fn: next }`, `...hooks`, `meta.onTerminal`), or a wrapper around one — never a result computed by calling one. */
+	const stored = (value: string): boolean =>
+		splitTop(value, ',').some((part) => {
+			const text = part.trim();
+			// a member read off a held value counts when it IS the stored value (`set(id, meta.onTerminal)`),
+			// not a field of a data record built around it (`{ action: input.label }`)
+			if (new RegExp(`^${heldPattern(held).source}(?:\\??\\.[\\w$]+)+$`).test(text)) return true;
+			if (/^(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)/.test(text))
+				return holds.test(text);
+			return [
+				...text.matchAll(
+					new RegExp(
+						new RegExp(`${heldPattern(held).source}(?!\\s*(?:\\?\\.|!?\\.|\\[|\\())`, 'g'),
+						'g',
+					),
+				),
+			].some((h) => {
+				let parens = 0;
+				for (let n = 0; n < (h.index as number); n++)
+					if (text[n] === '(') parens++;
+					else if (text[n] === ')') parens--;
+				return parens === 0;
+			});
+		});
+	// a held value handed to a same-file callable that stores that parameter
+	for (const m of body.matchAll(/(?<![\w$.])([\w$]+)\s*(?:<[^;(){}]*?>\s*)?\(/g)) {
+		const stores = helpers.get(m[1] as string);
+		if (stores === undefined || m[1] === fn.name) continue;
+		const open = (m.index as number) + m[0].length - 1;
+		const args = splitTop(body.slice(open + 1, matchClose(body, open, '(', ')') - 1), ',');
+		for (const [position, store] of stores) if (isHeldValue(args[position] ?? '')) return store;
+	}
+	// calls whose FIRST argument is the binding (`Object.assign(hooks, next)`)
+	const pairedCalls = [
+		...body.matchAll(
+			/(?<![\w$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties)|Reflect\s*\.\s*(?:set|defineProperty))\s*\(/g,
+		),
+	]
+		.map((m) => {
+			const open = (m.index as number) + m[0].length - 1;
+			return splitTop(body.slice(open + 1, matchClose(body, open, '(', ')') - 1), ',').map((a) =>
+				a.trim(),
+			);
+		})
+		.filter((args) => args.slice(1).some((a) => stored(a)));
+	const locals = new Set([
+		...[...body.matchAll(/(?<![\w$.])(?:const|let|var)\s+([\w$]+)/g)].map((m) => m[1] as string),
+		...held,
+	]);
+	const bases: Array<[string, string]> = [...bindings.keys()]
+		.filter((b) => !locals.has(b))
+		.map((b) => [b, esc(b)]);
+	if (fn.staticOf !== undefined) bases.push([fn.staticOf, 'this']);
+	for (const [binding, base] of bases) {
+		if (!new RegExp(`(?<![\\w$.])${base}(?![\\w$])`).test(body)) continue;
+		const whole = new RegExp(`^${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])*$`);
+		if (pairedCalls.some((args) => whole.test(args[0] ?? '')))
+			return { binding, shape: 'argument' };
+		const shapes: Array<[string, RegExp]> = [
+			['assign', new RegExp(`(?<![\\w$.])${base}\\s*(?:=|\\?\\?=|\\|\\|=|&&=)(?![=>])`, 'g')],
+			[
+				'property',
+				new RegExp(
+					`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])+\\s*(?:=|\\?\\?=|\\|\\|=|&&=)(?![=>])`,
+					'g',
+				),
+			],
+			// a storing method takes the value in (a collection, an emitter, a registry object)
+			[
+				'collection',
+				new RegExp(
+					`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])*\\??\\.(?:${STORES})\\s*\\(`,
+					'g',
+				),
+			],
+		];
+		for (const [shape, re] of shapes)
+			for (const m of body.matchAll(re)) {
+				const from = (m.index as number) + m[0].length;
+				const args =
+					shape === 'collection'
+						? splitTop(body.slice(from, matchClose(body, from - 1, '(', ')') - 1), ',')
+						: [];
+				// `.set(key, value)`: the key is not what is stored
+				const rhs =
+					shape === 'collection'
+						? (/\.set\s*\($/.test(m[0]) ? args.slice(1) : args).join(',')
+						: body.slice(from, expressionEnd(body, from));
+				if (stored(rhs)) return { binding, shape };
+			}
+	}
+	return null;
+}
+
 function deriveSlots(sources: Map<string, string>, roots = ['src/', 'tools/']): Slot[] {
 	const slots = new Map<string, Slot>();
 	for (const [file, raw] of sources) {
 		if (!roots.some((root) => file.startsWith(root))) continue;
 		const info = fileInfo(file, raw);
-		if (info.bindings.size === 0) continue;
-		for (const fn of info.callables) {
-			if (fn.exportedAs.length === 0 || fn.end <= fn.start) continue;
-			const params = storableParams(fn.params, (type) => typeHoldsCallable(sources, file, type));
-			if (params.length === 0) continue;
-			const body = info.code.slice(fn.start, fn.end);
-			// a local that takes a held value (`const guarded = (x) => next(x)`, `for (const h of hooks)`, `const { onSave } = opts`) holds it too
-			const held = new Set(params);
-			const mentionsHeld = (text: string) =>
-				new RegExp(`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])`).test(text);
-			for (let grew = true; grew; ) {
-				grew = false;
-				for (const m of body.matchAll(
-					/(?<![\w$.])(?:(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s*(?::[^=;]*?)?=(?![=>])|for\s*\(\s*(?:const|let|var)\s+([\w$]+|\{[^}]*\}|\[[^\]]*\])\s+of\b)/g,
-				)) {
-					const from = (m.index as number) + m[0].length;
-					const init = body.slice(from, expressionEnd(body, from));
-					// a wrapper function around a held value holds it; a value COMPUTED by calling one does not
-					const wrapper =
-						/^\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=]*)?=>|[\w$]+\s*=>)/.test(init);
-					// carried = the held value itself, outside any call's parentheses (`opts`, `{ fn: next }`,
-					// `[next]`, `next ?? noop`) — not a member of it, not an argument of a computation
-					const carried = [
-						...init.matchAll(
-							new RegExp(
-								`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])(?!\\s*(?:\\?\\.|!?\\.|\\[|\\())`,
-								'g',
-							),
-						),
-					].some((h) => {
-						let parens = 0;
-						for (let k = 0; k < (h.index as number); k++)
-							if (init[k] === '(') parens++;
-							else if (init[k] === ')') parens--;
-						return parens === 0;
+		// a singleton of an IMPORTED class: its methods are doors of this module, bodies in the class's
+		const virtual: Callable[] = [];
+		const methodName = (method: Callable) => method.name.split('#').slice(1).join('#');
+		for (const single of info.foreignSingletons) {
+			const target = importsOf(sources, file, raw).named.get(single.cls);
+			if (target === undefined) continue;
+			const owner = fileInfo(target.file, sources.get(target.file) as string);
+			for (const method of owner.callables)
+				if (method.instanceOf === target.name)
+					virtual.push({
+						...method,
+						name: `${single.binding}.${methodName(method)}`,
+						exportedAs:
+							single.exported && method.privateMember !== true
+								? [`${single.binding}.${methodName(method)}`]
+								: [],
+						staticOf: single.binding,
+						instanceOf: undefined,
+						bodyFile: target.file,
 					});
-					if (!(wrapper ? mentionsHeld(init) : carried)) continue;
-					for (const id of ((m[1] ?? m[2]) as string).matchAll(/[\w$]+/g))
-						if (!held.has(id[0])) {
-							held.add(id[0]);
-							grew = true;
-						}
-				}
+		}
+		if (info.bindings.size === 0 && virtual.length === 0) continue;
+		// what every callable of the file stores, by parameter position (followed through helpers)
+		const helpers = new Map<string, Map<number, Store>>();
+		for (let round = 0, grew = true; grew && round < 6; round++) {
+			grew = false;
+			for (const fn of info.callables) {
+				if (fn.end <= fn.start || fn.instanceOf !== undefined) continue;
+				positionalParams(fn.params).forEach((names, position) => {
+					if (helpers.get(fn.name)?.has(position)) return;
+					const store = storeIn(info, fn, names, helpers, info.bindings);
+					if (store === null) return;
+					helpers.set(fn.name, (helpers.get(fn.name) ?? new Map()).set(position, store));
+					grew = true;
+				});
 			}
-			const holds = new RegExp(`(?<![\\w$.])(?:${[...held].map(esc).join('|')})(?![\\w$])`);
-			// calls whose arguments put a held value next to a binding (`Object.assign(hooks, next)`)
-			const pairedCalls = [
-				...body.matchAll(
-					/(?<![\w$.])(?:Object\s*\.\s*(?:assign|defineProperty|defineProperties)|Reflect\s*\.\s*(?:set|defineProperty))\s*\(/g,
-				),
-			]
-				.map((m) => {
-					const open = (m.index as number) + m[0].length - 1;
-					return splitTop(body.slice(open + 1, matchClose(body, open, '(', ')') - 1), ',').map(
-						(a) => a.trim(),
-					);
-				})
-				.filter((args) => args.some((a) => holds.test(a)));
-			const locals = new Set([
-				...[...body.matchAll(/(?<![\w$.])(?:const|let|var)\s+([\w$]+)/g)].map(
-					(m) => m[1] as string,
-				),
-				...held,
-			]);
-			const bases: Array<[string, string]> = [...info.bindings.keys()]
-				.filter((b) => !locals.has(b))
-				.map((b) => [b, esc(b)]);
-			if (fn.staticOf !== undefined) bases.push([fn.staticOf, 'this']);
-			for (const [binding, base] of bases) {
-				const shapes: Array<[string, RegExp]> = [
-					['assign', new RegExp(`(?<![\\w$.])${base}\\s*(?:=|\\?\\?=|\\|\\|=|&&=)(?![=>])`, 'g')],
-					[
-						'property',
-						new RegExp(
-							`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])+\\s*(?:=|\\?\\?=|\\|\\|=|&&=)(?![=>])`,
-							'g',
-						),
-					],
-					// a storing method takes the value in (a collection, an emitter, a registry object)
-					[
-						'collection',
-						new RegExp(
-							`(?<![\\w$.])${base}(?:\\??\\.[\\w$]+|\\[[^\\]]*\\])*\\??\\.(?:${STORES})\\s*\\(`,
-							'g',
-						),
-					],
-				];
-				const whole = new RegExp(`^${base}(?:\\??\\.[\\w$]+)*$`);
-				if (pairedCalls.some((args) => whole.test(args[0] ?? ''))) {
-					for (const door of fn.exportedAs) {
-						const key = `${file}#${door}`;
-						if (!slots.has(key)) slots.set(key, { key, file, door, binding, shape: 'argument' });
-					}
-				}
-				for (const [shape, re] of shapes)
-					for (const m of body.matchAll(re)) {
-						const from = (m.index as number) + m[0].length;
-						const args =
-							shape === 'collection'
-								? splitTop(body.slice(from, matchClose(body, from - 1, '(', ')') - 1), ',')
-								: [];
-						// `.set(key, value)`: the key is not what is stored
-						const rhs =
-							shape === 'collection'
-								? (/\.set\s*\($/.test(m[0]) ? args.slice(1) : args).join(',')
-								: body.slice(from, expressionEnd(body, from));
-						if (!holds.test(rhs)) continue;
-						for (const door of fn.exportedAs) {
-							const key = `${file}#${door}`;
-							if (!slots.has(key)) slots.set(key, { key, file, door, binding, shape });
-						}
-					}
+		}
+		for (const fn of [...info.callables, ...virtual]) {
+			if (fn.exportedAs.length === 0 || fn.end <= fn.start) continue;
+			const home =
+				fn.bodyFile === undefined
+					? info
+					: fileInfo(fn.bodyFile, sources.get(fn.bodyFile) as string);
+			const params = storableParams(fn.params, (type) =>
+				typeHoldsCallable(sources, home.file, type),
+			);
+			// a foreign class's own module bindings are not this module's: only `this` (the singleton)
+			const store = storeIn(
+				home,
+				fn,
+				params,
+				fn.bodyFile === undefined ? helpers : new Map(),
+				fn.bodyFile === undefined ? info.bindings : new Map(),
+			);
+			if (store === null) continue;
+			for (const door of fn.exportedAs) {
+				const key = `${file}#${door}`;
+				if (!slots.has(key)) slots.set(key, { key, file, door, ...store });
 			}
 		}
 	}
@@ -1208,9 +1369,43 @@ const deferredWithin = (code: string, from: number, index: number): boolean => {
 	return false;
 };
 
-/** A reference at module scope, not inside a function of its statement. */
+/** A guard in front of a call in its own statement (`if (x) f()`, `x && f()`, `x ? f() : g()`, `x?.f()`). */
+const CONDITIONAL = /(?<![\w$.])(?:if|else|while|for|switch|case|catch|do)\b|&&|\|\||\?/;
+
+/** A reference at module scope, not inside a function of its statement, not behind a guard. */
 const atLoad = (info: FileInfo, index: number): boolean =>
-	info.depth[index] === 0 && !deferredWithin(info.code, info.stmt[index] ?? 0, index);
+	info.depth[index] === 0 &&
+	!deferredWithin(info.code, info.stmt[index] ?? 0, index) &&
+	!CONDITIONAL.test(info.code.slice(info.stmt[index] ?? 0, index));
+
+/**
+ * A call made EVERY time `fn` runs: not deferred, not inside a block that a
+ * condition or loop opens (`if (…) {`, `else {`, `for (…) {` — an object
+ * literal's braces are no block), not behind a guard in its own statement.
+ */
+const unconditionalIn = (info: FileInfo, fn: Callable, index: number): boolean => {
+	const code = info.code;
+	if (deferredWithin(code, fn.start, index)) return false;
+	const bodyStart = code[fn.start] === '{' ? fn.start + 1 : fn.start;
+	let statementFrom = bodyStart;
+	for (let k = index - 1, level = 0; k >= bodyStart; k--) {
+		const ch = code[k] as string;
+		if (')]}'.includes(ch)) level++;
+		else if ('([{'.includes(ch)) {
+			if (level > 0) {
+				level--;
+				continue;
+			}
+			if (ch !== '{') continue;
+			const before = code.slice(Math.max(bodyStart, k - 12), k);
+			if (/(?:\)|\belse|\bdo|=>)\s*$/.test(before)) return false; // a guarded or looping block
+			if (/(?:[=(,[:?]|\breturn|\byield)\s*$/.test(before)) continue; // an object literal
+			if (statementFrom === bodyStart) statementFrom = k + 1;
+		} else if (ch === ';' && level === 0 && statementFrom === bodyStart) statementFrom = k + 1;
+	}
+	const from = Math.max(statementFrom, code.lastIndexOf(';', index - 1) + 1);
+	return !CONDITIONAL.test(code.slice(from, index).replace(/\{[^{}]*$/, ''));
+};
 
 /** Modules a process loads at start: the static import closure of its entry (type-only imports erased). */
 const closureMemo = new WeakMap<Map<string, string>, Map<string, Set<string>>>();
@@ -1226,29 +1421,118 @@ function loadClosure(sources: Map<string, string>, entry: string): Set<string> {
 		const raw = sources.get(file);
 		if (raw === undefined || seen.has(file)) continue;
 		seen.add(file);
-		const code = fileInfo(file, raw).code;
-		for (const m of raw.matchAll(
-			/(?<![\w$.])(import|export)\s*(type\b)?([^;'"()]*?)['"]([^'"]+)['"]/g,
+		const info = fileInfo(file, raw);
+		// read on the comment-free code (a word in a comment is no clause); the specifier from the
+		// raw text at the same offsets
+		for (const m of info.code.matchAll(
+			/(?<![\w$.])(import|export)\s*(type\b)?([^;'"()]*?)(['"])[^'"\n]*['"]/g,
 		)) {
-			if (code.slice(m.index as number, (m.index as number) + 6) !== m[1]) continue; // in a comment or string
 			const clause = (m[3] as string).trim();
 			if (m[2] !== undefined) continue; // type-only
 			if (clause !== '' && !/\bfrom$/.test(clause)) continue;
 			if (m[1] === 'export' && clause === '') continue;
-			const specifiers = /^\{([^}]*)\}\s*from$/.exec(clause)?.[1];
-			if (
-				specifiers !== undefined &&
-				specifiers.trim() !== '' &&
-				specifiers.split(',').every((x) => x.trim() === '' || /^type\b/.test(x.trim()))
-			)
-				continue;
-			const target = resolveSpec(sources, file, m[4] as string);
+			const quote = (m.index as number) + m[0].length - 1;
+			const spec = raw.slice(info.code.lastIndexOf(m[4] as string, quote - 1) + 1, quote);
+			// Bun ERASES an import whose bindings are used only as types (no verbatimModuleSyntax):
+			// a named or default import is an edge only if some binding is used as a value
+			if (m[1] === 'import' && clause !== '') {
+				const bindings = importedLocals(clause);
+				if (bindings.length > 0 && !bindings.some((local) => usedAsValue(info, local))) continue;
+			}
+			const target = resolveSpec(sources, file, spec);
 			if (target !== null && !seen.has(target)) queue.push(target);
 		}
 	}
 	perSources.set(entry, seen);
 	return seen;
 }
+/** The local names an import clause binds (type-only specifiers left out); `* as ns` included. */
+const importedLocals = (clause: string): string[] => {
+	const body = clause.replace(/\s*from$/, '');
+	const out: string[] = [];
+	const braces = /\{([^}]*)\}/.exec(body);
+	for (const part of braces?.[1]?.split(',') ?? []) {
+		if (part.trim() === '' || /^\s*type\b/.test(part)) continue;
+		const [name, alias] = part.split(/\s+as\s+/).map((x) => x.trim());
+		out.push((alias || name) as string);
+	}
+	const rest = body.replace(/\{[^}]*\}/, '');
+	const namespace = /\*\s*as\s+([\w$]+)/.exec(rest)?.[1];
+	if (namespace !== undefined) out.push(namespace);
+	const fallback = /^\s*([\w$]+)/.exec(rest.replace(/\*\s*as\s+[\w$]+/, ''))?.[1];
+	if (fallback !== undefined) out.push(fallback);
+	return out;
+};
+
+/**
+ * Is `local` used as a VALUE anywhere in the module (so the import that binds it
+ * is kept)? Clearly-type positions are left out: after `:` of an annotation
+ * (a parameter, a variable, a return type — not an object literal's key), in a
+ * union/intersection/generic argument, after `as`/`satisfies`/`implements`/
+ * `keyof`/`typeof`/`is`, after `extends` outside a class heading, and anywhere
+ * in a `type`/`interface` declaration. Any other occurrence is a value: an
+ * unsure reading keeps the edge.
+ */
+const usedAsValue = (info: FileInfo, local: string): boolean => {
+	const code = info.code;
+	for (const m of code.matchAll(new RegExp(`(?<![\\w$.])${esc(local)}(?![\\w$])`, 'g'))) {
+		const at = m.index as number;
+		const before = code.slice(Math.max(0, at - 80), at);
+		if (
+			/(?:^|[;\n])\s*import\b[^;]*$/.test(before) &&
+			/^[^;]*\bfrom\b/.test(code.slice(at, at + 400))
+		)
+			continue; // the import clause itself
+		if (/(?:[|&<]|\b(?:as|satisfies|implements|keyof|typeof|is|infer)|\breadonly)\s*$/.test(before))
+			continue;
+		if (
+			/\bextends\s*$/.test(before) &&
+			!/\bclass\s+[\w$]+(?:\s*<[^{]*>)?\s+extends\s*$/.test(before)
+		)
+			continue;
+		// the innermost bracket still open before the occurrence, in its statement
+		let opener = '';
+		let openerAt = -1;
+		for (let k = at - 1, level = 0; k >= 0 && at - k < 4000; k--) {
+			const ch = code[k] as string;
+			if (')]}'.includes(ch)) level++;
+			else if ('([{'.includes(ch)) {
+				if (level === 0) {
+					opener = ch;
+					openerAt = k;
+					break;
+				}
+				level--;
+			} else if (ch === ';' && level === 0) break;
+			else if (ch === '>' && code[k - 1] !== '=' && level === 0) level++;
+			else if (ch === '<' && level > 0 && code[k - 1] !== '<') level--;
+			else if (ch === '<' && level === 0) {
+				opener = '<';
+				break;
+			}
+		}
+		if (opener === '<') continue; // a generic argument
+		if (/:\s*$/.test(before)) {
+			// `{ key: X }` in an object LITERAL is a value; an annotation is a type
+			const literal =
+				opener === '{' &&
+				/(?:[=(,[:?]|=>|\breturn|\byield)\s*$/.test(
+					code.slice(Math.max(0, openerAt - 20), openerAt),
+				);
+			if (!literal) continue;
+		}
+		const statement = code.slice(info.depth[at] === 0 ? (info.stmt[at] ?? 0) : at, at);
+		if (/^\s*(?:export\s+)?(?:declare\s+)?(?:type|interface)\s/.test(statement)) continue;
+		if (
+			opener === '{' &&
+			/\binterface\s+[\w$]+[^{]*$/.test(code.slice(Math.max(0, openerAt - 200), openerAt))
+		)
+			continue;
+		return true;
+	}
+	return false;
+};
+
 /** Both write processes: the stdio MCP entry and the web server. */
 const WRITE_ENTRIES = ['src/ai/mcp/server.ts', 'src/server.ts'];
 
@@ -1281,8 +1565,7 @@ function importTime(
 					anyModule || WRITE_ENTRIES.every((entry) => loadClosure(sources, entry).has(site.file))
 				);
 			const enclosing = enclosingOf(info, site.index);
-			if (enclosing === undefined || deferredWithin(info.code, enclosing.start, site.index))
-				return false;
+			if (enclosing === undefined || !unconditionalIn(info, enclosing, site.index)) return false;
 			// a static method's caller is `Class.method`
 			return importTime(sources, site.file, enclosing.name, onPath, anyModule);
 		})
@@ -1533,6 +1816,20 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				'export function registerConditional(next: Pick2<true>): void { relay = next; }',
 				'export default function registerDefault(next: Relay): void { relay = next; }',
 				'export function rememberRow(key: string, row: Row, weight = 1): void { rows.set(key, row); }',
+				"import { ForeignReg } from './zz_planted_reg.ts';",
+				'export const importedReg = new ForeignReg();', // a singleton of an IMPORTED class
+				'class GReg<T> { h: T | null = null; register(next: T): void { this.h = next; } }',
+				'export const genericReg = new GReg<Relay>();', // generic arguments
+				'export function registerSpread(list: readonly Relay[]): void { sinks.push(...list); }',
+				'export function registerNestedWrapper(next: Relay): void { function guarded(x: unknown): void { next(x); } relay = guarded; }',
+				'function keep(h: Relay): void { relay = h; }',
+				'export function registerViaHelper(next: Relay): void { keep(next); }', // the store is in an unexported helper
+				'const nested = { sub: {} as { fn?: Relay } };',
+				"export function configureNested(next: { fn: Relay }): void { Object.assign(nested['sub'], next); }",
+				'export function registerTypeWired(next: Relay): void { relay = next; }',
+				'export function registerGuardedAtLoad(next: Relay): void { relay = next; }',
+				'export function registerAfterComment(next: Relay): void { relay = next; }',
+				'export function registerInBlock(next: Relay): void { relay = next; }',
 				'export function fire(): void { relay?.(1); for (const s of sinks) s(1); hooks.fn?.(1); once?.(1); exported?.(1); table.get(`k`)?.fn(1); PlantedRegistry.hook?.(1); second?.(1); merged.onSave?.(1); }',
 			].join('\n'),
 		);
@@ -1543,7 +1840,8 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		planted.set(
 			'src/zz_planted_boot.ts',
 			[
-				"import registerDefault, { registerObserverRelay as wire, addPlantedSink, registerArrow, setHookProp, setOnce, setExported, addTableEntry, PlantedRegistry, recordVerdictSink, registerViaListener, registerGuarded, registerEach, registerDestructured, configureMerged, onPlantedWrite, plantedHooks, plantedReg, registerSecond, registerCyclic, registerConditional, rememberRow } from './core/zz_planted_slot.ts';",
+				"import registerDefault, { registerObserverRelay as wire, addPlantedSink, registerArrow, setHookProp, setOnce, setExported, addTableEntry, PlantedRegistry, recordVerdictSink, registerViaListener, registerGuarded, registerEach, registerDestructured, configureMerged, onPlantedWrite, plantedHooks, plantedReg, registerSecond, registerCyclic, registerConditional, rememberRow, importedReg, genericReg, registerSpread, registerNestedWrapper, registerViaHelper, configureNested } from './core/zz_planted_slot.ts';",
+				"import frozenReg from './core/zz_planted_default.ts';",
 				"import * as P from './core/zz_planted_slot.ts';",
 				"import { registerReexported } from './core/zz_planted_index.ts';",
 				'export const seams = { record: recordVerdictSink };',
@@ -1556,6 +1854,8 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				'  registerSecond(() => {}); registerCyclic({} as never); registerConditional(() => {}); registerDefault(() => {});',
 				"  (await import('./core/zz_planted_slot.ts')).registerDynamic(() => {});",
 				"  void import('./core/zz_planted_slot.ts').then(({ registerThen }) => registerThen(() => {}));",
+				'  importedReg.register(() => {}); genericReg.register(() => {}); registerSpread([() => {}]); registerNestedWrapper(() => {}); registerViaHelper(() => {}); configureNested({ fn: () => {} });',
+				'  frozenReg.register(() => {});',
 				'  rememberRow(`k`, { id: 1, label: `x` });',
 				'}',
 			].join('\n'),
@@ -1574,7 +1874,27 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		const shared = 'src/core/db/postgres.ts';
 		planted.set(
 			shared,
-			`${sources.get(shared)}\nimport { registerInClosure, registerDeferredInLoad } from '../zz_planted_slot.ts';\nregisterInClosure(() => {});\nfunction wireWhenServing(): void { process.once('beforeExit', () => registerDeferredInLoad(() => {})); }\nwireWhenServing();\n`,
+			`${sources.get(shared)}\nimport { registerInClosure, registerDeferredInLoad, registerGuardedAtLoad, registerInBlock } from '../zz_planted_slot.ts';\nimport { TypeWireCfg } from '../../zz_planted_typewire.ts';\n/**\n * re-exported here with its siblings\n */\nexport { zzCommented } from '../zz_planted_commented.ts';\nexport function zzTypeUse(config: TypeWireCfg): TypeWireCfg { return config; }\nif (process.env.ZZ_PLANTED) registerGuardedAtLoad(() => {});\nfunction wireMaybe(): void { if (process.env.ZZ_PLANTED) { registerInBlock(() => {}); } }\nwireMaybe();\nregisterInClosure(() => {});\nfunction wireWhenServing(): void { process.once('beforeExit', () => registerDeferredInLoad(() => {})); }\nwireWhenServing();\n`,
+		);
+		// a class in its own module (singletons of it live elsewhere), a frozen default singleton, and a
+		// wiring module the shared module imports for a TYPE only (Bun erases that import: never loaded)
+		planted.set(
+			'src/core/zz_planted_reg.ts',
+			'type Relay = (x: unknown) => void;\nexport class ForeignReg { private h: Relay | null = null; register(next: Relay): void { this.h = next; } fire(): void { this.h?.(1); } }',
+		);
+		planted.set(
+			'src/core/zz_planted_default.ts',
+			"import { ForeignReg } from './zz_planted_reg.ts';\nexport default Object.freeze(new ForeignReg());",
+		);
+		// a module the shared one re-exports right after a comment that says "re-exported …"
+		// (a word in a comment is no import clause: the real edge must survive it)
+		planted.set(
+			'src/core/zz_planted_commented.ts',
+			"import { registerAfterComment } from './zz_planted_slot.ts';\nexport const zzCommented = 1;\nregisterAfterComment(() => {});",
+		);
+		planted.set(
+			'src/zz_planted_typewire.ts',
+			"import { registerTypeWired } from './core/zz_planted_slot.ts';\nexport class TypeWireCfg {}\nregisterTypeWired(() => {});",
 		);
 		planted.set(
 			'tools/tool_zz/server/zz_slot.ts',
@@ -1627,6 +1947,16 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 				door('setExported'), // destructured parameter, `export let`
 				door('setHookProp'), // untyped parameter, property store
 				door('setOnce'), // `??=`
+				door('configureNested'), // `Object.assign(nested['sub'], next)`
+				door('genericReg.register'), // singleton `new GReg<Relay>()`
+				door('importedReg.register'), // singleton of an imported class
+				door('registerGuardedAtLoad'), // `if (…) door(h)` at module scope
+				door('registerInBlock'), // inside an `if` block of a load-time function
+				door('registerNestedWrapper'), // wrapped by a nested function declaration
+				door('registerSpread'), // `sinks.push(...list)`
+				door('registerTypeWired'), // its wiring module is imported for a type only
+				door('registerViaHelper'), // stored by an unexported helper it hands the value to
+				'src/core/zz_planted_default.ts#default.register', // `export default Object.freeze(new C())`
 				'tools/tool_zz/server/zz_slot.ts#registerToolRelay', // tools/
 			].sort(),
 		);
@@ -1635,6 +1965,9 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 		expect(freshKeys).not.toContain(door('plantedReg.keep')); // a private method is no door
 		expect(
 			kindOf(planted, fresh.find((slot) => slot.key === door('registerInClosure')) as Slot),
+		).toBe('import_time');
+		expect(
+			kindOf(planted, fresh.find((slot) => slot.key === door('registerAfterComment')) as Slot),
 		).toBe('import_time');
 	}, 60_000);
 
