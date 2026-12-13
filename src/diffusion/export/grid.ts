@@ -124,11 +124,7 @@ import {
 } from './external_prefetch.ts';
 import { atomCharsBound, joinExportAtoms } from './join_atoms.ts';
 import { ndjsonStream } from './ndjson_stream.ts';
-import {
-	chargeRecordOutput,
-	openRecordTally,
-	type RecordTally,
-} from './record_bound.ts';
+import { chargeRecordOutput, openRecordTally, type RecordTally } from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
 import {
 	openSelectionCursor,
