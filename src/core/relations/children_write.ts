@@ -62,6 +62,7 @@
 
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
+import { lockMatrixRowsForUpdate } from '../db/matrix_write.ts';
 import { acquireNodeLock, deferPostTransaction, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { DATA_NOLAN, RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
@@ -436,10 +437,34 @@ function hasItemId(item: Record<string, unknown>): boolean {
 }
 
 /**
+ * Lock the child rows this save rewrites (`FOR NO KEY UPDATE`, the writer's
+ * lock, in lockMatrixRowsForUpdate's one global order), BEFORE the first read
+ * of any of them. RCY-167: unlinkChild builds a PHP-era id-less removal as a
+ * `set_data` of the links that stay — a REPLACE of the whole parent key. Built
+ * from an unlocked read, a parent-link edit on that child committed between the
+ * read and the nested save's own row lock (a tree move B → C, which locks B and
+ * C, never this host; an edit-form save adding a parent) was silently
+ * overwritten by the stale array — both saves answered ok. Under the lock the
+ * read IS the value the replace is applied to (held to COMMIT: the nested saves
+ * run in this transaction).
+ */
+async function lockChildRows(host: HostContext, children: readonly ChildRef[]): Promise<void> {
+	await lockMatrixRowsForUpdate(
+		children.map((child) => ({
+			table: host.table,
+			sectionTipo: child.section_tipo,
+			sectionId: child.section_id,
+		})),
+	);
+}
+
+/**
  * REMOVE ME AS YOUR PARENT — every link of the child's parent component that
  * targets this record, whatever its type, plus the order value paired to it.
  * By item id; a PHP-era link without one is dropped by a `set_data` of the
- * links that stay (the only shape that can name it).
+ * links that stay (the only shape that can name it) — read UNDER the child's
+ * row lock (saveRelationChildren → lockChildRows, RCY-167), so the replace
+ * never carries a stale array.
  */
 async function unlinkChild(
 	host: HostContext,
@@ -595,6 +620,10 @@ export async function saveRelationChildren(request: SaveRequest): Promise<SaveRe
 		await authorizeChildren(host, principal, [...leaving, ...named]);
 		const joining = await joiningChildren(host, named);
 
+		// RCY-167: every child row this save rewrites is locked BEFORE any of
+		// them is read (one global order, no lock-order inversion between two
+		// children saves sharing children) — see lockChildRows.
+		await lockChildRows(host, [...leaving, ...joining]);
 		const orderTipo = await getComponentOrderTipo(host.sectionTipo);
 		for (const child of leaving) {
 			await unlinkChild(host, principal, orderTipo, child);
