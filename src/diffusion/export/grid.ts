@@ -1286,18 +1286,38 @@ async function assertFrameColumnsReadable(
  * (a grid cell joined twice, a fan-out walked twice) is gone. Every entry is
  * charged to the request's work budget (E2) as it is read.
  */
-function distinctExportDdos(raw: unknown): ExportDdoInput[] {
-	if (!Array.isArray(raw)) return [];
+function distinctExportDdos(raw: unknown): { ddos: ExportDdoInput[]; ordinals: number[] } {
+	const ddos: ExportDdoInput[] = [];
+	const ordinals: number[] = [];
+	if (!Array.isArray(raw)) return { ddos, ordinals };
 	chargeRequestBudget(raw.length, 'tool_export.ar_ddo_to_export');
+	// Each declared ddo is a column at least, so a list longer than the column
+	// ceiling cannot be a real export — and a background run has no request
+	// budget to stop it (review 2026-12-13): refused before any is read.
+	assertColumnRoom(raw.length - 1, config.ops.tableMaxColumns);
 	const seen = new Set<string>();
-	const distinct: ExportDdoInput[] = [];
-	for (const ddo of raw as ExportDdoInput[]) {
-		const key = JSON.stringify(ddo) ?? 'undefined';
+	for (const [index, ddo] of (raw as ExportDdoInput[]).entries()) {
+		// key order is not identity: {path, x} and {x, path} are the same ddo
+		const key = JSON.stringify(ddo, sortedObjectKeys) ?? 'undefined';
 		if (seen.has(key)) continue;
 		seen.add(key);
-		distinct.push(ddo);
+		ddos.push(ddo);
+		// the caller's own index stays the column's ordinal (column identity
+		// and every error naming ar_ddo_to_export[n] keep pointing at the
+		// caller's entry after a removed duplicate)
+		ordinals.push(index);
 	}
-	return distinct;
+	return { ddos, ordinals };
+}
+
+/** JSON.stringify replacer: plain objects serialize with their keys sorted. */
+function sortedObjectKeys(_key: string, value: unknown): unknown {
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+	return Object.fromEntries(
+		Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+			a < b ? -1 : a > b ? 1 : 0,
+		),
+	);
 }
 
 /**
@@ -1415,7 +1435,7 @@ async function openExportGridInScope(
 	// ddo exports once (its copy multiplied every record's output), and a caller
 	// separator past its bound refuses the export before admission, never as a
 	// half-written stream.
-	const exportDdos = distinctExportDdos(options.ar_ddo_to_export);
+	const { ddos: exportDdos, ordinals } = distinctExportDdos(options.ar_ddo_to_export);
 	assertCallerSeparators(exportDdos);
 	const lang = exportLangOf(options);
 
@@ -1423,7 +1443,7 @@ async function openExportGridInScope(
 	// front-end (one FieldPlan per ddo, ordinals = user DOM order). WC-049: the
 	// parents flag is PER-DDO (ar_ddo_to_export[].value_with_parents) — the PHP
 	// request-global options.value_with_parents is deliberately ignored.
-	const plan = await compileExportPlan(exportDdos, sectionTipo);
+	const plan = await compileExportPlan(exportDdos, sectionTipo, ordinals);
 	const fields = plan.sections[0]?.fields ?? [];
 	const run = createExportRun(
 		runOptions.recordMaxChars === undefined ? {} : { recordMaxChars: runOptions.recordMaxChars },
@@ -2044,11 +2064,10 @@ async function chargeBufferedLine(
  * measured exactly.
  */
 function protocolLineChars(line: Record<string, unknown>): number {
-	const cells = line.t === 'row' ? (line.c as Record<string, unknown> | undefined) : undefined;
-	if (cells === undefined) return JSON.stringify(line).length;
-	let chars = PATH_NODE_CHARS;
-	for (const [key, value] of Object.entries(cells)) chars += key.length + String(value).length;
-	return chars;
+	// The SERIALIZED size, exactly: the envelope is answered as JSON, where a
+	// quote or a backslash costs 2 characters and a control character 6 — a
+	// count of the characters held let a 1 Mi cap answer 5 Mi (review 2026-12-13).
+	return JSON.stringify(line).length;
 }
 
 /**

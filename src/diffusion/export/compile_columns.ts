@@ -83,11 +83,18 @@ async function assertReferencesEligible(
 export async function compileExportPlan(
 	arDdoToExport: ExportDdoInput[],
 	targetSectionTipo: string,
+	/**
+	 * The caller's index of each entry, when the list was narrowed (a removed
+	 * duplicate, grid.ts distinctExportDdos): the ordinal stays the CALLER's.
+	 * Absent = the list is the caller's own.
+	 */
+	callerOrdinals?: readonly number[],
 ): Promise<PublicationPlan> {
 	const fields: FieldPlan[] = [];
 
-	for (let ordinal = 0; ordinal < arDdoToExport.length; ordinal++) {
-		const ddo = arDdoToExport[ordinal];
+	for (let index = 0; index < arDdoToExport.length; index++) {
+		const ddo = arDdoToExport[index];
+		const ordinal = callerOrdinals?.[index] ?? index;
 		const path = Array.isArray(ddo?.path) ? ddo.path : [];
 
 		const sourceChain: ResolveStep[] = [];

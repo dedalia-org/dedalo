@@ -51,3 +51,19 @@ uncounted, and the buffered answer, the column set and the persisted options had
 
 None: no frozen oracle fixture carries a refusal, a duplicated ddo, a quote-led TSV field or the
 buffered/streamed size bounds; ordinary exports are byte-identical.
+
+## Addendum 2026-12-13 — review folds
+
+- **The buffered cap counts each kept line as SERIALIZED** (`JSON.stringify(line).length`): a quote
+  or backslash costs 2, a control character 6. Counting the characters held let a 1 Mi cap answer
+  5 Mi.
+- **`ar_ddo_to_export` longer than `DEDALO_TABLE_MAX_COLUMNS`** is refused at open
+  (`export.format_limit` {format:'table_columns'}) before any entry is read — each ddo is a column at
+  least, and a background run has no request budget.
+- **Duplicates are judged key-order-blind** (objects compared with sorted keys), and **a removed
+  duplicate keeps every later entry its CALLER index**: the column ordinal (column identity) and every
+  error naming `ar_ddo_to_export[n]` point at the caller's own entry (`compileExportPlan`'s
+  `callerOrdinals`).
+- Gates: `export_record_tally_native` D2 (key order, caller index), D3 (count), F2 (exact serialized
+  boundary). Mutants red: sorted key dropped (D2), ordinal = narrowed index (D2), count check dropped
+  (D3), held-character count restored (F2).

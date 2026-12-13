@@ -198,6 +198,42 @@ describe('RCY-014: one record, one tally, every format', () => {
 			expect([format, twice]).toEqual([format, once]);
 		}
 	});
+
+	test('D2 key order is not identity; a removed copy keeps every later entry its CALLER index', async () => {
+		// the same ddo with every object's keys reversed (the ddo and each path step)
+		const reverseKeys = (value: object) => Object.fromEntries(Object.entries(value).reverse());
+		const flagged = { path: TITLE_DDO.path, value_with_parents: false };
+		const reordered = reverseKeys({ ...flagged, path: flagged.path.map(reverseKeys) });
+		expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(flagged));
+		for (const format of ['grid_value', 'value']) {
+			const once = await linesOf(exportOptions(format, [flagged]));
+			const both = await linesOf(exportOptions(format, [flagged, reordered]));
+			expect([format, both]).toEqual([format, once]);
+		}
+		// [A, A, bad]: the refusal names the caller's index of `bad` (2), not 1
+		const bad = { ...TITLE_DDO, value_with_references: true };
+		const refusal = await openExportGrid(
+			{
+				principal,
+				options: exportOptions('value', [TITLE_DDO, TITLE_DDO, bad]),
+				applicationLang: config.menu.applicationLang,
+			},
+			{},
+		).catch((error: unknown) => error);
+		expect(isDedaloError(refusal) && refusal.publicMessage).toContain(
+			'ar_ddo_to_export[2].value_with_references',
+		);
+	});
+
+	test('D3 a declared list longer than the column ceiling is refused before any is read', async () => {
+		const many = Array.from({ length: config.ops.tableMaxColumns + 1 }, () => TITLE_DDO);
+		expect(await linesOf(exportOptions('value', many))).toEqual({
+			code: 'export.format_limit',
+			details: { format: 'table_columns', limit: config.ops.tableMaxColumns },
+		});
+		const atCeiling = Array.from({ length: config.ops.tableMaxColumns }, () => TITLE_DDO);
+		expect(Array.isArray(await linesOf(exportOptions('value', atCeiling)))).toBe(true);
+	});
 });
 
 describe('RCY-048 / RCY-046: the run and the envelope are bounded', () => {
@@ -233,6 +269,32 @@ describe('RCY-048 / RCY-046: the run and the envelope are bounded', () => {
 			{ format: 'json_envelope', limit: 100 },
 		]);
 		expect(exportSelectionSlots().inUse).toBe(inUse);
+	});
+
+	test('F2 the cap counts each kept line AS SERIALIZED: exactly its JSON passes, one less refuses', async () => {
+		const open = () =>
+			openExportGrid(
+				{
+					principal,
+					options: exportOptions('dedalo_raw', [LITERAL_DDO]),
+					applicationLang: config.menu.applicationLang,
+				},
+				{},
+			);
+		const whole = await drainBufferedGrid(await open(), 1_000_000_000);
+		const kept = [
+			...(whole.columns as unknown[]),
+			...(whole.rows as unknown[]),
+			whole.end as unknown,
+		];
+		// dedalo_raw cells are JSON text: their quotes cost 2 characters serialized
+		expect(JSON.stringify(whole.rows)).toContain('\\"');
+		const serialized = kept.reduce((sum: number, line) => sum + JSON.stringify(line).length, 0);
+		expect(Array.isArray((await drainBufferedGrid(await open(), serialized)).rows)).toBe(true);
+		const refusal = await drainBufferedGrid(await open(), serialized - 1).catch(
+			(error: unknown) => error,
+		);
+		expect(isDedaloError(refusal) && refusal.code).toBe('export.format_limit');
 	});
 
 	test('G an oversized caller separator refuses the export at OPEN — no cursor, no line', async () => {
