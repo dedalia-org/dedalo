@@ -41,7 +41,9 @@ export const polkitRenderer: Renderer = {
   kind: 'polkit',
   render(layout: AgentLayout, _facts: RenderFacts): Artifact[] {
     const user = layout.identity.agentUser;
-    const web = `${layout.web.unit}.service`;
+    // The unit the agent reloads after a media include: the web server's, or the media backend's
+    // (layout.agentWeb — the backend loads the include; the agent never reloads the host then).
+    const web = `${layout.agentWeb.configtestConfig === null ? layout.web.unit : layout.agentWeb.unit}.service`;
     const v2 = `${layout.v2.unit}.service`;
     if (!RULES_FILE_NAME.test(basename(layout.polkitPath))) {
       throw new Error(`render(polkit): '${layout.polkitPath}' is not an NN-<name>.rules file polkitd loads. Nothing was rendered.`);

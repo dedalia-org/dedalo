@@ -9,6 +9,16 @@ import { decide } from './support/polkit_decide';
 
 const UNIX = derive(unixDeclaration());
 const TLS = derive(tlsDeclaration());
+/** One machine on Apache, shared media served by the work instance's own backend (layout.ts media.backend). */
+const BACKEND = derive({
+  ...unixDeclaration(),
+  web: { server: 'apache', unit: 'apache2' },
+  media: {
+    mode: 'shared',
+    root: '/srv/dedalo/museo/dedalo/media',
+    backend: { unit: 'dedalo-web@museo', user: 'dw_museo', group: 'ded_museo', port: 648, config: '/etc/apache2/dedalo/museo/backend.conf', httpd: '/usr/sbin/apache2', path: '/dedalo/media' },
+  },
+});
 const sudoers = (layout: AgentLayout) => sudoersRenderer.render(layout, FIXTURE_FACTS)[0]!;
 
 describe('sudoers', () => {
@@ -27,6 +37,9 @@ describe('sudoers', () => {
       expect(sudoers(layout).body).toContain(`= ${layout.envVars.WEB_CONFIGTEST_BIN} -t\n`);
       expect(layout.envVars.WEB_CONFIGTEST_BIN).toBe(layout.web.configtestBin);
     }
+    // a media backend: exec.ts runs `<httpd> -t -f <MEDIA_WEB_CONFIG>` (tests/exec.test.ts) — the grant names exactly that
+    expect(sudoers(BACKEND).body).toContain(`= ${BACKEND.envVars.WEB_CONFIGTEST_BIN} -t -f ${BACKEND.envVars.MEDIA_WEB_CONFIG}\n`);
+    expect([BACKEND.envVars.WEB_CONFIGTEST_BIN, BACKEND.envVars.MEDIA_WEB_CONFIG]).toEqual(['/usr/sbin/apache2', '/etc/apache2/dedalo/museo/backend.conf']);
   });
 
   /**
@@ -44,7 +57,7 @@ describe('sudoers', () => {
     const argv = sudoersParser();
     const check = (body: string) =>
       Bun.spawnSync(argv, { stdin: new TextEncoder().encode(body), stdout: 'pipe', stderr: 'pipe' }).exitCode;
-    for (const layout of [UNIX, TLS]) expect(check(sudoers(layout).body)).toBe(0);
+    for (const layout of [UNIX, TLS, BACKEND]) expect(check(sudoers(layout).body)).toBe(0);
     expect(check('dedalo-pubhost ALL=(root) NOPASSWD /usr/sbin/nginx -t\n')).not.toBe(0);
   });
 
@@ -75,6 +88,14 @@ describe('polkit', () => {
   test('YES for exactly: reload the web unit, restart the v2 unit — as the agent user', () => {
     expect(decide(body, U, M, 'apache2.service', 'reload')).toBe('yes');
     expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'restart')).toBe('yes');
+  });
+
+  test('a media backend: the reload granted is the BACKEND unit (where the media rules load), never the site\'s web server', () => {
+    const backend = polkitRenderer.render(BACKEND, FIXTURE_FACTS)[0]!.body;
+    expect(decide(backend, U, M, 'dedalo-web@museo.service', 'reload')).toBe('yes');
+    expect(decide(backend, U, M, 'apache2.service', 'reload')).toBe('not_handled');
+    expect(decide(backend, U, M, 'dedalo-web@museo.service', 'restart')).toBe('not_handled');
+    expect(decide(backend, U, M, 'dedalo-web@other.service', 'reload')).toBe('not_handled');
   });
 
   test('everything else falls through (NOT_HANDLED, never YES)', () => {

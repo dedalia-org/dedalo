@@ -82,8 +82,12 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 export type RulesPaths = TxnPaths;
 
-export function rulesPaths(server: 'apache' | 'nginx' = config.WEB_SERVER): RulesPaths {
-  const dir = join(config.STATE_ROOT, 'rules');
+export function rulesPaths(
+  server: 'apache' | 'nginx' = config.WEB_SERVER,
+  cfg: Pick<typeof config, 'STATE_ROOT' | 'RULES_DIR'> = config,
+): RulesPaths {
+  // A media backend loads the include from its own rules directory (config.ts MEDIA_WEB_CONFIG).
+  const dir = cfg.RULES_DIR ?? join(cfg.STATE_ROOT, 'rules');
   return txnPaths(dir, join(dir, `${RULES_FILE_PREFIX}.${server}.conf`));
 }
 

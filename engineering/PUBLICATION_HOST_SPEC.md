@@ -52,6 +52,53 @@ www.museum.org   (public)  → website + API v1 + API v2; media = the §5.1 prof
   one block, run as root on this server, and init pairs the host itself.
 - Backups must leave the machine (one disk carries work and public data).
 
+### 1.2 One machine on Apache: shared media through the work instance's backend (2026-12-13)
+
+Owner pick (a), after the work installer gave every Apache instance its OWN backend (E4:
+`dedalo-web@<i>`, account `dw_<i>` whose only group is the instance group, one listener
+`127.0.0.1:<port>`; `src/core/install/host/web/apache_backend.ts`). The host's Apache account
+is then in NO instance group and cannot read the media, by design — so it never serves them.
+
+```
+www.museum.org (host Apache, publication vhost)
+  <Location /dedalo/<mediaDir>/>  ProxyPass http://127.0.0.1:<port>/dedalo/<mediaDir>/
+                                  Host rewritten to publication-media.dedalo.invalid
+        │
+        ▼
+dedalo-web@<i> (dw_<i>, instance group)          one listener, two name-based vhosts
+  1st (default): the work site — secret header, proxies, Rule A media gate
+  2nd ServerName publication-media.dedalo.invalid — no secret; RedirectMatch 404 outside
+      /dedalo/<mediaDir>/; IncludeOptional <rulesDir>/publication/dedalo_media_publication.apache.conf
+      (the §5.1 Rule-B include, pushed by the agent's rules.apply)
+```
+
+- **Who owns what.** The work installer owns the backend, its `backend.conf` and its
+  publication vhost (`PUBLICATION_MEDIA_HOST`, `PUBLICATION_RULES_FILE`). The agent owns
+  `<rulesDir>/publication/` (agent : instance group, `2750`; the backend reads it by group)
+  and the include in it. The work routes sit INSIDE the first vhost: a main-server
+  Alias/`<Directory>` would be inherited by the publication vhost.
+- **Declaration.** `media.backend {unit, user, group, port, config, httpd, path}` — `shared`
+  mode on Apache only (`layout.ts deriveMediaBackend`). `provision init` fills it from the
+  work installer's registry (`/var/lib/dedalo-install/instances/<i>.json` with a
+  `web_backend_port`) when the declared shared root is that instance's MEDIA_PATH
+  (`observe.ts observeWorkBackends`). The plan refuses — never creates — a missing backend
+  account, group, httpd or configuration, and pins the last two as root's code.
+- **What the agent does differently.** `rules.apply` writes into `RULES_DIR`, configtests with
+  `sudo -n <httpd> -t -f <backend.conf>` (the one sudoers rule), reloads `dedalo-web@<i>`
+  (polkit), and the media-access probe judges `dw_<i>`. The host's own web unit and
+  configtest stay provision's, for the vhost include.
+- **Why the reserved Host.** A client's Host never reaches the backend (the proxy rewrites
+  it), so the work site's name selects nothing through the publication site; the backend
+  listens on loopback only, and its default vhost still demands the secret header.
+- **Twins.** The spellings both packages share are held equal by
+  `test/unit/pubhost_media_backend_twins.test.ts`; the whole topology (host Apache from the
+  agent's own `apacheWebInclude` → real backend → Rule B) by
+  `test/unit/web_site_gate_drill.test.ts` (h)/(i).
+- **OPEN.** A declaration that DROPS `media.backend` leaves `<rulesDir>/publication/` and its
+  include behind (retire.ts has no tree kind for it yet). Harmless while it stays (Rule B
+  reads the live marker store; loopback only), but not removed. The EL10/SELinux live drill
+  of this topology is Phase D.
+
 ## 2. The control channel (trust law)
 
 The panel controls the publication host through a **publication agent**: a small Bun
@@ -873,6 +920,8 @@ from the same templates:
   against `<host root>/.publication/pub/`, default deny as 404. **No Rule A.**
 - **Apache:** a vhost include (`Alias /dedalo/<mediaDir>` + `<Directory "<root>">` with
   `AllowOverride None`), so the work host's `.htaccess` on the shared tree is never read.
+  On one machine with a per-instance backend (§1.2) the SAME include is loaded by the
+  backend's publication vhost, and the host vhost proxies the media path to it.
   `RewriteEngine` is NOT wrapped in `<IfModule>`: a host without mod_rewrite refuses to
   start rather than serving ungated.
 - **nginx:** a server{} include holding ONE outer `location ^~ /dedalo/<mediaDir>/` with

@@ -42,6 +42,9 @@ const VARIANTS = Object.freeze({
   'site-el10': 'instance.site_el10.example.json',
   // The recommended shape for a new site: no v1 block, so no PHP anywhere.
   'site-v2-only': 'instance.site_v2_only.example.json',
+  // One machine on Apache, shared media served by the work instance's own backend (layout.ts
+  // BACKEND_HTTPD_CANDIDATES): the media proxied, the agent's include in the backend's directory.
+  'site-apache-backend': 'instance.site_apache_backend.example.json',
 });
 type Variant = keyof typeof VARIANTS;
 

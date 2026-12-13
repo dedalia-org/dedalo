@@ -72,6 +72,15 @@ import { artifact } from './types';
 /** src/rules/apply.ts RULES_FILE_PREFIX (that module reads the agent config; tests hold the two equal). */
 export const MEDIA_RULES_FILE_PREFIX = 'dedalo_media_publication';
 
+/**
+ * The Host this include sets on its media proxy to the work instance's backend (layout.ts
+ * BACKEND_HTTPD_CANDIDATES): it selects the backend's publication vhost — Rule B from the agent's
+ * include, no proxy secret. RFC 2606 `.invalid`: never a real site's name. The work installer
+ * spells it PUBLICATION_MEDIA_HOST (src/core/install/host/web/apache_backend.ts; a gate of the
+ * engine's suite holds the two equal).
+ */
+export const MEDIA_BACKEND_HOST = 'publication-media.dedalo.invalid';
+
 /** The include's path for this instance and server. */
 export function webIncludePath(layout: AgentLayout, server: WebServer = layout.web.server): string {
   return join(layout.instanceDir, `web.${server}.conf`);
@@ -147,8 +156,17 @@ function values(layout: AgentLayout) {
           path: checked('site.api_paths.v1', API_PATH_PATTERN, site.v1.apiPath),
           listen: checked('site.fpm.listen', ABSOLUTE_PATH_PATTERN, site.v1.fpm.listen),
         };
+  const backend = layout.media.backend;
   return {
     rules: checked('the rules directory', ABSOLUTE_PATH_PATTERN, layout.state.rules),
+    backend:
+      backend === null
+        ? null
+        : {
+            unit: backend.unit,
+            port: backend.port,
+            path: checked('media.backend.path', API_PATH_PATTERN, backend.path),
+          },
     v1,
     v2Path: v2MountPath(layout) as string,
     v2Port,
@@ -223,13 +241,39 @@ const HEADER = (layout: AgentLayout, comment: string): string[] => [
   `${comment} Derived from ${layout.declarationPath}; referenced once from the site's vhost (provision init).`,
 ];
 
+/**
+ * The media lines. The web server serves the agent's include itself — or, with a media backend,
+ * proxies the media URL to the work instance's own backend, which alone can read the shared tree
+ * (the work installer's owner ruling E4: the host Apache's account is in no instance group) and
+ * serves the agent's include in its publication vhost, selected by the Host set here (a client
+ * cannot choose it: the header is replaced, never passed). Nothing else of this site goes there.
+ */
+function apacheMedia(v: ReturnType<typeof values>): string[] {
+  if (v.backend === null) {
+    return [
+      "# The agent's media rules: before any other /dedalo alias. Absent until the first push.",
+      `IncludeOptional ${v.rules}/${MEDIA_RULES_FILE_PREFIX}.apache.conf`,
+    ];
+  }
+  const target = `http://127.0.0.1:${v.backend.port}${v.backend.path}/`;
+  return [
+    `# The shared media: served by the work instance's own backend (${v.backend.unit}), which alone`,
+    "# can read them; its publication vhost answers this Host only and serves the agent's media rules.",
+    `<Location ${v.backend.path}/>`,
+    '    ProxyPreserveHost On',
+    `    RequestHeader set Host "${MEDIA_BACKEND_HOST}"`,
+    `    ProxyPass        ${target}`,
+    `    ProxyPassReverse ${target}`,
+    '</Location>',
+  ];
+}
+
 export function apacheWebInclude(layout: AgentLayout): string {
   const v = values(layout);
   return [
     ...HEADER(layout, '#'),
     '',
-    "# The agent's media rules: before any other /dedalo alias. Absent until the first push.",
-    `IncludeOptional ${v.rules}/${MEDIA_RULES_FILE_PREFIX}.apache.conf`,
+    ...apacheMedia(v),
     '',
     ...(v.v1 === null ? [] : apacheV1(v.v1)),
     `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,

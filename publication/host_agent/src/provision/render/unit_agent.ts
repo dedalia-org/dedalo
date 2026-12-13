@@ -206,10 +206,13 @@ export const agentUnitRenderer: Renderer = {
       `PrivateTmp=yes`,
       `ProtectProc=invisible`,
       `UMask=0027`,
-      `# THE writable set: the agent's own state root (and a copy-mode media root), nothing else.`,
+      `# THE writable set: the agent's own state root (and a copy-mode media root, or the media backend's include directory), nothing else.`,
       `ReadWritePaths=${layout.state.root}`,
     );
     if (layout.media.mode === 'copy' && layout.media.root !== null) lines.push(`ReadWritePaths=${layout.media.root}`);
+    if (layout.media.backend !== null) {
+      lines.push(`# The media include, where the work instance's backend loads it (layout.ts media.backend).`, `ReadWritePaths=${layout.media.backend.rulesDir}`);
+    }
     if (layout.web.server === 'nginx') {
       lines.push(`# nginx -t (run as root through sudo, inside this namespace) opens these.`);
       for (const path of [...NGINX_CONFIGTEST_WRITE_PATHS, ...nginxLogWritePaths(layout)]) lines.push(`ReadWritePaths=${path}`);

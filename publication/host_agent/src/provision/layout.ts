@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
-import { join, normalize } from 'node:path';
+import { basename, dirname, join, normalize } from 'node:path';
 import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
@@ -251,6 +251,29 @@ export const WEB_CONFIGTEST_CANDIDATES: Readonly<Record<WebServer, readonly stri
 
 export function isConfigtestBinary(server: WebServer, bin: string): boolean {
   return WEB_CONFIGTEST_CANDIDATES[server].includes(bin);
+}
+
+/**
+ * THE MEDIA SERVED BY THE WORK INSTANCE'S OWN BACKEND (owner pick (a), 2026-12-13). On ONE machine
+ * whose work system runs on Apache, every instance runs its own backend httpd `dedalo-web@<i>`, as
+ * an account whose only group is the instance's (the work installer's owner ruling E4): the host
+ * Apache reads no instance file, so it cannot serve a `shared` media root. The publication vhost
+ * then PROXIES its media to that backend (render/web_include.ts), and the agent's media include is
+ * loaded by the BACKEND — in its rules directory, tested with `<httpd> -t -f <backend.conf>` and
+ * reloaded as `dedalo-web@<i>.service`. The backend's binaries, one per family (the work
+ * installer's os rows: Debian/Ubuntu apache2, the RHEL family httpd).
+ */
+export const BACKEND_HTTPD_CANDIDATES: readonly string[] = Object.freeze(['/usr/sbin/apache2', '/usr/sbin/httpd']);
+
+/** The work installer's backend unit template (src/core/install/host/web/apache_backend.ts backendUnit). */
+export const BACKEND_UNIT_PATTERN = /^dedalo-web@[a-z][a-z0-9_]{1,31}$/;
+
+/** The backend's configuration file name, and the agent's directory beside it (apache_backend.ts backendFiles). */
+export const BACKEND_CONFIG_NAME = 'backend.conf';
+export const BACKEND_RULES_DIR_NAME = 'publication';
+
+export function isBackendHttpd(bin: string): boolean {
+  return BACKEND_HTTPD_CANDIDATES.includes(bin);
 }
 
 /**
@@ -517,7 +540,17 @@ export interface HostDeclaration {
    * `provision init`'s `selinux.media_access=act` answer, kept where apply and check read it; copy
    * mode is the agent's own tree and is always labelled. Ignored on a host without SELinux.
    */
-  readonly media: { readonly mode: MediaMode; readonly root?: string; readonly selinux_label?: true };
+  readonly media: {
+    readonly mode: MediaMode;
+    readonly root?: string;
+    readonly selinux_label?: true;
+    /**
+     * `shared` media on ONE machine whose work system runs on Apache: the work instance's own
+     * backend httpd serves it (BACKEND_HTTPD_CANDIDATES' doc). Written by provision init from the
+     * work installer's record of that instance; absent on every other host.
+     */
+    readonly backend?: MediaBackendDeclaration;
+  };
   /** The PHP CLI the agent lints a v1 release with. Only with `v1` (and then required). */
   readonly php_bin?: string;
   readonly bun_bin: string;
@@ -580,7 +613,7 @@ export interface DeclaredSite {
 /* ── the modes matrix: a renderer or the plan names a ROW, never an owner or a number ── */
 
 export type ModeOwner = 'root' | 'agent' | 'v1';
-export type ModeGroup = 'root' | 'v2Group' | 'engineGroup' | 'pubhost';
+export type ModeGroup = 'root' | 'v2Group' | 'engineGroup' | 'pubhost' | 'backendGroup';
 
 export interface ArtifactMode {
   readonly owner: ModeOwner;
@@ -627,6 +660,12 @@ export const MODES = Object.freeze({
   // The audit contract (instance/roots.ts): agent-owned 0600, then append-only (chattr +a — plan.ts/apply.ts).
   auditFile: row(STATE_TREE_OWNERSHIP.auditFile, 'root', 0o600),
   mediaCopy: row('agent', 'root', 0o755),
+  /**
+   * The media backend's `publication/` directory (BACKEND_HTTPD_CANDIDATES' doc): the agent writes
+   * its include there, the backend (the instance group) reads it — setgid, so every file the agent
+   * writes there (0640, UMask=0027) is the instance group's. The agent joins no instance group.
+   */
+  rulesBackend: row('agent', 'backendGroup', 0o2750),
   // ── provision init, step 1 (spec §2.2, §5, §7, §13.2) ──
   /** v2/shared/v2.env: the v2 service reads it through systemd EnvironmentFile=. */
   v2Env: row('root', 'v2Group', 0o640),
@@ -845,7 +884,18 @@ export interface AgentLayout {
   /** The APIs this instance serves, in ['v1', 'v2'] order: ['v2'] on a v2-only instance. */
   readonly servedApis: readonly ProvisionApi[];
   /** `selinuxLabel`: the declaration's `media.selinux_label` (shared mode only; false otherwise). */
-  readonly media: { readonly mode: MediaMode; readonly root: string | null; readonly selinuxLabel: boolean };
+  readonly media: {
+    readonly mode: MediaMode;
+    readonly root: string | null;
+    readonly selinuxLabel: boolean;
+    /** The work instance's backend that serves the media (BACKEND_HTTPD_CANDIDATES' doc); null = the web server. */
+    readonly backend: MediaBackendLayout | null;
+  };
+  /**
+   * What the AGENT tests and reloads after a media include (its env, sudoers and polkit grants):
+   * the web server, or the media backend (`configtestConfig` = its configuration, `-t -f`).
+   */
+  readonly agentWeb: { readonly unit: string; readonly configtestBin: string; readonly configtestConfig: string | null };
   readonly v2: { readonly unit: string; readonly port: number; readonly healthUrl: string };
   readonly releasesRetained: number;
   /** The declared audit retention; null = keep every sealed segment (the default). */
@@ -932,6 +982,69 @@ export function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+/** The declaration's `media.backend` (BACKEND_HTTPD_CANDIDATES' doc). */
+export interface MediaBackendDeclaration {
+  /** `dedalo-web@<i>` (no `.service`). */
+  readonly unit: string;
+  /** The account it runs as (`dw_<i>`) and its only group (the work instance's). */
+  readonly user: string;
+  readonly group: string;
+  /** Its 127.0.0.1 port. */
+  readonly port: number;
+  /** `<rules dir>/backend.conf`. */
+  readonly config: string;
+  /** Its httpd (BACKEND_HTTPD_CANDIDATES). */
+  readonly httpd: string;
+  /** The media URL path both sites serve (`/dedalo/<mediaDir>` — the engine's media URL). */
+  readonly path: string;
+}
+
+export interface MediaBackendLayout extends MediaBackendDeclaration {
+  /** `<dirname(config)>/publication`: the agent's include lives there (modes row rulesBackend). */
+  readonly rulesDir: string;
+}
+
+/**
+ * The work instance's backend that serves `shared` media (BACKEND_HTTPD_CANDIDATES' doc): only on
+ * Apache, only in `shared` mode; its httpd one of the family binaries, its unit the backend
+ * template's, the agent's directory beside its configuration.
+ */
+function deriveMediaBackend(decl: MediaBackendDeclaration, mode: MediaMode, server: WebServer, root: string | null): MediaBackendLayout {
+  if (server !== 'apache') throw new LayoutError('media.backend', 'a media backend is an Apache instance backend (web.server apache)');
+  if (mode !== 'shared') throw new LayoutError('media.backend', "a media backend serves the work tree itself: media.mode must be 'shared'");
+  const unit = matches(BACKEND_UNIT_PATTERN, 'media.backend.unit', decl.unit);
+  const httpd = cleanAbsolute('media.backend.httpd', decl.httpd);
+  if (!isBackendHttpd(httpd)) {
+    throw new LayoutError('media.backend.httpd', `'${httpd}' must be one of ${BACKEND_HTTPD_CANDIDATES.join(', ')}`);
+  }
+  const config = cleanAbsolute('media.backend.config', decl.config);
+  if (basename(config) !== BACKEND_CONFIG_NAME) {
+    throw new LayoutError('media.backend.config', `'${config}' must name the backend's ${BACKEND_CONFIG_NAME}`);
+  }
+  const path = matches(API_PATH_PATTERN, 'media.backend.path', decl.path);
+  if (path.endsWith('/')) throw new LayoutError('media.backend.path', `'${path}' must not end with '/'`);
+  // ONE instance's backend, serving THAT root: the work installer's names all carry the instance
+  // (apache_backend.ts backendUnit/backendUser/backendFiles), and its URL path is the root's name.
+  const instance = unit.slice(unit.indexOf('@') + 1);
+  const user = matches(UNIX_NAME_PATTERN, 'media.backend.user', decl.user);
+  if (user !== `dw_${instance}` || basename(dirname(config)) !== instance) {
+    throw new LayoutError('media.backend', `unit, user and config must name one instance ('${instance}': dw_${instance}, <rules dir>/${instance}/${BACKEND_CONFIG_NAME})`);
+  }
+  if (root !== null && path !== `/dedalo/${basename(root)}`) {
+    throw new LayoutError('media.backend.path', `'${path}' is not the media root's path (/dedalo/${basename(root)})`);
+  }
+  return Object.freeze({
+    unit,
+    user,
+    group: matches(UNIX_NAME_PATTERN, 'media.backend.group', decl.group),
+    port: tcpPort('media.backend.port', decl.port),
+    config,
+    httpd,
+    path,
+    rulesDir: join(dirname(config), BACKEND_RULES_DIR_NAME),
+  });
+}
+
 function unitName(field: string, value: unknown): string {
   const unit = matches(UNIT_NAME_PATTERN, field, value);
   if (unit.endsWith('.service')) {
@@ -1016,6 +1129,11 @@ export function groupName(layout: AgentLayout, group: ModeGroup): string {
       return PUBHOST_GROUP;
     case 'v2Group':
       return layout.identity.v2Group;
+    case 'backendGroup':
+      if (layout.media.backend === null) {
+        throw new LayoutError('media.backend', 'no media backend; no artifact may name that row');
+      }
+      return layout.media.backend.group;
     case 'engineGroup':
       if (layout.identity.engineGroup === null) {
         throw new LayoutError('engine_group', 'a tls instance has no engine group; no artifact may name that row');
@@ -1143,7 +1261,12 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
   }),
   v1: Object.freeze({ user: null }),
   state_root: null,
-  media: Object.freeze({ mode: null, root: null, selinux_label: null }),
+  media: Object.freeze({
+    mode: null,
+    root: null,
+    selinux_label: null,
+    backend: Object.freeze({ unit: null, user: null, group: null, port: null, config: null, httpd: null, path: null }),
+  }),
   php_bin: null,
   bun_bin: null,
   v2: Object.freeze({ unit: null, user: null, group: null, port: null, health_url: null }),
@@ -1449,6 +1572,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   if (selinuxLabel === true && mediaMode !== 'shared') {
     throw new LayoutError('media.selinux_label', `only for media.mode 'shared' (${mediaMode === 'copy' ? 'copy mode is always labelled' : 'there is no media root'})`);
   }
+  const mediaBackend = decl.media.backend === undefined ? null : deriveMediaBackend(decl.media.backend, mediaMode, server, mediaRoot);
 
   const v2Unit = unitName('v2.unit', decl.v2.unit);
   if (v2Unit === webUnit) throw new LayoutError('v2.unit', 'must differ from web.unit');
@@ -1504,6 +1628,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     ['paths.polkit_rules_dir', polkitRulesDir],
   ];
   if (mediaRoot !== null) claims.push(['media.root', mediaRoot]);
+  if (mediaBackend !== null) claims.push(['media.backend.config', mediaBackend.rulesDir]);
   // Host-wide state and the v1 pool's own directories belong to no declared tree.
   claims.push(['paths.host_base', hostBase]);
   if (site?.v1 != null) claims.push(['site.v1Var', site.v1.var.root]);
@@ -1560,6 +1685,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     );
   }
   if (mediaMode === 'copy' && mediaRoot !== null) directories.push({ path: mediaRoot, modeKey: 'mediaCopy' });
+  if (mediaBackend !== null) directories.push({ path: mediaBackend.rulesDir, modeKey: 'rulesBackend' });
   directories.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
   // The env-file keys (src/config.ts KNOWN_KEYS): the instance key is
@@ -1570,8 +1696,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     LISTEN_KIND: listen.kind,
     STATE_ROOT: stateRoot,
     WEB_SERVER: server,
-    WEB_UNIT: webUnit,
-    WEB_CONFIGTEST_BIN: configtestBin,
+    WEB_UNIT: mediaBackend?.unit ?? webUnit,
+    WEB_CONFIGTEST_BIN: mediaBackend?.httpd ?? configtestBin,
     MEDIA_MODE: mediaMode,
     V2_UNIT: v2Unit,
     V2_HEALTH_URL: v2HealthUrl,
@@ -1587,6 +1713,11 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     envVars.TLS_CLIENT_CA_FILE = tls.clientCa;
   }
   if (mediaRoot !== null) envVars.MEDIA_ROOT = mediaRoot;
+  if (mediaBackend !== null) {
+    envVars.MEDIA_WEB_CONFIG = mediaBackend.config;
+    envVars.MEDIA_WEB_ACCOUNT = mediaBackend.user;
+    envVars.RULES_DIR = mediaBackend.rulesDir;
+  }
   // No PHP_BIN on a v2-only instance: the agent then serves v2 only and refuses a v1 release.
   if (phpBin !== null) envVars.PHP_BIN = phpBin;
   for (const key of Object.keys(envVars)) {
@@ -1629,7 +1760,12 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
             logrotatePath: join(logrotateDir, `dedalo_${instance}_v1`),
           }),
     servedApis: Object.freeze(v1User === null ? (['v2'] as const) : (['v1', 'v2'] as const)),
-    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true }),
+    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true, backend: mediaBackend }),
+    agentWeb: Object.freeze(
+      mediaBackend === null
+        ? { unit: webUnit, configtestBin, configtestConfig: null }
+        : { unit: mediaBackend.unit, configtestBin: mediaBackend.httpd, configtestConfig: mediaBackend.config },
+    ),
     v2: Object.freeze({ unit: v2Unit, port: v2Port, healthUrl: v2HealthUrl }),
     releasesRetained,
     auditRetentionMonths,

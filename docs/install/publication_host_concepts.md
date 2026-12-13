@@ -152,6 +152,12 @@ directories. The provisioner grants it exactly two things:
 | a `sudo` rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
 | a polkit rule | reloading the web server's unit, restarting the Publication API v2 unit, starting and stopping a scratch copy of the v2 unit on one of the four local ports right above the v2 port (no other port, so it can never take another instance's); on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
 
+On one machine on Apache, when the media are served by the work system's own backend
+([Media on Apache](publication_host_one_machine.md#media-through-the-work-backend)), both
+grants name that backend instead: the `sudo` rule is its configuration test
+(`apache2 -t -f /etc/apache2/dedalo/<instance>/backend.conf`, `httpd` on RHEL) and the polkit
+rule reloads `dedalo-web@<instance>`. The site's Apache stays provision's alone.
+
 Neither grant lets the work system reach root through the agent:
 
 - The media rules the agent installs are checked against a closed list of web server

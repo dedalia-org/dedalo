@@ -173,6 +173,7 @@ import type {
   WorkProcess,
   WorkUnit,
 } from './types';
+import type { OsFamily, WorkBackend } from './types';
 import { DRAFT_WORK_UNIT } from './types';
 import { configtestLines, handMapLines, hostMapSeedFiles } from './web_txn';
 
@@ -410,6 +411,65 @@ export function observeHostWide(draft: ObserveDraft, ports: ObservePorts): HostF
     ports: Object.freeze(listening),
     mariadb: observeMariadb(ports, listening, units),
     work: Object.freeze(observeWork(draft, ports, units, accounts.users, accounts.groups)),
+    workBackends: Object.freeze(observeWorkBackends(ports, os.family)),
+  });
+}
+
+/** The work installer's registry of the instances it set up on this host (src/core/install/host/registry.ts). */
+export const WORK_INSTALLER_REGISTRY = '/var/lib/dedalo-install/instances';
+
+/**
+ * The work installer's per-family backend facts (src/core/install/host/os_support.ts rows: the
+ * rules directory and the httpd), and its backend names (web/apache_backend.ts backendUser,
+ * backendUnit, backendFiles) — a gate of the engine's suite holds these spellings to the installer's.
+ */
+export const WORK_BACKEND_ROWS = Object.freeze({
+  debian: Object.freeze({ rulesDir: '/etc/apache2/dedalo', httpd: '/usr/sbin/apache2' }),
+  el: Object.freeze({ rulesDir: '/etc/httpd/dedalo', httpd: '/usr/sbin/httpd' }),
+});
+
+/**
+ * The work instances on this machine that run their own Apache backend (owner ruling E4 of the work
+ * installer): every registry entry with a recorded `web_backend_port`. Read as root (the registry
+ * is root:root 0644); an entry that does not parse, or names no instance/media/group, is skipped —
+ * it then serves nothing here, and init proposes the host web server as before.
+ */
+export function observeWorkBackends(ports: Pick<ObservePorts, 'io' | 'fs'>, family: OsFamily): WorkBackend[] {
+  if (family === 'other') return [];
+  const row = WORK_BACKEND_ROWS[family === 'el' ? 'el' : 'debian'];
+  return (ports.fs.readDir(WORK_INSTALLER_REGISTRY) ?? [])
+    .filter(name => name.endsWith('.json'))
+    .map(name => workBackendOf(registryEntry(ports, join(WORK_INSTALLER_REGISTRY, name)), row))
+    .filter((found): found is WorkBackend => found !== null);
+}
+
+/** One registry file as JSON, or null (unreadable, not JSON). */
+function registryEntry(ports: Pick<ObservePorts, 'io'>, path: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(ports.io.readRootFile(path) ?? 'null');
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A registry entry's backend, or null when it records none (or names no instance, media or group). */
+function workBackendOf(entry: Record<string, unknown> | null, row: (typeof WORK_BACKEND_ROWS)['debian' | 'el']): WorkBackend | null {
+  const { instance, web_backend_port: port, media, group } = entry ?? {};
+  if (typeof instance !== 'string' || !/^[a-z][a-z0-9_]{1,31}$/.test(instance)) return null;
+  if (!Number.isInteger(port) || typeof media !== 'string' || typeof group !== 'string') return null;
+  return Object.freeze({
+    instance,
+    media,
+    backend: Object.freeze({
+      unit: `dedalo-web@${instance}`,
+      user: `dw_${instance}`,
+      group,
+      port: port as number,
+      config: `${row.rulesDir}/${instance}/backend.conf`,
+      httpd: row.httpd,
+      path: `/dedalo/${media.slice(media.lastIndexOf('/') + 1)}`,
+    }),
   });
 }
 
@@ -1381,10 +1441,20 @@ function observeMediaAccess(layout: AgentLayout, facts: HostFacts, ports: Declar
  */
 function observeMediaWebAccess(layout: AgentLayout, facts: HostFacts, ports: DeclaredPorts): DeclaredFacts['mediaWebAccess'] {
   const root = sharedMediaRoot(layout, ports);
-  const who = webIdentity(facts);
+  const who = webIdentity(facts, mediaWebUser(layout, facts));
   if (root === null || who === null) return null;
   const access = judgeMediaAccess(root, { uid: who.uid, gids: who.gids }, { lstat: path => ports.fs.lstat(path), asAgent: who.primary === null ? null : askedAs(ports, who.user, who.primary, who.named) }, 'search');
   return Object.freeze({ ...access, user: who.user });
+}
+
+/**
+ * The account that serves the shared media: a media backend's (layout.ts media.backend — the work
+ * instance's own backend reads them), else the web server's. Never the host web server's on a
+ * backend host: it is, by design, in no instance group (E4), and init must not propose an ACL
+ * that would hand it the instance's tree.
+ */
+export function mediaWebUser(layout: AgentLayout, facts: HostFacts): string | null {
+  return layout.media.backend?.user ?? facts.web.runUser;
 }
 
 /** A shared media root as it resolves, or null (another mode, no root, or the mount itself is missing). */
@@ -1394,8 +1464,7 @@ function sharedMediaRoot(layout: AgentLayout, ports: DeclaredPorts): string | nu
 }
 
 /** The web server's account as the account database has it: its uid, primary group and every group that lists it. */
-function webIdentity(facts: HostFacts): { user: string; uid: number; primary: string | null; named: string[]; gids: number[] } | null {
-  const user = facts.web.runUser;
+function webIdentity(facts: HostFacts, user: string | null): { user: string; uid: number; primary: string | null; named: string[]; gids: number[] } | null {
   const { users, groups } = facts.accounts;
   const account = users.find(row => row.name === user);
   if (user === null || account === undefined) return null;

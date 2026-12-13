@@ -338,6 +338,48 @@ describe('plan refusals', () => {
     expect(refusals(l, host).join('\n')).toContain('belongs to another instance');
   });
 
+  test('a media backend (work instance on this machine): converges; refused, never created, when the work installer has not installed it', () => {
+    const declaration = unixDeclaration();
+    const l = derive({
+      ...declaration,
+      web: { server: 'apache', unit: 'apache2' },
+      media: {
+        mode: 'shared',
+        root: '/srv/dedalo/museo/dedalo/media',
+        backend: {
+          unit: 'dedalo-web@museo',
+          user: 'dw_museo',
+          group: 'ded_museo',
+          port: 648,
+          config: '/etc/apache2/dedalo/museo/backend.conf',
+          httpd: '/usr/sbin/apache2',
+          path: '/dedalo/media',
+        },
+      },
+    });
+    const host = converged(l);
+    // the agent's include directory: the agent's, the instance group (the backend reads it), setgid
+    const dir = entry(host, '/etc/apache2/dedalo/museo/publication');
+    expect({ type: dir.type, uid: dir.uid, gid: dir.gid, mode: dir.mode }).toEqual({
+      type: 'dir',
+      uid: host.users.get('dedalo-pubhost') as number,
+      gid: host.groups.get('ded_museo') as number,
+      mode: 0o2750,
+    });
+    const missing = new FakeHost(l);
+    missing.users.delete('dw_museo');
+    missing.groups.delete('ded_museo');
+    missing.entries.delete('/etc/apache2/dedalo/museo/backend.conf');
+    const reasons = refusals(l, missing).join('\n');
+    expect(reasons).toContain("group 'ded_museo' (media.backend.group) does not exist");
+    expect(reasons).toContain("user 'dw_museo' (media.backend.user) does not exist");
+    expect(reasons).toContain("media.backend.config '/etc/apache2/dedalo/museo/backend.conf' does not exist");
+    // a configuration a non-root account could write is root's code too (sudo <httpd> -t -f <config>)
+    const writable = new FakeHost(l);
+    entry(writable, '/etc/apache2/dedalo/museo/backend.conf').mode = 0o664;
+    expect(refusals(l, writable).join('\n')).toContain("media.backend.config '/etc/apache2/dedalo/museo/backend.conf' is");
+  });
+
   test('missing accounts, binaries and agent checkout are ALL named, with the field and the exact command', () => {
     const l = layout();
     const host = new FakeHost(l);

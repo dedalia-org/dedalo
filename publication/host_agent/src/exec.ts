@@ -111,6 +111,7 @@ import {
   UNIX_NAME_PATTERN,
   V2_SCRATCH_TEMPLATE_SUFFIX,
   WEB_CONFIGTEST_CANDIDATES,
+  isBackendHttpd,
   isConfigtestBinary,
 } from './provision/layout';
 
@@ -336,6 +337,15 @@ export function createExec(
   return {
     webConfigtest: () => {
       // config.ts already refuses a binary outside the list; rechecked at the one spawn site.
+      // A media backend (MEDIA_WEB_CONFIG — layout.ts BACKEND_HTTPD_CANDIDATES): the backend's
+      // httpd on its own configuration, `<httpd> -t -f <backend.conf>` — the sudoers rule names
+      // exactly that line (render/sudoers.ts).
+      if (cfg.MEDIA_WEB_CONFIG !== undefined) {
+        if (!isBackendHttpd(cfg.WEB_CONFIGTEST_BIN)) {
+          throw new Error(`exec: '${cfg.WEB_CONFIGTEST_BIN}' is not a backend httpd`);
+        }
+        return spawner.run([SUDO, '-n', cfg.WEB_CONFIGTEST_BIN, '-t', '-f', cfg.MEDIA_WEB_CONFIG], { env: env() });
+      }
       if (!isConfigtestBinary(cfg.WEB_SERVER, cfg.WEB_CONFIGTEST_BIN)) {
         throw new Error(`exec: '${cfg.WEB_CONFIGTEST_BIN}' is not a ${cfg.WEB_SERVER} configtest binary`);
       }

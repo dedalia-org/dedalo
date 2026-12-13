@@ -1244,6 +1244,37 @@ describe('observeHostWide → completeDraft — dual-stack sites resolve to ONE 
   });
 });
 
+describe('observeDeclared — shared media served by a work instance backend (layout.media.backend)', () => {
+  test('the media access is judged as the BACKEND account (dw_<i>), never the host web server\'s apache', () => {
+    const { host, declared } = declaredHost();
+    host.entries.set('/srv/dedalo', DIR());
+    host.entries.set('/srv/dedalo/museo', DIR(4800, 0o750));
+    host.entries.set('/srv/dedalo/museo/dedalo', DIR(4800, 0o750));
+    host.entries.set('/srv/dedalo/museo/dedalo/media', DIR(4800, 0o750));
+    const seen = observeHostWide(EL_DRAFT, ports(host));
+    const facts = {
+      ...seen,
+      accounts: {
+        users: [...seen.accounts.users, { name: 'dw_museo', uid: 4801, gid: 4800, home: '/nonexistent', shell: '/usr/sbin/nologin' }],
+        groups: [...seen.accounts.groups, { name: 'ded_museo', gid: 4800, members: [] }],
+      },
+    };
+    const layout = derive({
+      ...JSON.parse(JSON.stringify(HOME_DECLARATION)),
+      media: {
+        mode: 'shared',
+        root: '/srv/dedalo/museo/dedalo/media',
+        backend: { unit: 'dedalo-web@museo', user: 'dw_museo', group: 'ded_museo', port: 648, config: '/etc/httpd/dedalo/museo/backend.conf', httpd: '/usr/sbin/httpd', path: '/dedalo/media' },
+      },
+    });
+    expect(facts.web.runUser).toBe('apache');
+    const access = observeDeclared(layout, facts, declared).mediaWebAccess;
+    expect(access?.user).toBe('dw_museo');
+    // the instance group passes every 0750 level: nothing blocked, so no ACL is proposed for anyone
+    expect(access?.blocked ?? null).toBeNull();
+  });
+});
+
 describe('observeDeclared — the home layout on the EL 9 enforcing host', () => {
   const { host, declared, layout } = declaredHost();
   const facts = observeHostWide(EL_DRAFT, ports(host));

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
@@ -58,6 +58,20 @@ describe('bootPreflight', () => {
     const root = await validRoot('pf_ok');
     expect(() => bootPreflight(cfg(root))).not.toThrow();
     expect(Bun.file(join(root, AUDIT_DIR, AUDIT_FILE_NAME)).size).toBe(0);
+  });
+
+  test('a media backend\'s RULES_DIR: a real directory of the agent\'s, group-readable, never group-writable; a symlink or a missing one is refused', async () => {
+    const root = await validRoot('pf_rules_dir');
+    const rules = join(dirname(root), 'publication');
+    mkdirSync(rules, { mode: 0o2750 });
+    chmodSync(rules, 0o2750);
+    expect(() => bootPreflight({ ...cfg(root), RULES_DIR: rules })).not.toThrow();
+    chmodSync(rules, 0o2770);
+    expect(refusal(() => bootPreflight({ ...cfg(root), RULES_DIR: rules }))).toContain('RULES_DIR');
+    expect(refusal(() => bootPreflight({ ...cfg(root), RULES_DIR: join(dirname(root), 'absent') }))).toContain('RULES_DIR');
+    chmodSync(rules, 0o2750);
+    symlinkSync(rules, join(dirname(root), 'link'));
+    expect(refusal(() => bootPreflight({ ...cfg(root), RULES_DIR: join(dirname(root), 'link') }))).toContain('symlink');
   });
 
   test('refuses root (uid 0)', async () => {

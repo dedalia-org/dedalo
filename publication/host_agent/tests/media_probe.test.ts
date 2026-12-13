@@ -806,6 +806,14 @@ describe('createNodeProbeFs — the production adapter, its system files recorde
     expect(await systemWebIdentity(reader(el), 'apache')).toEqual({ account: 'apache', uid: 48, gids: [48] });
     expect(await systemWebIdentity(reader(el), 'nginx')).toEqual({ account: 'nginx', uid: 990, gids: [990] });
     expect(await systemWebIdentity(reader({ ...el, '/etc/passwd': '' }), 'apache')).toMatchObject({ account: 'apache', unknown: expect.stringContaining('not in /etc/passwd') });
+    // A media backend (MEDIA_WEB_ACCOUNT): ITS account is judged, never the server's — the host
+    // web server is in no instance group, by design (PUBLICATION_HOST_SPEC §1.2).
+    const backend = {
+      ...el,
+      '/etc/passwd': `${el['/etc/passwd']}dw_museo:x:4800:4800::/nonexistent:/usr/sbin/nologin\n`,
+      '/etc/group': `${el['/etc/group']}ded_museo:x:4800:\n`,
+    };
+    expect(await systemWebIdentity(reader(backend), 'apache', 'dw_museo')).toEqual({ account: 'dw_museo', uid: 4800, gids: [4800] });
   });
 
   test('the captured getfacl bytes are what the fixture holds, and parse to exactly the lists set on the VM (a space in a path read as written, default: entries and flags ignored)', () => {

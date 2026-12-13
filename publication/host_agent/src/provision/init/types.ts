@@ -381,6 +381,29 @@ export interface HostFacts {
     readonly socketExpected?: true;
   };
   readonly work: readonly WorkUnit[];
+  /**
+   * The work installer's instances on THIS machine that run their own Apache backend (its
+   * registry, `/var/lib/dedalo-install/instances/<i>.json` with a `web_backend_port`): the one whose
+   * media root is the draft's shared root serves that media (layout.ts BACKEND_HTTPD_CANDIDATES).
+   */
+  readonly workBackends?: readonly WorkBackend[];
+}
+
+/** One work instance's own backend, as its installer recorded it (observe.ts observeWorkBackends). */
+export interface WorkBackend {
+  readonly instance: string;
+  /** Its MEDIA_PATH, as recorded. */
+  readonly media: string;
+  /** The declaration's `media.backend` for it (layout.ts MediaBackendDeclaration). */
+  readonly backend: {
+    readonly unit: string;
+    readonly user: string;
+    readonly group: string;
+    readonly port: number;
+    readonly config: string;
+    readonly httpd: string;
+    readonly path: string;
+  };
 }
 
 /**

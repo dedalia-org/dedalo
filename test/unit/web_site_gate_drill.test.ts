@@ -33,6 +33,12 @@
  *       unpublished one 404 even with a live work media cookie (Rule A never
  *       honoured there), the marker store 404, nothing else served, the engine
  *       never reached. Without the include that Host serves no media at all.
+ *   (i) THE WHOLE ONE-MACHINE TOPOLOGY: the publication site served by a third
+ *       Apache from the publication agent's OWN render of its web include
+ *       (apacheWebInclude over a layout derived with `media.backend`) — its
+ *       media proxied to the backend under the reserved Host: published 200,
+ *       unpublished 404 (with or without a work cookie), a client's own Host
+ *       header changes nothing.
  *
  * Only the bind is edited: `listen [::]:…` lines are dropped (a CI container may
  * have no IPv6), and Apache's Listen comes from the harness's main conf. nginx and
@@ -43,6 +49,11 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { derive } from '../../publication/host_agent/src/provision/layout.ts';
+import {
+	apacheWebInclude,
+	MEDIA_RULES_FILE_PREFIX,
+} from '../../publication/host_agent/src/provision/render/web_include.ts';
 import {
 	apacheBinary,
 	apacheMainConf,
@@ -56,6 +67,7 @@ import { apacheMediaRules, renderApacheSite } from '../../src/core/install/host/
 import {
 	type ApacheBackend,
 	BACKEND_SECRET_HEADER,
+	backendFiles,
 	PUBLICATION_MEDIA_HOST,
 } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
@@ -450,8 +462,13 @@ async function withApache(
 	const input = siteInput(root, port, engine.socket, true, mode);
 	plant?.(input.paths.media);
 	// the instance's own backend (owner ruling E4): the host site proxies everything to it
-	const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
-	mkdirSync(backend.dir);
+	// its rules dir named like the installer's (`<os rulesDir>/<instance>`, os_support.ts)
+	const backend = localBackend(
+		join(root, 'backend', input.paths.instance),
+		input.paths.instance,
+		freePort(),
+	);
+	mkdirSync(backend.dir, { recursive: true });
 	beforeBackend?.(backend, input.paths.media);
 	const backendServer = startLocalApacheBackend(input, backend);
 	writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
@@ -594,6 +611,110 @@ async function publicationUnpushedLegs(_port: number, backendPort: number): Prom
 	expect(seen.length).toBe(before);
 }
 
+/**
+ * (i) The publication site of one machine: a plain-HTTP Apache that loads the publication agent's
+ * web include, rendered from a layout whose `media.backend` is the drill's backend.
+ */
+async function withPublicationSite(
+	backendPort: number,
+	media: string,
+	config: string,
+	legs: (port: number) => Promise<void>,
+): Promise<void> {
+	const root = mkdtempSync(join(DIR, 'pubsite_'));
+	mkdirSync(join(root, 'www'), { recursive: true });
+	const v2Port = freePort();
+	const layout = derive({
+		instance: 'zzpub',
+		listen: { kind: 'unix' },
+		agent_user: 'zzpub_agent',
+		engine_group: 'zzpub_pubagent',
+		agent_dir: join(root, 'agent'),
+		web: { server: 'apache', unit: 'apache2' },
+		site: { domain: 'pub.example.org', os_family: 'debian' },
+		state_root: join(root, 'state'),
+		media: {
+			mode: 'shared',
+			root: media,
+			backend: {
+				unit: 'dedalo-web@zzgate',
+				user: 'dw_zzgate',
+				group: 'ded_zzgate',
+				port: backendPort,
+				config,
+				httpd: '/usr/sbin/apache2',
+				path: '/dedalo/media',
+			},
+		},
+		bun_bin: join(root, 'bun'),
+		v2: {
+			unit: 'dedalo-publication-api-v2-zzpub',
+			user: 'zzpub_v2',
+			group: 'zzpub_v2',
+			port: v2Port,
+			health_url: `http://127.0.0.1:${v2Port}/health`,
+		},
+	} as never);
+	// The agent's rules writer puts its include where the backend loads it: RULES_DIR (rules/apply.ts
+	// rulesPaths, gated in the agent's rules_apply) + the include name, as the layout derives them.
+	expect(`${layout.envVars.RULES_DIR}/${MEDIA_RULES_FILE_PREFIX}.apache.conf`).toBe(
+		backendFiles(dirname(config)).publicationRules,
+	);
+	const include = join(root, 'web.apache.conf');
+	writeFileSync(include, apacheWebInclude(layout));
+	const port = freePort();
+	writeFileSync(
+		join(root, 'httpd.conf'),
+		apacheMainConf(root, port, include, true, { modules: ['proxy', 'proxy_http', 'log_config'] }),
+	);
+	const server = Bun.spawn(
+		[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
+		{ stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+	);
+	try {
+		for (let attempt = 0; ; attempt++) {
+			if (server.exitCode !== null || attempt === 60) {
+				// A live server's stderr closes only when it exits: stop it first, then read.
+				server.kill('SIGKILL');
+				await server.exited;
+				throw new Error(
+					`the publication site did not start: ${await new Response(server.stderr).text()}${await Bun.file(
+						join(root, 'httpd_error.log'),
+					)
+						.text()
+						.catch(() => '')}`,
+				);
+			}
+			const up = await fetch(`http://127.0.0.1:${port}/`).catch(() => null);
+			if (up !== null) {
+				await up.text();
+				break;
+			}
+			await Bun.sleep(100);
+		}
+		await legs(port);
+	} finally {
+		server.kill('SIGTERM');
+		await server.exited;
+	}
+}
+
+/** (i) through the publication site: Rule B from the backend, whatever Host the client sends. */
+async function publicationSiteLegs(port: number): Promise<void> {
+	const at = async (path: string, headers: Record<string, string> = {}) => {
+		const answer = await fetch(`http://127.0.0.1:${port}${path}`, { headers, redirect: 'manual' });
+		return { status: answer.status, body: await answer.text() };
+	};
+	expect(await at(PUBLISHED)).toEqual({ status: 200, body: 'PUBLISHED-MEDIA' });
+	expect((await at(UNPUBLISHED)).status).toBe(404);
+	expect((await at(UNPUBLISHED, { Cookie: `dedalo_media_auth=${AUTH}` })).status).toBe(404);
+	// the client's own Host never reaches the backend: the work site's name selects nothing there
+	expect((await at(UNPUBLISHED, { Host: HOST, Cookie: `dedalo_media_auth=${AUTH}` })).status).toBe(
+		404,
+	);
+	expect(await at(PUBLISHED, { Host: HOST })).toEqual({ status: 200, body: 'PUBLISHED-MEDIA' });
+}
+
 const nginxMissing = NGINX === null || OPENSSL === null;
 /** Review C7a R3 #17: a skipped drill names why in its own title (a bare name reads as coverage that ran). */
 const skipNote = (missing: boolean, what: string) =>
@@ -653,6 +774,21 @@ describe.skipIf(apacheMissing && !LINUX)(
 		test("(h) one-machine publication host, shared media: the backend's publication vhost serves Rule B from the pushed include, no secret, nothing else", async () => {
 			await withApache('private', publicationLegs, undefined, publicationMedia(true));
 			await withApache('private', publicationUnpushedLegs, undefined, publicationMedia(false));
+		}, 60_000);
+		test("(i) the whole one-machine topology: the publication site, from the agent's own web include, serves Rule B through the backend", async () => {
+			let media = '';
+			let config = '';
+			await withApache(
+				'private',
+				(_port, backendPort) =>
+					withPublicationSite(backendPort, media, config, publicationSiteLegs),
+				undefined,
+				(backend, at) => {
+					media = at;
+					config = backend.files.conf;
+					publicationMedia(true)(backend, at);
+				},
+			);
 		}, 60_000);
 	},
 );

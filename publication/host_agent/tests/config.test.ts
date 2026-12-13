@@ -33,7 +33,8 @@ const TOKEN = 'x'.repeat(40);
 /** The AgentConfig field names (the plan's fixed interface + LOG_LEVEL) = the env-file keys. */
 const AGENT_CONFIG_FIELDS = [
   'FAPOLICYD_RULES_FILE', 'HOST_BASE', 'INSTANCE', 'LISTEN_KIND', 'LOG_LEVEL', 'MAX_BUNDLE_BYTES', 'MAX_BUNDLE_ENTRIES',
-  'MEDIA_MODE', 'MEDIA_ROOT', 'NGINX_MAP_MODE', 'NODE_ENV', 'PHP_BIN', 'RELEASES_RETAINED', 'SERVICE_TOKEN',
+  'MEDIA_MODE', 'MEDIA_ROOT', 'MEDIA_WEB_ACCOUNT', 'MEDIA_WEB_CONFIG', 'NGINX_MAP_MODE', 'NODE_ENV', 'PHP_BIN',
+  'RELEASES_RETAINED', 'RULES_DIR', 'SERVICE_TOKEN',
   'SOCKET_PATH', 'STATE_ROOT', 'TLS_CERT_FILE', 'TLS_CLIENT_CA_FILE', 'TLS_HOST', 'TLS_KEY_FILE',
   'TLS_PORT', 'V2_HEALTH_URL', 'V2_UNIT', 'WEB_CONFIGTEST_BIN', 'WEB_SERVER', 'WEB_UNIT',
 ];
@@ -231,6 +232,34 @@ describe('the transport fails closed', () => {
     expect(isUnspecifiedHost('::ffff:0:0')).toBe(true);
     expect(isUnspecifiedHost('0')).toBe(true);
     expect(isUnspecifiedHost('10.8.0.2')).toBe(false);
+  });
+
+  test('a media backend (layout.ts media.backend): the three keys together, an Apache backend, its rules directory beside its config', () => {
+    const backend = {
+      WEB_SERVER: 'apache',
+      WEB_UNIT: 'dedalo-web@museo',
+      WEB_CONFIGTEST_BIN: '/usr/sbin/apache2',
+      MEDIA_WEB_CONFIG: '/etc/apache2/dedalo/museo/backend.conf',
+      MEDIA_WEB_ACCOUNT: 'dw_museo',
+      RULES_DIR: '/etc/apache2/dedalo/museo/publication',
+    };
+    writeEnvFile(unixEnv(backend));
+    const resolved = resolveConfig(sources());
+    expect([resolved.MEDIA_WEB_CONFIG, resolved.MEDIA_WEB_ACCOUNT, resolved.RULES_DIR]).toEqual([backend.MEDIA_WEB_CONFIG, 'dw_museo', backend.RULES_DIR]);
+    const refused: [Record<string, string>, string][] = [
+      [without(unixEnv(backend), 'RULES_DIR'), 'RULES_DIR is required with the other media-backend keys'],
+      [unixEnv({ ...backend, RULES_DIR: '/etc/apache2/dedalo/museo/other' }), 'RULES_DIR must be /etc/apache2/dedalo/museo/publication'],
+      [unixEnv({ ...backend, MEDIA_WEB_CONFIG: '/etc/apache2/dedalo/museo/x.conf', RULES_DIR: '/etc/apache2/dedalo/museo/publication' }), 'MEDIA_WEB_CONFIG must name the backend'],
+      [unixEnv({ ...backend, WEB_UNIT: 'apache2' }), 'WEB_UNIT must match'],
+      [unixEnv({ ...backend, WEB_CONFIGTEST_BIN: '/usr/sbin/apache2ctl' }), 'WEB_CONFIGTEST_BIN must be one of /usr/sbin/apache2, /usr/sbin/httpd'],
+      [unixEnv({ ...backend, MEDIA_MODE: 'copy' }), 'MEDIA_MODE must be shared'],
+      [unixEnv({ ...backend, WEB_SERVER: 'nginx' }), 'WEB_SERVER must be apache'],
+      [unixEnv({ ...without(backend, 'MEDIA_WEB_CONFIG', 'MEDIA_WEB_ACCOUNT') }), 'MEDIA_WEB_CONFIG is required with the other media-backend keys'],
+    ];
+    for (const [values, message] of refused) {
+      writeEnvFile(values);
+      expect(refusal()).toContain(message);
+    }
   });
 
   test('plain TCP does not exist', () => {

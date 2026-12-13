@@ -221,6 +221,16 @@ afterEach(async () => {
   await resetInstance();
 });
 
+describe('rulesPaths: where the include lives', () => {
+  test('a media backend (RULES_DIR): the include goes into the backend\'s own directory, never the state root; without it, <state>/rules', () => {
+    const backend = rulesPaths('apache', { STATE_ROOT: '/srv/agent/state', RULES_DIR: '/etc/apache2/dedalo/museo/publication' });
+    expect(backend.live).toBe('/etc/apache2/dedalo/museo/publication/dedalo_media_publication.apache.conf');
+    expect(backend.dir).toBe('/etc/apache2/dedalo/museo/publication');
+    for (const path of Object.values(backend)) expect(path.startsWith('/etc/apache2/dedalo/museo/publication')).toBe(true);
+    expect(rulesPaths('apache', { STATE_ROOT: '/srv/agent/state', RULES_DIR: undefined }).live).toBe('/srv/agent/state/rules/dedalo_media_publication.apache.conf');
+  });
+});
+
 describe('stampedHash', () => {
   test('reads exactly one stamp from the leading comment block', () => {
     expect(stampedHash(rulesText(H1))).toBe(H1);

@@ -114,14 +114,17 @@ export interface PreflightOptions {
  *      'agent' = the running uid);
  *   4. rules/ takes a create+unlink probe (EROFS under ProtectSystem=strict surfaces here,
  *      not at the first rules.apply); publication_api/ is root-owned on a provisioned host,
- *      so it takes none (the agent writes only in its per-API children);
+ *      so it takes none (the agent writes only in its per-API children). With a media
+ *      backend (config.ts RULES_DIR — the include the work instance's backend loads), that
+ *      directory too: real, the agent's own, never group- or world-writable (it is group-
+ *      READABLE: the backend reads it), and the same probe;
  *   5. audit/: 'enforce' — root-owned directory, an existing agent-owned regular file that
  *      is append-only, an O_APPEND probe (no create), then the ANCESTRY (auditAncestryProblem:
  *      STATE_ROOT and every ancestor up to /, lexical and real, root-owned and not writable
  *      by others unless sticky); 'suite' — mode only, then an O_APPEND|O_CREAT probe.
  */
 export function bootPreflight(
-  cfg: Pick<AgentConfig, 'INSTANCE' | 'STATE_ROOT' | 'NODE_ENV'>,
+  cfg: Pick<AgentConfig, 'INSTANCE' | 'STATE_ROOT' | 'NODE_ENV'> & Partial<Pick<AgentConfig, 'RULES_DIR'>>,
   options: PreflightOptions = {},
 ): void {
   const uid = options.uid !== undefined ? options.uid : typeof process.getuid === 'function' ? process.getuid() : null;
@@ -178,6 +181,11 @@ export function bootPreflight(
   assertRealDirectory(`STATE_ROOT/${RULES_DIR}`, rules);
   assertOwnerAndMode(`STATE_ROOT/${RULES_DIR}`, rules, uid, rootUid, STATE_TREE_OWNERSHIP.rules);
   probeCreate(`STATE_ROOT/${RULES_DIR}`, rules);
+  if (cfg.RULES_DIR !== undefined) {
+    assertRealDirectory('RULES_DIR', cfg.RULES_DIR);
+    assertOwnerAndMode('RULES_DIR', cfg.RULES_DIR, uid, rootUid, 'agent');
+    probeCreate('RULES_DIR', cfg.RULES_DIR);
+  }
 
   const auditDir = join(root, AUDIT_DIR);
   assertRealDirectory(`STATE_ROOT/${AUDIT_DIR}`, auditDir);

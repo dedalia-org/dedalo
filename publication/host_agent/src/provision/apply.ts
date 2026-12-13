@@ -1355,6 +1355,8 @@ export function observeHost(
     ...agentDevDependencyPaths(layout),
   ];
   if (layout.site?.v1 != null) watched.push(layout.site.v1.fpm.bin);
+  // The media backend (layout.media.backend): its httpd and configuration run under sudo as root.
+  if (layout.media.backend !== null) watched.push(layout.media.backend.httpd, layout.media.backend.config);
   // fapolicyd (layout.fapolicyd): the instance's rule file, judged and read like an artifact; the
   // retired trust oneshot's record; and every directory a rule names a Bun under (judged root's alone).
   if (layout.fapolicyd !== null) watched.push(layout.fapolicyd.rules, layout.fapolicyd.legacyResult, layout.fapolicyd.loaded, ...instanceRuntimeDirs(layout).map(runtime => runtime.dir));

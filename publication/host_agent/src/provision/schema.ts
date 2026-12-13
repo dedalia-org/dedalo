@@ -101,6 +101,19 @@ export const declarationSchema = z.strictObject({
     mode: z.enum(['shared', 'copy', 'none']),
     root: absolutePath.optional(),
     selinux_label: z.literal(true).optional(),
+    // One machine, Apache, shared: the work instance's own backend serves the media (layout.ts
+    // BACKEND_HTTPD_CANDIDATES). derive() checks every field against the backend's grammar.
+    backend: z
+      .strictObject({
+        unit: unitName,
+        user: unixName,
+        group: unixName,
+        port,
+        config: absolutePath,
+        httpd: absolutePath,
+        path: z.string().regex(API_PATH_PATTERN, `must match ${API_PATH_PATTERN.source}`),
+      })
+      .optional(),
   }),
   // Only with v1 (and then required) — derive() names the field either way.
   php_bin: absolutePath.optional(),

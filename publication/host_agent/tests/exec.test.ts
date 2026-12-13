@@ -202,6 +202,26 @@ test('RCY-104: the scratch band exec.ts enforces is the band polkit and the temp
 });
 
 describe('the named commands', () => {
+  test('a media backend (MEDIA_WEB_CONFIG): the configtest is the backend httpd on ITS configuration, the reload its unit', async () => {
+    const { spawner, calls } = recordingSpawner();
+    const cfg = {
+      ...config,
+      WEB_SERVER: 'apache' as const,
+      WEB_UNIT: 'dedalo-web@museo',
+      WEB_CONFIGTEST_BIN: '/usr/sbin/apache2',
+      MEDIA_WEB_CONFIG: '/etc/apache2/dedalo/museo/backend.conf',
+    };
+    const x = createExec(cfg, spawner);
+    await x.webConfigtest();
+    await x.webReload();
+    expect(calls.map(c => c.argv)).toEqual([
+      [SUDO, '-n', '/usr/sbin/apache2', '-t', '-f', '/etc/apache2/dedalo/museo/backend.conf'],
+      [SYSTEMCTL, 'reload', 'dedalo-web@museo'],
+    ]);
+    // a site configtest binary is not a backend httpd: refused before anything runs
+    expect(() => createExec({ ...cfg, WEB_CONFIGTEST_BIN: '/usr/sbin/apache2ctl' }, spawner).webConfigtest()).toThrow('is not a backend httpd');
+  });
+
   test('argv is fixed per command, argv[0] is always absolute, and the env is the fixed child env', async () => {
     const { spawner, calls } = recordingSpawner();
     const root = await stateTree('ex_argv');

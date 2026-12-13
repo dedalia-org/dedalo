@@ -174,6 +174,17 @@ export class FakeHost implements ProvisionIo {
       this.entries.set(bin, { type: 'file', uid: 0, gid: 0, mode: 0o755, body: '' });
     }
     this.entries.set(layout.agentEntry, { type: 'file', uid: 0, gid: 0, mode: 0o644, body: '' });
+    // A media backend (layout.media.backend): the work installer's — its httpd, configuration
+    // directory and file, account and instance group are there before the agent is provisioned.
+    const backend = layout.media.backend;
+    if (backend !== null) {
+      this.seedDir(dirname(backend.httpd));
+      this.seedDir(dirname(backend.config));
+      this.entries.set(backend.httpd, { type: 'file', uid: 0, gid: 0, mode: 0o755, body: '' });
+      this.entries.set(backend.config, { type: 'file', uid: 0, gid: 0, mode: 0o644, body: '' });
+      this.groups.set(backend.group, 4800);
+      this.users.set(backend.user, 4800);
+    }
     this.exec = this.watchedForCwd(this.buildExec());
     this.lockIo = new FakeLockIo(path => {
       const entry = this.entries.get(path);

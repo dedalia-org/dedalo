@@ -9,8 +9,10 @@ import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/dr
 import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost,
   installedHome, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
+import { mediaWebUser } from '../src/provision/init/observe';
 import type { HostFacts } from '../src/provision/init/types';
 import type { HostDeclaration } from '../src/provision/layout';
+import { derive } from '../src/provision/layout';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
 import { siblingRefusals } from '../src/provision/siblings';
 import { unixDeclaration } from './fixtures/provision_declaration';
@@ -432,6 +434,83 @@ describe("a re-run never moves an installed site: the existing declaration's hom
  * as both the draft and the existing declaration, must come back byte-for-byte. A future key no
  * situation sets fails the census; one completeDraft forgets fails its round trip.
  */
+/** A work instance with its own Apache backend, as observe.ts observeWorkBackends reads the installer's registry. */
+const WORK_BACKEND = Object.freeze({
+  instance: 'museo',
+  media: '/srv/dedalo/museo/dedalo/media',
+  backend: Object.freeze({
+    unit: 'dedalo-web@museo',
+    user: 'dw_museo',
+    group: 'ded_museo',
+    port: 648,
+    config: '/etc/apache2/dedalo/museo/backend.conf',
+    httpd: '/usr/sbin/apache2',
+    path: '/dedalo/media',
+  }),
+});
+
+describe('completeDraft: the work instance\'s own backend serves shared media (one machine, Apache)', () => {
+  test('a shared root that is a work instance\'s MEDIA_PATH: media.backend from the installer\'s record; the agent tests and reloads that backend', () => {
+    const facts: HostFacts = { ...debianHost(), workBackends: [WORK_BACKEND] };
+    const { declaration, layout } = valid(completeDraft(draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), facts));
+    expect(declaration.media.backend).toEqual(WORK_BACKEND.backend);
+    expect(layout.media.backend?.rulesDir).toBe('/etc/apache2/dedalo/museo/publication');
+    expect(layout.agentWeb).toEqual({ unit: 'dedalo-web@museo', configtestBin: '/usr/sbin/apache2', configtestConfig: '/etc/apache2/dedalo/museo/backend.conf' });
+    expect(layout.envVars).toMatchObject({
+      WEB_UNIT: 'dedalo-web@museo',
+      WEB_CONFIGTEST_BIN: '/usr/sbin/apache2',
+      MEDIA_WEB_CONFIG: '/etc/apache2/dedalo/museo/backend.conf',
+      MEDIA_WEB_ACCOUNT: 'dw_museo',
+      RULES_DIR: '/etc/apache2/dedalo/museo/publication',
+    });
+    // the host web server stays the site's: its own unit and configtest for the vhost
+    expect(layout.web).toMatchObject({ unit: 'apache2', configtestBin: '/usr/sbin/apache2ctl' });
+  });
+  test('the media access judged at init is the BACKEND account\'s, never the host web server\'s (no ACL proposed for it)', () => {
+    const facts: HostFacts = { ...debianHost(), workBackends: [WORK_BACKEND] };
+    const { layout } = valid(completeDraft(draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), facts));
+    expect(facts.web.runUser).toBe('www-data');
+    expect(mediaWebUser(layout, facts)).toBe('dw_museo');
+    const plain = valid(completeDraft(draft({ media: { mode: 'shared', root: '/mnt/other' } }), facts)).layout;
+    expect(mediaWebUser(plain, facts)).toBe('www-data');
+  });
+  test('a re-run takes what the registry records NOW: a reinstalled instance\'s new port, a root moved to another instance', () => {
+    const declared = valid(completeDraft(draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), { ...debianHost(), workBackends: [WORK_BACKEND] })).declaration;
+    const moved = { ...WORK_BACKEND, backend: { ...WORK_BACKEND.backend, port: 652 } };
+    const rerun = completeDraft(declared as DraftDeclaration, { ...debianHost(), workBackends: [moved] }, { existing: declared });
+    expect(valid(rerun).declaration.media.backend?.port).toBe(652);
+    const archivo = {
+      instance: 'archivo',
+      media: '/srv/dedalo/archivo/dedalo/media',
+      backend: { ...WORK_BACKEND.backend, unit: 'dedalo-web@archivo', user: 'dw_archivo', group: 'ded_archivo', port: 650, config: '/etc/apache2/dedalo/archivo/backend.conf' },
+    };
+    const otherRoot = { ...declared, media: { ...declared.media, root: archivo.media } } as DraftDeclaration;
+    const again = completeDraft(otherRoot, { ...debianHost(), workBackends: [WORK_BACKEND, archivo] }, { existing: declared });
+    expect(valid(again).declaration.media.backend).toEqual(archivo.backend);
+  });
+  test('derive holds a stated backend to ONE instance and to the root it serves', () => {
+    const base = valid(completeDraft(draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), { ...debianHost(), workBackends: [WORK_BACKEND] })).declaration;
+    const backend = base.media.backend as NonNullable<HostDeclaration['media']['backend']>;
+    const bad = (patch: Partial<typeof backend>, root: string = WORK_BACKEND.media) => () => derive({ ...base, media: { ...base.media, root, backend: { ...backend, ...patch } } });
+    expect(bad({ user: 'dw_other' })).toThrow('must name one instance');
+    expect(bad({ config: '/etc/apache2/dedalo/other/backend.conf' })).toThrow('must name one instance');
+    expect(bad({ path: '/dedalo/media_other' })).toThrow("is not the media root's path");
+    expect(bad({}, '/srv/dedalo/museo/dedalo/files')).toThrow("is not the media root's path");
+    expect(bad({})).not.toThrow();
+  });
+  test('no backend: another root, copy mode, or nginx — the web server serves the media itself', () => {
+    const facts: HostFacts = { ...debianHost(), workBackends: [WORK_BACKEND] };
+    for (const media of [
+      { mode: 'shared', root: '/mnt/other' },
+      { mode: 'copy', root: '/srv/pub_copy' },
+    ] as const) {
+      expect(valid(completeDraft(draft({ media }), facts)).declaration.media.backend).toBeUndefined();
+    }
+    const nginx: HostFacts = { ...facts, web: { ...facts.web, candidates: ['nginx'], server: 'nginx', unit: 'nginx' } };
+    expect(valid(completeDraft(v2Draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), nginx)).declaration.media.backend).toBeUndefined();
+  });
+});
+
 describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER census)', () => {
   type Order = { readonly [key: string]: Order | null };
   const leaves = (order: Order, at = ''): string[] =>
@@ -483,7 +562,15 @@ describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER cen
     };
     return [completed(v2Draft(), facts), facts];
   };
-  const SITUATIONS = { everyOptional, overTls, nginxSite } as const;
+  /**
+   * One machine, Apache, `shared` media whose root is a work instance's MEDIA_PATH that runs its own
+   * backend (the work installer's registry, observed as facts.workBackends): media.backend.
+   */
+  const mediaBackend = (): [HostDeclaration, HostFacts] => {
+    const facts: HostFacts = { ...debianHost(), workBackends: [WORK_BACKEND] };
+    return [completed(draft({ media: { mode: 'shared', root: WORK_BACKEND.media } }), facts), facts];
+  };
+  const SITUATIONS = { everyOptional, overTls, nginxSite, mediaBackend } as const;
 
   test('the situations together set every key the declaration has', () => {
     const set = new Set(Object.values(SITUATIONS).flatMap(make => present(make()[0], DECLARATION_KEY_ORDER as Order)));

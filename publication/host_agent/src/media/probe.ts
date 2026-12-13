@@ -128,8 +128,14 @@ function errorCode(error: unknown): string {
 export type ReadText = (path: string) => Promise<string>;
 
 /** The web server's account from the system files <read> returns, judged for <server> (see the header). */
-export async function systemWebIdentity(read: ReadText, server: 'apache' | 'nginx'): ReturnType<ProbeFs['webIdentity']> {
-  const account = webAccountFor(await read('/etc/os-release'), server);
+export async function systemWebIdentity(
+  read: ReadText,
+  server: 'apache' | 'nginx',
+  backendAccount?: string,
+): ReturnType<ProbeFs['webIdentity']> {
+  // A media backend (config.ts MEDIA_WEB_ACCOUNT): the work instance's own backend reads the
+  // media, never the host web server's account (which is in no instance group — E4).
+  const account = backendAccount ?? webAccountFor(await read('/etc/os-release'), server);
   const identity = identityOf(account, await read('/etc/passwd'), await read('/etc/group'));
   return identity ?? { unknown: `the web server's account ${account} is not in /etc/passwd (an account from another directory service cannot be judged here)`, account };
 }
@@ -173,7 +179,7 @@ export function createNodeProbeFs(read: ReadText): ProbeFs {
     }
   },
   realpath: path => realpath(path),
-  webIdentity: () => systemWebIdentity(read, config.WEB_SERVER),
+  webIdentity: () => systemWebIdentity(read, config.WEB_SERVER, config.MEDIA_WEB_ACCOUNT),
   async accessLists(paths) {
     const result = await exec().mediaAccessLists(paths);
     return result === null ? null : parseAccessLists(result.stdout);

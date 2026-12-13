@@ -51,11 +51,20 @@
 
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { parseEnvFile } from './env_file';
 import { INSTANCE_MARKER } from './instance/roots';
-import { WEB_CONFIGTEST_CANDIDATES, isConfigtestBinary } from './provision/layout';
+import {
+  BACKEND_CONFIG_NAME,
+  BACKEND_HTTPD_CANDIDATES,
+  BACKEND_RULES_DIR_NAME,
+  BACKEND_UNIT_PATTERN,
+  isBackendHttpd,
+  isConfigtestBinary,
+  UNIX_NAME_PATTERN,
+  WEB_CONFIGTEST_CANDIDATES,
+} from './provision/layout';
 
 const PACKAGE_DIR = resolve(import.meta.dir, '..');
 
@@ -100,6 +109,18 @@ export interface AgentConfig {
   WEB_UNIT: string;
   /** The provisioner's pick from WEB_CONFIGTEST_CANDIDATES[WEB_SERVER]; the sudoers rule names the same path. */
   WEB_CONFIGTEST_BIN: string;
+  /**
+   * PRESENT = the media include is loaded by the work instance's own backend httpd, not by the host
+   * web server (layout.ts BACKEND_HTTPD_CANDIDATES — one machine, Apache, `shared` media): its
+   * configuration file, which the configtest names (`<WEB_CONFIGTEST_BIN> -t -f <this>`). Then
+   * WEB_CONFIGTEST_BIN is the backend's httpd, WEB_UNIT its `dedalo-web@<i>` unit, RULES_DIR its
+   * `publication/` directory and MEDIA_WEB_ACCOUNT the account it runs as.
+   */
+  MEDIA_WEB_CONFIG?: string;
+  /** The account that reads the media for the web (the backend's; absent = the web server's own). */
+  MEDIA_WEB_ACCOUNT?: string;
+  /** Where the media include is written (absent = `<STATE_ROOT>/rules`). */
+  RULES_DIR?: string;
   MEDIA_MODE: 'shared' | 'copy' | 'none';
   MEDIA_ROOT?: string;
   /**
@@ -281,6 +302,9 @@ function envObject(baseDir: string) {
     WEB_SERVER: z.enum(['apache', 'nginx']),
     WEB_UNIT: unit('WEB_UNIT'),
     WEB_CONFIGTEST_BIN: z.string(),
+    MEDIA_WEB_CONFIG: z.string().refine(isAbsolute, 'MEDIA_WEB_CONFIG must be an absolute path').optional(),
+    MEDIA_WEB_ACCOUNT: z.string().regex(UNIX_NAME_PATTERN, `MEDIA_WEB_ACCOUNT must match ${UNIX_NAME_PATTERN.source}`).optional(),
+    RULES_DIR: z.string().refine(isAbsolute, 'RULES_DIR must be an absolute path').optional(),
     MEDIA_MODE: z.enum(['shared', 'copy', 'none']),
     MEDIA_ROOT: path.optional(),
     PHP_BIN: bin('PHP_BIN').optional(),
@@ -328,7 +352,9 @@ function envSchema(baseDir: string) {
         if (v[key] !== undefined) issue(key, `${key} is set but LISTEN_KIND=unix`);
       }
     }
-    if (!isConfigtestBinary(v.WEB_SERVER, v.WEB_CONFIGTEST_BIN)) {
+    if (v.MEDIA_WEB_CONFIG !== undefined || v.MEDIA_WEB_ACCOUNT !== undefined || v.RULES_DIR !== undefined) {
+      for (const problem of mediaBackendProblems(v)) issue(problem.key, problem.message);
+    } else if (!isConfigtestBinary(v.WEB_SERVER, v.WEB_CONFIGTEST_BIN)) {
       issue(
         'WEB_CONFIGTEST_BIN',
         `WEB_CONFIGTEST_BIN must be one of ${WEB_CONFIGTEST_CANDIDATES[v.WEB_SERVER].join(', ')} for WEB_SERVER=${v.WEB_SERVER}`,
@@ -346,6 +372,34 @@ function envSchema(baseDir: string) {
       issue('MEDIA_ROOT', 'MEDIA_ROOT and STATE_ROOT must not contain each other');
     }
   });
+}
+
+/**
+ * The media-backend keys hold together (MEDIA_WEB_CONFIG's doc): all three or none, Apache and
+ * `shared` media only, the backend's httpd, its unit, and RULES_DIR the `publication/` directory
+ * beside its configuration — never a directory of the agent's choosing.
+ */
+function mediaBackendProblems(v: EnvValues): { key: string; message: string }[] {
+  const problems: { key: string; message: string }[] = [];
+  for (const key of ['MEDIA_WEB_CONFIG', 'MEDIA_WEB_ACCOUNT', 'RULES_DIR'] as const) {
+    if (v[key] === undefined) problems.push({ key, message: `${key} is required with the other media-backend keys (MEDIA_WEB_CONFIG, MEDIA_WEB_ACCOUNT, RULES_DIR)` });
+  }
+  if (v.WEB_SERVER !== 'apache') problems.push({ key: 'WEB_SERVER', message: 'a media backend is an Apache instance backend: WEB_SERVER must be apache' });
+  if (v.MEDIA_MODE !== 'shared') problems.push({ key: 'MEDIA_MODE', message: 'a media backend serves the work tree itself: MEDIA_MODE must be shared' });
+  if (!isBackendHttpd(v.WEB_CONFIGTEST_BIN)) {
+    problems.push({ key: 'WEB_CONFIGTEST_BIN', message: `with a media backend WEB_CONFIGTEST_BIN must be one of ${BACKEND_HTTPD_CANDIDATES.join(', ')}` });
+  }
+  if (!BACKEND_UNIT_PATTERN.test(v.WEB_UNIT.replace(/\.service$/, ''))) {
+    problems.push({ key: 'WEB_UNIT', message: `with a media backend WEB_UNIT must match ${BACKEND_UNIT_PATTERN.source}` });
+  }
+  const config = v.MEDIA_WEB_CONFIG;
+  if (config !== undefined && basename(config) !== BACKEND_CONFIG_NAME) {
+    problems.push({ key: 'MEDIA_WEB_CONFIG', message: `MEDIA_WEB_CONFIG must name the backend's ${BACKEND_CONFIG_NAME}` });
+  }
+  if (config !== undefined && v.RULES_DIR !== undefined && v.RULES_DIR !== join(dirname(config), BACKEND_RULES_DIR_NAME)) {
+    problems.push({ key: 'RULES_DIR', message: `RULES_DIR must be ${join(dirname(config), BACKEND_RULES_DIR_NAME)} (beside MEDIA_WEB_CONFIG)` });
+  }
+  return problems;
 }
 
 function toAgentConfig(v: EnvValues): AgentConfig {

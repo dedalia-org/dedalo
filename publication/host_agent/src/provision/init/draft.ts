@@ -240,6 +240,21 @@ function mediaWithConsent(media: HostDeclaration['media'], existing: HostDeclara
   return media;
 }
 
+/**
+ * `shared` media on Apache whose root is a work instance's own MEDIA_PATH on THIS machine, served by
+ * that instance's backend (layout.ts BACKEND_HTTPD_CANDIDATES; observe.ts observeWorkBackends): the
+ * host web server's account is in no instance group, so it cannot read them. The installer's
+ * registry is the truth: a re-run (the existing declaration as the draft) takes the backend the
+ * registry records for the root NOW (a reinstalled instance's new port, a root moved to another
+ * instance). A stated backend with no registry entry for the root is kept — derive() still holds it
+ * to the root (media.backend.path) and the plan to the host (its account, group and files).
+ */
+export function mediaWithBackend(media: HostDeclaration['media'], server: WebServer | undefined, facts: HostFacts): HostDeclaration['media'] {
+  if (media.mode !== 'shared' || server !== 'apache' || media.root === undefined) return media;
+  const found = (facts.workBackends ?? []).find(candidate => candidate.media === media.root);
+  return found === undefined ? media : { ...media, backend: found.backend };
+}
+
 /** The layout kinds a draft may name (draft_schema.ts's enum; S6). */
 export const LAYOUTS: readonly LayoutKind[] = Object.freeze(['home', 'system']);
 
@@ -1211,7 +1226,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         }),
     ...(servesV1 && v1User !== undefined ? { v1: { user: v1User } } : {}),
     state_root: stateRoot,
-    media: mediaWithConsent(draft.media, existing, answers),
+    media: mediaWithBackend(mediaWithConsent(draft.media, existing, answers), server, facts),
     ...(phpBin === undefined ? {} : { php_bin: phpBin }),
     bun_bin: bunBin,
     v2: { ...v2, user: v2User, group: v2Group },

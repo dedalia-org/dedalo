@@ -1110,6 +1110,19 @@ export function plan(
   if (!host.users.has(v2User)) {
     refusals.push(`user '${v2User}' (v2.user) does not exist — create it: ${nologin} -g ${v2Group} ${v2User}`);
   }
+  // The media backend is the WORK installer's (owner pick (a), 2026-12-13): its account and its
+  // instance group exist before the agent is provisioned against it, never created here.
+  const backend = layout.media.backend;
+  if (backend !== null && !host.groups.has(backend.group)) {
+    refusals.push(
+      `group '${backend.group}' (media.backend.group) does not exist — the work instance's backend is not installed on this host`,
+    );
+  }
+  if (backend !== null && !host.users.has(backend.user)) {
+    refusals.push(
+      `user '${backend.user}' (media.backend.user) does not exist — the work instance's backend is not installed on this host`,
+    );
+  }
   // The systemd profile (spec S10): below SYSTEMD_FLOOR the host cannot load the units' hardening.
   if (host.systemdVersion !== undefined && host.systemdVersion !== null && host.systemdVersion < SYSTEMD_FLOOR) {
     refusals.push(
@@ -1130,6 +1143,9 @@ export function plan(
   ];
   // The FPM master root runs as `<bin> -t` (the fpm validator): pinned code like the configtest binary.
   if (layout.site?.v1 != null) PINNED.push(['site.fpm.bin', layout.site.v1.fpm.bin, 'file', true]);
+  // The media backend's httpd runs as root under sudo with its configuration (`<httpd> -t -f <config>`):
+  // both pinned — a configuration a non-root account could write is root's code too.
+  if (backend !== null) PINNED.push(['media.backend.httpd', backend.httpd, 'file', true], ['media.backend.config', backend.config, 'file', false]);
   for (const [field, path, kind, executable] of PINNED) {
     const facts = host.paths.get(path);
     if (!facts && path === layout.web.configtestBin) {
@@ -1137,6 +1153,10 @@ export function plan(
         `${field}: none of ${WEB_CONFIGTEST_CANDIDATES[layout.web.server].join(', ')} is a real executable ` +
           `file on this host — install ${layout.web.server} first`,
       );
+      continue;
+    }
+    if (!facts && field.startsWith('media.backend.')) {
+      refusals.push(`${field} '${path}' does not exist — the work instance's backend is not installed on this host`);
       continue;
     }
     if (!facts) {
@@ -1171,7 +1191,9 @@ export function plan(
           ? `${field} '${path}' is a ${facts.type}, not a directory`
           : executable
             ? `${field} '${path}' is not an executable file on this host`
-            : `agent_dir has no '${path}' — check out publication/host_agent there first`,
+            : path === layout.agentEntry
+              ? `agent_dir has no '${path}' — check out publication/host_agent there first`
+              : `${field} '${path}' is a ${facts.type}, not a file`,
       );
       continue;
     }

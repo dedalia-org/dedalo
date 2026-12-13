@@ -1,0 +1,11 @@
+# dedalo-provision: example audit_rotate_timer f34b13c9a650b152e997af70feb58123507c90f0e8d551d40945bf8c5e15d022
+# Starts dedalo-publication-host-example-audit-rotate.service hourly: a month old or 64 MiB, the trail is sealed.
+[Unit]
+Description=Dédalo publication host example: audit trail rotation
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

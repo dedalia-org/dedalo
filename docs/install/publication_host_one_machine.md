@@ -420,6 +420,25 @@ private directory), init names it and prints the pairing command with every valu
 [step 8](publication_host_manual.md#pair-it-with-the-work-system) of the manual install
 explains it. The draft in the panel then reads *Paired as* `museum_org`.
 
+### Media on Apache, served by the work system's own backend {#media-through-the-work-backend}
+
+On Apache, the installer runs each work system behind its **own** web backend
+(`dedalo-web@<instance>`, account `dw_<instance>`), the only account in the instance's group
+besides Dédalo itself. The server's Apache account cannot read the media, by design. When the
+publication site shares that media directory, init finds the backend in the installer's records
+and declares it as `media.backend`, so you have nothing to answer:
+
+- the site's include sends `/dedalo/media/` to the backend, under a reserved name
+  (`publication-media.dedalo.invalid`) that only the backend's publication part answers;
+- the media rules the agent applies go into `/etc/apache2/dedalo/<instance>/publication/`
+  (`/etc/httpd/…` on RHEL), and the agent checks and reloads that backend, not the site's Apache;
+- no account joins the instance's group: no `setfacl` line is printed for the web server.
+
+What the public site serves is still decided by the rules (published files only, in public
+qualities). The installer must have installed the backend first: init refuses, and names it,
+when the backend's account, group or configuration is missing.
+[How it fits together](publication_host_concepts.md) explains the two sites of one machine.
+
 ## 5. First use
 
 Under the paired draft, set the public URL and the probe files with **Edit settings**, then
