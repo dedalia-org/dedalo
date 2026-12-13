@@ -27,7 +27,7 @@
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {ui} from '../../../core/common/js/ui.js'
-import {apply_declined_run, retire_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
+import {apply_declined_run, begin_transcription_run, confirm_replace_transcription, render_automatic_transcription, retire_declined_run, run_browser_transcription, set_lang_locked } from '../../../tools/tool_transcription/js/render_tool_transcription.js'
 import {create_status_panel} from '../../../tools/tool_transcription/js/render_transcription_status.js'
 import * as transcription_module from '../../../tools/tool_transcription/js/tool_transcription.js'
 

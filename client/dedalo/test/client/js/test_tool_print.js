@@ -18,10 +18,10 @@
  * This is the locked client template (layer 1: module-load + construct + wiring).
  */
 
-import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
-import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
+import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {create_feedback} from '../../../tools/tool_print/js/render_tool_print.js'
+import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
 
 
 

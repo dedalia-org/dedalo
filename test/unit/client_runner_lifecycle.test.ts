@@ -59,7 +59,11 @@ console.log(String(child.pid));
 setTimeout(() => process.exit(1), 100);
 `,
 		);
-		const owner = Bun.spawn(['bun', script], { cwd: REPO, stdout: 'pipe', stderr: 'inherit' });
+		const owner = Bun.spawn([process.execPath, script], {
+			cwd: REPO,
+			stdout: 'pipe',
+			stderr: 'inherit',
+		});
 		const out = await new Response(owner.stdout).text();
 		await owner.exited;
 		const pid = Number.parseInt(out.trim(), 10);
@@ -179,7 +183,11 @@ console.log('ready');
 setInterval(() => {}, 1000);
 `,
 			);
-			const owner = Bun.spawn(['bun', script], { cwd: REPO, stdout: 'pipe', stderr: 'inherit' });
+			const owner = Bun.spawn([process.execPath, script], {
+				cwd: REPO,
+				stdout: 'pipe',
+				stderr: 'inherit',
+			});
 			const reader = owner.stdout.getReader();
 			const first = await reader.read();
 			expect(new TextDecoder().decode(first.value)).toContain('ready');

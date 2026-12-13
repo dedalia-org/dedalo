@@ -480,7 +480,10 @@ const refresh_door = function (door_key, hold) {
 	Promise.resolve()
 		.then(() => hold.on_settled(hold.outcome.api_response))
 		.catch((error) => {
-			console.warn('[unknown_outcome] the door refresh after the settle failed', { door_key, error });
+			console.warn('[unknown_outcome] the door refresh after the settle failed', {
+				door_key,
+				error,
+			});
 		});
 }; //end refresh_door
 

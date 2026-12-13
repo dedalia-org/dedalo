@@ -163,16 +163,30 @@ describe(`INSPECTOR RECORD INFO`, function () {
 		const self = new inspector();
 		await self.init({
 			section_tipo: 'test3',
-			caller: { id: 'section_test3_rcy297_wired', section_tipo: 'test3', section_id: 5, mode: 'edit' },
+			caller: {
+				id: 'section_test3_rcy297_wired',
+				section_tipo: 'test3',
+				section_id: 5,
+				mode: 'edit',
+			},
 		});
 		self.element_info_container = { record_info_nodes: make_nodes() };
-		self.activity_info_container = ui.create_dom_element({ element_type: 'div', parent: container });
+		self.activity_info_container = ui.create_dom_element({
+			element_type: 'div',
+			parent: container,
+		});
 		try {
 			const pending = load_record_info(self);
 			assert.equal(resolvers.length, 1);
 			const epoch = self.record_info_epoch || 0;
 			event_manager.publish('save', {
-				instance: { id: 'zz_rcy297_wired', model: 'component_input_text', tipo: 'test52', section_tipo: 'test3', section_id: 5 },
+				instance: {
+					id: 'zz_rcy297_wired',
+					model: 'component_input_text',
+					tipo: 'test52',
+					section_tipo: 'test3',
+					section_id: 5,
+				},
 				api_response: { ok: true, data: true },
 			});
 			assert.isAbove(self.record_info_epoch || 0, epoch, 'the save moved the invalidation epoch');
@@ -181,7 +195,11 @@ describe(`INSPECTOR RECORD INFO`, function () {
 			assert.equal(resolvers.length, 2, 'the pre-save answer is re-asked');
 			resolvers[1]({ data: true, record_info: post_save });
 			assert.deepEqual(await pending, post_save);
-			assert.deepEqual(self.record_info_cache.value, post_save, 'only the post-save answer is cached');
+			assert.deepEqual(
+				self.record_info_cache.value,
+				post_save,
+				'only the post-save answer is cached',
+			);
 		} finally {
 			for (const token of self.events_tokens) event_manager.unsubscribe(token);
 		}

@@ -309,4 +309,3 @@ describe('a door showing its creation in place refreshes when the settle finds i
 		});
 	}
 });
-

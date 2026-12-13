@@ -843,22 +843,36 @@ function dropLedgerEntry(key: string, entry: LedgerEntry): void {
 function evictLedgerEntry(key: string, entry: LedgerEntry, now: number): void {
 	dropLedgerEntry(key, entry);
 	if (isExpiredEntry(entry, now)) return;
-	let memory = evictionMemory.get(entry.principalKey);
+	const memory = principalEvictionMemory(entry.principalKey);
+	memory.keys.delete(key);
+	makeRoomInEvictionMemory(memory, now);
+	memory.keys.set(key, entry.createdAt);
+}
+
+/** The principal's eviction memory, created empty on its first eviction. */
+function principalEvictionMemory(principalKey: string): EvictionMemory {
+	let memory = evictionMemory.get(principalKey);
 	if (memory === undefined) {
 		memory = { keys: new Map(), overflowAt: null };
-		evictionMemory.set(entry.principalKey, memory);
+		evictionMemory.set(principalKey, memory);
 	}
-	memory.keys.delete(key);
-	if (memory.keys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL) {
-		for (const [rememberedKey, createdAt] of memory.keys) {
-			if (now - createdAt > IDEMPOTENCY_TTL_MS) memory.keys.delete(rememberedKey);
-		}
+	return memory;
+}
+
+/**
+ * At the bound: forget what aged past the TTL first (by createdAt — the Map's
+ * order is eviction order, not age), then the oldest LIVE keys, marking the
+ * overflow.
+ */
+function makeRoomInEvictionMemory(memory: EvictionMemory, now: number): void {
+	if (memory.keys.size < IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL) return;
+	for (const [rememberedKey, createdAt] of memory.keys) {
+		if (now - createdAt > IDEMPOTENCY_TTL_MS) memory.keys.delete(rememberedKey);
 	}
 	while (memory.keys.size >= IDEMPOTENCY_MAX_EVICTED_KEYS_PER_PRINCIPAL) {
 		memory.keys.delete(memory.keys.keys().next().value as string);
 		memory.overflowAt = now;
 	}
-	memory.keys.set(key, entry.createdAt);
 }
 
 /**
@@ -1291,25 +1305,51 @@ function refuseEvictedKey(
 ): void {
 	const memory = evictionMemory.get(principalKey);
 	if (memory === undefined) return;
-	const createdAt = memory.keys.get(ledgerKey);
-	if (createdAt !== undefined && now - createdAt > IDEMPOTENCY_TTL_MS) {
-		memory.keys.delete(ledgerKey);
-	} else if (createdAt !== undefined) {
-		throw new DedaloError('idempotency.replay_unavailable', {
-			message: `The answer of this '${actionKey}' was dropped from the idempotency ledger for capacity; it ran, and is not executed again.`,
-			coordinates: { action: actionKey, reason: 'evicted' },
-		});
-	}
-	if (memory.overflowAt !== null && now - memory.overflowAt > IDEMPOTENCY_TTL_MS) {
-		memory.overflowAt = null;
-	}
-	if (memory.overflowAt !== null && rqo.idempotency_generation !== undefined) {
-		throw new DedaloError('idempotency.replay_unavailable', {
-			message: `This resend of '${actionKey}' names a key the idempotency ledger may have forgotten under load; it is not executed.`,
-			coordinates: { action: actionKey, reason: 'eviction_memory_overflow' },
-		});
-	}
+	refuseRememberedKey(memory, ledgerKey, actionKey, now);
+	refuseResendWhileOverflowed(memory, rqo, actionKey, now);
 	if (memory.keys.size === 0 && memory.overflowAt === null) evictionMemory.delete(principalKey);
+}
+
+/** A remembered key inside the TTL RAN: refused. One past the TTL is forgotten. */
+function refuseRememberedKey(
+	memory: EvictionMemory,
+	ledgerKey: string,
+	actionKey: string,
+	now: number,
+): void {
+	const createdAt = memory.keys.get(ledgerKey);
+	if (createdAt === undefined) return;
+	if (now - createdAt > IDEMPOTENCY_TTL_MS) {
+		memory.keys.delete(ledgerKey);
+		return;
+	}
+	throw new DedaloError('idempotency.replay_unavailable', {
+		message: `The answer of this '${actionKey}' was dropped from the idempotency ledger for capacity; it ran, and is not executed again.`,
+		coordinates: { action: actionKey, reason: 'evicted' },
+	});
+}
+
+/**
+ * Within a TTL of the memory's overflow, a resend claim (fenced: probes
+ * included) of a key not held may name a forgotten key that ran: refused. The
+ * mark lapses after the TTL.
+ */
+function refuseResendWhileOverflowed(
+	memory: EvictionMemory,
+	rqo: Rqo,
+	actionKey: string,
+	now: number,
+): void {
+	if (memory.overflowAt === null) return;
+	if (now - memory.overflowAt > IDEMPOTENCY_TTL_MS) {
+		memory.overflowAt = null;
+		return;
+	}
+	if (rqo.idempotency_generation === undefined) return;
+	throw new DedaloError('idempotency.replay_unavailable', {
+		message: `This resend of '${actionKey}' names a key the idempotency ledger may have forgotten under load; it is not executed.`,
+		coordinates: { action: actionKey, reason: 'eviction_memory_overflow' },
+	});
 }
 
 /**
