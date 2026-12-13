@@ -141,8 +141,8 @@ Each container is a `dd_date` object whose properties are all individually optio
 | `millisecond` | number | 0–999 |
 | `time` | number | absolute seconds; **meant to be computed on save**, not entered by the user |
 
-!!! warning "`time` is meant to be server-computed"
-    On save, each container's absolute-seconds `time` value should be injected/recomputed server-side from year/month/day/hour/minute/second, so a diverging client-supplied `time` is never trusted. Do not author `time` by hand. See *Notes* below for the current save-path coverage of this contract.
+!!! warning "`time` is server-computed"
+    On save, each container's absolute-seconds `time` value is recomputed server-side from year/month/day/hour/minute/second, so a client-supplied `time` is never trusted. Do not author `time` by hand. See *Notes* below for what the save refuses.
 
 Examples:
 
@@ -338,7 +338,7 @@ See the full date import definition [here](../../using/importing_data.md#dates).
 
 ## Notes
 
-- **Save path — gap.** The intended contract is that saving validates the data is an array and recomputes the absolute-seconds `time` for every record before persisting. **The generic save engine (`src/core/section/record/save_component.ts`) does not recompute `time`** — it writes whatever the caller sends. Since the search builder below matches on `start.time`, a date saved through a path that does not itself supply a correct `time` (e.g. a raw API write) will not be found by date-range search until this is ported. Empty data still saves an empty value (date deletion); saving is refused in `search`/`tm` modes.
+- **Save path.** Every save recomputes the absolute-seconds `time` of each stored container (`start`, `end`, `period`, or a bare clock time) and ignores any `time` the caller sends. The save refuses (`request.invalid_data`, nothing written) a container that is not an object, a field (year, month, day, hour, minute, second, millisecond) that is not a whole number, and a date so far from year 0 that its `time` no longer fits a 64-bit integer (beyond about 280 million years). Empty data still saves an empty value (date deletion); saving is refused in `search`/`tm` modes.
 - **Search — partial coverage.** Server-side, `src/core/search/builders/builder_date.ts` (dispatched from `src/core/search/conform.ts`) covers only the existence operators (`*`/`!*`) and numeric-time comparisons (`=`,`<`,`>`,`<=`,`>=`) for the default `date` mode's `start.time`, per its own header. Full `dd_date` parsing of partial dates (year-only widening) and the `range`/`period`/`time`/`time_range`/`date_time` modes are **not yet covered** and throw.
 - **Diffusion.** Dates are published as a SQL-friendly `Y-m-d H:i:s` string per `date_mode` (ranges joined with `,`, periods rendered as *"N years N months N days"*). Only the first record is currently published when several exist.
 - **Calculation widget input.** The component's flat value (`flatValue: 'date'` on the descriptor) can be read by the [component_info](component_info.md) calculation widget (`src/core/components/component_info/widgets/calculation/`) as a computation input.

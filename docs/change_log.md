@@ -53,6 +53,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-inverse-scope-page`.
 
+- **Published texts no longer decode character references inside HTML attributes.**
+
+    When a text is published, encoded characters such as `&#233;` are turned back into characters. That step also ran inside HTML attributes, where an encoded tab or space could split one attribute value into a new attribute on the public page. It now runs only on the visible text; attributes are published as stored, and browsers show them the same way.
+
+    Wire contract: `WC-2026-12-13-tag-marks-data-state-only`.
+
 - **Saved search presets are now private to their owner unless marked public, and a public preset can be changed only by its owner.**
 
     Any user who could open the search presets could also list, load, overwrite or delete every other user's saved searches; only the search panel's own "public" filter hid private presets, and the server did not enforce it. Now a preset is listed and loaded for its owner, for the user who created it, and — when marked public — for everyone; saving over a preset or deleting it is refused for anyone but its owner (a global administrator can still manage all presets). The same applies to the owner field: a preset can only be assigned to the user who saves it. See [security](./core/system/security.md).
@@ -489,7 +495,7 @@ Merged since the last release; these ship with the next one.
 
 - **A Time Machine Value search or sort can no longer be used to guess a stored password hash.**
 
-    Searching the Time Machine Value column compared the raw stored snapshots, so an administrator could find out a user's stored password hash, root's included, one character at a time from how many rows matched. Sorting by Value also placed a stored hash among known ones. Rows that hold a password (or a deleted user record that contains one) are now never compared: a Value search does not match them and a Value sort keeps them together in the order they were saved.
+    Searching the Time Machine Value column compared the raw stored snapshots, so an administrator could find out a user's stored password hash, root's included, one character at a time from how many rows matched. Sorting by Value also placed a stored hash among known ones. Rows that hold a password (or a deleted user record that contains one) are now never compared: a Value search does not match them and a Value sort keeps them together, after every other row, in the order they were saved. Other deleted records are still searched by Value.
 
 - **On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.** *(action needed)*
 
@@ -1697,6 +1703,18 @@ Merged since the last release; these ship with the next one.
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
 #### Fixed
+
+- **A date with a fractional or out-of-range field is refused when saved, instead of breaking every list sorted by that date.**
+
+    The save accepted any date whose parts were objects, so a call through the API with a
+    fractional second or a year with twenty digits was stored, and every list sorted by that
+    date then failed for everyone. A date field (year, month, day, hour, minute, second,
+    millisecond) must now be a whole number, and the date must stay within about 280 million
+    years of year 0; otherwise the save is refused and nothing is written. The date picker
+    always sends whole numbers, so nothing changes for people entering dates. See
+    [component_date](./core/components/component_date.md).
+
+    Wire contract: `WC-2026-10-03-save-refuses-malformed-value-shape`.
 
 - **A relation set_data can no longer grow a capped component through variants of a stored link**
 

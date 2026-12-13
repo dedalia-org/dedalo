@@ -35,7 +35,10 @@
  * is `{value: null}`):
  *   - `string` (input_text, email, password, text_area): `value` is a string;
  *   - `number`: `value` is a finite number;
- *   - `date`: `start` / `end` / `period` are objects;
+ *   - `date`: `start` / `end` / `period` are objects, and every dd_date the
+ *     save stamps holds INTEGER fields whose derived `time` is a safe integer
+ *     (concepts/dd_date_time.ts ddDateItemRefusal — RCY-038: a fractional or
+ *     huge field stored a `time` no bigint holds);
  *   - `iri`: `iri` / `title` are strings.
  * The relation family gets the item-ness check only: its locators are then
  * normalized by validateRelationInsert (relations/save.ts), which only ever
@@ -56,6 +59,8 @@
  * a no-op instead of turning into a refusal. What no cast can read is left as
  * it is and the door refuses it: loud, per record, never silently rewritten.
  */
+
+import { ddDateItemRefusal } from '../../concepts/dd_date_time.ts';
 
 /**
  * PHP `is_numeric`'s grammar: decimal, optional sign/fraction/exponent — no hex,
@@ -139,7 +144,13 @@ function itemRefusal(column: string, item: unknown): string | null {
 		const why = fieldRefusal(column, field, item[field], type);
 		if (why !== null) return why;
 	}
-	return null;
+	return column === 'date' ? dateItemRefusal(item) : null;
+}
+
+/** The storable-date law (RCY-038) on an item whose containers are objects. */
+function dateItemRefusal(item: Record<string, unknown>): string | null {
+	const why = ddDateItemRefusal(item);
+	return why === null ? null : `${why} (date column)`;
 }
 
 /** A set_data value: an array of items, or the explicit empty (null / absent). */

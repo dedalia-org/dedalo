@@ -99,6 +99,43 @@ function stampTime(date: DdDate): void {
 	date.time = ddDateToSeconds(date);
 }
 
+/** The dd_date fields `time` is computed from (`time` itself is DERIVED — never judged, always restamped). */
+const DD_DATE_FIELDS = ['year', 'month', 'day', 'hour', 'minute', 'second', 'ms'] as const;
+
+/**
+ * THE STORABLE-DATE LAW (RCY-038, save half): why ONE dd_date cannot be stored,
+ * or null. Every present field is an INTEGER (absent and null pass: a partial
+ * date is legal), and the derived `time` is a SAFE integer — so it fits the int8
+ * the date sort/range key is read as and survives JSON without rounding
+ * (|year| up to ~280 million). A fractional `second: 0.5` or a `year: 1e20`
+ * used to be stored and its `time` failed every list sorted by the column.
+ */
+export function ddDateRefusal(date: Readonly<Record<string, unknown>>): string | null {
+	for (const field of DD_DATE_FIELDS) {
+		const value = date[field];
+		if (value !== undefined && value !== null && !Number.isSafeInteger(value)) {
+			return `'${field}' must be an integer`;
+		}
+	}
+	if (Number.isSafeInteger(ddDateToSeconds(date as DdDate))) return null;
+	return 'the date is beyond the storable range';
+}
+
+/**
+ * The storable-date law over ONE stored date item: every dd_date container
+ * {@link addTimeToDateItem} stamps (`period`, `start`, `end`, or the bare-`hour`
+ * root). Non-object containers are the value-shape law's (value_shape.ts).
+ */
+export function ddDateItemRefusal(item: Readonly<Record<string, unknown>>): string | null {
+	for (const key of ['period', 'start', 'end'] as const) {
+		const container = item[key];
+		if (!isObject(container)) continue;
+		const why = ddDateRefusal(container as Record<string, unknown>);
+		if (why !== null) return `'${key}': ${why}`;
+	}
+	return item.hour === undefined ? null : ddDateRefusal(item);
+}
+
 /**
  * dd_date → Unix epoch seconds, UTC (PHP dd_date::get_unix_timestamp, and the
  * diffusion `parser_date::unix_timestamp` — ONE home for both). Absent fields

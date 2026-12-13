@@ -189,6 +189,13 @@ const MALFORMED: Record<string, Change[]> = {
 		{ action: 'update', id: 1, value: '1999-01-01' },
 		{ action: 'update', id: 1, value: { start: '1999-01-01' } },
 		{ action: 'set_data', value: [{ start: { year: 1999 }, end: 2008 }] },
+		// RCY-038: the storable-date law — integer fields, a safe-integer `time`.
+		{ action: 'update', key: 0, value: { start: { year: 2020, second: 0.5 } } }, // the audit's
+		{ action: 'update', id: 1, value: { start: { year: 1e20 } } }, // time beyond int8
+		{ action: 'update', id: 1, value: { start: { year: 2020 }, end: { year: '2021' } } },
+		{ action: 'set_data', value: [{ period: { day: 1.5 } }] },
+		{ action: 'insert', value: { start: { year: 281_000_000, month: 12, day: 31 } } }, // past 2^53
+		{ action: 'update', id: 1, value: { hour: 1, minute: Number.NaN } }, // bare-hour root
 	],
 	[IRI]: [
 		{ action: 'update', id: 1, value: 'https://example.org/b' },
@@ -246,6 +253,12 @@ describe('the save door refuses a value shape its model does not store', () => {
 			['number', { action: 'update', id: 1, value: { value: 0 } }],
 			['number', { action: 'insert', value: { value: -3.25 } }],
 			['date', { action: 'update', id: 1, value: { start: { year: 1 }, end: { year: 2 } } }],
+			// RCY-038 controls: a partial / negative / BCE-scale date, nulls, the derived
+			// `time` (restamped, never judged) and unknown keys pass.
+			['date', { action: 'update', id: 1, value: { start: { year: -2_000_000, month: null } } }],
+			['date', { action: 'insert', value: { start: { year: 2020, time: 0.5, errors: [] } } }],
+			['date', { action: 'insert', value: { start: { year: 270_000_000, month: 12, day: 31 } } }],
+			['date', { action: 'update', id: 1, value: { hour: 10, minute: 30, second: 0 } }],
 			['iri', { action: 'insert', value: { iri: 'https://example.org', title: 'T' } }],
 			['iri', { action: 'insert', value: { value: null } }], // render_edit_component_iri's new row
 			['misc', { action: 'insert', value: { $and: [] } }], // a preset's raw filter object

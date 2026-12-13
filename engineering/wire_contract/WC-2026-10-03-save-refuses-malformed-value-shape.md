@@ -113,3 +113,14 @@ succeeded. Refusing is the only answer that keeps the stored data readable.
 
 After the shape law accepts a number item, the write value gates format it as its node declares
 (`properties.type` / `precision`; T1-40): WC-2026-11-12-number-type-precision-on-save.
+
+## Addendum 2026-12-13 — the date column types its dd_date fields (RCY-038, save half)
+
+A date item's containers were typed as objects only, so `{start: {year: 2020, second: 0.5}}` or
+`{start: {year: 1e20}}` was stored and its derived `start.time` (fractional, or beyond int8) failed
+every list sorted by the column. Every dd_date the save stamps (`period`, `start`, `end`, or the
+bare-`hour` root) must now hold INTEGER fields (`year`, `month`, `day`, `hour`, `minute`, `second`,
+`ms`; absent and null pass) whose derived `time` is a SAFE integer (|year| up to ~280 million);
+otherwise `request.invalid_data` (400), nothing written. `time` itself is never judged (always
+restamped); unknown keys pass. The read half (typed date sort key) is C3's be5a9c467d. Gate:
+`test/unit/value_shape_native.test.ts` (A predicate, B through the door).
