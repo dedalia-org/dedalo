@@ -255,6 +255,12 @@ stored password, legacy hash). A confirmed success clears the counter
 `login()` blocks any non-superuser while the server state `maintenance_mode` is
 set, returning an "under maintenance" message. Only `root` (`-1`) passes.
 
+A refused attempt never reached the password, so it gives its slot back on the
+two account buckets and the earlier failures stay counted. It keeps its slot on
+the **source** bucket: the refusal still costs a decoy Argon2id verify and an
+activity row, and without that bound one address could queue unlimited verifies
+ahead of root's own login, the one that lifts maintenance.
+
 The same rule holds for a session that already exists. The API dispatcher refuses
 a non-superuser session with `auth.maintenance`, and every route outside the
 dispatcher — media and staged-upload files, model weights, the text-area tag

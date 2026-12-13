@@ -45,6 +45,7 @@ import {
 	currentRevocationEpoch,
 	destroyUserSessions,
 	isThrottled,
+	LOGIN_SOURCE_MAX_ATTEMPTS,
 	recordFailedAttempt,
 } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -305,22 +306,49 @@ describe('maintenance is decided before the verify, for every non-root caller', 
 	}, 15_000);
 });
 
-describe('a maintenance refusal gives back ONLY its own slot (RCX-286 review)', () => {
-	test('N failures, one login under maintenance, maintenance lifted: still N on every bucket', async () => {
-		const keys = [
+describe('a maintenance refusal gives back ONLY its own ACCOUNT slots (RCX-286 review; RCY-042)', () => {
+	test('N failures, one login under maintenance, maintenance lifted: still N on the account buckets, N+1 on the source', async () => {
+		const accountKeys = [
 			buildThrottleKey('login', USERNAME, IP),
 			buildAccountThrottleKey('login', USERNAME),
-			buildSourceThrottleKey('login', IP),
 		];
+		const sourceKey = buildSourceThrottleKey('login', IP);
 		const FAILURES = 3;
-		for (const key of keys) for (let i = 0; i < FAILURES; i++) recordFailedAttempt(key);
+		for (const key of [...accountKeys, sourceKey])
+			for (let i = 0; i < FAILURES; i++) recordFailedAttempt(key);
 		setServerState({ maintenance_mode: true });
 		const answer = await quietly(() => login(USERNAME, 'wrong-Passw0rd-xx', IP));
 		expect(answer.ok).toBe(false);
 		setServerState({ maintenance_mode: false });
-		for (const key of keys) {
+		for (const key of accountKeys) {
 			expect(isThrottled(key, FAILURES)).toBe(true);
 			expect(isThrottled(key, FAILURES + 1)).toBe(false); // the refusal's own slot returned
 		}
+		// RCY-042: the source keeps the slot — the refusal paid a verify
+		expect(isThrottled(sourceKey, FAILURES + 1)).toBe(true);
 	});
+
+	test('RCY-042: a maintenance flood from one source locks its source bucket — past it, no verify is spent', async () => {
+		const FLOOD_IP = '203.0.113.42';
+		const sourceKey = buildSourceThrottleKey('login', FLOOD_IP);
+		for (let i = 0; i < LOGIN_SOURCE_MAX_ATTEMPTS - 2; i++) recordFailedAttempt(sourceKey);
+		setServerState({ maintenance_mode: true });
+		const verify = spyOn(Bun.password, 'verify');
+		try {
+			const answers = await quietly(async () => {
+				const out = [];
+				for (let i = 0; i < 6; i++)
+					out.push(await login(`zz-flood-${i}-${crypto.randomUUID()}`, 'x', FLOOD_IP));
+				return out;
+			});
+			for (const answer of answers) expect(answer.ok).toBe(false);
+			// two slots were left: two decoy verifies, then the bucket refuses before any
+			expect(verify.mock.calls.length).toBe(2);
+			expect(isThrottled(sourceKey, LOGIN_SOURCE_MAX_ATTEMPTS)).toBe(true);
+		} finally {
+			verify.mockRestore();
+			setServerState({ maintenance_mode: false });
+			clearAttempts(sourceKey);
+		}
+	}, 30_000);
 });

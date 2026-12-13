@@ -496,15 +496,18 @@ function releaseLoginAttempt(throttleKey: string, accountKey: string, sourceKey:
 }
 
 /**
- * Give back ONLY the slot this attempt reserved, on all three buckets (RCX-286
+ * Give back ONLY the slot this attempt reserved on the two ACCOUNT buckets (RCX-286
  * review): a request that never reached the password (the maintenance refusal)
  * must not erase the failures before it — clearing there let any anonymous
- * caller reset any account's lockout once per maintenance window.
+ * caller reset any account's lockout once per maintenance window. The SOURCE
+ * bucket keeps the slot (RCY-042): the refusal still costs a decoy verify and an
+ * activity row, so a source must stay volume-bounded under maintenance — giving
+ * that slot back too let one address queue unbounded 64 MiB verifies on the shared
+ * pool, ahead of root's own login (the one that lifts maintenance).
  */
-function returnReservedSlot(throttleKey: string, accountKey: string, sourceKey: string): void {
+function returnAccountSlots(throttleKey: string, accountKey: string): void {
 	releaseAttempt(throttleKey);
 	releaseAttempt(accountKey);
-	releaseAttempt(sourceKey);
 }
 
 /**
@@ -757,14 +760,15 @@ function isDeactivatedNonRoot(user: {
 
 /**
  * The maintenance refusal: the same cost whether or not the account exists, and
- * the attempt reservation given back — it was no attempt at the password.
+ * the ACCOUNT slots given back — it was no attempt at the password. The source
+ * slot is kept (returnAccountSlots, RCY-042).
  */
 async function refuseHeldLogin(
 	candidate: { user: unknown; reserved: boolean },
 	attempt: { username: string; password: string; clientIp: string; keys: [string, string, string] },
 ): Promise<LoginResult> {
 	if (candidate.user !== null) await normalizeTiming(attempt.password);
-	if (candidate.reserved) returnReservedSlot(...attempt.keys);
+	if (candidate.reserved) returnAccountSlots(attempt.keys[0], attempt.keys[1]);
 	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }

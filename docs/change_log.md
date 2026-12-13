@@ -445,6 +445,10 @@ Merged since the last release; these ship with the next one.
     deletion is saved, whichever tool deleted it, and an account whose deletion is cancelled
     keeps its access.
 
+- **Under maintenance, refused logins from one address are limited again.**
+
+    While the system was in maintenance mode, a refused login gave back its place in the per-address login limit, yet each refusal still cost a full password check. One address could therefore send unlimited logins and hold up the administrator's own login, the one that ends maintenance. A refused attempt now still counts against its address. It does not count against the account, so earlier failures stay as they were.
+
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
@@ -1642,7 +1646,9 @@ Merged since the last release; these ship with the next one.
     A hand-built list request could ask for a column in edit mode, so that each row carried the
     column's complete list of options; a large list could then exhaust the server's memory. A column
     of a section read now keeps only the request's own mode, the list mode, or a mode the section's
-    own configuration gives it.
+    own configuration gives it. The same rule holds at every level: a field shown inside a
+    linked record keeps only its parent's mode, the list mode, or a mode the parent's own configuration
+    gives it.
 
     Wire contract: `WC-2026-12-13-client-column-mode`.
 
