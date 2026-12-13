@@ -33,6 +33,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Saved search presets are now private to their owner unless marked public, and a public preset can be changed only by its owner.**
+
+    Any user who could open the search presets could also list, load, overwrite or delete every other user's saved searches; only the search panel's own "public" filter hid private presets, and the server did not enforce it. Now a preset is listed and loaded for its owner, for the user who created it, and — when marked public — for everyone; saving over a preset or deleting it is refused for anyone but its owner (a global administrator can still manage all presets). The same applies to the owner field: a preset can only be assigned to the user who saves it. See [security](./core/system/security.md).
+
+    Wire contract: `WC-2026-12-13-search-preset-ownership`, `WC-2026-12-06-preset-owner-locator`.
+
 - **The "duplicated values" search (!!) no longer counts records the user cannot see, and oversized searches are refused.**
 
     A user who could not see every record could still learn that a value was duplicated in records hidden from them. The `!!` search operator did not apply their project restriction in two cases: when it was not the first word of a split search, or when the search named another section or none. Each section of the list is now restricted by its own rules, whatever the search names. A search can hold at most 100 `!!` conditions. A search with more than 1 024 search words in all is refused with a clear message, so that one request can no longer make the server build an enormous query.
@@ -327,6 +333,12 @@ Merged since the last release; these ship with the next one.
 - **The media rules copy refuses a missing rules file when the gate is on, and reads the instance's files as the media root's owner.**
 
     Three changes to `dedalo-media-rules.sh`, the script that renders root's copy of the media rules. At install, with the media gate on (`private` or `publication`), a missing rules file is now refused: the engine has booted by then and writes the file in every mode, so a missing file means the media tree is not mounted. Before, the install put the copy without the gate in place. Run as root, the script now reads the instance's files as the account that owns the media root, so a link the instance swaps in cannot make root open another file; a media root owned by root is refused. The web server's configuration test and reload are now bounded to 60 seconds, so one that hangs fails and the previous copies come back. See [The web server site](./install/reverse_proxy.md).
+
+- **Built-in grants that every user holds on a few system sections no longer reach fields of other sections.**
+
+    Every user can read the tools register and the public value lists and keep their own editing preset without a profile grant. A request that named one of those sections together with a field of an unrelated section was judged at that built-in level, so a crafted request could read values of records the user's profile does not grant. The built-in grant now covers only the section's own fields and its standard record information; anything else needs a real profile grant. Normal use of the application is unchanged. See [security](./core/system/security.md).
+
+    Wire contract: `WC-2026-12-13-rule-grant-containment`.
 
 - **On Apache, every instance now runs its own web backend, and the host's Apache reads no instance's files.** *(action needed)*
 
@@ -1534,7 +1546,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 54 entries"
+??? note "Wire contract — 56 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -1590,6 +1602,8 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-12-test-tld-database-names-tipo-derived`
     - `WC-2026-12-13-idempotency-probe`
     - `WC-2026-12-13-nested-emission-judged`
+    - `WC-2026-12-13-rule-grant-containment`
+    - `WC-2026-12-13-search-preset-ownership`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
