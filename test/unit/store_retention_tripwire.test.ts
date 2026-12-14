@@ -50,14 +50,13 @@ import '../../src/core/retention/prune.ts';
 /**
  * A TOOL declares its own store's rule (core never names a tool —
  * core_tool_edge_tripwire): every `tools/<tool>/server/retention.ts`, loaded here
- * as the tool's server module loads it. A declaration file this glob missed leaves
+ * as the tool's server module loads it (from the write-path corpus, a registered
+ * lister). A declaration file it missed leaves
  * its writer unclaimed — the classification leg below goes red.
  */
-const TOOL_RETENTION_FILES = [
-	...new Bun.Glob('tools/*/server/retention.ts').scanSync({
-		cwd: join(import.meta.dir, '..', '..'),
-	}),
-].sort();
+const TOOL_RETENTION_FILES = writePathSourceFiles()
+	.filter((file) => /^tools\/[^/]+\/server\/retention\.ts$/.test(file))
+	.sort();
 for (const file of TOOL_RETENTION_FILES) await import(join(import.meta.dir, '..', '..', file));
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
