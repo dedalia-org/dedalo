@@ -38,6 +38,17 @@ export const ERROR_ACTIONS = Object.freeze([
 * CORE_POLICY
 * code | `<domain>.*` | '*' → {action, label?, severity?}
 */
+/**
+ * CURRENT_PASSWORD_REQUIRED
+ * The registry code a save refused for a missing current-password proof answers
+ * (RCY-160, src/core/errors/registry.ts). It lives HERE, in a boot module, so the
+ * save door can recognise the code without loading the password dialog
+ * (current_password.js, loaded on demand by component_common recover_save_error;
+ * page_load_budget_native keeps it off the boot path). current_password.js
+ * re-exports it.
+ */
+export const CURRENT_PASSWORD_REQUIRED = 'auth.current_password_required';
+
 export const CORE_POLICY = Object.freeze({
 	// session
 	'auth.not_logged'			: {action:'relogin'},
@@ -65,7 +76,7 @@ export const CORE_POLICY = Object.freeze({
 	// The save door asks for the current password itself and resends
 	// (component_common recover_save_error, RCY-160): a page toast
 	// beside that dialog would say it twice.
-	'auth.current_password_required'	: {action:'silent'},
+	[CURRENT_PASSWORD_REQUIRED]	: {action:'silent'},
 	// transport
 	'client.network'			: {action:'toast', severity:'warning'},
 	'client.timeout'			: {action:'toast', severity:'warning'},

@@ -78,7 +78,7 @@
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, normalize_transport_error, response_data} from '../../common/js/api_error.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
-	import { CURRENT_PASSWORD_REQUIRED, request_current_password } from '../../common/js/current_password.js'
+	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable } from '../../common/js/unknown_outcome.js'
 	import { adopt_dedalo_notification } from '../../common/js/utils/notifications.js'
 
@@ -1099,6 +1099,8 @@ const recover_save_error = async function(self, error) {
 
 	const retry_note = self.current_password_sent===true
 	self.current_password_sent = false
+	// the dialog loads on demand: it is not on the page's boot path
+	const { request_current_password } = await import('../../common/js/current_password.js')
 	const current_password = await request_current_password({retry: retry_note})
 	self.current_password_proof = current_password
 

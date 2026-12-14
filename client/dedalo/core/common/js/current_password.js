@@ -25,9 +25,10 @@ import { ui } from './ui.js';
 
 /**
  * CURRENT_PASSWORD_REQUIRED
- * The registry code the save door reacts to (src/core/errors/registry.ts).
+ * The registry code the save door reacts to (src/core/errors/registry.ts). Its
+ * home is error_policy.js (a boot module): this dialog is loaded on demand.
  */
-export const CURRENT_PASSWORD_REQUIRED = 'auth.current_password_required';
+export { CURRENT_PASSWORD_REQUIRED } from './error_policy.js';
 
 /**
  * REQUEST_CURRENT_PASSWORD
