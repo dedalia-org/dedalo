@@ -32,35 +32,14 @@
  * MARKED scratch root; the test media guard is inherited armed).
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { baselineRssKiB, peakRssKiB } from './process_peak_rss.ts';
 
 const [mode, ...args] = process.argv.slice(2);
 
-/**
- * LINUX: the peak is the kernel's VmHWM, RESET at the baseline. getrusage's
- * ru_maxrss SURVIVES execve on Linux, so a spawned child starts with its
- * PARENT's high-water mark: measured 2026-10-01 in the CI image, every rdf child
- * began at 791 MiB (the gate process had just read A's 320 MiB archive whole to
- * check its CRCs) and reported that as close()'s growth. `clear_refs` 5 resets
- * VmHWM to the current RSS. Elsewhere (macOS: not inherited) ru_maxrss stands.
- */
-const PROC_STATUS = '/proc/self/status';
-const resettablePeak = existsSync(PROC_STATUS);
-
-function peakKiB(): number {
-	if (!resettablePeak) return process.resourceUsage().maxRSS;
-	const hwm = /^VmHWM:\s+(\d+) kB$/m.exec(readFileSync(PROC_STATUS, 'utf8'));
-	if (hwm === null) throw new Error('diffusion_rss_child: no VmHWM in /proc/self/status');
-	return Number(hwm[1]);
-}
-
-/** The resident size NOW (KiB), after a full collection — the delta's baseline. */
-function baselineKiB(): number {
-	Bun.gc(true);
-	if (resettablePeak) writeFileSync('/proc/self/clear_refs', '5');
-	return Math.floor(process.memoryUsage().rss / 1024);
-}
+/** The peak since the baseline, and the baseline itself (process_peak_rss.ts: Linux VmHWM, reset). */
+const peakKiB = peakRssKiB;
+const baselineKiB = baselineRssKiB;
 
 function report(baseline: number, extra: Record<string, unknown> = {}): void {
 	const peak = peakKiB();

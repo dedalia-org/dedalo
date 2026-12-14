@@ -20,6 +20,7 @@
 
 import { openImportCeiling } from '../../src/core/tools/import_ceiling.ts';
 import { parseCsvDetailed } from '../../src/core/tools/import_csv.ts';
+import { baselineRssKiB, peakRssKiB } from './process_peak_rss.ts';
 
 /** What the parent parses (the last stdout line). */
 export interface CsvParseHeapReport {
@@ -43,8 +44,9 @@ const cell = shape === 'quoted' ? `"${'a'.repeat(CELL_CHARS - 4)}"""` : 'b'.repe
 const line = `${Array(10).fill(cell).join(';')}\n`;
 const text = `h0;h1;h2;h3;h4;h5;h6;h7;h8;h9\n${line.repeat(rowCount)}`;
 text.charCodeAt(text.length - 1); // flatten the repeat before the baseline
-Bun.gc(true);
-const baseline = process.memoryUsage().rss;
+// the PEAK is this process's own (Linux: VmHWM reset here — ru_maxrss would carry the
+// spawning `bun test` parent's high-water mark through execve; process_peak_rss.ts)
+const baselineKiB = baselineRssKiB();
 // bounds far above the file: the parse's memory is measured, not the ceiling's refusal
 const result = parseCsvDetailed(
 	text,
@@ -52,11 +54,11 @@ const result = parseCsvDetailed(
 	openImportCeiling({ maxRecords: 1e9, maxUnits: 1e12 }),
 	'heap.csv',
 );
-const peak = process.resourceUsage().maxRSS * 1024;
+const peakKiB = peakRssKiB();
 const report: CsvParseHeapReport = {
 	rows: rowCount,
 	bytes: text.length,
-	growth: peak - baseline,
+	growth: (peakKiB - baselineKiB) * 1024,
 	parsedRows: result.rows.length,
 };
 console.log(JSON.stringify(report));
