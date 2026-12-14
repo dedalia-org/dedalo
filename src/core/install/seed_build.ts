@@ -465,16 +465,19 @@ export const SCRATCH_DROP_APP_NAME = `dedalo_seed_drop_${process.pid}`;
 /**
  * A stopped DROP: its psql is killed, but a backend WAITING (a lock on the
  * database) never notices its client went — it would DROP later, unasked.
- * Terminate it; a failure here is only a log line (the stop is reported anyway).
+ * Terminate it AND wait for it to be gone (the timeout form of
+ * pg_terminate_backend): the plain form only signals, so under load the
+ * caller's lock release could still see the backend — the cleanup must end
+ * UNDER the lock. A failure here is only a log line (the stop is reported anyway).
  */
 async function terminateStoppedDrop(conn: DbConnDescriptor): Promise<void> {
 	const run = await runPsqlScript(
 		conn,
-		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '${SCRATCH_DROP_APP_NAME}'`,
+		`SELECT count(*) FILTER (WHERE NOT ended) FROM (SELECT pg_terminate_backend(pid, 5000) AS ended FROM pg_stat_activity WHERE application_name = '${SCRATCH_DROP_APP_NAME}') AS signalled`,
 		{ flags: ['-q', '-tA'], database: 'postgres', signal: AbortSignal.timeout(10_000) },
 	);
-	if (run.exitCode !== 0)
-		console.error('seed_build: a stopped scratch DROP not terminated', run.stderr);
+	if (run.exitCode !== 0 || run.stdout.trim() !== '0')
+		console.error('seed_build: a stopped scratch DROP not terminated', run.stderr || run.stdout.trim());
 }
 
 /** A scratch database this run created: its name and the oid captured at CREATE. */
