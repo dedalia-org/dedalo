@@ -28,6 +28,11 @@
  * Pure: the archived and destination names are read by restore.ts.
  */
 
+import {
+	isConvertibleSectionIdString,
+	isSectionId,
+	type SectionId,
+} from '../concepts/section_id.ts';
 import type { ArchiveRecordLine } from './manifest.ts';
 
 /** Skipped section → the `string` component naming a record's identity there. */
@@ -50,8 +55,12 @@ export interface SkippedReferences {
 /** One target a restore dropped every locator to, named for the report. */
 export interface DroppedReferenceTarget {
 	section_tipo: string;
-	/** The ARCHIVE installation's record id (never an id of this installation). */
-	section_id: number | string;
+	/**
+	 * The ARCHIVE installation's record id (never an id of this installation);
+	 * null when the archived locator names no record address (the drop is still
+	 * listed, keyed by its raw value).
+	 */
+	section_id: SectionId | null;
 	/** Its archived identity name (a tool's name) — null when the section has none or the archive omits it. */
 	name: string | null;
 	/** How many restored locators named it. */
@@ -141,15 +150,24 @@ export function noteDropped(
 		tally.dropped_unlisted += 1;
 		return;
 	}
+	const address = archivedAddressOf(target.section_id);
 	const entry: DroppedReferenceTarget = {
 		section_tipo: target.section_tipo,
-		section_id: typeof target.section_id === 'number' ? target.section_id : id,
-		name: refs.archivedNames.get(target.section_tipo)?.get(Number(id)) ?? null,
+		section_id: address,
+		name:
+			address === null ? null : (refs.archivedNames.get(target.section_tipo)?.get(address) ?? null),
 		locators: 1,
 		first_holder: holder,
 	};
 	tally.dropped_targets.push(entry);
 	ledger.listed.set(key, entry);
+}
+
+/** An archived locator's section_id as a record address (an int, or a strict numeric string), else null. */
+function archivedAddressOf(raw: unknown): SectionId | null {
+	if (isSectionId(raw)) return raw;
+	if (typeof raw === 'string' && isConvertibleSectionIdString(raw)) return Number(raw) as SectionId;
+	return null;
 }
 
 /** One locator item: kept as is, re-pointed, or dropped (null). */

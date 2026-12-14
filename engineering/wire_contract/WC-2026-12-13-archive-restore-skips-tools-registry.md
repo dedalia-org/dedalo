@@ -66,3 +66,11 @@ The re-ask after the ontology commit (`refuseSkipDrift`) now has its gate: T2 (t
 ontology, conflict overwrite, moves a scratch section matrix_test → matrix_tools) and T3 (the
 reverse) refuse with `archive.refused` naming the section, no row in either table. Mutant red:
 the re-ask dropped (both legs: the row lands in the moved table).
+
+## Addendum 2026-12-14 (C4, verify 48) — a dropped target's id is a record address
+
+`dropped_targets[].section_id` is the archived locator's section_id as a record address
+(`SectionId`: an int, or a strict numeric string read as its number), or `null` when the locator
+names no address — never a string id (section_id_int_tripwire: no `number | string` union). The
+entry is still listed once per raw value. Gate: archive_structural_sections_native T1c (mutant
+red: a numeric string left unread → null).

@@ -151,7 +151,7 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    never written by it: it is re-pointed to this installation's record of the same identity (a
    registry record is its tool name, `dd1326`), else dropped; `skipped_references` counts both
    (`remapped`, `dropped`) and LISTS every dropped target once (`dropped_targets[]`: archived
-   `section_tipo`/`section_id`, its archived `name`, `locators`, `first_holder`; one log line
+   `section_tipo`/`section_id` (a record address, or null when the locator names none), its archived `name`, `locators`, `first_holder`; one log line
    each), at most `DROPPED_TARGETS_LISTED` targets — a drop past that is counted in
    `dropped_unlisted`, never silent — `src/core/archive/skipped_references.ts`.
 8. **Every row passes the image_id stem rules** (record_write §3i — `media.stem_in_use`: a stem

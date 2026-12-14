@@ -101,6 +101,7 @@ import {
 	type SkippedReferences,
 	skippedReferenceLedger,
 } from '../../src/core/archive/skipped_references.ts';
+import type { SectionId } from '../../src/core/concepts/section_id.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
 import { PROCESS_LIVENESS_LOCK_CLASS, sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
@@ -542,7 +543,7 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 			dropped_targets: [
 				{
 					section_tipo: 'dd1324',
-					section_id: absentTool,
+					section_id: absentTool as SectionId,
 					name: `zzasr_tool_absent_${RUN}`,
 					locators: 1,
 					first_holder: `${SECTION}/${born}`,
@@ -582,12 +583,32 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 		expect(tally.dropped_unlisted).toBe(6);
 		expect(tally.dropped_targets[0]).toEqual({
 			section_tipo: 'dd1324',
-			section_id: 1,
+			section_id: 1 as SectionId,
 			name: 'tool_one',
 			locators: 3,
 			first_holder: 'zzasr1/7',
 		});
 		expect(tally.dropped_targets[1]?.name).toBeNull();
+	});
+
+	test('T1c a dropped target is reported by its record ADDRESS: a numeric string reads as the number, a non-address as null (never a string id)', () => {
+		const refs: SkippedReferences = {
+			sections: new Set(['dd1324']),
+			remap: new Map([['dd1324', new Map()]]),
+			archivedNames: new Map([['dd1324', new Map([[4, 'tool_four']])]]),
+		};
+		const ledger = skippedReferenceLedger(emptySkippedReferenceTally());
+		const column = JSON.stringify({
+			[GRANTS]: [
+				{ type: 'dd151', section_tipo: 'dd1324', section_id: '4' },
+				{ type: 'dd151', section_tipo: 'dd1324', section_id: 'not-an-id' },
+			],
+		});
+		rewriteReferenceColumn(column, refs, 'zzasr1/8', ledger);
+		expect(ledger.tally.dropped_targets.map((entry) => [entry.section_id, entry.name])).toEqual([
+			[4 as SectionId, 'tool_four'],
+			[null, null],
+		]);
 	});
 
 	for (const [leg, tipo, from, to, archivedTable] of [

@@ -1458,10 +1458,12 @@ async function eachSpilledPage(
  */
 async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
 	try {
-		// the gate's injected fault plays the failure this models: a marker statement cut off
+		// the gate's injected fault (LEDGER_SPILL_MARK_FAULT_KEY) — named as an injection, never
+		// dressed as the database failure it stands in for
 		if (spill.markFault === true) {
-			throw new DedaloError('db.statement_timeout', {
+			throw new DedaloError('internal.invariant', {
 				message: 'injected spill-marker fault (gate)',
+				coordinates: { injected: 'ledger_spill_mark_fault' },
 			});
 		}
 		await eachSpilledPage(spill, REPLAY_LIST_FIELDS, async (rows) => {
