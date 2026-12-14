@@ -182,12 +182,15 @@ import {
 	sha256File,
 } from './manifest.ts';
 import {
+	emptySkippedReferenceTally,
 	identityNameOf,
 	remapByIdentity,
 	rewriteSkippedReferences,
 	SKIPPED_SECTION_IDENTITY,
+	type SkippedReferenceLedger,
 	type SkippedReferences,
 	type SkippedReferenceTally,
+	skippedReferenceLedger,
 } from './skipped_references.ts';
 
 export interface RestoreOptions {
@@ -238,7 +241,9 @@ export interface RestoreOutcome {
 	/**
 	 * The locators of restored records into a skipped section (a profile's tool
 	 * grants): re-pointed to this installation's record of the same identity, or
-	 * dropped — never written by the archive's id (skipped_references.ts).
+	 * dropped — never written by the archive's id (skipped_references.ts). Every
+	 * dropped target is LISTED (`dropped_targets`: its archived name, how many
+	 * locators named it) and logged once — never silently.
 	 */
 	skipped_references: SkippedReferenceTally;
 }
@@ -659,13 +664,15 @@ async function planSkippedReferences(
 	skipped: ReadonlyMap<string, string>,
 ): Promise<SkippedReferences> {
 	const remap = new Map<string, ReadonlyMap<number, number>>();
+	const archivedNames = new Map<string, ReadonlyMap<number, string>>();
 	for (const [tipo, table] of skipped) {
 		const identity = SKIPPED_SECTION_IDENTITY[tipo];
 		if (identity === undefined) continue;
 		const archived = await archivedIdentities(archiveDir, manifest, tipo, identity);
+		archivedNames.set(tipo, archived);
 		remap.set(tipo, remapByIdentity(archived, await destinationIdentities(table, tipo, identity)));
 	}
-	return { sections: new Set(skipped.keys()), remap };
+	return { sections: new Set(skipped.keys()), remap, archivedNames };
 }
 
 /** Archived id → identity name, for one skipped section's archived lines. */
@@ -698,6 +705,21 @@ async function destinationIdentities(
 		if (name !== null && !byName.has(name)) byName.set(name, id);
 	}
 	return byName;
+}
+
+/** Every dropped target of the rows, said once each in the log (the outcome lists them too). */
+function logDroppedReferences(tally: SkippedReferenceTally): void {
+	for (const target of tally.dropped_targets) {
+		const name = target.name === null ? '' : ` '${target.name}'`;
+		console.info(
+			`[archive restore] dropped ${target.locators} reference(s) to ${target.section_tipo}/${String(target.section_id)}${name} (first held by ${target.first_holder}): this installation has no record of that identity`,
+		);
+	}
+	if (tally.dropped_unlisted > 0) {
+		console.info(
+			`[archive restore] dropped ${tally.dropped_unlisted} more reference(s) to targets past the ${tally.dropped_targets.length} listed`,
+		);
+	}
 }
 
 /** The outcome's report of what was left out, said once in the log too. */
@@ -951,6 +973,8 @@ interface RowWriteContext {
 	sectionTipo: string;
 	/** Locators into skipped sections: re-pointed or dropped before the row is bound. */
 	references: SkippedReferences;
+	/** Where the rewrite counts and lists what it re-pointed or dropped (the outcome's tally). */
+	referenceLedger: SkippedReferenceLedger;
 	existing: Set<number>;
 	userId: number;
 	timestamp: string;
@@ -978,7 +1002,7 @@ async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext)
 		archived,
 		ctx.sectionTipo,
 		ctx.references,
-		ctx.outcome.skipped_references,
+		ctx.referenceLedger,
 	);
 	const values = verbatimValues(line);
 	if (ctx.existing.has(line.section_id)) {
@@ -1526,13 +1550,20 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 		marker: { taskId: await claimMarker(sha, manifest, options.userId), sha },
 		resume,
 		chunkRows: options.chunkRows ?? RESTORE_CHUNK_ROWS,
-		row: { userId: options.userId, timestamp: dbTimestamp(), outcome, references },
+		row: {
+			userId: options.userId,
+			timestamp: dbTimestamp(),
+			outcome,
+			references,
+			referenceLedger: skippedReferenceLedger(outcome.skipped_references),
+		},
 		existingBySection,
 		committed: 0,
 		skipped,
 	};
 	await writeSections(manifest, run).catch((error: unknown) => settleStoppedRun(run, error));
 	await clearOntologyDerivedCaches();
+	logDroppedReferences(outcome.skipped_references);
 
 	// ── write: media, after the rows; the marker goes with the last file ──
 	copyMedia(media.copies, outcome);
@@ -1581,7 +1612,7 @@ function initialOutcome(
 		},
 		resumed,
 		skipped: [],
-		skipped_references: { remapped: 0, dropped: 0, first_dropped: null },
+		skipped_references: emptySkippedReferenceTally(),
 	};
 }
 

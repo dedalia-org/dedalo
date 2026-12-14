@@ -47,3 +47,22 @@ dropped, first_dropped}` (`first_dropped`: `<holder> → <section>/<archived id>
 verbatim. Gate: `archive_structural_sections_native` T1 (archived id of tool A naming tool B →
 re-pointed to B here; an absent tool dropped; a media file the skipped section owns left out of
 the plan). Mutants red: rewrite off, remap ignored, skipped media kept in the plan.
+
+## Addendum 2026-12-14 — every dropped reference is listed (owner ruling "keep: map by name, drop + report")
+
+The ruling keeps the rewrite (follow the tool by name; drop one this installation lacks) and asks
+that a drop is LISTED in the restore report, never only counted. `skipped_references` is now
+`{remapped, dropped, dropped_targets, dropped_unlisted}`: `first_dropped` is REPLACED by
+`dropped_targets[]` — each dropped target once, `{section_tipo, section_id (the archive's id),
+name (its archived identity name, the tool's name; null without one), locators, first_holder}`,
+in first-seen order — and restore.ts logs one line per listed target after the rows. Bounded by
+weight: at most `DROPPED_TARGETS_LISTED` (1000) distinct targets are named; a locator to a target
+past that counts in `dropped` and `dropped_unlisted` (logged as one line). Pre-release key, no
+client reader (the CLI prints the outcome). Gate: `archive_structural_sections_native` T1 (the
+absent tool listed with its archived name), T1b (bound + repeated target). Mutants red: name
+dropped, entry not listed, repeat not counted, bound off.
+
+The re-ask after the ontology commit (`refuseSkipDrift`) now has its gate: T2 (the archive's
+ontology, conflict overwrite, moves a scratch section matrix_test → matrix_tools) and T3 (the
+reverse) refuse with `archive.refused` naming the section, no row in either table. Mutant red:
+the re-ask dropped (both legs: the row lands in the moved table).

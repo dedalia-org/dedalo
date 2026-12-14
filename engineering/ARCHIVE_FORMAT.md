@@ -150,7 +150,10 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    section (a profile's tool grant, `dd1067` → `dd1324`) names the archive installation's id and is
    never written by it: it is re-pointed to this installation's record of the same identity (a
    registry record is its tool name, `dd1326`), else dropped; `skipped_references` counts both
-   (`remapped`, `dropped`, `first_dropped`) — `src/core/archive/skipped_references.ts`.
+   (`remapped`, `dropped`) and LISTS every dropped target once (`dropped_targets[]`: archived
+   `section_tipo`/`section_id`, its archived `name`, `locators`, `first_holder`; one log line
+   each), at most `DROPPED_TARGETS_LISTED` targets — a drop past that is counted in
+   `dropped_unlisted`, never silent — `src/core/archive/skipped_references.ts`.
 8. **Every row passes the image_id stem rules** (record_write §3i — `media.stem_in_use`: a stem
    another live record of the section holds, or another record's address; `media.stem_locked`: a
    stem changed while files exist under it), judged against the destination under the row's lock,

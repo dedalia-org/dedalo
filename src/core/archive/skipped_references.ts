@@ -17,6 +17,14 @@
  * on every installation), else DROPPED; both counted on the restore's outcome.
  * A tool the destination does not have installed is dropped, never guessed.
  *
+ * NEVER SILENTLY (owner ruling 2026-12-14 "keep: map by name, drop + report"):
+ * every dropped TARGET is listed on the restore's outcome — once per target,
+ * with its archived identity name (the tool's name) and how many locators named
+ * it — and logged by restore.ts. The list is bounded by WEIGHT, not trust: at
+ * most {@link DROPPED_TARGETS_LISTED} distinct targets; a locator to a target
+ * past that bound still counts in `dropped` and in `dropped_unlisted`, so the
+ * report always says that more was dropped than it names.
+ *
  * Pure: the archived and destination names are read by restore.ts.
  */
 
@@ -27,19 +35,58 @@ export const SKIPPED_SECTION_IDENTITY: Readonly<Record<string, string>> = Object
 	dd1324: 'dd1326',
 });
 
+/** The most distinct dropped targets one restore lists by name (the rest are counted). */
+export const DROPPED_TARGETS_LISTED = 1000;
+
 /** What the rewrite needs: the skipped sections, and the id map of those with an identity. */
 export interface SkippedReferences {
 	sections: ReadonlySet<string>;
 	/** Section → archived record id → this installation's record id (absent = drop). */
 	remap: ReadonlyMap<string, ReadonlyMap<number, number>>;
+	/** Section → archived record id → its archived identity name (the report names a drop by it). */
+	archivedNames: ReadonlyMap<string, ReadonlyMap<number, string>>;
 }
 
-/** The restore's count of what it did with such locators. */
+/** One target a restore dropped every locator to, named for the report. */
+export interface DroppedReferenceTarget {
+	section_tipo: string;
+	/** The ARCHIVE installation's record id (never an id of this installation). */
+	section_id: number | string;
+	/** Its archived identity name (a tool's name) — null when the section has none or the archive omits it. */
+	name: string | null;
+	/** How many restored locators named it. */
+	locators: number;
+	/** The first restored record that held one, `<section tipo>/<id>`. */
+	first_holder: string;
+}
+
+/** The restore's account of what it did with such locators. */
 export interface SkippedReferenceTally {
 	remapped: number;
 	dropped: number;
-	/** The first dropped locator, `<holder tipo>/<id> → <section>/<id>` — null when none. */
-	first_dropped: string | null;
+	/** Every dropped target, once, in first-seen order — at most {@link DROPPED_TARGETS_LISTED}. */
+	dropped_targets: DroppedReferenceTarget[];
+	/** Dropped locators whose target is past the listed bound (counted in `dropped`, not named). */
+	dropped_unlisted: number;
+}
+
+/** A tally with nothing counted yet. */
+export function emptySkippedReferenceTally(): SkippedReferenceTally {
+	return { remapped: 0, dropped: 0, dropped_targets: [], dropped_unlisted: 0 };
+}
+
+/**
+ * One run's tally plus its lookup of the targets already listed (a drop is
+ * counted in O(1), whatever the number of locators an archive carries).
+ */
+export interface SkippedReferenceLedger {
+	tally: SkippedReferenceTally;
+	listed: Map<string, DroppedReferenceTarget>;
+}
+
+/** The ledger writing into `tally` (the restore outcome's own object). */
+export function skippedReferenceLedger(tally: SkippedReferenceTally): SkippedReferenceLedger {
+	return { tally, listed: new Map() };
 }
 
 const RELATION_COLUMNS = ['relation', 'relation_search'] as const;
@@ -71,12 +118,46 @@ interface LocatorItem {
 	section_id?: unknown;
 }
 
+/**
+ * Count one dropped locator on its target's report entry — a new target is
+ * listed while the list is under its bound, else counted as unlisted.
+ */
+export function noteDropped(
+	ledger: SkippedReferenceLedger,
+	refs: SkippedReferences,
+	target: { section_tipo: string; section_id: unknown },
+	holder: string,
+): void {
+	const { tally } = ledger;
+	tally.dropped += 1;
+	const id = String(target.section_id);
+	const key = `${target.section_tipo}/${id}`;
+	const listed = ledger.listed.get(key);
+	if (listed !== undefined) {
+		listed.locators += 1;
+		return;
+	}
+	if (tally.dropped_targets.length >= DROPPED_TARGETS_LISTED) {
+		tally.dropped_unlisted += 1;
+		return;
+	}
+	const entry: DroppedReferenceTarget = {
+		section_tipo: target.section_tipo,
+		section_id: typeof target.section_id === 'number' ? target.section_id : id,
+		name: refs.archivedNames.get(target.section_tipo)?.get(Number(id)) ?? null,
+		locators: 1,
+		first_holder: holder,
+	};
+	tally.dropped_targets.push(entry);
+	ledger.listed.set(key, entry);
+}
+
 /** One locator item: kept as is, re-pointed, or dropped (null). */
 function rewriteItem(
 	item: unknown,
 	refs: SkippedReferences,
-	note: (target: string) => void,
-	tally: SkippedReferenceTally,
+	holder: string,
+	ledger: SkippedReferenceLedger,
 ): unknown {
 	const locator = item as LocatorItem | null;
 	const section = typeof locator?.section_tipo === 'string' ? locator.section_tipo : null;
@@ -84,11 +165,10 @@ function rewriteItem(
 	const archivedId = Number(locator?.section_id);
 	const mapped = refs.remap.get(section)?.get(archivedId);
 	if (mapped === undefined) {
-		tally.dropped += 1;
-		note(`${section}/${String(locator?.section_id)}`);
+		noteDropped(ledger, refs, { section_tipo: section, section_id: locator?.section_id }, holder);
 		return null;
 	}
-	tally.remapped += 1;
+	ledger.tally.remapped += 1;
 	const id = typeof locator?.section_id === 'string' ? String(mapped) : mapped;
 	return { ...(item as Record<string, unknown>), section_id: id };
 }
@@ -129,16 +209,14 @@ export function rewriteReferenceColumn(
 	text: string | null,
 	refs: SkippedReferences,
 	holder: string,
-	tally: SkippedReferenceTally,
+	ledger: SkippedReferenceLedger,
 ): string | null {
 	if (text === null || !mentionsSkipped(text, refs)) return text;
 	const bag = parseBag(text);
 	if (bag === null) return text;
+	const { tally } = ledger;
 	const before = tally.remapped + tally.dropped;
-	const note = (target: string) => {
-		tally.first_dropped ??= `${holder} → ${target}`;
-	};
-	const out = rewriteBag(bag, (item) => rewriteItem(item, refs, note, tally));
+	const out = rewriteBag(bag, (item) => rewriteItem(item, refs, holder, ledger));
 	return tally.remapped + tally.dropped !== before ? JSON.stringify(out) : text;
 }
 
@@ -147,13 +225,13 @@ export function rewriteSkippedReferences(
 	line: ArchiveRecordLine,
 	sectionTipo: string,
 	refs: SkippedReferences,
-	tally: SkippedReferenceTally,
+	ledger: SkippedReferenceLedger,
 ): ArchiveRecordLine {
 	if (refs.sections.size === 0) return line;
 	const holder = `${sectionTipo}/${line.section_id}`;
 	let columns = line.columns;
 	for (const column of RELATION_COLUMNS) {
-		const rewritten = rewriteReferenceColumn(columns[column], refs, holder, tally);
+		const rewritten = rewriteReferenceColumn(columns[column], refs, holder, ledger);
 		if (rewritten !== columns[column]) columns = { ...columns, [column]: rewritten };
 	}
 	return columns === line.columns ? line : { ...line, columns };

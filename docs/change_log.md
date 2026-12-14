@@ -1051,7 +1051,8 @@ Merged since the last release; these ship with the next one.
     installation's registry comes from the tools installed on it (*Maintenance → Register tools*),
     and its tool settings stay its own. A restored profile keeps its tool permissions by tool, not by
     the other installation's numbering: each moves to the same tool here, and one for a tool not
-    installed here is left out; the report counts both.
+    installed here is left out; the report counts both and names every permission it left out by
+    its tool's name.
 
     Wire contract: `WC-2026-12-13-archive-restore-skips-tools-registry`.
 

@@ -51,10 +51,24 @@
  *      DROPPED (a tool not installed here), counted on the outcome — never
  *      written by the archive's id (review fold: profile tool grants); a media
  *      file the skipped section owns is left out of the plan with it.
+ *   T1 (owner ruling 2026-12-14 "keep: map by name, drop + report") the
+ *      dropped tool is LISTED on the outcome — its archived id, its archived
+ *      tool name, how many locators named it, the first holder — never only
+ *      counted;
+ *   T1b the list is bounded by weight: past DROPPED_TARGETS_LISTED distinct
+ *      targets a drop is still counted (dropped, dropped_unlisted), not named;
+ *      a repeated target is one entry with its count;
+ *   T2 the skip set is ASKED AGAIN after the ontology commit: an archive whose
+ *      ontology (conflict overwrite) MOVES a scratch section from matrix_test
+ *      into matrix_tools refuses before any row, naming the section;
+ *   T3 the reverse move (matrix_tools → matrix_test, planned skipped) refuses
+ *      the same way.
  * Mutants (each red): the skip set empty (T1 — the registry row overwritten);
  * the writers not skipping by tipo (T1); the reference rewrite off (T1 — the
  * locator keeps the archive's id); the remap ignored (T1 — both dropped); the
- * plan keeping a skipped section's media (T1 — an unowned claim refuses).
+ * plan keeping a skipped section's media (T1 — an unowned claim refuses); the
+ * drop listed without its name / not listed (T1); the bound off (T1b); the
+ * re-ask after the ontology dropped (T2, T3 — rows land in the moved table).
  *
  * Situation: TLD `zzasr` (one image section with an image_id sibling, in
  * matrix_test), records created at runtime; archives are an extract of that
@@ -80,6 +94,13 @@ import {
 	restoreArchive,
 	verifyArchive,
 } from '../../src/core/archive/restore.ts';
+import {
+	DROPPED_TARGETS_LISTED,
+	emptySkippedReferenceTally,
+	rewriteReferenceColumn,
+	type SkippedReferences,
+	skippedReferenceLedger,
+} from '../../src/core/archive/skipped_references.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
 import { PROCESS_LIVENESS_LOCK_CLASS, sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
@@ -104,6 +125,10 @@ const SECTION = 'zzasr1';
 const STEM_SIBLING = 'zzasr4';
 const BROUGHT = 'zzasr9';
 const GRANTS = 'zzasr10';
+const MOVED_IN = 'zzasr11'; // T2: matrix_test → matrix_tools by the archive's ontology
+const MOVED_OUT = 'zzasr12'; // T3: matrix_tools → matrix_test
+const TOOLS_TABLE_NODE = 'dd73'; // the matrix_table node of matrix_tools
+const TEST_TABLE_NODE = 'test24'; // the matrix_table node of matrix_test
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 const RUN = `zzasr${String(process.pid)}`;
@@ -126,6 +151,9 @@ const SITUATION = situation({
 		{ tipo: STEM_SIBLING, parent: 'zzasr2', model: 'component_input_text', order_number: 2 },
 		// T1: a relation holding locators into the skipped tools registry
 		{ tipo: GRANTS, parent: 'zzasr2', model: 'component_portal', order_number: 3 },
+		// T2 / T3: sections whose table the archive's ontology moves
+		{ tipo: MOVED_IN, parent: 'test1', model: 'section', relations: [{ tipo: TEST_TABLE_NODE }] },
+		{ tipo: MOVED_OUT, parent: 'test1', model: 'section', relations: [{ tipo: TOOLS_TABLE_NODE }] },
 	],
 });
 
@@ -511,7 +539,16 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 		expect(outcome.skipped_references).toEqual({
 			remapped: 1,
 			dropped: 1,
-			first_dropped: `${SECTION}/${born} → dd1324/${absentTool}`,
+			dropped_targets: [
+				{
+					section_tipo: 'dd1324',
+					section_id: absentTool,
+					name: `zzasr_tool_absent_${RUN}`,
+					locators: 1,
+					first_holder: `${SECTION}/${born}`,
+				},
+			],
+			dropped_unlisted: 0,
 		});
 		expect(outcome.locators.dangling).toEqual([]);
 		expect(outcome.media.copied).toBe(0);
@@ -523,6 +560,85 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 		expect(after[0]).toEqual({ d: registry.d, s: registry.s });
 		await deleteRow(born);
 	}, 60_000);
+
+	test('T1b the dropped list is bounded by weight; a repeated target is one entry', () => {
+		const refs: SkippedReferences = {
+			sections: new Set(['dd1324']),
+			remap: new Map([['dd1324', new Map()]]),
+			archivedNames: new Map([['dd1324', new Map([[1, 'tool_one']])]]),
+		};
+		const ledger = skippedReferenceLedger(emptySkippedReferenceTally());
+		const locators = (ids: number[]) =>
+			JSON.stringify({
+				[GRANTS]: ids.map((id) => ({ type: 'dd151', section_tipo: 'dd1324', section_id: id })),
+			});
+		// target 1 three times, then DROPPED_TARGETS_LISTED + 5 distinct others
+		const others = Array.from({ length: DROPPED_TARGETS_LISTED + 5 }, (_, i) => i + 2);
+		const out = rewriteReferenceColumn(locators([1, 1, 1, ...others]), refs, 'zzasr1/7', ledger);
+		expect(JSON.parse(out ?? '{}')).toEqual({});
+		const tally = ledger.tally;
+		expect(tally.dropped).toBe(DROPPED_TARGETS_LISTED + 8);
+		expect(tally.dropped_targets.length).toBe(DROPPED_TARGETS_LISTED);
+		expect(tally.dropped_unlisted).toBe(6);
+		expect(tally.dropped_targets[0]).toEqual({
+			section_tipo: 'dd1324',
+			section_id: 1,
+			name: 'tool_one',
+			locators: 3,
+			first_holder: 'zzasr1/7',
+		});
+		expect(tally.dropped_targets[1]?.name).toBeNull();
+	});
+
+	for (const [leg, tipo, from, to, archivedTable] of [
+		['T2', MOVED_IN, TEST_TABLE_NODE, TOOLS_TABLE_NODE, TABLE],
+		['T3', MOVED_OUT, TOOLS_TABLE_NODE, TEST_TABLE_NODE, 'matrix_tools'],
+	] as const) {
+		test(`${leg} the archive's ontology moves ${tipo} (${from} → ${to}) — refused after the ontology, no row`, async () => {
+			const born = 887_000 + (process.pid % 1000);
+			const node = mustGet(await readDdOntologyRow(tipo), `the ${tipo} node`);
+			const archive = craftArchive((craft) => {
+				const section = mustGet(craft.manifest.sections[0], 'the extract section');
+				section.section_tipo = tipo;
+				section.real_section_tipo = null;
+				section.matrix_table = archivedTable;
+				craft.ontology.subtree = [
+					...craft.ontology.subtree,
+					{ ...node, relations: [{ tipo: to }] } as never,
+				];
+				const line = mustGet(craft.lines[0], 'a line');
+				craft.lines = [{ ...withStem(line, `${RUN}_${leg}`), section_id: born }];
+			});
+			try {
+				const result = await refusal(() =>
+					restoreArchive({
+						archiveDir: archive,
+						userId: USER_ID,
+						mediaRoot,
+						onExistingRecord: 'refuse',
+						onOntologyConflict: 'overwrite',
+					}),
+				);
+				expect(result.code).toBe('archive.refused');
+				expect(result.message).toContain(tipo);
+				expect(result.message).toContain('into or out of');
+				for (const table of [TABLE, 'matrix_tools']) {
+					const rows = (await sql.unsafe(
+						`SELECT count(*)::int AS n FROM "${table}" WHERE section_tipo = $1`,
+						[tipo],
+					)) as { n: number }[];
+					expect(rows[0]?.n, `${table} rows of ${tipo}`).toBe(0);
+				}
+				// the move itself DID commit (the ontology goes first, by design)
+				expect((await readDdOntologyRow(tipo))?.relations).toEqual([{ tipo: to }]);
+			} finally {
+				for (const table of [TABLE, 'matrix_tools']) {
+					await sql.unsafe(`DELETE FROM "${table}" WHERE section_tipo = $1`, [tipo]);
+				}
+				await ensureSituation(SITUATION); // the node back to its own table
+			}
+		}, 60_000);
+	}
 });
 
 describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
