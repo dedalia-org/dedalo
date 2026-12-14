@@ -2240,6 +2240,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 							// every target; on the LAST step the ingest above has already
 							// consumed it → the date read skips (PHP-identical ordering).
 							...matchedRoleInputs(step.fileName, stagedOriginalPath),
+							// the run, spelled at the call (bulk_process_id census reads the call's arguments)
+							bulkProcessId: runId,
 							principal: ctx.principal,
 							dataLang,
 							memberMemo,
