@@ -229,23 +229,50 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 	// families, an outer payload hiding the inner head with an `onload=…` label
 	// must render no attribute but a badge's own (parsed by the browser itself).
 	it('add_tag_img_on_the_fly never re-scans its own output (nested heads inject no attribute)', () => {
-		const allowed = new Set(['id', 'alt', 'src', 'width', 'height', 'loading', 'class', 'data-type', 'data-tag_id', 'data-state', 'data-label', 'data-data'])
-		const outer = ['index', '/index', 'reference', 'draw', 'geo', 'page', 'person', 'note', 'lang']
-		const inner = ['index', '/index', 'reference', 'svg', 'draw', 'geo', 'page', 'person', 'note', 'lang']
-		let elements = 0
+		const allowed = new Set([
+			'id',
+			'alt',
+			'src',
+			'width',
+			'height',
+			'loading',
+			'class',
+			'data-type',
+			'data-tag_id',
+			'data-state',
+			'data-label',
+			'data-data',
+		]);
+		const outer = ['index', '/index', 'reference', 'draw', 'geo', 'page', 'person', 'note', 'lang'];
+		const inner = [
+			'index',
+			'/index',
+			'reference',
+			'svg',
+			'draw',
+			'geo',
+			'page',
+			'person',
+			'note',
+			'lang',
+		];
+		let elements = 0;
 		for (const o of outer) {
 			for (const i of inner) {
-				const text = `[${o}-n-1-x-data:[${i}-a-2-a onload=alert(1) b-data::data] text [${i}-a-4-q-data:w:data]`
-				const doc = new DOMParser().parseFromString(`<div>${tr.add_tag_img_on_the_fly(text)}</div>`, 'text/html')
+				const text = `[${o}-n-1-x-data:[${i}-a-2-a onload=alert(1) b-data::data] text [${i}-a-4-q-data:w:data]`;
+				const doc = new DOMParser().parseFromString(
+					`<div>${tr.add_tag_img_on_the_fly(text)}</div>`,
+					'text/html',
+				);
 				for (const element of doc.body.querySelectorAll('*')) {
-					elements++
+					elements++;
 					for (const attribute of element.attributes) {
-						assert.isTrue(allowed.has(attribute.name), `${text} -> ${attribute.name}`)
+						assert.isTrue(allowed.has(attribute.name), `${text} -> ${attribute.name}`);
 					}
 				}
 			}
 		}
-		assert.isAtLeast(elements, outer.length * inner.length * 2) // the marks DID render
+		assert.isAtLeast(elements, outer.length * inner.length * 2); // the marks DID render
 	});
 
 	it(`add_tag_img_on_the_fly renders byte-identical HTML to the regex render on ${TEXTS.length} seeded texts`, () => {
@@ -315,8 +342,16 @@ describe('TR MARK SCAN (linear tag-mark matcher, regex-identical)', function () 
 				const found = [...hostile.matchAll(tr.get_mark_pattern(key))].length;
 				tr.add_tag_img_on_the_fly(hostile);
 				const elapsed = performance.now() - started;
-				assert.strictEqual(found, 1, `${key} ${JSON.stringify(gap)}: the openers reach the one closer`);
-				assert.isBelow(elapsed, BOUND_MS, `${key} ${JSON.stringify(gap)}: ${Math.round(elapsed)} ms`);
+				assert.strictEqual(
+					found,
+					1,
+					`${key} ${JSON.stringify(gap)}: the openers reach the one closer`,
+				);
+				assert.isBelow(
+					elapsed,
+					BOUND_MS,
+					`${key} ${JSON.stringify(gap)}: ${Math.round(elapsed)} ms`,
+				);
 			}
 		}
 	});

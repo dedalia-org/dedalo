@@ -24,7 +24,10 @@ import {
 	extractTagLocators,
 	tagPayloadHits,
 } from '../../src/core/components/component_text_area/tag_grammar.ts';
-import { addTagImgOnTheFly } from '../../src/core/components/component_text_area/tag_html.ts';
+import {
+	addTagImgOnTheFly,
+	mapDataText,
+} from '../../src/core/components/component_text_area/tag_html.ts';
 import { cleanTextForSubtitles } from '../../src/core/media/tools/subtitles.ts';
 import {
 	decodeHtmlSpecialChars,
@@ -795,7 +798,11 @@ const DOOR_DIFFERENTIALS: [string, (text: string) => unknown, (text: string) => 
 	[
 		'tag_html.addTagImgOnTheFly',
 		(t) => addTagImgOnTheFly(t, { svgUrl: svgStub }),
-		(t) => oldAddTagImgOnTheFly(t, svgStub),
+		// RCY-024 (WC-2026-12-13-tag-marks-data-state-only): marks render only in
+		// the HTML DATA state, so the retired body is the oracle PER data run — the
+		// scan grammar is what this differential pins; the data-state split is
+		// pinned by tag_marks_data_state_native.
+		(t) => mapDataText(t, (run) => oldAddTagImgOnTheFly(run, svgStub)),
 	],
 ];
 

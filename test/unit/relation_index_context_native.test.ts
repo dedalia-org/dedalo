@@ -748,7 +748,7 @@ describe('relation_index (config-less) carries its related_list columns', () => 
 	});
 });
 
-describe('a pointer outside the reader\'s RECORD scope is an entry without content (RCY-033)', () => {
+describe("a pointer outside the reader's RECORD scope is an entry without content (RCY-033)", () => {
 	const scopeKeys = (answer: Answer) => {
 		const own = answer.data.find((item) => item.tipo === INDEX) as
 			| { entries?: Record<string, unknown>[] }
