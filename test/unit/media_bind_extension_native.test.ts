@@ -38,8 +38,10 @@
  *     not asked on a read, so the builder's own containment answers
  *     request.invalid_tipo), the media TOOL door (tool_request →
  *     tool_media_versions → resolveMediaToolContext → request.invalid_tipo), and
- *     a WRITE action (move_file_to_dir) which the write door's step 4b refuses
- *     first (request.invalid_data).
+ *     a WRITE action (move_file_to_dir): the preset's OWNER now holds no grant
+ *     on a foreign tipo at all (E1, rule containment) → perm.denied at the write
+ *     door's step 3; a global admin, who passes steps 2-4, meets step 4b
+ *     (membership) → request.invalid_data.
  *  E. an off-list DEDALO_AV_POSTERFRAME_EXTENSION STOPS THE BOOT (config import
  *     throws, naming the key) — it never reaches the read path, where every av/3d
  *     emit builds the posterframe URL. The in-process backstop in
@@ -517,12 +519,8 @@ describe.if(DB_READY)(
 			expect(resolved.grant.mode).toBe('read');
 		});
 
-		// The record write door (write_door.ts step 4b, the section-membership law)
-		// now answers this one FIRST: a foreign tipo is refused at the one door
-		// every write passes, before the media door's own containment
-		// (media_action_context) is reached — that check stays as depth.
-		test('move_file_to_dir on the caller’s own dd655 preset with a foreign component_3d → request.invalid_data (write door membership)', async () => {
-			const principal: Principal = ids.sectionOnly;
+		/** move_file_to_dir on the dd655 preset with a foreign component_3d, as `principal`. */
+		async function moveForeignOnPreset(principal: Principal): Promise<unknown> {
 			const context: ApiRequestContext = {
 				requestId: 'media-bind',
 				clientIp: '127.0.0.1',
@@ -546,7 +544,25 @@ describe.if(DB_READY)(
 					file_data: { name: 'a.svgz', key_dir: '3d', tmp_name: 'nope.svg' },
 				},
 			} as unknown as Rqo;
-			const refusal = await refusalOf(move(rqo, context));
+			return move(rqo, context);
+		}
+
+		// E1 (rule containment, b39086af2c): the dd655 rule grants the preset's
+		// owner only dd655's OWN elements, so a foreign tipo has no grant at the
+		// write door's step 3 — refused before membership (step 4b) is asked, by
+		// design (a caller without the grant never learns the ontology's shape).
+		test('move_file_to_dir on the caller’s own dd655 preset with a foreign component_3d → perm.denied (E1: no rule grant on a foreign tipo)', async () => {
+			const refusal = await refusalOf(moveForeignOnPreset(ids.sectionOnly));
+			expect(refusal.code).toBe('perm.denied');
+			expect(refusal.coordinates).toMatchObject({ section_tipo: PRESET_SECTION, tipo: AUTHZ_3D });
+		});
+
+		// The record write door's step 4b (the section-membership law) answers a
+		// caller who DOES pass steps 2-4 — a global admin holds every grant and
+		// every record — before the media door's own containment
+		// (media_action_context) is reached; that check stays as depth.
+		test('move_file_to_dir as a global admin on the dd655 preset with a foreign component_3d → request.invalid_data (write door membership)', async () => {
+			const refusal = await refusalOf(moveForeignOnPreset(await resolvePrincipal(-1)));
 			expect(refusal.code).toBe('request.invalid_data');
 			expect(refusal.publicMessage).toBe(
 				`'${AUTHZ_3D}' is not a component of section '${PRESET_SECTION}'`,
