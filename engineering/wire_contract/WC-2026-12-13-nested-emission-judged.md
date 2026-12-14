@@ -51,3 +51,12 @@
   (record before the verdict / drop the parent from the key) red.
 - OPEN (availability, not a leak): stage 1 still judges an undeclared slot at the select's targets,
   so a principal holding the slot only at the host is refused the frame before this door runs.
+
+**Addendum 2026-12-14 (verify of 8b912a807e: a fixed frame under its main).** The frame door asked
+`ddoIsAuthorized` at the main's section for EVERY frame — but a FIXED dataframe slot (dd560, the IRI
+label frame) holds no grant of its own by design (its level is its main's, never lower:
+`permissions.ts getRecordComponentPermission`, owner decision 2026-11-10), so the IRI label frame
+vanished from the section read for every non-superuser. The door is now `nested_admission.ts
+admitFrameAtMain`: a fixed slot under an emitted main is admitted (verdict recorded for the
+invariant as any other); every other frame is judged as before. Gate `subdatum_own_level_iri_native`
+cases 2/3 (section read: frame 2 / frame 1); mutant (fixed-slot exemption off) red.

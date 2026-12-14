@@ -79,11 +79,48 @@ export async function admitNestedChild(
 	emittedSection: string,
 ): Promise<boolean> {
 	if (parentNode.childOrigin !== 'client') return true;
+	return recordedVerdict(emission, parentNode, child.tipo, emittedSection, () =>
+		clientChildAdmitted(parentNode, child.tipo, emittedSection),
+	);
+}
+
+/**
+ * THE DOOR for a FRAME at its main (relation_core emitDataframeItem): `mainNode` is
+ * the node of the element the frame pairs with, `mainSection` the main record's
+ * section the frame is read from. A FIXED dataframe slot (dd560, the IRI label
+ * frame) has no grant of its own by design — its level is its main's, never lower
+ * (security/permissions.ts getRecordComponentPermission, owner decision
+ * 2026-11-10) — so under an emitted main it is admitted, and the verdict is
+ * recorded like any other; every other frame is a client child judged as
+ * admitNestedChild judges one.
+ */
+export async function admitFrameAtMain(
+	emission: EmissionContext,
+	mainNode: ElementNode,
+	frameDdo: Ddo,
+	mainSection: string,
+): Promise<boolean> {
+	if (mainNode.childOrigin !== 'client') return true;
+	const { isFixedDataframeSlot } = await import('../security/permissions.ts');
+	if (!isFixedDataframeSlot(frameDdo.tipo)) {
+		return admitNestedChild(emission, mainNode, frameDdo, mainSection);
+	}
+	return recordedVerdict(emission, mainNode, frameDdo.tipo, mainSection, async () => true);
+}
+
+/** One memoised verdict per (parent, child, section) in this emission; an admission joins the invariant's set. */
+async function recordedVerdict(
+	emission: EmissionContext,
+	parentNode: ElementNode,
+	tipo: string,
+	section: string,
+	judge: () => Promise<boolean>,
+): Promise<boolean> {
 	const book = verdictBook(emission);
-	const key = verdictKey(parentNode, child.tipo, emittedSection);
+	const key = verdictKey(parentNode, tipo, section);
 	const held = book.byKey.get(key);
 	if (held !== undefined) return held;
-	const verdict = clientChildAdmitted(parentNode, child.tipo, emittedSection);
+	const verdict = judge();
 	book.byKey.set(key, verdict);
 	if (await verdict) book.admitted.add(key);
 	return verdict;

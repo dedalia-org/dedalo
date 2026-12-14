@@ -44,7 +44,7 @@ import {
 	rootNodeFor,
 } from './element_node.ts';
 import type { ElementNode, EmitScope } from './element_registry.ts';
-import { admitNestedChild } from './nested_admission.ts';
+import { admitFrameAtMain, admitNestedChild } from './nested_admission.ts';
 import {
 	assertViewOrder,
 	rankByViewColumn,
@@ -1079,7 +1079,7 @@ async function frameAdmitted(
 	frameDdo: Ddo,
 	mainSection: string,
 ): Promise<boolean> {
-	return scope === undefined || admitNestedChild(emission, scope.parentNode, frameDdo, mainSection);
+	return scope === undefined || admitFrameAtMain(emission, scope.parentNode, frameDdo, mainSection);
 }
 
 /**
