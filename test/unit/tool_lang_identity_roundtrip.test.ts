@@ -1977,12 +1977,13 @@ else {
 		 */
 		test('the shielded marks are every tr.js mark: derived from get_mark_pattern, minus a stated list (F2)', async () => {
 			const { tr } = await import('../../client/dedalo/core/common/js/tr.js');
-			const source = await Bun.file(join(CLIENT_COMMON, 'tr.js')).text();
-			const body = source.slice(
-				source.indexOf('get_mark_pattern : (mark) => {'),
-				source.indexOf('//end get_mark_pattern'),
+			// the function's OWN source, never a slice of the file by its spelling (a
+			// reformat of `get_mark_pattern : (mark) =>` emptied the slice — 3b15c3ad67)
+			const body = tr.get_mark_pattern.toString();
+			const keys = [...body.matchAll(/case\s+(['"])(.+?)\1\s*:/g)].map(
+				(match) => match[2] as string,
 			);
-			const keys = [...body.matchAll(/case '([^']+)'\s*:/g)].map((match) => match[1] as string);
+			expect(keys.length).toBeGreaterThan(20);
 			expect(keys).toContain('draw');
 			for (const key of keys) expect(tr.get_mark_pattern(key), key).toBeInstanceOf(RegExp);
 			/** not a mark of its own: a looser/combined spelling of shielded ones (each example is found whole) */
