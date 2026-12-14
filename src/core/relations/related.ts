@@ -57,7 +57,7 @@ export function getRelationTypeRel(properties: unknown): string {
  * get_references :387). from_component_tipo on the results is always the
  * querying component — the recursion instantiates the same component type.
  *
- * BOUNDED (RCY-130 review, WC-2026-12-13-tree-related-inverse-page): the FIRST
+ * BOUNDED (RCY-130 review, WC-2026-12-13-related-feed-bounded addendum): the FIRST
  * {@link RELATED_REFERENCES_PAGE} by section_id — the component's own page. Its
  * one caller, the tree node builder, runs it on EVERY node of every paint, and
  * only needs presence (the EQ/BI icon); unbounded, a hub term pointed at by
