@@ -1458,7 +1458,12 @@ async function eachSpilledPage(
  */
 async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {
 	try {
-		if (spill.markFault === true) throw new Error('injected spill-marker fault (gate)');
+		// the gate's injected fault plays the failure this models: a marker statement cut off
+		if (spill.markFault === true) {
+			throw new DedaloError('db.statement_timeout', {
+				message: 'injected spill-marker fault (gate)',
+			});
+		}
 		await eachSpilledPage(spill, REPLAY_LIST_FIELDS, async (rows) => {
 			for (const row of rows) {
 				const marks = marksOf(row.fields);

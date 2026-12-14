@@ -149,6 +149,7 @@ const U = {
 	writeBirth: `${RECORD_WRITE}#writeBirth`,
 	createSectionRecord: `${CREATE_RECORD}#createSectionRecord`,
 	duplicateSectionRecord: `${DUPLICATE_RECORD}#duplicateSectionRecord`,
+	prepareDuplicate: `${DUPLICATE_RECORD}#prepareDuplicate`,
 	deleteSectionRecord: `${DELETE_RECORD}#deleteSectionRecord`,
 	defaultReconcileIO: 'src/core/section/record/observer_reconcile.ts#defaultReconcileIO',
 	restoreWipedRecord: 'tools/tool_time_machine/server/bulk_revert_records.ts#restoreWipedRecord',
@@ -691,8 +692,8 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.dropCoveredObserverUnits,
-		allowed: [U.prepareBirthColumns, U.duplicateSectionRecord],
-		why: 'dropping a covered unit (mirror AND frames) is the new-record birth law; the duplicate also calls it before its frame-target re-mint, for the mirrors it left out of its copy (case 17d). A door dropping a unit on its own loses curator frames an undelete must keep.',
+		allowed: [U.prepareBirthColumns, U.prepareDuplicate],
+		why: 'dropping a covered unit (mirror AND frames) is the new-record birth law; the duplicate also calls it (prepareDuplicate, the copy-shaping step duplicateSectionRecord runs before its INSERT — moved there in 0b07f55fff) before its frame-target re-mint, for the mirrors it left out of its copy (case 17d). A door dropping a unit on its own loses curator frames an undelete must keep.',
 	},
 ];
 

@@ -143,3 +143,26 @@
   exclusion). Mutants red: IRI staging off, IRI judge bypassed, covered exclusion off, image_id
   exclusion off, model check off.
 - **Wire:** no fixture change.
+
+## Addendum 2026-12-14 (C4) — owner ruling: the cross-transaction appenders stay common saves
+
+- **Ruling (owner, verbatim):** "the TM must be for component with the combination; section_tipo,
+  section_id and component_tipo at any case, it can be saved in the same way than a common save,
+  because is a save into the component, the process must use the save because sometimes the data
+  must be checked, completed (as adding type to imported the locators without it or any other
+  thing)."
+- **Shape:** every write is a normal component save through the save door (checks and completion
+  run — e.g. a missing locator `type`), its Time Machine row keyed by section_tipo + section_id +
+  component_tipo. Nothing is held past a step's commit: no journal, no replay, no raw write.
+  Collapsing applies ONLY where several items already land in one save inside one unit of work,
+  and always through the same door (the RDF staged fields, the frame batch, above).
+- **Left as common per-step saves (measured, lane DB, history bytes of the one field):** CSV rows
+  repeating one `section_id` in append mode, one transaction per row — 12 rows 24 rows/15 705 B,
+  48 rows 96 rows/252 657 B (4N → 16.1×); agent change-plan `dedalo_portal_link` ops into one
+  portal, one save per op — 16 ops 16 rows/14 852 B, 64 ops (the plan cap) 64 rows/228 260 B
+  (4N → 15.4×); `tool_import_files` N files into one caller portal (`add_new_element` per file,
+  committed per file) — the same per-step single-locator shape, not measured end to end (media
+  ingest). Quadratic in N by construction; deliberately not bounded by a new mechanism.
+- **Docs:** tool_import_dedalo_csv (repeated ids), tool_import_files (portal link per file),
+  assistant privacy_and_security (write mode).
+- **Wire:** no fixture change.
