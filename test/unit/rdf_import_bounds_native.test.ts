@@ -583,6 +583,33 @@ describe.skipIf(!DB_READY)('T: one field, one history pair (RCY-052 residue)', (
 		expect((await portalHistory(caller)).rows).toBe(2);
 	}, 120_000);
 
+	test('T (N iri sets): 4N IRIs appended into one component_iri write ~4× the history bytes, in ONE pair', async () => {
+		const iriPlan = (name: string, count: number): RdfImportPlan => ({
+			subject: iriOf(name),
+			class_tipo: 'zzrbd91',
+			section_tipo: SECTION,
+			ops: Array.from({ length: count }, (_, index) =>
+				set(CALLER, IRI, { iri: iriOf(`${name}/same-as-${index}`) }),
+			),
+		});
+		const measure = async (count: number) => {
+			const caller = await newRecord();
+			const report = await rdf(caller, [iriPlan(`tm-iri-${count}`, count)]);
+			expect(report.iris[0]?.error ?? null).toBeNull();
+			const row = await matrix.readMatrixRecord(TABLE, SECTION, caller);
+			const iris = (row?.columns as Record<string, Record<string, unknown[]> | null>).iri?.[IRI];
+			expect(iris).toHaveLength(count);
+			return portalHistory(caller, IRI);
+		};
+		const small = await measure(12);
+		const large = await measure(48);
+		expect(small.rows).toBe(2);
+		expect(large.rows).toBe(2);
+		expect(large.bytes / small.bytes, `history bytes ${small.bytes} → ${large.bytes}`).toBeLessThan(
+			6,
+		);
+	}, 120_000);
+
 	test('T: a parent link that closes a loop with a link STAGED earlier in the IRI is refused AT ITS OP (tree.cycle, judged over the staged links) — a skip, the IRI commits', async () => {
 		const caller = await newRecord();
 		const plan = linksPlan('tm-cycle', 2, PARENT);

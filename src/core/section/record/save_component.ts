@@ -2073,6 +2073,66 @@ async function judgeOutOfScope(componentTipo: string): Promise<boolean> {
 }
 
 /**
+ * THE IRI VERDICT DOOR — {@link judgeRelationAppend}'s twin for the one LITERAL
+ * an appender repeats into one field: a `component_iri` append (the RDF
+ * executor's IRIs — a term's own identifier added to a record found by an
+ * equivalent, every `set` of an IRI predicate; every other literal it writes
+ * only into an EMPTY slice, once). Write-free: the save's value gates, lane and
+ * merge (dedup by IRI, the data cap), one verdict per incoming item against
+ * `existing` (the raw `iri` key read under the caller's lock, then the items
+ * already accepted). Scope {@link isJudgeableIriAppend}; outside it →
+ * `request.invalid_data`.
+ */
+export async function judgeIriAppend(
+	givenRequest: SaveRequest,
+	existing: readonly unknown[],
+): Promise<AppendItemVerdict[]> {
+	const request = ownedSaveRequest(givenRequest);
+	await assertAppendImportRequest(request);
+	const judgeable =
+		request.callerDataframe == null &&
+		(await isJudgeableIriAppend(request.sectionTipo, request.componentTipo));
+	if (!judgeable)
+		throw appendRefusal(request, 'the iri verdict door judges a plain iri append only');
+	const model = 'component_iri';
+	const lane = await saveLaneOf(request.componentTipo, model, request.lang);
+	const changedData = await applyWriteValueGates(model, request.componentTipo, request.changedData);
+	const value = (changedData[0] as { value?: unknown } | undefined)?.value;
+	const incoming = Array.isArray(value) ? (value as unknown[]) : [];
+	const context: AppendSaveContext = {
+		request,
+		model,
+		column: 'iri',
+		lang: lane.effectiveLang,
+		langSliced: lane.langSliced,
+		translatable: lane.translatable,
+		dataframePairing: null,
+	};
+	const outcome = await mergeAppendForSave(context, [...existing], incoming);
+	return appendVerdictsOf(outcome, incoming.length);
+}
+
+/**
+ * Whether the IRI verdict door judges `componentTipo` of `sectionTipo`: a
+ * `component_iri` (no item lane, no item gate, no key save rule) on its data
+ * tipo, outside the two chokepoint rules an ontology can put on ANY key — a
+ * covered observer slot (§3k) and an image_id stem / bucket sibling (§3i). The
+ * other key rules name fixed keys an iri never is (§3g machine names, §3l the
+ * username, §3m the recovery email).
+ */
+export async function isJudgeableIriAppend(
+	sectionTipo: string,
+	componentTipo: string,
+): Promise<boolean> {
+	const { resolveDataTipo } = await import('../../ontology/alias.ts');
+	if ((await resolveDataTipo(componentTipo)) !== componentTipo) return false;
+	if ((await getModelByTipo(componentTipo)) !== 'component_iri') return false;
+	if (await judgeOutOfScope(componentTipo)) return false;
+	const { isImageIdSibling } = await import('../../media/stem_rules.ts');
+	return !(await isImageIdSibling(sectionTipo, componentTipo));
+}
+
+/**
  * The request the verdict door judges: the door's own copy (the copy-on-write
  * law), addressed to the DATA tipo (the alias hop, as the save), held to the
  * append backstop and to the door's scope — a plain relation append.

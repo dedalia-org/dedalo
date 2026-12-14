@@ -125,3 +125,21 @@
   overlay ignored by the walk, parent re-excluded, rule dropped from the judge; frame batch
   per-item again (S1/S2/S3), first frame only, write skipped, refusal swallowed.
 - **Wire:** no fixture change.
+
+## Addendum 2026-12-14 (C4, later the same day) — IRI appends judged and staged
+
+- **Closed:** the term's own IRI appended by `bindMatch`, and every IRI a `set` op appends.
+  `judgeIriAppend(request, existing)` (`save_component.ts`) — the door's twin for the one literal
+  an appender repeats into one field, a `component_iri` append (every other literal the RDF
+  executor writes only into an EMPTY slice, once): the save's value gates, lane and merge (dedup
+  by IRI), write-free. Scope `isJudgeableIriAppend(section, tipo)`: a component_iri on its data
+  tipo, not a covered slot (§3k), not an image_id stem/bucket sibling (§3i) — the other key rules
+  name fixed keys an iri never is (§3g, §3l, §3m). The executor stages judgeable lg-nolan IRI
+  appends and flushes each field once, as the links (baseline: the raw key of the model's column).
+- **Still open:** the cross-transaction appenders only (CSV rows repeating one `section_id`,
+  `tool_import_files` N files into one portal, agent change-plan appends).
+- **Gates:** `rdf_import_bounds_native` T (N iri sets: 2 rows, 4N < 6× the bytes),
+  `save_append_import_native` IRI door (write-free, equal to the save's verdicts; a scope leg per
+  exclusion). Mutants red: IRI staging off, IRI judge bypassed, covered exclusion off, image_id
+  exclusion off, model check off.
+- **Wire:** no fixture change.

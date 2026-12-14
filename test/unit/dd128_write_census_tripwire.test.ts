@@ -104,6 +104,10 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 	isInstalledDataLang: 'a language predicate; reads config, writes nothing.',
 	judgeRelationAppend:
 		"the save door's per-item VERDICT door for an appender's staged relation append (RCY-052): judges each item against the field as the appender has it (merge, insert law, target pre-lock FOR KEY SHARE, deleted-target refusal, parent-link rule + cycle check) and answers verdicts. Locks, reads and THROWS refusals; writes nothing — the appender's one final saveComponentData writes.",
+	judgeIriAppend:
+		"the IRI twin of judgeRelationAppend (a component_iri append an appender stages): the save's value gates, lane and merge, one verdict per item. Reads; writes nothing — the appender's one final saveComponentData writes.",
+	isJudgeableIriAppend:
+		'an ontology predicate (alias hop, model, covered slot, image_id sibling) over a component tipo; reads the ontology, writes nothing.',
 	isJudgeableRelationAppend:
 		'an ontology predicate (model, column, alias hop, import policy, covered slot) over a component tipo; reads the ontology, writes nothing.',
 	installedDataLangs: 'a language accessor; reads config, writes nothing.',

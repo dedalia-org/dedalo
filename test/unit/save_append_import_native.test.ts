@@ -32,17 +32,21 @@
  * rows + TM + the node swept after.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import * as stemRules from '../../src/core/media/stem_rules.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import * as observers from '../../src/core/section/record/observers.ts';
 import {
+	isJudgeableIriAppend,
 	isJudgeableRelationAppend,
+	judgeIriAppend,
 	judgeRelationAppend,
 	type SaveRequest,
 	saveComponentData,
@@ -63,6 +67,7 @@ const CAPPED = `${CAP_TLD}1`; // component_portal, data_limit 1, targets test3
 const ALIAS = `${CAP_TLD}2`; // component_alias of PORTAL (the verdict door's scope leg)
 const PARENT = 'test195'; // component_relation_parent (judged: rule + cycle check over db + pending)
 const COVERED = 'test199'; // component_portal an observer recomputes (a covered slot)
+const IRI = 'test140'; // component_iri (the IRI verdict door)
 const USER_ID = -1;
 const ROOT: Principal = { userId: USER_ID, isGlobalAdmin: true, isDeveloper: true };
 
@@ -509,6 +514,79 @@ describe('appendImport — the per-item verdict door (RCY-052)', () => {
 			[],
 		).catch((error: unknown) => error);
 		expect(refusal).toBeInstanceOf(DedaloError);
+		expect((refusal as DedaloError).code).toBe('request.invalid_data');
+	}, 30000);
+});
+
+describe('appendImport — the IRI verdict door (RCY-052 residue: a component_iri append)', () => {
+	test('judgeIriAppend is write-free and answers what the save then does, item by item', async () => {
+		const host = await newRecord();
+		await seed(host, 'iri', IRI, [{ id: 1, lang: 'lg-nolan', iri: 'http://zz.test/iri-door/a' }]);
+		const request: SaveRequest = {
+			componentTipo: IRI,
+			sectionTipo: SECTION,
+			sectionId: host,
+			lang: 'lg-nolan',
+			userId: USER_ID,
+			principal: ROOT,
+			appendImport: true,
+			changedData: [
+				{
+					action: 'set_data',
+					value: [
+						{ iri: 'http://zz.test/iri-door/b' }, // new
+						{ iri: 'http://zz.test/iri-door/a' }, // stored
+						{ iri: '' }, // blank
+						{ iri: 'http://zz.test/iri-door/b' }, // accepted above
+					],
+				},
+			],
+		};
+		const before = await stored(host, 'iri', IRI);
+		const verdicts = await judgeIriAppend(request, before);
+		expect(verdicts.slice(0, 2)).toEqual(['added', 'duplicate']);
+		expect(verdicts.filter((verdict) => verdict === 'added')).toHaveLength(1);
+		expect(await stored(host, 'iri', IRI)).toEqual(before);
+		const history = (await sql`
+			SELECT count(*)::int AS n FROM matrix_time_machine
+			WHERE section_tipo = ${SECTION} AND section_id = ${host} AND tipo = ${IRI}
+		`) as { n: number }[];
+		expect(history[0]?.n).toBe(0);
+		const result = await saveComponentData(request);
+		expect(result.ok).toBe(true);
+		expect(result.appendVerdicts).toEqual(verdicts);
+		expect(await stored(host, 'iri', IRI)).toHaveLength(2);
+	}, 30000);
+
+	test('its scope: a plain component_iri — never another model, a covered slot, an image_id sibling', async () => {
+		expect(await isJudgeableIriAppend(SECTION, IRI)).toBe(true);
+		expect(await isJudgeableIriAppend(SECTION, PORTAL)).toBe(false);
+		// each exclusion wired: the rule answering yes takes the key out of scope
+		const covered = spyOn(observers, 'isCoveredObserverTipo').mockResolvedValue(true);
+		try {
+			expect(await isJudgeableIriAppend(SECTION, IRI)).toBe(false);
+		} finally {
+			covered.mockRestore();
+		}
+		const sibling = spyOn(stemRules, 'isImageIdSibling').mockResolvedValue(true);
+		try {
+			expect(await isJudgeableIriAppend(SECTION, IRI)).toBe(false);
+		} finally {
+			sibling.mockRestore();
+		}
+		const refusal = await judgeIriAppend(
+			{
+				componentTipo: PORTAL,
+				sectionTipo: SECTION,
+				sectionId: hostId,
+				lang: 'lg-nolan',
+				userId: USER_ID,
+				principal: ROOT,
+				appendImport: true,
+				changedData: [{ action: 'set_data', value: [] }],
+			},
+			[],
+		).catch((error: unknown) => error);
 		expect((refusal as DedaloError).code).toBe('request.invalid_data');
 	}, 30000);
 });

@@ -109,7 +109,9 @@ import { containsDedaloTag } from '../../../src/core/section/record/append_merge
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import {
 	isInstalledDataLang,
+	isJudgeableIriAppend,
 	isJudgeableRelationAppend,
+	judgeIriAppend,
 	judgeRelationAppend,
 	type SaveRequest,
 	saveComponentData,
@@ -841,9 +843,9 @@ function saveFailed(record: BoundRecord, componentTipo: string, why: string): De
 }
 
 /**
- * A relation APPEND the save door can judge item by item (lg-nolan, its
- * isJudgeableRelationAppend: no covered slot, no alias) is
- * staged ({@link stageItems}); every other write is saved now
+ * An APPEND the save door can judge item by item (lg-nolan; a relation —
+ * isJudgeableRelationAppend: no covered slot, no alias — or a component_iri —
+ * isJudgeableIriAppend: no chokepoint key rule) is staged ({@link stageItems}); every other write is saved now
  * ({@link saveItems}). Answers how many items were already stored.
  */
 async function writeOrStage(
@@ -857,15 +859,27 @@ async function writeOrStage(
 	const stageable =
 		lang === 'lg-nolan' &&
 		appendsInto(model, items) &&
-		(await isJudgeableRelationAppend(componentTipo));
+		(await isJudgeableAppend(record, componentTipo, model));
 	return stageable
-		? stageItems(run, record, componentTipo, items)
+		? stageItems(run, record, componentTipo, items, model)
 		: saveItems(run, record, componentTipo, lang, items, model);
 }
 
+/** A field the save door's verdict doors judge: a relation append, or a component_iri one. */
+async function isJudgeableAppend(
+	record: BoundRecord,
+	componentTipo: string,
+	model: string,
+): Promise<boolean> {
+	if (model === 'component_iri') return isJudgeableIriAppend(record.section_tipo, componentTipo);
+	return isJudgeableRelationAppend(componentTipo);
+}
+
 /**
- * Judge a relation append where the op runs — the save door's own verdict
- * (judgeRelationAppend: its merge, its insert law; a refusal THROWS the save's
+ * Judge an append where the op runs — the save door's own verdict
+ * (judgeRelationAppend: its merge, its insert law, a parent link's rule and
+ * cycle check over the staged links; judgeIriAppend for a component_iri: its
+ * merge; a refusal THROWS the save's
  * typed error, so the op's savepoint takes it back exactly as a refused save)
  * — against the field as this IRI has it so far (stored + staged), and stage
  * what it accepts. Nothing is written here: {@link flushStaged} writes the
@@ -876,13 +890,17 @@ async function stageItems(
 	record: BoundRecord,
 	componentTipo: string,
 	items: RdfPlanItem[],
+	model: string,
 ): Promise<number> {
-	const existing = await rawFieldItems(run, record, componentTipo);
-	const verdicts = await judgeRelationAppend(
-		{ ...saveRequestOf(run, record, componentTipo, 'lg-nolan', items), appendImport: true },
-		existing,
-		stagedParentItems(run),
-	);
+	const existing = await rawFieldItems(run, record, componentTipo, model);
+	const request = {
+		...saveRequestOf(run, record, componentTipo, 'lg-nolan', items),
+		appendImport: true as const,
+	};
+	const verdicts =
+		model === 'component_iri'
+			? await judgeIriAppend(request, existing)
+			: await judgeRelationAppend(request, existing, stagedParentItems(run));
 	const accepted = items.filter((_, index) => verdicts[index] === 'added');
 	if (accepted.length > 0) stage(run, record, componentTipo, accepted);
 	return verdicts.filter((verdict) => verdict === 'duplicate').length;
@@ -898,7 +916,7 @@ function stagedParentItems(run: IriRun): PendingParentItems {
 }
 
 /**
- * The field's items as the SAVE reads them under its lock — the raw relation key
+ * The field's items as the SAVE reads them under its lock — the raw key of the model's column
  * (holes kept: the cap counts them) — then its staged items. The judge's
  * baseline must be the final save's, item for item.
  */
@@ -906,10 +924,13 @@ async function rawFieldItems(
 	run: IriRun,
 	record: BoundRecord,
 	componentTipo: string,
+	model: string,
 ): Promise<unknown[]> {
 	const row = await cachedRow(run, record);
-	const bag = (row?.columns as Record<string, Record<string, unknown> | null> | undefined)
-		?.relation;
+	const column = getColumnNameByModel(model) ?? 'relation';
+	const bag = (row?.columns as Record<string, Record<string, unknown> | null> | undefined)?.[
+		column
+	];
 	const raw = bag?.[componentTipo];
 	const stored = Array.isArray(raw) ? raw : [];
 	const staged = run.staged.get(fieldKey(record, componentTipo))?.items ?? [];
