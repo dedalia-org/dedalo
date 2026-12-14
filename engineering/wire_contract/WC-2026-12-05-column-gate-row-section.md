@@ -41,3 +41,19 @@ on the real path — stage 1 refuses every nested `'self'` spelling structurally
 `column_gate_row_section_native` stage-1-bypass describe (the control now asserts the stage-1
 spy was called; the mixed leg throws only when stage 1 is bypassed). Mutant (throw removed) →
 the mixed leg red.
+
+## Addendum 2026-12-14 — the dd1324 shape is now closed by E1 for every caller
+
+Since E1 (WC-2026-12-13-rule-grant-containment) a rule grant holds only its section's own elements. So
+`(dd1324, RF)` for a foreign `RF` is level 0, and the declared judgement drops the column before the row
+sections are asked. That holds for the FULL principal too: "the full principal still reads it under both"
+no longer holds for `dd1324`. A crafted map declaring a section its column is not OF opens nothing, for
+anyone. The vendored client declares a direct column's own section, so it is unaffected.
+
+The row-section judgement is still proven by the leg where the field is declared at a section on which a
+grant for that tipo is keyed (a PROFILE grant, which E1 does not touch).
+
+Gate: `column_gate_row_section_native`.
+- The FULL leg on `dd1324` now asserts no read.
+- Mutants: row check off → the keyed-grant leg goes red (the `dd1324` leg is held by E1 first);
+  E1 containment off → the FULL `dd1324` leg goes red.

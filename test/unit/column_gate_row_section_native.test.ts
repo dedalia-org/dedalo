@@ -17,8 +17,16 @@
  * (R + RF + RG), NO_FIELD (R's section grant, no RF / RG; grants keyed [H, RF], [H, RG] —
  * a grant on the WRONG section, which the old read-section judgment honoured).
  *
- * Mutation: unscopedColumnReadable → ddoIsAuthorized(declared) only (the old
- * gate) → the RCX-015 leg goes red.
+ * Since E1 (b39086af2c, a rule grant holds only its section's OWN elements) the
+ * dd1324 shape is refused one layer earlier, for EVERY caller: (dd1324, RF) is
+ * level 0, so the declared judgement drops the column before the row sections
+ * are asked — FULL included. The row-section judgement is proven by the
+ * RCX-124 leg (a PROFILE grant keyed on the wrong section, which E1 does not
+ * touch).
+ *
+ * Mutations: unscopedColumnReadable → ddoIsAuthorized(declared) only (the old
+ * gate) → the RCX-124 leg goes red; E1 containment off (containedRule) → the
+ * FULL dd1324 leg goes red.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -162,8 +170,10 @@ describe('a DIRECT column is judged at the row section (RCX-015 / RCX-124)', () 
 		expect(await readAs('noField', R, declaring(R))).not.toContain(SECRET);
 	});
 
-	test('FULL still reads RF when the ddo declares the rule-granted dd1324', async () => {
-		expect(await readAs('full', R, declaring(RULE_SECTION))).toContain(SECRET);
+	// E1: declaring a section RF is not OF opens nothing, even for a principal
+	// who holds RF at its own section — the control above is the floor.
+	test('FULL does not read RF by declaring the rule-granted dd1324 (E1: no rule grant on a foreign tipo)', async () => {
+		expect(await readAs('full', R, declaring(RULE_SECTION))).not.toContain(SECRET);
 	});
 
 	test('NO_FIELD cannot open RF by declaring the rule-granted dd1324 (RCX-015)', async () => {

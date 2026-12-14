@@ -71,3 +71,24 @@ owner question):** the dd15 floor answers 1 for ANY tipo to a global admin. A dd
 `sqo.mode 'tm'` opens no TM scope and still replays the subject's columns
 (`tm_column_config_owner_native`), so scoping the floor breaks admin TM views. The search family
 already refuses a rule basis (`grantedLevel`).
+
+## Addendum 2026-12-14 — the TM floor on dd15's own elements (regression of the search-family basis rule)
+
+Refusing every `rule` basis in the search family also refused the Time Machine floor, which answers
+`rule` for everyone, root included (judged before the superuser short-circuit). `get_section_elements_context`
+on dd15 then offered root the section entry alone. Before, it offered ten entries: General, Id, section_id,
+section_tipo, Where, When, Who, Process and Value.
+
+Shape after: `grantedLevel` counts that one rule, the TM floor, when the pair is dd15 itself or one of
+dd15's own elements (`tipoBelongsToSection`). Its authority is the caller's own: global-admin status, or the
+§7.4 profile pair on the scoped section. It is not a bound written on another section, so it extends nothing.
+The per-tipo breadth (`(dd15, X)` = 1 for any X) stays refused here, because a foreign X is not dd15's
+element. Every other rule basis is still refused (RCY-011).
+
+Gate: `activity_search_fields` now lists all ten dd15 entries in `required`, plus a leg where
+`searchElementGrant(root, dd15, dd578)` = 1 and `dd128` / `dd132` = 0. Mutants red: TM rule refused (the
+columns leg and the foreign leg); own-element containment dropped (the foreign leg).
+Review fold: a non-admin leg (profile identity, no TM scope) asserts 0 on `(dd15, dd578)` and on dd15 itself,
+with its own profile grant counted as the floor. Mutant: counted level forced to 1 → red.
+Same day: `column_gate_row_section_native`'s FULL leg on a `dd1324`-declared foreign column now expects no
+read (WC-2026-12-05-column-gate-row-section addendum).

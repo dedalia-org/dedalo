@@ -42,8 +42,10 @@
  * an owner-derived target source added later fails closed.
  */
 
+import { TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
 import { classifyWireSectionId } from '../concepts/section_id.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
+import { tipoBelongsToSection } from '../ontology/resolver.ts';
 import { getVirtualSectionsOf } from '../ontology/virtual_sections.ts';
 import { getElementTargetSectionTipos } from '../relations/request_config/build.ts';
 import {
@@ -91,10 +93,25 @@ export async function familyElementLevel(
  * and none of those bounds travels with the extension. Through the
  * rule-granted virtuals dd655 (of dd623) and dd1324 (of dd73) it handed every
  * logged-in user level 2/1 on ANY tipo built on dd623/dd73.
+ *
+ * ONE rule counts, on its section's OWN elements only: the Time Machine floor
+ * (dd15, permissions.ts timeMachineReadFloor). Its authority is the caller's
+ * own — global-admin status, or the §7.4 profile pair on the scoped section —
+ * not a bound written elsewhere, and dd15 has no profile grant of its own, so
+ * refusing it hid the TM section's own columns from every admin, root
+ * included. Its per-tipo breadth ((dd15, X) = 1 for ANY X, E1's named dd15
+ * exemption) stays refused here: a foreign X is not dd15's element.
  */
 async function grantedLevel(principal: Principal, sectionTipo: string, tipo: string) {
 	const grant = await getPermissionGrant(principal, sectionTipo, tipo);
-	return grant.basis === 'rule' ? 0 : grant.level;
+	if (grant.basis !== 'rule') return grant.level;
+	return (await isTimeMachineOwnElement(sectionTipo, tipo)) ? grant.level : 0;
+}
+
+/** Whether (`sectionTipo`, `tipo`) is the Time Machine section or one of its own elements. */
+async function isTimeMachineOwnElement(sectionTipo: string, tipo: string): Promise<boolean> {
+	if (sectionTipo !== TIME_MACHINE_SECTION_TIPO) return false;
+	return tipo === sectionTipo || tipoBelongsToSection(tipo, sectionTipo);
 }
 
 /**
