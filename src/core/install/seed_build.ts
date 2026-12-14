@@ -477,7 +477,10 @@ async function terminateStoppedDrop(conn: DbConnDescriptor): Promise<void> {
 		{ flags: ['-q', '-tA'], database: 'postgres', signal: AbortSignal.timeout(10_000) },
 	);
 	if (run.exitCode !== 0 || run.stdout.trim() !== '0')
-		console.error('seed_build: a stopped scratch DROP not terminated', run.stderr || run.stdout.trim());
+		console.error(
+			'seed_build: a stopped scratch DROP not terminated',
+			run.stderr || run.stdout.trim(),
+		);
 }
 
 /** A scratch database this run created: its name and the oid captured at CREATE. */
