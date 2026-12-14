@@ -705,13 +705,19 @@ afterAll(async () => {
 	expect(history?.n, 'history residue').toBe(0);
 }, 60_000);
 
-/** `count` source records of the scratch section, each holding `key` (counter-allocated). */
+/**
+ * `count` source records of the scratch section, each holding `key` (counter-allocated)
+ * in the `string` column — where a text component's value lives. Never in `data`:
+ * that column is SECTION INFO (only the `section` model maps to it,
+ * getColumnNameByModel), keyed by snake_case names, and the per-key writer
+ * refuses a tipo key there (updateMatrixKeysData's data grammar, RCY-144).
+ */
 async function seedExecRows(count = 2, key = EXEC_SRC): Promise<number[]> {
 	const ids: number[] = [];
 	for (let index = 0; index < count; index++) {
 		const id = await createSectionRecord(EXEC_SECTION, OPERATOR);
 		await sql.unsafe(
-			`UPDATE "${EXEC_TABLE}" SET data = COALESCE(data, '{}'::jsonb) || $3::text::jsonb
+			`UPDATE "${EXEC_TABLE}" SET string = COALESCE(string, '{}'::jsonb) || $3::text::jsonb
 			  WHERE section_tipo = $1 AND section_id = $2`,
 			[EXEC_SECTION, id, JSON.stringify({ [key]: [{ id: 1, value: `moved ${index}` }] })],
 		);
@@ -783,16 +789,16 @@ test('RCY-235: an executed portalize runs the record chokepoint for source AND t
 		expect(targets.length).toBe(2);
 		// the source rows lost the moved key; each new record holds it
 		const sources = (await sql.unsafe(
-			`SELECT data::text AS data FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
+			`SELECT string::text AS string FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::int[])`,
 			[EXEC_SECTION, seeds.join(',')],
-		)) as { data: string }[];
-		for (const row of sources) expect(JSON.parse(row.data)[EXEC_SRC] ?? null).toBeNull();
+		)) as { string: string }[];
+		for (const row of sources) expect(JSON.parse(row.string)[EXEC_SRC] ?? null).toBeNull();
 		for (const id of targets) {
 			const [born] = (await sql.unsafe(
-				`SELECT data::text AS data, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				`SELECT string::text AS string, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
 				[EXEC_SECTION, id],
-			)) as { data: string; relation: string }[];
-			expect(JSON.parse(born?.data ?? '{}')[EXEC_TGT]?.[0]?.value).toMatch(/^moved /);
+			)) as { string: string; relation: string }[];
+			expect(JSON.parse(born?.string ?? '{}')[EXEC_TGT]?.[0]?.value).toMatch(/^moved /);
 			// the actor is the OPERATOR the run carries, never the constant -1
 			expect(JSON.parse(born?.relation ?? '{}').dd200?.[0]?.section_id).toBe(OPERATOR);
 		}
@@ -861,10 +867,10 @@ test('the walk CEILING: a record the run creates in the SAME section is never wa
 		expect(pages).toEqual([1, 1, 1, 0]);
 		for (const id of targets) {
 			const [born] = (await sql.unsafe(
-				`SELECT data::text AS data, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				`SELECT string::text AS string, relation::text AS relation FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
 				[EXEC_SECTION, id],
-			)) as { data: string | null; relation: string | null }[];
-			expect(JSON.parse(born?.data ?? '{}')[EXEC_SRC]?.[0]?.value).toMatch(/^moved /);
+			)) as { string: string | null; relation: string | null }[];
+			expect(JSON.parse(born?.string ?? '{}')[EXEC_SRC]?.[0]?.value).toMatch(/^moved /);
 			expect(
 				JSON.parse(born?.relation ?? '{}')[EXEC_PORTAL],
 				'a born record was portalized again',
