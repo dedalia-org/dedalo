@@ -96,7 +96,7 @@
 		"@jaames/iro": "5.5.2",
 		"@modelcontextprotocol/sdk": "^1.32.2",
 		"@opentui/core": "0.9.12",
-		"@svgedit/svgcanvas": "7.4.2",
+		"@svgedit/svgcanvas": "7.5.0",
 		"@turf/turf": "7.4.0",
 		"cheerio": "1.2.0",
 		"codex-tooltip": "1.1.0",
