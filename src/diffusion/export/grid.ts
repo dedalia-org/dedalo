@@ -1286,7 +1286,7 @@ function distinctExportDdos(raw: unknown): { ddos: ExportDdoInput[]; ordinals: n
 	const ddos: ExportDdoInput[] = [];
 	const ordinals: number[] = [];
 	if (!Array.isArray(raw)) return { ddos, ordinals };
-	chargeRequestBudget(raw.length, 'tool_export.ar_ddo_to_export');
+	chargeRequestBudget(raw.length, 'export.ar_ddo_to_export');
 	// Each declared ddo is a column at least, so a list longer than the column
 	// ceiling cannot be a real export — and a background run has no request
 	// budget to stop it (review 2026-12-13): refused before any is read.

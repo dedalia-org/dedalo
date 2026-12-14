@@ -679,14 +679,21 @@ describe('the harvesting transport override reaches the engine only through a te
 		const sources = productionSources();
 		const bib = 'tools/tool_bibliography_acquisition/server/index.ts';
 		const numis = 'tools/tool_numisdata_acquisition/server/planted.ts';
+		// FLOOR: the texts the plant rewrites are in the source — a drifted import line
+		// otherwise makes the first .replace a silent no-op and the control vacuous.
+		const doorImport =
+			"import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';";
+		for (const text of [doorImport, 'await harvestFetch(', 'bibliographyHarvestDeps(),']) {
+			expect(sources[bib]).toContain(text);
+		}
 		const aliased = (sources[bib] as string)
 			.replace(
-				"import { harvestFetch } from '../../../src/core/harvest/harvest.ts';",
-				"import { harvestFetch as fetchVia } from '../../../src/core/harvest/harvest.ts';",
+				doorImport,
+				"import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch as fetchVia } from '../../../src/core/harvest/harvest.ts';",
 			)
 			.replace('await harvestFetch(', 'await fetchVia(')
 			.replace('bibliographyHarvestDeps(),', 'context.options.harvest,');
-		expect(aliased).toContain('fetchVia(');
+		expect(aliased).toContain('harvestFetch as fetchVia');
 		const census = seamCensus({
 			...sources,
 			[bib]: aliased,

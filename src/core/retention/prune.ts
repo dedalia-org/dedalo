@@ -5,7 +5,9 @@
  * Read registry.ts first: it holds the shape and the argument. This module is
  * the CONTENT — and it is deliberately one file, so "which of our stores grows
  * without a rule?" is a question with one place to look rather than a grep
- * across twenty-six writer modules.
+ * across twenty-six writer modules. A TOOL's store is declared by the tool, in its
+ * own `tools/<tool>/server/retention.ts` (core never names a tool —
+ * core_tool_edge_tripwire); store_retention_tripwire loads those too.
  *
  * EVERY WINDOW READS ITS CONFIG PER RUN, never at import: an operator who sets
  * a window does not have to restart the server for it to mean anything.
@@ -85,19 +87,6 @@ export function registerRetentionCatalog(): void {
 			kind: 'forever',
 			reason:
 				'A projection of the ontology source records, rewritten wholesale by the ontology writers. It does not accumulate with time, so a window would have nothing to act on.',
-		},
-	});
-
-	registerRetention({
-		name: 'sitebuilder_session_owner',
-		store: 'the site-builder session ownership table (tool_sitebuilder session_owner.ts)',
-		description:
-			'Who owns each site-builder agent session: the authorization fact session_message / session_stop / session_stream check (RCY-389).',
-		writers: ['tools/tool_sitebuilder/server/session_owner.ts'],
-		policy: {
-			kind: 'forever',
-			reason:
-				"One row per agent session the site-builder daemon keeps, and the daemon expires none: a row lives exactly as long as its session and is deleted with its site (forgetSiteSessions). A time window would revoke the owner of a session that still exists — the session turns admin-only and leaves its owner's history — so the store is bounded by the sessions, not by the clock.",
 		},
 	});
 

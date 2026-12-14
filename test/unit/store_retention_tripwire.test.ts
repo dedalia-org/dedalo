@@ -47,6 +47,19 @@ import { engineSourceFilesRelative } from '../helpers/engine_source_corpus.ts';
 import { writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 import '../../src/core/retention/prune.ts';
 
+/**
+ * A TOOL declares its own store's rule (core never names a tool —
+ * core_tool_edge_tripwire): every `tools/<tool>/server/retention.ts`, loaded here
+ * as the tool's server module loads it. A declaration file this glob missed leaves
+ * its writer unclaimed — the classification leg below goes red.
+ */
+const TOOL_RETENTION_FILES = [
+	...new Bun.Glob('tools/*/server/retention.ts').scanSync({
+		cwd: join(import.meta.dir, '..', '..'),
+	}),
+].sort();
+for (const file of TOOL_RETENTION_FILES) await import(join(import.meta.dir, '..', '..', file));
+
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
 /**
@@ -154,7 +167,7 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 		].sort();
 		expect(
 			unclassified,
-			`INSERT site(s) in a store with NO retention rule:\n  ${unclassified.join('\n  ')}\nRegister the store in src/core/retention/prune.ts (a window with an executable prune, or an explicit reasoned 'forever'), or add a NOT_AN_ENGINE_STORE entry with the reason.`,
+			`INSERT site(s) in a store with NO retention rule:\n  ${unclassified.join('\n  ')}\nRegister the store in src/core/retention/prune.ts — a tool's store in its own tools/<tool>/server/retention.ts — (a window with an executable prune, or an explicit reasoned 'forever'), or add a NOT_AN_ENGINE_STORE entry with the reason.`,
 		).toEqual([]);
 	});
 
@@ -247,6 +260,24 @@ describe('store retention tripwire (audit 2026-08-26 P2-9)', () => {
 			expect(doc).not.toMatch(/does nothing at all|nothing to do at defaults/i);
 		});
 	}
+
+	test('a tool declares only its OWN stores: every writer of a tools/<tool>/server/retention.ts rule lives in that tool', () => {
+		// Anti-vacuity: the site-builder session table is declared by its tool.
+		expect(TOOL_RETENTION_FILES).toContain('tools/tool_sitebuilder/server/retention.ts');
+		const tools = new Set(TOOL_RETENTION_FILES.map((file) => file.split('/')[1]));
+		const foreign = definitions.flatMap((definition) => {
+			const owners = new Set(
+				definition.writers.filter((w) => w.startsWith('tools/')).map((w) => w.split('/')[1]),
+			);
+			const core = definition.writers.filter((w) => !w.startsWith('tools/'));
+			// a definition naming a tool's writer must be that tool's only, with no core writer
+			return owners.size === 0 ||
+				(owners.size === 1 && core.length === 0 && tools.has([...owners][0] ?? ''))
+				? []
+				: [`${definition.name}: ${definition.writers.join(', ')}`];
+		});
+		expect(foreign).toEqual([]);
+	});
 
 	test('REGISTERED_NAMES is the closed set the catalog produces', () => {
 		const registered = definitions.map((definition) => definition.name).sort();

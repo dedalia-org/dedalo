@@ -60,6 +60,8 @@ import {
 	recordSessionOwner,
 } from './session_owner.ts';
 import { relaySessionFrames, siteBuilderFailure, siteBuilderRefusal } from './wire.ts';
+// The tool's retention rule for its session ownership table (registered on load).
+import './retention.ts';
 
 const SLUG_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
 

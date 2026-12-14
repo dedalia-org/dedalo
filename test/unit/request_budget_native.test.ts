@@ -601,7 +601,7 @@ describe('request weight budget — E2', () => {
 			// column map and the export's declared columns
 			'src/core/tools/security.ts tool_request.targets',
 			'tools/tool_import_dedalo_csv/server/index.ts tool_import_dedalo_csv.column_map',
-			'src/diffusion/export/grid.ts tool_export.ar_ddo_to_export',
+			'src/diffusion/export/grid.ts export.ar_ddo_to_export',
 			'tools/tool_import_rdf/server/rdf_import_run.ts tool_import_rdf.linked_lookup',
 			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
 		]);

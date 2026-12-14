@@ -57,7 +57,7 @@ const NO_ID_SPREAD =
 
 const CENSUS: Record<string, Row> = {
 	// ── user input: the headroom is asked ───────────────────────────────────────
-	'src/core/tools/import_csv_execute.ts#executeCsvImport': {
+	'src/core/tools/import_csv_execute.ts#createRowRecord': {
 		kind: 'user',
 		gate: 'test/unit/import_explicit_id_headroom_native.test.ts',
 	},

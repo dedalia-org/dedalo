@@ -27,7 +27,7 @@ uncounted, and the buffered answer, the column set and the persisted options had
 | Site | Before | After |
 |---|---|---|
 | one record, any format | refused only for rows / one mirror cell past `DEDALO_EXPORT_RECORD_MAX_CHARS` | one tally per record charged by every producer before it builds (walk node + atom: text + join separators + 64 for its segment; raw cell: its text; grid row copies; the mirror) → `export.record_too_large` {limit, section_id}; `section_id` is the row lines' `rec` (a STRING) in every refusal — the mirror's used to be the number |
-| `ar_ddo_to_export` | a repeated ddo walked and joined twice (grid cells `a \| a`) | identical ddos export once (first kept; same columns, same order); entries charged to the request budget (`tool_export.ar_ddo_to_export`) |
+| `ar_ddo_to_export` | a repeated ddo walked and joined twice (grid cells `a \| a`) | identical ddos export once (first kept; same columns, same order); entries charged to the request budget (`export.ar_ddo_to_export`) |
 | grid_value columns | unbounded | past `DEDALO_TABLE_MAX_COLUMNS` → `export.format_limit` {format:'table_columns', limit} before the column exists |
 | buffered get_export_grid | ≤ 1000 records, no size cap | the envelope's total row/col/end size ≤ `DEDALO_EXPORT_BUFFERED_MAX_CHARS` → `export.format_limit` {format:'json_envelope', limit}; the cursor is released |
 | caller separators | refused per record inside the walk (a half-written stream / a failed job) | judged at OPEN for every ddo → `request.invalid_options`, no cursor, no line |

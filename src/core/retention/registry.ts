@@ -118,7 +118,7 @@ export const REGISTERED_NAMES: readonly string[] = [
 
 const definitions = new Map<string, RetentionDefinition>();
 
-/** Register one store's retention rule (called from prune.ts, once per store). */
+/** Register one store's retention rule (from prune.ts, or a tool's server/retention.ts; once per store). */
 export function registerRetention(definition: RetentionDefinition): void {
 	if (!REGISTERED_NAMES.includes(definition.name)) {
 		throw new DedaloError('internal.invariant', {
