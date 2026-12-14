@@ -112,7 +112,7 @@ function letters(i: number): string {
 
 function unknownTipos(from: number, count: number): string[] {
 	const out: string[] = [];
-	for (let i = from; i < from + count; i++) out.push(`zzqw${letters(i)}${i + 1}`);
+	for (let i = from; i < from + count; i++) out.push(`zzomu${letters(i)}${i + 1}`);
 	return out;
 }
 
@@ -191,8 +191,8 @@ describe('the hub memo door: an unknown tipo never takes (or frees) a place', ()
 		const cache = new Map<string, number>();
 		const generation = currentOntologyGeneration();
 		await memoizeAtGeneration(cache, 'known', 1, generation, KNOWN);
-		await memoizeAtGeneration(cache, 'unknown', 2, generation, 'zzqwunknown1');
-		await memoizeAtGeneration(cache, 'pair', 3, generation, [KNOWN, 'zzqwunknown1']);
+		await memoizeAtGeneration(cache, 'unknown', 2, generation, 'zzomu9');
+		await memoizeAtGeneration(cache, 'pair', 3, generation, [KNOWN, 'zzomu9']);
 		await memoizeAtGeneration(cache, 'constant', 4, generation, null);
 		expect([...cache.keys()].sort()).toEqual(['constant', 'known']);
 	});
@@ -225,7 +225,7 @@ describe('the hub memo door: an unknown tipo never takes (or frees) a place', ()
 		const warmCores = structureContextCacheSize();
 		const invent = async (from: number, count: number) => {
 			for (let at = from; at < from + count; at += BATCH) {
-				const modes = Array.from({ length: BATCH }, (_, i) => `zzqwmode${letters(at + i)}`);
+				const modes = Array.from({ length: BATCH }, (_, i) => `zzomu${letters(at + i)}`);
 				const entries = await Promise.all(modes.map(build));
 				// the wire is unchanged: each entry carries the caller's own mode
 				expect(entries.map((entry) => entry?.mode)).toEqual(modes);
