@@ -4,10 +4,10 @@
 	"cap": 6,
 	"root": "src/core",
 	"summary": {
-		"files": 1049,
-		"functions": 20191,
-		"functionsOverCap": 613,
-		"filesOverCap": 241
+		"files": 1063,
+		"functions": 20903,
+		"functionsOverCap": 604,
+		"filesOverCap": 238
 	},
 	"ledger": [
 		{
@@ -335,6 +335,11 @@
 			"generated": "2026-12-13",
 			"functionsOverCap": 613,
 			"filesOverCap": 241
+		},
+		{
+			"generated": "2026-12-14",
+			"functionsOverCap": 604,
+			"filesOverCap": 238
 		}
 	],
 	"files": {
@@ -346,7 +351,7 @@
 		"src/core/api/handlers/dd_component_info.ts": 11,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 17,
 		"src/core/api/handlers/dd_core_api.ts": 56,
-		"src/core/api/handlers/dd_external_api.ts": 24,
+		"src/core/api/handlers/dd_external_api.ts": 22,
 		"src/core/api/handlers/dd_identify_api.ts": 48,
 		"src/core/api/handlers/dd_mcp_api.ts": 26,
 		"src/core/api/handlers/dd_utils_api.ts": 16,
@@ -385,7 +390,7 @@
 		"src/core/components/component_info/widgets/grid.ts": 16,
 		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": 36,
 		"src/core/components/component_info/widgets/numisdata/get_archive_weights.ts": 26,
-		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": 27,
+		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": 15,
 		"src/core/components/component_info/widgets/oh/descriptors.ts": 17,
 		"src/core/components/component_info/widgets/oh/media_icons.ts": 26,
 		"src/core/components/component_info/widgets/oh/tags.ts": 9,
@@ -397,9 +402,8 @@
 		"src/core/components/component_text_area/tag_delete.ts": 7,
 		"src/core/components/component_text_area/tag_endpoint.ts": 8,
 		"src/core/components/component_text_area/tag_grammar.ts": 31,
-		"src/core/components/component_text_area/tag_html.ts": 7,
-		"src/core/components/component_text_area/tags_info.ts": 15,
-		"src/core/components/component_text_area/tags_persons.ts": 23,
+		"src/core/components/component_text_area/tags_info.ts": 14,
+		"src/core/components/component_text_area/tags_persons.ts": 12,
 		"src/core/components/registry.ts": 7,
 		"src/core/concepts/locator.ts": 13,
 		"src/core/concepts/media.ts": 11,
@@ -491,7 +495,7 @@
 		"src/core/relations/request_config/filters.ts": 30,
 		"src/core/relations/request_config/implicit.ts": 11,
 		"src/core/relations/request_config/presets.ts": 18,
-		"src/core/relations/save.ts": 24,
+		"src/core/relations/save.ts": 15,
 		"src/core/relations/select_lang.ts": 9,
 		"src/core/resolve/component_data.ts": 8,
 		"src/core/resolve/dd_info.ts": 12,
@@ -500,7 +504,6 @@
 		"src/core/resolve/media_list_value.ts": 9,
 		"src/core/resolve/optimize_tc.ts": 14,
 		"src/core/resolve/read_tm.ts": 17,
-		"src/core/resolve/related_sections.ts": 15,
 		"src/core/resolve/relation_list.ts": 38,
 		"src/core/resolve/section_elements_context.ts": 10,
 		"src/core/resolve/security_access_datalist.ts": 20,
@@ -542,7 +545,7 @@
 		"src/core/section_record/virtual_record.ts": 7,
 		"src/core/security/auth.ts": 8,
 		"src/core/security/password_reset.ts": 7,
-		"src/core/security/permissions.ts": 14,
+		"src/core/security/permissions.ts": 12,
 		"src/core/security/record_scope.ts": 11,
 		"src/core/security/section_permissions.ts": 18,
 		"src/core/security/session_store.ts": 8,
