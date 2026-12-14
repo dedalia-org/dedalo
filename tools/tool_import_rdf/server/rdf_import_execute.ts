@@ -103,6 +103,7 @@ import {
 	getModelByTipo,
 	savesInRequestLang,
 } from '../../../src/core/ontology/resolver.ts';
+import type { PendingParentItems } from '../../../src/core/relations/parent.ts';
 import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { containsDedaloTag } from '../../../src/core/section/record/append_merge.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
@@ -841,7 +842,7 @@ function saveFailed(record: BoundRecord, componentTipo: string, why: string): De
 
 /**
  * A relation APPEND the save door can judge item by item (lg-nolan, its
- * isJudgeableRelationAppend: no parent link, no covered slot, no alias) is
+ * isJudgeableRelationAppend: no covered slot, no alias) is
  * staged ({@link stageItems}); every other write is saved now
  * ({@link saveItems}). Answers how many items were already stored.
  */
@@ -880,10 +881,20 @@ async function stageItems(
 	const verdicts = await judgeRelationAppend(
 		{ ...saveRequestOf(run, record, componentTipo, 'lg-nolan', items), appendImport: true },
 		existing,
+		stagedParentItems(run),
 	);
 	const accepted = items.filter((_, index) => verdicts[index] === 'added');
 	if (accepted.length > 0) stage(run, record, componentTipo, accepted);
 	return verdicts.filter((verdict) => verdict === 'duplicate').length;
+}
+
+/**
+ * The parent links this IRI has staged and not written yet, by node — the
+ * cycle walk of a parent-link append reads them as stored (judgeRelationAppend),
+ * so two staged links can never close a loop the final saves would meet.
+ */
+function stagedParentItems(run: IriRun): PendingParentItems {
+	return (node, parentTipo) => run.staged.get(fieldKey(node, parentTipo))?.items ?? [];
 }
 
 /**

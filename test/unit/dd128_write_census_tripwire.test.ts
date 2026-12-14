@@ -102,6 +102,10 @@ const WRITE_MODULES = [
  */
 const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 	isInstalledDataLang: 'a language predicate; reads config, writes nothing.',
+	judgeRelationAppend:
+		"the save door's per-item VERDICT door for an appender's staged relation append (RCY-052): judges each item against the field as the appender has it (merge, insert law, target pre-lock FOR KEY SHARE, deleted-target refusal, parent-link rule + cycle check) and answers verdicts. Locks, reads and THROWS refusals; writes nothing — the appender's one final saveComponentData writes.",
+	isJudgeableRelationAppend:
+		'an ontology predicate (model, column, alias hop, import policy, covered slot) over a component tipo; reads the ontology, writes nothing.',
 	installedDataLangs: 'a language accessor; reads config, writes nothing.',
 	assertInstalledDataLang:
 		'the membership REFUSAL over isInstalledDataLang (review MED-3, 2026-11-22): throws request.invalid_options for a data language the installation does not declare, answers the lang otherwise. Reads config, writes nothing — the save door and change_lang call it BEFORE any write.',

@@ -52,6 +52,11 @@
  *   K  the DATAFRAME slot write (applyDataframeRestore) handed a plan naming the
  *      parent key, a foreign link as its frame → internal.invariant, no slot
  *      asked, nothing written.                               (red before: written)
+ *   L  the save door's VERDICT door (judgeRelationAppend — an importer judging a
+ *      staged parent-link append at its op, RCY-052 residue) asks the rule at the
+ *      item: a foreign parent → EDITOR perm.denied; a no-tree one → off_target for
+ *      the superuser; BOTH → `added`; nothing written. (red before: the judge
+ *      left the rule to the final save, where a refusal fails the whole IRI)
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -66,7 +71,10 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { addParent } from '../../src/core/relations/parent.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
-import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	judgeRelationAppend,
+	saveComponentData,
+} from '../../src/core/section/record/save_component.ts';
 import {
 	clearPermissionsCache,
 	clearPrincipalCache,
@@ -737,6 +745,32 @@ describe('the Time Machine restore doors ask the parent-link rule (RCD-21 siblin
 			model: 'component_relation_parent',
 		});
 		expect(asked).toEqual([]);
+		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
+	}, 60_000);
+
+	test('L: the VERDICT door asks the rule at the item it judges; nothing is written', async () => {
+		const judge = (who: Principal, sectionTipo: string, sectionId: number) =>
+			withTransaction(async () => {
+				const row = await readMatrixRecord(childTable, OWN, CHILD);
+				const bag = (row?.columns.relation ?? {}) as Record<string, unknown[]>;
+				const { id: _id, ...item } = parentLocator(sectionTipo, sectionId);
+				return judgeRelationAppend(
+					{
+						componentTipo: PARENT,
+						sectionTipo: OWN,
+						sectionId: CHILD,
+						lang: 'lg-nolan',
+						changedData: [{ action: 'set_data', id: null, value: [item] }],
+						userId: who.userId,
+						principal: who,
+						appendImport: true,
+					},
+					bag[PARENT] ?? [],
+				);
+			});
+		expectDenied(await refusal(judge(editor, FOREIGN, P_FOREIGN)));
+		expectOffTarget(await refusal(judge(SUPERUSER, NO_TREE, P_NO_TREE)));
+		expect(await judge(both, FOREIGN, P_FOREIGN)).toEqual(['added']);
 		expect(await parentsOf(CHILD)).toEqual(UNLINKED);
 	}, 60_000);
 

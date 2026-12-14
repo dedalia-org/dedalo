@@ -1161,6 +1161,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
+
+    When a CSV row, or a MARC21 or Zotero record, carried many items with a frame or a link label
+    (for example many labelled links in one cell), the import saved the frames one item at a time,
+    and each save stored the whole field with every frame in Time Machine again: the history grew
+    with the square of the number of items. Each item is still checked exactly as before (a
+    different label on an item that already has one still refuses the row), but the frames of one
+    field are now saved once. Time Machine shows one entry for them, its size grows in proportion to
+    the number of items, and reverting the import works as before.
+
 - **Large update transforms no longer grow the server's memory with every record they rewrite.**
 
     A single transaction that rewrote many records, such as an ontology update's language or locator
@@ -1227,12 +1237,14 @@ Merged since the last release; these ship with the next one.
 - **RDF import writes each linked field once, so its history no longer balloons**
 
     When an RDF import linked many records into one field of a record (for example the creators
-    of a coin), it saved the field once per link, and each save stored the whole growing list in
+    of a coin, or the broader terms of a thesaurus term), it saved the field once per link, and each save stored the whole growing list in
     Time Machine again: for the largest documents one import could add tens of megabytes of history
     to a single field. Each link is still checked on its own, and a refused link is still reported
     and skipped without stopping the rest, but the field is now written once at the end. Time Machine
     shows one entry for the import's links into that field, and its size grows in proportion to the
-    number of links. Reverting the import works as before.
+    number of links. A broader-term link that would make a term its own ancestor, counting the
+    links the same import makes, is reported and skipped instead of failing the term's whole import.
+    Reverting the import works as before.
 
     Wire contract: `WC-2026-12-13-rdf-namespace-and-plan-bounds`.
 

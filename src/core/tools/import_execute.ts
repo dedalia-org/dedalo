@@ -1178,8 +1178,8 @@ async function prepareFieldLabels(
 }
 
 /**
- * One dd560 save per labelled item, with the caller pairing: the paired merge
- * replaces THAT item's frames only. A refused frame save THROWS — the record's
+ * ONE dd560 save for every labelled item of the field, each with its pairing:
+ * the paired merge replaces THAT item's frames only. A refused frame save THROWS — the record's
  * transaction rolls back rather than keep an iri whose label was dropped.
  *
  * A LABELLED field whose main save was refused (any lang) THROWS too, before a
@@ -1201,23 +1201,32 @@ async function writeFieldLabelFrames(
 			coordinates: { section_tipo: record.sectionTipo, tipo: labels.mainTipo },
 		});
 	}
-	for (const { idKey, labelId } of labels.pairings) {
-		const outcome = await saveComponentData({
-			componentTipo: IRI_LABEL_SLOT,
-			sectionTipo: record.sectionTipo,
-			sectionId: record.sectionId,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'set_data', id: null, value: [labelFrame(labelId)] }],
-			callerDataframe: { main_component_tipo: labels.mainTipo, id_key: idKey },
-			userId: record.principal.userId,
-			bulkProcessId: record.bulkProcessId,
+	// ONE slot save for every labelled item (SaveRequest.frameBatch, owner ruling
+	// 2026-12-14 "collapse per field per run"): N per-item saves each rewrote the
+	// main's whole history pair — O(N²) bytes for one field.
+	const outcome = await saveComponentData({
+		componentTipo: IRI_LABEL_SLOT,
+		sectionTipo: record.sectionTipo,
+		sectionId: record.sectionId,
+		lang: 'lg-nolan',
+		changedData: labels.pairings.map(({ labelId }) => ({
+			action: 'set_data' as const,
+			id: null,
+			value: [labelFrame(labelId)],
+		})),
+		callerDataframe: {
+			main_component_tipo: labels.mainTipo,
+			id_key: labels.pairings[0]?.idKey,
+		},
+		frameBatch: labels.pairings.map(({ idKey }) => idKey),
+		userId: record.principal.userId,
+		bulkProcessId: record.bulkProcessId,
+	});
+	if (outcome.ok === false) {
+		throw new DedaloError('record.save_failed', {
+			message: `iri label frames refused for '${labels.mainTipo}': ${outcome.message}`,
+			coordinates: { tipo: IRI_LABEL_SLOT },
 		});
-		if (outcome.ok === false) {
-			throw new DedaloError('record.save_failed', {
-				message: `iri label frame refused for '${labels.mainTipo}' item ${idKey}: ${outcome.message}`,
-				coordinates: { tipo: IRI_LABEL_SLOT },
-			});
-		}
 	}
 }
 

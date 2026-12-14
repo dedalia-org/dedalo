@@ -173,6 +173,8 @@ async function tmRowsOf(recordId: number, tipo: string): Promise<TmRowOf[]> {
 	)) as TmRowOf[];
 	return rows.map((row) => ({
 		...row,
+		// the TM id column is bigint (migration 0018/0019): the driver answers text
+		id: Number(row.id),
 		bulk: row.bulk === null ? null : Number(row.bulk),
 		role: row.role === null ? null : Number(row.role),
 	}));

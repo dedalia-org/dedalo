@@ -298,6 +298,7 @@ const TABLE = 'matrix_test';
 const CODE = 'test162'; // component_input_text, member
 const IRI = 'test140'; // component_iri, member
 const PORTAL = 'test80'; // component_portal → test3, member
+const PARENT = 'test71'; // component_relation_parent of test3's own tree (section_map parent)
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const RUN = `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const iriOf = (name: string): string => `http://zz.test/rdf-bounds/${RUN}/${name}`;
@@ -368,11 +369,11 @@ async function rdf(callerId: number, plans: RdfImportPlan[]): Promise<RdfImportR
 	return report;
 }
 
-async function links(callerId: number): Promise<number[]> {
+async function links(callerId: number, componentTipo: string = PORTAL): Promise<number[]> {
 	const row = await matrix.readMatrixRecord(TABLE, SECTION, callerId);
 	const bag = (row?.columns as Record<string, Record<string, unknown> | null> | undefined)
 		?.relation;
-	const items = (bag?.[PORTAL] ?? []) as ({ section_id: number | string } | null)[];
+	const items = (bag?.[componentTipo] ?? []) as ({ section_id: number | string } | null)[];
 	return items.filter((item) => item !== null).map((item) => Number(item?.section_id));
 }
 
@@ -486,7 +487,7 @@ describe.skipIf(!DB_READY)('M + E: the membership prune and the executor', () =>
 // ---------------------------------------------------------------------------
 
 /** N terms found or created by their IRI, each linked from the caller's portal. */
-function linksPlan(name: string, count: number): RdfImportPlan {
+function linksPlan(name: string, count: number, componentTipo: string = PORTAL): RdfImportPlan {
 	const ops: RdfImportOp[] = [];
 	for (let index = 0; index < count; index += 1) {
 		const identifier = iriOf(`${name}/t${index}`);
@@ -508,7 +509,7 @@ function linksPlan(name: string, count: number): RdfImportPlan {
 			op: 'link',
 			target: CALLER,
 			section_tipo: SECTION,
-			component_tipo: PORTAL,
+			component_tipo: componentTipo,
 			model: null,
 			to: ref(`t${index}`),
 			to_section_tipo: SECTION,
@@ -518,12 +519,15 @@ function linksPlan(name: string, count: number): RdfImportPlan {
 	return { subject: iriOf(name), class_tipo: 'zzrbd91', section_tipo: SECTION, ops };
 }
 
-/** The caller portal's Time Machine rows and bytes (every row, hidden BEFORE images included). */
-async function portalHistory(callerId: number): Promise<{ rows: number; bytes: number }> {
+/** A caller field's Time Machine rows and bytes (every row, hidden BEFORE images included). */
+async function portalHistory(
+	callerId: number,
+	componentTipo: string = PORTAL,
+): Promise<{ rows: number; bytes: number }> {
 	const found = (await sql`
 		SELECT count(*)::int AS rows, coalesce(sum(octet_length(data::text)), 0)::int AS bytes
 		FROM matrix_time_machine
-		WHERE section_tipo = ${SECTION} AND section_id = ${callerId} AND tipo = ${PORTAL}
+		WHERE section_tipo = ${SECTION} AND section_id = ${callerId} AND tipo = ${componentTipo}
 	`) as { rows: number; bytes: number }[];
 	return { rows: Number(found[0]?.rows), bytes: Number(found[0]?.bytes) };
 }
@@ -536,17 +540,18 @@ describe.skipIf(!DB_READY)('T: one field, one history pair (RCY-052 residue)', (
 	// the records and their history rows (cleanScratchRecord takes both)
 	afterAll(sweepRunRecords, 120_000);
 
-	for (const [shape, planOf] of [
-		['N intermediates', creatorsPlan],
-		['N find_or_create → link', linksPlan],
+	for (const [shape, planOf, field] of [
+		['N intermediates', creatorsPlan, PORTAL],
+		['N find_or_create → link', linksPlan, PORTAL],
+		['N find_or_create → parent link', (n: string, c: number) => linksPlan(n, c, PARENT), PARENT],
 	] as const) {
 		test(`T (${shape}): 4N appends into one field write ~4× the history bytes, in ONE pair`, async () => {
 			const measure = async (count: number) => {
 				const caller = await newRecord();
 				const report = await rdf(caller, [planOf(`tm-${shape.length}-${count}`, count)]);
 				expect(report.iris[0]?.error ?? null).toBeNull();
-				expect(await links(caller)).toHaveLength(count);
-				return portalHistory(caller);
+				expect(await links(caller, field)).toHaveLength(count);
+				return portalHistory(caller, field);
 			};
 			const small = await measure(12);
 			const large = await measure(48);
@@ -576,6 +581,32 @@ describe.skipIf(!DB_READY)('T: one field, one history pair (RCY-052 residue)', (
 		expect(report.skipped.map((entry) => entry.code)).toContain('relation.target_deleted');
 		expect(await links(caller)).toHaveLength(2);
 		expect((await portalHistory(caller)).rows).toBe(2);
+	}, 120_000);
+
+	test('T: a parent link that closes a loop with a link STAGED earlier in the IRI is refused AT ITS OP (tree.cycle, judged over the staged links) — a skip, the IRI commits', async () => {
+		const caller = await newRecord();
+		const plan = linksPlan('tm-cycle', 2, PARENT);
+		// t0 → caller closes caller → t0 (staged by the plan's first link, not stored yet)
+		const back: RdfLinkOp = {
+			...BASE,
+			op: 'link',
+			target: ref('t0'),
+			section_tipo: SECTION,
+			component_tipo: PARENT,
+			model: null,
+			to: CALLER,
+			to_section_tipo: SECTION,
+		};
+		const report = await rdf(caller, [{ ...plan, ops: [...plan.ops, back] }]);
+		// judged against the database alone, the link passes its op and the FLUSH meets the
+		// loop: the whole IRI fails
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.skipped.map((entry) => entry.code)).toContain('tree.cycle');
+		expect(await links(caller, PARENT)).toHaveLength(2);
+		const t0 = report.created.find((entry) => entry.label.endsWith('/t0'))?.section_id;
+		expect(t0).toBeGreaterThan(0);
+		expect(await links(t0 as number, PARENT)).toEqual([]);
+		expect((await portalHistory(caller, PARENT)).rows).toBe(2);
 	}, 120_000);
 
 	test('T: an item the insert law DROPS (a self-link) is judged at its op — the field still flushes once, the IRI commits', async () => {

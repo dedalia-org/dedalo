@@ -427,51 +427,82 @@ function pairedIdKey(pending: PendingFrame, ctx: RowWriteContext): number {
 	return idKey;
 }
 
+/** One slot's frames for one main, by item id (the FRAME BATCH's input). */
+interface FrameBatchGroup {
+	slot: string;
+	main: string;
+	byItem: Map<number, Record<string, unknown>[]>;
+}
+
 /**
- * APPEND write of frames — through the ENGINE, one save per (slot, main item),
- * with the caller pairing as context: the merge runs under saveComponentData's
- * FOR UPDATE lock, the insert law normalizes each frame (dd490, server-stamped
- * pairing), drops one already stored (`dataframeEntriesEqual`) and enforces
- * the slot's `data_limit` per main item (a refusal throws → the row rolls back).
+ * APPEND write of frames — through the ENGINE, ONE slot save per (slot, main)
+ * carrying every main item's frames (SaveRequest.frameBatch, owner ruling
+ * 2026-12-14 "collapse per field per run": N per-item saves each rewrote the
+ * main's whole history pair, O(N²) bytes). Per item, as before: the merge runs
+ * under the save's FOR UPDATE lock with that item's pairing, the insert law
+ * normalizes each frame (dd490, server-stamped pairing), drops one already
+ * stored (`dataframeEntriesEqual`) and enforces the slot's `data_limit` per main
+ * item (a refusal throws → the row rolls back).
  */
 async function writeFramesAppend(
 	pending: readonly PendingFrame[],
 	ctx: RowWriteContext,
 	reportTipo: string,
 ): Promise<void> {
-	const groups = new Map<
-		string,
-		{ slot: string; main: string; idKey: number; frames: Record<string, unknown>[] }
-	>();
-	for (const entry of pending) {
-		const idKey = pairedIdKey(entry, ctx);
-		const key = `${entry.slot}|${entry.mainComponentTipo}|${idKey}`;
-		const group = groups.get(key);
-		if (group === undefined) {
-			groups.set(key, {
-				slot: entry.slot,
-				main: entry.mainComponentTipo,
-				idKey,
-				frames: [entry.frame],
-			});
-		} else group.frames.push(entry.frame);
-	}
-	for (const { slot, main, idKey, frames } of groups.values()) {
+	for (const group of frameBatchGroups(pending, ctx)) {
 		const outcome = await saveOrRefuse({
-			componentTipo: slot,
-			sectionTipo: ctx.sectionTipo,
-			sectionId: ctx.sectionId,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'set_data', id: null, value: frames }],
-			callerDataframe: { main_component_tipo: main, id_key: idKey },
-			userId: ctx.userId,
-			bulkProcessId: ctx.bulkProcessId,
-			skipModifiedStamp: ctx.skipModifiedStamp,
-			modifiedStampOnly: ctx.modifiedStampOnly,
+			...frameBatchRequest(group.slot, group.main, [...group.byItem], ctx),
 			appendImport: true,
 		});
 		addSkipped(ctx, reportTipo, outcome.appendSkipped ?? 0);
 	}
+}
+
+/** The pending frames, re-paired, grouped by (slot, main) then by item id. */
+function frameBatchGroups(
+	pending: readonly PendingFrame[],
+	ctx: RowWriteContext,
+): FrameBatchGroup[] {
+	const groups = new Map<string, FrameBatchGroup>();
+	for (const entry of pending) {
+		const idKey = pairedIdKey(entry, ctx);
+		const key = `${entry.slot}|${entry.mainComponentTipo}`;
+		let group = groups.get(key);
+		if (group === undefined) {
+			group = { slot: entry.slot, main: entry.mainComponentTipo, byItem: new Map() };
+			groups.set(key, group);
+		}
+		const frames = group.byItem.get(idKey);
+		if (frames === undefined) group.byItem.set(idKey, [entry.frame]);
+		else frames.push(entry.frame);
+	}
+	return [...groups.values()];
+}
+
+/** ONE slot save for several items of one main (SaveRequest.frameBatch), as this row writes. */
+function frameBatchRequest(
+	slot: string,
+	main: string,
+	items: readonly (readonly [number, readonly unknown[]])[],
+	ctx: RowWriteContext,
+): Parameters<typeof saveComponentData>[0] {
+	return {
+		componentTipo: slot,
+		sectionTipo: ctx.sectionTipo,
+		sectionId: ctx.sectionId,
+		lang: 'lg-nolan',
+		changedData: items.map(([, frames]) => ({
+			action: 'set_data' as const,
+			id: null,
+			value: [...frames],
+		})),
+		callerDataframe: { main_component_tipo: main, id_key: items[0]?.[0] },
+		frameBatch: items.map(([idKey]) => idKey),
+		userId: ctx.userId,
+		bulkProcessId: ctx.bulkProcessId,
+		skipModifiedStamp: ctx.skipModifiedStamp,
+		modifiedStampOnly: ctx.modifiedStampOnly,
+	};
 }
 
 /** A dataframe SLOT column's frames as PendingFrames (append mode — every one must be paired). */
@@ -1015,34 +1046,26 @@ async function appendLabelledIri(
 }
 
 /**
- * One dd560 save per labelled item, through the ENGINE with the caller pairing
- * (main = the column's data tipo, id_key = the item's final id): the insert law
- * normalizes the frame (dd490, server-stamped pairing, INT section_id, own id).
- * REPLACE replaces THAT item's frames only (the paired merge keeps every other
- * item's — another language slice's labels survive). APPEND merges: the same
- * label is skipped, a DIFFERENT label on a duplicate item exceeds the slot's
- * `data_limit` and refuses the row (loud).
+ * ONE dd560 save for every labelled item of the column (SaveRequest.frameBatch),
+ * through the ENGINE with each item's pairing (main = the column's data tipo,
+ * id_key = the item's final id): the insert law normalizes the frame (dd490,
+ * server-stamped pairing, INT section_id, own id). REPLACE replaces each item's
+ * frames only (the paired merge keeps every other item's — another language
+ * slice's labels survive). APPEND merges: the same label is skipped, a DIFFERENT
+ * label on a duplicate item exceeds the slot's `data_limit` and refuses the row
+ * (loud).
  */
 async function writeLabelFrames(
 	pairings: readonly LabelPairing[],
 	column: PlannedColumn,
 	ctx: RowWriteContext,
 ): Promise<void> {
-	for (const { idKey, labelId } of pairings) {
-		await saveOrRefuse({
-			componentTipo: IRI_LABEL_SLOT,
-			sectionTipo: ctx.sectionTipo,
-			sectionId: ctx.sectionId,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'set_data', id: null, value: [labelFrame(labelId)] }],
-			callerDataframe: { main_component_tipo: dataTipoOf(column), id_key: idKey },
-			userId: ctx.userId,
-			bulkProcessId: ctx.bulkProcessId,
-			skipModifiedStamp: ctx.skipModifiedStamp,
-			modifiedStampOnly: ctx.modifiedStampOnly,
-			...(column.mode === 'append' ? { appendImport: true as const } : {}),
-		});
-	}
+	if (pairings.length === 0) return;
+	const items = pairings.map(({ idKey, labelId }) => [idKey, [labelFrame(labelId)]] as const);
+	await saveOrRefuse({
+		...frameBatchRequest(IRI_LABEL_SLOT, dataTipoOf(column), items, ctx),
+		...(column.mode === 'append' ? { appendImport: true as const } : {}),
+	});
 }
 
 /** A legacy envelope's frames, by the carrying column's mode. */

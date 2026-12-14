@@ -1071,6 +1071,15 @@ else {
 				},
 			},
 		},
+		'tools/tool_import_rdf/server/rdf_import_execute.ts :: flushField': {
+			doors: {
+				saveComponentData: {
+					verdict: 'operator-value',
+					reason:
+						'the ONE append save per relation field per IRI (RCY-052): the locators every op of the IRI staged into that field, each judged at its op by the save door’s verdict door (judgeRelationAppend). An appendImport merge — stored items kept byte-for-byte, duplicates skipped, never a replace; a verdict other than `added` is a fault that rolls the whole IRI back. Gate: rdf_import_bounds_native T.',
+				},
+			},
+		},
 		'tools/tool_import_rdf/server/rdf_import_execute.ts :: bornRecord': {
 			doors: {
 				createSectionRecord: {

@@ -106,6 +106,11 @@ const CENSUS: Census = {
 		verdict: 'gated',
 		reason: 'the save door: every changed_data value passes the gates before the merge',
 	},
+	'src/core/section/record/save_component.ts#writeFrameBatch': {
+		verdict: 'non_literal',
+		reason:
+			'the frame batch (SaveRequest.frameBatch, an importer’s N frames of one slot in ONE save): a component_dataframe slot only (frameBatchSlotOf refuses any other model) — dd490 locators, no literal value; its changed_data still passes applyWriteValueGates in applyFrameBatch',
+	},
 	'src/core/tools/translation.ts#translateAndWrite': {
 		verdict: 'gated',
 		reason:

@@ -93,3 +93,35 @@
   `tool_import_files` N files into one caller portal; agent change-plan append ops, ≤ 64).
 - **Wire:** no fixture change (no parity fixture carries an RDF import).
 
+
+## Addendum (2026-12-14, C4) — owner ruling "collapse per field per run": parent links judged; frames batched
+
+- **Parent links (the residue above, CLOSED):** `judgeRelationAppend(request, existing, pending?)`
+  now judges a `component_relation_parent` append too — the parent-link rule the save asks
+  (grant + render check, `relation.insert_refused` off_target / `perm.denied`) and the
+  chokepoint's cycle check (`tree.cycle`, `assertParentLinksAcyclic`) over the database PLUS
+  `pending`: the parent links the appender staged into OTHER fields and has not written
+  (`PendingParentItems`, `src/core/relations/parent.ts`; the walk reads them as stored). Each
+  accepted link is judged against every link accepted before it, so the graph the final saves
+  leave is acyclic and so is every prefix of it: no flush meets a cycle the judge did not.
+  `isJudgeableRelationAppend` no longer excludes parent links. The RDF executor passes its staged
+  fields (`stagedParentItems`). A link that would close a loop with a link staged earlier in the
+  IRI is now a skip at its op (`tree.cycle`); judged against the database alone it passed its op
+  and the flush failed the whole IRI.
+- **Siblings, same-transaction frames (CLOSED):** `SaveRequest.frameBatch` (internal, never on the
+  wire): ONE dataframe slot save carrying N frames (one `set_data` change per `id_key` of one
+  main), each item judged exactly as its own save (`applyFrameBatch`: the same value gates,
+  membership, item merge, append verdicts, duplicate-id law) and written once. Callers:
+  `import_csv_execute.ts` `writeFramesAppend` / `writeLabelFrames`, `import_execute.ts`
+  `writeFieldLabelFrames` (MARC21 / Zotero). Time Machine: one bulk pair per slot per row/record.
+- **Still open (cross-transaction, owner ruling given, durability question pending):** CSV rows
+  repeating one `section_id`, `tool_import_files` N files into one portal, agent change-plan
+  appends; and the term's own IRI appended by `bindMatch` (a literal — outside the door).
+- **Gates:** `rdf_import_bounds_native` T (N parent links: 2 history rows, 4N < 6× the bytes; a
+  loop with a staged link → skip `tree.cycle`, IRI commits), `parent_link_rule_doors_native` L
+  (the verdict door asks the rule: foreign → perm.denied, no-tree → off_target, writer → added,
+  nothing written), `save_append_import_native` (scope: a parent link is judgeable),
+  `save_frame_batch_native` E1–E3/S1–S3/C. Mutants red: pending dropped, judge call dropped,
+  overlay ignored by the walk, parent re-excluded, rule dropped from the judge; frame batch
+  per-item again (S1/S2/S3), first frame only, write skipped, refusal swallowed.
+- **Wire:** no fixture change.

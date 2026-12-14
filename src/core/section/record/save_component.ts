@@ -77,6 +77,7 @@ import {
 	dataframeTargetsOf,
 } from '../../relations/dataframe.ts';
 import { componentDeclaresOrder } from '../../relations/order_locators.ts';
+import type { PendingParentItems } from '../../relations/parent.ts';
 import { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import {
 	adoptStoredLocatorIds,
@@ -263,6 +264,21 @@ export interface SaveRequest {
 	 * mints it is censused (create_door_census_tripwire: tool server code only).
 	 */
 	toolCreateAccess?: ToolAddNewElementAccess;
+	/**
+	 * THE FRAME BATCH (owner ruling 2026-12-14 "collapse per field per run") —
+	 * a `component_dataframe` slot save for SEVERAL items of ONE main: the
+	 * `id_key`s, in order, one per `changedData` entry (each a `set_data`, an
+	 * append when `appendImport` is set, else a replace of that item's frames).
+	 * `callerDataframe.main_component_tipo` names the main. Each entry is applied
+	 * to ITS item's frame subset exactly as a single-pairing save applies it
+	 * (filter, merge or replace with that pairing, the insert law per item, the
+	 * merge back over the siblings); the slot is written ONCE and the history
+	 * records ONE pair — N single saves wrote N whole-main pairs, O(N²) bytes.
+	 *
+	 * NOT A WIRE FIELD (built field by field by the importers that set it — the
+	 * census is test/unit/save_frame_batch_native.test.ts).
+	 */
+	frameBatch?: readonly number[];
 }
 
 /** The object form of `SaveRequest.appendImport`. */
@@ -1523,6 +1539,7 @@ const SAVE_REQUEST_VALUE_FIELDS = [
 	'changedData',
 	'callerDataframe',
 	'appendImport',
+	'frameBatch',
 ] as const satisfies readonly (keyof SaveRequest)[];
 
 /**
@@ -1652,7 +1669,10 @@ async function applyOrThrowRefusal(
 	request: SaveRequest,
 	receipt: WriteReceipt,
 ): Promise<SaveResult> {
-	const result = await applySaveComponentData(request, receipt);
+	const result =
+		request.frameBatch === undefined
+			? await applySaveComponentData(request, receipt)
+			: await applyFrameBatch(request, receipt);
 	if (!result.ok) throw new SaveRefusedRollback(result);
 	return result;
 }
@@ -1765,11 +1785,19 @@ async function replaceRelationItems(
 async function assertAppendImportRequest(request: SaveRequest): Promise<void> {
 	if (!isAppendImport(request)) return;
 	const changes = request.changedData;
-	if (changes.length !== 1 || changes[0]?.action !== 'set_data') {
-		throw appendRefusal(request, 'an append save carries exactly one set_data change');
+	const expected = request.frameBatch?.length ?? 1;
+	if (changes.length !== expected || changes.some((change) => change.action !== 'set_data')) {
+		throw appendRefusal(request, appendShapeSentence(expected));
 	}
 	const refusal = appendPolicyRefusal(await getModelByTipo(request.componentTipo));
 	if (refusal !== null) throw appendRefusal(request, refusal);
+}
+
+/** The backstop's sentence: one set_data change, or one per item of a frame batch. */
+function appendShapeSentence(expected: number): string {
+	return expected === 1
+		? 'an append save carries exactly one set_data change'
+		: `a frame batch append carries exactly ${expected} set_data changes, one per item`;
 }
 
 /** Why the model refuses append (its policy's reason), or null when it appends. */
@@ -1941,18 +1969,26 @@ function appendVerdictsOf(outcome: AppendMergeResult, count: number): AppendItem
  *     COMMIT — a concurrent delete waits for the appender's commit, as it waited
  *     for each item's own save) and the deleted-target refusal
  *     (`relation.target_deleted`, assertAddedLocatorTargetsLive);
- *   - a covered observer slot (`record.derived_slot`): an append always adds.
+ *   - a covered observer slot (`record.derived_slot`): an append always adds;
+ *   - a PARENT LINK (component_relation_parent): the parent-link rule (grant +
+ *     render check, `relation.insert_refused`) and the CYCLE CHECK
+ *     (`tree.cycle`, assertParentLinksAcyclic) over the database PLUS
+ *     `pending` — the parent links the appender has judged into OTHER fields
+ *     and not written yet ({@link PendingParentItems}). Each accepted link is
+ *     judged against every link accepted before it, so the graph the final
+ *     saves leave is acyclic, and so is every prefix of it (a save writes a
+ *     subset of it): no final save meets a cycle the judge did not.
  * So the door runs INSIDE the appender's transaction (the locks hold to its
  * COMMIT); outside one the target lock refuses (`internal.invariant`).
  * And OUT OF SCOPE (`request.invalid_data` — the appender saves item by item):
- * a parent-link key (its cycle check reads the ancestors from the DATABASE,
- * where an item judged here is not yet), an alias tipo (the appender reads the
- * field under the tipo it names, the save under the data tipo), a dataframe
- * caller, and every literal (its value gates and lanes belong to the save).
+ * an alias tipo (the appender reads the field under the tipo it names, the
+ * save under the data tipo), a dataframe caller, and every literal (its value
+ * gates and lanes belong to the save).
  */
 export async function judgeRelationAppend(
 	givenRequest: SaveRequest,
 	existing: readonly unknown[],
+	pending?: PendingParentItems,
 ): Promise<AppendItemVerdict[]> {
 	const request = await judgedAppendRequest(givenRequest);
 	const model = (await getModelByTipo(request.componentTipo)) as string;
@@ -1982,7 +2018,37 @@ export async function judgeRelationAppend(
 		existing,
 		outcome.items,
 	);
+	await judgeParentLinks(request, model, existing, outcome.items, pending);
 	return appendVerdictsOf(outcome, incoming.length);
+}
+
+/**
+ * The verdict door's parent-link judge (see {@link judgeRelationAppend}): the
+ * rule the save asks (grant + render check) and the cycle check the
+ * chokepoint asks, over the database plus `pending`. Any other model answers
+ * at once.
+ */
+async function judgeParentLinks(
+	request: SaveRequest,
+	model: string,
+	before: readonly unknown[],
+	after: readonly unknown[],
+	pending: PendingParentItems | undefined,
+): Promise<void> {
+	if (model !== 'component_relation_parent') return;
+	await assertAddedParentLinksAllowed({
+		model,
+		componentTipo: request.componentTipo,
+		sectionTipo: request.sectionTipo,
+		sectionId: request.sectionId,
+		principal: request.principal,
+		userId: request.userId,
+		before,
+		after,
+	});
+	const { assertParentLinksAcyclic } = await import('../../relations/parent.ts');
+	const child = { section_tipo: request.sectionTipo, section_id: request.sectionId };
+	await assertParentLinksAcyclic(child, before, after, pending);
 }
 
 /**
@@ -2000,11 +2066,8 @@ export async function isJudgeableRelationAppend(componentTipo: string): Promise<
 	return !(await judgeOutOfScope(componentTipo));
 }
 
-/** A relation key whose chokepoint refusal the door cannot judge ahead, or that it must refuse. */
+/** A relation key the door must refuse to judge: a covered observer slot (an append always adds). */
 async function judgeOutOfScope(componentTipo: string): Promise<boolean> {
-	const { hasParentLinkWrite } = await import('../../relations/parent.ts');
-	const write = { column: 'relation', key: componentTipo, value: [] };
-	if (await hasParentLinkWrite([write])) return true;
 	const { isCoveredObserverTipo } = await import('./observers.ts');
 	return isCoveredObserverTipo(componentTipo);
 }
@@ -3025,4 +3088,316 @@ async function applySaveComponentData(
 	const removed = removedLocators(preSaveItems, items);
 	if (removed.length > 0) result.removedItems = removed;
 	return result;
+}
+
+// ---------------------------------------------------------------------------
+// THE FRAME BATCH (SaveRequest.frameBatch) — one slot save for several items of
+// one main. Every step is the single-pairing save's own helper, in its order;
+// only the loop over the items and the ONE write are the batch's. A batch save
+// and the sequence of its single saves leave the same slot and the same
+// verdicts (gate: save_frame_batch_native).
+// ---------------------------------------------------------------------------
+
+/** The batch's fixed facts, or the refusal a single slot save would answer. */
+interface FrameBatchSlot {
+	model: string;
+	table: string;
+	main: string;
+	idKeys: readonly number[];
+	append: boolean;
+}
+
+/**
+ * The batch's shape law (before any lock): a lg-nolan, non-translatable
+ * `component_dataframe` slot of a section with a table, a main, one `set_data`
+ * per item id (each an integer >= 1). A violation THROWS `request.invalid_data`:
+ * the importers build it, so a wrong one is a program fault, not a refusal.
+ */
+async function frameBatchSlotOf(request: SaveRequest): Promise<FrameBatchSlot> {
+	const idKeys = request.frameBatch ?? [];
+	const model = await getModelByTipo(request.componentTipo);
+	const table = await getMatrixTableFromTipo(request.sectionTipo);
+	const main = frameBatchMainOf(request, idKeys);
+	const shaped =
+		isFrameBatchSlot(model, table, main) &&
+		!(await getTranslatableByTipo(request.componentTipo)) &&
+		frameBatchChangesShaped(request.changedData, idKeys);
+	if (!shaped) throw appendRefusal(request, 'a frame batch is one set_data per item of one main');
+	return { model, table, main, idKeys, append: isAppendImport(request) } as FrameBatchSlot;
+}
+
+/** A dataframe slot of a section with a table, and a main. */
+function isFrameBatchSlot(
+	model: string | null,
+	table: string | null,
+	main: string | undefined,
+): boolean {
+	return model === 'component_dataframe' && table !== null && main !== undefined;
+}
+
+/** The batch's main, by the ONE pairing validity rule (rqo.ts) — undefined when it fails it. */
+function frameBatchMainOf(request: SaveRequest, idKeys: readonly number[]): string | undefined {
+	const caller = request.callerDataframe ?? null;
+	const pairing = dataframePairingOf({
+		main_component_tipo: caller?.main_component_tipo,
+		id_key: idKeys[0],
+	});
+	return pairing?.main_component_tipo;
+}
+
+/** One `set_data` per item id, each id an integer >= 1. */
+function frameBatchChangesShaped(
+	changes: readonly ChangedDataItem[],
+	idKeys: readonly number[],
+): boolean {
+	if (changes.length !== idKeys.length || idKeys.length === 0) return false;
+	if (changes.some((change) => change.action !== 'set_data')) return false;
+	return idKeys.every((idKey) => Number.isInteger(idKey) && idKey >= 1);
+}
+
+/** What one item of the batch did to the slot. */
+interface FrameItemStep {
+	slot: unknown[];
+	changed: boolean;
+	outcome: AppendMergeResult | null;
+	removes: AppliedRemove[];
+}
+
+/** The batch save's context, shared by every item. */
+interface FrameBatchContext {
+	request: SaveRequest;
+	batch: FrameBatchSlot;
+	lane: SaveLane;
+}
+
+/**
+ * ONE item of the batch on the working slot — the single-pairing save's steps:
+ * the caller subset (filterCallerEntries), the append merge with that pairing
+ * (no-op when nothing changes) or the replace through the insert door, the id
+ * stamp, the merge back over the siblings (mergeCallerEntries).
+ */
+async function applyFrameItem(
+	ctx: FrameBatchContext,
+	slot: unknown[],
+	index: number,
+	change: ChangedDataItem,
+): Promise<FrameItemStep> {
+	const { request, batch } = ctx;
+	const idKey = batch.idKeys[index] as number;
+	const caller = { main_component_tipo: batch.main, id_key: idKey };
+	const { filterCallerEntries, mergeCallerEntries } = await import('../../relations/dataframe.ts');
+	const subset = filterCallerEntries(
+		slot as Record<string, unknown>[],
+		caller,
+		request.componentTipo,
+	);
+	chargeChangeWeight(index, subset);
+	const raw = Array.isArray(change.value) ? (change.value as unknown[]) : [];
+	const settled = await settleFrameItem(ctx, subset, raw, idKey);
+	if (settled.items === null)
+		return { slot, changed: false, outcome: settled.outcome, removes: [] };
+	await stampMissingItemIds(ctx, settled.items);
+	const merged = mergeCallerEntries(
+		slot as Record<string, unknown>[],
+		settled.items as Record<string, unknown>[],
+		caller,
+		request.componentTipo,
+	);
+	return { slot: merged ?? [], changed: true, outcome: settled.outcome, removes: settled.removes };
+}
+
+/** The item's frames after its change — null: an append that changes nothing. */
+async function settleFrameItem(
+	ctx: FrameBatchContext,
+	subset: unknown[],
+	raw: unknown[],
+	idKey: number,
+): Promise<{
+	items: unknown[] | null;
+	outcome: AppendMergeResult | null;
+	removes: AppliedRemove[];
+}> {
+	const { request, batch, lane } = ctx;
+	const pairing: DataframePairing = {
+		frameTipo: request.componentTipo,
+		mainComponentTipo: batch.main,
+		idKey,
+	};
+	if (batch.append) {
+		const context: AppendSaveContext = {
+			request,
+			model: batch.model,
+			column: 'relation',
+			lang: lane.effectiveLang,
+			langSliced: lane.langSliced,
+			translatable: lane.translatable,
+			dataframePairing: pairing,
+		};
+		const outcome = await mergeAppendForSave(context, subset, raw);
+		const items = appendMergeChanged(subset, outcome) ? outcome.items : null;
+		return { items, outcome, removes: [] };
+	}
+	const items = await replaceRelationItems(raw, subset, {
+		componentTipo: request.componentTipo,
+		model: batch.model,
+		hostSectionTipo: request.sectionTipo,
+		hostSectionId: request.sectionId,
+		translatable: lane.translatable,
+		lang: lane.effectiveLang,
+		pairing,
+		principal: request.principal,
+		attributedUserId: request.userId,
+	});
+	return { items, outcome: null, removes: releasedByReplace(subset, items, true, []) };
+}
+
+/** The id stamp of the single save: every id-less frame gets the slot's next item id. */
+async function stampMissingItemIds(ctx: FrameBatchContext, items: unknown[]): Promise<void> {
+	const { request, batch } = ctx;
+	for (const item of items) {
+		if (!isIdLessItem(item)) continue;
+		(item as { id: number }).id = await allocateComponentItemId(
+			batch.table,
+			request.sectionTipo,
+			request.sectionId,
+			request.componentTipo,
+		);
+	}
+}
+
+/** An object item with no id (undefined, null or ''): the id stamp gives it one. */
+function isIdLessItem(item: unknown): boolean {
+	if (item === null || typeof item !== 'object') return false;
+	const id = (item as { id?: unknown }).id;
+	return id === undefined || id === null || id === '';
+}
+
+/** The batch's per-item outcomes folded into the result (the single save's internal outputs). */
+function attachFrameBatchOutcome(
+	result: SaveResult,
+	request: SaveRequest,
+	outcomes: readonly (AppendMergeResult | null)[],
+): void {
+	if (!isAppendImport(request)) return;
+	const verdicts: AppendItemVerdict[] = [];
+	let skipped = 0;
+	outcomes.forEach((outcome, index) => {
+		if (outcome === null) return;
+		const value = request.changedData[index]?.value;
+		const count = Array.isArray(value) ? value.length : 0;
+		verdicts.push(...appendVerdictsOf(outcome, count));
+		skipped += outcome.skipped.filter((skip) => skip.reason === 'duplicate').length;
+	});
+	result.appendVerdicts = verdicts;
+	result.appendSkipped = skipped;
+}
+
+/** Every item of the batch, in order, on the working slot. */
+async function applyFrameItems(
+	ctx: FrameBatchContext,
+	stored: unknown[],
+	changedData: readonly ChangedDataItem[],
+): Promise<{
+	slot: unknown[];
+	changed: boolean;
+	outcomes: (AppendMergeResult | null)[];
+	removes: AppliedRemove[];
+}> {
+	let slot = stored;
+	let changed = false;
+	const outcomes: (AppendMergeResult | null)[] = [];
+	const removes: AppliedRemove[] = [];
+	for (const [index, change] of changedData.entries()) {
+		const step = await applyFrameItem(ctx, slot, index, change);
+		slot = step.slot;
+		changed ||= step.changed;
+		outcomes.push(step.outcome);
+		removes.push(...step.removes);
+	}
+	return { slot, changed, outcomes, removes };
+}
+
+/**
+ * The transactional body of a FRAME BATCH save (see SaveRequest.frameBatch):
+ * the single slot save's gates, lock and history once, every item applied on
+ * the working slot, ONE write, ONE history pair, the cascade of what the
+ * replaces released.
+ */
+async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Promise<SaveResult> {
+	const batch = await frameBatchSlotOf(request);
+	const { componentTipo, sectionTipo, sectionId, userId } = request;
+	const changedData = await applyWriteValueGates(batch.model, componentTipo, request.changedData);
+	await assertDataframeMainsAreMembers(batch.model, request, changedData);
+	const lane = await saveLaneOf(componentTipo, batch.model, request.lang);
+	await preLockLinkTargets('relation', changedData);
+	const locked = await lockExistingComponentKey(
+		batch.table,
+		'relation',
+		componentTipo,
+		sectionTipo,
+		sectionId,
+	);
+	const history = await beginSaveHistory({
+		bulkProcessId: request.bulkProcessId,
+		target: { table: batch.table, sectionTipo, sectionId },
+		column: 'relation',
+		componentTipo,
+		model: batch.model,
+		translatable: lane.translatable,
+		lang: lane.effectiveLang,
+		requestLang: request.lang,
+		userId,
+		lockedImage: locked.image,
+		callerMain: batch.main,
+	});
+	const stored = locked.items;
+	await absorbComponentItemIds(batch.table, sectionTipo, sectionId, componentTipo, stored);
+	const ctx: FrameBatchContext = { request, batch, lane };
+	const applied = await applyFrameItems(ctx, stored, changedData);
+	const result: SaveResult = {
+		ok: true,
+		message: 'ok',
+		data: applied.changed ? applied.slot : stored,
+	};
+	attachFrameBatchOutcome(result, request, applied.outcomes);
+	if (!applied.changed) return result;
+	await writeFrameBatch(ctx, stored, applied.slot, receipt);
+	await cascadeAppliedRemoves({
+		model: batch.model,
+		table: batch.table,
+		sectionTipo,
+		sectionId,
+		componentTipo,
+		userId,
+		removes: applied.removes,
+		bulkId: history.bulkId,
+	});
+	await finishSaveHistory(history, { saveTm: request.saveTm !== false, now: new Date() });
+	const removed = removedLocators([...stored], applied.slot);
+	if (removed.length > 0) result.removedItems = removed;
+	return result;
+}
+
+/** The batch's ONE write: leg B of the item-id law, then the slot key (null when empty). */
+async function writeFrameBatch(
+	ctx: FrameBatchContext,
+	stored: readonly unknown[],
+	slot: unknown[],
+	receipt: WriteReceipt,
+): Promise<void> {
+	const { request, batch } = ctx;
+	assertNoIntroducedDuplicateIds(request, batch.model, stored, slot, false);
+	await persistRecordKeys(
+		{ table: batch.table, sectionTipo: request.sectionTipo, sectionId: request.sectionId },
+		[{ column: 'relation', key: request.componentTipo, value: slot.length === 0 ? null : slot }],
+		saveAuditStamp(request, request.userId),
+		{ actor: request.userId, receipt },
+	);
+	await absorbComponentItemIds(
+		batch.table,
+		request.sectionTipo,
+		request.sectionId,
+		request.componentTipo,
+		slot,
+	);
 }

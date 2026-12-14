@@ -268,8 +268,20 @@ async function lockedKey(
 	return readMatrixKeyForUpdate(table, sectionTipo, Math.trunc(sectionId), column, key);
 }
 
-/** The direct parent nodes of `node`, read FOR SHARE (rule 2). */
-async function sharedParents(node: NodeRef): Promise<NodeRef[]> {
+/**
+ * The parent links a caller has JUDGED but not written yet — an importer that
+ * stages a run's appends and saves each field once at the end (the RDF
+ * executor, RCY-052): `(node, parentTipo)` answers the items staged into that
+ * node's parent key. The cycle walk reads them as if stored, so an append is
+ * judged against the graph the run's later saves will leave.
+ */
+export type PendingParentItems = (
+	node: { section_tipo: string; section_id: number },
+	parentTipo: string,
+) => readonly unknown[];
+
+/** The direct parent nodes of `node`, read FOR SHARE (rule 2), plus any `pending` ones. */
+async function sharedParents(node: NodeRef, pending?: PendingParentItems): Promise<NodeRef[]> {
 	const parentTipo = await getParentTipo(node.section_tipo);
 	if (parentTipo === null) return [];
 	const table = await getMatrixTableFromTipo(node.section_tipo);
@@ -282,7 +294,8 @@ async function sharedParents(node: NodeRef): Promise<NodeRef[]> {
 			'relation',
 			parentTipo,
 		)) ?? [];
-	return items.map(nodeOf).filter((parent): parent is NodeRef => parent !== null);
+	const staged = pending?.(node, parentTipo) ?? [];
+	return [...items, ...staged].map(nodeOf).filter((parent): parent is NodeRef => parent !== null);
 }
 
 /**
@@ -291,11 +304,15 @@ async function sharedParents(node: NodeRef): Promise<NodeRef[]> {
  * elsewhere in the hierarchy still terminates (rule 3). No record memo: the
  * memo would answer a version the lock never saw.
  */
-async function lockedAncestorsReach(start: NodeRef, target: NodeRef): Promise<boolean> {
+async function lockedAncestorsReach(
+	start: NodeRef,
+	target: NodeRef,
+	pending?: PendingParentItems,
+): Promise<boolean> {
 	const visited = new Set<string>([`${start.section_tipo}_${start.section_id}`]);
 	const queue: NodeRef[] = [start];
 	for (let node = queue.shift(); node !== undefined; node = queue.shift()) {
-		for (const parent of await sharedParents(node)) {
+		for (const parent of await sharedParents(node, pending)) {
 			if (sameNode(parent, target)) return true;
 			const key = `${parent.section_tipo}_${parent.section_id}`;
 			if (visited.has(key)) continue;
@@ -312,12 +329,14 @@ async function lockedAncestorsReach(start: NodeRef, target: NodeRef): Promise<bo
  * descendant of it. Locks the child row first (re-entrant for a caller that
  * already holds it; outside a transaction that lock refuses, `internal.invariant`).
  * Refuses with `tree.cycle`; a missing child row answers nothing here (the
- * write's own S2-02 check refuses it).
+ * write's own S2-02 check refuses it). `pending`: links judged but not written
+ * yet (see {@link PendingParentItems}) — walked as if stored.
  */
 export async function assertParentLinksAcyclic(
 	child: { section_tipo: string; section_id: number },
 	before: readonly unknown[],
 	after: readonly unknown[],
+	pending?: PendingParentItems,
 ): Promise<void> {
 	const childNode: NodeRef = {
 		section_tipo: child.section_tipo,
@@ -329,7 +348,10 @@ export async function assertParentLinksAcyclic(
 		{ table, sectionTipo: childNode.section_tipo, sectionId: childNode.section_id },
 	]);
 	for (const candidate of addedNodes(before, after)) {
-		if (sameNode(candidate, childNode) || (await lockedAncestorsReach(candidate, childNode))) {
+		if (
+			sameNode(candidate, childNode) ||
+			(await lockedAncestorsReach(candidate, childNode, pending))
+		) {
 			throw new DedaloError('tree.cycle', {
 				coordinates: {
 					section_tipo: childNode.section_tipo,

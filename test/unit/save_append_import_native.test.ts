@@ -61,7 +61,7 @@ const SELECT = 'test91'; // component_select — single choice, refuses append
 const CAP_TLD = 'zzapx';
 const CAPPED = `${CAP_TLD}1`; // component_portal, data_limit 1, targets test3
 const ALIAS = `${CAP_TLD}2`; // component_alias of PORTAL (the verdict door's scope leg)
-const PARENT = 'test195'; // component_relation_parent (cycle-checked from the database)
+const PARENT = 'test195'; // component_relation_parent (judged: rule + cycle check over db + pending)
 const COVERED = 'test199'; // component_portal an observer recomputes (a covered slot)
 const USER_ID = -1;
 const ROOT: Principal = { userId: USER_ID, isGlobalAdmin: true, isDeveloper: true };
@@ -479,7 +479,7 @@ describe('appendImport — the per-item verdict door (RCY-052)', () => {
 		expect(await stored(host, 'relation', PORTAL)).toHaveLength(2);
 	}, 30000);
 
-	test('its scope: a plain relation append — never a parent link, a covered slot, an alias, a single choice, a literal', async () => {
+	test('its scope: a plain relation append (a parent link included — judged, rdf_import_bounds_native T + parent_link_rule_doors_native L) — never a covered slot, an alias, a single choice, a literal', async () => {
 		// anti-vacuity: each excluded tipo IS what it stands for
 		const { getModelByTipo } = await import('../../src/core/ontology/resolver.ts');
 		const { resolveDataTipo } = await import('../../src/core/ontology/alias.ts');
@@ -488,7 +488,8 @@ describe('appendImport — the per-item verdict door (RCY-052)', () => {
 		expect(await isCoveredObserverTipo(COVERED)).toBe(true);
 		expect(await resolveDataTipo(ALIAS)).toBe(PORTAL);
 		expect(await isJudgeableRelationAppend(PORTAL)).toBe(true);
-		for (const tipo of [PARENT, COVERED, ALIAS, SELECT, GEO]) {
+		expect(await isJudgeableRelationAppend(PARENT)).toBe(true);
+		for (const tipo of [COVERED, ALIAS, SELECT, GEO]) {
 			expect(await isJudgeableRelationAppend(tipo), tipo).toBe(false);
 		}
 	}, 30000);

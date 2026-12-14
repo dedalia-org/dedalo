@@ -761,7 +761,12 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// chokepoint's image_id stem rules (judgeRestoredStems → record_write.ts
 	// assertColumnStemRules) — a JUDGE again, the bytes still past persist*, so
 	// still PENDING (gate archive_structural_sections_native S1/S2).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '08dd867132126e15' },
+	// RE-PINNED 2026-12-14 (owner ruling "map by name, drop + report"): the
+	// skipped-reference rewrite now records each dropped target in the restore's
+	// ledger (rewriteSkippedReferences(…, ctx.referenceLedger)) — a report, no
+	// write; the bytes still past persist*, so still PENDING (gate
+	// archive_structural_sections_native T1/T1b).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '910943985ea48d72' },
 };
 
 const bodyHash = (body: string): string =>
