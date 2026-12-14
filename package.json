@@ -91,7 +91,7 @@
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^1.16.0",
-		"@geoman-io/leaflet-geoman-free": "2.20.8",
+		"@geoman-io/leaflet-geoman-free": "2.20.9",
 		"@highlightjs/cdn-assets": "11.12.0",
 		"@jaames/iro": "5.5.2",
 		"@modelcontextprotocol/sdk": "^1.32.2",
