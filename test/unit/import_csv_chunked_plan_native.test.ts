@@ -167,14 +167,18 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 	test(
 		'A the plan walks hold a bounded heap: 4× the rows add (almost) nothing to the peak',
 		async () => {
-			const small = await heapChild(25_000);
-			const large = await heapChild(100_000);
+			// BOTH points past the warm-up: in the CI image (Linux) the walk keeps a window
+			// of ~4 chunks live before the peak flattens — measured 2026-12-14: 25k rows
+			// 11.8 MB, 50k 14.08, 100k 14.09, 200k 14.10 (macOS flat from 25k). A pair
+			// starting at 25k measured the warm-up (2.2 MB), not growth with the rows.
+			const small = await heapChild(50_000);
+			const large = await heapChild(200_000);
 			// the probe really sampled the walks (two passes, a sample every 2 000 row reads)
-			expect(small.samples).toBeGreaterThanOrEqual(25);
-			expect(large.samples).toBeGreaterThanOrEqual(100);
-			expect([small.rowsTotal, large.rowsTotal]).toEqual([25_000, 100_000]);
-			// A whole-file plan grows by ~450 B × 75 000 more cells (~34 MB measured);
-			// an uncapped report by ~75 000 more lines (~6 MB). Chunked: noise.
+			expect(small.samples).toBeGreaterThanOrEqual(50);
+			expect(large.samples).toBeGreaterThanOrEqual(200);
+			expect([small.rowsTotal, large.rowsTotal]).toEqual([50_000, 200_000]);
+			// A whole-file plan grows by ~450 B × 150 000 more cells (~34 MB per 75 000);
+			// an uncapped report by ~150 000 more lines (~6 MB per 75 000). Chunked: noise.
 			const extraMb = (large.peakGrowth - small.peakGrowth) / 1024 / 1024;
 			expect(extraMb).toBeLessThan(2);
 			// the chunk itself is bounded too (CSV_PLAN_CHUNK_CELLS × ~450 B + the warm graph)
