@@ -1677,6 +1677,8 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 	const SELF_REGISTERED: Record<string, string> = {
 		'src/core/ontology/cache_invalidation.ts#registerOntologyCacheClearer':
 			'each module registers the clearer of its own ontology cache (directly, or through the cache factories) when it loads',
+		'src/core/ontology/cache_invalidation.ts#registerOntologyCacheSizer':
+			'createOntologyCache registers the size of the cache it creates, at the creating module’s load (the unknown-tipo gates’ measure); a record write never reads it',
 		'src/core/section_record/save_event.ts#registerSectionDataListener':
 			'each module registers the invalidation of its own section-data cache when it loads',
 		'src/core/ontology/model_section.ts#registerPairingChangeListener':
