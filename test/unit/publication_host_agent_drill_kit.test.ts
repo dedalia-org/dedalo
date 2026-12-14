@@ -264,7 +264,13 @@ describe('drill kit — the exec stand-ins', () => {
 			code: 0,
 			out: `${unit} loaded active running drill scratch\n`,
 		});
-		const me = Bun.spawnSync(['id', '-un'], { stdout: 'pipe' }).stdout.toString();
+		// The drill's own account: its name, or its uid when it has none (the CI image's bare 1001).
+		const named = Bun.spawnSync(['id', '-un'], { stdout: 'pipe', stderr: 'pipe' });
+		const me =
+			named.exitCode === 0
+				? named.stdout.toString()
+				: Bun.spawnSync(['id', '-u'], { stdout: 'pipe' }).stdout.toString();
+		expect(me).toMatch(/^\S+\n$/);
 		expect(out('show', '--property=User', '--value', unit)).toEqual({ code: 0, out: me });
 		expect(out('show', '--property=User', '--value', 'dedalo-publication-api-v2')).toEqual({
 			code: 0,

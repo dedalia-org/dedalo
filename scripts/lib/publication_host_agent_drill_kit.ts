@@ -388,8 +388,11 @@ export function renderStandIns(input: StandInInput): StandIns {
 		// The listener-identity proof (exec.ts v2PortOwnership, RCY-104): the unit's User=. The
 		// stand-in starts v2 and its scratch as the drill's own account, so that is the answer;
 		// the agent resolves it with the real /usr/bin/id and reads the real /proc/net/tcp.
+		// An account with no passwd entry (the CI image's bare uid 1001) has no name: then the
+		// numeric uid, as systemd's User= accepts it and the agent's `id -u <user>` resolves it.
 		`\t${q(`show --property=User --value ${input.v2Unit}`)}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
-		'\t\texec id -un ;;',
+		// (GNU id -un prints the number AND fails for a nameless uid: print only on success.)
+		'\t\tif name="$(id -un 2>/dev/null)"; then printf \'%s\\n\' "$name"; exit 0; fi; exec id -u ;;',
 		`\t${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
 		`\t\tport="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; port="\${port%.service}"`,
 		`\t\tf=${pid}.scratch-"$port"`,
