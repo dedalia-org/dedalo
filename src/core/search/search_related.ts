@@ -49,6 +49,7 @@
  * returns only records whose relation column matches EVERY locator.
  */
 
+import type { SectionId } from '../concepts/section_id.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -1315,11 +1316,8 @@ async function hubPageOwners(
 		 ORDER BY r.section_id ASC, r.section_tipo ASC
 		 LIMIT ${window}`,
 		params,
-	)) as { section_tipo: string; section_id: number | string }[];
-	return rows.map((row) => ({
-		section_tipo: row.section_tipo,
-		section_id: Number(row.section_id),
-	}));
+	)) as { section_tipo: string; section_id: SectionId }[]; // int4 column: always a number
+	return rows.map((row) => ({ section_tipo: row.section_tipo, section_id: row.section_id }));
 }
 
 /**

@@ -23,6 +23,7 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { asSectionId } from '../../src/core/concepts/section_id.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import {
@@ -67,8 +68,8 @@ test('two hits over two sections of one table fetch exactly two rows (cross prod
 	expect(table).not.toBeNull();
 	expect(await getMatrixTableFromTipo(T2)).toBe(table); // one table: the cross-product situation
 	const rows = await fetchExactPairRows(table as string, [
-		{ section_tipo: T1, section_id: '1' },
-		{ section_tipo: T2, section_id: 2 },
+		{ section_tipo: T1, section_id: asSectionId(1) },
+		{ section_tipo: T2, section_id: asSectionId(2) },
 	]);
 	expect(rows.map((row) => `${row.section_tipo}_${row.section_id}`).sort()).toEqual([
 		`${T1}_1`,
@@ -76,10 +77,10 @@ test('two hits over two sections of one table fetch exactly two rows (cross prod
 	]);
 	// Every hit pair, and nothing else, even when the pairs cover the product.
 	const all = await fetchExactPairRows(table as string, [
-		{ section_tipo: T1, section_id: 1 },
-		{ section_tipo: T1, section_id: 2 },
-		{ section_tipo: T2, section_id: 1 },
-		{ section_tipo: T2, section_id: 2 },
+		{ section_tipo: T1, section_id: asSectionId(1) },
+		{ section_tipo: T1, section_id: asSectionId(2) },
+		{ section_tipo: T2, section_id: asSectionId(1) },
+		{ section_tipo: T2, section_id: asSectionId(2) },
 	]);
 	expect(all).toHaveLength(4);
 });

@@ -47,7 +47,11 @@ import { readerTagLocatorAccess } from '../components/component_text_area/tag_lo
 import { getComponentModel, getRenderClass } from '../components/registry.ts';
 import type { RenderClass } from '../components/types.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import {
+	canonicalizeStoredSectionId,
+	isSectionId,
+	type SectionId,
+} from '../concepts/section_id.ts';
 import { type ClientPage, offsetPastPage } from '../concepts/sqo.ts';
 import { getActiveTlds } from '../db/dd_ontology.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixRecord } from '../db/matrix.ts';
@@ -277,12 +281,12 @@ export function rememberGridRecord(
  */
 export async function fetchExactPairRows(
 	table: string,
-	pairs: readonly { section_tipo: string; section_id: string | number }[],
+	pairs: readonly { section_tipo: string; section_id: SectionId }[],
 ): Promise<Record<string, unknown>[]> {
 	const projection = MATRIX_JSONB_COLUMNS.map((column) => `"${column}"`).join(', ');
 	const bound = pairs.map((pair) => ({
 		section_tipo: pair.section_tipo,
-		section_id: Number(pair.section_id),
+		section_id: pair.section_id,
 	}));
 	// Bun.sql array-param trap: bind the pairs as JSON text (repo idiom).
 	return (await sql.unsafe(
@@ -334,6 +338,20 @@ async function groupTargetsByTable(
 }
 
 /**
+ * The targets that ARE record addresses, as SectionId pairs. A target id that is
+ * not one (a NaN, a padded remote id) is no row: left out, it is a miss (pinned
+ * unreadable) exactly as the unmatched bind was before.
+ */
+function addressPairs(list: GridTarget[]): { section_tipo: string; section_id: SectionId }[] {
+	return list.flatMap((target) => {
+		const sectionId = Number(target.section_id);
+		return isSectionId(sectionId)
+			? [{ section_tipo: target.section_tipo, section_id: sectionId }]
+			: [];
+	});
+}
+
+/**
  * One table's exact pairs pinned; misses stay unreadable → null (PHP renders
  * empty cells). A miss is a target the FETCH did not return — never one the
  * map lacks: an overflow clear mid-batch evicts fetched rows, and reading the
@@ -346,7 +364,7 @@ async function prefetchTable(
 	limit: number,
 ): Promise<void> {
 	const fetched = new Set<string>();
-	for (const row of await fetchExactPairRows(table, list)) {
+	for (const row of await fetchExactPairRows(table, addressPairs(list))) {
 		const key = `${row.section_tipo}_${row.section_id}`;
 		fetched.add(key);
 		rememberGridRecord(records, key, gridRecordOf(row), limit);
