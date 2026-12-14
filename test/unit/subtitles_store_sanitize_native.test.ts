@@ -201,6 +201,9 @@ function expectClean(value: unknown): void {
  * live zzsub situation) and prints the stored src; its record is swept.
  */
 const MEDIA_CHILD = `
+// the master ontology's retired-property notices (an author's report about shipped
+// data, ontology/retired_property_notice.ts) are no output of the transform under test
+(await import('./src/core/ontology/retired_property_notice.ts')).divertRetiredPropertyNotices(() => {});
 const { config } = await import('./src/config/config.ts');
 const { insertMatrixRecordWithCounter, deleteMatrixRecord } = await import('./src/core/db/matrix_write.ts');
 const { readMatrixRecord } = await import('./src/core/db/matrix.ts');

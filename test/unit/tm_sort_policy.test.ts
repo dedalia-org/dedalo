@@ -164,9 +164,11 @@ describe('time machine (dd15) sort policy', () => {
 			`${secretFreeSnapshotValue('tm')} ASC NULLS LAST, tm."id" ASC`,
 		);
 		for (const column of new Set(Object.values(TM_ORDER_COLUMN))) {
-			if (column === 'data') continue;
 			const sql = buildTmOrderSql(column, 'DESC');
-			expect(sql.startsWith(`tm."${column}"`), `${column} not qualified: ${sql}`).toBe(true);
+			// the Value key is the secret-free projection (asserted exactly above): it
+			// opens with no bare column, but no bare identifier may reach it either
+			const qualified = column === 'data' || sql.startsWith(`tm."${column}"`);
+			expect(qualified, `${column} not qualified: ${sql}`).toBe(true);
 			expect(/(^|[ ,])(?!tm\.)[a-z_]+ (ASC|DESC)/.test(sql), `bare identifier in: ${sql}`).toBe(
 				false,
 			);

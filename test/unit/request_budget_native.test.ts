@@ -596,6 +596,12 @@ describe('request weight budget — E2', () => {
 			// C1 RCY-130 (19ec81a9c1): the related-reads family's paged note marks + cells
 			'src/core/components/component_text_area/tags_info.ts tags_info.notes',
 			'src/core/resolve/related_sections.ts related_sections.cells',
+			// C1 RCY-130 review folds: tags_persons charges its owner reads and its
+			// candidates' labels before running them (1f2ae522cf); the relation-list
+			// grid is weighed before it is read (cfa852123a)
+			'src/core/components/component_text_area/tags_persons.ts tags_persons.owners',
+			'src/core/components/component_text_area/tags_persons.ts tags_persons.labels',
+			'src/core/resolve/relation_list.ts relation_list.cells',
 			'tools/tool_posterframe/server/index.ts tool_posterframe.identifying_hits',
 			// C10 (delta re-audit 2026-12-13): the tool targets door, the CSV
 			// column map and the export's declared columns

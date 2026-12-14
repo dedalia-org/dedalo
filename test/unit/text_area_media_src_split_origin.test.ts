@@ -19,6 +19,9 @@ import { describe, expect, test } from 'bun:test';
 const SPLIT_ORIGIN_BASE = 'http://media.example.test:8080/dedalo/media/';
 
 const CHILD_PROGRAM = `
+// the master ontology's retired-property notices (an author's report about shipped
+// data, ontology/retired_property_notice.ts) are no output of the transform under test
+(await import('./src/core/ontology/retired_property_notice.ts')).divertRetiredPropertyNotices(() => {});
 const { config } = await import('./src/config/config.ts');
 const { situation, ensureSituation, dropSituation } = await import(
   './src/core/test_data/situations/situation.ts'

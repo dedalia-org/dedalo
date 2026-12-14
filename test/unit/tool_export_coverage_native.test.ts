@@ -104,16 +104,22 @@ const GEO_ENTRY = {
 	lon: 2.17,
 	zoom: 12,
 	alt: 16,
+	// the stored layer shape (component_geolocation.js header): an integer
+	// layer_id is the save door's law (RCY-290, src/core/geo/entry_gate.ts)
 	lib_data: [
 		{
-			type: 'FeatureCollection',
-			features: [
-				{
-					type: 'Feature',
-					geometry: { type: 'Point', coordinates: [2.17, 41.38] },
-					properties: { popup: '<p>x</p><p>y &quot;z&quot;</p>' },
-				},
-			],
+			layer_id: 1,
+			layer_data: {
+				type: 'FeatureCollection',
+				features: [
+					{
+						type: 'Feature',
+						geometry: { type: 'Point', coordinates: [2.17, 41.38] },
+						properties: { popup: '<p>x</p><p>y &quot;z&quot;</p>' },
+					},
+				],
+			},
+			user_layer_name: 'layer_1',
 		},
 	],
 	sources: [

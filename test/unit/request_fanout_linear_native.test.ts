@@ -230,11 +230,17 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
 				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
 				{ tipo: GRANTED, parent: 'self', section_tipo: [SECTION] },
-				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION, mode: 'edit' },
+				// differs in a PRESENTATION key (a client's `mode` is no longer one — RCY-032,
+				// client_mode_flip_native: a section column's mode is the server's)
+				{ tipo: GRANTED, parent: 'self', section_tipo: SECTION, view: 'mini' },
 			]);
 			const granted = built.filter((ddo) => ddo.tipo === GRANTED);
 			expect(granted).toHaveLength(3);
-			expect(granted.map((ddo) => ddo.mode).sort()).toEqual(['edit', 'list', 'list']);
+			expect(granted.map((ddo) => String(ddo.view)).sort()).toEqual([
+				'mini',
+				'undefined',
+				'undefined',
+			]);
 		});
 
 		test('E2: every FRESH ddo build is charged before it runs — past the budget, refused typed', async () => {
@@ -396,12 +402,18 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			expect(built.filter((ddo) => ddo.tipo === GRANTED && ddo.parent === PORTAL)).toHaveLength(1);
 		});
 
-		test('a parent declaring several sections is built at each ADMITTED one only (targets unioned)', async () => {
+		test('a NESTED parent declaring several sections is built at each ADMITTED one only (targets unioned)', async () => {
+			// PORTAL under test62 (test3 → test65), declaring [test3, test65]; the
+			// non-admin reads it at test65 only
 			const map = [
-				{ tipo: PORTAL, parent: 'self', section_tipo: [SECTION, 'test65'] },
+				{ tipo: 'test62', parent: 'self', section_tipo: SECTION },
+				{ tipo: PORTAL, parent: 'test62', section_tipo: [SECTION, 'test65'] },
 				{ tipo: GRANTED, parent: PORTAL },
 			];
-			const narrowed = await buildsWhileStaging(map, nonAdmin, [`test65/${PORTAL}`]);
+			const narrowed = await buildsWhileStaging(map, nonAdmin, [
+				`${SECTION}/test62`,
+				`test65/${PORTAL}`,
+			]);
 			expect(narrowed.calls.filter((call) => call.startsWith(`${PORTAL}@`))).toEqual([
 				`${PORTAL}@test65`,
 			]);
@@ -410,6 +422,20 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			expect(both.calls.filter((call) => call.startsWith(`${PORTAL}@`)).sort()).toEqual([
 				`${PORTAL}@${SECTION}`,
 				`${PORTAL}@test65`,
+			]);
+		});
+
+		test("a section's DIRECT child is built once, at the section its rows are read from, whatever it declares (RCY-007)", async () => {
+			// a direct column is emitted from each row's own record (read_source.ts
+			// emitRow): declaring test65 too adds no build there — it is judged at the
+			// row section at emission (the column gate), never read from test65
+			const map = [
+				{ tipo: PORTAL, parent: 'self', section_tipo: [SECTION, 'test65'] },
+				{ tipo: GRANTED, parent: PORTAL },
+			];
+			const { calls } = await buildsWhileStaging(map, root);
+			expect(calls.filter((call) => call.startsWith(`${PORTAL}@`))).toEqual([
+				`${PORTAL}@${SECTION}`,
 			]);
 		});
 
