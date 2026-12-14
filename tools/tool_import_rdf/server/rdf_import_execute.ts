@@ -860,9 +860,43 @@ async function writeOrStage(
 		lang === 'lg-nolan' &&
 		appendsInto(model, items) &&
 		(await isJudgeableAppend(record, componentTipo, model));
-	return stageable
-		? stageItems(run, record, componentTipo, items, model)
-		: saveItems(run, record, componentTipo, lang, items, model);
+	if (stageable) return stageItems(run, record, componentTipo, items, model);
+	await flushParentsBeforeTreeWrite(run, componentTipo);
+	return saveItems(run, record, componentTipo, lang, items, model);
+}
+
+/** The models whose save writes a parent key (a children write writes each child's). */
+const TREE_KEY_MODELS: ReadonlySet<string> = new Set([
+	'component_relation_parent',
+	'component_relation_children',
+]);
+
+/**
+ * A write saved NOW that writes a parent key — a children link (children_write
+ * sets each child's parent key), or a parent link out of the judge's scope (an
+ * alias) — runs the chokepoint's cycle check against the DATABASE, where the
+ * parent links this IRI staged are not yet. So every staged parent field is
+ * written first ({@link flushField}) and taken off the stage, journaled: a
+ * refused op's savepoint takes the writes back and the journal puts the items
+ * back on the stage. A loop with a staged link is then the save's own refusal
+ * at its op (`tree.cycle`, a skip), never a fault at the final flush.
+ */
+async function flushParentsBeforeTreeWrite(run: IriRun, componentTipo: string): Promise<void> {
+	const model = await getModelByTipo(await resolveDataTipo(componentTipo));
+	if (model === null || !TREE_KEY_MODELS.has(model)) return;
+	for (const field of run.staged.values()) {
+		if ((await getModelByTipo(field.componentTipo)) !== 'component_relation_parent') continue;
+		await flushField(run, field);
+		unstage(run, field);
+	}
+}
+
+/** Take a written field's items off the stage (journaled: a rollback puts them back). */
+function unstage(run: IriRun, field: StagedField): void {
+	const items = field.items.splice(0);
+	run.undo.push(() => {
+		field.items.push(...items);
+	});
 }
 
 /** A field the save door's verdict doors judge: a relation append, or a component_iri one. */

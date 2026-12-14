@@ -299,6 +299,7 @@ const CODE = 'test162'; // component_input_text, member
 const IRI = 'test140'; // component_iri, member
 const PORTAL = 'test80'; // component_portal → test3, member
 const PARENT = 'test71'; // component_relation_parent of test3's own tree (section_map parent)
+const CHILDREN = 'test201'; // component_relation_children of test3 (relation → test71)
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const RUN = `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
 const iriOf = (name: string): string => `http://zz.test/rdf-bounds/${RUN}/${name}`;
@@ -633,6 +634,57 @@ describe.skipIf(!DB_READY)('T: one field, one history pair (RCY-052 residue)', (
 		const t0 = report.created.find((entry) => entry.label.endsWith('/t0'))?.section_id;
 		expect(t0).toBeGreaterThan(0);
 		expect(await links(t0 as number, PARENT)).toEqual([]);
+		expect((await portalHistory(caller, PARENT)).rows).toBe(2);
+	}, 120_000);
+
+	test('T: an IMMEDIATE parent-key write (a children link) sees the parent links staged before it — a loop is a skip at its op (tree.cycle), the IRI commits', async () => {
+		const caller = await newRecord();
+		// caller → t0 is staged (a broader link); caller.children ← t0 then writes t0's parent
+		// key = caller AT ITS OP (a children write is saved, not staged): the loop
+		const plan = linksPlan('tm-children-cycle', 1, PARENT);
+		const narrower: RdfLinkOp = {
+			...BASE,
+			op: 'link',
+			target: CALLER,
+			section_tipo: SECTION,
+			component_tipo: CHILDREN,
+			model: null,
+			to: ref('t0'),
+			to_section_tipo: SECTION,
+		};
+		const report = await rdf(caller, [{ ...plan, ops: [...plan.ops, narrower] }]);
+		// unseen by the children write's cycle check, the staged link met the loop at the flush:
+		// the whole IRI failed
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(report.skipped.map((entry) => entry.code)).toContain('tree.cycle');
+		expect(await links(caller, PARENT)).toHaveLength(1);
+		const t0 = report.created.find((entry) => entry.label.endsWith('/t0'))?.section_id;
+		expect(await links(t0 as number, PARENT)).toEqual([]);
+	}, 120_000);
+
+	test('T: an immediate children write that closes NO loop flushes the staged parent links once — the end of the IRI writes them no second time', async () => {
+		const caller = await newRecord();
+		const plan = linksPlan('tm-children-ok', 2, PARENT);
+		// caller → t0 staged; then caller.children ← t1 (t1's parent = caller: no loop)
+		const narrower: RdfLinkOp = {
+			...BASE,
+			op: 'link',
+			target: CALLER,
+			section_tipo: SECTION,
+			component_tipo: CHILDREN,
+			model: null,
+			to: ref('t1'),
+			to_section_tipo: SECTION,
+		};
+		const [term0, link0, term1] = plan.ops;
+		const report = await rdf(caller, [
+			{ ...plan, ops: [term0, link0, term1, narrower] as RdfImportOp[] },
+		]);
+		// re-saved at the end, the flushed links answer `duplicate`: a fault, the IRI rolls back
+		expect(report.iris[0]?.error ?? null).toBeNull();
+		expect(await links(caller, PARENT)).toHaveLength(1);
+		const t1 = report.created.find((entry) => entry.label.endsWith('/t1'))?.section_id;
+		expect(await links(t1 as number, PARENT)).toEqual([caller]);
 		expect((await portalHistory(caller, PARENT)).rows).toBe(2);
 	}, 120_000);
 

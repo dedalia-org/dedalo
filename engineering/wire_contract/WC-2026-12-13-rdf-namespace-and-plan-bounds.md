@@ -166,3 +166,21 @@
 - **Docs:** tool_import_dedalo_csv (repeated ids), tool_import_files (portal link per file),
   assistant privacy_and_security (write mode).
 - **Wire:** no fixture change.
+
+## Addendum 2026-12-14 (C4, review fold) — an immediate parent-key write sees the staged links
+
+- **Hole (adversarial review of 2a343a8ee2):** "no flush meets a cycle the judge missed" held only
+  while every parent-key write of the IRI was staged. A write saved at its op that writes a parent
+  key — a `component_relation_children` link (children_write sets each child's parent key), or a
+  parent link through an alias (out of the judge's scope) — ran the chokepoint's cycle check
+  against the database alone: a loop with a staged broader link passed its op and the final flush
+  failed the whole IRI (`tree.cycle`).
+- **Fix:** `flushParentsBeforeTreeWrite` (rdf_import_execute.ts): before such a write, every staged
+  parent field is written (`flushField`) and taken off the stage, journaled — a refused op's
+  savepoint takes the writes back and the journal restores the stage. The loop is then the save's
+  own refusal at its op (a skip). `judgeRelationAppend`'s `pending` is now REQUIRED (`null` only
+  for an appender that stages no parent link).
+- **Gates:** `rdf_import_bounds_native` T — a children write closing a loop with a staged link →
+  skip `tree.cycle`, IRI commits; a children write closing none → the flushed links are not
+  re-saved at the end (2 history rows). Mutants red: flush before the tree write off, unstage off,
+  children model off the trigger set.

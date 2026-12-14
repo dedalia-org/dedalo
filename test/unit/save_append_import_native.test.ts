@@ -468,7 +468,7 @@ describe('appendImport — the per-item verdict door (RCY-052)', () => {
 		};
 		const before = await stored(host, 'relation', PORTAL);
 		// the door locks the targets to its caller's COMMIT: it runs inside the caller's transaction
-		const verdicts = await withTransaction(() => judgeRelationAppend(request, before));
+		const verdicts = await withTransaction(() => judgeRelationAppend(request, before, null));
 		expect(verdicts).toEqual(['added', 'duplicate', 'dropped']);
 		// write-free: the key and the history are untouched
 		expect(await stored(host, 'relation', PORTAL)).toEqual(before);
@@ -512,6 +512,7 @@ describe('appendImport — the per-item verdict door (RCY-052)', () => {
 				changedData: [{ action: 'set_data', value: [] }],
 			},
 			[],
+			null,
 		).catch((error: unknown) => error);
 		expect(refusal).toBeInstanceOf(DedaloError);
 		expect((refusal as DedaloError).code).toBe('request.invalid_data');

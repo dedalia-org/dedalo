@@ -1974,7 +1974,9 @@ function appendVerdictsOf(outcome: AppendMergeResult, count: number): AppendItem
  *     render check, `relation.insert_refused`) and the CYCLE CHECK
  *     (`tree.cycle`, assertParentLinksAcyclic) over the database PLUS
  *     `pending` — the parent links the appender has judged into OTHER fields
- *     and not written yet ({@link PendingParentItems}). Each accepted link is
+ *     and not written yet ({@link PendingParentItems}); REQUIRED, `null` only for
+ *     an appender that stages no parent link (a missing overlay would judge a
+ *     staged loop against the database alone). Each accepted link is
  *     judged against every link accepted before it, so the graph the final
  *     saves leave is acyclic, and so is every prefix of it (a save writes a
  *     subset of it): no final save meets a cycle the judge did not.
@@ -1988,7 +1990,7 @@ function appendVerdictsOf(outcome: AppendMergeResult, count: number): AppendItem
 export async function judgeRelationAppend(
 	givenRequest: SaveRequest,
 	existing: readonly unknown[],
-	pending?: PendingParentItems,
+	pending: PendingParentItems | null,
 ): Promise<AppendItemVerdict[]> {
 	const request = await judgedAppendRequest(givenRequest);
 	const model = (await getModelByTipo(request.componentTipo)) as string;
@@ -2033,7 +2035,7 @@ async function judgeParentLinks(
 	model: string,
 	before: readonly unknown[],
 	after: readonly unknown[],
-	pending: PendingParentItems | undefined,
+	pending: PendingParentItems | null,
 ): Promise<void> {
 	if (model !== 'component_relation_parent') return;
 	await assertAddedParentLinksAllowed({
@@ -2048,7 +2050,7 @@ async function judgeParentLinks(
 	});
 	const { assertParentLinksAcyclic } = await import('../../relations/parent.ts');
 	const child = { section_tipo: request.sectionTipo, section_id: request.sectionId };
-	await assertParentLinksAcyclic(child, before, after, pending);
+	await assertParentLinksAcyclic(child, before, after, pending ?? undefined);
 }
 
 /**
