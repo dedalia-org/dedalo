@@ -83,7 +83,9 @@ export async function resetRootPassword(
 ): Promise<RootOperatorOutcome> {
 	const hash = await hashRootPassword(password);
 	await writeRootHash(hash);
-	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_password_reset');
+	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_password_reset', {
+		callerAudits: true,
+	});
 	await recordOperatorRun(actor, 'SAVE', PASSWORD_COMPONENT, {
 		msg: 'Root password reset by the operator command line',
 		action: ROOT_PASSWORD_RESET_ACTION,
@@ -97,7 +99,9 @@ export async function resetRootPassword(
 
 /** End every open root session (and its media marker). Writes no record. */
 export async function endRootSessions(actor: RootOperatorActor): Promise<RootOperatorOutcome> {
-	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_sessions_end');
+	const revocation = revokeAccountAccess(ROOT_SECTION_ID, 'root_sessions_end', {
+		callerAudits: true,
+	});
 	const { LOGIN_ACTIVITY_TIPO } = await import('./auth.ts');
 	await recordOperatorRun(actor, 'LOG OUT', LOGIN_ACTIVITY_TIPO, {
 		msg: 'Root sessions ended by the operator command line',

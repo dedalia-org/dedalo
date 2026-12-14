@@ -29,7 +29,7 @@
  *    related record matches" whatever its siblings are.
  * Under $or/$nor every leaf is independent (EXISTS distributes over OR).
  *
- * TWO PHYSICAL SHAPES, one answer:
+ * THREE PHYSICAL SHAPES, one answer:
  *   FORWARD  correlated EXISTS / NOT EXISTS from the main row: unnest each
  *            hop's locators and join the step table on the locator identity,
  *            the hop ACL in the join ON — the same join text buildJoinChain
@@ -48,8 +48,28 @@
  *            hop ACL or not — the row the forward join reads. Without it a
  *            locator naming a record of another table matched through that
  *            record's own index rows (TODO-012, owner decision 20).
+ *   CONTAINMENT  REVERSE where the index does NOT cover a source table
+ *            (matrix_activity, matrix_time_machine — no sync trigger): each hop
+ *            walked back into its source table through that table's own GIN
+ *            index on `relation` (`@>` a locator naming the target, int and
+ *            text section_id), the intermediate source being the hop's step
+ *            table row under its ACL, as in REVERSE. Same conditions as
+ *            REVERSE, plus ONE main table and a GIN index on every source
+ *            table (relationGinIndexCovers); otherwise FORWARD. `@>` is
+ *            numeric-equal (a stored 1.0 contains 1), so each candidate is
+ *            re-checked with the forward locator identity (holdsLocator).
+ *            Measured monedaiberica 2026-12-10, activity dd542 count by "who"
+ *            (dd543 → dd128 username 'root', 93,174 rows): forward 105,874 ms
+ *            (seq scan, users re-probed per activity row) vs 420–459 ms
+ *            (Bitmap Index Scan on matrix_activity_relation_gin_idx).
+ *            Accepted trade-off: a BROAD leaf is slower walked back — username
+ *            'a' (54 of 79 users, 741,887 rows): 2,353 ms vs forward 1,356 ms
+ *            (one GIN probe per matching user, then a hashed IN over the main
+ *            table). Bounded (~1 s at 838k rows) against 100×–100,000× wins on
+ *            selective leaves; telling the two apart would need a pre-query.
  */
 
+import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import type { BuilderResult } from './builders/types.ts';
 import { compound } from './builders/types.ts';
 import type {
@@ -59,7 +79,7 @@ import type {
 	DeepLeafNode,
 	JoinHop,
 } from './conform.ts';
-import { relationIndexCovers } from './search_store.ts';
+import { relationGinIndexCovers, relationIndexCovers } from './search_store.ts';
 
 type GroupNode = Extract<ConformedFilter, { kind: 'group' }>;
 
@@ -190,8 +210,14 @@ async function semijoin(
 	ctx: PlanContext,
 ): Promise<ConformedFilter> {
 	const tokens = ctx.aclTokens;
-	if (!clause.neg && positive && (await reversible(plan, ctx.mainTables))) {
-		return { kind: 'semijoin', ...reverseShell(plan), inner: clause.reverse, tokens };
+	if (!clause.neg && positive) {
+		if (await reversible(plan, ctx.mainTables)) {
+			return { kind: 'semijoin', ...reverseShell(plan), inner: clause.reverse, tokens };
+		}
+		if (await containable(plan, ctx.mainTables)) {
+			const shell = containmentShell(plan, ctx.mainTables[0] as string);
+			return { kind: 'semijoin', ...shell, inner: clause.reverse, tokens };
+		}
 	}
 	return { kind: 'semijoin', ...forwardShell(plan, clause.neg), inner: clause.result, tokens };
 }
@@ -200,6 +226,16 @@ async function semijoin(
 async function reversible(plan: DeepChainPlan, mainTables: readonly string[]): Promise<boolean> {
 	const sources = [...mainTables, ...plan.hops.slice(0, -1).map((hop) => hop.table)];
 	return relationIndexCovers([...new Set(sources)]);
+}
+
+/**
+ * Every SOURCE table carries a GIN index on `relation`. One main table only:
+ * hop 0 is walked back into THE main table (a UNION's several fall back).
+ */
+async function containable(plan: DeepChainPlan, mainTables: readonly string[]): Promise<boolean> {
+	if (mainTables.length !== 1) return false;
+	const sources = [...mainTables, ...plan.hops.slice(0, -1).map((hop) => hop.table)];
+	return relationGinIndexCovers([...new Set(sources)]);
 }
 
 /**
@@ -238,6 +274,62 @@ function reverseShell(plan: DeepChainPlan): { open: string; close: string } {
 		open: `(${plan.mainAlias}.section_tipo, ${plan.mainAlias}.section_id) IN (${open}`,
 		close: `${close})`,
 	};
+}
+
+/**
+ * CONTAINMENT: the leaf records first, each hop walked back into its SOURCE
+ * table through that table's own GIN index on `relation` — the main table for
+ * hop 0, the previous hop's step table (its alias, under its ACL) otherwise,
+ * so an intermediate record is a real, visible row of its step table exactly
+ * as the forward join reads it.
+ */
+function containmentShell(plan: DeepChainPlan, mainTable: string): { open: string; close: string } {
+	const hops = plan.hops;
+	const leafHop = hops[hops.length - 1] as JoinHop;
+	let open =
+		`SELECT ${leafHop.alias}.section_tipo, ${leafHop.alias}.section_id ` +
+		`FROM ${leafHop.table} AS ${leafHop.alias} WHERE ` +
+		(leafHop.acl === '' ? '' : `(${leafHop.acl}) AND `) +
+		'(';
+	let close = ')';
+	for (let index = hops.length - 1; index >= 0; index--) {
+		const hop = hops[index] as JoinHop;
+		const source =
+			index === 0
+				? { table: mainTable, alias: `s_${hop.alias}`, acl: '' }
+				: (hops[index - 1] as JoinHop);
+		const target = `t_${hop.alias}`;
+		const acl = source.acl === '' ? '' : ` AND (${source.acl})`;
+		open = `SELECT ${source.alias}.section_tipo, ${source.alias}.section_id FROM (${open}`;
+		close =
+			`${close}) AS ${target} JOIN ${source.table} AS ${source.alias} ` +
+			`ON ${holdsLocator(source.alias, hop.hopDataTipo, target)}${acl}`;
+	}
+	return {
+		open: `(${plan.mainAlias}.section_tipo, ${plan.mainAlias}.section_id) IN (${open}`,
+		close: `${close})`,
+	};
+}
+
+/**
+ * `source` stores, under `key`, a locator naming the `target` row — the
+ * forward join's locator identity, served by the GIN index. `@>` is
+ * type-strict, so both stored section_id forms are probed (int and its
+ * canonical text); it is also numeric-equal (a stored 7.0 contains 7), so the
+ * EXISTS re-checks each candidate with the forward identity itself
+ * (sectionIdAddressSqlValue): the index narrows, the identity decides.
+ */
+function holdsLocator(source: string, key: string, target: string): string {
+	const contains = (id: string) =>
+		`${source}.relation @> jsonb_build_object('${key}', jsonb_build_array(jsonb_build_object(` +
+		`'section_tipo', ${target}.section_tipo, 'section_id', ${id})))`;
+	const element = `l_${target}`;
+	return (
+		`(${contains(`${target}.section_id`)} OR ${contains(`${target}.section_id::text`)}) ` +
+		`AND EXISTS (SELECT 1 FROM jsonb_array_elements(${source}.relation->'${key}') AS ${element} ` +
+		`WHERE ${element}->>'section_tipo' = ${target}.section_tipo ` +
+		`AND ${sectionIdAddressSqlValue(`${element}->>'section_id'`)} = ${target}.section_id)`
+	);
 }
 
 /**

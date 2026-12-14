@@ -109,6 +109,39 @@ export async function relationIndexCovers(tables: readonly string[]): Promise<bo
 }
 
 /**
+ * True when EVERY given table carries a valid, non-partial GIN index on its
+ * plain `relation` column (jsonb_ops or jsonb_path_ops — both serve `@>`):
+ * the gate for deep_path.ts's CONTAINMENT shape. A table without one would
+ * turn each walked-back hop into a sequential scan, so it keeps the
+ * correlated shape. Cached like the trigger probes (DDL, cleared by
+ * clearSearchStoreCache).
+ */
+export async function relationGinIndexCovers(tables: readonly string[]): Promise<boolean> {
+	if (tables.length === 0) return false;
+	for (const table of tables) {
+		const cacheKey = `relation_gin|${table}`;
+		let present = triggerPresenceCache.get(cacheKey);
+		if (present === undefined) {
+			const rows = (await sql`
+				SELECT 1 AS present FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indrelid
+				JOIN pg_class ic ON ic.oid = i.indexrelid
+				JOIN pg_am am ON am.oid = ic.relam
+				JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0]
+				WHERE c.relname = ${table} AND pg_table_is_visible(c.oid)
+				  AND am.amname = 'gin' AND a.attname = 'relation'
+				  AND i.indnatts = 1 AND i.indpred IS NULL AND i.indisvalid
+				LIMIT 1
+			`) as { present: number }[];
+			present = rows.length > 0;
+			triggerPresenceCache.set(cacheKey, present);
+		}
+		if (!present) return false;
+	}
+	return true;
+}
+
+/**
  * The single-engine guard: every relation search runs on matrix_relation_index
  * since the flat-function retirement (2026-07-20) — there is no classic SQL to
  * fall back to. An uncovered instance fails LOUDLY with the remediation

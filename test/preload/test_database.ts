@@ -29,7 +29,11 @@
 
 import { processEnvValue, readEnv } from '../../src/config/env.ts';
 import { type EnvRead, suiteBunSqlTarget, suitePgEndpoint } from '../helpers/suite_pg.ts';
-import { SUITE_MEDIA_EXPORT_BASE, suiteLangPins } from '../helpers/suite_posture.ts';
+import {
+	SUITE_FIXTURE_CONFIG,
+	SUITE_MEDIA_EXPORT_BASE,
+	suiteLangPins,
+} from '../helpers/suite_posture.ts';
 import { testDatabaseName } from '../helpers/test_database.ts';
 
 // Pin the media WEB base to the same-origin relative default for the WHOLE suite
@@ -59,6 +63,8 @@ process.env.DEDALO_CODE_SERVER_PRERELEASE_CHANNEL = 'false';
 // The media export base CI runs with (test/helpers/suite_posture.ts). `??=`, like
 // hosted_env.sh's `:=`: a shell export still wins, the developer's .env does not.
 process.env.DEDALO_MEDIA_EXPORT_BASE ??= SUITE_MEDIA_EXPORT_BASE;
+// The install config the frozen parity fixtures embed (suite_posture.ts). Same `??=`.
+for (const [key, value] of Object.entries(SUITE_FIXTURE_CONFIG)) process.env[key] ??= value;
 // The suite's languages (C3-40, test/helpers/suite_posture.ts): the declared
 // data-language set the save chokepoint enforces is the suite's, never the one a
 // developer's .env declares. A shell export still wins, like the line above.

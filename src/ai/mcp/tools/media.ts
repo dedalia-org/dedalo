@@ -430,6 +430,7 @@ export const MEDIA_SPECS: ToolSpec[] = [
 			'that replaced existing text; Time Machine keeps the previous one).',
 		tier: 'agent',
 		write: true,
+		activity: { what: 'UPLOAD COMPLETE' },
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: false,

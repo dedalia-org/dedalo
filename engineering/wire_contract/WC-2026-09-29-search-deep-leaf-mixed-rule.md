@@ -83,9 +83,15 @@ No deep leaf ever joins the main FROM. Each unit renders as:
   matrix_relation_index … IN (SELECT leaf records WHERE <P>))`: a POSITIVE
   semi-join in a positive context whose source tables the index covers (all
   UNION branch tables included);
+- **containment** (2026-12-10) — the reversed shape where the index does not
+  cover a source table: one main table, each hop walked back into its source
+  table through that table's GIN index on `relation` (`@>` the target
+  locator, int and text `section_id`, re-checked with the forward locator
+  identity). Same rows as forward; performance only;
 - **forward** — `[NOT] EXISTS (SELECT 1 FROM jsonb_array_elements(<hop>) …
   JOIN <step table> … ON <locator identity> AND (<hop ACL>) WHERE <P>)`: every
-  negated clause, anything under a negating group, and uncovered tables.
+  negated clause, anything under a negating group, and tables neither shape
+  above covers.
   The join text is the one `buildJoinChain` declares per hop (`JoinHop.join`).
 
 The count is `count(*)` (no fan-out). The filter chain's hop ACL binds through
@@ -109,6 +115,10 @@ panel; one row per record without DISTINCT.
 - `test/unit/search_deep_path_reverse_native.test.ts` — rewritten: which shape
   each case takes and its answer (same-field `$and` now independent; `'!*'` and
   `$not` are NOT EXISTS, their answers fixed).
+- `test/unit/search_deep_path_containment_native.test.ts` — the containment
+  shape on a matrix_activity-stored section: forward's rows (int/text ids
+  match; zero-padded, float-valued and other-section ids do not), the
+  off-table middle record reaches nothing, UNION falls back to forward.
 - `test/unit/search_count_shape.test.ts` — the `'!*'` deep count is `count(*)`.
 - `test/unit/search_path_acl_native.test.ts` — the dd128 census: refused leaf
   opens no hop; with the grant, the users rule rides the hop alias.

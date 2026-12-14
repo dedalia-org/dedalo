@@ -540,6 +540,11 @@ describe('activity log skips the TM-excluded sections (O16-01)', () => {
  * be, and why no section_tipo is owed); a stale entry is red.
  */
 const OPAQUE_ACTIVITY_EMITTERS: Record<string, { count: number; reason: string }> = {
+	'src/ai/mcp/activity.ts': {
+		count: 1,
+		reason:
+			'SAVE / UPLOAD COMPLETE (ToolSpec.activity) of an MCP write call: every declaring tool REQUIRES section_tipo in its input, copied into data (mcp_activity_native)',
+	},
 	'src/core/api/handlers/dd_core_api.ts': {
 		count: 1,
 		reason: 'LOAD EDIT / LOAD LIST (a template literal): the WHERE IS the section tipo',
@@ -547,6 +552,11 @@ const OPAQUE_ACTIVITY_EMITTERS: Record<string, { count: number; reason: string }
 	'src/core/security/legacy_password_migration.ts': {
 		count: 1,
 		reason: 'SAVE of a password-conversion run on the maintenance AREA (dd88): no section',
+	},
+	'src/core/security/password_reset.ts': {
+		count: 1,
+		reason:
+			'LOG IN (request / refused confirm: WHERE dd229, anonymous) / SAVE (a confirmed reset: WHERE dd133, data.section_tipo dd128), typed by logResetActivity',
 	},
 	'src/core/security/root_password_reset.ts': {
 		count: 1,

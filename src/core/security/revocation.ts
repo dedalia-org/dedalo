@@ -83,7 +83,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { deferPostTransaction, registerCommitAction } from '../db/postgres.ts';
-import { currentSession } from './request_context.ts';
+import { currentPrincipal, currentRequestContext, currentSession } from './request_context.ts';
 import { endUserSessionsDetail } from './session_media.ts';
 import { bumpRevocationEpoch, deleteUserPasswordResets } from './session_store.ts';
 
@@ -191,6 +191,22 @@ export interface AccountRevocation {
 	 * root_password_reset.ts) must surface it.
 	 */
 	failed: boolean;
+	/**
+	 * The Activity 'LOG OUT' row this revocation writes (auditRevocation) — absent when
+	 * nothing was taken, or the caller writes its own row (`callerAudits`). Awaitable
+	 * by a gate; the seam itself never waits on it.
+	 */
+	activity?: Promise<void>;
+}
+
+/** Options of revokeAccountAccess. */
+export interface RevokeOptions {
+	keepActingSession?: boolean;
+	keepTokenHash?: string | null;
+	/** The acting user (default: the request scope's principal, when any). */
+	by?: number | null;
+	/** The caller writes its own Activity row for this revocation (root_password_reset). */
+	callerAudits?: boolean;
 }
 
 /**
@@ -218,7 +234,7 @@ export interface AccountRevocation {
 export function revokeAccountAccess(
 	userId: number,
 	reason: string,
-	options: { keepActingSession?: boolean; keepTokenHash?: string | null } = {},
+	options: RevokeOptions = {},
 ): AccountRevocation {
 	const outcome: AccountRevocation = {
 		userId,
@@ -250,7 +266,69 @@ export function revokeAccountAccess(
 			error,
 		);
 	}
+	if (options.callerAudits !== true) scheduleRevocationAudit(reason, outcome, options);
 	return outcome;
+}
+
+/** The acting user: the explicit `by`, else the request scope's principal (null: none). */
+function revocationActor(options: RevokeOptions): number | null {
+	if (options.by !== undefined) return options.by;
+	return currentPrincipal()?.userId ?? null;
+}
+
+/**
+ * Schedule the revocation's Activity row (auditRevocation) — only when something was
+ * taken or the revocation failed, so an ordinary user edit writes nothing.
+ */
+function scheduleRevocationAudit(
+	reason: string,
+	outcome: AccountRevocation,
+	options: RevokeOptions,
+): void {
+	if (outcome.sessions === 0 && outcome.resets === 0 && !outcome.failed) return;
+	// Who and from where are read NOW, while the request scope is live.
+	const by = revocationActor(options);
+	const clientIp = currentRequestContext()?.clientIp;
+	// Every caller is post-commit today; were a transaction ever ambient, the row
+	// waits for its COMMIT (the seam's own lane) rather than joining it.
+	const write = (): void => {
+		outcome.activity = auditRevocation(reason, outcome, by, clientIp);
+	};
+	if (!registerCommitAction(write)) write();
+}
+
+/**
+ * THE REVOCATION'S ACTIVITY ROW — 'LOG OUT' (dd42 code 2) on the login tipo, WHO = the
+ * account that lost its access (it WAS logged out), `by` = who caused it (null: no
+ * request scope — a reset, a job, the CLI). Counts only: never a token, never a code.
+ * Written only when something was taken or the revocation failed, so an ordinary user
+ * edit writes nothing. Never awaited by the seam.
+ */
+async function auditRevocation(
+	reason: string,
+	outcome: AccountRevocation,
+	by: number | null,
+	clientIp: string | undefined,
+): Promise<void> {
+	const { logActivity, hostFromClientIp } = await import('../api/handlers/activity_log.ts');
+	const { LOGIN_ACTIVITY_TIPO } = await import('./auth.ts');
+	await logActivity({
+		what: 'LOG OUT',
+		tipo: LOGIN_ACTIVITY_TIPO,
+		userId: outcome.userId,
+		host: hostFromClientIp(clientIp),
+		data: {
+			msg: outcome.failed ? 'Access revocation FAILED' : 'Access revoked',
+			cause: 'revocation',
+			reason,
+			user_id: outcome.userId,
+			by,
+			sessions_ended: outcome.sessions,
+			resets_dropped: outcome.resets,
+			acting_session_kept: outcome.keptTokenHash !== null,
+			failed: outcome.failed,
+		},
+	});
 }
 
 /**
@@ -265,10 +343,7 @@ export function revokeAccountAccess(
  * media/jobs.ts JobRunScope — a background import included), and then nothing is kept,
  * which is the safe answer.
  */
-function resolveKeptTokenHash(
-	userId: number,
-	options: { keepActingSession?: boolean; keepTokenHash?: string | null },
-): string | undefined {
+function resolveKeptTokenHash(userId: number, options: RevokeOptions): string | undefined {
 	if (options.keepTokenHash !== undefined) return options.keepTokenHash ?? undefined;
 	if (options.keepActingSession === false) return undefined;
 	return actingSessionHashFor(userId);
@@ -458,9 +533,10 @@ export function scheduleAccountTransitionRevocation(
 	// Resolved HERE, while the request scope is live — the same helper the inline path
 	// uses, so the two agree by construction rather than by two copies of the rule.
 	const keepTokenHash: string | null = actingSessionHashFor(sectionId) ?? null;
+	const by = currentPrincipal()?.userId ?? null;
 	const reason = `${sectionTipo}/${triggers.join('+')} write (${door})`;
 	const revoke = (): void => {
-		revokeAccountAccess(sectionId, reason, { keepTokenHash });
+		revokeAccountAccess(sectionId, reason, { keepTokenHash, by });
 	};
 	if (!registerCommitAction(revoke)) revoke();
 }

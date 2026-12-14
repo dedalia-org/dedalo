@@ -140,3 +140,70 @@ export async function sweepScratchSectionActivityRows(sectionTipo: string): Prom
 	)) as unknown[];
 	return deleted.length;
 }
+
+/**
+ * ROWS A GATE CAUSED, by WHAT code and actor. A gate takes a MARK (the highest row
+ * id now), acts, then reads the rows above it; every row read is remembered and
+ * swept by sweepSeenActivityRows. `atLeast` polls (≤3 s) for emitters that write
+ * off the response path (password_reset request rows).
+ */
+const seenRowIds = new Set<number>();
+
+export interface ActivityRowSeen {
+	where: string;
+	host: string;
+	data: Record<string, unknown>;
+}
+
+/** The highest matrix_activity row id now (rows above it are this gate's). */
+export async function activityMark(): Promise<number> {
+	const rows = (await sql.unsafe(
+		`SELECT COALESCE(max(section_id), 0)::bigint AS m FROM matrix_activity WHERE section_tipo = 'dd542'`,
+	)) as { m: string | number }[];
+	return Number(rows[0]?.m ?? 0);
+}
+
+/** The rows of dd42 `whatCode` that `userId` wrote above `mark`, oldest first. */
+export async function activityRowsSince(
+	mark: number,
+	whatCode: number,
+	userId: number,
+	{ atLeast = 0 }: { atLeast?: number } = {},
+): Promise<ActivityRowSeen[]> {
+	const deadline = Date.now() + 3000;
+	for (;;) {
+		const rows = (await sql.unsafe(
+			`SELECT section_id,
+			        string->'dd546'->0->>'value' AS "where",
+			        string->'dd544'->0->>'value' AS host,
+			        misc->'dd551'->0->'value' AS data
+			   FROM matrix_activity
+			  WHERE section_tipo = 'dd542' AND section_id > $1
+			    AND (relation->'dd545'->0->>'section_id') = $2
+			    AND (relation->'dd543'->0->>'section_id') = $3
+			  ORDER BY section_id`,
+			[mark, String(whatCode), String(userId)],
+		)) as { section_id: number; where: string; host: string; data: Record<string, unknown> }[];
+		for (const row of rows) seenRowIds.add(Number(row.section_id));
+		if (rows.length >= atLeast || Date.now() > deadline) {
+			return rows.map(({ where, host, data }) => ({ where, host, data }));
+		}
+		await Bun.sleep(50);
+	}
+}
+
+/** tool_export's dd42 DOWNLOAD (code 10) rows of `userId` above `mark`. */
+export function exportActivityRowsSince(mark: number, userId: number): Promise<ActivityRowSeen[]> {
+	return activityRowsSince(mark, 10, userId);
+}
+
+/** Delete every row activityRowsSince returned (SUITE database only). */
+export async function sweepSeenActivityRows(): Promise<void> {
+	await assertTestDatabase('sweepSeenActivityRows');
+	if (seenRowIds.size === 0) return;
+	await sql.unsafe(
+		`DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND section_id = ANY($1::bigint[])`,
+		[[...seenRowIds]],
+	);
+	seenRowIds.clear();
+}

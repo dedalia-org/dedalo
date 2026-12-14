@@ -68,7 +68,13 @@ code. `WHAT_CODES` maps the full set:
 | 7 | `LOAD LIST` | 15 | `STATS` |
 | 8 | `SEARCH` | 16 | `NEW VERSION` |
 
-Four of them — `SEARCH` (8), `UPLOAD` (9), `DOWNLOAD` (10) and `STATS` (15) —
+`DOWNLOAD` (10) is written by the export tool every time export data leaves
+the server: an answered export grid, and every download of a built export file
+(WHERE = the exported section; the payload names the format, and for a file the
+job, file name and record count). Building, previewing, listing or deleting an
+export writes nothing — no data left.
+
+Three of them — `SEARCH` (8), `UPLOAD` (9) and `STATS` (15) —
 have **no emitter**: nothing in the engine writes a row with those codes. They
 stay in the map because `matrix_activity` holds older records that carry them,
 and the read side must still resolve a code it finds in the data. Treat them as
@@ -94,10 +100,14 @@ is no deferred queue and no shutdown flush.
 | action | emitted from |
 | --- | --- |
 | `LOG IN` | `src/core/security/auth.ts` — `login()`, on **both** outcomes |
+| `LOG IN` (password reset) | `src/core/security/password_reset.ts` — every **request** for a recovery code, whatever happened (`result: 'reset_requested'`, the `cause` — `code_issued`, `no_single_active_account`, `throttled`… — and the identifier as typed; `user_id` when a code was issued), and every **refused confirm** (`result: 'reset_denied'`, the refusal code). Actor −666: nobody is logged in. The request row is written off the response path, so the answer and its timing stay identical whether an account matched or not |
+| `SAVE` (password reset) | `src/core/security/password_reset.ts` — a **confirmed** reset: WHERE `dd133`, actor = the account itself, `action: 'password_reset'`. Never the code, never the password |
 | `LOG OUT` | `src/core/api/handlers/dd_utils_api.ts` — the `quit` action, before the session is destroyed |
+| `LOG OUT` (revocation) | `src/core/security/revocation.ts` — whenever an account's access is taken away (deactivated, deleted, password changed, admin demoted, password reset) **and** something was still open or the revocation failed: actor = the account that lost access, `by` = who caused it (absent for a reset or a background job), `reason`, `sessions_ended`, `resets_dropped`, `acting_session_kept`, `failed`. Nothing open → no entry. The root operator command line writes its own entry instead |
 | `NEW` | `src/core/api/handlers/dd_core_api.ts` — the `create` action |
 | `SAVE` | `src/core/api/handlers/dd_core_api.ts` — after a component save |
 | `SAVE` (on the maintenance area, `dd88`) | `src/core/security/legacy_password_migration.ts` — one entry per run of the v6 password conversion, dry or executed, from the **Legacy passwords** panel and from `bun run dedalo:migrate-passwords`: `action: 'legacy_passwords.migrate'`, `via` (`panel` / `cli`), `execute` (`false` for a dry run), the converted user `section_id`s and the counts. The panel works through the accounts 25 at a time and each batch is its own entry; every entry of one run (one panel click, one command-line invocation) carries the same `run_id`, which links them. The command line prints it. Never a credential value, a hash or the v6 key values. A run that converts more than 200 accounts is split over several entries (`part` / `parts`). Like every activity entry it is best-effort: a failed write is reported in the server log and the conversion stands |
+| `SAVE` / `UPLOAD COMPLETE` (AI) | `src/ai/mcp/activity.ts`, from `src/ai/mcp/registry.ts` `runTool` — the one door every AI write surface (the MCP server, its HTTP bridge, the assistant's change-plan apply) goes through: **one** entry per successful write call, never per component and never the value. `via: 'mcp'`, `tool`, the address as the call gave it (`section_tipo`, `section_id`, `field`, `lang`, `action` / `mode`) and the component it resolved to (`tipo` — a `field` may be a label); WHERE is that component, as on the human `SAVE` and `UPLOAD COMPLETE` entries (`find_or_create`, which names no single field, uses the section). A call that was refused, or answered that it wrote nothing (a save answering `ok:false`, an unlink that removed nothing, a `find_or_create` that found instead of created), writes none; like a human save, a successful call whose value was already stored still writes one. A failure to write the entry never fails the call that wrote the data: it is reported in the server log. Each write tool declares its entry (`ToolSpec.activity`); the three whose engine already writes one — create and duplicate (`NEW`), delete (`DELETE`) — declare none, and a test refuses any other write tool without a declaration |
 | `DELETE` | `src/core/api/handlers/dd_core_api.ts` — after a record delete, per deleted record |
 | `LOAD EDIT` / `LOAD LIST` | `src/core/api/handlers/dd_core_api.ts` — `logReadActivity`, on a section or area read |
 | `UPLOAD COMPLETE` | `tools/tool_upload/server/index.ts` — after the uploaded file is processed and persisted |

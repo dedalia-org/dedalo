@@ -320,7 +320,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/ontology_single_writer_tripwire.test.ts':
 		'DEBT: the recursive `readdirSync` walk is never floored.',
-	'test/unit/proxy_trust_tripwire.test.ts': 'DEBT: the src/ proxy-trust glob is never floored.',
 	'test/unit/remove_sentinel_native.test.ts':
 		'DEBT: `scanFiles()` over src/ is never floored (floors are on call sites and reasons).',
 	'test/unit/seed_definitions_equality_tripwire.test.ts':

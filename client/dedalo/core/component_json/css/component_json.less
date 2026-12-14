@@ -171,6 +171,11 @@
 		// positioning context for the always-visible "Go to record" button
 		position: relative;
 
+		// 'anywhere' (not break-word) lowers min-content, so a long unspaced value (activity file_data JSON) cannot widen the grid track
+		&.list > span { // .list: outranks list.less `.column div.wrapper_component span`
+			overflow-wrap: anywhere;
+		}
+
 		&:hover {
 			background-color: @color_hilite_3;
 		}

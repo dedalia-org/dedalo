@@ -106,7 +106,8 @@ export const tool: ToolServerModule = {
 	httpRoutes: [
 		{
 			pathPrefix: EXPORT_ARTIFACT_URL_PREFIX,
-			handle: (request, pathname) => serveExportArtifact(pathname, request.headers.get('cookie')),
+			handle: (request, pathname, clientIp) =>
+				serveExportArtifact(pathname, request.headers.get('cookie'), { clientIp }),
 			// Serves record data (every export format): classified like every read
 			// door (read_door_acl_tripwire lists it). Owner-only, and the BUILD'S
 			// OWN gates re-asked on every request — the section, every sqo section,

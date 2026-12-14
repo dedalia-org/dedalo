@@ -109,7 +109,7 @@ fi
 : "${DEDALO_IMAGE_EXTENSIONS_SUPPORTED:=jpg,jpeg,png,tif,tiff,bmp,psd,raw,heic}"
 : "${DEDALO_IMAGE_ALTERNATIVE_EXTENSIONS:=avif}"
 # Held EQUAL to test/helpers/suite_posture.ts (the local `bun test` preload pins the same
-# value) by test/unit/media_export_base.test.ts — change both or neither.
+# value; the four fixture keys above: SUITE_FIXTURE_CONFIG) by test/unit/media_export_base.test.ts — change both or neither.
 : "${DEDALO_MEDIA_EXPORT_BASE:=http://localhost:8080/dedalo/media}"
 
 # Postgres client. An OLDER CLIENT REFUSES a newer server; the CI image ships

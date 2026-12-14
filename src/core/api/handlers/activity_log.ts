@@ -32,20 +32,17 @@ import { virtualDateNow } from '../../section/record/create_record.ts';
  * The map mirrors dd42 in FULL (all 16 codes) because the READ side already
  * does: area_maintenance/user_stats.ts WHAT_ACTIONS maps 1-16 → action keys
  * (login…new_file_version, labelled by the labels engine) for the
- * user_activity widget. Four codes have no emitter — here or in PHP:
+ * user_activity widget. Three codes have no emitter — here or in PHP:
  *
  *   SEARCH 8, UPLOAD 9, STATS 15  — defined in PHP's $what but never passed to
  *       log_message() anywhere in v6 or the frozen v7. Never implemented.
- *   DOWNLOAD 10 — a v5-era event ('download file by tool av / image / pdf')
- *       LOST IN THE v6 MIGRATION. matrix_activity still holds code-10 rows from
- *       2019-2020 and none after, and the v5→v6 upgrade map
- *       (class.activity_v5_to_v6.php) still translates it — so the code must
- *       stay readable even while nothing writes it.
+ *   DOWNLOAD 10 — REINSTATED 2026-12-10 for tool_export (every export grid /
+ *       built-file download: tools/tool_export/server/activity.ts). Originally a
+ *       v5-era event ('download file by tool av / image / pdf') LOST IN THE v6
+ *       MIGRATION (matrix_activity holds 2019-2020 code-10 rows from it).
  *
  * They are mapped, not omitted: an emitter added later needs only its call
- * site, and the map stays a faithful mirror of the ontology section. None is
- * ruled out permanently — reinstating DOWNLOAD in particular is an open
- * question, not a closed one.
+ * site, and the map stays a faithful mirror of the ontology section.
  */
 const WHAT_CODES: Record<string, string> = {
 	'LOG IN': '1', // login
@@ -57,7 +54,7 @@ const WHAT_CODES: Record<string, string> = {
 	'LOAD LIST': '7', // list
 	SEARCH: '8', // search — no emitter (never implemented)
 	UPLOAD: '9', // upload — no emitter (never implemented; see UPLOAD COMPLETE)
-	DOWNLOAD: '10', // download — no emitter (v5-era, lost in the v6 migration)
+	DOWNLOAD: '10', // download — tool_export (export grid + built-file download)
 	'UPLOAD COMPLETE': '11', // upload_complete
 	'DELETE FILE': '12', // delete_file
 	'RECOVER SECTION': '13', // recover_section

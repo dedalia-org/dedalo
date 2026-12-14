@@ -390,9 +390,9 @@ function guardAction(site: Site, declared: Declared, spec: ToolActionSpec): Tool
 /** A route whose handler re-throws through checkReasonKey. */
 function guardRoute(tool: string, declared: Declared, route: ToolHttpRoute) {
 	const site: Site = { tool, action: route.pathPrefix };
-	const handle = markGuarded<ToolHttpRoute['handle']>(async (request, pathname) => {
+	const handle = markGuarded<ToolHttpRoute['handle']>(async (request, pathname, clientIp) => {
 		try {
-			return await route.handle(request, pathname);
+			return await route.handle(request, pathname, clientIp);
 		} catch (thrown) {
 			throw checkReasonKey(thrown, site, declared);
 		}

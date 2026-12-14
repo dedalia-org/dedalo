@@ -500,6 +500,10 @@ Merged since the last release; these ship with the next one.
     still loading is refused instead of writing one language's text into the other. The values in
     the Record selector are shown as text.
 
+- **Long values in the Activity list's Data column no longer widen the list past the window.**
+
+    An upload entry stores its file details as one long unbroken line; the Data column grew to fit it and pushed the list wider than the window. The text now wraps inside the column.
+
 ### For administrators
 
 #### Security
@@ -1158,6 +1162,40 @@ Merged since the last release; these ship with the next one.
     until the warning appears; then plan the change with the Dédalo maintainers.
 
     Wire contract: `WC-2026-12-13-database-info-id-headroom`.
+
+- **Edits made by the AI assistant and MCP tools are recorded in Activity.**
+
+    An edit made through the AI assistant or an MCP client left Time Machine history
+    but no Activity entry, so Activity could not show what an AI changed. Now every
+    successful AI write — setting a field, linking or unlinking a record, saving a
+    component, filling a newly created record, uploading media — writes **one**
+    Activity entry marked `via: mcp`, naming the tool, the record and the field it
+    changed (never the value). Creating, duplicating and deleting records were already
+    recorded. See [Logger](./core/system/logger.md).
+
+- **Data exports are recorded in Activity.**
+
+    Exporting data with the export tool left no trace in Activity. Now every time
+    export data leaves the server — an export grid answered, or a built export file
+    downloaded — Activity gets one **Download** row naming the user, the exported
+    section and the format (for a file also the job, file name and record count).
+    Building, previewing, listing or deleting an export writes nothing. See
+    [Logger](./core/system/logger.md).
+
+- **Password resets and ended sessions are recorded in Activity.**
+
+    Self-service password resets and the system ending a user's sessions left no trace
+    in Activity. Now:
+
+    - every request for a recovery code is recorded (**Login** row, anonymous, with the
+      identifier typed and what happened — code sent, no matching account, throttled),
+      and so is every refused code;
+    - a completed reset is recorded as a **Save** on the user's password, by that user;
+    - whenever an account's sessions or pending recovery codes are ended — the account
+      deactivated or deleted, its password changed, its admin rights removed — a
+      **Logout** row names the account, who caused it and how many sessions ended.
+
+    Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
 

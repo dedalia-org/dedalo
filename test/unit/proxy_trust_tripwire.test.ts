@@ -144,7 +144,7 @@ describe('proxy trust: the throttle consequence', () => {
 	});
 });
 
-describe('proxy trust: the resolution has ONE production call site', () => {
+describe('proxy trust: every production call site passes the request context', () => {
 	test('every production caller passes a request context', async () => {
 		// A call without a context falls back to the socket-shaped default, which is
 		// right for a test and wrong for a listener. Pin that no production code takes
@@ -161,7 +161,8 @@ describe('proxy trust: the resolution has ONE production call site', () => {
 				callers.push(`src/${file}: clientIpFromRequest(${args})`);
 			}
 		}
-		expect(callers).toHaveLength(1);
-		expect(callers[0]).toContain('request, context');
+		// The engine router and the tool-route door (tool_export's audited downloads).
+		expect(callers.length).toBeGreaterThan(0);
+		expect(callers.filter((c) => !c.includes('(request, context)'))).toEqual([]);
 	});
 });

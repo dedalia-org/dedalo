@@ -50,6 +50,7 @@ import {
 } from '../../../src/core/errors/index.ts';
 import { sessionPrincipalFromCookie } from '../../../src/core/security/session_gate.ts';
 import { exportStillReadable, exportToolAuthorized } from './access.ts';
+import { logExportActivity } from './activity.ts';
 import {
 	type ArtifactStore,
 	EXPORT_FORMATS,
@@ -70,6 +71,8 @@ export const EXPORT_ARTIFACT_URL_PREFIX = '/dedalo/export/artifact/';
 /** Test seam: the store to read (default: the configured one, opened per request). */
 export interface ExportArtifactDownloadOptions {
 	store?: ArtifactStore;
+	/** The router's client address, for the activity row (absent → 'unknown'). */
+	clientIp?: string;
 }
 
 /**
@@ -206,6 +209,14 @@ export async function serveExportArtifact(
 	const file = Bun.file(path);
 	if (!(await file.exists())) return null;
 
+	await logExportActivity(userId, options.clientIp, manifest.section_tipo, {
+		msg: 'Export file download',
+		job_id: manifest.job_id,
+		file: target.basename,
+		format,
+		data_format: manifest.options.data_format ?? null,
+		records: manifest.records,
+	});
 	return new Response(file, {
 		headers: {
 			...SECURITY_HEADERS,
