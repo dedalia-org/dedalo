@@ -60,3 +60,10 @@ vanished from the section read for every non-superuser. The door is now `nested_
 admitFrameAtMain`: a fixed slot under an emitted main is admitted (verdict recorded for the
 invariant as any other); every other frame is judged as before. Gate `subdatum_own_level_iri_native`
 cases 2/3 (section read: frame 2 / frame 1); mutant (fixed-slot exemption off) red.
+Review fold (same day, class vs instance): the exemption judged the slot, not this main and this bag.
+It now holds only when the main's MODEL declares the slot (`modelDeclaresFixedSlot`, the write
+door's `isValidFrameMain` rule; a client map naming dd560 under a select or an open literal was
+admitted) AND the bag is the main record's own (a client-named sibling `section_tipo` read another
+section's frame under a grant judged at the main's). Anything else is a client child judged as
+before. Legs "the frame door: dd560 admitted only under a declaring main, at its own bag";
+mutants (model check off / own-bag check off) red.

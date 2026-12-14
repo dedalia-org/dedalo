@@ -25,6 +25,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import type { Ddo } from '../../src/core/concepts/ddo.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
@@ -32,6 +33,9 @@ import {
 	getModelByTipo,
 	tipoBelongsToSection,
 } from '../../src/core/ontology/resolver.ts';
+import type { ElementNode } from '../../src/core/relations/element_registry.ts';
+import { admitFrameAtMain } from '../../src/core/relations/nested_admission.ts';
+import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -69,11 +73,14 @@ import {
 	removeAuthzDoorFixture,
 	resolveAuthzIdentities,
 } from '../helpers/authz_door_fixture.ts';
+import { asPrincipal } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
 
 const FRAME = 'dd560';
+/** test3's component_select — a main whose model declares no fixed slot. */
+const SELECT_MAIN = 'test91';
 const LANG = 'lg-eng';
 /** A component_iri of ANOTHER section (test65) — declares dd560, but is no component of test3. */
 const FOREIGN_IRI = 'test117';
@@ -347,6 +354,58 @@ describe('case 2 — IRI_EDITOR reads the frame at its main level (2)', () => {
 		const answer = await iriGetData(ids.iriEditor);
 		expect(answer.errorCode).toBeNull();
 		expect(frameEntry(answer)?.permissions).toBe(2);
+	});
+});
+
+/**
+ * THE FRAME DOOR's fixed-slot law, judged per INSTANCE (review fold of 95db76b9e2):
+ * dd560 under an emitted main is admitted without a grant of its own ONLY when the
+ * main's MODEL declares the slot and the bag is the main record's own. A client map
+ * naming dd560 under a select (no slot) or at a sibling section the client names is
+ * judged like any client child — and IRI_EDITOR holds no dd560 grant anywhere.
+ */
+describe('the frame door: dd560 admitted only under a declaring main, at its own bag', () => {
+	const mainNode = (tipo: string): ElementNode => ({
+		key: `zziri-frame-door-${tipo}`,
+		parentKey: null,
+		tipo,
+		section_tipo: AUTHZ_SECTION,
+		mode: 'edit',
+		view: null,
+		lang: LANG,
+		limit: null,
+		parent_grouper: null,
+		properties: null,
+		effectiveConfig: [],
+		configSource: 'root',
+		injected: false,
+		injectedSlots: [],
+		dataChildrenInjected: false,
+		childOrigin: 'client',
+		children: [],
+		serverChildren: { byTipo: new Map(), targets: [] },
+		oneLevel: false,
+	});
+	const admitted = (mainTipo: string, frame: Ddo) =>
+		asPrincipal(ids.iriEditor, () =>
+			admitFrameAtMain(new EmissionContext(), mainNode(mainTipo), frame, {
+				componentTipo: mainTipo,
+				section: AUTHZ_SECTION,
+			}),
+		);
+
+	test('the IRI main, own bag: admitted (no dd560 grant needed)', async () => {
+		expect(await admitted(AUTHZ_IRI, { tipo: FRAME } as Ddo)).toBe(true);
+		expect(await admitted(AUTHZ_IRI, { tipo: FRAME, section_tipo: 'self' } as Ddo)).toBe(true);
+	});
+	test('a main whose model declares no slot (component_select): refused', async () => {
+		expect(await getModelByTipo(SELECT_MAIN)).toBe('component_select');
+		expect(await admitted(SELECT_MAIN, { tipo: FRAME } as Ddo)).toBe(false);
+	});
+	test('the IRI main, a SIBLING section the client names: refused', async () => {
+		expect(
+			await admitted(AUTHZ_IRI, { tipo: FRAME, section_tipo: AUTHZ_IRI_LABEL_SECTION } as Ddo),
+		).toBe(false);
 	});
 });
 

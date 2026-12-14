@@ -1077,9 +1077,9 @@ async function frameAdmitted(
 	emission: EmissionContext,
 	scope: EmitScope | undefined,
 	frameDdo: Ddo,
-	mainSection: string,
+	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
-	return scope === undefined || admitFrameAtMain(emission, scope.parentNode, frameDdo, mainSection);
+	return scope === undefined || admitFrameAtMain(emission, scope.parentNode, frameDdo, main);
 }
 
 /**
@@ -1390,7 +1390,8 @@ export async function emitDataframeItem(
 	emitDdo: EmitDdoFn,
 	scope?: EmitScope,
 ): Promise<void> {
-	if (!(await frameAdmitted(emission, scope, frameDdo, row.section_tipo))) return;
+	const main = { componentTipo: mainComponentTipo, section: row.section_tipo };
+	if (!(await frameAdmitted(emission, scope, frameDdo, main))) return;
 	// THE FRAME'S NODE (element_node.ts resolveElement) — a component_dataframe
 	// is an element like any other in PHP get_subdatum (class.common.php
 	// :2512-2681): its governing ddo's `limit` is its page size (:2592-2596)

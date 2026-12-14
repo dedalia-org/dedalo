@@ -90,22 +90,39 @@ export async function admitNestedChild(
  * section the frame is read from. A FIXED dataframe slot (dd560, the IRI label
  * frame) has no grant of its own by design — its level is its main's, never lower
  * (security/permissions.ts getRecordComponentPermission, owner decision
- * 2026-11-10) — so under an emitted main it is admitted, and the verdict is
- * recorded like any other; every other frame is a client child judged as
- * admitNestedChild judges one.
+ * 2026-11-10) — so it is admitted, verdict recorded like any other, ONLY where
+ * that law holds for THIS instance: the main's MODEL declares the slot (the write
+ * door's isValidFrameMain rule — a client map naming dd560 under a select or an
+ * open literal is no IRI label frame) and the bag is the MAIN record's own (no
+ * sibling section the client names: a frame read from another section is judged
+ * there). Every other frame is a client child judged as admitNestedChild judges one.
  */
 export async function admitFrameAtMain(
 	emission: EmissionContext,
 	mainNode: ElementNode,
 	frameDdo: Ddo,
-	mainSection: string,
+	main: { readonly componentTipo: string; readonly section: string },
 ): Promise<boolean> {
 	if (mainNode.childOrigin !== 'client') return true;
-	const { isFixedDataframeSlot } = await import('../security/permissions.ts');
-	if (!isFixedDataframeSlot(frameDdo.tipo)) {
-		return admitNestedChild(emission, mainNode, frameDdo, mainSection);
+	if (!(await fixedFrameOfMain(frameDdo, main))) {
+		return admitNestedChild(emission, mainNode, frameDdo, main.section);
 	}
-	return recordedVerdict(emission, mainNode, frameDdo.tipo, mainSection, async () => true);
+	return recordedVerdict(emission, mainNode, frameDdo.tipo, main.section, async () => true);
+}
+
+/** Is `frameDdo` a fixed slot the main's model declares, read from the main record's own section? */
+async function fixedFrameOfMain(
+	frameDdo: Ddo,
+	main: { readonly componentTipo: string; readonly section: string },
+): Promise<boolean> {
+	const declared = Array.isArray(frameDdo.section_tipo)
+		? frameDdo.section_tipo[0]
+		: frameDdo.section_tipo;
+	const ownBag = declared === undefined || declared === 'self' || declared === main.section;
+	if (!ownBag) return false;
+	const { modelDeclaresFixedSlot } = await import('../security/permissions.ts');
+	const { getModelByTipo } = await import('../ontology/resolver.ts');
+	return modelDeclaresFixedSlot(await getModelByTipo(main.componentTipo), frameDdo.tipo);
 }
 
 /** One memoised verdict per (parent, child, section) in this emission; an admission joins the invariant's set. */
