@@ -25,8 +25,10 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contributorComponentTipos } from '../../src/ai/rag/retrieval.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { scopeInverseReferenceHits } from '../../src/core/security/record_scope.ts';
+import { listSecurityCaches } from '../../src/core/security/security_cache.ts';
 import { registeredTests } from '../helpers/regex_census.ts';
 import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
@@ -37,6 +39,9 @@ const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => 
 // gate names are SEED-SHIPPED ontology — they exist on every installation, so they are
 // generic already and stay. They are spelled through `seed()` so the census can tell an
 // install BINDING from a seed reference, and so the intent is explicit at each site.
+
+/** A global admin no user record carries: the dd478 cache key the hermetic leg primes. */
+const UNRESTRICTED_ADMIN_ID = 9_302_301;
 
 const ROOT = join(import.meta.dir, '..', '..');
 const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8');
@@ -77,12 +82,38 @@ describe('RAG-01: rag:<group> chunks gate at COMPONENT level', () => {
 
 describe('AUTHZ-05: inverse-reference scan is principal-scoped at the user-facing doors', () => {
 	test('scopeInverseReferenceHits leaves a global admin unscoped (no accidental over-filter)', async () => {
-		const admin: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
-		const hits = [
-			{ section_tipo: 'test6813', section_id: 5 },
-			{ section_tipo: seed('rsc', 170), section_id: 9 },
-		];
-		expect(await scopeInverseReferenceHits(hits, admin)).toEqual(hits);
+		// HERMETIC (this file runs with no database): the admin arm asks the admin's
+		// own dd478 allow-list (RCY-163, filter_records globalAdminAllowList), a
+		// database read. The list is INJECTED through the cache's public door — an
+		// EMPTY list (unrestricted, what an admin without a dd478 datum holds) primed
+		// under a user id no record carries, dropped in `finally`: no module mock,
+		// nothing left for another file. The restricted-admin outcome (a list binds
+		// every door) is admin_allow_list_doors_native.
+		const admin: Principal = {
+			userId: UNRESTRICTED_ADMIN_ID,
+			isGlobalAdmin: true,
+			isDeveloper: true,
+		};
+		const filterRecords = listSecurityCaches().find((cache) => cache.name === 'filter_records');
+		expect(
+			filterRecords,
+			'the dd478 allow-list cache must still be a registered security cache',
+		).toBeDefined();
+		clearUserFilterRecordsCache(UNRESTRICTED_ADMIN_ID);
+		try {
+			await filterRecords?.read(UNRESTRICTED_ADMIN_ID, async () => new Map());
+			expect(
+				filterRecords?.peek(UNRESTRICTED_ADMIN_ID),
+				'the injected list must be the one read',
+			).toEqual(new Map());
+			const hits = [
+				{ section_tipo: 'test6813', section_id: 5 },
+				{ section_tipo: seed('rsc', 170), section_id: 9 },
+			];
+			expect(await scopeInverseReferenceHits(hits, admin)).toEqual(hits);
+		} finally {
+			clearUserFilterRecordsCache(UNRESTRICTED_ADMIN_ID);
+		}
 	});
 
 	test('the relation-list panel + its paginator count thread the caller principal (source invariant)', () => {
