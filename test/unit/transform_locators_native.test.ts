@@ -140,9 +140,11 @@ async function seedTmRow(sectionId: number, sectionTipo: string, tipo: string): 
 		`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id)
 		 VALUES ($1, $2, $3, 'lg-eng', '2026-08-09 10:00:00', -1) RETURNING id`,
 		[sectionId, sectionTipo, tipo],
-	)) as { id: number }[];
-	const id = rows[0]?.id;
-	if (typeof id !== 'number') throw new Error('seedTmRow: no id returned — DB write failed');
+	)) as { id: number | string }[];
+	// matrix_time_machine.id is bigint (E9): the driver answers a string
+	const id = rows[0]?.id === undefined ? undefined : Number(rows[0].id);
+	if (id === undefined || !Number.isSafeInteger(id))
+		throw new Error('seedTmRow: no id returned — DB write failed');
 	return id;
 }
 
