@@ -30,6 +30,7 @@
 import { allComponentModels } from '../components/registry.ts';
 import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { tiposOfModelsSubquerySql } from '../ontology/model_tipos_sql.ts';
 import {
 	type NormalizedDate,
 	normalizeDateQ,
@@ -204,20 +205,15 @@ function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSin
  *    those and missed escaped spellings.
  * NULL matches neither ILIKE nor NOT ILIKE and sorts LAST in either direction
  * (buildTmOrderSql NULLS LAST): a secret row is never an operand. Model names are engine constants (the descriptor registry), never
- * client input — inlined, shape-checked.
+ * client input; the ontology layer turns them into the live tipo subquery
+ * (sql_confinement T3: no dd_ontology SQL here).
  */
-function secretValueModelsSql(): string {
-	const models = allComponentModels()
-		.filter((model) => model.secretValue === true)
-		.map((model) => model.model);
-	for (const model of models) {
-		if (!/^[a-z0-9_]+$/.test(model)) {
-			throw new DedaloError('internal.invariant', {
-				message: `time machine: secretValue model name '${model}' is not an SQL-safe identifier`,
-			});
-		}
-	}
-	return models.length === 0 ? "('')" : `(${models.map((model) => `'${model}'`).join(', ')})`;
+function secretTiposSql(): string {
+	return tiposOfModelsSubquerySql(
+		allComponentModels()
+			.filter((model) => model.secretValue === true)
+			.map((model) => model.model),
+	);
 }
 
 /**
@@ -226,7 +222,7 @@ function secretValueModelsSql(): string {
  */
 function snapshotMayHoldSecret(table: string): string {
 	const prefix = table === '' ? '' : `${table}.`;
-	const secretTipos = `(SELECT o.tipo FROM dd_ontology o WHERE o.model IN ${secretValueModelsSql()})`;
+	const secretTipos = secretTiposSql();
 	// CASE guards the jsonb_each: a non-object snapshot has no column map.
 	const columnMapHoldsSecret =
 		`CASE WHEN jsonb_typeof(${prefix}data) = 'object' THEN EXISTS (SELECT 1 FROM jsonb_each(${prefix}data) c(col, bag)` +
