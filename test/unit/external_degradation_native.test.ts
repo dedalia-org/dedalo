@@ -220,6 +220,9 @@ describe('each state, end to end through the derivation', () => {
 			emission: emissionWith(parked('stale', undefined, AUTHORS_ROW, 4_242)),
 		});
 		expect(derived.entries).toEqual(['primary: Casana, Jesse']);
+		// the floor every empty-entries verdict below rests on: this derivation, fed a
+		// row, does produce entries (an always-empty derivation would pass them all)
+		expect(derived.entries.length).toBeGreaterThan(0);
 		expect(derived.source_status).toMatchObject({
 			service: 'zenon',
 			state: 'stale',

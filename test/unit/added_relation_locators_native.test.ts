@@ -84,6 +84,8 @@ describe('net-new only: a KEPT locator is never judged', () => {
 		expect(
 			addedRelationLocators(before, [project(identity.otherProject), project(identity.myProject)]),
 		).toEqual([project(identity.myProject)]);
+		// floor for the empty verdicts in this file: a net-new locator IS reported
+		expect(addedRelationLocators([], [project(identity.myProject)])).toHaveLength(1);
 		// Non-locator items are never "added locators".
 		expect(addedRelationLocators([], [null, 'x', [1]] as unknown[])).toEqual([]);
 	});

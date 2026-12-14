@@ -242,7 +242,7 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		// record — dropped by the admin arm as the grant leg drops it for anyone else
 		// (the arm threw request.invalid_tipo and took the whole answer down)
 		const strayRows = {
-			sql: `SELECT v.section_tipo, v.section_id FROM (VALUES ($1::text, $2::int), (NULL::text, $2::int), ('zzrcy163none1'::text, $2::int)) AS v(section_tipo, section_id)`,
+			sql: `SELECT v.section_tipo, v.section_id FROM (VALUES ($1::text, $2::int), (NULL::text, $2::int), ('zzaldnone1'::text, $2::int)) AS v(section_tipo, section_id)`,
 			params: [SECTION, IN_LIST],
 		};
 		const strayScoped = await scopeRecords(restricted, strayRows);

@@ -71,13 +71,12 @@ const GRANDFATHERED_INTERNAL: Record<string, readonly string[]> = {
 		'diffusion/jobs/scheduler.ts', // boot/stop wiring (boot facade pending)
 		'diffusion/jobs/schema.ts',
 		'diffusion/jobs/queue.ts',
-		// Made VISIBLE 2026-12-11 (the scan went full-text; these split `import(\n'…')`
-		// edges were live and unseen): the boot wiring of the record-delete
-		// unpublish hook and the media-index seam — boot facade pending.
-		'diffusion/targets/mariadb/delete_record.ts',
-		'diffusion/targets/mediastore/media_index.ts',
+		// (the 2026-12-11 delete_record / media_index boot edges left server.ts with
+		// 9529ef8e7b: both processes now wire them through write_process_boot.ts)
 	],
-	// Same discovery, same boot wiring in the write process (boot facade pending).
+	// Made VISIBLE 2026-12-11 (the scan went full-text; these split `import(\n'…')`
+	// edges were live and unseen): the record-delete unpublish hook and the
+	// media-index seam, wired for every write process (boot facade pending).
 	'write_process_boot.ts': [
 		'diffusion/targets/mariadb/delete_record.ts',
 		'diffusion/targets/mediastore/media_index.ts',

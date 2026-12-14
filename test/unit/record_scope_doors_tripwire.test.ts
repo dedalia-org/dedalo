@@ -21,8 +21,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { discoverFiles } from '../../scripts/lib/throw_census.ts';
 import { listRegisteredActions } from '../../src/core/api/dispatch.ts';
 import { RECORD_SCOPE_POSTURE } from '../../src/core/security/record_scope_doors.ts';
 import { SCOPE_CHECKED_EMITTERS } from '../../src/core/security/scope_ledger.ts';
@@ -193,18 +194,15 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 		// src/ AND tools/ (a tool's server is engine code too — review fold A6), and every
 		// call counted: a door named by anything but a string literal is reported as such,
 		// never skipped by the pattern.
+		// the engine corpus is the registered lister's (scripts/lib/throw_census.ts:
+		// src + tools, every .ts but tests and declarations), not a private walk
 		const called: string[] = [];
-		for (const root of ['src', 'tools']) {
-			const dir = join(REPO, root);
-			for (const file of readdirSync(dir, { recursive: true }) as string[]) {
-				if (!file.endsWith('.ts') || file.endsWith('security/scope_ledger.ts')) continue;
-				const code = stripComments(readFileSync(join(dir, file), 'utf8'));
-				for (const call of code.matchAll(/\bassertEmissionScoped\(\s*([^,)]*)/g)) {
-					const literal = /^'([^']+)'$/.exec((call[1] as string).trim());
-					called.push(
-						literal === null ? `<non-literal in ${root}/${file}>` : (literal[1] as string),
-					);
-				}
+		for (const file of discoverFiles()) {
+			if (file === 'src/core/security/scope_ledger.ts') continue;
+			const code = stripComments(readFileSync(join(REPO, file), 'utf8'));
+			for (const call of code.matchAll(/\bassertEmissionScoped\(\s*([^,)]*)/g)) {
+				const literal = /^'([^']+)'$/.exec((call[1] as string).trim());
+				called.push(literal === null ? `<non-literal in ${file}>` : (literal[1] as string));
 			}
 		}
 		expect(called.length, 'non-vacuous').toBeGreaterThan(0);

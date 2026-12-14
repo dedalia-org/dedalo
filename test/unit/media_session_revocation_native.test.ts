@@ -415,6 +415,7 @@ describe('RCY-339 / RCY-420 / E7 — maintenance withholds every non-root media 
 	test('no other src/ file writes maintenance_mode (every setServerState patch is a plain literal without it)', () => {
 		const root = join(import.meta.dir, '..', '..', 'src');
 		const offenders: string[] = [];
+		let inspected = 0;
 		for (const file of readdirSync(root, { recursive: true }) as string[]) {
 			if (!file.endsWith('.ts')) continue;
 			if (file === 'core/security/maintenance_mode.ts' || file === 'core/resolve/server_state.ts') {
@@ -422,11 +423,15 @@ describe('RCY-339 / RCY-420 / E7 — maintenance withholds every non-root media 
 			}
 			const text = readFileSync(join(root, file), 'utf8');
 			for (const call of text.matchAll(/setServerState\(([^)]*)\)/g)) {
+				inspected += 1;
 				const patch = call[1] ?? '';
 				// a computed key or a spread could carry the flag past a spelling check
 				if (/maintenance_mode|\[|\.\.\./.test(patch)) offenders.push(`${file}: ${patch}`);
 			}
 		}
+		// floor: the walk met the other writers (install, maintenance widgets) — an empty
+		// census would pass the emptiness verdict below while reading nothing
+		expect(inspected).toBeGreaterThan(5);
 		expect(offenders).toEqual([]);
 	});
 });

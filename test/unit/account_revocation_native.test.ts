@@ -64,7 +64,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	utimesSync,
@@ -84,7 +83,9 @@ import {
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
+	countRegularFilesBounded,
 	layAuthMarker,
+	MARKER_COUNT_CAP,
 	MARKER_REAP_GRACE_MS,
 	overrideMediaProtectionPathsForTests,
 } from '../../src/core/media/protection.ts';
@@ -1307,7 +1308,14 @@ describe('maintenance turned on DURING a login: the new session is withheld, no 
 	test('flip between the gate read and the session insert → ok, no cookie, no marker; lifting re-lays it', async () => {
 		const username = nextUsername();
 		await insertUser({ username, active: YES });
-		const before = new Set(existsSync(authDir) ? readdirSync(authDir) : []);
+		// the engine's own bounded marker count (no private walk of the directory)
+		// (an absent directory holds none: the flip's reconcile may create it empty)
+		const markers = () => {
+			const counted = countRegularFilesBounded(authDir, MARKER_COUNT_CAP);
+			if (counted === 'unreadable') throw new Error('the scratch marker directory is unreadable');
+			return counted === 'absent' ? 0 : counted.count;
+		};
+		const before = markers();
 		const insert = sessionStore.createSessionAtEpoch;
 		const flip = spyOn(sessionStore, 'createSessionAtEpoch').mockImplementation((...args) => {
 			const token = insert(...args);
@@ -1321,7 +1329,7 @@ describe('maintenance turned on DURING a login: the new session is withheld, no 
 			const key = sessionStore.sessionMediaKeyOf(result.sessionToken as string);
 			expect(key, 'the session keeps its key (withheld, not lost)').toMatch(/^[a-f0-9]{128}$/);
 			expect(existsSync(join(authDir, key as string))).toBe(false);
-			expect(readdirSync(authDir).filter((file) => !before.has(file))).toEqual([]);
+			expect(markers(), 'no marker laid under any name').toEqual(before);
 			setMaintenanceMode(false);
 			expect(existsSync(join(authDir, key as string))).toBe(true);
 		} finally {

@@ -29,6 +29,7 @@ import {
 	assertFrameMainsInSection,
 	mainStorage,
 } from '../../src/core/relations/dataframe_slots.ts';
+import { getElementTargetSectionTipos } from '../../src/core/relations/request_config/build.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { sectionStoredTipos } from '../../src/core/section/record/stored_members.ts';
@@ -39,12 +40,11 @@ import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
 
-const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => `${tld}${id}`;
-
 const HOST_SECTION = 'test6099';
 const MAIN = 'test6117'; // component_autocomplete 'Denomination' — a member main
 const FRAME = 'test6744'; // its NON-fixed component_dataframe slot
-const FRAME_TARGET = seed('rsc', 1242);
+/** The slot's own target section, READ from its definition (beforeAll) — never named here. */
+let FRAME_TARGET = '';
 /** A stored component of ANOTHER section (test3's image). */
 const FOREIGN_MAIN = 'test99';
 
@@ -137,6 +137,8 @@ beforeAll(async () => {
 	};
 	table = (await getMatrixTableFromTipo(HOST_SECTION)) ?? '';
 	expect(table).not.toBe('');
+	FRAME_TARGET = (await getElementTargetSectionTipos(FRAME, HOST_SECTION))[0] ?? '';
+	expect(FRAME_TARGET, 'the slot declares a target section').not.toBe('');
 	twin = await createSectionRecord(HOST_SECTION, -1);
 	// the situation, proven: the foreign main IS storable, and NOT of this section
 	expect(await mainStorage(FOREIGN_MAIN)).not.toBeNull();
@@ -246,7 +248,9 @@ describe('RCY-171 review fold — a main the save door stores is a main; an empt
 
 	test('a whole-slot frame with an EMPTY main names none (an unstamped legacy frame), as isOwnFrame reads it', async () => {
 		const frame = (main: unknown) => ({
-			value: [{ type: 'dd151', section_tipo: 'rsc1242', section_id: 1, main_component_tipo: main }],
+			value: [
+				{ type: 'dd151', section_tipo: FRAME_TARGET, section_id: 1, main_component_tipo: main },
+			],
 		});
 		expect(await verdict(HOST_SECTION, null, [frame('')])).toBe('admitted');
 		expect(await verdict(HOST_SECTION, null, [frame(null)])).toBe('admitted');

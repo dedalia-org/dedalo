@@ -745,10 +745,15 @@ function incomingFrameMains(changedData: readonly unknown[]): Set<string> {
 	for (const change of changedData) {
 		for (const entry of changeEntries(change)) {
 			const main = isFrameEntry(entry) ? entry.main_component_tipo : undefined;
-			if (main !== undefined && main !== null && main !== '') mains.add(String(main));
+			if (namesAMain(main)) mains.add(String(main));
 		}
 	}
 	return mains;
+}
+
+/** A frame's `main_component_tipo` names a main: not absent, null or '' (isOwnFrame's "names none"). */
+function namesAMain(main: unknown): boolean {
+	return main !== undefined && main !== null && main !== '';
 }
 
 /** The entries one change carries: its value, or each item of an array value (set_data). */
