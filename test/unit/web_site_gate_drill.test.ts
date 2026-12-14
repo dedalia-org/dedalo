@@ -326,39 +326,70 @@ async function openLegs(port: number): Promise<void> {
 
 /**
  * (e) RCY-427: a flood with a client-chosen header (`Content-Range`, the key the
- * pre-fix zones read) is still counted against the source address: of SENT at
- * once, past the API burst (40), some are refused (503) by nginx — at least the
- * share the measured elapsed time cannot admit (the pre-fix shape refused none).
+ * pre-fix zones read) is still counted against the source address: of SENT, past
+ * the API burst (40), some are refused (503) by nginx — at least the share the
+ * measured elapsed time cannot admit (the pre-fix shape refused none).
  */
-/** Requests sent at once: past the burst (40) + 20 r/s for ~8 s, so a loaded runner
- * still sees refusals (round 2 #19), and the bound below is derived from the time.
- * Capped by the drill nginx's worker_connections 512: a proxied request holds TWO
- * connections (client + upstream), so 200 at once is 400 — 300 overran it (resets). */
+/** Requests sent: past the burst (40) + 20 r/s for ~8 s, so a loaded runner still
+ * sees refusals (round 2 #19), and the bound below is derived from the time. */
 const SENT = 200;
+/** In flight at once, below the kernel's accept queue: `listen` carries no backlog,
+ * so nginx gets the OS default — macOS kern.ipc.somaxconn = 128 — and a 200-SYN
+ * burst had its excess RESET before nginx saw it (ECONNRESET, no HTTP answer: 2 runs
+ * in 3 red). 100 lanes also keep the proxied pairs (client + upstream = 200) inside
+ * the drill nginx's worker_connections 512. Still 2.5x the burst at once. */
+const LANES = 100;
+/** A connection-level failure carries no limiter verdict (limit_req answers with a
+ * 503 over HTTP): it is retried after a backoff that lets the queue drain (25 ms
+ * doubling, ~3 s in all), never counted, and bounded so a broken listener still goes
+ * red. The wait is inside the measured time, so the derived bound only loosens. */
+const RECONNECTS = 7;
 
-async function rateLegs(port: number): Promise<void> {
-	const started = performance.now();
-	const answers = await Promise.all(
-		Array.from({ length: SENT }, () =>
-			fetch(`https://127.0.0.1:${port}/api/v1/json`, {
+async function oneAnswer(port: number): Promise<{ status: number; resets: number }> {
+	for (let resets = 0; ; resets++) {
+		try {
+			const response = await fetch(`https://127.0.0.1:${port}/api/v1/json`, {
 				method: 'GET',
 				headers: { Host: HOST, 'Content-Range': 'bytes 0-0/1' },
 				tls: { rejectUnauthorized: false },
-			}).then(async (response) => {
-				await response.arrayBuffer();
-				return response.status;
-			}),
-		),
+			});
+			await response.arrayBuffer();
+			return { status: response.status, resets };
+		} catch (failure) {
+			if (resets >= RECONNECTS) throw failure;
+			await Bun.sleep(25 * 2 ** resets);
+		}
+	}
+}
+
+async function rateLegs(port: number): Promise<void> {
+	const started = performance.now();
+	const answers: number[] = [];
+	let resets = 0;
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: LANES }, async () => {
+			while (next < SENT) {
+				next++;
+				const answer = await oneAnswer(port);
+				answers.push(answer.status);
+				resets += answer.resets;
+			}
+		}),
 	);
 	const seconds = (performance.now() - started) / 1000;
+	expect(answers.length).toBe(SENT);
 	const refused = answers.filter((status) => status === 503).length;
+	const report = `refused ${refused} of ${SENT} in ${seconds.toFixed(2)} s (${resets} resets retried)`;
 	// What tells the two shapes apart: the pre-fix zone never limited a Content-Range
 	// request, so it refused NONE. The bound is derived from the measured time (rate
 	// 20r/s + burst 40 nodelay, web/nginx.ts), never a fixed share a slow runner misses.
-	expect(refused, `refused ${refused} of ${SENT} in ${seconds.toFixed(2)} s`).toBeGreaterThan(0);
+	expect(refused, report).toBeGreaterThan(0);
 	const admitted = 41 + Math.ceil(20 * seconds) + 5;
-	expect(refused).toBeGreaterThanOrEqual(Math.max(1, SENT - admitted));
+	expect(refused, report).toBeGreaterThanOrEqual(Math.max(1, SENT - admitted));
 	expect(answers.filter((status) => status === 200).length).toBeGreaterThan(0);
+	// every answer is HTTP and one of the two verdicts: nothing else is counted
+	expect(answers.filter((status) => status !== 200 && status !== 503)).toEqual([]);
 }
 
 /**
