@@ -92,10 +92,10 @@ test('a parent-key move committed while the id-less unlink runs is NOT lost', as
 		child,
 		JSON.stringify([link(hostA), link(parentB, 3)]),
 	]);
-	// anti-vacuity: X IS a child of A before the clear
-	expect(
-		(await getChildren(hostA, SECTION, CHILDREN_TIPO)).map((c) => Number(c.section_id)),
-	).toEqual([child]);
+	// anti-vacuity: X IS a child of A before the clear (the floor the `[]` verdict reads against)
+	const before = await getChildren(hostA, SECTION, CHILDREN_TIPO);
+	expect(before).toHaveLength(1);
+	expect(before.map((c) => Number(c.section_id))).toEqual([child]);
 
 	// The competitor: X's row lock, X moved B → C, held open (raw SQL on its own
 	// connection — the instrument must not depend on the engine under test).

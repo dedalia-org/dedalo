@@ -171,6 +171,8 @@ describe('S/I. every writer meets the law at the save door', () => {
 			lang: 'lg-nolan',
 		});
 		expect(conformed.errors).toEqual([]);
+		// floor: the conform DID produce the cell (an empty conform has no errors either)
+		expect(conformed.result as unknown[]).toHaveLength(1);
 		expect(await refusedCode(() => save(host, conformed.result as unknown[]))).toBe(
 			'request.invalid_data',
 		);

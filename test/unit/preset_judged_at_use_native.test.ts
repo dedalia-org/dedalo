@@ -102,6 +102,7 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 			column(DENIED),
 			column('test1002', { parent: GRANTED }),
 		]);
+		expect(tiposOf(nested)).toHaveLength(3); // floor: the map the `[]` verdict empties
 		expect(tiposOf(await judgePresetAtUse(nested, SECTION, READER))).toEqual([]);
 		expect(tiposOf(await judgePresetAtUse(nested, SECTION, ROOT))).toEqual([
 			GRANTED,
@@ -116,6 +117,7 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 			column(GRANTED, { parent: DENIED }),
 			column(DENIED),
 		]);
+		expect(tiposOf(deep)).toHaveLength(3);
 		expect(tiposOf(await judgePresetAtUse(deep, SECTION, READER))).toEqual([]);
 		expect(tiposOf(await judgePresetAtUse(deep, SECTION, ROOT))).toEqual([
 			SECTION,
@@ -243,12 +245,14 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 			(
 				(data?.[0] as { hide?: { ddo_map?: { tipo: string }[] } } | undefined)?.hide?.ddo_map ?? []
 			).map((ddo) => ddo.tipo);
+		expect(hideTipos(hidden)).toHaveLength(2);
 		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, READER))).toEqual([]);
 		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, ROOT))).toEqual([DENIED, GRANTED]);
 		// a ddo naming several sections needs the component at EVERY one
 		const multi = [
 			{ show: { ddo_map: [column(GRANTED, { section_tipo: [SECTION, FOREIGN_SECTION] })] } },
 		];
+		expect(tiposOf(multi)).toHaveLength(1);
 		expect(tiposOf(await judgePresetAtUse(multi, SECTION, READER))).toEqual([]);
 		expect(tiposOf(await judgePresetAtUse(multi, SECTION, ROOT))).toEqual([GRANTED]);
 	});

@@ -167,6 +167,8 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 				test(`H. ${renderer} · ${family} in ${host}: literal; the control beside it renders`, () => {
 					const hosted = wrap(mark(1, label));
 					const hostAttributes = new Set(elements(hosted).flatMap((e) => e.attributes));
+					// floor: the host HAS its attribute (alt / title / data-x) to inspect
+					expect(hostAttributes.size).toBeGreaterThan(0);
 					expect([...hostAttributes].filter((name) => name.startsWith('on'))).toEqual([]);
 					// Alone: nothing to render, the stored bytes come back unchanged.
 					expect(render(`<p>${hosted}</p>`)).toBe(`<p>${hosted}</p>`);
@@ -177,7 +179,9 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 					expect(out.startsWith(`<p>${hosted} `)).toBe(true);
 					expect(out.endsWith(`${control}</p>`), `${family} control did not render`).toBe(false);
 					const badge = BADGE_ATTRIBUTES[renderer] as ReadonlySet<string>;
-					const foreign = elements(out)
+					const rendered = elements(out);
+					expect(rendered.length).toBeGreaterThan(1); // floor: host + the control's badge
+					const foreign = rendered
 						.flatMap((e) => e.attributes)
 						.filter((name) => !badge.has(name) && !hostAttributes.has(name));
 					expect(foreign).toEqual([]);
@@ -231,6 +235,7 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 			expect(sanitizeRichText(stored), stored).toBe(stored);
 			const published = await parseTagValueToHtml(stored);
 			const before = new Set(elements(stored).flatMap((e) => e.attributes));
+			expect(before.size).toBeGreaterThan(0); // floor: the stored element's attributes were read
 			const added = elements(published)
 				.flatMap((e) => e.attributes)
 				.filter((name) => !before.has(name));
