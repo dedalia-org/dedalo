@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@scalar/api-reference": "^1.85.0",
+    "@scalar/api-reference": "^1.88.0",
     "swagger-ui-dist": "^5.36.0",
     "zod": "^4.6.7"
   },

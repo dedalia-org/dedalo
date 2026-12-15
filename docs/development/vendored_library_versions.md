@@ -81,7 +81,7 @@ they were prose (eight found 2026-08-28, five more 2026-10-02).
 | d3 | `d3` | 7.9.2 | dependency | The version does not appear in the URL. |
 | jsoneditor | `vanilla-jsoneditor` | 3.13.1 | dependency |  |
 | leaflet | `leaflet` | 1.9.4 | dependency |  |
-| geoman | `@geoman-io/leaflet-geoman-free` | 2.20.8 | dependency | Was bundled *inside* leaflet's `dist/`; now its own dep. |
+| geoman | `@geoman-io/leaflet-geoman-free` | 2.20.9 | dependency | Was bundled *inside* leaflet's `dist/`; now its own dep. |
 | turf | `@turf/turf` | 7.4.0 | dependency | Was bundled *inside* leaflet's `dist/`; now its own dep. |
 | split | `split.js` | 1.6.5 | dependency | Used by the indexation tool. |
 | iro | `@jaames/iro` | 5.5.2 | dependency |  |
@@ -89,7 +89,7 @@ they were prose (eight found 2026-08-28, five more 2026-10-02).
 | highlightjs | `@highlightjs/cdn-assets` | 11.12.0 | dependency | Not `highlight.js` — see below. |
 | onnxruntime | `onnxruntime-web` | 1.31.0-dev.20260914-8d85527a0 | dependency | Transformers.js's WASM runtime; the only `onnxruntime-web` the lockfile holds. |
 | qrcode | `easyqrcodejs` | 4.6.2 | dependency | The QR tool. Was a copy committed under its own `lib/` directory with no digest. |
-| svgedit | `@svgedit/svgcanvas` | 7.4.2 | dependency | Replaced a vendored ~7.2.x build. See below. |
+| svgedit | `@svgedit/svgcanvas` | 7.5.0 | dependency | Replaced a vendored ~7.2.x build. See below. |
 | mocha | `mocha` | 12.0.3 | **devDependency** | Client test harness. |
 | chai | `chai` | 6.3.0 | **devDependency** | Client test harness. |
 
@@ -143,7 +143,8 @@ unreachable — see
 
 It used to be a 2.0 MB hand-dropped `svgcanvas.js` matching **no published version**
 (2,089,802 bytes — between 7.2.3 and 7.2.4, so a build off an unreleased commit).
-It is now `@svgedit/svgcanvas@7.4.2`: on npm, maintained, 1.4 MB, and CVE-tracked.
+It is now `@svgedit/svgcanvas` from npm (version in the table above): maintained, 1.4 MB, and CVE-tracked.
+The drop-in check below was made on 7.4.2.
 
 Verified as a drop-in in a **real browser**, not by inspection:
 
@@ -158,7 +159,11 @@ Verified as a drop-in in a **real browser**, not by inspection:
   *"prefer href to xlink href"*, and `vector_editor.js:1269` reads
   `getAttribute('xlink:href')` while `getJsonFromSvgElements` produces the layer
   JSON that gets **stored in the record**. 7.4.2 still reads back `xlink:href` and
-  still *saves* `xlink:href`, so existing records load unchanged.
+  still *saves* `xlink:href`, so existing records load unchanged. 7.5.0 leaves the
+  href handling as it was; its serializer (`getSvgString`, the record's
+  `svg_file_data`) now keeps attributes in document order, keeps empty `data-*`
+  attributes and no longer trims `<text>` content — the same drawing, written more
+  faithfully, so a re-saved drawing can differ byte-wise from its earlier file.
 
 The import path moved from `lib/svgedit/svgcanvas.js` to `lib/svgedit/dist/svgcanvas.js`.
 

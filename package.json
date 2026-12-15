@@ -92,12 +92,12 @@
 	},
 	"dependencies": {
 		"@anthropic-ai/sdk": "^1.16.0",
-		"@geoman-io/leaflet-geoman-free": "2.20.8",
+		"@geoman-io/leaflet-geoman-free": "2.20.9",
 		"@highlightjs/cdn-assets": "11.12.0",
 		"@jaames/iro": "5.5.2",
 		"@modelcontextprotocol/sdk": "^1.32.2",
-		"@opentui/core": "0.9.12",
-		"@svgedit/svgcanvas": "7.4.2",
+		"@opentui/core": "0.9.17",
+		"@svgedit/svgcanvas": "7.5.0",
 		"@turf/turf": "7.4.0",
 		"codex-tooltip": "1.1.0",
 		"css-select": "7.0.0",
@@ -108,7 +108,7 @@
 		"htmlparser2": "12.0.0",
 		"leaflet": "1.9.4",
 		"mmdb-lib": "3.0.5",
-		"nodemailer": "^10.6.1",
+		"nodemailer": "^10.6.6",
 		"onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
 		"parse5": "8.1.1",
 		"parse5-htmlparser2-tree-adapter": "8.0.2",
@@ -118,15 +118,15 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@babel/parser": "8.1.5",
-		"@biomejs/biome": "2.6.9",
+		"@babel/parser": "8.1.7",
+		"@biomejs/biome": "2.6.10",
 		"@types/bun": "^1.4.5",
 		"@types/less": "3.0.8",
 		"axe-core": "^4.14.1",
 		"chai": "6.3.0",
 		"less": "4.9.1",
 		"mocha": "12.0.3",
-		"puppeteer": "^26.0.0",
+		"puppeteer": "^26.1.0",
 		"recheck": "4.6.2"
 	},
 	"peerDependencies": {
