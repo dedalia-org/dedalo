@@ -896,8 +896,15 @@ export async function authorizeRoleWrites(scope: RoleWriteScope): Promise<Author
  * persist the import-related role data into the target/caller records. Every
  * write goes through saveComponentData (tx + TM audit).
  *
- * TWO PHASES (RCY-177): every role write is authorized first
- * (`authorizeRoleWrites`), THEN written — never a refusal after a save.
+ * TWO PHASES (RCY-177): every role write is AUTHORIZED first
+ * (`authorizeRoleWrites`: routing, membership, the door's triple), THEN written —
+ * so no AUTHORIZATION refusal lands after a save. The VALUES are judged only by
+ * the save itself here: a value the door refuses (`saveRefused`) throws after
+ * the roles before it in ddo_map order have committed. The match modes rule that
+ * out by rehearsing every value first (`rehearseRoleWrites`, authorizeMatchedFile);
+ * the non-match paths (importResolvedFile, importIntoPortal) call this AFTER the
+ * host record and the portal child exist and do not rehearse — a refused value
+ * there leaves them, and the earlier roles, behind (RCZ-117: known open).
  */
 export async function setComponentsData(options: SetComponentsDataOptions): Promise<void> {
 	const writes = await authorizeRoleWrites(options);
