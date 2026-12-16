@@ -46,6 +46,7 @@ import { runWithRequestContext } from '../../src/core/security/request_context.t
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { openExportGrid } from '../../src/diffusion/export/index.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
+import { readableCompanyEntityId } from '../../tools/tool_numisdata_acquisition/server/index.ts';
 import {
 	ACL_ADMIN_USER_ID,
 	ACL_GRANTED_COMPONENT,
@@ -380,11 +381,25 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		expect(await withoutList(() => exportRecordScope(restricted))).toBe(flagOnly);
 	});
 
+	// RCZ-286: the tool site — tool_numisdata_acquisition's company pick — by its
+	// OUTCOME, not a spelling. readableCompanyEntityId is the pick's whole readability
+	// decision, parameterised by the entity section, so it runs on test3 with no
+	// numisdata ontology: any admin shortcut (`?:`, `||`, `if … return`, a helper)
+	// lets OUT_OF_LIST through and goes red here.
+	test('the numisdata company pick refuses an entity outside the admin’s list', async () => {
+		expect(await readableCompanyEntityId(SECTION, IN_LIST, restricted)).toBe(IN_LIST);
+		expect(await readableCompanyEntityId(SECTION, OUT_OF_LIST, restricted)).toBeNull();
+		expect(await readableCompanyEntityId(SECTION, OUT_OF_LIST, CONTROL)).toBe(OUT_OF_LIST);
+		expect(await withoutList(() => readableCompanyEntityId(SECTION, OUT_OF_LIST, restricted))).toBe(
+			OUT_OF_LIST,
+		);
+		expect(await readableCompanyEntityId(SECTION, '9301801', restricted)).toBeNull();
+	});
+
 	// The two spellings the shortcut took, censused over every engine + tool source:
 	// a principal DROPPED for an admin before the assembler (it then applies no dd478
-	// clause), and an admin `||` ahead of a per-record scope door. The tool site
-	// (tool_numisdata_acquisition's company pick) needs a numisdata ontology to build,
-	// so the census is its guard; the outcome legs above cover the engine doors.
+	// clause), and an admin `||` ahead of a per-record scope door. A backstop only —
+	// the outcome legs above (the company pick's included) are the proof.
 	test('census: no source drops an admin principal before a scope decision', () => {
 		const shortcut = [
 			/isGlobalAdmin\s*\?\s*undefined\b/,

@@ -38,6 +38,7 @@ import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import type { Principal } from '../../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
@@ -1225,6 +1226,27 @@ export function auctionCacheKey(auctionHouse: string, auctionNumber: string): st
 	return JSON.stringify([auctionHouse, auctionNumber]);
 }
 
+/**
+ * The company pick's client-sent entity id, ONLY when the caller can read that
+ * record; else null (the pick then falls back to create / resolve-by-name). A
+ * client-sent section_id was trusted with no existence/read check (review item
+ * B2): isRecordInScope runs the SAME principal-scoped existence search the
+ * permission gate uses (src/core/security/record_scope.ts), so a fabricated or
+ * out-of-scope id never links the Auction's Company to a record the caller
+ * cannot see. NO admin shortcut (RCY-163): a global admin restricted by their
+ * own dd478 list is bound by it — isRecordInScope carries that arm. Exported so
+ * the OUTCOME is gated (admin_allow_list_doors_native, RCZ-286), not a spelling.
+ */
+export async function readableCompanyEntityId(
+	entitySection: string,
+	sectionId: unknown,
+	principal: Principal,
+): Promise<number | null> {
+	if (!Number.isInteger(sectionId) || Number(sectionId) <= 0) return null;
+	const id = Number(sectionId);
+	return (await isRecordInScope(entitySection, id, principal)) ? id : null;
+}
+
 /** Resolves the Auction for ONE lot against a batch-shared cache, keyed on
  * (house, number) — a distinct auction resolves once no matter how many
  * lots in the batch share it. */
@@ -1767,22 +1789,13 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 		rawSelection !== null && typeof rawSelection === 'object'
 			? (rawSelection as Record<string, unknown>)
 			: null;
-	// A client-sent section_id is trusted with no existence/read check -
-	// review item B2. isRecordInScope runs the SAME principal-scoped
-	// existence search the permission gate itself uses (src/core/security/
-	// record_scope.ts), so a fabricated or out-of-scope id is caught here
-	// instead of linking the Auction's Company to a record the caller can't
-	// even see.
-	const candidateEntityId =
-		s !== null && Number.isInteger(s.section_id) && Number(s.section_id) > 0
-			? Number(s.section_id)
-			: null;
-	const candidateEntityReadable =
-		candidateEntityId !== null &&
-		// no admin shortcut (RCY-163): isRecordInScope carries the admin's own dd478 arm
-		(await isRecordInScope(T().entitySection, candidateEntityId, context.principal));
+	const candidateEntityId = await readableCompanyEntityId(
+		T().entitySection,
+		s?.section_id,
+		context.principal,
+	);
 	let companySelection: CompanySelection;
-	if (candidateEntityId !== null && candidateEntityReadable) {
+	if (candidateEntityId !== null) {
 		companySelection = { sectionId: candidateEntityId };
 	} else if (
 		s !== null &&
