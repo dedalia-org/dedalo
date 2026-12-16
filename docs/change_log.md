@@ -1215,6 +1215,15 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A restore that stops and is resumed now reports every tool permission it left out.**
+
+    A restored profile's permission for a tool not installed here is left out and listed in the
+    restore's report. When a restore stopped after some batches were written and was then run again,
+    the permissions left out by those first batches were listed by neither run. The stopped run now
+    lists them beside its stop message, and the resumed run's report includes them with its own.
+
+    Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
+
 - **Restoring profiles without the other installation's tools registry is refused instead of granting the wrong tools.**
 
     A restored profile's tool permissions follow each tool by its name, which the archive learns from

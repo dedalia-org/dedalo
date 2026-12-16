@@ -36,10 +36,13 @@
  *   C2 a marker whose writing process is ALIVE refuses a second run; once that
  *      process is gone, the run takes the marker over and resumes;
  *   C3 verify / restore read a records file a line at a time: verifying an
- *      archive with a ~100 MB records file holds a small fraction of it.
+ *      archive with a ~100 MB records file holds a small fraction of it;
+ *   C4 (RCZ-260) a run that stops after a committed chunk dropped a tool grant
+ *      LOGS that drop beside its stop; the resumed run (which never re-reads
+ *      that chunk) lists it in its outcome, from the marker's carried tally.
  * Mutants (each red): one transaction for all rows (C1), the marker ignored
  * (C1, C2), the live-owner refusal dropped (C2), the records file read whole
- * (C3).
+ * (C3), the stop-path log dropped / the resume not seeded from the marker (C4).
  *
  * The TOOLS REGISTRY is never restored (owner ruling 2026-12-13, "never restore
  * them"; SKIPPED_TABLES):
@@ -796,6 +799,73 @@ describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
 			expect(await storedString(c1)).not.toBeNull();
 		} finally {
 			reserved.release();
+		}
+	}, 120_000);
+
+	test('C4 a stopped run reports the drops its committed rows made, and the resumed run reports them again (RCZ-260)', async () => {
+		const [c1, c2] = chunked as [number, number];
+		const absentTool = 899_000 + (process.pid % 1000);
+		const toolName = `zzasr_tool_c4_${RUN}`;
+		// c1 (chunk 1 of chunks of 1) holds a grant to a tool this installation lacks;
+		// c2 (chunk 2) claims the holder's stem and stops the run
+		const archive = chunkedArchive((line) => {
+			if (line.section_id === c2) return withStem(line, stemA);
+			if (line.section_id !== c1) return line;
+			const relation = JSON.stringify({
+				[GRANTS]: [{ id: 1, type: 'dd151', section_tipo: 'dd1324', section_id: absentTool }],
+			});
+			return { ...line, columns: { ...line.columns, relation } };
+		});
+		const nulls = Object.fromEntries(
+			Object.keys(
+				mustGet(readArchiveLines(join(archive, 'records', `${SECTION}.ndjson`))[0], 'a line')
+					.columns,
+			).map((column) => [column, null]),
+		) as ArchiveRecordLine['columns'];
+		await withSecondSection(archive, 'dd1324', 'matrix_tools', [
+			{
+				section_id: absentTool,
+				columns: {
+					...nulls,
+					string: JSON.stringify({ dd1326: [{ id: 1, lang: 'lg-nolan', value: toolName }] }),
+				},
+			},
+		]);
+		for (const id of chunked) await deleteRow(id);
+		const logged: string[] = [];
+		const info = console.info;
+		console.info = (...args: unknown[]) => {
+			logged.push(args.map(String).join(' '));
+		};
+		try {
+			expect((await refusal(() => restore(archive, 'refuse', 1))).code).toBe('media.stem_in_use');
+		} finally {
+			console.info = info;
+		}
+		expect(await storedString(c1)).not.toBeNull();
+		// the STOPPED run said what its committed rows dropped
+		expect(
+			logged.filter((line) => line.includes(`dd1324/${absentTool}`) && line.includes(toolName)),
+		).toHaveLength(1);
+		await setStem(holder, `${RUN}_moved_c4`);
+		try {
+			const outcome = await restore(archive, 'refuse', 1);
+			expect(outcome.resumed).toEqual({ section_index: 0, lines_done: 1 });
+			// the RESUMED run's report carries the stopped run's drop (its rows were not re-read)
+			expect(outcome.skipped_references.dropped).toBe(1);
+			expect(outcome.skipped_references.dropped_targets).toEqual([
+				{
+					section_tipo: 'dd1324',
+					section_id: absentTool as SectionId,
+					name: toolName,
+					locators: 1,
+					first_holder: `${SECTION}/${c1}`,
+				},
+			]);
+			expect(await markers()).toEqual([]);
+		} finally {
+			if ((await storedString(c2)) !== null) await setStem(c2, `${RUN}_c2`);
+			await setStem(holder, stemA);
 		}
 	}, 120_000);
 

@@ -431,7 +431,8 @@ restore stops there.
 Rows are written in batches of 500, each committed on its own (the Users and
 Profiles sections are each written in one go). A restore that stops while writing
 rows — a refusal like the one above, or a crash — keeps the batches already
-written and says so; fix the cause and run the **same** restore again: it carries
+written and says so (with any tool permission those batches left out, which the
+resumed restore's report lists again); fix the cause and run the **same** restore again: it carries
 on after them instead of finding those records "already existing". Nothing else
 needs to be undone, and a large archive is read a line at a time, never loaded
 whole.

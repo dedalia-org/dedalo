@@ -93,9 +93,81 @@ export interface SkippedReferenceLedger {
 	listed: Map<string, DroppedReferenceTarget>;
 }
 
-/** The ledger writing into `tally` (the restore outcome's own object). */
+/**
+ * The ledger writing into `tally` (the restore outcome's own object). A tally
+ * carried over from a stopped run (RCZ-260) already lists targets: they are
+ * indexed, so a later drop of one counts on its entry, never as a second one.
+ */
 export function skippedReferenceLedger(tally: SkippedReferenceTally): SkippedReferenceLedger {
-	return { tally, listed: new Map() };
+	const listed = new Map<string, DroppedReferenceTarget>();
+	for (const target of tally.dropped_targets) {
+		listed.set(`${target.section_tipo}/${String(target.section_id)}`, target);
+	}
+	return { tally, listed };
+}
+
+/**
+ * A tally as the resume marker CARRIES it (RCZ-260): the drops of the rows a
+ * stopped run committed are reported by the run that resumes it. Each target is a
+ * TUPLE `[section_tipo, archived id | null, name | null, locators, first_holder]`
+ * — never a `{section_tipo, section_id}` node, which the pending-task store's
+ * address law reads as a record of THIS installation (an address move would
+ * rewrite it), while the id is the archive installation's.
+ */
+export interface CarriedTally {
+	remapped: number;
+	dropped: number;
+	dropped_unlisted: number;
+	targets: [string, SectionId | null, string | null, number, string][];
+}
+
+/** The tally in its carried form (see {@link CarriedTally}). */
+export function carryTally(tally: SkippedReferenceTally): CarriedTally {
+	return {
+		remapped: tally.remapped,
+		dropped: tally.dropped,
+		dropped_unlisted: tally.dropped_unlisted,
+		targets: tally.dropped_targets.map((target) => [
+			target.section_tipo,
+			target.section_id,
+			target.name,
+			target.locators,
+			target.first_holder,
+		]),
+	};
+}
+
+/** A carried tally read back (a marker's payload is stored data): anything malformed reads as empty. */
+export function tallyFromCarried(carried: unknown): SkippedReferenceTally {
+	const tally = emptySkippedReferenceTally();
+	const value = carried as Partial<CarriedTally> | null | undefined;
+	if (value === null || typeof value !== 'object' || !Array.isArray(value.targets)) return tally;
+	tally.remapped = countOf(value.remapped);
+	tally.dropped = countOf(value.dropped);
+	tally.dropped_unlisted = countOf(value.dropped_unlisted);
+	for (const entry of value.targets) {
+		const target = carriedTarget(entry);
+		if (target !== null) tally.dropped_targets.push(target);
+	}
+	return tally;
+}
+
+function countOf(value: unknown): number {
+	return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0;
+}
+
+/** One carried target tuple, or null when it is not one. */
+function carriedTarget(entry: unknown): DroppedReferenceTarget | null {
+	if (!Array.isArray(entry) || entry.length !== 5) return null;
+	const [sectionTipo, id, name, locators, holder] = entry as unknown[];
+	if (typeof sectionTipo !== 'string' || typeof holder !== 'string') return null;
+	return {
+		section_tipo: sectionTipo,
+		section_id: isSectionId(id) ? id : null,
+		name: typeof name === 'string' ? name : null,
+		locators: countOf(locators),
+		first_holder: holder,
+	};
 }
 
 const RELATION_COLUMNS = ['relation', 'relation_search'] as const;

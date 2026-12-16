@@ -39,3 +39,19 @@ CLI says so; re-running the same restore completes it. Refusals at plan time sti
 ## Gate reconciliation
 
 No wire or parity fixture change.
+
+## Addendum 2026-12-16 (RCZ-260) — a stopped run's dropped references are reported
+
+The skipped-reference tally (`skipped_references`, WC-2026-12-13-archive-restore-skips-tools-registry)
+was logged only on the success path, and a resumed run never re-reads the rows a stopped run
+committed — so a tool grant dropped in a committed chunk (or a committed security section) was
+reported nowhere. Now: (1) the stopped run logs the drops of its COMMITTED rows (the tally as of the
+last commit — a rolled-back chunk's drops are not claimed) beside the stop message
+(`stopped run, committed rows: dropped …`); (2) the marker payload gains `drops` — the committed
+tally in a CARRIED form, `{remapped, dropped, dropped_unlisted, targets: [[section_tipo, archived
+id | null, name | null, locators, first_holder]]}` (tuples, never `{section_tipo, section_id}`
+nodes: the pending-task store's address law would read the ARCHIVE installation's id as a record
+here); (3) the run that resumes seeds its outcome's `skipped_references` from it, so its report
+lists the stopped run's drops with its own. A marker without `drops` reads as an empty tally.
+Gate: `archive_structural_sections_native` C4. Mutants red: no stop-path log; no seed on resume.
+

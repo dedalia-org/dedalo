@@ -197,7 +197,10 @@ section's final image). Each transaction also advances the **resume marker** —
 of kind `archive_restore`, keyed by the sha256 of `manifest.json`, recording how many lines of which
 section are committed. A restore that stops inside the rows (a row refusal, a crash) keeps the
 committed transactions and the marker, and says so; restoring the SAME archive again resumes after
-them (its committed rows are not "existing records") and re-plans everything else. A run that stopped
+them (its committed rows are not "existing records") and re-plans everything else. The marker also
+carries the `skipped_references` tally of the committed rows (RCZ-260): the stopped run logs those
+drops beside its stop message, and the run that resumes reports them in its own outcome (it never
+re-reads those rows). A run that stopped
 before committing any row leaves no marker. The marker is deleted once the media copy completes. A
 marker whose writing process is still alive refuses a second run of that archive (`archive.refused`).
 Gate: `archive_structural_sections_native` C1–C3.

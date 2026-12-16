@@ -182,6 +182,8 @@ import {
 	sha256File,
 } from './manifest.ts';
 import {
+	type CarriedTally,
+	carryTally,
 	emptySkippedReferenceTally,
 	identityNameOf,
 	remapByIdentity,
@@ -191,6 +193,7 @@ import {
 	type SkippedReferences,
 	type SkippedReferenceTally,
 	skippedReferenceLedger,
+	tallyFromCarried,
 } from './skipped_references.ts';
 
 export interface RestoreOptions {
@@ -761,17 +764,20 @@ async function destinationIdentities(
 	return byName;
 }
 
-/** Every dropped target of the rows, said once each in the log (the outcome lists them too). */
-function logDroppedReferences(tally: SkippedReferenceTally): void {
+/**
+ * Every dropped target of the rows, said once each in the log (the outcome lists
+ * them too). `lead` says whose rows they are (a stopped run's committed ones).
+ */
+function logDroppedReferences(tally: SkippedReferenceTally, lead = ''): void {
 	for (const target of tally.dropped_targets) {
 		const name = target.name === null ? '' : ` '${target.name}'`;
 		console.info(
-			`[archive restore] dropped ${target.locators} reference(s) to ${target.section_tipo}/${String(target.section_id)}${name} (first held by ${target.first_holder}): this installation has no record of that identity`,
+			`[archive restore] ${lead}dropped ${target.locators} reference(s) to ${target.section_tipo}/${String(target.section_id)}${name} (first held by ${target.first_holder}): this installation has no record of that identity`,
 		);
 	}
 	if (tally.dropped_unlisted > 0) {
 		console.info(
-			`[archive restore] dropped ${tally.dropped_unlisted} more reference(s) to targets past the ${tally.dropped_targets.length} listed`,
+			`[archive restore] ${lead}dropped ${tally.dropped_unlisted} more reference(s) to targets past the ${tally.dropped_targets.length} listed`,
 		);
 	}
 }
@@ -1356,6 +1362,18 @@ export interface RestoreProgress {
 interface MarkerPayload extends RestoreProgress {
 	v: 1;
 	manifest_sha256: string;
+	/**
+	 * The skipped-reference tally of every row committed so far (RCZ-260), in
+	 * the carried form — so the run that resumes reports the stopped run's drops
+	 * with its own. Absent on a marker that recorded none.
+	 */
+	drops?: CarriedTally;
+}
+
+/** Where a stopped run got to, and what its committed rows did with skipped references. */
+interface ResumeState {
+	progress: RestoreProgress;
+	drops: SkippedReferenceTally;
 }
 
 /** Lines of section `sectionIndex` (of `count`) a stopped run committed. */
@@ -1386,12 +1404,15 @@ async function refuseLiveMarker(marker: KindTask): Promise<void> {
 }
 
 /** Where a stopped run of this archive got to (refused while that run's process lives), or null. */
-async function resumePoint(sha: string): Promise<RestoreProgress | null> {
+async function resumePoint(sha: string): Promise<ResumeState | null> {
 	const marker = await findMarker(sha);
 	if (marker === undefined) return null;
 	await refuseLiveMarker(marker);
 	const payload = marker.payload as MarkerPayload;
-	return { section_index: payload.section_index, lines_done: payload.lines_done };
+	return {
+		progress: { section_index: payload.section_index, lines_done: payload.lines_done },
+		drops: tallyFromCarried(payload.drops),
+	};
 }
 
 /** The marker this run advances: the stopped run's (taken over) or a new one — serialized per archive. */
@@ -1430,6 +1451,11 @@ interface WriteRun {
 	existingBySection: Map<string, Set<number>>;
 	/** Rows this run has COMMITTED (a stopped run with none leaves no marker). */
 	committed: number;
+	/**
+	 * The skipped-reference tally as of the last COMMIT (RCZ-260): what a stopped
+	 * run reports — the live tally also holds the drops of a rolled-back chunk.
+	 */
+	committedDrops: SkippedReferenceTally;
 	/** The sections this restore leaves out (SKIPPED_TABLES) — passed over by tipo. */
 	skipped: ReadonlyMap<string, string>;
 }
@@ -1453,8 +1479,15 @@ async function advanceMarker(
 		manifest_sha256: run.marker.sha,
 		section_index: sectionIndex,
 		lines_done: linesDone,
+		drops: carryTally(run.row.outcome.skipped_references),
 	};
 	await rewritePendingTaskPayload(run.marker.taskId, payload);
+}
+
+/** After a COMMIT: the rows it carried are counted, and their drops become reportable. */
+function noteCommitted(run: WriteRun, rows: number): void {
+	run.committed += rows;
+	run.committedDrops = structuredClone(run.row.outcome.skipped_references);
 }
 
 /**
@@ -1509,7 +1542,7 @@ async function writeWholeSection(run: WriteRun, write: SectionWrite): Promise<vo
 		await assertFinalUsernamesFree(claims);
 		await advanceMarker(run, write.sectionIndex, write.section.record_count);
 	});
-	run.committed += write.section.record_count - write.skip;
+	noteCommitted(run, write.section.record_count - write.skip);
 }
 
 /** An ordinary section: a transaction (rows + marker) per `chunkRows` streamed lines. */
@@ -1537,7 +1570,7 @@ async function commitChunk(
 		for (const line of chunk) await writeRecordRow(line, context);
 		await advanceMarker(run, write.sectionIndex, done + chunk.length);
 	});
-	run.committed += chunk.length;
+	noteCommitted(run, chunk.length);
 	return done + chunk.length;
 }
 
@@ -1559,7 +1592,8 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	assertSectionsDescribed(manifest, ontology);
 	const archivedIndex = await indexArchive(archiveDir, manifest);
 	const sha = manifestSha(archiveDir);
-	const resume = await resumePoint(sha);
+	const resumed = await resumePoint(sha);
+	const resume = resumed?.progress ?? null;
 
 	// ── plan (nothing written yet) ──
 	// The SKIPPED sections (SKIPPED_TABLES: the tools registry and tool
@@ -1588,6 +1622,8 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	);
 	const outcome = initialOutcome(manifest, ontologyPlan, media.unchanged, locators, resume);
 	outcome.skipped = skippedReport(manifest, skipped);
+	// RCZ-260: the drops of the rows a stopped run committed are this run's report too.
+	if (resumed !== null) outcome.skipped_references = resumed.drops;
 
 	// ── write: ontology, then rows ──
 	// The ontology commits FIRST, in its own transaction, and the order is
@@ -1618,6 +1654,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 		},
 		existingBySection,
 		committed: 0,
+		committedDrops: structuredClone(outcome.skipped_references),
 		skipped,
 	};
 	await writeSections(manifest, run).catch((error: unknown) => settleStoppedRun(run, error));
@@ -1644,6 +1681,8 @@ async function settleStoppedRun(run: WriteRun, error: unknown): Promise<never> {
 	console.error(
 		`[archive restore] stopped while writing rows after committing ${run.committed} row(s): they stay, and the resume marker (dd1604 Pending task ${run.marker.taskId}, kind archive_restore) records them — fix the cause and run the SAME restore again to resume after them.`,
 	);
+	// RCZ-260: what the committed rows dropped is said now, and carried by the marker.
+	logDroppedReferences(run.committedDrops, 'stopped run, committed rows: ');
 	throw error;
 }
 
