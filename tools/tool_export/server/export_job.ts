@@ -878,8 +878,10 @@ async function failJob(
  * with no deadline, so that object can be hours old when the handler starts.
  * `isGlobalAdmin` is the one field that goes stale (grants and projects are
  * re-read by user id), and it decides the whole walk: a global admin's walk is
- * unscoped (no projects filter, no dd478 allow-list, no frontier, Gates A/B
- * skipped). An admin demoted while queued must get the scoped walk — or none —
+ * unscoped by projects and the record ACL (Gates A/B skipped) but BOUND by
+ * their own dd478 list when they have one — the selection, a record-only
+ * frontier and the re-check (RCY-163; WC-2026-08-12-filter-records-enforced
+ * addendum). An admin demoted while queued must get the scoped walk — or none —
  * never the unscoped one, whose counts (`meta.total`, the progress frames, the
  * job's response) would reach them. So the handler re-resolves the principal
  * and re-asks the dispatcher's SECTION read grant on it (a refusal is

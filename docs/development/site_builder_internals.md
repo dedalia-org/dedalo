@@ -43,9 +43,10 @@ Authorization happens in the engine; the daemon executes and records.
    contacts the daemon.
 2. **Engine authorizes, then proxies.** `dispatchToolRequest`
    (`src/core/tools/dispatch.ts`) runs the standard tool gates first — the tool must be
-   active in the registry and granted to the user. Then the tool handler runs;
-   `publish`/`get_audit` additionally require a developer or global admin, checked in the
-   handler. `daemon_client.ts` forwards the call with the shared token and the acting user's
+   active in the registry and granted to the user. Then the tool handler runs, and EVERY
+   action requires the publisher grant — a developer or a global admin (`assertPublisher`)
+   — before any daemon call; an action on an existing session also requires owning it
+   (`assertSessionOwner`). The tool grant alone gates nothing. `daemon_client.ts` forwards the call with the shared token and the acting user's
    identity.
 3. **Daemon trusts and records.** It verifies only the bearer token
    (`src/security/auth.ts`, constant-time compare). It does not re-authorize — it trusts the
@@ -545,20 +546,34 @@ refusal to append the token placeholder — pass the daemon's root-owned credent
 ### apiActions and permissions
 
 `server/index.ts` exports the `ToolServerModule`. Every action first checks `isConfigured()`
-and fails closed. All actions sit behind the tool grant (`permission: null` = the grant is
-the gate); `publish` and `get_audit` add an imperative `isDeveloper || isGlobalAdmin` check.
+and fails closed. Two rules hold for every action, both checked in the handler before the
+daemon call (each action's `gatedInHandler` reason names them; the tool grant is the
+dispatcher's precondition, never the gate):
+
+1. **The publisher grant** (`assertPublisher`): a developer or a global admin, else
+   `site_builder.not_permitted`. The reads too — they disclose the site inventory,
+   unpublished preprod URLs, build logs and agent transcripts, and the engine has no per-site
+   grant to express a narrower read tier.
+2. **Session ownership** (`assertSessionOwner`, `session_owner.ts`) for every action that
+   addresses an existing session: its recorded owner, or a global admin; an unknown owner is
+   a refusal.
 
 | action | daemon call | gate |
 |---|---|---|
-| `get_status` | `GET /health` (+ computes `can_publish`) | tool grant |
-| `list_sites` / `create_site` / `delete_site` | sites CRUD | tool grant |
-| `session_start` / `session_message` / `session_stop` / `session_history` | session lifecycle | tool grant |
-| `session_stream` | `GET /sessions/:id/events` (SSE) | tool grant |
-| `build` / `get_build` / `preview` | build + preview | tool grant |
-| `publish` / `get_audit` | publish / audit | tool grant **+ developer or admin** |
+| `get_status` | `GET /health` (+ computes `can_publish`) | publisher |
+| `list_sites` / `create_site` | sites CRUD | publisher |
+| `delete_site` | sites CRUD | publisher; `purge_prod` also needs the explicit confirm flag |
+| `session_start` | session lifecycle (records the caller as the session's owner) | publisher |
+| `session_message` / `session_stop` | session lifecycle | publisher **+ session owner** |
+| `session_history` | session lifecycle | publisher; the list is filtered to the sessions the caller owns (a global admin sees all) |
+| `session_stream` | `GET /sessions/:id/events` (SSE) | publisher **+ session owner** |
+| `build` / `get_build` / `preview` | build + preview | publisher |
+| `publish` | publish | publisher + the explicit confirm flag |
+| `get_audit` | audit | publisher |
 
-`isAvailable` returns false when `config.siteBuilder.url`/`token` are unset, so the tool
-disappears from `user_tools` and every surface when the feature is not configured.
+`isAvailable` returns false when no transport to the daemon resolves
+(`resolveSiteBuilderTransport(config.siteBuilder)` — the configured socket/instance pairing),
+so the tool disappears from `user_tools` and every surface when the feature is not configured.
 
 ### SSE pass-through
 
@@ -661,7 +676,9 @@ the daemon *reads*, not as something anyone writes:
   `template.json` (`label`, `description`) and your project files; use `__PUBLICATION_API_URL__`
   where the data base URL is needed. It appears in `/capabilities` automatically.
 - **Add a proxied action.** Add a handler to `server/index.ts` `apiActions` that calls
-  `daemonJson`/`daemonStream`, and (if it maps to new daemon behaviour) a route on the daemon.
+  `assertPublisher` first (and `assertSessionOwner` when it addresses an existing session),
+  then `daemonJson`/`daemonStream`; give it a `gatedInHandler` reason naming those checks;
+  and (if it maps to new daemon behaviour) add a route on the daemon.
 
 ## Security model
 

@@ -2198,7 +2198,8 @@ function chargedRawCell(run: ExportRun, cell: { dedalo_data: unknown }): string 
  * The PLAIN RELATION COLUMN a field is on this record (owner decision D4,
  * WC-2026-11-09-export-relation-display), or undefined when the full frontier
  * law applies to the whole field:
- *   - only for a scoped run (an admin run carries no frontier at all);
+ *   - only for a scoped run (an UNRESTRICTED admin's run carries no frontier at
+ *     all; a dd478-restricted admin's carries a record-only one — RCY-163);
  *   - only a ONE-STEP declared path on this record's own section whose
  *     component stores relations — a path INTO the target (a picked target
  *     field, any declared hop) is beyond the display;

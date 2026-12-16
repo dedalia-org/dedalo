@@ -29,16 +29,20 @@
  *    (src/diffusion/resolve/resolver.ts assertExportCrossing →
  *    frontierComponentAllowed). The manifest records every pair it ALLOWED
  *    (`frontier_grants`) and each is re-asked through the same predicate; a
- *    manifest without the list is bound to none (fail closed). Global admins
- *    are exempt, as their walk carries no frontier.
+ *    manifest without the list is bound to none (fail closed). An UNRESTRICTED
+ *    global admin is exempt, as their walk carries no frontier; an admin their
+ *    own dd478 list restricts carries a record-only frontier (RCY-163).
  *
  * Then two properties of the EXPORT ITSELF, which no build gate covers:
  *
  *  - its RECORD SCOPE: the spool holds the records the owner's scope reached
  *    when the walk ran (the projects filter, the dd478 record allow-list + the
  *    runtime frontier, applied by the walk). `exportRecordScope` fingerprints
- *    that scope (global-admin flag; for everyone else the dd170 projects + the
- *    dd478 allow-list — a global admin's walk applies neither);
+ *    that scope (for everyone else the dd170 projects + the dd478 allow-list; a
+ *    global admin's walk is unscoped by projects and the record ACL but BOUND by
+ *    their own dd478 list when they have one — RCY-163, the record key only,
+ *    Gate B exempt — so it fingerprints the flag plus that list,
+ *    WC-2026-08-12-filter-records-enforced addendum);
  *    the manifest recorded it at build, and a different answer now — the owner
  *    was removed from (or added to) a project, lost or gained global admin, or
  *    had their record allow-list changed — closes the export: every door answers not-found,

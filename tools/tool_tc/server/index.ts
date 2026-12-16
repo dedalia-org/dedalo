@@ -5,9 +5,11 @@
  * assert_tipo_permission + assert_record_in_user_scope, :136-139).
  *
  * Shape (PHP :180-220): read the component's LANG SLICE (get_data_lang), offset
- * each element's TC marks (replaceTimecodes: clamp >= 0, reverse-order for
- * positive offsets), rebuild the WHOLE slice, and write it back with ONE
- * set_data_lang() + save().
+ * each element's TC marks (replaceTimecodes, src/core/media/tools/timecode.ts:
+ * clamp >= 0, ONE pass over the ORIGINAL text, each mark rewritten from its own
+ * original value exactly once — order-independent, so marks out of document
+ * time order never collapse, RCY-118/RCX-100), rebuild the WHOLE slice, and
+ * write it back with ONE set_data_lang() + save().
  *
  * Three contracts this module is pinned on (audit 2026-07-28, group B —
  * test/unit/media_timecode.test.ts, WC-061):
@@ -23,10 +25,12 @@
  *   $raw_key is 0..n-1 WITHIN the slice; the returned audit map is keyed by that
  *   same index. Indexing the full stored array (the original port) selected the
  *   wrong element on any multi-language component.
- * - `lang` IS REQUIRED and `result` IS THE MAP. PHP rejects a missing lang
- *   (`empty($lang)`) instead of addressing a slice the caller never named, and
- *   returns $ar_replaced whenever the request was well-formed — `false` means
- *   the request FAILED, not "nothing moved".
+ * - `lang` IS REQUIRED and the reply IS THE MAP. PHP rejects a missing lang
+ *   (`empty($lang)`) instead of addressing a slice the caller never named. The
+ *   reply is envelope v2 `ok({ changes, changed })` — `changes` the per-key
+ *   change map (empty when nothing moved), `changed` the count — whenever the
+ *   request was well-formed; a refusal is a thrown typed DedaloError, never a
+ *   `false` payload.
  *
  * ONE deliberate divergence from PHP: when no element's text actually changes,
  * the write is SKIPPED (PHP saved unconditionally). The response is identical
