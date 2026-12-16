@@ -72,8 +72,9 @@
  * section's rows are written), so a refusal there rolls every row back.) Then the
  * ontology and the rows (+ the audit stamp) are written; the
  * media copies follow the commit, since the filesystem cannot join it and a
- * half-copied media tree is repairable by re-running the restore, whereas
- * half-written rows are not. (Ontology and rows are two transactions in that
+ * half-copied media tree is repairable by re-running the restore (each file
+ * lands whole or not at all — copyMedia, RCZ-212), whereas half-written rows
+ * are not. (Ontology and rows are two transactions in that
  * order — see the note at the write.)
  *
  * LOCATORS (DATA-11). An address stored by an archived record must resolve:
@@ -95,7 +96,8 @@
  * write steps, each capped at complexity 6 by crap_complexity_ratchet.
  */
 
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, constants as fsConstants, mkdirSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { dbTimestamp } from '../db/db_timestamp.ts';
 import {
@@ -130,7 +132,9 @@ import {
 import { openEpochIfReborn } from '../db/record_generation.ts';
 import { recordTimeMachine } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { DirectoryBarrier, fsyncFile, syncCreatedLevels } from '../files/durable.ts';
 import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
+import { writeAtomically } from '../media/atomic.ts';
 import { deriveSectionMediaPaths } from '../media/file_ops.ts';
 import { absoluteFromRelative } from '../media/path.ts';
 import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
@@ -1711,13 +1715,33 @@ async function commitChunk(
 	return done + chunk.length;
 }
 
-function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): void {
+/**
+ * A MEDIA FILE LANDS WHOLE OR NOT AT ALL (RCZ-212). The rows are committed when
+ * the copies run (the records already point at their files), and a copy can stop
+ * part-way — ENOSPC on a multi-GB master, the CLI killed. Copied onto the live
+ * path, the truncated file was SERVED as the record's media, and the re-run the
+ * stop message asks for refused it as "different bytes" (only the blanket
+ * --on-existing-media overwrite got past). Now every file is copied to a temp
+ * sibling (the media tree's own temp rule — core/media/atomic.ts writeAtomically,
+ * which removes the temp on any failure), fsynced, and renamed over the target;
+ * the directories whose entries changed are fsynced before the resume marker is
+ * deleted (core/files/durable.ts). A target is the old bytes or the archived
+ * bytes, never a mix, so a re-run finds it absent (copied) or whole (unchanged).
+ */
+async function copyMedia(copies: MediaCopy[], outcome: RestoreOutcome): Promise<void> {
+	const barrier = new DirectoryBarrier();
 	for (const { source, target, overwrite } of copies) {
-		mkdirSync(dirname(target), { recursive: true, mode: MEDIA_DIR_MODE });
-		copyFileSync(source, target);
+		const dir = dirname(target);
+		syncCreatedLevels(dir, mkdirSync(dir, { recursive: true, mode: MEDIA_DIR_MODE }), barrier);
+		await writeAtomically(target, async (temp) => {
+			await copyFile(source, temp, fsConstants.COPYFILE_EXCL);
+			fsyncFile(temp);
+		});
+		barrier.add(dir);
 		if (overwrite) outcome.media.overwritten += 1;
 		else outcome.media.copied += 1;
 	}
+	barrier.flush();
 }
 
 // ── orchestrator ────────────────────────────────────────────────────────────
@@ -1807,7 +1831,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	logDroppedReferences(outcome.skipped_references);
 
 	// ── write: media, after the rows; the marker goes with the last file ──
-	copyMedia(media.copies, outcome);
+	await copyMedia(media.copies, outcome);
 	await deletePendingTask(run.marker.taskId);
 	return outcome;
 }

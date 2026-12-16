@@ -179,7 +179,12 @@ transactions described below — `insertMatrixRecordIfAbsent`, which raises the 
 verbatim through `updateMatrixRecord{rawTextPassthrough}`), one whole-record Time Machine row per
 record is stamped (`tipo = section_tipo`, `lg-nolan`, the delete door's shape — the restore is
 visible in history without pretending to be a per-component save), and the media files are copied
-through the media-root chokepoint (so the test-media guard and the traversal gate apply). Ontology
+through the media-root chokepoint (so the test-media guard and the traversal gate apply) — each to a
+temp sibling (the media tree's temp rule, `media/atomic.ts writeAtomically`), fsynced and renamed
+over its target, the changed directories fsynced before the resume marker goes (RCZ-212): a copy
+that stops part-way (ENOSPC, a kill) leaves the old bytes or none, never a torn file served as the
+record's media, so the SAME restore re-run copies it (absent) or finds it unchanged — no
+`--on-existing-media overwrite` needed. Gate: `raw_roundtrip_native` RCZ-212. Ontology
 before rows is load-bearing: resolver caches serve committed state, so a section node written in
 the same transaction as its rows would resolve to no table. The ontology commit is re-runnable.
 

@@ -433,7 +433,9 @@ Profiles sections are each written in one go). A restore that stops while writin
 rows — a refusal like the one above, or a crash — keeps the batches already
 written and says so (with any tool permission those batches left out, which the
 resumed restore's report lists again); fix the cause and run the **same** restore again: it carries
-on after them instead of finding those records "already existing". Nothing else
+on after them instead of finding those records "already existing". A media file
+is put in place only once it is copied whole, so a restore stopped while copying
+media (a full disk, for example) is completed the same way. Nothing else
 needs to be undone, and a large archive is read a line at a time, never loaded
 whole. Dédalo can stay in use while a restore runs: a record someone creates
 meanwhile gets a number above the archive's records. A record that nevertheless

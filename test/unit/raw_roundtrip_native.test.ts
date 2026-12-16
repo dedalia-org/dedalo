@@ -36,8 +36,18 @@
  * virtual-alone extraction, and the virtual section rides the round trip.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import * as nodeFsPromises from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { extractArchive } from '../../src/core/archive/extract.ts';
 import {
@@ -457,6 +467,53 @@ describe.if(DB_READY)(
 			expect(after.get(`${ZZARC_MAIN}/1`)?.number).toBe(
 				before.get(`${ZZARC_MAIN}/1`)?.number as string,
 			);
+		});
+
+		test('RCZ-212 a media copy that stops part-way leaves no torn file at the live path; the SAME restore re-run completes without media overwrite consent', async () => {
+			resetMediaRoot(MEDIA_ROOT); // the rows stay; every media file goes
+			const options = {
+				archiveDir: ARCHIVE,
+				userId: 1,
+				mediaRoot: MEDIA_ROOT,
+				allowExternal: true,
+				onExistingRecord: 'overwrite' as const,
+			};
+			// Whatever copy primitive the restore uses: half the bytes reach the
+			// destination it names, then the disk is full.
+			const tear = (source: unknown, destination: unknown): never => {
+				const bytes = readFileSync(String(source));
+				writeFileSync(String(destination), bytes.subarray(0, Math.floor(bytes.length / 2)));
+				throw Object.assign(new Error('ENOSPC: no space left on device (simulated)'), {
+					code: 'ENOSPC',
+				});
+			};
+			const spies = [
+				spyOn(nodeFs, 'copyFileSync').mockImplementation(tear),
+				spyOn(nodeFsPromises, 'copyFile').mockImplementation(async (a, b) => tear(a, b)),
+			];
+			let attempted = 0;
+			try {
+				await expect(restoreArchive(options)).rejects.toThrow(/ENOSPC/);
+			} finally {
+				attempted = spies.reduce((n, spy) => n + spy.mock.calls.length, 0);
+				for (const spy of spies) spy.mockRestore();
+			}
+			// FLOOR: the copy was really attempted (a spied primitive ran)
+			expect(attempted).toBeGreaterThan(0);
+			for (const file of manifest.media.files) {
+				const target = join(MEDIA_ROOT, ...file.path.split('/').filter((p) => p !== ''));
+				if (existsSync(target)) expect(sha256File(target), file.path).toBe(file.sha256);
+				const dir = dirname(target);
+				const leftovers = existsSync(dir)
+					? readdirSync(dir).filter((name) => name.includes('.tmp.'))
+					: [];
+				expect(leftovers, `temp siblings in ${dirname(target)}`).toEqual([]);
+			}
+			// the SAME restore again (the stop's instruction), no --on-existing-media
+			const resumed = await restoreArchive(options);
+			expect(resumed.resumed).not.toBeNull();
+			expect(resumed.media.copied + resumed.media.unchanged).toBe(3);
+			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 
 		/**
