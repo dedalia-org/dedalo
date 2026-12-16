@@ -18,6 +18,9 @@
  *    shape can use them, and every one is maintained on EVERY SAVE: +32%
  *    measured on the relation write path from one family of the five.
  *
+ * RCZ-080 (2026-12-16): the same equality for `ar_constraint` — a declared
+ * constraint on a table the seed ships must be in the seed or a migration.
+ *
  * NO SIDE EFFECTS, deliberately. The gate that appeared to cover this compares
  * two SOURCE files and never the artefact — and it CREATES the declared indexes
  * on the test database before inspecting, so it is structurally incapable of
@@ -81,6 +84,20 @@ async function seedIndexNames(): Promise<Set<string>> {
 	const names = new Set<string>();
 	for (const match of text.matchAll(INDEX_NAME)) names.add((match[1] as string).toLowerCase());
 	return names;
+}
+
+/** The seed's SQL text (decompressed in-process — see seedIndexNames). */
+async function seedText(): Promise<string> {
+	return new TextDecoder().decode(Bun.gunzipSync(await Bun.file(SEED).bytes()));
+}
+
+/** Every numbered migration's text, concatenated. */
+async function migrationText(): Promise<string> {
+	const texts: string[] = [];
+	for (const file of new Bun.Glob('*.sql').scanSync({ cwd: MIGRATIONS })) {
+		texts.push(await Bun.file(join(MIGRATIONS, file)).text());
+	}
+	return texts.join('\n');
 }
 
 /** Every index the definitions declare, expanded per table exactly as rebuildTemplated does. */
@@ -171,6 +188,39 @@ describe('the shipped seed equals the declared definitions', () => {
 			'The seed creates indexes that are neither declared in ar_index, nor a known retired ' +
 				'family, nor in the enumerated ungoverned list. An index nobody declares is an ' +
 				`index nobody maintains.\n  ${surprises.join('\n  ')}`,
+		).toEqual([]);
+	});
+
+	test('every DECLARED constraint reaches an install, on every table the seed ships (RCZ-080)', async () => {
+		// The index census alone let matrix_activity_diffusion ship without the
+		// UNIQUE (section_id, section_tipo) ar_constraint declares for it: a fresh
+		// install's dd1758 address was not unique, and the first "recreate DB
+		// assets" built it under ACCESS EXCLUSIVE (or failed on a duplicate).
+		const seed = await seedText();
+		const shipped = await migrationText();
+		const tables = new Set(
+			[...seed.matchAll(/CREATE TABLE public\.([A-Za-z0-9_]+) \(/g)].map((match) => match[1]),
+		);
+		const declared: string[] = [];
+		for (const entry of definitions.ar_constraint as AssetEntry[]) {
+			for (const table of entry.tables ?? []) {
+				if (!tables.has(table)) continue; // ALTER TABLE IF EXISTS: no such table here
+				const add = entry.add.replaceAll('{$table}', table);
+				const match = /ADD\s+CONSTRAINT\s+([A-Za-z0-9_]+)/i.exec(add);
+				if (match) declared.push(match[1] as string);
+			}
+		}
+		expect(declared.length, 'anti-vacuity: constraints declared on seeded tables').toBeGreaterThan(
+			20,
+		);
+		const unreachable = declared
+			.filter((name) => !new RegExp(`ADD CONSTRAINT ${name}\\b`).test(seed))
+			.filter((name) => !new RegExp(`ADD\\s+CONSTRAINT\\s+${name}\\b`, 'i').test(shipped))
+			.sort();
+		expect(
+			unreachable,
+			'These constraints are DECLARED (ar_constraint) on a table the seed ships, but neither ' +
+				`the seed nor a numbered migration adds them:\n  ${unreachable.join('\n  ')}`,
 		).toEqual([]);
 	});
 

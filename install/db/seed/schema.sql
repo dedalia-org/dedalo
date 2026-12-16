@@ -4204,6 +4204,14 @@ ALTER TABLE ONLY public.matrix_activity_diffusion
 
 
 --
+-- Name: matrix_activity_diffusion matrix_activity_diffusion_section_id_section_tipo_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.matrix_activity_diffusion
+    ADD CONSTRAINT matrix_activity_diffusion_section_id_section_tipo_key UNIQUE (section_id, section_tipo);
+
+
+--
 -- Name: matrix_activity matrix_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
