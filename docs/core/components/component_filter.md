@@ -214,27 +214,34 @@ On import the relations engine normalises every incoming locator: it injects `ty
 
 ### Default-project seeding
 
-Two mechanisms keep a record from being stranded outside every project.
+Every record is born inside a project, whatever creates it: the edit form, an
+import, the thesaurus tree, an MCP tool or a portal's "add new" action. The
+create door (`createSectionRecord`, `src/core/section/record/create_record.ts`)
+writes the section's `component_filter` in the same insert as the record
+(`buildRecordDefaultColumns`, `src/core/section/record/record_defaults.ts`;
+`WC-2026-08-09-record-birth-defaults`). There is no per-door opt-out.
+
+**Which project.** A record created by a user who is not a global admin gets that
+user's **first authorized project**, so its creator can always reach it. A
+global admin's record, or one created by a user with no project, gets the
+configured default project.
 
 **On creation through a portal's "add new" action.** `applyAddNewElement()`
-(`src/core/relations/save.ts`) reads the **host** record's own project filter and
-inherits it into the new record's `component_filter`, re-stamping each locator. If
-the host carries no project, it falls back to the default-project locator
-(`section_tipo: 'dd153'`, `section_id: 1`, `type: 'dd675'`).
+(`src/core/relations/save.ts`) passes the **host** record's own project filter to
+the create door instead, re-stamping each locator, so the new record inherits the
+host's projects. A host with no project falls back to the rule above.
 
-**On removing a record's last project.** The delete path
-(`src/core/section/record/delete_record.ts`) does not empty a `component_filter`
-to `null`: it rewrites it to the configured default project instead, so the record
-stays reachable.
+**On wiping a record's data.** Emptying a record (`deleteSectionData`,
+`src/core/section/record/delete_record.ts`) does not leave its
+`component_filter` empty: it writes the projects the **wiping** user's new record
+would get, by the same rule — a non-admin's first authorized project, otherwise
+the configured default (`WC-2026-11-10-wipe-filter-user-default`). A
+project-scoped curator's wipe therefore keeps the record in that curator's first
+project, not in the default project.
 
 The default is configurable: `DEDALO_DEFAULT_PROJECT` (the project `section_id`,
 default `1`) and `DEDALO_FILTER_SECTION_TIPO_DEFAULT` (the projects `section_tipo`,
 default `dd153`), both read through the typed config catalog in `src/config/config.ts`.
-
-!!! warning "A record created directly is not seeded"
-    Only the portal "add new" path inherits a project. A record created directly
-    against a section starts with an empty `component_filter`, which means only
-    its creator and a global admin can reach it until a project is assigned.
 
 ### Security model
 
