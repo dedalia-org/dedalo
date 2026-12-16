@@ -612,6 +612,8 @@ describe('request weight budget — E2', () => {
 			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
 			// Z4 RCZ-045: a component restore weighs the key's history before its pass
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
+			// Z10 RCZ-009: import_files weighs its files_data before the per-file loop
+			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();
