@@ -95,9 +95,13 @@
  * ONLINE CLASS (2026-09-27, install/db/online_migration.ts): a file tagged
  * `-- ONLINE MIGRATION:` is NOT run by the boot runner (it is not a hole —
  * later boot files still apply) but by `runOnlineMigrations`, in the
- * background AFTER the listener binds: `CREATE INDEX CONCURRENTLY` + `ANALYZE`
- * only, outside any transaction, recorded once every index it names is VALID.
- * A full-heap index build on a shared table belongs there — pre-listen it kept
+ * background AFTER the listener binds. Three statement kinds (RCZ-153):
+ * `CREATE INDEX CONCURRENTLY` (outside any transaction; the file is recorded
+ * once every index it names is VALID), `ANALYZE`, and the `widen_id` directive
+ * (install/db/id_widening.ts — it WRITES every row of a log table once, in
+ * short batch transactions, and takes three brief ACCESS EXCLUSIVE catalogue
+ * locks under a 5 s wait, the last its swap; duration and locks:
+ * engineering/PRODUCTION.md → "Log id widening"). A full-heap index build on a shared table belongs there — pre-listen it kept
  * the socket closed past the systemd watchdog (migration_shared_row_tripwire).
  *
  * Evolving a TS-owned table = append a new numbered .sql here AND ledger it in
@@ -508,9 +512,11 @@ const ONLINE_MIGRATION_LOCK_KEY = 7_020_926_001;
 /**
  * THE ONLINE RUN (see the header and online_migration.ts): every pending
  * ONLINE file, in filename order, on ONE reserved connection holding the
- * advisory lock, with no statement or lock bound (a CONCURRENTLY build waits
- * for every older transaction — a backup included — and that wait blocks
- * nobody). Per index: an INVALID leftover of a killed build is dropped first;
+ * advisory lock, with no statement or lock bound on the session (a
+ * CONCURRENTLY build waits for every older transaction — a backup included —
+ * and that wait blocks nobody; a `widen_id` directive bounds its own exclusive
+ * catalogue steps with `SET LOCAL lock_timeout` and writes rows in batches —
+ * see the header). Per index: an INVALID leftover of a killed build is dropped first;
  * after the build the index must be VALID, else the file stays unrecorded and
  * the next boot retries it. A failing file stops the run (later online files
  * never leapfrog it). Another process holding the lock → nothing done here.

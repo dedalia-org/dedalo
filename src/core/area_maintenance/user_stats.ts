@@ -282,7 +282,7 @@ export async function aggregateActivity(
 		if (cursor !== null) {
 			params.push(cursor.ts, cursor.id);
 			scope.push(
-				`(a."timestamp", a.id) > ($${params.length - 1}::timestamp, $${params.length}::int)`,
+				`(a."timestamp", a.id) > ($${params.length - 1}::timestamp, $${params.length}::bigint)`,
 			);
 		}
 

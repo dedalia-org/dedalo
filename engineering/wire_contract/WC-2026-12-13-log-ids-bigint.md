@@ -84,3 +84,26 @@ fresh install's (`<table>_id_not_null`). The swap now renames it to the canonica
 builds autocommit; a `dedalo_widen_id_column` directive through `widenIdColumn` itself) and widens
 the previous release's integer ids for real; red before the fix. No installation ran the earlier
 shape (0019 ships in this release).
+
+## Addendum 2026-12-16 — the swap under a live pool; the keyset cursors (RCZ-017, RCZ-096, RCZ-113)
+
+No wire change. Engine-side completions of the class "a reader of a widened log id":
+
+- **Prepared statements across the swap (RCZ-017).** Bun prepares pooled statements per
+  connection; after the swap a statement that returned the int4 id answers `0A000 cached plan
+  must not change result type` inside a transaction (measured, Bun 1.4.5 / PG 18; outside a
+  transaction Bun re-prepares silently). `src/core/db/postgres.ts` now holds each lane's pool as a
+  GENERATION: `recyclePoolConnections` swaps in a fresh pool and closes the old one when its last
+  running span (statement, transaction, reservation) ends. The widening swap recycles its own
+  process at once; any process meets its first `0A000` on a current generation and recycles
+  itself (one failed transaction there, never one per stale statement). Gate:
+  `id_widening_native` W6 (no failure after the swap) / W7 (another process's change heals after
+  one) — mutants red.
+- **Keyset cursors (RCZ-096).** The three walks that carry a log id between pages bind it
+  `::bigint` (was `::int`, 22003 past 2^31): the matrix_activity retention prune, the dd1758
+  settled-ledger prune, the user-activity aggregation. The dd1758 test seam's scratch twin is
+  bigint like the real table. Gate: `log_id_keyset_bigint_native` (planted ids past 2^31, one row
+  per page; each `::int` mutant red).
+- **Locks (RCZ-113).** Three brief ACCESS EXCLUSIVE acquisitions per table (stage 1, stage 3's
+  `NOT VALID` check, the swap), each under the 5 s wait and retried; the docs said one.
+  `engineering/PRODUCTION.md` → "Log id widening", the `id_widening.ts` and `migrate.ts` headers.

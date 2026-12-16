@@ -1603,8 +1603,21 @@ quoting of list keys and the mangled value then outranks the file).
     autovacuum reclaims them) and the twins add a copy of each index: keep free
     space of at least the table's size plus its indexes'
     (`pg_total_relation_size`) before the update.
-  - **Locks.** Only the final swap takes an exclusive lock, for catalogue work
-    (milliseconds), bounded at 5 s and retried; nothing blocks writes for long.
+  - **Locks.** Three exclusive acquisitions per table, each for catalogue work
+    (milliseconds) under a 5 s queued wait, retried up to 5 times (1+2+4+8+16 s
+    backoff): stage 1 (twin column + insert trigger), stage 3's `NOT VALID`
+    check, and the final swap. While one waits behind a long reader (a dd15
+    count, a `pg_dump`, a bulk import), reads and audited saves of that table
+    queue behind it for up to 5 s. Stage 3's VALIDATE then holds SHARE UPDATE
+    EXCLUSIVE (writes go on) for a full scan. A stage that runs out of retries
+    fails the online run; nothing is recorded and the NEXT BOOT resumes it.
+  - **Prepared statements.** The swap changes the id's type, which a statement
+    a pooled connection already prepared cannot follow inside a transaction
+    (`0A000 cached plan must not change result type`). The process running the
+    swap recycles its pool connections at once; any other engine process on the
+    same database (a peer instance, a worker) recycles its own on the first
+    `0A000` it meets, so at most one transaction per stale connection fails there
+    (`src/core/db/postgres.ts` POOL GENERATIONS). No restart is needed.
   - Index attribute names in `\d <index>` may still read `id_wide` after the
     swap: a label only — every definition names the column `id`.
 - **Integer id headroom — a ledgered limit** (owner ruling 2026-12-13, "leave

@@ -38,14 +38,29 @@
  *
  * WHAT IT COSTS: the backfill rewrites every row version once (disk headroom
  * ≈ the table's size until autovacuum), the index twins are full builds; the
- * server serves throughout. The swap holds ACCESS EXCLUSIVE for catalogue work
- * only (measured on a scratch twin of the TM: install/db's drill gate below).
+ * server serves throughout.
+ *
+ * LOCKS (RCZ-113 — three exclusive acquisitions per table, not one): stage 1
+ * (ADD COLUMN, DROP/CREATE TRIGGER), stage 3's `ADD CONSTRAINT … NOT VALID` and
+ * the stage-5 swap each take ACCESS EXCLUSIVE for catalogue work only, each
+ * under `SWAP_LOCK_TIMEOUT` (5 s queued wait — readers and audited saves queue
+ * behind it meanwhile) and retried up to 5 times with 1+2+4+8+16 s backoff;
+ * stage 3's VALIDATE then holds SHARE UPDATE EXCLUSIVE (writes go on) for a full
+ * scan. A stage that runs out of retries fails the online run; the runner
+ * records nothing and the next boot resumes it from where it stopped.
+ *
+ * PREPARED STATEMENTS (RCZ-017): the swap changes the id's result type. Bun
+ * re-prepares a stale pooled statement on its own, but inside a transaction a
+ * stale statement answers 0A000 'cached plan must not change result type'. So
+ * the swap recycles THIS process's pool generations at once, and every other
+ * process on the database heals on its first 0A000 (postgres.ts POOL
+ * GENERATIONS): at most one failed transaction per stale connection there.
  *
  * WHO RUNS IT: the online runner (migrate.ts), for a
  * `SELECT dedalo_widen_id_column('<table>', '<column>')` directive
- * (online_migration.ts — closed to WIDEN_ID_TARGETS). The migration file that
- * carries the three directives, and the seed's bigint, ship once the release
- * that may hold an `incompatible` migration is ruled (7.0.0 is sealed).
+ * (online_migration.ts — closed to WIDEN_ID_TARGETS): the three directives of
+ * migrations/0019_log_ids_bigint_online.sql (7.0.0, owner seal ruling
+ * 2026-12-13); a fresh install's seed is already bigint.
  *
  * (!) The column moves to the END of the table on a migrated install (a fresh
  * one holds it first). No reader may depend on a log table's column order.
@@ -55,7 +70,7 @@
  * bigint, an id past 2^31 inserted; rows written during the backfill carry
  * their twin; a re-run is a no-op; a run stopped between stages resumes).
  */
-import type { sql as SqlClient } from '../../src/core/db/postgres.ts';
+import { recyclePoolConnections, type sql as SqlClient } from '../../src/core/db/postgres.ts';
 
 type Reserved = typeof SqlClient;
 
@@ -119,6 +134,10 @@ export async function widenIdColumn(
 	const twins = await buildIndexTwins(reserved, target, names);
 	if (hooks.stopBeforeSwap?.() === true) return 'stopped_before_swap';
 	await withLockRetry(() => swap(reserved, target, names, twins));
+	// The id's RESULT type changed (int4 → int8): every statement this process's
+	// pools prepared over it would answer 0A000 inside a transaction — a fresh
+	// pool generation carries none (postgres.ts POOL GENERATIONS, RCZ-017).
+	recyclePoolConnections(`${target.table}.${target.column} widened to bigint`);
 	await reserved.unsafe(`ANALYZE "${target.table}"`, []);
 	return 'widened';
 }

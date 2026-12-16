@@ -1370,7 +1370,7 @@ async function pruneMatrixEventRowsStep(
 	let keyset = '';
 	if (after !== null) {
 		params.push(after.ts, after.id);
-		keyset = ' AND ("timestamp", id) > ($3::timestamp, $4::int)';
+		keyset = ' AND ("timestamp", id) > ($3::timestamp, $4::bigint)';
 	}
 	const removal = apply
 		? `, d AS (DELETE FROM "${tableName}" t USING b WHERE t.id = b.id RETURNING 1)`

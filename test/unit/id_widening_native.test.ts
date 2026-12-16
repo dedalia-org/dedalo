@@ -13,16 +13,22 @@
  *   W3 a run stopped before the swap resumes: twins reused, the swap lands;
  *   W4 a re-run on a wide column changes nothing ('already_wide');
  *   W5 the grammar: the directive parses only for a WIDEN_ID_TARGETS column;
- *      twinDefinition keeps a quoted 'id' and a longer identifier (section_id).
+ *      twinDefinition keeps a quoted 'id' and a longer identifier (section_id);
+ *   W6 (RCZ-017) statements returning the id, prepared on pooled connections
+ *      before the swap, never fail inside a transaction after it (the swap
+ *      recycles this process's pool generations);
+ *   W7 a type change another process made heals after ONE failed transaction
+ *      (the first 0A000 recycles the pools).
  * Mutants (each red): the trigger dropped (W2), the backfill dropped (W1 —
  * VALIDATE refuses), a twin missed (W1 index set), the swap not idempotent
- * (W4), the allow-list dropped (W5).
+ * (W4), the allow-list dropped (W5), the swap's recycle dropped (W6), the
+ * 0A000 recycle dropped (W7: one failure per stale statement).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { twinDefinition, widenIdColumn } from '../../install/db/id_widening.ts';
 import { parseOnlineMigration } from '../../install/db/online_migration.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, sqlStateOf, withTransaction } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const TABLE = 'zz_e9_widen_drill';
@@ -176,6 +182,56 @@ describe('E9: an int4 log id widens online', () => {
 			[`${TABLE}%_wide%`],
 		)) as { n: number }[];
 		expect(orphans?.n, 'no twin index or column left').toBe(0);
+	}, 300_000);
+});
+
+/** Run `statements` in ONE transaction; the SQLSTATE it failed with, or 'ok'. */
+async function txOutcome(statements: readonly string[]): Promise<string> {
+	try {
+		await withTransaction(async () => {
+			for (const statement of statements) await sql.unsafe(statement, ['zzdrill']);
+		});
+		return 'ok';
+	} catch (error) {
+		return sqlStateOf(error) ?? String(error);
+	}
+}
+
+/** Two statements whose RESULT carries the id (the shape a TM read / RETURNING has). */
+const ID_STATEMENTS = [
+	`SELECT id, section_id FROM "${TABLE}" WHERE section_tipo = $1 ORDER BY id LIMIT 1`,
+	`SELECT max(id) AS id FROM "${TABLE}" WHERE section_tipo = $1`,
+];
+
+describe('E9 / RCZ-017: prepared statements across the id type change', () => {
+	test("W6 the swap recycles this process's pools: no stale statement fails in a transaction", async () => {
+		await buildDrillTable(500);
+		// warm: every pooled connection the transactions reach prepares both statements
+		for (let i = 0; i < 25; i++) await txOutcome(ID_STATEMENTS);
+		expect(await txOutcome(ID_STATEMENTS)).toBe('ok');
+		expect(await widen()).toBe('widened');
+		const outcomes: string[] = [];
+		for (let i = 0; i < 25; i++) outcomes.push(await txOutcome(ID_STATEMENTS));
+		expect(
+			outcomes.filter((outcome) => outcome !== 'ok'),
+			'no 0A000 after the swap',
+		).toEqual([]);
+	}, 300_000);
+
+	test('W7 a type change made by ANOTHER process heals after one failed transaction', async () => {
+		await buildDrillTable(50);
+		// warm (the rebuilt table itself retypes statements an earlier leg prepared)
+		for (let i = 0; i < 25; i++) await txOutcome(ID_STATEMENTS);
+		expect(await txOutcome(ID_STATEMENTS)).toBe('ok');
+		// the peer's swap, as this process sees it: the type changes, nobody here recycled
+		await sql.unsafe(`ALTER TABLE "${TABLE}" ALTER COLUMN id TYPE bigint`, []);
+		const outcomes: string[] = [];
+		for (let i = 0; i < 25; i++) outcomes.push(await txOutcome(ID_STATEMENTS));
+		const failed = outcomes.filter((outcome) => outcome !== 'ok');
+		// the first 0A000 recycles the pools: ONE failure, never one per stale statement
+		expect(failed.length, `outcomes ${outcomes.join(',')}`).toBeLessThanOrEqual(1);
+		for (const outcome of failed) expect(outcome).toBe('0A000');
+		expect(outcomes.slice(-20).every((outcome) => outcome === 'ok')).toBe(true);
 	}, 300_000);
 });
 

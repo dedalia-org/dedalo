@@ -257,9 +257,12 @@ function buildSqlOptions(
  * see the persistent-runtime discipline, spec §4). Its ceiling is the startup
  * GUC and nothing ever changes it on a connection (see the session-SET refusal).
  */
-const pool = new SQL(
-	buildSqlOptions(POOL_MAX, DB_STATEMENT_TIMEOUT_MS > 0 ? DB_STATEMENT_TIMEOUT_MS : undefined),
-);
+function buildRequestPool(): SQL {
+	return new SQL(
+		buildSqlOptions(POOL_MAX, DB_STATEMENT_TIMEOUT_MS > 0 ? DB_STATEMENT_TIMEOUT_MS : undefined),
+	);
+}
+const pool = buildRequestPool();
 
 /**
  * POOL ACQUIRE GATE (S2-32, PERF-11): Bun's pool queues silently and
@@ -363,7 +366,12 @@ function makeSlotGate(poolName: 'main' | 'maintenance', max: number): SlotGate {
 /** A pool, its gate, and the statement ceiling its connections carry. */
 interface PoolLane {
 	readonly name: 'main' | 'maintenance';
-	readonly pool: SQL;
+	/** The lane's CURRENT pool generation — replaced by recyclePoolConnections (RCZ-017). */
+	generation: PoolGeneration;
+	/** Retired generations still held by a running span (closed by their last holder). */
+	retired: readonly PoolGeneration[];
+	/** Builds a fresh pool with the lane's options (a new generation). */
+	readonly build: () => SQL;
 	readonly gate: SlotGate;
 	/** The startup `statement_timeout` in ms; 0 = unbounded (never mapped). */
 	readonly ceilingMs: number;
@@ -371,7 +379,9 @@ interface PoolLane {
 
 const mainLane: PoolLane = {
 	name: 'main',
-	pool,
+	generation: firstGeneration(pool),
+	retired: [],
+	build: buildRequestPool,
 	gate: makeSlotGate('main', POOL_MAX),
 	ceilingMs: DB_STATEMENT_TIMEOUT_MS,
 };
@@ -387,18 +397,31 @@ const mainLane: PoolLane = {
  */
 let maintenanceLane: PoolLane | null = null;
 
+function buildMaintenancePool(): SQL {
+	return new SQL({
+		...buildSqlOptions(
+			MAINTENANCE_POOL_MAX,
+			0,
+			MAINTENANCE_APPLICATION_NAME,
+			MAINTENANCE_LOCK_TIMEOUT,
+		),
+		idleTimeout: maintenanceIdleTimeoutFor(Bun.version),
+	} as ConstructorParameters<typeof SQL>[0]);
+}
+
+function buildNonTransactionalPool(): SQL {
+	return new SQL({
+		...buildSqlOptions(MAINTENANCE_POOL_MAX, 0, NON_TRANSACTIONAL_APPLICATION_NAME),
+		idleTimeout: maintenanceIdleTimeoutFor(Bun.version),
+	} as ConstructorParameters<typeof SQL>[0]);
+}
+
 function getMaintenanceLane(): PoolLane {
 	maintenanceLane ??= {
 		name: 'maintenance',
-		pool: new SQL({
-			...buildSqlOptions(
-				MAINTENANCE_POOL_MAX,
-				0,
-				MAINTENANCE_APPLICATION_NAME,
-				MAINTENANCE_LOCK_TIMEOUT,
-			),
-			idleTimeout: maintenanceIdleTimeoutFor(Bun.version),
-		} as ConstructorParameters<typeof SQL>[0]),
+		generation: firstGeneration(buildMaintenancePool()),
+		retired: [],
+		build: buildMaintenancePool,
 		gate: makeSlotGate('maintenance', MAINTENANCE_POOL_MAX),
 		ceilingMs: 0,
 	};
@@ -430,14 +453,102 @@ let nonTransactionalLane: PoolLane | null = null;
 function getNonTransactionalLane(): PoolLane {
 	nonTransactionalLane ??= {
 		name: 'maintenance',
-		pool: new SQL({
-			...buildSqlOptions(MAINTENANCE_POOL_MAX, 0, NON_TRANSACTIONAL_APPLICATION_NAME),
-			idleTimeout: maintenanceIdleTimeoutFor(Bun.version),
-		} as ConstructorParameters<typeof SQL>[0]),
+		generation: firstGeneration(buildNonTransactionalPool()),
+		retired: [],
+		build: buildNonTransactionalPool,
 		gate: getMaintenanceLane().gate,
 		ceilingMs: 0,
 	};
 	return nonTransactionalLane;
+}
+
+/**
+ * POOL GENERATIONS (RCZ-017 — E9). Bun prepares every statement on a pooled
+ * connection (named, per connection). When DDL changes a cached statement's
+ * RESULT type — the E9 online widening swaps a log table's `id` int4 → int8
+ * (install/db/id_widening.ts) — a pooled statement outside a transaction is
+ * re-prepared by Bun transparently, but INSIDE a transaction (or on a reserved
+ * connection) the stale statement answers 0A000 'cached plan must not change
+ * result type' and aborts the transaction (measured on Bun 1.4.5 / PG 18), once
+ * per stale statement per connection — a bulk import's TM pair, a dd15 history
+ * read in a write, … until the process restarts.
+ *
+ * So a lane's pool is a GENERATION: `recyclePoolConnections` gives every built
+ * lane a fresh pool (no prepared statement) and RETIRES the old one. A retired
+ * pool is closed when its last holder lets go — a statement, a transaction or a
+ * reservation already running on it finishes there, undisturbed (Bun's
+ * `close()` would reject the next statement of a transaction caught between two
+ * statements, so it is never called on a held pool). The gate is the lane's, not
+ * the pool's: in-use connections stay bounded by the lane's max across
+ * generations. Triggers: the widening swap (this process, at once), and the
+ * first 0A000 any statement of a CURRENT generation meets (every other process
+ * on the database — a peer instance, a worker — heals itself after one failed
+ * transaction per stale connection instead of failing until restart).
+ */
+interface PoolGeneration {
+	readonly pool: SQL;
+	/** Spans (statement / transaction / reservation) running on it right now. */
+	holders: number;
+	retired: boolean;
+}
+
+/** A lane's first generation. */
+function firstGeneration(pool: SQL): PoolGeneration {
+	return { pool, holders: 0, retired: false };
+}
+
+/** Take the lane's current generation for one span (a statement, a transaction, a reservation). */
+function holdPool(lane: PoolLane): PoolGeneration {
+	const generation = lane.generation;
+	generation.holders++;
+	return generation;
+}
+
+/** End a span taken with holdPool; the last holder of a retired generation closes it. */
+function releasePool(lane: PoolLane, generation: PoolGeneration): void {
+	generation.holders = Math.max(0, generation.holders - 1);
+	if (generation.retired && generation.holders === 0) closeRetiredGeneration(lane, generation);
+}
+
+function closeRetiredGeneration(lane: PoolLane, generation: PoolGeneration): void {
+	lane.retired = lane.retired.filter((held) => held !== generation);
+	void generation.pool.close().catch((error: unknown) => {
+		console.error('[postgres] closing a retired pool generation failed:', error);
+	});
+}
+
+/** The lanes built so far (the maintenance lanes are lazy). */
+function builtLanes(): PoolLane[] {
+	return [mainLane, maintenanceLane, nonTransactionalLane].filter(
+		(lane): lane is PoolLane => lane !== null,
+	);
+}
+
+/**
+ * Give every built lane a fresh pool generation and retire the old ones (see
+ * POOL GENERATIONS). Returns how many lanes were recycled. Never throws.
+ */
+export function recyclePoolConnections(reason: string): number {
+	const lanes = builtLanes();
+	for (const lane of lanes) {
+		const retired = lane.generation;
+		lane.generation = firstGeneration(lane.build());
+		retired.retired = true;
+		if (retired.holders === 0) closeRetiredGeneration(lane, retired);
+		else lane.retired = [...lane.retired, retired];
+	}
+	console.warn(`[postgres] pool connections recycled (${lanes.length} lane(s)): ${reason}`);
+	return lanes.length;
+}
+
+/**
+ * A statement on `target` failed: a 0A000 (a cached plan whose result type a
+ * DDL changed) on a CURRENT generation recycles this process's pools, once — a
+ * 0A000 on an already-retired generation is that generation draining.
+ */
+function noteStaleStatement(error: unknown, generation: PoolGeneration): void {
+	if (sqlStateOf(error) !== '0A000' || generation.retired) return;
+	recyclePoolConnections('a cached statement met a changed result type (0A000)');
 }
 
 /**
@@ -575,7 +686,8 @@ export function getPoolStats(): {
  */
 export function poolIdleTimeouts(): Record<'main' | 'maintenance' | 'nonTransactional', unknown> {
 	const idleOf = (lane: PoolLane): unknown =>
-		(lane.pool as unknown as { options?: { idleTimeout?: unknown } }).options?.idleTimeout;
+		(lane.generation.pool as unknown as { options?: { idleTimeout?: unknown } }).options
+			?.idleTimeout;
 	return {
 		main: idleOf(mainLane),
 		maintenance: idleOf(getMaintenanceLane()),
@@ -883,14 +995,17 @@ async function runOnPool<T>(
 	describeQuery: () => string,
 ): Promise<T> {
 	await lane.gate.acquire();
+	const target = holdPool(lane);
 	try {
 		const startedAt = performance.now();
 		try {
-			return await observeStatement('pooled', describeQuery, () => execute(lane.pool));
+			return await observeStatement('pooled', describeQuery, () => execute(target.pool));
 		} catch (error) {
+			noteStaleStatement(error, target);
 			throw typedFailure(error, 'pooled', lane.ceilingMs, performance.now() - startedAt);
 		}
 	} finally {
+		releasePool(lane, target);
 		lane.gate.release();
 	}
 }
@@ -1042,6 +1157,7 @@ async function onTransactionLane<T>(
 		recordTimeoutDirective(handle, text);
 		return result;
 	} catch (error) {
+		noteStaleStatement(error, handle.pool);
 		throw typedFailure(error, 'transaction', handle.ceilingMs, performance.now() - startedAt);
 	}
 }
@@ -1215,6 +1331,8 @@ export async function runWithoutStatementTimeout(
  */
 interface TransactionHandle {
 	executor: SQL;
+	/** The pool generation the transaction BEGAN on (POOL GENERATIONS). */
+	readonly pool: PoolGeneration;
 	/**
 	 * S2-14 fail-loud expiry: flipped in withTransaction's finally, AFTER the
 	 * transaction settles. A continuation leaked from inside the callback (an
@@ -1491,7 +1609,7 @@ const CONNECTION_FREE_METHODS: ReadonlySet<PropertyKey> = new Set<PropertyKey>([
 /** Every `sql.<property>` but `unsafe`: the reserve door, a connection-free member, else refused. */
 function forwardProperty(handle: TransactionHandle | undefined, property: PropertyKey): unknown {
 	if (property === 'reserve') return reserveObserved;
-	const executor = handle?.executor ?? currentPoolLane().pool;
+	const executor = handle?.executor ?? currentPoolLane().generation.pool;
 	const value = (executor as unknown as Record<PropertyKey, unknown>)[property];
 	if (typeof value !== 'function') return value;
 	if (CONNECTION_FREE_METHODS.has(property)) return value.bind(executor);
@@ -1564,10 +1682,12 @@ async function reserveObserved(): Promise<SQL> {
 	}
 	const lane = currentPoolLane();
 	await lane.gate.acquire();
+	const target = holdPool(lane);
 	let reserved: SQL;
 	try {
-		reserved = (await lane.pool.reserve()) as unknown as SQL;
+		reserved = (await target.pool.reserve()) as unknown as SQL;
 	} catch (error) {
+		releasePool(lane, target);
 		lane.gate.release();
 		throw error;
 	}
@@ -1575,9 +1695,10 @@ async function reserveObserved(): Promise<SQL> {
 	const releaseSlotOnce = () => {
 		if (released) return;
 		released = true;
+		releasePool(lane, target);
 		lane.gate.release();
 	};
-	return wrapReservedForTap(reserved, releaseSlotOnce);
+	return wrapReservedForTap(reserved, releaseSlotOnce, target);
 }
 
 /**
@@ -1585,19 +1706,27 @@ async function reserveObserved(): Promise<SQL> {
  * release frees the gate slot (once). Timing ONLY: the slot is held for the
  * reservation's span, so this must never route through runOnPool.
  */
-function wrapReservedForTap(reserved: SQL, releaseSlotOnce: () => void): SQL {
+function wrapReservedForTap(
+	reserved: SQL,
+	releaseSlotOnce: () => void,
+	owner: PoolGeneration,
+): SQL {
+	const stale = (error: unknown): never => {
+		noteStaleStatement(error, owner);
+		throw error;
+	};
 	return new Proxy(reserved, {
 		apply(_target, _thisArg, argumentsList) {
 			return observeStatement('reserved', describeTemplate(argumentsList), async () =>
 				(reserved as unknown as (...args: unknown[]) => Promise<unknown>)(...argumentsList),
-			);
+			).catch(stale);
 		},
 		get(_target, property, _receiver) {
 			if (property === 'unsafe') {
 				return (query: string, params?: unknown[]) =>
 					observeStatement('reserved', describeText(query), async () =>
 						reserved.unsafe(query, params as never),
-					);
+					).catch(stale);
 			}
 			const value = (reserved as unknown as Record<PropertyKey, unknown>)[property];
 			if (typeof value !== 'function') return value;
@@ -1669,10 +1798,12 @@ export async function withTransaction<T>(
 	// bypass the gate. A caller's `signal` (the maintenance unit's abort) ends
 	// the wait for that slot too — a stopped run never sits in the queue.
 	await lane.gate.acquire(options.signal);
+	const target = holdPool(lane);
 	try {
-		const result = (await lane.pool.begin(async (transaction: SQL) => {
+		const result = (await target.pool.begin(async (transaction: SQL) => {
 			const opened: TransactionHandle = {
 				executor: transaction,
+				pool: target,
 				expired: false,
 				ceilingMs: lane.ceilingMs,
 				laneCeilingMs: lane.ceilingMs,
@@ -1695,6 +1826,7 @@ export async function withTransaction<T>(
 		committed = true;
 		return result;
 	} finally {
+		releasePool(lane, target);
 		lane.gate.release();
 		// S2-14: expire the ambient handle FIRST — from here on, any leaked
 		// continuation that tries to query throws instead of running on the
@@ -2344,15 +2476,24 @@ export async function closeDatabasePool(): Promise<void> {
 	const closing: Promise<unknown>[] = [];
 	if (maintenanceLane !== null) {
 		await cancelMaintenanceStatements();
-		closing.push(maintenanceLane.pool.close({ timeout: MAINTENANCE_CLOSE_TIMEOUT_S }));
+		closing.push(maintenanceLane.generation.pool.close({ timeout: MAINTENANCE_CLOSE_TIMEOUT_S }));
 	}
 	// NEVER cancelled (getNonTransactionalLane): closed with the same bound, and
 	// a statement still running is finished by the server, not interrupted.
 	if (nonTransactionalLane !== null) {
-		closing.push(nonTransactionalLane.pool.close({ timeout: MAINTENANCE_CLOSE_TIMEOUT_S }));
+		closing.push(
+			nonTransactionalLane.generation.pool.close({ timeout: MAINTENANCE_CLOSE_TIMEOUT_S }),
+		);
+	}
+	// Retired generations still held (POOL GENERATIONS): same bounded close.
+	for (const lane of builtLanes()) {
+		for (const retired of lane.retired) {
+			closing.push(retired.pool.close({ timeout: MAINTENANCE_CLOSE_TIMEOUT_S }));
+		}
+		lane.retired = [];
 	}
 	await Promise.all(closing);
-	await pool.end();
+	await mainLane.generation.pool.end();
 }
 
 /**
