@@ -98,6 +98,13 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	ACL_NON_ADMIN_PROFILE_ID,
+	ACL_NON_ADMIN_USER_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { sweepSeededMediaEntries } from '../helpers/media_seed_sweep.ts';
@@ -1008,6 +1015,50 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 				'with no media root, the clone’s HISTORY names the SOURCE raster',
 			).toBe(false);
 			expect(JSON.stringify(rootlessItem?.lib_data)).toContain(LAYER);
+		}
+	}, 60_000);
+
+	test('W a media component the duplicator may not WRITE: no index AND no file at the clone (RCZ-093)', async () => {
+		await installAclIdentityFixture();
+		try {
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', (misc->'dd774') || $1::text::jsonb)
+				  WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[
+					JSON.stringify(
+						[
+							{ tipo: SECTION, value: 2 },
+							{ tipo: BUCKET_TEXT, value: 2 },
+							{ tipo: BUCKETED, value: 2 },
+							{ tipo: PLAIN, value: 1 },
+						].map((entry, index) => ({ id: 800 + index, section_tipo: SECTION, ...entry })),
+					),
+					ACL_NON_ADMIN_PROFILE_ID,
+				],
+			);
+			clearAclIdentityCaches();
+			const { source } = await plainSource();
+			// A CARRIED media component beside it: the walk runs (with only the
+			// withheld one claimed there is nothing to copy and the leak is mute).
+			await setBucket(source, 'rcz093');
+			const carriedOpts = await optsFor(BUCKETED, source);
+			seed(fileAt(BUCKETED, source, carriedOpts));
+			await setMedia(
+				source,
+				BUCKETED,
+				scanFilesInfo(image, identity(BUCKETED, source), carriedOpts, {}),
+			);
+			const clone = await duplicateSectionRecord(SECTION, source, ACL_NON_ADMIN_USER_ID);
+			expect(clone).not.toBe(source);
+			// the control: the carried component's file IS copied
+			expect(existsSync(fileAt(BUCKETED, clone, await optsFor(BUCKETED, clone)))).toBe(true);
+			expect(await storedFilesInfo(clone, PLAIN)).toEqual([]);
+			expect(
+				existsSync(fileAt(PLAIN, clone, await optsFor(PLAIN, clone))),
+				'a withheld component’s file was copied onto the clone’s identity',
+			).toBe(false);
+		} finally {
+			await removeAclIdentityFixture();
 		}
 	}, 60_000);
 

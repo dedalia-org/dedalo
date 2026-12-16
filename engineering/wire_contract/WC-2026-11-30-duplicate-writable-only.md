@@ -53,3 +53,14 @@
 - **Gate:** `duplicate_writable_only_native` P (three main-less frames — absent, numeric, empty —
   dropped; the named main's frame kept, floored at 1; red with the drop removed).
 - **Response shape:** unchanged.
+
+## Addendum 2026-12-16 — the withheld component's FILES stay behind too (RCZ-093 / RCY-169)
+
+Step 1e dropped a withheld media component from the clone's row, but step 4b
+still handed the file walk (`media/file_ops.ts duplicateSectionMediaFiles`)
+the SOURCE's whole `media` column, so the component's master and derivative
+files were copied to the clone's identity — unindexed, in no verdict, never
+swept, and adopted by a later authorized upload's rescan. The walk now receives
+the source columns with `media` narrowed to the carried components
+(`duplicate_record.ts carriedMediaColumns`). Gate:
+`test/unit/duplicate_record_media_verdict_native.test.ts` W.

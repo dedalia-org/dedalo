@@ -229,6 +229,10 @@ Merged since the last release; these ship with the next one.
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.
 
+- **Duplicating a record no longer copies the files of a media field the user may not edit.**
+
+    When a user who may view but not edit an image, audiovisual or PDF field duplicated a record, the copy correctly left that field empty, but its files were still copied to the new record's name on disk. Those files were listed nowhere and never cleaned up, and a later upload to that field of the copy could pick them up. The files of a field that is not copied now stay behind as well.
+
 - **A form that is not yet saved (a staging form or a new-record form) no longer accepts a link to a record the field cannot point to.**
 
     A relation field in a form that is kept on the server until it is applied (the Values form of an import tool, a new record not yet created) accepted any linked record the browser sent, even one from a section the field does not point to. It now follows the same rules as saving the field on a record: a link outside the field's target sections is refused with the usual message, and nothing is kept.

@@ -1508,6 +1508,26 @@ interface RecordMediaCopy {
 }
 
 /**
+ * The source columns with `media` narrowed to the components the clone CARRIES
+ * (RCZ-093 / RCY-169): the file walk iterates the media column it is given, so
+ * handing it the source's whole column copied the files of a component step 1e
+ * withheld (the duplicator may not write it) onto the clone's identity —
+ * unindexed, in no verdict, never swept. Every other column is the source's
+ * (path resolution reads them, e.g. an `additional_path` value).
+ */
+function carriedMediaColumns(
+	sourceColumns: Record<string, unknown>,
+	carried: readonly CopiedComponent[],
+): Record<string, unknown> {
+	const media = (sourceColumns.media ?? {}) as Record<string, unknown>;
+	const kept: Record<string, unknown> = {};
+	for (const component of carried) {
+		if (Object.hasOwn(media, component.tipo)) kept[component.tipo] = media[component.tipo];
+	}
+	return { ...sourceColumns, media: kept };
+}
+
+/**
  * STEP 4b — the clone's media (CORE-5): copy the files, then re-index the clone
  * at its own identity, and answer one VERDICT per media component.
  *
@@ -1551,7 +1571,7 @@ async function duplicateRecordMedia(input: RecordMediaCopy): Promise<MediaCopyVe
 		input.sectionTipo,
 		input.sourceSectionId,
 		input.newSectionId,
-		input.sourceColumns,
+		carriedMediaColumns(input.sourceColumns, components),
 		// undefined = the configured root, resolved by the walk's own chokepoint
 		{ mediaRoot: input.mediaRoot ?? undefined },
 	);
