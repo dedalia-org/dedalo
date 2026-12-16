@@ -86,6 +86,7 @@ function recordingDeps(over: Partial<AncillaryDeps> = {}): {
 				reindexed: 0,
 				notHostSlots: 0,
 				recomputeFailed: 0,
+				failedRecords: [],
 			};
 		},
 		ensureSearchStores: async () => {
@@ -379,7 +380,15 @@ describe('a mirror sweep whose recompute THREW (RCX-106 consumer)', () => {
 	};
 	const run = (recomputeFailed: number) => {
 		const { deps, calls } = recordingDeps({
-			reconcileObserverMirrors: async () => ({ ...MIRRORS_FIELDS, recomputeFailed }),
+			reconcileObserverMirrors: async () => ({
+				...MIRRORS_FIELDS,
+				recomputeFailed,
+				failedRecords: Array.from({ length: recomputeFailed }, (_, index) => ({
+					observerTipo: 'test99901',
+					hostSection: 'test3',
+					sectionId: index + 1,
+				})),
+			}),
 		});
 		return quietly(() =>
 			runAncillaryPhase(journalWith([{ kind: 'data', outcome: 'ok' }]), deps),
@@ -392,7 +401,7 @@ describe('a mirror sweep whose recompute THREW (RCX-106 consumer)', () => {
 		const evidence = result.evidence as { failed: string; summary: string };
 		expect(evidence.failed).toBe('observer_mirrors');
 		expect(evidence.summary).toBe(
-			'ancillary reconciler observer_mirrors failed: 2 record(s) whose observer mirror could not be recomputed — not reconciled (named in the server log)',
+			'ancillary reconciler observer_mirrors failed: 2 record(s) whose observer mirror could not be recomputed — not reconciled: test99901 @ test3/1, test99901 @ test3/2 (the error is in the server log)',
 		);
 	});
 

@@ -45,7 +45,9 @@
  *
  * THE CENSUS. `--json` emits one line per drifted record
  * {observerTipo, hostSection, sectionId, before, after, dropped, added,
- * seedDefects?, refusal?} so drop volume can be audited BY CAUSE. `--budget`
+ * seedDefects?, refusal?} so drop volume can be audited BY CAUSE, plus one
+ * {observerTipo, hostSection, sectionId, refusal:'recompute_failed'} per
+ * record whose recompute THREW (RCZ-085 — named nowhere else there). `--budget`
  * adjudicates the run against engineering/observer_shrink_budget.json and
  * exits non-zero when the corpus wants to delete more than the declared
  * ceiling — a re-runnable pre-deploy check, so a future value-law change that
@@ -63,6 +65,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	exceedsShrinkBudget,
+	failedRecordsSentence,
 	reconcileObserverMirrors,
 	type ShrinkBudget,
 } from '../src/core/section/record/observer_reconcile.ts';
@@ -87,6 +90,13 @@ const summary = await reconcileObserverMirrors({
 	log: json ? undefined : (line) => console.log(line),
 	onRecord: json ? (record) => console.log(JSON.stringify(record)) : undefined,
 });
+// The records whose recompute THREW (RCZ-085): one JSON object each on the
+// machine channel — the human lines that name them are suppressed there.
+if (json) {
+	for (const failed of summary.failedRecords) {
+		console.log(JSON.stringify({ ...failed, refusal: 'recompute_failed' }));
+	}
+}
 
 const report = `\nTOTAL: ${summary.tuples} tuple(s), ${summary.candidates} candidate(s), ${summary.drifted} drifted${
 	apply
@@ -110,7 +120,7 @@ const report = `\nTOTAL: ${summary.tuples} tuple(s), ${summary.candidates} candi
 		: ''
 }${
 	summary.recomputeFailed > 0
-		? `; ${summary.recomputeFailed} record(s) whose recompute THREW (named above — not reconciled)`
+		? `; ${summary.recomputeFailed} record(s) whose recompute THREW — not reconciled: ${failedRecordsSentence(summary.failedRecords, 10)}`
 		: ''
 }`;
 // --json owns stdout; the human summary goes to stderr so a piped census stays

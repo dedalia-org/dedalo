@@ -42,6 +42,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getRulesStatus, writeRuleFiles } from '../../media/protection.ts';
 import { clearSearchStoreCache } from '../../search/search_store.ts';
 import {
+	failedRecordsSentence,
 	type ReconcileOptions,
 	type ReconcileSummary,
 	reconcileObserverMirrors,
@@ -147,9 +148,10 @@ async function reconcileMirrors({
 	if (summary.recomputeFailed > 0) {
 		// the sweep ran to the end (RCX-106); a mirror it could not recompute is
 		// still a failure here — through the module's own PUBLIC refusal
-		// (update.failed): a count and a pointer, nothing raw (W5 review 3 #4)
+		// (update.failed): a count and the first ADDRESSES (RCZ-085 — the log
+		// named nothing when no callback was passed), nothing raw (W5 review 3 #4)
 		refuse(
-			`${summary.recomputeFailed} record(s) whose observer mirror could not be recomputed — not reconciled (named in the server log)`,
+			`${summary.recomputeFailed} record(s) whose observer mirror could not be recomputed — not reconciled: ${failedRecordsSentence(summary.failedRecords)} (the error is in the server log)`,
 		);
 	}
 	return {

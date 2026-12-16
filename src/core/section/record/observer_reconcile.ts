@@ -11,6 +11,14 @@
  * visits, is the law registry's (./external_laws/: the classifier names the
  * law, the law's own `candidateIds` names the records) — this module only
  * discovers (observer, section) tuples and adjudicates kernel outcomes.
+ *
+ * FIRST-ORDER ONLY (RCZ-086): each candidate is the kernel recompute of ONE
+ * mirror value — never recomputeMirrorAndHop. No cascade hop runs: no
+ * refresh_data clear, no relay / declared-order re-sort, no info-widget
+ * recompute, no mirror of a mirror. A reconcile therefore heals what a bypassing
+ * write left stale in the mirrors themselves; it is NOT the replay of an
+ * abandoned dd1604 obligation (engineering/PRODUCTION.md says so where it names
+ * the abandoned counter).
  */
 
 import { incrementCounter } from '../../api/counters.ts';
@@ -154,6 +162,20 @@ export interface ReconcileSummary {
 	 * run's ancillary phase, the CLI's exit code) fails on a non-zero count.
 	 */
 	recomputeFailed: number;
+	/**
+	 * The ADDRESS of every candidate counted in `recomputeFailed`, in sweep
+	 * order (RCZ-085): the summary names them itself, so a caller with no log
+	 * callback (the update run's heal, `--json`, the registry detail) can say
+	 * WHICH record keeps it red. Addresses only — the error is in the server log.
+	 */
+	failedRecords: ReconcileFailedRecord[];
+}
+
+/** A candidate whose recompute threw (ReconcileSummary.failedRecords). */
+export interface ReconcileFailedRecord {
+	observerTipo: string;
+	hostSection: string;
+	sectionId: number;
 }
 
 /**
@@ -401,7 +423,12 @@ export function classifyReconcileOutcome(
 	log: string | null;
 } {
 	const counted = emptyReconcileCounts();
-	if (!outcome.changed) return classifyAgreeingValue(outcome, tuple, sectionId, apply, counted);
+	// A FREEZE is a refusal before it is a value (RCZ-083): under the lock the
+	// kernel refuses UNMATERIALIZED (`changed:false` — RCX-255), and that shape
+	// must never read as "agrees" — the stored mirror was never compared.
+	if (!outcome.changed && outcome.refusedBigResult !== true) {
+		return classifyAgreeingValue(outcome, tuple, sectionId, apply, counted);
+	}
 	const { dropped, added } = countDrift(outcome, counted);
 	return {
 		drifted: true,
@@ -525,7 +552,9 @@ function driftLog(
 	apply: boolean,
 	counted: ReconcileCounts,
 ): string {
-	const head = `  ${tuple.hostSection} §${sectionId} ${tuple.observerTipo}: ${outcome.before} → ${outcome.after} entrie(s)`;
+	const head = outcome.changed
+		? `  ${tuple.hostSection} §${sectionId} ${tuple.observerTipo}: ${outcome.before} → ${outcome.after} entrie(s)`
+		: `  ${tuple.hostSection} §${sectionId} ${tuple.observerTipo}: ${outcome.before} entrie(s) stored, the law not materialized`;
 	if (outcome.refusedBigResult === true) {
 		// PHP >2000-reference freeze: the kernel computed the diff but
 		// persisted nothing — never count it as repaired (a refused record
@@ -729,6 +758,11 @@ async function sweepCandidate(
 	const outcome = await recomputeCandidate(io, tuple, id, apply, log);
 	if (outcome === null) {
 		summary.recomputeFailed++;
+		summary.failedRecords.push({
+			observerTipo: tuple.observerTipo,
+			hostSection: tuple.hostSection,
+			sectionId: id,
+		});
 		return null;
 	}
 	const verdict = classifyReconcileOutcome(outcome, tuple, id, apply);
@@ -770,6 +804,13 @@ async function recomputeCandidate(
 			{ write: apply, repairIndex: true },
 		);
 	} catch (error) {
+		// ALWAYS named in the server log (RCZ-085): `log` is optional, and a
+		// caller without one (the update run's heal, --json) used to leave the
+		// failing record named nowhere.
+		console.error(
+			`observer_reconcile: ${tuple.observerTipo} @ ${tuple.hostSection}/${id} — the recompute threw; not reconciled:`,
+			error,
+		);
 		log(
 			`- ${tuple.observerTipo} @ ${tuple.hostSection}/${id}: FAILED — the recompute threw (${error instanceof Error ? error.message : String(error)}); the sweep continues`,
 		);
@@ -798,6 +839,7 @@ async function reconcileObserverMirrorsUnbounded(
 		reindexed: 0,
 		notHostSlots: 0,
 		recomputeFailed: 0,
+		failedRecords: [],
 	};
 	const tuples = await discoverTuples(
 		options.onlyObserver ?? null,
@@ -893,6 +935,7 @@ export async function observerMirrorsReport(
 		reindexed: 0,
 		notHostSlots: 0,
 		recomputeFailed: 0,
+		failedRecords: [],
 	};
 	const records: ReconcileRecord[] = [];
 	// One sweep per scoped section (the kernel narrows by ONE section), or one
@@ -908,9 +951,7 @@ export async function observerMirrorsReport(
 			},
 			io,
 		);
-		for (const key of Object.keys(summary) as (keyof ReconcileSummary)[]) {
-			summary[key] += part[key];
-		}
+		sumSummaries(summary, part);
 	}
 	// An index-only drift is drift the registry reports (and an apply repairs).
 	// A record whose recompute THREW is drift NOTHING applied: counted in, never
@@ -921,6 +962,23 @@ export async function observerMirrorsReport(
 		applied: summary.repaired + (apply ? summary.reindexed : 0),
 		detail: { ...summary, records },
 	};
+}
+
+/** Fold one sweep's summary into the running one: counts summed, failed addresses appended. */
+function sumSummaries(into: ReconcileSummary, part: ReconcileSummary): void {
+	for (const key of Object.keys(into) as (keyof ReconcileSummary)[]) {
+		if (key === 'failedRecords') into.failedRecords.push(...part.failedRecords);
+		else into[key] += part[key];
+	}
+}
+
+/** `tipo @ section/id` of the first failed records, for a one-line refusal (RCZ-085). */
+export function failedRecordsSentence(failed: readonly ReconcileFailedRecord[], limit = 3): string {
+	const named = failed
+		.slice(0, limit)
+		.map((record) => `${record.observerTipo} @ ${record.hostSection}/${record.sectionId}`);
+	const more = failed.length > limit ? ` and ${failed.length - limit} more` : '';
+	return `${named.join(', ')}${more}`;
 }
 
 export const OBSERVER_MIRRORS_RECONCILE: ReconcileDefinition = {

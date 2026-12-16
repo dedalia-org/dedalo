@@ -1068,4 +1068,11 @@ Work the list top-down.
    defects) so drop volume can be reviewed by cause; `--budget` compares the
    run against `engineering/observer_shrink_budget.json` and exits non-zero if
    the install wants to delete more than the declared ceiling. Always run the
-   census before `--apply`.
+   census before `--apply`. A mirror with more than 2,000 referencing records is
+   reported as drifted with the `big_result` refusal in both modes: it is never
+   written, so it is never counted as repaired. A record whose recompute fails is
+   named in the server log, in the closing summary and, with `--json`, as a
+   record of its own with the refusal `recompute_failed`; the script then exits
+   non-zero. The script repairs the mirror values only. It does not run the
+   changes that a mirror's own observers would make, such as clearing a
+   dependent field or re-sorting a list.

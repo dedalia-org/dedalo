@@ -834,7 +834,12 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   peer's boot replays it even while the writer lives; on a single instance the
   writer's own next boot does; `observers_obligation_abandoned`
   a row that reached 5 attempts (state `failed`, never replayed again; the record stays
-  as the trace of the failure — repair the mirrors with `scripts/observer_reconcile.ts`); `observers_obligation_settle_failed`
+  as the trace of the failure — `scripts/observer_reconcile.ts --apply` repairs its
+  FIRST-ORDER mirrors only (RCZ-086): the reconcile recomputes each mirror's value
+  and runs NO cascade hop — no `refresh_data` clear, no relay / declared-order
+  re-sort, no info-widget recompute, no mirror of a mirror. Those second-order
+  effects of the abandoned obligation stay wrong until a save of the observed
+  record runs them again; there is no door that replays a `failed` row yet); `observers_obligation_settle_failed`
   a drain whose row could not be deleted or updated (it stays pending and is
   replayed); `observers_obligation_carried_in_flight` a drain whose task an update
   transform carried to a new address meanwhile (it stays, the next replay

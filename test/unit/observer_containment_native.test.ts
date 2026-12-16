@@ -68,12 +68,16 @@ const SCRATCH_NODES = [
 ];
 
 async function sweepScratch(): Promise<void> {
-	await sql.unsafe(`DELETE FROM dd_ontology WHERE tipo LIKE 'test9998%' AND tld = 'test'`);
+	await sql.unsafe(`DELETE FROM dd_ontology WHERE tipo = ANY($1::text[]) AND tld = 'test'`, [
+		[SRC_SECTION, TERM_SECTION, OBSERVED, MIRROR_ONE, MIRROR_TWO],
+	]);
 	await sql.unsafe(
 		`DELETE FROM ${SCRATCH_TABLE} WHERE section_tipo = ANY($1::text[]) AND section_id BETWEEN 999980000 AND 999980999`,
 		[[SRC_SECTION, TERM_SECTION]],
 	);
-	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE tipo LIKE 'test9998%'`, []);
+	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE tipo = ANY($1::text[])`, [
+		[MIRROR_ONE, MIRROR_TWO],
+	]);
 }
 
 async function clearResolverCaches(): Promise<void> {

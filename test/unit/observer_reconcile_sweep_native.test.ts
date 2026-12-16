@@ -1110,6 +1110,50 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		expect(lines.some((line) => line.includes(`/${POISONED}: FAILED`))).toBe(true);
 	}, 120_000);
 
+	// RCZ-085: with NO log callback (the update run's heal, --json) the failing
+	// record used to be named nowhere — the summary and the server log name it now.
+	test('a THROWN candidate is named WITHOUT a log callback: in the summary and the server log', async () => {
+		const POISONED = 2_000_000_007;
+		const io: ReconcileIO = {
+			...defaultReconcileIO,
+			async candidateIds(tuple, hostTable, onlyId) {
+				return [POISONED, ...(await defaultReconcileIO.candidateIds(tuple, hostTable, onlyId))];
+			},
+			recompute(observerTipo, hostSection, id, userId, at, opts) {
+				if (id === POISONED) throw new Error('lock_timeout (injected)');
+				return defaultReconcileIO.recompute(observerTipo, hostSection, id, userId, at, opts);
+			},
+		};
+		const errors: string[] = [];
+		const realError = console.error;
+		console.error = (...args: unknown[]) => {
+			errors.push(args.map(String).join(' '));
+		};
+		let summary: Awaited<ReturnType<typeof reconcileObserverMirrors>>;
+		try {
+			summary = await reconcileObserverMirrors(
+				{ onlyObserver: TAG_SLOT, onlySection: LEGEND_SECTION },
+				io,
+			);
+		} finally {
+			console.error = realError;
+		}
+		expect(summary.recomputeFailed).toBe(1);
+		expect(summary.failedRecords).toEqual([
+			{ observerTipo: TAG_SLOT, hostSection: LEGEND_SECTION, sectionId: POISONED },
+		]);
+		expect(
+			errors.some((line) => line.includes(`${TAG_SLOT} @ ${LEGEND_SECTION}/${POISONED}`)),
+		).toBe(true);
+		// the registry detail carries the address too
+		const report = await observerMirrorsReport(false, [LEGEND_SECTION], io);
+		expect(report.detail.failedRecords).toContainEqual({
+			observerTipo: TAG_SLOT,
+			hostSection: LEGEND_SECTION,
+			sectionId: POISONED,
+		});
+	}, 120_000);
+
 	test('the CLI exits 1 when a recompute threw, 0 when none did (W5 review #16)', async () => {
 		const cli = (extra: string[]) => {
 			const child = Bun.spawn(
@@ -1135,6 +1179,23 @@ describe('reconcileObserverMirrors — the COPY LAWS and the NON-HOST branch, re
 		const [failedExit, failedOut, failedErr] = await cli(['--poison', '2000000005']);
 		expect(failedExit, failedErr).toBe(1);
 		expect(failedOut).toContain('1 record(s) whose recompute THREW');
+		expect(failedOut).toContain(`${TAG_SLOT} @ ${LEGEND_SECTION}/2000000005`);
+		// --json: the machine channel names it as a record of its own (RCZ-085)
+		const [jsonExit, jsonOut] = await cli(['--poison', '2000000005', '--json']);
+		expect(jsonExit).toBe(1);
+		const failedLines = jsonOut
+			.split('\n')
+			.filter((line) => line.startsWith('{'))
+			.map((line) => JSON.parse(line) as Record<string, unknown>)
+			.filter((record) => record.refusal === 'recompute_failed');
+		expect(failedLines).toEqual([
+			{
+				observerTipo: TAG_SLOT,
+				hostSection: LEGEND_SECTION,
+				sectionId: 2000000005,
+				refusal: 'recompute_failed',
+			},
+		]);
 		const [cleanExit, cleanOut, cleanErr] = await cli([]);
 		expect(cleanExit, cleanErr).toBe(0);
 		expect(cleanOut).toContain('TOTAL:');

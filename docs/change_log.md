@@ -518,6 +518,14 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **An archive extraction is now readable only by the user who made it, because it can hold password hashes and tool secrets.**
+
+    `bun scripts/archive.ts extract` copies every record exactly as stored, so an archive of the Users
+    section holds each account's password hash and recovery address, and one of the tool configuration
+    holds its secrets. Its folders and files were created readable by every account on the server. They
+    are now readable by the operating-system user that ran the extraction only, like a database backup.
+    Keep that when you move an archive (for example `tar -p`). See [Exporting data](./using/exporting_data.md).
+
 - **The activity log now records every export under the section whose records were exported.**
 
     An export's activity entry (`DOWNLOAD`) named the section the request was labelled with, not the section its records came from. A user could label an export with a section every user may open and that the activity log does not record, and export the records of another section they can read without leaving any entry. Every export grid and every download of a built export file now writes one entry per section whose records it read, and the entry names the format the export actually used rather than the one the request asked for.
@@ -1303,6 +1311,16 @@ Merged since the last release; these ship with the next one.
     own: a failure is logged with the record it concerns and counted in `observers_propagation_failed`,
     and the rest still update. The failed update is kept for a later retry, and another server instance
     on the same database can now retry it at its next start without waiting for the first one to stop.
+
+- **The observer reconcile reports frozen mirrors and names the records it could not recompute.**
+
+    `scripts/observer_reconcile.ts --apply`, the update run and the reconcile registry counted a
+    related-records list with more than 2,000 referencing records as clean, although it is never
+    written. They now report it as drifted with the `big_result` refusal. A record whose recompute fails
+    is now always named in the server log and in the closing summary, the update run's failure message
+    quotes the first records, and `--json` emits one `recompute_failed` record for each. The manual now
+    also says that the reconcile repairs the lists themselves only, and does not run the changes their
+    own observers would make.
 
 - **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
 
@@ -2228,7 +2246,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 91 entries"
+??? note "Wire contract — 92 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2321,6 +2339,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-tm-restore-added-locators`
     - `WC-2026-12-13-tm-value-filter-secret-free`
     - `WC-2026-12-16-import-files-progress-bounded`
+    - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
