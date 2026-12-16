@@ -70,8 +70,11 @@ export async function assertExplicitIdHeadroom(
 	if (options.confirmedLargeRaise === true) return;
 	const current = await currentCounterFloor(tableName, sectionTipo);
 	if (sectionId - current <= EXPLICIT_ID_MAX_GAP) return;
+	const sentence = `section_id ${sectionId} would raise the record counter of '${sectionTipo}' from ${current} by ${sectionId - current} (more than ${EXPLICIT_ID_MAX_GAP}); a counter can never be lowered again — confirm the raise to proceed`;
 	throw new DedaloError('request.invalid_data', {
-		message: `${options.door}: section_id ${sectionId} would raise the record counter of '${sectionTipo}' from ${current} by ${sectionId - current} (more than ${EXPLICIT_ID_MAX_GAP}); a counter can never be lowered again — confirm the raise to proceed`,
+		message: `${options.door}: ${sentence}`,
+		// the operator's own sentence for an import report (the door is the log's)
+		publicMessage: sentence,
 		coordinates: { section_tipo: sectionTipo, door: options.door },
 	});
 }

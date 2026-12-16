@@ -367,7 +367,8 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 			const report = await enumerate(`${id}-a.jpg`);
 			expect(report.errors).toHaveLength(1);
 			// the refusal names THIS door (the census ties the door to this gate)
-			expect(report.errors[0]).toContain('tool_import_files.import_files: section_id');
+			// the operator sentence; the door name is the LOG's (RCZ-152)
+			expect(report.errors[0]).toContain('would raise the record counter');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 			// refused before the run is minted: no empty dd800 behind
 			expect(report.bulk_process_id).toBeNull();

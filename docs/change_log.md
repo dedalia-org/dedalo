@@ -508,6 +508,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Importing a large batch of media files keeps the server responsive and no longer shows server paths in the error list.**
+
+    A media-file import of many files that failed quickly re-sent the whole, growing error list with every file and never paused between files, so a batch of thousands of entries could keep the server busy for minutes and a Stop could not get through. A batch now holds at most as many files as one request list may (`SERVER_REQUEST_MAX_ARRAY`), the progress updates are sent a few times per second with the error count and the latest errors, and the server takes a turn for other users between files. Each file's error in the report is now the import's own sentence: a failing file no longer reports the server's internal file paths.
+
+    Wire contract: `WC-2026-12-16-import-files-progress-bounded`.
+
 - **A CSV cell holding a very long list (portal ids, dates, links) can no longer exhaust the server's memory.**
 
     A CSV cell such as `1,2,3,…` for a portal, `a|b|…` for dates or ` | `-separated links counted as one value against the import limit, but the import built one object per item: a single cell of a 64 MB file could make even the read-only "Validate" step build millions of objects and stop the server. Every item of such a list now counts against the import limit (`DEDALO_IMPORT_MAX_UNITS`) before the list is split, exactly as the values inside a JSON cell already did, so an oversized list is refused with the import's usual message and nothing is imported. "Validate" also no longer checks the values of a column whose mapping it has already rejected.

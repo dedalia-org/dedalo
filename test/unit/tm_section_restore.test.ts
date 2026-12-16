@@ -13,6 +13,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { allocateComponentItemId } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -123,5 +124,76 @@ describe('apply_value SECTION restore', () => {
 			),
 		);
 		expect(refusal.code).toBe('engine.uncovered_scope');
+	});
+});
+
+/**
+ * RCZ-111 — ITEM COUNTERS NEVER DECREASE (record_write.ts §3n). The whole-record
+ * restore of an OLDER image over a live record whose item counters advanced
+ * since wrote the image's `meta` whole: the next add re-minted a retired item
+ * id, and a TM frame of the retired item re-paired to the new one. Outcome: the
+ * counters stay at the live high-water mark (and a live-only counter stays),
+ * so the next minted id is above every id ever issued.
+ */
+describe('a whole-record restore never lowers an item counter (RCZ-111)', () => {
+	/** A second component key whose counter only the LIVE row carries. */
+	const LIVE_ONLY = 'test53';
+	let twin = 0;
+	let snapshotRowId = 0;
+
+	beforeAll(async () => {
+		twin = await createSectionRecord(SECTION, -1);
+		await sql.unsafe(
+			`UPDATE ${TABLE} SET string = jsonb_build_object($3::text, $4::text::jsonb),
+			        meta = jsonb_build_object($3::text, '[{"count": 1}]'::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, twin, COMPONENT, JSON.stringify(ORIGINAL)],
+		);
+		const image = (
+			(await sql.unsafe(
+				`SELECT data, relation, string, date, iri, geo, number, media, misc, relation_search, meta
+				 FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, twin],
+			)) as Record<string, unknown>[]
+		)[0];
+		const rows = (await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES ($1, $2, $2, 'lg-nolan', '2026-07-01 10:00:00', -1, $3::text::jsonb)
+			 RETURNING id`,
+			[twin, SECTION, JSON.stringify(image)],
+		)) as { id: number }[];
+		snapshotRowId = Number(rows[0]?.id);
+		// Since the image: items 2..4 were minted (and retired) and another
+		// component started counting.
+		await sql.unsafe(
+			`UPDATE ${TABLE} SET string = jsonb_build_object($3::text, $4::text::jsonb),
+			        meta = jsonb_build_object($3::text, '[{"count": 4}]'::jsonb, $5::text, '[{"count": 7}]'::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, twin, COMPONENT, JSON.stringify(MUTATED), LIVE_ONLY],
+		);
+	});
+
+	afterAll(async () => {
+		await cleanScratchRecord(SECTION, twin);
+	});
+
+	test('the restored record keeps the live counters; the next mint is above every retired id', async () => {
+		const response = await toolTimeMachineApplyValue(
+			await context({
+				section_tipo: SECTION,
+				section_id: twin,
+				tipo: SECTION,
+				lang: 'lg-nolan',
+				matrix_id: snapshotRowId,
+			}),
+		);
+		expect(response.ok).toBe(true);
+		const row = await readMatrixRecord(TABLE, SECTION, twin);
+		// The CONTROL: the image's value IS back.
+		expect((row?.columns.string as Record<string, unknown>)[COMPONENT]).toEqual(ORIGINAL);
+		const meta = row?.columns.meta as Record<string, { count: number }[]>;
+		expect(meta[COMPONENT]?.[0]?.count).toBe(4);
+		expect(meta[LIVE_ONLY]?.[0]?.count).toBe(7);
+		expect(await allocateComponentItemId(TABLE, SECTION, twin, COMPONENT)).toBe(5);
 	});
 });

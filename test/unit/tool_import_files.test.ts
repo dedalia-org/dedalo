@@ -277,7 +277,8 @@ describe('tool_import_files module', () => {
 			return (response.data as { errors?: string[] }).errors ?? [];
 		};
 
-		expect((await call('not_a_tier')).join(' ')).toContain("Unknown media quality 'not_a_tier'");
+		// the code's wire sentence: the ladder detail is the LOG's (RCZ-152)
+		expect((await call('not_a_tier')).join(' ')).toContain('Invalid media quality');
 		// Same request without it must fail elsewhere — asserted POSITIVELY, so the
 		// control arm cannot pass by returning no errors at all.
 		const control = (await call()).join(' ');

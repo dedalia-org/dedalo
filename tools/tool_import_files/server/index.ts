@@ -37,9 +37,13 @@
  * the portal link reuses the add_new_element relation hook (relations/save.ts).
  */
 
-import { copyFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { requestStructureLimits } from '../../../src/core/api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+} from '../../../src/core/api/request_budget.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
@@ -52,7 +56,7 @@ import {
 } from '../../../src/core/db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.ts';
-import { DedaloError, ok } from '../../../src/core/errors/index.ts';
+import { DedaloError, ok, toDedaloError, wireMessage } from '../../../src/core/errors/index.ts';
 import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_date.ts';
 import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
@@ -1248,7 +1252,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		typeof o.custom_target_quality === 'string' && o.custom_target_quality !== ''
 			? o.custom_target_quality
 			: undefined;
-	const filesData = (o.files_data ?? []) as ImportFileData[];
+	const filesData = boundedFilesData(o);
 	if (sectionTipo === '' || componentTipo === '' || filesData.length === 0) {
 		throw invalidRequest('Missing section_tipo, tipo or files_data');
 	}
@@ -1621,6 +1625,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				if (bornNow && exists) {
 					throw new DedaloError('resource.conflict', {
 						message: `record ${explicitId} was deleted while the import ran — import the file again`,
+						publicMessage: `record ${explicitId} was deleted while the import ran — import the file again`,
 						coordinates: { section_tipo: sectionTipo, section_id: explicitId },
 					});
 				}
@@ -2018,6 +2023,29 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const totalFiles = filesData.length;
 	const runStartedAt = Date.now();
 	let counter = 0;
+	// THROTTLED (RCZ-009): every frame rewrites the job's pfile and reaches every
+	// subscriber, so a run of cheap-failing files published per file was
+	// O(files × errors) synchronous serialization. A frame goes at most every
+	// IMPORT_FILES_PROGRESS_THROTTLE_MS, the last file's always; it carries the
+	// error COUNT and a bounded tail, never the whole list (the terminal report
+	// carries the list — bounded by files_data's own bound).
+	let lastPublishAt = Number.NEGATIVE_INFINITY;
+	const publishSettled = (fileName: string, fileStartedAt: number): void => {
+		const now = Date.now();
+		const last = counter >= totalFiles;
+		if (!last && now - lastPublishAt < IMPORT_FILES_PROGRESS_THROTTLE_MS) return;
+		lastPublishAt = now;
+		publish?.({
+			msg: `Importing ${fileName}`,
+			counter,
+			total: totalFiles,
+			total_ms: now - runStartedAt,
+			current_time: now - fileStartedAt,
+			file: fileName,
+			errors: errors.slice(-IMPORT_FILES_FRAME_ERRORS),
+			errors_total: errors.length,
+		});
+	};
 	let bulkProcessId: number | null = null;
 
 	await withRunMintedOnFirstWrite(
@@ -2038,6 +2066,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	async function importEveryFile(): Promise<void> {
 		for (const file of filesData) {
+			// ONE EVENT-LOOP TURN PER FILE (RCZ-009): a file that fails before any I/O
+			// (an unsafe key_dir, an unknown processor) awaits nothing, so a batch of
+			// them ran as one synchronous block — Stop, the lane deadline and every
+			// other request waited for the whole batch.
+			await nextFileTurn();
 			// Cancellation is checked at the loop boundary: a file is imported whole
 			// or not at all, so an abort never leaves a half-ingested record behind.
 			if (ctx.signal?.aborted) {
@@ -2210,6 +2243,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					// refused target — its record, its media component, any of its role
 					// writes — refuses the whole file before anything of it lands.
 					const stagedOriginalPath = join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName));
+					// The staged source must exist before the copy loop: a copy of a missing
+					// one threw the filesystem's own text (RCZ-152), naming server paths.
+					if (plan.length > 1 && !existsSync(stagedOriginalPath)) throw stagedFileMissing(fileName);
 					await authorizeMatchedFile(plan, targetSectionTipo, stagedOriginalPath);
 
 					for (const step of plan) {
@@ -2273,21 +2309,21 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					filesProcessed += 1;
 				}
 			} catch (error) {
-				errors.push(`${file.name}: ${(error as Error).message}`);
+				// THE FILE'S SENTENCE, never `.message` (RCZ-152): a raw fs error names
+				// absolute server paths, and a DedaloError's `message` is LOG-ONLY. The
+				// thrower's vetted operator sentence when it wrote one, else the code's
+				// wire sentence — the import tools' one rule (MARC21 / Zotero reports).
+				// The log keeps the original — the first few per run (a batch of a
+				// thousand cheap failures must not become a thousand log writes).
+				if (errors.length < IMPORT_FILES_FRAME_ERRORS) {
+					console.warn(`[tool_import_files] ${fileName}:`, (error as Error)?.message ?? error);
+				}
+				errors.push(`${fileName}: ${importFileSentence(error)}`);
 			} finally {
 				// Publish AFTER the file settles (in `finally`, so a failed file still
-				// advances the counter — otherwise the bar stalls on the first error).
-				// `errors` is sent every frame so the panel can list them as they
-				// happen instead of only at the terminal frame.
-				publish?.({
-					msg: `Importing ${fileName}`,
-					counter,
-					total: totalFiles,
-					total_ms: Date.now() - runStartedAt,
-					current_time: Date.now() - fileStartedAt,
-					file: fileName,
-					errors,
-				});
+				// advances the counter — otherwise the bar stalls on the first error),
+				// throttled and bounded (publishSettled).
+				publishSettled(fileName, fileStartedAt);
 			}
 		}
 	}
@@ -2332,6 +2368,51 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
+}
+
+/** Progress frames of one import_files run: at most one per this many ms (the last always). */
+const IMPORT_FILES_PROGRESS_THROTTLE_MS = 200;
+
+/** The per-file errors one progress frame carries (the tail; `errors_total` counts them all). */
+const IMPORT_FILES_FRAME_ERRORS = 20;
+
+/** A failed file's report sentence: the vetted operator sentence, else the code's wire sentence. */
+function importFileSentence(error: unknown): string {
+	const typed = toDedaloError(error);
+	return typed.publicMessage ?? wireMessage(typed);
+}
+
+/** Resolve on a macrotask — one event-loop turn between two files (RCZ-009). */
+function nextFileTurn(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A multi-target match whose staged source is not on disk: the file's own refusal. */
+function stagedFileMissing(fileName: string): DedaloError {
+	return new DedaloError('tool.target_not_found', {
+		coordinates: { tool: 'tool_import_files' },
+		message: `import_files: staged file for '${fileName}' is missing`,
+		publicMessage: `The uploaded file '${fileName}' is no longer staged — upload it again`,
+	});
+}
+
+/**
+ * `files_data`, BOUNDED (RCZ-009) — read the same way by the request-time gate
+ * (importFilesTargets, before the job forks) and the handler. One list of the
+ * request, so the request's own list law holds: past SERVER_REQUEST_MAX_ARRAY
+ * entries it is refused `request.budget_exceeded`, and its entries are charged
+ * to the request budget before any is judged. Not an array: empty (refused as
+ * missing by the handler).
+ */
+export function boundedFilesData(options: Record<string, unknown>): ImportFileData[] {
+	const raw = options.files_data;
+	const filesData = Array.isArray(raw) ? (raw as ImportFileData[]) : [];
+	const { maxArray } = requestStructureLimits();
+	if (filesData.length > maxArray) {
+		throw requestBudgetExceeded('array', maxArray, 'tool_import_files.files_data');
+	}
+	chargeRequestBudget(filesData.length, 'tool_import_files.files_data');
+	return filesData;
 }
 
 /** The ddo_map roles whose handling WRITES a component (setComponentsData +
@@ -2405,7 +2486,8 @@ export function importFilesTargets(options: Record<string, unknown>): WriteTarge
 		targetDdo !== undefined &&
 		(importMode === 'section' || importMode === 'section_resource') &&
 		(nameMode === 'match' || nameMode === 'match_freename');
-	const filesData = Array.isArray(options.files_data) ? options.files_data : [];
+	// BOUNDED here, at the request, before the job forks (RCZ-009).
+	const filesData = boundedFilesData(options);
 	for (const file of filesData as { section_id?: unknown }[]) {
 		if (file?.section_id == null) continue;
 		targets.push(

@@ -170,6 +170,15 @@
  *      transition itself (sessions, recovery codes) is §3b's. The birth is not
  *      asked (no previous address; no self-service birth).
  *      Gate: test/unit/recovery_email_change_native.test.ts.
+ *   3n. ITEM COUNTERS NEVER DECREASE (RCZ-111): `meta` holds each component's
+ *      item-id counter (`{<tipo>: [{count: N}]}`, the allocator's monotonic
+ *      source — matrix_write.ts allocateComponentItemId). A whole-record write
+ *      over a LIVE row (the Time Machine's restore of an older image) writes
+ *      every counter at max(image, live), and keeps a live counter the image
+ *      lacks: an older image's counter re-minted retired item ids, and a TM
+ *      frame of the retired item then re-paired to the new one. Other `meta`
+ *      entries are the image's. The birth has no live row to floor against.
+ *      Gate: test/unit/tm_section_restore.test.ts (RCZ-111 leg).
  *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write turns any
  *      `svg_file_data` its items carry into the .svg overlay file (PHP
  *      component_image::save → create_svg_file). It is here, and not in one
@@ -1728,6 +1737,38 @@ export async function afterRecordWrite(
 }
 
 /**
+ * §3n — floor every item counter the whole-record `values` writes at the LIVE
+ * row's (see the header): a `meta` the write names (null included — it would
+ * clear every counter) becomes the image's entries with each counter at
+ * max(image, live), plus every live counter the image lacks. A write that
+ * names no `meta` leaves the stored one as it is.
+ */
+function floorItemCounters(values: MatrixWriteValues, liveColumns: Record<string, unknown>): void {
+	if (!('meta' in values)) return;
+	const liveMeta = liveColumns.meta;
+	if (liveMeta === null || typeof liveMeta !== 'object' || Array.isArray(liveMeta)) return;
+	const image = values.meta;
+	const floored: Record<string, unknown> =
+		image !== null && typeof image === 'object' && !Array.isArray(image)
+			? { ...(image as Record<string, unknown>) }
+			: {};
+	for (const [key, liveEntry] of Object.entries(liveMeta as Record<string, unknown>)) {
+		const liveCount = itemCounterOf(liveEntry);
+		if (liveCount === null) continue;
+		const imageCount = itemCounterOf(floored[key]);
+		if (imageCount === null || imageCount < liveCount) floored[key] = liveEntry;
+	}
+	values.meta = floored;
+}
+
+/** The `count` of one `meta` counter entry (`[{count: N}]`), or null when it is none. */
+function itemCounterOf(entry: unknown): number | null {
+	if (!Array.isArray(entry)) return null;
+	const count = Number((entry[0] as { count?: unknown } | undefined)?.count);
+	return Number.isFinite(count) ? count : null;
+}
+
+/**
  * §3j — is the target the root user record (dd128/-1)? Two compares, no import.
  * `Number(...)`: the id is a number by type, but a door that forwards a wire
  * value unparsed would hand over '-1' — which the SQL addresses all the same.
@@ -2289,6 +2330,8 @@ export async function persistRecordColumns(
 		//    the value's claim lock. A restore is otherwise never refused; this is
 		//    the files' integrity, which no restore may trade away.
 		await assertColumnStemRules(target, values, 'persistRecordColumns');
+		// §3n — the image never lowers an item counter of the live row.
+		floorItemCounters(values, liveColumns);
 		// §3f — a restored relation bag stores every declared-order key sorted.
 		await applySaveRulesToBag(target, values);
 		// §3g — a restore is never refused: an ontology node's legacy name is
