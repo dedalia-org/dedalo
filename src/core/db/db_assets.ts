@@ -535,7 +535,9 @@ export interface SearchStoreTable {
  * whose store already holds other tables' rows (TRUNCATE there would wipe
  * millions of healthy rows to repair one table). Same INSERT as the full
  * rebuild, so the refilled rows are indistinguishable from trigger-maintained
- * ones. Callers clear the search-store cache afterwards.
+ * ones. The source table is held IN SHARE MODE for the pair's transaction
+ * (RCZ-079): its writers wait, its readers do not. Callers clear the
+ * search-store cache afterwards.
  */
 export async function backfillSearchStoreTables(
 	targets: readonly SearchStoreTable[],
@@ -557,6 +559,12 @@ export async function backfillSearchStoreTables(
 		}
 		try {
 			await withTransaction(async () => {
+				// RCZ-079: SHARE blocks every writer of the source table (their ROW
+				// EXCLUSIVE) and waits for the ones in flight, readers go on. Without
+				// it a writer committing between the DELETE and the INSERT…SELECT left
+				// its trigger's derivation beside the refill's (a stale or duplicate
+				// store row) — READ COMMITTED: the DELETE's snapshot cannot see it.
+				await sql.unsafe(`LOCK TABLE "${table}" IN SHARE MODE`, []);
 				await sql.unsafe(cleanSql(contract.deleteFor(table)), []);
 				await sql.unsafe(cleanSql(contract.insert(table)), []);
 			});
