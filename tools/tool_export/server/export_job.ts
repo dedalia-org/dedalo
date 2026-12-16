@@ -437,6 +437,58 @@ export const EXPORT_MANIFEST_OPTION_KEYS = [
 	'fill_the_gaps',
 ] as const;
 
+/** The keys a declared export column carries (the client's ddo: drag_tool_export.js new_ddo). */
+const EXPORT_DDO_KEYS = [
+	'id',
+	'tipo',
+	'section_tipo',
+	'model',
+	'parent',
+	'lang',
+	'mode',
+	'label',
+	'value_with_parents',
+	'value_with_references',
+	'records_separator',
+	'fields_separator',
+] as const;
+
+/** The keys of one ddo path step the producer reads (compile_columns.ts / atoms.ts). */
+const EXPORT_PATH_STEP_KEYS = [
+	'section_tipo',
+	'component_tipo',
+	'model',
+	'name',
+	'records_separator',
+	'fields_separator',
+] as const;
+
+/** `source`'s `keys` whose value is a scalar (string, number, boolean, null). */
+function scalarKeys(source: unknown, keys: readonly string[]): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	if (source === null || typeof source !== 'object' || Array.isArray(source)) return out;
+	for (const key of keys) {
+		const value = (source as Record<string, unknown>)[key];
+		if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) out[key] = value;
+	}
+	return out;
+}
+
+/**
+ * One declared column AS RECORDED (RCZ-036): its known keys with scalar
+ * values, and its path as steps of the keys the producer reads. A non-object
+ * entry is kept as given (the producer refuses it, loudly).
+ */
+function recordedExportDdo(ddo: unknown): unknown {
+	if (ddo === null || typeof ddo !== 'object' || Array.isArray(ddo)) return ddo;
+	const recorded = scalarKeys(ddo, EXPORT_DDO_KEYS);
+	const path = (ddo as { path?: unknown }).path;
+	if (Array.isArray(path)) {
+		recorded.path = path.map((step) => scalarKeys(step, EXPORT_PATH_STEP_KEYS));
+	}
+	return recorded;
+}
+
 /**
  * The options the export RUNS on and RECORDS: the allowlisted keys, refused
  * (request.invalid_options) above MANIFEST_OPTIONS_MAX_BYTES — before the
@@ -451,6 +503,12 @@ export function manifestOptions(options: Record<string, unknown>): Record<string
 	// exportRunShape) — a caller's padded value never reaches request.json or
 	// the manifest's meta line.
 	Object.assign(recorded, exportRunShape(recorded));
+	// RCZ-036: the columns are recorded as the KEYS a column carries, scalar
+	// values only — never the caller's raw objects (an extra key holding
+	// [[],[],…] was a few hundred KB on disk and ~12 MB of heap per read).
+	if (Array.isArray(recorded.ar_ddo_to_export)) {
+		recorded.ar_ddo_to_export = recorded.ar_ddo_to_export.map(recordedExportDdo);
+	}
 	assertManifestOptionsSize(recorded);
 	return recorded;
 }

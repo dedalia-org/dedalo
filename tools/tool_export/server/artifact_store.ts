@@ -1960,27 +1960,32 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 	};
 
 	/**
-	 * The request, parsed ONCE per file version for this store instance: keyed
-	 * by the file's identity (inode + mtime + size), so a request replaced by a
-	 * fixture write — or a job deleted and re-created under the same id by
-	 * another process — is re-read, never served stale. One stat per read
-	 * instead of one parse of up to MANIFEST_OPTIONS_MAX_BYTES.
+	 * The request, parsed ONCE per file version — for ONE job (RCZ-036): the
+	 * job this instance keeps reading (a running export checkpoints its own
+	 * manifest many times). Keyed by the file's identity (inode + mtime +
+	 * size), so a request replaced by a fixture write — or a job deleted and
+	 * re-created under the same id by another process — is re-read, never
+	 * served stale. ONE SLOT, never a map: a map kept every request a listing
+	 * walked (each up to MANIFEST_OPTIONS_MAX_BYTES, parsed) for the instance's
+	 * life — a running build's store held every job's request for hours.
+	 * Listings (eachJob) read past the slot (`memoize: false`).
 	 */
-	const requestMemo = new Map<string, { identity: string; request: ExportJobRequest }>();
-	const readJobRequest = async (job: ArtifactJobRef): Promise<ExportJobRequest> => {
+	let requestSlot: { dir: string; identity: string; request: ExportJobRequest } | null = null;
+	const readJobRequest = async (job: ArtifactJobRef, memoize = true): Promise<ExportJobRequest> => {
 		const path = requestPath(job);
 		let identity: string;
 		try {
 			const info = await stat(path);
 			identity = `${info.ino}:${info.mtimeMs}:${info.size}`;
 		} catch {
-			requestMemo.delete(job.dir);
+			if (requestSlot?.dir === job.dir) requestSlot = null;
 			throw notFound({ user_id: job.userId, job_id: job.jobId });
 		}
-		const memo = requestMemo.get(job.dir);
-		if (memo !== undefined && memo.identity === identity) return memo.request;
+		if (requestSlot?.dir === job.dir && requestSlot.identity === identity) {
+			return requestSlot.request;
+		}
 		const request = await readOwnedJson<ExportJobRequest>(job, path);
-		requestMemo.set(job.dir, { identity, request });
+		if (memoize) requestSlot = { dir: job.dir, identity, request };
 		return request;
 	};
 
@@ -2206,7 +2211,8 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 				if (where !== undefined && !where(state)) continue;
 				let manifest: ExportManifest;
 				try {
-					manifest = joinManifest(state, await readJobRequest(jobRef(userId, state.job_id)));
+					// past the slot: a listing holds the request it yields, never every one
+					manifest = joinManifest(state, await readJobRequest(jobRef(userId, state.job_id), false));
 				} catch {
 					continue; // half-created or foreign — not listed
 				}

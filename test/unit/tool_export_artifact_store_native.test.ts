@@ -2224,3 +2224,59 @@ describe('H. the manifest lock: a stale takeover admits ONE holder, a release re
 		expect(existsSync(lock)).toBe(false);
 	});
 });
+
+/**
+ * RCZ-036 — a listing holds the request it yields, never every one. The store's
+ * request memo was a per-instance Map never evicted: eachJob (list_export_jobs,
+ * reclaimUnreadableExports on a running build's store) left every job's parsed
+ * request pinned for the instance's life — ~12 MB of heap per 0.5 MB request of
+ * nested junk. And the junk itself is no longer recorded: a declared column is
+ * written as its known keys with scalar values (export_job.ts manifestOptions).
+ */
+describe('RCZ-036 — request retention and the recorded columns', () => {
+	test('a full eachJob walk retains no parsed request on the store instance', async () => {
+		const store = markedStore();
+		// ~0.5 MB of `[]` per request: cheap on disk, ~12 MB once parsed
+		const junk = Array.from({ length: 200_000 }, () => []);
+		const jobs = 12;
+		for (let i = 0; i < jobs; i++) {
+			await store.createJob({ ...INIT, jobId: `junk_${i}`, options: { ...INIT.options, junk } });
+		}
+		Bun.gc(true);
+		const before = process.memoryUsage().heapUsed;
+		let listed = 0;
+		for await (const manifest of store.eachJob(INIT.userId)) {
+			if (manifest.job_id.startsWith('junk_')) listed += 1;
+		}
+		Bun.gc(true);
+		const retainedMb = (process.memoryUsage().heapUsed - before) / 1024 / 1024;
+		expect(listed).toBe(jobs);
+		// a Map memo retained ~jobs × 12 MB here (the store is still referenced)
+		expect(retainedMb).toBeLessThan(40);
+		expect(store).toBeDefined();
+	}, 60_000);
+
+	test('manifestOptions records a column as its known keys with scalar values', async () => {
+		const { manifestOptions } = await import('../../tools/tool_export/server/export_job.ts');
+		const recorded = manifestOptions({
+			section_tipo: 'test3',
+			ar_ddo_to_export: [
+				{
+					id: 'c1',
+					label: 'Title',
+					value_with_parents: true,
+					x: [[], [], []],
+					path: [{ section_tipo: 'test3', component_tipo: 'test52', name: 'n', y: { z: [] } }],
+				},
+			],
+		});
+		expect(recorded.ar_ddo_to_export).toEqual([
+			{
+				id: 'c1',
+				label: 'Title',
+				value_with_parents: true,
+				path: [{ section_tipo: 'test3', component_tipo: 'test52', name: 'n' }],
+			},
+		]);
+	});
+});
