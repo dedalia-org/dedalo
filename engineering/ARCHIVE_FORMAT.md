@@ -148,8 +148,13 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
    ontology commit; a different answer refuses before any row (`SKIPPED_TABLES`,
    WC-2026-12-13-archive-restore-skips-tools-registry). A restored record's locator INTO a skipped
    section (a profile's tool grant, `dd1067` → `dd1324`) names the archive installation's id and is
-   never written by it: it is re-pointed to this installation's record of the same identity (a
-   registry record is its tool name, `dd1326`), else dropped; `skipped_references` counts both
+   never written by it — judged by the TARGET's table in the destination, whether or not the archive
+   carries that section (RCZ-067): it is re-pointed to this installation's record of the same
+   identity (a registry record is its tool name, `dd1326`), else dropped. A targeted section WITH an
+   identity that the archive does NOT carry (profiles archived without `dd1324`) cannot be re-pointed
+   — its archived ids name nothing — and is refused at plan time (`archive.refused`, nothing written:
+   extract it with the records); one without an identity (`dd996`) drops. Such a target is asked
+   again after the ontology commit with the skip set; `skipped_references` counts both
    (`remapped`, `dropped`) and LISTS every dropped target once (`dropped_targets[]`: archived
    `section_tipo`/`section_id` (a record address, or null when the locator names none), its archived `name`, `locators`, `first_holder`; one log line
    each), at most `DROPPED_TARGETS_LISTED` targets — a drop past that is counted in

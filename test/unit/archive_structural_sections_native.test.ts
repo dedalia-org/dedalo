@@ -62,13 +62,21 @@
  *      ontology (conflict overwrite) MOVES a scratch section from matrix_test
  *      into matrix_tools refuses before any row, naming the section;
  *   T3 the reverse move (matrix_tools → matrix_test, planned skipped) refuses
- *      the same way.
+ *      the same way;
+ *   T4 (RCZ-067) a skipped reference is keyed on its TARGET's table here, not on
+ *      the archive's sections: a record pointing into dd1324 archived WITHOUT
+ *      dd1324 (an id this registry holds) is refused at plan time naming the fix
+ *      — no row, no history row, no marker;
+ *   T4b the same into dd996 (no identity) under allowExternal: dropped and
+ *      listed, never resolved / written dangling by id.
  * Mutants (each red): the skip set empty (T1 — the registry row overwritten);
  * the writers not skipping by tipo (T1); the reference rewrite off (T1 — the
  * locator keeps the archive's id); the remap ignored (T1 — both dropped); the
  * plan keeping a skipped section's media (T1 — an unowned claim refuses); the
  * drop listed without its name / not listed (T1); the bound off (T1b); the
- * re-ask after the ontology dropped (T2, T3 — rows land in the moved table).
+ * re-ask after the ontology dropped (T2, T3 — rows land in the moved table);
+ * the census keyed on the manifest's sections (T4, T4b); the plan refusal of
+ * an uncarried identity section dropped (T4).
  *
  * Situation: TLD `zzasr` (one image section with an image_id sibling, in
  * matrix_test), records created at runtime; archives are an extract of that
@@ -610,6 +618,73 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 			[null, null],
 		]);
 	});
+
+	test('T4 a record pointing into dd1324 archived WITHOUT dd1324 is refused at plan time, naming the fix (RCZ-067)', async () => {
+		const tools = (await sql.unsafe(
+			"SELECT section_id FROM matrix_tools WHERE section_tipo = 'dd1324' ORDER BY section_id LIMIT 1",
+		)) as { section_id: number }[];
+		// an id THIS installation's registry holds: keyed on the archive's sections,
+		// it counted resolved_in_destination and bound to whatever tool is here
+		const registryId = Number(mustGet(tools[0], 'a tools registry row').section_id);
+		const born = 886_000 + (process.pid % 1000);
+		const archive = craftArchive((craft) => {
+			const line = withStem(mustGet(craft.lines[0], 'a line'), `${RUN}_t4`);
+			const relation = JSON.stringify({
+				[GRANTS]: [{ id: 1, type: 'dd151', section_tipo: 'dd1324', section_id: registryId }],
+			});
+			craft.lines = [{ section_id: born, columns: { ...line.columns, relation } }];
+		});
+		const tmBefore = await tmRows(SECTION, born);
+		const result = await refusal(() => restore(archive));
+		expect(result.code).toBe('archive.refused');
+		expect(result.message).toContain("'dd1324'");
+		expect(result.message).toContain('extract');
+		expect(result.message).toContain('Nothing was written');
+		expect(await storedString(born)).toBeNull();
+		expect(await tmRows(SECTION, born)).toBe(tmBefore);
+		expect(await markers()).toEqual([]);
+	}, 60_000);
+
+	test('T4b a record pointing into dd996 (no identity) archived without it: the locator is DROPPED and listed, never bound by id (RCZ-067)', async () => {
+		// any id: allowExternal on, keyed on the archive's sections the locator was
+		// written by that id (resolved here or dangling) — now it is dropped first
+		const configId = 1;
+		const born = 885_000 + (process.pid % 1000);
+		const archive = craftArchive((craft) => {
+			const line = withStem(mustGet(craft.lines[0], 'a line'), `${RUN}_t4b`);
+			const relation = JSON.stringify({
+				[GRANTS]: [{ id: 1, type: 'dd151', section_tipo: 'dd996', section_id: configId }],
+			});
+			craft.lines = [{ section_id: born, columns: { ...line.columns, relation } }];
+		});
+		try {
+			const outcome = await restoreArchive({
+				archiveDir: archive,
+				userId: USER_ID,
+				mediaRoot,
+				allowExternal: true,
+			});
+			expect(outcome.locators.resolved_in_destination).toBe(0);
+			expect(outcome.locators.dangling).toEqual([]);
+			expect(outcome.skipped_references.dropped).toBe(1);
+			expect(outcome.skipped_references.dropped_targets).toEqual([
+				{
+					section_tipo: 'dd996',
+					section_id: configId as SectionId,
+					name: null,
+					locators: 1,
+					first_holder: `${SECTION}/${born}`,
+				},
+			]);
+			const relation = (await sql.unsafe(
+				`SELECT relation->$3::text AS grants FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, born, GRANTS],
+			)) as { grants: unknown }[];
+			expect(relation[0]?.grants ?? null).toBeNull();
+		} finally {
+			await deleteRow(born);
+		}
+	}, 60_000);
 
 	for (const [leg, tipo, from, to, archivedTable] of [
 		['T2', MOVED_IN, TEST_TABLE_NODE, TOOLS_TABLE_NODE, TABLE],

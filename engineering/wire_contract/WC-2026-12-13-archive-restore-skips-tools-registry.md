@@ -74,3 +74,20 @@ the re-ask dropped (both legs: the row lands in the moved table).
 names no address — never a string id (section_id_int_tripwire: no `number | string` union). The
 entry is still listed once per raw value. Gate: archive_structural_sections_native T1c (mutant
 red: a numeric string left unread → null).
+
+## Addendum 2026-12-16 (RCZ-067) — a skipped reference is keyed on its TARGET, not on the archive's sections
+
+The rule above was keyed on the sections the MANIFEST carries (`skippedSections(manifest)`): an
+archive of profiles extracted WITHOUT dd1324 had an empty skip set, so a grant `dd1324/12` passed
+the census as `resolved_in_destination` and was bound verbatim to whatever tool this installation
+numbers 12 (shape before: silently re-granted; past the registry's end, refused as dangling and,
+under `allowExternal`, written by id). Now (`restore.ts planLocators`): every locator whose section
+resolves IN THE DESTINATION to a `SKIPPED_TABLES` table is a skipped reference, carried or not —
+never counted resolved or dangling. Carried + identity → re-pointed by name (unchanged); NOT carried
++ identity (dd1324) → `archive.refused` at plan time naming the section, the first holder and the
+fix ("extract 'dd1324' together with these sections"), nothing written; no identity (dd996) →
+dropped and listed in `skipped_references` (unchanged shape). The targets' tables are asked again
+after the ontology commit (`refuseSkipDrift`). Gate: `archive_structural_sections_native` T4
+(scratch record → dd1324, archive without dd1324: refused, no row, no TM row, no marker) and T4b
+(→ dd996 under `allowExternal`: dropped + listed, `dangling` empty). Mutants red: the manifest-keyed
+census (HEAD: T4, T4b), the plan refusal dropped (T4).

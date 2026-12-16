@@ -421,7 +421,11 @@ registry comes from the tools installed on it (*Maintenance → Register tools*)
 its tool settings are its own; the restore goes on without them and its report
 lists each skipped section. A restored profile's tool permissions follow the tool,
 not its number in the other installation: each is moved to the same tool here, and
-one for a tool that is not installed here is left out (the report counts both). A restored record whose image takes its file name from another field may
+one for a tool that is not installed here is left out (the report counts both). This
+needs the other installation's tools registry (`dd1324`) in the archive — it is what
+names each numbered tool — so extract it together with the profiles; an archive whose
+records point into the registry without carrying it is refused before anything is
+written, and the refusal says so. A restored record whose image takes its file name from another field may
 not take a name another record already uses (the same rule as a save), and the
 restore stops there.
 Rows are written in batches of 500, each committed on its own (the Users and

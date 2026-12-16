@@ -475,6 +475,14 @@ interface LocatorPlan {
 	internal: number;
 	resolvedInDestination: number;
 	dangling: StoredAddress[];
+	/**
+	 * Every target section outside the archive's restored set, judged by the
+	 * table it resolves to HERE (null: none) — the plan's answer, asked again
+	 * after the ontology commit (refuseSkipDrift).
+	 */
+	targetTables: Map<string, string | null>;
+	/** The targets in a SKIPPED table (RCZ-067): their first holder, for the plan's refusal. */
+	skippedTargets: Map<string, StoredAddress>;
 }
 
 function parseColumn(text: string | null | undefined): unknown {
@@ -498,15 +506,12 @@ function censusLine(
 	line: ArchiveRecordLine,
 	archived: ArchiveIndex['sets'],
 	census: LocatorCensus,
-	skipped: ReadonlyMap<string, string>,
 ): void {
 	const parsed = {
 		relation: parseColumn(line.columns.relation),
 		relation_search: parseColumn(line.columns.relation_search),
 	};
 	for (const address of addressesOf(parsed)) {
-		// into a skipped section: re-pointed or dropped at write, never by id
-		if (skipped.has(address.section_tipo)) continue;
 		if (archived.get(address.section_tipo)?.has(address.section_id)) {
 			census.internal += 1;
 			continue;
@@ -524,30 +529,61 @@ function censusLine(
  * Existence in the DESTINATION. A target section's table resolves through the
  * destination ontology as it stands NOW — a section this restore is about to
  * create is already internal, so the pre-write resolution is the right one.
+ *
+ * A TARGET IN A SKIPPED TABLE IS JUDGED BY WHERE IT POINTS (RCZ-067): a locator
+ * whose section resolves HERE to a {@link SKIPPED_TABLES} table (a profile's
+ * tool grant → dd1324) is a skipped reference whether or not the archive
+ * carries that section — never counted resolved by its id (the archive
+ * installation's number), never dangling: re-pointed or dropped at write
+ * (planSkippedReferences). Keyed on the archive's own sections, a profile set
+ * archived WITHOUT the registry was bound verbatim to whatever tool this
+ * installation numbers alike.
  */
 async function planLocators(
 	archiveDir: string,
 	manifest: ArchiveManifest,
 	index: ArchiveIndex,
-	skipped: ReadonlyMap<string, string>,
 ): Promise<LocatorPlan> {
 	const census: LocatorCensus = { internal: 0, toCheck: new Map() };
 	await eachArchivedLine(archiveDir, manifest, (tipo, line) =>
-		censusLine(tipo, line, index.sets, census, skipped),
+		censusLine(tipo, line, index.sets, census),
 	);
-	const plan: LocatorPlan = { internal: census.internal, resolvedInDestination: 0, dangling: [] };
+	const plan: LocatorPlan = {
+		internal: census.internal,
+		resolvedInDestination: 0,
+		dangling: [],
+		targetTables: new Map(),
+		skippedTargets: new Map(),
+	};
 	for (const [tipo, byKey] of census.toCheck) {
 		const entries = [...byKey.values()];
-		const present = await existingInDestination(
-			tipo,
-			entries.map((e) => e.address.section_id),
-		);
-		for (const entry of entries) {
-			if (present.has(entry.address.section_id)) plan.resolvedInDestination += 1;
-			else plan.dangling.push(entry);
-		}
+		const table = await getMatrixTableFromTipo(tipo);
+		plan.targetTables.set(tipo, table);
+		if (isSkippedTable(table)) plan.skippedTargets.set(tipo, entries[0] as StoredAddress);
+		else await judgeExistence(tipo, entries, plan);
 	}
 	return plan;
+}
+
+/** True when `table` is one no restore writes and whose locators are re-pointed or dropped. */
+function isSkippedTable(table: string | null): boolean {
+	return table !== null && SKIPPED_TABLES[table] !== undefined;
+}
+
+/** One target section's addresses: resolved here, or dangling. */
+async function judgeExistence(
+	tipo: string,
+	entries: readonly StoredAddress[],
+	plan: LocatorPlan,
+): Promise<void> {
+	const present = await existingInDestination(
+		tipo,
+		entries.map((e) => e.address.section_id),
+	);
+	for (const entry of entries) {
+		if (present.has(entry.address.section_id)) plan.resolvedInDestination += 1;
+		else plan.dangling.push(entry);
+	}
 }
 
 function refuseDangling(dangling: StoredAddress[], allowExternal: boolean | undefined): void {
@@ -618,9 +654,7 @@ async function skippedSections(manifest: ArchiveManifest): Promise<Map<string, s
 	const skipped = new Map<string, string>();
 	for (const section of manifest.sections) {
 		const table = await getMatrixTableFromTipo(section.section_tipo);
-		if (table !== null && SKIPPED_TABLES[table] !== undefined) {
-			skipped.set(section.section_tipo, table);
-		}
+		if (isSkippedTable(table)) skipped.set(section.section_tipo, table as string);
 	}
 	return skipped;
 }
@@ -653,16 +687,22 @@ function indexWithout(index: ArchiveIndex, skipped: ReadonlyMap<string, string>)
 }
 
 /**
- * The rewrite map of the locators into skipped sections: for a section with an
- * identity (SKIPPED_SECTION_IDENTITY), archived id → this installation's id of
- * the record with the same identity; every other skipped section maps nothing
- * (its locators drop).
+ * The rewrite map of the locators into skipped sections — every section a
+ * restored locator TARGETS in a skipped table (RCZ-067), plus the skipped
+ * sections the archive carries: for a section with an identity
+ * (SKIPPED_SECTION_IDENTITY), archived id → this installation's id of the record
+ * with the same identity; every other skipped section maps nothing (its
+ * locators drop). A targeted section WITH an identity that the archive does not
+ * carry cannot be re-pointed — the archived ids have no names — and is REFUSED
+ * here, at plan time, naming the fix (extract it with the records).
  */
 async function planSkippedReferences(
 	archiveDir: string,
 	manifest: ArchiveManifest,
 	skipped: ReadonlyMap<string, string>,
+	targets: ReadonlyMap<string, StoredAddress>,
 ): Promise<SkippedReferences> {
+	refuseUncarriedIdentities(skipped, targets);
 	const remap = new Map<string, ReadonlyMap<number, number>>();
 	const archivedNames = new Map<string, ReadonlyMap<number, string>>();
 	for (const [tipo, table] of skipped) {
@@ -672,7 +712,21 @@ async function planSkippedReferences(
 		archivedNames.set(tipo, archived);
 		remap.set(tipo, remapByIdentity(archived, await destinationIdentities(table, tipo, identity)));
 	}
-	return { sections: new Set(skipped.keys()), remap, archivedNames };
+	return { sections: new Set([...skipped.keys(), ...targets.keys()]), remap, archivedNames };
+}
+
+/** Refuse a targeted skipped section with an identity the archive does not carry (see above). */
+function refuseUncarriedIdentities(
+	skipped: ReadonlyMap<string, string>,
+	targets: ReadonlyMap<string, StoredAddress>,
+): void {
+	for (const [tipo, first] of targets) {
+		if (skipped.has(tipo) || SKIPPED_SECTION_IDENTITY[tipo] === undefined) continue;
+		refuse(
+			`restored records reference '${tipo}' (first: ${addressKey(first.address)} held by ${first.holder}), a section this restore never writes, but the archive does not carry it: its ids are the archive installation's own numbering and cannot be re-pointed by identity here — extract '${tipo}' together with these sections`,
+			{ section_tipo: tipo, address: addressKey(first.address), holder: first.holder },
+		);
+	}
 }
 
 /** Archived id → identity name, for one skipped section's archived lines. */
@@ -1517,8 +1571,13 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	await refuseStructuralSections(planned, options, refuse);
 	refuseUnownedMediaClaims(planned, index.sets);
 	const ontologyPlan = await planOntology(ontology.subtree, options.onOntologyConflict);
-	const locators = await planLocators(archiveDir, planned, index, skipped);
-	const references = await planSkippedReferences(archiveDir, manifest, skipped);
+	const locators = await planLocators(archiveDir, planned, index);
+	const references = await planSkippedReferences(
+		archiveDir,
+		manifest,
+		skipped,
+		locators.skippedTargets,
+	);
 	refuseDangling(locators.dangling, options.allowExternal);
 	const media = planMedia(planned, options);
 	const existingBySection = await planExistingRecords(
@@ -1541,7 +1600,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	// in their own transactions (THE TRANSACTION GRANULARITY above).
 	outcome.ontology = await writeOntology(ontologyPlan, options.onOntologyConflict);
 	await clearOntologyDerivedCaches();
-	await refuseSkipDrift(manifest, skipped);
+	await refuseSkipDrift(manifest, skipped, locators.targetTables);
 	await refuseStructuralSections(planned, options, refuseAfterOntology);
 	await refuseUnderivedMediaPaths(archiveDir, planned, options.mediaRoot);
 	const run: WriteRun = {
@@ -1619,17 +1678,25 @@ function initialOutcome(
 /**
  * The skip set, asked again once the archive's ontology is committed: a node it
  * brought (or a conflict overwrite) may have moved a section into or out of a
- * skipped table. The plan was made on the first answer, so a different one
- * refuses before any row is written.
+ * skipped table — an archived section, or a locator TARGET outside the archive
+ * (RCZ-067: its references were planned re-pointed / dropped, or bound by id).
+ * The plan was made on the first answer, so a different one refuses before any
+ * row is written.
  */
 async function refuseSkipDrift(
 	manifest: ArchiveManifest,
 	planned: ReadonlyMap<string, string>,
+	targetTables: ReadonlyMap<string, string | null>,
 ): Promise<void> {
 	const now = await skippedSections(manifest);
 	const drift = manifest.sections
 		.map((section) => section.section_tipo)
 		.filter((tipo) => now.get(tipo) !== planned.get(tipo));
+	for (const [tipo, table] of targetTables) {
+		if (isSkippedTable(table) !== isSkippedTable(await getMatrixTableFromTipo(tipo))) {
+			drift.push(tipo);
+		}
+	}
 	if (drift.length > 0) {
 		refuseAfterOntology(
 			`the archive's ontology moved section(s) ${drift.join(', ')} into or out of a table no restore writes (${Object.keys(SKIPPED_TABLES).join(', ')})`,
