@@ -66,3 +66,16 @@ transaction per file — or a bulk tool's loop under one wrap) held all three pe
 
 No wire change: observer outcomes are the ones the in-memory drain produced. No parity fixture is
 touched.
+
+## Addendum 2026-12-16 — a failed marker holds EVERY drain of the transaction (RCZ-107)
+
+No wire change. The review fold made a failed spill marker hold back the GROUP drain only; the
+transaction's in-memory drains still ran on the shared guard, which then lacked every spilled row's
+`written` / `verbatim` marks — a `refresh_data` clear could empty a slot a spilled write wrote, and
+a covered recompute could re-stamp a record a spilled write restored verbatim. Now each in-memory
+drain of a transaction that spilled checks the marker first: unmarked ⇒ it drains nothing and its
+dd1604 row (always recorded in-tx) stays pending for the boot replay, which marks the whole group
+before its first drain. Cost: on a marker failure (already counted `observers_obligation_group_left`)
+none of the transaction's writes propagates until the next boot (or `observer_reconcile`). Gate:
+`obligation_ledger_bounded_native` C — the mirror is untouched and every row (in-memory and spilled)
+pending after the injected fault, then one replay drains them all; RED with the check disabled.

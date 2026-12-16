@@ -847,7 +847,9 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   `observers_obligation_group_left` a bulk transaction's spilled group (more than
   1000 propagating writes in one transaction) that could not be marked or paged
   after COMMIT (a lost connection, a statement timeout) — its rows stay pending
-  and the next boot replays them; `scripts/observer_reconcile.ts` repairs a
+  and the next boot replays them; when the MARKING failed, the transaction's
+  first 1000 (in-memory) writes are held too, none of its writes propagates
+  until that replay (RCZ-107); `scripts/observer_reconcile.ts` repairs a
   mirror before then. All but
   the first and the last should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host

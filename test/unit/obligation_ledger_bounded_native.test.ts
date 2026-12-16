@@ -23,11 +23,13 @@
  *      spill: the group drain registers again, the later write propagates,
  *      its row is settled; the rolled-back writes leave nothing.
  *   C  a spill MARKER that fails (LEDGER_SPILL_MARK_FAULT_KEY — a lost
- *      connection's shape) never fails the commit, never drains the group
- *      unshielded: the in-memory writes propagate, the spilled rows stay
- *      pending for the boot replay, `observers_obligation_group_left` counts
- *      it once (review fold of b408f1aad3: one error abandoned the group, and
- *      a failed marker let the drain run unmarked).
+ *      connection's shape) never fails the commit and runs NO drain of the
+ *      transaction unshielded — neither the group's nor an in-memory one
+ *      (RCZ-107: the in-memory drains ran on a guard missing every spilled
+ *      row's written / verbatim marks): nothing propagates, EVERY row stays
+ *      pending, `observers_obligation_group_left` counts it once; the replay
+ *      then drains the whole group (review fold of b408f1aad3: one error
+ *      abandoned the group, and a failed marker let the drain run unmarked).
  *
  * SITUATION: the `zzot` observer term fixture (test/helpers/observer_term_seed.ts)
  * — referencers created at runtime, the fixture dropped whole in afterAll, its
@@ -49,10 +51,12 @@ import {
 	LEDGER_MEMORY_BUDGET_KEY,
 	LEDGER_SPILL_MARK_FAULT_KEY,
 	OBSERVER_OBLIGATION_KIND,
+	replayPendingObligations,
 } from '../../src/core/section_record/obligation_ledger.ts';
 import {
 	deletePendingTask,
 	PENDING_TASK_TABLE,
+	pendingTaskHighWater,
 } from '../../src/core/section_record/pending_task_store.ts';
 import {
 	dropObserverTerm,
@@ -220,7 +224,7 @@ describe('B. a savepoint rollback of the first spill does not lose a later one',
 });
 
 describe('C. a failed spill marker leaves the group pending, never drained unshielded', () => {
-	test('in-memory writes propagate; the spilled rows wait; counted once', async () => {
+	test('no drain runs — in-memory or spilled; every row waits; counted once; the replay drains them', async () => {
 		const term = await newTerm();
 		const refs = await newRefs(BUDGET + 3);
 		const inMemory = refs.slice(0, BUDGET);
@@ -233,11 +237,17 @@ describe('C. a failed spill marker leaves the group pending, never drained unshi
 			for (const ref of refs) await saveIndexer(ref, [term]);
 		});
 		expect(counted() - before, 'observers_obligation_group_left').toBe(1);
-		// the in-memory drains recompute the term from truth (the spilled writes are
-		// committed), so the mirror converges anyway; the ROWS are what stay owed
-		expect(await mirrorOf(term)).toEqual(expect.arrayContaining(inMemory));
-		expect(await rowsFor(inMemory), 'in-memory rows settled').toBe(0);
+		// RCZ-107: an in-memory drain on the unmarked guard is the unshielded drain
+		// the marker exists to prevent — none ran, so nothing propagated yet
+		expect(await mirrorOf(term), 'a drain ran on the unshielded guard').toEqual([]);
+		expect(await rowsFor(inMemory), 'in-memory rows left for the boot replay').toBe(
+			inMemory.length,
+		);
 		expect(await rowsFor(spilled), 'spilled rows left for the boot replay').toBe(spilled.length);
+		// the replay (the boot's door) marks the group and drains every row
+		await replayPendingObligations(await pendingTaskHighWater());
+		expect(await rowsFor(refs), 'the replay left rows').toBe(0);
+		expect(await mirrorOf(term)).toEqual([...refs].sort((a, b) => a - b));
 		await sweepFixtureTasks();
 	}, 120_000);
 });

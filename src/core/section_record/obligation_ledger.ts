@@ -621,8 +621,23 @@ function queueOnCommit(entry: LedgerEntry, guard: CascadeGuard, durable: Durable
 	const spill = spillState();
 	const queued =
 		registerCommitActionOnce(LEDGER_MARKER, () => markSpilled(guard, spill)) &&
-		registerCommitAction(async () => void (await settleEntry(entry, guard, durable)));
+		registerCommitAction(async () => {
+			if (unshielded(spill)) return;
+			await settleEntry(entry, guard, durable);
+		});
 	if (!queued) refuseClosedLane(target);
+}
+
+/**
+ * The transaction SPILLED and its marker FAILED (RCZ-107): the guard lacks every
+ * spilled row's written / verbatim marks, so ANY drain on it — the in-memory
+ * ones too, not only the group's — could clear a slot a spilled write wrote or
+ * re-stamp a record a spilled write restored verbatim. Fail closed: the entry's
+ * own dd1604 row (in-tx, always recorded) stays pending for the boot replay,
+ * which marks the whole group first. The marker already logged and counted it.
+ */
+function unshielded(spill: SpillState): boolean {
+	return spill.group !== undefined && spill.marked !== true;
 }
 
 /**
@@ -1467,9 +1482,10 @@ async function eachSpilledPage(
  * THE MARKER (after COMMIT, before the first in-memory drain): every spilled
  * row's slots marked on the transaction guard, as enqueue marks an in-memory
  * entry. A no-op for a transaction that never spilled. A marker that FAILS
- * (a lost connection, a statement timeout) leaves `marked` unset: the group
- * drain then drains nothing — an unshielded drain could clear a slot the
- * transaction wrote — and the rows wait, pending, for the next boot's replay,
+ * (a lost connection, a statement timeout) leaves `marked` unset: NO drain of
+ * the transaction runs then — neither the group's nor an in-memory one
+ * ({@link unshielded}, RCZ-107) — since an unshielded drain could clear a slot
+ * the transaction wrote; every row waits, pending, for the next boot's replay,
  * which marks the whole group first. Logged and counted, never thrown.
  */
 async function markSpilled(guard: CascadeGuard, spill: SpillState): Promise<void> {

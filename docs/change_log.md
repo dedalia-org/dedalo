@@ -1390,9 +1390,24 @@ Merged since the last release; these ship with the next one.
     also says that the reconcile repairs the lists themselves only, and does not run the changes their
     own observers would make.
 
+- **The publication host's hourly audit-trail rotation refuses an audit directory another account could move, and a refused rotation is reported as broken.**
+
+    On a publication host, the audit-rotate unit now refuses to run when a directory above the audit trail could be moved by an account other than root. It exits with code 2 and names the directory. A rotation that is refused or fails now ends with `[audit-rotate] BROKEN` and exit code 1, so the unit shows as failed instead of passing quietly. While it swaps the trail, the rotation closes the audit directory to every other account. If a step fails, it puts the protections back and reopens the directory at once instead of an hour later. Agent audit lines written during that moment wait and land once. A partial rotation left behind by an earlier version is recognised and cleared, instead of being refused on every later run. See [the publication host troubleshooting guide](./install/publication_host_troubleshooting.md).
+
 - **The site builder's `provision remove` refuses while a site dropped from the declaration is still on the host, and reloads the web server the host actually runs.**
 
     A site removed from `sites[]` before a decommission kept its vhost and webspace, and `provision remove` reported the instance decommissioned while that site stayed online. The removal now refuses, naming each such vhost and printing how to retire it by hand; `--purge-published` does not override it. The printed retirement now also moves the vhost file out of the vhost directory, not only its enabled link, so `check` and `apply` stop reporting the site once the steps are followed. The removal's reload uses the web server unit the host has (`httpd` on RHEL), where it used to assume `apache2`. When the site builder moves files to a site's own account, it now refuses a workspace file that has a second hard link instead of changing it. See [the site builder guide](./administration/site_builder.md).
+
+- **A very large save whose follow-up bookkeeping fails now postpones all its automatic updates.**
+
+    A single operation that changes more than 1000 records keeps most of its pending automatic updates
+    in the database. If reading them back after the save fails, for example on a lost connection, the
+    updates of the first 1000 records still ran, without knowing what the other records had saved, and
+    could empty a field the same operation had just filled. Now none of the operation's automatic
+    updates runs in that case. All of them run at the next server start, or when the observer
+    reconcile script is run. The `observers_obligation_group_left` counter still records the failure.
+
+    Wire contract: `WC-2026-12-13-obligation-ledger-spill`.
 
 - **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
 
@@ -2239,6 +2254,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-10-30-observer-external-value-laws`.
 
+- **Repeated columns in a request are read once, and several search and sort shapes that failed now run.**
+
+    - A read whose column list repeats one column (the same component, parent and mode, sent with a different view, label or spelling) now reads it **once**: the first copy wins and the sections the copies name are united. A column asked as `edit` in a read of many records answers `list` cells. See [request_config — Stage 1](./core/request_config.md#rqo-derived-narrowing-the-reverse-path-partial).
+    - A list sorted twice by one field (two languages, or the field itself and the same field through a portal) no longer fails with an internal error; nor does a sort through one portal on two of its fields for a user with project-scoped access.
+    - Typing text such as `#12`, `'98` or `(1936` in a picker whose search includes a date field no longer fails the whole search: the date field simply matches nothing. `-200` is read as the year 200 BCE.
+    - A search for records that are, or are not, indexed (`*` / `!*` on an indexation field) now works when the path does not name the section; it used to be ignored and match every record.
+    - Assistant (MCP) tools refuse an oversized request (too many sort or filter clauses, too deep) before any work, on both the local and the in-application connection.
+
+    Wire contract: `WC-2026-12-16-client-column-identity`.
+
 - **The tool developer reference states each action's permission gate as the code declares it.**
 
     The Time Machine reference still listed the bulk undo (`bulk_revert_process`) as open to anyone with write access on the section; it is restricted to global administrators, and the page now says so. The media versions reference named a gate kind (`'record'`) its actions do not use; they are gated `'record_tipo'` (the section–component pair plus the record's project scope). A new check compares every permission claim in the tool reference pages with the gates the loaded tools declare, so a page can no longer drift from the code.
@@ -2332,7 +2357,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 92 entries"
+??? note "Wire contract — 93 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2424,6 +2449,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-tag-marks-data-state-only`
     - `WC-2026-12-13-tm-restore-added-locators`
     - `WC-2026-12-13-tm-value-filter-secret-free`
+    - `WC-2026-12-16-client-column-identity`
     - `WC-2026-12-16-import-files-progress-bounded`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
 
