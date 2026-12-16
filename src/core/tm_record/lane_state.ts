@@ -123,10 +123,15 @@ export function isWholeKeyNolanRow(row: LaneRow, law: LaneLaw): boolean {
  * Whether a row of `lane` restores a VALUE: never a frames-only row
  * (isFramesOnlyImage), never the lg-nolan lane of a translatable sliced main
  * (it holds no value). An unsliced main's row (always read as lg-nolan —
- * readRowLaneState) carries its whole value.
+ * readRowLaneState) carries its whole value. A whole-key lg-nolan row
+ * (isWholeKeyNolanRow) ALWAYS speaks for the asking language: such a key has no
+ * frames, so a row without that language's item is that language EMPTY then —
+ * never a frames-only image (RCZ-077: [spa:A] read in lg-eng was skipped as
+ * one, so its restore was a silent no-op and its preview showed the live value).
  */
 export function rowRestoresValue(row: LaneRow, lane: string, law: LaneLaw): boolean {
 	if (lane === NOLAN && law.translatable) return false;
+	if (isWholeKeyNolanRow(row, law)) return true;
 	return !isFramesOnlyImage({
 		sliced: law.sliced,
 		translatable: law.translatable,

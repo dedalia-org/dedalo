@@ -164,3 +164,19 @@ shares one.
 - The remove guard has its positive control: an lg-eng remove of the English item's own id
   succeeds, the Spanish item kept. Mutants red: the `lang !== lane` clause dropped (own remove
   refused), the `NOLAN` clause dropped (legacy item unremovable).
+
+## Addendum 2026-12-16 — a pre-lane row without the asking language's item (RCZ-077, RCY-134)
+
+- The contract above ("restored / previewed in L it is L's items — none: L was empty") was not
+  applied to the normal pre-lane shape: a whole-key lg-nolan row holding only ANOTHER language's
+  item ([spa:A] read in lg-eng) was judged frames-only by `rowRestoresValue` (isFramesOnlyImage:
+  no item of the row's lane, some item of another). The restore answered ok + `tool.restore_unchanged`
+  with the live English item kept, and the preview served the live value, while the list cell
+  already showed English empty.
+- Now `rowRestoresValue` answers true for every whole-key lg-nolan row (`isWholeKeyNolanRow`): such
+  a key carries no frame slot, so the row always speaks for the asking language — its items of L,
+  possibly none. Restored in lg-eng it empties English and leaves every other language live;
+  previewed in lg-eng English is empty. The lg-nolan lane of a translatable main still never speaks.
+- Gate: `test/unit/media_translatable_lanes_native.test.ts` → "a pre-lane row without the asking
+  language's item is that language EMPTY, never frames-only (RCZ-077)" — red before the fix (the
+  preview served the live English file; the restore kept it).

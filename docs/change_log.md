@@ -241,6 +241,10 @@ Merged since the last release; these ship with the next one.
 
     A relation field in a form that is kept on the server until it is applied (the Values form of an import tool, a new record not yet created) accepted any linked record the browser sent, even one from a section the field does not point to. It now follows the same rules as saving the field on a record: a link outside the field's target sections is refused with the usual message, and nothing is kept.
 
+- **Restoring an old version of a multilingual media field in a language it did not have then now empties that language.**
+
+    For a translatable image, PDF or audiovisual field with history from before each language kept its own timeline, restoring (or previewing) an old version in a language that version did not include did nothing: it reported "no changes" and kept the current file, although the list showed the language as empty at that point. The restore now gives that language as it stood then — empty — and leaves the other languages as they are; the preview agrees.
+
 - **Editors can recover a deleted record from the Time Machine, and are told when some of its files could not be put back.**
 
     Recovering a deleted record from the Time Machine's list of deleted records was refused to everyone but global administrators, because the check of whether the record is one the user may edit looked for a record that, being deleted, was not there. The check is now made on the record as it comes back: a user with write permission on the section recovers a record of one of their projects, and a record outside them is refused and stays deleted. When a recovered record's media files cannot all be moved back from the deleted folder, the record is still recovered and a message now says so (it reported success with no word); the files stay in the deleted folder, where an administrator can recover them.

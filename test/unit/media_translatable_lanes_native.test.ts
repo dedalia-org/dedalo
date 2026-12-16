@@ -565,6 +565,27 @@ describe('a translatable media key has one history lane per language', () => {
 		});
 	}, 60000);
 
+	test("a pre-lane row without the asking language's item is that language EMPTY, never frames-only (RCZ-077)", async () => {
+		const id = await mint(TRANSLATABLE_SECTION);
+		// The normal pre-lane shape of a key only one language had then: Spanish only.
+		const preLane = await insertPreLaneRow(id, [item(1, 'lg-spa', 'spanish-old.pdf')]);
+		await upload(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-eng', 'english-new.pdf');
+		await upload(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-spa', 'spanish-new.pdf');
+		expect(await namesByLang(TRANSLATABLE_SECTION, id, TRANSLATABLE)).toEqual({
+			'lg-eng': ['english-new.pdf'],
+			'lg-spa': ['spanish-new.pdf'],
+		}); // FLOOR
+
+		// previewed in English: English was empty then — never the live English item
+		const shown = await preview(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-eng', preLane);
+		expect(shown).not.toContain('english-new.pdf');
+		// restored in English: English emptied, Spanish live untouched (it was a silent no-op)
+		await applyValue(TRANSLATABLE_SECTION, id, TRANSLATABLE, 'lg-eng', preLane);
+		expect(await namesByLang(TRANSLATABLE_SECTION, id, TRANSLATABLE)).toEqual({
+			'lg-spa': ['spanish-new.pdf'],
+		});
+	}, 60000);
+
 	test('a NON-translatable media key keeps ONE lane, lg-nolan, listed in every language', async () => {
 		const id = await mint(SECTION);
 		await upload(SECTION, id, IMAGE, null, 'first.jpg');
