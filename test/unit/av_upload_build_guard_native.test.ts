@@ -975,7 +975,9 @@ describe('A1-01 the tool_import_files door', () => {
 			const failed = await callImport(sectionId, first);
 			// The batch reports the file's failure (it never aborts on one file)…
 			expect(failed.imported).toBe(0);
-			expect(failed.errors.join(' ')).toContain('a101: injected persist failure');
+			// an untyped throw is internal: the report names the file with the public
+			// sentence, never the raw message (RCZ-152; the server log keeps it)
+			expect(failed.errors).toEqual([`${first}: An unexpected error occurred`]);
 			// …and the component is NOT left refusing every later upload.
 			mock.module(
 				'../../src/core/media/tools/files_info_persist.ts',

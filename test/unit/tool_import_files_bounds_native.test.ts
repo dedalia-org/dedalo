@@ -24,7 +24,7 @@
  * filename carrier; test99: the fixture's media component), swept after.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -364,11 +364,23 @@ describe('RCX-230 / RCX-079: an enumerated filename id is a bounded record numbe
 			// Registered before the try (a raised counter cannot be undone: a red run
 			// here needs `bun run test:db:setup`).
 			created.push(id);
-			const report = await enumerate(`${id}-a.jpg`);
+			// The operator line names THIS door (the census ties the door to this
+			// gate); since RCZ-152 it is the LOG's — the report carries the public
+			// sentence without the door.
+			const warned: string[] = [];
+			const warn = spyOn(console, 'warn').mockImplementation((...parts: unknown[]) => {
+				warned.push(parts.map(String).join(' '));
+			});
+			let report: Awaited<ReturnType<typeof enumerate>>;
+			try {
+				report = await enumerate(`${id}-a.jpg`);
+			} finally {
+				warn.mockRestore();
+			}
 			expect(report.errors).toHaveLength(1);
-			// the refusal names THIS door (the census ties the door to this gate)
-			// the operator sentence; the door name is the LOG's (RCZ-152)
 			expect(report.errors[0]).toContain('would raise the record counter');
+			expect(report.errors[0]).not.toContain('tool_import_files.import_files');
+			expect(warned.join('\n')).toContain('tool_import_files.import_files: section_id');
 			expect(await readMatrixRecord(TABLE, SECTION, id)).toBeNull();
 			// refused before the run is minted: no empty dd800 behind
 			expect(report.bulk_process_id).toBeNull();
