@@ -132,6 +132,7 @@ const U = {
 	enqueueObservedChange: `${LEDGER}#enqueueObservedChange`,
 	drainEntry: `${LEDGER}#drainEntry`,
 	propagateToObservers: `${OBSERVERS}#propagateToObservers`,
+	recomputeEdgeTargets: `${OBSERVERS}#recomputeEdgeTargets`,
 	recomputeMirrorAndHop: `${OBSERVERS}#recomputeMirrorAndHop`,
 	resaveObserverThroughSaveRules: `${OBSERVERS}#resaveObserverThroughSaveRules`,
 	resaveIsolated: `${OBSERVERS}#resaveIsolated`,
@@ -644,8 +645,13 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.recomputeMirrorAndHop,
-		allowed: [U.propagateToObservers, U.drainEntry, U.refreshExternalMirror],
-		why: 'a mirror recompute is the cascade’s (its dispatch loop), the ledger’s (a whole-record write’s covered slot), or the explicit derived-truth REFRESH (refreshExternalMirror — a portal’s get_data_external read asking for the mirror’s current truth, not a remembered obligation: a fresh root guard, outside any transaction) — a door recomputing a mirror itself remembered an obligation.',
+		allowed: [U.recomputeEdgeTargets, U.drainEntry, U.refreshExternalMirror],
+		why: 'a mirror recompute is the cascade’s (its dispatch loop, recomputeEdgeTargets — RCZ-012), the ledger’s (a whole-record write’s covered slot), or the explicit derived-truth REFRESH (refreshExternalMirror — a portal’s get_data_external read asking for the mirror’s current truth, not a remembered obligation: a fresh root guard, outside any transaction) — a door recomputing a mirror itself remembered an obligation.',
+	},
+	{
+		target: U.recomputeEdgeTargets,
+		allowed: [U.propagateToObservers],
+		why: 'one set_dato_external edge’s recompute loop (RCZ-012: the edge’s class memo + its convergence re-walk) is the dispatch’s alone — a second caller would read seeds from a memo it never re-checks.',
 	},
 	{
 		target: U.refreshExternalMirror,

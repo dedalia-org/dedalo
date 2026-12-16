@@ -23,7 +23,7 @@ import { sql } from '../../../db/postgres.ts';
 import { getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 // type-only: erased at build, so no static relations↔section cycle is created
 // (the VALUE import of relations/related.ts stays dynamic on the compute path).
-import type { RelatedGraphIO } from '../../../relations/related.ts';
+import type { RelatedClassMemo, RelatedGraphIO } from '../../../relations/related.ts';
 import type {
 	CandidateScope,
 	DesiredLocator,
@@ -148,12 +148,15 @@ export async function collectExternalSeed(
 	 * INCOMPLETE, which is what recomputeExternalRelation's degraded-seed
 	 * refusal adjudicates on. */
 	defects?: string[],
+	/** The dispatch's class memo (LawComputeContext.classes, RCZ-012): a dd621
+	 * peer's closure half is its remembered class, walked once per class. */
+	classes?: RelatedClassMemo,
 ): Promise<ExternalSeedLocator[]> {
 	const peerBag: SeedPeerLocator[] = [];
 	const dataFromField = source?.data_from_field;
 	if (Array.isArray(dataFromField)) {
 		for (const peerTipo of dataFromField) {
-			peerBag.push(...(await peerSeedBag(peerTipo, targetSection, targetId, io, defects)));
+			peerBag.push(...(await peerSeedBag(peerTipo, targetSection, targetId, io, defects, classes)));
 		}
 	}
 	return buildExternalSeed(
@@ -178,6 +181,7 @@ async function peerSeedBag(
 	targetId: number,
 	io: ExternalSeedIO | undefined,
 	defects: string[] | undefined,
+	classes: RelatedClassMemo | undefined,
 ): Promise<SeedPeerLocator[]> {
 	if (typeof peerTipo !== 'string' || peerTipo === '') {
 		// Never-narrow: a non-tipo entry cannot be walked — counted skip.
@@ -191,6 +195,10 @@ async function peerSeedBag(
 	}
 	const { properties, model } = await peerNodeFacts(peerTipo, io);
 	reportDegradedPeer(peerTipo, properties, model, `${targetSection}/${targetId}`, defects);
+	const root = { section_tipo: targetSection, section_id: targetId };
+	if (classes !== undefined && (await isClassWalk(properties, model))) {
+		return classMembersOf(peerTipo, root, classes, io?.graph);
+	}
 	const { getStoredWithReferences } = await import('../../../relations/related.ts');
 	// PHP instantiates the peer with DEDALO_DATA_NOLAN → lang lg-nolan
 	// (relation data is nolan; lang only keys the traversal's cycle cache).
@@ -322,30 +330,107 @@ export async function expandEquivalenceTargets(
 	observedTipo: string,
 	targets: ObservableTarget[],
 	where: string,
+	/** The dispatch's class memo (RCZ-012) — a fresh one when absent: within
+	 * the expansion a class is walked ONCE, not once per root. */
+	classes: RelatedClassMemo = new Map(),
 ): Promise<ObservableTarget[]> {
 	const dataFromField = law.dataFromField;
 	if (!Array.isArray(dataFromField) || !dataFromField.includes(observedTipo)) return targets;
 	const walk = await equivalenceWalkOf(observedTipo);
 	if (walk === null) return targets;
-	const { getStoredWithReferences } = await import('../../../relations/related.ts');
 	const seen = new Set(targets.map((entry) => `${entry.section_tipo}|${entry.section_id}`));
 	// The roots are snapshotted: the loop appends to targets.
 	for (const root of [...targets]) {
-		// ONE walk per root, each with its OWN memo — getReferencesRecursive's
-		// `expanded` cache is per-call by contract, and sharing it across roots
-		// would suppress re-expansion and truncate later roots.
-		const members = await getStoredWithReferences(
-			observedTipo,
-			String(root.section_tipo),
-			root.section_id as SeedPeerLocator['section_id'],
-			walk.properties,
-			walk.model,
-			'lg-nolan',
-		);
-		appendClassMembers(targets, seen, members);
+		appendClassMembers(targets, seen, await rootClosure(observedTipo, root, walk, classes));
 	}
 	reportWideClass(law, observedTipo, targets, where);
 	return targets;
+}
+
+/**
+ * closure(root) for the expansion. dd621 (TRANSITIVE): the root's CLASS —
+ * {root} ∪ stored ∪ references, the same set getStoredWithReferences answers
+ * plus the root the targets already hold — walked once per symmetric class
+ * (RCZ-012: N saved locators of one class used to cost N walks of N nodes).
+ * dd467: one inverse hop per root (linear already, not a class).
+ */
+async function rootClosure(
+	observedTipo: string,
+	root: ObservableTarget,
+	walk: { properties: unknown; model: string | null; typeRel: string },
+	classes: RelatedClassMemo,
+): Promise<SeedPeerLocator[]> {
+	const address = {
+		section_tipo: String(root.section_tipo),
+		section_id: root.section_id as SeedPeerLocator['section_id'],
+	};
+	const { getStoredWithReferences, RELATED_MULTIDIRECTIONAL } = await import(
+		'../../../relations/related.ts'
+	);
+	if (walk.typeRel === RELATED_MULTIDIRECTIONAL) {
+		return classMembersOf(observedTipo, address, classes);
+	}
+	return getStoredWithReferences(
+		observedTipo,
+		address.section_tipo,
+		address.section_id,
+		walk.properties,
+		walk.model,
+		'lg-nolan',
+	);
+}
+
+/** The remembered (or freshly walked) dd621 class of `root` through `peerTipo`, as seed locators. */
+async function classMembersOf(
+	peerTipo: string,
+	root: SeedPeerLocator,
+	classes: RelatedClassMemo,
+	graph?: RelatedGraphIO,
+): Promise<SeedPeerLocator[]> {
+	const { equivalenceClassOf } = await import('../../../relations/related.ts');
+	const cls = await equivalenceClassOf(
+		peerTipo,
+		{ ...root, from_component_tipo: peerTipo },
+		'lg-nolan',
+		classes,
+		graph,
+	);
+	return cls.members.map((member) => ({
+		section_tipo: member.section_tipo,
+		section_id: member.section_id,
+	}));
+}
+
+/** Does this peer's "with references" bag come from the dd621 class walk (getStoredWithReferences' dispatch)? */
+async function isClassWalk(properties: unknown, model: string | null): Promise<boolean> {
+	const { getRelationTypeRel, RELATED_MULTIDIRECTIONAL } = await import(
+		'../../../relations/related.ts'
+	);
+	return (
+		model === 'component_relation_related' &&
+		getRelationTypeRel(properties) === RELATED_MULTIDIRECTIONAL
+	);
+}
+
+/**
+ * THE CONVERGENCE CHECK of a class memo (RCZ-012). A seed read from the memo
+ * is as old as its walk, while the per-target walk it replaces ran under each
+ * target's row lock: a class edit COMMITTED between the walk and a recompute
+ * could otherwise be overwritten by the stale seed after its own propagation
+ * already ran. So the dispatch re-walks every remembered class ONCE after its
+ * recompute loop; any moved membership answers true and the caller redoes the
+ * edge's targets on fresh walks. Linear: one walk per class.
+ */
+export async function equivalenceClassesMoved(classes: RelatedClassMemo): Promise<boolean> {
+	const { equivalenceClassOf } = await import('../../../relations/related.ts');
+	for (const cls of new Set(classes.values())) {
+		const root = cls.members[0];
+		if (root === undefined) continue;
+		const fresh = await equivalenceClassOf(root.from_component_tipo, root, 'lg-nolan', new Map());
+		if (fresh.keys.size !== cls.keys.size) return true;
+		for (const key of fresh.keys) if (!cls.keys.has(key)) return true;
+	}
+	return false;
 }
 
 /**
@@ -356,7 +441,7 @@ export async function expandEquivalenceTargets(
  */
 async function equivalenceWalkOf(
 	observedTipo: string,
-): Promise<{ properties: unknown; model: string | null } | null> {
+): Promise<{ properties: unknown; model: string | null; typeRel: string } | null> {
 	const { getRelationTypeRel, RELATED_BIDIRECTIONAL, RELATED_MULTIDIRECTIONAL } = await import(
 		'../../../relations/related.ts'
 	);
@@ -370,7 +455,7 @@ async function equivalenceWalkOf(
 	) {
 		return null;
 	}
-	return { properties, model: observedModel };
+	return { properties, model: observedModel, typeRel };
 }
 
 /** Appends the class members not yet seen (in place; `seen` keys `section_tipo|section_id`). */
@@ -421,7 +506,7 @@ async function computeInverseSearch(
 	law: InverseSearchLaw,
 	context: LawComputeContext,
 ): Promise<LawComputeResult> {
-	const { targetSection, targetId, table, lock } = context;
+	const { targetSection, targetId, table, lock, classes } = context;
 	const rows = (await sql.unsafe(
 		`SELECT relation->$3 AS bag, relation_search->$3 AS idx FROM "${table}" WHERE section_tipo = $1 AND section_id = $2${lock ? ' FOR NO KEY UPDATE' : ''}`,
 		[targetSection, targetId, law.observerTipo],
@@ -454,6 +539,7 @@ async function computeInverseSearch(
 		targetId,
 		undefined,
 		defects,
+		classes,
 	);
 	return {
 		...base,

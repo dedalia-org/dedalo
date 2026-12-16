@@ -54,6 +54,8 @@ import {
 	memoizeAtGeneration,
 } from '../../../ontology/cache_invalidation.ts';
 import { getNode } from '../../../ontology/resolver.ts';
+// type-only: erased at build (no relations↔section value cycle).
+import type { RelatedClassMemo } from '../../../relations/related.ts';
 import { declaredSectionComponents } from '../declared_components.ts';
 import { type ClassifiableNode, isStoredExternalLaw, resolveExternalLaw } from './classify.ts';
 import {
@@ -288,6 +290,11 @@ export interface ResolveObserverTargetsInput {
 	observableSaved: readonly ObservableTarget[];
 	/** The locators the save removed. */
 	observableRemoved: readonly ObservableTarget[];
+	/**
+	 * The dispatch's equivalence-class memo (RCZ-012): the expansion fills it,
+	 * the edge's recomputes read their seeds from it. Absent = a private one.
+	 */
+	classes?: RelatedClassMemo;
 }
 
 export type ResolveObserverTargetsOutcome =
@@ -488,6 +495,7 @@ async function observableOutcome(
 			input.observedTipo,
 			targets,
 			`${input.saved.section_tipo}/${input.saved.section_id}`,
+			input.classes,
 		);
 	}
 	return { resolver: shape.resolver, targets: sortTargets(targets) };

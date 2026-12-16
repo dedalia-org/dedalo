@@ -802,9 +802,39 @@ function rememberClass(
 	tipo: string,
 	lang: string,
 	members: RelatedReference[],
-): void {
-	const cls: RelatedClass = { members, keys: new Set(members.map((m) => nodeKeyOf(m, lang))) };
+): RelatedClass {
+	const cls = classOfMembers(members, lang);
 	for (const member of members) classes.set(classMemoKey(tipo, member, lang), cls);
+	return cls;
+}
+
+function classOfMembers(members: RelatedReference[], lang: string): RelatedClass {
+	return { members, keys: new Set(members.map((m) => nodeKeyOf(m, lang))) };
+}
+
+/**
+ * The MULTIDIRECTIONAL class of `root` — every node its walk expanded, the root
+ * first ({root} ∪ its stored links ∪ its references) — walking each SYMMETRIC
+ * class once per memo (RC deep audit RCZ-012: the observer equivalence
+ * expansion and every target's seed walked the class once PER MEMBER, N walks
+ * of N nodes per save). A non-symmetric class (see {@link isSymmetricClass})
+ * is walked per root and never remembered. The memo's lifetime is the
+ * caller's: a class read through it is as old as its walk.
+ */
+export async function equivalenceClassOf(
+	tipo: string,
+	root: RelatedReference,
+	lang: string,
+	classes: RelatedClassMemo,
+	io: RelatedGraphIO = DB_GRAPH_IO,
+): Promise<RelatedClass> {
+	const known = classes.get(classMemoKey(tipo, root, lang));
+	if (known !== undefined) return known;
+	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io);
+	if (isSymmetricClass(walk.members, root, tipo)) {
+		return rememberClass(classes, tipo, lang, walk.members);
+	}
+	return classOfMembers(walk.members, lang);
 }
 
 /** A later member's page, derived from its class (see {@link closurePage}). */

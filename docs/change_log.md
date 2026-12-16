@@ -1234,6 +1234,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-13-archive-restore-skips-tools-registry`.
 
+- **Saving an equivalence link in a large group no longer slows down with the square of the group's size.**
+
+    When a record names many equivalents (for example coin types linked as equivalent), saving it
+    updates the "related records" list of every member of the group. Each member used to walk the whole
+    group again, so a group of a few thousand members could tie up the server for minutes on one save.
+    The group is now walked once per save. If the group changes while that save is still updating it,
+    the save updates the members a second time and counts `observers_equivalence_class_moved`.
+
+    Wire contract: `WC-2026-08-06-observer-equivalence-class-targets`.
+
 - **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
 
     When a CSV row, or a MARC21 or Zotero record, carried many items with a frame or a link label

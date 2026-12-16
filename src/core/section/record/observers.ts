@@ -119,6 +119,8 @@ import {
 	getNode,
 } from '../../ontology/resolver.ts';
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
+// type-only: erased at build (no relations↔section value cycle).
+import type { RelatedClassMemo } from '../../relations/related.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { dbTimestamp } from './create_record.ts';
 // external_laws/: the law registry (classify / resolvers / compute) is reached
@@ -861,6 +863,10 @@ export async function propagateToObservers(
 				reportRefusedLaw(law, `${sectionTipo}/${sectionId} (← '${observedTipo}')`);
 				continue;
 			}
+			// ONE class memo per edge (RCZ-012): the expansion walks each dd621
+			// class once and every target's seed reuses it — then the edge
+			// re-checks it (recomputeEdgeTargets).
+			const classes: RelatedClassMemo = new Map();
 			const resolved = await resolveObserverTargets({
 				observerTipo,
 				observedTipo,
@@ -869,29 +875,13 @@ export async function propagateToObservers(
 				saved: { section_tipo: sectionTipo, section_id: sectionId },
 				observableSaved: targets,
 				observableRemoved: removedTargets,
+				classes,
 			});
 			if ('refused' in resolved) {
 				reportServerShapeRefusal(resolved, observerTipo, observedTipo);
 				continue;
 			}
-			// The targets arrive in the deterministic lock order (resolvers.ts
-			// sortTargets): each recompute takes the target row's FOR UPDATE lock,
-			// and two concurrent recomputes of one equivalence class must take its
-			// locks in the same order. Not deduplicated — the guard's recompute set
-			// is the dedup (recomputeMirrorAndHop). A target in a section that does
-			// not host the observer is the kernel's counted no-op.
-			for (const target of resolved.targets) {
-				await recomputeMirrorAndHop(
-					observerTipo,
-					String(target.section_tipo),
-					Number(target.section_id),
-					userId,
-					now,
-					guard,
-					// the dispatch loop: a written observer hops, a no-drift one has nothing new to say
-					'on-write',
-				);
-			}
+			await recomputeEdgeTargets(observerTipo, resolved.targets, classes, userId, now, guard);
 		}
 	} catch (error) {
 		// Post-commit by construction (the B6 assert above): no ambient
@@ -915,6 +905,64 @@ export async function propagateToObservers(
 		);
 	}
 	return observersData;
+}
+
+/**
+ * One set_dato_external edge's recompute loop. The targets arrive in the
+ * deterministic lock order (resolvers.ts sortTargets): each recompute takes the
+ * target row's FOR UPDATE lock, and two concurrent recomputes of one
+ * equivalence class must take its locks in the same order. Not deduplicated —
+ * the guard's recompute set is the dedup (recomputeMirrorAndHop). A target in a
+ * section that does not host the observer is the kernel's counted no-op.
+ *
+ * LINEAR IN THE CLASS (RCZ-012). Every target's law-(c) seed reads its dd621
+ * class from the edge's memo — one walk per class, where each target used to
+ * re-walk the whole class under its row lock (N targets × N nodes per save).
+ * The memo is as old as its walk, so the loop ends with ONE re-walk per class
+ * (equivalenceClassesMoved): a class edit committed meanwhile may have been
+ * overwritten by a stale seed AFTER its own propagation ran, so a moved class
+ * redoes the edge's targets on fresh per-target walks — the pre-memo
+ * convergence, paid only when a class actually moved (counted
+ * `observers_equivalence_class_moved`).
+ */
+async function recomputeEdgeTargets(
+	observerTipo: string,
+	targets: readonly { section_tipo?: unknown; section_id?: unknown }[],
+	classes: RelatedClassMemo,
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<void> {
+	for (const target of targets) {
+		// the dispatch loop: a written observer hops, a no-drift one has nothing new to say
+		await recomputeMirrorAndHop(
+			observerTipo,
+			String(target.section_tipo),
+			Number(target.section_id),
+			userId,
+			now,
+			guard,
+			'on-write',
+			{ classes },
+		);
+	}
+	if (classes.size === 0) return;
+	const { equivalenceClassesMoved } = await import('./external_laws/inverse_search.ts');
+	if (!(await equivalenceClassesMoved(classes))) return;
+	incrementCounter('observers_equivalence_class_moved');
+	for (const target of targets) {
+		// Not truth any more: the earlier recompute read a class that moved.
+		guard.recomputed.delete(`${observerTipo}|${target.section_tipo}|${Number(target.section_id)}`);
+		await recomputeMirrorAndHop(
+			observerTipo,
+			String(target.section_tipo),
+			Number(target.section_id),
+			userId,
+			now,
+			guard,
+			'on-write',
+		);
+	}
 }
 
 /**
@@ -960,8 +1008,12 @@ export async function recomputeMirrorAndHop(
 	guard: CascadeGuard,
 	/** When the recompute hops: only after it WROTE, or ALWAYS (see above). Required — every caller states it. */
 	hop: 'on-write' | 'always',
-	/** The kernel's lock-wait bound (recomputeExternalRelation `lockTimeout`) — the refresh door's only. */
-	bound: { lockTimeout?: string } = {},
+	/**
+	 * The kernel's lock-wait bound (recomputeExternalRelation `lockTimeout`) —
+	 * the refresh door's only — and the dispatch edge's class memo
+	 * (`classes`, RCZ-012 — recomputeEdgeTargets' only).
+	 */
+	bound: { lockTimeout?: string; classes?: RelatedClassMemo } = {},
 ): Promise<ExternalRecomputeOutcome | undefined> {
 	const key = `${observerTipo}|${sectionTipo}|${sectionId}`;
 	const always = hop === 'always';
@@ -994,6 +1046,7 @@ export async function recomputeMirrorAndHop(
 		{
 			...verbatimStampOptions(guard, sectionTipo, sectionId),
 			...lockTimeoutOption(bound),
+			...(bound.classes === undefined ? {} : { classes: bound.classes }),
 		},
 	);
 	if (outcome.wrote === true) {
@@ -2055,6 +2108,8 @@ export async function recomputeExternalRelation(
 		 * (a SET LOCAL there would outlive this recompute into the caller's).
 		 */
 		lockTimeout?: string;
+		/** The dispatch edge's class memo (LawComputeContext.classes, RCZ-012). */
+		classes?: RelatedClassMemo;
 	},
 ): Promise<ExternalRecomputeOutcome> {
 	const unchanged = { changed: false, before: 0, after: 0 };
@@ -2165,7 +2220,13 @@ export async function recomputeExternalRelation(
 	const asStored = async (value: unknown[]): Promise<unknown[]> =>
 		(await applyKeySaveRules(ruleTarget, observerTipo, value)) as unknown[];
 	const compute = async (lock: boolean) => {
-		const result = await valueLaw.compute(law, { targetSection, targetId, table, lock });
+		const result = await valueLaw.compute(law, {
+			targetSection,
+			targetId,
+			table,
+			lock,
+			...(options.classes === undefined ? {} : { classes: options.classes }),
+		});
 		const {
 			merged: lawMerged,
 			kept,

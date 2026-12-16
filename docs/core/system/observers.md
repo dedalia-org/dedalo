@@ -1046,7 +1046,9 @@ Work the list top-down.
    `observers_external_refresh_done`, `…_withheld`, `…_refused`, `…_failed`,
    `…_busy`.
    Volume signals: `observers_removed_targets_visited`,
-   `observers_equivalence_class_wide`.
+   `observers_equivalence_class_wide`, `observers_equivalence_class_moved` (an
+   equivalence class changed while a save was recomputing it; that save's
+   mirrors were recomputed a second time).
 7. **Mirror short by thousands?** Look at the `data_from_field` peer: it must be
    a `component_relation_related` (no other model computes a closure at all),
    its `relation_type_rel` must be `dd621` for the full closure, and its

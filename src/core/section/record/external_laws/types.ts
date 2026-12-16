@@ -31,6 +31,9 @@
  * persist, the history and the hop.
  */
 
+// type-only: erased at build (no relations↔section value cycle).
+import type { RelatedClassMemo } from '../../../relations/related.ts';
+
 /**
  * One locator as READ from a stored relation bag — the kept union of the
  * legacy string ids and the canonical ints (WC-2026-08-10-section-id-int-canonical).
@@ -176,6 +179,14 @@ export interface LawComputeContext {
 	 * lock-free dry run.
 	 */
 	lock: boolean;
+	/**
+	 * The dispatch's equivalence-class memo (RCZ-012): law (c) takes a
+	 * remembered dd621 class as the seed's closure half instead of re-walking
+	 * it per target. Only a caller that re-checks the classes after its loop
+	 * (observers.ts reconvergeMovedClasses) may pass one — a memoized class is
+	 * as old as its walk.
+	 */
+	classes?: RelatedClassMemo;
 }
 
 /**

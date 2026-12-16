@@ -91,3 +91,19 @@ The gate builds a deliberately ASYMMETRIC three-member chain (X stores Y, Y
 stores Z, so X reaches Z only transitively) and asserts that changing the
 `Y—Z` edge recomputes X, in both the split and merge directions. Verified
 load-bearing: disabling the expansion turns both directions RED.
+
+### Addendum 2026-12-16 — one walk per class (RC deep audit RCZ-012 / RCY-026)
+
+No wire change. The cost note above held for one root; it did not hold for a
+save naming N members of one class: the expansion walked the whole class once
+PER ROOT, and every recomputed member re-walked it for its seed — ~4·N²
+statements inside the saving request. Now one memo per dispatch edge
+(`relations/related.ts` `equivalenceClassOf`, the RCY-031 symmetric-class
+rule): the expansion walks each class once, and every target's law-(c) seed
+takes that class as its closure half (`{target} ∪ stored ∪ references` is the
+class itself). A remembered class is as old as its walk, so the edge's loop
+ends with ONE re-walk per class; a moved class (`observers_equivalence_class_moved`)
+redoes the edge's targets on fresh per-target walks — the pre-memo convergence.
+A non-symmetric class is still walked per root. Gate:
+`test/unit/observer_equivalence_query_budget_native.test.ts` (statements at N and
+4N members must grow linearly; the per-root mutant measured 271 → 2755, ×10).
