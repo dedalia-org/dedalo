@@ -338,9 +338,14 @@ function normalisedFrame(pending: PendingFrame): Record<string, unknown> {
 }
 
 /**
- * REPLACE write of a legacy envelope's frames: within each slot, the frames
- * of OTHER main components are preserved and only this component's are
- * replaced.
+ * REPLACE write of a legacy envelope's frames: within each slot, the stored
+ * frames of the mains THE FILE'S FRAMES NAME are replaced; every other main's
+ * are preserved. Judged per slot on each pending frame's OWN main (a legacy
+ * frame may name any main of the slot — isFrameMainOfSlot — and one with none
+ * pairs with the carrying column's data tipo, parseLegacyFrames), never on the
+ * carrying column: keyed on the column, a file whose frames named main B
+ * deleted the stored frames of the column's main A (the file carried none of
+ * A's) and appended B's next to B's stored ones (RCZ-131).
  *
  * The preserved frames are read UNDER THE ROW LOCK (`readMatrixKeyForUpdate`,
  * inside the row transaction; the save below re-locks the same row in the
@@ -349,7 +354,6 @@ function normalisedFrame(pending: PendingFrame): Record<string, unknown> {
  */
 async function writeLegacyFramesReplace(
 	pending: readonly PendingFrame[],
-	mainComponentTipo: string,
 	ctx: RowWriteContext,
 ): Promise<void> {
 	const bySlot = new Map<string, Record<string, unknown>[]>();
@@ -363,7 +367,8 @@ async function writeLegacyFramesReplace(
 
 	const column = getColumnNameByModel(DATAFRAME_MODEL) as MatrixJsonbColumn | null;
 	for (const [slot, group] of bySlot) {
-		// Keep the frames owned by OTHER main components; replace ours wholesale.
+		// Keep the frames of every main the file names none of; replace the named mains' wholesale.
+		const replacedMains = new Set(group.map((entry) => entry.main_component_tipo));
 		let kept: unknown[] = [];
 		if (column !== null) {
 			const existing = await readMatrixKeyForUpdate(
@@ -374,7 +379,7 @@ async function writeLegacyFramesReplace(
 				slot,
 			);
 			kept = (existing ?? []).filter(
-				(item) => !isObject(item) || item.main_component_tipo !== mainComponentTipo,
+				(item) => !isObject(item) || !replacedMains.has(item.main_component_tipo),
 			);
 		}
 		await saveOrRefuse({
@@ -1080,7 +1085,7 @@ async function writeLegacyFrames(column: PlannedColumn, ctx: RowWriteContext): P
 		await writeFramesAppend(pending, ctx, column.tipo);
 		return;
 	}
-	await writeLegacyFramesReplace(pending, dataTipoOf(column), ctx);
+	await writeLegacyFramesReplace(pending, ctx);
 }
 
 /**

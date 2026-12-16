@@ -229,6 +229,10 @@ Merged since the last release; these ship with the next one.
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.
 
+- **A CSV import in replace mode no longer deletes the dataframe entries of a component the file does not mention.**
+
+    A CSV cell exported in the older format carries a component's value together with its dataframe entries (for example labels or ratings). In replace mode, the import used to remove the stored entries belonging to the component of the column that carried the cell, even when the cell's entries all belonged to another component sharing the same dataframe. That other component then kept its old entries and received the new ones next to them. Replace mode now replaces, in each dataframe, exactly the entries of the components the file names, and keeps everything else.
+
 - **Duplicating a record no longer copies the files of a media field the user may not edit.**
 
     When a user who may view but not edit an image, audiovisual or PDF field duplicated a record, the copy correctly left that field empty, but its files were still copied to the new record's name on disk. Those files were listed nowhere and never cleaned up, and a later upload to that field of the copy could pick them up. The files of a field that is not copied now stay behind as well.

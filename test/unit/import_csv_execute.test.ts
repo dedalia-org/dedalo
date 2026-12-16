@@ -55,6 +55,7 @@ const LIMIT_AFTER_ID = 914233; // …and the one written AFTER it
 const CELL_BEFORE_ID = 914240; // the in-cell id-range gate: the row before the offending one
 const CELL_OFFENDER_ID = 914241; // …the row whose portal + iri cells carry an id above int4
 const CELL_AFTER_ID = 914242; // …and the row after it
+const FOREIGN_MAIN_ID = 914250; // RCZ-131: a replace envelope whose frames name ANOTHER main
 const IRI = 'test140';
 /** A component_portal of test3 (→ test3): an APPEND main distinct from TEXT. */
 const PORTAL = 'test80';
@@ -95,6 +96,7 @@ afterAll(async () => {
 		CELL_BEFORE_ID,
 		CELL_OFFENDER_ID,
 		CELL_AFTER_ID,
+		FOREIGN_MAIN_ID,
 	]) {
 		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
 			SECTION,
@@ -390,6 +392,53 @@ describe('legacy envelope frames honour the imported modified stamp (replace mod
 			year: 2001,
 			time: ddDateToSeconds({ day: 3, month: 4, year: 2001 }),
 		});
+	});
+});
+
+describe('a REPLACE envelope replaces the frames of the mains IT NAMES, per slot (RCZ-131)', () => {
+	/** test3's other non-translatable input_text: a second main sharing the slot. */
+	const OTHER_MAIN = 'test162';
+	const frame = (main: string, sectionId: number) => ({
+		section_tipo: SECTION,
+		section_id: sectionId,
+		from_component_tipo: DATAFRAME,
+		id_key: 1,
+		type: 'dd490',
+		main_component_tipo: main,
+	});
+	const envelopeCell = (value: string, frames: unknown[]) =>
+		`"${JSON.stringify({ dedalo_data: { data: [{ id: 1, value }], dataframe: frames } }).replace(/"/g, '""')}"`;
+	const storedFrames = async () =>
+		(
+			(await sql.unsafe(
+				`SELECT relation -> '${DATAFRAME}' AS frames FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, FOREIGN_MAIN_ID],
+			)) as { frames: { main_component_tipo: string; section_id: number }[] | null }[]
+		)[0]?.frames ?? [];
+
+	test("the carrying column's own frames survive; the named main's are replaced, not duplicated", async () => {
+		// Stored: one frame of TEXT (→ 2) and one of OTHER_MAIN (→ 3), each by its own column.
+		const seeded = await importCsv(
+			`section_id;${TEXT};${OTHER_MAIN}\n${FOREIGN_MAIN_ID};${envelopeCell('a', [frame(TEXT, 2)])};${envelopeCell('b', [frame(OTHER_MAIN, 3)])}\n`,
+			[
+				KEY_COLUMN,
+				{ tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT },
+				{ tipo: OTHER_MAIN, model: 'component_input_text', checked: true, map_to: OTHER_MAIN },
+			],
+		);
+		expect(seeded.failed).toEqual([]);
+		const pairs = (frames: { main_component_tipo: string; section_id: number }[]) =>
+			frames.map((f) => `${f.main_component_tipo}:${f.section_id}`).sort();
+		expect(pairs(await storedFrames())).toEqual([`${OTHER_MAIN}:3`, `${TEXT}:2`]);
+
+		// TEXT column, REPLACE, whose envelope's frames name OTHER_MAIN (→ 4) only.
+		const report = await importCsv(
+			`section_id;${TEXT}\n${FOREIGN_MAIN_ID};${envelopeCell('a2', [frame(OTHER_MAIN, 4)])}\n`,
+			[KEY_COLUMN, { tipo: TEXT, model: 'component_input_text', checked: true, map_to: TEXT }],
+		);
+		expect(report.failed).toEqual([]);
+		// TEXT's frame is kept (the file names none of TEXT's); OTHER_MAIN's is REPLACED.
+		expect(pairs(await storedFrames())).toEqual([`${OTHER_MAIN}:4`, `${TEXT}:2`]);
 	});
 });
 
