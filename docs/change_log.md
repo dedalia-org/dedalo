@@ -1328,6 +1328,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-08-06-observer-equivalence-class-targets`.
 
+- **Importing one media file into many matched records no longer holds those records locked while reading the file's date.**
+
+    When a file imported by name matched several records and the import form filled a date from the file, the import checked every record's values inside one database transaction and, inside it, read the file's capture date once per record with an external program. The records stayed locked for the whole time, so a curator saving one of them waited, sometimes for minutes. The date is now read once per file, before any record is locked, and the same reading serves every matched record.
+
 - **The log id widening no longer breaks database statements of a running server, and the activity and publication-ledger clean-ups keep working once log ids pass about 2.1 billion.**
 
     The online update that widens the time machine, activity and publication-ledger ids to 64 bits changes the type of a column the running server already uses. Afterwards some operations (a time-machine history read inside a save, a bulk import's undo record) could fail with an internal error until the server restarted. The server now renews its database connections right after the change; another server process on the same database renews its own after its first failed operation. No restart is needed. The scheduled activity clean-up, the publication-ledger clean-up and the user activity statistics also stopped working once log ids passed 2 147 483 647; they now page with 64-bit ids. The production guide's account of the update's locks is corrected: three brief exclusive locks per table, not one.

@@ -44,6 +44,7 @@ import {
 	requestBudgetExceeded,
 	requestStructureLimits,
 } from '../../../src/core/api/request_budget.ts';
+import type { DdDate } from '../../../src/core/concepts/dd_date_time.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
 import { INT4_MAX } from '../../../src/core/concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT } from '../../../src/core/concepts/sqo.ts';
@@ -731,6 +732,12 @@ export interface SetComponentsDataOptions {
 	 * already been moved by the ingest, exactly as in PHP).
 	 */
 	mediaFilePath: string | null;
+	/**
+	 * The file's capture date when the caller already read it, outside any
+	 * transaction (RCZ-132: a matched file's targets share one read). Omitted:
+	 * the target_date write reads it from `mediaFilePath`.
+	 */
+	mediaDate?: DdDate | null;
 	/** The media component model (component_image/av/pdf) driving the date reader. */
 	targetComponentModel: string;
 	componentsTempData: TempDataEntry[];
@@ -904,6 +911,8 @@ export async function setComponentsData(options: SetComponentsDataOptions): Prom
 interface RoleWriteContext {
 	currentFileName: string;
 	mediaFilePath: string | null;
+	/** The file's capture date, read BEFORE any transaction (undefined: read at the write). */
+	mediaDate: DdDate | null | undefined;
 	targetComponentModel: string;
 	/** components_temp_data indexed by `${tipo}\0${section_tipo}` (PHP :1610). */
 	tempData: ReadonlyMap<string, TempDataEntry>;
@@ -917,6 +926,7 @@ export type RoleWriteInputs = Pick<
 	SetComponentsDataOptions,
 	| 'currentFileName'
 	| 'mediaFilePath'
+	| 'mediaDate'
 	| 'targetComponentModel'
 	| 'componentsTempData'
 	| 'userId'
@@ -933,6 +943,7 @@ function roleWriteContext(options: RoleWriteInputs): RoleWriteContext {
 	return {
 		currentFileName: options.currentFileName,
 		mediaFilePath: options.mediaFilePath,
+		mediaDate: options.mediaDate,
 		targetComponentModel: options.targetComponentModel,
 		tempData,
 		userId: options.userId,
@@ -977,14 +988,76 @@ export async function rehearseRoleWrites(rehearsals: readonly RoleRehearsal[]): 
 	const rolledBack = new DedaloError('internal.invariant', {
 		message: 'tool_import_files: role-write rehearsal rolled back (never surfaces)',
 	});
+	const dated = await withMediaDates(rehearsals);
 	try {
 		await withTransaction(async () => {
-			await persistEveryRehearsal(rehearsals);
+			await persistEveryRehearsal(dated);
 			throw rolledBack;
 		});
 	} catch (error) {
 		if (error !== rolledBack) throw error;
 	}
+}
+
+/**
+ * Every rehearsal with its capture date READ NOW, before the rehearsal's
+ * transaction opens (RCZ-132): the date reader spawns identify/ffprobe/pdfinfo,
+ * and inside the rehearsal it ran once PER TARGET while the transaction held
+ * every target row lock taken so far and a pooled connection idle in it. Read
+ * once per distinct (file, model) — a matched file's targets share one original.
+ * A rehearsal with no target_date role, or that already carries its date, is
+ * passed through unchanged.
+ */
+async function withMediaDates(rehearsals: readonly RoleRehearsal[]): Promise<RoleRehearsal[]> {
+	const read = new Map<string, DdDate | null>();
+	const dated: RoleRehearsal[] = [];
+	for (const rehearsal of rehearsals) {
+		const { inputs } = rehearsal;
+		const needsDate =
+			inputs.mediaDate === undefined &&
+			rehearsal.writes.some((write) => write.role === 'target_date');
+		if (!needsDate) {
+			dated.push(rehearsal);
+			continue;
+		}
+		const mediaDate = await mediaDateOf(inputs.mediaFilePath, inputs.targetComponentModel, read);
+		dated.push({ writes: rehearsal.writes, inputs: { ...inputs, mediaDate } });
+	}
+	return dated;
+}
+
+/** The file's capture date, read once per (file, model) into `read`. Never inside a transaction. */
+async function mediaDateOf(
+	mediaFilePath: string | null,
+	model: string,
+	read: Map<string, DdDate | null>,
+): Promise<DdDate | null> {
+	if (mediaFilePath === null) return null;
+	const key = JSON.stringify([mediaFilePath, model]);
+	const known = read.get(key);
+	if (known !== undefined) return known;
+	const date = await readMediaDateOutsideTransaction(mediaFilePath, model);
+	read.set(key, date);
+	return date;
+}
+
+/**
+ * The ONE call of the date reader on the role path. It spawns a subprocess, so
+ * it REFUSES to run inside a transaction (RCZ-132): a caller that reaches it
+ * there would hold that transaction's row locks and connection across the
+ * extraction — read the date first (withMediaDates) and pass it in.
+ */
+async function readMediaDateOutsideTransaction(
+	mediaFilePath: string,
+	model: string,
+): Promise<DdDate | null> {
+	if (isInTransaction()) {
+		throw new DedaloError('internal.invariant', {
+			message:
+				'tool_import_files: the media date reader ran inside a transaction — read the date before it opens (RCZ-132)',
+		});
+	}
+	return getMediaFileDate(mediaFilePath, model);
 }
 
 /** Every rehearsal's role saves, in order, with no run. */
@@ -1078,9 +1151,14 @@ async function writeTargetDate(
 ): Promise<void> {
 	if ((await storedRoleItems(write)).length > 0) return;
 	const mediaDate =
-		context.mediaFilePath === null
-			? null
-			: await getMediaFileDate(context.mediaFilePath, context.targetComponentModel);
+		context.mediaDate !== undefined
+			? context.mediaDate
+			: context.mediaFilePath === null
+				? null
+				: await readMediaDateOutsideTransaction(
+						context.mediaFilePath,
+						context.targetComponentModel,
+					);
 	if (mediaDate === null) return; // PHP skip-when-empty
 	const bulkProcessId = await context.runFor();
 	await saveIntoEmpty(write, [{ start: withDedaloTime(mediaDate) }], {
@@ -1980,7 +2058,12 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		plan: readonly MultiMatchCopyStep[],
 		targetSectionTipo: string,
 		stagedOriginalPath: string,
-	): Promise<void> => {
+	): Promise<DdDate | null | undefined> => {
+		// The capture date, read ONCE for the file and outside any transaction
+		// (RCZ-132): every target's rehearsal and real write share it.
+		const fileDate = ddoMap.some((ddo) => dataRoleOf(ddo) === 'target_date')
+			? await mediaDateOf(stagedOriginalPath, targetComponentModel ?? '', new Map())
+			: undefined;
 		const rehearsals: RoleRehearsal[] = [];
 		for (const step of plan) {
 			const { targetSectionId } = step;
@@ -1996,9 +2079,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				dataLang,
 				memberMemo,
 			});
-			rehearsals.push({ writes, inputs: matchedRoleInputs(step.fileName, stagedOriginalPath) });
+			rehearsals.push({
+				writes,
+				inputs: { ...matchedRoleInputs(step.fileName, stagedOriginalPath), mediaDate: fileDate },
+			});
 		}
 		await rehearseRoleWrites(rehearsals);
+		return fileDate;
 	};
 
 	/** What one matched target's role saves read (the rehearsal's and the real one's). */
@@ -2246,7 +2333,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					// The staged source must exist before the copy loop: a copy of a missing
 					// one threw the filesystem's own text (RCZ-152), naming server paths.
 					if (plan.length > 1 && !existsSync(stagedOriginalPath)) throw stagedFileMissing(fileName);
-					await authorizeMatchedFile(plan, targetSectionTipo, stagedOriginalPath);
+					const fileDate = await authorizeMatchedFile(plan, targetSectionTipo, stagedOriginalPath);
 
 					for (const step of plan) {
 						if (!step.isLast) {
@@ -2275,7 +2362,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 							// PHP file_data['file_path'] stays the ORIGINAL staged file for
 							// every target; on the LAST step the ingest above has already
 							// consumed it → the date read skips (PHP-identical ordering).
+							// The others reuse the ONE read made before the rehearsal (RCZ-132).
 							...matchedRoleInputs(step.fileName, stagedOriginalPath),
+							...(step.isLast ? {} : { mediaDate: fileDate }),
 							// the run, spelled at the call (bulk_process_id census reads the call's arguments)
 							bulkProcessId: runId,
 							principal: ctx.principal,

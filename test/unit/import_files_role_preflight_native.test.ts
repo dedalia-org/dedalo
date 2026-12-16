@@ -29,6 +29,9 @@
  *   P5 control: a value the door stores — both targets imported, the value
  *      saved, every Time Machine row of the roles carries the run (the
  *      rehearsal left no trace).
+ *   P6 (RCZ-132) two matched targets + a target_date role: imported — the
+ *      capture date is read before the rehearsal's transaction (the reader
+ *      refuses to run inside one), once per file.
  *   D1 (review fold) a ddo_map of maxArray+1 entries: request.invalid_options,
  *      nothing written. D2 control: exactly the bound runs.
  *
@@ -194,6 +197,9 @@ const NUMBER = 'test211';
 /** An input_component role on the number (section_resource: it writes the caller record). */
 const VALUE_ROLE = { role: 'input_component', tipo: NUMBER, section_tipo: SECTION };
 
+/** A target_date role on test3's component_date (RCZ-132: the date reader is a subprocess). */
+const DATE_ROLE = { role: 'target_date', tipo: 'test145', section_tipo: SECTION };
+
 /** A role in a third section — refused per file, by the destination routing. */
 const THIRD_ROLE = { role: 'input_component', tipo: THIRD_COMPONENT, section_tipo: THIRD_SECTION };
 
@@ -347,6 +353,24 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		)) as { bulk_process_id: number | null }[];
 		expect(audit.length).toBeGreaterThan(0);
 		for (const row of audit) expect(row.bulk_process_id).toBe(result.bulk_process_id);
+	}, 120_000);
+
+	test('P6 two matched targets + a target_date role: the capture date is read OUTSIDE the rehearsal transaction, once (RCZ-132)', async () => {
+		// The date reader spawns a subprocess; it refuses to run inside a transaction
+		// (internal.invariant). The rehearsal used to read it per target INSIDE its
+		// rolled-back transaction, holding every target row lock taken so far.
+		const fileName = `${TOKEN}-p6.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		stage(`${TOKEN}-p6.jpg`);
+		const result = await runImport(
+			matchRequest(fileName, `${TOKEN}-p6.jpg`, { callerId: caller, extra: [DATE_ROLE] }),
+		);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(await mediaOf(first)).not.toBeNull();
+		expect(await mediaOf(second)).not.toBeNull();
 	}, 120_000);
 
 	test('D1 a ddo_map longer than one request array may be: refused whole, before anything (request.invalid_options)', async () => {
