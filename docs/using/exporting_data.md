@@ -435,7 +435,11 @@ written and says so (with any tool permission those batches left out, which the
 resumed restore's report lists again); fix the cause and run the **same** restore again: it carries
 on after them instead of finding those records "already existing". Nothing else
 needs to be undone, and a large archive is read a line at a time, never loaded
-whole.
+whole. Dédalo can stay in use while a restore runs: a record someone creates
+meanwhile gets a number above the archive's records. A record that nevertheless
+appears at the number of an archived record not yet written is never replaced by
+it, even with `--on-existing-record overwrite` (which covers only the records that
+existed when the restore started): the restore stops and names it.
 A restored Users record keeps the two rules every save keeps, and has no override:
 its login name may not be one another account already holds, and root's record is
 never restored with a password other than its current one — either refusal writes

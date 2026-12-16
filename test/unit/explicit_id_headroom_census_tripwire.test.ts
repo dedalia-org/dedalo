@@ -83,6 +83,11 @@ const CENSUS: Record<string, Row> = {
 		reason: 'explicit-id insert primitive (EXPLICIT_ID_CEILING enforced inside)',
 	},
 	// ── engine-known ids ────────────────────────────────────────────────────────
+	'src/core/archive/restore.ts#reserveArchivedIds': {
+		kind: 'engine',
+		reason:
+			"archive restore (RCZ-245): raises each section's counter to its highest archived id before the chunks — the archived records' own ids, never typed by a person (EXPLICIT_ID_CEILING enforced inside)",
+	},
 	'src/core/archive/restore.ts#writeRecordRow': {
 		kind: 'engine',
 		reason: "archive restore: the ids are the archived records' own, never typed by a person",

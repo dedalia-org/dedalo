@@ -28,7 +28,7 @@
  * against real rows.
  */
 
-import { EXPLICIT_ID_CEILING, INT4_MAX } from '../concepts/section_id.ts';
+import { EXPLICIT_ID_CEILING, INT4_MAX, INT4_MIN } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertNotReadOnlyRequest } from '../security/read_only_scope.ts';
 import {
@@ -523,7 +523,8 @@ export interface MatrixRowRef {
  * ascending inside one statement (`ORDER BY … FOR UPDATE`: the lock node sits
  * above the sort, so rows lock in sorted order). Ids are truncated, checked as
  * integers and de-duplicated; a missing row is simply not locked (the caller's
- * own locked read then answers null for it).
+ * own locked read then answers null for it) — and an id outside int4 names no
+ * row by construction, so it is dropped the same way (RCZ-076).
  *
  * A locked READ only — it changes no value. MUST run inside withTransaction:
  * outside one the locks die with the statement, so that is a programming error
@@ -607,6 +608,10 @@ function groupRowsForLocking(
 				coordinates: { table: row.table, section_tipo: row.sectionTipo },
 			});
 		}
+		// The int4 law (RCZ-076): no row holds an id outside the int4 column, so it
+		// locks nothing — exactly a missing row (`'{3000000000}'::int[]` was a 22003
+		// that aborted the caller's save as an untyped 500).
+		if (id < INT4_MIN || id > INT4_MAX) continue;
 		const groupKey = `${row.table}\u0000${row.sectionTipo}`;
 		const group = groups.get(groupKey) ?? {
 			table: row.table,
@@ -1054,21 +1059,7 @@ async function insertExplicitIdRow(
 		`WITH locked AS (
 			SELECT pg_advisory_xact_lock(hashtext($1))
 		),
-		raise_counter AS (
-			-- A row this CREATES is seeded from the same floor as the counter-driven
-			-- allocator (P0-14). Seeding it at the explicit id alone would leave the
-			-- counter below the highest id ever minted, and the NEXT counter-driven
-			-- create would take the EXISTS branch, never consult the floor, and be
-			-- born at a deleted record's address. The CASE keeps the witness off the
-			-- path where the counter row already exists.
-			INSERT INTO ${counterTable} (tipo, value)
-			SELECT $1, CASE
-				WHEN EXISTS (SELECT 1 FROM ${counterTable} WHERE tipo = $1) THEN $2::int
-				ELSE GREATEST($2::int, ${counterFloorExpression(tableName)})
-			END FROM locked
-			ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)
-			RETURNING value
-		)
+		raise_counter AS (${explicitIdCounterRaise(tableName, counterTable)})
 		INSERT INTO "${tableName}" (${columnNames.join(', ')})
 		SELECT ${valuePlaceholders.join(', ')} FROM raise_counter
 		${tolerateConflict ? 'ON CONFLICT (section_id, section_tipo) DO NOTHING' : ''}
@@ -1076,6 +1067,56 @@ async function insertExplicitIdRow(
 		params as (string | number | null)[],
 	)) as { section_id: number }[];
 	return rows[0]?.section_id;
+}
+
+/**
+ * THE explicit-id COUNTER RAISE ($1 = section_tipo, $2 = the id), over a `locked`
+ * CTE holding the section's advisory xact lock — ONE statement text shared by
+ * the row insert (insertExplicitIdRow) and the range raise
+ * (raiseSectionCounterTo), so the two cannot drift.
+ *
+ * A row this CREATES is seeded from the same floor as the counter-driven
+ * allocator (P0-14). Seeding it at the explicit id alone would leave the counter
+ * below the highest id ever minted, and the NEXT counter-driven create would take
+ * the EXISTS branch, never consult the floor, and be born at a deleted record's
+ * address. The CASE keeps the witness off the path where the counter row already
+ * exists.
+ */
+function explicitIdCounterRaise(tableName: string, counterTable: string): string {
+	return `INSERT INTO ${counterTable} (tipo, value)
+			SELECT $1, CASE
+				WHEN EXISTS (SELECT 1 FROM ${counterTable} WHERE tipo = $1) THEN $2::int
+				ELSE GREATEST($2::int, ${counterFloorExpression(tableName)})
+			END FROM locked
+			ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(${counterTable}.value, EXCLUDED.value)
+			RETURNING value`;
+}
+
+/**
+ * RAISE a section's counter to at least `sectionId` WITHOUT creating a row — the
+ * explicit-id door's counter half (same advisory lock, same floor seed, same
+ * ceiling, raise-only). For a caller about to write a known id RANGE over
+ * several transactions: raised ONCE, committed, before the first, a concurrent
+ * counter-driven create allocates ABOVE the range for the whole run instead of
+ * taking an id the caller has not written yet (the archive restore's chunks,
+ * RCZ-245).
+ */
+export async function raiseSectionCounterTo(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	assertNotReadOnlyRequest('raiseSectionCounterTo');
+	assertCounterLaneTable(tableName, 'raiseSectionCounterTo');
+	assertWritableTable(tableName, 'raiseSectionCounterTo');
+	assertExplicitIdBelowCeiling(tableName, sectionTipo, sectionId);
+	await sql.unsafe(
+		`WITH locked AS (
+			SELECT pg_advisory_xact_lock(hashtext($1))
+		)
+		${explicitIdCounterRaise(tableName, counterTableFor(tableName))}`,
+		[sectionTipo, sectionId],
+	);
 }
 
 /**

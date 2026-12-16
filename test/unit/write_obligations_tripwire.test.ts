@@ -773,7 +773,11 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// ledger (rewriteSkippedReferences(…, ctx.referenceLedger)) — a report, no
 	// write; the bytes still past persist*, so still PENDING (gate
 	// archive_structural_sections_native T1/T1b).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '910943985ea48d72' },
+	// RE-PINNED 2026-12-16 (RCZ-245): a birth is insertMatrixRecordIfAbsent and an
+	// occupied id is a typed archive.refused naming the record (a record created at
+	// an archived id since the plan is never overwritten) — the same row write past
+	// persist*, so still PENDING (gate archive_structural_sections_native C5).
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '722f4b65b7214bcb' },
 };
 
 const bodyHash = (body: string): string =>

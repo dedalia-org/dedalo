@@ -158,9 +158,8 @@ function countOf(value: unknown): number {
 
 /** One carried target tuple, or null when it is not one. */
 function carriedTarget(entry: unknown): DroppedReferenceTarget | null {
-	if (!Array.isArray(entry) || entry.length !== 5) return null;
-	const [sectionTipo, id, name, locators, holder] = entry as unknown[];
-	if (typeof sectionTipo !== 'string' || typeof holder !== 'string') return null;
+	if (!isCarriedTuple(entry)) return null;
+	const [sectionTipo, id, name, locators, holder] = entry;
 	return {
 		section_tipo: sectionTipo,
 		section_id: isSectionId(id) ? id : null,
@@ -168,6 +167,16 @@ function carriedTarget(entry: unknown): DroppedReferenceTarget | null {
 		locators: countOf(locators),
 		first_holder: holder,
 	};
+}
+
+/** A five-slot tuple whose section tipo and holder are strings (the other slots are read leniently). */
+function isCarriedTuple(entry: unknown): entry is [string, unknown, unknown, unknown, string] {
+	return (
+		Array.isArray(entry) &&
+		entry.length === 5 &&
+		typeof entry[0] === 'string' &&
+		typeof entry[4] === 'string'
+	);
 }
 
 const RELATION_COLUMNS = ['relation', 'relation_search'] as const;

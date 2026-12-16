@@ -175,7 +175,7 @@ carries rows, not their sources, so such a row would be an orphan or a clobbered
 rebuild removes or reverts. Remedy: install or update that ontology so it defines the nodes, then
 restore (they are found unchanged, or named as a conflict). A tld with no source records here
 restores as before (gate: `archive_restore_projection_native`). Then the rows are written (in the
-transactions described below — `insertMatrixRecordWithExplicitId`, which raises the section counter, then the eleven columns bound
+transactions described below — `insertMatrixRecordIfAbsent`, which raises the section counter, then the eleven columns bound
 verbatim through `updateMatrixRecord{rawTextPassthrough}`), one whole-record Time Machine row per
 record is stamped (`tipo = section_tipo`, `lg-nolan`, the delete door's shape — the restore is
 visible in history without pretending to be a per-component save), and the media files are copied
@@ -200,7 +200,17 @@ committed transactions and the marker, and says so; restoring the SAME archive a
 them (its committed rows are not "existing records") and re-plans everything else. The marker also
 carries the `skipped_references` tally of the committed rows (RCZ-260): the stopped run logs those
 drops beside its stop message, and the run that resumes reports them in its own outcome (it never
-re-reads those rows). A run that stopped
+re-reads those rows).
+**The archived id range is reserved before the first row** (RCZ-245): the chunks release the section
+counter's lock between them, so each section's counter is first raised — one committed, raise-only
+statement (`matrix_write.ts raiseSectionCounterTo`, the explicit-id door's lock, floor and ceiling) —
+to its highest pending archived id; a record created during the run (the server need not stop) is
+born above the range. The pending ids are then asked again, and a birth meeting an occupied id is a
+typed refusal naming the record, never a unique violation. Overwrite consent covers only the records
+the FIRST run's plan found existing: the marker records them (`existing`, id ranges per section) and a
+resume REFUSES — whatever `onExistingRecord` says — a pending id it finds existing that is not among
+them (a record created at that id while the restore was stopped or running: an explicit-id door, the
+window before the raise). The refusal names it; move its content and delete it, then resume. A run that stopped
 before committing any row leaves no marker. The marker is deleted once the media copy completes. A
 marker whose writing process is still alive refuses a second run of that archive (`archive.refused`).
 Gate: `archive_structural_sections_native` C1–C3.

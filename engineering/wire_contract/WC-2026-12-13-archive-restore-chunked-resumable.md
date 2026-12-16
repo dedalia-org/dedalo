@@ -55,3 +55,26 @@ here); (3) the run that resumes seeds its outcome's `skipped_references` from it
 lists the stopped run's drops with its own. A marker without `drops` reads as an empty tally.
 Gate: `archive_structural_sections_native` C4. Mutants red: no stop-path log; no seed on resume.
 
+## Addendum 2026-12-16 (RCZ-245) — the archived id range is reserved; a resume never overwrites a record born since
+
+Shape before: births raised the section counter one row at a time and the chunk commit released its
+lock, so a counter-driven create between chunks took the next archived id; the next chunk's birth
+died on a unique violation, and the resume — with `--on-existing-record overwrite`, the flags the stop
+message tells the operator to repeat — classed the user's new record as existing and replaced it with
+the archived one (silent identity corruption, counted as `records.overwritten`).
+Shape after (`restore.ts reserveArchivedIds`, `refuseBornSince`, `refuseForeignRecord`):
+- before the first row, each section's counter is raised to its highest pending archived id (one
+  committed statement, `matrix_write.ts raiseSectionCounterTo` — the explicit-id door's own lock,
+  floor seed, ceiling; raise-only), then the pending ids are asked again;
+- a birth uses `insertMatrixRecordIfAbsent`: an occupied id is `archive.refused` naming the record
+  (the chunk rolls back), never a unique violation;
+- the marker payload gains `existing` — the FIRST run's planned existing records, `{<section_tipo>:
+  [[from, to], …]}` id ranges, carried by every advance; a resume refuses (`archive.refused`, whatever
+  `onExistingRecord`) any pending id it finds existing that is not in it. A marker without `existing`
+  reads as none (pre-release shape: no TS-era compat).
+Gate: `archive_structural_sections_native` C5 (stop after chunk 1 → a create is born above the range;
+an explicit-id record planted at a pending id → the overwrite resume refuses naming it, row
+unchanged; moved away → resume completes, the user's record untouched). C2's planted marker now
+carries `existing`. Mutants red: no raise (C5: born inside the range); no resume check (C5: the
+planted record overwritten).
+

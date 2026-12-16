@@ -5,7 +5,7 @@
  *
  * ROW-LEVEL, THROUGH THE WRITER HOMES ONLY. A record is re-created with its
  * eleven columns bound as the very text the extraction read
- * (`updateMatrixRecord{rawTextPassthrough}` after `insertMatrixRecordWithExplicitId`
+ * (`updateMatrixRecord{rawTextPassthrough}` after `insertMatrixRecordIfAbsent`
  * has minted the row and raised the counter), so what lands is byte-identical
  * to what was archived — no component save, no conform, no re-shaping. The
  * ontology subtree goes through `upsertDdOntologyNode`; media through the
@@ -114,9 +114,10 @@ import {
 	readSectionIdsOfSection,
 } from '../db/matrix.ts';
 import {
-	insertMatrixRecordWithExplicitId,
+	insertMatrixRecordIfAbsent,
 	lockMatrixRowsForUpdate,
 	type MatrixWriteValues,
+	raiseSectionCounterTo,
 	SEQUENCE_ID_MATRIX_TABLES,
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
@@ -984,29 +985,101 @@ function planMedia(
  * ontology write: a section whose node is absent here cannot hold records, and
  * one whose node exists is asked now, so the refusal happens with nothing
  * written rather than inside a transaction. A resumed run asks only for the
- * lines the stopped run did not commit (its own rows are not "existing").
+ * lines the stopped run did not commit (its own rows are not "existing"), and
+ * REFUSES — whatever onExistingRecord says — a pending id the stopped run did
+ * not find existing (RCZ-245): that record was created here while the restore
+ * was stopped or running, and the consent the stopped run was given covered the
+ * records that existed when IT planned, never a record created since.
  */
 async function planExistingRecords(
 	manifest: ArchiveManifest,
 	index: ArchiveIndex,
-	resume: RestoreProgress | null,
+	resume: ResumeState | null,
 	onExistingRecord: RestoreOptions['onExistingRecord'],
 ): Promise<Map<string, Set<number>>> {
 	const existingBySection = new Map<string, Set<number>>();
 	for (const [sectionIndex, section] of manifest.sections.entries()) {
-		if (!index.ordered.has(section.section_tipo)) continue; // a skipped section
-		const ids = index.ordered.get(section.section_tipo) ?? [];
-		const pending = ids.slice(doneLines(resume, sectionIndex, ids.length));
-		const existing = await existingInDestination(section.section_tipo, pending);
-		if (existing.size > 0 && onExistingRecord !== 'overwrite') {
-			refuse(
-				`${existing.size} record(s) of '${section.section_tipo}' already exist in the destination — first: ${section.section_tipo}/${[...existing][0]} (pass onExistingRecord:'overwrite' to replace their columns)`,
-				{ section_tipo: section.section_tipo, existing: existing.size },
-			);
-		}
-		existingBySection.set(section.section_tipo, existing);
+		const tipo = section.section_tipo;
+		if (!index.ordered.has(tipo)) continue; // a skipped section
+		const pending = pendingIdsOf(index, tipo, sectionIndex, resume?.progress ?? null);
+		const existing = await existingInDestination(tipo, pending);
+		if (resume !== null) refuseBornSince(tipo, existing, resume.existing);
+		if (onExistingRecord !== 'overwrite') refuseExisting(tipo, existing);
+		existingBySection.set(tipo, existing);
 	}
 	return existingBySection;
+}
+
+/** The archived ids of a section not yet committed (a skipped section: none). */
+function pendingIdsOf(
+	index: ArchiveIndex,
+	tipo: string,
+	sectionIndex: number,
+	resume: RestoreProgress | null,
+): number[] {
+	const ids = index.ordered.get(tipo) ?? [];
+	return ids.slice(doneLines(resume, sectionIndex, ids.length));
+}
+
+/** Records the destination holds, without overwrite consent: refused, naming the first. */
+function refuseExisting(tipo: string, existing: ReadonlySet<number>): void {
+	if (existing.size === 0) return;
+	refuse(
+		`${existing.size} record(s) of '${tipo}' already exist in the destination — first: ${tipo}/${[...existing][0]} (pass onExistingRecord:'overwrite' to replace their columns)`,
+		{ section_tipo: tipo, existing: existing.size },
+	);
+}
+
+/** A pending id existing now that the stopped run's plan did not find existing — refused (see above). */
+function refuseBornSince(
+	tipo: string,
+	existing: ReadonlySet<number>,
+	planned: ReadonlyMap<string, ReadonlySet<number>>,
+): void {
+	const known = planned.get(tipo);
+	for (const id of existing) {
+		if (known?.has(id) !== true) refuseForeignRecord(tipo, id, 'since the stopped restore planned');
+	}
+}
+
+/**
+ * A record at an archived id that this restore did not plan as existing: it is
+ * not the archived record, and no consent covers overwriting it (RCZ-245).
+ */
+function refuseForeignRecord(tipo: string, id: number, when: string): never {
+	throw new DedaloError('archive.refused', {
+		message: `archive restore REFUSED: record ${tipo}/${id} was created in the destination ${when} — it is not the archived record and is never overwritten by it (whatever onExistingRecord says). Move its content to a new record and delete it, then run the SAME restore again`,
+		coordinates: { section_tipo: tipo, section_id: id },
+	});
+}
+
+/**
+ * THE ARCHIVED ID RANGE IS RESERVED BEFORE THE FIRST ROW (RCZ-245). The rows
+ * commit in chunks, so the section counter's lock is released between them; a
+ * counter-driven create in between took the next id the archive had not written
+ * yet, the next chunk's birth met it, and a resume with overwrite consent then
+ * replaced the user's new record with the archived one. So each section's counter
+ * is raised — one committed, raise-only statement (matrix_write
+ * raiseSectionCounterTo: the explicit-id door's own lock, floor and ceiling) — to
+ * its highest pending archived id before any row: a create during the run is
+ * born above the range. Then the pending ids are asked again: a record that
+ * appeared since the plan (the window before the raise, or an explicit-id door)
+ * is refused, never overwritten.
+ */
+async function reserveArchivedIds(
+	manifest: ArchiveManifest,
+	run: WriteRun,
+	index: ArchiveIndex,
+): Promise<void> {
+	for (const [sectionIndex, section] of manifest.sections.entries()) {
+		const tipo = section.section_tipo;
+		const pending = pendingIdsOf(index, tipo, sectionIndex, run.resume);
+		const highest = pending.reduce((max, id) => Math.max(id, max), 0);
+		if (highest < 1) continue;
+		await raiseSectionCounterTo(run.tables.get(tipo) as string, tipo, highest);
+		const existing = await existingInDestination(tipo, pending);
+		refuseBornSince(tipo, existing, run.existingBySection);
+	}
 }
 
 // ── write ───────────────────────────────────────────────────────────────────
@@ -1068,7 +1141,11 @@ async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext)
 	if (ctx.existing.has(line.section_id)) {
 		ctx.outcome.records.overwritten += 1;
 	} else {
-		await insertMatrixRecordWithExplicitId(ctx.table, ctx.sectionTipo, line.section_id, {});
+		// RCZ-245: an id occupied since the plan is a record this run must not
+		// touch — a typed refusal naming it (rolls this chunk back), never a
+		// unique violation the resume would turn into an overwrite.
+		const born = await insertMatrixRecordIfAbsent(ctx.table, ctx.sectionTipo, line.section_id, {});
+		if (!born) refuseForeignRecord(ctx.sectionTipo, line.section_id, 'while this restore ran');
 		// A BIRTH at an explicit id, like every other explicit-id birth door
 		// (create_record.ts recordBirthMarker): the address may carry the history
 		// of a record that lived and died here — a DIFFERENT record (see LOCATORS
@@ -1343,7 +1420,9 @@ function passwordOf(columns: Record<string, unknown>): string {
  * section are committed. A restore that stops — a refusal inside a chunk (the
  * stem rules, §3l), a crash — leaves the committed chunks and the marker; the
  * SAME archive restored again resumes after them (its own rows are not
- * "existing records"), re-planning everything else. The marker is deleted when
+ * "existing records"), re-planning everything else — and refusing a pending
+ * record that exists now but did not when the FIRST run planned (the marker's
+ * `existing`, RCZ-245: see reserveArchivedIds). The marker is deleted when
  * the media copy completes. A marker whose writing process is ALIVE (another
  * restore of the archive is running) refuses the second run.
  */
@@ -1368,12 +1447,60 @@ interface MarkerPayload extends RestoreProgress {
 	 * with its own. Absent on a marker that recorded none.
 	 */
 	drops?: CarriedTally;
+	/**
+	 * The records the FIRST run's plan found existing among the archived ids
+	 * (RCZ-245), per section, as id ranges `[from, to]` — kept for the whole life
+	 * of the marker: what overwrite consent covers. A resume refuses any other
+	 * pending id it finds existing. Absent reads as none.
+	 */
+	existing?: Record<string, [number, number][]>;
 }
 
-/** Where a stopped run got to, and what its committed rows did with skipped references. */
+/** Where a stopped run got to, what its committed rows did with skipped references, what existed. */
 interface ResumeState {
 	progress: RestoreProgress;
 	drops: SkippedReferenceTally;
+	existing: Map<string, Set<number>>;
+}
+
+/** Ids as ascending inclusive ranges (archived ids are mostly contiguous: a marker stays small). */
+function idRanges(ids: Iterable<number>): [number, number][] {
+	const ranges: [number, number][] = [];
+	for (const id of [...ids].sort((a, b) => a - b)) {
+		const last = ranges.at(-1);
+		if (last !== undefined && id === last[1] + 1) last[1] = id;
+		else ranges.push([id, id]);
+	}
+	return ranges;
+}
+
+/** A marker's existing ranges read back (stored data: anything malformed is skipped). */
+function existingFromRanges(stored: unknown): Map<string, Set<number>> {
+	const bySection = new Map<string, Set<number>>();
+	if (stored === null || typeof stored !== 'object') return bySection;
+	for (const [tipo, ranges] of Object.entries(stored as Record<string, unknown>)) {
+		const ids = new Set<number>();
+		for (const range of Array.isArray(ranges) ? ranges : []) addRange(ids, range);
+		bySection.set(tipo, ids);
+	}
+	return bySection;
+}
+
+/** One `[from, to]` range into `ids` (a malformed one adds nothing). */
+function addRange(ids: Set<number>, range: unknown): void {
+	if (!Array.isArray(range) || range.length !== 2) return;
+	const [from, to] = range as unknown[];
+	if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return;
+	for (let id = from as number; id <= (to as number); id++) ids.add(id);
+}
+
+/** The per-section existing sets as the marker stores them. */
+function existingRanges(
+	existing: ReadonlyMap<string, ReadonlySet<number>>,
+): Record<string, [number, number][]> {
+	const out: Record<string, [number, number][]> = {};
+	for (const [tipo, ids] of existing) if (ids.size > 0) out[tipo] = idRanges(ids);
+	return out;
 }
 
 /** Lines of section `sectionIndex` (of `count`) a stopped run committed. */
@@ -1412,6 +1539,7 @@ async function resumePoint(sha: string): Promise<ResumeState | null> {
 	return {
 		progress: { section_index: payload.section_index, lines_done: payload.lines_done },
 		drops: tallyFromCarried(payload.drops),
+		existing: existingFromRanges(payload.existing),
 	};
 }
 
@@ -1420,6 +1548,7 @@ async function claimMarker(
 	sha: string,
 	manifest: ArchiveManifest,
 	userId: number,
+	existing: Record<string, [number, number][]>,
 ): Promise<number> {
 	return withTransaction(async () => {
 		await acquireValueClaimLock('dd1604', ARCHIVE_RESTORE_KIND, sha);
@@ -1429,7 +1558,13 @@ async function claimMarker(
 			await rewritePendingTaskPayload(marker.sectionId, marker.payload);
 			return marker.sectionId;
 		}
-		const payload: MarkerPayload = { v: 1, manifest_sha256: sha, section_index: 0, lines_done: 0 };
+		const payload: MarkerPayload = {
+			v: 1,
+			manifest_sha256: sha,
+			section_index: 0,
+			lines_done: 0,
+			existing,
+		};
 		return insertPendingTask({
 			kind: ARCHIVE_RESTORE_KIND,
 			target: { sectionTipo: manifest.sections[0]?.section_tipo ?? 'dd1604', sectionId: 0 },
@@ -1444,7 +1579,8 @@ async function claimMarker(
 interface WriteRun {
 	archiveDir: string;
 	tables: Map<string, string>;
-	marker: { taskId: number; sha: string };
+	/** `existing`: what the FIRST run's plan found existing — carried by every advance (RCZ-245). */
+	marker: { taskId: number; sha: string; existing: Record<string, [number, number][]> };
 	resume: RestoreProgress | null;
 	chunkRows: number;
 	row: Omit<RowWriteContext, 'table' | 'sectionTipo' | 'claims' | 'existing'>;
@@ -1480,6 +1616,7 @@ async function advanceMarker(
 		section_index: sectionIndex,
 		lines_done: linesDone,
 		drops: carryTally(run.row.outcome.skipped_references),
+		existing: run.marker.existing,
 	};
 	await rewritePendingTaskPayload(run.marker.taskId, payload);
 }
@@ -1617,7 +1754,7 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	const existingBySection = await planExistingRecords(
 		manifest,
 		index,
-		resume,
+		resumed,
 		options.onExistingRecord,
 	);
 	const outcome = initialOutcome(manifest, ontologyPlan, media.unchanged, locators, resume);
@@ -1639,10 +1776,16 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 	await refuseSkipDrift(manifest, skipped, locators.targetTables);
 	await refuseStructuralSections(planned, options, refuseAfterOntology);
 	await refuseUnderivedMediaPaths(archiveDir, planned, options.mediaRoot);
+	// RCZ-245: what overwrite consent covers is what the FIRST run's plan found existing.
+	const markerExisting = existingRanges(resumed?.existing ?? existingBySection);
 	const run: WriteRun = {
 		archiveDir,
 		tables: await resolveWriteTables(planned),
-		marker: { taskId: await claimMarker(sha, manifest, options.userId), sha },
+		marker: {
+			taskId: await claimMarker(sha, manifest, options.userId, markerExisting),
+			sha,
+			existing: markerExisting,
+		},
 		resume,
 		chunkRows: options.chunkRows ?? RESTORE_CHUNK_ROWS,
 		row: {
@@ -1657,7 +1800,9 @@ export async function restoreArchive(options: RestoreOptions): Promise<RestoreOu
 		committedDrops: structuredClone(outcome.skipped_references),
 		skipped,
 	};
-	await writeSections(manifest, run).catch((error: unknown) => settleStoppedRun(run, error));
+	await reserveArchivedIds(manifest, run, index)
+		.then(() => writeSections(manifest, run))
+		.catch((error: unknown) => settleStoppedRun(run, error));
 	await clearOntologyDerivedCaches();
 	logDroppedReferences(outcome.skipped_references);
 

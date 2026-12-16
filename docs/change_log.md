@@ -225,6 +225,24 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **PDF uploads, 3D posterframes and record deletes no longer overlap with another write of the same media.**
+
+    Two uploads of the same PDF field, a 3D posterframe captured while a new model was being
+    uploaded, or a record deleted while one of its images was still being processed could mix
+    the files of both operations, leaving a record that described one file while another was on
+    disk. Each of these now waits its turn: while one write of a media field is running, the
+    other is refused with "a build is running", and nothing is changed. Deleting or emptying a
+    record now also moves an image's annotation drawing to the deleted folder (and restoring the
+    record brings it back), so a new picture uploaded to the same record no longer shows the
+    previous drawing. On a translatable 3D or audiovisual field, the posterframe and fragment
+    actions now work on the language being edited.
+
+    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
+
+- **Restoring a whole record from the Time Machine no longer reuses the ids of values added since.**
+
+    Restoring an older version of a whole record put back that version's internal numbering of each field's values. The next value added to such a field could then receive the id of a value added — and removed — after that version, and a qualifier recorded for the removed value in the field's history could later be attached to the new one by a field-level restore. The restore now keeps the numbering where it is, so a new value always receives an id never used before.
+
 - **The '+' button of an indexation portal now stores a link the indexes can see**
 
     Creating a new record with a portal's '+' button stored the link with the generic link
@@ -1229,6 +1247,18 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A record created while an archive restore runs can no longer be replaced by an archived record.**
+
+    A restore writes records in batches. A record someone created between two batches could take the
+    number of an archived record not yet written; the restore then stopped, and running it again with
+    `--on-existing-record overwrite` replaced that person's new record with the archived one, silently.
+    The restore now reserves the archive's record numbers before writing any record, so a record created
+    meanwhile gets a number above them. And a resumed restore never replaces a record that did not exist
+    when the restore first started, whatever the options: it stops and names the record. See
+    [Exporting data](./using/exporting_data.md).
+
+    Wire contract: `WC-2026-12-13-archive-restore-chunked-resumable`.
+
 - **A restore that stops and is resumed now reports every tool permission it left out.**
 
     A restored profile's permission for a tool not installed here is left out and listed in the
@@ -2186,7 +2216,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 90 entries"
+??? note "Wire contract — 91 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2278,6 +2308,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-13-tag-marks-data-state-only`
     - `WC-2026-12-13-tm-restore-added-locators`
     - `WC-2026-12-13-tm-value-filter-secret-free`
+    - `WC-2026-12-16-import-files-progress-bounded`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

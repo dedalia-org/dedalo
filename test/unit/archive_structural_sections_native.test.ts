@@ -39,10 +39,15 @@
  *      archive with a ~100 MB records file holds a small fraction of it;
  *   C4 (RCZ-260) a run that stops after a committed chunk dropped a tool grant
  *      LOGS that drop beside its stop; the resumed run (which never re-reads
- *      that chunk) lists it in its outcome, from the marker's carried tally.
+ *      that chunk) lists it in its outcome, from the marker's carried tally;
+ *   C5 (RCZ-245) the archived id range is reserved before the first chunk: a
+ *      create while the run is stopped is born above it; a record planted at a
+ *      pending id since the plan is refused on resume even with overwrite
+ *      consent, untouched; moved away, the resume completes.
  * Mutants (each red): one transaction for all rows (C1), the marker ignored
  * (C1, C2), the live-owner refusal dropped (C2), the records file read whole
- * (C3), the stop-path log dropped / the resume not seeded from the marker (C4).
+ * (C3), the stop-path log dropped / the resume not seeded from the marker (C4),
+ * the counter raise dropped / the resume's born-since check dropped (C5).
  *
  * The TOOLS REGISTRY is never restored (owner ruling 2026-12-13, "never restore
  * them"; SKIPPED_TABLES):
@@ -114,6 +119,10 @@ import {
 } from '../../src/core/archive/skipped_references.ts';
 import type { SectionId } from '../../src/core/concepts/section_id.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
+import {
+	counterTableFor,
+	insertMatrixRecordWithExplicitId,
+} from '../../src/core/db/matrix_write.ts';
 import { PROCESS_LIVENESS_LOCK_CLASS, sql } from '../../src/core/db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../src/core/db/record_generation.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -869,6 +878,57 @@ describe('RCY-308 / RCX-182: streamed, chunked, resumable', () => {
 		}
 	}, 120_000);
 
+	test('C5 a create during a chunked restore is born ABOVE the archived range; a record born at a pending id since the plan is refused on resume, even with overwrite (RCZ-245)', async () => {
+		const counterRows = (await sql.unsafe(
+			`SELECT value FROM ${counterTableFor(TABLE)} WHERE tipo = $1`,
+			[SECTION],
+		)) as { value: number }[];
+		// archived ids ABOVE the section's counter: the chunks are what would raise it
+		const base = Number(mustGet(counterRows[0], 'the section counter').value) + 10;
+		const ids = [1, 2, 3, 4, 5].map((offset) => base + offset);
+		const template = mustGet(
+			readArchiveLines(join(FULL, 'records', `${SECTION}.ndjson`))[0],
+			'a line',
+		);
+		// chunks of 2: chunk 1 commits ids[0..1]; ids[2] claims the holder's stem and stops the run
+		const archive = craftArchive((craft) => {
+			craft.lines = ids.map((id, index) => ({
+				...withStem(template, index === 2 ? stemA : `${RUN}_c5_${index}`),
+				section_id: id,
+			}));
+		});
+		let userRecord = 0;
+		try {
+			expect((await refusal(() => restore(archive, 'overwrite', 2))).code).toBe(
+				'media.stem_in_use',
+			);
+			expect(await storedString(ids[1] as number)).not.toBeNull();
+			// a cataloguer creates a record while the restore is stopped
+			userRecord = await createSectionRecord(SECTION, USER_ID);
+			expect(userRecord, 'born above the archived range').toBeGreaterThan(base + 5);
+			// an explicit-id door plants a record at a pending archived id meanwhile
+			await insertMatrixRecordWithExplicitId(TABLE, SECTION, ids[3] as number, {});
+			const planted = await storedString(ids[3] as number);
+			await setStem(holder, `${RUN}_moved_c5`);
+			const refused = await refusal(() => restore(archive, 'overwrite', 2));
+			expect(refused.code).toBe('archive.refused');
+			expect(refused.message).toContain(`${SECTION}/${ids[3]}`);
+			expect(await storedString(ids[3] as number)).toBe(planted);
+			// moved away, the SAME restore resumes and completes; the user's record untouched
+			await deleteRow(ids[3] as number);
+			const userBefore = await storedString(userRecord);
+			const outcome = await restore(archive, 'overwrite', 2);
+			expect(outcome.resumed).toEqual({ section_index: 0, lines_done: 2 });
+			expect(outcome.records).toEqual({ inserted: 3, overwritten: 0 });
+			expect(await storedString(userRecord)).toBe(userBefore);
+			expect(await markers()).toEqual([]);
+		} finally {
+			for (const marker of await markers()) await deletePendingTask(marker.sectionId);
+			for (const id of [...ids, userRecord]) if (id !== 0) await deleteRow(id);
+			await setStem(holder, stemA);
+		}
+	}, 120_000);
+
 	test('C3 verify streams the records file: a ~100 MB file is never held whole', async () => {
 		const archive = chunkedArchive();
 		const manifestPath = join(archive, MANIFEST_FILE);
@@ -927,6 +987,8 @@ async function plantMarker(archive: string, owner: string, linesDone: number): P
 			manifest_sha256: sha256File(join(archive, MANIFEST_FILE)),
 			section_index: 0,
 			lines_done: linesDone,
+			// what the stopped run's plan found existing (its overwrite consent): the chunked rows
+			existing: { [SECTION]: chunked.map((id) => [id, id]) },
 		},
 		actor: USER_ID,
 		now: new Date(),

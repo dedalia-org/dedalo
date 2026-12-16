@@ -39,6 +39,7 @@ const PRIMITIVES: Record<string, number | null> = {
 	insertMatrixRecordWithExplicitId: null,
 	insertMatrixRecordIfAbsent: null,
 	insertExplicitIdRow: null,
+	raiseSectionCounterTo: null,
 };
 
 export interface ExplicitIdSite {
