@@ -21,7 +21,7 @@
  * files they made.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
 	chmodSync,
@@ -46,6 +46,7 @@ import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import {
 	buildTranscriptionHtml,
 	sliceVisibleLength,
+	storedWeightRefusal,
 	transcribePdf,
 	transcribeStoredPdf,
 } from '../../src/core/media/ingest/pdf_transcription.ts';
@@ -878,6 +879,47 @@ describe.if(HAVE_PDF_TOOLS)(
 		}, 60_000);
 	},
 );
+
+describe.if(HAVE_PDF_TOOLS)('Z5: failure lines and the stored weight (RCZ-126, RCZ-137)', () => {
+	test('RCZ-126: an unreadable master fails with the wire sentence — no path, no pdftotext stderr', async () => {
+		const id = await newRecord();
+		const source = join(ROOT, 'rcz126_not_a_pdf.pdf');
+		writeFileSync(source, 'this is not a PDF at all');
+		const log = spyOn(console, 'error').mockImplementation(() => undefined);
+		let result: Awaited<ReturnType<typeof transcribePdf>>;
+		try {
+			result = await transcribePdf({
+				spec,
+				identity: identityOf(id),
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				mode: 'overwrite',
+				source,
+				stillCurrent: () => true,
+			});
+		} finally {
+			log.mockRestore();
+		}
+		expect(result.status).toBe('failed');
+		expect(result.messages.length).toBe(1);
+		expect(result.messages.join(' ')).not.toContain(ROOT);
+		expect(result.messages.join(' ')).not.toContain('rcz126_not_a_pdf');
+	}, 60_000);
+
+	test('RCZ-137: a transcription whose STORED html passes the cap is refused, though its text fits', () => {
+		// The text is 20 KB of `&`: the HTML escapes each to `&amp;` (5×).
+		// HONEST LIMIT: the cap is a frozen config key (min 64 KiB, default 32 MiB), so
+		// the bound is pinned at the function; its one call site (extractTranscription)
+		// is not driven past the default here.
+		const raw = '&'.repeat(20_000);
+		const html = mustGet(buildTranscriptionHtml(raw, 0), 'html');
+		expect(Buffer.byteLength(raw)).toBeLessThan(65_536); // the text fits the cap
+		const refused = mustGet(storedWeightRefusal(html, 'probe', 65_536), 'refusal');
+		expect(refused.status).toBe('failed');
+		expect(refused.messages.join(' ')).toContain('DEDALO_PDF_TEXT_MAX_BYTES');
+		expect(storedWeightRefusal(html, 'probe', Buffer.byteLength(html))).toBeNull();
+	});
+});
 
 describe.if(HAVE_OCR)('gate 12 (review 2 A): the OCR reads the master JUST INGESTED', () => {
 	test('a .doc over an old .pdf: no OCR of the old PDF, a notice, and the live OCR stopped', async () => {

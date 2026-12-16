@@ -32,11 +32,18 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { AvRecordHold, holdRecordAvComponents } from '../../src/core/media/av_component_claim.ts';
+import {
+	AvRecordHold,
+	avComponentTarget,
+	holdRecordAvComponents,
+} from '../../src/core/media/av_component_claim.ts';
 import { avIngestTarget } from '../../src/core/media/av_versions.ts';
 import { componentLockFileName } from '../../src/core/media/component_lock.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
-import { removeSectionMediaFiles } from '../../src/core/media/file_ops.ts';
+import {
+	removeSectionMediaFiles,
+	restoreDeletedSectionMediaFiles,
+} from '../../src/core/media/file_ops.ts';
 import { MediaJobManager, mediaJobs } from '../../src/core/media/jobs.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import {
@@ -44,6 +51,7 @@ import {
 	type MediaIdentity,
 	requireMediaRoot,
 } from '../../src/core/media/path.ts';
+import { svgOverlayLocation } from '../../src/core/media/svg_location.ts';
 import { resolveProcessesDir } from '../../src/core/media/test_media_root.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -374,7 +382,9 @@ describe('the movers and the hold itself', () => {
 		const release = holdAsUpload(s);
 		try {
 			const outcome = await removeSectionMediaFiles(SECTION, s.identity.sectionId, media);
-			expect(outcome.errors.some((error) => error.includes('record media refused'))).toBe(true);
+			expect(
+				outcome.errors.some((error) => error.includes('A version build is already running')),
+			).toBe(true);
 			expect(existsSync(s.tier)).toBe(true);
 		} finally {
 			release();
@@ -439,7 +449,9 @@ describe('the movers and the hold itself', () => {
 				{ [AV_COMPONENT]: [{ lang: null }] },
 				{ avHold: hold },
 			);
-			expect(outcome.errors.some((error) => error.includes('was lost'))).toBe(true);
+			expect(
+				outcome.errors.some((error) => error.includes('A version build is already running')),
+			).toBe(true);
 			expect(existsSync(s.tier)).toBe(true);
 		} finally {
 			hold.release();
@@ -448,5 +460,94 @@ describe('the movers and the hold itself', () => {
 		expect(readFileSync(lock, 'utf8')).toBe(thief); // the new owner's lock untouched
 		rmSync(lock);
 		expect(componentFree(s)).toBe(true);
+	}, 60_000);
+});
+
+/**
+ * RCZ-122 — the record hold and the movers follow the ONE model rule: every media
+ * model (image test99, pdf test85, 3d test26 on test3), not av alone. And RCZ-156:
+ * the image SVG envelope is retired with the record's files and restored with them.
+ */
+describe('every media model is held by the record doors (RCZ-122) — the envelope moves with them (RCZ-156)', () => {
+	const image = mustGet(mediaTypeOf('component_image'), 'component_image spec');
+	const IMAGE = 'test99';
+
+	for (const [label, componentTipo] of [
+		['image', IMAGE],
+		['pdf', 'test85'],
+		['3d', 'test26'],
+	] as const) {
+		test(`a held ${label} component refuses the record hold (declared, no media key yet)`, async () => {
+			const identity = { componentTipo, sectionTipo: SECTION, sectionId: 912_201, lang: null };
+			const busy = mustGet(
+				mediaJobs.claimTarget(avComponentTarget(identity, 'ingest')),
+				`${label} claim`,
+			);
+			try {
+				const refused = await refusalOf(holdRecordAvComponents(SECTION, 912_201, null));
+				expect(refused.code).toBe('media.build_running');
+			} finally {
+				busy.release();
+			}
+			const hold = await holdRecordAvComponents(SECTION, 912_201, null);
+			// …and, once free, the hold has it: an upload of it is refused now.
+			expect(mediaJobs.claimTarget(avComponentTarget(identity, 'ingest'))).toBeNull();
+			hold.release();
+		});
+	}
+
+	test('a mover with no caller hold refuses a busy IMAGE slot; free, the tier AND the envelope go to deleted/ and come back', async () => {
+		const s = await situation();
+		const identity: MediaIdentity = { ...s.identity, componentTipo: IMAGE };
+		const pathOpts = await resolveMediaPathOptions(IMAGE, SECTION, identity.sectionId);
+		const tier = buildMediaLocation(
+			image,
+			identity,
+			image.defaultQuality,
+			image.defaultExtension,
+			pathOpts,
+		).absolutePath;
+		const envelope = svgOverlayLocation(image, identity, pathOpts).absolutePath;
+		for (const path of [tier, envelope]) {
+			mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+			writeFileSync(path, path === envelope ? '<svg/>' : 'raster');
+		}
+		const media = { [IMAGE]: [{ lang: null }] };
+		try {
+			const busy = mustGet(
+				mediaJobs.claimTarget(avComponentTarget(identity, 'ingest')),
+				'image claim',
+			);
+			try {
+				const outcome = await removeSectionMediaFiles(SECTION, identity.sectionId, media);
+				expect(
+					outcome.errors.some((error) => error.includes('A version build is already running')),
+				).toBe(true);
+				expect(existsSync(tier)).toBe(true);
+				expect(existsSync(envelope)).toBe(true);
+			} finally {
+				busy.release();
+			}
+			const removed = await removeSectionMediaFiles(SECTION, identity.sectionId, media);
+			expect(removed.errors).toEqual([]);
+			expect(existsSync(tier)).toBe(false);
+			expect(existsSync(envelope)).toBe(false); // RCZ-156: the drawing left the live tree
+			expect(removed.files.some((file) => file.endsWith('.svg'))).toBe(true);
+			const restored = await restoreDeletedSectionMediaFiles(SECTION, identity.sectionId, media);
+			expect(restored.errors).toEqual([]);
+			expect(readFileSync(envelope, 'utf8')).toBe('<svg/>'); // …and came back with the record
+			expect(existsSync(tier)).toBe(true);
+		} finally {
+			for (const path of [tier, envelope]) {
+				const dir = path.slice(0, path.lastIndexOf('/'));
+				const stem = path.slice(dir.length + 1, path.lastIndexOf('.'));
+				rmSync(path, { force: true });
+				const deletedDir = join(dir, 'deleted');
+				if (!existsSync(deletedDir)) continue;
+				for (const entry of readdirSync(deletedDir)) {
+					if (entry.startsWith(stem)) rmSync(join(deletedDir, entry), { force: true });
+				}
+			}
+		}
 	}, 60_000);
 });

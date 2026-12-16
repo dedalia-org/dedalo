@@ -68,6 +68,7 @@ import { sanitizeClientSqo } from '../../../src/core/concepts/sqo.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
+import { toDedaloError, wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
@@ -450,7 +451,13 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 				}
 				await propagateOneRecord(grant, target);
 			} catch (error) {
-				errors.push(`section_id ${row.section_id}: ${(error as Error).message}`);
+				// THE WIRE SENTENCE (RCZ-272): a level-2 curator reads `errors`, so a
+				// DedaloError's log-only `.message` (coordinates, SQL/path text) and a
+				// raw Postgres/fs message go to the log, the payload gets the sentence.
+				console.error(
+					`[tool_propagate_component_data] section_id ${row.section_id}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+				errors.push(`section_id ${row.section_id}: ${wireMessage(toDedaloError(error))}`);
 			}
 		}
 	});

@@ -23,7 +23,11 @@ import {
 	scanContextFromItem,
 } from '../../../src/core/media/files_info.ts';
 import { transcribeStoredPdf } from '../../../src/core/media/ingest/pdf_transcription.ts';
-import { buildMediaIdentifier, type MediaIdentity } from '../../../src/core/media/path.ts';
+import {
+	buildMediaIdentifier,
+	type MediaIdentity,
+	relativeFromAbsolute,
+} from '../../../src/core/media/path.ts';
 import {
 	applyProvenanceRepair,
 	resolveProvenanceRepair,
@@ -46,6 +50,7 @@ import {
 	getFilesInfoCore,
 	rotateVersionCore,
 } from '../../../src/core/media/tools/versions.ts';
+import { wireLine } from '../../../src/core/media/wire_line.ts';
 import {
 	type ToolActionContext,
 	type ToolResponse,
@@ -243,7 +248,9 @@ export async function buildVersion(ctx: ToolActionContext): Promise<ToolResponse
 						? 'ok'
 						: `Version built, but not every configured format could be written: ${built.errors.join('; ')}`,
 				errors: built.errors,
-				built: built.built,
+				// MEDIA-ROOT-RELATIVE (RCZ-135): the tool's payload never names the
+				// install's private media root (the av job's `created` is relative too).
+				built: built.built.map((path) => relativeFromAbsolute(path, pathOpts.mediaRoot)),
 				files_info: freshFilesInfo,
 			},
 			{ requestId: toolRequestId(ctx), extend: { job_id: built.jobId } },
@@ -310,7 +317,8 @@ export async function syncFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				bulkProcessId: null,
 			});
 		} catch (error) {
-			rebuildErrors = [(error as Error).message];
+			// The wire sentence (RCZ-135); the raw text goes to the log.
+			rebuildErrors = [wireLine(`regenerate of ${buildMediaIdentifier(identity)}`, error)];
 		}
 
 		// THE PROVENANCE REPAIR (T1-P04) — the one kernel update_cache runs too
@@ -508,12 +516,17 @@ async function deleteQualityHeld(
 				outcome.retired,
 			),
 			errors: outcome.errors,
-			moved: outcome.moved,
+			moved: wirePaths(outcome.moved, mediaContext.pathOpts.mediaRoot),
 			retired: outcome.retired,
 			files_info: outcome.filesInfo,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
+}
+
+/** Paths for the payload: media-root-relative, never the install's absolute root (RCZ-135). */
+function wirePaths(paths: readonly string[], mediaRoot: string | undefined): string[] {
+	return paths.map((path) => relativeFromAbsolute(path, mediaRoot));
 }
 
 /** delete_version: soft-delete one quality×extension file (thumb passes its extension). */
@@ -559,7 +572,7 @@ async function deleteVersionHeld(
 				outcome.retired,
 			),
 			errors: outcome.errors,
-			moved: outcome.moved,
+			moved: wirePaths(outcome.moved, mediaContext.pathOpts.mediaRoot),
 			retired: outcome.retired,
 			files_info: outcome.filesInfo,
 		},

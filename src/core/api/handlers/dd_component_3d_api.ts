@@ -5,7 +5,9 @@
  * 3D posterframe (PHP dd_component_3d_api). The tool's "Create posterframe"
  * for a 3D component uploads a client-rendered canvas snapshot to the staging
  * tree, then calls move_file_to_dir(target_dir:'posterframe') to bind it;
- * delete_posterframe removes it. Both are section WRITE → CSRF-gated.
+ * delete_posterframe removes it. Both are section WRITE → CSRF-gated, and both
+ * hold the component claim (media.build_running while an upload or a build holds
+ * it — RCZ-122).
  */
 
 import type { Rqo } from '../../concepts/rqo.ts';
@@ -61,21 +63,31 @@ async function threeDMoveFileAction(rqo: Rqo, context: ApiRequestContext): Promi
 	}
 
 	const { moveUploadedToMediaDir } = await import('../../media/tools/posterframe.ts');
-	const result: boolean = await moveUploadedToMediaDir({
-		ctx: resolved.ctx,
-		userId: (context.session as Session).userId,
-		keyDir,
-		tmpName,
-		targetDir,
-	});
-	// The bind wrote the posterframe AND rebuilt the thumb from it; persist the
-	// index so LIST MODE sees the thumb. 3d serves the stored files_info verbatim
-	// (only av re-scans per read), so without this the freshly captured picture
-	// existed on disk and nowhere else — measured: the panel showed it, every list
-	// kept the placeholder.
-	if (result === true) {
-		await persistMediaFilesInfo(resolved.ctx);
-	}
+	const { withAvComponentClaim } = await import('../../media/av_component_claim.ts');
+	// ONE WRITER PER COMPONENT (RCX-094, RCZ-122): the bind, its thumb and the
+	// write-back hold the component claim, so a snapshot of the OLD mesh cannot land
+	// after a new master's ingest retired the stale picture, nor race its persist.
+	const result: boolean = await withAvComponentClaim(
+		resolved.ctx.spec,
+		resolved.ctx.identity,
+		'posterframe',
+		async () => {
+			const bound = await moveUploadedToMediaDir({
+				ctx: resolved.ctx,
+				userId: (context.session as Session).userId,
+				keyDir,
+				tmpName,
+				targetDir,
+			});
+			// The bind wrote the posterframe AND rebuilt the thumb from it; persist the
+			// index so LIST MODE sees the thumb. 3d serves the stored files_info verbatim
+			// (only av re-scans per read), so without this the freshly captured picture
+			// existed on disk and nowhere else — measured: the panel showed it, every list
+			// kept the placeholder.
+			if (bound === true) await persistMediaFilesInfo(resolved.ctx);
+			return bound;
+		},
+	);
 
 	// A missing staged file is a REFUSAL, not a falsy success: nothing was bound,
 	// and the queue row must not be cleared as if it had been.
@@ -105,13 +117,20 @@ async function threeDDeletePosterframeAction(
 	// the posterframe, and nothing here can re-render a mesh, so the record goes
 	// back to its placeholder rather than serving a still of a file that is gone.
 	const { deletePosterframe } = await import('../../media/tools/posterframe.ts');
-	const outcome = await deletePosterframe(resolved.ctx);
-	const result = outcome.ok;
-	// Persist: 3d is NOT re-scanned per read (unlike av), so without this the stored
-	// index keeps claiming a thumb that has just left the tier.
-	if (result === true) {
-		await persistMediaFilesInfo(resolved.ctx);
-	}
+	const { withAvComponentClaim } = await import('../../media/av_component_claim.ts');
+	// Held like the bind (RCZ-122): the delete, its thumb and the write-back.
+	const result = await withAvComponentClaim(
+		resolved.ctx.spec,
+		resolved.ctx.identity,
+		'posterframe',
+		async () => {
+			const deleted = (await deletePosterframe(resolved.ctx)).ok;
+			// Persist: 3d is NOT re-scanned per read (unlike av), so without this the
+			// stored index keeps claiming a thumb that has just left the tier.
+			if (deleted === true) await persistMediaFilesInfo(resolved.ctx);
+			return deleted;
+		},
+	);
 
 	// Activity audit (PHP logger 'DELETE FILE' code 12, component_3d :665 —
 	// byte-identical payload to the av twin). Only on a real deletion.

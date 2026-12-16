@@ -883,15 +883,18 @@ function logFailedTerminal(record: JobRecord, status: JobStatus, logDetail?: str
 }
 
 /**
- * Record why a worker threw, on the FRAME side (the log line is the caller's):
- * a TYPED throw gives its wire sentence and its converter body; an untyped one
- * its raw text (the AV wrappers' Errors, as before — the one exempted raw push
- * of this file, error_taxonomy A6) and, unless it is the plain abort of a
- * stopped job (nothing typed to say), the `internal.*` body it converts to.
+ * Record why a worker threw, on the FRAME side (the log line is the caller's —
+ * failRun → finish logs the full raw text): ONE door for every throw (RCZ-272).
+ * A typed throw gives its wire sentence; an untyped one (the AV wrappers'
+ * Errors: an ffmpeg stderr tail, an absolute temp path) the sentence of the
+ * `internal.*` code it converts to — never its raw text, which the frame (served
+ * to the job's owner and kept in the pfile for 30 days) may not carry. The plain
+ * abort of a STOPPED job adds no line: nothing failed (endNeverStarted's rule).
+ * Unless stopped, the frame's `error` is the converter body.
  */
 function recordFailure(record: JobRecord, error: unknown, aborted: boolean): void {
 	if (isDedaloError(error)) record.errors.push(wireMessage(error));
-	else record.errors.push(error instanceof Error ? error.message : String(error));
+	else if (!aborted) record.errors.push(wireMessage(toDedaloError(error)));
 	// A STOPPED job carries no typed error, whatever shape the abort surfaced in
 	// (a stopped export throws the typed `export.cancelled`): the frame's `error`
 	// is the client's FAILURE signal (normalize_stream_error), and a user's own

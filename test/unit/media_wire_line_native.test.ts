@@ -7,6 +7,11 @@
  * — or a DedaloError's LOG-only `message` — names absolute server paths. Every media
  * door now builds such a line through wireLine (src/core/media/wire_line.ts): the
  * label + wireMessage on the wire, the raw text in the server log.
+ *
+ * RCZ-121/272 (Z5): the job frame's `errors` (ONE door, recordFailure — an
+ * untyped worker throw carries its internal sentence, never its text) and an av
+ * job's `faststart_error` (a FIXED sentence; the reason names the temp path,
+ * the binary and its stderr) are pinned by OUTCOME below.
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
@@ -15,8 +20,10 @@ import { dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { FASTSTART_DEGRADED_SENTENCE, faststartErrorOf } from '../../src/core/media/av_versions.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { MediaJobManager } from '../../src/core/media/jobs.ts';
 import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
 import { regenerateMediaDerivatives } from '../../src/core/media/repair.ts';
 import { wireLine } from '../../src/core/media/wire_line.ts';
@@ -150,4 +157,50 @@ describe('the update_cache door over a corrupt master (RCY-229, outcome)', () =>
 			for (const line of errors) expect(line).not.toContain(ROOT);
 		},
 	);
+});
+
+describe('a media job frame never carries a worker throw’s raw text (RCZ-272)', () => {
+	test('an untyped throw naming the media root: a sentence in `errors`, the root nowhere', async () => {
+		const manager = new MediaJobManager({ budgets: { media: 1 } });
+		const log = spyOn(console, 'error').mockImplementation(() => undefined);
+		const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+		try {
+			const record = manager.submit(
+				'wire_line_probe',
+				async () => {
+					throw new Error(`ffmpeg: ${ROOT}/av/404/x.mp4: Invalid data found`);
+				},
+				{ lane: 'media' },
+			);
+			const deadline = Date.now() + 2000;
+			while (manager.status(record.id)?.status !== 'error' && Date.now() < deadline)
+				await Bun.sleep(5);
+			const frame = mustGet(manager.status(record.id), 'job record');
+			expect(frame.status).toBe('error');
+			expect(frame.errors.length).toBe(1); // precondition: the failure IS reported
+			expect(JSON.stringify(frame.errors)).not.toContain(ROOT);
+			expect(JSON.stringify(frame.errors)).not.toContain('Invalid data');
+		} finally {
+			log.mockRestore();
+			warn.mockRestore();
+		}
+	});
+});
+
+describe('an av job’s faststart_error is a fixed sentence (RCZ-121)', () => {
+	test('a degraded relocation: the sentence, never the reason (temp path, stderr)', () => {
+		const reason = `qt-faststart failed on ${ROOT}/av/404/.tmp-x.mp4: last atom in file was not a moov atom`;
+		const line = faststartErrorOf({
+			built: `${ROOT}/av/404/x.mp4`,
+			faststart: { applied: false, via: 'qt-faststart', error: reason },
+		} as Parameters<typeof faststartErrorOf>[0]);
+		expect(line).toBe(FASTSTART_DEGRADED_SENTENCE);
+		expect(FASTSTART_DEGRADED_SENTENCE).not.toContain('/');
+		expect(
+			faststartErrorOf({
+				built: `${ROOT}/av/404/x.mp4`,
+				faststart: { applied: true, via: 'qt-faststart', error: null },
+			} as Parameters<typeof faststartErrorOf>[0]),
+		).toBeNull();
+	});
 });

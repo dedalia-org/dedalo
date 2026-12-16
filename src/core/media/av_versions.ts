@@ -501,9 +501,19 @@ export function submitAvTranscode(
 	return record.id;
 }
 
-/** The degradation an outcome carries, for the job payload (null when sound). */
-function faststartErrorOf(outcome: AvEncodeOutcome): string | null {
-	return 'built' in outcome ? (outcome.faststart?.error ?? null) : null;
+/**
+ * The job payload's sentence for a moov-relocation degradation, or null when
+ * sound. A FIXED sentence (RCZ-121): the engine's reason names the absolute temp
+ * path, the configured binary and its stderr, so it goes to the log (the encode
+ * already wrote it there, buildAvDerivative) and never into the frame a curator
+ * reads.
+ */
+export const FASTSTART_DEGRADED_SENTENCE =
+	'the version was built, but its index could not be moved to the front of the file, so it will not start playing before it has fully loaded (details in the server log)';
+
+export function faststartErrorOf(outcome: AvEncodeOutcome): string | null {
+	if (!('built' in outcome) || outcome.faststart?.error == null) return null;
+	return FASTSTART_DEGRADED_SENTENCE;
 }
 
 /**

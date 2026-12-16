@@ -6,13 +6,15 @@
  * tool_import_zotero, the two acquisition tools) wrote them out itself:
  *
  *  1. `processUploadedFile` — move the staged file into the media tree and
- *     build the derivatives. For av it also CLAIMS the component's build slot
- *     (A1-01, `claimAvBuildTarget`): one build per component;
+ *     build the derivatives. It first CLAIMS the component (A1-01, RCX-094,
+ *     RCZ-032 — `claimIngestTarget`, every media model): one writer per component;
  *  2. `persistUploadedMedia` — write the fresh files_info onto the record;
  *  3. start the deferred av transcode, AFTER step 2 commits (both write the
  *     same jsonb key — see IngestResult.startTranscode).
  *
- * The claim taken in step 1 is held until the transcode adopts it in step 3. A
+ * The claim taken in step 1 is held THROUGH step 2 (`holdThroughPersist`): an av
+ * transcode adopts it in step 3; every other model (and an av upload that needs
+ * no transcode) gives it back in the `finally` below, after the persist. A
  * caller whose step 2 threw never reached step 3, and a forgotten release left
  * the component refusing every upload and build until the process restarted —
  * tool_import_files had exactly that bug. So the release lives HERE, in a

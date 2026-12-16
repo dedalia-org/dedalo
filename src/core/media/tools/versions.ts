@@ -34,6 +34,7 @@ import {
 } from '../processing.ts';
 import { identityHasMediaFiles, retireOverlayIfNoMediaFiles } from '../svg_overlay.ts';
 import { rebuildThumb } from '../thumb.ts';
+import { wireLine } from '../wire_line.ts';
 import { type ApplyRotationOptions, applyRotationCore } from './rotation.ts';
 
 /**
@@ -402,7 +403,12 @@ export async function rebuildDerivedTiersAfterMasterDelete(
 				return { rebuilt: [], errors: [] };
 		}
 	} catch (error) {
-		return { rebuilt: [], errors: [(error as Error).message] };
+		// The wire sentence (RCZ-135): the raw text (an absolute raster path, a
+		// converter's stderr) is logged under the label, never put in the payload.
+		return {
+			rebuilt: [],
+			errors: [wireLine(`rebuild of ${spec.model} ${identity.componentTipo}`, error)],
+		};
 	}
 }
 

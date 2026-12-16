@@ -56,6 +56,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { config } from '../../../config/config.ts';
 import { NO_LANG } from '../../../config/data_langs.ts';
 import { type MediaTypeSpec, mediaTypeOf } from '../../concepts/media.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn, readMatrixRecord } from '../../db/matrix.ts';
@@ -87,6 +88,7 @@ import { resolveMasterSource } from '../processing.ts';
 import { readStoredMediaItems } from '../tool_support.ts';
 import { isLockTimeout, withPerRecordLockWait } from '../tools/files_info_persist.ts';
 import { extractPdfFileText } from '../tools/pdf_extract.ts';
+import { wireLine } from '../wire_line.ts';
 
 /** The write door name every transcription save is asked under. */
 export const TRANSCRIPTION_DOOR = 'media_ingest.transcription';
@@ -168,6 +170,26 @@ export function buildTranscriptionHtml(raw: string, offset: number): string | nu
 		.join('');
 }
 
+/**
+ * THE STORED-WEIGHT BOUND (RCZ-137): `DEDALO_PDF_TEXT_MAX_BYTES` bounds the VALUE
+ * the transcription stores, not only the extracted text. The HTML build escapes
+ * every `'`/`&`/`<` and turns every line break into `</p><p>`, so a text within
+ * the key could store up to ~6.5× it as ONE text_area value (plus its Time
+ * Machine copy). Past the key the transcription is refused, nothing written.
+ * Returns the refusal outcome, or null when the HTML fits.
+ */
+export function storedWeightRefusal(
+	html: string,
+	label: string,
+	cap: number = config.media.pdfTextMaxBytes,
+): PdfTranscriptionOutcome | null {
+	const bytes = Buffer.byteLength(html, 'utf8');
+	if (bytes <= cap) return null;
+	return outcome('failed', null, [
+		`${label}: the transcription (${String(bytes)} bytes) is larger than DEDALO_PDF_TEXT_MAX_BYTES (${String(cap)} bytes) — nothing was written`,
+	]);
+}
+
 /** The visible text of a stored text_area value: tags dropped, whitespace trimmed. */
 function visibleText(value: unknown): string {
 	if (typeof value !== 'string') return '';
@@ -209,9 +231,10 @@ export async function transcribePdf(
 		if (targetTipo === null) return outcome('no_target', null);
 		return await transcribeInto(input, targetTipo);
 	} catch (error) {
-		const message = `transcription '${targetTipo ?? identity.componentTipo}': ${(error as Error).message} — nothing was written`;
-		console.warn(`[pdf_transcription] ${message}`);
-		return outcome('failed', targetTipo, [message]);
+		// THE WIRE LINE (RCY-229, RCZ-126): the raw text (an fs/Postgres message, an
+		// absolute path) is logged under the label; the outcome carries the sentence.
+		const line = wireLine(`transcription '${targetTipo ?? identity.componentTipo}'`, error);
+		return outcome('failed', targetTipo, [`${line} — nothing was written`]);
 	}
 }
 
@@ -301,12 +324,13 @@ async function extractTranscription(
 	try {
 		raw = await extractPdfFileText(source, { method: 'text', keepPageBreaks: true });
 	} catch (error) {
+		// pdftotext's stderr and the absolute master path stay in the log (RCZ-126).
 		return outcome('failed', null, [
-			`${label}: the text could not be extracted (${(error as Error).message}) — nothing was written`,
+			`${wireLine(`${label}: the text could not be extracted`, error)} — nothing was written`,
 		]);
 	}
 	const html = buildTranscriptionHtml(raw, await storedOffset(identity));
-	if (html !== null) return html;
+	if (html !== null) return storedWeightRefusal(html, label) ?? html;
 	const why = input.mode === 'overwrite' ? ' (OCR was not requested, or found no text)' : '';
 	return outcome('no_text', null, [
 		`${label}: the PDF has no text layer${why} — nothing was written`,
@@ -390,7 +414,7 @@ async function writeLocked(
 			]);
 		}
 		return outcome('failed', grant.componentTipo, [
-			`${label}: save failed (${(error as Error).message}) — nothing was written`,
+			`${wireLine(`${label}: save failed`, error)} — nothing was written`,
 		]);
 	}
 }

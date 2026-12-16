@@ -1,5 +1,5 @@
 /**
- * One writer per media component, for every model but pdf (RCX-094).
+ * One writer per media component, every media model (RCX-094; pdf since RCZ-032).
  *
  * The component claim began as av's (v6's build lock). An image, svg or 3d upload
  * took none, so two concurrent ingests of one component — or an ingest racing a
@@ -7,18 +7,19 @@
  * derivative builds and files_info write-backs. The ingest now claims the
  * component like av does, and the ingest DOOR (ingestAndPersist) holds it THROUGH
  * its persist (holdThroughPersist; released by releaseBuildClaim); the synchronous rebuild doors
- * take the same claim (withAvComponentClaim). pdf is the deliberate exception:
- * its live OCR job is superseded by a new master, not a reason to refuse one.
+ * take the same claim (withAvComponentClaim). pdf too (RCZ-032 — it ran unheld,
+ * and two concurrent pdf uploads interleaved move, web copy, covers and persist);
+ * its live OCR job is NOT a holder of the component (own tier key), so a new
+ * master still supersedes it (RCY-216) rather than being refused by it.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import {
 	avComponentTarget,
-	holdsComponentClaim,
 	withAvComponentClaim,
 } from '../../src/core/media/av_component_claim.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
@@ -70,9 +71,42 @@ const upload = (tmpName: string, holdThroughPersist = true) =>
 	});
 
 describe('RCX-094: an image component has one writer at a time', () => {
-	test('the model rule: every media model holds its component but pdf', () => {
-		expect(holdsComponentClaim(image)).toBe(true);
-		expect(holdsComponentClaim(pdf)).toBe(false);
+	test('pdf holds its component too (RCZ-032): a held pdf refuses a second upload BEFORE the move, and every rebuild door', async () => {
+		const pdfIdentity = { ...identity, componentTipo: 'test85', sectionId: 9_032 };
+		const dir = stagingDir(USER, KEY, ROOT);
+		mkdirSync(dir, { recursive: true });
+		const staged = join(dir, 'second.pdf');
+		writeFileSync(staged, '%PDF-1.4\n%%EOF\n');
+		const held = mustGet(
+			mediaJobs.claimTarget(avComponentTarget(pdfIdentity, 'ingest')),
+			'pdf claim',
+		);
+		try {
+			const refused = await refusalOf(
+				processUploadedFile({
+					holdThroughPersist: true,
+					spec: pdf,
+					identity: pdfIdentity,
+					pathOpts,
+					userId: USER,
+					keyDir: KEY,
+					tmpName: 'second.pdf',
+					extension: 'pdf',
+				}),
+			);
+			expect(refused.code).toBe('media.build_running');
+			expect(existsSync(staged)).toBe(false); // discarded, as v6 did
+			expect([...new Bun.Glob('pdf/**/test85_test3_9032*').scanSync({ cwd: ROOT })]).toEqual([]); // nothing moved into the media tree
+			const rebuild = await refusalOf(
+				withAvComponentClaim(pdf, pdfIdentity, 'regenerate', async () => 'ran'),
+			);
+			expect(rebuild.code).toBe('media.build_running');
+		} finally {
+			held.release();
+		}
+		expect(await withAvComponentClaim(pdf, pdfIdentity, 'regenerate', async () => 'ran')).toBe(
+			'ran',
+		);
 	});
 
 	test.if(HAVE_MAGICK)(

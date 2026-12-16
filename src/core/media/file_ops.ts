@@ -59,6 +59,8 @@ import {
 	type MediaPathOptions,
 	posterframeLocation,
 } from './path.ts';
+import { svgOverlayLocation } from './svg_location.ts';
+import { wireLine } from './wire_line.ts';
 
 /**
  * PHP `date('Y-m-d_Hi')` — the `move_deleted_file` stamp, i.e. every soft-delete:
@@ -511,15 +513,33 @@ async function withMoverAvHold<T>(
 }
 
 /**
- * The movers' av rule: an av identity's files move only while the hold has its
- * WHOLE component (every lang), re-checked on disk per identity (A1-01 review
- * F3). A component another holder has (a build, an upload, a conform), or a
- * hold reclaimed meanwhile, THROWS `media.build_running` — the walk reports it
- * as that component's error and its files stay where they are (recoverable:
- * re-run the sweep), never moved under a build writing them. Other models pass.
+ * The movers' hold rule: a media identity's files move only while the hold has
+ * its WHOLE component (every lang), re-checked on disk per identity (A1-01
+ * review F3). Every media model (RCZ-122 — the av-only rule let a delete or a
+ * restore move an image/svg/3d/pdf ingest's files mid-write). A component
+ * another holder has (a build, an upload, a rebuild door), or a hold reclaimed
+ * meanwhile, THROWS `media.build_running` — the walk reports it as that
+ * component's error and its files stay where they are (recoverable: re-run the
+ * sweep), never moved under a writer.
  */
-function requireMoverSlot(hold: AvRecordHold, spec: MediaTypeSpec, identity: MediaIdentity): void {
-	if (spec.model === 'component_av') hold.require(identity.componentTipo);
+function requireMoverSlot(hold: AvRecordHold, identity: MediaIdentity): void {
+	hold.require(identity.componentTipo);
+}
+
+/**
+ * The image SVG envelope of an identity (component_image only), or null. Not a
+ * quality slot — no quality walk reaches it — so the movers retire and restore
+ * it beside the posterframe (RCZ-156: a delete or a wipe left it live, and a
+ * re-upload to the freed address repointed the deleted record's drawing).
+ */
+function envelopePathOf(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): string | null {
+	return spec.model === 'component_image'
+		? svgOverlayLocation(spec, identity, pathOpts).absolutePath
+		: null;
 }
 
 /**
@@ -598,7 +618,9 @@ async function walkSectionMedia(
 			}
 			outcome.components.push({ tipo: componentTipo, model });
 		} catch (error) {
-			outcome.errors.push(`${componentTipo} (${model}): ${(error as Error).message}`);
+			// The wire sentence (RCZ-272 class): the errors reach callers that answer
+			// a curator (the TM restore); the raw text (an fs path) goes to the log.
+			outcome.errors.push(wireLine(`${componentTipo} (${model})`, error));
 		}
 	}
 	return outcome;
@@ -624,7 +646,7 @@ export async function removeSectionMediaFiles(
 	const now = options.now ?? new Date();
 	return withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
 		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
-			requireMoverSlot(hold, spec, identity);
+			requireMoverSlot(hold, identity);
 			const moved: string[] = [];
 			for (const [quality, extension] of managedFileSlots(spec)) {
 				const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
@@ -640,9 +662,10 @@ export async function removeSectionMediaFiles(
 			// delete path moved it in neither shape, so a deleted interview left its
 			// still frame in a live folder — the one image of the record every list
 			// view shows.
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null) {
-				const target = moveToDeleted(posterframe.absolutePath, {
+			const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
+			for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
+				if (extra === null) continue;
+				const target = moveToDeleted(extra, {
 					now,
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
@@ -683,7 +706,7 @@ export async function restoreDeletedSectionMediaFiles(
 ): Promise<SectionMediaFilesOutcome> {
 	return withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
 		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
-			requireMoverSlot(hold, spec, identity);
+			requireMoverSlot(hold, identity);
 			const restored: string[] = [];
 			for (const [quality, extension] of managedFileSlots(spec)) {
 				const live = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
@@ -691,12 +714,13 @@ export async function restoreDeletedSectionMediaFiles(
 				const target = restoreNewest(versions, live, pathOpts.mediaRoot);
 				if (target !== null) restored.push(target);
 			}
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null) {
-				const { dir, stem, extension } = splitPath(posterframe.absolutePath);
+			const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
+			for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
+				if (extra === null) continue;
+				const { dir, stem, extension } = splitPath(extra);
 				const target = restoreNewest(
 					listDeletedIn(dir, stem, extension),
-					posterframe.absolutePath,
+					extra,
 					pathOpts.mediaRoot,
 				);
 				if (target !== null) restored.push(target);

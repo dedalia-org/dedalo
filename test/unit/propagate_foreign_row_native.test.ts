@@ -11,6 +11,8 @@
  *     carries one, so authorizeRow is driven directly) → `invalid record
  *     address (request.invalid)`.
  * The run goes on: the member rows after them are written.
+ * A row whose WRITE throws (RCZ-272) reports the error's wire sentence, never
+ * its raw text (a path, SQL) — the raw text goes to the log.
  *
  * HONEST LIMIT: the membership sentence uses the same words as the door's own
  * publicMessage today, so a mutant echoing that publicMessage is EQUIVALENT
@@ -21,7 +23,8 @@
  * activity swept after.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as matrixWrite from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -187,6 +190,25 @@ describe.if(DB_READY)(
 				expect(JSON.stringify(await textOf(OWNER, id))).toContain('propagated');
 			}
 			expect(await textOf(OTHER, 1)).toBeNull();
+		});
+
+		test('a row whose write throws reports the wire sentence, never the raw text (RCZ-272)', async () => {
+			const secret = '/srv/private/dedalo/media relation "matrix_test" deadlock detected';
+			const failing = spyOn(matrixWrite, 'readMatrixKeyForUpdate').mockImplementation(async () => {
+				throw new Error(secret);
+			});
+			const log = spyOn(console, 'error').mockImplementation(() => undefined);
+			let result: PropagateResult;
+			try {
+				result = await propagate([{ section: OWNER, id: 1 }]);
+			} finally {
+				failing.mockRestore();
+				log.mockRestore();
+			}
+			expect(result.errors.length).toBe(1);
+			expect(result.errors[0]).toStartWith('section_id 1: ');
+			expect(result.errors[0]).not.toContain('/srv/private');
+			expect(result.errors[0]).not.toContain('deadlock');
 		});
 
 		test('a row the write scope refuses is `out of the user scope`, the run goes on', async () => {

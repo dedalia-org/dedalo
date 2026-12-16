@@ -24,47 +24,16 @@ import { writeAtomically } from './atomic.ts';
 import { getDimensions } from './engine/imagemagick.ts';
 import { managedFileSlots, moveToDeleted } from './file_ops.ts';
 import { recordFromColumns, resolveMediaPathOptions } from './ontology_path.ts';
-import {
-	additionalPath,
-	assertInsideMediaRoot,
-	buildMediaLocation,
-	type MediaIdentity,
-	type MediaPathOptions,
-	mediaFileId,
-	requireMediaRoot,
-} from './path.ts';
+import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
+// The envelope's LOCATION lives in a leaf module (svg_location.ts) so the record
+// movers (file_ops.ts, which this module imports) can retire and restore the
+// envelope without an import cycle (RCZ-156). Re-exported: this module stays the
+// envelope's public face.
+import { svgOverlayLocation } from './svg_location.ts';
 import { ENVELOPE_REFUSALS, svgEnvelopeRefusal } from './svg_safety.ts';
 import { fileVersionToken } from './url_version.ts';
 
-/** A resolved SVG-envelope location (relative URL/path + absolute FS path). */
-export interface SvgLocation {
-	/** Media-root-relative path, leading slash (e.g. /image/svg/0/rsc29_rsc170_1.svg). */
-	relativePath: string;
-	/** Absolute filesystem path, confined inside the media root. */
-	absolutePath: string;
-}
-
-/** Compute the SVG-envelope location for an image identity (PHP get_svg_file_path). */
-export function svgOverlayLocation(
-	spec: MediaTypeSpec,
-	identity: MediaIdentity,
-	pathOpts: MediaPathOptions,
-): SvgLocation {
-	// The FILE STEM (path.ts mediaFileId): an image's `properties.image_id` value
-	// names the envelope exactly as it names the rasters (PHP get_svg_file_path →
-	// get_id), so a PHP-era `<stem>.svg` is the one this finds.
-	const identifier = mediaFileId(identity, pathOpts);
-	const bucket =
-		pathOpts.additionalPathOverride != null && pathOpts.additionalPathOverride !== ''
-			? pathOpts.additionalPathOverride
-			: additionalPath(identity.sectionId, pathOpts.maxItemsFolder);
-	// folder + initial_media_path + '/svg' + additional_path  (literal 'svg' segment)
-	const relativeDir = `${spec.folder}${pathOpts.initialMediaPath}/svg${bucket}`;
-	const relativePath = `${relativeDir}/${identifier}.svg`;
-	const root = requireMediaRoot(pathOpts.mediaRoot);
-	const absolutePath = assertInsideMediaRoot(`${root}${relativePath}`, root);
-	return { relativePath, absolutePath };
-}
+export { type SvgLocation, svgOverlayLocation } from './svg_location.ts';
 
 /**
  * Build the default SVG envelope string (PHP create_default_svg_string_node):

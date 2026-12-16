@@ -34,14 +34,19 @@
  *                        served on the reads
  *       CONTROL        → served; the returned identity equals the grant
  *  3. the model gate — AFTER the pair and the scope (no ontology oracle);
- *  4. the frozen media spec + the language-NEUTRAL identity (lang:null) + pathOpts.
+ *  4. the frozen media spec + the identity's lang FROM THE ONTOLOGY (mediaToolLang:
+ *     null untranslatable, the request's project lang translatable — RCZ-138) +
+ *     RECORD-scoped pathOpts;
+ *  5. both 3D doors hold the component claim (RCZ-122): media.build_running while
+ *     an upload or a build holds it, nothing reached.
  *
  * The record is ENGINE-BUILT (createSectionRecord, in project P) — no phantom
  * id, no raw seeding. No 3D happy path writes media: the "missing staged
  * source" case only stats a non-existent path.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import type { ActionHandler, ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
 import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
@@ -52,6 +57,9 @@ import {
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
+import { mediaJobs } from '../../src/core/media/jobs.ts';
+import * as resolver from '../../src/core/ontology/resolver.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
@@ -424,9 +432,12 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			expect(refusal.coordinates).toMatchObject({ expected: 'component_av' });
 		});
 
-		test('the resolved ctx is language-NEUTRAL and carries the frozen spec', async () => {
+		test('an UNtranslatable component: lang null whatever is sent; the frozen spec; record-scoped paths', async () => {
 			const result = await resolveMediaActionContext(
-				rqoOf({ tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId }),
+				rqoOf(
+					{ tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId },
+					{ lang: config.menu.projectsDefaultLangs[0] },
+				),
 				contextFor(ids.control),
 				2,
 				'component_3d',
@@ -439,7 +450,42 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				lang: null,
 			});
 			expect(ctx.spec).toBe(mustGet(mediaTypeOf('component_3d'), 'the component_3d media spec'));
-			expect(ctx.pathOpts).toEqual({ initialMediaPath: '', maxItemsFolder: 1000 });
+			// RECORD-scoped (RCZ-138): the bucket and stem are resolved for THIS record.
+			expect(ctx.pathOpts).toEqual({
+				initialMediaPath: '',
+				maxItemsFolder: 1000,
+				additionalPathOverride: null,
+				fileIdOverride: null,
+			});
+		});
+
+		test('a TRANSLATABLE component (RCZ-138): the identity carries the requested project lang, a foreign lang is refused', async () => {
+			const lang = mustGet(config.menu.projectsDefaultLangs.at(-1), 'a project lang');
+			// The suite TLD holds no translatable av/3d; the ontology's answer is the one input.
+			const translatable = spyOn(resolver, 'getTranslatableByTipo').mockImplementation(
+				async (tipo: string) => tipo === COMPONENT_3D,
+			);
+			try {
+				const source = { tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId };
+				const result = await resolveMediaActionContext(
+					rqoOf(source, { lang }),
+					contextFor(ids.control),
+					2,
+					'component_3d',
+				);
+				expect(result.ctx.identity.lang).toBe(lang);
+				const refusal = await refusalOf(
+					resolveMediaActionContext(
+						rqoOf(source, { lang: 'lg-zzz' }),
+						contextFor(ids.control),
+						2,
+						'component_3d',
+					),
+				);
+				expect(refusal.code).toBe('request.invalid_options');
+			} finally {
+				translatable.mockRestore();
+			}
 		});
 
 		test('section_id is coerced to a number on the identity', async () => {
@@ -503,6 +549,33 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				);
 			});
 		}
+
+		test('RCZ-122: both 3D doors refuse while the component is held, before touching anything', async () => {
+			const identity = {
+				componentTipo: COMPONENT_3D,
+				sectionTipo: SECTION,
+				sectionId: recordId,
+				lang: null,
+			};
+			const held = mustGet(
+				mediaJobs.claimTarget(avComponentTarget(identity, 'ingest')),
+				'3d component claim',
+			);
+			try {
+				const bind = await refusalOf(move(rqoOf(source(), MOVE_OPTIONS), contextFor(ids.control)));
+				expect(bind.code).toBe('media.build_running');
+				const deletePosterframe = mustGet(
+					component3dApiActions.delete_posterframe,
+					'delete_posterframe',
+				);
+				const removal = await refusalOf(
+					deletePosterframe(rqoOf(source()), contextFor(ids.control)),
+				);
+				expect(removal.code).toBe('media.build_running');
+			} finally {
+				held.release();
+			}
+		});
 
 		test('a missing staged source is a 404 REFUSAL, not a falsy success', async () => {
 			const refusal = await refusalOf(move(rqoOf(source(), MOVE_OPTIONS), contextFor(ids.control)));

@@ -71,11 +71,6 @@ export const SECTION_SCOPED_PATH_OPTION_CALLERS: ReadonlyArray<{
 			"NOT migration debt: the grid resolves properties.additional_path ITSELF (mediaCellUrl), because its export grammar deliberately omits initial_media_path and is oracle-pinned — it reads this resolver only for the parts it shares (initial_media_path). Its own bucket resolution must stay in step with normalizeAdditionalPath; its image_id stem goes through resolveFileIdOverride, the writer's own resolver",
 	},
 	{
-		file: 'src/core/api/handlers/media_action_context.ts',
-		reason:
-			'holds the request section_id; av/3d only today (no image_id), but a record-scoped additional_path is still owed',
-	},
-	{
 		file: 'tools/tool_export/server/writers/media_zip.ts',
 		reason:
 			'caches options per (section, component) and reads only relativeDir, so the image_id stem never matters to it — but a record-scoped additional_path bucket does: a record with a named bucket is exported from the numeric one (neighbour of T1-10, not fixed by it)',

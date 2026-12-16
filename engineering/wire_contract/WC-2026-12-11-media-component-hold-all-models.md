@@ -19,3 +19,27 @@
 - **Gate reconciliation:** no parity fixture records a concurrent media write; no
   re-harvest. Gate: `media_ingest_component_hold_native` (held through the persist;
   second upload and a rebuild door refused; released → both proceed).
+
+## Addendum 2026-12-16 — pdf, the 3D posterframe doors and the record doors (RCZ-032, RCZ-122, RCZ-156, RCZ-138)
+
+- **Shape before:** `component_pdf` took no claim (two concurrent pdf uploads interleaved
+  move, web copy, covers and files_info persist). `dd_component_3d_api` `move_file_to_dir`
+  / `delete_posterframe` ran unheld. The record doors (delete, data wipe, TM undelete, bulk
+  revert) held av components only; an image/svg/3d/pdf ingest's files could be moved
+  mid-write. Record delete/wipe left the image SVG envelope live (a re-upload to the
+  freed address repointed the old drawing); TM undelete did not restore it.
+  `dd_component_av_api` / `dd_component_3d_api` built the identity with `lang: null` and
+  section-scoped path options.
+- **Shape after:** every media model holds the component claim at every door listed
+  above (`holdsComponentClaim` retired). A pdf's live OCR job is not a holder (own tier
+  key): a new master still supersedes it (RCY-216). Both 3D posterframe actions answer
+  `media.build_running` (409) while the component is held. The record hold covers every
+  media component the section declares or the media column keys; the movers refuse any
+  media slot they do not hold. The movers retire / restore the image envelope with the
+  record's files. The av/3d actions' identity lang is the ontology's (`mediaToolLang`:
+  `null` untranslatable, the request's project lang — `options.lang` / `source.lang` —
+  translatable, a foreign lang `request.invalid_options`); path options are record-scoped.
+- **Gate reconciliation:** no parity fixture records these doors on a held component or a
+  translatable av/3d. Gates: `media_ingest_component_hold_native` (pdf leg),
+  `av_record_media_hold_native` (image/pdf/3d record hold, image mover + envelope
+  retire/restore), `media_action_context_native` (3D doors held; lang legs).

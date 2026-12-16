@@ -26,9 +26,10 @@ export function avActionFail(reason: string, cause?: unknown): never {
 /**
  * Resolve the language-neutral media context for a component API action and
  * AUTHORIZE it through the write door (closure Step 3, SEC-2-media;
- * WC-2026-09-30-media-pair-scope). Posterframes / media files are
- * DEDALO_DATA_NOLAN — lang:null, matching the identifier the section read
- * serves. Returns the context AND the grant it was built from, or THROWS the
+ * WC-2026-09-30-media-pair-scope). The identity's lang is the ontology's
+ * (mediaToolLang: null for an untranslatable component, the request's project
+ * lang for a translatable one — RCZ-138), and the path options are
+ * record-scoped. Returns the context AND the grant it was built from, or THROWS the
  * registered refusal (ERRORS_SPEC §4 — a helper may exist only if it throws).
  *
  * ORDER, and why:
@@ -95,14 +96,30 @@ export async function resolveMediaActionContext(
 	const spec = mediaTypeOf(expectedModel);
 	if (spec === null) avActionFail(`${expectedModel} media spec unavailable`);
 
+	// THE MEDIA LANGUAGE (RCZ-138): the ontology decides, as for every media tool
+	// (mediaToolLang) — a translatable av/3d stores one item and one file set per
+	// lang, so a lang-null identity addressed files that never exist and its
+	// write-back overwrote every lang's files_info with that empty scan.
+	const { mediaToolLang } = await import('../../media/tool_support.ts');
+	const { getTranslatableByTipo } = await import('../../ontology/resolver.ts');
+	const requested =
+		(rqo.options as { lang?: unknown } | undefined)?.lang ??
+		(rqo.source as { lang?: unknown } | undefined)?.lang;
+	const lang = mediaToolLang(await getTranslatableByTipo(grant.componentTipo), requested);
 	const { resolveMediaPathOptions } = await import('../../media/ontology_path.ts');
 	const identity = {
 		componentTipo: grant.componentTipo,
 		sectionTipo: grant.sectionTipo,
 		sectionId: grant.sectionId,
-		lang: null,
+		lang,
 	};
-	const pathOpts = await resolveMediaPathOptions(grant.componentTipo, grant.sectionTipo);
+	// RECORD-SCOPED (the grant's section_id): `additional_path`'s bucket is this
+	// record's sibling value, where the ingest wrote.
+	const pathOpts = await resolveMediaPathOptions(
+		grant.componentTipo,
+		grant.sectionTipo,
+		grant.sectionId,
+	);
 	return { ctx: { spec, identity, pathOpts }, grant };
 }
 

@@ -18,15 +18,16 @@
  * before they act, that the claim's lock is still ours on disk — an operation
  * whose hold another instance reclaimed while it awaited publishes nothing.
  *
- * EVERY MEDIA MODEL BUT PDF (RCX-094). The hold began as av's (v6's build
- * lock), but two concurrent ingests of one image, svg or 3d component — or an
- * ingest racing a Regenerate / update-cache rebuild — interleaved their master
- * moves, derivative builds and files_info write-backs just the same. So image,
- * svg and 3d take the same component claim, at the same doors (holdsComponentClaim).
- * PDF is the exception, deliberately: its long OCR job is a live job on the
- * component, and a new master SUPERSEDES that job (RCY-216) instead of being
- * refused by it — a pdf ingest binds its OCR hand-off and persist to the master's
- * fingerprint instead (process_uploaded_file ocrHandoff).
+ * EVERY MEDIA MODEL (RCX-094, RCZ-032). The hold began as av's (v6's build
+ * lock), but two concurrent ingests of one image, svg, 3d or pdf component — or
+ * an ingest racing a Regenerate / update-cache rebuild — interleaved their
+ * master moves, derivative builds and files_info write-backs just the same. So
+ * every media model takes the same component claim, at the same doors. PDF too:
+ * its long OCR job is NOT a holder of the component claim (it occupies its own
+ * tier key, pdf_ocr.ts ocrJobTarget), so a new master still SUPERSEDES that job
+ * (RCY-216 — stopped after the upload's refusals, before the move) instead of
+ * being refused by it; what the claim excludes is a second ingest or a rebuild
+ * door interleaving with this one.
  *
  * NOT for code already running under the component's hold: the ingest (its
  * upload claim) and the transcode job call the same thumb/posterframe cores —
@@ -34,7 +35,7 @@
  * taken at the OPERATION's entry, never inside the shared cores.
  */
 
-import type { MediaTypeSpec } from '../concepts/media.ts';
+import { isMediaModel, type MediaTypeSpec } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { declaredSectionComponents } from '../section/record/declared_components.ts';
@@ -58,29 +59,19 @@ export function avComponentTarget(identity: MediaIdentity, quality: string): Job
 }
 
 /**
- * Whether a model's writes take the component claim: every media model but pdf
- * (see the module header, RCX-094).
- */
-export function holdsComponentClaim(spec: MediaTypeSpec): boolean {
-	return spec.model !== 'component_pdf';
-}
-
-/**
  * Run `work` holding the media component — or refuse with `media.build_running`
- * when a build, an upload or another operation holds it. A pdf runs `work`
- * directly (holdsComponentClaim).
+ * when a build, an upload or another operation holds it. Every media model.
  *
  * `tier` names what the operation writes (a quality, 'posterframe', …): it is
  * the claim's tier key and the log's word, never the scope — the scope is the
  * component.
  */
 export async function withAvComponentClaim<T>(
-	spec: MediaTypeSpec,
+	_spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	tier: string,
 	work: () => Promise<T>,
 ): Promise<T> {
-	if (!holdsComponentClaim(spec)) return await work();
 	const target = avComponentTarget(identity, tier);
 	const claim = mediaJobs.claimTarget(target);
 	if (claim === null) {
@@ -100,7 +91,8 @@ export async function withAvComponentClaim<T>(
 const RECORD_HOLD_TIER = 'record_media';
 
 /**
- * A RECORD-WIDE av hold (A1-01 review M3, F4): the WHOLE av components — every
+ * A RECORD-WIDE media hold (A1-01 review M3, F4; every media model since RCZ-122 —
+ * the class name is av's for history): the WHOLE media components — every
  * lang, the untranslatable slot and any lang a build may start later — that a
  * record delete, a data wipe or a Time Machine restore moves files of. Taken as
  * whole-component claims (`mediaJobs.claimWholeComponents`, scope
@@ -170,26 +162,28 @@ function recordHoldRefusal(
 ): DedaloError {
 	const target = `${sectionTipo}|${sectionId}|${componentTipos.join(',')}`;
 	return new DedaloError('media.build_running', {
-		message: `record media refused: a build or another operation holds an av component of ${target}`,
+		message: `record media refused: a build or another operation holds a media component of ${target}`,
 		coordinates: { target },
 	});
 }
 
 /**
- * HOLD every av component of a record — whole, every lang — or refuse with
+ * HOLD every media component of a record — whole, every lang — or refuse with
  * `media.build_running` BEFORE the caller writes anything (a delete, a wipe, an
- * undelete). The components: the av components the section DECLARES (an upload
- * in progress has written no media key yet) plus any av key the media column
- * holds. All or none: on a refusal nothing stays held. The caller releases the
- * hold in a `finally` AFTER its file sweep, passing it to the mover
- * (`SectionMediaFilesOptions.avHold`).
+ * undelete). Every media model (RCZ-122: the av-only rule let a delete move an
+ * image ingest's files mid-write). The components: the media components the
+ * section DECLARES (an upload in progress has written no media key yet) plus any
+ * media key the media column holds. All or none: on a refusal nothing stays
+ * held. The caller releases the hold in a `finally` AFTER its file sweep,
+ * passing it to the mover (`SectionMediaFilesOptions.avHold`). The name keeps
+ * its av-era spelling: its callers live in other subsystems' files.
  */
 export async function holdRecordAvComponents(
 	sectionTipo: string,
 	sectionId: number,
 	mediaColumn: unknown,
 ): Promise<AvRecordHold> {
-	const components = await recordAvComponents(sectionTipo, mediaColumn);
+	const components = await recordMediaComponents(sectionTipo, mediaColumn);
 	const hold = new AvRecordHold(sectionTipo, sectionId);
 	if (!hold.takeComponents(components)) {
 		throw recordHoldRefusal(sectionTipo, sectionId, components);
@@ -197,25 +191,27 @@ export async function holdRecordAvComponents(
 	return hold;
 }
 
-/** The av component tipos of a record: declared by its section, or keyed in its media column. */
-async function recordAvComponents(sectionTipo: string, mediaColumn: unknown): Promise<string[]> {
+/** The media component tipos of a record: declared by its section, or keyed in its media column. */
+async function recordMediaComponents(sectionTipo: string, mediaColumn: unknown): Promise<string[]> {
 	const tipos = new Set<string>();
 	for (const component of await declaredSectionComponents(sectionTipo)) {
-		if (component.model === 'component_av') tipos.add(component.tipo);
+		if (isMediaModel(component.model)) tipos.add(component.tipo);
 	}
-	for (const tipo of await mediaColumnAvTipos(mediaColumn, tipos)) tipos.add(tipo);
+	for (const tipo of await mediaColumnMediaTipos(mediaColumn, tipos)) tipos.add(tipo);
 	return [...tipos];
 }
 
-/** The av tipos a media column keys that `known` does not already hold (a section that no longer declares them). */
-async function mediaColumnAvTipos(
+/** The media tipos a media column keys that `known` does not already hold (a section that no longer declares them). */
+async function mediaColumnMediaTipos(
 	mediaColumn: unknown,
 	known: ReadonlySet<string>,
 ): Promise<string[]> {
 	if (mediaColumn === null || typeof mediaColumn !== 'object') return [];
 	const found: string[] = [];
 	for (const tipo of Object.keys(mediaColumn)) {
-		if (!known.has(tipo) && (await getModelByTipo(tipo)) === 'component_av') found.push(tipo);
+		if (known.has(tipo)) continue;
+		const model = await getModelByTipo(tipo);
+		if (model !== null && isMediaModel(model)) found.push(tipo);
 	}
 	return found;
 }

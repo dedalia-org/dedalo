@@ -33,7 +33,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 // The av encoder lives in ../av_versions.ts — ONE encoder for ingest and for the
 // media-versions tool's per-quality build (see that module's header).
-import { avComponentTarget, holdsComponentClaim } from '../av_component_claim.ts';
+import { avComponentTarget } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import { moveToDeleted } from '../file_ops.ts';
@@ -235,7 +235,7 @@ export interface IngestResult {
 	 * MUST release it after its persist (always, under holdThroughPersist), or
 	 * every upload and build of that component is refused until the process
 	 * restarts. Call it in a `finally` around persist + startTranscode:
-	 * idempotent, a no-op after startTranscode and for pdf (which takes no hold).
+	 * idempotent, a no-op after startTranscode.
 	 */
 	releaseBuildClaim: () => void;
 }
@@ -582,7 +582,7 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	const quality = ingestQualityOf(input);
 	// THE LAST PRE-MOVE REFUSAL (A1-01, RCX-094): a build, an upload or another
 	// operation holds this component. From here the claim occupies the whole
-	// component (one writer per component, v6's build lock — every model but pdf)
+	// component (one writer per component, v6's build lock — every media model)
 	// until the job adopts it (startTranscode), the CALLER releases it
 	// (releaseBuildClaim, after its persist — input.holdThroughPersist, the door's
 	// mode, RCX-094), an ingest that offers no transcode returns without that mode,
@@ -590,28 +590,28 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	const claim = claimIngestTarget(input, pathOpts);
 	try {
 		const ingested = await ingestUnderClaim(input, pathOpts, quality, claim);
-		if (releasesOnReturn(input, ingested)) claim?.release();
-		return { ...ingested, releaseBuildClaim: () => claim?.release() };
+		if (releasesOnReturn(input, ingested)) claim.release();
+		return { ...ingested, releaseBuildClaim: () => claim.release() };
 	} catch (error) {
-		claim?.release();
+		claim.release();
 		throw error;
 	}
 }
 
 /**
- * The ingest UNDER its av claim (A1-01 review F3): every publication step of it
- * (the posterframe/thumb mint's atomic renames) re-checks that the claim's lock
- * is still ours on disk, and its transcode submit refuses to adopt a claim
- * another instance reclaimed meanwhile. No claim (every non-av model): as is.
+ * The ingest UNDER its component claim (A1-01 review F3): every publication step
+ * of it (the master move, the derivative builds' atomic renames, the
+ * posterframe/thumb mint) re-checks that the claim's lock is still ours on disk,
+ * and an av transcode submit refuses to adopt a claim another instance
+ * reclaimed meanwhile. Every media model (RCX-094, RCZ-032).
  */
 function ingestUnderClaim(
 	input: IngestInput,
 	pathOpts: MediaPathOptions,
 	quality: string | undefined,
-	claim: JobTargetClaim | null,
+	claim: JobTargetClaim,
 ): Promise<Omit<IngestResult, 'releaseBuildClaim'>> {
-	const run = () => ingestStaged(input, pathOpts, quality, claim);
-	return claim === null ? run() : mediaJobs.runUnderClaim(claim, run);
+	return mediaJobs.runUnderClaim(claim, () => ingestStaged(input, pathOpts, quality, claim));
 }
 
 /**
@@ -625,12 +625,12 @@ function ingestUnderClaim(
  * not a bare hasLiveJobForTarget question, is what makes the refusal hold for
  * two concurrent uploads: the second one sees the first one's claim. The
  * target is COMPONENT-scoped (avIngestTarget; avComponentTarget for image, svg
- * and 3d — RCX-094): a per-quality build or another operation on the component
- * refuses the upload, and the held claim refuses them. null for pdf
- * (holdsComponentClaim).
+ * 3d and pdf — RCX-094, RCZ-032): a per-quality build or another operation on
+ * the component refuses the upload, and the held claim refuses them. A pdf's
+ * live OCR job is not a holder of the component (its own tier key): a new pdf
+ * master still supersedes it (RCY-216), it is never refused by it.
  */
-function claimIngestTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim | null {
-	if (!holdsComponentClaim(input.spec)) return null;
+function claimIngestTarget(input: IngestInput, pathOpts: MediaPathOptions): JobTargetClaim {
 	const target =
 		input.spec.model === 'component_av'
 			? avIngestTarget(input.spec, input.identity)
@@ -734,7 +734,7 @@ async function ingestStaged(
 	input: IngestInput,
 	pathOpts: MediaPathOptions,
 	quality: string | undefined,
-	claim: JobTargetClaim | null,
+	claim: JobTargetClaim,
 ): Promise<Omit<IngestResult, 'releaseBuildClaim'>> {
 	const { spec, identity } = input;
 	// THE CURATOR'S FILE NAME, recovered from the SERVER (staged_name_record.ts).
@@ -939,14 +939,7 @@ async function ingestStaged(
 			// The job ADOPTS the upload's claim, so the tiers are never free between
 			// the refusal check above and the encode.
 			startTranscode = (): string =>
-				submitAvTranscode(
-					spec,
-					identity,
-					pathOpts,
-					added.extension,
-					input.userId,
-					claim ?? undefined,
-				);
+				submitAvTranscode(spec, identity, pathOpts, added.extension, input.userId, claim);
 		}
 		// THE PICTURE, NOW — not when the transcode finishes and not when an operator
 		// remembers. A new master makes the old posterframe a picture of a video this

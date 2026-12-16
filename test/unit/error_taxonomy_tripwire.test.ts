@@ -250,11 +250,6 @@ const RAW_ON_WIRE_EXEMPTIONS: Readonly<Record<string, { count: number; reason: s
 		reason:
 			"zod's `parsed.error.message` describes the MCP caller's own tool input against the declared schema; publicMessage under a public-disclosure code",
 	},
-	'src/core/media/tools/versions.ts': {
-		count: 1,
-		reason:
-			'admin-only media rebuild report (`errors[]` of the maintenance widget); burn-down owned by the media tools pass',
-	},
 	'src/core/ontology/data_io_import.ts': {
 		count: 2,
 		reason:
@@ -377,11 +372,6 @@ const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: Raw
 	'src/core/geoip/download.ts': { count: 3, reason: 'internal_outcome' },
 	'src/core/install/directories.ts': { count: 1, reason: 'multiline_log_line' },
 	'src/core/install/media_tree.ts': { count: 1, reason: 'admin_report' },
-	'src/core/media/file_ops.ts': { count: 1, reason: 'internal_outcome' },
-	// the ingest's derivative-failure list — operator-facing (the upload's tool
-	// report), the same surface as repair.ts's entries below
-	'src/core/media/jobs.ts': { count: 1, reason: 'internal_outcome' },
-	'src/core/media/tools/versions.ts': { count: 1, reason: 'admin_report' },
 	'src/core/ontology/data_io.ts': { count: 2, reason: 'admin_report' },
 	'src/core/ontology/data_io_import.ts': { count: 4, reason: 'admin_report' },
 	'src/core/ontology/hierarchy_provision.ts': { count: 2, reason: 'admin_report' },
@@ -405,7 +395,6 @@ const RAW_KEYED_EXEMPTIONS: Readonly<Record<string, { count: number; reason: Raw
 	'tools/tool_import_marc21/server/index.ts': { count: 1, reason: 'admin_report' },
 	'tools/tool_import_zotero/server/index.ts': { count: 1, reason: 'admin_report' },
 	'tools/tool_ontology_parser/server/tool_ontology_parser.ts': { count: 1, reason: 'admin_report' },
-	'tools/tool_propagate_component_data/server/index.ts': { count: 1, reason: 'admin_report' },
 };
 
 /** The two doors the SEC-16 / SEC-18 fix closed: at 0 by construction, never exempt. */

@@ -1118,7 +1118,9 @@ DEDALO_MEDIA_CHILD_OUTPUT_MAX_BYTES=4194304
 		clamp: { min: 65536 },
 		heading: 'Defining the largest text extracted from a PDF',
 		typeLabel: 'int (bytes)',
-		doc: `This parameter defines the largest text, in BYTES, that Dédalo extracts from one PDF — for the automatic transcription of an uploaded PDF and for the PDF extractor tool.
+		doc: `This parameter defines the largest text, in BYTES, that Dédalo extracts from one PDF — for the automatic transcription of an uploaded PDF and for the PDF extractor tool — and the largest transcription it stores.
+
+The transcription is stored as formatted text (one paragraph per line, with page marks), which is larger than the plain text: a transcription whose stored value would be larger than this limit is refused the same way, and nothing is written.
 
 The size of a PDF's text is not bounded by the size of the file: a PDF of a few hundred kilobytes whose pages all repeat one compressed block of text expands to hundreds of megabytes. Past this limit the extraction is stopped and refused with a "too large" error, and nothing is written to the record — a half transcription is never stored as if it were the whole one.
 

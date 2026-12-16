@@ -263,24 +263,25 @@ describe('withAvComponentClaim', () => {
 		expect(componentFree(s)).toBe(true);
 	});
 
-	test('a pdf runs unheld — no claim taken, none needed (its OCR is superseded, never a holder; RCX-094 keeps that exception)', async () => {
+	test('a pdf HOLDS its component like every media model (RCZ-032): refused while held, held while it runs', async () => {
 		let ran = false;
-		let freeDuring = false;
+		let freeDuring = true;
 		const identity: MediaIdentity = {
-			componentTipo: 'test99',
+			componentTipo: 'test85',
 			sectionTipo: SECTION,
 			sectionId: 1,
 			lang: null,
 		};
-		// Hold the component FIRST: a pdf operation must neither take the hold nor
-		// be refused by it. (image/svg/3d DO hold since RCX-094 —
-		// media_ingest_component_hold_native.)
 		const held = mediaJobs.claimTarget(avComponentTarget(identity, 'other'));
 		expect(held).not.toBeNull();
 		try {
-			await withAvComponentClaim(pdf, identity, 'probe', async () => {
-				ran = true;
-			});
+			const refused = await refusalOf(
+				withAvComponentClaim(pdf, identity, 'probe', async () => {
+					ran = true;
+				}),
+			);
+			expect(refused.code).toBe('media.build_running');
+			expect(ran).toBe(false);
 		} finally {
 			held?.release();
 		}
@@ -289,8 +290,7 @@ describe('withAvComponentClaim', () => {
 			probe?.release();
 			freeDuring = probe !== null;
 		});
-		expect(ran).toBe(true);
-		expect(freeDuring).toBe(true);
+		expect(freeDuring).toBe(false);
 	});
 });
 
@@ -403,9 +403,17 @@ describe('controls: a free component lets the operation run and gives it back', 
 		'delete_version moves the tier and frees the component',
 		async () => {
 			const s = await situation();
-			await toolAction('delete_version', s, { quality: av.defaultQuality, extension: 'mp4' });
+			const response = await toolAction('delete_version', s, {
+				quality: av.defaultQuality,
+				extension: 'mp4',
+			});
 			expect(existsSync(s.tier)).toBe(false);
 			expect(componentFree(s)).toBe(true);
+			// `moved` is media-root-RELATIVE (RCZ-135): the payload never names the root.
+			const moved = (response.data as { moved?: string[] } | null)?.moved ?? [];
+			expect(moved.length).toBe(1);
+			expect(moved[0]).toMatch(new RegExp(`^/av/${av.defaultQuality}/(\\d+/)?deleted/`));
+			expect(JSON.stringify(response.data)).not.toContain(requireMediaRoot());
 		},
 		60_000,
 	);

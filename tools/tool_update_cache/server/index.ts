@@ -53,6 +53,7 @@
 
 import { isDerivedModel, regenerateStoredItems } from '../../../src/core/components/registry.ts';
 import { isMediaModel, mediaTypeOf } from '../../../src/core/concepts/media.ts';
+import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import type { StoredMediaItem } from '../../../src/core/media/tools/files_info_persist.ts';
 import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -788,7 +789,11 @@ class ResaveRefused extends Error {
 function saveDoorRefusal(error: unknown): string | null {
 	if (!isDedaloError(error)) return null;
 	const category = error.spec.category;
-	return category === 'caller' || category === 'permission' ? error.message : null;
+	// The WIRE sentence (RCZ-126): `.message` is the log-only field — a save-door
+	// refusal's coordinates and engine detail stay in the log.
+	if (category !== 'caller' && category !== 'permission') return null;
+	console.warn(`[tool_update_cache] re-save refused: ${error.message}`);
+	return wireMessage(error);
 }
 
 /**
