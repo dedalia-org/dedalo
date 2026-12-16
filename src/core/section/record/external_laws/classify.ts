@@ -34,6 +34,7 @@
  */
 
 import { incrementCounter } from '../../../api/counters.ts';
+import { isValidTipo } from '../../../concepts/ontology.ts';
 import { LOCATOR_TAG_TYPES } from '../../../components/component_text_area/tag_grammar.ts';
 import { createOntologyCache } from '../../../ontology/cache_factory.ts';
 import {
@@ -211,7 +212,7 @@ function classifyInverseSearch(observerTipo: string, source: Record<string, unkn
 			COMPONENT_TO_SEARCH_MISSING_COUNTERS,
 		);
 	}
-	const malformed = inverseSearchShapeDefect(source);
+	const malformed = inverseSearchShapeDefect(source, componentToSearch);
 	if (malformed !== null) {
 		return refused(observerTipo, 'inverse_search_malformed', malformed);
 	}
@@ -224,10 +225,20 @@ function classifyInverseSearch(observerTipo: string, source: Record<string, unkn
 	};
 }
 
-/** A law (c) scope: absent, 'all', or an array of non-empty section tipos. */
+/**
+ * A law (c) scope: absent, 'all', or a NON-EMPTY array of VALID section tipos
+ * (RCZ-084 / RCY-138) — the same tipo grammar the related search asserts
+ * (search/identifier_gate.ts assertValidTipo). `[]` searched nothing, so the
+ * full law dropped every stored locator (a silent wipe); a malformed tipo
+ * passed here and threw in the search on every drain.
+ */
 function isSearchScope(scope: unknown): boolean {
 	if (scope === undefined || scope === 'all') return true;
-	return Array.isArray(scope) && scope.every((tipo) => typeof tipo === 'string' && tipo !== '');
+	return (
+		Array.isArray(scope) &&
+		scope.length > 0 &&
+		scope.every((tipo) => typeof tipo === 'string' && isValidTipo(tipo))
+	);
 }
 
 /**
@@ -236,10 +247,18 @@ function isSearchScope(scope: unknown): boolean {
  * (the search maps it), and a non-array `data_from_field` silently disabled the
  * seed peers. Null when well-formed.
  */
-function inverseSearchShapeDefect(source: Record<string, unknown>): string | null {
+function inverseSearchShapeDefect(
+	source: Record<string, unknown>,
+	componentToSearch: string,
+): string | null {
 	const scope = source.section_to_search;
 	if (!isSearchScope(scope)) {
-		return `properties.source.section_to_search must be absent, 'all' or an array of section tipos (got ${JSON.stringify(scope)})`;
+		return `properties.source.section_to_search must be absent, 'all' or a non-empty array of valid section tipos (got ${JSON.stringify(scope)})`;
+	}
+	// The pointer reaches the same search as its locators' from_component_tipo
+	// (assertValidTipo there): judged here, it is a refusal, not a throw per drain.
+	if (!isValidTipo(componentToSearch)) {
+		return `properties.source.component_to_search must name a valid component tipo (got ${JSON.stringify(componentToSearch)})`;
 	}
 	if ('data_from_field' in source && !Array.isArray(source.data_from_field)) {
 		return `properties.source.data_from_field must be an array of component tipos (got ${JSON.stringify(source.data_from_field)})`;

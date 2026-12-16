@@ -173,6 +173,12 @@ describe('resolveExternalLaw — closed refusals (no law falls back to another)'
 			{ ...ok, section_to_search: {} },
 			{ ...ok, data_from_field: 'test6157' },
 			{ ...ok, data_from_field: null },
+			// RCZ-084: an EMPTY scope searched nothing ⇒ the full law wiped the
+			// mirror; an ill-formed tipo threw in the search on every drain.
+			{ ...ok, section_to_search: [] },
+			{ ...ok, section_to_search: ['test 3'] },
+			{ ...ok, section_to_search: ['test3', 'test3;drop'] },
+			{ component_to_search: ['test 6157'], section_to_search: ['test3'] },
 		]) {
 			const law = refusalOf(bad);
 			expect(law.reason).toBe('inverse_search_malformed');

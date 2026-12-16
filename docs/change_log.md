@@ -2157,6 +2157,16 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A related-records list whose search scope is empty or misspelled is refused instead of emptied.**
+
+    An automatic related-records list whose ontology node declares `source.section_to_search` as an
+    empty list searched nothing, so every save emptied the list. A section or component code with a
+    typing error in `section_to_search` or `component_to_search` made every save's update fail. Both
+    are now refused when the node is read, logged and counted under `observers_law_refused`, and the
+    stored list is left as it is until the node is corrected.
+
+    Wire contract: `WC-2026-10-30-observer-external-value-laws`.
+
 - **A dataframe can no longer be saved against a field that does not belong to the record.**
 
     Every dataframe value is attached to a main field of the record. A save could name any field as that main, even one of another section, and only the special IRI label dataframe was checked. Such a value was stored where no screen could show it or delete it, and its history was filed under the wrong field. The engine now refuses, as an invalid request, a dataframe save whose main is not a field of the record's own section. The exception is a field whose own configuration places the dataframe on this section.

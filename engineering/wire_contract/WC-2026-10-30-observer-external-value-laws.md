@@ -194,3 +194,15 @@ holder row) and deadlocked (40P01). Convergence is unchanged: the delete strips 
 after the owner row commits; an added one is either seen by the delete's inverse search or found
 gone. A save of a tagged record no longer waits on a recompute (KEY SHARE vs NO KEY UPDATE). No wire
 change. Gate: `test/unit/copy_law_lock_order_native.test.ts`.
+
+## Addendum 2026-12-16 — law (c)'s scope and pointer are judged as tipos (RCZ-084 / RCY-138)
+
+No wire change. The classifier's `inverse_search_malformed` refusal (RCX-256)
+now also covers: `section_to_search: []` (it searched nothing, so the full law
+dropped every stored locator — a silent, TM-audited wipe), an element that is
+not a valid tipo (`'numisdata 3'` passed and threw in the related search on
+every drain until the dd1604 row was abandoned), and a `component_to_search`
+string that is not a valid tipo (the same search assert). The grammar is the
+one `search/identifier_gate.ts` `assertValidTipo` enforces
+(`concepts/ontology.ts` `isValidTipo`). Gate: `external_law_classify.test.ts`
+(RED on the previous classifier).
