@@ -5,7 +5,7 @@
  *   AND the target record inside the caller's projects scope — the declarative
  *   'tipo' gate covers only the schema pair, so the handler adds the SEC-024
  *   §9.4 per-record assertion itself.
- * bulk_revert_process: WRITE (section/level 2). Undo a whole bulk_process_id
+ * bulk_revert_process: GLOBAL ADMIN (owner ruling D5, RCX-300). Undo a whole bulk_process_id
  *   run (each unit re-gated on BOTH the schema pairs and record scope) from
  *   its undo log — exactly for a run's BEFORE/AFTER pairs, by inference for a
  *   run made before the undo log — under a fresh bulk id whose own undo log

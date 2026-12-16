@@ -18,7 +18,7 @@ Use it when: derived media qualities are missing, broken, rotated, un-seekable, 
 
 ## How it works (server + client)
 
-**Server** (`tools/tool_media_versions/server/{index,media_versions}.ts`). Every action is declaratively gated `permission: 'record', minLevel: 1` (read, `get_files_info` only) or `minLevel: 2` (write, everything else) — the `'record'` gate kind asserts both the section/component permission level **and** the per-record project-scope check in one declarative spec. Each handler reads `tipo` / `section_tipo` / `section_id` (plus action-specific params) from `options`, validates they are present, resolves the target media component's model, and delegates to the real processing engines the Media rebuild shipped:
+**Server** (`tools/tool_media_versions/server/{index,media_versions}.ts`). Every action is declaratively gated `permission: 'record_tipo', minLevel: 1` (read, `get_files_info` only) or `minLevel: 2` (write, everything else; `get_job_status` excepted, see below) — the `'record_tipo'` gate kind asserts the permission level on the (section_tipo, component) PAIR **and** the per-record project-scope check in one declarative spec. Each handler reads `tipo` / `section_tipo` / `section_id` (plus action-specific params) from `options`, validates they are present, resolves the target media component's model, and delegates to the real processing engines the Media rebuild shipped:
 
 | Action | Delegates to |
 | --- | --- |
@@ -44,7 +44,7 @@ All eight actions return the standard `{ ok, request_id, data }` envelope; the w
 
 ## Actions & options
 
-`apiActions` declares each media action with `permission: 'record_tipo'` — `minLevel: 1` for the one read action, `minLevel: 2` for the six write actions — so the framework asserts the level on the (section_tipo, component) PAIR **and** the per-record project-scope check before any handler runs. `get_job_status` is the exception: it mounts the shared `MEDIA_JOB_STATUS_ACTION` spec with `permission: null`, because dispatch gates 1–4 already require a caller authorized for this tool and the handler applies the job-record ownership rule itself. `build_version` is the one `backgroundRunnable` action.
+`apiActions` declares each media action (every action but `get_job_status`) with `permission: 'record_tipo'` — `minLevel: 1` for the one read action, `minLevel: 2` for the six write actions — so the framework asserts the level on the (section_tipo, component) PAIR **and** the per-record project-scope check before any handler runs. `get_job_status` is the exception: it mounts the shared `MEDIA_JOB_STATUS_ACTION` spec with `permission: null`, because dispatch gates 1–4 already require a caller authorized for this tool and the handler applies the job-record ownership rule itself. `build_version` is the one `backgroundRunnable` action.
 
 All actions read the same three required options — `tipo` (the component tipo), `section_tipo`, `section_id` — and refuse with an error envelope if any are missing.
 

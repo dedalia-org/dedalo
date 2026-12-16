@@ -225,6 +225,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
+
+    Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.
+
 - **A form that is not yet saved (a staging form or a new-record form) no longer accepts a link to a record the field cannot point to.**
 
     A relation field in a form that is kept on the server until it is applied (the Values form of an import tool, a new record not yet created) accepted any linked record the browser sent, even one from a section the field does not point to. It now follows the same rules as saving the field on a record: a link outside the field's target sections is refused with the usual message, and nothing is kept.
@@ -2170,6 +2174,10 @@ Merged since the last release; these ship with the next one.
     stored list is left as it is until the node is corrected.
 
     Wire contract: `WC-2026-10-30-observer-external-value-laws`.
+
+- **The tool developer reference states each action's permission gate as the code declares it.**
+
+    The Time Machine reference still listed the bulk undo (`bulk_revert_process`) as open to anyone with write access on the section; it is restricted to global administrators, and the page now says so. The media versions reference named a gate kind (`'record'`) its actions do not use; they are gated `'record_tipo'` (the section–component pair plus the record's project scope). A new check compares every permission claim in the tool reference pages with the gates the loaded tools declare, so a page can no longer drift from the code.
 
 - **A dataframe can no longer be saved against a field that does not belong to the record.**
 

@@ -660,6 +660,9 @@ HERMETIC_TRIPWIRES=(
 	test/unit/nginx_site_policy_tripwire.test.ts
 	test/unit/reference_apache_site_tripwire.test.ts
 	test/unit/install_child_env_tripwire.test.ts
+	# Z4 / RCZ-220 (2026-12-16): tool reference permission claims vs the loaded apiActions —
+	#     docs + the tool loader only (verified DB-less: DB_HOST=127.0.0.1 DB_PORT=1, 2 pass / 0 fail).
+	test/unit/tool_reference_permission_claims_tripwire.test.ts
 )
 
 # THE SERIAL LANE — tripwires that cannot share the machine with another test file, run
