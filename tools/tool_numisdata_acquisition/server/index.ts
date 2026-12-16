@@ -1214,6 +1214,17 @@ interface ResolvedAuction {
 	created: boolean;
 }
 
+/**
+ * The batch auction cache's KEY for (house, number) — an unambiguous encoding of
+ * the TUPLE (RCZ-145). A separator-joined string collided across distinct tuples
+ * ('Kuenker' + 'Auction 5' and 'Kuenker Auction' + '5' both read 'Kuenker Auction
+ * 5'), linking a lot to another sale's auction and consulting the wrong one for
+ * "already imported". Every reader and writer of the cache keys through here.
+ */
+export function auctionCacheKey(auctionHouse: string, auctionNumber: string): string {
+	return JSON.stringify([auctionHouse, auctionNumber]);
+}
+
 /** Resolves the Auction for ONE lot against a batch-shared cache, keyed on
  * (house, number) — a distinct auction resolves once no matter how many
  * lots in the batch share it. */
@@ -1225,7 +1236,7 @@ async function resolveAuctionCached(
 	title: string | null,
 	companySelection: CompanySelection,
 ): Promise<ResolvedAuction> {
-	const key = `${auctionHouse} ${auctionNumber}`;
+	const key = auctionCacheKey(auctionHouse, auctionNumber);
 	const cached = cache.get(key);
 	if (cached !== undefined) return cached;
 	const resolved = await findOrCreateAuction(context, companySelection, auctionNumber, title);
@@ -1424,7 +1435,7 @@ async function commitOneLot(
 	const imported = await importedBeforeAnyWrite(
 		context,
 		auctionCache,
-		`${effectiveAuctionHouse} ${effectiveAuctionNumber}`,
+		auctionCacheKey(effectiveAuctionHouse, effectiveAuctionNumber),
 		lotNumber,
 		lotUrlKey,
 		async () =>

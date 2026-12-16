@@ -225,6 +225,10 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
+
+    Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.
+
 - **Editors can recover a deleted record from the Time Machine, and are told when some of its files could not be put back.**
 
     Recovering a deleted record from the Time Machine's list of deleted records was refused to everyone but global administrators, because the check of whether the record is one the user may edit looked for a record that, being deleted, was not there. The check is now made on the record as it comes back: a user with write permission on the section recovers a record of one of their projects, and a record outside them is refused and stays deleted. When a recovered record's media files cannot all be moved back from the deleted folder, the record is still recovered and a message now says so (it reported success with no word); the files stay in the deleted folder, where an administrator can recover them.

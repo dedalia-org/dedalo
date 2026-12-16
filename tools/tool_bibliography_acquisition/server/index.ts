@@ -921,13 +921,23 @@ async function resolveSeriesCached(
 	return resolved;
 }
 
+/**
+ * The batch person cache's KEY for (surname, given name) — an unambiguous
+ * encoding of the TUPLE (RCZ-145): 'A|B' + 'C' and 'A' + 'B|C' were one key and
+ * resolved to one Person. A null and an empty given name stay distinct keys (a
+ * miss resolves again through findOrCreatePerson, never a wrong merge).
+ */
+export function personCacheKey(surname: string, givenName: string | null): string {
+	return JSON.stringify([surname, givenName]);
+}
+
 async function resolvePersonCached(
 	context: CommitContext,
 	cache: Map<string, ResolvedPerson>,
 	surname: string,
 	givenName: string | null,
 ): Promise<ResolvedPerson> {
-	const key = `${surname}|${givenName ?? ''}`;
+	const key = personCacheKey(surname, givenName);
 	const cached = cache.get(key);
 	if (cached !== undefined) return cached;
 	const resolved = await findOrCreatePerson(context, surname, givenName);
