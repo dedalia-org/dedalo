@@ -295,7 +295,10 @@ unprotected. The envelope is NOT a fixed template: its bytes are the curator's d
 (`svg_file_data`), judged at write by `svg_safety.svgEnvelopeRefusal` — PARSED as XML,
 prefixes resolved through their `xmlns`, entities decoded: SVG-namespace elements must be
 drawing markup (an allowlist), XHTML-namespace elements, DOCTYPE/ENTITY, `on…` attributes
-and script URLs are refused. The regex table `ENVELOPE_REFUSALS` stays as the cheap first
+and script URLs are refused. The parse is LINEAR (RCZ-010): the xmlns scope is one value
+stack per prefix, never a copy per element, and a payload nesting elements deeper than
+`MAX_ENVELOPE_DEPTH` (64) or declaring more than `MAX_ENVELOPE_XMLNS_PER_ELEMENT` (64)
+namespaces on one element is refused, the parse stopping at the first refusal. The regex table `ENVELOPE_REFUSALS` stays as the cheap first
 pass and the upload notice; it is not the law (a `<x:script xmlns:x=…svg>` or
 `&#106;avascript:` passes it). An envelope written before that law is still behind the
 CSP, which is why the no-`mod_headers` branch may not grant it.

@@ -266,17 +266,68 @@ function qualified(name: string): [string | null, string] {
 	return colon < 0 ? [null, name] : [name.slice(0, colon), name.slice(colon + 1)];
 }
 
-/** One element's xmlns scope: the parent's, plus this element's own declarations. */
-function scopeOf(
-	parent: ReadonlyMap<string, string>,
-	attribs: Record<string, string>,
-): Map<string, string> {
-	const scope = new Map(parent);
-	for (const [name, value] of Object.entries(attribs)) {
-		if (name === 'xmlns') scope.set('', value);
-		else if (name.startsWith('xmlns:')) scope.set(name.slice(6), value);
+/**
+ * THE ENVELOPE PARSE BOUNDS (RCZ-010). An envelope is svgcanvas drawing markup: a
+ * handful of nested groups and a root carrying a few xmlns declarations. Past
+ * these the payload is REFUSED, and the parse stops at once (`pause()`): an
+ * element nested deeper than MAX_ENVELOPE_DEPTH, or one declaring more than
+ * MAX_ENVELOPE_XMLNS_PER_ELEMENT namespaces. The depth bound is also what keeps
+ * htmlparser2's own open-element stack (an array it `unshift`s / `indexOf`s per
+ * tag) short, so no tag costs more than a bounded walk.
+ */
+export const MAX_ENVELOPE_DEPTH = 64;
+export const MAX_ENVELOPE_XMLNS_PER_ELEMENT = 64;
+
+/**
+ * The live xmlns scope of a SAX walk, O(own declarations) per element (RCZ-010).
+ * One stack of values PER PREFIX (the innermost declaration on top) plus, per open
+ * element, the prefixes it declared — so opening an element pushes only what it
+ * declares and closing it pops only that, and a lookup is one Map read. The retired
+ * shape copied the whole inherited map at every element: O(declarations × elements),
+ * minutes of blocked event loop on one 8 MiB save.
+ */
+class NamespaceScope {
+	private readonly bindings = new Map<string, string[]>([['xml', [XML_NS]]]);
+	/** Per open element, the prefixes it declared (null = none). */
+	private readonly frames: (string[] | null)[] = [];
+
+	get depth(): number {
+		return this.frames.length;
 	}
-	return scope;
+
+	/** An element opened (its name is known, its attributes not yet). */
+	open(): void {
+		this.frames.push(null);
+	}
+
+	/**
+	 * The innermost open element's attributes arrived: bind its declarations.
+	 * Returns how many it declared.
+	 */
+	declare(attribs: Record<string, string>): number {
+		const declared: string[] = [];
+		for (const [name, value] of Object.entries(attribs)) {
+			const prefix = name === 'xmlns' ? '' : name.startsWith('xmlns:') ? name.slice(6) : null;
+			if (prefix === null) continue;
+			const stack = this.bindings.get(prefix);
+			if (stack === undefined) this.bindings.set(prefix, [value]);
+			else stack.push(value);
+			declared.push(prefix);
+		}
+		if (declared.length > 0 && this.frames.length > 0)
+			this.frames[this.frames.length - 1] = declared;
+		return declared.length;
+	}
+
+	/** The innermost open element closed: unbind what it declared. */
+	close(): void {
+		for (const prefix of this.frames.pop() ?? []) this.bindings.get(prefix)?.pop();
+	}
+
+	/** The namespace a prefix (null = the default one) resolves to, or null. */
+	resolve(prefix: string | null): string | null {
+		return this.bindings.get(prefix ?? '')?.at(-1) ?? null;
+	}
 }
 
 /** Why one attribute is refused, or null (any namespace: an `on…` name is refused whatever its prefix). */
@@ -289,17 +340,10 @@ function attributeRefusal(name: string, value: string): string | null {
 	return null;
 }
 
-/** The namespace a prefix (null = the default one) resolves to in `scope`, or null. */
-function namespaceOf(prefix: string | null, scope: ReadonlyMap<string, string>): string | null {
-	const declared = scope.get(prefix ?? '');
-	if (declared !== undefined) return declared;
-	return prefix === 'xml' ? XML_NS : null;
-}
-
 /** Why one element is refused in its namespace scope, or null. */
-function elementRefusal(name: string, scope: ReadonlyMap<string, string>): string | null {
+function elementRefusal(name: string, scope: NamespaceScope): string | null {
 	const [prefix, local] = qualified(name);
-	const namespace = namespaceOf(prefix, scope);
+	const namespace = scope.resolve(prefix);
 	if (namespace === XHTML_NS) return 'an XHTML element (arbitrary HTML)';
 	if (namespace === SVG_NS && !ENVELOPE_SVG_ELEMENTS.has(local)) {
 		return `an SVG <${local}> element (not drawing markup)`;
@@ -323,29 +367,47 @@ function elementRefusal(name: string, scope: ReadonlyMap<string, string>): strin
  */
 export function svgEnvelopeRefusal(svgString: string): string | null {
 	let refusal: string | null = null;
-	const scopes: Map<string, string>[] = [new Map([['xml', XML_NS]])];
+	const scope = new NamespaceScope();
+	// The first refusal stops the parse: nothing after it can change the verdict, and a
+	// bound's refusal must not pay for the rest of the payload.
+	const refuse = (why: string): void => {
+		refusal ??= why;
+		parser.pause();
+	};
 	const parser = new Parser(
 		{
+			onopentagname() {
+				scope.open();
+				if (scope.depth > MAX_ENVELOPE_DEPTH) {
+					refuse(`elements nested deeper than ${String(MAX_ENVELOPE_DEPTH)} levels`);
+				}
+			},
 			onopentag(name, attribs) {
-				const scope = scopeOf(scopes.at(-1) ?? new Map(), attribs);
-				scopes.push(scope);
-				refusal ??= elementRefusal(name, scope);
+				if (refusal !== null) return;
+				if (scope.declare(attribs) > MAX_ENVELOPE_XMLNS_PER_ELEMENT) {
+					refuse(
+						`an element declaring more than ${String(MAX_ENVELOPE_XMLNS_PER_ELEMENT)} namespaces`,
+					);
+					return;
+				}
+				const why = elementRefusal(name, scope);
+				if (why !== null) return refuse(why);
 				for (const [attribute, value] of Object.entries(attribs)) {
-					refusal ??= attributeRefusal(attribute, value);
+					const attributeWhy = attributeRefusal(attribute, value);
+					if (attributeWhy !== null) return refuse(attributeWhy);
 				}
 			},
 			onclosetag() {
-				scopes.pop();
+				scope.close();
 			},
 			onprocessinginstruction(name) {
-				if (name.toLowerCase() !== '?xml')
-					refusal ??= 'a DOCTYPE, ENTITY or processing instruction';
+				if (name.toLowerCase() !== '?xml') refuse('a DOCTYPE, ENTITY or processing instruction');
 			},
 		},
 		{ xmlMode: true, decodeEntities: true, recognizeCDATA: true },
 	);
 	parser.write(svgString);
-	parser.end();
+	if (refusal === null) parser.end();
 	return refusal;
 }
 

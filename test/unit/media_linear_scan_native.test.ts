@@ -6,6 +6,12 @@
  *    linearly over hostile SVG text (a `to=` + whitespace run was O(n²) — an
  *    upload froze the process for hours), and the rewritten 'script URL'
  *    pattern decides EXACTLY as the retired one (seeded differential).
+ *  - RCZ-010 svg_safety svgEnvelopeRefusal (the RCX-095 STRUCTURAL parse on the
+ *    save path): linear in xmlns declarations × elements (the retired scope
+ *    copied the whole inherited map per element — minutes on one save), linear
+ *    on mismatched close tags at the depth cap, and refused past
+ *    MAX_ENVELOPE_DEPTH / MAX_ENVELOPE_XMLNS_PER_ELEMENT. Red-first: the retired
+ *    `new Map(parent)` scope breaches the declarations × elements leg (×16).
  *  - RCX-010 repair.ts envelope raster href: the `xlink:href="(\S+\.ext)"`
  *    lookup is a linear scan with the retired regex's exact answer.
  *  - RCX-102 rich_text_image_reconcile: the `<img … src="…">` scan and the
@@ -45,7 +51,13 @@ import {
 	rewriteImgSrcs,
 } from '../../src/core/media/rich_text_image_reconcile.ts';
 import { defaultRasterUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
-import { detectActiveSvgContent, ENVELOPE_REFUSALS } from '../../src/core/media/svg_safety.ts';
+import {
+	detectActiveSvgContent,
+	ENVELOPE_REFUSALS,
+	MAX_ENVELOPE_DEPTH,
+	MAX_ENVELOPE_XMLNS_PER_ELEMENT,
+	svgEnvelopeRefusal,
+} from '../../src/core/media/svg_safety.ts';
 import { assertLinear, measureScaling } from '../helpers/linear_timing.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -160,6 +172,89 @@ describe('RCX-011 svg_safety: every ENVELOPE_REFUSALS pattern is linear', () => 
 		const passes = [`href="#x"`, `to=''javascript`, `on=off`, `href= x javascript`];
 		for (const text of matches) expect(detectActiveSvgContent(text)).toContain('a script URL');
 		for (const text of passes) expect(detectActiveSvgContent(text)).not.toContain('a script URL');
+	});
+});
+
+// ─── RCZ-010 ──────────────────────────────────────────────────────────────────
+
+const SVG_ROOT_NS = 'xmlns="http://www.w3.org/2000/svg"';
+
+/** `count` distinct prefix declarations (`xmlns:p0="u" …`). */
+function declarations(count: number, prefix = 'p'): string {
+	let out = '';
+	for (let index = 0; index < count; index += 1) out += ` xmlns:${prefix}${String(index)}="u"`;
+	return out;
+}
+
+describe('RCZ-010 svgEnvelopeRefusal (the structural envelope parse) is linear', () => {
+	test('D declarations × N elements, both grown (the retired scope copy was O(D·N))', () => {
+		// Root declarations are NOT capped here on purpose: the root carries n of them
+		// and the parse must refuse it at once, not copy them into every one of n children.
+		assertLinear(
+			'xmlns:pK × n on the root + <g/> × n',
+			(n) => `<svg ${SVG_ROOT_NS}${declarations(n)}>${'<g/>'.repeat(n)}</svg>`,
+			svgEnvelopeRefusal,
+			256,
+			EIGHT_MIB,
+		);
+	});
+
+	test('the most declarations a root may carry × N elements, each sibling declaring one more', () => {
+		const root = `<svg ${SVG_ROOT_NS}${declarations(MAX_ENVELOPE_XMLNS_PER_ELEMENT - 1)}>`;
+		assertLinear(
+			'root at the declaration cap + <g xmlns:q/> × n',
+			(n) => `${root}${'<g xmlns:q="u"/>'.repeat(n)}</svg>`,
+			(text) => expect(svgEnvelopeRefusal(text)).toBeNull(),
+			256,
+			EIGHT_MIB,
+		);
+	});
+
+	test('mismatched close tags at the depth cap (htmlparser2 walks its open stack per close)', () => {
+		const opened = `<svg ${SVG_ROOT_NS}>${'<g>'.repeat(MAX_ENVELOPE_DEPTH - 1)}`;
+		assertLinear(
+			'</x> × n at the depth cap',
+			(n) => `${opened}${'</x>'.repeat(n)}</svg>`,
+			(text) => expect(svgEnvelopeRefusal(text)).toBeNull(),
+			256,
+			EIGHT_MIB,
+		);
+	});
+
+	test('deep nesting is refused at the depth cap, whatever follows (the parse stops)', () => {
+		const make = (n: number) => `<svg ${SVG_ROOT_NS}>${'<g>'.repeat(n)}${'</g>'.repeat(n)}</svg>`;
+		expect(svgEnvelopeRefusal(make(MAX_ENVELOPE_DEPTH - 1))).toBeNull();
+		expect(svgEnvelopeRefusal(make(MAX_ENVELOPE_DEPTH))).toContain('nested deeper');
+		assertLinear('<g> × n nested', make, svgEnvelopeRefusal, 256, EIGHT_MIB);
+	});
+
+	test('more declarations on one element than the cap is refused; at the cap it is not', () => {
+		const at = `<svg ${SVG_ROOT_NS}${declarations(MAX_ENVELOPE_XMLNS_PER_ELEMENT - 1)}><g/></svg>`;
+		const past = `<svg ${SVG_ROOT_NS}${declarations(MAX_ENVELOPE_XMLNS_PER_ELEMENT)}><g/></svg>`;
+		expect(svgEnvelopeRefusal(at)).toBeNull();
+		expect(svgEnvelopeRefusal(past)).toContain('namespaces');
+	});
+
+	test('scope is still lexical: a prefix bound inside a sibling does not leak to the next one', () => {
+		const svgNs = 'http://www.w3.org/2000/svg';
+		// <x:script> resolves to SVG only inside the <g> that binds x.
+		expect(
+			svgEnvelopeRefusal(`<svg ${SVG_ROOT_NS}><g xmlns:x="${svgNs}"><x:script/></g></svg>`),
+		).toContain('<script>');
+		expect(
+			svgEnvelopeRefusal(`<svg ${SVG_ROOT_NS}><g xmlns:x="${svgNs}"/><x:script/></svg>`),
+		).toBeNull();
+		// An inner rebinding shadows the outer one, and the outer one is back after it closes.
+		expect(
+			svgEnvelopeRefusal(
+				`<svg ${SVG_ROOT_NS} xmlns:x="${svgNs}"><g xmlns:x="urn:inert"><x:script/></g></svg>`,
+			),
+		).toBeNull();
+		expect(
+			svgEnvelopeRefusal(
+				`<svg ${SVG_ROOT_NS} xmlns:x="${svgNs}"><g xmlns:x="urn:inert"/><x:script/></svg>`,
+			),
+		).toContain('<script>');
 	});
 });
 

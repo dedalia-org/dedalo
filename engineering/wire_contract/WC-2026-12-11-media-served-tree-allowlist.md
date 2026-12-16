@@ -60,3 +60,17 @@
   (`image/6MB/1.5MB/…` → 404 on a real nginx and Apache);
   `engineering/derivation_versions.json` re-recorded at version 7.
 
+## Addendum 2026-12-16 — the envelope parse is linear (RCZ-010)
+
+- **Shape before:** `svgEnvelopeRefusal` copied the whole inherited xmlns map at every
+  element (O(declarations × elements)): a ~3 MiB save of `xmlns:pN` × 32k plus `<g/>` × 640k
+  held the event loop ~90 s. No depth or declaration bound.
+- **Shape after:** one value stack per prefix (O(own declarations) per element, O(1)
+  lookup); the parse stops at the first refusal. Two new refusals, same code
+  (`media.upload_rejected`): elements nested deeper than `MAX_ENVELOPE_DEPTH` (64), and an
+  element declaring more than `MAX_ENVELOPE_XMLNS_PER_ELEMENT` (64) namespaces. The depth
+  bound also bounds htmlparser2's own open-element stack (unshift / indexOf per tag).
+  Drawings svgcanvas writes are unaffected.
+- **Gates:** `media_linear_scan_native` RCZ-010 legs (declarations × elements, sibling
+  rebinding at the cap, mismatched closes at the depth cap, nesting; lexical scope kept).
+  Mutant: the retired `new Map(parent)` scope → ×15.9, red.
