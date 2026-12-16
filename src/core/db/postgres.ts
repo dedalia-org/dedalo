@@ -767,6 +767,28 @@ function abortableSleep(delayMs: number, signal: AbortSignal | undefined): Promi
 }
 
 /**
+ * Text the database cannot hold (RCZ-081, the RCY-416 class at EVERY bind):
+ * 22021 (`invalid byte sequence for encoding "UTF8": 0x00` — a NUL in a plain
+ * TEXT parameter, e.g. a search `q`) and 22P05 (`unsupported Unicode escape
+ * sequence` — `\u0000` reaching jsonb). Only request or file input carries such
+ * text, and no row can hold it: the caller's data is refused as the typed 400
+ * `request.invalid_data`, never an untyped 500. The value is never echoed (the
+ * driver's message is kept only as `cause`, for the log).
+ */
+const UNSTORABLE_TEXT_STATES: ReadonlySet<string> = new Set(['22021', '22P05']);
+
+function unstorableTextFailure(error: unknown, lane: 'pooled' | 'transaction'): DedaloError | null {
+	const state = sqlStateOf(error);
+	if (state === undefined || !UNSTORABLE_TEXT_STATES.has(state)) return null;
+	return new DedaloError('request.invalid_data', {
+		message:
+			'postgres: the request carries text the database cannot store (a NUL character U+0000 or an equivalent escape)',
+		cause: error,
+		coordinates: { lane, sqlstate: state },
+	});
+}
+
+/**
  * A 57014 that IS the lane's statement ceiling → the typed 503. Mapped only
  * when all four hold: the SQLSTATE is 57014, the ceiling is KNOWN (not null)
  * and positive, and the statement ran at least that long. Everything else — an
@@ -779,6 +801,8 @@ function typedFailure(
 	ceilingMs: number | null,
 	elapsedMs: number,
 ): unknown {
+	const unstorable = unstorableTextFailure(error, lane);
+	if (unstorable !== null) return unstorable;
 	if (ceilingMs === null || ceilingMs <= 0) return error;
 	if (sqlStateOf(error) !== QUERY_CANCELED || elapsedMs < ceilingMs) return error;
 	return new DedaloError('db.statement_timeout', {

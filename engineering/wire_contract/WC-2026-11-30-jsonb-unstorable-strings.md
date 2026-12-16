@@ -13,3 +13,18 @@
 - **Response shape:** the error code for such input changes from an internal failure to
   `request.invalid_data`; nothing is written either way.
 - **Gate reconciliation:** no fixture holds such a string; no fixture change.
+
+## Addendum 2026-12-16 — every bind, not only jsonb (RCZ-081)
+
+The probes and the codec covered jsonb binds. A NUL in request text bound as a plain TEXT
+parameter (a search `q` → the string builders' `_Q1_`; `readSectionIdsByFoldedValue`'s `$3::text`)
+still reached Postgres: 22021 `invalid byte sequence for encoding "UTF8": 0x00`, an untyped
+`internal.unexpected` 500.
+
+- **Shape before:** `{ ok: false, error: { code: 'internal.unexpected' } }`, HTTP 500, an error report.
+- **Shape after:** `{ ok: false, error: { code: 'request.invalid_data' } }`, HTTP 400. The DB door
+  (`src/core/db/postgres.ts` `unstorableTextFailure`, inside `typedFailure`) types SQLSTATE 22021 and
+  22P05 on the pooled and transaction lanes — every statement, whatever builds it. The value is
+  never echoed (the driver's message stays the log-only `cause`).
+- Gate: `jsonb_probe_unstorable_native` — an authenticated list read of test3 with `q: "a\u0000b"`
+  answers `request.invalid_data` / 400; red with the mapping removed.

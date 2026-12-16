@@ -16,7 +16,10 @@ import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { readOtherSectionIdsHoldingValue } from '../../src/core/db/matrix.ts';
 import { locatorJsonVariants } from '../../src/core/search/containment.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+import { hostReadContext } from '../helpers/host_section_read.ts';
+import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 const UNSTORABLE = ['zz\u0000user', 'zz\uD800user', 'zz\uDC00'] as const;
 
@@ -110,4 +113,55 @@ describe.if(DB_READY)('every other request-text probe answers request.invalid_da
 			expect(code).toBe('request.invalid_data');
 		});
 	}
+});
+
+/**
+ * RCZ-081 — the TEXT-bind sibling: a NUL in request text bound as a plain TEXT
+ * parameter (a search `q`) reached Postgres and answered an untyped 500 (22021).
+ * The DB door (postgres.ts unstorableTextFailure) types 22021 / 22P05 as
+ * request.invalid_data on every lane. Driven through the real API door as root:
+ * a list read of test3 filtered on input_text test52 with a NUL in `q`.
+ * Mutant (the mapping removed) red: internal.unexpected / 500.
+ */
+describe.if(DB_READY)("a NUL in a search q is the caller's data, not a 500 (RCZ-081)", () => {
+	registerSessionCleanup();
+	test('read with q "a\\u0000b" → request.invalid_data', async () => {
+		const context = hostReadContext(await resolvePrincipal(-1), 'rcz081-nul-q');
+		const outcome = await quietly(() =>
+			dispatchRqo(
+				{
+					action: 'read',
+					source: {
+						action: 'search',
+						model: 'section',
+						tipo: 'test3',
+						section_tipo: 'test3',
+						mode: 'list',
+						lang: 'lg-spa',
+					},
+					sqo: {
+						section_tipo: ['test3'],
+						limit: 5,
+						filter: {
+							$and: [
+								{
+									q: 'a\u0000b',
+									path: [
+										{
+											section_tipo: 'test3',
+											component_tipo: 'test52',
+											model: 'component_input_text',
+										},
+									],
+								},
+							],
+						},
+					},
+				} as unknown as Rqo,
+				context as unknown as ApiRequestContext,
+			),
+		);
+		expect(errorCode(outcome.body)).toBe('request.invalid_data');
+		expect(outcome.status).toBe(400);
+	}, 20_000);
 });
