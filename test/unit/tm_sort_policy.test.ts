@@ -38,7 +38,11 @@ import {
 	TIME_MACHINE_SECTION_TIPO,
 	TIME_MACHINE_SORTABLE_TIPOS,
 } from '../../src/core/concepts/section.ts';
-import { buildTmOrderSql, TM_ORDER_COLUMN } from '../../src/core/resolve/read_tm.ts';
+import {
+	buildTmOrderSql,
+	TM_ORDER_COLUMN,
+	tmOrderColumnOf,
+} from '../../src/core/resolve/read_tm.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { secretFreeSnapshotValue } from '../../src/core/resolve/tm_filter.ts';
@@ -49,6 +53,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { TM_NOTES_TEXT } from '../../src/core/tm_record/tm_record.ts';
+import { refusalOfSync } from '../helpers/refusal.ts';
 
 /**
  * The ordinary section + component the last two cases need: one that renders as a
@@ -142,6 +147,18 @@ describe('time machine (dd15) sort policy', () => {
 		expect(TM_ORDER_COLUMN.section_id).toBe('id');
 		// …and the caller's id keeps its own column, under its own tipo.
 		expect(TM_ORDER_COLUMN.dd1212).toBe('section_id');
+	});
+
+	// RCZ-095: the order map is read by OWN key. 'constructor' read off the plain
+	// map was Object (a function), slipped past the refusal and rendered
+	// `tm."function Object() { [native code] }"` — a 42703 500.
+	test('an order path naming an INHERITED key is uncovered scope, typed — never a column', () => {
+		for (const inherited of ['constructor', 'toString', '__proto__', 'valueOf']) {
+			expect(refusalOfSync(() => tmOrderColumnOf(inherited)).code).toBe('engine.uncovered_scope');
+		}
+		// The CONTROLS: an own key maps, an absent path is the id default.
+		expect(tmOrderColumnOf('dd1574')).toBe('data');
+		expect(tmOrderColumnOf(undefined)).toBe('id');
 	});
 
 	test('the ORDER BY is TABLE-QUALIFIED — a bare `timestamp` binds to the text alias', () => {

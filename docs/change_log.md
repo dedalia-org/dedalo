@@ -518,6 +518,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
+- **Sorting the Time Machine by Value no longer ranks fields the user cannot read.**
+
+    A user allowed to open a section's Time Machine could sort its history by the Value column even when the history included a field their profile cannot read. The value itself stayed hidden, but where the row landed in the sorted list could reveal it, compared against values the user saved themselves. Now such a sort is not applied: the list keeps its usual order (by change id). It is still applied when every listed field is readable, and always for global administrators.
+
+    Wire contract: `WC-2026-12-13-tm-value-filter-secret-free`.
+
 - **A record allow-list set on an administrator account now applies everywhere, not only in lists.**
 
     The user field that limits an account to chosen records of a section already narrowed an administrator's lists and searches. Opening a record directly, the related-records panels, the links shown inside other records, publication, exports (the records chosen and the records reached through links), the AI search and the data-frame delete option did not apply it to administrators, so a record hidden from the list could still be opened or exported. A finished export also closes when the list changes afterwards, as it already did for other users. Every one of these now applies the same list. Administrator accounts without such a list are unaffected.

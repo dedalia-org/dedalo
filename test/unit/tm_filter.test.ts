@@ -138,6 +138,15 @@ describe('conformTmFilter — structure', () => {
 		// …and it is the TYPED refusal, not a bare Error (ERRORS_SPEC §7).
 		expect(refusalOfSync(() => one('dd9999', ['x'], '=')).code).toBe('engine.uncovered_scope');
 	});
+
+	// RCZ-095: the column map is read by OWN key. An inherited key read off the
+	// plain object was a function that matched no kind — the leaf emitted
+	// `undefined` into the WHERE (a 42703 500), never the typed refusal.
+	test('an INHERITED key (prototype name) is unmapped too — typed, never SQL', () => {
+		for (const inherited of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+			expect(refusalOfSync(() => one(inherited, ['x'], '=')).code).toBe('engine.uncovered_scope');
+		}
+	});
 });
 
 // WC-2026-10-30-search-referenced-by-leaf: a pathless `referenced_by` leaf has no

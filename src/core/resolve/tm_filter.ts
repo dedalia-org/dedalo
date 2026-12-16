@@ -311,7 +311,12 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 	const path = Array.isArray(leaf.path) ? (leaf.path as { component_tipo?: string }[]) : [];
 	const componentTipo = path[path.length - 1]?.component_tipo;
 	if (componentTipo === undefined) return null;
-	const target = TM_FILTER_COLUMNS[componentTipo];
+	// OWN key only (RCZ-095): an inherited key ('toString', 'constructor') is
+	// not a column, and read off the plain object it was a function that
+	// matched no `kind` below — the leaf emitted `undefined` into the WHERE.
+	const target = Object.hasOwn(TM_FILTER_COLUMNS, componentTipo)
+		? TM_FILTER_COLUMNS[componentTipo]
+		: undefined;
 	if (target === undefined) {
 		throw new DedaloError('engine.uncovered_scope', {
 			message: `time machine search: component '${componentTipo}' has no matrix_time_machine column (uncovered — ledger, never silently narrowed)`,
@@ -330,7 +335,16 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 			return emitJson(target.column, leaf.q, operator, sink);
 		case 'relation':
 			return emitRelation(target.column, leaf.q, operator, sink);
+		default:
+			return unknownColumnKind(target.kind);
 	}
+}
+
+/** The exhaustive end of emitLeaf's switch: a kind no emitter models is never `undefined` SQL. */
+function unknownColumnKind(kind: never): never {
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `time machine search: column kind '${String(kind)}' has no emitter`,
+	});
 }
 
 /**

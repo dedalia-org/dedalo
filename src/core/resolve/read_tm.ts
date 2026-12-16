@@ -593,6 +593,106 @@ async function assertTmWhereInOpenedScope(sqo: Record<string, unknown>): Promise
 }
 
 /**
+ * The flat column a dd15 order path names. dd15's list columns ARE
+ * matrix_time_machine's own flat columns, so a header-click sort maps 1:1 to a
+ * real column (PHP search_tm orders over the same columns); the raw 'id'
+ * (service default) and 'section_id' pseudo-columns pass through. Read by OWN
+ * key only (RCZ-095): an inherited key ('constructor', 'toString',
+ * '__proto__') is no column — read off the plain map it was a function that
+ * slipped past the refusal into the SQL as a 42703 (a 500). An unmapped tipo is
+ * uncovered scope and throws loudly. Exported for tm_sort_policy.test.ts.
+ */
+export function tmOrderColumnOf(orderCol: unknown): string {
+	if (orderCol === undefined) return 'id';
+	const key = String(orderCol);
+	if (Object.hasOwn(TM_ORDER_COLUMN, key)) return TM_ORDER_COLUMN[key] as string;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `TM read: order by '${key}' is uncovered scope`,
+		coordinates: { order_column: key },
+	});
+}
+
+/**
+ * The ORDER a TM page query runs: the client's first order entry mapped to its
+ * flat column ({@link tmOrderColumnOf}) — unless it is the Value (dd1574) sort
+ * and the reader may not compare every value it would rank
+ * ({@link tmValueOrderAdmitted}), when it falls back to the `id` default.
+ */
+async function resolveTmOrder(
+	sqo: Record<string, unknown>,
+	principal: Principal | undefined,
+): Promise<{ orderColumn: string; direction: 'ASC' | 'DESC' }> {
+	const order = Array.isArray(sqo.order) ? (sqo.order as Record<string, unknown>[]) : [];
+	const orderPath = (order[0]?.path as Record<string, unknown>[] | undefined)?.[0];
+	const direction = String(order[0]?.direction ?? 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+	const orderColumn = tmOrderColumnOf(orderPath?.component_tipo);
+	if (orderColumn !== 'data' || (await tmValueOrderAdmitted(sqo, principal))) {
+		return { orderColumn, direction };
+	}
+	return { orderColumn: 'id', direction };
+}
+
+/**
+ * THE SEC-1 ORDER LAW ON THE TIME MACHINE (RCZ-025). The Value (dd1574) sort
+ * ranks each row's raw snapshot — the value of the ONE component it recorded,
+ * or every component of a whole-record row. Ranking rows whose value the reader
+ * may not read is a comparison oracle: the position of a withheld row against
+ * the reader's own probe saves recovers the value the cell withholds
+ * (withholdUnreadableRawValue). So, exactly as the search assembler's
+ * rootOrderStepAllowed drops an order entry it cannot apply to EVERY row
+ * (search/conform.ts), a non-admin's Value sort is honoured only when every row
+ * it can rank is readable: every locator names one component the reader holds
+ * ≥ 1 on its pair (canReadTimeMachineValue). A locator without a component, or
+ * naming the section itself, reaches whole-record snapshots (every component
+ * of the record, including ones no longer in the ontology) — and so does the
+ * record-snapshot list — so those never rank for a non-admin. A refusal drops
+ * the order to the `id` default (rows and count unchanged) and is loud
+ * (noteFrontierRefusal → the perm.out_of_scope notice). No principal (an
+ * internal resolution) and a global admin are unconditioned.
+ */
+async function tmValueOrderAdmitted(
+	sqo: Record<string, unknown>,
+	principal: Principal | undefined,
+): Promise<boolean> {
+	if (principal === undefined || principal.isGlobalAdmin) return true;
+	const locators = Array.isArray(sqo.filter_by_locators)
+		? (sqo.filter_by_locators as Record<string, unknown>[])
+		: [];
+	const admitted = locators.length > 0 && (await everyLocatorValueReadable(locators, principal));
+	if (!admitted) {
+		const { noteFrontierRefusal } = await import('../security/frontier_scope.ts');
+		noteFrontierRefusal(
+			{ principal, surface: 'door', door: 'time_machine.order' },
+			{
+				surface: 'door',
+				door: 'time_machine.order',
+				sectionTipo: currentTimeMachineScopeSection() ?? '',
+				componentTipo: TIPO_DATA,
+				key: 'component',
+			},
+		);
+	}
+	return admitted;
+}
+
+/** Whether every locator names ONE component whose past values `principal` may read. */
+async function everyLocatorValueReadable(
+	locators: readonly Record<string, unknown>[],
+	principal: Principal,
+): Promise<boolean> {
+	const { canReadTimeMachineValue } = await import(
+		'../section/list_definitions/time_machine_list.ts'
+	);
+	for (const locator of locators) {
+		const { section_tipo: sectionTipo, tipo } = locator;
+		if (typeof sectionTipo !== 'string' || typeof tipo !== 'string') return false;
+		if (tipo === '' || tipo === sectionTipo) return false;
+		if (!(await canReadTimeMachineValue(principal, sectionTipo, tipo))) return false;
+	}
+	return true;
+}
+
+/**
  * Query matrix_time_machine for one request (the two scoping surfaces of
  * buildTmWhere) and return the ordered/paginated rows plus which surface it is.
  * The sqo may be raw (direct readTimeMachineData) or sanitized (via the generic
@@ -600,6 +700,7 @@ async function assertTmWhereInOpenedScope(sqo: Record<string, unknown>): Promise
  */
 async function queryTmRows(
 	sqo: Record<string, unknown>,
+	principal?: Principal,
 ): Promise<{ rows: TmRow[]; isRecordList: boolean }> {
 	// Every shape below is narrowed by withTmHistory: the generation epoch AND
 	// `tm_role IS NULL`, so a bulk run's undo-log rows (hidden BEFORE images,
@@ -620,22 +721,7 @@ async function queryTmRows(
 		rangeFilter,
 	} = await buildTmWhere(await timelineScope(sqo));
 
-	// Order: dd15's list columns ARE matrix_time_machine's own flat columns, so a
-	// header-click sort maps 1:1 to a real column (PHP search_tm orders over the
-	// same columns). The client sends the column's component_tipo — map it to its
-	// flat column; the raw 'id' (service default) and 'section_id' pseudo-columns
-	// pass through. An unmapped tipo is still uncovered scope and throws loudly.
-	const order = Array.isArray(sqo.order) ? (sqo.order as Record<string, unknown>[]) : [];
-	const orderPath = (order[0]?.path as Record<string, unknown>[] | undefined)?.[0];
-	const orderCol = orderPath?.component_tipo;
-	const orderColumn = orderCol === undefined ? 'id' : TM_ORDER_COLUMN[String(orderCol)];
-	if (orderColumn === undefined) {
-		throw new DedaloError('engine.uncovered_scope', {
-			message: `TM read: order by '${orderCol}' is uncovered scope`,
-			coordinates: { order_column: String(orderCol) },
-		});
-	}
-	const direction = String(order[0]?.direction ?? 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+	const { orderColumn, direction } = await resolveTmOrder(sqo, principal);
 	// TABLE-QUALIFIED, ALWAYS. The select list aliases `timestamp::text AS
 	// timestamp`, and in SQL a BARE `ORDER BY timestamp` binds to the OUTPUT
 	// COLUMN, not the table column — so the sort silently became "order by this
@@ -1377,8 +1463,8 @@ async function emitTmRow(
  * section — same envelope/context/count, only row acquisition + cell policy differ.
  */
 export const tmReadSource: SectionReadSource = {
-	async getRows(sqo: Sqo): Promise<SectionRow[]> {
-		const { rows, isRecordList } = await queryTmRows(sqo as Record<string, unknown>);
+	async getRows(sqo: Sqo, principal?: Principal): Promise<SectionRow[]> {
+		const { rows, isRecordList } = await queryTmRows(sqo as Record<string, unknown>, principal);
 		return rows.map((row) => ({
 			// dd15 addresses each snapshot by the TM row PK (its own `id`).
 			section_tipo: TM_SECTION_TIPO,

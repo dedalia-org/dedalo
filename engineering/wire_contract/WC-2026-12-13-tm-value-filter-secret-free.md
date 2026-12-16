@@ -45,3 +45,27 @@ updated. Mutants: raw CAST (count 2), record-level clause dropped (count 1), raw
   still matched (count 1 — kills "blank every whole-record row" and the spelling test); a DESC
   Value sort lists the plain row before the secret one. Mutants red: spelling test restored,
   whole-record blanket, key test dropped, NULLS LAST dropped.
+
+## Addendum 2026-12-16 — the Value sort ranks only values the reader may read (RCZ-025)
+
+- **Shape before:** the D3 projection nulled only `secretValue` rows. A §7.4 grant holder's Value
+  (dd1574) sort still ranked the raw snapshots of components the profile holds at level 0 — a
+  comparison oracle (the withheld row's position against the reader's own probe saves recovers the
+  value the cell blanks).
+- **Shape after:** the SEC-1 order law (`search/conform.ts` `rootOrderStepAllowed`) on the TM read
+  source (`read_tm.ts` `resolveTmOrder` → `tmValueOrderAdmitted`). For a non-admin principal the
+  Value sort is honoured only when every pin names ONE component whose pair the reader holds ≥ 1
+  (`canReadTimeMachineValue`). A pin without a component, or naming the section (whole-record rows,
+  every component of the record), and the record-snapshot list never Value-rank for a non-admin.
+  Refused → the page runs on the `id` default in the requested direction (rows and count
+  unchanged), loudly: a `[frontier] REFUSED door/time_machine.order` line and a refusal recorded on
+  the request context — the same channel the search assembler's own order drop uses. Global admins
+  and internal resolutions are unchanged.
+- **Wire:** a non-admin's dd15 page sorted by Value over a level-0 component (or a whole-record
+  surface) comes back in id order. No row, cell or count changes.
+- **Fixtures:** no frozen gate sorts dd15 by Value as a non-admin; no re-harvest.
+- **Gate:** `tm_inspector_access_native` → "the Value (dd1574) sort never ranks a value the reader
+  cannot read (RCZ-025)": admin control (the Value order differs from id order), mixed readable +
+  level-0 pins id-ordered with the refusal recorded (ASC and DESC), readable-only pins honoured
+  (equal to the admin's Value order), a tipo-less pin id-ordered. Mutant (admission always true):
+  2 legs red.

@@ -1179,3 +1179,135 @@ describe('the session never widens a TM read past the scope the gate admitted (r
 		).toBe('served');
 	});
 });
+
+/**
+ * RCZ-025 — THE SEC-1 ORDER LAW ON THE TIME MACHINE. The Value (dd1574) sort
+ * ranks raw snapshots; ranking a level-0 component's rows against the reader's
+ * own probe saves is a comparison oracle over the value the cell withholds. A
+ * non-admin's Value sort is honoured only when every row it ranks is readable;
+ * otherwise it falls back to the id default, loudly (a recorded frontier refusal).
+ *
+ * The probe: a THIRD readable value that sorts BEFORE both earlier ones (a
+ * higher id, a lower value), so a honoured Value order differs from id order.
+ */
+describe('the Value (dd1574) sort never ranks a value the reader cannot read (RCZ-025)', () => {
+	const PROBE = 'zztia aaa probe';
+
+	beforeAll(async () => {
+		const saved = await saveComponentData({
+			componentTipo: DIRECT_TEXT,
+			sectionTipo: DIRECT_SECTION,
+			sectionId: RECORD_ID,
+			lang: LANG,
+			changedData: [{ action: 'update', id: 1, value: { lang: LANG, value: PROBE } }],
+			userId: -1,
+		});
+		expect(saved.ok).toBe(true);
+	});
+
+	/** A component-history read over `tipos` of the record, sorted by `column`. */
+	const sortedRqo = (tipos: string[], column: string, direction: 'ASC' | 'DESC') => ({
+		action: 'read',
+		source: {
+			model: 'section',
+			tipo: 'dd15',
+			section_tipo: 'dd15',
+			mode: 'list',
+			lang: LANG,
+			session_save: false,
+		},
+		sqo: {
+			id: 'component_history',
+			mode: 'tm',
+			section_tipo: [DIRECT_SECTION],
+			limit: 50,
+			offset: 0,
+			order: [{ direction, path: [{ component_tipo: column }] }],
+			skip_projects_filter: true,
+			filter_by_locators: tipos.map((tipo) => ({
+				section_tipo: DIRECT_SECTION,
+				section_id: RECORD_ID,
+				tipo,
+			})),
+		},
+		show: {},
+	});
+
+	/** The TM row ids a read answered, in page order. */
+	const pageIds = (answer: Answer): number[] => {
+		if ('refused' in answer) return [-1];
+		const data =
+			(answer.body.data as { data?: { typo?: string; entries?: unknown[] }[] }).data ?? [];
+		const entries = (data.find((item) => item.typo === 'sections')?.entries ?? []) as {
+			section_id?: unknown;
+		}[];
+		return entries.map((entry) => Number(entry.section_id));
+	};
+
+	/**
+	 * The refusal is LOUD, as the search assembler's own order drop is: a named
+	 * `[frontier] REFUSED` line plus a refusal recorded on the request context
+	 * (the accumulator the door notices read). Returns the read's page AND the
+	 * doors it recorded a refusal for.
+	 */
+	const sendRecorded = async (principal: Principal, rqo: object) => {
+		const handler = coreApiActions.read;
+		if (handler === undefined) throw new Error('dd_core_api has no read action');
+		const context = contextFor(principal) as unknown as {
+			frontierRefusals?: { door: string }[];
+		};
+		const result = await runWithRequestContext(context as never, () =>
+			handler(rqo as never, context as never),
+		);
+		const answer: Answer = { body: result.body as Record<string, unknown> };
+		return { ids: pageIds(answer), doors: (context.frontierRefusals ?? []).map((r) => r.door) };
+	};
+
+	const MIXED = [RESTRICTED_TEXT, DIRECT_TEXT];
+
+	test('the CONTROL: the admin Value sort differs from id order (the probe ranks first)', async () => {
+		const byValue = pageIds(await send('read', admin, sortedRqo(MIXED, 'dd1574', 'ASC')));
+		const byId = pageIds(await send('read', admin, sortedRqo(MIXED, 'dd1573', 'ASC')));
+		expect(byValue.length).toBeGreaterThanOrEqual(3);
+		expect([...byValue].sort((a, b) => a - b)).toEqual(byId);
+		expect(byValue).not.toEqual(byId);
+	});
+
+	test('a grant holder mixing a level-0 component: the page is id-ordered, the refusal recorded', async () => {
+		for (const direction of ['ASC', 'DESC'] as const) {
+			const byValue = await sendRecorded(granted, sortedRqo(MIXED, 'dd1574', direction));
+			const byId = await sendRecorded(granted, sortedRqo(MIXED, 'dd1573', direction));
+			expect(byValue.ids.length).toBeGreaterThanOrEqual(3);
+			expect(byValue.ids).toEqual(byId.ids);
+			expect(byValue.doors).toContain('time_machine.order');
+			expect(byId.doors).not.toContain('time_machine.order');
+		}
+	});
+
+	test('a grant holder over READABLE rows only: the Value sort is honoured', async () => {
+		const byValue = pageIds(await send('read', granted, sortedRqo([DIRECT_TEXT], 'dd1574', 'ASC')));
+		const adminByValue = pageIds(
+			await send('read', admin, sortedRqo([DIRECT_TEXT], 'dd1574', 'ASC')),
+		);
+		const byId = pageIds(await send('read', granted, sortedRqo([DIRECT_TEXT], 'dd1573', 'ASC')));
+		expect(byValue.length).toBeGreaterThanOrEqual(2);
+		expect(byValue).toEqual(adminByValue);
+		expect(byValue).not.toEqual(byId);
+	});
+
+	test('a tipo-less pin (whole-record rows) never Value-ranks for a grant holder', async () => {
+		const pinned = historyRqo('read', [{ section_tipo: DIRECT_SECTION, section_id: RECORD_ID }]);
+		const sortedPin = {
+			...pinned,
+			sqo: { ...pinned.sqo, order: [{ direction: 'ASC', path: [{ component_tipo: 'dd1574' }] }] },
+		};
+		const idPin = {
+			...pinned,
+			sqo: { ...pinned.sqo, order: [{ direction: 'ASC', path: [{ component_tipo: 'dd1573' }] }] },
+		};
+		const answer = await sendRecorded(granted, sortedPin);
+		expect(answer.ids.length).toBeGreaterThanOrEqual(3);
+		expect(answer.ids).toEqual((await sendRecorded(granted, idPin)).ids);
+		expect(answer.doors).toContain('time_machine.order');
+	});
+});
