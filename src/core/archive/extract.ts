@@ -22,6 +22,16 @@
  * not already exist (an archive is never merged into a directory that holds
  * something else).
  *
+ * OWNER-ONLY ON DISK (RCZ-231). Every line carries a record's eleven columns
+ * verbatim: an archive of the Users section holds password hashes and recovery
+ * addresses, one of a tool-configuration section the API keys moved there. So
+ * the archive is written under the backup door's posture (area_maintenance/
+ * backup.ts): every directory 0700 (a registered literal of the directory-mode
+ * census, media_tree_provision_native), every file 0600
+ * ({@link ARCHIVE_FILE_MODE}), each file created exclusively ('wx' /
+ * COPYFILE_EXCL) — never at the umask's 0644 in a 0755 tree, readable by every
+ * local account. Gate: test/unit/raw_roundtrip_native.test.ts (RCZ-231 leg).
+ *
  * SHAPE OF THIS MODULE. One orchestrator (`extractArchive`) over small,
  * single-purpose steps — each step is a function a reader can hold whole and
  * the complexity ratchet (crap_complexity_ratchet) can cap at 6.
@@ -29,9 +39,11 @@
 
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	closeSync,
 	copyFileSync,
 	existsSync,
+	constants as fsConstants,
 	mkdirSync,
 	openSync,
 	writeFileSync,
@@ -202,6 +214,9 @@ function censusRow(row: MatrixRecord, census: AddressCensus): void {
 	}
 }
 
+/** The mode of every file of an archive (owner-only — see the header). */
+export const ARCHIVE_FILE_MODE = 0o600;
+
 /**
  * Write records/<tipo>.ndjson for one section, a batch at a time — APPENDED and
  * HASHED as it goes (RCY-308: a catalogue-scale section is never one string) —
@@ -216,7 +231,7 @@ async function extractSectionRecords(
 	const { tipo, table } = section;
 	const file = `${RECORDS_DIR}/${tipo}.ndjson`;
 	const hash = createHash('sha256');
-	const fd = openSync(join(options.outDir, file), 'w');
+	const fd = openSync(join(options.outDir, file), 'wx', ARCHIVE_FILE_MODE);
 	try {
 		for (let start = 0; start < ids.length; start += options.batchSize) {
 			const batch = ids.slice(start, start + options.batchSize);
@@ -313,7 +328,7 @@ async function writeOntologyFile(
 	const subtreeRows = [...subtree.values()].sort((a, b) => (a.tipo < b.tipo ? -1 : 1));
 	const ontology: ArchiveOntology = { subtree: subtreeRows, referenced };
 	const text = `${JSON.stringify(ontology, null, '\t')}\n`;
-	writeFileSync(join(outDir, ONTOLOGY_FILE), text);
+	writeFileSync(join(outDir, ONTOLOGY_FILE), text, { mode: ARCHIVE_FILE_MODE, flag: 'wx' });
 	return { subtreeRows, referenced, text };
 }
 
@@ -325,8 +340,9 @@ function copyMediaFile(
 ): ArchiveMediaFile {
 	const rootRelative = `/${relative(roots.mediaRoot, absolutePath).split(sep).join('/')}`;
 	const target = join(roots.outDir, mediaArchivePath(rootRelative));
-	mkdirSync(dirname(target), { recursive: true });
-	copyFileSync(absolutePath, target);
+	mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+	copyFileSync(absolutePath, target, fsConstants.COPYFILE_EXCL);
+	chmodSync(target, ARCHIVE_FILE_MODE); // the copy takes the SOURCE's mode
 	return {
 		path: rootRelative,
 		sha256: sha256File(target),
@@ -370,6 +386,18 @@ async function copyRecordMedia(
 	}
 }
 
+/**
+ * The archive's own directory, owner-only (see the header), and its records
+ * folder. Created NON-recursively: a directory that appeared since the
+ * existence check is refused (EEXIST), never written into. Its parent is made
+ * as the operator's umask says — it is not the archive's.
+ */
+function createArchiveDir(outDir: string): void {
+	mkdirSync(dirname(outDir), { recursive: true });
+	mkdirSync(outDir, { mode: 0o700 });
+	mkdirSync(join(outDir, RECORDS_DIR), { mode: 0o700 });
+}
+
 // ── orchestrator ────────────────────────────────────────────────────────────
 
 /**
@@ -389,7 +417,7 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 		refuse(`output directory already exists: ${options.outDir}`, { outDir: options.outDir });
 	}
 	const tables = await resolveSectionTables(sectionTipos);
-	mkdirSync(join(options.outDir, RECORDS_DIR), { recursive: true });
+	createArchiveDir(options.outDir);
 
 	const { subtree, realOf } = await readSubtree(sectionTipos);
 	const referencedTipos = referencedBySubtree(subtree);
@@ -434,7 +462,10 @@ export async function extractArchive(options: ExtractOptions): Promise<ExtractOu
 		references,
 		not_archived: [...NOT_ARCHIVED],
 	};
-	mkdirSync(join(options.outDir, MEDIA_DIR), { recursive: true });
-	writeFileSync(join(options.outDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, '\t')}\n`);
+	mkdirSync(join(options.outDir, MEDIA_DIR), { recursive: true, mode: 0o700 });
+	writeFileSync(join(options.outDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, '\t')}\n`, {
+		mode: ARCHIVE_FILE_MODE,
+		flag: 'wx',
+	});
 	return { outDir: options.outDir, manifest };
 }

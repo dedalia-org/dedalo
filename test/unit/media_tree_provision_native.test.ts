@@ -1009,6 +1009,12 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 		reason:
 			'publication-host copy: the <private>/media_copy sha-cache dir (paths of published media + digests), engine-only state outside the served tree, owner-only by design',
 	},
+	'src/core/archive/extract.ts': {
+		modes: ['0o700', '0o700', '0o700', '0o700'],
+		kind: 'not_media',
+		reason:
+			"an archive extraction (RCZ-231): the archive dir, its records/ and media/ folders and the media copies' folders under the operator's --out — records carry users rows (password hashes, recovery emails) and tool secrets verbatim; owner-only by design, like the DB dump dir",
+	},
 	'src/core/area_maintenance/backup.ts': {
 		modes: ['0o700'],
 		kind: 'not_media',

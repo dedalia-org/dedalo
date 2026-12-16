@@ -512,6 +512,14 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **An archive extraction is now readable only by the user who made it, because it can hold password hashes and tool secrets.**
+
+    `bun scripts/archive.ts extract` copies every record exactly as stored, so an archive of the Users
+    section holds each account's password hash and recovery address, and one of the tool configuration
+    holds its secrets. Its folders and files were created readable by every account on the server. They
+    are now readable by the operating-system user that ran the extraction only, like a database backup.
+    Keep that when you move an archive (for example `tar -p`). See [Exporting data](./using/exporting_data.md).
+
 - **The activity log now records every export under the section whose records were exported.**
 
     An export's activity entry (`DOWNLOAD`) named the section the request was labelled with, not the section its records came from. A user could label an export with a section every user may open and that the activity log does not record, and export the records of another section they can read without leaving any entry. Every export grid and every download of a built export file now writes one entry per section whose records it read, and the entry names the format the export actually used rather than the one the request asked for.

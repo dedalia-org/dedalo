@@ -27,6 +27,13 @@ more thing a reader has to open.
   media/<root-relative path>      byte copies of the media files the records own
 ```
 
+**Owner-only on disk** (RCZ-231): every directory is created `0700` and every file `0600`, each
+exclusively (`wx` / `COPYFILE_EXCL`; a media copy is `chmod`ed, a copy taking its source's mode) —
+the backup door's posture (`area_maintenance/backup.ts`). The records carry every column verbatim:
+an archive of the Users section holds password hashes and recovery addresses, one of a
+tool-configuration section the secrets kept there. Keep the posture through transport (`tar -p`,
+an owner-only destination). Gate: `raw_roundtrip_native` RCZ-231.
+
 ## manifest.json
 
 | key | meaning |

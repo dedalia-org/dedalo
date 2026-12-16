@@ -17,7 +17,10 @@
  *                                    [--security-sections dd128,dd234]
  *
  * `extract` reads the database and writes ONLY under `--out` (which must not
- * exist). `verify` touches nothing. `restore` refuses — with nothing written —
+ * exist), OWNER-ONLY: every directory 0700, every file 0600 (RCZ-231). The
+ * records are the stored columns verbatim — an archive of users / profiles /
+ * tool sections carries CREDENTIALS (password hashes, recovery emails, tool
+ * secrets): keep it owner-only in transport too (`tar -p`). `verify` touches nothing. `restore` refuses — with nothing written —
  * on any digest mismatch, on a locator that resolves neither to an archived
  * record nor to a record this database holds, on a record or ontology node that
  * already exists here, unless the matching flag says otherwise; on a media path

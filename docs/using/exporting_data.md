@@ -398,6 +398,11 @@ of every file, and a census of every locator that points **outside** the set
 (with whether the source held its target). Time Machine history, soft-deleted
 media versions, subtitles files and the per-installation counters are deliberately
 not archived, and the manifest says so.
+Because the records are copied exactly as stored, an archive of the Users section
+carries every account's password hash and recovery address, and one of the tool
+configuration carries its secrets: `extract` therefore makes every folder and file
+of the archive readable by its own operating-system user only. Keep it that way
+when you move it.
 
 `restore` rebuilds the set in a database that need never have held it, and
 **refuses before writing anything** on a digest mismatch, on an ontology node that

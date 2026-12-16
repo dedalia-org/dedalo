@@ -45,6 +45,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from 'node:fs';
 import * as nodeFsPromises from 'node:fs/promises';
@@ -211,6 +212,30 @@ describe.if(DB_READY)('census — every registry model stores a value in the sit
 });
 
 describe.if(DB_READY)('the artifact is complete and self-describing', () => {
+	test('RCZ-231 the archive is owner-only on disk: every directory 0700, every file 0600 (records carry password hashes and tool secrets verbatim)', () => {
+		const dirs: string[] = [];
+		const files: string[] = [];
+		const walk = (dir: string): void => {
+			dirs.push(dir);
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				const path = join(dir, entry.name);
+				if (entry.isDirectory()) walk(path);
+				else files.push(path);
+			}
+		};
+		walk(ARCHIVE);
+		// FLOOR: the walk saw the whole archive (manifest, ontology, one records file per section, the media)
+		expect(dirs.length).toBeGreaterThan(3);
+		expect(files.length).toBe(2 + manifest.sections.length + manifest.media.file_count);
+		const modeOf = (path: string) => (statSync(path).mode & 0o777).toString(8);
+		expect(
+			dirs.filter((dir) => modeOf(dir) !== '700').map((dir) => `${dir} ${modeOf(dir)}`),
+		).toEqual([]);
+		expect(
+			files.filter((file) => modeOf(file) !== '600').map((file) => `${file} ${modeOf(file)}`),
+		).toEqual([]);
+	});
+
 	test('manifest: engine version, sections with table + counts, ontology digest, per-file digests, media, not_archived', async () => {
 		expect(manifest.engine_version).toMatch(/^\d+\.\d+\.\d+/);
 		expect(
