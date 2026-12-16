@@ -610,6 +610,8 @@ describe('request weight budget — E2', () => {
 			'src/diffusion/export/grid.ts export.ar_ddo_to_export',
 			'tools/tool_import_rdf/server/rdf_import_run.ts tool_import_rdf.linked_lookup',
 			'tools/tool_import_rdf/server/rdf_import_execute.ts tool_import_rdf.execute_ops',
+			// Z4 RCZ-045: a component restore weighs the key's history before its pass
+			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

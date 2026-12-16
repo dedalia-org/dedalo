@@ -225,6 +225,20 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **PDF uploads, 3D posterframes and record deletes no longer overlap with another write of the same media.**
+
+    Two uploads of the same PDF field, a 3D posterframe captured while a new model was being
+    uploaded, or a record deleted while one of its images was still being processed could mix
+    the files of both operations, leaving a record that described one file while another was on
+    disk. Each of these now waits its turn: while one write of a media field is running, the
+    other is refused with "a build is running", and nothing is changed. Deleting or emptying a
+    record now also moves an image's annotation drawing to the deleted folder (and restoring the
+    record brings it back), so a new picture uploaded to the same record no longer shows the
+    previous drawing. On a translatable 3D or audiovisual field, the posterframe and fragment
+    actions now work on the language being edited.
+
+    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
+
 - **The '+' button of an indexation portal now stores a link the indexes can see**
 
     Creating a new record with a portal's '+' button stored the link with the generic link
@@ -517,6 +531,10 @@ Merged since the last release; these ship with the next one.
     made in the annotation editor are not affected.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
+- **Restoring a field from the Time Machine no longer stalls the server on a long multilingual history.**
+
+    Restoring (or previewing the restore of) a translatable field that carries qualifiers read the field's whole history and compared every value with every older version, so a field with a few thousand saves in two languages could keep the server busy for many seconds per click, blocking every other user, and an editor could repeat it at will. The comparison now takes one pass over the history, it is only made when the restore actually brings qualifiers back, and the history it reads counts against the per-request work limit (`SERVER_REQUEST_WORK_UNITS`): a history past it is refused with a clear error instead of stalling the server.
 
 - **Sorting the Time Machine by Value no longer ranks fields the user cannot read.**
 

@@ -65,6 +65,7 @@
  * stripped out of the main data (see dataframe_restore.ts's header).
  */
 
+import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
 import { dbTimestamp } from '../../../src/core/db/db_timestamp.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../../../src/core/db/matrix.ts';
@@ -647,12 +648,41 @@ async function rowFrameSlice(
 	restoredValue: unknown,
 	sliced: boolean,
 ): Promise<FrameSlice> {
-	const known = await readOtherLangItemIds(coords, [], rows.rowId, !sliced);
+	const known = await readOtherLangItemIds(coords, [], rows.rowId, !sliced, weighHistory);
 	if (rows.frameRowId !== null && rows.frameRowId !== rows.rowId) {
-		for (const id of await readOtherLangItemIds(coords, [], rows.frameRowId, !sliced))
+		for (const id of await readOtherLangItemIds(coords, [], rows.frameRowId, !sliced, weighHistory))
 			known.add(id);
 	}
 	return { survivorIds: new Set(), otherLangIds: known, heldIds: heldItemIds(restoredValue) };
+}
+
+/**
+ * The frame slice a row restore's plan needs, or null when it needs none. The
+ * slice reads the key's whole history, and only a RECORDED frame consults it
+ * (the stale-item test; a null slice keeps no live frame, exactly as the
+ * slice's empty survivor set does): a plan with no recorded frame never reads
+ * it (RCZ-045 — it was evaluated eagerly, so every restore, dry_run and
+ * frameless ones included, paid the history pass).
+ */
+async function planFrameSlice(
+	framePlan: readonly DataframeSlotRestore[],
+	coords: TmCoords,
+	rows: { rowId: number; frameRowId: number | null },
+	restoredValue: unknown,
+	sliced: boolean,
+): Promise<FrameSlice | null> {
+	if (!framePlan.some((restore) => restore.frames.length > 0)) return null;
+	return rowFrameSlice(coords, rows, restoredValue, sliced);
+}
+
+/**
+ * THE HISTORY WEIGHT of a restore (RCZ-045): every visible TM row x item of the
+ * key the frame pairing law reads is charged to the request's work budget
+ * before it is processed, so a seeded history is a typed
+ * `request.budget_exceeded`, never an unbounded pass under the row lock.
+ */
+function weighHistory(rowsRead: number): void {
+	chargeRequestBudget(rowsRead, 'tool_time_machine.apply_value.history');
 }
 
 /**
@@ -970,7 +1000,8 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 			writeTarget,
 			tipo,
 			framePlan,
-			await rowFrameSlice(
+			await planFrameSlice(
+				framePlan,
 				{ sectionTipo, sectionId, componentTipo: tipo },
 				{ rowId: tmRow.id, frameRowId: state.frameRowId },
 				restoredValue,

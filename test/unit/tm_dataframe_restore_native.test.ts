@@ -43,8 +43,10 @@
 // with the observer family.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { readOtherLangItemIds } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -928,5 +930,136 @@ describe('apply_value fires the observer cascade', () => {
 			[TERM.section_tipo, TERM.section_id, baselineTmId, MIRROR],
 		)) as unknown[];
 		expect(audit.length).toBeGreaterThan(0);
+	});
+});
+
+/**
+ * RCZ-045 — THE HISTORY READ OF A RESTORE IS BOUNDED. apply_value's frame
+ * pairing law reads the key's whole visible history (readOtherLangItemIds). It
+ * was (a) evaluated EAGERLY on every restore, dry_run and frameless ones
+ * included, (b) post-processed in O(items x rows) — a seeded two-language
+ * history cost ~17 s of synchronous CPU per call under the row lock — and
+ * (c) charged to no budget. Outcomes gated: the pass is linear (time bound
+ * over a seeded history), the read is charged to the request's work budget (a
+ * typed refusal past it), and a restore with no frame plan reads nothing.
+ */
+describe('apply_value bounds its history read (RCZ-045)', () => {
+	/** A key with no ontology node: readOtherLangItemIds reads by coordinates only. */
+	const HISTORY_TIPO = 'test6836_rcz045';
+	let historyRecord = 0;
+
+	const seedRows = async (recordId: number, tipo: string, sql_: string, count: number) => {
+		await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 SELECT $1, $2, $3, l.lang, '2026-07-01 10:00:00', -1, l.data
+			 FROM generate_series(1, $4) g(n), LATERAL (${sql_}) l`,
+			[recordId, SECTION, tipo, count],
+		);
+	};
+
+	beforeAll(async () => {
+		historyRecord = await createSectionRecord(SECTION, -1);
+		twins.push(historyRecord);
+		// 3000 lg-eng saves of 30 items, then 3000 lg-spa saves alternating set
+		// and clear: every eng item walks every spa row in the per-item search.
+		await seedRows(
+			historyRecord,
+			HISTORY_TIPO,
+			`SELECT 'lg-eng'::text AS lang,
+			        (SELECT jsonb_agg(jsonb_build_object('id', i, 'lang', 'lg-eng', 'value', 'v' || g.n))
+			         FROM generate_series(1, 30) i) AS data`,
+			3000,
+		);
+		await seedRows(
+			historyRecord,
+			HISTORY_TIPO,
+			`SELECT 'lg-spa'::text AS lang,
+			        CASE WHEN g.n % 2 = 0 THEN '[]'::jsonb
+			             ELSE jsonb_build_array(jsonb_build_object('id', 1, 'lang', 'lg-spa', 'value', 's'))
+			        END AS data`,
+			3000,
+		);
+	});
+
+	test('the frame-first proof is LINEAR: a seeded two-language history answers fast, weighed', async () => {
+		const newest = (await sql.unsafe(
+			'SELECT max(id) AS id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3',
+			[SECTION, historyRecord, HISTORY_TIPO],
+		)) as { id: number | string }[];
+		let weighed = 0;
+		const started = performance.now();
+		const known = await readOtherLangItemIds(
+			{ sectionTipo: SECTION, sectionId: historyRecord, componentTipo: HISTORY_TIPO },
+			[],
+			Number(newest[0]?.id),
+			false,
+			(rowsRead) => {
+				weighed += rowsRead;
+			},
+		);
+		const elapsed = performance.now() - started;
+		// The OUTCOME: the eng items are known (the newest eng row holds them); the
+		// quadratic pass measured ~17 s here, the linear one well under the bound.
+		expect(known.size).toBe(30);
+		expect(elapsed).toBeLessThan(4000);
+		// Every row x item the SQL returned was weighed (3000 x 30 eng + 3000 spa).
+		expect(weighed).toBeGreaterThanOrEqual(3000 * 30 + 1500);
+	}, 60_000);
+
+	test('the restore charges the history to the request budget — past it, a typed refusal', async () => {
+		const { recordId, tmRowId } = await makeTwin([...MAIN_A, ...FRAMES_A]);
+		// Grow the restored key's history past a tiny budget (frame-carrying rows).
+		await seedRows(
+			recordId,
+			MAIN,
+			`SELECT 'lg-nolan'::text AS lang, '${JSON.stringify(MAIN_B)}'::jsonb AS data`,
+			200,
+		);
+		const options = {
+			section_tipo: SECTION,
+			section_id: recordId,
+			tipo: MAIN,
+			lang: 'lg-nolan',
+			matrix_id: tmRowId,
+			dry_run: true,
+		};
+		const generous = new RequestBudget(10 ** 9);
+		const answer = await runWithRequestBudget(generous, async () =>
+			toolTimeMachineApplyValue(await context(options)),
+		);
+		expect(answer.ok).toBe(true);
+		expect(generous.spent).toBeGreaterThanOrEqual(200);
+		const tight = new RequestBudget(50);
+		const refusal = await refusalOf(
+			runWithRequestBudget(tight, async () => toolTimeMachineApplyValue(await context(options))),
+		);
+		expect(refusal.code).toBe('request.budget_exceeded');
+	});
+
+	test('a restore with NO frame plan reads no history (its weight never charged)', async () => {
+		// Frameless snapshot over a frameless live record: no slot write planned.
+		const { recordId, tmRowId } = await makeTwin(MAIN_A, false);
+		await seedRows(
+			recordId,
+			MAIN,
+			`SELECT 'lg-nolan'::text AS lang, '${JSON.stringify(MAIN_B)}'::jsonb AS data`,
+			200,
+		);
+		const budget = new RequestBudget(10 ** 9);
+		const answer = await runWithRequestBudget(budget, async () =>
+			toolTimeMachineApplyValue(
+				await context({
+					section_tipo: SECTION,
+					section_id: recordId,
+					tipo: MAIN,
+					lang: 'lg-nolan',
+					matrix_id: tmRowId,
+					dry_run: true,
+				}),
+			),
+		);
+		expect(answer.ok).toBe(true);
+		// Other doors may charge a unit or two; the 200-row history is never read.
+		expect(budget.spent).toBeLessThan(200);
 	});
 });

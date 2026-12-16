@@ -353,6 +353,7 @@ export async function readOtherLangItemIds(
 	exceptLangs: readonly string[],
 	restoredRowId: number | null = null,
 	unsliced = false,
+	weigh?: (rowsRead: number) => void,
 ): Promise<Set<string>> {
 	await ensureTmHistoryReady();
 	// An item's LANE: its own `lang` — or, `unsliced` (an UNSLICED main:
@@ -386,6 +387,10 @@ export async function readOtherLangItemIds(
 		 ORDER BY matrix_time_machine.id DESC`,
 		[coords.sectionTipo, coords.sectionId, coords.componentTipo, exceptLangs.join(','), unsliced],
 	)) as { row_id: number; row_lang: string | null; id: string | null; lang: string | null }[];
+	// The history is unbounded (every visible row x item of the key): a caller
+	// serving one request weighs it against that request's budget BEFORE the
+	// in-memory pass (RCZ-045 — apply_value's rowFrameSlice).
+	weigh?.(rows.length);
 	const items: HistoryItem[] = [];
 	for (const row of rows) {
 		if (row.id !== null && row.lang !== null)
@@ -588,19 +593,47 @@ export async function readKeyLanesAt(coords: TmCoords, boundId: number): Promise
  * restored row when the newest row at or below it (`rowsDesc`, id DESC) that
  * speaks for the item's language — tagged with it, or carrying items of it —
  * holds no item of that id in that language.
+ *
+ * LINEAR (RCZ-045): the speaking row depends on the LANGUAGE only, so it is
+ * found once per language in ONE pass over the rows — O(rows + items). Asked
+ * per item (a `find` over the rows for each), a seeded two-language history
+ * cost O(items x rows): 17 s of synchronous CPU per restore, row lock held.
  */
 function provenAbsentAt(
 	items: readonly HistoryItem[],
 	rowsDesc: readonly { id: number; lang: string | null }[],
 ): (item: HistoryItem) => boolean {
-	const carried = new Set(items.map((item) => `${item.rowId}|${item.lang}`));
 	const held = new Set(items.map((item) => `${item.rowId}|${item.lang}|${item.id}`));
+	const speakingRow = speakingRowByLang(items, rowsDesc);
 	return (item) => {
-		const speaking = rowsDesc.find(
-			(row) => row.lang === item.lang || carried.has(`${row.id}|${item.lang}`),
-		);
-		return speaking !== undefined && !held.has(`${speaking.id}|${item.lang}|${item.id}`);
+		const speaking = speakingRow.get(item.lang);
+		return speaking !== undefined && !held.has(`${speaking}|${item.lang}|${item.id}`);
 	};
+}
+
+/**
+ * Each language's NEWEST speaking row in `rowsDesc` (id DESC): the first row
+ * tagged with it or carrying an item of it — one pass, the first hit wins.
+ */
+function speakingRowByLang(
+	items: readonly HistoryItem[],
+	rowsDesc: readonly { id: number; lang: string | null }[],
+): Map<string, number> {
+	const carriedLangs = new Map<number, Set<string>>();
+	for (const item of items) {
+		const langs = carriedLangs.get(item.rowId) ?? new Set<string>();
+		langs.add(item.lang);
+		carriedLangs.set(item.rowId, langs);
+	}
+	const speaking = new Map<string, number>();
+	const claim = (lang: string, rowId: number) => {
+		if (!speaking.has(lang)) speaking.set(lang, rowId);
+	};
+	for (const row of rowsDesc) {
+		if (row.lang !== null) claim(row.lang, row.id);
+		for (const lang of carriedLangs.get(row.id) ?? []) claim(lang, row.id);
+	}
+	return speaking;
 }
 
 // ---------------------------------------------------------------------------
