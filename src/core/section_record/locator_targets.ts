@@ -64,7 +64,7 @@
  * (kept, save door), R6 (kept, owner-held ambient re-save).
  */
 
-import { isConvertibleSectionIdString } from '../concepts/section_id.ts';
+import { INT4_MAX, isConvertibleSectionIdString } from '../concepts/section_id.ts';
 import { lockMatrixRowsForKeyShare, type MatrixRowRef } from '../db/matrix_write.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
@@ -85,8 +85,11 @@ interface TargetAddress {
 /** The address a stored/written section_id names, or null when it names no deletable row. */
 function addressOf(value: unknown): number | null {
 	const id = typeof value === 'string' ? stringAddress(value) : value;
-	// deleteSectionRecord refuses section_id < 1: no delete can race such a target.
-	return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null;
+	// deleteSectionRecord refuses section_id < 1: no delete can race such a target;
+	// no row holds an id past int4 either (RCZ-076 — a dangling locator, never a lock).
+	return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 && id <= INT4_MAX
+		? id
+		: null;
 }
 
 /** A string section_id as an address — only the shared convertibility rule casts it. */
