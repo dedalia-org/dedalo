@@ -30,6 +30,7 @@ import {
 	getImportConformId,
 } from '../components/registry.ts';
 import type { ErrorCode } from '../errors/index.ts';
+import { type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
 import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
 
 /**
@@ -295,12 +296,38 @@ export interface ConformInput {
 	 * the cell is then not parsed again. Absent: decoded here.
 	 */
 	cell?: JsonCell;
+	/**
+	 * THE IMPORT CEILING a flat value's LIST pieces are charged to (RCZ-008 —
+	 * import_ceiling.ts splitImportList): the CSV planner passes the file's.
+	 * Absent: a ceiling of this ONE value, at the installation's bounds — a value
+	 * can never split into more values than a whole import may hold.
+	 */
+	ceiling?: ImportCeiling;
+	/** The refusal's label (the file's name); absent: the component tipo. */
+	ceilingLabel?: string;
 }
 
 /** The decoded cell — a LITERAL value is text and is never JSON-decoded. */
 function cellOf(input: ConformInput): JsonCell {
 	if (input.literal === true) return NOT_JSON;
 	return input.cell ?? decodeCell(input.importValue);
+}
+
+/** What a facet reads beyond the cell (the defaults applied; a per-value ceiling when none is given). */
+function facetContextOf(input: ConformInput): ImportConformContext {
+	return {
+		model: input.model,
+		componentTipo: input.componentTipo,
+		sectionTipo: input.sectionTipo,
+		sectionId: input.sectionId,
+		columnName: input.columnName,
+		lang: input.lang ?? 'lg-nolan',
+		wrapped: input.wrapped ?? false,
+		decimal: input.decimal,
+		literal: input.literal,
+		ceiling: input.ceiling ?? openImportCeiling(),
+		ceilingLabel: input.ceilingLabel ?? input.componentTipo,
+	};
 }
 
 /**
@@ -316,18 +343,7 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 	const conformId = getImportConformId(input.model);
 
 	if (conformId !== undefined) {
-		const ctx: ImportConformContext = {
-			model: input.model,
-			componentTipo: input.componentTipo,
-			sectionTipo: input.sectionTipo,
-			sectionId: input.sectionId,
-			columnName: input.columnName,
-			lang: input.lang ?? 'lg-nolan',
-			wrapped: input.wrapped ?? false,
-			decimal: input.decimal,
-			literal: input.literal,
-		};
-		return IMPORT_CONFORM[conformId](input.importValue, json, ctx);
+		return IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
 	}
 
 	// --- no facet: the generic path -----------------------------------------

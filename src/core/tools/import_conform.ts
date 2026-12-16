@@ -51,6 +51,7 @@ import {
 	validateEntrySiblings,
 } from '../geo/entry_siblings.ts';
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
+import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
 import type { ConformFailure, ConformResult, IriLabelIntent } from './import_data.ts';
 
 /** Context a facet needs beyond the cell itself (resolved by the caller). */
@@ -74,6 +75,36 @@ export interface ImportConformContext {
 	 * title '["Cartas"] : selección' is stored as-is, as PHP stored it.
 	 */
 	literal?: boolean;
+	/**
+	 * THE IMPORT CEILING the conform charges a flat value's LIST pieces to
+	 * (RCZ-008 — {@link splitList}): the file's for a CSV plan, a per-value one
+	 * otherwise (conformImportData opens it).
+	 */
+	ceiling: ImportCeiling;
+	/** The label of the ceiling's refusal (the file's name). */
+	ceilingLabel: string;
+}
+
+/**
+ * Split a flat value into its list pieces THROUGH THE CEILING (RCZ-008): the
+ * pieces are counted and charged before the value is split. Every facet that
+ * turns one flat value into many splits here — never with a bare `.split`.
+ */
+function splitList(value: string, separator: string, ctx: ImportConformContext): string[] {
+	return splitImportList(value, separator, ctx.ceiling, ctx.ceilingLabel);
+}
+
+/**
+ * The column name's SUFFIX — the text between its first and second '_'
+ * ('test145_dmy' → 'dmy', 'rsc85_rsc197' → 'rsc197'), '' without one. Sliced,
+ * never split: a header cell is client text, and `split('_')` of a long one
+ * allocates a string per '_' (RCZ-008).
+ */
+function columnSuffix(columnName: string): string | undefined {
+	const first = columnName.indexOf('_');
+	if (first === -1) return undefined;
+	const second = columnName.indexOf('_', first + 1);
+	return columnName.slice(first + 1, second === -1 ? undefined : second);
 }
 
 /** A cell pre-decoded once by the caller (PHP is_json + json_handler::decode). */
@@ -282,6 +313,11 @@ function parseDateToken(token: string, order: string): { date: DdDate; error: st
 	if (text.startsWith('/')) text = `-${text.slice(1)}`;
 	text = text.replace(/\/\//g, '/-');
 
+	// >3 parts is refused below: count before splitting, so a long token never
+	// becomes a string per '/' (RCZ-008).
+	if (countSeparators(text, '/') > 2) {
+		return { date: {}, error: `IGNORED: malformed data ${token}` };
+	}
 	const parts = text.split('/');
 	const int = (raw: string | undefined): number => Number.parseInt(raw ?? '', 10);
 	const date: DdDate = {};
@@ -356,11 +392,11 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	if (isEmptyString(value)) return ok(null);
 
 	// The suffix is the date ORDER: 'test145_dmy' → dmy.
-	const order = ctx.columnName.split('_')[1] ?? 'ymd';
+	const order = columnSuffix(ctx.columnName) ?? 'ymd';
 
 	const items: Record<string, DdDate>[] = [];
-	for (const row of value.split('|')) {
-		const bounds = row.split('<>');
+	for (const row of splitList(value, '|', ctx)) {
+		const bounds = splitList(row, '<>', ctx);
 		const item: Record<string, DdDate> = {};
 		for (const [index, rawBound] of bounds.entries()) {
 			const token = rawBound.trim();
@@ -570,8 +606,7 @@ const conformEmail: ImportConformFn = async (value, json, ctx) => {
 
 	// The multi-value separator is ' | ' (space-pipe-space), not a bare pipe: an
 	// address may legitimately contain '|' in its local part.
-	const items = value
-		.split(' | ')
+	const items = splitList(value, ' | ', ctx)
 		.map((part) => part.trim())
 		.filter((part) => part !== '')
 		.map((part) => ({ value: part }));
@@ -810,7 +845,7 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 	if (isEmptyString(value)) return ok(null);
 
 	// The flat human form: 'lat, lon[, zoom[, alt]]' — LAT FIRST (the opposite of GeoJSON).
-	const parts = value.split(',').map((part) => part.trim());
+	const parts = splitList(value, ',', ctx).map((part) => part.trim());
 	if (parts.length < 2 || parts.length > 4) {
 		return fail(
 			ctx,
@@ -1019,6 +1054,14 @@ const SAFE_SECTION_ID = /^-?[0-9]+$/;
 /** PHP safe_tipo. */
 const SAFE_TIPO = /^[a-z]{2,}[0-9]+$/;
 
+/** Scalar relation ids conformed between two event-loop turns (RCZ-008). */
+const RELATION_IDS_PER_TURN = 4096;
+
+/** Resolve on a macrotask — the event loop's turn (import_csv.ts yieldEventLoop's twin; no import cycle). */
+function nextMacrotask(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
 /**
  * conformRelation's SCALAR form: a list of section_ids, '273,418'. The target
  * section comes from the column-name suffix ('rsc85_rsc197' → rsc197) — the CSV
@@ -1033,7 +1076,11 @@ async function conformScalarRelation(
 	const target = await scalarTargetSectionTipo(value, ctx);
 	if (typeof target !== 'string') return target;
 	const locators: Record<string, unknown>[] = [];
-	for (const rawId of String(decoded).split(',')) {
+	const ids = splitList(String(decoded), ',', ctx);
+	for (const [index, rawId] of ids.entries()) {
+		// An await of a numeric id resolves as a MICROTASK: a long list (bounded by the
+		// ceiling, still up to its room) would keep the event loop from turning.
+		if (index > 0 && index % RELATION_IDS_PER_TURN === 0) await nextMacrotask();
 		const built = await scalarRelationLocator(rawId, target, value, relationType, ctx);
 		if ('refusal' in built) return built.refusal;
 		locators.push(built.locator);
@@ -1050,7 +1097,7 @@ async function scalarTargetSectionTipo(
 	value: string,
 	ctx: ImportConformContext,
 ): Promise<string | ConformResult> {
-	const suffix = ctx.columnName.split('_')[1] ?? '';
+	const suffix = columnSuffix(ctx.columnName) ?? '';
 	if (suffix !== '') return suffix;
 	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
@@ -1187,8 +1234,7 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 			codes = (decoded as string[]).map((code) => code.trim());
 		}
 	} else if (value !== '') {
-		const tokens = value
-			.split(',')
+		const tokens = splitList(value, ',', ctx)
 			.map((token) => token.trim())
 			.filter((token) => token !== '');
 		if (tokens.length > 0 && tokens.every((token) => LANG_CODE.test(token))) codes = tokens;
@@ -1294,10 +1340,14 @@ const LABEL_NEEDS_IRI = 'IGNORED: a label needs an iri — the record carries a 
  * label value to find-or-create — and the executor resolves and writes it as
  * the item's dd560 frame inside the row transaction (import_iri_label.ts).
  */
-function conformIriRecord(record: string, fieldsSeparator: string): ConformedIriItem {
+function conformIriRecord(
+	record: string,
+	fieldsSeparator: string,
+	ctx: ImportConformContext,
+): ConformedIriItem {
 	// THE match trim (concepts/match_text.ts) — the rule the Postgres label
 	// match fold strips with, so a padded label folds like its stored twin.
-	const fields = record.split(fieldsSeparator).map(trimMatchText);
+	const fields = splitList(record, fieldsSeparator, ctx).map(trimMatchText);
 	const first = fields[0] ?? '';
 	const item: Record<string, unknown> = {};
 	let label: IriLabelTarget | null = null;
@@ -1486,9 +1536,10 @@ function conformJsonIriItem(
 	item: unknown,
 	value: string,
 	fieldsSeparator: string,
+	ctx: ImportConformContext,
 ): ConformedIriItem {
 	if (isObject(item)) return conformIriObject(item, value);
-	if (typeof item === 'string') return conformIriRecord(item, fieldsSeparator);
+	if (typeof item === 'string') return conformIriRecord(item, fieldsSeparator, ctx);
 	return { item: null, label: null, error: null };
 }
 
@@ -1504,7 +1555,7 @@ function conformIriLangKeyed(
 	for (const [lang, langValue] of Object.entries(decoded)) {
 		const collector = new IriItemCollector(lang);
 		for (const item of Array.isArray(langValue) ? langValue : [langValue]) {
-			const conformed = conformJsonIriItem(item, value, fieldsSeparator);
+			const conformed = conformJsonIriItem(item, value, fieldsSeparator, ctx);
 			if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
 			collector.add(conformed);
 		}
@@ -1530,7 +1581,7 @@ function conformIriFlatJson(
 	// coverage report ("invariants are tripwired or deleted").
 	const collector = new IriItemCollector(null);
 	for (const item of Array.isArray(decoded) ? decoded : [decoded]) {
-		const conformed = conformJsonIriItem(item, value, fieldsSeparator);
+		const conformed = conformJsonIriItem(item, value, fieldsSeparator, ctx);
 		if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
 		collector.add(conformed);
 	}
@@ -1568,8 +1619,8 @@ function conformIriPlain(
 		return fail(ctx, `IGNORED: malformed data ${asText(value)}`, value);
 	}
 	const collector = new IriItemCollector(null);
-	for (const record of value.split(recordsSeparator)) {
-		const conformed = conformIriRecord(record.trim(), fieldsSeparator);
+	for (const record of splitList(value, recordsSeparator, ctx)) {
+		const conformed = conformIriRecord(record.trim(), fieldsSeparator, ctx);
 		if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
 		collector.add(conformed);
 	}

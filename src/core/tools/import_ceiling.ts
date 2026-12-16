@@ -12,13 +12,19 @@
  * THE LAW. Two counts, charged BEFORE the work they measure:
  *   - RECORDS — CSV rows (blank lines included: each is a row the plan carries),
  *     Zotero items, MARC records;
- *   - UNITS — the values those records carry: CSV cells (rows × columns), the
- *     JSON values of a Zotero export (every field, name and date part), MARC
- *     subfields (and control fields).
+ *   - UNITS — the values those records carry: CSV cells (rows × columns) and
+ *     the values inside a cell, the JSON values of a Zotero export (every field,
+ *     name and date part), MARC subfields (and control fields) — and, at every
+ *     door, the LIST pieces a conform facet splits a flat value into
+ *     (`splitImportList`, RCZ-008: '1,2,3', 'a|b', ' | ').
  * Each format WEIGHS its input with a linear scan that allocates nothing per
  * value (`weighJsonArray` here, the CSV parser's own row/cell tally, the MARC
- * delimiter count) and charges the tally before the value is materialized; the
- * first charge past a bound throws. What one import holds at once is what is
+ * delimiter count, the separator count of `splitImportList`) and charges the
+ * tally before the value is materialized; the first charge past a bound throws.
+ * A CSV file's plan charges its list pieces to the FILE's ceiling, from where
+ * the parse left it (import_csv.ts CsvPlanCeiling); a Zotero / MARC21 value is
+ * charged to a ceiling of its own at the installation's bounds (a value never
+ * splits into more values than a whole import may hold). What one import holds at once is what is
  * charged against ONE ceiling: a CSV import plans and writes each file before
  * it reads the next (one ceiling per file); a Zotero or MARC21 import resolves
  * the whole batch together (one ceiling per batch).
@@ -215,4 +221,47 @@ export function weighJsonArray(text: string, ceiling: ImportCeiling, label: stri
 	while (at < text.length) {
 		at = (JSON_STEPS[charClass(text, at)] as (scan: JsonScan, at: number) => number)(scan, at);
 	}
+}
+
+// ---------------------------------------------------------------------------
+// LIST VALUES — the values inside one flat value (RCZ-008)
+// ---------------------------------------------------------------------------
+
+/**
+ * How many times `separator` occurs in `text` (non-overlapping, left to right —
+ * exactly the pieces `text.split(separator)` makes, minus one). An `indexOf`
+ * walk: no allocation per hit. An empty separator splits per character.
+ */
+export function countSeparators(text: string, separator: string): number {
+	if (separator === '') return Math.max(0, text.length - 1);
+	let count = 0;
+	let at = text.indexOf(separator);
+	while (at !== -1) {
+		count += 1;
+		at = text.indexOf(separator, at + separator.length);
+	}
+	return count;
+}
+
+/**
+ * THE ONE SPLIT of an imported flat value into a list (RCZ-008). A conform facet
+ * turns a FLAT value into many values by splitting it — relation ids '1,2,3',
+ * dates 'a|b', date ranges 'a<>b', iri records ' | ' and their fields, emails,
+ * lang codes. The parser charges such a cell as ONE unit (it does not know the
+ * column's model), but the facet builds an object per piece: a 64 MB '1,1,…'
+ * cell is 32 M locators, ~4.8 GB, from one read-level preflight. So every
+ * splitting facet splits HERE: the pieces are counted first (no allocation),
+ * charged to the import's ceiling as UNITS, and only then is the value split —
+ * the first charge past the bound throws the import's own refusal, before a
+ * single piece exists. The twin of the JSON-cell weigh (import_csv.ts
+ * chargeJsonCell): a value's inner values are units, whatever their syntax.
+ */
+export function splitImportList(
+	text: string,
+	separator: string,
+	ceiling: ImportCeiling,
+	label: string,
+): string[] {
+	chargeImport(ceiling, label, 0, countSeparators(text, separator) + 1);
+	return text.split(separator);
 }

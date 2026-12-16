@@ -47,6 +47,7 @@ import {
 	type CsvAnalysis,
 	type CsvColumn,
 	type CsvParseResult,
+	type CsvPlanCeiling,
 	csvPlanSource,
 	type ImportMode,
 	planCsvImport,
@@ -228,23 +229,34 @@ async function foreignColumnErrors(
 	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
 	principal: Principal,
+	/** The foreign tipos already resolved ({@link foreignColumnTipos}); absent: resolved here. */
+	known?: ReadonlySet<string>,
 ): Promise<string[]> {
-	const mapped = columns.filter(
-		(column): column is CsvColumn => column !== null && column.model !== 'component_section_id',
-	);
-	const foreign = new Set(
-		await foreignComponentTipos(
-			mapped.map((column) => column.tipo),
-			sectionTipo,
-			principal,
-		),
-	);
+	const mapped = plannedColumnsOf(columns);
+	const foreign = known ?? (await foreignColumnTipos(columns, sectionTipo, principal));
 	return mapped
 		.filter((column) => foreign.has(column.tipo))
 		.map(
 			(column) =>
 				`Column '${column.columnName}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
 		);
+}
+
+/** The mapped value columns (the section_id key excluded). */
+function plannedColumnsOf(columns: readonly (CsvColumn | null)[]): CsvColumn[] {
+	return columns.filter(
+		(column): column is CsvColumn => column !== null && column.model !== 'component_section_id',
+	);
+}
+
+/** The mapped column tipos that are NOT components of `sectionTipo` (for this principal). */
+async function foreignColumnTipos(
+	columns: readonly (CsvColumn | null)[],
+	sectionTipo: string,
+	principal: Principal,
+): Promise<Set<string>> {
+	const tipos = plannedColumnsOf(columns).map((column) => column.tipo);
+	return new Set(await foreignComponentTipos(tipos, sectionTipo, principal));
 }
 
 /**
@@ -902,7 +914,13 @@ async function readCsvRows(
 	fileName: string,
 	/** Keep only this many rows (the header included); absent = all. */
 	keepRows?: number,
-): Promise<{ rows: string[][]; notices: string[]; rowsTotal: number }> {
+): Promise<{
+	rows: string[][];
+	notices: string[];
+	rowsTotal: number;
+	/** The file's ceiling as its parse left it — the plan charges on from here (RCZ-008). */
+	planCeiling: CsvPlanCeiling;
+}> {
 	const target = safeImportFile(importDir(userId), fileName);
 	if (!existsSync(target)) {
 		throw new DedaloError('tool.target_not_found', {
@@ -920,7 +938,12 @@ async function readCsvRows(
 	const rows = parsed.rows;
 	const rowsTotal = dataRowsOf(parsed);
 	if (rows[0] === undefined || rowsTotal < 1) throw invalidRequest('CSV has no data rows');
-	return { rows, notices: decoded.notice === null ? [] : [decoded.notice], rowsTotal };
+	return {
+		rows,
+		notices: decoded.notice === null ? [] : [decoded.notice],
+		rowsTotal,
+		planCeiling: { label: fileName, parsedUnits: parsed.units ?? 0 },
+	};
 }
 
 /** The file's DATA rows (the header excluded) — every row read, the kept prefix or not. */
@@ -978,7 +1001,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			// Only the rows the sample needs cross from the worker (RCY-018 follow-up):
 			// the worker still reads and judges the WHOLE file (structure, the import
 			// ceiling, the row count), so the preflight refuses what the import would.
-			const { rows, notices, rowsTotal } = await readCsvRows(
+			const { rows, notices, rowsTotal, planCeiling } = await readCsvRows(
 				ctx.userId,
 				fileName,
 				1 + VALIDATE_SAMPLE_ROWS,
@@ -995,7 +1018,8 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			errors.push(...refusals);
 
 			// Every mapped target must be a component of THIS section (PHP verify_csv_map).
-			errors.push(...(await foreignColumnErrors(columns, sectionTipo, ctx.principal)));
+			const foreign = await foreignColumnTipos(columns, sectionTipo, ctx.principal);
+			errors.push(...(await foreignColumnErrors(columns, sectionTipo, ctx.principal, foreign)));
 
 			const mapped = columns.filter(
 				(column) => column !== null && column.model !== 'component_section_id',
@@ -1007,8 +1031,14 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 
 			// Dry-run the conform over a sample: this is what catches a wrong date order
 			// or a decimal separator, which no map check can see.
+			// A column the map check REFUSED (foreign to the section) is not conformed:
+			// the import would refuse the file, and its model is the caller's pick
+			// (RCZ-008). The sample plan charges the file's ceiling.
 			const sample = rows.slice(1, 1 + VALIDATE_SAMPLE_ROWS);
-			const plan = await planCsvImport(sample, columns, sectionTipo);
+			const planColumns = columns.map((column) =>
+				column !== null && foreign.has(column.tipo) ? null : column,
+			);
+			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
 			// Frame membership (RCX-235) over the sampled rows — what import_files refuses whole.
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
 			const issues = plan.flatMap((record) =>
@@ -1135,7 +1165,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				warnings: 0,
 			} satisfies ImportProgressFrame);
 
-			const { rows, notices } = await readCsvRows(ctx.userId, fileName);
+			const { rows, notices, planCeiling } = await readCsvRows(ctx.userId, fileName);
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 
@@ -1160,7 +1190,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			//      exists, whichever row the foreign frame sits in;
 			//   2. the WRITE pass (executeCsvImport) — each chunk planned, written,
 			//      dropped. Rows commit one by one, as they always did.
-			const plan = csvPlanSource(rows, columns, sectionTipo);
+			const plan = csvPlanSource(rows, columns, sectionTipo, planCeiling);
 			await assertFrameMembers(await csvPlanFrameTipos(plan), sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(

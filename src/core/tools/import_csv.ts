@@ -18,6 +18,8 @@ import { DedaloError } from '../errors/index.ts';
 import {
 	chargeImport,
 	type ImportCeiling,
+	type ImportCeilingLimits,
+	importCeilingLimits,
 	openImportCeiling,
 	weighJsonArray,
 } from './import_ceiling.ts';
@@ -67,6 +69,11 @@ export interface CsvParseResult {
 	rowCount?: number;
 	/** The first DROPPED row whose width disagrees with the header (keepRows), or null. */
 	droppedWidthMismatch?: CsvWidthMismatch | null;
+	/**
+	 * The UNITS the parse charged to the file's ceiling (cells + json-cell values)
+	 * — the plan's ceiling starts from it ({@link CsvPlanCeiling}, RCZ-008).
+	 */
+	units?: number;
 }
 
 /** A row whose width disagrees with the header: its 1-based number and its width. */
@@ -344,6 +351,7 @@ export function parseCsvDetailed(
 		unterminatedEnclosureRow: state.unterminatedEnclosureRow,
 		rowCount: state.rowCount,
 		droppedWidthMismatch: state.droppedWidthMismatch,
+		units: state.ceiling.units,
 	};
 }
 
@@ -770,12 +778,44 @@ export function isBlankCsvRow(row: readonly string[]): boolean {
 	return row.every(isEmptyCell);
 }
 
+/**
+ * THE PLAN'S CEILING (RCZ-008). The parser charges a cell as ONE unit — it does
+ * not know the column's model — but a facet SPLITS a flat list value ('1,2,3',
+ * 'a|b', ' | ') into one object per piece. So the plan charges those pieces to
+ * the FILE's ceiling, which starts from what the parse already charged (its
+ * cells and json-cell values): a cell and the values inside it are units,
+ * whatever their syntax (json or list), against ONE bound. Each WALK of the plan
+ * opens its own (validate pass, write pass): a walk is one pass over the file.
+ */
+export interface CsvPlanCeiling {
+	/** The file's name, for the refusal. */
+	readonly label: string;
+	/** The units the file's parse charged ({@link CsvParseResult.units}). */
+	readonly parsedUnits: number;
+	/** The bounds (a gate's own); absent: the installation's. */
+	readonly limits?: ImportCeilingLimits;
+}
+
+/** The ceiling one plan walk charges, and its refusal label. */
+interface PlanCharge {
+	readonly ceiling: ImportCeiling;
+	readonly label: string;
+}
+
+/** Open one plan walk's charge (no spec: a fresh ceiling at the installation's bounds). */
+function openPlanCharge(spec: CsvPlanCeiling | undefined): PlanCharge {
+	const ceiling = openImportCeiling(spec?.limits ?? importCeilingLimits());
+	ceiling.units = spec?.parsedUnits ?? 0;
+	return { ceiling, label: spec?.label ?? 'CSV' };
+}
+
 /** Plan ONE mapped cell of a row (the cell's conform, its legacy frames, its mode). */
 async function planCsvCell(
 	cellRaw: string,
 	column: CsvColumn,
 	sectionTipo: string,
 	sectionId: number | null,
+	charge: PlanCharge,
 ): Promise<PlannedColumn> {
 	// The cell: PHP trims and un-escapes the ';' placeholder before anything else.
 	// phpTrim, not String.trim: the reader already trimmed exactly what PHP
@@ -793,6 +833,8 @@ async function planCsvCell(
 		lang: column.lang,
 		wrapped: unwrapped.wrapped,
 		decimal: column.decimal,
+		ceiling: charge.ceiling,
+		ceilingLabel: charge.label,
 	});
 	return {
 		tipo: column.tipo,
@@ -817,6 +859,7 @@ async function planCsvRow(
 	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
 	rowNumber: number,
+	charge: PlanCharge,
 ): Promise<PlannedRecord> {
 	// The key first: every conform reports its issues against this section_id,
 	// so it must be known before any cell of the row is conformed.
@@ -824,7 +867,7 @@ async function planCsvRow(
 	const plannedColumns: PlannedColumn[] = [];
 	for (const [c, column] of columns.entries()) {
 		if (!isPlannedColumn(column)) continue;
-		plannedColumns.push(await planCsvCell(row[c] ?? '', column, sectionTipo, sectionId));
+		plannedColumns.push(await planCsvCell(row[c] ?? '', column, sectionTipo, sectionId, charge));
 	}
 	return { sectionId, keyError, row: rowNumber, columns: plannedColumns };
 }
@@ -845,6 +888,7 @@ async function planCsvWindow(
 	window: { from: number; to: number; rowNumberOffset: number },
 	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
+	charge: PlanCharge,
 ): Promise<CsvPlanChunk> {
 	const chunk: CsvPlanChunk = { records: [], blankRows: 0 };
 	for (let index = window.from; index < window.to; index++) {
@@ -853,7 +897,9 @@ async function planCsvWindow(
 			chunk.blankRows++;
 			continue;
 		}
-		chunk.records.push(await planCsvRow(row, columns, sectionTipo, index + window.rowNumberOffset));
+		chunk.records.push(
+			await planCsvRow(row, columns, sectionTipo, index + window.rowNumberOffset, charge),
+		);
 	}
 	return chunk;
 }
@@ -870,9 +916,12 @@ export async function planCsvImport(
 	sectionTipo: string,
 	/** The CSV row number of dataRows[0] (the header is 1, so data starts at 2). */
 	firstRowNumber = 2,
+	/** The file's ceiling (RCZ-008); absent: a fresh one at the installation's bounds. */
+	ceiling?: CsvPlanCeiling,
 ): Promise<PlannedRecord[]> {
 	const window = { from: 0, to: dataRows.length, rowNumberOffset: firstRowNumber };
-	return (await planCsvWindow(dataRows, window, columns, sectionTipo)).records;
+	return (await planCsvWindow(dataRows, window, columns, sectionTipo, openPlanCharge(ceiling)))
+		.records;
 }
 
 /**
@@ -925,11 +974,13 @@ export function csvPlanSource(
 	rows: readonly (readonly string[])[],
 	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
+	/** The file's ceiling (RCZ-008) — every walk opens its own; absent: the installation's bounds. */
+	ceiling?: CsvPlanCeiling,
 ): CsvPlanSource {
 	const chunkRows = csvPlanChunkRows(columns.filter(isPlannedColumn).length);
 	return {
 		rowsTotal: Math.max(0, rows.length - 1),
-		chunks: () => planChunks(rows, columns, sectionTipo, chunkRows),
+		chunks: () => planChunks(rows, columns, sectionTipo, chunkRows, openPlanCharge(ceiling)),
 	};
 }
 
@@ -953,12 +1004,13 @@ async function* planChunks(
 	columns: readonly (CsvColumn | null)[],
 	sectionTipo: string,
 	chunkRows: number,
+	charge: PlanCharge,
 ): AsyncGenerator<CsvPlanChunk> {
 	for (let from = 1; from < rows.length; from += chunkRows) {
 		// BETWEEN chunks, never inside one: a chunk is ≤ CSV_PLAN_CHUNK_CELLS conforms,
 		// milliseconds of CPU; the next one waits for the event loop's turn.
 		if (from > 1) await yieldEventLoop();
 		const window = { from, to: Math.min(rows.length, from + chunkRows), rowNumberOffset: 1 };
-		yield await planCsvWindow(rows, window, columns, sectionTipo);
+		yield await planCsvWindow(rows, window, columns, sectionTipo, charge);
 	}
 }

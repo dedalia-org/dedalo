@@ -33,12 +33,18 @@ import {
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
+	countSeparators,
 	type ImportCeiling,
 	importCeilingLimits,
 	openImportCeiling,
+	splitImportList,
 	weighJsonArray,
 } from '../../src/core/tools/import_ceiling.ts';
-import { parseCsvDetailed } from '../../src/core/tools/import_csv.ts';
+import {
+	type CsvColumn,
+	parseCsvDetailed,
+	planCsvImport,
+} from '../../src/core/tools/import_csv.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { MARC_RECORD_MAX_BYTES } from '../../src/core/tools/marc21.ts';
@@ -61,6 +67,10 @@ const root = config.media.rootPath ?? '';
 const userDir = resolve(root, 'import/files', String(SCRATCH_USER));
 const scratchDir = resolve(root, 'import/import_ceiling_scratch');
 const LIMITS = importCeilingLimits();
+/** A component_portal of test3 (→ test3); a component_date; a component_iri. */
+const PORTAL = 'test80';
+const DATE = 'test145';
+const IRI = 'test140';
 const OVER_RECORDS = LIMITS.maxRecords + 1;
 
 /** RSS growth while `work` runs, in MB (after a forced GC on both sides). */
@@ -112,6 +122,11 @@ beforeAll(() => {
 	// A header one column wider than the table width law.
 	const wide = Array.from({ length: config.ops.tableMaxColumns + 1 }, (_, i) => `x${i}`);
 	writeFileSync(resolve(userDir, 'wide_header.csv'), `${wide.join(';')}\n`);
+	// ONE relation list cell one id over DEDALO_IMPORT_MAX_UNITS (2 rows × 2 cells).
+	writeFileSync(
+		resolve(userDir, 'list_cell.csv'),
+		`section_id;${PORTAL}_test3\n1;${'1,'.repeat(LIMITS.maxUnits)}1\n`,
+	);
 });
 afterAll(() => {
 	rmSync(userDir, { recursive: true, force: true });
@@ -445,5 +460,118 @@ describe('the targets door consumes an extractor bounded (RCY-072)', () => {
 			},
 			1 << 12,
 		);
+	});
+});
+
+/**
+ * RCZ-008 — the values INSIDE a flat list value. The parser charges a cell as ONE
+ * unit (it cannot know the column's model); a facet splits a list cell ('1,2,3',
+ * 'a|b', ' | ') into one object per piece. Every split goes through
+ * splitImportList, which counts and charges the pieces to the file's ceiling
+ * BEFORE the split: a 64 MB '1,1,…' cell was 32 M locators (~4.8 GB) from one
+ * READ-level validate_import.
+ */
+describe('list values inside a flat cell are charged before the split (RCZ-008)', () => {
+	test('Q the split door counts exactly the pieces split() makes, charged first', () => {
+		const cases: [string, string][] = [
+			['', ','],
+			['1', ','],
+			['1,2,,3', ','],
+			['a | b | c', ' | '],
+			['a<>b<><>', '<>'],
+			['aaaa', 'aa'],
+		];
+		for (const [text, separator] of cases) {
+			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 1e9 });
+			const pieces = splitImportList(text, separator, ceiling, 'f.csv');
+			expect([text, ceiling.units]).toEqual([text, pieces.length]);
+			expect(countSeparators(text, separator)).toBe(text.split(separator).length - 1);
+		}
+		// past the room: the file's refusal, and no piece built
+		const tight = openImportCeiling({ maxRecords: 1e9, maxUnits: 3 });
+		expect(() => splitImportList('1,2,3,4', ',', tight, 'f.csv')).toThrow(/more than 3 values/);
+	});
+
+	test('R the planner refuses a 4 M-piece list cell of every splitting model with a bounded heap', async () => {
+		const key: CsvColumn = {
+			tipo: 'section_id',
+			model: 'component_section_id',
+			columnName: 'section_id',
+			lang: 'lg-nolan',
+		};
+		const lists: [CsvColumn, string][] = [
+			[
+				{
+					tipo: PORTAL,
+					model: 'component_portal',
+					columnName: `${PORTAL}_test3`,
+					lang: 'lg-nolan',
+				},
+				'1,'.repeat(4_000_000),
+			],
+			[
+				{ tipo: DATE, model: 'component_date', columnName: `${DATE}_ymd`, lang: 'lg-nolan' },
+				'1|'.repeat(4_000_000),
+			],
+			[
+				{ tipo: IRI, model: 'component_iri', columnName: IRI, lang: 'lg-nolan' },
+				'http://a.test | '.repeat(1_000_000),
+			],
+		];
+		const ceiling = {
+			label: 'x.csv',
+			parsedUnits: 4,
+			limits: { maxRecords: 1e9, maxUnits: 10_000 },
+		};
+		for (const [column, cell] of lists) {
+			let refusal: string | undefined;
+			const growth = await heapGrowthMb(async () => {
+				try {
+					await planCsvImport([['1', cell]], [key, column], 'test3', 2, ceiling);
+				} catch (error) {
+					refusal = isDedaloError(error) ? error.publicMessage : String(error);
+				}
+			});
+			expect([column.model, refusal]).toEqual([
+				column.model,
+				expect.stringContaining('more than 10000 values'),
+			]);
+			expect([column.model, growth < 64]).toEqual([column.model, true]);
+		}
+		// within the room the same columns plan, every piece charged on top of the parse's units
+		const planned = await planCsvImport(
+			[['1', '2,3']],
+			[key, mustGet(lists[0], 'portal')[0]],
+			'test3',
+			2,
+			ceiling,
+		);
+		expect(planned[0]?.columns[0]?.conform.errors).toEqual([]);
+		expect((planned[0]?.columns[0]?.conform.result as unknown[]).length).toBe(2);
+	});
+
+	test('S validate_import refuses a list cell one id over DEDALO_IMPORT_MAX_UNITS, heap bounded', async () => {
+		let report: { ok: boolean; errors: string[] } | undefined;
+		const growth = await heapGrowthMb(async () => {
+			const data = (
+				await runCsv('validate_import', {
+					files: [
+						{
+							file: 'list_cell.csv',
+							section_tipo: 'test3',
+							ar_columns_map: [
+								{ model: 'section_id', checked: true, map_to: 'section_id' },
+								{ tipo: `${PORTAL}_test3`, checked: true, map_to: PORTAL },
+							],
+						},
+					],
+				})
+			).data as { files: { ok: boolean; errors: string[] }[] };
+			report = data.files[0];
+		});
+		expect(report?.ok).toBe(false);
+		expectCeilingSentence(report?.errors.join(' '), 'list_cell.csv', 'values');
+		// 2 M locators were ~300 MB before the charge; the split never happens now
+		expect(growth).toBeLessThan(96);
 	});
 });

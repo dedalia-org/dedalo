@@ -4000,9 +4000,11 @@ DEDALO_IMPORT_MAX_RECORDS=200000
 DEDALO_IMPORT_MAX_UNITS `int`
 
 This parameter defines how much one import may hold, counted in VALUES: the cells of a CSV file
-(rows × columns) plus every value inside a JSON cell, the values of a Zotero export (every field,
+(rows × columns) plus every value inside a cell (the values of a JSON cell, and the items of a list
+cell such as `1,2,3` for a portal or `a|b` for dates), the values of a Zotero export (every field,
 name and date part), the subfields of a MARC21 file. A CSV file is counted per file; a Zotero or
-MARC21 import is counted over all the files of the batch.
+MARC21 import is counted over all the files of the batch, and a list value inside it is counted
+against the limit on its own.
 
 It bounds the number of values an import brings in, one of the things that size its memory: the
 size of the file (64 MB at most for a CSV) bounds the rest. An import over the limit is
