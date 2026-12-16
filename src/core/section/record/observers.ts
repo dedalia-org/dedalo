@@ -139,6 +139,7 @@ import {
 	getObserverSubscriptions,
 	isSqoFilter,
 	type ObserveEntry,
+	type ObserverSubscription,
 } from './observer_subscriptions.ts';
 // The refresh_data PURE half (a leaf: concepts/ only) — STATIC since the origin
 // refusal (A4 Q3, 2026-11-14) reads its set on every dispatch; the dispatch
@@ -678,210 +679,26 @@ export async function propagateToObservers(
 		// of one transaction shares it through the ledger, so an
 		// already-recomputed target is skipped across the whole operation (see
 		// CascadeGuard.recomputed).
+		const context: DispatchContext = {
+			observedTipo,
+			sectionTipo,
+			sectionId,
+			observed,
+			targets,
+			removedTargets,
+			userId,
+			now,
+			guard,
+			observersData,
+		};
 		for (const sub of subscriptions) {
-			const observerTipo = sub.observerTipo;
-			// entryServerBlock is THE dispatchability predicate: undefined for a
-			// client-only observer (most of them) AND for a malformed non-object
-			// server value (build-time RED — never dispatched, never thrown on).
-			const server = entryServerBlock(sub.entry);
-			if (server === undefined) continue;
-			// No further gate: a declared server edge dispatches — the ontology
-			// decides (see the header's DISPATCH RULE).
-
-			const performFunction = server.perform?.function;
-			const useObservable = server.config?.use_observable_dato === true;
-			const useInverse = server.config?.use_inverse_relations === true;
-
-			// component_info observers (incl. the state/calculation aliases):
-			// recompute the widgets per target + TM row; same-record targets
-			// ride the save response (see header — oracle-verified 2026-07-10).
-			if ((await isInfoObserverModel(observerTipo)) && performFunction === undefined) {
-				// R5 host-section law: an SQO-filter recompute searches the section
-				// the registry's 4-step resolution produced (observe-entry scope →
-				// forward spec → the observer's own section, virtual↔real-aware —
-				// see observer_subscriptions.ts). Unresolved = step 4: REFUSE
-				// LOUDLY, never guess a section (a wrong fallback would search the
-				// saved record's section, wrong for a cross-section observer). The
-				// validator flags the same edges RED at build/boot.
-				if (isSqoFilter(server.filter) && sub.hostSection === undefined) {
-					console.error(
-						`observer '${observerTipo}' ← '${observedTipo}': SQO-filter edge with UNRESOLVED host section — recompute REFUSED; add a section scope (section_tipo) to the observe entry`,
-					);
-					incrementCounter('observers_host_section_unresolved');
-					continue;
-				}
-				observersData.push(
-					...(await recomputeInfoObserver(
-						observerTipo,
-						sub.hostSection,
-						server,
-						sectionTipo,
-						sectionId,
-						{ saved: targets, removed: removedTargets },
-						userId,
-						now,
-						guard,
-					)),
-				);
-				continue;
-			}
-
-			// DEFAULT branch, filter:false → PHP re-saves the observer on the
-			// changed record. ORACLE-VERIFIED NO-OP for the hi family on this
-			// install (an rsc36 save leaves rsc860's relation_search untouched —
-			// pinned in the observer differential), so TS matches the no-op.
-			// DISTINCT from `filter` ABSENT + config, the relay below — the two
-			// shapes were previously indistinguishable here.
-			if (performFunction === undefined && server.filter === false) {
-				continue;
-			}
-
-			// D1 — THE TRIGGER RELAY (PHP's DEFAULT observer branch, v6
-			// class.component_common.php:1651-1660 → Save() :1306 →
-			// propagate_to_observers :1372): no `perform`, `filter` ABSENT
-			// (filter:false is the written-out terminal no-op ABOVE), a config
-			// naming use_observable_dato, observer not an info model (handled
-			// earlier). PHP reads the observer's value, sets observable_dato =
-			// the value WITH REFERENCES and re-SAVES the observer PURELY to
-			// re-enter propagation — the value never changes; the branch is a
-			// dependency EDGE (numisdata161→numisdata36, tch241→tch40; the
-			// ontology's own comment documents the chain: numisdata161 saves →
-			// fires numisdata36 → fires numisdata77). TS models it as
-			// write:'none' + payload 'with references' — NO TM row, NO dd197/
-			// dd201 bump, NO live write (deliberate divergence from PHP's
-			// re-save side effects: WC-2026-08-02-observer-relay-writes-nothing)
-			// — re-entering through the D2 bounded dispatch.
-			//
-			// GENERALIZED 2026-10-31 (portal order model — dated addendum on
-			// WC-2026-08-02-observer-relay-writes-nothing): PHP's branch is a
-			// RE-SAVE, and a re-save runs the observer's own save rules. TS now
-			// honours that half too: per target, BEFORE the hop, the observer's
-			// stored value passes through the record-write chokepoint's key save
-			// rules (resaveObserverThroughSaveRules) and is written back ONLY when
-			// they change it — today one rule, a declared-order portal re-sorted.
-			// Identity rules (every key without `order`: numisdata161→numisdata36
-			// and every other shipped relay edge) still write NOTHING. And the
-			// branch accepts the INVERSE resolver (`use_inverse_relations`): the
-			// targets are the records that REFERENCE the saved one through the
-			// edge's `via` (its hosts) — the shape of the order-derived edges
-			// (observer_subscriptions.ts pass 4), whose observer re-sorts when a
-			// linked record's ordering column changes. `use_observable_dato` wins
-			// over `use_inverse_relations` when both are set (the resolver table's
-			// precedence, external_laws/resolvers.ts resolverOfConfig).
-			if (
-				performFunction === undefined &&
-				server.filter === undefined &&
-				(useObservable || useInverse)
-			) {
-				const relayTargets: { section_tipo?: unknown; section_id?: unknown }[] = [];
-				if (useObservable) {
-					// Removed targets relay too: the hop re-reads the target's CURRENT
-					// value with references and re-enters propagation there, which is
-					// how the split-off half of an equivalence class gets reached.
-					relayTargets.push(...targets, ...removedTargets);
-					if (server.config?.use_self_section === true) {
-						relayTargets.push({ section_tipo: sectionTipo, section_id: sectionId });
-					}
-				} else {
-					// The inverse lookup through the edge's `via` (exact) — unfiltered
-					// when the edge names none (PHP get_inverse_references). The hosts of
-					// the SAVED record: the removed half names records the saved one
-					// stopped pointing at, which says nothing about who points at it.
-					const { inverseHostTargets } = await import('./external_laws/resolvers.ts');
-					relayTargets.push(
-						...(await inverseHostTargets(
-							observerTipo,
-							{ section_tipo: sectionTipo, section_id: sectionId },
-							sub.via,
-						)),
-					);
-				}
-				const relayDone = new Set<string>(); // in-loop duplicate targets are not "revisits"
-				for (const target of relayTargets) {
-					const relayKey = `${target.section_tipo}|${target.section_id}`;
-					if (relayDone.has(relayKey)) continue;
-					relayDone.add(relayKey);
-					// The re-save lives HERE, not in the hop: emitCascadeHop's leaf
-					// pre-gate drops a hop into an observer nothing observes — the
-					// common case for a declared-order portal — so a re-save inside the
-					// hop would never run for exactly the observers that need it.
-					// ISOLATED per target: the re-sort is ONE derived side effect of
-					// this edge; its failure (a rank search refusing a legacy array, a
-					// lock timeout on the target row) must never cancel the relay hop,
-					// the remaining targets, or the save's later subscriptions —
-					// logged, counted (`observers_resave_failed`), the hop still owed.
-					await resaveIsolated(observerTipo, target, userId, now, guard);
-					await emitCascadeHop(
-						guard,
-						observerTipo,
-						'relay',
-						String(target.section_tipo),
-						Number(target.section_id),
-						userId,
-						now,
-					);
-				}
-				continue;
-			}
-
-			// THE TARGET RESOLVERS (2026-10-30, external_laws/resolvers.ts): PHP
-			// update_observer_data's config switch, CLOSED — self_and_observable /
-			// observable / inverse / self. The shape is classified FIRST: its
-			// perform is one of the closed set (set_dato_external — the mirror
-			// recompute by the observer's law; refresh_data — the host clear, no
-			// law, its own branch below) or a refusal, logged AND counted — the
-			// bare "server shape not covered" log line is gone.
-			const { classifyObserverServerShape, reportServerShapeRefusal, resolveObserverTargets } =
-				await import('./external_laws/resolvers.ts');
-			const shape = classifyObserverServerShape(server);
-			if ('refused' in shape) {
-				reportServerShapeRefusal(shape, observerTipo, observedTipo);
-				continue;
-			}
-			if (shape.perform === 'refresh_data') {
-				await dispatchRefreshData(
-					observerTipo,
-					observedTipo,
-					server,
-					{ section_tipo: sectionTipo, section_id: sectionId },
-					observed,
-					targets,
-					removedTargets,
-					userId,
-					now,
-					guard,
-				);
-				continue;
-			}
-			// set_dato_external: the observer's law — the resolvers need it (the
-			// pointer of the inverse lookup, law (c)'s equivalence-class expansion).
-			const { getExternalLaw, reportRefusedLaw } = await import('./external_laws/classify.ts');
-			const law = await getExternalLaw(observerTipo);
-			if (law.kind === 'refused') {
-				// Once per edge and save: no target can run a refused law, so none is
-				// resolved (the kernel refuses the same way when called directly).
-				reportRefusedLaw(law, `${sectionTipo}/${sectionId} (← '${observedTipo}')`);
-				continue;
-			}
-			// ONE class memo per edge (RCZ-012): the expansion walks each dd621
-			// class once and every target's seed reuses it — then the edge
-			// re-checks it (recomputeEdgeTargets).
-			const classes: RelatedClassMemo = new Map();
-			const resolved = await resolveObserverTargets({
-				observerTipo,
-				observedTipo,
-				server,
-				law,
-				saved: { section_tipo: sectionTipo, section_id: sectionId },
-				observableSaved: targets,
-				observableRemoved: removedTargets,
-				classes,
-			});
-			if ('refused' in resolved) {
-				reportServerShapeRefusal(resolved, observerTipo, observedTipo);
-				continue;
-			}
-			await recomputeEdgeTargets(observerTipo, resolved.targets, classes, userId, now, guard);
+			// ISOLATED per edge (RCZ-082/RCY-142): one edge's throw must never
+			// cancel the save's later edges — logged, counted, noted on the guard.
+			await isolated(
+				guard,
+				`edge '${sub.observerTipo}' ← '${observedTipo}' @ ${sectionTipo}/${sectionId}`,
+				() => dispatchSubscription(sub, context),
+			);
 		}
 	} catch (error) {
 		// Post-commit by construction (the B6 assert above): no ambient
@@ -905,6 +722,268 @@ export async function propagateToObservers(
 		);
 	}
 	return observersData;
+}
+
+/** What one propagation hands each of its edges (propagateToObservers → dispatchSubscription). */
+interface DispatchContext {
+	observedTipo: string;
+	sectionTipo: string;
+	sectionId: number;
+	observed: ObservedChange;
+	targets: StoredLocator[];
+	removedTargets: StoredLocator[];
+	userId: number;
+	now: Date;
+	guard: CascadeGuard;
+	/** The info observers' same-record items (the save response's observersData). */
+	observersData: unknown[];
+}
+
+/**
+ * CONTAINMENT (RC deep audit RCZ-082 / RCY-142). A derived recompute is
+ * post-commit and swallowed — but swallowed at the SMALLEST unit: one edge, one
+ * target. A single throwing recompute (a 40P01, a pool error, a closure over
+ * the wall) used to cancel every remaining target of its edge and every later
+ * edge of the save, leaving those mirrors stale with nothing to say which.
+ * Logged, counted `observers_propagation_failed`, and noted on the guard: the
+ * obligation's dd1604 row records the failure and stays replayable.
+ */
+async function isolated(
+	guard: CascadeGuard,
+	what: string,
+	work: () => Promise<unknown>,
+): Promise<void> {
+	try {
+		await work();
+	} catch (error) {
+		console.error(
+			`observer ${what} failed (isolated — the rest of the save's observers still run; this mirror is stale until replay or observer_reconcile):`,
+			error,
+		);
+		incrementCounter('observers_propagation_failed');
+		noteGuardFailure(guard, what, error);
+	}
+}
+
+/** ONE subscription edge of a propagation (the body of propagateToObservers' loop). */
+async function dispatchSubscription(
+	sub: ObserverSubscription,
+	ctx: DispatchContext,
+): Promise<void> {
+	const {
+		observedTipo,
+		sectionTipo,
+		sectionId,
+		observed,
+		targets,
+		removedTargets,
+		userId,
+		now,
+		guard,
+	} = ctx;
+	const observerTipo = sub.observerTipo;
+	// entryServerBlock is THE dispatchability predicate: undefined for a
+	// client-only observer (most of them) AND for a malformed non-object
+	// server value (build-time RED — never dispatched, never thrown on).
+	const server = entryServerBlock(sub.entry);
+	if (server === undefined) return;
+	// No further gate: a declared server edge dispatches — the ontology
+	// decides (see the header's DISPATCH RULE).
+
+	const performFunction = server.perform?.function;
+	const useObservable = server.config?.use_observable_dato === true;
+	const useInverse = server.config?.use_inverse_relations === true;
+
+	// component_info observers (incl. the state/calculation aliases):
+	// recompute the widgets per target + TM row; same-record targets
+	// ride the save response (see header — oracle-verified 2026-07-10).
+	if ((await isInfoObserverModel(observerTipo)) && performFunction === undefined) {
+		// R5 host-section law: an SQO-filter recompute searches the section
+		// the registry's 4-step resolution produced (observe-entry scope →
+		// forward spec → the observer's own section, virtual↔real-aware —
+		// see observer_subscriptions.ts). Unresolved = step 4: REFUSE
+		// LOUDLY, never guess a section (a wrong fallback would search the
+		// saved record's section, wrong for a cross-section observer). The
+		// validator flags the same edges RED at build/boot.
+		if (isSqoFilter(server.filter) && sub.hostSection === undefined) {
+			console.error(
+				`observer '${observerTipo}' ← '${observedTipo}': SQO-filter edge with UNRESOLVED host section — recompute REFUSED; add a section scope (section_tipo) to the observe entry`,
+			);
+			incrementCounter('observers_host_section_unresolved');
+			return;
+		}
+		ctx.observersData.push(
+			...(await recomputeInfoObserver(
+				observerTipo,
+				sub.hostSection,
+				server,
+				sectionTipo,
+				sectionId,
+				{ saved: targets, removed: removedTargets },
+				userId,
+				now,
+				guard,
+			)),
+		);
+		return;
+	}
+
+	// DEFAULT branch, filter:false → PHP re-saves the observer on the
+	// changed record. ORACLE-VERIFIED NO-OP for the hi family on this
+	// install (an rsc36 save leaves rsc860's relation_search untouched —
+	// pinned in the observer differential), so TS matches the no-op.
+	// DISTINCT from `filter` ABSENT + config, the relay below — the two
+	// shapes were previously indistinguishable here.
+	if (performFunction === undefined && server.filter === false) {
+		return;
+	}
+
+	// D1 — THE TRIGGER RELAY (PHP's DEFAULT observer branch, v6
+	// class.component_common.php:1651-1660 → Save() :1306 →
+	// propagate_to_observers :1372): no `perform`, `filter` ABSENT
+	// (filter:false is the written-out terminal no-op ABOVE), a config
+	// naming use_observable_dato, observer not an info model (handled
+	// earlier). PHP reads the observer's value, sets observable_dato =
+	// the value WITH REFERENCES and re-SAVES the observer PURELY to
+	// re-enter propagation — the value never changes; the branch is a
+	// dependency EDGE (numisdata161→numisdata36, tch241→tch40; the
+	// ontology's own comment documents the chain: numisdata161 saves →
+	// fires numisdata36 → fires numisdata77). TS models it as
+	// write:'none' + payload 'with references' — NO TM row, NO dd197/
+	// dd201 bump, NO live write (deliberate divergence from PHP's
+	// re-save side effects: WC-2026-08-02-observer-relay-writes-nothing)
+	// — re-entering through the D2 bounded dispatch.
+	//
+	// GENERALIZED 2026-10-31 (portal order model — dated addendum on
+	// WC-2026-08-02-observer-relay-writes-nothing): PHP's branch is a
+	// RE-SAVE, and a re-save runs the observer's own save rules. TS now
+	// honours that half too: per target, BEFORE the hop, the observer's
+	// stored value passes through the record-write chokepoint's key save
+	// rules (resaveObserverThroughSaveRules) and is written back ONLY when
+	// they change it — today one rule, a declared-order portal re-sorted.
+	// Identity rules (every key without `order`: numisdata161→numisdata36
+	// and every other shipped relay edge) still write NOTHING. And the
+	// branch accepts the INVERSE resolver (`use_inverse_relations`): the
+	// targets are the records that REFERENCE the saved one through the
+	// edge's `via` (its hosts) — the shape of the order-derived edges
+	// (observer_subscriptions.ts pass 4), whose observer re-sorts when a
+	// linked record's ordering column changes. `use_observable_dato` wins
+	// over `use_inverse_relations` when both are set (the resolver table's
+	// precedence, external_laws/resolvers.ts resolverOfConfig).
+	if (
+		performFunction === undefined &&
+		server.filter === undefined &&
+		(useObservable || useInverse)
+	) {
+		const relayTargets: { section_tipo?: unknown; section_id?: unknown }[] = [];
+		if (useObservable) {
+			// Removed targets relay too: the hop re-reads the target's CURRENT
+			// value with references and re-enters propagation there, which is
+			// how the split-off half of an equivalence class gets reached.
+			relayTargets.push(...targets, ...removedTargets);
+			if (server.config?.use_self_section === true) {
+				relayTargets.push({ section_tipo: sectionTipo, section_id: sectionId });
+			}
+		} else {
+			// The inverse lookup through the edge's `via` (exact) — unfiltered
+			// when the edge names none (PHP get_inverse_references). The hosts of
+			// the SAVED record: the removed half names records the saved one
+			// stopped pointing at, which says nothing about who points at it.
+			const { inverseHostTargets } = await import('./external_laws/resolvers.ts');
+			relayTargets.push(
+				...(await inverseHostTargets(
+					observerTipo,
+					{ section_tipo: sectionTipo, section_id: sectionId },
+					sub.via,
+				)),
+			);
+		}
+		const relayDone = new Set<string>(); // in-loop duplicate targets are not "revisits"
+		for (const target of relayTargets) {
+			const relayKey = `${target.section_tipo}|${target.section_id}`;
+			if (relayDone.has(relayKey)) continue;
+			relayDone.add(relayKey);
+			// The re-save lives HERE, not in the hop: emitCascadeHop's leaf
+			// pre-gate drops a hop into an observer nothing observes — the
+			// common case for a declared-order portal — so a re-save inside the
+			// hop would never run for exactly the observers that need it.
+			// ISOLATED per target: the re-sort is ONE derived side effect of
+			// this edge; its failure (a rank search refusing a legacy array, a
+			// lock timeout on the target row) must never cancel the relay hop,
+			// the remaining targets, or the save's later subscriptions —
+			// logged, counted (`observers_resave_failed`), the hop still owed.
+			await resaveIsolated(observerTipo, target, userId, now, guard);
+			await emitCascadeHop(
+				guard,
+				observerTipo,
+				'relay',
+				String(target.section_tipo),
+				Number(target.section_id),
+				userId,
+				now,
+			);
+		}
+		return;
+	}
+
+	// THE TARGET RESOLVERS (2026-10-30, external_laws/resolvers.ts): PHP
+	// update_observer_data's config switch, CLOSED — self_and_observable /
+	// observable / inverse / self. The shape is classified FIRST: its
+	// perform is one of the closed set (set_dato_external — the mirror
+	// recompute by the observer's law; refresh_data — the host clear, no
+	// law, its own branch below) or a refusal, logged AND counted — the
+	// bare "server shape not covered" log line is gone.
+	const { classifyObserverServerShape, reportServerShapeRefusal, resolveObserverTargets } =
+		await import('./external_laws/resolvers.ts');
+	const shape = classifyObserverServerShape(server);
+	if ('refused' in shape) {
+		reportServerShapeRefusal(shape, observerTipo, observedTipo);
+		return;
+	}
+	if (shape.perform === 'refresh_data') {
+		await dispatchRefreshData(
+			observerTipo,
+			observedTipo,
+			server,
+			{ section_tipo: sectionTipo, section_id: sectionId },
+			observed,
+			targets,
+			removedTargets,
+			userId,
+			now,
+			guard,
+		);
+		return;
+	}
+	// set_dato_external: the observer's law — the resolvers need it (the
+	// pointer of the inverse lookup, law (c)'s equivalence-class expansion).
+	const { getExternalLaw, reportRefusedLaw } = await import('./external_laws/classify.ts');
+	const law = await getExternalLaw(observerTipo);
+	if (law.kind === 'refused') {
+		// Once per edge and save: no target can run a refused law, so none is
+		// resolved (the kernel refuses the same way when called directly).
+		reportRefusedLaw(law, `${sectionTipo}/${sectionId} (← '${observedTipo}')`);
+		return;
+	}
+	// ONE class memo per edge (RCZ-012): the expansion walks each dd621
+	// class once and every target's seed reuses it — then the edge
+	// re-checks it (recomputeEdgeTargets).
+	const classes: RelatedClassMemo = new Map();
+	const resolved = await resolveObserverTargets({
+		observerTipo,
+		observedTipo,
+		server,
+		law,
+		saved: { section_tipo: sectionTipo, section_id: sectionId },
+		observableSaved: targets,
+		observableRemoved: removedTargets,
+		classes,
+	});
+	if ('refused' in resolved) {
+		reportServerShapeRefusal(resolved, observerTipo, observedTipo);
+		return;
+	}
+	await recomputeEdgeTargets(observerTipo, resolved.targets, classes, userId, now, guard);
 }
 
 /**
@@ -933,36 +1012,37 @@ async function recomputeEdgeTargets(
 	now: Date,
 	guard: CascadeGuard,
 ): Promise<void> {
-	for (const target of targets) {
-		// the dispatch loop: a written observer hops, a no-drift one has nothing new to say
-		await recomputeMirrorAndHop(
-			observerTipo,
-			String(target.section_tipo),
-			Number(target.section_id),
-			userId,
-			now,
-			guard,
-			'on-write',
-			{ classes },
-		);
-	}
+	// Each target ISOLATED (RCZ-082): a throwing recompute leaves the edge's
+	// other targets to run (isolated — logged, counted, noted on the guard).
+	const pass = async (memo: { classes?: RelatedClassMemo }): Promise<void> => {
+		for (const target of targets) {
+			const sectionTipo = String(target.section_tipo);
+			const sectionId = Number(target.section_id);
+			// the dispatch loop: a written observer hops, a no-drift one has nothing new to say
+			await isolated(guard, `recompute '${observerTipo}' @ ${sectionTipo}/${sectionId}`, () =>
+				recomputeMirrorAndHop(
+					observerTipo,
+					sectionTipo,
+					sectionId,
+					userId,
+					now,
+					guard,
+					'on-write',
+					memo,
+				),
+			);
+		}
+	};
+	await pass({ classes });
 	if (classes.size === 0) return;
 	const { equivalenceClassesMoved } = await import('./external_laws/inverse_search.ts');
 	if (!(await equivalenceClassesMoved(classes))) return;
 	incrementCounter('observers_equivalence_class_moved');
+	// Not truth any more: the earlier recomputes read a class that moved.
 	for (const target of targets) {
-		// Not truth any more: the earlier recompute read a class that moved.
 		guard.recomputed.delete(`${observerTipo}|${target.section_tipo}|${Number(target.section_id)}`);
-		await recomputeMirrorAndHop(
-			observerTipo,
-			String(target.section_tipo),
-			Number(target.section_id),
-			userId,
-			now,
-			guard,
-			'on-write',
-		);
 	}
+	await pass({});
 }
 
 /**
@@ -1385,19 +1465,25 @@ async function dispatchRefreshData(
 			section_tipo: String(target.section_tipo),
 			section_id: Number(target.section_id),
 		};
-		const outcome = await applyRefreshDataClear(observerTipo, address, userId, now, guard);
-		if (outcome.kind === 'cleared') {
-			await emitCascadeHop(
-				guard,
-				observerTipo,
-				'refresh',
-				address.section_tipo,
-				address.section_id,
-				userId,
-				now,
-				outcome.cleared,
-			);
-		}
+		// ISOLATED per target (RCZ-082): one failed clear never cancels the rest.
+		await isolated(
+			guard,
+			`refresh_data '${observerTipo}' @ ${address.section_tipo}/${address.section_id}`,
+			async () => {
+				const outcome = await applyRefreshDataClear(observerTipo, address, userId, now, guard);
+				if (outcome.kind !== 'cleared') return;
+				await emitCascadeHop(
+					guard,
+					observerTipo,
+					'refresh',
+					address.section_tipo,
+					address.section_id,
+					userId,
+					now,
+					outcome.cleared,
+				);
+			},
+		);
 	}
 }
 
@@ -1867,56 +1953,63 @@ async function recomputeInfoObserver(
 
 	const responseItems: unknown[] = [];
 	for (const target of targets) {
-		const items = await computeInfoWidgets(observerTipo, {
-			sectionTipo: target.sectionTipo,
-			sectionId: target.sectionId,
-			mode: 'list',
-			lang: currentDataLang(),
-			userId: principal?.userId ?? userId,
-			isAdmin: principal?.isGlobalAdmin,
-		});
-		// TM row — the computed live shape (lg-nolan; PHP writes one per save;
-		// the live misc column is deliberately NOT touched, matching PHP).
-		await recordTimeMachine(
-			{
-				sectionTipo: target.sectionTipo,
-				sectionId: target.sectionId,
-				componentTipo: observerTipo,
-				lang: 'lg-nolan',
-				userId,
-				data: items !== null && items.length > 0 ? items : null,
-			},
-			dbTimestamp(now),
-		);
-		// D2: PHP's info recompute also ends in Save() →
-		// propagate_to_observers of the info component — in practice a leaf
-		// (no shipped info component declares `observers`; emitCascadeHop's
-		// pre-gate no-ops on leaves), carried for parity completeness.
-		await emitCascadeHop(
+		// ISOLATED per target (RCZ-082): one failed widget recompute never cancels the rest.
+		await isolated(
 			cascade,
-			observerTipo,
-			'info',
-			target.sectionTipo,
-			target.sectionId,
-			userId,
-			now,
+			`info '${observerTipo}' @ ${target.sectionTipo}/${target.sectionId}`,
+			async () => {
+				const items = await computeInfoWidgets(observerTipo, {
+					sectionTipo: target.sectionTipo,
+					sectionId: target.sectionId,
+					mode: 'list',
+					lang: currentDataLang(),
+					userId: principal?.userId ?? userId,
+					isAdmin: principal?.isGlobalAdmin,
+				});
+				// TM row — the computed live shape (lg-nolan; PHP writes one per save;
+				// the live misc column is deliberately NOT touched, matching PHP).
+				await recordTimeMachine(
+					{
+						sectionTipo: target.sectionTipo,
+						sectionId: target.sectionId,
+						componentTipo: observerTipo,
+						lang: 'lg-nolan',
+						userId,
+						data: items !== null && items.length > 0 ? items : null,
+					},
+					dbTimestamp(now),
+				);
+				// D2: PHP's info recompute also ends in Save() →
+				// propagate_to_observers of the info component — in practice a leaf
+				// (no shipped info component declares `observers`; emitCascadeHop's
+				// pre-gate no-ops on leaves), carried for parity completeness.
+				await emitCascadeHop(
+					cascade,
+					observerTipo,
+					'info',
+					target.sectionTipo,
+					target.sectionId,
+					userId,
+					now,
+				);
+				// same-record target → the save response carries the recomputed item
+				// (PHP observers_data). WC-2026-08-10-section-id-int-canonical repeals
+				// the "section_id STRING as PHP emits it here" law: a record address on
+				// the app wire is emitted in canonical INT form; the client compares
+				// section_ids loosely (same_section_id), so both forms still match.
+				if (target.sectionTipo === savedSectionTipo && target.sectionId === savedSectionId) {
+					responseItems.push({
+						section_id: target.sectionId,
+						section_tipo: target.sectionTipo,
+						tipo: observerTipo,
+						mode: 'list',
+						lang: 'lg-nolan',
+						from_component_tipo: observerTipo,
+						entries: normalizeWidgetEntryKeys(items ?? []),
+					});
+				}
+			},
 		);
-		// same-record target → the save response carries the recomputed item
-		// (PHP observers_data). WC-2026-08-10-section-id-int-canonical repeals
-		// the "section_id STRING as PHP emits it here" law: a record address on
-		// the app wire is emitted in canonical INT form; the client compares
-		// section_ids loosely (same_section_id), so both forms still match.
-		if (target.sectionTipo === savedSectionTipo && target.sectionId === savedSectionId) {
-			responseItems.push({
-				section_id: target.sectionId,
-				section_tipo: target.sectionTipo,
-				tipo: observerTipo,
-				mode: 'list',
-				lang: 'lg-nolan',
-				from_component_tipo: observerTipo,
-				entries: normalizeWidgetEntryKeys(items ?? []),
-			});
-		}
 	}
 	return responseItems;
 }

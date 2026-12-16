@@ -461,6 +461,14 @@ async function claimable(row: ClaimState, attemptsBefore: number): Promise<boole
  * error, the attempt stamp; state `failed` once the attempts reach
  * PENDING_TASK_MAX_ATTEMPTS, else back to `pending` (the next boot replays it).
  * Returns the state written.
+ *
+ * A failure RELEASES the owner stamp (RC deep audit RCZ-082 / RCY-142): the
+ * stamp says "a live drain owns this row", and a recorded failure is a drain
+ * that ENDED. Kept, it barred every peer's replay for as long as the writer
+ * lived (weeks, on a supervised engine) — RCY-144 protects in-flight drains,
+ * never a finished one. Released, a peer's boot replay (a rolling restart, a
+ * second instance) may claim it; the writer itself still never re-drains a row
+ * above its own boot's high-water mark.
  */
 export async function recordPendingTaskFailure(
 	sectionId: number,
@@ -478,6 +486,8 @@ export async function recordPendingTaskFailure(
 			key: t.lastError,
 			value: textItems(lastError.slice(0, LAST_ERROR_MAX_CHARS)),
 		},
+		// null REMOVES the key (updateMatrixKeysData): an ended drain owns nothing.
+		{ column: 'data', key: PENDING_TASK_OWNER_KEY, value: null },
 	]);
 	return state;
 }

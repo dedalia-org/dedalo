@@ -1278,6 +1278,14 @@ Merged since the last release; these ship with the next one.
 
     The online update that widens the time machine, activity and publication-ledger ids to 64 bits changes the type of a column the running server already uses. Afterwards some operations (a time-machine history read inside a save, a bulk import's undo record) could fail with an internal error until the server restarted. The server now renews its database connections right after the change; another server process on the same database renews its own after its first failed operation. No restart is needed. The scheduled activity clean-up, the publication-ledger clean-up and the user activity statistics also stopped working once log ids passed 2 147 483 647; they now page with 64-bit ids. The production guide's account of the update's locks is corrected: three brief exclusive locks per table, not one.
 
+- **One related-records list that fails to update no longer stops the others from updating.**
+
+    When saving a record updates several automatic "related records" lists, an error in one of them
+    used to stop all the ones after it, which then stayed out of date. Now each list is updated on its
+    own: a failure is logged with the record it concerns and counted in `observers_propagation_failed`,
+    and the rest still update. The failed update is kept for a later retry, and another server instance
+    on the same database can now retry it at its next start without waiting for the first one to stop.
+
 - **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
 
     When a CSV row, or a MARC21 or Zotero record, carried many items with a frame or a link label

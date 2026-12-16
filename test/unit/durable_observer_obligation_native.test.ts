@@ -1794,6 +1794,30 @@ describe("M: a LIVE peer owns its rows — the replay lists, claims and drains o
 		await deletePendingTask(id);
 	});
 
+	// RCZ-082 (RCY-142): a FAILED drain is not in flight — its stamp must not bar
+	// a peer's replay for as long as the writer lives.
+	test('a recorded FAILURE releases the owner stamp: a live writer’s failed row is listed and claimable by a peer', async () => {
+		const id = await plantRecomputeTask(T58);
+		const writer = crypto.randomUUID();
+		await stampOwner(id, writer);
+		const lease = await holdPeerLease(writer);
+		try {
+			expect(await listedIds(), 'in flight: the live writer owns it').not.toContain(id);
+			// the writer's drain failed (attempt 1 of the bound): back to pending
+			expect(await store.recordPendingTaskFailure(id, 1, 'gate failure', new Date())).toBe(
+				'pending',
+			);
+			expect(await ownerOf(id), 'an ended drain owns nothing').toBeNull();
+			// the writer is STILL alive, and its failed row is replayable all the same
+			expect(await listedIds()).toContain(id);
+			expect(await claimPendingTask(id, 1, new Date())).toBe('claimed');
+			expect(await taskById(id)).toMatchObject({ state: 'running', attempts: 2 });
+		} finally {
+			await lease.release();
+		}
+		await deletePendingTask(id);
+	});
+
 	test('the claim is COMPARE-AND-SET: a row whose attempts or state moved since the listing is lost, untouched', async () => {
 		const id = await plantRecomputeTask(T58);
 		await stampOwner(id, crypto.randomUUID()); // a dead owner: only the CAS can refuse

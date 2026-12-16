@@ -534,7 +534,7 @@
 		"src/core/section/record/duplicate_record.ts": 19,
 		"src/core/section/record/observer_reconcile.ts": 12,
 		"src/core/section/record/observer_subscriptions.ts": 44,
-		"src/core/section/record/observers.ts": 25,
+		"src/core/section/record/observers.ts": 22,
 		"src/core/section/record/record_defaults.ts": 23,
 		"src/core/section/record/record_metadata.ts": 10,
 		"src/core/section/record/save_component.ts": 83,

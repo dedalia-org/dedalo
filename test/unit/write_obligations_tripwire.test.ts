@@ -133,6 +133,7 @@ const U = {
 	drainEntry: `${LEDGER}#drainEntry`,
 	propagateToObservers: `${OBSERVERS}#propagateToObservers`,
 	recomputeEdgeTargets: `${OBSERVERS}#recomputeEdgeTargets`,
+	dispatchSubscription: `${OBSERVERS}#dispatchSubscription`,
 	recomputeMirrorAndHop: `${OBSERVERS}#recomputeMirrorAndHop`,
 	resaveObserverThroughSaveRules: `${OBSERVERS}#resaveObserverThroughSaveRules`,
 	resaveIsolated: `${OBSERVERS}#resaveIsolated`,
@@ -625,7 +626,7 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.dispatchRefreshData,
-		allowed: [U.propagateToObservers],
+		allowed: [U.dispatchSubscription],
 		why: 'the refresh_data branch is the dispatch loop’s alone (grammar → trigger → targets → clear → hop) — any other caller is a second door into the ledger-less clear.',
 	},
 	{
@@ -635,7 +636,7 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.resaveIsolated,
-		allowed: [U.propagateToObservers],
+		allowed: [U.dispatchSubscription],
 		why: 'the per-target isolation of the re-save is the dispatch loop’s alone (a throw is logged + counted and the hop still runs) — any other caller is a second door into the ledger-less re-save.',
 	},
 	{
@@ -650,8 +651,13 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.recomputeEdgeTargets,
-		allowed: [U.propagateToObservers],
+		allowed: [U.dispatchSubscription],
 		why: 'one set_dato_external edge’s recompute loop (RCZ-012: the edge’s class memo + its convergence re-walk) is the dispatch’s alone — a second caller would read seeds from a memo it never re-checks.',
+	},
+	{
+		target: U.dispatchSubscription,
+		allowed: [U.propagateToObservers],
+		why: 'one subscription edge of a propagation (RCZ-082: each edge isolated — a throw in one never cancels the save’s later edges) is the dispatch loop’s alone — a second caller would run an edge outside the propagation’s guard and its failure accounting.',
 	},
 	{
 		target: U.refreshExternalMirror,

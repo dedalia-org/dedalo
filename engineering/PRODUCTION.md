@@ -800,7 +800,9 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   and the ledger drain itself. A failure there is swallowed by design (a
   post-commit side effect must never fail the write), so this counter is
   the only ops-visible signal that a STORED, searchable mirror was left
-  stale; the log line names the observed tipo and record, and
+  stale. It is counted per EDGE and per TARGET (RCZ-082): one throwing
+  recompute leaves the save's other targets and edges to run; the log line
+  names the observer and the record that failed, and
   `scripts/observer_reconcile.ts` repairs the drift. It should stay at zero;
   the residual deadlock window documented in `observers.ts` lands here. (The
   former `observers_propagation_failed_in_tx` sibling is retired with the
@@ -827,7 +829,10 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   process that owns them`; it costs one reserved connection per process.
   `observers_obligation_replayed` counts boot-replayed rows of a dead owner
   (non-zero after an unclean stop is expected — never caused by a live peer); `observers_obligation_failed` a drain that failed and
-  kept its row (attempts + 1, last error in the record); `observers_obligation_abandoned`
+  kept its row (attempts + 1, last error in the record) — a recorded failure
+  RELEASES the owner stamp (RCZ-082: a failed drain is not in flight), so a
+  peer's boot replays it even while the writer lives; on a single instance the
+  writer's own next boot does; `observers_obligation_abandoned`
   a row that reached 5 attempts (state `failed`, never replayed again; the record stays
   as the trace of the failure — repair the mirrors with `scripts/observer_reconcile.ts`); `observers_obligation_settle_failed`
   a drain whose row could not be deleted or updated (it stays pending and is
