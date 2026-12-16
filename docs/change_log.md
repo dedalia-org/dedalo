@@ -512,6 +512,10 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **The activity log now records every export under the section whose records were exported.**
+
+    An export's activity entry (`DOWNLOAD`) named the section the request was labelled with, not the section its records came from. A user could label an export with a section every user may open and that the activity log does not record, and export the records of another section they can read without leaving any entry. Every export grid and every download of a built export file now writes one entry per section whose records it read, and the entry names the format the export actually used rather than the one the request asked for.
+
 - **Importing a large batch of media files keeps the server responsive and no longer shows server paths in the error list.**
 
     A media-file import of many files that failed quickly re-sent the whole, growing error list with every file and never paused between files, so a batch of thousands of entries could keep the server busy for minutes and a Stop could not get through. A batch now holds at most as many files as one request list may (`SERVER_REQUEST_MAX_ARRAY`), the progress updates are sent a few times per second with the error count and the latest errors, and the server takes a turn for other users between files. Each file's error in the report is now the import's own sentence: a failing file no longer reports the server's internal file paths.

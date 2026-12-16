@@ -61,6 +61,7 @@ import {
 	isValidArtifactJobId,
 	openArtifactStore,
 } from './artifact_store.ts';
+import { exportedRecordSections } from './tool_export.ts';
 
 /**
  * The route prefix (index.ts registers it as the tool's httpRoute; the router dispatches every GET under it here) — THE one
@@ -209,14 +210,21 @@ export async function serveExportArtifact(
 	const file = Bun.file(path);
 	if (!(await file.exists())) return null;
 
-	await logExportActivity(userId, options.clientIp, manifest.section_tipo, {
-		msg: 'Export file download',
-		job_id: manifest.job_id,
-		file: target.basename,
-		format,
-		data_format: manifest.options.data_format ?? null,
-		records: manifest.records,
-	});
+	// WHAT RAN (RCZ-041): the sections the build's records came from (its recorded SQO).
+	const sections = exportedRecordSections(manifest.options);
+	await logExportActivity(
+		userId,
+		options.clientIp,
+		sections.length > 0 ? sections : [manifest.section_tipo],
+		{
+			msg: 'Export file download',
+			job_id: manifest.job_id,
+			file: target.basename,
+			format,
+			data_format: manifest.options.data_format ?? null,
+			records: manifest.records,
+		},
+	);
 	return new Response(file, {
 		headers: {
 			...SECURITY_HEADERS,

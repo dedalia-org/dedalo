@@ -28,7 +28,7 @@ import {
 	type ToolResponse,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
-import { exportGridUnified } from '../../../src/diffusion/api/export.ts';
+import { exportGridUnified, exportRunShape } from '../../../src/diffusion/api/export.ts';
 import { logExportActivity } from './activity.ts';
 
 /**
@@ -46,14 +46,15 @@ export async function toolExportGetExportGrid(context: ToolActionContext): Promi
 	await assertExportSqoSections(context.principal, context.options);
 	const response = await exportGridUnified(context);
 	// Audited only once the engine's own gates answered ok — a refusal moved nothing.
+	// WHAT RAN (RCZ-041/116): the sections the records came from, the format used.
 	if (response.ok) {
 		await logExportActivity(
 			context.userId,
 			context.clientIp,
-			String(context.options.section_tipo ?? ''),
+			exportedRecordSections(context.options),
 			{
 				msg: 'Export grid',
-				data_format: context.options.data_format ?? null,
+				data_format: exportRunShape(context.options).data_format,
 			},
 		);
 	}
@@ -89,6 +90,20 @@ export function exportSqoSectionTargets(options: Record<string, unknown>): unkno
 		: sqoSections === undefined || sqoSections === null
 			? []
 			: [sqoSections];
+}
+
+/**
+ * The sections an export reads its RECORDS from: the SQO's string targets, in
+ * order, distinct; `options.section_tipo` when the request carries no SQO (or an
+ * SQO naming none — the row then names the section the engine defaulted to).
+ */
+export function exportedRecordSections(options: Record<string, unknown>): string[] {
+	const targets = exportSqoSectionTargets(options).filter(
+		(target): target is string => typeof target === 'string' && target !== '',
+	);
+	if (targets.length > 0) return [...new Set(targets)];
+	const label = options.section_tipo;
+	return typeof label === 'string' && label !== '' ? [label] : [];
 }
 
 /** The `options.components` list of the two checkbox-gate actions ([] when invalid). */

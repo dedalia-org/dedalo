@@ -254,6 +254,27 @@ describe.if(DB_READY)('export Gate B — an unauthorized ddo segment is REFUSED'
 		).toEqual([[SECTION, '203.0.113.7', SECTION, 'dedalo_raw']]);
 	});
 
+	test('ACTIVITY — the row names WHAT RAN: the SQO section and the run format, never the caller label (RCZ-041/116)', async () => {
+		// 'dd655' (temp presets) is granted to every principal and excluded from the
+		// activity log: as the caller label it used to leave the export unaudited.
+		const mark = await activityMark();
+		const response = await toolExportGetExportGrid(
+			contextOf(
+				{
+					...exportOf([{ section_tipo: SECTION, component_tipo: ACL_GRANTED_COMPONENT }]),
+					section_tipo: 'dd655',
+					data_format: ['dedalo_raw'],
+				},
+				reader,
+			),
+		);
+		expect(response.ok).toBe(true);
+		const rows = await exportActivityRowsSince(mark, ACL_NON_ADMIN_USER_ID);
+		expect(rows.map((row) => [row.where, row.data.section_tipo, row.data.data_format])).toEqual([
+			[SECTION, SECTION, 'value'],
+		]);
+	});
+
 	test('the contrast is non-degenerate: the reader holds ≥1 on one component and 0 on the other', async () => {
 		expect(reader.isGlobalAdmin).toBe(false);
 		expect(await getPermissions(reader, SECTION, ACL_GRANTED_COMPONENT)).toBeGreaterThanOrEqual(1);

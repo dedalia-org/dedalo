@@ -70,8 +70,10 @@ code. `WHAT_CODES` maps the full set:
 
 `DOWNLOAD` (10) is written by the export tool every time export data leaves
 the server: an answered export grid, and every download of a built export file
-(WHERE = the exported section; the payload names the format, and for a file the
-job, file name and record count). Building, previewing, listing or deleting an
+(one row per section the export read its records from — the sections of its
+search, never the section the request is labelled with; the payload names the
+format the export actually used, and for a file the job, file name and record
+count). Building, previewing, listing or deleting an
 export writes nothing — no data left.
 
 Three of them — `SEARCH` (8), `UPLOAD` (9) and `STATS` (15) —

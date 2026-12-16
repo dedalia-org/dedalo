@@ -1,8 +1,11 @@
 /**
  * tool_export server module — flat-table (export_tabulator) data export.
  *
- * Every action is READ-gated on the exported section (level >= 1 on
- * options.section_tipo); the handlers add what the declarative gate cannot see.
+ * Every action is READ-gated on `options.section_tipo` (level >= 1) — the
+ * CALLER'S LABEL for the export, which the engine does not read records from
+ * (the records come from the SQO); the handlers add what the declarative gate
+ * cannot see, and the activity rows name the SQO's sections and the run's
+ * format, never the label (activity.ts, RCZ-041/116).
  *
  * get_export_grid: the synchronous NDJSON stream / buffered grid (API, MCP).
  * The handler additionally asserts level >= 1 on EVERY `options.sqo.section_tipo`
