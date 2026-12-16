@@ -225,20 +225,6 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
-- **PDF uploads, 3D posterframes and record deletes no longer overlap with another write of the same media.**
-
-    Two uploads of the same PDF field, a 3D posterframe captured while a new model was being
-    uploaded, or a record deleted while one of its images was still being processed could mix
-    the files of both operations, leaving a record that described one file while another was on
-    disk. Each of these now waits its turn: while one write of a media field is running, the
-    other is refused with "a build is running", and nothing is changed. Deleting or emptying a
-    record now also moves an image's annotation drawing to the deleted folder (and restoring the
-    record brings it back), so a new picture uploaded to the same record no longer shows the
-    previous drawing. On a translatable 3D or audiovisual field, the posterframe and fragment
-    actions now work on the language being edited.
-
-    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
-
 - **Restoring a whole record from the Time Machine no longer reuses the ids of values added since.**
 
     Restoring an older version of a whole record put back that version's internal numbering of each field's values. The next value added to such a field could then receive the id of a value added — and removed — after that version, and a qualifier recorded for the removed value in the field's history could later be attached to the new one by a field-level restore. The restore now keeps the numbering where it is, so a new value always receives an id never used before.
