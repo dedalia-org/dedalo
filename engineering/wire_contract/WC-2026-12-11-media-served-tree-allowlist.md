@@ -74,3 +74,26 @@
 - **Gates:** `media_linear_scan_native` RCZ-010 legs (declarations × elements, sibling
   rebinding at the cap, mismatched closes at the depth cap, nesting; lexical scope kept).
   Mutant: the retired `new Map(parent)` scope → ×15.9, red.
+
+## Addendum 2026-12-16 — the addon grammar reads Apache's words (RCZ-044, RCZ-064)
+
+- **Shape before:** both judges of `MEDIA_HTACCESS_ADDONS` (the engine's
+  `validateHtaccessAddons` and root's `addon_refusal` in `deploy/dedalo-media-rules.sh`)
+  split a line on double quotes only and judged each physical line alone. Apache reads
+  otherwise: a final `\` joins the next line (a comment too) into the directive's
+  arguments; `'…'` is one word; a quote inside a bare word stays in it; mod_rewrite reads
+  `\ ` as an escaped blank. So `Header set Vary 'expr=%{file:/path}'`,
+  `RewriteCond %{REQUEST_URI} '-f'` and a `\`-continued line pulling a comment in passed
+  both judges and reached root's copy.
+- **Shape after:** refused by both, the same way: a line (comments included) ending in
+  `\`; a single quote; a quote inside a word, unterminated, or not followed by a blank; a
+  `\` before a blank or a quote. A `Header` value is literal or echoes `%{DEDALO_<NAME>}e`
+  (the documented CORS shape); `expr=` in any case and every other `%` are refused (the
+  RCY-103 pubhost law, with that one carve-out). Every set accepted before that carries
+  none of these spellings is accepted unchanged.
+- **Gate reconciliation:** no parity fixture. `media_rules_copy_native` (4b): the lockstep
+  corpus gains the spellings above (both judges, each rule mutant-red on each side), and an
+  APACHE DIFFERENTIAL — every line the engine accepts (corpus + each line with a blank,
+  tab, quote, backslash, `%`, `#`, `=` or `expr=` spliced at every position) is read by a
+  port of Apache's readers (`test/helpers/apache_readers.ts`) as exactly the directive and
+  words the engine judged.

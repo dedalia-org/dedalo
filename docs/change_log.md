@@ -589,6 +589,19 @@ Merged since the last release; these ship with the next one.
 
     A CSV cell such as `1,2,3,…` for a portal, `a|b|…` for dates or ` | `-separated links counted as one value against the import limit, but the import built one object per item: a single cell of a 64 MB file could make even the read-only "Validate" step build millions of objects and stop the server. Every item of such a list now counts against the import limit (`DEDALO_IMPORT_MAX_UNITS`) before the list is split, exactly as the values inside a JSON cell already did, so an oversized list is refused with the import's usual message and nothing is imported. "Validate" also no longer checks the values of a column whose mapping it has already rejected.
 
+- **MEDIA_HTACCESS_ADDONS lines are now read the way Apache reads them.**
+
+    The extra Apache lines an installation may add to its media rules (`MEDIA_HTACCESS_ADDONS`)
+    are checked against a closed list of allowed shapes, by Dédalo and again by the root copy
+    script. Some spellings that Apache reads differently could slip past that check: a line
+    ending in a backslash (Apache joins it with the next line), a value in single quotes, or a
+    `Header` value with `expr=` in capitals or another `%` code. These lines are now refused,
+    and the whole set is not applied, as with any other line outside the list. A `Header` value
+    may still echo a `DEDALO_` variable, as in the documented CORS example. If your installation
+    uses such a line, the server log names it; rewrite it with double quotes on one line.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
 - **Saving an image annotation can no longer freeze the server.**
 
     An editor saving a crafted image annotation (many namespace declarations over many

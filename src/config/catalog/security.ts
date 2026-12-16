@@ -402,6 +402,8 @@ copy script applies the same grammar):
 - the CORS shape: \`SetEnvIf <request attribute> "<regex>" DEDALO_<NAME>[=value]\`, \`Header [always] set|unset|append|merge <CORS, Vary or Cache-Control name> [value] [env=[!]DEDALO_<NAME>]\`, inside balanced \`<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>\`;
 - blank lines and \`#\` comments.
 
+A \`Header\` value is literal text, or echoes a \`DEDALO_<NAME>\` variable (\`"%{DEDALO_CORS_ORIGIN}e"\`); never \`expr=\` (in any case) or any other \`%\` specifier. Words are read as Apache reads them, so a line is refused when Apache would read it differently: a line (a comment too) ending in a backslash, which Apache joins with the next line; a single quote; a double quote inside a word, or one left open; a backslash before a blank or a quote.
+
 **One line outside the grammar refuses the whole set**: the generated file carries none of
 them, and the server log names the line (\`[media_protection] MEDIA_HTACCESS_ADDONS line N
 has …\`) each time the rules are written. A half-applied set would be a different policy

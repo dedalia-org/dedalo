@@ -54,9 +54,11 @@ import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
 import {
 	buildHtaccess,
 	buildNginxConf,
+	addonTokens,
 	buildNginxMap,
 	validateHtaccessAddons,
 } from '../../src/core/media/protection.ts';
+import { type ApacheRead, apacheReads } from '../helpers/apache_readers.ts';
 
 const SERVER = 'dedalo_media_protection.nginx.conf';
 const MAP = 'dedalo_media_protection_map.nginx.conf';
@@ -555,6 +557,29 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		['RewriteRule ^x\u0001 - [L]'],
 		['RewriteRule ^x\u0000 - [L]'],
 		['Header set Vary "a\\" b'],
+		// RCZ-044: a final backslash joins the next line (ap_cfg_getline) — a comment too
+		['Header set Vary a \\', '# env=OTHER'],
+		['SetEnvIf Origin ^a DEDALO_X=\\', '# no-gzip'],
+		['RewriteCond %{REQUEST_URI} ^a\\', '# -f'],
+		['# a comment \\', 'RewriteRule ^x - [L]'],
+		['Header set Vary a \\ '],
+		// RCZ-064: Apache reads these words otherwise than a double-quote-only split
+		["Header set Vary 'expr=%{file:/etc/passwd}'"],
+		["RewriteCond %{REQUEST_URI} '-f'"],
+		["RewriteRule '^a b' - [L]"],
+		['RewriteRule ^a"b - [L]'],
+		['Header set Vary a"b c"'],
+		['Header set Vary "abc'],
+		['Header set Vary "a"b'],
+		['RewriteRule ^a\\ - [L]'],
+		['RewriteRule "^a\\" b" - [L]'],
+		// RCZ-064: a Header value is literal, or echoes a DEDALO_* env — nothing else
+		['Header set Vary EXPR=x'],
+		['Header set Vary "Expr=%{X}"'],
+		['Header set Vary %{HTTP_HOST}e'],
+		['Header set Vary "a %{SSL_CLIENT_S_DN}s"'],
+		['Header set Vary "%{DEDALO_X}s"'],
+		['Header set Vary %t'],
 	];
 	/** The script's stricter rule (engine accepts, root refuses): never the reverse. */
 	const STRICT_ONLY: string[][] = [
@@ -584,6 +609,58 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 			expect(scriptRefusal(set), 'script').not.toBeNull();
 		});
 	}
+	/**
+	 * THE APACHE DIFFERENTIAL (RCZ-064): every line the engine ACCEPTS — the corpus,
+	 * and each corpus line with a separator, quote, backslash, `%` or `#` spliced
+	 * in at every position — is read by Apache (test/helpers/apache_readers.ts) as
+	 * exactly the directive and words the engine judged. A grammar that drifts
+	 * from Apache's split is red here, whatever spelling the drift takes.
+	 */
+	const engineReads = (lines: readonly string[]): ApacheRead[] =>
+		lines
+			.map((line) => line.trim())
+			.filter((line) => line !== '' && !line.startsWith('#'))
+			.map((line) => {
+				const tokens = addonTokens(line) ?? [];
+				const name = (tokens[0] ?? '').toLowerCase();
+				const rewrite = name === 'rewriterule' || name === 'rewritecond';
+				const word = (token: string): string => {
+					const quoted = token.startsWith('"');
+					const inner = quoted ? token.slice(1, -1) : token;
+					return rewrite ? inner : inner.replace(/\\([\\"])/g, '$1');
+				};
+				if (name.startsWith('</')) return { name, args: [] };
+				if (name.startsWith('<')) {
+					const args = tokens.slice(1).map(word);
+					const last = args.length - 1;
+					if (last >= 0) args[last] = (args[last] ?? '').replace(/>$/, '');
+					return { name: name.replace(/>$/, ''), args: args.filter((arg) => arg !== '') };
+				}
+				return { name, args: tokens.slice(1).map(word) };
+			});
+	const SPLICES = [' ', '\t', '"', "'", '\\', '\\ ', '\\"', '%', '%{DEDALO_X}e', '#', '=', 'expr='];
+	test('Apache reads every accepted line as the engine judged it (corpus + spliced variants)', () => {
+		const lines = [...new Set(ACCEPTED.flat())].filter((line) => line.trim() !== '');
+		let judged = 0;
+		for (const line of lines) {
+			const variants = [line];
+			for (let at = 0; at <= line.length; at++)
+				for (const splice of SPLICES) variants.push(line.slice(0, at) + splice + line.slice(at));
+			for (const variant of variants) {
+				if (validateHtaccessAddons([variant]).refused !== null) continue;
+				judged++;
+				expect(apacheReads(`${variant}\n`), JSON.stringify(variant)).toEqual(
+					engineReads([variant]),
+				);
+			}
+		}
+		// anti-vacuity: the splices produce accepted variants, not only refusals
+		expect(judged).toBeGreaterThan(lines.length * 4);
+	});
+	test('Apache reads every accepted SET as the engine judged it (no line joins another)', () => {
+		for (const set of ACCEPTED)
+			expect(apacheReads(`${set.join('\n')}\n`), JSON.stringify(set)).toEqual(engineReads(set));
+	});
 	test('the copy itself: an engine-accepted CORS set is copied; an engine-refused header is refused', () => {
 		const ok = run({ [HTACCESS]: htaccess('private', ADDONS) }, ['--apache']);
 		expect(ok.code, ok.err).toBe(0);

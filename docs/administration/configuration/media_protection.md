@@ -218,9 +218,14 @@ way by the engine and by root's copy script:
 | `RewriteCond %{VAR} <regex> [NC]`/`[OR]` | `VAR` is `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR`; never a file or integer test |
 | `AddHandler default-handler .<ext>…` | makes files of those extensions inert |
 | `SetEnvIf <Origin\|Referer\|Host\|Remote_Addr\|Request_URI\|Request_Method> "<regex>" DEDALO_<NAME>[=value]` | the CORS shape |
-| `Header [always] set\|unset\|append\|merge <name> [value] [env=[!]DEDALO_<NAME>]` | `<name>` is an `Access-Control-*` CORS header, `Timing-Allow-Origin`, `Vary` or `Cache-Control`; no `expr=` |
+| `Header [always] set\|unset\|append\|merge <name> [value] [env=[!]DEDALO_<NAME>]` | `<name>` is an `Access-Control-*` CORS header, `Timing-Allow-Origin`, `Vary` or `Cache-Control`; the value is literal text or echoes a `DEDALO_<NAME>` variable (`"%{DEDALO_CORS_ORIGIN}e"`) — no `expr=` (in any case), no other `%` |
 | `<IfModule mod_headers.c\|mod_setenvif.c\|mod_rewrite.c>` … `</IfModule>` | balanced |
 | blank, `# comment` | — |
+
+Each line is read the way Apache reads it, so a line Apache would read differently is
+refused: a line ending in a backslash (Apache joins it with the next line — a comment
+too), a single quote (`'…'` is one word to Apache), a double quote inside a word or left
+open, a backslash before a blank or a quote.
 
 **One line outside the grammar refuses the whole set**: the generated file carries none of
 your lines, and the server log names the refused line (`[media_protection]

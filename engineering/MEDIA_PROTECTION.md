@@ -247,7 +247,13 @@ the gate's own rewrite shapes (`RewriteRule <re> - [L]` or `- [R=404,L]`; `Rewri
 never a file test), `AddHandler default-handler .<ext>…`, and the CORS shape (`SetEnvIf
 <request attribute> "<re>" DEDALO_<NAME>`, `Header [always] set|unset|append|merge` on a
 CORS/`Vary`/`Cache-Control` name with an optional `env=[!]DEDALO_<NAME>`, balanced
-`<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>`), blank lines and comments. ONE
+`<IfModule mod_headers.c|mod_setenvif.c|mod_rewrite.c>`), blank lines and comments. A
+`Header` value is literal or echoes `%{DEDALO_<NAME>}e` — no `expr=` (any case), no other `%`
+(RCZ-064). The tokens are APACHE'S (RCZ-044/064): a line ending in `\` (ap_cfg_getline
+joins it — comments too), a `'`, a quote inside a word or left open, and `\` before a blank
+or a quote are refused, so the split both judges use is the one Apache reads — proven by
+the Apache-reader differential in `media_rules_copy_native` (4b), not only by the two
+judges agreeing. ONE
 line outside it refuses the whole set (a half-applied set is a different policy), the
 generated file carries none, the log names the line on every write, and
 `addonRefusal()` returns it (`getRulesStatus()` stays a map of rule files only).

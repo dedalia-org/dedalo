@@ -1078,7 +1078,11 @@ prefix_of() { # prefix_of <copy> <envelope start> <source>
 # THE ADDON GRAMMAR (Apache, owner ruling RCX-245) — the SAME closed grammar as the engine's
 # addonLineRefusal / validateHtaccessAddons (src/core/media/protection.ts): one corpus is
 # judged by both and the verdicts must agree (media_rules_copy_native, lockstep). Tokens are
-# Apache's split (a "…" token with \-escapes, or a bare run); a directive is matched exactly.
+# Apache's split (a "…" token with \-escapes, or a bare run) — and is Apache's ONLY because
+# everything Apache reads otherwise is refused first (RCZ-044/064, as the engine does): a line
+# ending in \ (Apache joins it with the next, comments included), a single quote, a quote
+# inside a word or unterminated, a backslash before a blank or a quote (an escape to Apache),
+# a Header value with % or expr=. A directive matches exactly.
 # The ONE deliberate difference, the strict side: a byte >= 0x80 outside a comment line is
 # refused here (the engine reads Unicode whitespace; root reads bytes).
 # addon_refusal <addons file> — prints `<line>: <why>` for the first refused line (or a NUL
@@ -1089,7 +1093,9 @@ addon_refusal() {
 		echo "a NUL byte"
 		return 0
 	fi
-	LC_ALL=C awk '
+	LC_ALL=C awk -v sq="'" '
+		# -1 when Apache would split the line otherwise (RCZ-064): an unterminated quote, a
+		# quote inside a word, a quoted word not followed by a blank.
 		function tokenize(s,   n, i, c, j, q) {
 			n = 0; i = 1
 			while (i <= length(s)) {
@@ -1103,11 +1109,14 @@ addon_refusal() {
 						if (c == "\"") { q = 1; break }
 						j++
 					}
-					if (q) { tok[++n] = substr(s, i, j - i + 1); i = j + 1; continue }
-					i++; continue
+					if (!q) return -1
+					c = substr(s, j + 1, 1)
+					if (c != "" && c != " " && c != "\t") return -1
+					tok[++n] = substr(s, i, j - i + 1); i = j + 1; continue
 				}
 				j = i
 				while (j <= length(s)) { c = substr(s, j, 1); if (c == " " || c == "\t" || c == "\"") break; j++ }
+				if (c == "\"" && j <= length(s)) return -1
 				tok[++n] = substr(s, i, j - i); i = j
 			}
 			return n
@@ -1151,7 +1160,9 @@ addon_refusal() {
 			else {
 				if (n < k + 2) return "a Header without a value"
 				v = tok[k + 2]; if (substr(v, 1, 1) == "\"") v = substr(v, 2)
-				if (substr(v, 1, 5) == "expr=") return "a Header expr= value"
+				if (tolower(substr(v, 1, 5)) == "expr=") return "a Header expr= value"
+				gsub(/%[{]DEDALO_[A-Z0-9_]+[}]e/, "", v)
+				if (index(v, "%") > 0) return "a Header % format specifier other than %{DEDALO_*}e"
 				cond = n >= k + 3 ? tok[k + 3] : ""
 				if (n > k + 3) return "a Header with extra arguments"
 			}
@@ -1176,10 +1187,14 @@ addon_refusal() {
 		function judge(line,   t, n, d) {
 			if (line ~ /[\001-\010\012-\037\177]/) return "a control character"
 			if (index(line, "${") > 0) return "a ${...} define expansion"
+			if (line ~ /\\[ \t]*$/) return "a line ending in a backslash (Apache joins it with the next)"
 			t = line; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
 			if (t == "" || substr(t, 1, 1) == "#") return ""
 			if (t ~ /[\200-\377]/) return "a non-ASCII byte outside a comment"
+			if (index(t, sq) > 0) return "a single quote (Apache reads a quoted word)"
+			if (t ~ /\\[ \t"]/) return "a backslash before a blank or a quote (Apache reads it as an escape)"
 			split("", tok); n = tokenize(t); d = tok[1]
+			if (n < 0) return "a quote inside a word, or an unterminated quote"
 			if (d == "RewriteRule") return rewrite_rule(n)
 			if (d == "RewriteCond") return rewrite_cond(n)
 			if (d == "SetEnvIf") return set_env_if(n)

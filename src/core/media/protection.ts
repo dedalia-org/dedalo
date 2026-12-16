@@ -723,8 +723,33 @@ export const ADDON_IFMODULES: ReadonlySet<string> = new Set([
 /** An env variable an addon may set or test: the DEDALO_ namespace only (Apache gives
  * meaning to many bare names — no-gzip, nokeepalive, force-response-1.0…). */
 const ADDON_ENV_NAME = /^DEDALO_[A-Z0-9_]+$/;
-/** Apache's own argument split: a double-quoted token (backslash escapes) or a bare one. */
+/**
+ * A token: a double-quoted one (backslash escapes) or a bare one. On a line the
+ * grammar accepts this IS Apache's split (core ap_getword_conf / mod_rewrite
+ * parseargline), because everything they read differently is refused before it
+ * (RCZ-044, RCZ-064 — K5, the grammar as Apache tokenizes it): a line ending in
+ * `\` (ap_cfg_getline joins it with the next — a comment too), a single quote
+ * (Apache reads `'…'` as one word), a quote inside a word or an unterminated one
+ * (Apache keeps `a"b` as ONE word), a backslash before a blank or a quote
+ * (mod_rewrite's parseargline reads `\ ` as an escaped blank and ends a quoted
+ * word at the first quote, escaped or not; core's ap_getword_conf unescapes
+ * `\"`), and every token must be whitespace-bounded. Gate: the Apache
+ * differential in media_rules_copy_native (4b).
+ */
 const ADDON_TOKEN = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
+
+/** The whitespace-bounded tokens covering `text` entirely, or null when Apache would split it otherwise. */
+export function addonTokens(text: string): string[] | null {
+	const tokens: string[] = [];
+	let end = 0;
+	for (const match of text.matchAll(ADDON_TOKEN)) {
+		const gap = text.slice(end, match.index);
+		if (tokens.length === 0 ? gap.trim() !== '' : !/^[ \t]+$/.test(gap)) return null;
+		tokens.push(match[0]);
+		end = match.index + match[0].length;
+	}
+	return text.slice(end).trim() === '' ? tokens : null;
+}
 
 function addonFlagsValid(token: string | undefined, allowed: ReadonlySet<string>): boolean {
 	return token === undefined || allowed.has(token);
@@ -802,9 +827,24 @@ function headerParts(args: readonly string[]): {
 	return { action, name, value, condition, extra };
 }
 
+/** The ONE format specifier a value may carry: an env var of the grammar's own namespace (the CORS echo). */
+const ADDON_HEADER_ENV_SPECIFIER = /%\{DEDALO_[A-Z0-9_]+\}e/g;
+
+/**
+ * A literal value, or one echoing a DEDALO_* env var (`%{DEDALO_CORS_ORIGIN}e`,
+ * the documented CORS shape — set only by a grammar SetEnvIf). Refused: `expr=`
+ * in any case (an ap_expr — file(), -f… — evaluated per request; mod_headers
+ * matches it case-insensitively) and every other `%` (a mod_headers format
+ * specifier: `%{VAR}s` an SSL variable, `%{VAR}e` an env var outside the
+ * namespace, `%t`/`%D`…). RCZ-064, the RCY-103 law (pubhost directives.ts) with
+ * the one CORS carve-out.
+ */
 function headerValueValid(action: string, value: string | undefined): boolean {
 	if (action === 'unset') return true;
-	return value !== undefined && !value.replace(/^"/, '').startsWith('expr=');
+	if (value === undefined) return false;
+	const literal = value.replace(/^"/, '');
+	if (/^expr=/i.test(literal)) return false;
+	return !literal.replace(ADDON_HEADER_ENV_SPECIFIER, '').includes('%');
 }
 
 function headerRefusal(args: readonly string[]): string | null {
@@ -849,13 +889,19 @@ const ADDON_DIRECTIVES: Readonly<Record<string, (args: readonly string[]) => str
 	'</IfModule>': (args) => (args.length === 0 ? null : 'a malformed </IfModule>'),
 };
 
-/** A line-level refusal before any token is read: a control character, a define. */
+/**
+ * A line-level refusal before any token is read: a control character, a define,
+ * and — comments included — a final backslash: Apache's ap_cfg_getline joins
+ * that line with the next one BEFORE deciding what either is, so a judged line
+ * could pull an unjudged comment into its arguments (RCZ-044).
+ */
 function addonTextRefusal(line: string): string | null {
 	const control = [...line].some((char) => {
 		const code = char.codePointAt(0) ?? 0;
 		return (code < 0x20 && char !== '\t') || code === 0x7f;
 	});
 	if (control) return 'a control character';
+	if (/\\[ \t]*$/.test(line)) return 'a line ending in a backslash (Apache joins it with the next)';
 	return line.includes('${') ? 'a ${…} define expansion' : null;
 }
 
@@ -865,7 +911,12 @@ export function addonLineRefusal(line: string): string | null {
 	if (textRefusal !== null) return textRefusal;
 	const trimmed = line.trim();
 	if (trimmed === '' || trimmed.startsWith('#')) return null; // blank / comment
-	const [directive = '', ...args] = trimmed.match(ADDON_TOKEN) ?? [];
+	if (trimmed.includes("'")) return 'a single quote (Apache reads a quoted word)';
+	if (/\\[ \t"]/.test(trimmed))
+		return 'a backslash before a blank or a quote (Apache reads it as an escape)';
+	const tokens = addonTokens(trimmed);
+	if (tokens === null) return 'a quote inside a word, or an unterminated quote';
+	const [directive = '', ...args] = tokens;
 	const validator = addonValidatorOf(directive);
 	if (validator === undefined) {
 		return `the directive ${JSON.stringify(directive)} (only ${Object.keys(ADDON_DIRECTIVES).join(' ')})`;
