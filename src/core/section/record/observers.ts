@@ -285,13 +285,15 @@ export interface CascadeGuard {
 	 * payload, possibly old. The recomputes read truth and are idempotent; the
 	 * one edge-triggered effect — the `refresh_data` clear — is re-run only on
 	 * a slot nobody wrote since the original save (applyRefreshDataClear).
-	 * `since` is that ORIGINAL write's instant — the probe's only use of it:
-	 * every write a replay makes is stamped at the drain (`now`), never at the
-	 * stored instant, or a target's modified date and its TM history would go
-	 * backwards (RCX-104, WC-2026-11-30-replay-stamps-drain-time).
+	 * `sinceTmId` is the Time Machine high-water id read when the ORIGINAL write
+	 * recorded its obligation (ObligationPayload.tmSince, RCZ-078 — ids, never
+	 * the second-truncated wall clock) — the probe's only input; every write a
+	 * replay makes is stamped at the drain (`now`), never at the stored instant,
+	 * or a target's modified date and its TM history would go backwards (RCX-104,
+	 * WC-2026-11-30-replay-stamps-drain-time).
 	 * SHARED by reference with every child guard, like `failures`.
 	 */
-	replay?: { readonly since: Date };
+	replay?: { readonly sinceTmId: number };
 }
 
 /** Push a swallowed failure onto the guard's drain sink (CascadeGuard.failures). */
@@ -1489,9 +1491,9 @@ async function dispatchRefreshData(
 
 /**
  * A REPLAYED clear (guard.replay) whose slot was written since the original
- * save (`guard.replay.since` — the payload's instant; `now` is the drain's): the TM says so (time_machine.ts
+ * save: a TM row of the slot above `guard.replay.sinceTmId` (time_machine.ts
  * slotHasTimeMachineRowSince — the curator's later value, or the original
- * drain's own clear). Read under the slot's row lock, so no save slips between
+ * drain's own clear; ordered by id, RCZ-078). Read under the slot's row lock, so no save slips between
  * the probe and the clear.
  */
 async function replaySuperseded(
@@ -1504,7 +1506,7 @@ async function replaySuperseded(
 		target.section_tipo,
 		target.section_id,
 		observerTipo,
-		guard.replay.since,
+		guard.replay.sinceTmId,
 	);
 }
 

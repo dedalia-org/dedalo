@@ -37,6 +37,17 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Error lines of media jobs, version tools and bulk edits no longer show server paths or program output.**
+
+    When a media job, the PDF transcription, the media versions tool, the media cache repair or
+    "Propagate data" failed for one file or record, the error line could contain where the server
+    stores its files and the raw output of the conversion program. These lines now show a plain
+    error sentence; the details are written to the server log. The file lists of the media
+    versions tool show paths inside the media folder only. A PDF transcription whose stored text
+    would be larger than `DEDALO_PDF_TEXT_MAX_BYTES` is now refused, and nothing is written.
+
+    Wire contract: `WC-2026-12-11-media-failure-lines-wire-safe`.
+
 - **CSV import checks no longer let one cell, one row or one file name exhaust memory**
 
     A CSV cell holding JSON now counts every value inside it towards the import limit
@@ -240,6 +251,20 @@ Merged since the last release; these ship with the next one.
 - **Duplicating a record no longer copies the files of a media field the user may not edit.**
 
     When a user who may view but not edit an image, audiovisual or PDF field duplicated a record, the copy correctly left that field empty, but its files were still copied to the new record's name on disk. Those files were listed nowhere and never cleaned up, and a later upload to that field of the copy could pick them up. The files of a field that is not copied now stay behind as well.
+
+- **PDF uploads, 3D posterframes and record deletes no longer overlap with another write of the same media.**
+
+    Two uploads of the same PDF field, a 3D posterframe captured while a new model was being
+    uploaded, or a record deleted while one of its images was still being processed could mix
+    the files of both operations, leaving a record that described one file while another was on
+    disk. Each of these now waits its turn: while one write of a media field is running, the
+    other is refused with "a build is running", and nothing is changed. Deleting or emptying a
+    record now also moves an image's annotation drawing to the deleted folder (and restoring the
+    record brings it back), so a new picture uploaded to the same record no longer shows the
+    previous drawing. On a translatable 3D or audiovisual field, the posterframe and fragment
+    actions now work on the language being edited.
+
+    Wire contract: `WC-2026-12-11-media-component-hold-all-models`.
 
 - **A form that is not yet saved (a staging form or a new-record form) no longer accepts a link to a record the field cannot point to.**
 
@@ -1336,6 +1361,17 @@ Merged since the last release; these ship with the next one.
 
     The online update that widens the time machine, activity and publication-ledger ids to 64 bits changes the type of a column the running server already uses. Afterwards some operations (a time-machine history read inside a save, a bulk import's undo record) could fail with an internal error until the server restarted. The server now renews its database connections right after the change; another server process on the same database renews its own after its first failed operation. No restart is needed. The scheduled activity clean-up, the publication-ledger clean-up and the user activity statistics also stopped working once log ids passed 2 147 483 647; they now page with 64-bit ids. The production guide's account of the update's locks is corrected: three brief exclusive locks per table, not one.
 
+- **Replaying an interrupted update no longer clears a value saved later during a clock change.**
+
+    When the server stops before an automatic update has run, the next start runs it. If that update
+    empties a field, for example a milestone that depends on a person, it is skipped when someone has
+    saved the field since. The check compared clock times to the second. At the autumn clock change a
+    later save could look earlier and be emptied, and a save in the same second just before could look
+    later, so the field kept a value it should lose. The check now compares the order in which the
+    history entries were written.
+
+    Wire contract: `WC-2026-11-28-durable-observer-obligations`.
+
 - **One related-records list that fails to update no longer stops the others from updating.**
 
     When saving a record updates several automatic "related records" lists, an error in one of them
@@ -1353,6 +1389,10 @@ Merged since the last release; these ship with the next one.
     quotes the first records, and `--json` emits one `recompute_failed` record for each. The manual now
     also says that the reconcile repairs the lists themselves only, and does not run the changes their
     own observers would make.
+
+- **The site builder's `provision remove` refuses while a site dropped from the declaration is still on the host, and reloads the web server the host actually runs.**
+
+    A site removed from `sites[]` before a decommission kept its vhost and webspace, and `provision remove` reported the instance decommissioned while that site stayed online. The removal now refuses, naming each such vhost and printing how to retire it by hand; `--purge-published` does not override it. The printed retirement now also moves the vhost file out of the vhost directory, not only its enabled link, so `check` and `apply` stop reporting the site once the steps are followed. The removal's reload uses the web server unit the host has (`httpd` on RHEL), where it used to assume `apache2`. When the site builder moves files to a site's own account, it now refuses a workspace file that has a second hard link instead of changing it. See [the site builder guide](./administration/site_builder.md).
 
 - **CSV and MARC21/Zotero imports write a field's frames and labels once per record, so their history no longer balloons**
 

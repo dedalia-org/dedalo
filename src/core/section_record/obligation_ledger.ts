@@ -99,6 +99,7 @@ import {
 	registerCommitActionOnce,
 	sql,
 } from '../db/postgres.ts';
+import { timeMachineHighWater } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import {
 	currentApplicationLang,
@@ -814,6 +815,14 @@ interface ObligationPayload {
 	/** ISO instant of the write (LedgerEntry.now). */
 	now: string;
 	/**
+	 * The Time Machine high-water id when the obligation was recorded (inside
+	 * the write's transaction, its own TM rows included — time_machine.ts
+	 * timeMachineHighWater, RCZ-078). The replay's refresh_data probe asks for
+	 * a slot row ABOVE it. Absent (a row recorded before RCZ-078) = 0: any TM row
+	 * of the slot supersedes the replayed clear — the side that keeps a value.
+	 */
+	tmSince?: number;
+	/**
 	 * The writing request's IDENTITY, snapshotted (the job manager's pattern —
 	 * media/jobs.ts JobRunScope): the principal (a plain userId / admin /
 	 * developer triple) and both request languages. A replay drains under
@@ -877,6 +886,7 @@ async function persistEntry(
 		written: entry.written,
 		actor: entry.actor,
 		now: entry.now.toISOString(),
+		tmSince: await timeMachineHighWater(),
 		...principalSnapshot(),
 		langs: { applicationLang: currentApplicationLang(), dataLang: currentDataLang() },
 	};
@@ -1279,18 +1289,24 @@ async function replayPage(
 /** A replay's guard (CascadeGuard.replay: the refresh_data clear is TM-guarded). */
 async function replayGuard(group: string): Promise<CascadeGuard> {
 	const guard = await rootGuard(`ledger:replay:${group}`);
-	guard.replay = { since: new Date(0) };
+	guard.replay = { sinceTmId: 0 };
 	return guard;
 }
 
 /**
- * The group's guard, aimed at ONE row: its `replay.since` is that row's stored
- * write instant (the refresh_data probe's question — was the slot written after
- * it?). Rows replay one at a time, so re-aiming the shared guard is safe.
+ * The group's guard, aimed at ONE row: its `replay.sinceTmId` is that row's
+ * stored TM high-water (the refresh_data probe's question — was the slot
+ * written after it? RCZ-078). Rows replay one at a time, so re-aiming the shared guard is safe.
  */
 function replayGuardFor(guard: CascadeGuard, payload: ObligationPayload): CascadeGuard {
-	guard.replay = { since: new Date(payload.now) };
+	guard.replay = { sinceTmId: tmSinceOf(payload) };
 	return guard;
+}
+
+/** A payload's TM high-water: a finite non-negative integer, else 0 (never clears past a doubt). */
+function tmSinceOf(payload: ObligationPayload): number {
+	const since = payload.tmSince;
+	return typeof since === 'number' && Number.isSafeInteger(since) && since > 0 ? since : 0;
 }
 
 /** How replaying ONE row ended: its settle, or `skipped` (the claim was lost). */

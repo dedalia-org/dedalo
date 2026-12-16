@@ -257,27 +257,50 @@ export async function addressHasTimeMachineHistory(
 }
 
 /**
- * Whether the slot `tipo` of a record has a Time Machine row stamped AT or
- * AFTER `since` (any lang, any role) — i.e. somebody wrote it since then. The
+ * The Time Machine HIGH-WATER id: the largest row id this transaction can see
+ * (its own rows included), 0 for an empty table. The observer-obligation ledger
+ * stores it with each obligation (ObligationPayload.tmSince, RCZ-078) so the
+ * replay probe below orders writes by id, never by wall clock. One backward
+ * PK index step.
+ */
+export async function timeMachineHighWater(): Promise<number> {
+	const rows = (await sql.unsafe(
+		'SELECT COALESCE(max(id), 0)::text AS high FROM matrix_time_machine',
+		[],
+	)) as { high: string }[];
+	return Number(rows[0]?.high ?? 0);
+}
+
+/**
+ * Whether the slot `tipo` of a record has a Time Machine row with an id ABOVE
+ * `sinceId` (any lang, any role) — i.e. somebody wrote it after the high-water
+ * {@link timeMachineHighWater} read when the obligation was recorded. The
  * observer-obligation REPLAY asks it before re-running a `refresh_data` clear
  * (observers.ts applyRefreshDataClear, RCD-24): a slot written since the
- * original save (the curator's new value, or the original drain's own clear,
- * whose row is stamped at that save's `now`) is not cleared again from a stale
- * payload. A backfill row (stamped `now − BACKFILL_LEAD_MS`) never answers.
+ * original save (the curator's new value, or the original drain's own clear)
+ * is not cleared again from a stale payload.
+ *
+ * ORDERED BY ID, never by `timestamp` (RCZ-078 / RCY-132, the RCX-195 rule of
+ * readTimeMachineHistory): the stamp is a second-truncated DEDALO_TIMEZONE wall
+ * clock, so a DST fall-back fold put a later write BEFORE the save (the replay
+ * wiped it) and a write in the same second just before the save counted as
+ * after it (the owed clear was skipped). Ids are allocated in time order; a row
+ * whose id was allocated before the high-water but committed after it counts
+ * as before — a write concurrent with the original save, which is what it was.
  * One indexed EXISTS (matrix_time_machine_search_default_idx).
  */
 export async function slotHasTimeMachineRowSince(
 	sectionTipo: string,
 	sectionId: number,
 	tipo: string,
-	since: Date,
+	sinceId: number,
 ): Promise<boolean> {
 	const rows = (await sql.unsafe(
 		`SELECT EXISTS (
 			SELECT 1 FROM matrix_time_machine
-			 WHERE section_id = $1 AND section_tipo = $2 AND tipo = $3 AND "timestamp" >= $4::timestamp
+			 WHERE section_id = $1 AND section_tipo = $2 AND tipo = $3 AND id > $4
 		 ) AS present`,
-		[sectionId, sectionTipo, tipo, dbTimestamp(since)],
+		[sectionId, sectionTipo, tipo, sinceId],
 	)) as { present: boolean }[];
 	return rows[0]?.present === true;
 }

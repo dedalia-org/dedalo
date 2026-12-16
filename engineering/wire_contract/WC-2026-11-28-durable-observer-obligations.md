@@ -59,8 +59,9 @@
     whose attempts are already spent is abandoned `failed` undrained. A smoke boot replays
     nothing.
   - The one edge-triggered effect, the `refresh_data` clear, is re-run by a replay only on a
-    slot with no Time Machine row at or after the original save's `now`
-    (`time_machine.ts slotHasTimeMachineRowSince`, probed under the slot's row lock): a value
+    slot with no Time Machine row whose id is above the high-water the original save recorded
+    (`tmSince`; `time_machine.ts slotHasTimeMachineRowSince`, probed under the slot's row lock —
+    by id since RCZ-078, see the 2026-12-16 addendum): a value
     the curator wrote since, or the original drain's own clear, stands (counted
     `observers_refresh_data_replay_superseded`). The recomputes read truth and re-run.
   - Graceful shutdown waits for the drains in flight within the same grace deadline — a boot
@@ -209,3 +210,21 @@ change. Gate: `durable_observer_obligation_native` H (a dead-owner orphan replay
 row below the mark left untouched by the real booting server) and M (probe, list/claim/drain
 refused for a held lease and taken once it is free, CAS on attempts/state, two concurrent claims
 → one).
+
+## Addendum 2026-12-16 — the replay probe orders by TM id, not the wall clock (RCZ-078 / RCY-132)
+
+No wire change. Each obligation row now stores `tmSince`: the Time Machine high-water id
+(`max(id)`, own transaction's rows included) read when the write records it. The replay's
+`refresh_data` probe asks for a TM row of the slot with `id > tmSince`, never
+`"timestamp" >= now`. The stamp is a second-truncated `DEDALO_TIMEZONE` wall clock: across a
+fall-back DST fold a later curator write read as earlier than the save (the replay cleared it),
+and a write in the same second just before the save read as after it (the owed clear was
+skipped). A row written before this addendum has no `tmSince` and replays with 0: any TM row of
+the slot keeps the value (the conservative side). Limits: a write whose TM id was allocated
+before the high-water but committed after it counts as before the save — it was concurrent with
+it; an earlier write to the host slot by the SAME transaction in a separate record write counts
+as before too (the wall clock skipped it only when both fell in one second). Cost: one PK
+backward step per recorded obligation. Gate: `observer_refresh_data_native` — 'the REPLAY probe
+orders by TM id' (a fold leg and a same-second leg, both RED on the wall-clock probe), the clear
+unit leg without the 1.1 s sleeps; tripwires `store_retention` (the probe's wall-clock exemption
+retired), `tm_epoch` / `tm_history_visibility` (the high-water read counted, un-narrowed).

@@ -317,13 +317,9 @@ const TIMESTAMP_COMPARISONS: readonly RegExp[] = [
  * file → { count, reason }. COUNT-EXACT and SHRINK-ONLY: a second raw site in an
  * exempt file is red, and so is a vanished one (stale entry).
  */
-const WALL_CLOCK_BOUND_EXEMPT: Readonly<Record<string, { count: number; reason: string }>> = {
-	'src/core/db/time_machine.ts': {
-		count: 1,
-		reason:
-			'slotHasTimeMachineRowSince binds `dbTimestamp(since)::timestamp` — the SAME wall-clock string writer that stamps TM rows, so both sides are one clock; no instant is compared.',
-	},
-};
+// Empty since RCZ-078: slotHasTimeMachineRowSince orders by TM id, no longer by
+// the wall-clock stamp (its one exempt site is gone).
+const WALL_CLOCK_BOUND_EXEMPT: Readonly<Record<string, { count: number; reason: string }>> = {};
 
 /** Every placeholder operand of a timestamp comparison, per non-comment line. */
 function comparisonOperands(text: string): string[] {
@@ -390,12 +386,12 @@ describe('age-window cutoffs compare in the column clock (RCX-188 census)', () =
 		expect(rawTimestampComparisons('WHERE $1 > created_at AND section_id < $2')).toBe(0);
 	});
 
-	test('planted control: a second raw site in an exempt file is an offender', () => {
+	test('planted control: a raw site in the TM door (no exemption since RCZ-078) is an offender', () => {
 		const file = 'src/core/db/time_machine.ts';
 		const live = corpus.find((c) => c.file === file)?.text ?? '';
 		expect(offendersOf([{ file, text: live }])).toEqual([]);
 		const planted = `${live}\nconst q = \`DELETE FROM matrix_time_machine WHERE "timestamp" < $1\`;\n`;
-		expect(offendersOf([{ file, text: planted }])).toEqual([`${file}: 2 raw (exempt 1)`]);
+		expect(offendersOf([{ file, text: planted }])).toEqual([`${file}: 1 raw (exempt 0)`]);
 	});
 
 	test('anti-vacuity: the two RCX-188 prunes are seen converted (floor 2)', () => {

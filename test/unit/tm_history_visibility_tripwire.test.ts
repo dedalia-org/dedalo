@@ -164,8 +164,9 @@ const NARROWED_READERS: Readonly<Record<string, { reads: number; visible: number
 	// The 9th, slotHasTimeMachineRowSince (RCD-24), is the replay's "was this slot
 	// written since the save" EXISTS over EVERY row: a hidden or dead-generation row
 	// only makes the replay SKIP a refresh_data clear — the conservative side; it
-	// serves no row.
-	'src/core/db/time_machine.ts': { reads: 9, visible: 7 },
+	// serves no row. The 10th, timeMachineHighWater (RCZ-078), is max(id) over EVERY
+	// row — the id that probe compares against; it serves no row.
+	'src/core/db/time_machine.ts': { reads: 10, visible: 7 },
 	'tools/tool_time_machine/server/bulk_revert_legacy.ts': { reads: 3, visible: 3 },
 	'scripts/detect_csv_import_damage.ts': { reads: 1, visible: 1 },
 };

@@ -43,6 +43,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { getCounters } from '../../src/core/api/counters.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { timeMachineHighWater } from '../../src/core/db/time_machine.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_record.ts';
@@ -684,45 +685,42 @@ describe('the clear, end to end through the save door', () => {
 			),
 		).toEqual({ kind: 'absent' });
 	});
-	test('the clear unit, REPLAY (RCD-24): a slot written since the original save is not cleared from the stale payload (TM-proven, counted); one untouched since is', async () => {
-		await setMilestone(milestone1);
-		// `since` = the stored write's instant; the clear's own `now` is the drain's
-		const replayGuard = (since: Date) => ({
+	test('the clear unit, REPLAY (RCD-24, RCZ-078): a slot written since the original save is not cleared from the stale payload (TM-proven by id, counted); one untouched since is', async () => {
+		// `sinceTmId` = the TM high-water the original save recorded
+		const replayGuard = (sinceTmId: number) => ({
 			depth: 0,
 			maxDepth: MAX_CASCADE_DEPTH,
 			visited: new Set<string>(),
 			recomputed: new Set<string>(),
 			resaved: new Set<string>(),
 			chain: ['gate'],
-			replay: { since },
+			replay: { sinceTmId },
 		});
 		const host1 = { section_tipo: HOST, section_id: host };
 		// the original save happened BEFORE the milestone was picked: the curator's value stands
+		const beforePick = await timeMachineHighWater();
+		await setMilestone(milestone1);
 		const supersededBefore = counter('observers_refresh_data_replay_superseded');
-		const earlier = new Date(Date.now() - 120_000);
-		// the drain runs a full second after the pick: a probe asked at the DRAIN
-		// instant (not the stored one) would see no later write and clear (RCX-104)
-		await Bun.sleep(1100);
 		expect(
 			await applyRefreshDataClear(
 				MILESTONE_FIELD,
 				host1,
 				USER_ID,
 				new Date(),
-				replayGuard(earlier),
+				replayGuard(beforePick),
 			),
 		).toEqual({ kind: 'replay_superseded' });
 		expect(counter('observers_refresh_data_replay_superseded') - supersededBefore).toBe(1);
 		expect(await milestoneOnHost()).toEqual([expect.objectContaining({ section_id: milestone1 })]);
-		// a replay of a save made AFTER the slot's last write: cleared (FLOOR — the probe is not a blanket skip)
-		await Bun.sleep(1100); // TM stamps are second-grained: the next save is strictly after the pick
-		const later = new Date();
+		// a replay of a save made AFTER the slot's last write — in the SAME wall-clock
+		// second (no sleep): cleared (FLOOR — the probe is not a blanket skip)
+		const afterPick = await timeMachineHighWater();
 		const outcome = await applyRefreshDataClear(
 			MILESTONE_FIELD,
 			host1,
 			USER_ID,
 			new Date(),
-			replayGuard(later),
+			replayGuard(afterPick),
 		);
 		expect(outcome.kind, 'a replay of a save made AFTER the last write of the slot clears it').toBe(
 			'cleared',
@@ -737,11 +735,11 @@ describe('the clear, end to end through the save door', () => {
 		expect(payload, 'the save recorded no obligation').toBeDefined();
 		// the process died before the drain; the curator then picked a milestone
 		await setMilestone(milestone2);
-		const plant = async (at: Date): Promise<number> =>
+		const plant = async (at: Date, tmAt: unknown = payload.tmSince): Promise<number> =>
 			insertPendingTask({
 				kind: OBSERVER_OBLIGATION_KIND,
 				target: { sectionTipo: HOST, sectionId: host },
-				payload: { ...payload, now: at.toISOString() },
+				payload: { ...payload, now: at.toISOString(), tmSince: tmAt },
 				actor: USER_ID,
 				now: at,
 			});
@@ -790,7 +788,7 @@ describe('the clear, end to end through the save door', () => {
 			await deletePendingTask(kept);
 		}
 		// FLOOR TWIN: the same payload as recorded (changed), its save AFTER the pick, clears
-		const twin = await plant(new Date());
+		const twin = await plant(new Date(), await timeMachineHighWater());
 		try {
 			expect((await replayPendingObligations(twin)).replayed).toBeGreaterThanOrEqual(1);
 			expect(await tasksOfHost(), 'the twin row did not settle').toEqual([]);
@@ -798,5 +796,59 @@ describe('the clear, end to end through the save door', () => {
 		} finally {
 			await deletePendingTask(twin);
 		}
+	}, 60_000);
+
+	test('the REPLAY probe orders by TM id, never the wall clock (RCZ-078): a DST fold and a same-second write', async () => {
+		await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
+		const payload = await capturedObligation([locator(PERSON_FIELD, PERSON, personA)]);
+		expect(payload.tmSince, 'the obligation stored no TM high-water').toEqual(expect.any(Number));
+		const plant = async (overrides: Record<string, unknown>): Promise<number> =>
+			insertPendingTask({
+				kind: OBSERVER_OBLIGATION_KIND,
+				target: { sectionTipo: HOST, sectionId: host },
+				payload: { ...payload, ...overrides },
+				actor: USER_ID,
+				now: new Date(),
+			});
+		const replayOne = async (id: number): Promise<void> => {
+			try {
+				expect((await replayPendingObligations(id)).replayed).toBeGreaterThanOrEqual(1);
+				expect(await tasksOfHost(), 'the replayed row did not settle').toEqual([]);
+			} finally {
+				await deletePendingTask(id);
+			}
+		};
+		// FOLD: the original save recorded BEFORE the curator's pick (lower high-water),
+		// but its wall-clock instant reads an hour LATER (a fall-back fold, 02:40 CEST
+		// vs 02:10 CET). A wall-clock probe saw no later write and wiped the pick.
+		const beforePick = await timeMachineHighWater();
+		await setMilestone(milestone2);
+		await replayOne(
+			await plant({ tmSince: beforePick, now: new Date(Date.now() + 3_600_000).toISOString() }),
+		);
+		expect(await milestoneOnHost(), 'the fold replay wiped the later pick').toEqual([
+			expect.objectContaining({ section_id: milestone2 }),
+		]);
+		// SAME SECOND: the pick lands just BEFORE the original save, in the same
+		// wall-clock second. A `timestamp >= since` probe counted the pick as after the
+		// save and skipped the owed clear; by id the save is after it — cleared.
+		await setMilestone(milestone1);
+		const afterPick = await timeMachineHighWater();
+		await replayOne(await plant({ tmSince: afterPick, now: new Date().toISOString() }));
+		expect(await milestoneOnHost(), 'the owed clear was skipped').toEqual([]);
+		// A row recorded before RCZ-078 (no tmSince) never clears a slot with history
+		await setMilestone(milestone2);
+		const { tmSince: _dropped, ...legacy } = payload;
+		const legacyId = await insertPendingTask({
+			kind: OBSERVER_OBLIGATION_KIND,
+			target: { sectionTipo: HOST, sectionId: host },
+			payload: { ...legacy, now: new Date(Date.now() + 3_600_000).toISOString() },
+			actor: USER_ID,
+			now: new Date(),
+		});
+		await replayOne(legacyId);
+		expect(await milestoneOnHost(), 'a legacy row cleared a slot with history').toEqual([
+			expect.objectContaining({ section_id: milestone2 }),
+		]);
 	}, 60_000);
 });
