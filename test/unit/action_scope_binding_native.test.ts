@@ -58,6 +58,13 @@ import {
 } from '../helpers/scope_binding_fixture.ts';
 
 /** THIS file's slot for the scope-binding fixture (ids allocated at install). */
+/**
+ * The per-file sentence of a scope refusal (perm.out_of_scope's public sentence —
+ * RCZ-152: a file's report carries the code's public sentence, never the operator
+ * text naming the record; the server log keeps that).
+ */
+const OUT_OF_SCOPE = 'The record is out of the user scope';
+
 const sb = scopeBindingSlot();
 
 /** A component of test3 NEITHER profile grants (test3's component_select). */
@@ -496,9 +503,7 @@ describe.if(DB_READY)(
 			const asA = await runImport(request, A);
 			expect(asA.imported).toBe(0);
 			expect(asA.errors).toHaveLength(1);
-			expect(asA.errors[0]).toContain(
-				`${SB_GRANTED_SECTION}/${recordOfB} is outside the caller's scope`,
-			);
+			expect(asA.errors[0]).toContain(OUT_OF_SCOPE);
 			expect(await mediaOfRecordOfB()).toBeNull();
 
 			// Positive control: B reaches the record, so the SAME request passes the
@@ -508,7 +513,7 @@ describe.if(DB_READY)(
 			expect(asB.imported).toBe(0);
 			expect(asB.errors).toHaveLength(1);
 			expect(asB.errors[0]).toContain('Staged upload not found');
-			expect(asB.errors[0]).not.toContain('outside the caller');
+			expect(asB.errors[0]).not.toContain(OUT_OF_SCOPE);
 			expect(await mediaOfRecordOfB()).toBeNull();
 		});
 
@@ -529,9 +534,7 @@ describe.if(DB_READY)(
 				expect(await isRecordInScope(SB_GRANTED_SECTION, sectionId, A)).toBe(false);
 				expect(result.imported).toBe(0);
 				expect(result.errors).toHaveLength(1);
-				expect(result.errors[0]).toContain(
-					`${SB_GRANTED_SECTION}/${sectionId} is outside the caller's scope`,
-				);
+				expect(result.errors[0]).toContain(OUT_OF_SCOPE);
 				// B's record stands, and B's (no import ran into it)
 				const stored = await readMatrixRecord('matrix_test', SB_GRANTED_SECTION, sectionId);
 				expect(stored).not.toBeNull();
@@ -551,7 +554,7 @@ describe.if(DB_READY)(
 				expect(await isRecordInScope(SB_GRANTED_SECTION, racedId, A)).toBe(true);
 				expect(result.errors).toHaveLength(1);
 				expect(result.errors[0]).toContain('Staged upload not found');
-				expect(result.errors[0]).not.toContain('outside the caller');
+				expect(result.errors[0]).not.toContain(OUT_OF_SCOPE);
 			} finally {
 				await deleteSectionRecord(SB_GRANTED_SECTION, racedId, -1).catch(() => undefined);
 			}
@@ -566,7 +569,7 @@ describe.if(DB_READY)(
 				expect(await isRecordInScope(SB_GRANTED_SECTION, bornId, A)).toBe(false);
 				expect(result.errors).toHaveLength(1);
 				expect(result.errors[0]).toContain('Staged upload not found');
-				expect(result.errors[0]).not.toContain('outside the caller');
+				expect(result.errors[0]).not.toContain(OUT_OF_SCOPE);
 			} finally {
 				await deleteSectionRecord(SB_GRANTED_SECTION, bornId, -1).catch(() => undefined);
 			}
@@ -635,7 +638,7 @@ describe.if(DB_READY)(
 			expect(asA.imported).toBe(0);
 			expect(asA.errors).toEqual([`${MATCH_FILENAME}: no target record matched`]);
 			expect(asA.errors[0]).not.toContain(`/${recordOfB}`);
-			expect(asA.errors[0]).not.toContain('outside the caller');
+			expect(asA.errors[0]).not.toContain(OUT_OF_SCOPE);
 			expect(await mediaOfRecordOfB()).toBeNull();
 			// …the SAME sentence a guess at no record at all gets (no oracle).
 			const miss = 'zzsb-no-such-file.jpg';
@@ -649,7 +652,7 @@ describe.if(DB_READY)(
 			const asB = await runImport(requestFor(MATCH_FILENAME, recordOfB), B);
 			expect(asB.errors).toHaveLength(1);
 			expect(asB.errors[0]).toContain('Staged upload not found');
-			expect(asB.errors[0]).not.toContain('outside the caller');
+			expect(asB.errors[0]).not.toContain(OUT_OF_SCOPE);
 		});
 
 		test('the RECORD half IN-HANDLER (match, relation-driven): a SOURCE locator into an out-of-scope record is never compared nor reported — the wire matcher and the import loop alike (RCY-338)', async () => {
@@ -835,9 +838,7 @@ describe.if(DB_READY)(
 			expect(await linked()).toEqual([]);
 			const asA = await runImport(request, A);
 			expect(asA.imported).toBe(0);
-			expect(asA.errors[0]).toContain(
-				`${SB_GRANTED_SECTION}/${recordOfB} is outside the caller's scope`,
-			);
+			expect(asA.errors[0]).toContain(OUT_OF_SCOPE);
 			expect(await linked()).toEqual([]); // no portal write, no media record created
 			// Positive control: B passes the scope, the portal link is WRITTEN (a
 			// media record is created and linked into B's record), and the run
