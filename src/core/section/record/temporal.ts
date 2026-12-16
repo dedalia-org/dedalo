@@ -346,8 +346,9 @@ async function attachTemporalEchoDatalist(
 		// No owner RECORD: a temporal record is not persisted, so a record-
 		// dependent filter has nothing to read (it would read nothing either way).
 		// `picked`, NOT `stored` (datalist.ts DatalistCompletion, 2026-11-14): these
-		// locators are the client's payload — this door runs no insert law and asks
-		// only read ≥ 1 on the component — so the C6 `restricted` completion, which
+		// locators are the client's payload (confined to the component's targets by
+		// the insert law, confineTemporalPicks, but the door asks only read ≥ 1 on
+		// the component) — so the C6 `restricted` completion, which
 		// reads the named row to say whether it EXISTS, would be an existence oracle
 		// over any section and id the caller writes into changed_data. Nothing is
 		// stored here, so nothing can be dropped unnoticed: the built list suffices.
@@ -402,6 +403,50 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
 	if (echoData !== undefined && echoData !== null && typeof echoData === 'object') {
 		echoData.created_section_id = createdSectionId;
 	}
+}
+
+/**
+ * THE CONFINEMENT OF A CLIENT-SUPPLIED LOCATOR SET (RCZ-019 / RCY-030): ONE LAW,
+ * TWO DOORS — the temporal scratch stores only what the persisted door would let
+ * this component ADD: the relation insert law (relations/save.ts
+ * validateRelationInsertsInOrder — target membership through getSectionRealTipo,
+ * the added-locator rule, selectability, the cap), with the server-held scratch
+ * base as its re-persist baseline (gate 0) and every other locator judged as
+ * net-new. A constraint refusal THROWS the persisted door's typed
+ * `relation.insert_refused`; a PHP-era drop (duplicate, bad form) is dropped.
+ *
+ * Before it, a level-1 reader could persist ANY section/record locator here, and
+ * the get_data graft would emit it under any ddo that matched an undeclared
+ * section_tipo: the leak was closed only by ontology data. Now a scratch row can
+ * hold nothing but this component's targets — what the graft emits is
+ * confined by construction (the graft's own record-scope filter stays).
+ * Ids are re-stamped positionally after a drop (the echo's 1..n law).
+ */
+async function confineTemporalPicks(
+	picked: readonly Record<string, unknown>[],
+	scratchBase: readonly unknown[] | null,
+	context: {
+		componentTipo: string;
+		model: string;
+		sectionTipo: string;
+		lang: string;
+		principal: Principal;
+	},
+): Promise<Record<string, unknown>[]> {
+	const { validateRelationInsertsInOrder } = await import('../../relations/save.ts');
+	const accepted = await validateRelationInsertsInOrder(picked, {
+		componentTipo: context.componentTipo,
+		model: context.model,
+		hostSectionTipo: context.sectionTipo,
+		hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
+		translatable: await getTranslatableByTipo(context.componentTipo),
+		lang: context.lang,
+		existingItems: [],
+		storedItems: scratchBase === null ? [] : [...scratchBase],
+		principal: context.principal,
+		attributedUserId: context.principal.userId,
+	});
+	return accepted.map((locator, index) => ({ ...locator, id: index + 1 }));
 }
 
 /**
@@ -555,6 +600,13 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 		// from that call are resolved CHIPS. A stored chip freezes a label the next
 		// reader may want in another language, or may not be allowed to see at all;
 		// the read path re-resolves from locators every time.
+		picked = await confineTemporalPicks(picked, scratchBase, {
+			componentTipo,
+			model,
+			sectionTipo,
+			lang,
+			principal,
+		});
 		await persistTemporalScratch(source, principal, picked);
 		const echo = await resolveRelationEcho({
 			rqo,

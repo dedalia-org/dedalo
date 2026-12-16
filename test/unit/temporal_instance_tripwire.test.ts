@@ -229,7 +229,8 @@ describe('WC-059 — the temporal door never persists', () => {
 					{
 						action: 'insert',
 						id: null,
-						value: { type: 'dd151', section_id: '40', section_tipo: 'test38' },
+						// a TARGET pick (test80 targets test3): an off-target one is refused (RCZ-019)
+						value: { type: 'dd151', section_id: '40', section_tipo: 'test3' },
 					},
 				],
 			}),

@@ -136,7 +136,21 @@ async function save(
 	extraSource: Record<string, unknown> = {},
 	sectionTipo: string = SECTION,
 ) {
-	const response = await dispatchRqo(
+	const response = await saveAnswer(model, tipo, sectionId, changedData, extraSource, sectionTipo);
+	expect(response.status).toBe(200);
+	return response;
+}
+
+/** The save's answer, refusals included (save() asserts it succeeded). */
+async function saveAnswer(
+	model: string,
+	tipo: string,
+	sectionId: number,
+	changedData: unknown[],
+	extraSource: Record<string, unknown> = {},
+	sectionTipo: string = SECTION,
+) {
+	return dispatchRqo(
 		{
 			action: 'save',
 			dd_api: 'dd_core_api',
@@ -154,8 +168,6 @@ async function save(
 		} as unknown as Rqo,
 		tsContext as never,
 	);
-	expect(response.status).toBe(200);
-	return response;
 }
 
 beforeAll(async () => {
@@ -312,25 +324,29 @@ describe('the temporal echo carries the edit read datalist', () => {
 			type: 'dd151',
 			from_component_tipo: 'test91',
 		};
-		const response = await save(
-			'component_select',
-			'test91',
-			recordId,
-			[{ action: 'insert', key: 0, value: outside }],
-			{ is_temporal: true },
+		const pick = (sectionId: number) =>
+			saveAnswer(
+				'component_select',
+				'test91',
+				recordId,
+				[{ action: 'insert', key: 0, value: { ...outside, section_id: sectionId } }],
+				{ is_temporal: true },
+			);
+		const errorOf = (body: unknown) => (body as { error?: unknown }).error;
+		// RCZ-019 (2026-12-16): the temporal pick now meets the persisted door's
+		// insert law — an off-target pick is REFUSED before any row is named, and
+		// the refusal is the same for an existing and a missing record: still no
+		// existence oracle (and no restricted entry, since nothing is echoed).
+		const existing = await pick(recordId);
+		const missing = await pick(2_000_000_000);
+		expect((errorOf(existing.body) as { code?: string })?.code).toBe('relation.insert_refused');
+		expect(existing.status).toBe(missing.status);
+		expect(JSON.stringify(errorOf(existing.body))).toBe(
+			JSON.stringify(errorOf(missing.body)).replace('2000000000', String(recordId)),
 		);
-		const echo = mainItem(response.body, 'test91');
-		// The pick reached the echo (the leg is not vacuous)…
-		expect(echo.entries).toEqual([
-			expect.objectContaining({ section_id: recordId, section_tipo: SECTION }),
-		]);
-		// …and the datalist is the edit read's: no `restricted` entry, no row looked up.
-		expect(
-			(echo.datalist ?? []).filter(
-				(option) => (option as { restricted?: unknown }).restricted === true,
-			),
-		).toEqual([]);
-		expect(echo.datalist).toEqual(read.datalist);
+		expect(read.datalist?.some((o) => (o as { restricted?: unknown }).restricted === true)).toBe(
+			false,
+		);
 	});
 
 	test('component_select_lang (test89)', async () => {

@@ -227,3 +227,53 @@ describe('WC-079 door — a temporal element ships no component toolbar', () => 
 		expect((entry?.tools as unknown[])?.length).toBeGreaterThan(0);
 	});
 });
+
+/**
+ * RCZ-019 (RCY-030) — the scratch stores only what the persisted door would let
+ * the component ADD. A level-1 reader could persist any section/record locator
+ * in the scratch, and the graft emitted it under any ddo whose section_tipo was
+ * undeclared: closed by ontology data only. Now the relation insert law
+ * (confineTemporalPicks) judges the picked set: an off-target locator (dd128,
+ * the users section — not a target of test3's portal test80) is refused with
+ * the persisted door's `relation.insert_refused` and NOTHING is stored; a
+ * target locator still round-trips. Mutant (the confinement skipped) red: the
+ * off-target save answers 200 and the scratch holds dd128.
+ */
+describe('RCZ-019 — the temporal scratch is confined to the component targets', () => {
+	const portal = () => source({ model: 'component_portal', tipo: PORTAL, temporal_scope: SCOPE });
+	const insert = (value: Record<string, unknown>) =>
+		dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				source: portal(),
+				data: { changed_data: [{ action: 'insert', id: null, value }], entries: [] },
+			} as unknown as Rqo,
+			tsContext as never,
+		);
+	const scratchHolds = async (sectionTipo: string): Promise<boolean> => {
+		const rows = (await sql.unsafe(
+			`SELECT entries::text AS v FROM dedalo_ts_temporal_scratch
+			  WHERE user_id = $1 AND scope = $2 AND component_tipo = $3`,
+			[-1, SCOPE, PORTAL],
+		)) as { v: string }[];
+		return rows.some((row) => row.v.includes(`"${sectionTipo}"`));
+	};
+
+	testIfDb('an off-target locator is refused and never stored', async () => {
+		await clearTemporalScratch(-1, SCOPE);
+		const refused = await insert({ type: 'dd151', section_tipo: 'dd128', section_id: '1' });
+		expect((refused.body as { error?: { code?: string } }).error?.code).toBe(
+			'relation.insert_refused',
+		);
+		expect(await scratchHolds('dd128')).toBe(false);
+	});
+
+	testIfDb('a target locator is stored and read back', async () => {
+		await clearTemporalScratch(-1, SCOPE);
+		// not id 1: the temporal host sentinel IS test3/1 (an autoreference, dropped)
+		const saved = await insert({ type: 'dd151', section_tipo: SECTION, section_id: '2' });
+		expect(saved.status).toBe(200);
+		expect(await scratchHolds(SECTION)).toBe(true);
+	});
+});
