@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "ٹول کا غلط نام",
 	"error_tool_invalid_target": "اجازت کا ہدف غلط یا متصادم ہے",
 	"error_tool_job_not_found": "پس منظر کا کام نہیں ملا",
+	"error_tool_media_not_restored": "ریکارڈ بحال کر دیا گیا، لیکن اس کی کچھ میڈیا فائلیں واپس نہیں رکھی جا سکیں۔ وہ حذف شدہ فولڈر میں موجود ہیں، جہاں سے منتظم انہیں بازیافت کر سکتا ہے",
 	"error_tool_method_not_allowed": "ٹول کا طریقہ اجازت یافتہ نہیں: ${method}",
 	"error_tool_no_server_module": "ٹول کا کوئی سرور ماڈیول نہیں",
 	"error_tool_not_authorized": "ٹول فعال نہیں یا آپ کے صارف کے لیے مجاز نہیں",

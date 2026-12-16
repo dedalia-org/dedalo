@@ -79,9 +79,10 @@ import {
 	readOtherLangItemIds,
 	readTimeMachineRow,
 	recordTimeMachine,
+	type TimeMachineRow,
 	type TmCoords,
 } from '../../../src/core/db/time_machine.ts';
-import { DedaloError, ok, specOf } from '../../../src/core/errors/index.ts';
+import { DedaloError, type ErrorCode, ok, specOf } from '../../../src/core/errors/index.ts';
 import {
 	type AvRecordHold,
 	holdRecordAvComponents,
@@ -167,6 +168,13 @@ import { assertRestoredKeysStored } from './restore_common.ts';
  * every parent link (RCD-21 sibling) and every project / preset-owner locator
  * (RCY-073) the image adds over the live row). Absent:
  * the request's, else `userId` — never skipped.
+ *
+ * `judgeRestoredRow` (RCZ-159): the caller judged the record ABSENT — an
+ * undelete — and asks its verdict of the restored row, in the restore's
+ * transaction ({@link restoreJudgedUndelete}); refused, nothing is restored.
+ *
+ * Answers the keys the restore kept as stored and the file half's errors
+ * (RCZ-151 — the caller reports them; they are never swallowed).
  */
 export async function restoreSection(
 	snapshot: unknown,
@@ -176,7 +184,8 @@ export async function restoreSection(
 	userId: number,
 	door?: ChangedKeysDoor,
 	principal?: Principal,
-): Promise<{ keptKeys: readonly string[] }> {
+	judgeRestoredRow?: () => Promise<void>,
+): Promise<{ keptKeys: readonly string[]; mediaErrors: readonly string[] }> {
 	// THE RECORD AV HOLD (A1-01 review M3), BEFORE anything is written: a build,
 	// upload or av operation live on an av component of the record refuses the
 	// restore (media.build_running, nothing written); held through the file
@@ -187,31 +196,82 @@ export async function restoreSection(
 			: undefined;
 	const avHold = await holdRecordAvComponents(sectionTipo, sectionId, snapshotMedia);
 	let keptKeys: readonly string[] = [];
+	let mediaErrors: readonly string[] = [];
 	try {
 		const columns = await withTransaction(async () => {
-			const written = await restoreSectionRow(
-				snapshot,
-				tmId,
-				sectionTipo,
-				sectionId,
-				userId,
-				door,
-				(keys) => {
-					keptKeys = keys;
-				},
-				principal,
-			);
+			const written =
+				judgeRestoredRow === undefined
+					? await restoreSectionRow(
+							snapshot,
+							tmId,
+							sectionTipo,
+							sectionId,
+							userId,
+							door,
+							(keys) => {
+								keptKeys = keys;
+							},
+							principal,
+						)
+					: await restoreJudgedUndelete(
+							snapshot,
+							tmId,
+							sectionTipo,
+							sectionId,
+							userId,
+							judgeRestoredRow,
+							principal,
+						);
 			await recordRecoverRow(sectionTipo, sectionId, userId);
 			return written;
 		});
-		await restoreSectionMedia(sectionTipo, sectionId, columns, avHold);
+		mediaErrors = await restoreSectionMedia(sectionTipo, sectionId, columns, avHold);
 	} finally {
 		avHold.release();
 	}
 	// The restored TM row is NOT consumed: it stays history, and the recover row
 	// written above takes it off the deleted-records list (see the header). The
-	// session-SQO drop is apply_value's (the caller with a session).
-	return { keptKeys };
+	// session-SQO drop is apply_value's (the caller with a session). The file
+	// half's errors are the caller's to report (RCZ-151 — the bulk revert's
+	// `media_not_restored`, apply_value's `tool.media_not_restored` notice).
+	return { keptKeys, mediaErrors };
+}
+
+/**
+ * AN UNDELETE JUDGED ON THE RESTORED ROW (RCZ-159): the record has no live row
+ * for a scope search to find, so the caller's verdict (`judge`) is asked of the
+ * row as restored, in this transaction — insert-only, through
+ * {@link restoreAbsentSectionRow}'s judged insert, so the verdict comes BEFORE
+ * any refusal of the image itself (a value gate, the restore relation rule):
+ * what a caller who may not see the record is told never depends on what its
+ * history holds (SEC-16, the bulk revert's order). A refusal rolls the row
+ * back. A record born at the address since the request was judged answers
+ * `resource.conflict` — nothing is written over it.
+ */
+async function restoreJudgedUndelete(
+	snapshot: unknown,
+	tmId: number,
+	sectionTipo: string,
+	sectionId: number,
+	userId: number,
+	judge: () => Promise<void>,
+	principal?: Principal,
+): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
+	const written = await restoreAbsentSectionRow(
+		snapshot,
+		tmId,
+		sectionTipo,
+		sectionId,
+		{ userId },
+		userId,
+		judge,
+		principal,
+	);
+	if (written !== null) return written;
+	throw new DedaloError('resource.conflict', {
+		coordinates: { section_tipo: sectionTipo, section_id: sectionId, tm_id: tmId },
+		message: 'A record was created at the address of the deleted record being recovered',
+	});
 }
 
 /**
@@ -704,6 +764,142 @@ async function gatedLaneState(
 }
 
 /**
+ * The SECTION branch of {@link toolTimeMachineApplyValue}: overwrite the whole
+ * record from the snapshot columns (or put a deleted record back).
+ * `scopeDeferred`: the record was absent when the request was judged, so its
+ * write scope is judged on the RESTORED row inside the restore's transaction
+ * (RCZ-159) — refused, nothing is restored.
+ */
+async function applySectionRestore(
+	context: ToolActionContext,
+	tmRow: TimeMachineRow,
+	sectionTipo: string,
+	sectionId: number,
+	matrixId: unknown,
+	scopeDeferred: boolean,
+): Promise<ToolResponse> {
+	const { options } = context;
+	// dry_run is a COMPONENT-restore probe only: never let it reach a real write.
+	if (options.dry_run === true) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'dry_run is not supported for a section restore',
+		});
+	}
+	// THE RECORD TARGET of a whole-record restore, asked whatever it changes. The
+	// per-record scope above runs for a positive id only and the component door
+	// below is asked per CHANGED key — so a restore of root (dd128/-1) that changes
+	// nothing (a snapshot equal to live, or one differing only in the password the
+	// chokepoint keeps, S07-Q7) reached the write with no gate at all: a non-root
+	// caller stamped its modified-by on root and ended every root session. The
+	// non-positive-id refusal is the save door's (assertRecordWriteTarget); the
+	// account's OWN record is its one exception, as at every write door. For an
+	// UNDELETE (`scopeDeferred`) it is asked of the RESTORED row, in the restore's
+	// transaction (RCZ-159): there is no live row to judge before it.
+	const judgeTarget = () =>
+		assertRecordWriteTarget(
+			sectionTipo,
+			sectionId,
+			context.principal,
+			'tool_time_machine.apply_value',
+			{
+				selfServiceAccountWrite: isActorsOwnUserRecord(context.principal, sectionTipo, sectionId),
+			},
+		);
+	if (!scopeDeferred) await judgeTarget();
+	// THE WRITE DOOR of every component the restore CHANGES (cross-write:r3):
+	// the declarative 'tipo' gate read the (section, section) pair, which names
+	// no component — so on dd128 the own-record downgrade never applied, and a
+	// user-manager wrote their own old profile / admin flag back through a
+	// whole-record row. Asked behind the row lock, before anything is written;
+	// a refusal rolls the restore back. An unchanged key is never asked.
+	const door: ChangedKeysDoor = async (componentTipos) => {
+		for (const componentTipo of componentTipos) {
+			// A whole-record restore rewrites a fixed slot (dd560) for EVERY main
+			// of the section declaring it — bound by all of them (T0-4).
+			await authorizeComponentWrite(context, sectionTipo, sectionId, componentTipo, {
+				everyMain: true,
+			});
+		}
+	};
+	// Throws on refusal (the dispatch catch converts), so the activity row is
+	// appended only for a restore that actually landed.
+	const { keptKeys, mediaErrors } = await restoreSection(
+		tmRow.data,
+		tmRow.id,
+		sectionTipo,
+		sectionId,
+		context.userId,
+		door,
+		context.principal,
+		scopeDeferred ? judgeTarget : undefined,
+	);
+	await logRecoverActivity(
+		context,
+		'RECOVER SECTION',
+		{
+			msg: 'Recovered section record from time machine',
+			section_id: sectionId,
+			section_tipo: sectionTipo,
+			top_id: sectionId,
+			top_tipo: sectionTipo,
+			table: (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix',
+			tm_id: matrixId,
+			// S07-Q7: the keys the restore left as stored (root's password) — names only.
+			...(keptKeys.length === 0 ? {} : { kept_keys: [...keptKeys] }),
+		},
+		sectionTipo,
+	);
+	dropRestoredSectionSqo(sectionTipo);
+	return ok(true, {
+		requestId: toolRequestId(context),
+		notices: sectionRestoreNotices(keptKeys, mediaErrors),
+	});
+}
+
+/**
+ * The notices of a landed whole-record restore (ERRORS_SPEC §3): root's
+ * password kept (S07-Q7), and media the file half could not put back
+ * (RCZ-151 — the row is back, some files stayed in deleted/: said, never an
+ * ok:true with nothing; the mover's own text holds absolute paths, so it
+ * stays in the log). Undefined when there is nothing to say.
+ */
+function sectionRestoreNotices(
+	keptKeys: readonly string[],
+	mediaErrors: readonly string[],
+): { code: ErrorCode; label_key: string; retryable: boolean }[] | undefined {
+	const codes: ErrorCode[] = [];
+	if (keptKeys.length > 0) codes.push('record.root_password_kept');
+	if (mediaErrors.length > 0) codes.push('tool.media_not_restored');
+	if (codes.length === 0) return undefined;
+	return codes.map((code) => {
+		const { label_key, retryable } = specOf(code);
+		return { code, label_key, retryable };
+	});
+}
+
+/** Whether the record has a LIVE row (a whole-record restore of an absent one is an undelete). */
+async function recordIsLive(sectionTipo: string, sectionId: number): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return true; // no table: no undelete either — judged as live (refused there)
+	return (await readMatrixRecord(table, sectionTipo, sectionId)) !== null;
+}
+
+/**
+ * SEC-024 §9.4 — the PER-RECORD write scope of apply_value (PHP
+ * security::assert_record_in_user_scope): refused → perm.out_of_scope.
+ */
+async function assertRecordInWriteScope(
+	context: ToolActionContext,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	if (await principalCanAccessRecord(sectionTipo, sectionId, context.principal, 'write')) return;
+	throw new DedaloError('perm.out_of_scope', {
+		coordinates: { section_tipo: sectionTipo, section_id: sectionId },
+	});
+}
+
+/**
  * apply_value's write door for ONE component of the target record (the main,
  * or a dataframe slot its restore writes): write, level 2, section floor 1,
  * the dd128-aware pair, the write scope. THROWS the door's perm.* refusal —
@@ -765,14 +961,15 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	// (PHP asserts security::assert_record_in_user_scope here — it was the ONLY
 	// gate of the two that this port dropped). PHP skips it for an empty
 	// section_id; so do we — the TM target match below refuses those anyway.
-	if (
-		sectionId > 0 &&
-		!(await principalCanAccessRecord(sectionTipo, sectionId, context.principal, 'write'))
-	) {
-		throw new DedaloError('perm.out_of_scope', {
-			coordinates: { section_tipo: sectionTipo, section_id: sectionId },
-		});
-	}
+	//
+	// AN UNDELETE IS JUDGED ON THE RESTORED ROW (RCZ-159): a deleted record has
+	// no live row for the scope search to find, so asked here it refused every
+	// non-admin recover. A whole-record restore of an ABSENT record defers the
+	// question to the restore's own transaction (restoreSection's verdict), as
+	// the bulk revert's undelete does: refused, the row rolls back.
+	const scopeDeferred = model === 'section' && !(await recordIsLive(sectionTipo, sectionId));
+	if (sectionId > 0 && !scopeDeferred)
+		await assertRecordInWriteScope(context, sectionTipo, sectionId);
 	if (options.caller_dataframe !== null && options.caller_dataframe !== undefined) {
 		// Dataframe SLOT restore is uncovered scope (no fixture to gate it).
 		throw new DedaloError('engine.uncovered_scope', {
@@ -812,76 +1009,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 
 	// SECTION restore: overwrite the whole record from the snapshot columns.
 	if (model === 'section') {
-		// dry_run is a COMPONENT-restore probe only: never let it reach a real write.
-		if (options.dry_run === true) {
-			throw new DedaloError('request.invalid_options', {
-				publicMessage: 'dry_run is not supported for a section restore',
-			});
-		}
-		// THE RECORD TARGET of a whole-record restore, asked whatever it changes. The
-		// per-record scope above runs for a positive id only and the component door
-		// below is asked per CHANGED key — so a restore of root (dd128/-1) that changes
-		// nothing (a snapshot equal to live, or one differing only in the password the
-		// chokepoint keeps, S07-Q7) reached the write with no gate at all: a non-root
-		// caller stamped its modified-by on root and ended every root session. The
-		// non-positive-id refusal is the save door's (assertRecordWriteTarget); the
-		// account's OWN record is its one exception, as at every write door.
-		await assertRecordWriteTarget(
-			sectionTipo,
-			sectionId,
-			context.principal,
-			'tool_time_machine.apply_value',
-			{ selfServiceAccountWrite: isActorsOwnUserRecord(context.principal, sectionTipo, sectionId) },
-		);
-		// THE WRITE DOOR of every component the restore CHANGES (cross-write:r3):
-		// the declarative 'tipo' gate read the (section, section) pair, which names
-		// no component — so on dd128 the own-record downgrade never applied, and a
-		// user-manager wrote their own old profile / admin flag back through a
-		// whole-record row. Asked behind the row lock, before anything is written;
-		// a refusal rolls the restore back. An unchanged key is never asked.
-		const door: ChangedKeysDoor = async (componentTipos) => {
-			for (const componentTipo of componentTipos) {
-				// A whole-record restore rewrites a fixed slot (dd560) for EVERY main
-				// of the section declaring it — bound by all of them (T0-4).
-				await authorizeComponentWrite(context, sectionTipo, sectionId, componentTipo, {
-					everyMain: true,
-				});
-			}
-		};
-		// Throws on refusal (the dispatch catch converts), so the activity row is
-		// appended only for a restore that actually landed.
-		const { keptKeys } = await restoreSection(
-			tmRow.data,
-			tmRow.id,
-			sectionTipo,
-			sectionId,
-			userId,
-			door,
-			context.principal,
-		);
-		await logRecoverActivity(
-			context,
-			'RECOVER SECTION',
-			{
-				msg: 'Recovered section record from time machine',
-				section_id: sectionId,
-				section_tipo: sectionTipo,
-				top_id: sectionId,
-				top_tipo: sectionTipo,
-				table: (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix',
-				tm_id: matrixId,
-				// S07-Q7: the keys the restore left as stored (root's password) — names only.
-				...(keptKeys.length === 0 ? {} : { kept_keys: [...keptKeys] }),
-			},
-			sectionTipo,
-		);
-		dropRestoredSectionSqo(sectionTipo);
-		// The restore landed, minus root's password: say so (ERRORS_SPEC §3 notices).
-		const keptNotice = 'record.root_password_kept' as const;
-		const { label_key, retryable } = specOf(keptNotice);
-		const notices =
-			keptKeys.length === 0 ? undefined : [{ code: keptNotice, label_key, retryable }];
-		return ok(true, { requestId: toolRequestId(context), notices });
+		return applySectionRestore(context, tmRow, sectionTipo, sectionId, matrixId, scopeDeferred);
 	}
 
 	// COMPONENT restore.

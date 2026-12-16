@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Nom d'outil non valide",
 	"error_tool_invalid_target": "Cible d'autorisation non valide ou contradictoire",
 	"error_tool_job_not_found": "Tâche d'arrière-plan introuvable",
+	"error_tool_media_not_restored": "L'enregistrement a été restauré, mais certains de ses fichiers multimédias n'ont pas pu être remis en place. Ils restent dans le dossier des éléments supprimés, d'où un administrateur peut les récupérer",
 	"error_tool_method_not_allowed": "Méthode d'outil non autorisée : ${method}",
 	"error_tool_no_server_module": "L'outil n'a pas de module serveur",
 	"error_tool_not_authorized": "L'outil n'est pas actif ou n'est pas autorisé pour votre utilisateur",

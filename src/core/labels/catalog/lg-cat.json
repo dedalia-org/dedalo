@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Nom d'eina no vàlid",
 	"error_tool_invalid_target": "Destinació de permís no vàlida o en conflicte",
 	"error_tool_job_not_found": "No s'ha trobat la tasca en segon pla",
+	"error_tool_media_not_restored": "S'ha restaurat el registre, però alguns dels seus fitxers multimèdia no s'han pogut recuperar. Continuen a la carpeta d'eliminats, d'on un administrador els pot recuperar",
 	"error_tool_method_not_allowed": "Mètode de l'eina no permès: ${method}",
 	"error_tool_no_server_module": "L'eina no té mòdul de servidor",
 	"error_tool_not_authorized": "L'eina no està activa o no està autoritzada per al vostre usuari",

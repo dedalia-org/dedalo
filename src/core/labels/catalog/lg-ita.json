@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Nome dello strumento non valido",
 	"error_tool_invalid_target": "Destinazione dei permessi non valida o in conflitto",
 	"error_tool_job_not_found": "Lavoro in background non trovato",
+	"error_tool_media_not_restored": "Il record è stato ripristinato, ma non è stato possibile rimettere al loro posto alcuni dei suoi file multimediali. Restano nella cartella degli eliminati, da cui un amministratore può recuperarli",
 	"error_tool_method_not_allowed": "Metodo dello strumento non consentito: ${method}",
 	"error_tool_no_server_module": "Lo strumento non ha un modulo server",
 	"error_tool_not_authorized": "Lo strumento non è attivo o non è autorizzato per il tuo utente",

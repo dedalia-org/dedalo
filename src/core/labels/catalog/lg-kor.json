@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "잘못된 도구 이름",
 	"error_tool_invalid_target": "유효하지 않거나 충돌하는 권한 대상",
 	"error_tool_job_not_found": "백그라운드 작업을 찾을 수 없습니다",
+	"error_tool_media_not_restored": "레코드는 복원되었지만 일부 미디어 파일을 되돌릴 수 없었습니다. 해당 파일은 삭제된 폴더에 남아 있으며 관리자가 복구할 수 있습니다",
 	"error_tool_method_not_allowed": "허용되지 않는 도구 메서드: ${method}",
 	"error_tool_no_server_module": "이 도구에는 서버 모듈이 없습니다",
 	"error_tool_not_authorized": "이 도구가 활성화되지 않았거나 사용자에게 권한이 없습니다",

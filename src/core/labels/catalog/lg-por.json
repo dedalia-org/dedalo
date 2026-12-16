@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Nome de ferramenta inválido",
 	"error_tool_invalid_target": "Destino de permissão inválido ou em conflito",
 	"error_tool_job_not_found": "Tarefa em segundo plano não encontrada",
+	"error_tool_media_not_restored": "O registo foi restaurado, mas alguns dos seus ficheiros multimédia não puderam ser repostos. Permanecem na pasta de eliminados, de onde um administrador os pode recuperar",
 	"error_tool_method_not_allowed": "Método da ferramenta não permitido: ${method}",
 	"error_tool_no_server_module": "A ferramenta não tem módulo de servidor",
 	"error_tool_not_authorized": "A ferramenta não está ativa ou não está autorizada para o seu utilizador",

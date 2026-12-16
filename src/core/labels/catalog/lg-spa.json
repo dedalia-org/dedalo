@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Nombre de herramienta no válido",
 	"error_tool_invalid_target": "Destino de permisos no válido o en conflicto",
 	"error_tool_job_not_found": "No se encontró el trabajo en segundo plano",
+	"error_tool_media_not_restored": "El registro se ha restaurado, pero algunos de sus archivos multimedia no se han podido recuperar. Siguen en la carpeta de eliminados, desde donde un administrador puede recuperarlos",
 	"error_tool_method_not_allowed": "Método de herramienta no permitido: ${method}",
 	"error_tool_no_server_module": "La herramienta no tiene módulo de servidor",
 	"error_tool_not_authorized": "La herramienta no está activa o no está autorizada para su usuario",

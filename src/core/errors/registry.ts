@@ -3051,6 +3051,24 @@ export const ERROR_REGISTRY = {
 		disclosure: 'public',
 		retryable: false,
 	},
+	/**
+	 * A NOTICE, never thrown (RCZ-151): tool_time_machine.apply_value restored a
+	 * whole record, but the file half could not put some of its media back from
+	 * `deleted/` (a refused bucket, a busy component, a failed move). The row is
+	 * restored; the files stay in `deleted/`, recoverable by an operator. The
+	 * mover's detail (absolute paths) is LOG-only. The bulk revert reports the
+	 * same case as its `media_not_restored` inexact reason.
+	 */
+	'tool.media_not_restored': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_tool_media_not_restored',
+		message:
+			'The record was restored, but some of its media files could not be put back; they remain in the deleted folder',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+	},
 	'tool.dependency_unavailable': {
 		category: 'unavailable',
 		status: 503,

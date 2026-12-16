@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "无效的工具名称",
 	"error_tool_invalid_target": "无效或冲突的权限目标",
 	"error_tool_job_not_found": "未找到后台作业",
+	"error_tool_media_not_restored": "记录已恢复，但其部分媒体文件无法放回。它们仍在已删除文件夹中，管理员可以从那里恢复",
 	"error_tool_method_not_allowed": "不允许的工具方法：${method}",
 	"error_tool_no_server_module": "该工具没有服务器模块",
 	"error_tool_not_authorized": "该工具未激活或未授权给您的用户",

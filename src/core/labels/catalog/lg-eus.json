@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Tresna-izen baliogabea",
 	"error_tool_invalid_target": "Baimen-helburu baliogabea edo kontraesankorra",
 	"error_tool_job_not_found": "Ez da atzeko planoko lana aurkitu",
+	"error_tool_media_not_restored": "Erregistroa leheneratu da, baina bere multimedia-fitxategi batzuk ezin izan dira berreskuratu. Ezabatutakoen karpetan jarraitzen dute, eta administratzaile batek handik berreskura ditzake",
 	"error_tool_method_not_allowed": "Tresnaren metodoa ez dago baimenduta: ${method}",
 	"error_tool_no_server_module": "Tresnak ez du zerbitzari-modulurik",
 	"error_tool_not_authorized": "Tresna ez dago aktibo edo ez dago baimenduta zure erabiltzailearentzat",

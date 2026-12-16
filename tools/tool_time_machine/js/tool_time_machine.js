@@ -665,8 +665,9 @@ tool_time_machine.prototype.get_component = async function(lang, mode, matrix_id
 * @param {string} options.lang        - Language code of the data to restore
 * @param {number} options.matrix_id   - PK of the `matrix_time_machine` row containing the snapshot
 * @returns {Promise<Object>} Resolves with the envelope v2 response object
-*                            ({ok: boolean, request_id: string, data: true} on success;
-*                            a section restore adds restore_deleted_section_media_files)
+*                            ({ok: boolean, request_id: string, data: true} on success,
+*                            plus `notices` when there is something to say: a section restore
+*                            may carry record.root_password_kept and tool.media_not_restored)
 */
 tool_time_machine.prototype.apply_value = function(options) {
 

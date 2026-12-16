@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Ungültiger Werkzeugname",
 	"error_tool_invalid_target": "Ungültiges oder widersprüchliches Berechtigungsziel",
 	"error_tool_job_not_found": "Hintergrundauftrag nicht gefunden",
+	"error_tool_media_not_restored": "Der Datensatz wurde wiederhergestellt, aber einige seiner Mediendateien konnten nicht zurückgelegt werden. Sie verbleiben im Ordner für gelöschte Dateien, wo ein Administrator sie wiederherstellen kann",
 	"error_tool_method_not_allowed": "Werkzeugmethode nicht erlaubt: ${method}",
 	"error_tool_no_server_module": "Das Werkzeug hat kein Servermodul",
 	"error_tool_not_authorized": "Das Werkzeug ist nicht aktiv oder für Ihren Benutzer nicht freigegeben",

@@ -1,0 +1,45 @@
+# WC-2026-12-16-tm-section-restore-undelete-scope-media-notice — apply_value's whole-record restore: an undelete judged on the restored row; unrestored media said as a notice
+
+- **Date:** 2026-12-16 (RC deep audit Phase C2 — Z4, RCZ-159 + RCZ-151).
+- **Decision:** none new — the bulk revert's undelete law (judged on the restored row, SEC-16
+  order) and ERRORS_SPEC §3 notices, applied to `apply_value`.
+- Code: `tools/tool_time_machine/server/tool_time_machine.ts` (`toolTimeMachineApplyValue`,
+  `applySectionRestore`, `restoreSection`, `restoreJudgedUndelete`, `sectionRestoreNotices`),
+  `src/core/errors/registry.ts` (`tool.media_not_restored`).
+
+## Shape before
+
+- `apply_value` (tipo = section_tipo) asked the per-record write scope (`principalCanAccessRecord`,
+  then `assertRecordWriteTarget`) BEFORE the restore, by a search over LIVE rows. A deleted record has
+  none, so every non-admin recover from the deleted-records list answered `perm.out_of_scope`; only a
+  global admin could undelete, though the guide says write permission is enough.
+- The file half's errors (`restoreSectionMedia` → the mover's `outcome.errors`) were discarded: the
+  answer was `ok:true`, no notice, while files stayed in `deleted/`. The reference documented a
+  `restore_deleted_section_media_files` response key no server path ever sent.
+
+## Shape after
+
+- A whole-record restore of an ABSENT record is an undelete judged on the RESTORED row: insert-only
+  (`restoreAbsentSectionRow`'s judged insert), the record-target rule (`assertRecordWriteTarget`) asked
+  in the restore's transaction BEFORE any refusal of the image itself surfaces (value gates, the restore
+  relation rule — SEC-16: a caller who may not see the record learns nothing from its history).
+  Refused → `perm.out_of_scope`, the row rolled back. A record born at the address since the request
+  was judged → `resource.conflict`, nothing written. A LIVE record is judged before the restore, as
+  before. The birth asks no per-component door (record_write.ts: a birth is a lifecycle effect,
+  authorized at the section — unchanged).
+- A landed whole-record restore whose file half reported errors answers `ok:true` with the notice
+  `{code: 'tool.media_not_restored', label_key: 'error_tool_media_not_restored', retryable: false}`
+  (beside `record.root_password_kept` when both apply). The mover's text (absolute paths) stays in
+  the server log. `data` stays `true`.
+- **Wire:** new notice code on an existing response; a non-admin undelete in scope now succeeds.
+- **Fixtures:** no frozen gate covers a section restore's notices or a non-admin undelete; no
+  re-harvest.
+
+## Gates
+
+`test/unit/tm_apply_value_section_write_door_native.test.ts` → "an undelete is judged on the restored
+row (RCZ-159, RCZ-151)": an editor of another project is refused `perm.out_of_scope` and the record
+stays deleted; an editor of the record's project recovers it (mutant: judged before the restore →
+red); a media column the mover cannot handle → `ok:true` + exactly `['tool.media_not_restored']`, a
+clean restore → no notices (mutant: errors dropped → red). `error_registry_native`,
+`error_taxonomy_tripwire`, `labels_tripwire` (the code, its label, 17 translations).

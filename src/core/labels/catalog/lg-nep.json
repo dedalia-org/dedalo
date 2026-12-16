@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "अमान्य उपकरण नाम",
 	"error_tool_invalid_target": "अमान्य वा बाझिएको अनुमति लक्ष्य",
 	"error_tool_job_not_found": "पृष्ठभूमि काम भेटिएन",
+	"error_tool_media_not_restored": "रेकर्ड पुनर्स्थापना गरियो, तर यसका केही मिडिया फाइलहरू फिर्ता राख्न सकिएन। ती मेटाइएको फोल्डरमा छन्, जहाँबाट प्रशासकले तिनलाई पुनःप्राप्त गर्न सक्छ",
 	"error_tool_method_not_allowed": "उपकरण विधि अनुमति छैन: ${method}",
 	"error_tool_no_server_module": "उपकरणको कुनै सर्भर मोड्युल छैन",
 	"error_tool_not_authorized": "उपकरण सक्रिय छैन वा तपाईंको प्रयोगकर्ताका लागि अधिकृत छैन",

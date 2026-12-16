@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "اسم الأداة غير صالح",
 	"error_tool_invalid_target": "هدف الصلاحية غير صالح أو متعارض",
 	"error_tool_job_not_found": "لم يُعثر على مهمة الخلفية",
+	"error_tool_media_not_restored": "تمت استعادة السجل، لكن تعذّرت إعادة بعض ملفات الوسائط الخاصة به. وهي باقية في مجلد المحذوفات، حيث يمكن للمسؤول استعادتها",
 	"error_tool_method_not_allowed": "طريقة الأداة غير مسموح بها: ${method}",
 	"error_tool_no_server_module": "لا تملك الأداة وحدة خادم",
 	"error_tool_not_authorized": "الأداة غير نشطة أو غير مصرّح بها لمستخدمك",

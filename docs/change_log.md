@@ -225,6 +225,12 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **Editors can recover a deleted record from the Time Machine, and are told when some of its files could not be put back.**
+
+    Recovering a deleted record from the Time Machine's list of deleted records was refused to everyone but global administrators, because the check of whether the record is one the user may edit looked for a record that, being deleted, was not there. The check is now made on the record as it comes back: a user with write permission on the section recovers a record of one of their projects, and a record outside them is refused and stays deleted. When a recovered record's media files cannot all be moved back from the deleted folder, the record is still recovered and a message now says so (it reported success with no word); the files stay in the deleted folder, where an administrator can recover them.
+
+    Wire contract: `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`.
+
 - **Restoring a whole record from the Time Machine no longer reuses the ids of values added since.**
 
     Restoring an older version of a whole record put back that version's internal numbering of each field's values. The next value added to such a field could then receive the id of a value added — and removed — after that version, and a qualifier recorded for the removed value in the field's history could later be attached to the new one by a field-level restore. The restore now keeps the numbering where it is, so a new value always receives an id never used before.
@@ -511,14 +517,6 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
-
-- **An archive extraction is now readable only by the user who made it, because it can hold password hashes and tool secrets.**
-
-    `bun scripts/archive.ts extract` copies every record exactly as stored, so an archive of the Users
-    section holds each account's password hash and recovery address, and one of the tool configuration
-    holds its secrets. Its folders and files were created readable by every account on the server. They
-    are now readable by the operating-system user that ran the extraction only, like a database backup.
-    Keep that when you move an archive (for example `tar -p`). See [Exporting data](./using/exporting_data.md).
 
 - **The activity log now records every export under the section whose records were exported.**
 

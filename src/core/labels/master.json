@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "Invalid tool name",
 	"error_tool_invalid_target": "Invalid or conflicting permission target",
 	"error_tool_job_not_found": "Background job not found",
+	"error_tool_media_not_restored": "The record was restored, but some of its media files could not be put back. They remain in the deleted folder, where an administrator can recover them",
 	"error_tool_method_not_allowed": "Tool method not allowed: ${method}",
 	"error_tool_no_server_module": "The tool has no server module",
 	"error_tool_not_authorized": "The tool is not active or not authorized for your user",

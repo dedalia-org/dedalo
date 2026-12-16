@@ -36,6 +36,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../src/core/ontology/resolver.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	getRecordComponentPermission,
 	type Principal,
@@ -46,6 +49,8 @@ import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_CONTROL_USER_ID,
+	AUTHZ_FILTER,
+	AUTHZ_OUT_OF_SCOPE_USER_ID,
 	AUTHZ_PROJECT_P,
 	AUTHZ_READ_COMPONENT_USER_ID,
 	AUTHZ_SECTION,
@@ -59,6 +64,7 @@ import {
 	removeAuthzDoorFixture,
 } from '../helpers/authz_door_fixture.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 const USERS = 'dd128';
 const PROFILE = 'dd1725';
@@ -289,4 +295,121 @@ describe('apply_value SECTION branch: the write door for every changed component
 			}
 		}, 60_000);
 	}
+});
+
+/**
+ * RCZ-159 — A NON-ADMIN RECOVERS A DELETED RECORD THROUGH apply_value. The
+ * per-record scope was asked BEFORE the restore, by a search over LIVE rows: a
+ * deleted record has none, so every non-admin recover answered
+ * perm.out_of_scope while the guide says write permission is enough. It is now
+ * judged ON THE RESTORED ROW, in the restore's transaction (the bulk revert's
+ * undelete law): an editor of the record's project recovers it; an editor of
+ * another project is refused and the row rolls back (still deleted).
+ *
+ * RCZ-151 — the section branch reports what the file half could not put back:
+ * a whole-record image whose media column names a non-media key makes the
+ * mover report an error; the restore lands, answering ok:true WITH the
+ * `tool.media_not_restored` notice (it answered ok:true with nothing).
+ *
+ * Records here are this block's own (engine-created in PROJECT_P, deleted
+ * through the engine's delete), swept with their TM and activity rows.
+ */
+describe('apply_value SECTION branch: an undelete is judged on the restored row (RCZ-159, RCZ-151)', () => {
+	const own: number[] = [];
+
+	/** A test3 record born in PROJECT_P (the CONTROL's project; OUT_OF_SCOPE's is Q). */
+	async function projectRecord(): Promise<number> {
+		await assertTestDatabase('tm_apply_value_section_write_door_native RCZ-159');
+		const id = await createSectionRecord(AUTHZ_SECTION, -1);
+		own.push(id);
+		// test3 is excluded from the filter birth default: the membership is SAVED.
+		const saved = await saveComponentData({
+			componentTipo: AUTHZ_FILTER,
+			sectionTipo: AUTHZ_SECTION,
+			sectionId: id,
+			lang: 'lg-nolan',
+			changedData: [
+				{
+					action: 'set_data',
+					key: null,
+					value: [
+						{
+							type: 'dd675',
+							section_tipo: 'dd153',
+							section_id: AUTHZ_PROJECT_P,
+							from_component_tipo: AUTHZ_FILTER,
+						},
+					],
+				} as never,
+			],
+			userId: -1,
+		});
+		expect(saved.ok).toBe(true);
+		return id;
+	}
+
+	/** The record's delete snapshot (its newest whole-record TM row). */
+	async function deleteSnapshot(id: number): Promise<number> {
+		const rows = (await sql.unsafe(
+			`SELECT max(id) AS id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND tipo = $1`,
+			[AUTHZ_SECTION, id],
+		)) as { id: number | string | null }[];
+		return Number(rows[0]?.id);
+	}
+
+	const isLive = async (id: number) =>
+		(await readMatrixRecord('matrix_test', AUTHZ_SECTION, id)) !== null;
+
+	afterAll(async () => {
+		await sweepActivityRows(AUTHZ_SECTION, own);
+		for (const id of own) await cleanScratchRecord(AUTHZ_SECTION, id);
+	});
+
+	test('an editor of ANOTHER project is refused, and the record stays deleted', async () => {
+		const id = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const tm = await deleteSnapshot(id);
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, id, tm));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		expect(await isLive(id)).toBe(false);
+	}, 60_000);
+
+	test("an editor of the record's project recovers it", async () => {
+		const id = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const tm = await deleteSnapshot(id);
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		const answer = await restoreAs(editor, AUTHZ_SECTION, id, tm);
+		expect(answer.ok).toBe(true);
+		expect(await isLive(id)).toBe(true);
+	}, 60_000);
+
+	test('media the file half cannot put back: restored, with the tool.media_not_restored notice', async () => {
+		const id = await projectRecord();
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		const snapshot = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		// A non-media key in the media column: the mover reports it (never touches files).
+		snapshot.media = { [AUTHZ_FILTER]: [] };
+		const tm = await wholeRecordRow(AUTHZ_SECTION, id, snapshot);
+		const answer = (await restoreAs(editor, AUTHZ_SECTION, id, tm)) as {
+			ok: boolean;
+			notices?: { code: string }[];
+		};
+		expect(answer.ok).toBe(true);
+		expect((answer.notices ?? []).map((notice) => notice.code)).toEqual([
+			'tool.media_not_restored',
+		]);
+		// The CONTROL: a clean restore says nothing.
+		const clean = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		clean.media = null;
+		const cleanAnswer = (await restoreAs(
+			editor,
+			AUTHZ_SECTION,
+			id,
+			await wholeRecordRow(AUTHZ_SECTION, id, clean),
+		)) as { ok: boolean; notices?: unknown[] };
+		expect(cleanAnswer.ok).toBe(true);
+		expect(cleanAnswer.notices).toBeUndefined();
+	}, 60_000);
 });

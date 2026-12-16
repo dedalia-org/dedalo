@@ -417,6 +417,7 @@
 	"error_tool_invalid_name": "無効なツール名",
 	"error_tool_invalid_target": "無効または競合する権限の対象",
 	"error_tool_job_not_found": "バックグラウンドジョブが見つかりません",
+	"error_tool_media_not_restored": "レコードは復元されましたが、一部のメディアファイルを元に戻せませんでした。それらは削除済みフォルダーに残っており、管理者がそこから復元できます",
 	"error_tool_method_not_allowed": "許可されていないツールメソッド：${method}",
 	"error_tool_no_server_module": "このツールにはサーバーモジュールがありません",
 	"error_tool_not_authorized": "このツールは有効化されていないか、あなたのユーザーに許可されていません",
