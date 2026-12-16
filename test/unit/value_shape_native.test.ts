@@ -41,6 +41,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { type DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -370,6 +371,28 @@ describe('the save door refuses a value shape its model does not store', () => {
 			expect(stored).toContainEqual(expect.objectContaining(expected as Record<string, unknown>));
 			expect(await tmRowCount()).toBeGreaterThan(tmBefore);
 		}
+	});
+
+	test('C2. RCZ-281: `time` is restamped on EVERY container — a forged start/end.time beside a period is never stored', async () => {
+		await reseed();
+		const forged = {
+			id: 1,
+			period: { year: 1 },
+			start: { year: 2020, time: -9e15 },
+			end: { year: 2020, time: 9e15 },
+			hour: 3,
+			time: 42,
+		};
+		const result = await save(DATE, [{ action: 'update', id: 1, value: forged }]);
+		expect(result.ok).toBe(true);
+		const record = await readMatrixRecord(TABLE, SECTION_TIPO, RECORD_ID);
+		const stored = (record?.columns as Record<string, Record<string, unknown[]> | null>).date?.[
+			DATE
+		]?.[0] as Record<string, { time?: number } | number>;
+		expect((stored.period as { time?: number }).time).toBe(ddDateToSeconds({ year: 1 }));
+		expect((stored.start as { time?: number }).time).toBe(ddDateToSeconds({ year: 2020 }));
+		expect((stored.end as { time?: number }).time).toBe(ddDateToSeconds({ year: 2020 }));
+		expect(stored.time).toBe(ddDateToSeconds({ hour: 3 }));
 	});
 
 	test('D. the measured defect: a bare second-language save no longer destroys the first', async () => {

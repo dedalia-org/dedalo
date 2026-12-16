@@ -48,9 +48,8 @@ date.
     Search covers only numeric `start.time` comparisons for the default
     `date` mode — the `range`/`period`/`time`/`time_range`/`date_time` modes
     are not yet covered there. A general `component_date` field's `time` is
-    **not** recomputed server-side on save today (see the warning in
-    [§2](#2-canonical-json-shape)); it is stored exactly as the client sends
-    it. Full parsing of `dmy`/`mdy`/BCE-signed CSV input is likewise not yet
+    recomputed server-side on every save (see [§2](#2-canonical-json-shape));
+    a `time` the client sends is ignored. Full parsing of `dmy`/`mdy`/BCE-signed CSV input is likewise not yet
     implemented server-side.
 
 ---
@@ -77,16 +76,18 @@ These are the fields a DATE object can carry:
 | `op` | `?string` | `>` `<` `>=` `<=` `=` | comparison operator, used **only during search**; absent on stored values |
 | `timestamp` | `?string` | — | raw round-trip string, preserved verbatim, not derived |
 
-!!! warning "`time` is meant to be server-authoritative — currently only true at specific call sites"
-    `time` is the virtual-calendar ordinal (seconds), computed by
-    `virtualDateNow()` (`src/core/section/record/create_record.ts`) for the
-    audit-stamp fields it owns, and by the Time Machine / media call sites
-    listed in [§1](#1-what-it-is-and-why-it-exists). For a **general**
-    `component_date` field, the TS write path does not currently recompute
-    `time` on save — whatever the client sends is stored as-is. Do not rely
-    on server-side recomputation for a general date field today; supply a
-    correct `time` from the client if the stored value must be search-ordered
-    correctly.
+!!! note "`time` is server-authoritative"
+    `time` is the virtual-calendar ordinal (seconds), computed by the server
+    and never taken from the client. Every save of a `component_date` field
+    recomputes it from the date fields on **every** date object of the item —
+    `period`, `start` and `end`, and the item itself when it carries a root
+    `hour` — and overwrites whatever `time` was sent
+    (`addTimeToDateItem`, `src/core/concepts/dd_date_time.ts`). The audit
+    stamps use `virtualDateNow()` (`src/core/section/record/create_record.ts`),
+    and the Time Machine / media call sites listed in
+    [§1](#1-what-it-is-and-why-it-exists) compute it the same way. An
+    integrator writing dates through the API, an import or an MCP tool sends
+    only the date fields; a `time` in the request is ignored.
 
 ### Virtual-calendar constants
 
@@ -219,9 +220,8 @@ The client's own date parsing/editing never sets `time` — it reads the
 display order (`dmy` / `ymd` / `mdy`) from the global
 `page_globals.dedalo_date_order`, not from a per-component property.
 Parsing, formatting and the built-in calendar editor all live in the JS model;
-mismatched fields are flagged rather than silently coerced. See the warning
-in [§2](#2-canonical-json-shape) for who is currently responsible for
-supplying `time` on a general field.
+mismatched fields are flagged rather than silently coerced. The server
+computes `time` on save (see [§2](#2-canonical-json-shape)).
 
 ---
 

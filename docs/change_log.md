@@ -233,6 +233,10 @@ Merged since the last release; these ship with the next one.
 
     A CSV cell exported in the older format carries a component's value together with its dataframe entries (for example labels or ratings). In replace mode, the import used to remove the stored entries belonging to the component of the column that carried the cell, even when the cell's entries all belonged to another component sharing the same dataframe. That other component then kept its old entries and received the new ones next to them. Replace mode now replaces, in each dataframe, exactly the entries of the components the file names, and keeps everything else.
 
+- **A date's sort value is now computed by the server for every part of the date, so a crafted save can no longer make a record sort first or match every date search.**
+
+    Every date field stores a hidden sort value for each part of a date (the start, the end, or the period), and lists and date-range searches use it. The server computed it only for one part of each date, so a save that sent a period together with a start and an end kept the sort values it was sent for the start and end. Such a record could sort first in every list and match every date-range search. The server now computes the sort value for every part of the date on each save and ignores any value sent with it. The data-model page and the date field page no longer tell integrators to send this value, and they name the milliseconds field correctly (`ms`).
+
 - **Duplicating a record no longer copies the files of a media field the user may not edit.**
 
     When a user who may view but not edit an image, audiovisual or PDF field duplicated a record, the copy correctly left that field empty, but its files were still copied to the new record's name on disk. Those files were listed nowhere and never cleaned up, and a later upload to that field of the copy could pick them up. The files of a field that is not copied now stay behind as well.

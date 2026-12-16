@@ -64,27 +64,26 @@ export function withDedaloTime(date: DdDate): DdDate {
 
 /**
  * PHP component_date::add_time (class.component_date.php:634) — (re)compute the
- * absolute-seconds `time` on each dd_date container of ONE stored date item,
+ * absolute-seconds `time` on EVERY dd_date container of ONE stored date item,
  * mutating in place, and always overriding any client-supplied value (the
- * server never trusts the client's `time`). The modes are mutually exclusive by
- * the top-level key present:
- *   - `period` → stamp `period.time`;
- *   - `start`  → stamp `start.time` (+ `end.time` when `end` is present);
- *   - bare `hour` at root → the item itself is the dd_date.
+ * server never trusts the client's `time`): `period`, `start`, `end` and — when
+ * the item carries a root `hour` — the item itself, each stamped whenever it is
+ * present (RCZ-281). PHP's modes were mutually exclusive (period, else
+ * start[/end], else root), so a `start.time` / `end.time` beside a `period`, or
+ * an `end` without a `start`, was stored as SENT — and the date sort key
+ * (`$[*].start.time`) and the range clause read it whatever the item's mode:
+ * a forged item sorted first and matched every range search. `time` is
+ * derived, so a container the read ignores is still stamped right.
  * Unknown/empty shapes are left untouched. This is the sort/range-search key —
  * without it a stored date can't be ordered or range-filtered.
  */
 export function addTimeToDateItem(item: unknown): void {
 	if (!isObject(item)) return;
 	const container = item as { period?: DdDate | null; start?: DdDate | null; end?: DdDate | null };
-	if (isDate(container.period)) {
-		stampTime(container.period);
-	} else if (isDate(container.start)) {
-		stampTime(container.start);
-		if (isDate(container.end)) stampTime(container.end);
-	} else if ((item as DdDate).hour !== undefined) {
-		stampTime(item as DdDate);
+	for (const date of [container.period, container.start, container.end]) {
+		if (isDate(date) && isObject(date)) stampTime(date);
 	}
+	if ((item as DdDate).hour !== undefined) stampTime(item as DdDate);
 }
 
 function isObject(value: unknown): value is object {

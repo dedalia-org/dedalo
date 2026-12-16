@@ -75,7 +75,7 @@
 
 `component_date` is a **literal-direct** component that manages dates and time values. Because dates are language-independent, the component is forced to be **non-translatable**: it always resolves under `lg-nolan`, the only language key in its stored data.
 
-Unlike free text, a date is structured: it is stored as a `dd_date` object (year / month / day / hour / minute / second / millisecond) rather than a string, so it can be sorted, searched with ranges, and rendered in different locale orders (`dmy`, `ymd`, `mdy`) without ambiguity. The component supports **partial** dates (a bare year, a year+month, etc.), **negative years** (BCE), and an absolute-seconds `time` value meant to be computed on save so the database can range-query across the whole timeline (see the save-path gap under *Notes*).
+Unlike free text, a date is structured: it is stored as a `dd_date` object (year / month / day / hour / minute / second / ms) rather than a string, so it can be sorted, searched with ranges, and rendered in different locale orders (`dmy`, `ymd`, `mdy`) without ambiguity. The component supports **partial** dates (a bare year, a year+month, etc.), **negative years** (BCE), and an absolute-seconds `time` value the server computes on every save so the database can range-query across the whole timeline (see *Notes*).
 
 The behaviour of the component is driven by the ontology property `date_mode`:
 
@@ -134,12 +134,12 @@ Each container is a `dd_date` object whose properties are all individually optio
 | --- | --- | --- |
 | `year` | number | any integer, may be negative (BCE) |
 | `month` | number | 1–12 |
-| `day` | number | 1–31 (validated against month length and leap years) |
+| `day` | number | 1–31 (the editor checks month length and leap years; the save only requires a whole number) |
 | `hour` | number | 0–23 |
 | `minute` | number | 0–59 |
 | `second` | number | 0–59 |
-| `millisecond` | number | 0–999 |
-| `time` | number | absolute seconds; **meant to be computed on save**, not entered by the user |
+| `ms` | number | 0–999 (milliseconds) |
+| `time` | number | absolute seconds; **computed by the server on save**, never entered by the user |
 
 !!! warning "`time` is server-computed"
     On save, each container's absolute-seconds `time` value is recomputed server-side from year/month/day/hour/minute/second, so a client-supplied `time` is never trusted. Do not author `time` by hand. See *Notes* below for what the save refuses.
@@ -338,7 +338,7 @@ See the full date import definition [here](../../using/importing_data.md#dates).
 
 ## Notes
 
-- **Save path.** Every save recomputes the absolute-seconds `time` of each stored container (`start`, `end`, `period`, or a bare clock time) and ignores any `time` the caller sends. The save refuses (`request.invalid_data`, nothing written) a container that is not an object, a field (year, month, day, hour, minute, second, millisecond) that is not a whole number, and a date so far from year 0 that its `time` no longer fits a 64-bit integer (beyond about 280 million years). Empty data still saves an empty value (date deletion); saving is refused in `search`/`tm` modes.
+- **Save path.** Every save recomputes the absolute-seconds `time` of every stored container (`period`, `start` and `end`, each whenever present, and the item itself when it carries a root `hour`) and ignores any `time` the caller sends. The save refuses (`request.invalid_data`, nothing written) a container that is not an object, a field (`year`, `month`, `day`, `hour`, `minute`, `second`, `ms`) that is not a whole number, and a date so far from year 0 that its `time` no longer fits a 64-bit integer (beyond about 280 million years). Empty data still saves an empty value (date deletion); saving is refused in `search`/`tm` modes.
 - **Search — partial coverage.** Server-side, `src/core/search/builders/builder_date.ts` (dispatched from `src/core/search/conform.ts`) covers only the existence operators (`*`/`!*`) and numeric-time comparisons (`=`,`<`,`>`,`<=`,`>=`) for the default `date` mode's `start.time`, per its own header. Full `dd_date` parsing of partial dates (year-only widening) and the `range`/`period`/`time`/`time_range`/`date_time` modes are **not yet covered** and throw.
 - **Diffusion.** Dates are published as a SQL-friendly `Y-m-d H:i:s` string per `date_mode` (ranges joined with `,`, periods rendered as *"N years N months N days"*). Only the first record is currently published when several exist.
 - **Calculation widget input.** The component's flat value (`flatValue: 'date'` on the descriptor) can be read by the [component_info](component_info.md) calculation widget (`src/core/components/component_info/widgets/calculation/`) as a computation input.
