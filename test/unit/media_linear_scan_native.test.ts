@@ -214,6 +214,50 @@ describe('RCZ-010 svgEnvelopeRefusal (the structural envelope parse) is linear',
 		);
 	});
 
+	test('an element costs the same under a FULL inherited scope as under a bare one (the caps alone do not make the scope linear)', () => {
+		// Under the two caps a per-element COPY of the inherited scope is "bounded" —
+		// by 64 × 64 = 4096 bindings — so a scaling ratio cannot tell it from the
+		// per-prefix stack: both grow with N. What tells them apart is the COST of one
+		// element under a full scope. 62 nested ancestors each declaring 63 distinct
+		// prefixes (≈3900 live bindings), then N siblings at the depth cap: the stack
+		// pays nothing per sibling (no declarations, nothing pushed), a copy pays the
+		// whole scope per sibling (~4000× the bare case). The bare twin has the same
+		// nesting without declarations, so parse cost besides the scope is identical.
+		const nesting = MAX_ENVELOPE_DEPTH - 2;
+		const heavyOpen = Array.from(
+			{ length: nesting },
+			(_, depth) => `<g${declarations(MAX_ENVELOPE_XMLNS_PER_ELEMENT - 1, `d${String(depth)}p`)}>`,
+		).join('');
+		const bareOpen = '<g>'.repeat(nesting);
+		const siblings = '<g/>'.repeat(20_000);
+		const close = '</g>'.repeat(nesting);
+		const heavy = `<svg ${SVG_ROOT_NS}>${heavyOpen}${siblings}${close}</svg>`;
+		const bare = `<svg ${SVG_ROOT_NS}>${bareOpen}${siblings}${close}</svg>`;
+		expect(svgEnvelopeRefusal(heavy)).toBeNull();
+		expect(svgEnvelopeRefusal(bare)).toBeNull();
+		// The fixed cost of reading the heavy ancestors' own ≈3900 attributes, measured
+		// alone, is subtracted: what is compared is what the SIBLINGS cost.
+		const heavyAncestors = `<svg ${SVG_ROOT_NS}>${heavyOpen}${close}</svg>`;
+		const bareAncestors = `<svg ${SVG_ROOT_NS}>${bareOpen}${close}</svg>`;
+		const median = (text: string): number => {
+			const runs: number[] = [];
+			for (let run = 0; run < 5; run += 1) {
+				const start = performance.now();
+				svgEnvelopeRefusal(text);
+				runs.push(performance.now() - start);
+			}
+			return runs.sort((a, b) => a - b)[2] ?? 0;
+		};
+		median(heavy); // warm
+		const heavySiblings = Math.max(0, median(heavy) - median(heavyAncestors));
+		const bareSiblings = Math.max(0.5, median(bare) - median(bareAncestors));
+		// The stack: ≈1×. The retired copy: hundreds to thousands ×. 4× is far from both.
+		expect(
+			heavySiblings / bareSiblings,
+			`20 000 siblings cost ${heavySiblings.toFixed(1)} ms under a full scope vs ${bareSiblings.toFixed(1)} ms bare`,
+		).toBeLessThan(4);
+	});
+
 	test('mismatched close tags at the depth cap (htmlparser2 walks its open stack per close)', () => {
 		const opened = `<svg ${SVG_ROOT_NS}>${'<g>'.repeat(MAX_ENVELOPE_DEPTH - 1)}`;
 		assertLinear(
