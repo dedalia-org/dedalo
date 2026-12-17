@@ -138,7 +138,11 @@ function hostProblems(text: string): string[] {
 			!/^Include \/etc\/\S+\/frontend_secret\.conf$/.test(line)
 		)
 			out.push(`the host vhost reads files: ${line}`);
-	if (!lines.some((line) => /^ProxyPass \/ http:\/\/127\.0\.0\.1:\d+\/$/.test(line)))
+	if (
+		!lines.some((line) =>
+			/^ProxyPass \/ http:\/\/127\.0\.0\.1:\d+\/ connectiontimeout=5 timeout=300$/.test(line),
+		)
+	)
 		out.push('the host vhost does not proxy to the instance backend');
 	if (!lines.some((line) => /^Include \/etc\/\S+\/frontend_secret\.conf$/.test(line)))
 		out.push('the host vhost sends no proxy secret');

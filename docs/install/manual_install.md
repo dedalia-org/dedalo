@@ -969,6 +969,7 @@ ServerTokens Prod
 ServerSignature Off
 TraceEnable Off
 Timeout 300
+RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500
 TypesConfig /etc/mime.types
 # The journal (journalctl -u dedalo-web@<i>): no log file this account must own.
 ErrorLog syslog:daemon
@@ -1309,8 +1310,7 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	# (mod_remoteip), so a forged list from a client on the loopback would be believed.
 	RequestHeader unset X-Forwarded-For early
 	ProxyPreserveHost On
-	ProxyTimeout 300
-	ProxyPass / http://127.0.0.1:@@BACKEND_PORT@@/
+	ProxyPass / http://127.0.0.1:@@BACKEND_PORT@@/ connectiontimeout=5 timeout=300
 	ProxyPassReverse / http://127.0.0.1:@@BACKEND_PORT@@/
 	Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	Header always set X-Content-Type-Options "nosniff"

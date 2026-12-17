@@ -1593,6 +1593,83 @@ describe('RCZ-155: every Apache backend bounds the request read (mod_reqtimeout)
 	});
 });
 
+// RCZ-155 owner ruling (2026-12-18): the bounds are RENDERED, so they are visible and gated —
+// the backend names mod_reqtimeout's limits explicitly (the module defaults), keeps
+// `Timeout 300` (long uploads/exports), and leaves MaxRequestWorkers to the MPM default
+// (nothing rendered); the host vhost's proxy to the backend fails a dead backend fast
+// (connectiontimeout=5) and waits as long as the backend may (timeout=300).
+describe('RCZ-155 owner ruling: the rendered read and proxy bounds', () => {
+	const READ_BOUND = 'RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500';
+	const apacheRows = OS_ROWS.filter((row) => row.web.apache.backend !== undefined);
+	const ctxFor = (os: (typeof OS_ROWS)[number]['id']) =>
+		productionPlanCtx({ ...NGINX_LE, os, web: 'apache' }, REPO_ROOT);
+	const backendFor = (os: (typeof OS_ROWS)[number]['id']) => {
+		const ctx = ctxFor(os);
+		return backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx)))[0]?.content ?? '';
+	};
+	const linesOf = (text: string, pattern: RegExp) =>
+		text
+			.split('\n')
+			.filter((line) => pattern.test(line))
+			.map((line) => line.trim());
+	const backendProxies = (site: string) =>
+		linesOf(site, /^\s*ProxyPass\s+\S+\s+http:\/\/127\.0\.0\.1:\d+\//);
+	const judgeBackend = (text: string) => ({
+		readBound: linesOf(text, /^\s*RequestReadTimeout\b/),
+		timeout: linesOf(text, /^\s*Timeout\b/),
+		workers: linesOf(text, /MaxRequestWorkers|MaxClients/),
+	});
+	const WANT_BACKEND = { readBound: [READ_BOUND], timeout: ['Timeout 300'], workers: [] };
+	const proxyBoundOk = (line: string) =>
+		/\sconnectiontimeout=5(\s|$)/.test(line) && /\stimeout=300(\s|$)/.test(line);
+	test('every Apache row: the backend renders the read bound once, Timeout 300, no worker cap', () => {
+		expect(apacheRows.length).toBeGreaterThan(1);
+		for (const row of apacheRows) {
+			const text = backendFor(row.id);
+			expect(text.length, row.id).toBeGreaterThan(0);
+			expect(judgeBackend(text), row.id).toEqual(WANT_BACKEND);
+		}
+	});
+	test('every Apache row: each host proxy to the backend carries connectiontimeout=5 timeout=300', () => {
+		for (const row of apacheRows) {
+			const ctx = ctxFor(row.id);
+			const site = siteText(ctx, certificatePaths(ctx));
+			const proxies = backendProxies(site);
+			expect(proxies.length, row.id).toBeGreaterThan(0);
+			for (const line of proxies) expect(proxyBoundOk(line), `${row.id}: ${line}`).toBe(true);
+			expect(linesOf(site, /MaxRequestWorkers|MaxClients/), row.id).toHaveLength(0);
+		}
+	});
+	test('the shipped references carry the same lines', () => {
+		const backend = readFileSync(join(REPO_ROOT, 'deploy/apache-backend.conf'), 'utf8');
+		expect(judgeBackend(backend)).toEqual(WANT_BACKEND);
+		const site = readFileSync(join(REPO_ROOT, 'deploy/apache.conf'), 'utf8');
+		const proxies = backendProxies(site);
+		expect(proxies.length).toBeGreaterThan(0);
+		for (const line of proxies) expect(proxyBoundOk(line), line).toBe(true);
+	});
+	test('positive controls: a missing/changed bound, a worker cap and an unbounded proxy are caught', () => {
+		expect(judgeBackend('Timeout 300\n')).not.toEqual(WANT_BACKEND);
+		expect(
+			judgeBackend('RequestReadTimeout header=20-40,MinRate=500 body=0\nTimeout 300\n'),
+		).not.toEqual(WANT_BACKEND);
+		expect(judgeBackend(`${READ_BOUND}\nTimeout 60\n`)).not.toEqual(WANT_BACKEND);
+		expect(judgeBackend(`${READ_BOUND}\nTimeout 300\nMaxRequestWorkers 50\n`)).not.toEqual(
+			WANT_BACKEND,
+		);
+		expect(judgeBackend(`${READ_BOUND}\nTimeout 300\n`)).toEqual(WANT_BACKEND);
+		expect(backendProxies('\tProxyPass / http://127.0.0.1:648/')).toHaveLength(1);
+		expect(proxyBoundOk('ProxyPass / http://127.0.0.1:648/')).toBe(false);
+		expect(proxyBoundOk('ProxyPass / http://127.0.0.1:648/ timeout=300')).toBe(false);
+		expect(proxyBoundOk('ProxyPass / http://127.0.0.1:648/ connectiontimeout=5 timeout=3000')).toBe(
+			false,
+		);
+		expect(proxyBoundOk('ProxyPass / http://127.0.0.1:648/ connectiontimeout=5 timeout=300')).toBe(
+			true,
+		);
+	});
+});
+
 // Review E4 #1: the backend binds a PRIVILEGED port (no other local account can take it
 // while the backend is down) with the one capability that needs, and the drop-in keeps
 // that capability to its own port — never the host's 80/443. Measured on the EFFECTIVE

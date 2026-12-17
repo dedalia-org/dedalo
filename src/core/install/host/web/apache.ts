@@ -230,8 +230,10 @@ function backendProxyLines(backend: ApacheBackend): string[] {
 		'\t# (mod_remoteip), so a forged list from a client on the loopback would be believed.',
 		'\tRequestHeader unset X-Forwarded-For early',
 		'\tProxyPreserveHost On',
-		'\tProxyTimeout 300',
-		`\tProxyPass / ${origin}`,
+		// RCZ-155 owner ruling (2026-12-18): a backend that is down fails in 5 s, not after the
+		// whole wait; an answer is waited for as long as the backend's own `Timeout 300`
+		// (long uploads, exports). On the worker, so the one proxy carries its own bounds.
+		`\tProxyPass / ${origin} connectiontimeout=5 timeout=300`,
 		`\tProxyPassReverse / ${origin}`,
 	];
 }

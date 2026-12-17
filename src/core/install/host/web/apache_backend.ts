@@ -37,7 +37,7 @@
  * (`X-Dedalo-Backend`, from a root-only include) and the backend refuses (403)
  * every request without it, before any route; it drops the header before the
  * engine. The secret is judged only after the request line and headers are read,
- * so the read itself is bounded by mod_reqtimeout (BACKEND_MODULES, RCZ-155): a slow
+ * so the read itself is bounded by mod_reqtimeout (BACKEND_READ_BOUND, RCZ-155): a slow
  * client cannot hold a worker past the module's header/body limits. The secret keeps
  * a local account from being SERVED, not from connecting.
  * The secret lives in two root-owned files: the host side 0600
@@ -202,11 +202,21 @@ export const BACKEND_MODULES: readonly string[] = Object.freeze([
 	// and the proxy secret is judged only once the request line and headers are read; without
 	// this module a worker waits `Timeout` (300 s) per read, so a few hundred slow
 	// connections hold every worker — and then the host Apache's workers that proxy here.
-	// Loaded with no RequestReadTimeout line, the module's own defaults apply (header
-	// 20-40 s, body 20 s, each at MinRate 500 B/s) — the bound the distributions give the
-	// host Apache (Debian/RHEL load it by default).
+	// Its limits are RENDERED (BACKEND_READ_BOUND), never left implicit — owner ruling
+	// 2026-12-18: the module defaults, visible in the file and gated.
 	'reqtimeout',
 ]);
+
+/**
+ * RCZ-155 owner ruling (2026-12-18): mod_reqtimeout's limits, written out — the request line
+ * and headers within 20 s, extended to 40 s while the client sends at least 500 B/s; the body
+ * within 20 s, extended at the same rate. They are the module's own defaults (the bound the
+ * distributions give the host Apache), rendered so an operator reads them in the file and the
+ * render tripwire pins them. `Timeout 300` stays for everything after the read (long uploads,
+ * exports — the host's proxy waits as long, see web/apache.ts); MaxRequestWorkers is the MPM's
+ * default, deliberately not rendered.
+ */
+export const BACKEND_READ_BOUND = 'RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500';
 
 /** The host-side include: the header the host's vhost sends the backend. */
 export function renderFrontendSecret(secret: string): string {
@@ -291,6 +301,7 @@ export function renderApacheBackend(input: SiteInput, backend: ApacheBackend): s
 		'ServerSignature Off',
 		'TraceEnable Off',
 		'Timeout 300',
+		BACKEND_READ_BOUND,
 		'TypesConfig /etc/mime.types',
 		'# The journal (journalctl -u dedalo-web@<i>): no log file this account must own.',
 		'ErrorLog syslog:daemon',

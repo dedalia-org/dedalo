@@ -525,7 +525,14 @@ Full definition: **`engineering/MEDIA_PROTECTION.md`**. The operator-facing cont
   Apache account is in NO instance group. A per-instance secret header
   (`X-Dedalo-Backend`, `frontend_secret.conf` 0600 root / `backend_secret.conf` 0640
   root:<group>) keeps other local accounts off the port (403), and is unset before the
-  engine. Client address: the vhost unsets inbound `X-Forwarded-For` early; the backend's
+  engine. The secret is judged only after the read, so the read is bounded (RCZ-155, owner
+  ruling 2026-12-18 — rendered, gated by `install_host_render_tripwire`): the backend
+  writes `RequestReadTimeout header=20-40,MinRate=500 body=20,MinRate=500` (mod_reqtimeout's
+  defaults, made explicit), keeps `Timeout 300` (long uploads/exports) and leaves
+  MaxRequestWorkers at the MPM default; the host's `ProxyPass` to it carries
+  `connectiontimeout=5 timeout=300`. A real-host reqtimeout drill (Debian/RHEL httpd) is
+  still owed; `web_site_gate_drill` (k) proves it on a local httpd.
+  Client address: the vhost unsets inbound `X-Forwarded-For` early; the backend's
   `RemoteIPInternalProxy 127.0.0.1` (NOT `RemoteIPTrustedProxy`, which ignores private
   client addresses). SELinux: `dedalo_web_port_t` per port, `/run/dedalo-web-<i>` →
   `httpd_var_run_t`. The rules refresh tests and reloads the BACKEND
