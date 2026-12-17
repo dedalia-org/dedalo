@@ -648,7 +648,11 @@ export interface ImportUnitResult extends PsqlRunResult {
 	removedSections: string[];
 	/** A lock wait ran out (55P03 at HIERARCHY_UNIT_LOCK_TIMEOUT): rolled back whole, retryable. */
 	lockTimedOut: boolean;
-	/** The caller's signal killed the unit: what its transaction did, and why it was killed. */
+	/**
+	 * The unit's outcome had to be READ — the caller's signal killed it, or (RCZ-118) psql
+	 * failed on its own after its session began and the read could not tell: what its
+	 * transaction did, and why it ended.
+	 */
 	aborted: { outcome: KilledUnitOutcome; cause: string } | null;
 }
 
@@ -769,7 +773,9 @@ function pullStream(
  * script stream that fails (runPsql's `signal` kills the child before its input
  * ends). The caller's `signal` kills it too, at once. A kill can land after the
  * COMMIT went down the pipe, so the outcome of a killed unit is READ
- * (killedUnitOutcome), never assumed. Exported for its gates
+ * (killedUnitOutcome), never assumed — and so is that of a psql that FAILED on its own
+ * once its session began (failedUnitResult, RCZ-118): it can die or lose its
+ * connection after sending the COMMIT, before reading the answer. Exported for its gates
  * (hierarchy_import_obligations_native: a file whose bytes no longer hash to the
  * verified digest; hierarchy_import_lock_bound_native).
  */
@@ -798,8 +804,24 @@ export async function runImportUnit(
 				stop === undefined ? producerFailed.signal : AbortSignal.any([producerFailed.signal, stop]),
 		},
 	);
-	if (stop?.aborted === true && res.exitCode !== 0) return killedUnitResult(conn, res, stop);
-	return unitResult(res, failure);
+	return judgedUnitResult(conn, res, failure, stop);
+}
+
+/**
+ * psql's run, judged: a unit the caller's signal killed and one whose psql failed on its
+ * own after its session began have their outcome READ on the server (killedUnitResult,
+ * failedUnitResult — RCZ-118); a failed script stream (COMMIT never sent) and every
+ * clean exit are read from psql's answer alone (unitResult).
+ */
+function judgedUnitResult(
+	conn: DbConnDescriptor,
+	res: PsqlRunResult,
+	failure: unknown,
+	stop: AbortSignal | undefined,
+): ImportUnitResult | Promise<ImportUnitResult> {
+	if (res.exitCode === 0) return unitResult(res, failure);
+	if (stop?.aborted === true) return killedUnitResult(conn, res, stop);
+	return failure === null ? failedUnitResult(conn, res) : unitResult(res, failure);
 }
 
 /** Every statement one unit ships (importScript), built by unitStatements. */
@@ -952,6 +974,58 @@ function unitResult(res: PsqlRunResult, failure: unknown): ImportUnitResult {
 	};
 }
 
+/**
+ * A unit whose psql exited non-zero ON ITS OWN (no caller's signal) — RCZ-118. A
+ * failing statement rolls the transaction back (ON_ERROR_STOP), but psql can also die
+ * or lose its connection AFTER the script's COMMIT went to the server, before the
+ * answer came back: the exit code then says nothing about the transaction. So once
+ * the session line was printed its outcome is READ, exactly as a killed unit's: a
+ * committed one is a success (exit 0, the emptied sections kept — its debt is
+ * SETTLED, never withdrawn); one the server rolled back keeps psql's own answer (its
+ * stderr, a lock wait's retry); one that cannot be read is `aborted: unknown` — its
+ * debt stays owed (settleUnlessUnknown). No session line: nothing was written.
+ */
+async function failedUnitResult(
+	conn: DbConnDescriptor,
+	res: PsqlRunResult,
+): Promise<ImportUnitResult> {
+	const session = unitSessionOf(res.stdout);
+	if (session === null) return unitResult(res, null);
+	const outcome = await killedUnitOutcome(conn, session[1] ?? '', session[2] ?? '');
+	if (outcome === 'rolled_back') return unitResult(res, null);
+	return outcome === 'committed' ? committedDespiteExit(res) : unreadUnitResult(res);
+}
+
+/** A unit READ as committed although its psql failed: a success, the failure logged. */
+function committedDespiteExit(res: PsqlRunResult): ImportUnitResult {
+	console.error(
+		`[install:hierarchy_import] psql exited ${res.exitCode} after its unit COMMITTED (read on the server) — the import stands:`,
+		operatorStderr(res.stderr),
+	);
+	return {
+		...res,
+		exitCode: 0,
+		removedSections: removedSectionsOf(res.stdout),
+		lockTimedOut: false,
+		aborted: null,
+	};
+}
+
+/** A unit whose psql failed and whose outcome could not be read: nothing settled, nothing withdrawn. */
+function unreadUnitResult(res: PsqlRunResult): ImportUnitResult {
+	return {
+		...res,
+		removedSections: [],
+		lockTimedOut: false,
+		aborted: { outcome: 'unknown', cause: `psql exited ${res.exitCode}` },
+	};
+}
+
+/** The unit's session line (UNIT_SESSION_TAG): its backend pid and xid, or null before it printed. */
+function unitSessionOf(stdout: string): RegExpExecArray | null {
+	return new RegExp(`^${UNIT_SESSION_TAG}(\\d+):(\\d+)$`, 'm').exec(stdout);
+}
+
 /** Why `signal` fired, in words (its reason's message). */
 function abortCause(signal: AbortSignal): string {
 	const reason: unknown = signal.reason;
@@ -969,7 +1043,7 @@ async function killedUnitResult(
 	res: PsqlRunResult,
 	signal: AbortSignal,
 ): Promise<ImportUnitResult> {
-	const match = new RegExp(`^${UNIT_SESSION_TAG}(\\d+):(\\d+)$`, 'm').exec(res.stdout);
+	const match = unitSessionOf(res.stdout);
 	const outcome: KilledUnitOutcome =
 		match === null ? 'rolled_back' : await killedUnitOutcome(conn, match[1] ?? '', match[2] ?? '');
 	const committed = outcome === 'committed';

@@ -1586,6 +1586,12 @@ Merged since the last release; these ship with the next one.
 
     The "update external data" button of a related-records list recomputes that list from the current data. When the list changed and other lists are built from it in turn, their update used to run with no record kept: a failure, or a server restart at that moment, left them out of date, and pressing the button again did not fix them because the first list was already current. Their update is now recorded as a pending task together with the change: it is removed once done, kept with its error when it fails, and carried out at the next start of the server when the server stopped first.
 
+- **A thesaurus reset whose database client failed after it committed keeps its pending unpublish work.**
+
+    Resetting a published thesaurus records, for every published term it removes, that the term must still be withdrawn from the publication. When the reset failed, those records were withdrawn as "rolled back, nothing owed". A reset can fail on the client side after the database has already committed it (a lost connection while the answer is on its way). The removed terms then stayed public, and nothing was left to withdraw them.
+
+    The reset now asks the database what became of its transaction whenever its client fails after it began, as it already did for a stopped reset. A committed reset is reported as done and its unpublish work stays owed. One the database rolled back withdraws it as before. When the answer cannot be read, the work stays owed and the report says to check the thesaurus before retrying.
+
 - **A media import whose form value is refused no longer leaves a half-made record behind.**
 
     When files were imported into a portal (the "Add images" button, a field's own import, or a file processor such as the coin crop) and a value of the import form was refused — a text typed into a number field, for example — the new image record, the link to it and the values saved before the refused one stayed in the database, although the file was reported as failed; importing it again added a second record. The new record, its link and every form value are now saved together — and so is the record the import creates to hold the image (the list's "Add images" button, a named group, a new number in the file name): a refused value leaves none of them, and the file can simply be imported again. An import without a portal checks every form value before saving the first one.

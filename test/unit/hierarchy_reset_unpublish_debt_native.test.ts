@@ -71,6 +71,7 @@ import {
 	copyRowAddresses,
 	resetDebtSentence,
 } from '../../src/core/install/hierarchy_reset_debt.ts';
+import * as pgExec from '../../src/core/install/pg_exec.ts';
 import { connFromConfig } from '../../src/core/install/pg_exec.ts';
 import { sha256Hex } from '../../src/core/ontology/hierarchy_manifest_format.ts';
 import {
@@ -711,6 +712,55 @@ describe.if(DB_READY)('a thesaurus reset owes the unpublish of what it removes (
 		expect(result?.msg).toContain('publication ledger');
 		expect(await liveIds(PUBLISHED)).toEqual([1, 2, 7, 8]);
 	}, 180_000);
+
+	// RCZ-118: psql can die or lose its connection AFTER the unit's COMMIT reached the server,
+	// before it reads the answer — no caller's signal, a non-zero exit, a committed reset. The
+	// outcome is READ (pg_xact_status of the session line's xid): the reset stands and its
+	// debt is OWED, never withdrawn as "rolled back" (the removed published terms would stay
+	// public with nothing pending). Faked at the one seam: the unit's own psql run answers
+	// as a dropped connection once the real run committed.
+	test('(n) RCZ-118: a psql that fails AFTER its unit committed — the reset stands, its debt stays owed', async () => {
+		await seedLiveTerms();
+		const { file, sha256 } = writeTermsFile();
+		const real = pgExec.runPsql;
+		let units = 0;
+		const quiet = spyOn(console, 'error').mockImplementation(() => {});
+		const dropped = spyOn(pgExec, 'runPsql').mockImplementation(
+			async (...args: Parameters<typeof real>) => {
+				const answer = await real(...args);
+				// the unit alone: the one run whose answer carries its session line
+				if (!answer.stdout.includes('unit_session:') || answer.exitCode !== 0) return answer;
+				units++;
+				return {
+					...answer,
+					exitCode: 2,
+					stderr: 'psql: server closed the connection unexpectedly',
+				};
+			},
+		);
+		let result: Awaited<ReturnType<typeof importHierarchyRows>>;
+		try {
+			result = await importHierarchyRows(conn, TLD, {
+				replace: true,
+				actorId: ACTOR,
+				importDir,
+				dataFiles: [{ file, sha256 }],
+			});
+		} finally {
+			dropped.mockRestore();
+			quiet.mockRestore();
+		}
+		expect(units).toBe(1);
+		expect(result, JSON.stringify(result)).toMatchObject({
+			ok: true,
+			unpublish: { records: 2, withdrawn: 0, pending: 2 },
+		});
+		expect(await liveIds(PUBLISHED)).toEqual([1, 2]);
+		expect(await ledgerRows()).toEqual([
+			{ section_tipo: PUBLISHED, section_id: 7, action: 3, superseded: false },
+			{ section_tipo: PUBLISHED, section_id: 8, action: 3, superseded: false },
+		]);
+	}, 120_000);
 
 	test('(m) the WIRE answer of add_hierarchy: {tld, ok, msg} with the owed-unpublish clause before the follow-up', async () => {
 		expect(resetDebtSentence(undefined)).toBeNull();
