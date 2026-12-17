@@ -97,3 +97,30 @@
   a cut cell.
 - **Gate reconciliation:** no parity fixture holds a cell with more than 500 locators; no fixture
   change.
+
+## Addendum 2026-12-17 — the component_relation_index readers bounded the same way (RCZ-110)
+
+- **Gate:** `test/unit/relation_index_hub_bounded_native.test.ts` (scratch hub `zzrih`, 30
+  owners in two sections, the `ownerCap` seam): W the window at an offset is the page in the
+  breakdown order, total a flagged lower bound, pointing sections exact, no statement wider than
+  offset + page, no owner count; N narrowed to one owner section (the hub test narrowed too);
+  U under the cap exact; R `readRelationIndexData` of a hub page reads a page and counts nothing.
+  Census `inverse_read_bound_census`: a breakdown read with only a `limit` is NO LONGER `bounded`
+  (a hub refusal must precede it); the two hub-bounded doors are censused. Mutants: readers back
+  on the plain breakdown + count (R), hub branch removed (W, N, R), hub offset dropped (W, R),
+  hub section narrowing dropped (N).
+- **Shape before (TS):** the index item of a thesaurus term (edit emission, own-config emission,
+  the get_data page door, the context seed probe, the host-gate section list) read its page
+  through the plain breakdown and then COUNTED every owner grouped by section. Past the owner cap
+  both took the above-cap statements over every owner row of the hub — every paint, every page
+  turn.
+- **Shape after (TS):** one door, `search_related.findInverseReferenceWindowBounded` (page at an
+  offset, narrowed to the index's target sections; owner total; pointing sections). Under the cap:
+  byte-identical (same page, exact owner total, same section set). Above it: the page's owners
+  come from the index alone; `pagination.total` is the cap (or offset + page when that is larger) —
+  a LOWER bound, not flagged on the wire (the client paginator shows that many; no `N+`). The
+  pointing-section set stays exact (distinct owner sections of the index rows).
+- **OPEN:** a wire flag for the index paginator's lower bound (`total_is_lower_bound`, client
+  `N+`) — not added here; the hub owner ordering still reads the hub's index rows (the adopted
+  index above serves it).
+- **Gate reconciliation:** no parity fixture holds an index over 10,000 owners; no fixture change.

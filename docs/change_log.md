@@ -319,6 +319,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-30-inverse-emit-ceiling`, `WC-2026-11-10-indexation-grid-read-door`.
 
+- **Opening a thesaurus term indexed very many times no longer stalls the server.**
+
+    The indexations field of a term indexed by more than 10,000 records reads only the page it shows. It no longer counts every indexation on each paint and page turn. For such a term the paginator total is 10,000 (at least that many exist) instead of the exact count.
+
 - **Summed durations that end in March of year 0 count February of that year as 29 days.**
 
     The duration calculation borrowed the length of the previous month from the 20th century for years 0 to 99, so February of year 0 (a leap year) counted as 28 days. It now uses the real year.

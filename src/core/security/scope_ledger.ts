@@ -58,7 +58,9 @@ import { currentRequestContext } from './request_context.ts';
  *  - a thesaurus tree node build;
  *  - a relation_related reference label;
  *  - the get_data context record (section/read.ts);
- *  - a relation_index pool entry (the pointing record's related_list cells);
+ *  - a relation_index pool entry (the pointing record's related_list cells) — ONE
+ *    per door: the get_data door (emitPoolEntry) and the section-read door
+ *    (emitRelatedListChildren, RCZ-108);
  *  - a portal target expanded under a WITHHOLDING regime (the inverse engines —
  *    relation_children, relation_index — whose page is record-scoped:
  *    relation_core.ts expandPortalLocator; an ordinary portal is not record-scoped
@@ -71,6 +73,7 @@ export const SCOPE_CHECKED_EMITTERS = [
 	'related.labelOfReference',
 	'read.get_data.context_record',
 	'relation_index.emitPoolEntry',
+	'relation_index.emitRelatedListChildren',
 	'relation_core.expandPortalLocator',
 	'relation_core.frameBagRecord',
 ] as const;

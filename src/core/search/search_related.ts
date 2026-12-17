@@ -1233,6 +1233,101 @@ export async function findInverseReferenceLocatorsBounded(
 	return { hits, total: Math.max(ownerCap, hits.length), totalIsLowerBound: true };
 }
 
+/** What {@link findInverseReferenceWindowBounded} answers. */
+export interface BoundedInverseWindow extends BoundedInverseBreakdown {
+	/**
+	 * The OWNER sections pointing at the record (section_tipo order) — the
+	 * relation_index's pointing sections. Exact in both branches.
+	 */
+	sections: string[];
+}
+
+/**
+ * A relation_index page (RCZ-110, the RCY-158 class): the breakdown rows of ONE
+ * record-targeted locator at `offset`, narrowed to `sectionTipos`, in the
+ * section_id order; the OWNER total (records, not locators); and the pointing
+ * sections. DB work BOUNDED however many records point at the target:
+ *  - at or under the owner cap: the plain breakdown + the owner count grouped
+ *    by section (both bounded by the cap — the probe proved it);
+ *  - above it (a hub): the page's owners from the index alone (offset + limit
+ *    of them), carried into the shared arms; the total is the cap, flagged a
+ *    LOWER bound; the sections are the DISTINCT owner sections of the index rows
+ *    (index-only — still a read of the hub's index rows, the RCY-158 residue).
+ * `ownerCap` is the downward-only TEST SEAM of findInverseReferenceLocators.
+ */
+export async function findInverseReferenceWindowBounded(
+	locator: RelatedLocatorFilter,
+	window: {
+		limit: number;
+		offset?: number;
+		sectionTipos?: string[] | 'all';
+		ownerCap?: number;
+	},
+): Promise<BoundedInverseWindow> {
+	const tables = await getRelationTables();
+	await requireRelationIndex(tables);
+	const ownerCap = resolveBreakdownOwnerCap([locator], window.ownerCap);
+	const place: HubWindowPlace = {
+		offset: window.offset ?? 0,
+		sectionTipos: window.sectionTipos ?? 'all',
+	};
+	// the probe is narrowed like the page: a hub elsewhere is no hub for this window
+	if ((await probeOwnerRows(locator, ownerCap + 1, place.sectionTipos)) <= ownerCap) {
+		return await underCapWindow(locator, window.limit, place, ownerCap);
+	}
+	const hits = await hubPage(locator, window.limit, tables, place);
+	const sections = await hubOwnerSections(locator, place.sectionTipos);
+	return {
+		hits,
+		total: Math.max(ownerCap, place.offset + hits.length),
+		totalIsLowerBound: true,
+		sections,
+	};
+}
+
+/** At or under the owner cap: the plain page + the owner count grouped by section. */
+async function underCapWindow(
+	locator: RelatedLocatorFilter,
+	limit: number,
+	place: HubWindowPlace,
+	ownerCap: number,
+): Promise<BoundedInverseWindow> {
+	const sectionTipos = place.sectionTipos === 'all' ? 'all' : [...place.sectionTipos];
+	const hits = await findInverseReferenceLocators([locator], {
+		limit,
+		offset: place.offset,
+		order: 'section_id',
+		sectionTipos,
+		ownerCap,
+	});
+	const counted = await countInverseReferences([locator], {
+		sectionTipos,
+		groupBy: ['section_tipo'],
+	});
+	const sections = (counted.totals_group ?? [])
+		.map((group) => group.key[0])
+		.filter((section): section is string => section !== undefined);
+	return { hits, total: counted.total, totalIsLowerBound: false, sections };
+}
+
+/** A hub's owner sections, from the index alone (section_tipo order). */
+async function hubOwnerSections(
+	locator: RelatedLocatorFilter,
+	sectionTipos: readonly string[] | 'all',
+): Promise<string[]> {
+	const params: string[] = [];
+	const push = (value: string): string => {
+		params.push(value);
+		return `$${params.length}`;
+	};
+	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
+	const rows = (await sql.unsafe(
+		`SELECT DISTINCT r.section_tipo FROM matrix_relation_index r WHERE ${clause} ORDER BY r.section_tipo`,
+		params,
+	)) as { section_tipo: string }[];
+	return rows.map((row) => row.section_tipo);
+}
+
 /**
  * Do MORE than `ceiling` locators point at this record-targeted locator? One
  * index probe that stops at `ceiling + 1` rows (the index holds one row per
@@ -1245,13 +1340,18 @@ export async function inverseLocatorsExceed(
 	return (await probeOwnerRows(locator, ceiling + 1)) > ceiling;
 }
 
-/** Raw index rows pointing at the locator, counted up to `ceiling` (stops early). */
-async function probeOwnerRows(locator: RelatedLocatorFilter, ceiling: number): Promise<number> {
+/** Raw index rows pointing at the locator (owners in `sectionTipos`), counted up to `ceiling` (stops early). */
+async function probeOwnerRows(
+	locator: RelatedLocatorFilter,
+	ceiling: number,
+	sectionTipos: readonly string[] | 'all' = 'all',
+): Promise<number> {
 	const params: string[] = [];
-	const clause = locatorIndexClause(locator, (value) => {
+	const push = (value: string): string => {
 		params.push(value);
 		return `$${params.length}`;
-	});
+	};
+	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
 	const rows = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM (SELECT 1 FROM matrix_relation_index r WHERE ${clause} LIMIT ${ceiling}) probe`,
 		params,
@@ -1280,9 +1380,13 @@ async function hubPage(
 	locator: RelatedLocatorFilter,
 	limit: number,
 	tables: string[],
+	place: HubWindowPlace = WHOLE_HUB,
 ): Promise<InverseReferenceLocatorHit[]> {
 	const window = Math.max(1, Math.floor(limit));
-	const owners = await hubPageOwners(locator, window);
+	const offset = Math.max(0, Math.floor(place.offset));
+	// every owner holds at least one matching locator: the first offset + window
+	// rows are among the first offset + window owners
+	const owners = await hubPageOwners(locator, offset + window, place.sectionTipos);
 	if (owners.length === 0) return [];
 	const params: string[] = [];
 	const push = (value: string): string => {
@@ -1292,23 +1396,47 @@ async function hubPage(
 	const tipoParam = push(pgTextArrayLiteral(owners.map((owner) => owner.section_tipo)));
 	const idParam = push(pgIntArrayLiteral(owners.map((owner) => owner.section_id)));
 	const where = `(${locatorDataFieldClauses(locator, push).join(' AND ')})`;
+	const offsetSql = offset > 0 ? ` OFFSET ${offset}` : '';
 	const rows = (await sql.unsafe(
-		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${window}`,
+		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${window}${offsetSql}`,
 		params,
 	)) as InverseReferenceLocatorHit[];
 	return rows.map((row) => ({ ...row, section_id: Number(row.section_id) }));
+}
+
+/** Where a hub page sits: its offset, and the owner sections it is narrowed to. */
+interface HubWindowPlace {
+	offset: number;
+	sectionTipos: readonly string[] | 'all';
+}
+
+const WHOLE_HUB: HubWindowPlace = { offset: 0, sectionTipos: 'all' };
+
+/** The index clause narrowing owners to `sectionTipos` ('' when all) — the breakdown probe's idiom. */
+function ownerSectionClause(
+	sectionTipos: readonly string[] | 'all',
+	push: (value: string) => string,
+): string {
+	const narrow = ownerSectionsIn(
+		'r.section_tipo',
+		sectionTipos === 'all' ? 'all' : [...sectionTipos],
+		push,
+	);
+	return narrow === '' ? '' : ` AND ${narrow}`;
 }
 
 /** The first `window` distinct owners of the locator, (section_id, section_tipo) order — index only. */
 async function hubPageOwners(
 	locator: RelatedLocatorFilter,
 	window: number,
+	sectionTipos: readonly string[] | 'all' = 'all',
 ): Promise<BreakdownOwner[]> {
 	const params: string[] = [];
-	const clause = locatorIndexClause(locator, (value) => {
+	const push = (value: string): string => {
 		params.push(value);
 		return `$${params.length}`;
-	});
+	};
+	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
 	const rows = (await sql.unsafe(
 		`SELECT r.section_tipo, r.section_id FROM matrix_relation_index r
 		 WHERE ${clause}

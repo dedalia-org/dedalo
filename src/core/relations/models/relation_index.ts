@@ -168,9 +168,7 @@ async function emitOwnConfigIndexData(
 	config: RelationIndexConfig,
 ): Promise<void> {
 	const { ddo, row, ddoMode, emission, dataTipo } = context;
-	const { findInverseReferenceLocators, countInverseReferences } = await import(
-		'../../search/search_related.ts'
-	);
+	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 
 	// The page limit mirrors expandPortal's mode chains EXACTLY, then is pinned
@@ -182,16 +180,14 @@ async function emitOwnConfigIndexData(
 		section_tipo: row.section_tipo,
 		section_id: row.section_id,
 	};
-	const page = await findInverseReferenceLocators([filter], {
+	// HUB-BOUNDED (RCZ-110, the RCY-158 class): page + owner total + sections in
+	// one door whose DB work is bounded however many records point at the row.
+	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,
-		offset: 0,
-		order: 'section_id',
 		sectionTipos: config.targetSections,
 	});
+	const page = counted.hits;
 	if (page.length === 0) return;
-	const counted = await countInverseReferences([filter], {
-		sectionTipos: config.targetSections,
-	});
 
 	const relationSlot = {
 		...((context.record.columns.relation as Record<string, unknown[]> | null) ?? {}),
@@ -306,6 +302,10 @@ async function emitRelatedListChildren(
 	const { ddo, row, callerTipo, emission, depth, emitDdo } = context;
 	const plans = await relatedListChildPlans(childTipos);
 	for (const recordId of recordIds) {
+		// The SECTION-READ door's pool entry leaves the engine here (RCZ-108): the
+		// same check the get_data door's emitPoolEntry asks — the pool is the
+		// context seed + the admitted page hits, so a withheld hit here is a breach.
+		assertEmissionScoped('relation_index.emitRelatedListChildren', pointingSection, recordId);
 		const targetRecord = await memoizedReadMatrixRecord(table, pointingSection, recordId);
 		if (targetRecord === null) continue;
 		for (const childTipo of childTipos) {
@@ -404,23 +404,6 @@ async function declaresOwnRequestConfig(tipo: string): Promise<boolean> {
 /** A pointing section → its related_list ddos for the current viewer (section/related_list.ts). */
 type RelatedLists = Map<string, RelatedListDdo[]>;
 
-/**
- * The pointing sections of an inverse count, in totals_group order (PHP
- * count_data_group_by(['section_tipo'])): the FULL set of sections pointing
- * at the record, whatever page is read (owner decision D4 — the columns stay
- * stable while paging).
- */
-function pointingSectionsOf(counted: {
-	readonly totals_group?: readonly { readonly key: readonly (string | undefined)[] }[];
-}): string[] {
-	const sections: string[] = [];
-	for (const group of counted.totals_group ?? []) {
-		const section = group.key[0];
-		if (section !== undefined && !sections.includes(section)) sections.push(section);
-	}
-	return sections;
-}
-
 /** Per-emission memory of each pointing section's related_list for the
  * current viewer (EmissionContext scratch: request- AND principal-scoped, like
  * SOLVED_SECTIONS — an emission never outlives its request). `[]` = the
@@ -474,7 +457,7 @@ async function readableRelatedList(section: string): Promise<RelatedListDdo[]> {
 /**
  * The related_list column tipos of one pointing section. A MISS (a section in
  * the page/pool but not in the merged set: unreadable, column-less, or absent
- * from the totals_group it was counted from — a write racing the read) is
+ * from the pointing-section set it was read from — a write racing the read) is
  * "no columns": a cell must never be emitted without its ddo in the context.
  */
 function relatedListTiposOf(lists: RelatedLists, section: string): string[] {
@@ -505,7 +488,7 @@ function sqoSectionTipoOf(entry: unknown): string | undefined {
  * Owner decisions (WC-2026-11-11-relation-index-related-list-context): every
  * mode (D1); `sqo.section_tipo` = the pointing sections only, never the own
  * section (D2); no pointing-section (model section) contexts (D3); the FULL
- * totals_group set on every page (D4). Idempotent and dedup'd (a list read
+ * pointing-section set on every page (D4). Idempotent and dedup'd (a list read
  * merges once per row into the one shared node: the union of every row's
  * pointing sections). Built on a FRESH clone, swapped in through the
  * registry — never mutating the cached own config (cross-request bleed).
@@ -677,8 +660,8 @@ async function mergeIntoGetDataTarget(
 /**
  * The sections whose records point at ONE host record through a CONFIG-LESS
  * index (`tipo` @ `sectionTipo`/`sectionId`) — exactly the `sqo.section_tipo`
- * set the read merges into the index context (pointingSectionsOf over the same
- * count), readable or not. Gate B's host-component admission
+ * set the read merges into the index context (the bounded window's
+ * `sections`, RCZ-110), readable or not. Gate B's host-component admission
  * (security/host_component_read.ts) takes them as the index's targets, so the
  * client's page-2 get_data built from that context — which carries an
  * unreadable pointing section as existence only — is admitted as the HOST read
@@ -694,12 +677,14 @@ export async function hostPointingSections(
 ): Promise<string[]> {
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	if (config.hasRequestConfig) return [];
-	const { countInverseReferences } = await import('../../search/search_related.ts');
-	const counted = await countInverseReferences(
-		[{ type: config.relationType, section_tipo: sectionTipo, section_id: sectionId }],
-		{ sectionTipos: config.targetSections, groupBy: ['section_tipo'] },
-	);
-	return pointingSectionsOf(counted);
+	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
+	// HUB-BOUNDED (RCZ-110): the sections alone — a one-row window's companion
+	return (
+		await findInverseReferenceWindowBounded(
+			{ type: config.relationType, section_tipo: sectionTipo, section_id: sectionId },
+			{ limit: 1, sectionTipos: config.targetSections },
+		)
+	).sections;
 }
 
 /**
@@ -742,9 +727,7 @@ async function emitRelationIndexData(
 	// readRelationIndexData (section/read.ts), so the two doors cannot drift.
 	// Read per call from the request scope, never captured at module level.
 	const dataLang = currentDataLang();
-	const { findInverseReferenceLocators, countInverseReferences } = await import(
-		'../../search/search_related.ts'
-	);
+	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const filter = {
 		type: config.relationType,
@@ -757,18 +740,13 @@ async function emitRelationIndexData(
 		ddoMode === 'list' ? PORTAL_LIST_LIMIT : (ddo.limit ?? config.editLimit),
 		ddo.tipo,
 	);
-	const page = await findInverseReferenceLocators([filter], {
+	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
+	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,
-		offset: 0,
-		order: 'section_id',
 		sectionTipos: config.targetSections,
 	});
+	const page = counted.hits;
 	if (page.length === 0) return;
-
-	const counted = await countInverseReferences([filter], {
-		sectionTipos: config.targetSections,
-		groupBy: ['section_tipo'],
-	});
 
 	// RCY-033: the page's records the viewer's scope withholds stay entries
 	// (marked existence-only), never pool records (no related_list cells).
@@ -791,7 +769,7 @@ async function emitRelationIndexData(
 	// merged into the node its item is bound to — the node the column context
 	// is serialised from (mergeRelatedListIntoNode). Bound HERE so emitDdoData's
 	// binding pass and the context door meet this same node.
-	const relatedLists = await relatedListsOf(emission, pointingSectionsOf(counted));
+	const relatedLists = await relatedListsOf(emission, counted.sections);
 	const node = await emittedIndexNode(context);
 	emission.nodes.bindItem(item, node);
 	await mergeRelatedListIntoNode(emission.nodes, node, ddo.tipo, relatedLists);
@@ -802,9 +780,8 @@ async function emitRelationIndexData(
 		solved = new Set();
 		emission.scratch.set(SOLVED_SECTIONS, solved);
 	}
-	for (const group of counted.totals_group ?? []) {
-		const pointingSection = group.key[0];
-		if (pointingSection === undefined || solved.has(pointingSection)) continue;
+	for (const pointingSection of counted.sections) {
+		if (solved.has(pointingSection)) continue;
 		solved.add(pointingSection);
 		const table = await getMatrixTableFromTipo(pointingSection);
 		if (table === null) continue;
@@ -865,23 +842,18 @@ export async function readRelationIndexData(
 	 */
 	nodes?: ElementNodeRegistry,
 ): Promise<DataItem[]> {
-	const { findInverseReferenceLocators, countInverseReferences } = await import(
-		'../../search/search_related.ts'
-	);
+	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
-	const page = await findInverseReferenceLocators([filter], {
+	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
+	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,
 		offset,
-		order: 'section_id',
 		sectionTipos: config.targetSections,
 	});
+	const page = counted.hits;
 	if (page.length === 0) return [];
-	const counted = await countInverseReferences([filter], {
-		sectionTipos: config.targetSections,
-		groupBy: ['section_tipo'],
-	});
 
 	// Own-request_config strategy: delegate to the portal machinery over a
 	// synthetic record holding the computed page (see emitOwnConfigIndexData);
@@ -915,7 +887,7 @@ export async function readRelationIndexData(
 	// merged the page's sections past offset 0), merged into the get_data
 	// TARGET node the door pinned (section/read.ts pinGetDataTarget) — the node
 	// its main context entry is serialised from.
-	const relatedLists = await relatedListsOf(emission, pointingSectionsOf(counted));
+	const relatedLists = await relatedListsOf(emission, counted.sections);
 	await mergeIntoGetDataTarget(emission, item, { tipo, sectionTipo, mode }, relatedLists);
 
 	// The record pool (unique targets, insertion order).
@@ -928,9 +900,7 @@ export async function readRelationIndexData(
 		pool.push({ sectionTipo: targetSection, sectionId: targetId });
 	};
 	if (offset === 0) {
-		for (const group of counted.totals_group ?? []) {
-			const pointingSection = group.key[0];
-			if (pointingSection === undefined) continue;
+		for (const pointingSection of counted.sections) {
 			const seed = await contextSeedId(filter, pointingSection);
 			if (seed !== null) poolAdd(pointingSection, seed);
 		}
@@ -1079,18 +1049,17 @@ async function contextSeedId(
 	filter: { type: string; section_tipo: string; section_id: StoredSectionId },
 	pointingSection: string,
 ): Promise<number | null> {
-	const { findInverseReferenceLocators } = await import('../../search/search_related.ts');
+	const { findInverseReferenceWindowBounded } = await import('../../search/search_related.ts');
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { scopeRecords } = await import('../../security/record_scope.ts');
+	// HUB-BOUNDED (RCZ-110): the probe's page through the same bounded door
 	const pointers = (
-		await findInverseReferenceLocators([filter as never], {
+		await findInverseReferenceWindowBounded(filter as never, {
 			limit: CONTEXT_SEED_PROBE,
-			offset: 0,
-			order: 'section_id',
 			sectionTipos: [pointingSection],
 		})
-	).map(parseInverseEntry) as { section_tipo: string; section_id: number }[];
+	).hits.map(parseInverseEntry) as { section_tipo: string; section_id: number }[];
 	const principal = currentPrincipal();
 	const admitted = principal === undefined ? pointers : await scopeRecords(principal, pointers);
 	const seed = admitted[0];

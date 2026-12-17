@@ -49,6 +49,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { ok } from '../../src/core/errors/index.ts';
 import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.ts';
 import { getCalculatedReferencesPage } from '../../src/core/relations/related.ts';
+import * as relationCoreModule from '../../src/core/relations/relation_core.ts';
 import {
 	buildStructureContext,
 	structureContextCacheSize,
@@ -125,6 +126,11 @@ const FILTER_C = 'zzsrd19';
  * project) · DENIED_SECTION/8 (unreadable section).
  */
 const CONF_INDEX = 'zzsrd20';
+/**
+ * RCZ-108: SECTION's relation_list — the related_list cells the UNCONFIGURED
+ * INDEX's section-read pool emits per pointing record (emitRelatedListChildren).
+ */
+const SECTION_RELATION_LIST = 'zzsrd21';
 const INDEX_SLOT = 'zzsrd_index_probe';
 const SHARED_C_IN = 'ZZSRD_SHARED_C_INSIDE';
 /** SECTION pointers through RELATED_B: to SECTION_B/1 (hidden twin), SECTION_B/3 (visible twin), SECTION_B/2 (the hidden record itself), SECTION_C/1 (visible twin). */
@@ -309,6 +315,12 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: INDEX, parent: SECTION, model: 'component_relation_index', order_number: 9 },
+		{
+			tipo: SECTION_RELATION_LIST,
+			parent: SECTION,
+			model: 'relation_list',
+			relations: [{ tipo: TEXT }],
+		},
 		{
 			tipo: CONF_INDEX,
 			parent: SECTION,
@@ -528,6 +540,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					{ id: 11, tipo: EDITABLE_B, section_tipo: EXEMPT_SECTION, value: 1 },
 					{ id: 12, tipo: EDITABLE_B, section_tipo: SECTION_C, value: 1 },
 					{ id: 13, tipo: CONF_INDEX, section_tipo: SECTION, value: 1 },
+					{ id: 14, tipo: INDEX, section_tipo: SECTION, value: 1 }, // RCZ-108 teeth
 				],
 			},
 		});
@@ -1078,6 +1091,57 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(scoped.cells).not.toContain(`${SECTION}/${CHILD_OUT_ID}`);
 			expect(scoped.cells).toContain(`${SECTION}/${CHILD_IN_ID}`);
 			expect(root.cells).toContain(`${SECTION}/${CHILD_OUT_ID}`);
+		});
+
+		test('teeth (RCZ-108): a withheld hit forced into the SECTION-READ pool trips the emitter check', async () => {
+			// The boundary is defeated for the index's PAGE POOL only (it withholds
+			// nothing when withheldPageRecords asks), so the out-of-scope pointer reaches
+			// emitRelatedListChildren — never admitted by the predicate. Every other
+			// caller keeps the real boundary, so no other emitter check fires first.
+			const real = relationCoreModule.currentRecordWithholding;
+			const spy = spyOn(relationCoreModule, 'currentRecordWithholding').mockImplementation(
+				async () =>
+					new Error().stack?.includes('withheldPageRecords')
+						? async () => new Set<string>()
+						: real(),
+			);
+			const logged = spyOn(console, 'error').mockImplementation(() => {});
+			let result: { status: number; body: unknown };
+			let asked = 0;
+			let errorLines: string[] = [];
+			try {
+				result = await call(USER_ID, {
+					action: 'read',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					options: {},
+					source: {
+						typo: 'source',
+						model: 'section',
+						tipo: SECTION,
+						section_tipo: SECTION,
+						section_id: HOST_ID,
+						mode: 'edit',
+						lang: 'lg-eng',
+						action: 'search',
+					},
+					sqo: {
+						section_tipo: [SECTION],
+						limit: 1,
+						offset: 0,
+						filter_by_locators: [{ section_tipo: SECTION, section_id: HOST_ID }],
+					},
+				});
+				asked = spy.mock.calls.length; // read BEFORE restoring (mockRestore resets it)
+				errorLines = logged.mock.calls.map((args) => args.map(String).join(' '));
+			} finally {
+				spy.mockRestore();
+				logged.mockRestore();
+			}
+			expect(asked).toBeGreaterThan(0); // FLOOR: the boundary was asked
+			expect((result.body as { error?: { code?: string } }).error?.code).toBe('internal.invariant');
+			// THIS emitter's check fired (not another door's)
+			expect(errorLines.join('\n')).toContain('relation_index.emitRelatedListChildren');
 		});
 	});
 
