@@ -80,8 +80,17 @@ function edge(over: Partial<ObserverSubscription> = {}): ObserverSubscription {
 	};
 }
 
+/**
+ * Stub tipos — the IO is stubbed, so they name no node; they only need the tipo
+ * GRAMMAR, which the law classifier enforces (RCZ-084: a non-tipo is refused).
+ */
+const STUB_C = 'test9701';
+const STUB_S1 = 'test9702';
+const STUB_S2 = 'test9703';
+const STUB_P = 'test9704';
+
 /** Law (c) over component `C` — the default tuple law. */
-function inverseLaw(componentToSearch = 'C', observerTipo = 'observer1'): ExternalLaw {
+function inverseLaw(componentToSearch = STUB_C, observerTipo = 'observer1'): ExternalLaw {
 	return {
 		kind: 'inverse_search',
 		observerTipo,
@@ -277,7 +286,7 @@ describe('classifyReconcileOutcome', () => {
 // 2. selectReconcileTuples — the pure edge → tuple law
 // ─────────────────────────────────────────────────────────────────────────────
 
-const SOURCE_WITH_C = (): unknown => ({ component_to_search: ['C'] });
+const SOURCE_WITH_C = (): unknown => ({ component_to_search: [STUB_C] });
 
 describe('selectReconcileTuples', () => {
 	test('only a COVERED server shape reconciles (the shapes differ ONLY in `server`)', () => {
@@ -323,7 +332,7 @@ describe('selectReconcileTuples', () => {
 		];
 		const { tuples } = selectReconcileTuples(edges, SOURCE_WITH_C, null);
 		expect(tuples.map((t) => t.observerTipo)).toEqual(['a', 'b']);
-		expect(tuples[0]?.law).toEqual(inverseLaw('C', 'a'));
+		expect(tuples[0]?.law).toEqual(inverseLaw(STUB_C, 'a'));
 	});
 
 	test('a LAW-DERIVED inverse edge (registry pass 3) is a covered reconcile edge', () => {
@@ -334,7 +343,7 @@ describe('selectReconcileTuples', () => {
 			observerTipo: 'derived',
 			declaration: 'law-derived',
 			origin: 'law',
-			via: 'P',
+			via: STUB_P,
 			entry: {
 				component_tipo: 'observed1',
 				server: {
@@ -346,7 +355,7 @@ describe('selectReconcileTuples', () => {
 		expect(isCoveredReconcileEdge(derived)).toBe(true);
 		const { tuples } = selectReconcileTuples(
 			[derived],
-			() => ({ source_overwrite: { data_from_field: 'observed1' }, component_to_search: ['P'] }),
+			() => ({ source_overwrite: { data_from_field: 'observed1' }, component_to_search: [STUB_P] }),
 			null,
 		);
 		expect(tuples.map((t) => t.law.kind)).toEqual(['source_overwrite']);
@@ -355,13 +364,13 @@ describe('selectReconcileTuples', () => {
 	test('the classifier decides the tuple law: ported sub-laws are POSITIVE, ambiguous/malformed ones surface REFUSED', () => {
 		const overwrite = selectReconcileTuples(
 			[edge()],
-			() => ({ source_overwrite: { data_from_field: 'test6157' }, component_to_search: ['P'] }),
+			() => ({ source_overwrite: { data_from_field: 'test6157' }, component_to_search: [STUB_P] }),
 			null,
 		);
 		expect(overwrite.tuples[0]?.law).toEqual({
 			kind: 'source_overwrite',
 			observerTipo: 'observer1',
-			pointerTipo: 'P',
+			pointerTipo: STUB_P,
 			dataFromField: 'test6157',
 		});
 
@@ -384,7 +393,7 @@ describe('selectReconcileTuples', () => {
 		// turn a malformed sub-law node into law (c).
 		const malformedOverwrite = selectReconcileTuples(
 			[edge()],
-			() => ({ source_overwrite: true, component_to_search: ['C'] }),
+			() => ({ source_overwrite: true, component_to_search: [STUB_C] }),
 			null,
 		);
 		expect(malformedOverwrite.tuples.length).toBe(1);
@@ -433,13 +442,13 @@ describe('selectReconcileTuples', () => {
 	test('component_to_search as a bare STRING is accepted (not only the array form)', () => {
 		const { tuples } = selectReconcileTuples(
 			[edge()],
-			() => ({ component_to_search: 'C', section_to_search: ['s1', 's2'] }),
+			() => ({ component_to_search: STUB_C, section_to_search: [STUB_S1, STUB_S2] }),
 			null,
 		);
 		expect(tuples[0]?.law).toMatchObject({
 			kind: 'inverse_search',
-			componentToSearch: 'C',
-			sectionToSearch: ['s1', 's2'],
+			componentToSearch: STUB_C,
+			sectionToSearch: [STUB_S1, STUB_S2],
 		});
 	});
 
@@ -500,7 +509,7 @@ describe('selectReconcileTuples', () => {
 
 describe('expandTuplesByIndexSections', () => {
 	test('index faces are unioned in, originals kept, already-seen keys skipped', async () => {
-		const seed = [tuple({ hostSection: 'testplace1', law: inverseLaw('C') })];
+		const seed = [tuple({ hostSection: 'testplace1', law: inverseLaw(STUB_C) })];
 		const out = await expandTuplesByIndexSections(seed, async () => [
 			'testplace1', // already seen — must not duplicate
 			'test6101',
@@ -509,7 +518,7 @@ describe('expandTuplesByIndexSections', () => {
 		]);
 		expect(out.map((t) => t.hostSection)).toEqual(['testplace1', 'test6101', 'testimmovable1']);
 		// The fan-out clones every other field verbatim.
-		expect(out[1]?.law).toEqual(inverseLaw('C'));
+		expect(out[1]?.law).toEqual(inverseLaw(STUB_C));
 		expect(out[1]?.observedTipo).toBe('observed1');
 	});
 
@@ -567,12 +576,12 @@ describe('expandTuplesByIndexSections', () => {
 
 	test('an index-seeded tuple is NOT re-expanded (only the input list is walked)', async () => {
 		const seen: string[] = [];
-		await expandTuplesByIndexSections([tuple({ law: inverseLaw('C') })], async (component) => {
+		await expandTuplesByIndexSections([tuple({ law: inverseLaw(STUB_C) })], async (component) => {
 			seen.push(component);
-			return ['s1', 's2'];
+			return [STUB_S1, STUB_S2];
 		});
 		// One lookup for the ONE input tuple — not three.
-		expect(seen).toEqual(['C']);
+		expect(seen).toEqual([STUB_C]);
 	});
 
 	test('two tuples sharing an observer dedupe against each other', async () => {
@@ -588,7 +597,7 @@ describe('expandTuplesByHostSections', () => {
 	const copyLaw: ExternalLaw = {
 		kind: 'source_overwrite',
 		observerTipo: 'observer1',
-		pointerTipo: 'P',
+		pointerTipo: STUB_P,
 		dataFromField: 'X',
 	};
 
