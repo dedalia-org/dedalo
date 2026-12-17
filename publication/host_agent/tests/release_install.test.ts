@@ -7,13 +7,14 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { config, hostServedApis, servedApis, setV2OnlyForTests } from '../src/config';
 import { type ApiError, ValidationError } from '../src/errors';
-import { createExec, setExecForTests, v2ScratchBandOf, v2ScratchUnit } from '../src/exec';
+import { createExec, SCRATCH_SLOTS, setExecForTests, v2ScratchUnit } from '../src/exec';
+import { v2ScratchSocket } from '../src/provision/layout';
 import {
   BUNDLE_SHA_FILE,
   installRelease,
@@ -52,7 +53,7 @@ let restoreSeams: () => void;
 
 beforeAll(() => {
   restoreExec = setExecForTests(host.exec);
-  restoreSeams = setInstallSeamsForTests({ timing: FAST_TIMING, v2HealthUrl: host.healthUrl });
+  restoreSeams = setInstallSeamsForTests({ timing: FAST_TIMING, v2Socket: host.liveSocket });
 });
 afterAll(() => {
   restoreSeams();
@@ -246,7 +247,7 @@ describe('v2 install', () => {
     // the interrupted install: B committed, its scratch started, the agent died before stop and record
     const leftover = join(apiLayout('v2').releases, B);
     await mkdir(join(leftover, 'node_modules'), { recursive: true });
-    const orphan = await host.exec.v2ScratchBoot(leftover, v2ScratchBandOf(host.healthUrl).last);
+    const orphan = await host.exec.v2ScratchBoot(leftover, SCRATCH_SLOTS.at(-1) as number);
     expect([...host.state.scratchRunning.keys()]).toEqual([orphan.unit]);
 
     await install('v2', A, V2_TREE);
@@ -284,19 +285,18 @@ describe('v2 install', () => {
     expect(currentRelease('v2')).toBe(B);
   });
 
-  // Review of f3bf1f3e46 (RCY-104 × RCY-373): the polkit grant names the band only, the sweep runs
-  // on every install. A scratch unit listed OUTSIDE the band (the pre-band agent's ephemeral port,
-  // a failed instance `list-units --all` keeps) used to be stopped, refused by polkit, and every
-  // v2 install and rollback after it refused with scratch_stop_failed.
-  test('a listed scratch unit outside the band (its stop: access denied) never refuses an install or a rollback; it is reported', async () => {
+  // Review of f3bf1f3e46 (RCY-104 × RCY-373): the polkit grant names the slots only (RCZ-049), the
+  // sweep runs on every install. A listed scratch unit that is no slot (a legacy port instance, a
+  // failed instance `list-units --all` keeps) used to be stopped, refused by polkit, and every v2
+  // install and rollback after it refused with scratch_stop_failed.
+  test('a listed scratch unit that is no slot (its stop: access denied) never refuses an install or a rollback; it is reported', async () => {
     host.state.scratchHealthy.add(A).add(B);
     host.state.liveHealthy.add(A).add(B);
-    const stray = v2ScratchUnit(config.V2_UNIT, 41234);
+    const stray = v2ScratchUnit(config.V2_UNIT, 3101);
     host.state.strayScratch.add(stray);
-    const band = v2ScratchBandOf(host.healthUrl);
     const leftover = join(apiLayout('v2').releases, C);
     await mkdir(join(leftover, 'node_modules'), { recursive: true });
-    const orphan = await host.exec.v2ScratchBoot(leftover, band.first);
+    const orphan = await host.exec.v2ScratchBoot(leftover, 0);
 
     await install('v2', A, V2_TREE);
     await install('v2', B, V2_TREE);
@@ -304,7 +304,7 @@ describe('v2 install', () => {
 
     expect(currentRelease('v2')).toBe(A);
     expect(host.state.refusedStops).toEqual([]); // the sweep never asked polkit for what it refuses
-    expect(host.state.orphanStops).toEqual([{ unit: orphan.unit, dirExisted: true }]); // the band's own: stopped
+    expect(host.state.orphanStops).toEqual([{ unit: orphan.unit, dirExisted: true }]); // a slot: the agent's own, stopped
     const lines = (await readAudit()).filter(entry => entry.action === 'release.install' || entry.action === 'release.rollback');
     expect(lines.slice(0, 3).map(entry => [entry.action, entry.outcome, entry.detail?.scratch_left])).toEqual([
       ['release.rollback', 'ok', [stray]], // newest first
@@ -363,46 +363,78 @@ describe('v2 install', () => {
     expect(host.state.live).toBe(A);
   });
 
-  test('RCY-104: the scratch boots on a port of its band, and every 200 is proved to be the unit\'s own', async () => {
-    host.state.scratchHealthy.add(A);
-    host.state.liveHealthy.add(A);
+  test('RCY-104 × RCZ-049: the scratch boots in a free slot (its socket), and every 200 is proved to be the unit\'s own', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
     await install('v2', A, V2_TREE);
-    const band = v2ScratchBandOf(host.healthUrl);
-    const livePort = Number(new URL(host.healthUrl).port);
-    const [scratch, live] = host.state.ownershipAsked;
-    expect(scratch!.port).toBeGreaterThanOrEqual(band.first);
-    expect(scratch!.port).toBeLessThanOrEqual(band.last);
-    expect(scratch!.unit).toBe(v2ScratchUnit(config.V2_UNIT, scratch!.port));
-    expect(live).toEqual({ unit: config.V2_UNIT, port: livePort });
+    expect(host.state.ownershipAsked).toEqual([v2ScratchUnit(config.V2_UNIT, 0), config.V2_UNIT]);
+    // a slot whose runtime directory still exists (its unit may still run) is skipped, never reused
+    const busy = dirname(v2ScratchSocket(host.liveSocket, 0));
+    mkdirSync(busy);
+    try {
+      host.state.ownershipAsked.length = 0;
+      await install('v2', B, V2_TREE);
+      expect(host.state.ownershipAsked).toEqual([v2ScratchUnit(config.V2_UNIT, 1), config.V2_UNIT]);
+      // every slot taken: refused before anything boots, naming the slots
+      for (const slot of SCRATCH_SLOTS.slice(1)) mkdirSync(dirname(v2ScratchSocket(host.liveSocket, slot)));
+      const boots = host.state.scratchBoots.length;
+      const full = await refusal(install('v2', C, V2_TREE));
+      expect(full.reason).toBe('scratch_start_failed');
+      expect(full.detail).toContain('every v2 scratch slot of this instance');
+      expect(host.state.scratchBoots.length).toBe(boots);
+    } finally {
+      for (const slot of SCRATCH_SLOTS) rmSync(dirname(v2ScratchSocket(host.liveSocket, slot)), { recursive: true, force: true });
+    }
   });
 
-  test("RCY-104: a sibling's process answering 200 on the live port is NOT a healthy release (first install: v2 not serving)", async () => {
+  test("RCY-104: another process answering 200 on the live socket is NOT a healthy release (first install: current removed)", async () => {
     host.state.scratchHealthy.add(A); // the release is not healthy live; a squatter answers for it
-    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    host.state.impostor.set(host.liveSocket, OWN_V2_UID + 1);
     const r = await refusal(install('v2', A, V2_TREE));
     expect(r.reason).toBe('health_failed');
-    expect(r.detail).toContain(`held by uid ${OWN_V2_UID + 1}, not by ${config.V2_UNIT} (uid ${OWN_V2_UID})`);
+    expect(r.detail).toContain(`was bound by uid ${OWN_V2_UID + 1}, not by ${config.V2_UNIT} (uid ${OWN_V2_UID})`);
+    // RCZ-199 (owner ruling 2026-12-16): the unit is STOPPED while current still names the refused
+    // release — stop first, unlink after — and the refusal says so.
+    expect(host.state.stops).toBe(1);
+    expect(host.state.currentAtStop).toEqual([A]);
+    expect(r.detail).toContain(`${config.V2_UNIT} was stopped and current removed`);
+    const rollback = (await readAudit()).find(entry => entry.action === 'release.auto_rollback');
+    expect(String((rollback?.detail as { note?: unknown } | undefined)?.note)).toContain(`${config.V2_UNIT} stopped, current removed`);
     expect(currentRelease('v2')).toBeNull();
     expect(await releaseIds('v2')).toEqual([]);
     const installs = (await readAudit()).filter(entry => entry.action === 'release.install');
     expect(installs.map(entry => entry.outcome)).toEqual(['failed']); // never audited 'ok'
   });
 
-  test('RCY-104: a squatter on the live port fails the restart, the restore too: rollback_unhealthy, never ok', async () => {
+  test('RCZ-199: a stop that fails is said, never hidden — current still removed, the operator told the unit may run it', async () => {
+    host.state.scratchHealthy.add(A); // healthy in scratch, not live: the first install is refused
+    host.state.stopCode = 1;
+    const r = await refusal(install('v2', A, V2_TREE));
+    expect(r.reason).toBe('health_failed');
+    expect(host.state.stops).toBe(1);
+    expect(r.detail).not.toContain('was stopped');
+    expect(r.detail).toContain('stopping');
+    expect(r.detail).toContain(`systemctl stop ${config.V2_UNIT}`);
+    const rollback = (await readAudit()).find(entry => entry.action === 'release.auto_rollback');
+    expect(String((rollback?.detail as { note?: unknown } | undefined)?.note)).toContain('may still be running');
+    expect(currentRelease('v2')).toBeNull();
+  });
+
+  test('RCY-104: an impostor on the live socket fails the restart, the restore too: rollback_unhealthy, never ok', async () => {
     host.state.scratchHealthy.add(A).add(B);
     host.state.liveHealthy.add(A).add(B);
     await install('v2', A, V2_TREE);
-    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    host.state.impostor.set(host.liveSocket, OWN_V2_UID + 1);
     const r = await refusal(install('v2', B, V2_TREE));
     expect(r.reason).toBe('rollback_unhealthy');
     expect(currentRelease('v2')).toBe(A);
   });
 
-  test('RCY-104: the already-current reuse is proved too — a squatter makes it health_failed, nothing changed', async () => {
+  test('RCY-104: the already-current reuse is proved too — an impostor makes it health_failed, nothing changed', async () => {
     host.state.scratchHealthy.add(A);
     host.state.liveHealthy.add(A);
     await install('v2', A, V2_TREE);
-    host.state.squatted.set(Number(new URL(host.healthUrl).port), OWN_V2_UID + 1);
+    host.state.impostor.set(host.liveSocket, OWN_V2_UID + 1);
     const r = await refusal(install('v2', A, V2_TREE));
     expect(r.reason).toBe('health_failed');
     expect(r.detail).toContain('is already current but is not healthy');
@@ -412,14 +444,13 @@ describe('v2 install', () => {
   test("RCY-104: a scratch answered by another uid, or whose unit's uid cannot be resolved, is scratch_health_failed", async () => {
     host.state.scratchHealthy.add(A);
     host.state.liveHealthy.add(A);
-    const band = v2ScratchBandOf(host.healthUrl);
-    for (let port = band.first; port <= band.last; port += 1) host.state.squatted.set(port, OWN_V2_UID + 7);
+    for (const slot of SCRATCH_SLOTS) host.state.impostor.set(v2ScratchSocket(host.liveSocket, slot), OWN_V2_UID + 7);
     const squatted = await refusal(install('v2', A, V2_TREE));
     expect(squatted.reason).toBe('scratch_health_failed');
-    expect(squatted.detail).toContain(`held by uid ${OWN_V2_UID + 7}`);
+    expect(squatted.detail).toContain(`was bound by uid ${OWN_V2_UID + 7}`);
     expect(host.state.restarts).toBe(0);
 
-    host.state.squatted.clear();
+    host.state.impostor.clear();
     host.state.v2Uid = null;
     const unknown = await refusal(install('v2', A, V2_TREE));
     expect(unknown.reason).toBe('scratch_health_failed');
@@ -470,7 +501,7 @@ describe('the real exec confinement', () => {
   test('the real v2ScratchBoot refuses a staging dir: an install that booted from staging would fail', async () => {
     const staged = await createStaging('v2');
     const { spawner, calls } = recordingSpawner();
-    await expect(createExec(config, spawner).v2ScratchBoot(staged, 3200)).rejects.toBeInstanceOf(ValidationError);
+    await expect(createExec(config, spawner).v2ScratchBoot(staged, 0)).rejects.toBeInstanceOf(ValidationError);
     expect(calls).toEqual([]);
   });
 });

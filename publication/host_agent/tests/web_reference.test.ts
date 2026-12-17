@@ -43,7 +43,7 @@ test('the include path lives in the instance config dir derive() names', () => {
     media: { mode: 'none' },
     php_bin: '/usr/bin/php',
     bun_bin: '/opt/dedalo_publication_host/bun/bin/bun',
-    v2: { unit: 'museum_org_v2', user: 'museum_org_v2', group: 'museum_org_v2', port: 3100, health_url: 'http://127.0.0.1:3100/health' },
+    v2: { unit: 'museum_org_v2', user: 'museum_org_v2', group: 'museum_org_v2', health_url: 'http://localhost/health' },
   });
   expect(webIncludePath(layout.configBase, layout.instance, 'apache')).toBe(`${layout.instanceDir}/web.apache.conf`);
 });

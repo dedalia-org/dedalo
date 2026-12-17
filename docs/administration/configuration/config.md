@@ -4254,8 +4254,13 @@ verify what the host holds; it is kept in the memory of the work server while a 
 host that keeps sending pages past the limit — a damaged or compromised publication machine — stops
 the copy with an error naming the host, instead of filling the work server's memory.
 
+The same limit bounds the host's list of publication markers (one per published record), read beside
+the file list: an archive with more published records than the limit stops with an error naming the
+markers, and this key is the one to raise. Both lists sit in memory together while a copy is
+planned, so size the server's memory for files plus markers.
+
 Two million by default; at least ten thousand. Raise it only for a media tree that really holds more
-files, and size the server's memory for it (about 300 bytes per file).
+files (or records), and size the server's memory for it (about 300 bytes per file or marker).
 
 ```bash
 DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES=2000000
@@ -4272,7 +4277,8 @@ DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS `int`
 This parameter defines how many characters of file names and checksums the media list of a
 publication host in copy mode may hold in all, across its pages. It is the second limit beside
 DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES: a list within the file count but of very long names
-stops here, with the same error naming the host.
+stops here, with the same error naming the host. It bounds the characters of the host's list of
+publication markers the same way, separately from the file list.
 
 512 Mi characters by default; at least 16 Mi.
 

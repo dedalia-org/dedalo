@@ -209,8 +209,11 @@ describe('the markers walk is bounded like the manifest walk', () => {
 			const markers = Array.from({ length: 20 }, (_, i) => `test3_${asked * 100 + i}`);
 			return { markers, next: markers[markers.length - 1] as string };
 		};
+		// RCZ-188: the refusal names the operator key that governs the markers walk too.
 		await expect(collectMediaMarkers(fullForever, 'h', BOUNDS)).rejects.toMatchObject({
-			message: expect.stringContaining('more than 50 entries'),
+			message: expect.stringContaining(
+				'more than 50 entries (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES)',
+			),
 		});
 	});
 

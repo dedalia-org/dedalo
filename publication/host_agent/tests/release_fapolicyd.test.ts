@@ -71,7 +71,7 @@ const open: OpenForRead = (file) => {
 beforeAll(() => {
 	restore = [
 		setExecForTests(host.exec),
-		setInstallSeamsForTests({ timing: FAST_TIMING, v2HealthUrl: host.healthUrl }),
+		setInstallSeamsForTests({ timing: FAST_TIMING, v2Socket: host.liveSocket }),
 		setFapolicydSeamForTests({ rulesFile: RULES, open }),
 	];
 });

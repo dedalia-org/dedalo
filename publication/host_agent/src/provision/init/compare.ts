@@ -62,7 +62,7 @@ import {
   V2_TREE_TYPE,
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
-import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES } from './constants';
+import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, SOURCE_INSTALL_REL, firstRunInstruction, keptApplyCommand } from './constants';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {
@@ -127,8 +127,8 @@ const FAPOLICYD_POLKIT_FACT =
 
 /**
  * An Item, plus what an option other than the default does. GAP (types.ts is P1's): Item carries
- * one `action`, so a decision whose options act differently (`selinux.proxy_connect` relay vs
- * connect, `selinux.home_traverse` boolean, `selinux.media_access` boolean) states the others here.
+ * one `action`, so a decision whose options act differently (`selinux.home_traverse` boolean,
+ * `selinux.media_access` boolean) states the others here.
  */
 export interface ComparedItem extends Item {
   readonly optionActions?: Readonly<Record<string, InitAction>>;
@@ -169,7 +169,6 @@ export const ITEM_IDS = Object.freeze([
   'declaration.fpm',
   'declaration.vhost',
   'declaration.work_unit',
-  'declaration.v2_port',
   'declaration.home',
   'declaration.v1_user',
   'declaration.state_root',
@@ -185,7 +184,6 @@ export const ITEM_IDS = Object.freeze([
   'account.media_web_access',
   'home.root',
   'selinux.home_traverse',
-  'selinux.proxy_connect',
   'api_config.v1_db_transport',
   'selinux.db_connect',
   'selinux.media_access',
@@ -1129,7 +1127,7 @@ function declarationItems(env: Env): ComparedItem[] {
     }
   }
 
-  // declaration.fpm / vhost / work_unit / v2_port / v1_user: completion decisions, else right
+  // declaration.fpm / vhost / work_unit / v1_user: completion decisions, else right
   const echo = (id: string, title: string, fact: string | null) => {
     const row = decision(id);
     if (row !== undefined) out.push(fromDecision(row));
@@ -1144,7 +1142,6 @@ function declarationItems(env: Env): ComparedItem[] {
   if (decl?.listen.kind !== 'tls') {
     echo('declaration.work_unit', 'work engine unit', completion.workUnit === null ? null : `${workUnitLabel(completion.workUnit)} (group ${completion.workUnit.group})`);
   }
-  echo('declaration.v2_port', 'v2 port', decl === null ? null : `v2 listens on 127.0.0.1:${decl.v2.port}`);
 
   // declaration.home
   if (site !== undefined && decl !== null) {
@@ -1252,12 +1249,12 @@ function declarationItems(env: Env): ComparedItem[] {
           facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs the code this run installs`),
             options: [
               act(
-                'Restart them too',
-                "after installing the new code init also restarts the other installs' agents, so every agent on this server runs the same code",
+                'Update them too',
+                "after installing the new code init runs each other install's provision apply, which copies the new code for it and restarts its agent, so every agent on this server runs the same code",
               ),
               byHand(
-                "init restarts only this install's agent. The others keep running the old code until you restart their agents yourself",
-                "I'll restart them myself",
+                "init updates only this install. The others keep running their own copy of the old code until you run their provision apply yourself (a restart alone does not change it)",
+                "I'll update them myself",
               ),
             ],
           defaultOption: 'manual',
@@ -1798,44 +1795,11 @@ function selinuxItems(env: Env): ComparedItem[] {
       }
     }
 
-    // selinux.proxy_connect (a site's web include proxies v2)
-    if (layout.site !== null) {
-      const port = layout.v2.port;
-      const type = facts.selinux.portTypes.get(port);
-      const willBeHttp = type === undefined || type === 'http_port_t';
-      if ((willBeHttp && (on('httpd_graceful_shutdown') || on('httpd_can_network_relay'))) || on('httpd_can_network_connect')) {
-        out.push(right('selinux.proxy_connect', 'selinux', 'httpd may proxy to v2', [`port ${port} is ${type === undefined ? 'labelled http_port_t by provision apply' : type}; httpd may connect to it`]));
-      } else {
-        out.push(
-          item('selinux.proxy_connect', 'selinux', 'decision', 'let httpd proxy to v2', {
-            facts: [
-              `httpd connects to 127.0.0.1:${port} (${type ?? 'http_port_t after provision apply'}); neither httpd_graceful_shutdown nor httpd_can_network_relay is on`,
-              'httpd_can_network_connect would do it too, but it lets httpd connect to any port',
-            ],
-            commands: ['setsebool -P httpd_can_network_relay on'],
-            options: [
-              act(
-                'Turn on httpd_can_network_relay',
-                'the web server may connect to the ports labelled for web traffic, which is how it reaches the API. The setting applies to every site on this server',
-              ),
-              {
-                id: 'connect',
-                label: 'Turn on httpd_can_network_connect',
-                resolves: 'act',
-                effect:
-                  'the web server may connect to any port on any machine: more than the API needs. The setting applies to every site on this server',
-              },
-              BY_HAND,
-            ],
-            defaultOption: 'act',
-            action: sebool(env, 'httpd_can_network_relay'),
-            optionActions: { connect: sebool(env, 'httpd_can_network_connect') },
-            optionCommands: { connect: ['setsebool -P httpd_can_network_connect on'] },
-            hostWide: true,
-          }),
-        );
-      }
-    }
+    // selinux.proxy_connect is no longer produced (owner ruling 2026-12-16, RCZ-049): v2 listens
+    // on a unix socket, so the network booleans it settled (httpd_can_network_relay / _connect) no
+    // longer decide whether httpd reaches v2 — connectto on the listening domain and write on the
+    // socket file's type do. What the module grants for that is an OPEN OWNER QUESTION (unmeasured
+    // on EL); init claims nothing about it rather than settle the wrong boolean.
   }
 
   // api_config.v1_db_transport: asked before the secrets, and before selinux.db_connect. The
@@ -2140,7 +2104,13 @@ function codeItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
           `the whole source was confirmed by digest ${source.digest}`,
         ],
         commands: [`install ${source.agentDir} → ${layout.agentDir} (root-owned, the previous tree kept until the restart succeeds)`],
-        action: { kind: 'code_install', src: source.agentDir, dst: layout.agentDir, digest: source.agentDigest },
+        action: {
+          kind: 'code_install',
+          src: source.agentDir,
+          dst: layout.agentDir,
+          digest: source.agentDigest,
+          sharedBy: (declared?.siblings ?? []).filter(row => row.layout.agentDir === layout.agentDir).map(row => row.layout.instance),
+        },
         after: homeAfter,
       }),
     );
@@ -2210,7 +2180,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     )
     .map((row) => row.title);
   const after = ['declaration.write'];
-  const command = `provision apply ${instance}`;
+  const { stop: command, runs } = applyCommands(env, instance);
   const plan = declared?.plan ?? null;
   const pendingFacts = (declared?.selinuxPending ?? []).map(row => `relabel ${row.path}: ${row.from} → ${row.to}`);
   let actions: readonly Action[] = [];
@@ -2218,7 +2188,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     out.push(
       item('provision.apply', 'provision', 'change', 'provision apply (after the steps above)', {
         facts: ['the plan is computed once the accounts, code and declaration exist; a refusal then stops the run', ...pendingFacts],
-        commands: [command],
+        commands: runs,
         action: { kind: 'provision_apply', instance },
         after,
       }),
@@ -2244,7 +2214,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
             `the plan refuses today, before these steps: ${pending.join('; ')}. It is recomputed after them, and a refusal then stops the run`,
             ...reasons,
           ],
-          commands: [command],
+          commands: runs,
           action: { kind: 'provision_apply', instance },
           after,
         }),
@@ -2285,7 +2255,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
               ...actions.map(describeAction),
               ...pendingFacts,
             ],
-            commands: [command],
+            commands: runs,
             action: { kind: 'provision_apply', instance },
             after,
           }),
@@ -2301,24 +2271,53 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
   if (changed('code.install')) why.push('the agent code changes');
   if (changed('bun.install')) why.push('Bun changes');
   if (unitWrites.length > 0) why.push('the unit files change');
-  const siblings =
-    env.answers.get('declaration.shared_code') === 'act'
-      ? (declared?.siblings ?? []).filter(row => row.layout.agentDir === layout.agentDir || row.layout.bunBin === layout.bunBin).map(row => row.layout.agentUnitName)
-      : [];
-  if (why.length === 0 && siblings.length === 0) {
-    out.push(right('provision.restart', 'provision', 'restarts', ['nothing to restart']));
-  } else {
-    const units = [layout.agentUnitName, ...(declared?.v2Unit.active === true ? [layout.v2.unit] : []), ...siblings];
-    out.push(
-      item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}`, {
-        facts: [...why, ...(siblings.length > 0 ? [`siblings sharing the code: ${siblings.join(', ')}`] : [])],
-        commands: units.map(unit => `systemctl restart ${unit}.service`),
-        action: { kind: 'unit_restart', units },
-        after: ['provision.apply', 'code.install', 'bun.install'],
-      }),
-    );
-  }
+  out.push(restartItem(env, why, layout, declared));
   return out;
+}
+
+/**
+ * provision.restart: this instance's units, and — on declaration.shared_code=act — every sibling
+ * sharing agent_dir or bun_bin. Each sibling runs root's runtime copy of the shared code and Bun
+ * (RCZ-057): a restart alone would start its OLD copy, so its own provision apply runs first and
+ * rebuilds the copy from the new source, restarting what runs it (owner ruling 2026-12-17, the Q7
+ * invariant on the forward path).
+ */
+function restartItem(env: Env, why: readonly string[], layout: AgentLayout, declared: DeclaredFacts | null): ComparedItem {
+  const siblings = siblingsToApply(env, layout, declared);
+  if (why.length === 0 && siblings.length === 0) return right('provision.restart', 'provision', 'restarts', ['nothing to restart']);
+  const units = [layout.agentUnitName, ...(declared?.v2Unit.active === true ? [layout.v2.unit] : [])];
+  if (siblings.length === 0) {
+    return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}`, {
+      facts: [...why],
+      commands: units.map(unit => `systemctl restart ${unit}.service`),
+      action: { kind: 'unit_restart', units },
+      after: ['provision.apply', 'code.install', 'bun.install'],
+    });
+  }
+  return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}; provision apply ${siblings.join(', ')}`, {
+    facts: [...why, `instances sharing the code: ${siblings.join(', ')} — init runs each one's provision apply (its own declaration) first, which rebuilds its copy of the code and restarts it`],
+    commands: units.map(unit => `systemctl restart ${unit}.service`),
+    action: { kind: 'unit_restart', units, applyFirst: siblings },
+    after: ['provision.apply', 'code.install', 'bun.install'],
+  });
+}
+
+/** The siblings sharing agent_dir or bun_bin whose apply init runs: only on declaration.shared_code=act. */
+function siblingsToApply(env: Env, layout: AgentLayout, declared: DeclaredFacts | null): string[] {
+  if (env.answers.get('declaration.shared_code') !== 'act') return [];
+  return (declared?.siblings ?? []).filter(row => row.layout.agentDir === layout.agentDir || row.layout.bunBin === layout.bunBin).map(row => row.layout.instance);
+}
+
+/**
+ * The apply command init prints: root's kept install.sh `apply` (Q8), never a bare Bun on agent_dir —
+ * and only once a run has kept it (owner ruling 2026-12-17). `stop` is what a refusal names (before
+ * a kept copy: the one first run that keeps it, the Q9 rule); `runs` what an item init runs itself
+ * shows (before a kept copy: nothing — this run is the one that keeps it).
+ */
+function applyCommands(env: Env, instance: string): { readonly stop: string; readonly runs: readonly string[] } {
+  if ((env.ctx.keptInstall ?? null) === null) return { stop: firstRunInstruction(instance), runs: [] };
+  const command = keptApplyCommand(INIT_BASE, instance);
+  return { stop: command, runs: [command] };
 }
 
 function unitOf(path: string): string {
@@ -3183,10 +3182,12 @@ function tailItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] {
   else {
     out.push(
       item('init.keep_ref', 'init', 'change', 'keep the templates for re-runs', {
-        facts: [`root copies of .bun-version, .bun-sha256 and ${env.v1 ? 'the two API samples' : "the v2 API's sample"}, and rerun.env`],
+        facts: [`root copies of install.sh (what every re-run runs), .bun-version, .bun-sha256 and ${env.v1 ? 'the two API samples' : "the v2 API's sample"}`],
         action: {
           kind: 'keep_ref',
           files: [
+            // Root's own installer for every re-run (RCZ-053): the agent tree's copy is never run as root.
+            join(ctx.source.dir, SOURCE_INSTALL_REL),
             join(ctx.source.dir, '.bun-version'),
             join(ctx.source.dir, '.bun-sha256'),
             join(ctx.source.dir, 'publication/server_api/v2/.env.example'),

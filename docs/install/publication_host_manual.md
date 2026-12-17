@@ -128,9 +128,12 @@ install -d -o museum_site -g www-data -m 0750 /home/museum.org/httpdocs
 ```
 
 The site user still owns `httpdocs/` and can change the website as before. It can read
-`dedalo/`, `.bun/` and `host_agent/` but not change them. If a hosting panel or script later
-gives `/home/museum.org` back to the site user, the agent refuses to start and `check` names
-the directory: give it back to root.
+`dedalo/`, `.bun/` and `host_agent/` but not change them. `host_agent/` and `.bun/` are only
+the **sources**: `provision apply` copies the agent's code and Bun into a directory of root's
+outside the home, `/var/lib/dedalo_publication_host/_host/runtime/museum_org/`, and the agent
+and API v2 run that copy. If a hosting panel or script later gives `/home/museum.org` back to
+the site user, what runs is not affected, but the next `provision apply`, `check` or re-run of
+`install.sh` refuses and names the directory: give it back to root.
 
 **Logs.** The web server's logs stay **outside the home**, in the distribution's log directory,
 one directory per site. Root opens them, and a log under `/home` breaks the server on a host
@@ -283,22 +286,16 @@ root at the next `apply`. Step 4's `check` therefore requires:
 - no `.test-tmp/` (*a test scratch tree*, left where the agent's suite ran) and no
   development dependency in `node_modules/`.
 
-`check` also walks the whole tree, without following symbolic links, and tests that the
-agent, with the groups its service runs with, can traverse every directory above
-`agent_dir`, list and enter every directory in it and read every file. A tree copied
-without the `chmod` above is refused with one line that counts the entries and names up to
-three (more are shown as `…`):
-
-```text
-agent_dir '/home/museum.org/host_agent' holds 2 entries not readable by museum_org_agent (the agent) ('/home/museum.org/host_agent/package.json', '/home/museum.org/host_agent/src/index.ts') — chmod -R u=rwX,go=rX /home/museum.org/host_agent
-```
-
-The fix is the `chmod` it prints, the same one as above. A problem on `agent_dir` itself gets
-its own line (*'/home/museum.org/host_agent' is not readable by …* or *cannot be traversed
-by …*), with the same fix. The walk stops at 20000 entries, and a directory it cannot list
-stops it too. Either way `check` refuses rather than skip the rest: *agent_dir … could not
-be walked whole (…) — whether museum_org_agent (the agent) can read every file of it is
-unproven*. `agent_dir` must hold the agent's code only.
+`check` also walks the whole tree, without following symbolic links, and refuses it when any
+entry belongs to another account than root or is writable by group or others: `apply` copies
+the agent's code from it. The agent never reads this directory: it runs root's own copy,
+which `apply` makes under `/var/lib/dedalo_publication_host/_host/runtime/museum_org/` (owned
+by root, directories `0755`, files `0644`) from `package.json`, `src/` and the production
+packages in `node_modules/`, and refreshes whenever the code changes, restarting the agent.
+A tree only root can read is therefore fine. The walk stops at 20000 entries, and a directory
+it cannot list stops it too. Either way `check` refuses rather than skip the rest:
+*agent_dir … could not be walked whole (…) — root copies the code it runs from this tree, so
+every entry must be judged*. `agent_dir` must hold the agent's code only.
 
 #### The site's Bun {#one-bun-per-site}
 
@@ -362,12 +359,13 @@ checksum form above is the documented one.
 Unlike on the work system, this copy belongs to **root**, not to the site's user: it runs
 the agent, which holds the `sudo` and polkit grants, so whoever could replace it would inherit
 them. `check` refuses a Bun binary, or a directory above it, that anyone but root owns or can
-write. It also refuses one that an account running it cannot read and execute, the agent or
-`museum_org_api`, or a directory above it that account cannot traverse. Installed with mode
-`0755` as above it passes. The refusal names the account and the fix, for example
-*bun_bin '/home/museum.org/.bun/bin/bun' is not executable by museum_org_api (v2) — chmod o+x
-/home/museum.org/.bun/bin/bun*. `php_bin` is judged the same way for the agent, which runs it
-to check v1 releases.
+write. Neither the agent nor `museum_org_api` runs this file: `apply` copies it into root's
+runtime copy (`/var/lib/dedalo_publication_host/_host/runtime/museum_org/current/bun`, `0755`), and
+both services run that copy, so a home handed back to the site user cannot change what they
+run. `php_bin` is still run in place by the agent (to check v1 releases): `check` refuses one
+the agent cannot read and execute, or a directory above it the agent cannot traverse, naming
+the fix, for example *php_bin '/usr/bin/php8.3' is not readable and executable by
+museum_org_agent (the agent) — chmod o+rx /usr/bin/php8.3*.
 
 The panel's Bun version row compares the version the binary reports with the pin. It shows
 version drift, not integrity: the checksum step above is what checks the bytes. To upgrade
@@ -412,8 +410,7 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
     "unit": "dedalo-publication-api-v2-museum_org",
     "user": "museum_org_api",
     "group": "museum_org_api",
-    "port": 3100,
-    "health_url": "http://127.0.0.1:3100/health"
+    "health_url": "http://localhost/health"
   }
 }
 ```
@@ -438,8 +435,7 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
     "unit": "dedalo-publication-api-v2-museum_org",
     "user": "museum_org_api",
     "group": "museum_org_api",
-    "port": 3100,
-    "health_url": "http://127.0.0.1:3100/health"
+    "health_url": "http://localhost/health"
   }
 }
 ```
@@ -539,7 +535,8 @@ with no refusal.
 `dedalo_pubagent` with the account `dedalo` in it (Dédalo is restarted).
 
 `provision apply` never creates accounts (the [guided install](publication_host_init.md) does, after you
-confirm). Create the ones your declaration names. Name every per-instance account after the
+confirm). Its one exception is the v2 socket group, `museum_org_v2sock` (below), which is not an
+account. Create the ones your declaration names. Name every per-instance account after the
 site, so that a second site never collides:
 
 ```bash
@@ -570,6 +567,16 @@ On RHEL, Rocky and Alma the nologin shell is `/sbin/nologin`.
 (`SupplementaryGroups=`), so no existing account changes. Without it, `apply` refuses and prints
 the `groupadd` line above.
 
+Do not create the group `museum_org_v2sock`: `provision apply` does. It is the group of v2's
+socket, and only the web server's account (`www-data`, or `apache` or `nginx` on RHEL) and the
+agent are in it. `apply` creates the group, adds the web server's account to it, and reloads
+the web server. It is the account of the web server that serves the site, because the v2 proxy is
+in the site's configuration; a separate media server's account is never added. `apply` only ever
+touches this site's group, and a re-run that finds it right changes nothing. The agent's service
+gets the group through its unit, like `dedalo_pubhost`.
+Without a `site` block in the declaration, `apply` cannot know which web server proxies v2:
+`check` then prints the `usermod -aG museum_org_v2sock <account>` line for you to run.
+
 - **`engine_group`** (one machine) is the group that may reach the agent (step 2 says how to
   create it and how to check that `dedalo` is alone in it). Never use the agent's group or a group
   the web server or a pool shares, and never add any other user to it. If `check` says it does not exist,
@@ -594,15 +601,35 @@ site's web include and, in the home layout, the site's log directory
 on an SELinux host, the file contexts and the v2 port label
 ([RHEL, Rocky and Alma](publication_host_rhel.md)).
 
-Root has no `bun` of its own when each site has its own Bun: run every `provision` command
-with the site's Bun, from the site's copy of the code. The `cd` is part of the command.
+Root runs `provision check` and `provision apply` through its own copy of `install.sh`, never
+straight from the site's copy of the code. Keep that copy once, with the `install.sh` of the
+code you checked in step 1, then run `check` and `apply` through it, now and every time after:
 
 ```bash
-# publication host, as root
-cd /home/museum.org/host_agent
-/home/museum.org/.bun/bin/bun run provision check museum_org    # what would change; writes nothing
-/home/museum.org/.bun/bin/bun run provision apply museum_org    # directories, units, `sudo` and polkit rules, certificates, the token (not the media rules: the panel applies those)
+# publication host, as root — once: keeps root's copy of install.sh
+sh /home/museum.org/host_agent/deploy/install.sh museum_org --keep
+# what would change; writes nothing
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org check
+# every provision apply: directories, units, `sudo` and polkit rules, certificates, the token (not the media rules: the panel applies those)
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply
 ```
+
+`--keep` reads `agent_dir` and `bun_bin` from the declaration (step 2), each on a line of its
+own, and must be run from that `agent_dir`. Before it writes anything, it checks that both
+belong to root, with every directory above them and every file below `agent_dir`, and that no
+other account can change them. It then writes
+`/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh`, root's alone, and runs no
+Bun. Every later run of that copy reads `agent_dir` and `bun_bin` from the declaration again: after
+a Bun upgrade, change `bun_bin` in the declaration and the next `check` or `apply` uses the new Bun.
+From then on, re-runs, `check` and `apply` go through that copy, which repeats the same check
+before Bun runs any of the agent's code. Run `--keep` again after you copy new agent code
+([upgrading the agent's code](publication_host_operations.md#upgrading-the-agents-code)): when
+the code's `install.sh` differs from the kept one, it replaces the kept one and prints both
+sha256 sums; when they are the same, it says so and changes nothing. The copy is written to
+disk before it replaces the old one, so a power cut leaves the old copy or the new one. A copy
+that does not end with its last line (an empty or cut-off file) refuses to run, and `--keep`
+never keeps one. `check` and `apply` take nothing after them. `bun run provision check` and `bun run provision apply`, run from the code
+directory with the site's Bun, are for development: they run that code without the check.
 
 On a fresh host, `check` lists one `would: …` line per change and ends with *N action(s)
 would change instance … — run 'apply' to make them*. That is its normal answer, not a
@@ -1085,12 +1112,12 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     Require all denied
 </Directory>
 
-# Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
+# Publication API v2, on its unix socket /run/dedalo_publication_v2/museum_org/live/v2.sock. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
 # /dedalo/publication/server_api/v2 without its slash is sent to /dedalo/publication/server_api/v2/ (the Location below matches only below it; the query is kept).
 RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server_api/v2/
 <Location /dedalo/publication/server_api/v2/>
-    ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
-    ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/
+    ProxyPass        unix:/run/dedalo_publication_v2/museum_org/live/v2.sock|http://localhost/dedalo/publication/server_api/v2/
+    ProxyPassReverse http://localhost/dedalo/publication/server_api/v2/
 </Location>
 ```
 
@@ -1104,12 +1131,12 @@ no PHP handler:
 # The agent's media rules: before any other /dedalo alias. Absent until the first push.
 IncludeOptional /home/museum.org/dedalo/rules/dedalo_media_publication.apache.conf
 
-# Publication API v2, on 127.0.0.1:3100. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
+# Publication API v2, on its unix socket /run/dedalo_publication_v2/museum_org/live/v2.sock. The path passes unchanged: v2 runs with BASE_PATH=/dedalo/publication/server_api/v2.
 # /dedalo/publication/server_api/v2 without its slash is sent to /dedalo/publication/server_api/v2/ (the Location below matches only below it; the query is kept).
 RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server_api/v2/
 <Location /dedalo/publication/server_api/v2/>
-    ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/
-    ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/
+    ProxyPass        unix:/run/dedalo_publication_v2/museum_org/live/v2.sock|http://localhost/dedalo/publication/server_api/v2/
+    ProxyPassReverse http://localhost/dedalo/publication/server_api/v2/
 </Location>
 ```
 
@@ -1213,7 +1240,8 @@ first, or the public check says **unknown**.
 One server can host several publication hosts, for example one per website, each paired
 with the work system under its own name. Each instance is a declaration of its own,
 `/etc/dedalo_publication_host/<instance>.json`, and a home directory of its own (step 0),
-provisioned on its own (`bun run provision apply <instance>`). Name every per-instance
+provisioned on its own (`sh /var/lib/dedalo_publication_host_init/<instance>/kept/install.sh <instance> apply`,
+after its own `--keep`, step 4). Name every per-instance
 account after its site.
 
 The provisioner names these after the instance, so two instances never share them:
@@ -1237,7 +1265,7 @@ You choose the rest, and each instance needs its own:
 | --- | --- |
 | `agent_user`, `v1.user`, `v2.user` | permissions are granted by user, and the v1 user is the only one that can read its site's v1 configuration ([who owns what](publication_host_concepts.md#who-owns-and-runs-what)). Two instances sharing a user could each change the other's media rules and API releases, so a flaw in one would reach the other |
 | `v2.group` | it reads the v2 API configuration, which holds that API's settings |
-| `v2.unit`, `v2.port` and its `health_url` | two v2 services cannot have one name or listen on one port. The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit |
+| `v2.unit` | two v2 services cannot have one name. (v2 has no port: each instance's v2 listens on its own unix socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, named after the instance, so two instances never share one.) The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit |
 | `listen` port (two machines) | two agents cannot listen on one address and port |
 | `state_root`, and a `copy` media root | each instance writes only its own directories |
 | `site.domain` | one site, one instance |

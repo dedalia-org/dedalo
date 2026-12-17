@@ -1,8 +1,8 @@
 /**
  * THE systemd DIRECTIVE CENSUS (spec S10): the oldest systemd that understands each directive FORM
  * the unit renderers emit. Every supported OS ships systemd ≥ 252 (Debian 12, EL 9), so the units
- * have ONE profile: SYSTEMD_FLOOR (layout.ts, 249 — SocketBindAllow=/SocketBindDeny=, the v2 units'
- * own-port bind rule, RCY-104; 247 brought LoadCredential= and ProtectProc=). Every renderer
+ * have ONE profile: SYSTEMD_FLOOR (layout.ts, 249 — SocketBindAllow=/SocketBindDeny=, the units'
+ * bind rule: v2 none, a TLS agent its own port, RCZ-049; 247 brought LoadCredential= and ProtectProc=). Every renderer
  * passes its lines through `checkDirectives`, which throws on a form the table does not date: a
  * renderer cannot emit a directive nobody dated. Every row is at most SYSTEMD_FLOOR (held by
  * tests/provision_render_units.test.ts), so no unit carries a form a supported host's systemd
@@ -56,6 +56,9 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('RuntimeDirectoryMode', null, 211),
   row('UMask', null, 1),
   row('Restart', null, 1),
+  // the audit-rotate ONESHOT's form (render/audit_rotate.ts): Type=oneshot refused any Restart= but
+  // `no` before systemd 244 — dated by the value only the oneshot renders
+  row('Restart', 'on-abnormal', 244),
   row('RestartSec', null, 1),
   row('TimeoutStartSec', null, 1),
   row('TimeoutStopSec', null, 1),
@@ -78,6 +81,8 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('SystemCallFilter', '@system-service', 231),
   row('PrivateTmp', null, 1),
   row('PrivateDevices', null, 209),
+  // render/audit_rotate.ts: root's rotator keeps only the capabilities it uses (RCZ-052); predates the version notes
+  row('CapabilityBoundingSet', null, 1),
   row('ProtectKernelTunables', null, 232),
   row('ProtectKernelModules', null, 232),
   row('ProtectKernelLogs', null, 244),
@@ -89,7 +94,7 @@ export const SYSTEMD_DIRECTIVE_FLOORS: readonly DirectiveFloor[] = Object.freeze
   row('RestrictAddressFamilies', null, 211),
   // render/audit_rotate.ts: no network at all (BPF cgroup IP filter, systemd 235)
   row('IPAddressDeny', null, 235),
-  // render/unit_v2.ts: v2 binds only its own port, the scratch template only its band (RCY-104)
+  // render/unit_v2.ts: v2 binds no IP port (SocketBindDeny=any, RCZ-049); unit_agent.ts: a TLS agent only its own
   row('SocketBindAllow', null, 249),
   row('SocketBindDeny', null, 249),
   row('ReadWritePaths', null, 231),

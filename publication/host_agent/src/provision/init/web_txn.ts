@@ -24,7 +24,9 @@
  * src/rules/host_map.ts renderHostMap from one `_seed` contribution) with `contrib/_seed.json`, the
  * provisioned include is written when absent, the hand map is removed (a stand-alone file: the file;
  * mixed into another file: only the blocks), then ONE configtest and reload; any failure restores the
- * hand map and removes every seeded file.
+ * hand map and removes every seeded file. What the file holds afterwards is seedAfter's — ONE
+ * spelling: act journals its sha (afterSha) before the transaction, which refuses to write other
+ * bytes, so `--resume` settles a run killed after the rewrite by that sha (RCZ-184).
  *
  * Results use act's TxnResult vocabulary; every `reason` is one of OUR sentences, never file content.
  */
@@ -64,6 +66,13 @@ export interface MapSeedRequest {
   readonly standalone: boolean;
   readonly backup: string;
   readonly seeded: readonly string[];
+  /**
+   * The sha of the bytes the hand-map file holds once seeded (seedAfter: the kept lines, or the
+   * include when the hand map sat at its path), null when the file goes. act computes and journals
+   * it (resume settles a crashed run by it, RCZ-184); when given, the transaction refuses to write
+   * bytes whose sha differs — what resume compares with is what was written.
+   */
+  readonly afterSha?: string | null;
 }
 
 /** act.ts TxnResult. */
@@ -304,6 +313,32 @@ export function hostMapSeedFiles(host: { readonly nginxMapDir: string; readonly 
 }
 
 /**
+ * What the hand-map file (`target`, its decoded `text`) holds once seeded — ONE spelling for act
+ * (journaled as afterSha, RCZ-184) and the transaction (written): a stand-alone file goes (null)
+ * unless it sat at the provisioned include's path (then the include's body); a mixed file keeps
+ * every line but the hand map's (handMapLines).
+ */
+export function seedAfter(text: string, target: string, standalone: boolean, layout: AgentLayout): { text: string | null } | { why: string } {
+  const include = layout.host.nginxMapInclude;
+  if (standalone) {
+    if (target !== include) return { text: null };
+    const artifact = nginxMapIncludeRenderer.render(layout, PENDING_FACTS)[0];
+    return artifact === undefined ? { why: 'the provisioned include could not be rendered' } : { text: artifact.body };
+  }
+  const found = handMapLines(text);
+  if ('why' in found) return { why: `the hand map was not recognised: ${found.why}` };
+  const drop = new Set(found.lines);
+  return { text: text.split('\n').filter((_, index) => !drop.has(index)).join('\n') };
+}
+
+/** seedAfter's sha (null: the file goes), or why the file cannot be seeded. */
+export function seedAfterSha(text: string, target: string, standalone: boolean, layout: AgentLayout): { sha: string | null } | { why: string } {
+  const after = seedAfter(text, target, standalone, layout);
+  if ('why' in after) return after;
+  return { sha: after.text === null ? null : sha256(after.text) };
+}
+
+/**
  * One transaction under the host web lock: seed the host map from the hand map, then remove it.
  * ONLY onto a host with no host map yet (RCY-262): a live map — rendered by root from the
  * instances' contributions, or seeded by an earlier run — or a `_seed.json` already there is
@@ -344,6 +379,11 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
     const includeArtifact = nginxMapIncludeRenderer.render(ports.layout, PENDING_FACTS)[0];
     if (includeArtifact === undefined) return { outcome: 'failed', reason: 'the provisioned include could not be rendered' };
     const encoder = new TextEncoder();
+    const after = seedAfter(text, request.target, request.standalone, ports.layout);
+    if ('why' in after) return { outcome: 'failed', reason: after.why };
+    if (request.afterSha !== undefined && (after.text === null ? null : sha256(after.text)) !== request.afterSha) {
+      return { outcome: 'failed', reason: 'the bytes to write are not the ones journaled; nothing was written, re-run' };
+    }
 
     ports.io.writeBytesAtomic(request.backup, before.bytes, 0o600, ports.rootUid, ports.rootGid);
     const created: string[] = [];
@@ -366,10 +406,8 @@ export function seedNginxMap(request: MapSeedRequest, ports: WebTxnPorts): TxnRe
       // The hand map goes: a stand-alone file entirely, a mixed one only its blocks.
       if (request.standalone) {
         if (request.target !== include) removeCreated(ports.io, request.target);
-      } else {
-        const drop = new Set(found.lines);
-        const kept = all.filter((_, index) => !drop.has(index)).join('\n');
-        ports.io.writeBytesAtomic(request.target, encoder.encode(kept), before.mode, before.uid, before.gid);
+      } else if (after.text !== null) {
+        ports.io.writeBytesAtomic(request.target, encoder.encode(after.text), before.mode, before.uid, before.gid);
       }
       // The provisioned include, when absent now (or when the hand map sat at its very path).
       if (request.seeded.includes(include) || request.target === include) {

@@ -70,7 +70,10 @@ function plantedCheckout(): { repo: string; marker: string } {
 	const filter = join(root, 'clean.sh');
 	writeFileSync(
 		filter,
-		`#!/bin/sh\nif sh -c ': </dev/tty' 2>/dev/null; then echo 'filter tty=yes' >> '${marker}'; else echo 'filter tty=no' >> '${marker}'; fi\ncat\n`,
+		// The filter also records the first line of every REGULAR file it holds open above stderr
+		// (RCZ-169): 3-9, all a POSIX sh can name. git's own pipes (macOS git hands its filter one)
+		// are not files and are never read, so a held caller file is told apart by its content.
+		`#!/bin/sh\nif sh -c ': </dev/tty' 2>/dev/null; then echo 'filter tty=yes' >> '${marker}'; else echo 'filter tty=no' >> '${marker}'; fi\nfor n in 3 4 5 6 7 8 9; do if (: <&"$n") 2>/dev/null && [ -f "/dev/fd/$n" ]; then echo "filter fd $n holds: $(head -n 1 "/dev/fd/$n")" >> '${marker}'; fi; done\ncat\n`,
 		{ mode: 0o755 },
 	);
 	git('config', 'core.fsmonitor', fsmonitor);
@@ -117,6 +120,40 @@ describe("install.sh: the source owner's git children run outside root's session
 		expect(out).toMatch(
 			new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`),
 		);
+	});
+
+	// RCZ-169: root holds the instance lock on fd 9 (take_install_lock's `exec 9<`) while main asks
+	// for the line; the account's code must not get it (flock(LOCK_UN) on the shared open file
+	// description releases root's lock), nor any other descriptor of root's above stderr (fd 5 here).
+	// The control holds the same descriptors around a plain git: the filter DOES inherit them, so
+	// the leg is not vacuous.
+	const heldFiles = (): { lock: string; other: string; open: string } => {
+		const lock = join(SCRATCH, `lock${serial++}`);
+		const other = join(SCRATCH, `other${serial++}`);
+		writeFileSync(lock, 'ROOT-INSTALL-LOCK\n');
+		writeFileSync(other, 'ROOT-OTHER-FD\n');
+		return { lock, other, open: `exec 9<'${lock}' 5<'${other}';` };
+	};
+
+	test("control: a plain git child's filter inherits the caller's fd 9 (the lock) and fd 5", () => {
+		const { repo, marker } = plantedCheckout();
+		const { open } = heldFiles();
+		underPty(`${open} git -C '${repo}' status --porcelain >/dev/null 2>&1`, '/usr/bin:/bin');
+		const seen = readFileSync(marker, 'utf8');
+		expect(seen).toContain('filter fd 9 holds: ROOT-INSTALL-LOCK');
+		expect(seen).toContain('filter fd 5 holds: ROOT-OTHER-FD');
+	});
+
+	test("through the door: the owner's code holds no descriptor of root's — the lock's fd 9 above all", () => {
+		const { repo, marker } = plantedCheckout();
+		const { open } = heldFiles();
+		const bin = standIns(join(SCRATCH, `bin${serial++}`));
+		const out = underPty(`${open} ${libCall(`"$(id -un)" '${repo}'`)}`, `${bin}:/usr/bin:/bin`);
+		const seen = readFileSync(marker, 'utf8');
+		expect(seen).toContain('filter tty=no'); // the filter ran: the leg is not vacuous
+		expect(seen).not.toContain('ROOT-INSTALL-LOCK');
+		expect(seen).not.toContain('ROOT-OTHER-FD');
+		expect(out).toMatch(new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`));
 	});
 
 	test('whatever the owner\'s side prints, root\'s terminal gets a HEAD of hex digits or "unknown", a count of digits or "?"', () => {

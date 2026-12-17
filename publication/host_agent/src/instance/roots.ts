@@ -55,6 +55,24 @@ export const [PUBLICATION_API_DIR, RULES_DIR, AUDIT_DIR] = STATE_SUBDIRS;
 /** The audit trail's file inside AUDIT_DIR (agent-owned, append-only file; root-owned directory). */
 export const AUDIT_FILE_NAME = 'audit.jsonl';
 
+/** The audit directory's mode while the agent may reach its trail (the provisioner: root 0755). */
+export const AUDIT_DIR_OPEN_MODE = 0o755;
+/**
+ * …and while root's rotation prepares and swaps in the next live file (audit_chain.ts swapLive,
+ * RCZ-047): no search for anyone else. A root-owned audit/ at exactly this mode IS that window — a
+ * swap in progress, or one killed inside it (SIGKILL, OOM, power cut) that root's next rotator run
+ * reopens. Defined here, beside the rest of the state tree, so the boot preflight and the rotator
+ * read one constant (audit_chain.ts re-exports it).
+ */
+export const AUDIT_DIR_CLOSED_MODE = 0o700;
+/**
+ * How long the boot preflight waits for a CLOSED audit directory to reopen: a live swap takes
+ * milliseconds; a killed one is reopened by root's rotator unit, which the agent unit
+ * wants and is ordered after (render/unit_agent.ts) — so a boot that still finds it closed past
+ * this bound refuses, saying exactly that.
+ */
+export const AUDIT_CLOSED_WAIT_MS = 10_000;
+
 export type StateTreeOwner = 'root' | 'agent';
 
 /**
@@ -103,7 +121,20 @@ export interface PreflightOptions {
    * after it (an unprivileged suite cannot set chattr +a); src/index.ts passes no options.
    */
   readonly appendOnlyProbe?: (path: string) => string;
+  /**
+   * The bounded wait for a closed audit directory (AUDIT_CLOSED_WAIT_MS, a synchronous sleep:
+   * the preflight runs before the agent serves anything). Injectable so a gate bounds it.
+   */
+  readonly auditClosedWait?: AuditClosedWait;
 }
+
+/** The closed-audit-directory wait: its bound, and how a pause is taken. */
+export interface AuditClosedWait {
+  readonly ms: number;
+  sleep(ms: number): void;
+}
+
+const AUDIT_CLOSED_WAIT: AuditClosedWait = { ms: AUDIT_CLOSED_WAIT_MS, sleep: (ms) => Bun.sleepSync(ms) };
 
 /**
  * THE PREFLIGHT, in order:
@@ -118,7 +149,8 @@ export interface PreflightOptions {
  *      backend (config.ts RULES_DIR — the include the work instance's backend loads), that
  *      directory too: real, the agent's own, never group- or world-writable (it is group-
  *      READABLE: the backend reads it), and the same probe;
- *   5. audit/: 'enforce' — root-owned directory, an existing agent-owned regular file that
+ *   5. audit/: 'enforce' — root-owned directory (CLOSED by a rotation — root 0700 — is waited
+ *      for within AUDIT_CLOSED_WAIT_MS, then refused as exactly that), an existing agent-owned regular file that
  *      is append-only, an O_APPEND probe (no create), then the ANCESTRY (auditAncestryProblem:
  *      STATE_ROOT and every ancestor up to /, lexical and real, root-owned and not writable
  *      by others unless sticky); 'suite' — mode only, then an O_APPEND|O_CREAT probe.
@@ -192,6 +224,7 @@ export function bootPreflight(
   assertOwnerAndMode(`STATE_ROOT/${AUDIT_DIR}`, auditDir, uid, rootUid, STATE_TREE_OWNERSHIP.audit);
   if (protection === 'enforce') {
     // Stricter than the shared rule: in enforce mode audit/ must be ROOT's, never the agent's.
+    awaitAuditDirOpen(auditDir, rootUid, options.auditClosedWait ?? AUDIT_CLOSED_WAIT);
     assertAuditEnforced(auditDir, uid, rootUid, options.appendOnlyProbe ?? probeAppendOnly);
   } else {
     probeAppend(join(auditDir, AUDIT_FILE_NAME), true);
@@ -267,6 +300,52 @@ export function auditAncestryProblem(auditDir: string, rootUid: number, fs: Ance
   return null;
 }
 
+/** Is audit/ in a rotation's closed window: root's, at exactly AUDIT_DIR_CLOSED_MODE? */
+function auditDirClosed(auditDir: string, rootUid: number): boolean {
+  const st = lstatSync(auditDir);
+  return st.uid === rootUid && (st.mode & 0o777) === AUDIT_DIR_CLOSED_MODE;
+}
+
+/**
+ * A CLOSED audit directory (RCZ-047) is not a missing trail: root's rotation is swapping in the
+ * next live file, or was killed inside that window. Waited for within the bound; still closed
+ * past it, refused as exactly that, with the way out — never "does not exist".
+ */
+function awaitAuditDirOpen(auditDir: string, rootUid: number, wait: AuditClosedWait): void {
+  const deadline = Date.now() + wait.ms;
+  while (auditDirClosed(auditDir, rootUid)) {
+    if (Date.now() >= deadline) {
+      throw new PreflightRefused(
+        'assertAuditTrail',
+        `STATE_ROOT/${AUDIT_DIR} ('${auditDir}') is CLOSED (mode ${AUDIT_DIR_CLOSED_MODE.toString(8)}) and stayed ` +
+          `closed past ${wait.ms} ms: root's audit rotation is swapping in the next live file, or was killed ` +
+          `inside that window (a crash, the OOM killer, a power cut). Root's rotator reopens it on its next run: ` +
+          `the agent unit starts '<agent unit>-audit-rotate.service' before itself, and its timer runs hourly — ` +
+          `run 'systemctl start <agent unit>-audit-rotate.service' (its journal says what it recovered), then ` +
+          `'systemctl reset-failed <agent unit>' and start the agent.`,
+      );
+    }
+    wait.sleep(100);
+  }
+}
+
+/** Why the trail could not be lstat'ed, by its errno — EACCES is a directory this account cannot search, never "does not exist". */
+function trailUnreachable(file: string, code: string | undefined): string {
+  if (code === 'ENOENT') {
+    return (
+      `the audit trail '${file}' does not exist. The provisioner creates it agent-owned and ` +
+      `append-only (chattr +a); the agent cannot create a file in its root-owned directory.`
+    );
+  }
+  if (code === 'EACCES') {
+    return (
+      `the audit trail '${file}' cannot be reached (EACCES): its directory does not let this account ` +
+      `search it. The provisioner creates it root:root 0755 (0700 only while root's rotation swaps the trail).`
+    );
+  }
+  return `the audit trail '${file}' could not be inspected (${code ?? 'error'}).`;
+}
+
 function assertAuditEnforced(
   auditDir: string,
   uid: number | null,
@@ -292,12 +371,8 @@ function assertAuditEnforced(
     isFile = st.isFile();
     mode = st.mode;
     owner = st.uid;
-  } catch {
-    throw new PreflightRefused(
-      'assertAuditTrail',
-      `the audit trail '${file}' does not exist. The provisioner creates it agent-owned and ` +
-        `append-only (chattr +a); the agent cannot create a file in its root-owned directory.`,
-    );
+  } catch (error) {
+    throw new PreflightRefused('assertAuditTrail', trailUnreachable(file, (error as NodeJS.ErrnoException).code));
   }
   if (!isFile) {
     throw new PreflightRefused('assertAuditTrail', `the audit trail '${file}' is not a regular file (a symlink is refused).`);

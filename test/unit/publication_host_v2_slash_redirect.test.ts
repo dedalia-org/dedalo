@@ -10,7 +10,9 @@
  *
  * What a text check cannot prove: that the server, with the include as rendered, really answers
  * that way and still proxies `<v2 path>/` to v2. So the include is rendered for a v2-only site
- * whose v2 port is a scratch Bun server (echoing the path it was asked), loaded into a scratch
+ * whose v2 is a scratch Bun server on a unix socket (echoing the path it was asked — v2 listens on
+ * its socket since RCZ-049, so this also proves the rendered `ProxyPass unix:…|http://localhost…`
+ * and `proxy_pass http://unix:…:…` forms really reach it), loaded into a scratch
  * nginx and a scratch Apache (scripts/lib/web_server_harness.ts main confs, the caller's uid,
  * loopback), and both are asked:
  *   - `<v2>?lang=lg-spa`  → 301, Location `<v2>/?lang=lg-spa`;
@@ -37,13 +39,14 @@ const NGINX =
 const APXS =
 	Bun.which('apxs') ?? Bun.which('apxs', { PATH: '/usr/bin:/usr/sbin:/opt/homebrew/bin' });
 
-const DIR = mkdtempSync(join(tmpdir(), 'zz-v2-slash-'));
+// Short: a unix socket path is at most ~103 bytes, and macOS's tmpdir() is long.
+const DIR = mkdtempSync(join(tmpdir(), 'v2s-'));
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
 
 const V2 = '/museo/api/v2';
 
-/** A v2-only site whose v2 listens on <port>; its state root (the media-rules include) is scratch. */
-function layoutFor(server: 'apache' | 'nginx', port: number, root: string) {
+/** A v2-only site; its state root (the media-rules include) is scratch. */
+function layoutFor(server: 'apache' | 'nginx', root: string) {
 	const declaration: HostDeclaration = {
 		instance: 'test',
 		listen: { kind: 'unix' },
@@ -61,19 +64,27 @@ function layoutFor(server: 'apache' | 'nginx', port: number, root: string) {
 			unit: 'dedalo-publication-api-v2',
 			user: 'dedalo-api-v2',
 			group: 'dedalo-api-v2',
-			port,
-			health_url: `http://127.0.0.1:${port}/health`,
+			health_url: 'http://localhost/health',
 		},
 		site: { domain: 'museum.example.org', os_family: 'debian', api_paths: { v2: V2 } },
 	} as HostDeclaration;
 	return derive(declaration);
 }
 
-/** The scratch v2: answers every request with the path and query it was asked. */
-function fakeV2(port: number) {
+/**
+ * The include as rendered, with ONE substitution: the production socket path (under /run, not
+ * creatable here) becomes the scratch v2's socket. Every other byte is the renderer's.
+ */
+function includeOn(render: string, layout: ReturnType<typeof layoutFor>, socket: string): string {
+	const live = layout.v2.sockets.live;
+	if (!render.includes(live)) throw new Error(`the rendered include names no ${live}`);
+	return render.replaceAll(live, socket);
+}
+
+/** The scratch v2 on a unix socket: answers every request with the path and query it was asked. */
+function fakeV2(socket: string) {
 	return Bun.serve({
-		port,
-		hostname: '127.0.0.1',
+		unix: socket,
 		fetch: (request) => {
 			const url = new URL(request.url);
 			return new Response(`v2 ${url.pathname}${url.search}`);
@@ -124,9 +135,10 @@ describe.skipIf(nginxMissing && !LINUX)('nginx: <v2> without its slash → 301 <
 		const root = join(DIR, 'nginx');
 		const tmp = join(root, 'nginx_tmp');
 		mkdirSync(tmp, { recursive: true });
-		const v2Port = freePort();
+		const socket = join(root, 'v2.sock');
 		const port = freePort();
-		writeFileSync(join(root, 'web.nginx.conf'), nginxWebInclude(layoutFor('nginx', v2Port, root)));
+		const layout = layoutFor('nginx', root);
+		writeFileSync(join(root, 'web.nginx.conf'), includeOn(nginxWebInclude(layout), layout, socket));
 		writeFileSync(
 			join(root, 'nginx.conf'),
 			[
@@ -147,7 +159,7 @@ describe.skipIf(nginxMissing && !LINUX)('nginx: <v2> without its slash → 301 <
 				'',
 			].join('\n'),
 		);
-		const v2 = fakeV2(v2Port);
+		const v2 = fakeV2(socket);
 		const server = Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
 			stdin: 'ignore',
 			stdout: 'pipe',
@@ -173,11 +185,12 @@ describe.skipIf(apacheMissing && !LINUX)('Apache: <v2> without its slash → 301
 	test('the rendered include, loaded by Apache: 301 with the query, the slashed path proxied unchanged', async () => {
 		const root = join(DIR, 'apache');
 		mkdirSync(join(root, 'www'), { recursive: true });
-		const v2Port = freePort();
+		const socket = join(root, 'v2.sock');
 		const port = freePort();
+		const layout = layoutFor('apache', root);
 		writeFileSync(
 			join(root, 'web.apache.conf'),
-			apacheWebInclude(layoutFor('apache', v2Port, root)),
+			includeOn(apacheWebInclude(layout), layout, socket),
 		);
 		writeFileSync(
 			join(root, 'httpd.conf'),
@@ -185,7 +198,7 @@ describe.skipIf(apacheMissing && !LINUX)('Apache: <v2> without its slash → 301
 				modules: ['proxy', 'proxy_http'],
 			}),
 		);
-		const v2 = fakeV2(v2Port);
+		const v2 = fakeV2(socket);
 		const server = Bun.spawn(
 			[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
 			{

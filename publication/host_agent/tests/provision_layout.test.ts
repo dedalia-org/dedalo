@@ -236,19 +236,21 @@ describe('derive — unix instance', () => {
       MEDIA_ROOT: '/mnt/dedalo_media',
       PHP_BIN: '/usr/bin/php',
       V2_UNIT: 'dedalo-publication-api-v2',
-      V2_HEALTH_URL: 'http://127.0.0.1:3100/health',
+      V2_HEALTH_URL: 'http://localhost/health',
+      V2_SOCKET: '/run/dedalo_publication_v2/test/live/v2.sock',
       RELEASES_RETAINED: '3',
     });
     for (const key of Object.keys(layout.envVars)) expect(SECRET_LOOKING_KEY.test(key)).toBe(false);
   });
 
-  test('owners and groups resolve from the declaration; the agent joins the v2 group only', () => {
+  test('owners and groups resolve from the declaration; the agent joins the v2 group and the v2 socket group only', () => {
     expect(ownerName(layout, 'agent')).toBe('dedalo-pubhost');
     expect(groupName(layout, 'v2Group')).toBe('dedalo-api-v2');
     expect(groupName(layout, 'engineGroup')).toBe('dedalo');
     expect(layout.v1!.user).toBe('dedalo-api-v1');
     // No web/v1 group: the agent never reads the v1 configuration (v1/shared is root:root 0711).
-    expect(layout.identity.agentSupplementaryGroups).toEqual(['dedalo-api-v2']);
+    // …plus the v2 socket group (Q5): it connects to v2's socket. Held by the unit only.
+    expect(layout.identity.agentSupplementaryGroups).toEqual(['dedalo-api-v2', 'test_v2sock']);
     expect(MODES.v1Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
   });
 
@@ -287,24 +289,25 @@ describe('derive — refusals name the field', () => {
     expect(refusedField({ ...tlsDeclaration(), engine_group: 'dedalo' })).toBe('engine_group');
   });
 
-  test('health url: loopback, http, same port, no query', () => {
+  test('health url (RCZ-049): http://localhost, no port (v2 has none), no query — only its path is sent, over the socket', () => {
     const decl = unixDeclaration();
     const withUrl = (health_url: string): HostDeclaration => ({ ...decl, v2: { ...decl.v2, health_url } });
-    expect(refusedField(withUrl('http://10.0.0.1:3100/h'))).toBe('v2.health_url');
-    expect(refusedField(withUrl('https://127.0.0.1:3100/h'))).toBe('v2.health_url');
-    expect(refusedField(withUrl('http://127.0.0.1:3101/h'))).toBe('v2.health_url');
-    expect(refusedField(withUrl('http://127.0.0.1:3100/h?x=1'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://10.0.0.1/h'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('https://localhost/h'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://127.0.0.1:3100/health'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://localhost:3100/health'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://localhost/h?x=1'))).toBe('v2.health_url');
   });
 
   test('health url on a site: only the paths v2 serves under BASE_PATH = site.api_paths.v2', () => {
     const decl = siteDeclaration();
     const withUrl = (health_url: string): HostDeclaration => ({ ...decl, v2: { ...decl.v2, health_url } });
     // v2.env's old default prefix answered before the mount kept its path; it 404s after apply.
-    expect(refusedField(withUrl('http://127.0.0.1:3100/publication/server_api/v2/health'))).toBe('v2.health_url');
-    expect(refusedField(withUrl('http://127.0.0.1:3100/h'))).toBe('v2.health_url');
-    expect(derive(withUrl('http://127.0.0.1:3100/health')).v2.healthUrl).toBe('http://127.0.0.1:3100/health');
-    expect(derive(withUrl('http://127.0.0.1:3100/dedalo/publication/server_api/v2/health')).v2.healthUrl).toBe(
-      'http://127.0.0.1:3100/dedalo/publication/server_api/v2/health',
+    expect(refusedField(withUrl('http://localhost/publication/server_api/v2/health'))).toBe('v2.health_url');
+    expect(refusedField(withUrl('http://localhost/h'))).toBe('v2.health_url');
+    expect(derive(withUrl('http://localhost/health')).v2.healthUrl).toBe('http://localhost/health');
+    expect(derive(withUrl('http://localhost/dedalo/publication/server_api/v2/health')).v2.healthUrl).toBe(
+      'http://localhost/dedalo/publication/server_api/v2/health',
     );
   });
 
@@ -436,10 +439,14 @@ describe('derive — the site block (spec S5, S6)', () => {
       nginxContribDir: HOST_NGINX_CONTRIB_DIR,
       mapRendererDir: HOST_MAP_RENDERER_DIR,
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
+      agentRuntimeBase: `${HOST_BASE}/runtime`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });
     expect(layout.auditRotatorDir).toBe(`${HOST_BASE}/audit_rotator/${layout.instance}`);
+    expect(layout.agentRuntimeRoot).toBe(`${HOST_BASE}/runtime/${layout.instance}`);
+    // The path every unit names: the link a whole version replaces by rename (finding 7).
+    expect(layout.agentRuntimeDir).toBe(`${HOST_BASE}/runtime/${layout.instance}/current`);
   });
 
   test.each([

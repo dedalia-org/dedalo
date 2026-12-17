@@ -843,7 +843,6 @@
 	"publication_hosts_draft_site_home_fact": "Site-Home",
 	"publication_hosts_draft_state": "Status",
 	"publication_hosts_draft_v1_user": "Konto des v1-Pools",
-	"publication_hosts_draft_v2_port": "Lokaler Port von v2",
 	"publication_hosts_draft_v2_unit": "v2-Dienst",
 	"publication_hosts_draft_v2_user": "v2-Konto",
 	"publication_hosts_draft_web_apache": "Apache",

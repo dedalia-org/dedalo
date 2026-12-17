@@ -430,8 +430,6 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['work unit several', () => ({ facts: { ...debianHost(), work: [workUnit(), workUnit({ unit: 'dedalo-ts@b', group: 'dedalo' })] } }), 'declaration.work_unit', { list: 'decision', options: ['dedalo-ts', 'dedalo-ts_b'] }],
   ['work unit none (unix)', () => ({ facts: { ...debianHost(), work: [] } }), 'declaration.work_unit', { blocking: true }],
   ['work unit tls: absent', () => ({ draft: draft({ listen: { kind: 'tls', host: '10.8.0.2', port: 7443 } }) }), 'declaration.work_unit', { absent: true }],
-  ['v2 port busy', () => ({ facts: { ...debianHost(), ports: [3100] } }), 'declaration.v2_port', { list: 'decision', options: ['port-3101', 'manual'], defaultOption: 'port-3101' }],
-  ['v2 port right', () => ({}), 'declaration.v2_port', { list: 'right' }],
   ['home shared with another vhost', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost(), vhost({ serverName: 'other.example.org', documentRoot: `${HOME}/other` })] } } }), 'declaration.home', { blocking: true, fact: /other\.example\.org/ }],
   ['home documentroot elsewhere', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, vhosts: [vhost({ documentRoot: '/var/www/example' })] } } }), 'declaration.home', { list: 'right', fact: /outside/ }],
   ['home forbidden', () => ({ draft: draft({ site: { domain: DOMAIN, home: '/srv' }, layout: 'system' }) }), 'declaration.home', { blocking: true, fact: /holds other sites/ }],
@@ -498,9 +496,6 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['home traverse right (label)', () => ({ facts: elHost(), declared: { ...declaredFresh(), home: { ...declaredFresh().home, traversable: true } } }), 'selinux.home_traverse', { list: 'right' }],
   ['home traverse right (boolean)', () => ({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_enable_homedirs: true }) }) }), 'selinux.home_traverse', { list: 'right', fact: /httpd_enable_homedirs/ }],
   ['home traverse not on debian', () => ({}), 'selinux.home_traverse', { absent: true }],
-  ['proxy connect right (graceful)', () => ({ facts: elHost() }), 'selinux.proxy_connect', { list: 'right' }],
-  ['proxy connect booleans off', () => ({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_graceful_shutdown: false }) }) }), 'selinux.proxy_connect', { list: 'decision', hostWide: true, options: ['act', 'connect', 'manual'], action: 'sebool' }],
-  ['proxy connect right (connect)', () => ({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_graceful_shutdown: false, httpd_can_network_connect: true }) }) }), 'selinux.proxy_connect', { list: 'right' }],
   // C6: a socket file found on this server IS the answer — said, not asked; --decide still brings the decision.
   ['db transport known: a local socket is said, not asked', () => ({}), 'api_config.v1_db_transport', { list: 'right', fact: /through the local socket file \/run\/mysqld\/mysqld\.sock, found on this server[\s\S]*--decide api_config\.v1_db_transport=tcp/ }],
   ['db transport decided over tcp beside a local socket: the decision, answered', () => ({ answers: { 'api_config.v1_db_transport': 'tcp' } }), 'api_config.v1_db_transport', { list: 'decision', options: ['socket', 'tcp'], defaultOption: 'socket' }],
@@ -647,15 +642,16 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // provision.restart
   ['restart after code', () => ({}), 'provision.restart', { list: 'change', action: 'unit_restart', after: ['provision.apply', 'code.install', 'bun.install'] }],
   ['restart nothing', () => converged(), 'provision.restart', { list: 'right' }],
+  // Owner ruling 2026-12-17: a sibling runs its own runtime copy — its apply runs, never a bare restart.
   [
-    'restart siblings on act',
+    'siblings on act: their apply runs before the restart, no restart of theirs',
     () => ({
       draft: draft({ layout: 'system' }),
       answers: { 'declaration.shared_code': 'act' },
       declared: layout => ({ ...declaredFresh(), siblings: [{ source: '/etc/dedalo_publication_host/other.json', layout: { ...layout, instance: 'other', agentUnitName: 'dedalo-publication-host-other' } }] }),
     }),
     'provision.restart',
-    { command: /systemctl restart dedalo-publication-host-other\.service/ },
+    { list: 'change', fact: /instances sharing the code: other — init runs each one's provision apply/ },
   ],
   [
     'restart for a rewritten unit file the plan does not restart',
@@ -1041,9 +1037,9 @@ describe('compare: every question explains itself (clarity plan §3.2)', () => {
       declared: declaredFresh(),
     });
     const port = {
-      id: 'declaration.v2_port' as const,
+      id: 'declaration.fpm' as const,
       area: 'declaration' as const,
-      title: 'the port',
+      title: 'the PHP-FPM',
       facts: [],
       commands: [],
       blocking: false,
@@ -1065,7 +1061,7 @@ describe('compare: every question explains itself (clarity plan §3.2)', () => {
     expect(
       withDecision({ ...port, options: [{ ...option, effect: '' }], defaultOption: 'port-3101' }),
     ).toThrow(
-      /'declaration\.v2_port' does not explain itself: option 'port-3101' does not say what choosing it does/,
+      /'declaration\.fpm' does not explain itself: option 'port-3101' does not say what choosing it does/,
     );
     expect(withDecision({ ...port, options: [option] })).toThrow(
       /marks no recommended option and does not say why/,
@@ -1480,6 +1476,40 @@ describe('compare: the review of 1f882bd3bb', () => {
   });
 });
 
+describe('compare: code.install names who else runs the code (owner ruling 2026-12-17, Q7)', () => {
+  test('a sibling sharing agent_dir is carried in sharedBy (its apply re-runs after a restore); one sharing only Bun is not', () => {
+    const { get } = run({
+      draft: draft({ layout: 'system' }),
+      declared: layout => ({
+        ...declaredFresh(),
+        siblings: [
+          { source: '/etc/dedalo_publication_host/other.json', layout: { ...layout, instance: 'other' } },
+          { source: '/etc/dedalo_publication_host/bun_only.json', layout: { ...layout, instance: 'bun_only', agentDir: '/srv/elsewhere/host_agent' } },
+        ],
+      }),
+    });
+    expect(get('code.install')?.action).toMatchObject({ kind: 'code_install', sharedBy: ['other'] });
+  });
+
+  test("shared_code=act: provision.restart applies every sibling sharing agent_dir OR bun_bin first, and restarts only this instance's units", () => {
+    const { get } = run({
+      draft: draft({ layout: 'system' }),
+      answers: { 'declaration.shared_code': 'act' },
+      declared: layout => ({
+        ...declaredFresh(),
+        siblings: [
+          { source: '/etc/dedalo_publication_host/other.json', layout: { ...layout, instance: 'other', agentUnitName: 'dedalo-publication-host-other' } },
+          { source: '/etc/dedalo_publication_host/bun_only.json', layout: { ...layout, instance: 'bun_only', agentUnitName: 'dedalo-publication-host-bun_only', agentDir: '/srv/elsewhere/host_agent' } },
+        ],
+      }),
+    });
+    const action = get('provision.restart')?.action as { units: readonly string[]; applyFirst?: readonly string[] };
+    expect(action.applyFirst).toEqual(['other', 'bun_only']);
+    expect(action.units.some(unit => unit.includes('other') || unit.includes('bun_only'))).toBe(false);
+    expect(get('declaration.shared_code')?.options?.find(o => o.id === 'act')?.effect).toContain("runs each other install's provision apply");
+  });
+});
+
 describe('compare: laws', () => {
   test('a converged host compares all right (the second run of init_run case 1), except the pairing call', () => {
     const { items } = run(converged());
@@ -1609,9 +1639,6 @@ describe('compare: laws', () => {
   });
 
   test('option-specific actions: the second option of a boolean decision acts differently', () => {
-    const proxy = run({ facts: withSelinux(elHost(), { booleans: booleans({ httpd_graceful_shutdown: false }) }) }).get('selinux.proxy_connect');
-    expect(proxy?.action).toEqual({ kind: 'sebool', name: 'httpd_can_network_relay', value: true, previous: false });
-    expect(proxy?.optionActions?.connect).toEqual({ kind: 'sebool', name: 'httpd_can_network_connect', value: true, previous: false });
     const home = run({ facts: elHost() }).get('selinux.home_traverse');
     expect(home?.action).toBeUndefined();
     expect(home?.optionActions?.boolean).toEqual({ kind: 'sebool', name: 'httpd_enable_homedirs', value: true, previous: false });

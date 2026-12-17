@@ -15,7 +15,7 @@
  *     media.delete, media.mark) prove LIVE on EVERY call:
  *     a re-provisioned agent receives the anonymous /health and nothing else — no bearer,
  *     no actor, no body (Review Focus 1).
- *  4. READS (status, media.probe, media.manifest) may ride a cached proof (E6). The cache key is host name
+ *  4. READS (status, media.probe, media.manifest, media.markers) may ride a cached proof (E6). The cache key is host name
  *     → registry fingerprint + registry address, so a re-pair from ANOTHER process (the pair
  *     CLI) changes the key and the next read re-proves; a removed host is `unconfigured`.
  *     ONLY SUCCESS is cached; it is dropped on any transport failure, on a 401 (followed by
@@ -1158,8 +1158,11 @@ interface ManifestTally {
 /** The first ceiling the tally is past, or null. */
 function overBound(tally: ManifestTally, bounds: MediaManifestBounds): string | null {
 	if (tally.pages > bounds.maxPages) return `more than ${bounds.maxPages} pages`;
-	if (tally.entries > bounds.maxEntries) return `more than ${bounds.maxEntries} entries`;
-	if (tally.chars > bounds.maxChars) return `more than ${bounds.maxChars} path characters`;
+	// RCZ-188: the operator key is named — both walks (media.manifest AND media.markers) are bounded by it.
+	if (tally.entries > bounds.maxEntries)
+		return `more than ${bounds.maxEntries} entries (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES)`;
+	if (tally.chars > bounds.maxChars)
+		return `more than ${bounds.maxChars} path characters (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS)`;
 	return null;
 }
 
@@ -1285,7 +1288,12 @@ export function parseMediaMarkersPage(
 	return { markers: page.markers as string[], next };
 }
 
-/** The operator ceilings as the markers walk's bounds: the count, the characters, ⌈count / page⌉ + 1 pages. */
+/**
+ * The operator ceilings as the markers walk's bounds: the count, the characters, ⌈count / page⌉ + 1
+ * pages. RCZ-188: the SAME two keys as the files walk (one pub/ marker per published record counts
+ * against DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES), and hostMediaManifest holds BOTH lists at
+ * once — a copy round's memory is markers + files, each up to the ceilings.
+ */
 export function mediaMarkersBounds(
 	ceilings: MediaManifestCeilings = config.ops,
 ): MediaManifestBounds {

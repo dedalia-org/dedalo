@@ -151,7 +151,7 @@ function v2Draft(over: Partial<PanelDraft> = {}): PanelDraft {
 		web: { server: 'apache' },
 		site: { domain: 'museum.org' },
 		media: { mode: 'copy', root: '/srv/dedalo_pub/museum_org' },
-		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 		...over,
 	};
 }
@@ -194,7 +194,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 				...v2Draft(),
 				instance: 'Bad Name',
 				listen: { kind: 'tls', host: 'pub.example.org', port: 70000 },
-				v2: { unit: 'x.service ok', user: 'museum_org_v2', port: 3100 },
+				v2: { unit: 'x.service ok', user: 'museum_org_v2' },
 				extra: 1,
 			}),
 		);
@@ -278,7 +278,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			instance: 'archive_org',
 			site: { domain: 'archive.org', home: '/home/www/vhosts/museum.org' },
 			agent_user: 'archive_org_agent',
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
 		});
@@ -293,6 +293,23 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 		expect(validateDraftsFile({ version: 1, drafts: [old] }).drafts[0]?.draft.site).toEqual({
 			domain: 'museum.org',
 		});
+	});
+
+	test('RCZ-049: ONE stored draft with v2.port makes the WHOLE store invalid (fail-closed, the store law); the sentence names it', () => {
+		// The panel then lists no draft (drafts_state 'drafts_invalid'); the sentence reaches the
+		// server log only (WC-2026-12-17-publication-host-v2-unix-socket).
+		const good = stored('archive_org', v2Draft());
+		const stale = stored('museum_org', v2Draft());
+		const withPort = { ...stale, draft: { ...stale.draft, v2: { ...stale.draft.v2, port: 3100 } } };
+		let thrown: unknown = null;
+		try {
+			validateDraftsFile({ version: 1, drafts: [good, withPort] });
+		} catch (error) {
+			thrown = error;
+		}
+		expect((thrown as Error | null)?.name).toBe('DraftsStoreError');
+		expect((thrown as Error).message).toContain('drafts[1].draft');
+		expect((thrown as Error).message).toContain("Remove 'v2.port'");
 	});
 
 	test('the registry name: grammar, the reserved prefix, a paired host or a draft already holding it', () => {
@@ -325,21 +342,21 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			instance: 'archive_org',
 			site: { domain: 'archive.org' },
 			agent_user: 'archive_org_agent',
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
 		});
 		const context = { ...EMPTY, drafts: [stored('archive_org', other)] };
 		expect(validateDraft('museum_org', v2Draft(), context)).toEqual(v2Draft()); // disjoint: fine
-		// the same v2 port, the same agent account, the same listener: each named
+		// the same v2 unit, the same agent account, the same listener: each named
 		const clash = v2Draft({
 			agent_user: 'archive_org_agent',
-			v2: { ...v2Draft().v2, port: 3105 },
+			v2: { ...v2Draft().v2, unit: 'dedalo-publication-api-v2-archive_org' },
 			listen: { kind: 'tls', host: '127.0.0.1', port: 8472 },
 		});
 		const fields = issuesOf(() => validateDraft('museum_org', clash, context)).map((i) => i.field);
 		expect(fields).toContain('agent_user');
-		expect(fields).toContain('v2.port');
+		expect(fields).toContain('v2.unit');
 		expect(fields).toContain('listen.port');
 		// the same clash on ANOTHER machine (another IPv4): no sibling, accepted
 		const elsewhere = { ...clash, listen: { kind: 'tls' as const, host: '10.20.0.2', port: 8472 } };
@@ -350,12 +367,10 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			...other,
 			listen: { kind: 'unix' as const },
 			engine_group: 'dedalo',
-			v2: { ...other.v2, port: 3100 },
 		};
 		const sameMachine = { ...EMPTY, drafts: [stored('archive_org', oneB)] };
-		expect(
-			issuesOf(() => validateDraft('museum_org', oneA, sameMachine)).map((i) => i.field),
-		).toEqual(['v2.port']);
+		// RCZ-049: v2 holds no port — two socket instances on one machine share nothing to clash on
+		expect(validateDraft('museum_org', oneA, sameMachine)).toEqual(oneA);
 	});
 
 	test('MULTI-INSTANCE: a paired host on that machine (no draft) — its instance and its listener', () => {
@@ -395,7 +410,6 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 				stored(
 					'a',
 					v2Draft({
-						v2: { ...v2Draft().v2, port: 3100 },
 						listen: { kind: 'tls', host: '10.0.0.5', port: 8471 },
 					}),
 				),
@@ -424,7 +438,7 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			listen: { kind: 'tls', host: '10.0.0.5', port: 8473 },
 			agent_user: 'archive_org_agent',
 			v1: { user: 'archive_org_v1' },
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
+			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 			media: { mode: 'copy' },
 		});
 		expect(two.draft.engine_group).toBeUndefined();
@@ -444,16 +458,18 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 			// a group of its own for the account that runs Dédalo: init creates it (owner decision 2026-11-29)
 			engine_group: 'dedalo_pubagent',
 			media: { mode: 'shared', root: '/srv/dedalo/media' },
-			v2: { port: 3100 }, // the TLS draft is another machine
 		});
+		expect(one.draft.v2).toEqual({
+			unit: 'dedalo-publication-api-v2-archive_org',
+			user: 'archive_org_v2',
+		}); // RCZ-049: no port
 		expect(one.draft.v1).toBeUndefined();
 		// a proposal is a valid draft once the operator has nothing to add
 		expect(validateDraft('archive_org', one.draft, context)).toEqual(one.draft);
 	});
 
-	test('RCY-104: instances proposed one after another on one machine get v2 ports whose scratch bands never meet — each proposal saves', () => {
+	test('RCZ-049: instances proposed one after another on one machine each save — no v2 port to allot', () => {
 		const drafts: StoredDraft[] = [];
-		const ports: number[] = [];
 		for (const domain of ['museum.org', 'archive.org', 'library.org']) {
 			const context = { ...EMPTY, drafts: [...drafts] };
 			const { name, draft } = proposeDraft(
@@ -467,34 +483,10 @@ describe('drafts: read, judged by the agent rules, siblings on the machine', () 
 				},
 				context,
 			);
-			// the next port up (3101) is in 3100's scratch band: proposing it would be refused here
 			expect(validateDraft(name, draft, context)).toEqual(draft);
-			ports.push(draft.v2.port);
+			expect(Object.keys(draft.v2).sort()).toEqual(['unit', 'user']);
 			drafts.push(stored(name, draft));
 		}
-		expect(ports).toEqual([3100, 3105, 3110]);
-		// a sibling off the default grid: the first port whose whole set (port + band) is clear
-		const odd = v2Draft({
-			instance: 'archive_org',
-			site: { domain: 'archive.org' },
-			agent_user: 'archive_org_agent',
-			v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3103 },
-			listen: { kind: 'unix' },
-			engine_group: 'dedalo_pubagent',
-			media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
-		});
-		const next = proposeDraft(
-			{
-				domain: 'museum.org',
-				machines: 'one',
-				listenHost: '',
-				apis: 'v2_only',
-				engineAccount: 'dedalo',
-				mediaRoot: '/srv/dedalo/media',
-			},
-			{ ...EMPTY, drafts: [stored('archive_org', odd)] },
-		);
-		expect(next.draft.v2.port).toBe(3108);
 	});
 
 	// Measured, Debian 13 (C5 S1 #2): the panel proposed the account's own group (ded_museo), which
@@ -1014,7 +1006,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 					instance: 'archive_org',
 					site: { domain: 'archive.org' },
 					agent_user: 'archive_org_agent',
-					v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+					v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 					listen: { kind: 'tls', host: '10.0.0.7', port: 8471 },
 				}),
 			},
@@ -1040,7 +1032,7 @@ describe('the actions: root only, the store, the panel rows', () => {
 					instance: 'archive_org',
 					site: { domain: 'archive.org' },
 					agent_user: 'archive_org_agent',
-					v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3101 },
+					v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 					listen: { kind: 'tls', host: '10.0.0.7', port: 8471 },
 				}),
 			},

@@ -39,8 +39,8 @@ import { sha256Hex } from '../src/provision/init/bun_asset';
 import {
 	EMPTY_BUNFIG_NAME,
 	INSTALL_LOCK_NAME,
+	INSTALL_SH_TRAILER as TRAILER,
 	RERUN_ARGS_NAME,
-	RERUN_ENV_NAME,
 	STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
@@ -85,6 +85,18 @@ async function holdLock(file: string) {
 }
 
 /** A root:root-shaped (0700) directory tree another instance's run has under INIT_BASE. */
+/**
+ * The root-owned declaration a re-run, apply, check or --keep reads bun_bin and agent_dir from (owner
+ * ruling 2026-12-17, Q12: no rerun.env): written under <root>/etc; returns the shell line pointing
+ * install.sh's CONFIG_BASE at it.
+ */
+function declare(root: string, instance: string, bun: string, agent: string): string {
+	const etc = join(root, 'etc');
+	mkdirSync(etc, { recursive: true });
+	writeFileSync(join(etc, `${instance}.json`), `{\n  "instance": "${instance}",\n  "agent_dir": "${agent}",\n  "bun_bin": "${bun}"\n}\n`, { mode: 0o644 });
+	return `CONFIG_BASE='${etc}'`;
+}
+
 function otherInstance(base: string, name: string): void {
 	const dir = join(base, name);
 	mkdirSync(join(dir, STAGE_DIR_NAME), { recursive: true, mode: 0o700 });
@@ -1128,10 +1140,7 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 		chmodSync(join(bun, 'bun'), 0o755);
 		const agent = join(h.root, 'opt', 'agent');
 		mkdirSync(agent, { recursive: true });
-		writeFileSync(join(state, RERUN_ENV_NAME), `BUN=${join(bun, 'bun')}\nAGENT=${agent}\n`, {
-			mode: 0o600,
-		});
-		chmodSync(join(state, RERUN_ENV_NAME), 0o600);
+		const decl = declare(h.root, 'museo', join(bun, 'bun'), agent);
 		writeFileSync(
 			join(h.rules, '40-dedalo-pubhost-museo.rules'),
 			'# dedalo-fapolicyd-rules: pubhost-museo\nallow perm=execute all : dir=/opt/x/\n',
@@ -1139,13 +1148,321 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 		const before = h.seen();
 		const run = h.runWith(
 			['museo', '--draft', h.draft, '--', '--questions'],
-			'trusted_chain() { :; }',
+			// the tree is this uid's: the re-run trust walk (RCZ-053) judges it as root's
+			`trusted_chain() { :; }\nTREE_OWNER_UID=${process.getuid?.()}\n${decl}`,
 		);
 		expect(run.code).toBe(3);
 		expect(run.err).toContain('loading it changes this host, which --questions never does');
 		expect(h.said()).not.toContain('restarted');
 		expect(h.systemctlCalls()).toEqual([]);
 		expect(h.seen()).toEqual(before);
+	});
+
+	/*
+	 * RCZ-053 (owner ruling 2026-12-16): a re-run runs root's own copy of install.sh, which walks the
+	 * installed agent tree in shell BEFORE Bun starts: any entry not root's (TREE_OWNER_UID: this uid
+	 * stands for root here), group/other-writable, or a symlink that leaves the tree refuses it whole
+	 * — the stand-in Bun never runs. A clean tree runs it (the walk is not a blanket refusal).
+	 */
+	/*
+	 * Q10 (owner ruling 2026-12-17): the manual install's last step, `sh <agent_dir>/deploy/install.sh
+	 * <instance> --keep`, writes what init.keep_ref keeps for a re-run — root's kept install.sh, root
+	 * 0600 (no rerun.env: Q12) — only after the same trust walk of the declared bun_bin/agent_dir.
+	 * Review finding 8: a later --keep REFRESHES a copy whose bytes differ (old/new sha256 printed),
+	 * leaves an identical one alone (said so); finding 6: the copy is written whole (its last line the
+	 * trailer) and durable (synced before the rename, the directory after). TREE_OWNER_UID/the stat
+	 * shim: this uid stands for root; trusted_chain is the gate of its own tests.
+	 */
+	describe('--keep: the manual install keeps root\'s install.sh (Q10)', () => {
+		// Darwin's sync ignores its argument and flushes every disk (seconds a call): a no-op there; on
+		// Linux (CI) coreutils' own runs, fsync of the named file. The order leg logs its calls.
+		const DARWIN_SYNC = process.platform === 'linux' ? '' : 'sync() { :; }';
+		const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+		const agentScript = (body = "# the agent tree's install.sh") => `#!/bin/sh\n${body}\n${TRAILER}\n`;
+		const keep = (plant: (agent: string) => void = () => {}, times = 1, between: (agent: string, run: number) => void = () => {}, more = '') => {
+			const h = host({ fapolicyd: false });
+			const root = realpathSync(h.root);
+			const agent = join(root, 'opt', 'agent');
+			mkdirSync(join(agent, 'deploy'), { recursive: true });
+			mkdirSync(join(agent, 'src', 'provision'), { recursive: true });
+			writeFileSync(join(agent, 'deploy', 'install.sh'), agentScript(), { mode: 0o644 });
+			writeFileSync(join(agent, 'src', 'provision', 'cli.ts'), 'export {};\n', { mode: 0o644 });
+			const bun = join(root, 'opt', 'bun', 'bun');
+			mkdirSync(join(root, 'opt', 'bun'), { recursive: true });
+			writeFileSync(bun, '#!/bin/sh\ntouch bun_ran\n', { mode: 0o755 });
+			const etc = join(root, 'etc');
+			mkdirSync(etc);
+			writeFileSync(join(etc, 'museo.json'), `{\n  "instance": "museo",\n  "agent_dir": "${agent}",\n  "bun_bin": "${bun}"\n}\n`, { mode: 0o644 });
+			plant(agent);
+			const extra = `trusted_chain() { :; }\nTREE_OWNER_UID=${process.getuid?.()}\nCONFIG_BASE='${etc}'\nscript_path() { printf '%s\\n' '${agent}/deploy/install.sh'; }\n${DARWIN_SYNC}\n${more}`;
+			const runs = Array.from({ length: times }, (_, run) => {
+				between(agent, run);
+				return h.runWith(['museo', '--keep'], extra);
+			});
+			const state = join(h.base, 'museo');
+			return { runs, agent, bun, state, kept: join(state, 'kept', 'install.sh'), rerunEnv: join(state, 'rerun.env') };
+		};
+		const meta = (path: string) => {
+			const st = lstatSync(path);
+			return `${st.uid} ${(st.mode & 0o7777).toString(8)}`;
+		};
+
+		test('a clean tree: kept/install.sh (agent_dir\'s own bytes), root 0600, and no rerun.env (Q12); no Bun runs', () => {
+			const { runs, agent, kept, rerunEnv, state } = keep();
+			expect(runs[0]?.err).toBe('');
+			expect(runs[0]?.code).toBe(0);
+			expect(readFileSync(kept, 'utf8')).toBe(readFileSync(join(agent, 'deploy', 'install.sh'), 'utf8'));
+			expect(existsSync(rerunEnv)).toBe(false);
+			expect(meta(kept)).toBe(`${process.getuid?.()} 600`);
+			expect(meta(state)).toBe(`${process.getuid?.()} 700`);
+			expect(runs[0]?.out).toContain(`from now on, provision apply: sh ${kept} museo apply`);
+			expect(existsSync(join(state, 'bun_ran'))).toBe(false);
+		});
+
+		test('an untrusted tree is refused before anything is written', () => {
+			const { runs, kept, rerunEnv, state } = keep(agent => chmodSync(join(agent, 'src', 'provision', 'cli.ts'), 0o664));
+			expect(runs[0]?.code).toBe(3);
+			expect(runs[0]?.err).toContain('cli.ts is group- or other-writable (re-run trust)');
+			expect(existsSync(kept)).toBe(false);
+			expect(existsSync(rerunEnv)).toBe(false);
+			expect(existsSync(state)).toBe(false);
+		});
+
+		test('a second --keep with the same bytes changes nothing and says so (finding 8)', () => {
+			const { runs, kept } = keep(undefined, 2);
+			expect(runs[0]?.code).toBe(0);
+			const before = [readFileSync(kept, 'utf8'), lstatSync(kept).mtimeMs];
+			expect(runs[1]?.code).toBe(0);
+			expect(runs[1]?.out).toContain(`the kept copy ${kept} is already agent_dir's install.sh (sha256 ${sha(before[0] as string)}): nothing to replace`);
+			expect([readFileSync(kept, 'utf8'), lstatSync(kept).mtimeMs]).toEqual(before);
+		});
+
+		test('a stale kept copy and a newer agent_dir install.sh: --keep replaces it, old and new sha256 printed (finding 8)', () => {
+			const newer = agentScript('# the upgraded tree');
+			const { runs, kept, agent } = keep(undefined, 2, (dir, run) => {
+				if (run === 1) writeFileSync(join(dir, 'deploy', 'install.sh'), newer, { mode: 0o644 });
+			});
+			expect(runs[1]?.err).toBe('');
+			expect(runs[1]?.code).toBe(0);
+			expect(readFileSync(kept, 'utf8')).toBe(newer);
+			expect(readFileSync(join(agent, 'deploy', 'install.sh'), 'utf8')).toBe(newer);
+			expect(runs[1]?.out).toContain(`replaced the kept copy ${kept}: sha256 ${sha(agentScript())} (old) -> ${sha(newer)} (new)`);
+			expect(meta(kept)).toBe(`${process.getuid?.()} 600`);
+			expect(readdirSync(join(kept, '..'))).toEqual(['install.sh']);
+		});
+
+		test('a refresh still walks the tree first: an untrusted tree leaves the stale copy as it is (finding 8)', () => {
+			const { runs, kept } = keep(undefined, 2, (dir, run) => {
+				if (run !== 1) return;
+				writeFileSync(join(dir, 'deploy', 'install.sh'), agentScript('# the upgraded tree'), { mode: 0o644 });
+				chmodSync(join(dir, 'src', 'provision', 'cli.ts'), 0o664);
+			});
+			expect(runs[1]?.code).toBe(3);
+			expect(runs[1]?.err).toContain('cli.ts is group- or other-writable (re-run trust)');
+			expect(readFileSync(kept, 'utf8')).toBe(agentScript());
+		});
+
+		test('a refresh happens under the instance\'s install lock: held by another run, the stale copy stays (finding 8)', () => {
+			// The flock stand-in answers "held" on the second run only (the first keeps the stale copy).
+			const { runs, kept } = keep(
+				undefined,
+				2,
+				(dir, run) => {
+					if (run === 1) writeFileSync(join(dir, 'deploy', 'install.sh'), agentScript('# the upgraded tree'), { mode: 0o644 });
+				},
+				`[ ! -e "$T_BASE/museo/kept/install.sh" ] || flock() { return 1; }`,
+			);
+			expect(runs[0]?.code).toBe(0);
+			expect(runs[1]?.code).toBe(3);
+			expect(runs[1]?.err).toContain('another install.sh (or its init) is running for this instance');
+			expect(readFileSync(kept, 'utf8')).toBe(agentScript());
+		});
+
+		test('the copy is synced before its rename and its directory after (finding 6)', () => {
+			const log = join(SCRATCH, `keep_sync_${serial++}.log`);
+			const shims = `sync() { printf 'sync %s\\n' "$*" >>'${log}'; }\nmv() { printf 'mv %s\\n' "$*" >>'${log}'; command mv "$@"; }`;
+			const { runs, kept } = keep(undefined, 1, undefined, shims);
+			expect(runs[0]?.code).toBe(0);
+			const dir = join(kept, '..');
+			expect(readFileSync(log, 'utf8')).toBe(`sync ${dir}/.install.sh.tmp\nmv -f ${dir}/.install.sh.tmp ${kept}\nsync ${dir}\n`);
+			rmSync(log, { force: true });
+		});
+
+		test('an agent_dir install.sh cut short (or empty) is never kept, and the kept copy stays (finding 6)', () => {
+			for (const cut of ['#!/bin/sh\n# the agent tree\'s install.sh\n', '']) {
+				const { runs, kept } = keep(undefined, 2, (dir, run) => {
+					if (run === 1) writeFileSync(join(dir, 'deploy', 'install.sh'), cut, { mode: 0o644 });
+				});
+				expect(runs[0]?.code).toBe(0);
+				expect(runs[1]?.code).toBe(3);
+				expect(runs[1]?.err).toContain('does not end with its last line (# dedalo-publication-host install.sh: end of file): a copy cut short is never kept');
+				expect(readFileSync(kept, 'utf8')).toBe(agentScript());
+				expect(readdirSync(join(kept, '..'))).toEqual(['install.sh']);
+			}
+		});
+
+		test('an install.sh that is not the declared agent_dir\'s, or a declaration that does not spell the paths plainly: refused, nothing written', () => {
+			const elsewhere = keep(agent => writeFileSync(join(agent, '..', 'decoy'), ''));
+			expect(elsewhere.runs[0]?.code).toBe(0); // control: the plain case keeps
+			const h = keep(agent => {
+				const etc = join(agent, '..', '..', 'etc', 'museo.json');
+				writeFileSync(etc, readFileSync(etc, 'utf8').replace(/"agent_dir": "[^"]*"/, '"agent_dir": "/srv/other_agent"'));
+			});
+			expect(h.runs[0]?.code).toBe(3);
+			expect(h.runs[0]?.err).toContain('not the declared agent_dir: run sh /srv/other_agent/deploy/install.sh museo --keep');
+			expect(existsSync(h.kept)).toBe(false);
+			const twice = keep(agent => {
+				const etc = join(agent, '..', '..', 'etc', 'museo.json');
+				writeFileSync(etc, readFileSync(etc, 'utf8').replace('"bun_bin"', '"bun_bin_old": "/x",\n  "bun_bin"'));
+			});
+			expect(twice.runs[0]?.code).toBe(0); // "bun_bin_old" is another key
+			const dup = keep(agent => {
+				const etc = join(agent, '..', '..', 'etc', 'museo.json');
+				writeFileSync(etc, readFileSync(etc, 'utf8').replace('{', '{ "bun_bin": "/a", '));
+			});
+			expect(dup.runs[0]?.code).toBe(3);
+			expect(dup.runs[0]?.err).toContain('must name "bun_bin" exactly once, on a line of its own');
+			expect(existsSync(dup.kept)).toBe(false);
+		});
+	});
+
+	describe('a re-run walks the installed agent tree before Bun starts (RCZ-053)', () => {
+		const rerun = (plant: (agent: string) => void, owner = process.getuid?.() as number, args?: readonly string[]) => {
+			const h = host({ fapolicyd: false });
+			const state = h.state('museo');
+			otherInstance(h.base, 'museo');
+			const ran = join(h.root, 'bun_ran');
+			const bun = join(h.root, 'opt', 'bun');
+			mkdirSync(bun, { recursive: true });
+			writeFileSync(join(bun, 'bun'), `#!/bin/sh\nprintf '%s\\n' "$*" > '${ran}'\nexit 0\n`, { mode: 0o755 });
+			chmodSync(join(bun, 'bun'), 0o755);
+			const agent = join(h.root, 'opt', 'agent');
+			const deep = join(agent, 'src', 'provision', 'init');
+			mkdirSync(deep, { recursive: true });
+			writeFileSync(join(agent, 'src', 'provision', 'cli.ts'), 'export {};\n', { mode: 0o644 });
+			writeFileSync(join(deep, 'run.ts'), 'export {};\n', { mode: 0o644 });
+			symlinkSync('run.ts', join(deep, 'alias.ts')); // a relative link inside the tree: fine
+			plant(agent);
+			const decl = declare(h.root, 'museo', join(bun, 'bun'), agent);
+			const run = h.runWith(args ?? ['museo', '--draft', h.draft], `trusted_chain() { :; }\nTREE_OWNER_UID=${owner}\n${decl}`);
+			return { run, ran: existsSync(ran), argv: existsSync(ran) ? readFileSync(ran, 'utf8').trim() : '', agent, deep, state };
+		};
+
+		test('a clean tree: Bun runs', () => {
+			const { run, ran } = rerun(() => {});
+			expect(run.err).not.toContain('re-run trust');
+			expect(ran).toBe(true);
+		});
+
+		test('a group-writable file deep in src/: refused, naming it, before Bun runs', () => {
+			const { run, ran, deep } = rerun((agent) => chmodSync(join(agent, 'src', 'provision', 'init', 'run.ts'), 0o664));
+			expect(run.code).toBe(3);
+			expect(run.err).toContain(`${deep}/run.ts is group- or other-writable (re-run trust)`);
+			expect(ran).toBe(false);
+		});
+
+		test('a world-writable directory: refused before Bun runs', () => {
+			const { run, ran, deep } = rerun((agent) => chmodSync(join(agent, 'src', 'provision', 'init'), 0o777));
+			expect(run.code).toBe(3);
+			expect(run.err).toContain(`${deep} is group- or other-writable (re-run trust)`);
+			expect(ran).toBe(false);
+		});
+
+		test("a tree not root's (judged against another owner than this uid's): refused before Bun runs", () => {
+			const { run, ran, agent } = rerun(() => {}, (process.getuid?.() as number) + 1);
+			expect(run.code).toBe(3);
+			expect(run.err).toContain(`${agent} is not root-owned (re-run trust): chown -R root:root ${agent}`);
+			expect(ran).toBe(false);
+		});
+
+		/*
+		 * Q8 (owner ruling 2026-12-17): `<kept install.sh> <instance> apply` is root's entry for
+		 * `provision apply` — the same walk before Bun, then Bun with no env file, no install and an
+		 * empty bunfig on the installed agent's cli.ts `apply <instance>`, from the state directory.
+		 */
+		test('apply: a clean tree runs cli.ts apply through the installed Bun, judged first', () => {
+			const { run, argv, agent, state } = rerun(() => {}, undefined, ['museo', 'apply']);
+			expect(run.err).toBe('');
+			expect(argv).toBe(`--no-env-file --no-install --config=${state}/empty.bunfig.toml ${agent}/src/provision/cli.ts apply museo`);
+		});
+
+		test('apply: an untrusted tree is refused before Bun runs; apply takes nothing after it', () => {
+			const bad = rerun((agent) => chmodSync(join(agent, 'src', 'provision', 'init', 'run.ts'), 0o664), undefined, ['museo', 'apply']);
+			expect(bad.run.code).toBe(3);
+			expect(bad.run.err).toContain(`${bad.deep}/run.ts is group- or other-writable (re-run trust)`);
+			expect(bad.ran).toBe(false);
+			const foreign = rerun(() => {}, (process.getuid?.() as number) + 1, ['museo', 'apply']);
+			expect(foreign.run.err).toContain('is not root-owned (re-run trust)');
+			expect(foreign.ran).toBe(false);
+			const extra = rerun(() => {}, undefined, ['museo', 'apply', '--draft', 'x']);
+			expect(extra.run.code).toBe(3);
+			expect(extra.run.err).toContain('apply takes nothing after it');
+			expect(extra.ran).toBe(false);
+		});
+
+		/*
+		 * Q12 (owner ruling 2026-12-17, one source): bun_bin and agent_dir come from the declaration
+		 * on EVERY run — after the declaration's bun_bin changes, the next kept apply runs the new Bun.
+		 */
+		test('apply: after the declaration\'s bun_bin changes, the next apply runs the NEW Bun (no copy of the path to go stale)', () => {
+			const h = host({ fapolicyd: false });
+			const state = h.state('museo');
+			otherInstance(h.base, 'museo');
+			const agent = join(h.root, 'opt', 'agent');
+			mkdirSync(join(agent, 'src', 'provision'), { recursive: true });
+			writeFileSync(join(agent, 'src', 'provision', 'cli.ts'), 'export {};\n', { mode: 0o644 });
+			const stub = (version: string) => {
+				const dir = join(h.root, 'opt', `bun-${version}`, 'bin');
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, 'bun'), `#!/bin/sh\necho ${version} >> '${join(h.root, 'ran')}'\nexit 0\n`, { mode: 0o755 });
+				chmodSync(join(dir, 'bun'), 0o755);
+				return join(dir, 'bun');
+			};
+			const [oldBun, newBun] = [stub('1.4.3'), stub('1.4.5')];
+			const extra = `trusted_chain() { :; }\nTREE_OWNER_UID=${process.getuid?.()}\n${declare(h.root, 'museo', oldBun, agent)}`;
+			expect(h.runWith(['museo', 'apply'], extra).code).toBe(0);
+			declare(h.root, 'museo', newBun, agent); // the operator upgrades Bun: a new bun_bin in the declaration
+			expect(h.runWith(['museo', 'apply'], extra).code).toBe(0);
+			expect(readFileSync(join(h.root, 'ran'), 'utf8')).toBe('1.4.3\n1.4.5\n');
+			expect(existsSync(join(state, 'rerun.env'))).toBe(false);
+		});
+
+		test('no declaration: apply and a source-less re-run name the first run, nothing runs', () => {
+			const h = host({ fapolicyd: false });
+			h.state('museo');
+			otherInstance(h.base, 'museo');
+			const extra = `trusted_chain() { :; }\nCONFIG_BASE='${join(h.root, 'no_etc')}'`;
+			for (const args of [['museo', 'apply'], ['museo', 'check']]) {
+				const run = h.runWith(args, extra);
+				expect(run.code).toBe(3);
+				expect(run.err).toContain(`no --source and no declaration ${join(h.root, 'no_etc')}/museo.json: the first run needs --source <dir> (or --kit <file>)`);
+			}
+		});
+
+		// `check` (owner decision 2026-12-17: one entry for every host): the same shape as apply.
+		test('check: a clean tree runs cli.ts check through the installed Bun, judged first', () => {
+			const { run, argv, agent, state } = rerun(() => {}, undefined, ['museo', 'check']);
+			expect(run.err).toBe('');
+			expect(argv).toBe(`--no-env-file --no-install --config=${state}/empty.bunfig.toml ${agent}/src/provision/cli.ts check museo`);
+		});
+
+		test('check: an untrusted tree is refused before Bun runs; check takes nothing after it', () => {
+			const bad = rerun((agent) => chmodSync(join(agent, 'src', 'provision', 'init', 'run.ts'), 0o664), undefined, ['museo', 'check']);
+			expect(bad.run.code).toBe(3);
+			expect(bad.run.err).toContain(`${bad.deep}/run.ts is group- or other-writable (re-run trust)`);
+			expect(bad.ran).toBe(false);
+			const extra = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
+			expect(extra.run.code).toBe(3);
+			expect(extra.run.err).toContain('check takes nothing after it');
+			expect(extra.ran).toBe(false);
+		});
+
+		test('a symlink leaving the tree: refused before Bun runs', () => {
+			const { run, ran, deep } = rerun((agent) => symlinkSync('/etc/passwd', join(agent, 'src', 'provision', 'init', 'leak.ts')));
+			expect(run.code).toBe(3);
+			expect(run.err).toContain(`${deep}/leak.ts is a symlink that is absolute, dangling or leaves`);
+			expect(ran).toBe(false);
+		});
 	});
 
 	// review8 #13: the rule file is put back beside itself and renamed over — a copy that fails leaves
@@ -1445,17 +1762,45 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 		expect(h.seen()).toEqual(before);
 	});
 
-	test("the kit's guards in order, each by its own refusal on a real archive (RCY-370)", () => {
+	// RCZ-274: which guard SPEAKS is not enough — a reordered guard can still speak its own words
+	// after the harm (tar parsing an unconfirmed archive as root; tar extracting a symlink member
+	// before the type check). So tar runs through a recording seam (a shell function, as the stat
+	// and flock seams are): on the wrong-sha run tar is never called at all (the hash is the first
+	// thing that reads the kit), on the '..' and symlink runs no `tar -x` is called (names and types
+	// are judged on listings, before extraction); and INIT_BASE is compared before and after each
+	// refused run: nothing of the kit is ever extracted (no `<stage>/kit` entry), and the hash
+	// refusal (nothing_ran) leaves it exactly as before.
+	const recordingTar = (log: string) => `tar() { printf 'tar %s\\n' "$*" >> '${log}'; command tar "$@"; }`;
+	const tarCalls = (log: string): string[] => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []);
+
+	test("the kit's guards in order, each by its own refusal on a real archive (RCY-370, RCZ-274)", () => {
 		const h = host({ fapolicyd: false });
+		/** Extracted kit entries: anything at or under `<instance>/stage/kit` (the listings are siblings). */
+		const extracted = (base: readonly string[]) => base.filter(line => /^\S+ museo\/stage\/kit(\/| )/.test(line));
+		/** Each run on a host of its own: its INIT_BASE before and after are its own. */
+		const guarded = (kit: string, sha: string, log: string) => {
+			const g = host({ fapolicyd: false });
+			const before = g.seen();
+			const run = g.runWith(['museo', '--kit', kit, '--kit-sha256', sha, '--', '--dry-run'], recordingTar(log));
+			return { ...run, before, after: g.seen() };
+		};
 		const dots = hostileKit(h, 'dots.tar.gz', [MANIFEST_ENTRY, { path: 'source/../escape', data: 'x\n' }]);
-		const named = h.runWith(['museo', '--kit', dots.kit, '--kit-sha256', dots.sha, '--', '--dry-run']);
+		const namedLog = join(h.root, 'tar.named.log');
+		const named = guarded(dots.kit, dots.sha, namedLog);
 		expect(named.code).toBe(3);
 		expect(named.err).toContain("the kit holds a member with a '.' or '..' segment: 'source/../escape'");
+		expect(tarCalls(namedLog).length).toBeGreaterThan(0); // the seam is reached: the leg is not vacuous
+		expect(tarCalls(namedLog).filter(call => /^tar -x/.test(call))).toEqual([]);
+		expect(extracted(named.after.base)).toEqual([]);
 		const linked = hostileKit(h, 'link.tar.gz', [MANIFEST_ENTRY, { path: 'draft.json', type: '2', linkname: '/etc/passwd' }]);
-		const typed = h.runWith(['museo', '--kit', linked.kit, '--kit-sha256', linked.sha, '--', '--dry-run']);
+		const typedLog = join(h.root, 'tar.typed.log');
+		const typed = guarded(linked.kit, linked.sha, typedLog);
 		expect(typed.code).toBe(3);
 		expect(typed.err).toContain('the kit holds a member that is not a regular file or directory:');
 		expect(typed.err).toContain('draft.json');
+		expect(tarCalls(typedLog).some(call => /^tar -tvzf /.test(call))).toBe(true);
+		expect(tarCalls(typedLog).filter(call => /^tar -x/.test(call))).toEqual([]);
+		expect(extracted(typed.after.base)).toEqual([]);
 		// Names and types clean, the sha256 the one given, a file its MANIFEST does not list:
 		// verify_kit speaks, before anything of the kit is staged as the source.
 		const unlisted = hostileKit(h, 'unlisted.tar.gz', [
@@ -1464,14 +1809,21 @@ describe('install.sh stopped at its confirmation leaves nothing it made (C10 S3 
 			{ path: 'source/', type: '5' },
 			{ path: 'source/extra.ts', data: 'export {};\n' },
 		]);
-		const verified = h.runWith(['museo', '--kit', unlisted.kit, '--kit-sha256', unlisted.sha, '--', '--dry-run']);
+		const verifiedLog = join(h.root, 'tar.verified.log');
+		const verified = guarded(unlisted.kit, unlisted.sha, verifiedLog);
 		expect(verified.code).toBe(3);
 		expect(verified.err).toContain("the kit holds 'draft.json', which its MANIFEST does not list");
-		// The hash speaks first: the same '..' kit, its sha256 not the one given.
-		const hashed = h.runWith(['museo', '--kit', dots.kit, '--kit-sha256', 'c'.repeat(64), '--', '--dry-run']);
+		// extraction IS reached here (the control: the seam and `extracted` see an extraction)
+		expect(tarCalls(verifiedLog).some(call => /^tar -xzf /.test(call))).toBe(true);
+		expect(extracted(verified.after.base).length).toBeGreaterThan(0);
+		// The hash speaks first: the same '..' kit, its sha256 not the one given — and tar never runs.
+		const hashedLog = join(h.root, 'tar.hashed.log');
+		const hashed = guarded(dots.kit, 'c'.repeat(64), hashedLog);
 		expect(hashed.code).toBe(3);
 		expect(hashed.err).toContain('refusing it (nothing was extracted)');
 		expect(hashed.err).not.toContain('segment');
+		expect(tarCalls(hashedLog)).toEqual([]);
+		expect(hashed.after).toEqual(hashed.before);
 		for (const run of [named, typed, verified, hashed]) expect(`${run.out}${run.err}`).not.toContain('MANIFEST verified');
 	});
 

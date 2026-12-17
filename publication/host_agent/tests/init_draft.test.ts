@@ -12,7 +12,7 @@ import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provisio
 import { mediaWebUser } from '../src/provision/init/observe';
 import type { HostFacts } from '../src/provision/init/types';
 import type { HostDeclaration } from '../src/provision/layout';
-import { derive } from '../src/provision/layout';
+import { derive, V2_PORT_RETIRED } from '../src/provision/layout';
 import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
 import { siblingRefusals } from '../src/provision/siblings';
 import { unixDeclaration } from './fixtures/provision_declaration';
@@ -600,7 +600,7 @@ describe('completeDraft: fields', () => {
     expect(declaration.php_bin).toBe('/usr/bin/php8.2');
     expect(declaration.agent_user).toBe(DEFAULTS.agentUser(INSTANCE));
     expect(declaration.v1?.user).toBe(`${INSTANCE}_v1`);
-    expect(declaration.v2).toEqual({ unit: DEFAULTS.v2Unit(INSTANCE), user: `${INSTANCE}_v2`, group: `${INSTANCE}_v2`, port: 3100, health_url: 'http://127.0.0.1:3100/health' });
+    expect(declaration.v2).toEqual({ unit: DEFAULTS.v2Unit(INSTANCE), user: `${INSTANCE}_v2`, group: `${INSTANCE}_v2`, health_url: 'http://localhost/health' });
     expect(declaration.engine_group).toBe('dedalo');
     expect(declaration.listen).toEqual({ kind: 'unix' });
     expect(declaration.web).toEqual({ server: 'apache', unit: 'apache2' });
@@ -813,37 +813,11 @@ describe('completeDraft: fields', () => {
     expect(decision(completion, 'declaration.v1_user')?.options.map(option => option.id)).toEqual(['manual']);
   });
 
-  test('v2 port: busy or typed otherwise proposes the next free untyped port; ours and answers stand', () => {
-    const busy = completeDraft(draft(), { ...debianHost(), ports: [3100, 3101] });
-    expect(decision(busy, 'declaration.v2_port')?.defaultOption).toBe('port-3102');
-    expect(valid(busy).declaration.v2.port).toBe(3102);
-    const typed = completeDraft(draft({ v2: { port: 8080 } }), elHost());
-    expect(decision(typed, 'declaration.v2_port')?.facts[0]).toMatch(/http_cache_port_t/);
-    expect(decision(typed, 'declaration.v2_port')?.defaultOption).toBe('port-8081');
-    expect(valid(typed).declaration.v2.port).toBe(8080); // a draft's own port is never silently changed
-    const answered = valid(completeDraft(draft({ v2: { port: 8080 } }), elHost(), { answers: answers({ 'declaration.v2_port': 'port-3200' }) })).declaration;
-    expect(answered.v2.port).toBe(3200);
-    expect(answered.v2.health_url).toBe('http://127.0.0.1:3200/health');
-    const existing = valid(completeDraft(draft(), debianHost())).declaration;
-    const rerun = completeDraft(existing, { ...debianHost(), ports: [3100] }, { existing });
-    expect(decision(rerun, 'declaration.v2_port')).toBeUndefined();
-    const sibling = completeDraft(draft(), debianHost(), { declared: { ...declaredFresh(), siblings: [{ source: '/etc/dedalo_publication_host/other.json', layout: valid(completeDraft(draft(), debianHost())).layout }] } });
-    expect(decision(sibling, 'declaration.v2_port')?.facts[0]).toMatch(/sibling/);
-  });
-
-  test("RCY-104: a sibling's v2 port proposes the first port whose whole set (port + scratch band) is clear — and that proposal passes the sibling judgment", () => {
-    const siblingAt = (port: number) => {
-      const other = valid(completeDraft(draft({ v2: { port } }), debianHost())).layout;
-      return { source: '/etc/dedalo_publication_host/other.json', layout: other };
-    };
-    for (const [siblingPort, proposed] of [[3100, 3105], [3104, 3109], [3097, 3102]] as const) {
-      const sibling = siblingAt(siblingPort);
-      const completion = completeDraft(draft(), debianHost(), { declared: { ...declaredFresh(), siblings: [sibling] } });
-      expect(decision(completion, 'declaration.v2_port')?.facts[0]).toMatch(/meets a sibling instance's loopback ports/);
-      expect(decision(completion, 'declaration.v2_port')?.defaultOption).toBe(`port-${proposed}`);
-      const ports = siblingRefusals(valid(completion).layout, [sibling]).filter(line => line.startsWith('v2.port'));
-      expect(ports).toEqual([]);
-    }
+  test('RCZ-049: v2 has no port — nothing is proposed or asked; a draft that still names v2.port is refused with what to do', () => {
+    const completion = completeDraft(draft(), { ...debianHost(), ports: [3100, 3101] });
+    expect(completion.decisions.map(row => row.id)).not.toContain('declaration.v2_port' as never);
+    expect(valid(completion).declaration.v2.health_url).toBe('http://localhost/health');
+    expect(() => parseDraft({ ...draft(), v2: { port: 3100 } }, 'draft.json')).toThrow(V2_PORT_RETIRED);
   });
 
   test('engine group: from the one work unit; several units ask; none under unix is unfilled and blocking; tls needs none', () => {

@@ -20,7 +20,8 @@ The whole page follows one example site. Replace these names with your own:
 | `museum_org_v1` | **(v1 only)** the Publication API v1's user: it runs v1's own PHP-FPM pool, `dedalo_museum_org_v1` |
 | `museum_org_agent` | the agent's own user |
 | `museum_org_api` | the Publication API v2's user and group |
-| `dedalo-publication-api-v2-museum_org`, port `3100` | the v2 service and its local port |
+| `dedalo-publication-api-v2-museum_org`, `/run/dedalo_publication_v2/museum_org/live/v2.sock` | the v2 service and its unix socket (no TCP port) |
+| `museum_org_v2sock` | the group of v2's socket: the web server's account and the agent, nobody else. `provision apply` creates it |
 | `dedalo`, `/opt/dedalo/master_dedalo`, `/opt/dedalo/.bun/bin/bun`, `/opt/dedalo/private` | the user that runs Dédalo, its checkout, its pinned Bun and its private directory ([the single-instance layout](manual_install.md#the-single-unit-set)) |
 | `/srv/dedalo/media` | the work system's media directory |
 
@@ -150,7 +151,7 @@ directories. The provisioner grants it exactly two things:
 | Grant | Allows | Why |
 | --- | --- | --- |
 | a `sudo` rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
-| a polkit rule | reloading the web server's unit, restarting the Publication API v2 unit, starting and stopping a scratch copy of the v2 unit on one of the four local ports right above the v2 port (no other port, so it can never take another instance's); on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
+| a polkit rule | reloading the web server's unit, restarting and stopping the Publication API v2 unit (it stops it only when the first release it installs fails its health check), starting and stopping a scratch copy of the v2 unit on one of the four local ports right above the v2 port (no other port, so it can never take another instance's); on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
 
 On one machine on Apache, when the media are served by the work system's own backend
 ([Media on Apache](publication_host_one_machine.md#media-through-the-work-backend)), both

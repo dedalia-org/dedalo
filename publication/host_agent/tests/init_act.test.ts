@@ -12,8 +12,9 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { ActContext, ActPorts, MapSeedRequest, OperatorEditRequest, TxnResult } from '../src/provision/init/act';
-import { cleanupAfterSuccess, executeItems, readSebool, removeInstallerFapolicydRules, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
+import { cleanupAfterSuccess, executeItems, RERUN_PATH_PATTERN, readSebool, removeInstallerFapolicydRules, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
 import type { V1Values, V2Values } from '../src/provision/init/api_config';
+import { INSTALL_SH_TRAILER } from '../src/provision/init/constants';
 import { openJournal } from '../src/provision/init/journal';
 import { decodeJournal } from '../src/provision/init/journal_format';
 import { newPathOf, prevPathOf, treeDigest } from '../src/provision/init/tree_copy';
@@ -756,6 +757,102 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     expect(executeItems([item({ kind: 'unit_restart', units: ['x'] })], w.ctx).outcomes[0]?.detail).toContain('systemctl restart x exited 1');
   });
 
+  // Q7 (owner ruling 2026-12-17): the units run root's runtime copy (RCZ-057), which this run's apply
+  // refreshed from the new code; a restart that fails puts the code back, and apply runs again for
+  // this instance and every sibling sharing the code, so no copy is left differing from its source.
+  test('Q7: a failed restart leaves no runtime copy that differs from its source (this instance and a sibling sharing the code)', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+    const source = () => treeDigest(DST, w.host.treeReader);
+    // An apply makes the instance's copy what its agent_dir holds at that moment.
+    const copies = new Map([['test', source()], ['sibling', source()]]);
+    const applied: string[] = [];
+    (w.ctx.ports as { runApply: (instance: string) => number }).runApply = instance => {
+      applied.push(instance);
+      copies.set(instance, source());
+      return 0;
+    };
+    w.host.restartFails.add('dedalo-publication-host-test');
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    const apply = item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply');
+    const restart = item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'] }, 'change', 'provision.restart');
+    const report = executeItems([install, apply, restart], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old'); // the code went back
+    expect(copies.get('test')).toBe(source());
+    expect(copies.get('sibling')).toBe(source());
+    expect(applied).toEqual(['test', 'test', 'sibling']);
+    expect(report.outcomes.map(o => o.detail)).toContain('provision apply sibling after the restore: its runtime copy matches the restored code');
+  });
+
+  // Owner ruling 2026-12-17 (the Q7 invariant on the forward path): a sibling sharing the code runs
+  // its own runtime copy, so a restart alone would start its OLD copy — its own apply runs instead.
+  test('after a successful swap, a sibling sharing the code runs a copy equal to the new source (its apply, not a bare restart)', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+    const before = treeDigest(DST, w.host.treeReader);
+    const copies = new Map([['test', before], ['sibling', before]]);
+    (w.ctx.ports as { runApply: (instance: string) => number }).runApply = instance => {
+      copies.set(instance, treeDigest(DST, w.host.treeReader));
+      return 0;
+    };
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    const apply = item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply');
+    const restart = item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'], applyFirst: ['sibling'] }, 'change', 'provision.restart');
+    const report = executeItems([install, apply, restart], w.ctx);
+    expect(report.exit).toBe(0);
+    const source = treeDigest(SRC, w.host.treeReader);
+    expect(source).not.toBe(before);
+    expect(copies.get('sibling')).toBe(source);
+    expect(copies.get('test')).toBe(source);
+  });
+
+  test("a sibling's apply that does not finish fails the step: the code goes back and every instance on it is applied again", () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+    const applied: string[] = [];
+    (w.ctx.ports as { runApply: (instance: string) => number }).runApply = instance => {
+      applied.push(instance);
+      return instance === 'sibling' && applied.length === 2 ? 3 : 0;
+    };
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    const restart = item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'], applyFirst: ['sibling'] }, 'change', 'provision.restart');
+    const report = executeItems([install, item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply'), restart], w.ctx);
+    expect(report.exit).toBe(3);
+    expect(report.outcomes.map(o => o.detail)).toContain('provision apply sibling (an instance sharing the code) exited 3');
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old');
+    expect(applied).toEqual(['test', 'sibling', 'test', 'sibling']);
+    expect(w.host.calls).not.toContain('restart dedalo-publication-host-test');
+  });
+
+  test('Q7: no apply ran in this run: the restore applies only the siblings (a written declaration is not applied by the rollback)', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+    w.host.restartFails.add('x');
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    executeItems([install, item({ kind: 'unit_restart', units: ['x'] })], w.ctx);
+    expect(w.calls.filter(c => c.startsWith('apply '))).toEqual(['apply sibling']);
+  });
+
+  test('Q7: an apply that fails after the restore is said, never thrown over the first failure', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+    w.behave.apply = 4;
+    const report = executeItems([code(w), item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(report.outcomes.map(o => o.detail)).toContain('provision apply test after the restore exited 4: run it again so its runtime copy matches the restored code');
+    const v = codeWorld();
+    v.host.seedFile(`${DST}/old.ts`, 'old');
+    (v.ctx.ports as { runApply: (instance: string) => number }).runApply = () => {
+      throw new Error('boom\nmore');
+    };
+    const thrown = executeItems([code(v), item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], v.ctx);
+    expect(thrown.outcomes[1]?.detail).toBe('boom'); // the first failure stays the one reported
+    expect(thrown.outcomes.map(o => o.detail)).toContain(
+      'provision apply test after the restore FAILED (boom): run it again so its runtime copy matches the restored code',
+    );
+  });
+
   test('SELinux with the agent rule registered: restorecon -R right after the swap', () => {
     const w = codeWorld({ selinux: 'enforcing', agentRule: true });
     expect(executeItems([code(w)], w.ctx).exit).toBe(0);
@@ -794,7 +891,7 @@ describe('the declaration (§5.6), apply (§5.7), B4/B5', () => {
     expect(w.host.lstat('/etc/dedalo_publication_host/test.json')?.mode).toBe(0o644);
     expect(executeItems([write()], w.ctx).outcomes[0]?.status).toBe('noop');
     w.behave.problems = ["site.domain: 'x' must match …"];
-    const other = canonicalDeclaration(siteHomeDeclaration({ v2: { ...siteHomeDeclaration().v2, port: 3101 } }));
+    const other = canonicalDeclaration(siteHomeDeclaration({ v2: { ...siteHomeDeclaration().v2, unit: 'dedalo-v2-other' } }));
     const refused = executeItems([item({ kind: 'write_declaration', body: other })], w.ctx);
     expect(refused.exit).toBe(3);
     expect(w.host.body('/etc/dedalo_publication_host/test.json')).toBe(BODY);
@@ -1202,16 +1299,46 @@ describe('operator files (§5.10)', () => {
 });
 
 describe('keep_ref (spec §4.3 item 20)', () => {
-  test('the templates are kept root 0600 and rerun.env holds exactly BUN= and AGENT=', () => {
+  // Owner ruling 2026-12-17, Q12: no rerun.env — the kept install.sh reads bun_bin and agent_dir from the declaration.
+  test('the templates are kept root 0600; no rerun.env is written', () => {
     const w = makeWorld();
     w.host.seedFile(`${INIT_DIR}/stage/source/.bun-version`, '1.4.3\n');
     const report = executeItems([item({ kind: 'keep_ref', files: [`${INIT_DIR}/stage/source/.bun-version`, V2_SAMPLE] }, 'change', 'init.keep_ref')], w.ctx);
     expect(report.exit).toBe(0);
     expect(w.host.body(`${INIT_DIR}/kept/.bun-version`)).toBe('1.4.3\n');
     expect(w.host.lstat(`${INIT_DIR}/kept/.bun-version`)?.mode).toBe(0o600);
-    expect(w.host.body(`${INIT_DIR}/rerun.env`)).toBe(`BUN=${HOME}/.bun/bin/bun\nAGENT=${HOME}/host_agent\n`);
-    expect(w.host.lstat(`${INIT_DIR}/rerun.env`)?.mode).toBe(0o600);
-    for (const line of (w.host.body(`${INIT_DIR}/rerun.env`) as string).trim().split('\n')) expect(line).toMatch(/^(BUN|AGENT)=\/[A-Za-z0-9._/-]+$/);
+    expect(w.host.lstat(`${INIT_DIR}/rerun.env`)).toBeNull();
+  });
+
+  // Review finding 6: install.sh is what every re-run and `apply` runs as root — one cut short (its
+  // last line not the trailer) refuses the step before ANY template is written; a whole one is kept.
+  test('an install.sh cut short is never kept: refused before any file is written', () => {
+    for (const [body, kept] of [['#!/bin/sh\n', false], ['', false], [`#!/bin/sh\n${INSTALL_SH_TRAILER}\n`, true]] as const) {
+      const w = makeWorld();
+      w.host.seedFile(`${INIT_DIR}/stage/source/.bun-version`, '1.4.3\n');
+      w.host.seedFile(`${INIT_DIR}/stage/source/install.sh`, body);
+      const files = [`${INIT_DIR}/stage/source/.bun-version`, `${INIT_DIR}/stage/source/install.sh`];
+      const report = executeItems([item({ kind: 'keep_ref', files }, 'change', 'init.keep_ref')], w.ctx);
+      expect(report.exit).toBe(kept ? 0 : 3);
+      expect(w.host.lstat(`${INIT_DIR}/kept/install.sh`) !== null).toBe(kept);
+      expect(w.host.lstat(`${INIT_DIR}/kept/.bun-version`) !== null).toBe(kept);
+    }
+  });
+
+  // Q12 + final review #5: the kept install.sh reads bun_bin and agent_dir back from the declaration
+  // on every run (decl_path_value + SAFE_PATH_RE — the grammar tests/init_install_sh.test.ts holds
+  // equal to RERUN_PATH_PATTERN). A path it could not read back refuses the step before anything is
+  // kept: the copy would refuse every later run of its own.
+  test('a bun_bin or agent_dir the kept install.sh could not read back: refused, nothing kept', () => {
+    for (const [key, field, value] of [['bun_bin', 'bunBin', '/opt/bun+1/bun'], ['agent_dir', 'agentDir', '/srv/agent@x']] as const) {
+      const w = makeWorld();
+      w.host.seedFile(`${INIT_DIR}/stage/source/.bun-version`, '1.4.3\n');
+      const ctx = { ...w.ctx, layout: { ...w.ctx.layout, [field]: value } };
+      const report = executeItems([item({ kind: 'keep_ref', files: [`${INIT_DIR}/stage/source/.bun-version`] }, 'change', 'init.keep_ref')], ctx);
+      expect(report.exit).toBe(3);
+      expect(report.outcomes[0]?.detail).toBe(`${key} '${value}' is outside ${RERUN_PATH_PATTERN.source}: the kept install.sh could not read it back`);
+      expect(w.host.lstat(`${INIT_DIR}/kept/.bun-version`)).toBeNull();
+    }
   });
 });
 
@@ -1301,15 +1428,13 @@ describe("removeInstallerFapolicydRules: the guided install's own rule file goes
 });
 
 describe('cleanupAfterSuccess (§7 on success)', () => {
-  test('stage/ and bun_extract/ go; the journal, kept/ and rerun.env stay', () => {
+  test('stage/ and bun_extract/ go; the journal and kept/ stay', () => {
     const w = makeWorld();
     w.host.seedFile(`${INIT_DIR}/stage/source/x`, '');
     w.host.seedFile(`${INIT_DIR}/bun_extract/bun`, '');
-    w.host.seedFile(`${INIT_DIR}/rerun.env`, 'BUN=/x\n');
     w.ctx.journal.append('init.keep_ref', 'done');
     expect(cleanupAfterSuccess(w.ctx)).toEqual([`${INIT_DIR}/stage`, `${INIT_DIR}/bun_extract`]);
     expect(w.host.lstat(`${INIT_DIR}/stage`)).toBeNull();
-    expect(w.host.lstat(`${INIT_DIR}/rerun.env`)).not.toBeNull();
     expect(w.host.lstat(V2_SAMPLE)).not.toBeNull();
     expect(cleanupAfterSuccess(w.ctx)).toEqual([]);
   });
@@ -1397,6 +1522,49 @@ describe('resumeOpen (§7 --resume)', () => {
     untouched.host.seedFile(map, 'MAP\n');
     expect(resumeOpen(untouched.ctx.journal.unfinished(), untouched.ctx).settled[0]?.detail).toContain('untouched');
     for (const path of seeded) expect(untouched.host.lstat(path)).toBeNull();
+  });
+
+  // RCZ-184: a hand map MIXED into a file nginx names (standalone=false). act journals the kept
+  // bytes' sha in the seed's begin; a crash after the rewrite (during configtest/reload/poll) is
+  // then settled by --resume — the file holds the written bytes, so configtest + reload (or undo),
+  // never the false "matches neither" decision. Bytes matching neither sha stay a decision.
+  test('RCZ-184: a mixed hand-map seed killed after the rewrite: --resume finds afterSha and settles it', () => {
+    const map = '/etc/nginx/dedalo_map.conf';
+    const MIXED = 'user nginx;\n# config-hash: abc\nmap $cookie_dedalo_media_auth $dedalo_auth_key {\n  default 0;\n}\nevents {}\n';
+    const KEPT = 'user nginx;\nevents {}\n';
+    // 1. act on the real path: the begin carries the kept bytes' sha, and the port is handed it.
+    const a = makeWorld({ decl: siteHomeDeclaration({ web: { server: 'nginx', unit: 'nginx' } }) });
+    a.host.seedFile(map, MIXED);
+    const seed = item({ kind: 'nginx_map_seed', path: map, beforeSha: sha(MIXED), standalone: false }, 'change', 'web.nginx_manual_map.0a1b2c3d');
+    expect(executeItems([seed], a.ctx).exit).toBe(0);
+    expect(a.seeds[0]?.afterSha).toBe(sha(KEPT));
+    const begin = decodeJournal(a.journalText()).records.find(r => r.phase === 'begin')?.detail;
+    expect(begin).toMatchObject({ standalone: false, target: map, afterSha: sha(KEPT) });
+    // 2. that begin left open by a killed run, the target at what was written.
+    const crashed = (current: string): World => {
+      const w = makeWorld({ decl: siteHomeDeclaration({ web: { server: 'nginx', unit: 'nginx' } }) });
+      w.host.seedFile(map, current);
+      w.host.seedFile(`${INIT_DIR}/backup/5-dedalo_map.conf`, MIXED, 0o600);
+      for (const path of (begin?.seeded as string[]) ?? []) w.host.seedFile(path, 'seed');
+      w.ctx.journal.append('web.nginx_manual_map.0a1b2c3d', 'begin', { ...begin, backup: `${INIT_DIR}/backup/5-dedalo_map.conf` });
+      return w;
+    };
+    const ok = crashed(KEPT);
+    const settled = resumeOpen(ok.ctx.journal.unfinished(), ok.ctx);
+    expect(settled.decisions).toEqual([]);
+    expect(settled.settled[0]).toMatchObject({ phase: 'done', detail: 'the edit was in place: configtest and reload passed' });
+    expect(ok.host.body(map)).toBe(KEPT);
+    expect(ok.ctx.journal.unfinished()).toHaveLength(0);
+    // configtest refuses the migrated state: the hand map back, every seeded file removed.
+    const bad = crashed(KEPT);
+    bad.host.configtestBreakers.push('seed');
+    expect(resumeOpen(bad.ctx.journal.unfinished(), bad.ctx).settled[0]?.phase).toBe('rolled_back');
+    expect(bad.host.body(map)).toBe(MIXED);
+    for (const path of (begin?.seeded as string[]) ?? []) expect(bad.host.lstat(path)).toBeNull();
+    // bytes matching neither sha: still the operator's decision, untouched.
+    const other = crashed('user nginx;\n# edited by hand\n');
+    expect(resumeOpen(other.ctx.journal.unfinished(), other.ctx).decisions).toHaveLength(1);
+    expect(other.host.body(map)).toBe('user nginx;\n# edited by hand\n');
   });
 
   // review of RCY-102 (S2): the step runs after provision.apply, so contrib/ already stands at its

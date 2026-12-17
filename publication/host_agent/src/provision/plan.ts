@@ -22,8 +22,11 @@
  * ACCESS (finding: a root-only agent_dir passed every trust check, then systemd failed
  * "Changing to the requested working directory failed: Permission denied"). Trust is not
  * reach: the account that RUNS the pinned code must be able to read and run it, judged like
- * the kernel with the credentials its unit gives it (./access.ts; accessRefusals below). And
- * on a unix listener engine_group must not be a group our own accounts own (engineGroupRefusal).
+ * the kernel with the credentials its unit gives it (./access.ts; accessRefusals below). Since
+ * owner ruling 2026-12-16 (RCZ-057) the agent and v2 run ROOT'S RUNTIME COPY (agent_runtime.ts,
+ * planAgentRuntime): agent_dir and bun_bin are sources only root reads, so the way down to the
+ * copy is judged for them, never agent_dir. And on a unix listener engine_group must not be a
+ * group our own accounts own (engineGroupRefusal).
  *
  * THE AUDIT TRAIL IS APPEND-ONLY BY THE KERNEL (the audit contract, instance/roots.ts): the
  * file is created empty, agent-owned 0600, then given FS_APPEND_FL (`chattr +a`, an
@@ -46,9 +49,10 @@
  * `site`: the web include and the dedicated v1 pool are artifacts with POST-RENAME validators (`web`,
  * `fpm`: apply.ts installValidatedPostRename, under the host web lock), the v1 pool's own
  * directories are created, and the tail gains fpm-configtest → fpm-reload. On an SELinux host the
- * instance's file-context rules and port label are imported in one `semanage import` transaction,
- * then relabelled (restorecon), both before every configtest op; an operator rule on one of our specs
- * with another type, or a v2 port the policy types otherwise, is REFUSED (never overridden). A layout
+ * instance's file-context rules are imported in one `semanage import` transaction (and a v2 port label
+ * an earlier apply registered is unregistered there: v2 has no port since RCZ-049), then relabelled
+ * (restorecon), both before every configtest op; an operator rule on one of our specs with another
+ * type is REFUSED (never overridden). A layout
  * whose labels need the provisioner's own policy module (the v2 tree, every layout since 2026-10-09:
  * selinux_module.ts) gets its stamped source written and `semodule -i`'d BEFORE the import that names
  * its type; when no declaration on the host needs it any more, it is removed AFTER the import that
@@ -62,9 +66,12 @@
  * ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
+import { AUDIT_DIR_CLOSED_MODE } from '../instance/roots';
 import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
+import type { RuntimeRootEntry } from './agent_runtime';
+import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, agentRuntimeDecision, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
 import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
@@ -122,7 +129,7 @@ import type {
 } from './render/types';
 import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
-import { v2ScratchBand, v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
+import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { webIncludeRenderer } from './render/web_include';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
@@ -138,7 +145,7 @@ import {
   TRUST_KIND,
   TRUST_UNIT_KIND,
 } from './retire';
-import type { SelinuxRuleFacts } from './selinux';
+import type { ImportEntry, SelinuxRuleFacts } from './selinux';
 import {
   encodeSelinuxState,
   fcontextEntry,
@@ -151,7 +158,7 @@ import {
   restoreconTargets,
   SELINUX_IMPORT_NAME,
   SELINUX_STATE_NAME,
-  selinuxPort,
+  V2_PORT_TYPE,
   selinuxRules,
   siteLogsProvisioned,
 } from './selinux';
@@ -300,6 +307,26 @@ export interface HostState {
    * not observed: the rotator is then not installed by this plan (and the unit cannot run).
    */
   readonly auditRotator?: { readonly installed: string | null; readonly ownDigest: string | null };
+  /**
+   * Root's agent runtime copy (agent_runtime.ts; owner ruling 2026-12-16, RCZ-057): the VERSION text
+   * of the version `current` names (null = none), the file set derived from agent_dir (runtimeFileSet;
+   * null when `problems` say it cannot be built), the digest of that set and bun_bin (null = not
+   * readable whole), whether the serving version's `bun` already holds bun_bin's bytes (null = no
+   * version serves). Review finding 7: `active`, the version directory `current` names (null = no
+   * link); `linkProblem`, why `current` is not root's switch (runtimeLinkVerdict — refused); `entries`,
+   * the instance runtime directory's own entries, one level (what a switch leaves is removed). Absent
+   * = not observed: no copy is installed by this plan (and the units cannot start).
+   */
+  readonly agentRuntime?: {
+    readonly installed: string | null;
+    readonly files: readonly string[] | null;
+    readonly problems: readonly string[];
+    readonly ownDigest: string | null;
+    readonly bunCurrent: boolean | null;
+    readonly active: string | null;
+    readonly linkProblem: string | null;
+    readonly entries: readonly RuntimeRootEntry[];
+  };
   /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
   readonly hostMap?: { readonly live: boolean; readonly result: string | null };
   /**
@@ -315,7 +342,7 @@ export interface HostState {
    * listedScratchInstances over `systemctl list-units --all`). Absent = not observed (the listing
    * failed): the plan then clears none — "not observed" is never "none listed".
    */
-  readonly scratchInstances?: readonly { readonly unit: string; readonly port: number }[];
+  readonly scratchInstances?: readonly { readonly unit: string; readonly slot: number | null }[];
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -457,14 +484,67 @@ export function trustProblem(facts: { readonly uid: number; readonly mode: numbe
 }
 
 /**
+ * RCZ-167: every directory between agent_dir and a file root copies into its own trees (the audit
+ * rotator's closure, the host-map renderer's) must be a REAL directory of the walked tree, never a
+ * symbolic link: the walk does not descend a link, so the bytes behind it were never judged, and
+ * the copy's O_NOFOLLOW guards the last component only. One line per offending component.
+ */
+function closureLinkProblems(layout: AgentLayout, host: HostState): string[] {
+  const components = new Set<string>();
+  for (const file of new Set([...AUDIT_ROTATOR_FILES, ...MAP_RENDERER_FILES])) {
+    const parts = file.split('/').slice(0, -1);
+    for (let depth = 1; depth <= parts.length; depth += 1) components.add(join(layout.agentDir, ...parts.slice(0, depth)));
+  }
+  const problems: string[] = [];
+  for (const dir of [...components].sort()) {
+    const facts = host.paths.get(dir);
+    if (facts !== undefined && facts.type !== 'dir') {
+      problems.push(`'${dir}' (a ${facts.type} on the path of code root copies — it must be a real directory)`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * A walk that stopped judged only PART of the tree root copies from — never "the rest is fine". (Once
+ * the agent's reach of its checkout was judged, and this refusal lived there; since RCZ-057 the agent
+ * never reads agent_dir, so it is the trust walk's own.)
+ */
+function incompleteWalkRefusals(layout: AgentLayout, host: HostState): string[] {
+  if (host.agentTree.incomplete === null) return [];
+  return [
+    `agent_dir '${layout.agentDir}' could not be walked whole (${host.agentTree.incomplete}) — root copies the code ` +
+      'it runs from this tree, so every entry must be judged; agent_dir must hold the agent checkout only (src/, node_modules/, package.json…)',
+  ];
+}
+
+/**
  * RCY-259: EVERY entry of agent_dir's walked tree is root's and not group/world-writable — not only
- * the top directory and the entry. Root copies the audit rotator and the host-map renderer FROM
- * this tree (audit_rotator.ts, host_map_renderer.ts), so whoever can write any file of it (a hand
+ * the top directory and the entry. Root copies the audit rotator, the host-map renderer and the
+ * agent runtime (the code the agent and v2 units run, RCZ-057) FROM this tree (audit_rotator.ts,
+ * host_map_renderer.ts, agent_runtime.ts), so whoever can write any file of it (a hand
  * copy whose `chown -R` stopped half-way, a file a later edit left 0664) could have root run their
- * bytes. Symbolic links are entries whose target is judged where it lives (never followed); a link
- * itself cannot be changed in a root-owned, non-writable directory.
+ * bytes. Symbolic links are entries never followed by the walk, so what a link points at is NOT
+ * judged here — which is why no link may stand on the path of a file root COPIES (RCZ-167,
+ * closureLinkProblems): the copy's reads refuse a link only in the LAST component (O_NOFOLLOW), so a
+ * linked `src/provision` would hand root bytes from outside the judged tree.
  */
 export function agentTreeTrustRefusals(layout: AgentLayout, host: HostState, rootUid: number): string[] {
+  const incomplete = incompleteWalkRefusals(layout, host);
+  const untrusted = [...untrustedTreeEntries(host, rootUid), ...closureLinkProblems(layout, host)];
+  if (untrusted.length === 0) return incomplete;
+  const examples = untrusted.slice(0, TREE_EXAMPLES).join(', ');
+  const more = untrusted.length > TREE_EXAMPLES ? ', …' : '';
+  return [
+    ...incomplete,
+    `agent_dir '${layout.agentDir}' holds ${untrusted.length} ${untrusted.length === 1 ? 'entry' : 'entries'} a non-root ` +
+      `principal could replace (${examples}${more}) — root copies the code it runs from this tree: ` +
+      `chown -R root:root ${layout.agentDir} && ${TREE_FIX(layout.agentDir)}`,
+  ];
+}
+
+/** Each directory or file of the walked tree a non-root principal could replace, with why (links are closureLinkProblems'). */
+function untrustedTreeEntries(host: HostState, rootUid: number): string[] {
   const untrusted: string[] = [];
   for (const path of host.agentTree.paths) {
     const facts = host.paths.get(path);
@@ -472,14 +552,7 @@ export function agentTreeTrustRefusals(layout: AgentLayout, host: HostState, roo
     const problem = trustProblem(facts, rootUid);
     if (problem !== null) untrusted.push(`'${path}' (${problem})`);
   }
-  if (untrusted.length === 0) return [];
-  const examples = untrusted.slice(0, TREE_EXAMPLES).join(', ');
-  const more = untrusted.length > TREE_EXAMPLES ? ', …' : '';
-  return [
-    `agent_dir '${layout.agentDir}' holds ${untrusted.length} ${untrusted.length === 1 ? 'entry' : 'entries'} a non-root ` +
-      `principal could replace (${examples}${more}) — root copies the code it runs from this tree: ` +
-      `chown -R root:root ${layout.agentDir} && ${TREE_FIX(layout.agentDir)}`,
-  ];
+  return untrusted;
 }
 
 /* ── the account that runs it can read and run it ─────────────────────────────────── */
@@ -490,10 +563,10 @@ export function agentTreeTrustRefusals(layout: AgentLayout, host: HostState, roo
  * enter passes every trust check and then the unit dies at start ("Changing to the requested
  * working directory failed: Permission denied"). Judged per account with the credentials its
  * process gets (./access.ts), on lstat facts:
- *   - the agent: x on every directory above agent_dir; r+x on every directory and r on every
- *     file of agent_dir's tree (walked whole — symlinks in it are entries, not followed);
- *     r+x on bun_bin and php_bin (it runs the v1 syntax check — v1 only) and x above each;
- *   - v2 (its unit and the scratch template): r+x on bun_bin, x above it;
+ *   - the agent and v2 (its unit and the scratch template): x on every existing directory above
+ *     root's agent runtime copy (agent_runtime.ts, RCZ-057: what both run; the copy itself is
+ *     made root 0755/0644 by this plan). agent_dir and bun_bin are sources only root reads;
+ *   - the agent: r+x on php_bin (it runs the v1 syntax check — v1 only) and x above it;
  *   - x above state_root for the agent, v2 and v1 (the site's PHP-FPM pool reads the v1
  *     releases and config through it; no v1 account on a v2-only instance). state_root's own tree is the provisioner's (MODES):
  *     not re-judged here.
@@ -507,6 +580,9 @@ interface Runner {
   readonly cred: Credentials;
 }
 
+/** A gid no file carries: the stand-in of a group this run creates (runners). */
+const UNCREATED_GID = -1;
+
 /** The agent's, v2's and v1's credentials, from the units this provisioner renders (render/unit_*.ts). */
 function runners(layout: AgentLayout, host: HostState, refusals: string[]): { agent: Runner | null; v2: Runner | null; v1: Runner | null } {
   const { agentUser, v2User } = layout.identity;
@@ -517,7 +593,10 @@ function runners(layout: AgentLayout, host: HostState, refusals: string[]): { ag
     if (!found) refusals.push(`the groups of user '${user}' (${field}) could not be read (id -G ${user}) — this host's user database does not answer`);
     return found ?? null;
   };
-  const gid = (group: string): number | null => host.groups.get(group) ?? null;
+  // The v2 socket group this run creates (socketGroupActions) is judged as held: no path the plan
+  // judges is owned by it (only systemd's runtime directory is), so a gid nothing carries answers
+  // exactly what the real one will — never "unresolved", which would skip judging the agent and v2.
+  const gid = (group: string): number | null => host.groups.get(group) ?? (group === layout.v2.socketGroup ? UNCREATED_GID : null);
 
   // The credentials a unit gives: exactly the Group=/SupplementaryGroups= its renderer emits
   // (render/types.ts UnitGroups — the renderer writes its lines from the same value). A group
@@ -589,43 +668,11 @@ export function accessRefusals(layout: AgentLayout, host: HostState): string[] {
     }
   };
 
-  // The agent: its checkout, whole.
-  if (agent && host.paths.get(layout.agentDir)?.type === 'dir') {
-    traverse(agent, layout.agentDir);
-    const { paths, incomplete } = host.agentTree;
-    if (incomplete !== null) {
-      refusals.push(
-        `agent_dir '${layout.agentDir}' could not be walked whole (${incomplete}) — whether ${who(agent)} can read ` +
-          'every file of it is unproven; agent_dir must hold the agent checkout only (src/, node_modules/, package.json…)',
-      );
-    }
-    const unreadable: string[] = [];
-    for (const path of paths) {
-      const facts = host.paths.get(path);
-      if (!facts || (facts.type !== 'dir' && facts.type !== 'file')) continue; // a link is judged by what it names, never followed
-      const need = facts.type === 'dir' ? READ | EXECUTE : READ;
-      if (missingAccess(facts, agent.cred, need) === 0) continue;
-      if (path === layout.agentDir) {
-        const missing = missingAccess(facts, agent.cred, need);
-        refusals.push(
-          `'${path}' ${missing & READ ? 'is not readable' : 'cannot be traversed'} by ${who(agent)} — ${TREE_FIX(layout.agentDir)}`,
-        );
-      } else {
-        unreadable.push(path);
-      }
-    }
-    if (unreadable.length > 0) {
-      const examples = unreadable.slice(0, TREE_EXAMPLES).map(path => `'${path}'`).join(', ');
-      const more = unreadable.length > TREE_EXAMPLES ? ', …' : '';
-      refusals.push(
-        `agent_dir '${layout.agentDir}' holds ${unreadable.length} ${unreadable.length === 1 ? 'entry' : 'entries'} not readable by ` +
-          `${who(agent)} (${examples}${more}) — ${TREE_FIX(layout.agentDir)}`,
-      );
-    }
-  }
-  // The pinned runtimes, for whoever runs them.
-  runs(agent, 'bun_bin', layout.bunBin);
-  runs(v2, 'bun_bin', layout.bunBin);
+  // The runtime the agent and v2 units run: root's copy (agent_runtime.ts, RCZ-057), created by this
+  // plan root 0755 inside and 0644/0755 files, so only the way down to it is judged — agent_dir and
+  // bun_bin are SOURCES root reads, never reached by the agent or v2 (a root 0700 agent_dir is fine).
+  traverse(agent, layout.agentRuntimeDir);
+  traverse(v2, layout.agentRuntimeDir);
   if (layout.v1 !== null) runs(agent, 'php_bin', layout.v1.phpBin);
   // The way down to the state root (its own tree is MODES').
   for (const runner of [agent, v2, v1]) traverse(runner, layout.state.root);
@@ -659,7 +706,7 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
 
-export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module';
+export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_contribution_reserve' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module';
 
 export type WriteContent =
   | { readonly source: 'literal'; readonly body: string }
@@ -793,16 +840,34 @@ export interface UnitAction {
   readonly unit: string;
 }
 /**
- * RCY-104 × RCY-373: a v2 scratch instance listed OUTSIDE the instance's scratch band — the polkit
- * rule grants the agent start/stop of the band only, so the agent can never stop it (a pre-band
- * agent's ephemeral port, a band left by a re-ported v2.port). Root stops it and resets its failed
- * state, so after apply every listed scratch instance is one the agent's sweep may stop.
+ * RCY-104 × RCY-373 (RCZ-049): a v2 scratch instance listed that is NO SLOT — a legacy port instance
+ * (an agent from before the socket ruling, or an ephemeral-port one before that). The polkit rule
+ * grants the agent start/stop of the slots only, so the agent can never stop it. Root stops it and
+ * resets its failed state, so after apply every listed scratch instance is one the agent may stop.
  */
 export interface ScratchClearAction {
   readonly op: 'scratch-clear';
   readonly unit: string;
-  /** The band the instance is outside of (for the report line). */
-  readonly band: { readonly first: number; readonly last: number };
+}
+/**
+ * THE v2 SOCKET GROUP (owner ruling 2026-12-17, Q5/RCZ-049): created when missing (`groupadd
+ * --system`), and the web server's account put in it (`usermod -aG`) when it is not — FIRST in the
+ * tail, before any unit (re)starts with it as Group= and before the web server's reload, whose new
+ * workers take the group (initgroups at their start). Only these two doors (exec.ts
+ * v2SocketGroupProblem / v2SocketMemberProblem): the derived group, a web server's account. Each
+ * action carries the declaration's instance, so the door accepts exactly v2SocketGroup(instance)
+ * and no other instance's group (owner ruling 2026-12-17, Q11).
+ */
+export interface GroupCreateAction {
+  readonly op: 'group-create';
+  readonly instance: string;
+  readonly group: string;
+}
+export interface GroupJoinAction {
+  readonly op: 'group-join';
+  readonly instance: string;
+  readonly group: string;
+  readonly user: string;
 }
 /** `chattr +a` on the audit trail (the audit contract, instance/roots.ts). */
 export interface AppendOnlyAction {
@@ -856,6 +921,38 @@ export interface RendererInstallAction {
   readonly sourceDir: string;
   readonly files: readonly string[];
   /** The subdirectories the copy needs that are missing (relative, parents first), created root 0755. */
+  readonly subdirs: readonly string[];
+  readonly bun: string;
+  readonly versionBody: string;
+  readonly why: string;
+  readonly uid: number;
+  readonly gid: number;
+  /** What is installed, for describe() (absent: the host map renderer, the action's first user). */
+  readonly label?: string;
+}
+/**
+ * Root's agent runtime copy, one VERSION (agent_runtime.ts, review finding 7): the files, the Bun, the
+ * empty bunfig and VERSION (last, fsynced) into the FRESH directory `dir` (`<root>/<digest>`, made root
+ * 0755 here — a leftover of an install that stopped half-way, never named, retired first: `clear`),
+ * THEN `link` (`<root>/current`) pointed at it by rename. Killed before the rename, `link` still names
+ * the previous version, whole. The clear renames onto `<dir>.dedalo-provision.retired`: a retirement
+ * of that name cut short earlier is finished first (`resumeRetired`, final review #8/#9).
+ */
+export interface RuntimeInstallAction {
+  readonly op: 'runtime-install';
+  /** `<host_base>/runtime/<instance>`: must exist (the plan's directories make it). */
+  readonly root: string;
+  readonly dir: string;
+  readonly link: string;
+  readonly clear: boolean;
+  /**
+   * `<dir>.dedalo-provision.retired` is a directory (a retirement of this name cut short): removed
+   * before anything else here — the clear's rename could not land on it, and the tail runs too late.
+   */
+  readonly resumeRetired: boolean;
+  readonly sourceDir: string;
+  readonly files: readonly string[];
+  /** Every subdirectory the files need (relative, parents first): all made, the directory is fresh. */
   readonly subdirs: readonly string[];
   readonly bun: string;
   readonly versionBody: string;
@@ -930,6 +1027,7 @@ export type Action =
   | AppendOnlyAction
   | RemoveAction
   | RendererInstallAction
+  | RuntimeInstallAction
   | DaemonReloadAction
   | SelinuxModuleInstallAction
   | SelinuxImportAction
@@ -943,11 +1041,15 @@ export type Action =
   | WebReloadAction
   | UnitAction
   | ScratchClearAction
+  | GroupCreateAction
+  | GroupJoinAction
   | RemoveTreeAction
   | ProvisionRecordAction;
 
-const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'renderer-install']);
+const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'renderer-install', 'runtime-install']);
 const TAIL_ORDER: readonly Action['op'][] = [
+  'group-create',
+  'group-join',
   'daemon-reload',
   'scratch-clear',
   'selinux-module-install',
@@ -1000,6 +1102,10 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
     // Root's audit-rotator copies (RCY-100): every instance has one, its own directory below.
     { path: layout.host.auditRotatorBase, modeKey: 'auditRotator', hostWide: true },
     { path: layout.auditRotatorDir, modeKey: 'auditRotator', hostWide: false },
+    // Root's agent runtime copies (RCZ-057): every instance has one, its own directory below — holding
+    // the `current` link and the version directories it switches between (finding 7: made by the install).
+    { path: layout.host.agentRuntimeBase, modeKey: 'agentRuntime', hostWide: true },
+    { path: layout.agentRuntimeRoot, modeKey: 'agentRuntime', hostWide: false },
   ];
   if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
     dirs.push(
@@ -1062,6 +1168,38 @@ export function ruleFacts(layout: AgentLayout, selinux: SelinuxObserved): Selinu
 }
 
 /* ── plan ─────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * RCZ-200: root PRE-CREATES this instance's `contrib/<instance>.json` (empty, the agent's, 0640) when
+ * the agent does not already own a regular file under that name. A squatter's file (another uid, or
+ * not a file) is REPLACED by root's atomic rename — root wins the race the one-shot sweep alone
+ * could not: a sibling re-creating the name between the sweep and the first push wedged the
+ * instance's map for good. Once the agent owns the name, the sticky bit keeps every sibling off
+ * it. The renderer skips an empty owner-valid file (rules/host_map.ts ownerProblem).
+ */
+function reserveOwnContribution(
+  layout: AgentLayout,
+  host: HostState,
+  ownUid: number | undefined,
+  fsActions: Action[],
+  ownership: (owner: string, group: string) => Ownership,
+): void {
+  if (ownUid === undefined) return; // the agent account is created by this apply: reserved on the next
+  const name = `${layout.instance}.json`;
+  const mine = (host.contributions ?? []).find(entry => entry.name === name);
+  if (mine !== undefined && mine.type === 'file' && mine.uid === ownUid) return;
+  const row = MODES.hostNginxContribution;
+  fsActions.push({
+    op: 'write',
+    path: join(layout.host.nginxContribDir, name),
+    label: 'host_contribution_reserve',
+    content: { source: 'literal', body: '' },
+    disposition: mine === undefined ? 'create' : 'rewrite',
+    mode: row.mode,
+    validate: null,
+    ...ownership(ownerName(layout, row.owner), groupName(layout, row.group)),
+  });
+}
 
 export function plan(
   layout: AgentLayout,
@@ -1381,6 +1519,7 @@ export function plan(
       }
       continue;
     }
+    if (dir.modeKey === 'audit' && auditDirInRotation(facts, own)) continue; // root's rotator's window, not drift
     metadata(fsActions, dir.path, facts, own, row.mode);
   }
 
@@ -1608,6 +1747,7 @@ export function plan(
         removed.push(path);
       }
     }
+    reserveOwnContribution(layout, host, ownUid, fsActions, ownership);
   }
 
   // 7c. nginx `conf_d` (spec §13.5): root's renderer copy, never downgraded and never flipped between
@@ -1644,6 +1784,9 @@ export function plan(
 
   // 7d. Root's audit-rotator copy (RCY-100): the instance's own agent's, replaced on any digest change.
   planAuditRotator(layout, host, rootUid, fsActions, refusals);
+  // 7d'. Root's agent runtime copy (RCZ-057): what the agent and v2 units run, replaced on any digest change.
+  const runtimeTail: Action[] = [];
+  planAgentRuntime(layout, host, { rootUid, rootGid: host.groups.get('root') ?? 0 }, { fsActions, refusals, effects, created, tail: runtimeTail });
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
   //     directory, nothing in the trust database), written on drift, never over a file that is
@@ -1665,6 +1808,10 @@ export function plan(
     validated.fpm.push(...pending.restore);
     effects.add('reload_fpm');
   }
+
+  // 7g. The v2 socket group (Q5): created, the web server's account joined — its reload follows.
+  const socketGroup = socketGroupActions(layout, host, refusals);
+  if (socketGroup.some(action => action.op === 'group-join')) effects.add('reload_web');
 
   // 7d. A reload needs a running server: reloading a stopped unit fails after the files moved.
   for (const [effect, unit, what] of [
@@ -1714,6 +1861,7 @@ export function plan(
   }
   if (effects.has('daemon_reload')) tail.push({ op: 'daemon-reload' });
   tail.push(...strayScratchClears(layout, host));
+  tail.push(...socketGroup);
   if (effects.has('reload_fpm') && layout.site?.v1 != null) {
     const { bin, unit } = layout.site.v1.fpm;
     tail.push({ op: 'fpm-configtest', bin, lock: webLock });
@@ -1757,8 +1905,9 @@ export function plan(
       tail.push({ op: 'restart', unit });
     }
   }
-  // LAST: the retired trees (the agent restarted on its new env file above), then the record.
-  tail.push(...retirement.tail);
+  // LAST: the retired trees (the agent restarted on its new env file above) — the agent runtime's
+  // previous version among them, once nothing runs it (finding 7) — then the record.
+  tail.push(...runtimeTail, ...retirement.tail);
   // A reload ranks with its configtest, and the sort is stable: each pair stays a pair.
   const rank = (op: Action['op']): number =>
     TAIL_ORDER.indexOf(op === 'fpm-reload' ? 'fpm-configtest' : op === 'web-reload' ? 'web-configtest' : op);
@@ -1770,15 +1919,50 @@ export function plan(
 }
 
 /**
- * Every listed scratch instance of this v2 OUTSIDE its band (ScratchClearAction): the agent may
- * not stop it, root does. The band's own are the agent's, under its per-API lock — never root's
- * (one may be a live install's scratch). Not observed = none planned.
+ * Is audit/ in root's rotation window (RCZ-047): owned as it should be, at exactly the rotation's
+ * CLOSED mode (instance/roots.ts AUDIT_DIR_CLOSED_MODE)? A swap in progress, or one killed inside
+ * it (the trail possibly without +a). Not drift: a chmod back to 0755 would run in the fs phase,
+ * BEFORE the trail's +a (sealActions) — an open directory over a writable trail, or a reopen
+ * mid-swap. Root's rotator reopens it after its own +a (render/audit_rotate.ts Restart=on-abnormal;
+ * the agent unit runs it before every start). Any other mode or owner is drift as usual.
  */
-export function strayScratchClears(layout: AgentLayout, host: HostState): ScratchClearAction[] {
-  const band = v2ScratchBand(layout.v2.port);
-  return (host.scratchInstances ?? [])
-    .filter(({ port }) => port < band.first || port > band.last)
-    .map(({ unit }) => ({ op: 'scratch-clear', unit, band: { first: band.first, last: band.last } }));
+function auditDirInRotation(facts: PathFacts, own: Ownership): boolean {
+  return facts.uid === own.uid && facts.gid === own.gid && (facts.mode & 0o7777) === AUDIT_DIR_CLOSED_MODE;
+}
+
+/**
+ * The v2 socket group's actions (GroupCreateAction): `group-create` when the group does not resolve,
+ * `group-join` when the web server's account (layout.v2.webAccount) does not hold it — judged by
+ * its database groups (`id -G`), so a membership an operator added by hand is right, never redone.
+ * A web account that does not exist is refused: the web server that proxies v2 runs as it.
+ * No site: no account to join (planReport names the operator's step).
+ */
+export function socketGroupActions(layout: AgentLayout, host: HostState, refusals: string[]): (GroupCreateAction | GroupJoinAction)[] {
+  const { socketGroup: group, webAccount } = layout.v2;
+  const gid = host.groups.get(group);
+  const create: GroupCreateAction[] = gid === undefined ? [{ op: 'group-create', instance: layout.instance, group }] : [];
+  return webAccount === null ? create : [...create, ...webAccountJoin(layout, host, webAccount, gid, refusals)];
+}
+
+/** The web account's join of the socket group: none when it holds the gid already; a refusal when it does not exist. */
+function webAccountJoin(layout: AgentLayout, host: HostState, webAccount: string, gid: number | undefined, refusals: string[]): GroupJoinAction[] {
+  const group = layout.v2.socketGroup;
+  if (!host.users.has(webAccount)) {
+    refusals.push(`the web server's account '${webAccount}' (${layout.web.server}) does not exist — install the web server first: it proxies v2 and joins the group ${group}`);
+    return [];
+  }
+  const held = gid !== undefined && host.accountGroups.get(webAccount)?.all.includes(gid) === true;
+  return held ? [] : [{ op: 'group-join', instance: layout.instance, group, user: webAccount }];
+}
+
+/**
+ * Every listed scratch instance of this v2 that is NO SLOT (ScratchClearAction): a legacy port
+ * instance an agent from before the socket ruling (RCZ-049) started — the agent may not stop it
+ * (polkit grants the slots only), root does. The slots are the agent's, under its per-API lock —
+ * never root's (one may be a live install's scratch). Not observed = none planned.
+ */
+export function strayScratchClears(_layout: AgentLayout, host: HostState): ScratchClearAction[] {
+  return (host.scratchInstances ?? []).filter(({ slot }) => slot === null).map(({ unit }) => ({ op: 'scratch-clear', unit }));
 }
 
 /* ── fapolicyd ────────────────────────────────────────────────────────────────────── */
@@ -2104,7 +2288,182 @@ function planAuditRotator(
     why: decision.why,
     uid: rootUid,
     gid: host.groups.get('root') ?? 0,
+    // Named in describe() and in apply's refusals (review round 4 #3: unset, they said "the host map renderer").
+    label: 'the audit rotator',
   });
+}
+
+/** Where planAgentRuntime puts what it plans. */
+interface RuntimeSink {
+  readonly fsActions: Action[];
+  readonly refusals: string[];
+  readonly effects: Set<ArtifactEffect>;
+  /** Paths this run (re)fills: on SELinux their labels are restored (selinuxActions `fresh`). */
+  readonly created: Set<string>;
+  /** After the restarts: what a switch leaves behind — the previous version, a half-made one (finding 7). */
+  readonly tail: Action[];
+}
+
+/** What a copy is planned from: its file set and digest, both known. */
+interface RuntimeSource {
+  readonly files: readonly string[];
+  readonly ownDigest: string;
+}
+
+/** The source a copy can be planned from, or the refusal line saying why none can. */
+function agentRuntimeSource(layout: AgentLayout, runtime: NonNullable<HostState['agentRuntime']>): RuntimeSource | string {
+  if (runtime.problems.length > 0 || runtime.files === null) {
+    return (
+      `root's agent runtime copy cannot be built from agent_dir '${layout.agentDir}': ${runtime.problems.join('; ')} — ` +
+      "reinstall the agent checkout ('bun run hostagent:install', then copy the tree as in the install guide)"
+    );
+  }
+  if (runtime.ownDigest === null) {
+    return (
+      `root's agent runtime copy could not be read whole from agent_dir '${layout.agentDir}' (${runtime.files.length} files) ` +
+      `or bun_bin '${layout.bunBin}' — reinstall the agent checkout or its Bun`
+    );
+  }
+  return { files: runtime.files, ownDigest: runtime.ownDigest };
+}
+
+/**
+ * Root's agent runtime copy (agent_runtime.ts, RCZ-057): the derived file set copied from agent_dir
+ * (judged whole first: agentTreeTrustRefusals), the verified bun, the empty bunfig, VERSION last —
+ * into a FRESH version directory, then `current` switched to it (review finding 7: the
+ * `runtime-install` action). What the switch leaves is removed in the tail, after the restarts. A
+ * reinstall restarts the agent (it runs the code it loaded at start) and, when the copied Bun is not
+ * bun_bin's bytes yet, v2 (both units exec `<dir>/bun`). A `current` that is not root's switch is
+ * refused (runtimeLinkVerdict), never replaced.
+ */
+function planAgentRuntime(
+  layout: AgentLayout,
+  host: HostState,
+  ids: { readonly rootUid: number; readonly rootGid: number },
+  sink: RuntimeSink,
+): void {
+  const runtime = host.agentRuntime;
+  if (runtime === undefined) return;
+  const source = runtime.linkProblem ?? agentRuntimeSource(layout, runtime);
+  if (typeof source === 'string') {
+    sink.refusals.push(source);
+    return;
+  }
+  const decision = agentRuntimeDecision(runtime.installed, source.ownDigest);
+  if (decision.install) planRuntimeInstall(layout, runtime, { ...source, why: decision.why }, ids, sink);
+  planRuntimeRemovals(layout.agentRuntimeRoot, runtime.entries, { serving: decision.install ? source.ownDigest : runtime.active, installing: decision.install }, ids, sink);
+}
+
+/** The `runtime-install` of this agent_dir's digest (or the refusal when that digest serves already, its VERSION not its own). */
+function planRuntimeInstall(
+  layout: AgentLayout,
+  runtime: NonNullable<HostState['agentRuntime']>,
+  source: RuntimeSource & { readonly why: string },
+  ids: { readonly rootUid: number; readonly rootGid: number },
+  sink: RuntimeSink,
+): void {
+  const root = layout.agentRuntimeRoot;
+  const dir = join(root, source.ownDigest);
+  // The serving directory is never written again: one whose VERSION is not its name was altered by hand.
+  if (runtime.active === source.ownDigest) {
+    sink.refusals.push(`root's agent runtime copy '${dir}' serves now, and its VERSION does not name it — remove ${root} as root (the next provision apply rebuilds it)`);
+    return;
+  }
+  const inTheWay = runtimeNamesInTheWay(dir, runtime.entries, source.ownDigest, sink);
+  sink.fsActions.push({
+    op: 'runtime-install',
+    root,
+    dir,
+    link: layout.agentRuntimeDir,
+    ...inTheWay,
+    sourceDir: layout.agentDir,
+    files: [...source.files],
+    subdirs: [...new Set(source.files.flatMap(file => subdirsOf(file)))].sort(),
+    bun: layout.bunBin,
+    versionBody: renderAgentRuntimeVersion(source.ownDigest, layout.instance),
+    why: source.why,
+    uid: ids.rootUid,
+    gid: ids.rootGid,
+  });
+  sink.effects.add('restart_agent');
+  if (runtime.bunCurrent !== true) sink.effects.add('restart_v2');
+  // Row P is recursive over the instance's runtime directory: relabelled after a version is added.
+  sink.created.add(root);
+}
+
+/**
+ * Everything of the instance's runtime directory but `current` and the version serving after this
+ * run: a non-directory removed now, a directory retired in the tail (after the restarts); among
+ * those, an interrupted retirement (`<name>.dedalo-provision.retired`) resumed first, so a name it
+ * held is free again for the tail's own renames. The retire temp of the version installed NOW is not
+ * here: the install clears it before its rename (final review #8/#9 — the tail runs too late). A version left there while nothing is installed now: an earlier switch ran and its
+ * clean-up did not — nor, maybe, its restarts: both units are restarted (they may still run it).
+ */
+function planRuntimeRemovals(
+  root: string,
+  entries: readonly RuntimeRootEntry[],
+  after: { readonly serving: string | null; readonly installing: boolean },
+  ids: { readonly rootUid: number; readonly rootGid: number },
+  sink: RuntimeSink,
+): void {
+  const gone = runtimeRemovals(entries, runtimeKept(after));
+  const retired = (entry: RuntimeRootEntry): number => (entry.name.endsWith(RETIRED_SUFFIX) ? 0 : 1);
+  for (const entry of [...gone].sort((a, b) => retired(a) - retired(b))) {
+    const action = runtimeRemoval(root, entry, ids);
+    (action.op === 'remove' ? sink.fsActions : sink.tail).push(action);
+  }
+  if (after.installing || !gone.some(entry => AGENT_RUNTIME_VERSION_NAME.test(entry.name))) return;
+  sink.effects.add('restart_agent');
+  sink.effects.add('restart_v2');
+}
+
+/** describe()'s note of what the install clears before it copies. */
+function runtimeInstallClears(action: RuntimeInstallAction): string {
+  const retired = action.resumeRetired ? `; the rest of ${action.dir}${RETIRED_SUFFIX} removed first` : '';
+  return `${retired}${action.clear ? '; a half-made one there retired first' : ''}`;
+}
+
+/**
+ * The names a removal leaves: the version serving after this run — and, when it is installed now, its
+ * retire temp, which the install itself clears before its own rename (runtimeNamesInTheWay), and the
+ * switch's temp link, which the switch clears (review round 3 #0: a removal after it finds it gone).
+ */
+function runtimeKept(after: { readonly serving: string | null; readonly installing: boolean }): ReadonlySet<string> {
+  if (after.serving === null) return new Set();
+  return new Set(after.installing ? [after.serving, `${after.serving}${RETIRED_SUFFIX}`, AGENT_RUNTIME_SWITCH_TEMP] : [after.serving]);
+}
+
+/** One leftover's removal: a non-directory through the removal door; a directory as a retired tree (resumed when already renamed). */
+function runtimeRemoval(root: string, entry: RuntimeRootEntry, ids: { readonly rootUid: number; readonly rootGid: number }): RemoveAction | RemoveTreeAction {
+  const path = join(root, entry.name);
+  if (entry.type !== 'dir') return { op: 'remove', path, why: "left in root's agent runtime directory by an earlier copy" };
+  const resume = entry.name.endsWith(RETIRED_SUFFIX);
+  return {
+    op: 'remove-tree',
+    path: resume ? path.slice(0, -RETIRED_SUFFIX.length) : path,
+    temp: resume ? path : `${path}${RETIRED_SUFFIX}`,
+    resume,
+    uid: ids.rootUid,
+    gid: ids.rootGid,
+  };
+}
+
+/**
+ * The two names the install needs free: `<digest>` (a half-made version: `clear`) and its retire temp
+ * (a retirement cut short: `resumeRetired`) — a non-directory at either removed now, before the install.
+ */
+function runtimeNamesInTheWay(
+  dir: string,
+  entries: readonly RuntimeRootEntry[],
+  digest: string,
+  sink: RuntimeSink,
+): { readonly clear: boolean; readonly resumeRetired: boolean } {
+  const kinds = [digest, `${digest}${RETIRED_SUFFIX}`].map(name => entries.find(entry => entry.name === name)?.type);
+  kinds.forEach((type, index) => {
+    if (type === undefined || type === 'dir') return;
+    sink.fsActions.push({ op: 'remove', path: index === 0 ? dir : `${dir}${RETIRED_SUFFIX}`, why: 'not a version directory: in the way of the one installed now' });
+  });
+  return { clear: kinds[0] === 'dir', resumeRetired: kinds[1] === 'dir' };
 }
 
 function subdirsOf(file: string): string[] {
@@ -2219,6 +2578,12 @@ export function selinuxModulePlan(
   return { ...none, removeSource: file };
 }
 
+/** The `-d` lines of the v2 port labels an earlier apply recorded that are still local http_port_t ones (RCZ-049). */
+function retiredPortEntries(recorded: readonly number[], selinux: SelinuxObserved): ImportEntry[] {
+  const local = new Set(selinux.localPorts.filter(p => p.proto === 'tcp' && p.type === V2_PORT_TYPE).map(p => p.port));
+  return recorded.filter(port => local.has(port)).map(port => portEntry(port));
+}
+
 /**
  * The SELinux ops (spec S9, §5.9): desired rules vs the local registry. A local rule on one of our
  * specs with another type, or the v2 port typed otherwise by the policy, is refused — unless that
@@ -2239,7 +2604,6 @@ function selinuxActions(
   if (!scope.register) return [];
   const rfacts = ruleFacts(layout, selinux);
   const rules = selinuxRules(layout, rfacts);
-  const port = selinuxPort(layout);
   const local = new Map<string, string>();
   for (const entry of selinux.localFcontext) local.set(entry.spec, entry.type);
   // What this instance registered before (spec S9 lifecycle): a local rule on one of our specs whose
@@ -2264,21 +2628,10 @@ function selinuxActions(
       );
     }
   }
-  let portNeeded = false;
-  const portType = selinux.portTypes.get(port.port);
-  if (portType === undefined) portNeeded = true;
-  else if (portType !== port.type) {
-    refusals.push(
-      `v2.port ${port.port} is typed '${portType}' by the SELinux policy, not ${port.type} — choose another v2.port ` +
-        '(provision init proposes a free, untyped one): semanage port -l -C',
-    );
-  }
   // What this instance registered before and no longer needs (spec S9 lifecycle).
   const siblingSpecs = new Set<string>();
-  const siblingPorts = new Set<number>();
   for (const sibling of host.siblings ?? []) {
     for (const r of selinuxRules(sibling.layout, rfacts)) siblingSpecs.add(r.spec);
-    siblingPorts.add(sibling.layout.v2.port);
   }
   const desiredSpecs = new Set(rules.map(r => r.spec));
   const del = [...retype];
@@ -2287,16 +2640,13 @@ function selinuxActions(
     if (local.get(entry.spec) !== entry.type) continue; // gone already, or now the operator's
     del.push(fcontextEntry(entry));
   }
-  const localPorts = new Set(selinux.localPorts.filter(p => p.proto === 'tcp' && p.type === port.type).map(p => p.port));
-  for (const old of previous?.ports ?? []) {
-    if (old === port.port || siblingPorts.has(old) || !localPorts.has(old)) continue;
-    del.push(portEntry(old));
-  }
-  if (portNeeded) add.push(portEntry(port.port));
+  // RCZ-049 (owner ruling 2026-12-16): v2 has no port any more, so none is registered; a v2 port
+  // label an earlier apply registered (selinux.state `ports`) is unregistered while still ours.
+  del.push(...retiredPortEntries(previous?.ports ?? [], selinux));
 
   const actions: Action[] = [];
   const { importFile, stateFile } = selinuxPaths(layout);
-  const registeredPorts = [port.port];
+  const registeredPorts: number[] = [];
   const stateBody = encodeSelinuxState({
     v: 1,
     fcontext: rules.map(r => ({ spec: r.spec, fileType: r.fileType, type: r.type })),
@@ -2359,11 +2709,22 @@ function webReferenceReport(layout: AgentLayout, host: HostState, facts: string[
   }
 }
 
+/** Who reaches the v2 socket (Q5): the site's web account and the agent — or, no site, the operator's step. */
+function socketGroupFact(layout: AgentLayout): string {
+  const { socketGroup: group, webAccount, sockets } = layout.v2;
+  if (webAccount !== null) return `v2 socket ${sockets.live}: group ${group} = the web server's account ${webAccount} and the agent`;
+  return (
+    `v2 socket ${sockets.live}: group ${group} holds the agent only — no site, so the web server that proxies v2 is yours: ` +
+    `usermod -aG ${group} <your web server's account>, then reload it`
+  );
+}
+
 export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   const facts: string[] = [];
   const drift: string[] = [];
   facts.push(`ProtectHome=${layout.protectHome} on the agent unit (host-wide: ${layout.protectHome === 'read-only' ? 'a declaration on this host lives under a home tree' : 'no declaration lives under a home tree'})`);
   for (const line of overrides(layout)) facts.push(`scratch override set: ${line} (production declarations never set it)`);
+  facts.push(socketGroupFact(layout));
   if (mapManaged(layout) && host.hostMap !== undefined) {
     const result = parseHostMapResult(host.hostMap.result);
     facts.push(
@@ -2416,14 +2777,15 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
       if (selinux.pending.length > 0) {
         drift.push(`${selinux.pending.length} path(s) carry another label than their rule: ${selinux.pending.slice(0, 3).map(p => `${p.path} (${p.from} → ${p.to})`).join(', ')}`);
       }
-      const relay = selinux.booleans.httpd_can_network_relay === true || selinux.booleans.httpd_graceful_shutdown === true;
       const connect = selinux.booleans.httpd_can_network_connect === true;
       facts.push(
         `SELinux booleans: httpd_graceful_shutdown=${String(selinux.booleans.httpd_graceful_shutdown ?? false)} ` +
           `httpd_can_network_relay=${String(selinux.booleans.httpd_can_network_relay ?? false)} ` +
           `httpd_can_network_connect=${String(connect)}`,
       );
-      if (!relay && !connect) drift.push('httpd cannot connect to the v2 port: setsebool -P httpd_can_network_relay on (provision init asks)');
+      // No drift on these booleans any more (RCZ-049): httpd reaches v2 on its unix socket, which the
+      // network booleans do not govern. What httpd needs there is the module's socket-dir file context
+      // and its connectto rule (owner ruling Q6 2026-12-17, selinux_module.ts).
       if (isHomeLayout(layout)) {
         const rfacts = ruleFacts(layout, selinux);
         if (rfacts.homeTraverseByBoolean) facts.push('the site home is traversable through httpd_enable_homedirs (no exact rule)');
@@ -2494,6 +2856,11 @@ export function assertPlanIsCoherent(actions: readonly Action[], host: HostState
       case 'renderer-install':
         if (!madeDirs.has(action.dir) && host.paths.get(action.dir)?.type !== 'dir') {
           throw new Error(`plan: '${describe(action)}' has no directory to install into`);
+        }
+        break;
+      case 'runtime-install':
+        if (!madeDirs.has(action.root) && host.paths.get(action.root)?.type !== 'dir') {
+          throw new Error(`plan: '${describe(action)}' has no directory to install beside`);
         }
         break;
       case 'chown':
@@ -2587,7 +2954,9 @@ export function describe(action: Action): string {
     case 'provision-record':
       return `record what is provisioned in ${action.path}`;
     case 'renderer-install':
-      return `install the host map renderer into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir})`;
+      return `install ${action.label ?? 'the host map renderer'} into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir})`;
+    case 'runtime-install':
+      return `install root's agent runtime copy into ${action.dir} (${action.why}: ${action.files.length} files + bun from ${action.sourceDir}${runtimeInstallClears(action)}), then point ${action.link} at it`;
     case 'daemon-reload':
       return 'systemctl daemon-reload';
     case 'selinux-import':
@@ -2617,7 +2986,11 @@ export function describe(action: Action): string {
     case 'restart':
       return `systemctl ${action.op} ${action.unit}`;
     case 'scratch-clear':
-      return `systemctl stop ${action.unit}, then reset-failed (a v2 scratch instance outside this instance's band ${action.band.first}-${action.band.last}: the agent may not stop it)`;
+      return `systemctl stop ${action.unit}, then reset-failed (a legacy v2 scratch port instance, no slot: the agent may not stop it)`;
+    case 'group-create':
+      return `groupadd --system ${action.group} (the v2 socket's group: the web server's account and the agent connect through it)`;
+    case 'group-join':
+      return `usermod -aG ${action.group} ${action.user} (the web server's account reaches the v2 socket; its reload follows)`;
     default: {
       const unreachable: never = action;
       throw new Error(`plan: unknown action ${JSON.stringify(unreachable)}`);

@@ -46,7 +46,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
 	SUDO,
 	SYSTEMCTL,
@@ -275,6 +275,13 @@ export interface StandInInput {
 	/** `<STATE_ROOT>/publication_api/v2/scratch`: the scratch template unit's WorkingDirectory. */
 	readonly v2Scratch: string;
 	readonly v2EnvFile: string;
+	/**
+	 * The live unit's unix socket, `<runtime>/live/v2.sock` (owner ruling 2026-12-16, RCZ-049: v2
+	 * listens on a socket, no port); each scratch slot's is `<runtime>/scratch<slot>/v2.sock`
+	 * (layout.ts v2ScratchSocket). The stand-in creates and removes each directory as systemd's
+	 * RuntimeDirectory= does.
+	 */
+	readonly v2Socket: string;
 	readonly v2PidFile: string;
 	readonly v2Output: string;
 	readonly bun: string;
@@ -360,21 +367,27 @@ export function renderStandIns(input: StandInInput): StandIns {
 		'\t\t\tkill -9 "$old" 2>/dev/null || true',
 		'\t\tfi',
 		`\t\tcd ${q(input.v2Current)} || exit 1`,
+		`\t\tmkdir -p -m 0710 ${q(dirname(input.v2Socket))} || exit 1`,
 		`\t\tprintf '%s\\n' "v2 started in $(pwd -P)" >> ${q(input.log)}`,
 		// systemd's EnvironmentFile= semantics: a CLEAN environment plus the file, nothing
 		// of the agent's own environment (its CREDENTIALS_DIRECTORY above all).
-		`\t\tnohup env -i PATH="$PATH" HOME="\${HOME:-/}" bash -c 'set -a; . "$1"; set +a; exec "$2" run src/index.ts' _ ${q(input.v2EnvFile)} ${q(input.bun)} >> ${q(input.v2Output)} 2>&1 < /dev/null &`,
+		`\t\tnohup env -i PATH="$PATH" HOME="\${HOME:-/}" bash -c 'set -a; . "$1"; set +a; export UNIX_SOCKET="$3"; exec "$2" run src/index.ts' _ ${q(input.v2EnvFile)} ${q(input.bun)} ${q(input.v2Socket)} >> ${q(input.v2Output)} 2>&1 < /dev/null &`,
 		`\t\techo "$!" > ${pid}`,
 		'\t\texit 0 ;;',
 		// The scratch TEMPLATE instance (exec.ts v2ScratchBoot): what the rendered
 		// `<V2_UNIT>-scratch@.service` does — WorkingDirectory=<v2>/scratch, EnvironmentFile=v2.env,
-		// then env(1) NODE_ENV/HOST/PORT=%i. The port must be the polkit rule's 4-5 digits.
-		`\t${q(`start ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`start ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
-		`\t\tport="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; port="\${port%.service}"`,
+		// RuntimeDirectory=…/scratch%i, then env(1) NODE_ENV/UNIX_SOCKET. The slot must be the polkit rule's one digit 0-3.
+		`\t${q(`start ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]${q('.service')})`,
+		`\t\tslot="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; slot="\${slot%.service}"`,
 		`\t\tcd ${q(input.v2Scratch)} || exit 1`,
+		`\t\trun=${q(dirname(dirname(input.v2Socket)))}/scratch"$slot"`,
+		// systemd's RuntimeDirectory= creates the parents (0755) too: on a fresh scene the scratch
+		// boot runs before any live restart has made the socket root.
+		`\t\tmkdir -p -m 0755 ${q(dirname(dirname(input.v2Socket)))} || exit 1`,
+		'\t\tmkdir -m 0710 "$run" || exit 1',
 		`\t\tprintf '%s\\n' "scratch started in $(pwd -P)" >> ${q(input.log)}`,
-		`\t\tnohup env -i PATH="$PATH" HOME="\${HOME:-/}" bash -c 'set -a; . "$1"; set +a; export NODE_ENV=production HOST=127.0.0.1 PORT="$3"; exec "$2" run src/index.ts' _ ${q(input.v2EnvFile)} ${q(input.bun)} "$port" >> ${q(input.v2Output)} 2>&1 < /dev/null &`,
-		`\t\techo "$!" > ${pid}.scratch-"$port"`,
+		`\t\tnohup env -i PATH="$PATH" HOME="\${HOME:-/}" bash -c 'set -a; . "$1"; set +a; export NODE_ENV=production UNIX_SOCKET="$3"; exec "$2" run src/index.ts' _ ${q(input.v2EnvFile)} ${q(input.bun)} "$run/v2.sock" >> ${q(input.v2Output)} 2>&1 < /dev/null &`,
+		`\t\techo "$!" > ${pid}.scratch-"$slot"`,
 		'\t\texit 0 ;;',
 		// The orphan sweep every v2 install and rollback runs first (exec.ts v2ScratchStopOrphans,
 		// RCY-373): the template instances this stand-in started and has not stopped, in
@@ -385,17 +398,17 @@ export function renderStandIns(input: StandInInput): StandIns {
 		`\t\t\tprintf '%s\\n' "${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}\${f##*.scratch-}.service loaded active running drill scratch"`,
 		'\t\tdone',
 		'\t\texit 0 ;;',
-		// The listener-identity proof (exec.ts v2PortOwnership, RCY-104): the unit's User=. The
+		// The socket-identity proof (exec.ts v2SocketOwnership, RCY-104): the unit's User=. The
 		// stand-in starts v2 and its scratch as the drill's own account, so that is the answer;
-		// the agent resolves it with the real /usr/bin/id and reads the real /proc/net/tcp.
+		// the agent resolves it with the real /usr/bin/id and lstats the real socket and its directories.
 		// An account with no passwd entry (the CI image's bare uid 1001) has no name: then the
 		// numeric uid, as systemd's User= accepts it and the agent's `id -u <user>` resolves it.
-		`\t${q(`show --property=User --value ${input.v2Unit}`)}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
+		`\t${q(`show --property=User --value ${input.v2Unit}`)}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]${q('.service')})`,
 		// (GNU id -un prints the number AND fails for a nameless uid: print only on success.)
 		'\t\tif name="$(id -un 2>/dev/null)"; then printf \'%s\\n\' "$name"; exit 0; fi; exec id -u ;;',
-		`\t${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9]${q('.service')}|${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9][0-9][0-9][0-9]${q('.service')})`,
-		`\t\tport="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; port="\${port%.service}"`,
-		`\t\tf=${pid}.scratch-"$port"`,
+		`\t${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]${q('.service')})`,
+		`\t\tslot="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; slot="\${slot%.service}"`,
+		`\t\tf=${pid}.scratch-"$slot"`,
 		'\t\tif [ -f "$f" ]; then',
 		'\t\t\told="$(cat "$f")"',
 		'\t\t\tkill "$old" 2>/dev/null || true',
@@ -403,6 +416,8 @@ export function renderStandIns(input: StandInInput): StandIns {
 		'\t\t\tkill -9 "$old" 2>/dev/null || true',
 		'\t\t\trm -f "$f"',
 		'\t\tfi',
+		// systemd removes RuntimeDirectory= at the unit's stop: the slot is free again.
+		`\t\trm -rf ${q(dirname(dirname(input.v2Socket)))}/scratch"$slot"`,
 		'\t\texit 0 ;;',
 		'esac',
 		...refuse(SYSTEMCTL),

@@ -168,7 +168,10 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 		const agent = endlessAgent(20);
 		await expect(collectMediaManifest(agent.fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
 			code: 'publication_host.failed',
-			message: expect.stringContaining('more than 50 entries'),
+			// RCZ-188: the refusal names the operator key to raise
+			message: expect.stringContaining(
+				'more than 50 entries (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES)',
+			),
 		});
 		expect(agent.asked()).toBe(3);
 	});
@@ -189,7 +192,9 @@ describe('RCX-077: the manifest walk is bounded — an agent cannot fill the wor
 	test('long paths within the entry count: refused past maxChars (irregular counted too)', async () => {
 		const agent = endlessAgent(5, 900);
 		await expect(collectMediaManifest(agent.fetchPage, 'h', BOUNDS)).rejects.toMatchObject({
-			message: expect.stringContaining('more than 4000 path characters'),
+			message: expect.stringContaining(
+				'more than 4000 path characters (DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_CHARS)',
+			),
 		});
 		const irregularOnly = async (): Promise<MediaManifestPage> => ({
 			entries: [],

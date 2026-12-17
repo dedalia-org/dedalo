@@ -426,7 +426,7 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 				case 6:
 					return `Require all${sep()}${pick(['granted', 'denied', '"granted"'])}`;
 				case 7:
-					return `Alias ${pick(['/x', '/x/'])}${sep()}${pick([`"${ROOT}"`, `"${ROOT}/"`, '"/etc"', `${ROOT}/a`])}`;
+					return `Alias ${pick(['/dedalo/media', '/dedalo/media/'])}${sep()}${pick([`"${ROOT}"`, `"${ROOT}/"`, '"/etc"', `${ROOT}/a`])}`;
 				case 8:
 					// the handler directives share one slot (the accepted-text floor stays reachable)
 					if (random() < 0.5)
@@ -437,10 +437,17 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 			}
 		};
 		// The real render is read whole by the test above; here the generated statements alone (fast).
-		return Array.from(
-			{ length: count },
-			() => `${Array.from({ length: 1 + Math.floor(random() * 3) }, statement).join('\n')}\n`,
-		);
+		// RCZ-048: scope is part of the shape — Alias stands at the top level, every other statement
+		// inside the confined <Directory> the renderer writes (one text in ten stays bare: refused).
+		return Array.from({ length: count }, () => {
+			const statements = Array.from({ length: 1 + Math.floor(random() * 3) }, statement);
+			if (random() < 0.1) return `${statements.join('\n')}\n`;
+			const top = statements.filter((line) => line.startsWith('Alias '));
+			const inner = statements.filter((line) => !line.startsWith('Alias '));
+			const directory =
+				inner.length === 0 ? [] : [`<Directory "${ROOT}">`, ...inner, '</Directory>'];
+			return `${[...top, ...directory].join('\n')}\n`;
+		});
 	}
 
 	test('a real render reads as listed directives only (the port reads it)', () => {
@@ -449,8 +456,9 @@ describe('apache: what the allowlist accepts, Apache reads as listed directives 
 		expect(offence(include)).toBeNull();
 	});
 
-	test('the property holds over 10 000 generated includes, and the generator reaches both sides', () => {
-		const texts = generated(10_000);
+	test('the property holds over 15 000 generated includes, and the generator reaches both sides', () => {
+		// 15 000 since RCZ-048 (scope law): the floors below are unchanged, the run grew to keep them reachable
+		const texts = generated(15_000);
 		let accepted = 0;
 		let doorsApacheReads = 0;
 		const offences: string[] = [];

@@ -13,6 +13,11 @@
  *   - an append that opened the old file but locks after the swap sees another inode at the path
  *     and starts again on the new file. No write ever lands in an inode already sealed.
  *
+ * THE CLOSED DIRECTORY (RCZ-047): while root prepares and swaps in the next live inode, audit/ is
+ * 0700 (audit_chain.ts swapLive) — so no descriptor on the new inode can exist before it is
+ * append-only. An open, or the inode re-check's stat, refused EACCES in that window is waited out
+ * like the lock, within the SAME deadline; past it the line fails like any other.
+ *
  * The lock wait is polled (LOCK_NB + a short sleep), never a blocking call on the event loop;
  * bounded — past APPEND_LOCK_WAIT_MS the line fails like any write failure (audit.ts logs it, and
  * the journald echo still carries it).
@@ -66,6 +71,32 @@ async function sharedLock(fd: number, path: string, deadline: number, waitMs: nu
 	}
 }
 
+const isDenied = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'EACCES';
+
+/** Open the trail O_APPEND; EACCES (the directory closed for a swap, RCZ-047) is waited out until the deadline. */
+async function openTrail(path: string, deadline: number, waitMs: number): Promise<number> {
+	for (;;) {
+		try {
+			return openSync(path, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT, 0o666);
+		} catch (error) {
+			if (!isDenied(error)) throw error;
+			if (Date.now() > deadline)
+				throw new Error(`audit: '${path}' stayed closed (EACCES) past ${waitMs} ms (a rotation hung mid-swap)`);
+			await Bun.sleep(5);
+		}
+	}
+}
+
+/** Does `fd` still name the file at `path`? A path denied (the directory closed: a swap runs) does not. */
+function stillNamesPath(fd: number, path: string): boolean {
+	try {
+		return fstatSync(fd).ino === statSync(path).ino;
+	} catch (error) {
+		if (isDenied(error)) return false;
+		throw error;
+	}
+}
+
 /** Append `line` to the trail at `path` under the rotation fence (see the header). */
 export async function appendTrailLine(
 	path: string,
@@ -76,12 +107,12 @@ export async function appendTrailLine(
 	const waitMs = seams.waitMs ?? APPEND_LOCK_WAIT_MS;
 	const deadline = Date.now() + waitMs;
 	for (let attempt = 0; attempt < MAX_REOPENS; attempt++) {
-		const fd = openSync(path, FS.O_WRONLY | FS.O_APPEND | FS.O_CREAT, 0o666);
+		const fd = await openTrail(path, deadline, waitMs);
 		try {
 			await seams.afterOpen?.();
 			await sharedLock(fd, path, deadline, waitMs);
 			// rotated between our open and our lock: this inode is sealed (or about to be) — reopen
-			if (fstatSync(fd).ino !== statSync(path).ino) continue;
+			if (!stillNamesPath(fd, path)) continue;
 			await seams.afterLock?.();
 			writeSync(fd, line);
 			return;

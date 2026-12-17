@@ -587,6 +587,11 @@ export interface CompareCtx {
   /** Journal records of an unfinished run (`begin` without a terminal record). */
   readonly journalOpen: readonly JournalRecord[];
   readonly lock: LockState;
+  /**
+   * Root's kept install.sh when it exists BEFORE this run (run.ts keptInstallOf), else
+   * null/absent: a printed apply command names it only then (owner ruling 2026-12-17).
+   */
+  readonly keptInstall?: string | null;
   /** What run.ts learned about the APIs' MariaDB account before comparing (absent: nothing). */
   readonly account?: AccountKnown;
 }
@@ -708,11 +713,30 @@ export type InitAction =
       readonly table: string;
       readonly target: string;
     }
-  | { readonly kind: 'code_install'; readonly src: string; readonly dst: string; readonly digest: string }
+  | {
+      readonly kind: 'code_install';
+      readonly src: string;
+      readonly dst: string;
+      readonly digest: string;
+      /**
+       * The OTHER instances whose agent_dir is `dst` (owner ruling 2026-12-17, Q7): a restore of the
+       * tree re-runs their apply too, so each root runtime copy matches the restored code. Absent = none.
+       */
+      readonly sharedBy?: readonly string[];
+    }
   /** `body` = canonicalDeclaration(decl) (layout.ts / schema.ts). */
   | { readonly kind: 'write_declaration'; readonly body: string }
   | { readonly kind: 'provision_apply'; readonly instance: string }
-  | { readonly kind: 'unit_restart'; readonly units: readonly string[] }
+  | {
+      readonly kind: 'unit_restart';
+      readonly units: readonly string[];
+      /**
+       * Sibling instances sharing this instance's agent_dir or bun_bin (declaration.shared_code=act):
+       * each one's provision apply runs before the restart — its runtime copy rebuilt from the new
+       * source, its units restarted by that apply (owner ruling 2026-12-17). Absent = none.
+       */
+      readonly applyFirst?: readonly string[];
+    }
   /**
    * The agent's socket group on one machine (owner decision 2026-11-29): create `group` when it is
    * absent, add `user` — and no other account — to it, then restart `unit` so that the running

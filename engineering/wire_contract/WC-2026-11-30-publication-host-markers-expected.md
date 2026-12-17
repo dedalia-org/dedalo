@@ -39,3 +39,18 @@
   `test/unit/media_protection.test.ts` (`markerStoreFacts`),
   `test/unit/publication_host_widget_native.test.ts` (read once per panel; a failed read is
   `unknown`, never a blank panel).
+
+## Addendum 2026-12-17 — `pub_markers` may be up to 60 s old on a large store (RCZ-183)
+
+- **What changed:** the agent caches its count of `pub/` (`media/probe.ts countFilesCached`),
+  because Bun's opendir lists the whole directory and a ~1M-marker store cost a full read per
+  engine poll. `pub_markers` on `/v1/status` and `/v1/media/probe` is EXACT below
+  `PUB_COUNT_REUSE_MIN` (10 000 markers) — recounted on any change, a racy same-tick count never
+  trusted — and, from 10 000 up, a count of the SAME `pub/` (dev:ino) at most
+  `PUB_COUNT_MAX_AGE_MS` (60 s) old. A lost read grant still answers `pub_readable: false`
+  (the reuse checks access first); a replaced or remounted store is recounted at once.
+- **Shape:** unchanged. **Consumers:** `host_status` judges `pub_markers === 0` (an empty store),
+  which the small-store exactness keeps exact; the widgets show the number as reported.
+- **Gates:** `publication/host_agent/tests/media_probe_pub_count.test.ts` (the reuse rule as a
+  pure function: settled vs racy, small vs large, same store only; the real-fs legs: a change
+  seen at once, a large store not re-read per poll, a lost grant still EACCES).

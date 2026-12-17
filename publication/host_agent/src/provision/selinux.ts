@@ -37,7 +37,7 @@ import type { RestoreconTarget } from './exec_contract';
 import { SELINUX_BOOLEANS, SELINUX_READ_ONLY_BOOLEANS } from './exec_contract';
 import type { AgentLayout } from './layout';
 import { ABSOLUTE_PATH_PATTERN } from './layout';
-import { V2_TREE_TYPE } from './selinux_module';
+import { V2_RUN_TYPE, V2_TREE_TYPE } from './selinux_module';
 
 export { SELINUX_BOOLEANS, SELINUX_READ_ONLY_BOOLEANS };
 export type { RestoreconTarget };
@@ -53,6 +53,8 @@ export const SELINUX_TYPES = Object.freeze([
   'httpd_config_t',
   // The provisioner's own policy module (./selinux_module.ts): the v2 tree, every layout.
   V2_TREE_TYPE,
+  // …and the v2 socket tree (/run/dedalo_publication_v2/<instance>; Q6, owner ruling 2026-12-17).
+  V2_RUN_TYPE,
 ] as const);
 export type SelinuxType = (typeof SELINUX_TYPES)[number];
 
@@ -79,7 +81,11 @@ export const HTTPD_READABLE_TYPES: readonly string[] = Object.freeze([
  */
 export const HOME_TRAVERSE_TYPE: SelinuxType = 'home_root_t';
 
-/** The only port type the provisioner registers (the v2 port, proxied by httpd). */
+/**
+ * The port type the provisioner once registered for the v2 port (proxied by httpd). Since the
+ * socket ruling (owner 2026-12-16, RCZ-049) v2 has no port: nothing registers it any more; it stays
+ * only to UNREGISTER (`port -d`) a label an earlier apply recorded in selinux.state (plan.ts).
+ */
 export const V2_PORT_TYPE = 'http_port_t';
 
 /**
@@ -181,6 +187,15 @@ function rule(row: string, path: string, fileType: FileType, type: SelinuxType, 
   return Object.freeze({ row, path, fileType, type, recursive, spec });
 }
 
+/**
+ * Row P/bun: `bin_t` on `<root>/<digest>/bun` for every version directory (agent_runtime.ts
+ * AGENT_RUNTIME_VERSION_NAME, spelled as the spec's regex). Its `path` is `<root>` — the inode a
+ * restorecon target names: row P's recursive relabel already reaches every Bun below it.
+ */
+function versionBunRule(root: string): FcontextRule {
+  return Object.freeze({ row: 'P/bun', path: root, fileType: 'f', type: 'bin_t', recursive: false, spec: `${escapeSpec(root)}/[0-9a-f]{64}/bun` });
+}
+
 /** The layout is the per-site home one (decision B): its three roots live under `site.home`. */
 export function isHomeLayout(layout: AgentLayout): boolean {
   if (layout.site === null) return false;
@@ -218,6 +233,11 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   // Under /home the local rule beats the policy's generic home-directory entries (a longer stem:
   // matchpathcon and restorecon, measured RHEL 9.8, also after `semodule -B`).
   rules.push(rule('S/publication_api/v2', layout.state.apis.v2.root, 'a', V2_TREE_TYPE, true));
+  // The v2 socket tree (row Y; owner ruling 2026-12-17, Q6/RCZ-049): `/run/dedalo_publication_v2/
+  // <instance>` and below — systemd labels each RuntimeDirectory= it creates from this rule, and
+  // v2's socket takes its directory's type; the module lets httpd_t reach the socket through it and
+  // no other path. One instance's tree only (the base directory is every instance's: never typed).
+  rules.push(rule('Y', layout.v2.sockets.instanceDir, 'a', V2_RUN_TYPE, true));
   rules.push(
     rule('S/rules', layout.state.rules, 'a', 'httpd_config_t', true),
     rule('A', layout.agentDir, 'a', 'usr_t', true),
@@ -225,6 +245,14 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   const bunDir = dedicatedBunDir(layout.bunBin);
   if (bunDir !== null) rules.push(rule('dirname(B)', bunDir, 'a', 'usr_t', true));
   rules.push(rule('B', layout.bunBin, 'f', 'bin_t', false));
+  // Root's agent runtime copy (RCZ-057): what the agent and both v2 units run — the renderer copy's
+  // labels (R, R/bun), every instance. A, B stay: root's own commands still run bun_bin on agent_dir.
+  // Named on the instance's REAL runtime directory, never on `current` (a link): a file context
+  // matches the resolved path, so P/bun names the Bun of every version directory (finding 7).
+  rules.push(
+    rule('P', layout.agentRuntimeRoot, 'a', 'usr_t', true),
+    versionBunRule(layout.agentRuntimeRoot),
+  );
   // Root's audit-rotator copy (RCY-100): what the instance's root audit-rotate unit runs — the
   // host-map renderer copy's labels (R, R/bun), every instance.
   rules.push(
@@ -263,10 +291,6 @@ export function moduleNeeded(layout: AgentLayout): boolean {
   return selinuxRules(layout).some(r => r.type === V2_TREE_TYPE);
 }
 
-/** The v2 port label (spec S9): v2 is always declared and httpd proxies to it. */
-export function selinuxPort(layout: AgentLayout): PortRule {
-  return Object.freeze({ type: V2_PORT_TYPE, proto: 'tcp', port: layout.v2.port });
-}
 
 /**
  * restorecon targets for the rules: a recursive row relabels its subtree (`-R`), an exact `-f d` /
@@ -290,8 +314,12 @@ export type ImportEntry =
   | { readonly kind: 'port'; readonly type: string; readonly port: number };
 
 const TYPE_ALTERNATION = SELINUX_TYPES.join('|');
-/** A spec: an escaped clean absolute path, optionally `(/.*)?`. No quote, no space, no other metacharacter. */
-const SPEC_BODY = String.raw`/(?:[A-Za-z0-9_/-]|\\\.)*(?:\(/\.\*\)\?)?`;
+/**
+ * A spec: an escaped clean absolute path, optionally `(/.*)?`. No quote, no space, no other
+ * metacharacter — but the one fixed token `[0-9a-f]{64}`, a version directory's name (row P/bun,
+ * versionBunRule: finding 7).
+ */
+const SPEC_BODY = String.raw`/(?:[A-Za-z0-9_/-]|\\\.|\[0-9a-f\]\{64\})*(?:\(/\.\*\)\?)?`;
 const PORT_NUMBER = String.raw`(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3})`;
 
 const REMOVABLE_ALTERNATION = REMOVABLE_SELINUX_TYPES.join('|');

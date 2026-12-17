@@ -329,7 +329,7 @@ describe('declaration → REFUSED (3)', () => {
     expect(other.err.join('\n')).toContain("declares instance 'other'");
   });
 
-  test('several instances: a sibling sharing a principal, the v2 unit or port, or a state root is REFUSED, named', () => {
+  test('several instances: a sibling sharing a principal, the v2 unit, or a state root is REFUSED, named', () => {
     const own = unixDeclaration();
     const sibling = (patch: Partial<HostDeclaration>) =>
       harness({ siblings: { '/etc/dedalo_publication_host/other.json': JSON.stringify({ ...own, instance: 'other', ...patch }) } });
@@ -343,19 +343,18 @@ describe('declaration → REFUSED (3)', () => {
       "v1.user 'dedalo-api-v1' is that instance's v1.user",
       "v2.group 'dedalo-api-v2'",
       "v2.unit 'dedalo-publication-api-v2'",
-      'v2.port 3100',
       "state_root '/srv/dedalo_publication' overlaps that instance's state_root",
     ]) {
       expect(said).toContain(`${clash}`);
     }
     expect(said).toContain("also used by instance 'other' (/etc/dedalo_publication_host/other.json)");
-    // A fully separated sibling passes the check (drift on a fresh host, not a refusal). Its v2.port
-    // clears our scratch band too (3101-3104, RCY-104), and ours clears its band (3106-3109).
+    // A fully separated sibling passes the check (drift on a fresh host, not a refusal): v2 holds
+    // no port (RCZ-049), its sockets are derived from the instance name.
     const separated = sibling({
       agent_user: 'dedalo-pubhost-other',
       state_root: '/srv/dedalo_publication_other',
       v1: { user: 'dedalo-api-v1-other' },
-      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', port: 3105, health_url: 'http://127.0.0.1:3105/health' },
+      v2: { unit: 'dedalo-publication-api-v2-other', user: 'dedalo-api-v2-other', group: 'dedalo-api-v2-other', health_url: 'http://localhost/health' },
     });
     expect(exec(separated, ['check', 'test', '--exit-code'])).toBe(EXIT.DRIFT);
     expect(separated.err).toEqual([]);
@@ -585,6 +584,16 @@ describe('the secret guard', () => {
       [`proxy_set_header Authorization "Bearer${secret}";`, 'Authorization'],
       [`+AuthLDAPBindPassword ${secret}`, 'AuthLDAPBindPassword'],
       [`Environment=DEDALO_SECRET=${secret}`, 'DEDALO_SECRET'],
+      // RCZ-191: the class, whatever the directive is called — each measured printing in clear before.
+      [`Define DB_PASSWORD ${secret}`, 'DB_PASSWORD'],
+      [`set $db_password ${secret};`, '$db_password'],
+      [`location /publication_api/v1/ { set $dbpass ${secret}; fastcgi_param DB_PASSWORD $dbpass; }`, '$dbpass'],
+      [`uwsgi_param DB_PASSWORD ${secret};`, 'DB_PASSWORD'],
+      [`scgi_param DB_PASSWORD ${secret};`, 'DB_PASSWORD'],
+      [`grpc_set_header Authorization "Bearer ${secret}";`, 'Authorization'],
+      [`proxy_set_header Authorization "Bearer ${secret}";`, 'Authorization'],
+      [`ProxyPass /x http://admin:${secret}@127.0.0.1:8080/`, 'admin'],
+      [`proxy_pass http://admin:${secret}@127.0.0.1:8080;`, 'admin'],
     ] as const) {
       expect(secretShapedAssignment(line), line).toBe(name);
       expect(() => guarded(() => {})(line), line).toThrow(SecretOutputRefused);
@@ -597,6 +606,13 @@ describe('the secret guard', () => {
       `ProxyPass /api ${secret}`,
       'SetEnv DB_PASSWORD short',
       'passwd and group come from local files',
+      // RCZ-191 neighbours: a forwarded header is a variable NAME, prose is not a directive, a port is not a password.
+      'proxy_set_header Authorization $http_authorization;',
+      'grpc_set_header Authorization $http_authorization;',
+      'the password protected area is closed',
+      `set $dedalo_root /var/www/${secret};`,
+      'Define DB_PASSWORD ***',
+      'proxy_pass http://127.0.0.1:3100;',
     ]) {
       expect(secretShapedAssignment(line), line).toBeNull();
     }

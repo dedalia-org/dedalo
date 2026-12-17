@@ -36,7 +36,7 @@ const AGENT_CONFIG_FIELDS = [
   'MEDIA_MODE', 'MEDIA_ROOT', 'MEDIA_WEB_ACCOUNT', 'MEDIA_WEB_CONFIG', 'NGINX_MAP_MODE', 'NODE_ENV', 'PHP_BIN',
   'RELEASES_RETAINED', 'RULES_DIR', 'SERVICE_TOKEN',
   'SOCKET_PATH', 'STATE_ROOT', 'TLS_CERT_FILE', 'TLS_CLIENT_CA_FILE', 'TLS_HOST', 'TLS_KEY_FILE',
-  'TLS_PORT', 'V2_HEALTH_URL', 'V2_UNIT', 'WEB_CONFIGTEST_BIN', 'WEB_SERVER', 'WEB_UNIT',
+  'TLS_PORT', 'V2_HEALTH_URL', 'V2_SOCKET', 'V2_UNIT', 'WEB_CONFIGTEST_BIN', 'WEB_SERVER', 'WEB_UNIT',
 ];
 
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));
@@ -145,6 +145,13 @@ describe('a valid configuration resolves', () => {
     expect(resolved.TLS_PORT).toBe(7443);
     expect(resolved.TLS_CLIENT_CA_FILE).toBe(join(GATE_DIR, 'tls', 'client_ca.crt'));
     expect(resolved.SOCKET_PATH).toBeUndefined();
+  });
+
+  test('RCZ-049: V2_SOCKET resolves when rendered; absent (an env file from before the ruling) it is derived from INSTANCE', () => {
+    writeEnvFile(unixEnv({ V2_SOCKET: '/run/dedalo_publication_v2/gate/live/v2.sock' }));
+    expect(resolveConfig(sources()).V2_SOCKET).toBe('/run/dedalo_publication_v2/gate/live/v2.sock');
+    writeEnvFile(without(unixEnv(), 'V2_SOCKET'));
+    expect(resolveConfig(sources()).V2_SOCKET).toBe('/run/dedalo_publication_v2/gate/live/v2.sock');
   });
 
   test('MEDIA_MODE=none resolves without a media root', () => {

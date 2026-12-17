@@ -64,6 +64,24 @@ function engineGroupStem(account: string): string {
   return `${account.slice(0, ENGINE_GROUP_STEM_MAX - ENGINE_GROUP_HASH_LENGTH - 1)}_${digest}`;
 }
 
+/**
+ * THE v2 SOCKET'S GROUP (owner ruling 2026-12-17, Q5/RCZ-049): `<instance>_v2sock`, one per
+ * instance, derived — never declared, so two instances never name one. Its members are exactly
+ * the two that must CONNECT to the instance's v2 socket: the web server's account (it proxies v2:
+ * `usermod -aG`, provision apply) and the agent (its health probe and identity proof: the agent
+ * unit's SupplementaryGroups=, no account change). The v2 units run with it as Group=, so systemd
+ * creates their RuntimeDirectory= v2-owned with this group (MODES.v2Runtime) and v2's socket
+ * (0660) carries it. DAC only: no ACL. A long instance is shortened like engineGroupStem.
+ */
+export const V2_SOCKET_GROUP_SUFFIX = '_v2sock';
+const V2_SOCKET_GROUP_STEM_MAX = 32 - V2_SOCKET_GROUP_SUFFIX.length;
+
+export function v2SocketGroup(instance: string): string {
+  if (instance.length <= V2_SOCKET_GROUP_STEM_MAX) return `${instance}${V2_SOCKET_GROUP_SUFFIX}`;
+  const digest = createHash('sha256').update(instance).digest('hex').slice(0, ENGINE_GROUP_HASH_LENGTH);
+  return `${instance.slice(0, V2_SOCKET_GROUP_STEM_MAX - ENGINE_GROUP_HASH_LENGTH - 1)}_${digest}${V2_SOCKET_GROUP_SUFFIX}`;
+}
+
 /** `<account>_pubagent` (a long account shortened, see engineGroupStem), or null when `account` is not a unix account name (or is root). */
 export function dedicatedEngineGroup(account: string): string | null {
   if (!UNIX_NAME_PATTERN.test(account) || account === 'root') return null;
@@ -202,7 +220,7 @@ export function sameListenHost(a: string, b: string): boolean {
   return comparableHost(a) === comparableHost(b);
 }
 
-/** A loopback listen host (127.0.0.0/8 or ::1): it shares the loopback the v2 API binds. */
+/** A loopback listen host (127.0.0.0/8 or ::1): it shares the loopback with every sibling's loopback agent. */
 export function isLoopbackListenHost(host: string): boolean {
   return host.startsWith('127.') || comparableHost(host) === '::1';
 }
@@ -314,6 +332,19 @@ export const HOST_NGINX_CONTRIB_DIR = `${HOST_NGINX_MAP_DIR}/contrib`;
 export const HOST_MAP_RENDERER_DIR = `${HOST_BASE}/map_renderer`;
 /** The audit-rotator copies' directory name under host_base (one subdirectory per instance). */
 export const AUDIT_ROTATOR_DIR = 'audit_rotator';
+/**
+ * The agent runtime copies' directory name under host_base (one subdirectory per instance: owner
+ * ruling 2026-12-16, RCZ-057, provision/agent_runtime.ts). A name of its own, never `<host_base>/<i>`
+ * itself: an instance may be called `locks`, `nginx_map`, `map_renderer` or `audit_rotator`
+ * (INSTANCE_PATTERN admits them), which would land the copy inside another host-wide directory.
+ */
+export const AGENT_RUNTIME_DIR = 'runtime';
+/**
+ * The stable name below `<host_base>/runtime/<instance>/` that every unit names (agentRuntimeDir): a
+ * root-owned symbolic link to the version directory serving now, `<digest>/` beside it — switched by
+ * rename once a new version is whole (review finding 7; agent_runtime.ts header).
+ */
+export const AGENT_RUNTIME_CURRENT = 'current';
 /** The root oneshot that renders the host-wide nginx map (spec §13.5), a bare unit name. */
 export const HOST_MAP_UNIT = 'dedalo-pubhost-map';
 /**
@@ -387,7 +418,7 @@ export const V1_PHP_FLOOR = '8.1';
 export const NGINX_FLOOR = '1.14';
 /**
  * The oldest systemd the rendered units run on (spec S10): SocketBindAllow=/SocketBindDeny= (the v2
- * units bind only their own loopback ports, RCY-104) are 249; LoadCredential= and ProtectProc=
+ * units bind no IP port — they listen on unix sockets, RCZ-049 — and a TLS agent only its own) are 249; LoadCredential= and ProtectProc=
  * 247. ONE profile — every supported OS ships more (Debian 12 and EL 9: 252, Ubuntu 24.04: 255,
  * Debian 13 and EL 10: 257, Ubuntu 26.04: 259); below it `host.systemd` blocks init and plan
  * refuses.
@@ -481,9 +512,84 @@ export const DEFAULT_PATHS = Object.freeze({
 export const AGENT_UNIT_PREFIX = 'dedalo-publication-host-';
 /**
  * The v2 scratch boot's TEMPLATE unit is `<v2.unit>-scratch@.service`; an
- * instance is `<v2.unit>-scratch@<port>.service` (render/unit_v2.ts, the polkit start/stop grant).
+ * instance is `<v2.unit>-scratch@<slot>.service` (render/unit_v2.ts, the polkit start/stop grant).
  */
 export const V2_SCRATCH_TEMPLATE_SUFFIX = '-scratch@';
+
+/**
+ * v2 LISTENS ON A UNIX SOCKET, ONE PER UNIT (owner ruling 2026-12-16, RCZ-049): no loopback port
+ * exists for another local process to bind, take in a restart gap, or answer on. Every path below
+ * is derived from the INSTANCE NAME alone — never declared — so two instances' sockets are
+ * disjoint by construction (siblings.ts still judges it, as a gate):
+ *
+ *   /run/dedalo_publication_v2/                  root 0755 (systemd: a RuntimeDirectory= parent)
+ *   /run/dedalo_publication_v2/<instance>/       root 0755 (idem; never removed while the host runs)
+ *     live/v2.sock                               the v2 unit's     (RuntimeDirectory=…/live)
+ *     scratch<slot>/v2.sock                      a scratch boot's  (RuntimeDirectory=…/scratch%i)
+ *
+ * WHY /run AND RuntimeDirectory= (not a directory of the state tree): systemd creates each
+ * innermost directory for the unit that starts, owned by its User=/Group= with
+ * RuntimeDirectoryMode=, and REMOVES it when that unit stops — so a killed process never leaves a
+ * stale socket for the next start, and no provisioned directory has to be kept right by apply. It
+ * is also outside the state tree, whose ownership law (instance/roots.ts) admits no v2-owned
+ * directory. ONE directory per unit (live, each slot): a stop of one never removes another's socket.
+ * The instance name has no '/' and no '.', so `<instance>` is one segment no sibling shares.
+ */
+export const V2_RUNTIME_BASE = '/run/dedalo_publication_v2';
+/** The socket's name inside its unit's runtime directory. */
+export const V2_SOCKET_NAME = 'v2.sock';
+/** The live unit's runtime directory name, under `<V2_RUNTIME_BASE>/<instance>/`. */
+export const V2_LIVE_DIR_NAME = 'live';
+/** A scratch slot's runtime directory is `scratch<slot>`; the slot is the template's `%i`. */
+export const V2_SCRATCH_DIR_PREFIX = 'scratch';
+/** How many scratch slots an instance has (one scratch is live at a time: the per-API lock). */
+export const V2_SCRATCH_SLOTS = 4;
+/** A slot as the unit instance spells it: one digit 0..V2_SCRATCH_SLOTS-1 (polkit's grant, the template's %i). */
+export const V2_SCRATCH_SLOT_PATTERN = /^[0-3]$/;
+
+/** The v2 sockets of one instance (all derived from its name). */
+export interface V2Sockets {
+  /** `<V2_RUNTIME_BASE>/<instance>`: the parent of every unit's runtime directory (root's). */
+  readonly instanceDir: string;
+  /** The live unit's socket, `<instanceDir>/live/v2.sock`. */
+  readonly live: string;
+  /** The live unit's RuntimeDirectory= (relative to /run). */
+  readonly liveRuntimeDirectory: string;
+  /** The scratch template's RuntimeDirectory= with the slot as `%i` (relative to /run). */
+  readonly scratchRuntimeDirectory: string;
+}
+
+/** The instance's v2 sockets (V2_RUNTIME_BASE's header). */
+export function v2Sockets(instance: string): V2Sockets {
+  const relative = `${basename(V2_RUNTIME_BASE)}/${instance}`;
+  const instanceDir = join(V2_RUNTIME_BASE, instance);
+  return Object.freeze({
+    instanceDir,
+    live: join(instanceDir, V2_LIVE_DIR_NAME, V2_SOCKET_NAME),
+    liveRuntimeDirectory: `${relative}/${V2_LIVE_DIR_NAME}`,
+    scratchRuntimeDirectory: `${relative}/${V2_SCRATCH_DIR_PREFIX}%i`,
+  });
+}
+
+/**
+ * A scratch slot's socket, from the LIVE socket's path (the agent knows that one: V2_SOCKET):
+ * `<live>/../../scratch<slot>/v2.sock`. The agent and the template agree because both derive from
+ * v2Sockets; tests/v2_socket.test.ts holds the two equal.
+ */
+export function v2ScratchSocket(liveSocket: string, slot: number): string {
+  if (!V2_SCRATCH_SLOT_PATTERN.test(String(slot))) throw new Error(`v2ScratchSocket: slot '${slot}' is not 0-${V2_SCRATCH_SLOTS - 1}`);
+  return join(dirname(dirname(liveSocket)), `${V2_SCRATCH_DIR_PREFIX}${slot}`, V2_SOCKET_NAME);
+}
+
+/**
+ * THE REFUSAL OF A RETIRED `v2.port` (owner ruling 2026-12-16, RCZ-049): v7 is pre-stable, so no
+ * shim reads it — but a declaration still carrying it is refused by name, never silently ignored.
+ * schema.ts and derive() both say this.
+ */
+export const V2_PORT_RETIRED =
+  'v2 no longer listens on a TCP port (owner ruling 2026-12-16, RCZ-049): it listens on its own unix socket, ' +
+  `${V2_RUNTIME_BASE}/<instance>/${V2_LIVE_DIR_NAME}/${V2_SOCKET_NAME}, which the web server proxies to. ` +
+  "Remove 'v2.port' from the declaration and write 'v2.health_url' without a port (http://localhost/health), then run provision apply";
 
 /* ── the declaration (validated structurally by schema.ts, semantically by derive) ── */
 
@@ -558,7 +664,7 @@ export interface HostDeclaration {
     readonly unit: string;
     readonly user: string;
     readonly group: string;
-    readonly port: number;
+    /** `http://localhost<path>`: the request the agent sends over v2's socket. No port (V2_PORT_RETIRED). */
     readonly health_url: string;
   };
   readonly releases_retained?: number;
@@ -612,8 +718,8 @@ export interface DeclaredSite {
 
 /* ── the modes matrix: a renderer or the plan names a ROW, never an owner or a number ── */
 
-export type ModeOwner = 'root' | 'agent' | 'v1';
-export type ModeGroup = 'root' | 'v2Group' | 'engineGroup' | 'pubhost' | 'backendGroup';
+export type ModeOwner = 'root' | 'agent' | 'v1' | 'v2';
+export type ModeGroup = 'root' | 'v2Group' | 'engineGroup' | 'pubhost' | 'backendGroup' | 'v2SocketGroup';
 
 export interface ArtifactMode {
   readonly owner: ModeOwner;
@@ -694,9 +800,27 @@ export const MODES = Object.freeze({
   hostNginxMap: row('root', 'root', 0o755),
   /** Sticky + setgid: an agent replaces or removes only its own contribution. */
   hostNginxContrib: row('root', 'pubhost', 0o3770),
+  /**
+   * `contrib/<instance>.json`, PRE-CREATED empty by root for its own agent (RCZ-200): the final
+   * name is never free, so no sibling can squat it before the instance's first rules.map (the
+   * sticky bit then protects the agent's file, not the squatter's). The agent replaces it by rename.
+   */
+  hostNginxContribution: row('agent', 'pubhost', 0o640),
   hostMapRenderer: row('root', 'root', 0o755),
   /** `<host_base>/audit_rotator` and each instance's copy below it (RCY-100): root's, read-only to all. */
   auditRotator: row('root', 'root', 0o755),
+  /**
+   * `<host_base>/runtime` and each instance's agent runtime copy below it (RCZ-057): root's, read
+   * and run by the agent and v2 accounts, written by nobody else.
+   */
+  agentRuntime: row('root', 'root', 0o755),
+  /**
+   * Each v2 unit's RuntimeDirectory= (layout.ts V2_RUNTIME_BASE; owner ruling 2026-12-17, Q5/RCZ-049):
+   * systemd creates it at the start from the unit's User=/Group= and RuntimeDirectoryMode= (render/
+   * unit_v2.ts renders THIS row), never provision apply. Owner rwx (binds, unlinks its socket); the
+   * socket group (web account + agent) traverse only — the socket inside is 0660; others nothing.
+   */
+  v2Runtime: row('v2', 'v2SocketGroup', 0o710),
   /** `<INIT_BASE>` and `<INIT_BASE>/<instance>` (spec §7). */
   initState: row('root', 'root', 0o700),
   journal: row('root', 'root', 0o600),
@@ -820,6 +944,8 @@ export interface HostPaths {
   readonly mapRendererDir: string;
   /** `<host_base>/audit_rotator`: the parent of every instance's audit-rotator copy (audit_rotator.ts). */
   readonly auditRotatorBase: string;
+  /** `<host_base>/runtime`: the parent of every instance's agent runtime copy (agent_runtime.ts). */
+  readonly agentRuntimeBase: string;
   readonly nginxConfD: string;
   readonly nginxMapInclude: string;
 }
@@ -876,6 +1002,19 @@ export interface AgentLayout {
    * audit-rotate unit runs (provision/audit_rotator.ts, RCY-100) — never bun_bin or agent_dir.
    */
   readonly auditRotatorDir: string;
+  /**
+   * `<host_base>/runtime/<instance>`: the instance's own real directory (root 0755) of root's runtime
+   * copies — the `current` link and the version directories `<digest>/` it switches between
+   * (agent_runtime.ts). What the fapolicyd and SELinux rules name: both match the RESOLVED path.
+   */
+  readonly agentRuntimeRoot: string;
+  /**
+   * `<agentRuntimeRoot>/current`: root's copy of the Bun and the agent's code tree the agent unit
+   * and both v2 units run (provision/agent_runtime.ts; owner ruling 2026-12-16, RCZ-057), through the
+   * link a whole new version replaces by rename (review finding 7) — agent_dir and bun_bin are
+   * SOURCES only: no unit names either.
+   */
+  readonly agentRuntimeDir: string;
   readonly agentDir: string;
   readonly agentEntry: string;
   readonly bunBin: string;
@@ -896,7 +1035,20 @@ export interface AgentLayout {
    * the web server, or the media backend (`configtestConfig` = its configuration, `-t -f`).
    */
   readonly agentWeb: { readonly unit: string; readonly configtestBin: string; readonly configtestConfig: string | null };
-  readonly v2: { readonly unit: string; readonly port: number; readonly healthUrl: string };
+  /**
+   * `sockets`: where the units listen (v2Sockets: derived from the instance, never declared).
+   * `socketGroup`: the sockets' group (v2SocketGroup). `webAccount`: the account of the web server
+   * that proxies v2 — the SITE's (its include holds the v2 proxy; a media backend serves media only,
+   * never v2), webUserFor(site.family, web.server); null without a site (no include: the operator's
+   * own proxy, whose account the declaration does not name — planReport says so).
+   */
+  readonly v2: {
+    readonly unit: string;
+    readonly healthUrl: string;
+    readonly sockets: V2Sockets;
+    readonly socketGroup: string;
+    readonly webAccount: string | null;
+  };
   readonly releasesRetained: number;
   /** The declared audit retention; null = keep every sealed segment (the default). */
   readonly auditRetentionMonths: number | null;
@@ -1067,23 +1219,30 @@ function tcpPort(field: string, value: unknown): number {
   return value;
 }
 
-function healthUrl(value: unknown, port: number): string {
-  if (typeof value !== 'string') throw new LayoutError('v2.health_url', 'must be a string');
-  let url: URL;
+/** The health URL's one host: the request goes over the unit's socket, so the name is only the Host header. */
+export const V2_HEALTH_HOST = 'localhost';
+
+function parsedUrl(field: string, value: unknown): URL {
+  if (typeof value !== 'string') throw new LayoutError(field, 'must be a string');
   try {
-    url = new URL(value);
+    return new URL(value);
   } catch {
-    throw new LayoutError('v2.health_url', `'${value}' is not a URL`);
+    throw new LayoutError(field, `'${value}' is not a URL`);
   }
+}
+
+/**
+ * `v2.health_url`: `http://localhost<path>`, sent over v2's own socket (RCZ-049). A port is refused by
+ * name (V2_PORT_RETIRED): it would read as a TCP listener that no longer exists.
+ */
+function healthUrl(value: unknown): string {
+  const url = parsedUrl('v2.health_url', value);
   if (url.protocol !== 'http:') {
-    throw new LayoutError('v2.health_url', 'must be http: — v2 listens on loopback behind the web server');
+    throw new LayoutError('v2.health_url', 'must be http: — the agent sends it over v2\'s unix socket');
   }
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-    throw new LayoutError('v2.health_url', `host '${url.hostname}' is not loopback`);
-  }
-  const urlPort = url.port === '' ? 80 : Number(url.port);
-  if (urlPort !== port) {
-    throw new LayoutError('v2.health_url', `port ${urlPort} disagrees with v2.port ${port}`);
+  if (url.port !== '') throw new LayoutError('v2.health_url', `carries port ${url.port}: ${V2_PORT_RETIRED}`);
+  if (url.hostname !== V2_HEALTH_HOST) {
+    throw new LayoutError('v2.health_url', `host '${url.hostname}': write http://${V2_HEALTH_HOST}<path> — the request goes over v2's unix socket, the host is only its Host header`);
   }
   if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
     throw new LayoutError('v2.health_url', 'must carry no userinfo, query or fragment');
@@ -1114,6 +1273,8 @@ export function ownerName(layout: AgentLayout, owner: ModeOwner): string {
         throw new LayoutError('v1', 'a v2-only instance has no v1 user; no artifact may name that row');
       }
       return layout.v1.user;
+    case 'v2':
+      return layout.identity.v2User;
     default: {
       const unreachable: never = owner;
       throw new Error(`layout: unknown mode owner '${String(unreachable)}'`);
@@ -1139,6 +1300,8 @@ export function groupName(layout: AgentLayout, group: ModeGroup): string {
         throw new LayoutError('engine_group', 'a tls instance has no engine group; no artifact may name that row');
       }
       return layout.identity.engineGroup;
+    case 'v2SocketGroup':
+      return layout.v2.socketGroup;
     default: {
       const unreachable: never = group;
       throw new Error(`layout: unknown mode group '${String(unreachable)}'`);
@@ -1147,6 +1310,9 @@ export function groupName(layout: AgentLayout, group: ModeGroup): string {
 }
 
 /* ── site, FPM and layout helpers (spec S5, S6) ───────────────────────────────────── */
+
+/** Every account webUserFor() names: the only accounts provision apply puts in a v2 socket group (Q5). */
+export const WEB_SERVER_ACCOUNTS: readonly string[] = Object.freeze(['www-data', 'apache', 'nginx']);
 
 /** The FPM pool's listen owner (spec S5): Debian's www-data; on EL the server's own account. */
 export function webUserFor(flavor: FpmFlavor, server: WebServer): string {
@@ -1269,7 +1435,7 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
   }),
   php_bin: null,
   bun_bin: null,
-  v2: Object.freeze({ unit: null, user: null, group: null, port: null, health_url: null }),
+  v2: Object.freeze({ unit: null, user: null, group: null, health_url: null }),
   releases_retained: null,
   audit_retention_months: null,
   paths: Object.freeze({
@@ -1432,12 +1598,38 @@ function deriveSite(
 const V1_ONLY = (what: string): string =>
   `${what} is a Publication API v1 key, and the declaration has no v1 block (a v2-only instance has no PHP anywhere): remove it, or declare v1`;
 
+/**
+ * RCZ-171: a group that OPENS an instance (v2.group reads v2.env, engine_group opens the agent
+ * socket) is never the host-wide PUBHOST_GROUP: EVERY agent unit holds it (SupplementaryGroups=,
+ * render/unit_agent.ts), so it would open this instance to every sibling's agent — and the account
+ * database (`id -G`) never shows a group systemd grants at run time.
+ */
+function notHostWideGroup(field: string, group: string): string {
+  if (group === PUBHOST_GROUP) {
+    throw new LayoutError(field, `'${PUBHOST_GROUP}' is the host-wide group every agent holds — give this instance its own group`);
+  }
+  return group;
+}
+
+/**
+ * The instance's v2 socket group (v2SocketGroup), never one of its declared groups: v2.group reads
+ * v2.env (the web account must not), engine_group opens the agent's socket (the web account must
+ * not) — a declaration naming the derived name for either would merge what Q5 keeps apart.
+ */
+function ownSocketGroup(instance: string, v2Group: string, engineGroup: string | null): string {
+  const group = v2SocketGroup(instance);
+  for (const [field, declared] of [['v2.group', v2Group], ['engine_group', engineGroup]] as const) {
+    if (declared === group) throw new LayoutError(field, `'${group}' is this instance's v2 socket group (the web server's account joins it): name another group`);
+  }
+  return group;
+}
+
 export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayout {
   const instance = matches(INSTANCE_PATTERN, 'instance', decl.instance);
   const agentUser = matches(UNIX_NAME_PATTERN, 'agent_user', decl.agent_user);
   const v1User = decl.v1 === undefined ? null : matches(UNIX_NAME_PATTERN, 'v1.user', decl.v1.user);
   const v2User = matches(UNIX_NAME_PATTERN, 'v2.user', decl.v2.user);
-  const v2Group = matches(UNIX_NAME_PATTERN, 'v2.group', decl.v2.group);
+  const v2Group = notHostWideGroup('v2.group', matches(UNIX_NAME_PATTERN, 'v2.group', decl.v2.group));
   // Three principals, three users (two on a v2-only instance): the agent holds the sudo/polkit
   // grants, the TLS key and the token; v1 (the site's pool) and v2 run code the work system pushed.
   // One shared user would hand the pushed code what the agent holds (spec §2.5), and root would
@@ -1521,6 +1713,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     nginxContribDir: join(nginxMapDir, 'contrib'),
     mapRendererDir: join(hostBase, 'map_renderer'),
     auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
+    agentRuntimeBase: join(hostBase, AGENT_RUNTIME_DIR),
     nginxConfD,
     nginxMapInclude: join(nginxConfD, NGINX_MAP_INCLUDE_NAME),
   });
@@ -1531,7 +1724,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     if (decl.engine_group === undefined) {
       throw new LayoutError('engine_group', 'required for a unix listener — the socket is 0660 with this group');
     }
-    engineGroup = matches(UNIX_NAME_PATTERN, 'engine_group', decl.engine_group);
+    engineGroup = notHostWideGroup('engine_group', matches(UNIX_NAME_PATTERN, 'engine_group', decl.engine_group));
     const runtimeDir = join(DEFAULT_PATHS.runtimeBase, instance);
     listen = Object.freeze({
       kind: 'unix',
@@ -1575,12 +1768,14 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
   const mediaBackend = decl.media.backend === undefined ? null : deriveMediaBackend(decl.media.backend, mediaMode, server, mediaRoot);
 
   const v2Unit = unitName('v2.unit', decl.v2.unit);
+  const socketGroup = ownSocketGroup(instance, v2Group, engineGroup);
   if (v2Unit === webUnit) throw new LayoutError('v2.unit', 'must differ from web.unit');
   if (v2Unit.includes('@')) {
     throw new LayoutError('v2.unit', `'${v2Unit}': no '@' — the scratch boot's template unit is '<v2.unit>-scratch@.service'`);
   }
-  const v2Port = tcpPort('v2.port', decl.v2.port);
-  const v2HealthUrl = healthUrl(decl.v2.health_url, v2Port);
+  // A declaration from before the socket ruling: refused by name, never silently ignored.
+  if ((decl.v2 as { port?: unknown }).port !== undefined) throw new LayoutError('v2.port', V2_PORT_RETIRED);
+  const v2HealthUrl = healthUrl(decl.v2.health_url);
   // On a site v2 runs with BASE_PATH = the site's v2 path (render/unit_v2.ts): it answers its own
   // `/health` and `<v2 path>/health`, nothing else. A health path under another prefix (v2.env's
   // old default, `/publication/server_api/v2/health`) answered before and 404s after the next
@@ -1590,7 +1785,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     if (healthPath !== '/health' && healthPath !== `${site.v2ApiPath}/health`) {
       throw new LayoutError(
         'v2.health_url',
-        `path '${healthPath}' is not served: v2 runs under site.api_paths.v2 '${site.v2ApiPath}', so use http://127.0.0.1:${v2Port}/health or http://127.0.0.1:${v2Port}${site.v2ApiPath}/health`,
+        `path '${healthPath}' is not served: v2 runs under site.api_paths.v2 '${site.v2ApiPath}', so use http://${V2_HEALTH_HOST}/health or http://${V2_HEALTH_HOST}${site.v2ApiPath}/health`,
       );
     }
   }
@@ -1701,6 +1896,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     MEDIA_MODE: mediaMode,
     V2_UNIT: v2Unit,
     V2_HEALTH_URL: v2HealthUrl,
+    V2_SOCKET: v2Sockets(instance).live,
     RELEASES_RETAINED: String(releasesRetained),
   };
   if (listen.kind === 'unix') {
@@ -1739,7 +1935,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       v2Group,
       // Spec S11 adds PUBHOST_GROUP here; it lands in ONE change with the regenerated examples, the
       // plan's missing-group refusal and the FakeHost's group (P6/P4), so no gate is red in between.
-      agentSupplementaryGroups: Object.freeze([v2Group]),
+      // The socket group (Q5): the agent connects to v2's socket through it — held by the unit only.
+      agentSupplementaryGroups: Object.freeze([v2Group, socketGroup]),
     }),
     web: Object.freeze({ server, unit: webUnit, configtestBin, nginxMap, logDirs: Object.freeze(logDirs) }),
     site,
@@ -1747,6 +1944,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     homeBound,
     host: hostPaths,
     auditRotatorDir: join(hostPaths.auditRotatorBase, instance),
+    agentRuntimeRoot: join(hostPaths.agentRuntimeBase, instance),
+    agentRuntimeDir: join(hostPaths.agentRuntimeBase, instance, AGENT_RUNTIME_CURRENT),
     agentDir,
     agentEntry: join(agentDir, 'src', 'index.ts'),
     bunBin,
@@ -1766,7 +1965,13 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
         ? { unit: webUnit, configtestBin, configtestConfig: null }
         : { unit: mediaBackend.unit, configtestBin: mediaBackend.httpd, configtestConfig: mediaBackend.config },
     ),
-    v2: Object.freeze({ unit: v2Unit, port: v2Port, healthUrl: v2HealthUrl }),
+    v2: Object.freeze({
+      unit: v2Unit,
+      healthUrl: v2HealthUrl,
+      sockets: v2Sockets(instance),
+      socketGroup,
+      webAccount: site === null ? null : webUserFor(site.family, server),
+    }),
     releasesRetained,
     auditRetentionMonths,
     configBase,

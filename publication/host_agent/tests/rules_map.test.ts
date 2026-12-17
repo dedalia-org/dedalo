@@ -109,7 +109,14 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     webReload: async () => {
       throw new Error('rules.map never reloads itself');
     },
+    webActive: async () => {
+      throw new Error('rules.map never polls the web server itself');
+    },
+    sleep: async () => {},
     v2Restart: async () => {
+      throw new Error('no');
+    },
+    v2Stop: async () => {
       throw new Error('no');
     },
     phpLint: async () => {
@@ -118,8 +125,8 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     v2ScratchStopOrphans: async () => {
       throw new Error('rules.map never stops a v2 scratch');
     },
-    v2PortOwnership: async () => {
-      throw new Error('rules.map never probes a v2 port');
+    v2SocketOwnership: async () => {
+      throw new Error('rules.map never probes a v2 socket');
     },
     v2ScratchBoot: () => {
       throw new Error('no');

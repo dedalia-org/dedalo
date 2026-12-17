@@ -251,10 +251,6 @@ take the draft from the panel (it carries the `work` block and `engine_group`), 
 group with the account that runs Dédalo alone in it (the commands shown) and name it in the
 draft as `engine_group`.
 
-#### `declaration.v2_port` {#init-declaration-v2-port}
-
-*the loopback port v2 listens on*. The port is taken: choose the free one init proposes.
-
 #### `declaration.home` {#init-declaration-home}
 
 *the site home*. With the home layout the site's home becomes this install's own; a home
@@ -285,8 +281,11 @@ them, or give them to root by hand.
 #### `declaration.shared_code` {#init-declaration-shared-code}
 
 *code shared with other instances*. Another install on this server runs the same agent code or
-Bun. After the update its agent keeps the old code until it restarts: let init restart them
-too, or restart them yourself (the default).
+Bun. Each install's services run root's own copy of that code and Bun, so after the update the
+other install keeps running its copy of the old code until its `provision apply` runs; a
+restart alone does not change it. Let init update them too (it runs each one's `provision
+apply`, which copies the new code for it and restarts its agent), or do it yourself (the
+default).
 
 #### `declaration.write` {#init-declaration-write}
 
@@ -437,12 +436,6 @@ good and install under the system directories, with `"layout": "system"` in the 
 *let httpd traverse /home/museum.org*: the one-directory rule that lets httpd pass the home,
 never read its contents ([SELinux](publication_host_rhel.md#selinux)).
 
-#### `selinux.proxy_connect` {#init-selinux-proxy-connect}
-
-*let httpd proxy to v2*. httpd may open a connection to the v2 port only when a boolean allows
-it, or every API request answers 503. The recommended answer is `httpd_can_network_relay`;
-`httpd_can_network_connect` allows any port ([the booleans](publication_host_rhel.md#the-booleans)).
-
 #### `selinux.db_connect` {#init-selinux-db-connect}
 
 *let v1 reach MariaDB over TCP* (v1): the boolean `httpd_can_network_connect_db`, asked only
@@ -546,11 +539,20 @@ rename it. That is how `init --resume` undoes an interrupted hand-map seed.
 *provision apply*, after the steps above. It stops (*provision apply is refused*) when the plan
 refuses: an SELinux rule of yours on one of its paths, a file edited by hand or not written by
 the provisioner, or another refusal of `provision check`, each named. **Fix:** move the file
-aside or fix what is named ([provision and agent start](#provision-and-agent-start)).
+aside or fix what is named ([provision and agent start](#provision-and-agent-start)). The
+command it prints is root's kept installer, `sh
+/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply`: run that,
+never `bun run provision apply` from the agent's code directory.
 
 #### `provision.restart` {#init-provision-restart}
 
-*restart …*: the units whose files changed restart after `apply`.
+*restart …*: the units whose files changed restart after `apply`. When you chose to update the
+other installs sharing the code, their `provision apply` runs first, each with its own
+declaration; one that does not finish stops the run like a failed restart. When a restart fails, the
+previous agent code comes back, and `provision apply` runs again for this instance and for
+every instance sharing that code, so each runs a copy of the code that is there again. Each
+prints *provision apply <instance> after the restore*; one that did not finish says to run it
+again.
 
 ### The web server {#init-items-web}
 
@@ -672,8 +674,8 @@ commands of [steps 6 and 8](publication_host_manual.md#pair-it-with-the-work-sys
 
 #### `init.keep_ref` {#init-init-keep-ref}
 
-*keep the templates for re-runs*: root copies of `.bun-version`, `.bun-sha256` and the API
-samples, and `rerun.env`, so a re-run needs no source
+*keep the templates for re-runs*: root copies of `install.sh` (the one every re-run runs),
+`.bun-version`, `.bun-sha256` and the API samples, so a re-run needs no source
 ([what init keeps](publication_host_init.md#what-init-keeps-and-what-a-hand-run-provision-sees)).
 
 ### When init refuses to go on {#init-items-refused}
@@ -766,8 +768,8 @@ confirmation (*Apply these N changes?*) and each value it asks you to type. An a
 an earlier run is not named, as the next run does not ask it. Those questions come in the run
 that follows, with no `--decide` needed. The command after `then re-run:` is your own
 `install.sh` command, quoted as you typed it, with the directory you ran it from (`cd /root &&
-sh install.sh museum_org --kit …`). Copy it whole. Once the agent code is installed, it is the
-installed `install.sh`, which needs no kit.
+sh install.sh museum_org --kit …`). Copy it whole. Once the agent code is installed, it is
+root's own copy, `sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org`, which needs no kit.
 
 #### `refused.declined` {#init-refused-declined}
 
@@ -834,11 +836,14 @@ again.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `provision check` says *'/home/museum.org' cannot be traversed by museum_org_agent (the agent)* (or by `museum_org_api` (v2), or `museum_org_v1` (v1)) | the home directory is still Ubuntu's `0750`, or another directory above `agent_dir`, `bun_bin` or the state root lacks the execute bit for that account | run the `chmod` the line prints (for the home directory, `chmod 0755 /home/museum.org`, step 0), then `check` again |
-| `provision check` says *agent_dir … holds N entries not readable by museum_org_agent (the agent)*, or that `agent_dir` itself *is not readable* or *cannot be traversed* | the code was copied without the `chmod` of step 1, so some files or directories are readable by root alone | `chmod -R u=rwX,go=rX /home/museum.org/host_agent`, then `check` again |
+| `provision check` says *'/home/museum.org' cannot be traversed by museum_org_agent (the agent)* (or by `museum_org_api` (v2), or `museum_org_v1` (v1)) | the home directory is still Ubuntu's `0750`, or another directory above the state root (or above root's runtime copy, `/var/lib/dedalo_publication_host/_host/runtime/`) lacks the execute bit for that account | run the `chmod` the line prints (for the home directory, `chmod 0755 /home/museum.org`, step 0), then `check` again |
+| `provision check` says *root's agent runtime copy cannot be built from agent_dir …* | `agent_dir` lacks `package.json`, `src/` or a production package `package.json` names, or holds a symbolic link where the copy needs a file or directory | install and copy the agent's code again (step 1), then `check` again |
+| `provision check` says *root's agent runtime link '…/runtime/museum_org/current' is …* or *names '…', which is not a root-owned directory …* | the `current` link in root's runtime copy was changed by hand: it is not a link, not root's, or does not point at a version directory beside it. `apply` never replaces it on a guess | `rm -rf /var/lib/dedalo_publication_host/_host/runtime/museum_org` as root, then `apply` (it rebuilds the copy and restarts the agent) |
+| `install.sh` says *… does not end with its last line (# dedalo-publication-host install.sh: end of file): a copy cut short, refused before anything ran* | that copy of `install.sh` is incomplete (cut off, for example by a power cut or a short transfer); nothing was run | for root's kept copy, run `sh /home/museum.org/host_agent/deploy/install.sh museum_org --keep` (manual install) or `install.sh` with `--source` again (guided); otherwise copy `install.sh` again |
+| `install.sh` (a re-run) says *… is not root-owned (re-run trust)*, *… is group- or other-writable (re-run trust)* or *… is a symlink that is absolute, dangling or leaves … (re-run trust)* | root's copy of `install.sh` checked the installed agent code before starting Bun, and an entry in it could be changed by another account than root; nothing was run | run the `chown -R root:root …` or `chmod -R go-w …` it prints (or remove the link), then run it again |
 | `provision check` says *agent_dir … could not be walked whole* | `agent_dir` holds more than 20000 entries, or a directory in it that cannot be listed: it is not the agent's code alone | copy the agent's code alone again (step 1), into its own directory |
-| `provision check` says *bun_bin … is not readable*, *not executable* or *not readable and executable by …*, or the same for `php_bin` | the binary's mode does not let the account that runs it read and execute it | run the `chmod` the line prints; the site's Bun is installed `0755` (step 1) |
-| the agent's service fails with *Changing to the requested working directory failed: Permission denied* (`status=200/CHDIR`), or `status=203/EXEC` | something changed a mode after `check` passed, or an ACL denies what the mode bits allow (`check` reads only the mode bits) | run `provision check museum_org`: it names the path and the fix. Then `systemctl reset-failed` and `systemctl restart` the service (step 4) |
+| `provision check` says *php_bin … is not readable and executable by …* | the binary's mode does not let the agent read and execute it | run the `chmod` the line prints |
+| the agent's service fails with *Changing to the requested working directory failed: Permission denied* (`status=200/CHDIR`), or `status=203/EXEC` | something changed a mode after `check` passed, an ACL denies what the mode bits allow (`check` reads only the mode bits), or root's runtime copy is missing (`apply` never ran since the upgrade) | run `provision check museum_org`: it names the path and the fix, then `provision apply museum_org`, which makes the copy and restarts the service. Then `systemctl reset-failed` if the service gave up (step 4) |
 | `provision check` refuses `agent_dir` or `agent entry`, or a directory above them, as not root-owned or writable | the code was copied as a normal user, or a parent directory is group- or world-writable | `chown -R root:root /home/museum.org/host_agent` and `chmod -R u=rwX,go=rX` it, and `chmod go-w` every parent it names (step 1) |
 | `provision check` refuses `bun_bin`, or a directory above it, as not root-owned or writable | Bun was installed by the site's user, or into a home directory that user owns | install the site's Bun as root (step 1, [the site's Bun](publication_host_manual.md#one-bun-per-site)), and give the home directory to root (step 0) |
 | `provision check` refuses `agent_dir`, `php_bin` or `bun_bin` as a symlink | the declaration names a link | declare the path the refusal prints in brackets (the same as `realpath <path>`) |
@@ -869,6 +874,10 @@ again.
 | `provision check` says *the groups of user … could not be read* | `id -G` did not answer for that account: the user database (for example a directory service) is unreachable | make `id -G <user>` answer on the host, then `check` again |
 
 ## Provision and agent start
+
+On this page, `provision check museum_org` and `provision apply museum_org` mean root's kept
+copy of `install.sh`: `sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh
+museum_org check` (or `apply`), never `bun run provision` from the agent's code directory.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
@@ -954,7 +963,7 @@ again.
 | --- | --- | --- |
 | <a id="scratch-database-unreachable"></a>a v2 push fails with `scratch_database_unreachable` (the panel: *could not read a MariaDB database it is configured for*) | a database named for API v2 (`DB_NAMES` in its `v2.env`) does not exist yet on the publication host, or the public APIs' read-only account has no `SELECT` on it. The agent's journal names the database | nothing was switched. On the publication host, as a MariaDB administrator: ``CREATE DATABASE IF NOT EXISTS `web_museum` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`` and, if the account lacks it, ``GRANT SELECT ON `web\_museum`.* TO 'museum_ro'@'localhost';``. Then press **Push API releases** again. The database starts empty; the work system fills it when it publishes |
 | a v2 install fails with `scratch_health_failed` | the new release did not answer healthy in its scratch copy | nothing was switched: the release that was current still serves. Read `journalctl -u 'dedalo-publication-api-v2-museum_org-scratch@*'` (often `v2.env`) and the agent's own journal, which gives the last answer of the health check; fix it, push again |
-| <a id="scratch-outside-band"></a>the agent's journal says *v2 scratch unit(s) outside this instance's scratch band are still listed*; the audit line of an install or rollback carries `scratch_left` | a scratch copy left on a port the agent no longer controls: one an agent from before the scratch band started on a random port (often one that failed and stays listed), or one from the band of an earlier `v2.port`. The agent may stop scratch copies on its own four ports only, so it leaves this one alone; the install goes on | as root, run `provision apply` for the instance: it stops every scratch copy of this v2 outside the band and clears its failed state. By hand: `systemctl stop dedalo-publication-api-v2-museum_org-scratch@41234.service && systemctl reset-failed dedalo-publication-api-v2-museum_org-scratch@41234.service`, with the unit the journal names |
+| <a id="scratch-outside-band"></a>the agent's journal says *v2 scratch unit(s) that are no scratch slot of this instance are still listed*; the audit line of an install or rollback carries `scratch_left` | a scratch copy an agent from before the socket ruling started on a port (often one that failed and stays listed). The agent may stop its own four scratch slots only (`…-scratch@0` to `@3`, each on its own socket), so it leaves this one alone; the install goes on | as root, run `provision apply` for the instance: it stops every listed scratch copy of this v2 that is no slot and clears its failed state. By hand: `systemctl stop dedalo-publication-api-v2-museum_org-scratch@41234.service && systemctl reset-failed dedalo-publication-api-v2-museum_org-scratch@41234.service`, with the unit the journal names |
 | a v2 install fails with `scratch_stop_failed` | a scratch copy on one of the instance's own four ports could not be stopped (systemd or polkit refused, or the job hung). The install stops before it removes anything, so no release runs unseen | read the agent's journal for the unit and `systemctl status` of it; check that the polkit rule file is the one `provision apply` installed (`provision check`), then push again |
 | a v2 install fails its health check (`health_failed`), with a previous release | the new release did not answer healthy after the switch | the previous release is `current` again and serving; the audit log names both releases |
 | a v2 install fails its health check (`health_failed`), on the first release (*there was no previous release*) | the first release did not answer healthy after the switch, and there was nothing to go back to | `current` was removed and v2 is not serving. Read `journalctl -u dedalo-publication-api-v2-museum_org` (often `v2.env`), fix it, and push again |

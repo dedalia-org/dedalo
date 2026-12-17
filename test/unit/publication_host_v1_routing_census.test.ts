@@ -67,8 +67,7 @@ const BASE = {
 		unit: 'dedalo-publication-api-v2-census',
 		user: 'census_v2',
 		group: 'census_v2',
-		port: 3100,
-		health_url: 'http://127.0.0.1:3100/health',
+		health_url: 'http://localhost/health',
 	},
 } as const;
 const APACHE = derive({ ...BASE, web: { server: 'apache', unit: 'apache2' } } as never);

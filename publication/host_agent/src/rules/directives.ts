@@ -9,9 +9,20 @@
  * starts on reload); nginx `load_module`, `include`, `error_log`/`access_log` (files the
  * root master opens). The stamp check (D5) cannot close that: any caller can compute a
  * matching stamp. So the include may carry ONLY the directives phase 1's renderers emit
- * (src/core/media/publication_host_rules.ts), each with its value grammar, and every path
- * it names must sit inside MEDIA_ROOT. Anything else is refused BEFORE a byte is written
- * or a command runs.
+ * (src/core/media/publication_host_rules.ts), each with its value grammar, every path
+ * it names must sit inside MEDIA_ROOT, and each statement only in the SCOPE the renderers
+ * write it in. Anything else is refused BEFORE a byte is written or a command runs.
+ *
+ * SCOPE IS PART OF THE SHAPE (RCZ-048, RCZ-192). The include is loaded at the hosting site's
+ * VHOST / server{} level, so a listed statement is only harmless where the renderers put it:
+ * Apache `SetHandler none` inside `<Directory MEDIA_ROOT>` disables PHP for the media tree, at
+ * the vhost top level (or in a top-level `<If>`/`<FilesMatch>`) it serves the SITE's PHP source
+ * (wp-config.php); an nginx `location = /wp-config.php { }` with no content decision serves it
+ * from the site's inherited `root`. So the top level holds only the renderers' outer statements
+ * (Apache: `Alias <media URL>` and `<Directory MEDIA_ROOT>`; nginx: `location ^~ <media URL>/`),
+ * every other statement only inside them, and every nginx location ends in a content decision
+ * the allowlist judges (an alias under the alias law, or a `return`). The media URL is the
+ * engine's `/dedalo/<DEDALO_MEDIA_DIR>` (one segment).
  *
  * HELD TO THE ENGINE'S RENDERERS by test/unit/publication_host_rules_allowlist_tripwire.test.ts:
  * every include the engine can render passes; a renderer that grows a directive is red
@@ -48,6 +59,17 @@ const exactly =
   args =>
     args.length === count ? null : why;
 
+/** The engine's media URL, `/dedalo/<DEDALO_MEDIA_DIR>` (a NAME: one segment, never `.`/`..`). */
+const MEDIA_URL = /^\/dedalo\/([A-Za-z0-9._-]{1,64})$/;
+
+/** Why `url` (without a trailing '/') is not the media URL the renderers write, or null. */
+function mediaUrlProblem(url: string): string | null {
+  const segment = MEDIA_URL.exec(url)?.[1];
+  return segment === undefined || segment === '.' || segment === '..'
+    ? `'${url}' is not the media URL /dedalo/<media dir> (the include is loaded at the site's top level: no other URL is its to take)`
+    : null;
+}
+
 /* ── Apache ───────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -68,6 +90,12 @@ const exactly =
  *      no `expr=` — `expr=%{file:…}` sends any readable file to every visitor), `<If>` only
  *      `%{REQUEST_URI} =~ m#…#` and `RewriteCond` only `<path under MEDIA_ROOT> -f` (an
  *      expression's `file()` would be a request-time oracle on any readable file).
+ *   4. ONLY IN THE SCOPE THE RENDERERS WRITE IT (RCZ-048). The include sits at VHOST level, where
+ *      `<If>` sections merge LAST: a top-level `<If "%{REQUEST_URI} =~ m#\.php#i"> SetHandler none`
+ *      serves every .php of the site as source. So the top level holds only `Alias <media URL>
+ *      <path under MEDIA_ROOT>` and `<Directory <path under MEDIA_ROOT>>` (never nested: Apache
+ *      refuses a <Directory> in a <Directory>, and Alias has no directory context); every other
+ *      directive and section only inside an open confined <Directory> (APACHE_TOP_LEVEL).
  */
 
 const REWRITE_FLAGS = /^\[(?:L|NC|R=404)(?:,(?:L|NC|R=404))*\]$/;
@@ -127,7 +155,8 @@ function rewriteRuleProblem(args: readonly string[]): string | null {
 function apacheAliasProblem(args: readonly string[], root: string | null): string | null {
   const [url = '', path = ''] = args;
   if (args.length !== 2) return 'takes a URL and a path';
-  if (!url.startsWith('/')) return 'the URL is an absolute URL-path';
+  const urlProblem = mediaUrlProblem(url.replace(/\/$/, ''));
+  if (urlProblem !== null) return urlProblem;
   if (url.endsWith('/') && !path.endsWith('/')) {
     return "a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)";
   }
@@ -158,6 +187,23 @@ const APACHE_SECTIONS: Readonly<Record<string, Check>> = Object.freeze({
   ifmodule: args => (args.length === 1 && MODULE_TEST.test(args[0] ?? '') ? null : 'takes one [!]mod_<name>.c'),
   if: args => (args.length === 1 && IF_URI_TEST.test(args[0] ?? '') ? null : "only '<If \"%{REQUEST_URI} =~|!~ m#<regex>#[i] [|| …]\">'"),
 });
+
+/**
+ * LAW 4: the statements the vhost top level may hold (lowercase names). Every other one is
+ * accepted only inside an open <Directory> (whose path the section check already confined).
+ */
+const APACHE_TOP_LEVEL: ReadonlySet<string> = new Set(['alias', 'directory']);
+
+/** Law 4 over one accepted statement and the sections open around it (outermost first). */
+function apacheScopeProblem(name: string, open: readonly string[]): string | null {
+  const key = name.toLowerCase();
+  if (APACHE_TOP_LEVEL.has(key)) {
+    return open.length === 0 ? null : `'${name}' stands only at the include's top level (never inside <${open.at(-1)}>)`;
+  }
+  return open[0] === 'directory'
+    ? null
+    : `'${name}' is accepted only inside <Directory <path under MEDIA_ROOT>> (the include is loaded at the site's vhost level)`;
+}
 
 /** Law 1 over one raw line (before any trim): why its bytes are not accepted, or null. */
 function apacheLineBytes(line: string): string | null {
@@ -253,7 +299,7 @@ function apacheStatement(raw: string, line: number, open: string[], mediaRoot: s
   const words = apacheParts(raw, isSection);
   if (typeof words === 'string') return { line, directive: raw, why: words };
   const [name = '', ...args] = words;
-  const why = apacheJudge(name, args, isSection, mediaRoot);
+  const why = apacheJudge(name, args, isSection, mediaRoot) ?? apacheScopeProblem(name, open);
   if (why !== null) return { line, directive: name, why };
   if (isSection) open.push(name.toLowerCase());
   return null;
@@ -299,6 +345,15 @@ function refuseApache(text: string, mediaRoot: string | null): DirectiveRefusal 
  *      the way that directive closes (`;` or `{`).
  *   3. ITS ARGUMENTS ARE ACCEPTED ONLY IN THAT DIRECTIVE'S GRAMMAR: every path under
  *      MEDIA_ROOT, `if` only the file test the renderers write, `return` only a status.
+ *   4. ONLY IN THE SCOPE THE RENDERERS WRITE IT, AND EVERY LOCATION DECIDES ITS CONTENT (RCZ-192).
+ *      The include is loaded inside the site's server{}: a top-level `location = /wp-config.php { }`
+ *      (or `location ~ \.php$ { }`) wins the site's PHP handler and, having no content decision,
+ *      serves the PHP SOURCE from the site's inherited `root`; a top-level `return 503;` takes the
+ *      site down. So the top level holds only the renderer's outer `location ^~ <media URL>/ {…}`
+ *      (no other top-level statement); each directive stands only in the block kinds listed for
+ *      it (NginxDirective.parents); and every `location` closes only after a direct `alias`
+ *      (judged by the alias law) or `return`, every `if` only after a direct `return` — a block
+ *      with neither would serve from the inherited root, outside MEDIA_ROOT.
  * Anything not positively recognised is refused before a byte is written.
  */
 
@@ -318,6 +373,10 @@ type NginxCheck = (args: readonly NginxToken[], mediaRoot: string | null, enclos
 interface NginxDirective {
   readonly block: boolean;
   readonly check: NginxCheck;
+  /** The block kinds it may stand directly in (law 4); the top level is judged apart (outerLocationProblem). */
+  readonly parents: readonly string[];
+  /** It is a content decision for the block it stands in (law 4: alias, return). */
+  readonly decides: boolean;
 }
 
 const plain = (token: NginxToken | undefined, pattern: RegExp): boolean =>
@@ -496,15 +555,62 @@ function captureProblem(pattern: string, name: string): string | null {
   return runsToEnd(pattern, found.close) ? null : `the capture '${name}' must run to the end of the URI ($)`;
 }
 
+const IN_LOCATION = Object.freeze(['location']);
+
 const NGINX_DIRECTIVES: Readonly<Record<string, NginxDirective>> = Object.freeze({
-  location: { block: true, check: locationProblem },
-  if: { block: true, check: ifProblem },
-  return: { block: false, check: args => (args.length === 1 && plain(args[0], /^\d{3}$/) ? null : 'only a status code') },
-  deny: { block: false, check: args => (args.length === 1 && plain(args[0], /^all$/) ? null : "only 'deny all'") },
-  alias: { block: false, check: aliasProblem },
-  add_header: { block: false, check: addHeaderProblem },
-  mp4: { block: false, check: args => (args.length === 0 ? null : 'takes no argument') },
+  location: { block: true, check: locationProblem, parents: IN_LOCATION, decides: false },
+  if: { block: true, check: ifProblem, parents: IN_LOCATION, decides: false },
+  return: {
+    block: false,
+    check: args => (args.length === 1 && plain(args[0], /^\d{3}$/) ? null : 'only a status code'),
+    parents: Object.freeze(['location', 'if']),
+    decides: true,
+  },
+  deny: {
+    block: false,
+    check: args => (args.length === 1 && plain(args[0], /^all$/) ? null : "only 'deny all'"),
+    parents: IN_LOCATION,
+    decides: false,
+  },
+  alias: { block: false, check: aliasProblem, parents: IN_LOCATION, decides: true },
+  add_header: { block: false, check: addHeaderProblem, parents: IN_LOCATION, decides: false },
+  mp4: { block: false, check: args => (args.length === 0 ? null : 'takes no argument'), parents: IN_LOCATION, decides: false },
 });
+
+/**
+ * Law 4 at the top level: only the renderer's outer `location ^~ <media URL>/` (unquoted, as it
+ * writes it). `^~` keeps every site regex location off the media URL; nested locations then only
+ * ever see URIs under it (nginx -t refuses a nested prefix location outside its parent).
+ */
+function outerLocationProblem(head: NginxToken, args: readonly NginxToken[]): string | null {
+  const [modifier, uri, extra] = args;
+  const shaped = head.text === 'location' && plain(modifier, /^\^~$/) && plain(uri, /\/$/) && extra === undefined;
+  if (!shaped) {
+    return "the include's top level holds only `location ^~ <media URL>/ { … }` (it is loaded inside the site's server{})";
+  }
+  return mediaUrlProblem((uri as NginxToken).text.slice(0, -1));
+}
+
+/** Law 4 for one statement and its enclosing block statement (undefined: the top level). */
+function scopeProblem(head: NginxToken, rule: NginxDirective, args: readonly NginxToken[], enclosing: Enclosing): string | null {
+  if (enclosing === undefined) return outerLocationProblem(head, args);
+  const parent = enclosing[0]?.text ?? '';
+  return rule.parents.includes(parent) ? null : `'${head.text}' is not accepted inside '${parent}' (only in: ${rule.parents.join(', ')})`;
+}
+
+/** Law 4 at a block's close: why a block that decided no content may not close, or null. */
+function undecidedProblem(frame: OpenBlock): string | null {
+  if (frame.decided) return null;
+  return frame.words[0]?.text === 'if'
+    ? 'an if block must end in a return (the renderers write `{ return 404; }`)'
+    : 'a location must decide its content with an alias under MEDIA_ROOT or a return (without one nginx serves it from the site\'s inherited root)';
+}
+
+/** An open block: its statement's words, and whether a direct content decision (law 4) was met. */
+interface OpenBlock {
+  readonly words: readonly NginxToken[];
+  decided: boolean;
+}
 
 /** What an unquoted word may hold besides `$`, `${name}` and a `\` pair: nothing nginx cuts or quotes on. */
 const NGINX_WORD_CHAR = /^[A-Za-z0-9_./^~*+()|!=:?,[\]-]$/;
@@ -595,36 +701,54 @@ function statementProblem(
 ): DirectiveRefusal | null {
   const [head, ...rest] = words;
   if (head === undefined) return { line: closer.line, directive: closer.text, why: 'empty statement' };
-  const rule = head.quoted || !Object.hasOwn(NGINX_DIRECTIVES, head.text) ? undefined : NGINX_DIRECTIVES[head.text];
+  const rule = nginxRule(head);
   if (rule === undefined) return { line: head.line, directive: head.text, why: 'not a directive the media include may carry' };
   if (rule.block !== (closer.kind === '{')) {
     return { line: head.line, directive: head.text, why: rule.block ? 'must open a block' : 'must not open a block' };
   }
-  const why = rule.check(rest, mediaRoot, enclosing);
+  const why = rule.check(rest, mediaRoot, enclosing) ?? scopeProblem(head, rule, rest, enclosing);
   return why === null ? null : { line: head.line, directive: head.text, why };
+}
+
+/** The listed directive an UNQUOTED first word names (own properties only), or undefined. */
+function nginxRule(head: NginxToken): NginxDirective | undefined {
+  return head.quoted || !Object.hasOwn(NGINX_DIRECTIVES, head.text) ? undefined : NGINX_DIRECTIVES[head.text];
+}
+
+/** A `}`: closes the innermost block, which must have decided its content (law 4). */
+function closeBlock(token: NginxToken, words: readonly NginxToken[], open: OpenBlock[]): DirectiveRefusal | null {
+  const frame = words.length > 0 ? undefined : open.pop();
+  if (frame === undefined) return { line: token.line, directive: '}', why: 'unbalanced block' };
+  const why = undecidedProblem(frame);
+  return why === null ? null : { line: token.line, directive: frame.words[0]?.text ?? '}', why };
 }
 
 function parseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
   const tokens = nginxTokens(text);
-  /** The open blocks' statements, innermost last (the alias law reads its enclosing location). */
-  const open: NginxToken[][] = [];
+  /** The open blocks, innermost last (the alias law reads its enclosing location; law 4 its decision). */
+  const open: OpenBlock[] = [];
   let words: NginxToken[] = [];
   for (const token of tokens) {
     if (token.kind === 'word') {
       words.push(token);
       continue;
     }
-    if (token.kind === '}') {
-      if (words.length > 0 || open.pop() === undefined) return { line: token.line, directive: '}', why: 'unbalanced block' };
-      continue;
-    }
-    const refused = statementProblem(words, token, mediaRoot, open.at(-1));
+    const refused = token.kind === '}' ? closeBlock(token, words, open) : statementProblem(words, token, mediaRoot, open.at(-1)?.words);
     if (refused !== null) return refused;
-    if (token.kind === '{') open.push(words);
+    if (token.kind === '}') continue;
+    markDecision(words, open);
+    if (token.kind === '{') open.push({ words, decided: false });
     words = [];
   }
   if (words.length > 0) return { line: words[0]?.line ?? 0, directive: words[0]?.text ?? '', why: 'statement without ;' };
   return open.length === 0 ? null : { line: tokens.at(-1)?.line ?? 0, directive: '{', why: 'unclosed block' };
+}
+
+/** An accepted content decision (alias, return) decides the block it stands in. */
+function markDecision(words: readonly NginxToken[], open: readonly OpenBlock[]): void {
+  const head = words[0];
+  const frame = open.at(-1);
+  if (head !== undefined && frame !== undefined && nginxRule(head)?.decides === true) frame.decided = true;
 }
 
 function refuseNginx(text: string, mediaRoot: string | null): DirectiveRefusal | null {
@@ -663,7 +787,11 @@ export function refuseDirectives(server: RulesServer, text: string, mediaRoot: s
 export interface NginxMapPins {
   /** The id a contribution carries (`pinsId`); never reused. */
   readonly id: string;
-  /** The contribution grammar this pin set needs: a renderer refuses a higher one (map_contribution_newer). */
+  /**
+   * The contribution grammar this pin set needs. A renderer that does not know a higher one judges
+   * it PER INSTANCE (RCY-258, host_map.ts judgeRead): only that instance's contribution is refused
+   * (map_contribution_newer) and its previous entry is held; every sibling still renders.
+   */
   readonly grammar: number;
   /** svgQuarantinePcre(). */
   readonly quarantine: string;
@@ -940,7 +1068,12 @@ export function contributionOf(parsed: ParsedNginxMap, instance: string): MapCon
 
 export type ContributionVerdict =
   | { readonly ok: true; readonly contribution: MapContribution }
-  /** A grammar or pin set this code does not know: the WHOLE render is refused (never skipped). */
+  /**
+   * A grammar or pin set this code does not know. NOT a whole-render refusal (that was the
+   * RCX-265/RCY-258 freeze): root's renderer (host_map.ts judgeRead) refuses only THIS instance
+   * (map_contribution_newer) and keeps serving its previous entry, so one contribution can never
+   * blank its siblings' envelopes.
+   */
   | { readonly ok: false; readonly newer: true; readonly grammar: number; readonly pinsId: string }
   | { readonly ok: false; readonly newer: false; readonly why: string };
 

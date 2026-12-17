@@ -5,16 +5,14 @@
 import { describe, expect, test } from 'bun:test';
 import { hostDeps, hostSiblingIds, type ProvisionDeps, siblingProblems } from '../src/provision/cli';
 import type { HostDeclaration } from '../src/provision/layout';
-import { derive } from '../src/provision/layout';
+import { derive, v2ScratchSocket } from '../src/provision/layout';
 import type { PathFacts } from '../src/provision/plan';
-import { v2ScratchBand } from '../src/provision/render/unit_v2';
 import {
   anySiblingHomeBound,
   heldLoopbackPorts,
   loopbackPorts,
   type SiblingIds,
   siblingRefusals,
-  v2PortSet,
 } from '../src/provision/siblings';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
@@ -31,8 +29,7 @@ function separated(base: HostDeclaration, patch: Partial<HostDeclaration> = {}):
       unit: 'api-v2-other',
       user: 'api-v2-other',
       group: 'api-v2-other',
-      port: 3999,
-      health_url: 'http://127.0.0.1:3999/health',
+      health_url: 'http://localhost/health',
     },
     ...patch,
   };
@@ -105,11 +102,9 @@ describe('siblingRefusals', () => {
     expect(judge(own, { ...other, engine_group: own.engine_group })).toEqual([]);
   });
 
-  test('a loopback tls listener on their v2 port is refused', () => {
+  test('RCZ-049: a loopback tls listener on the port an earlier v2 used is no clash: v2 holds no port', () => {
     const own = { ...tlsDeclaration(), listen: { kind: 'tls' as const, host: '127.0.0.1', port: 3999 } };
-    expect(judge(own, separated(own, { listen: { kind: 'tls', host: '10.9.0.9', port: 7443 } })).join('\n')).toContain(
-      "listen 127.0.0.1:3999 is that instance's v2.port 3999",
-    );
+    expect(judge(own, separated(own, { listen: { kind: 'tls', host: '10.9.0.9', port: 7443 } }))).toEqual([]);
   });
 
   test('segment-wise overlap: a "..x" child segment is inside, a sibling prefix is not', () => {
@@ -184,61 +179,41 @@ describe('the site block across instances (spec S6)', () => {
 
 /* ── RCY-104 / RCY-265: one set of loopback ports per instance, compared both ways ─────────── */
 
-describe('loopback ports: v2.port, the scratch band, a loopback agent listener — never shared', () => {
+describe('loopback ports and v2 socket trees — never shared', () => {
   const SOURCE = '/etc/dedalo_publication_host/other.json';
 
-  test('RCY-265: our v2.port on THEIR loopback tls listener is refused from our side too (the newcomer is refused)', () => {
-    const own = unixDeclaration(); // v2.port 3100
-    const other = separated(tlsDeclaration(), { listen: { kind: 'tls', host: '127.0.0.1', port: own.v2.port } });
-    expect(judge(own, other).join('\n')).toContain(`v2.port ${own.v2.port} is that instance's listen 127.0.0.1:${own.v2.port}`);
-    // and from theirs, as before
-    expect(judge(other, own).join('\n')).toContain(`listen 127.0.0.1:${own.v2.port} is that instance's v2.port ${own.v2.port}`);
-  });
-
-  test("RCY-104: our v2.port inside their scratch band, or the two bands meeting, is refused in both directions", () => {
-    const own = unixDeclaration(); // band 3101-3104
-    const inBand = separated(own, { v2: { ...separated(own).v2, port: 3102, health_url: 'http://127.0.0.1:3102/health' } });
-    expect(judge(own, inBand).join('\n')).toContain("v2.port 3100's scratch port 3102 (its band 3101-3104) is that instance's v2.port 3102");
-    expect(judge(inBand, own).join('\n')).toContain("v2.port 3102 is that instance's v2.port 3100's scratch port 3102 (its band 3101-3104)");
-    // OUR v2.port inside THEIR band (their v2.port 3098 is outside ours): refused from our side too
-    const below = separated(own, { v2: { ...separated(own).v2, port: 3098, health_url: 'http://127.0.0.1:3098/health' } });
-    expect(v2ScratchBand(3098)).toEqual({ first: 3099, last: 3102 });
-    expect(judge(own, below).join('\n')).toContain("v2.port 3100 is that instance's v2.port 3098's scratch port 3100 (its band 3099-3102)");
-    expect(judge(own, below).join('\n')).toContain("v2.port 3100's scratch port 3101 (its band 3101-3104) is that instance's v2.port 3098's scratch port 3101");
-    // a loopback agent listener inside their band
+  test('RCZ-049: v2 holds no loopback port; only a loopback agent listener does, and two never share one', () => {
+    expect([...loopbackPorts(derive(unixDeclaration()))]).toEqual([]);
     const tls = { ...tlsDeclaration(), listen: { kind: 'tls' as const, host: '127.0.0.1', port: 4001 } };
-    const elsewhere = separated(tls, { listen: { kind: 'tls', host: '10.9.0.9', port: 7443 } });
-    expect(judge(tls, elsewhere).join('\n')).toContain("listen 127.0.0.1:4001 is that instance's v2.port 3999's scratch port 4001 (its band 4000-4003)");
-    // one loopback listener shared: one line (the port set), not two
-    expect(judge(tls, separated(tls)).filter(line => line.includes('127.0.0.1:4001'))).toHaveLength(1);
-  });
-
-  test('disjoint sets coexist; a non-loopback listener holds no loopback port', () => {
-    const own = unixDeclaration();
-    const apart = separated(own, { v2: { ...separated(own).v2, port: 3110, health_url: 'http://127.0.0.1:3110/health' } });
-    expect(judge(own, apart)).toEqual([]);
-    expect(judge(apart, own)).toEqual([]);
-    expect([...loopbackPorts(derive(own))]).toEqual([3100, 3101, 3102, 3103, 3104]);
-    const tls = derive({ ...tlsDeclaration(), listen: { kind: 'tls', host: '::1', port: 7443 } });
-    expect(loopbackPorts(tls).has(7443)).toBe(true);
+    expect([...loopbackPorts(derive(tls))]).toEqual([4001]);
     expect(loopbackPorts(derive(tlsDeclaration())).has(7443)).toBe(false); // 10.8.0.2: not loopback
-  });
-
-  test('a proposer steps past every held port with the WHOLE set: the first clear v2.port is accepted by the judgment', () => {
-    const own = derive(unixDeclaration()); // holds 3100-3104
-    const held = heldLoopbackPorts([own]);
-    const clear = (port: number) => v2PortSet(port).every(p => !held.has(p));
-    expect([3096, 3101, 3104, 3105].map(clear)).toEqual([false, false, false, true]);
-    expect(v2PortSet(3105)).toEqual([3105, 3106, 3107, 3108, 3109]);
-    const next = separated(unixDeclaration(), { v2: { ...separated(unixDeclaration()).v2, port: 3105, health_url: 'http://127.0.0.1:3105/health' } });
-    expect(siblingRefusals(derive(next), [{ source: 'x', layout: own }])).toEqual([]);
+    expect(heldLoopbackPorts([derive(tls), derive(unixDeclaration())])).toEqual(new Set([4001]));
     expect(heldLoopbackPorts([])).toEqual(new Set());
+    // one loopback listener shared: refused, one line from each side
+    const shared = judge(tls, separated(tls));
+    expect(shared.filter(line => line.includes('4001'))).toEqual([
+      "listen port 4001 is that instance's loopback agent listener port — also used by instance 'other' (/etc/dedalo_publication_host/other.json); give each instance its own listener port",
+    ]);
+    expect(judge(tls, separated(tls, { listen: { kind: 'tls', host: '127.0.0.1', port: 4002 } }))).toEqual([]);
   });
 
-  test('the band sits below a v2.port too close to 65535; four ports wide either way', () => {
-    expect(v2ScratchBand(3100)).toEqual({ first: 3101, last: 3104 });
-    expect(v2ScratchBand(65531)).toEqual({ first: 65532, last: 65535 });
-    expect(v2ScratchBand(65532)).toEqual({ first: 65528, last: 65531 });
+  test('RCZ-049: distinct instances own disjoint v2 socket trees (live + every slot); one instance name twice is refused', () => {
+    const socketsOf = (instance: string) => {
+      const { sockets } = derive({ ...separated(unixDeclaration()), instance }).v2;
+      return [sockets.live, ...[0, 1, 2, 3].map(slot => v2ScratchSocket(sockets.live, slot))];
+    };
+    const names = ['ab', 'abc', 'ab_c', 'museo', 'museo2', 'test'];
+    for (const one of names) {
+      const tree = derive({ ...separated(unixDeclaration()), instance: one }).v2.sockets.instanceDir;
+      for (const socket of socketsOf(one)) expect(socket.startsWith(`${tree}/`)).toBe(true);
+      for (const other of names.filter(name => name !== one)) {
+        for (const socket of socketsOf(other)) expect(socket.startsWith(`${tree}/`)).toBe(false);
+      }
+    }
+    const own = unixDeclaration();
+    expect(judge(own, { ...separated(own), instance: own.instance })).toEqual([
+      `/etc/dedalo_publication_host/other.json declares instance '${own.instance}' too — one declaration per instance; remove one`,
+    ]);
     expect(siblingRefusals(derive(unixDeclaration()), [], null)).toEqual([]);
     expect(SOURCE).toContain('other');
   });
@@ -288,12 +263,12 @@ describe('groups that open an instance are held by none of the other\'s side (by
 
   test('every line starts with OUR declared field (the engine draft form maps the first word to a field)', () => {
     const own = unixDeclaration();
-    const crossed = separated(own, { engine_group: own.v2.group, v2: { ...separated(own).v2, group: own.engine_group as string, port: 3102, health_url: 'http://127.0.0.1:3102/health' } });
+    const crossed = separated(own, { engine_group: own.v2.group, v2: { ...separated(own).v2, group: own.engine_group as string } });
     const ids = hostIds({ 'dedalo-api-v2': 5001, dedalo: 5000 }, { 'dedalo-pubhost': [5000] });
     for (const [a, b] of [[own, crossed], [crossed, own]] as const) {
       const lines = judge(a, b, ids);
       expect(lines.length).toBeGreaterThan(2);
-      for (const line of lines) expect(line).toMatch(/^(agent_user|v1\.user|v2\.user|v2\.group|engine_group|v2\.unit|v2\.port|listen|state_root|media\.root|site\.domain|the v1 pool) /);
+      for (const line of lines) expect(line).toMatch(/^(agent_user|v1\.user|v2\.user|v2\.group|engine_group|v2\.unit|instance|listen|state_root|media\.root|site\.domain|the v1 pool) /);
     }
   });
 
@@ -342,5 +317,54 @@ describe('the CLI passes the host ids (cli.ts readSiblings → siblingRefusals)'
     expect(ids.groupId('dedalo-api-v2')).toBe(5001);
     expect(ids.userGroups('pubhost-other')).toEqual({ primary: 5001, all: [5001, 5002] });
     expect(calls).toEqual(['groupId dedalo-api-v2', 'userGroups pubhost-other']);
+  });
+});
+
+describe('RCZ-171: the groups systemd grants at run time are held too', () => {
+  test("derive refuses the host-wide group every agent holds as v2.group or engine_group", () => {
+    const own = unixDeclaration();
+    expect(() => derive({ ...own, v2: { ...own.v2, group: 'dedalo_pubhost' } })).toThrow(/v2\.group.*host-wide group every agent holds/);
+    expect(() => derive({ ...own, engine_group: 'dedalo_pubhost' })).toThrow(/engine_group.*host-wide group every agent holds/);
+  });
+
+  test("a v2.group that IS the host-wide group by gid (another name) is refused: the sibling's agent unit holds it (SupplementaryGroups=)", () => {
+    const own = unixDeclaration();
+    const ids = hostIds({ dedalo_pubhost: 7001, pubhost_alias: 7001 }, {});
+    const refusals = judge({ ...own, v2: { ...own.v2, group: 'pubhost_alias' } }, separated(own), ids);
+    expect(refusals.some(line => line.startsWith("v2.group 'pubhost_alias' is that instance's a group the agent unit holds (SupplementaryGroups=)"))).toBe(true);
+    // without the alias: no clash
+    expect(judge(own, separated(own), ids)).toEqual([]);
+  });
+});
+
+describe('RCZ-054: one media backend, one publication instance', () => {
+  const backend = {
+    unit: 'dedalo-web@museo',
+    user: 'dw_museo',
+    group: 'ded_museo',
+    port: 648,
+    config: '/etc/apache2/dedalo/museo/backend.conf',
+    httpd: '/usr/sbin/apache2',
+    path: '/dedalo/media',
+  };
+  const onBackend = (decl: HostDeclaration, patch: Partial<typeof backend> = {}): HostDeclaration => ({
+    ...decl,
+    media: { mode: 'shared', root: '/srv/dedalo/museo/dedalo/media', backend: { ...backend, ...patch } },
+  });
+
+  test('two instances on the same backend are refused, both ways; distinct backends coexist', () => {
+    const own = onBackend(unixDeclaration());
+    const other = onBackend(separated(unixDeclaration()));
+    const refusals = judge(own, other);
+    expect(refusals.filter(line => line.startsWith("media.backend.unit 'dedalo-web@museo'"))).toHaveLength(1);
+    expect(siblingRefusals(derive(other), [{ source: 'own.json', layout: derive(own) }]).some(line => line.startsWith('media.backend.unit'))).toBe(true);
+    const elsewhere = onBackend(separated(unixDeclaration()), {
+      unit: 'dedalo-web@archivo',
+      user: 'dw_archivo',
+      group: 'ded_archivo',
+      port: 650,
+      config: '/etc/apache2/dedalo/archivo/backend.conf',
+    });
+    expect(judge(own, { ...elsewhere, media: { ...elsewhere.media, root: '/srv/dedalo/archivo/dedalo/media' } }).filter(line => line.startsWith('media.backend'))).toEqual([]);
   });
 });

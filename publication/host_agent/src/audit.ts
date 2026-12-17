@@ -9,7 +9,9 @@
  * proves the rest); `readAudit` reads a given path (no route serves the trail in this phase).
  *
  * APPEND-ONLY IS ENFORCED, NOT HOPED (instance/roots.ts bootPreflight refuses to boot
- * otherwise, outside NODE_ENV=test): audit/ is root:root 0755, so the agent cannot unlink,
+ * otherwise, outside NODE_ENV=test): audit/ is root:root 0755 (0700 for the instant root's
+ * rotation swaps in the next live file — audit_chain.ts swapLive, RCZ-047; an append waits it out,
+ * audit_append.ts), so the agent cannot unlink,
  * rename or re-create the file; STATE_ROOT and every ancestor up to / are root-owned and not
  * writable by others (sticky excepted), so it cannot rename audit/ itself aside either (a
  * directory rename is a permission on the PARENT); audit.jsonl is agent-owned 0600 WITH the

@@ -15,6 +15,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
+import { runtimeBun } from '../src/provision/agent_runtime';
 import { derive } from '../src/provision/layout';
 import { apacheWebInclude, nginxWebInclude, v2MountPath } from '../src/provision/render/web_include';
 import { v2ExecStart, v2ScratchUnitRenderer, v2UnitRenderer } from '../src/provision/render/unit_v2';
@@ -52,10 +53,13 @@ function upstreamPath(layout: AgentLayout, publicPath: string): string | null {
   if (layout.web.server === 'apache') {
     const body = apacheWebInclude(layout);
     const location = /^<Location (\S+)>$/m.exec(body)?.[1];
-    const target = /^\s*ProxyPass\s+(\S+)$/m.exec(body)?.[1];
+    // RCZ-049: `ProxyPass unix:<socket>|http://localhost<path>/` — the socket, then the URL mod_proxy sends.
+    const proxied = /^\s*ProxyPass\s+unix:(\S+)\|(\S+)$/m.exec(body);
     const reverse = /^\s*ProxyPassReverse\s+(\S+)$/m.exec(body)?.[1];
     expect(location).toBeDefined();
-    expect(reverse).toBe(target); // the Location/redirect rewrite maps back over the same pair
+    expect(proxied?.[1]).toBe(layout.v2.sockets.live);
+    const target = proxied?.[2];
+    expect(reverse).toBe(target); // the Location/redirect rewrite maps back over the same URL
     if (!publicPath.startsWith(location!)) return null;
     return new URL(target! + publicPath.slice(location!.length)).pathname;
   }
@@ -70,10 +74,12 @@ function upstreamPath(layout: AgentLayout, publicPath: string): string | null {
   const proxy = /^\s*proxy_pass (\S+);$/m.exec(block![3]!)?.[1];
   expect(proxy).toBeDefined();
   if (!publicPath.startsWith(location)) return null;
-  const target = new URL(proxy!);
+  // RCZ-049: `proxy_pass http://unix:<socket>:<uri>` — the socket, then the URI (if any).
+  const unix = /^http:\/\/unix:([^:]+):(\/\S*)?$/.exec(proxy!);
+  expect(unix?.[1]).toBe(layout.v2.sockets.live);
   // nginx: a proxy_pass WITH a URI replaces the matched location prefix by it; WITHOUT one the path passes as is.
-  const hasUri = /^https?:\/\/[^/]+\//.test(proxy!);
-  return hasUri ? target.pathname + publicPath.slice(location.length) : publicPath;
+  const uri = unix?.[2];
+  return uri !== undefined ? uri + publicPath.slice(location.length) : publicPath;
 }
 
 /** BASE_PATH as env(1) sets it in an ExecStart line (null when absent). */
@@ -97,7 +103,9 @@ describe('the include and the v2 process name ONE mount path', () => {
       expect(basePathOf(unit)).toBe(expected);
       expect(basePathOf(scratch)).toBe(expected);
       // BASE_PATH is an env(1) assignment BEFORE the program (after it, it would be an argument to bun).
-      expect(unit.indexOf('BASE_PATH=')).toBeLessThan(unit.indexOf(layout.bunBin));
+      // The program is root's runtime copy of Bun (RCZ-057), never bun_bin.
+      expect(unit.indexOf(runtimeBun(layout))).toBeGreaterThan(0);
+      expect(unit.indexOf('BASE_PATH=')).toBeLessThan(unit.indexOf(runtimeBun(layout)));
       for (const route of ['/', '/docs', '/docs/swagger', '/docs/swagger/swagger-ui.css', '/openapi.yaml', '/health']) {
         const publicPath = `${expected}${route}`;
         const upstream = upstreamPath(layout, publicPath);

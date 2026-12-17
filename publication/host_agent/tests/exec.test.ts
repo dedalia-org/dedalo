@@ -5,7 +5,9 @@ import { config } from '../src/config';
 import { ConflictError, HostActionFailedError, ValidationError } from '../src/errors';
 import { parseAccessLists } from '../src/media/web_access';
 import {
+  ACTIVE_CHECK_TIMEOUT_MS,
   CHILD_PATH,
+  COMMAND_TIMEOUT_MS,
   GETFACL,
   type Exec,
   type ExecResult,
@@ -27,12 +29,10 @@ import {
   execOverrideAllowed,
   setExecForTests,
   ID_BIN,
-  scratchBandOfPort,
   v2ScratchUnit,
 } from '../src/exec';
 import { FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { V2_SCRATCH_TEMPLATE_SUFFIX } from '../src/provision/layout';
-import { v2ScratchBand } from '../src/provision/render/unit_v2';
 import { freshScratch } from './fixtures/instance';
 
 const PACKAGE_DIR = join(import.meta.dir, '..');
@@ -171,8 +171,6 @@ function recordingSpawner(fail: readonly string[] = []): { spawner: Spawner; cal
 
 const STAGED = 'stage-a1b2c3';
 const COMMITTED = '7.0.3_a1b2c3d';
-/** v2.port 3199: its scratch band is 3200-3203 (render/unit_v2.ts v2ScratchBand). */
-const BAND_HEALTH_URL = 'http://127.0.0.1:3199/health';
 
 /** A state root with a staged v2 extraction and a committed release, under a fresh scratch corner. */
 async function stateTree(name: string): Promise<string> {
@@ -189,17 +187,6 @@ async function stateTree(name: string): Promise<string> {
   }
   return root;
 }
-
-test('RCY-104: the scratch band exec.ts enforces is the band polkit and the template unit render, on EVERY port', () => {
-  // exec.ts restates render/unit_v2.ts v2ScratchBand (it may not value-import it: root closures).
-  const drift: number[] = [];
-  for (let port = 1; port <= 65535; port += 1) {
-    const a = scratchBandOfPort(port);
-    const b = v2ScratchBand(port);
-    if (a.first !== b.first || a.last !== b.last) drift.push(port);
-  }
-  expect(drift).toEqual([]);
-});
 
 describe('the named commands', () => {
   test('a media backend (MEDIA_WEB_CONFIG): the configtest is the backend httpd on ITS configuration, the reload its unit', async () => {
@@ -232,11 +219,13 @@ describe('the named commands', () => {
     await x.webConfigtest();
     await x.webReload();
     await x.v2Restart();
+    await x.v2Stop();
     await x.phpLint(php);
     expect(calls.map(c => c.argv)).toEqual([
       [SUDO, '-n', '/usr/sbin/nginx', '-t'],
       [SYSTEMCTL, 'reload', 'nginx'],
       [SYSTEMCTL, 'restart', 'dedalo-v2-test'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test'],
       ['/usr/bin/php', '-l', realpathSync(php)],
     ]);
     // No PATH lookup ever: every program is named by an absolute path (the sudoers rule and
@@ -328,46 +317,45 @@ describe('the named commands', () => {
     expect(calls).toEqual([]);
   });
 
-  test('v2ScratchBoot: only a directory directly under v2/releases, a port of the scratch band, v2.env present — refused before anything runs', async () => {
+  test('v2ScratchBoot: only a directory directly under v2/releases, one of the scratch slots, v2.env present — refused before anything runs', async () => {
     const { spawner, calls } = recordingSpawner();
     const root = await stateTree('ex_v2');
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
-    const x = createExec({ ...config, STATE_ROOT: root, V2_HEALTH_URL: BAND_HEALTH_URL }, spawner);
+    const x = createExec({ ...config, STATE_ROOT: root }, spawner);
 
-    await expect(x.v2ScratchBoot(committed, 3200)).rejects.toBeInstanceOf(ConflictError); // no v2.env yet
-    writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\nPORT="9"\n');
-    await expect(x.v2ScratchBoot(committed, 80)).rejects.toBeInstanceOf(ValidationError);
-    await expect(x.v2ScratchBoot(committed, 70000)).rejects.toBeInstanceOf(ValidationError);
-    // RCY-104: only this instance's band (v2.port 3199 → 3200-3203): never v2's own port, never
-    // a port past the band (a sibling's v2.port could be anywhere else on loopback).
-    for (const port of [3199, 3204, 1024, 41234]) await expect(x.v2ScratchBoot(committed, port)).rejects.toThrow(/scratch band 3200-3203/);
+    await expect(x.v2ScratchBoot(committed, 0)).rejects.toBeInstanceOf(ConflictError); // no v2.env yet
+    writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
+    // RCY-104 × RCZ-049: only this instance's slots 0-3 (the polkit grant): never a port-shaped
+    // instance, never a slot past the grant.
+    for (const slot of [4, -1, 3100, 41234, 1.5]) await expect(x.v2ScratchBoot(committed, slot)).rejects.toThrow(/scratch slots 0, 1, 2, 3/);
     // staging/ is agent-only (Task 8 MODES): a STAGED tree is never scratch-booted, only a
     // committed releases/<id> (Task 7 boots it before the sha record and the promote)
-    await expect(x.v2ScratchBoot(join(v2, 'staging', STAGED), 3200)).rejects.toBeInstanceOf(ValidationError);
-    await expect(x.v2ScratchBoot(join(v2, 'releases'), 3200)).rejects.toBeInstanceOf(ValidationError);
-    await expect(x.v2ScratchBoot(join(root, 'rules'), 3200)).rejects.toBeInstanceOf(ValidationError);
-    await expect(x.v2ScratchBoot('/tmp', 3200)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot(join(v2, 'staging', STAGED), 0)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot(join(v2, 'releases'), 0)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot(join(root, 'rules'), 0)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot('/tmp', 0)).rejects.toBeInstanceOf(ValidationError);
     writeFileSync(join(v2, 'releases', 'loose_file'), '');
-    await expect(x.v2ScratchBoot(join(v2, 'releases', 'loose_file'), 3200)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot(join(v2, 'releases', 'loose_file'), 0)).rejects.toBeInstanceOf(ValidationError);
     // a link under releases/ resolves elsewhere: refused by realpath
     symlinkSync(join(v2, 'staging', STAGED), join(v2, 'releases', '7.0.4_bbbbbbb'));
-    await expect(x.v2ScratchBoot(join(v2, 'releases', '7.0.4_bbbbbbb'), 3200)).rejects.toBeInstanceOf(ValidationError);
+    await expect(x.v2ScratchBoot(join(v2, 'releases', '7.0.4_bbbbbbb'), 0)).rejects.toBeInstanceOf(ValidationError);
     expect(calls).toEqual([]);
   });
 
-  test('RCX-267 v2ScratchStopOrphans: lists this instance\'s scratch units (unprivileged), stops exactly its BAND\'s, reports the rest untouched', async () => {
-    // config's V2_HEALTH_URL is port 3100: its band is 3101-3104 (the only ports polkit grants;
-    // the sweep held to the RENDERED rule: tests/scratch_sweep_grant.test.ts).
+  test('RCX-267 v2ScratchStopOrphans: lists this instance\'s scratch units (unprivileged), stops exactly its SLOTS, reports the rest untouched', async () => {
+    // Slots 0-3 are the only instances polkit grants (RCZ-049; the sweep held to the RENDERED
+    // rule: tests/scratch_sweep_grant.test.ts). A port-shaped instance is a legacy one: root's.
     const calls: string[][] = [];
     const listing = [
-      'dedalo-v2-test-scratch@3101.service loaded active running Dédalo v2 scratch',
-      'dedalo-v2-test-scratch@3104.service loaded failed failed Dédalo v2 scratch',
-      'dedalo-v2-test-scratch@3200.service loaded active running past the band',
+      'dedalo-v2-test-scratch@0.service loaded active running Dédalo v2 scratch',
+      'dedalo-v2-test-scratch@3.service loaded failed failed Dédalo v2 scratch',
+      'dedalo-v2-test-scratch@3101.service loaded active running a legacy band port',
       'dedalo-v2-test-scratch@41234.service loaded failed failed a pre-band ephemeral port',
-      'dedalo-v2-other-scratch@3102.service loaded active running another instance',
-      'dedalo-v2-test-scratch@x.service loaded active running not a port',
-      'dedalo-v2-test-scratch@03102.service loaded active running a leading zero',
+      'dedalo-v2-other-scratch@1.service loaded active running another instance',
+      'dedalo-v2-test-scratch@x.service loaded active running not a slot',
+      'dedalo-v2-test-scratch@01.service loaded active running a leading zero',
+      'dedalo-v2-test-scratch@4.service loaded active running past the slots',
       '',
     ].join('\n');
     const spawner = {
@@ -378,13 +366,13 @@ describe('the named commands', () => {
     };
     const x = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, spawner);
     expect(await x.v2ScratchStopOrphans()).toEqual({
-      stopped: ['dedalo-v2-test-scratch@3101.service', 'dedalo-v2-test-scratch@3104.service'],
-      outOfBand: ['dedalo-v2-test-scratch@3200.service', 'dedalo-v2-test-scratch@41234.service'],
+      stopped: ['dedalo-v2-test-scratch@0.service', 'dedalo-v2-test-scratch@3.service'],
+      outOfBand: ['dedalo-v2-test-scratch@3101.service', 'dedalo-v2-test-scratch@4.service', 'dedalo-v2-test-scratch@41234.service'],
     });
     expect(calls).toEqual([
       [SYSTEMCTL, 'list-units', '--all', '--plain', '--no-legend', 'dedalo-v2-test-scratch@*.service'],
-      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3101.service'],
-      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3104.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@0.service'],
+      [SYSTEMCTL, 'stop', 'dedalo-v2-test-scratch@3.service'],
     ]);
     const failing = createExec({ ...config, V2_UNIT: 'dedalo-v2-test' }, {
       async run(argv: readonly string[]) {
@@ -408,11 +396,11 @@ describe('the named commands', () => {
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test', V2_HEALTH_URL: BAND_HEALTH_URL };
+    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
     const x = createExec(cfg, spawner);
 
-    const scratch = await x.v2ScratchBoot(committed, 3200);
-    const unit = 'dedalo-v2-test-scratch@3200.service';
+    const scratch = await x.v2ScratchBoot(committed, 2);
+    const unit = 'dedalo-v2-test-scratch@2.service';
     expect(scratch.unit).toBe(unit);
     // the unit's WorkingDirectory is <v2>/scratch: repointed at the release under test
     expect(readlinkSync(join(v2, SCRATCH_LINK))).toBe(realpathSync(committed));
@@ -424,7 +412,7 @@ describe('the named commands', () => {
     ]);
     // a second boot repoints the same link (atomic rename over it, no leftover .next)
     mkdirSync(join(v2, 'releases', '7.0.4_ccccccc'));
-    await x.v2ScratchBoot(join(v2, 'releases', '7.0.4_ccccccc'), 3201);
+    await x.v2ScratchBoot(join(v2, 'releases', '7.0.4_ccccccc'), 1);
     expect(readlinkSync(join(v2, SCRATCH_LINK))).toBe(realpathSync(join(v2, 'releases', '7.0.4_ccccccc')));
     expect(readdirSync(v2).sort()).toEqual(['releases', 'scratch', 'shared', 'staging']);
     // THE INVARIANT (spec §2.5): no named command ever runs Bun — pushed code runs only
@@ -436,10 +424,10 @@ describe('the named commands', () => {
       expect(c.options.cwd).toBeUndefined();
     }
     // the name is the one the polkit rule's regex grants (render/polkit.ts)
-    expect(v2ScratchUnit('dedalo-v2-test', 3200)).toBe(`dedalo-v2-test${V2_SCRATCH_TEMPLATE_SUFFIX}3200.service`);
+    expect(v2ScratchUnit('dedalo-v2-test', 2)).toBe(`dedalo-v2-test${V2_SCRATCH_TEMPLATE_SUFFIX}2.service`);
   });
 
-  test("RCY-104 v2PortOwnership: the unit's User= resolved to a uid (unprivileged), every LISTEN socket's uid on the port; only our v2 units", async () => {
+  test("RCY-104 × RCZ-049 v2SocketOwnership: the unit's User= resolved to a uid (unprivileged), the socket's lstat chain; only our v2 units", async () => {
     const calls: string[][] = [];
     const answers: Record<string, ExecResult> = {
       show: { code: 0, stdout: 'dedalo-api-v2\n', stderr: '' },
@@ -451,41 +439,33 @@ describe('the named commands', () => {
         return argv[0] === ID_BIN ? answers.id! : argv[1] === 'show' ? answers.show! : { code: 1, stdout: '', stderr: 'no' };
       },
     };
-    const header = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
-    const tcp = [
-      header,
-      '   0: 0100007F:0C7F 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 11 1 0 100 0 0 10 0',
-      '   1: 0100007F:0C7F 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1002        0 12 1 0 20 4 30 10 -1',
-      '   2: 0100007F:0C80 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1003        0 13 1 0 100 0 0 10 0',
-      '',
-    ].join('\n');
-    const tcp6 = [header, '   0: 00000000000000000000000000000000:0C7F 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1777        0 14 1 0 100 0 0 10 0'].join('\n');
-    const proc: Record<string, string> = { '/proc/net/tcp': tcp, '/proc/net/tcp6': tcp6 };
-    const cfg = { ...config, V2_UNIT: 'dedalo-v2-test', V2_HEALTH_URL: BAND_HEALTH_URL };
-    const x = createExec(cfg, spawner, existsSync, path => proc[path] ?? null);
+    const read: string[] = [];
+    const chain = (socket: string) => {
+      read.push(socket);
+      return { socket: { path: socket, kind: 'socket' as const, uid: 1001, mode: 0o140660 }, chain: [] };
+    };
+    const cfg = { ...config, V2_UNIT: 'dedalo-v2-test', V2_SOCKET: '/run/dedalo_publication_v2/x/live/v2.sock' };
+    const x = createExec(cfg, spawner, existsSync, chain);
 
-    // The established connection is not a listener; the dual-stack [::]:3199 squatter is.
-    expect(await x.v2PortOwnership('dedalo-v2-test', 3199)).toEqual({ unitUid: 1001, listenerUids: [1001, 1777] });
+    expect((await x.v2SocketOwnership('dedalo-v2-test')).unitUid).toBe(1001);
     expect(calls).toEqual([
       [SYSTEMCTL, 'show', '--property=User', '--value', 'dedalo-v2-test'],
       [ID_BIN, '-u', 'dedalo-api-v2'],
     ]);
-    expect(await x.v2PortOwnership('dedalo-v2-test-scratch@3200.service', 3200)).toEqual({ unitUid: 1001, listenerUids: [1003] });
-    // Not ours (another unit, a scratch instance off the band, a bad port): refused before anything runs.
+    await x.v2SocketOwnership('dedalo-v2-test-scratch@3.service');
+    expect(read).toEqual(['/run/dedalo_publication_v2/x/live/v2.sock', '/run/dedalo_publication_v2/x/scratch3/v2.sock']);
+    // Not ours (another unit, a slot past the grant, a legacy port instance): refused before anything runs.
     calls.length = 0;
-    for (const [unit, port] of [['sshd.service', 22], ['dedalo-v2-test-scratch@3300.service', 3300], ['dedalo-v2-other', 3199], ['dedalo-v2-test', 0]] as const) {
-      await expect(x.v2PortOwnership(unit, port)).rejects.toBeInstanceOf(ValidationError);
+    for (const unit of ['sshd.service', 'dedalo-v2-test-scratch@4.service', 'dedalo-v2-test-scratch@3101.service', 'dedalo-v2-other']) {
+      await expect(x.v2SocketOwnership(unit)).rejects.toBeInstanceOf(ValidationError);
     }
     expect(calls).toEqual([]);
     // No resolvable User= (an unknown unit answers an empty value) or a failed id: the uid is unknown, never guessed.
     answers.show = { code: 0, stdout: '\n', stderr: '' };
-    expect((await x.v2PortOwnership('dedalo-v2-test', 3199)).unitUid).toBeNull();
+    expect((await x.v2SocketOwnership('dedalo-v2-test')).unitUid).toBeNull();
     answers.show = { code: 0, stdout: 'dedalo-api-v2\n', stderr: '' };
     answers.id = { code: 1, stdout: '', stderr: 'no such user' };
-    expect((await x.v2PortOwnership('dedalo-v2-test', 3199)).unitUid).toBeNull();
-    // No /proc table readable: no listener is claimed.
-    const blind = createExec(cfg, spawner, existsSync, () => null);
-    expect((await blind.v2PortOwnership('dedalo-v2-test', 3199)).listenerUids).toEqual([]);
+    expect((await x.v2SocketOwnership('dedalo-v2-test')).unitUid).toBeNull();
   });
 
   test('v2ScratchBoot: a refused start is a 503 scratch_start_failed (stop attempted); a refused stop is loud', async () => {
@@ -493,10 +473,10 @@ describe('the named commands', () => {
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test', V2_HEALTH_URL: BAND_HEALTH_URL };
+    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
 
     const startRefused = recordingSpawner(['start']);
-    const error = await createExec(cfg, startRefused.spawner).v2ScratchBoot(committed, 3200).catch((e: unknown) => e);
+    const error = await createExec(cfg, startRefused.spawner).v2ScratchBoot(committed, 0).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HostActionFailedError);
     expect((error as HostActionFailedError).extensions).toEqual({ reason: 'scratch_start_failed' });
     expect((error as Error).message).toContain('Access denied');
@@ -504,24 +484,38 @@ describe('the named commands', () => {
     expect(startRefused.calls.map(c => c.argv[1])).toEqual(['start', 'stop']);
 
     const stopRefused = recordingSpawner(['stop']);
-    const scratch = await createExec(cfg, stopRefused.spawner).v2ScratchBoot(committed, 3200);
+    const scratch = await createExec(cfg, stopRefused.spawner).v2ScratchBoot(committed, 0);
     await expect(scratch.stop()).rejects.toBeInstanceOf(HostActionFailedError);
   });
 });
 
 describe('the host-map commands (spec §13.5)', () => {
-  test('the agent set is closed: exactly these nine commands', () => {
+  test('the agent set is closed: exactly these commands (and the poll wait)', () => {
     expect(Object.keys(createExec(config, recordingSpawner().spawner)).sort()).toEqual([
       'mediaAccessLists',
       'phpLint',
+      'sleep',
       'startHostMap',
-      'v2PortOwnership',
       'v2Restart',
       'v2ScratchBoot',
       'v2ScratchStopOrphans',
+      'v2SocketOwnership',
+      'v2Stop',
+      'webActive',
       'webConfigtest',
       'webReload',
     ]);
+  });
+
+  test("RCZ-198/294: the agent's active poll is an unprivileged is-active of WEB_UNIT, bounded by ACTIVE_CHECK_TIMEOUT_MS (renderer too)", async () => {
+    const { spawner, calls } = recordingSpawner();
+    const x = createExec({ ...config, WEB_UNIT: 'dedalo-web@museo' }, spawner);
+    expect(await x.webActive()).toBe(true);
+    expect(calls.map(c => c.argv)).toEqual([[SYSTEMCTL, 'is-active', '--quiet', 'dedalo-web@museo']]);
+    expect(calls[0]?.options.timeoutMs).toBe(ACTIVE_CHECK_TIMEOUT_MS);
+    expect(ACTIVE_CHECK_TIMEOUT_MS).toBeLessThan(COMMAND_TIMEOUT_MS);
+    await rendererExec(spawner).webActive();
+    expect(calls[1]?.options.timeoutMs).toBe(ACTIVE_CHECK_TIMEOUT_MS);
   });
 
   test('startHostMap takes no argument and starts exactly the oneshot', async () => {
@@ -625,11 +619,14 @@ describe('the test override', () => {
     const standIn: Exec = {
       webConfigtest: async () => ({ code: 1, stdout: '', stderr: 'stand-in' }),
       webReload: async () => ({ code: 0, stdout: '', stderr: '' }),
+      webActive: async () => true,
+      sleep: async () => {},
       v2Restart: async () => ({ code: 0, stdout: '', stderr: '' }),
+      v2Stop: async () => ({ code: 0, stdout: '', stderr: '' }),
       phpLint: async () => ({ code: 0, stdout: '', stderr: '' }),
       v2ScratchBoot: async () => ({ unit: 'stand-in', stop: async () => {} }),
       v2ScratchStopOrphans: async () => ({ stopped: [], outOfBand: [] }),
-      v2PortOwnership: async () => ({ unitUid: null, listenerUids: [] }),
+      v2SocketOwnership: async () => ({ unitUid: null, socket: { path: '/x', kind: 'absent', uid: -1, mode: 0 }, chain: [] }),
       startHostMap: async () => ({ code: 0, stdout: '', stderr: '' }),
       mediaAccessLists: async () => null,
     };

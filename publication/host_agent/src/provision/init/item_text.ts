@@ -119,8 +119,6 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 		'init adds two lines to the web server block (the vhost) that serves this domain, so that the site also serves the Publication APIs. It has to be exactly one existing block: init never creates one and never guesses',
 	'declaration.work_unit':
 		'on one machine this server is published to by a Dédalo work system that runs here. init pairs with one of them, and takes its account and group from it',
-	'declaration.v2_port':
-		'the Publication API v2 listens on a local port that only the web server talks to, and that port has to be free',
 	'declaration.home':
 		"with the home layout the site's home directory becomes this install's own. A directory other sites are also served from cannot be taken",
 	'declaration.v1_user':
@@ -130,7 +128,7 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 	'declaration.layout_dirs':
 		"init installs Bun and the agent's code in directories only root can change. A directory that already exists and belongs to another account is never taken over",
 	'declaration.shared_code':
-		"another publication install on this server runs the same copy of the agent's code. After this update it keeps running the old code until its agent is restarted",
+		"another publication install on this server runs the same copy of the agent's code. After this update it keeps running its own copy of the old code until its provision apply runs",
 	'declaration.write':
 		"the declaration is the file on this server that records this install's settings. Every later step, and every later run, reads it",
 	'account.pubhost_group':
@@ -139,8 +137,6 @@ const WHY: Readonly<Record<string, string>> = Object.freeze({
 	'account.v2_user': OWN_ACCOUNT_WHY,
 	'account.v1_user': OWN_ACCOUNT_WHY,
 	'account.engine_group': SOCKET_GROUP_WHY,
-	'selinux.proxy_connect':
-		'with SELinux on, the web server may open a network connection only where a setting allows it. It has to reach the Publication API v2 on its local port, or every API request answers 503',
 	'api_config.v1_db_transport':
 		"the v1 API reads the published data from MariaDB. init writes how to reach MariaDB into v1's configuration file",
 	'selinux.db_connect':

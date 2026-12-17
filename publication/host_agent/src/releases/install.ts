@@ -15,27 +15,28 @@
  *           requireFapolicydAdmits: the instance's rule file names `releases/`, by directory)
  *         → v1: php -l every .php OF releases/<id> (the directory the rule file names)
  *         → v2: scratch boot FROM releases/<id> (the only dir exec.ts accepts, and the only
- *           tree the v2 user can read) on a free port of the instance's scratch band
- *           (render/unit_v2.ts v2ScratchBand), health within a bound, answered by the scratch
- *           unit's own uid
+ *           tree the v2 user can read) in a free slot (`<v2>-scratch@<slot>`, its own socket:
+ *           layout.ts v2ScratchSocket), health within a bound, answered by the scratch unit's
+ *           own uid
  *         → write .bundle_sha256 LAST (a release with its record passed every check);
  *           any failure removes releases/<id>
  *   → promote (atomic current swap)
- *   → v2: restart the unit, poll V2_HEALTH_URL; on failure promote back, restart, report
+ *   → v2: restart the unit, poll V2_HEALTH_URL's path over V2_SOCKET; on failure promote back, restart, report
  *         (audited as release.auto_rollback)
  *
- * A 200 PROVES NOTHING ALONE (RCY-104): on a host with several instances another instance's code
- * could hold this v2's loopback port in a restart gap (or before the first release) and answer
- * for it. Every health verdict here — scratch, restart, the already-current reuse — also proves
- * the answer came from the unit itself: every LISTEN socket on the port belongs to the uid that
- * unit runs as (releases/listeners.ts, exec().v2PortOwnership). Otherwise it is unhealthy.
+ * A 200 PROVES NOTHING ALONE (RCY-104): every health verdict here — scratch, restart, the
+ * already-current reuse — also proves the answer came from a process of the unit's own uid: the
+ * socket is that uid's and nobody else can write any directory on its path (owner ruling
+ * 2026-12-16, RCZ-049: v2 listens on its own unix socket, no loopback port; releases/listeners.ts,
+ * exec().v2SocketOwnership). Otherwise it is unhealthy.
  *
- * EVERY v2 install and rollback first stops every scratch unit systemd still lists on a port of
- * the instance's band (RCX-267, RCY-373): under the per-API lock none is legitimately live, and
- * one can outlive its release dir — an agent killed mid-health, or a failed `systemctl stop` after
- * which the refused release's dir was removed while its unit kept running. A unit listed OUTSIDE
- * the band is never asked for (the polkit grant names the band only) and never refuses: it is
- * named in the journal and the audit line (`scratch_left`) for root, and `provision apply` clears it.
+ * EVERY v2 install and rollback first stops every scratch slot unit systemd still lists
+ * (RCX-267, RCY-373): under the per-API lock none is legitimately live, and one can outlive its
+ * release dir — an agent killed mid-health, or a failed `systemctl stop` after which the refused
+ * release's dir was removed while its unit kept running. A listed legacy port instance (an agent
+ * from before RCZ-049) is never asked for (the polkit grant names the slots only) and never
+ * refuses: it is named in the journal and the audit line (`scratch_left`) for root, and
+ * `provision apply` clears it.
  *   → prune → audit (release.install, outcome ok).
  *
  * A failure before the swap leaves the old release serving. v2 reads only its process environment: its
@@ -46,14 +47,15 @@
 
 import { existsSync, lstatSync } from 'node:fs';
 import { readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
 import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, ValidationError } from '../errors';
-import { exec, v2ScratchBandOf } from '../exec';
+import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
+import { v2ScratchSocket } from '../provision/layout';
 import { DATABASE_NAME } from '../provision/exec_contract';
 import { requireFapolicydAdmits } from './fapolicyd';
-import { ownershipProblem } from './listeners';
+import { socketOwnershipProblem } from './listeners';
 import {
   apiLayout,
   BUNDLE_SHA_FILE,
@@ -126,19 +128,22 @@ const DEFAULT_TIMING: InstallTiming = {
 };
 
 let timing: InstallTiming = DEFAULT_TIMING;
-let v2HealthUrlOverride: string | null = null;
+let v2SocketOverride: string | null = null;
 
-/** Test seam: shorter health bounds and a loopback fake for V2_HEALTH_URL. Refused outside NODE_ENV=test. */
-export function setInstallSeamsForTests(seams: { timing?: Partial<InstallTiming>; v2HealthUrl?: string }): () => void {
+/**
+ * Test seam: shorter health bounds and a short live socket path for V2_SOCKET (sun_path: the
+ * checkout's own path is too long on macOS). Refused outside NODE_ENV=test.
+ */
+export function setInstallSeamsForTests(seams: { timing?: Partial<InstallTiming>; v2Socket?: string }): () => void {
   if (config.NODE_ENV !== 'test') {
     throw new Error('setInstallSeamsForTests is refused outside NODE_ENV=test');
   }
-  const previous = { timing, v2HealthUrlOverride };
+  const previous = { timing, v2SocketOverride };
   timing = { ...timing, ...seams.timing };
-  if (seams.v2HealthUrl !== undefined) v2HealthUrlOverride = seams.v2HealthUrl;
+  if (seams.v2Socket !== undefined) v2SocketOverride = seams.v2Socket;
   return () => {
     timing = previous.timing;
-    v2HealthUrlOverride = previous.v2HealthUrlOverride;
+    v2SocketOverride = previous.v2SocketOverride;
   };
 }
 
@@ -320,16 +325,16 @@ async function sweepInterrupted(api: ApiName): Promise<InterruptedSweep> {
 }
 
 /**
- * A scratch unit listed outside the band is not ours to stop (the polkit grant is the band only)
- * and blocks nothing here: our scratch boots on a band port, and every health verdict proves its
- * listener's uid. It is still a leftover (a pre-band agent's ephemeral port, a re-ported
- * v2.port): the journal names it and root's two ways to clear it; the audit line carries it.
+ * A listed scratch unit that is no slot is not ours to stop (the polkit grant is the slots only)
+ * and blocks nothing here: our scratch boots in a slot, on its own socket, and every health verdict
+ * proves the socket's owner. It is still a leftover (a port instance of an agent from before
+ * RCZ-049): the journal names it and root's two ways to clear it; the audit line carries it.
  */
 function reportScratchLeft(units: readonly string[]): void {
   if (units.length === 0) return;
   console.error(
-    `[host_agent] v2 scratch unit(s) outside this instance's scratch band are still listed: ${units.join(', ')}. ` +
-      'The agent may not stop them (its polkit grant is the band only); the install goes on. ' +
+    `[host_agent] v2 scratch unit(s) that are no scratch slot of this instance are still listed: ${units.join(', ')}. ` +
+      'The agent may not stop them (its polkit grant is the slots only); the install goes on. ' +
       'As root: systemctl stop <unit> && systemctl reset-failed <unit> for each, or run provision apply, which clears them.',
   );
 }
@@ -475,30 +480,31 @@ function assertNodeModules(stageDir: string, releaseId: string): void {
   }
 }
 
-/** Boot the COMMITTED release (releases/<id>) on a port of the scratch band; health (its own) within a bound. */
+/** Boot the COMMITTED release (releases/<id>) in a free scratch slot; health (its own) within a bound. */
 async function scratchHealth(releaseDir: string, releaseId: string): Promise<void> {
-  const port = freeScratchPort();
-  const scratch = await exec().v2ScratchBoot(releaseDir, port);
+  const slot = freeScratchSlot();
+  const socket = v2ScratchSocket(liveSocket(), slot);
+  const scratch = await exec().v2ScratchBoot(releaseDir, slot);
   try {
-    const health = await waitHealthy(scratchHealthUrl(port), timing.scratchHealthMs);
+    const health = await waitHealthy(socket, timing.scratchHealthMs);
     if (!health.ok && health.databases.length > 0) {
       throw new ReleaseRefusedError(
         'scratch_database_unreachable',
-        `v2 release ${releaseId} booted on 127.0.0.1:${port} and answered, but it could not read ${health.databases.length === 1 ? 'the MariaDB database' : 'the MariaDB databases'} ${health.databases.join(', ')} (last: ${health.last}): each one does not exist yet, or the API's read-only account has no SELECT on it; the live release was not touched`,
+        `v2 release ${releaseId} booted on ${socket} and answered, but it could not read ${health.databases.length === 1 ? 'the MariaDB database' : 'the MariaDB databases'} ${health.databases.join(', ')} (last: ${health.last}): each one does not exist yet, or the API's read-only account has no SELECT on it; the live release was not touched`,
         { databases: health.databases },
       );
     }
     if (!health.ok) {
       throw new ReleaseRefusedError(
         'scratch_health_failed',
-        `v2 release ${releaseId} booted on 127.0.0.1:${port} did not answer 200 within ${timing.scratchHealthMs} ms (last: ${health.last}); the live release was not touched`,
+        `v2 release ${releaseId} booted on ${socket} did not answer 200 within ${timing.scratchHealthMs} ms (last: ${health.last}); the live release was not touched`,
       );
     }
-    const impostor = await foreignAnswer(scratch.unit, port);
+    const impostor = await foreignAnswer(scratch.unit);
     if (impostor !== null) {
       throw new ReleaseRefusedError(
         'scratch_health_failed',
-        `v2 release ${releaseId} booted on 127.0.0.1:${port} and the port answered 200, but ${impostor}; the live release was not touched`,
+        `v2 release ${releaseId} booted on ${socket} and the socket answered 200, but ${impostor}; the live release was not touched`,
       );
     }
   } finally {
@@ -506,56 +512,44 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
   }
 }
 
-function v2HealthUrl(): string {
-  return v2HealthUrlOverride ?? config.V2_HEALTH_URL;
+/** The live unit's socket: V2_SOCKET (layout.ts v2Sockets), or the test seam's. */
+function liveSocket(): string {
+  return v2SocketOverride ?? config.V2_SOCKET;
 }
 
-/** The live health URL's path, on loopback, at the scratch port. */
-function scratchHealthUrl(port: number): string {
-  const url = new URL(v2HealthUrl());
-  url.hostname = '127.0.0.1';
-  url.port = String(port);
-  return url.toString();
+/** The request the health probe sends over a socket: V2_HEALTH_URL's path and query (its host is only the Host header). */
+function healthRequestUrl(): string {
+  const url = new URL(config.V2_HEALTH_URL);
+  return `http://localhost${url.pathname}${url.search}`;
 }
 
-/** The live v2 port: V2_HEALTH_URL's (derive() pins it to v2.port). */
-function portOf(url: string): number {
-  return Number(new URL(url).port || 80);
-}
-
-function loopbackPortFree(port: number): boolean {
-  try {
-    Bun.serve({ hostname: '127.0.0.1', port, fetch: () => new Response(null, { status: 404 }) }).stop(true);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The first free port of the instance's scratch band — never a port outside it (RCY-104: polkit grants none). */
-function freeScratchPort(): number {
-  const { first, last } = v2ScratchBandOf(v2HealthUrl());
-  for (let port = first; port <= last; port += 1) {
-    if (loopbackPortFree(port)) return port;
-  }
+/**
+ * The first slot whose runtime directory does not exist: systemd creates it at the slot unit's start
+ * and removes it at its stop, so an existing one is a slot still running (a failed stop the sweep
+ * could not end). Never a slot outside the grant (RCY-104).
+ */
+function freeScratchSlot(): number {
+  const slot = SCRATCH_SLOTS.find(candidate => !existsSync(dirname(v2ScratchSocket(liveSocket(), candidate))));
+  if (slot !== undefined) return slot;
   throw new HostActionFailedError(
-    `no port of this instance's v2 scratch band ${first}-${last} is free on 127.0.0.1 (another process holds every one); the live release was not touched`,
+    `every v2 scratch slot of this instance (${SCRATCH_SLOTS.map(n => v2ScratchUnit(config.V2_UNIT, n)).join(', ')}) still has its runtime directory, so one may still be running; the live release was not touched`,
     'scratch_start_failed',
   );
 }
 
-/** RCY-104: after a 200, null when `unit`'s own process holds the port alone; else why the answer is not its. */
-async function foreignAnswer(unit: string, port: number): Promise<string | null> {
-  return ownershipProblem(unit, port, await exec().v2PortOwnership(unit, port));
+/** RCY-104: after a 200, null when a process of `unit`'s own uid answered on its socket; else why the answer is not its. */
+async function foreignAnswer(unit: string): Promise<string | null> {
+  return socketOwnershipProblem(unit, await exec().v2SocketOwnership(unit));
 }
 
 /** The live unit healthy and answering itself: null, or a one-line diagnosis. */
 async function liveHealthProblem(): Promise<string | null> {
-  const url = v2HealthUrl();
-  const health = await waitHealthy(url, timing.restartHealthMs);
-  if (!health.ok) return `${url} answered ${health.last} for ${timing.restartHealthMs} ms`;
-  const impostor = await foreignAnswer(config.V2_UNIT, portOf(url));
-  return impostor === null ? null : `${url} answered 200, but ${impostor}`;
+  const socket = liveSocket();
+  const health = await waitHealthy(socket, timing.restartHealthMs);
+  const where = `${healthRequestUrl()} over ${socket}`;
+  if (!health.ok) return `${where} answered ${health.last} for ${timing.restartHealthMs} ms`;
+  const impostor = await foreignAnswer(config.V2_UNIT);
+  return impostor === null ? null : `${where} answered 200, but ${impostor}`;
 }
 
 /** The reuse of a release already current: its unit must answer, itself, or nothing is claimed. */
@@ -629,7 +623,8 @@ async function cappedText(response: Response): Promise<string> {
  * later 429 — its rate limit, spent by this very poll (measured, C6 Debian 13: 60 x 503 then 429,
  * and the refusal named the 429) — is counted beside it and never replaces it.
  */
-async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } | Unhealthy> {
+async function waitHealthy(socket: string, boundMs: number): Promise<{ ok: true } | Unhealthy> {
+  const url = healthRequestUrl();
   const deadline = Date.now() + boundMs;
   let last = 'no answer';
   let databases: string[] = [];
@@ -639,6 +634,7 @@ async function waitHealthy(url: string, boundMs: number): Promise<{ ok: true } |
     try {
       const remaining = Math.max(1, deadline - Date.now());
       const response = await fetch(url, {
+        unix: socket,
         redirect: 'manual',
         signal: AbortSignal.timeout(Math.min(timing.probeTimeoutMs, remaining)),
       });
@@ -682,17 +678,25 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
 
   const layout = apiLayout('v2');
   if (from === null) {
+    // RCZ-199 (owner ruling 2026-12-16): STOP the unit first — polkit grants `stop` of this agent's own
+    // v2 unit — THEN unlink `current`, so the refused release does not keep serving (Restart=always)
+    // from a removed tree (RCY-373's law). A stop that fails is said, never hidden: `current` is still
+    // removed (it must not name a refused release) and the operator is told the unit may still run it.
+    const stop = await exec().v2Stop();
+    const stopped = stop.code === 0;
     await unlink(layout.current);
     if (removeOnFailure) await rm(join(layout.releases, to), { recursive: true, force: true });
-    await audit({
-      actor,
-      action: 'release.auto_rollback',
-      outcome: 'failed',
-      detail: { api: 'v2', from: to, to: null, failure, note: 'no previous release: current removed, v2 not serving' },
-    });
+    const stopFailure = `systemctl stop exited ${stop.code}: ${firstLine(stop.stderr)}`;
+    const note = stopped
+      ? `no previous release: ${config.V2_UNIT} stopped, current removed`
+      : `no previous release: current removed; ${config.V2_UNIT} may still be running the refused release (${stopFailure})`;
+    await audit({ actor, action: 'release.auto_rollback', outcome: 'failed', detail: { api: 'v2', from: to, to: null, failure, note } });
     throw new ReleaseRefusedError(
       'health_failed',
-      `v2 release ${to} failed after the restart (${failure}). There was no previous release: current was removed and v2 is not serving.`,
+      stopped
+        ? `v2 release ${to} failed after the restart (${failure}). There was no previous release: ${config.V2_UNIT} was stopped and current removed; nothing serves v2 until a healthy release is installed.`
+        : `v2 release ${to} failed after the restart (${failure}). There was no previous release: current was removed, but stopping ${config.V2_UNIT} failed (${stopFailure}), ` +
+            `so it may still be running the refused release from the removed tree — stop it: systemctl stop ${config.V2_UNIT}.`,
       { rolled_back_to: null },
     );
   }

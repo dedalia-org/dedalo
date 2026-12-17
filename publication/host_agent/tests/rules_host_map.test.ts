@@ -417,6 +417,35 @@ describe('refusals', () => {
     expect(plan.refused).toContainEqual({ instance: 'beta', reason: 'map_contribution_foreign' });
   });
 
+  test("RCZ-200: root's empty reservation of a declared name is skipped — neither read, kept nor refused", () => {
+    const plan = planHostMap({
+      entries: [
+        { name: 'alpha.json', facts: { type: 'file' as const, uid: UID.alpha, size: 0 } },
+        { name: 'beta.json', facts: { type: 'file' as const, uid: UID.alpha, size: 0 } }, // empty but foreign-owned: still foreign
+      ],
+      identities: { alpha: UID.alpha, beta: UID.beta },
+      bindings: {},
+      previous: null,
+    });
+    expect(plan.kept).toEqual([]);
+    expect(plan.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
+    expect(plan.invalid).toBe(1);
+  });
+
+  test('RCZ-170: planted NON-FILE entries (symlink/dir/FIFO) under undeclared names are capped like files, never uncapped foreign', () => {
+    const types = ['symlink', 'dir', 'other'] as const;
+    const entries = Array.from({ length: 12_000 }, (_, i) => ({
+      name: `a${String(i).padStart(5, '0')}.json`,
+      facts: { type: types[i % 3], uid: UID.alpha, size: 1 },
+    }));
+    const beta = { name: 'beta.json', facts: { type: 'symlink' as const, uid: UID.alpha, size: 1 } }; // a declared victim's name, as a link
+    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: UID.alpha, beta: UID.beta }, bindings: {}, previous: null });
+    expect(plan.invalid).toBe(12_001);
+    expect(plan.refused.filter(entry => entry.reason === 'undeclared')).toHaveLength(UNDECLARED_REFUSALS_CAP);
+    // uncapped refusals name declared instances only
+    expect(plan.refused.filter(entry => entry.reason !== 'undeclared')).toEqual([{ instance: 'beta', reason: 'map_contribution_foreign' }]);
+  });
+
   test('RCY-264: on disk, seq increments across renders under the flood (result.json stays readable)', async () => {
     plant('alpha', contribution('alpha'), UID.alpha);
     for (let i = 0; i < 3000; i++) writeFileSync(join(CONTRIB, `z${String(i).padStart(5, '0')}.json`), '{}');
@@ -533,6 +562,10 @@ describe('the transaction under the web lock', () => {
     expect(live()).toBe(ENGINE_MAP_H1);
     expect(log).toEqual([...lockedRun, 'configtest', 'configtest', 'unlock']);
     expect(JSON.parse(readFileSync(BINDINGS, 'utf8'))).toEqual({ alpha: ENV_A }); // beta not bound by a refused render
+    // RCZ-051: the record describes the LOADED (restored) file — beta's never-loaded entry is not
+    // in it, so beta's status cannot report its new hash as loaded and the engine re-pushes.
+    expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
+    expect(JSON.parse(readFileSync(RESULT, 'utf8')).contributions.map((c: { instance: string }) => c.instance)).toEqual(['alpha']);
   });
 
   test('reload failure keeps the new map and the marker; host_hash reads null', async () => {

@@ -313,12 +313,13 @@ describe('the closed exec set', () => {
 			restartCall,
 			'v2 started in /x/releases/1',
 			'scratch started in /x',
-			`${SYSTEMCTL} start ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
-			`${SYSTEMCTL} stop ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
+			// RCZ-049: a scratch is a SLOT 0-3 (its own socket), never a port
+			`${SYSTEMCTL} start ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}0.service`,
+			`${SYSTEMCTL} stop ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}3.service`,
 			// RCY-373: the orphan sweep each v2 install runs; RCY-104: the identity proof's User=
 			`${SYSTEMCTL} list-units --all --plain --no-legend ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`,
 			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`,
-			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
+			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}2.service`,
 		];
 		for (const line of releaseLines) {
 			expect(inClosedSet(scene, line)).toBe(true);
@@ -328,6 +329,8 @@ describe('the closed exec set', () => {
 		for (const line of [
 			`${SYSTEMCTL} show --property=User --value apache2`,
 			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}99.service`,
+			`${SYSTEMCTL} start ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}18080.service`,
+			`${SYSTEMCTL} start ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}4.service`,
 			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}x`,
 			`${SYSTEMCTL} list-units --all other${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`,
 		])

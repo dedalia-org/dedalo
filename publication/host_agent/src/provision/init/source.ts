@@ -17,7 +17,7 @@
  */
 import { join } from 'node:path';
 import { AGENT_DEV_DEPENDENCIES, TEST_SCRATCH_DIR } from '../plan';
-import { SOURCE_MANIFEST } from './constants';
+import { SOURCE_INSTALL_REL, SOURCE_MANIFEST } from './constants';
 import type { SourceEntry } from './constants';
 import type { TreeReader } from './tree_copy';
 import { hostTreeReader, treeDigest, TreeRefused } from './tree_copy';
@@ -122,12 +122,21 @@ const DEPENDENCY_NAME = /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/;
  * The staged source as compare sees it. Throws SourceRefused when the layout is not the closed
  * one, the pin is malformed, or the agent tree is not a code tree (tree_copy.ts's rules).
  */
+/**
+ * RCZ-053: init.keep_ref keeps root's own copy of the installer every re-run runs; a source without
+ * it is refused here, before anything is done, never at the last item.
+ */
+function assertInstallerPresent(dir: string, reader: TreeReader): void {
+  if (reader.lstat(join(dir, SOURCE_INSTALL_REL))?.type !== 'file') throw new SourceRefused(`'${SOURCE_INSTALL_REL}' is missing or not a regular file`);
+}
+
 export function readStagedSource(dir: string, reader: TreeReader = hostTreeReader(), manifest = SOURCE_MANIFEST): StagedSource {
   if (reader.lstat(dir)?.type !== 'dir') throw new SourceRefused(`'${dir}' is not a directory`);
   assertClosedLayout(dir, reader, manifest);
   const pin = text(reader, join(dir, '.bun-version'), '.bun-version').trim();
   if (!PIN_PATTERN.test(pin)) throw new SourceRefused(`.bun-version must match ${PIN_PATTERN.source}`);
   const shaTable = text(reader, join(dir, '.bun-sha256'), '.bun-sha256');
+  assertInstallerPresent(dir, reader);
   const agentDir = join(dir, AGENT_SOURCE_PATH);
   const testScratchPresent = reader.lstat(join(agentDir, TEST_SCRATCH_DIR)) !== null;
   const { dependencies } = packageDependencies(reader, agentDir);

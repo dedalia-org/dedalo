@@ -17,12 +17,34 @@
  * The timer fires hourly (the 64 MiB bound is checked within the hour; the month bound is exact to
  * the hour) and `Persistent=` catches a run missed while the host was off.
  *
- * SANDBOX: it writes the audit directory only (ProtectSystem=strict + ReadWritePaths), opens no
- * network socket (AF_UNIX only, every IP denied), and a run that hangs (an append holding the
- * trail's lock past the rotator's bound is refused first) is killed at TimeoutStartSec. Every
- * directive is dated by render/systemd_floors.ts. PURE, ZERO-DEPENDENCY.
+ * A RUN KILLED IS RERUN (RCZ-047 follow-up): `Restart=on-abnormal`, `RestartSec=30s`. A rotator
+ * killed inside its closed-directory window (a signal, TimeoutStartSec, the OOM killer) leaves
+ * audit/ root 0700 while a RUNNING agent's appends wait out their deadline and fail; the rerun
+ * recovers and reopens it within seconds, not at the next hourly tick. Abnormal only: a BROKEN
+ * rotation (exit 1, evidence kept) or a refused directory (exit 2) is a verdict, never retried in a
+ * loop. (An agent START also runs it first: render/unit_agent.ts Wants=/After=.) A oneshot
+ * accepts Restart= other than `no` since systemd 244 (render/systemd_floors.ts dates the form).
+ *
+ * CONFINEMENT, NOT A SANDBOX (RCZ-052): the unit is root, and ProtectSystem=strict + ReadWritePaths
+ * leave the audit directory writable — but also /dev, which `strict` does not cover. So
+ * PrivateDevices=yes (a private /dev of pseudo-devices: no block device to reach by any name), and
+ * a capability bound of exactly what a rotation uses (ROTATOR_CAPABILITIES). It
+ * opens no network socket (AF_UNIX only, every IP denied), and a run that hangs (an append holding
+ * the trail's lock past the rotator's bound is refused first) is killed at TimeoutStartSec. The
+ * other half is the entry's own refusal of an audit directory another account can move
+ * (audit_rotate_main.ts) and audit_chain.ts changing modes and owners only on descriptors.
+ * Every directive is dated by render/systemd_floors.ts.
+ * PURE, ZERO-DEPENDENCY.
  */
 import { dirname, join } from 'node:path';
+
+/**
+ * RCZ-052: the capabilities a rotation uses, and no other: CAP_CHOWN (fchown of the next file to
+ * the agent), CAP_DAC_OVERRIDE (read the agent's 0600 trail), CAP_FOWNER + CAP_LINUX_IMMUTABLE
+ * (`chattr ±a` on the agent's file). Root without CAP_SYS_ADMIN, CAP_MKNOD, CAP_SYS_MODULE… cannot
+ * turn a path race into anything beyond the audit directory.
+ */
+export const ROTATOR_CAPABILITIES = 'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE';
 import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_BUNFIG, AUDIT_ROTATOR_ENTRY } from '../audit_rotator';
 import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import type { AgentLayout } from '../layout';
@@ -68,10 +90,15 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		`WorkingDirectory=${layout.auditRotatorDir}`,
 		`ExecStart=${auditRotateCommand(layout)}`,
 		'TimeoutStartSec=15min',
+		// killed (signal, timeout, watchdog, core): rerun recovery — a BROKEN 1 or a refused 2 never loops
+		'Restart=on-abnormal',
+		'RestartSec=30s',
 		'Environment=',
 		'UMask=0022',
 		'NoNewPrivileges=yes',
 		'PrivateTmp=yes',
+		'PrivateDevices=yes',
+		ROTATOR_CAPABILITIES,
 		'ProtectSystem=strict',
 		`ReadWritePaths=${layout.state.audit}`,
 		'ProtectKernelTunables=yes',

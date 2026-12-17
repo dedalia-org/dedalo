@@ -47,6 +47,7 @@ import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from '.
 import type { LockHandle, LockMode } from './lock';
 import { INIT_BASE, LockBusy, LockRefused, acquireInstanceLockSync, describeHolder } from './lock';
 import { STAGE_DIR_NAME } from './init/constants';
+import { credentialArgument } from './init/report';
 import { runInit } from './init/run';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { PlanRefused, ancestorsBelow, describe, plan, planReport, renderAll, trustProblem } from './plan';
@@ -125,28 +126,50 @@ function secretValue(raw: string): boolean {
 const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASSWORD/i;
 /** Apache's CamelCase credential directive (AuthLDAPBindPassword, SSLPassPhrase…): never ProxyPass. */
 const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
+/**
+ * A directive's value the guard refuses: secretValue after its quotes and an HTTP auth scheme
+ * (`"Bearer <token>"` — the scheme's blank must not hide the token) are stripped. A bare variable
+ * reference (`$http_authorization`, `${dbpass}`) is a NAME, not a value: forwarding a header is
+ * not printing a credential.
+ */
+function secretDirectiveValue(raw: string): boolean {
+  const value = raw
+    .replace(/;$/, '')
+    .replace(/^"|"$/g, '')
+    .replace(/^(?:Bearer|Basic|Token|Digest|Negotiate)\s+/i, '');
+  if (/^\$\{?[a-z_][a-z0-9_]*\}?$/.test(value)) return false;
+  return secretValue(value);
+}
 
 /**
- * THE DIRECTIVE SHAPES (RCY-371 class, the guard's half of init/report.ts redactLine): a credential
- * written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
- * `fastcgi_param NAME value;`, `env[NAME] = value`, `RequestHeader|Header|proxy_set_header … <header>
- * value`, `AuthLDAPBindPassword value`. The name must be credential-shaped and the value pass
- * secretValue, so init's prose and redacted lines (`***`, 3 characters) are never refused.
+ * THE DIRECTIVE SHAPES (RCY-371/RCZ-191 class, the guard's half of init/report.ts redactLine): a
+ * credential written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
+ * every `*_param NAME value;` (fastcgi_/uwsgi_/scgi_param), `env[NAME] = value`,
+ * `*_set_header|RequestHeader|Header … <header> value` (`\b` before the WHOLE directive:
+ * `grpc_set_header` has none before `header`), `AuthLDAPBindPassword value`, ANY
+ * `<directive> <credential NAME or $var> <value>` (Apache `Define`, nginx `set`), and a URL's
+ * `//user:password@`. The name must be credential-shaped and the value pass secretValue, so
+ * init's prose and redacted lines (`***`, 3 characters) are never refused.
  */
 function secretShapedDirective(line: string): string | null {
   const shapes: readonly { readonly pattern: RegExp; readonly named: (name: string) => boolean }[] = [
-    { pattern: /\b(?:SetEnv|fastcgi_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\b(?:SetEnv|[a-z][a-z0-9]*_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
     { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
     {
-      pattern: /\b(?:proxy_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
+      pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
       named: n => CREDENTIAL_HEADER_PATTERN.test(n),
     },
     { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("[^"\r\n]*"|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+    // THE CLASS: any directive, its second word a credential NAME or $var (overlapping: every word
+    // start). credentialArgument is report.ts's own — ONE name test for both doors, never two copies.
+    { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("[^"\r\n]*"|[^\s;]+))/g, named: credentialArgument },
+    // URL userinfo: `scheme://user:password@host` (ProxyPass / proxy_pass targets, clone URLs).
+    { pattern: /\/\/([^\s/@:]*):([^\s/@]+)@/g, named: () => true },
   ];
   for (const { pattern, named } of shapes) {
     for (const match of line.matchAll(pattern)) {
       const name = match[1] ?? '';
-      if (named(name) && secretValue((match[2] ?? '').replace(/^"|"$/g, ''))) return name;
+      if (named(name) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
     }
   }
   return null;

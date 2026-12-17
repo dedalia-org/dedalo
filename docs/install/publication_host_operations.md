@@ -9,37 +9,55 @@ the public check of the media gate. A *step N* named on this page is a step of t
 ## Maintaining a publication host
 
 Unless a step names the work host, every command below runs on the publication host as
-root, from the site's copy of the code (`cd /home/museum.org/host_agent`), with the site's
-Bun, as in step 4.
+root.
+
+Run `provision check museum_org` and `provision apply museum_org` through the copy of
+`install.sh` kept for root (by init, or by `--keep` in [step 4](publication_host_manual.md#4-provision)):
+
+```bash
+# publication host, as root
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org check
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply
+```
+
+It checks that every file of the installed agent code belongs to root, and that no other
+account can change it, before Bun runs any of it. Running `bun run provision check` or `apply` from the
+site's copy of the code skips that check.
 
 ### Upgrading the agent's code
 
 **Guided:** on the work host, run step 1's install command again, then run `install.sh`
 with `--source` as on the first run (on two machines, copy the source's five entries again
 first). init shows the new code's digest, installs it beside the old one, swaps them, and
-restarts the agent (and every instance sharing that code, if you choose); the old code comes
-back if the restart fails. **By hand:**
+restarts the agent (and, if you choose, runs `provision apply` for every instance sharing that
+code, which gives each its copy of the new code); the old code comes back if the restart fails. **By hand:**
 
 1. On the work host, run step 1's install command again (it deletes `node_modules/` first, so
    no development package survives).
 2. On the publication host, copy the tree again with the same `rsync`, `chown` and `chmod`
    as in step 1.
-3. Run `provision check museum_org`, then `provision apply museum_org`.
-4. Restart the agent: `systemctl restart dedalo-publication-host-museum_org`. `apply`
-   restarts it only when a generated file changed, and the code is not a generated file.
+3. Refresh root's copy of `install.sh` from the new code:
+   `sh /home/museum.org/host_agent/deploy/install.sh museum_org --keep`. It checks the new tree
+   first, as in [step 4](publication_host_manual.md#4-provision). It prints the old and the new
+   sha256 when it replaces the copy, or says that nothing changed.
+4. Run `provision check museum_org`, then `provision apply museum_org`. The agent does not
+   run the tree you copied: it runs root's own copy of it, under
+   `/var/lib/dedalo_publication_host/_host/runtime/museum_org/`. `apply` checks that every file
+   of the new tree belongs to root, copies it into a new directory there and then points
+   `current` at it. If `apply` stops before that, the agent keeps running the previous copy,
+   unchanged, and the next `apply` finishes the job. It then restarts the agent and removes the
+   previous copy; nothing else to do.
+   Every instance that shares this code gets it at its own `provision apply <instance>`.
 
 ### Upgrading a site's Bun
 
 **Guided:** when the work system's pin moves, run `install.sh` with `--source` again: it
 downloads and checks the new Bun against the new `.bun-sha256` and restarts the site's two Bun
 services. **By hand:** repeat the download, check and `install` of [the site's Bun](publication_host_manual.md#one-bun-per-site) with the new
-version, run `provision apply museum_org`, then restart the site's two Bun services, which keep
-the old binary until then:
-
-```bash
-# publication host, as root
-systemctl restart dedalo-publication-host-museum_org dedalo-publication-api-v2-museum_org
-```
+version, then run `provision apply museum_org`. The two Bun services do not run the site's Bun
+directly but root's copy of it (with the agent's code, under
+`/var/lib/dedalo_publication_host/_host/runtime/museum_org/`): `apply` replaces that copy and
+restarts both services itself.
 
 The other sites keep their own Bun until you upgrade them. The **Publication hosts** panel
 shows a site whose Bun differs from the work system's pin in red
@@ -93,6 +111,17 @@ rotates it once it is a calendar month old or 64 MiB, whichever comes first:
   the agent is writing, so no line is lost or left out of the seal;
 - a rotation interrupted at any step (a crash, a power cut) is finished by the next run, and
   never seals the same lines twice. Every run also makes sure the trail is append-only again;
+- while the trail is swapped, the `audit/` directory is closed to every account but root, so
+  no other account can open the new trail before it is append-only. An entry the agent writes
+  in that moment waits and lands once. If a step fails, the run puts the protections back and
+  reopens the directory before it stops. If the run is killed in that moment (the OOM killer, a
+  power cut), the directory stays closed until root's rotation runs again: a killed rotation is
+  restarted after 30 seconds, and the agent's service starts that rotation before it starts
+  itself, at boot too. An agent that still finds
+  the directory closed waits up to 10 seconds, then stops with a message that names the closed
+  directory and the command that reopens it;
+- the run refuses to start (exit code `2`) when a directory above the trail could be moved by
+  an account other than root, and names that directory;
 - the sealed segment starts with the SHA-256 of the segment before it, and
   `audit/chain.head` names the newest one. Editing, truncating or deleting any segment breaks
   this chain.
@@ -109,7 +138,8 @@ the code in `agent_dir`, which is why `apply` refuses an `agent_dir` holding any
 that an account other than root owns or can write.
 
 It prints `intact`, or each break by segment and exits `1`. Every rotation runs the same check,
-so a broken chain also fails the timer's unit: `systemctl status
+and a rotation that is refused or fails prints `[audit-rotate] BROKEN` and exits `1`, so a
+broken chain or a refused rotation also fails the timer's unit: `systemctl status
 dedalo-publication-host-<instance>-audit-rotate.service`. To read a segment, use `zcat`. Its
 first line is the seal record, the entries follow.
 

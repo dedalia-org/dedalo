@@ -1,4 +1,4 @@
-# dedalo-provision: example audit_rotate_unit b86f49cfa8fc1ac3d03f3c5853f3f436f0b9164840fc6b9725089f2c1b42c0f1
+# dedalo-provision: example audit_rotate_unit e4b8b0ddffc91c4b65e5258b5792e934604fd0f9a34c5b83b5f61a6b35c7ecf8
 # Rotates and seals instance example's audit trail (/home/example.org/dedalo/audit/audit.jsonl); started by its timer.
 [Unit]
 Description=Dédalo publication host example: rotate and seal the audit trail
@@ -10,10 +10,14 @@ Group=root
 WorkingDirectory=/var/lib/dedalo_publication_host/_host/audit_rotator/example
 ExecStart=/var/lib/dedalo_publication_host/_host/audit_rotator/example/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/audit_rotator/example/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/audit_rotator/example/src/audit_rotate_main.ts rotate --audit-dir /home/example.org/dedalo/audit
 TimeoutStartSec=15min
+Restart=on-abnormal
+RestartSec=30s
 Environment=
 UMask=0022
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE
 ProtectSystem=strict
 ReadWritePaths=/home/example.org/dedalo/audit
 ProtectKernelTunables=yes

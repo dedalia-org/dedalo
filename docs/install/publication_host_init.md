@@ -37,12 +37,36 @@ On one machine the source is the work system's checkout
 ## Re-runs and the `install.sh` options
 
 A later run (to repair drift, or after an upgrade of the source) needs neither: it runs the
-Bun and the agent code the first run installed.
+Bun and the agent code the first run installed, through **root's own copy of `install.sh`**,
+which the first run keeps under `/var/lib/dedalo_publication_host_init/museum_org/kept/`:
 
 ```bash
 # publication host, as root — a re-run
-sh /home/museum.org/host_agent/deploy/install.sh museum_org
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org
 ```
+
+Run that copy, never the `install.sh` inside the agent's code directory: the agent's code may
+live in the site's home, and a script there would be judging the very files it lives among.
+Before it starts Bun, the copy checks every file and directory of the installed agent code:
+each must belong to root and be writable by root alone, and no link may point outside it. One
+that does not stops the run with its path and the command that fixes it (`chown -R root:root
+…` or `chmod -R go-w …`); nothing has run yet.
+
+A host installed before this copy existed has no `kept/install.sh` yet: run `install.sh` once
+more with `--source` (or `--kit`), and init keeps it from then on. Until then, the line init
+prints after *then re-run:* says exactly that; it never names the `install.sh` inside the
+agent's code directory.
+
+The same copy runs `provision apply` alone, with the same check of the agent code before Bun
+starts:
+
+```bash
+# publication host, as root — provision apply for this instance
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply
+```
+
+This is the `apply` command init prints, for example under a refused *provision apply*.
+`apply` takes nothing after it.
 
 | `install.sh` option | What it does |
 | --- | --- |
@@ -239,10 +263,10 @@ database transport or v1 configuration), and does not require `proxy_fcgi`.
 Write it as root, `0600` or `0644`, in a directory only root can write (`/root/`). init fills
 every other field from the host or from its defaults, and lists each one with where its value
 came from, before it writes anything: the web server and its unit, the PHP-FPM install
-(`site.fpm`, v1 only) or, on a v2-only site, the host's family (`site.os_family`), the vhost, the group that may reach the agent (`engine_group`: a group of its own for the account that runs Dédalo, unless that account is already alone in its group), a free v2 port, the
+(`site.fpm`, v1 only) or, on a v2-only site, the host's family (`site.os_family`), the vhost, the group that may reach the agent (`engine_group`: a group of its own for the account that runs Dédalo, unless that account is already alone in its group), the
 systemd profile, the paths of the layout, and the accounts it proposes —
 `museum_org_agent`, `museum_org_v1` (v1 only) and `museum_org_v2`, with the v2 service
-`dedalo-publication-api-v2-museum_org` on port 3100 (or the next free one). Give a field in the
+`dedalo-publication-api-v2-museum_org` on its own unix socket, `/run/dedalo_publication_v2/museum_org/live/v2.sock` (no TCP port). Give a field in the
 draft to choose it yourself. (The manual install's example calls the v2 account `museum_org_api`:
 any name the declaration gives works, as long as the steps use the same one.)
 
@@ -279,8 +303,9 @@ When a blocking item needs your action, init stops before it changes anything: *
 your action before anything is done: <titles> — do them (their commands are above, under "needs
 your action"), then run init again:*, followed by `then re-run:` and the command. A run that ends with items left to do by hand lists them again under *needs your
 action*, followed by `then re-run:` and the command to run init again: `sh
-/home/museum.org/host_agent/deploy/install.sh museum_org` once init has installed the agent's
-code, or, before that, the same `install.sh` command with its `--source` or `--kit`.
+/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org` (root's own copy) once init has kept it,
+or, before that, the same `install.sh` command with its `--source` or `--kit`: without a kept
+copy init prints `sh install.sh museum_org --source <dir> (or --kit <file>), once`.
 Choosing *I'll do it by hand* yourself (or `--decide <item>=manual`) keeps the older rule:
 the other changes run, and only those that depend on that item wait.
 
@@ -414,7 +439,7 @@ The public addresses of museum.org, fetched through the web server of this host 
   1 of 10 fetched addresses do not answer as they should: each says above what to do.
 the MariaDB account web_ro can only read (SELECT): as it should be
 Pairing: this host is paired with the work system as 'museum_org'.
-Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: sh /home/museum.org/host_agent/deploy/install.sh museum_org
+Next step: fix what is marked NOT OK above (each line says what to do), then run init again to see it fetched: sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org
 ```
 
 The last line is the next true step, read from the host at that moment. While no API release
@@ -526,8 +551,10 @@ one nginx serves.
 
 - `/var/lib/dedalo_publication_host_init/museum_org/` (root, `0700`): the journal of every
   change (`journal.jsonl`, no secret in it), the backups of every file of yours it edited
-  (`backup/`), root copies of the source's templates (`kept/`) and `rerun.env`, which names the
-  Bun and the agent code a re-run uses. The staged copy is removed after a successful run.
+  (`backup/`), root copies of `install.sh` and of the source's templates (`kept/`: the
+  `install.sh` there is the one every re-run runs). The Bun and the agent code a re-run uses are
+  the declaration's `bun_bin` and `agent_dir`, read again on every run, so a new `bun_bin` there is
+  the Bun the next run starts. The staged copy is removed after a successful run.
   While a run has not converged, `answers_pending.json` holds the answers you gave it
   ([above](#a-run-that-did-not-finish-keeps-your-answers)): never a secret.
 - **A run that stopped halfway** (a power cut, `kill`) is continued with `--resume`. init

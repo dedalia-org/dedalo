@@ -25,6 +25,10 @@ import {
 	ITEM_IDS,
 } from '../../publication/host_agent/src/provision/init/compare';
 import {
+	KEPT_DIR_NAME,
+	KEPT_INSTALL_NAME,
+} from '../../publication/host_agent/src/provision/init/constants';
+import {
 	DEFAULTS,
 	DRAFT_DECISION_IDS,
 	draftServesV1,
@@ -67,6 +71,7 @@ import {
 	SYSTEM_LAYOUT,
 	SYSTEMD_FLOOR,
 	V1_PHP_FLOOR,
+	v2Sockets,
 	webLogBase,
 } from '../../publication/host_agent/src/provision/layout';
 import { INIT_BASE, LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock';
@@ -370,7 +375,9 @@ describe('the guided install (provision init) states what the code does', () => 
 		for (const name of [DEFAULTS.agentUser, DEFAULTS.v1User, DEFAULTS.v2User, DEFAULTS.v2Unit]) {
 			expect(GUIDED).toContain(`\`${name(draft.instance)}\``);
 		}
-		expect(GUIDED).toContain(`on port ${DEFAULTS.v2Port}`);
+		// RCZ-049: v2 has no port — the guide names the socket init derives from the instance
+		expect(GUIDED).toContain(`\`${v2Sockets(draft.instance).live}\``);
+		expect(GUIDED).not.toMatch(/v2[^\n]{0,40}on port \d/);
 	});
 
 	test('the read-only account: the statements in the guide are EXACTLY what init prints for those names', () => {
@@ -528,7 +535,16 @@ describe('the guided install (provision init) states what the code does', () => 
 					.map((cell) => cell.replace(/`/g, ''))
 					.join(' '),
 			);
-		expect(table).toEqual(rules.map((rule) => `${rule.path} ${rule.fileType} ${rule.type}`));
+		// The path column is what the rule LABELS: its spec without the escapes and the subtree suffix —
+		// the rule's path for every row but P/bun, whose spec names every version directory's Bun
+		// (`<root>/[0-9a-f]{64}/bun`, review finding 7).
+		const labelled = (spec: string) => spec.replace(/\(\/\.\*\)\?$/, '').replace(/\\\./g, '.');
+		expect(table).toEqual(
+			rules.map((rule) => `${labelled(rule.spec)} ${rule.fileType} ${rule.type}`),
+		);
+		expect(
+			rules.filter((rule) => labelled(rule.spec) !== rule.path).map((rule) => rule.row),
+		).toEqual(['P/bun']);
 		// One v2 type on every layout: the module's own table names its type, its rule, and the v2
 		// tree of BOTH layouts (the home one is the table above's own row).
 		const homeV2 = rules.find((rule) => rule.row === 'S/publication_api/v2');
@@ -616,10 +632,17 @@ describe('the guided install (provision init) states what the code does', () => 
 		expect(flat).toContain(`(${TYPED_MARK})`);
 		expect(flat).toContain(`${TYPED_CONFIRM_PROMPT}:`);
 		expect(flat).toContain('Your choice [1-2, Enter = 1]:');
-		// The re-run command the page shows is rerunCommand's, for the page's own example names.
-		expect(flat).toContain(
-			`\`${rerunCommand('museum_org', '/home/museum.org/host_agent', true)}\``.replace(/\s+/g, ' '),
+		// The re-run command the page shows is rerunCommand's, for the page's own example names:
+		// root's own kept copy of install.sh (owner ruling 2026-12-16, RCZ-053), never agent_dir's.
+		const kept = join(INIT_BASE, 'museum_org', KEPT_DIR_NAME, KEPT_INSTALL_NAME);
+		expect(flat).toContain(`\`${rerunCommand('museum_org', kept)}\``.replace(/\s+/g, ' '));
+		// agent_dir's install.sh is named only for the manual install's one `--keep` (owner ruling
+		// 2026-12-17, Q10) — never for a re-run or an apply.
+		expect(flat.replaceAll('host_agent/deploy/install.sh museum_org --keep', '')).not.toContain(
+			'host_agent/deploy/install.sh museum_org',
 		);
+		// apply on a host is the kept copy's `apply` (Q8): the pages show it.
+		expect(flat).toContain(`sh ${kept} museum_org apply`);
 	});
 });
 

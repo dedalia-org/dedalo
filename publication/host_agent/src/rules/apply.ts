@@ -5,7 +5,7 @@
  *
  *   check the request (shape, stamp, DIRECTIVE ALLOWLIST) → write `<live>.new` (0640,
  *   fsynced) → keep the last LOADED include as `<live>.prev` → mark `<live>.reload-pending`
- *   → atomic rename `.new` → live → configtest → reload → clear the marker.
+ *   → atomic rename `.new` → live → configtest → reload → active poll → clear the marker.
  *
  * THE ALLOWLIST IS WHAT KEEPS THIS A NON-ROOT DOOR. Root parses the include (the sudo'd
  * configtest, the polkit reload), and the stamp check below proves nothing about content
@@ -25,7 +25,10 @@
  * loaded, never the one that never was.
  *
  * RELOAD FAILURE KEEPS THE NEW FILE: it passed configtest, so the disk holds the desired
- * state. The marker stays and the error reports it. `appliedRulesHash()` answers null while
+ * state. The marker stays and the error reports it. A reload that returned 0 but left WEB_UNIT
+ * DOWN (the active poll, rules/txn.ts — with the media backend that unit is the WORK instance's
+ * own httpd) is a reload failure too (RCZ-198): the agent has no restart grant, so it reports
+ * it and keeps the marker; it never answers `reloaded: true` over a dead server. `appliedRulesHash()` answers null while
  * the marker exists ("applied" means LOADED), so the panel sees a mismatch and re-pushes.
  *
  * IDEMPOTENT RE-APPLY: live bytes identical to the request AND no marker → no write, no
@@ -322,14 +325,20 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
     );
   }
   if (outcome.result === 'reload_failed') {
-    const { configtest, reload } = outcome;
-    console.error(`[rules.apply] reloading ${config.WEB_UNIT} failed (exit ${reload.code}):\n${txnOutput(reload)}`);
+    const { configtest, reload, active } = outcome;
+    const down = reload.code === 0 && active === false; // RCZ-198: the reload returned 0 and the server died
+    console.error(
+      `[rules.apply] reloading ${config.WEB_UNIT} failed (exit ${reload.code}${down ? `, then ${config.WEB_UNIT} was found DOWN` : ''}):\n${txnOutput(reload)}`,
+    );
     await record(req, 'failed', 'reload_failed', {
       configtest: { code: configtest.code },
       reload: { code: reload.code, output: txnOutput(reload) },
+      active,
     });
     throw new HostActionFailedError(
-      `the include passed configtest and is in place, but reloading ${config.WEB_UNIT} failed; re-apply to complete`,
+      down
+        ? `the include passed configtest and is in place, and the reload returned 0, but ${config.WEB_UNIT} is DOWN after it — an operator must restart it (the agent holds no restart grant)`
+        : `the include passed configtest and is in place, but reloading ${config.WEB_UNIT} failed; re-apply to complete`,
       'reload_failed',
       { applied_hash: req.hash, reload_pending: true, reload: { code: reload.code } },
     );

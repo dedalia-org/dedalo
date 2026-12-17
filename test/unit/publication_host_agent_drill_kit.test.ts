@@ -20,6 +20,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -29,7 +30,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
 	SUDO,
 	SYSTEMCTL,
@@ -154,6 +155,7 @@ describe('drill kit — the exec stand-ins', () => {
 				v2Current: join(dir, 'no_current'),
 				v2Scratch: join(dir, 'no_scratch'),
 				v2EnvFile: join(dir, 'v2.env'),
+				v2Socket: join(dir, 'run', 'live', 'v2.sock'),
 				v2PidFile: join(dir, 'v2.pid'),
 				v2Output: join(dir, 'v2.log'),
 				bun: process.execPath,
@@ -185,18 +187,23 @@ describe('drill kit — the exec stand-ins', () => {
 			'php -l /etc/passwd',
 		]);
 	});
-	test('the v2 scratch TEMPLATE stand-in: start boots <v2>/scratch on the unit port (v2.env cannot move it), stop ends it; only the polkit port grammar', async () => {
+	test("the v2 scratch TEMPLATE stand-in: start boots <v2>/scratch on its slot's socket (v2.env cannot move it), stop ends it and frees the slot; only the polkit slot grammar", async () => {
 		const sdir = join(scratch, 'standins_scratch');
 		const slog = join(sdir, 'calls.log');
 		const release = join(sdir, 'releases', '7.0.3_a1b2c3d');
 		mkdirSync(join(release, 'src'), { recursive: true });
 		writeFileSync(
 			join(release, 'src', 'index.ts'),
-			'Bun.serve({ hostname: process.env.HOST, port: Number(process.env.PORT), fetch: () => Response.json({ env: process.env.NODE_ENV, probe: process.env.V2_PROBE ?? null, cwd: process.cwd() }) });\n',
+			'Bun.serve({ unix: process.env.UNIX_SOCKET, fetch: () => Response.json({ env: process.env.NODE_ENV, probe: process.env.V2_PROBE ?? null, cwd: process.cwd() }) });\n',
 		);
 		symlinkSync(release, join(sdir, 'scratch'));
-		writeFileSync(join(sdir, 'v2.env'), 'V2_PROBE="from-shared"\nPORT="9"\nHOST="0.0.0.0"\n');
+		writeFileSync(join(sdir, 'v2.env'), 'V2_PROBE="from-shared"\nUNIX_SOCKET="/nowhere/v2.sock"\n');
 		const sbin = join(sdir, 'bin');
+		// the sockets under a SHORT root of their own: sun_path holds ~104 bytes (macOS's TMPDIR is long).
+		// The root itself does NOT exist yet — a fresh scene's `<dir>/v2run` before any live restart:
+		// the scratch start must create it as systemd's RuntimeDirectory= does (review 2026-12-17 #1).
+		const sockBase = mkdtempSync(join(tmpdir(), 'v2s-'));
+		const sockRoot = join(sockBase, 'v2run');
 		writeStandIns(
 			sbin,
 			renderStandIns({
@@ -210,6 +217,7 @@ describe('drill kit — the exec stand-ins', () => {
 				v2Current: join(sdir, 'no_current'),
 				v2Scratch: join(sdir, 'scratch'),
 				v2EnvFile: join(sdir, 'v2.env'),
+				v2Socket: join(sockRoot, 'live', 'v2.sock'),
 				v2PidFile: join(sdir, 'v2.pid'),
 				v2Output: join(sdir, 'v2.log'),
 				bun: process.execPath,
@@ -219,18 +227,16 @@ describe('drill kit — the exec stand-ins', () => {
 		const sys = (...argv: string[]) =>
 			Bun.spawnSync([join(sbin, 'systemctl'), ...argv], { stdout: 'pipe', stderr: 'pipe' })
 				.exitCode;
-		const probe = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('') });
-		const port = probe.port as number;
-		probe.stop(true);
-		expect(port).toBeGreaterThanOrEqual(1024);
-		const unit = `dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}${port}.service`;
+		const slot = 2;
+		const socket = join(sockRoot, `scratch${slot}`, 'v2.sock');
+		const unit = `dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}${slot}.service`;
 
-		for (const bad of ['0999', '999', '123456', 'x1234']) {
+		for (const bad of ['4', '3101', '01', 'x1']) {
 			expect(
 				sys('start', `dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}${bad}.service`),
 			).toBe(64);
 		}
-		expect(sys('start', `other${V2_SCRATCH_TEMPLATE_SUFFIX}${port}.service`)).toBe(64);
+		expect(sys('start', `other${V2_SCRATCH_TEMPLATE_SUFFIX}${slot}.service`)).toBe(64);
 		expect(sys('start', unit, 'extra')).toBe(64);
 
 		expect(sys('start', unit)).toBe(0);
@@ -239,7 +245,7 @@ describe('drill kit — the exec stand-ins', () => {
 		const got: { body: Body | null } = { body: null };
 		for (let i = 0; i < 100 && got.body === null; i++) {
 			try {
-				got.body = (await (await fetch(`http://127.0.0.1:${port}/`)).json()) as Body;
+				got.body = (await (await fetch('http://localhost/', { unix: socket })).json()) as Body;
 			} catch {
 				await Bun.sleep(50);
 			}
@@ -282,7 +288,7 @@ describe('drill kit — the exec stand-ins', () => {
 				'show',
 				'--property=User',
 				'--value',
-				`dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}99.service`,
+				`dedalo-publication-api-v2${V2_SCRATCH_TEMPLATE_SUFFIX}4.service`,
 			).code,
 		).toBe(64);
 		expect(out('list-units', '--all', `other${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`).code).toBe(64);
@@ -293,7 +299,8 @@ describe('drill kit — the exec stand-ins', () => {
 			probe: 'from-shared',
 			cwd: realpathSync(release),
 		});
-		await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+		await expect(fetch('http://localhost/', { unix: socket })).rejects.toThrow();
+		expect(existsSync(dirname(socket))).toBe(false); // RuntimeDirectory= removed: the slot is free
 		const lines = readFileSync(slog, 'utf8')
 			.split('\n')
 			.filter((line) => line !== '' && !/ (list-units|show) /.test(line));
@@ -302,6 +309,7 @@ describe('drill kit — the exec stand-ins', () => {
 			`scratch started in ${realpathSync(release)}`,
 			`${SYSTEMCTL} stop ${unit}`,
 		]);
+		rmSync(sockBase, { recursive: true, force: true });
 	});
 });
 
@@ -329,6 +337,7 @@ describe('drill kit — the php lint stand-in (phase 4: real v1 pushes)', () => 
 				v2Current: join(dir, 'no_current'),
 				v2Scratch: join(dir, 'no_scratch'),
 				v2EnvFile: join(dir, 'v2.env'),
+				v2Socket: join(dir, 'run', 'live', 'v2.sock'),
 				v2PidFile: join(dir, 'v2.pid'),
 				v2Output: join(dir, 'v2.log'),
 				bun: process.execPath,
@@ -380,6 +389,7 @@ describe('drill kit — the host-wide map (B1: the drills push the map, root ren
 			v2Current: join(dir, 'no_current'),
 			v2Scratch: join(dir, 'no_scratch'),
 			v2EnvFile: join(dir, 'v2.env'),
+			v2Socket: join(dir, 'run', 'live', 'v2.sock'),
 			v2PidFile: join(dir, 'v2.pid'),
 			v2Output: join(dir, 'v2.log'),
 			bun: process.execPath,

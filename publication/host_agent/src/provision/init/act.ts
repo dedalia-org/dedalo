@@ -42,9 +42,9 @@ import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from
 import { mariadbNotReached, parseDatabases } from './grants';
 import { parseUnitShow } from './parse/systemd';
 import { shellWord } from './item_rules';
-import { configtestLines, hostMapSeedFiles } from './web_txn';
+import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
 import { restartByHandLine } from './item_text';
-import { KEPT_DIR_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, RERUN_ENV_NAME, STAGE_DIR_NAME } from './constants';
+import { installScriptWhole, KEPT_DIR_NAME, KEPT_INSTALL_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, STAGE_DIR_NAME } from './constants';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
 import { rootProgramProblem } from '../root_program';
 import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
@@ -102,6 +102,12 @@ export interface MapSeedRequest {
   readonly backup: string;
   /** The files the seed creates (removed again on failure / by resume). */
   readonly seeded: readonly string[];
+  /**
+   * The sha of what the hand-map file holds once seeded (web_txn.seedAfterSha: the kept lines of a
+   * mixed file, the include when it sat at the include's path), null when the file goes. Journaled
+   * in the begin so `--resume` recognises a rewrite that finished before a crash (RCZ-184).
+   */
+  readonly afterSha: string | null;
 }
 
 export interface PortResult {
@@ -227,7 +233,11 @@ export const ACTIVE_POLL = Object.freeze({ tries: 10, intervalMs: 500 });
 /** The filesystems a home may not be given to root on (spec S6). */
 export const NETWORK_FILESYSTEMS: readonly string[] = Object.freeze(['nfs', 'nfs4', 'cifs', 'smb3', 'autofs']);
 export const BACKUP_DIR_NAME = 'backup';
-/** rerun.env's two lines (install.sh step 2 reads them back with these exact patterns). */
+/**
+ * The declared bun_bin/agent_dir as root's kept install.sh reads them back from the declaration on
+ * every run (install.sh decl_path_value + SAFE_PATH_RE; owner ruling 2026-12-17, Q12): keep_ref
+ * refuses to keep a copy that could not read them.
+ */
 export const RERUN_PATH_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
 
 /** A refusal (exit 3) or a failure (exit 4), with its one line and the journal detail. */
@@ -1002,10 +1012,19 @@ function vhostAfter(ctx: ActContext, action: Extract<InitAction, { kind: 'vhost_
 
 /* ── one item ─────────────────────────────────────────────────────────────────────── */
 
+interface PendingTree {
+  readonly item: string;
+  readonly dst: string;
+  /** This instance first, then every sibling sharing `dst` (code_install sharedBy). */
+  readonly instances: readonly string[];
+}
+
 interface RunState {
-  /** code_install trees swapped in this run whose `.prev` waits for the restart. */
-  readonly pendingTrees: { item: string; dst: string }[];
+  /** code_install trees swapped in this run whose `.prev` waits for the restart, and the instances running from each. */
+  readonly pendingTrees: PendingTree[];
   readonly undo: string[];
+  /** This run's provision_apply started (it may have refreshed the runtime copy from the swapped code). */
+  applyRan: boolean;
 }
 
 /** The begin record's detail: what resume needs, never a secret. */
@@ -1032,7 +1051,7 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
     case 'provision_apply':
       return { instance: action.instance };
     case 'unit_restart':
-      return { units: action.units };
+      return { units: action.units, ...(action.applyFirst === undefined ? {} : { applyFirst: action.applyFirst }) };
     case 'engine_group':
       return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
     case 'mariadb_account':
@@ -1117,6 +1136,10 @@ export function seededPaths(ctx: ActContext): string[] {
 
 function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind: 'nginx_map_seed' }>): StepDone {
   const file = reread(ctx, action.path, action.beforeSha);
+  // The bytes the file will hold, computed HERE (as operatorEdit does for a vhost) and journaled:
+  // a crash after the rewrite is then settled by --resume from the sha alone (RCZ-184).
+  const after = seedAfterSha(file.text, file.real, action.standalone, ctx.layout);
+  if ('why' in after) throw new StepError(after.why, { detail: { path: action.path, realpath: file.real } });
   ensureBackupDir(ctx);
   const request: MapSeedRequest = {
     item: item.id,
@@ -1125,11 +1148,14 @@ function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind
     standalone: action.standalone,
     backup: backupPath(ctx, file.real),
     seeded: seededPaths(ctx),
+    afterSha: after.sha,
   };
   ctx.journal.append(item.id, 'begin', {
     target: request.target,
     backup: request.backup,
     beforeSha: request.beforeSha,
+    // Only a real sha is journaled (journal_format): a stand-alone file that goes has none.
+    ...(request.afterSha === null ? {} : { afterSha: request.afterSha }),
     standalone: request.standalone,
     seeded: request.seeded,
     previous: { uid: file.uid, gid: file.gid, mode: file.mode },
@@ -1137,26 +1163,28 @@ function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind
   return settleTxn(ctx.ports.seedNginxMap(request), { target: request.target });
 }
 
-/** rerun.env's two lines (install.sh reads them on a re-run); ONE spelling, read by run.ts to know it is already written. */
-export function rerunEnvText(layout: Pick<AgentLayout, 'bunBin' | 'agentDir'>): string {
-  return `BUN=${layout.bunBin}\nAGENT=${layout.agentDir}\n`;
+/** keep_ref's refusal, or null: bun_bin/agent_dir the kept install.sh could not read back (Q12), an install.sh cut short (finding 6). */
+function keepRefusal(layout: AgentLayout, read: readonly { readonly name: string; readonly bytes: Uint8Array }[]): string | null {
+  // No rerun.env (owner ruling 2026-12-17, Q12): the kept install.sh reads bun_bin and agent_dir
+  // from the declaration on every run (decl_path_value + SAFE_PATH_RE: one grammar, gated equal).
+  for (const [key, value] of [['bun_bin', layout.bunBin], ['agent_dir', layout.agentDir]] as const) {
+    if (!RERUN_PATH_PATTERN.test(value)) return `${key} '${value}' is outside ${RERUN_PATH_PATTERN.source}: the kept install.sh could not read it back`;
+  }
+  const cut = read.find(file => file.name === KEPT_INSTALL_NAME && !installScriptWhole(new TextDecoder().decode(file.bytes)));
+  return cut === undefined ? null : `the source's ${KEPT_INSTALL_NAME} is cut short (its last line is not its end marker): it is never kept`;
 }
 
 function keepRef(ctx: ActContext, action: Extract<InitAction, { kind: 'keep_ref' }>): StepDone {
   const { uid, gid } = rootIds(ctx);
   const kept = join(ctx.initDir, KEPT_DIR_NAME);
+  // Every file read and judged before the first is written: the kept install.sh is what every
+  // re-run and `apply` runs as root — never one cut short, never one that could not read its paths.
+  const read = action.files.map(file => ({ name: basename(file), bytes: ctx.io.readOperatorFile(file).bytes }));
+  const refusal = keepRefusal(ctx.layout, read);
+  if (refusal !== null) throw new StepError(refusal, { refused: true });
   ensureDir(ctx.io, kept, MODES.initState.mode, uid, gid, ctx.lstat);
-  const names: string[] = [];
-  for (const file of action.files) {
-    const bytes = ctx.io.readOperatorFile(file).bytes;
-    ctx.io.writeBytesAtomic(join(kept, basename(file)), bytes, 0o600, uid, gid);
-    names.push(basename(file));
-  }
-  for (const [key, value] of [['BUN', ctx.layout.bunBin], ['AGENT', ctx.layout.agentDir]] as const) {
-    if (!RERUN_PATH_PATTERN.test(value)) throw new StepError(`rerun.env ${key} '${value}' is outside ${RERUN_PATH_PATTERN.source}`, { refused: true });
-  }
-  ctx.io.writeBytesAtomic(join(ctx.initDir, RERUN_ENV_NAME), new TextEncoder().encode(rerunEnvText(ctx.layout)), 0o600, uid, gid);
-  return { outcome: 'done', detail: { files: names, path: join(ctx.initDir, RERUN_ENV_NAME) } };
+  for (const file of read) ctx.io.writeBytesAtomic(join(kept, file.name), file.bytes, 0o600, uid, gid);
+  return { outcome: 'done', detail: { files: read.map(file => file.name), path: kept } };
 }
 
 function fromPort(result: PortResult, what: string): StepDone {
@@ -1208,7 +1236,7 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       if (digestOrNull(ctx, action.dst) === action.digest) return { outcome: 'noop', detail: { dst: action.dst, digest: action.digest } };
       const { uid, gid } = rootIds(ctx);
       const installed = installTree(action.src, action.dst, ctx.tree.reader, ctx.tree.writer, { uid, gid, expectedDigest: action.digest });
-      state.pendingTrees.push({ item: item.id, dst: action.dst });
+      state.pendingTrees.push({ item: item.id, dst: action.dst, instances: [ctx.instance, ...(action.sharedBy ?? [])] });
       if (ctx.selinux.agentRuleRegistered && (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing')) {
         const result = ctx.exec.restorecon([{ path: action.dst, recursive: true }], false);
         if (result.code !== 0) throw new StepError(`restorecon -R ${action.dst} exited ${result.code}`, { detail: { dst: action.dst, exit: result.code } });
@@ -1218,11 +1246,13 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     case 'write_declaration':
       return writeDeclaration(ctx, action);
     case 'provision_apply': {
+      state.applyRan = true;
       const code = ctx.ports.runApply(action.instance);
       if (code === EXIT_OK) return { outcome: 'done', detail: { exit: code } };
       throw new StepError(`provision apply exited ${code}`, { refused: code === EXIT_REFUSED, detail: { exit: code } });
     }
     case 'unit_restart': {
+      for (const sibling of action.applyFirst ?? []) applySibling(ctx, sibling);
       const done = restartUnits(ctx, action.units);
       commitTrees(ctx, state);
       return done;
@@ -1287,21 +1317,57 @@ function removePairingPackage(ctx: ActContext, action: Extract<InitAction, { kin
 
 function commitTrees(ctx: ActContext, state: RunState): void {
   while (state.pendingTrees.length > 0) {
-    const tree = state.pendingTrees.shift() as { item: string; dst: string };
+    const tree = state.pendingTrees.shift() as PendingTree;
     commitTree(tree.dst, ctx.tree.reader, ctx.io);
   }
 }
 
-/** A later step failed before the restart succeeded: every tree swapped in this run goes back (spec §5.5). */
+/**
+ * A sibling sharing the code (unit_restart applyFirst): its own provision apply rebuilds its runtime
+ * copy from the new source and restarts it. One that does not finish fails the step, so the swapped
+ * tree goes back and every instance on it is applied again (restoreTrees).
+ */
+function applySibling(ctx: ActContext, instance: string): void {
+  const code = ctx.ports.runApply(instance);
+  if (code !== EXIT_OK) {
+    throw new StepError(`provision apply ${instance} (an instance sharing the code) exited ${code}`, { refused: code === EXIT_REFUSED, detail: { instance, exit: code } });
+  }
+}
+
+/**
+ * A later step failed before the restart succeeded: every tree swapped in this run goes back (spec
+ * §5.5) — and then (owner ruling 2026-12-17, Q7) `provision apply` runs again for every instance
+ * running from a restored tree, this one and each sibling sharing it: the units run root's runtime
+ * copy (RCZ-057), which this run's apply may already have refreshed from the code just taken back,
+ * and only an apply makes the copy match its source again (and restarts what runs it).
+ */
 function restoreTrees(ctx: ActContext, state: RunState): string[] {
   const lines: string[] = [];
+  const instances = new Set<string>();
   while (state.pendingTrees.length > 0) {
-    const tree = state.pendingTrees.pop() as { item: string; dst: string };
+    const tree = state.pendingTrees.pop() as PendingTree;
     const did = restoreTree(tree.dst, ctx.tree.reader, ctx.io);
     ctx.journal.append(tree.item, 'rolled_back', { dst: tree.dst, outcome: did, reason: 'a later step failed before the restart' });
     lines.push(`${tree.dst}: previous tree ${did}`);
+    // This instance's copy moved only if its apply ran; a declaration written but never applied is
+    // not applied by the rollback. Siblings: their apply runs as ruled (it rebuilds from the restored code).
+    for (const instance of tree.instances) if (instance !== ctx.instance || state.applyRan) instances.add(instance);
   }
+  for (const instance of instances) lines.push(reapplyAfterRestore(ctx, instance));
   return lines;
+}
+
+/** One instance's apply after a restore: the line that says how it ended (a failure here is reported, never thrown over the first). */
+function reapplyAfterRestore(ctx: ActContext, instance: string): string {
+  let code: number;
+  try {
+    code = ctx.ports.runApply(instance);
+  } catch (error) {
+    return `provision apply ${instance} after the restore FAILED (${error instanceof Error ? error.message.split('\n')[0] : String(error)}): run it again so its runtime copy matches the restored code`;
+  }
+  return code === EXIT_OK
+    ? `provision apply ${instance} after the restore: its runtime copy matches the restored code`
+    : `provision apply ${instance} after the restore exited ${code}: run it again so its runtime copy matches the restored code`;
 }
 
 /** The operator file an action edits (checked BEFORE its own begin: the transaction writes the begin with the backup). */
@@ -1324,7 +1390,7 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
     };
   }
   const outcomes: ActOutcome[] = [];
-  const state: RunState = { pendingTrees: [], undo: [] };
+  const state: RunState = { pendingTrees: [], undo: [], applyRan: false };
   let exit: 0 | 3 | 4 = EXIT_OK;
   for (const item of items) {
     if (item.list !== 'change' || item.action === undefined) continue;
@@ -1364,8 +1430,8 @@ export function executeItems(items: readonly Item[], ctx: ActContext): ActReport
 }
 
 /**
- * On success (spec §7): the stage and the Bun extract directory go; the journal, kept/ and
- * rerun.env stay. Only directories under the instance's own init directory are ever removed.
+ * On success (spec §7): the stage and the Bun extract directory go; the journal and kept/ stay.
+ * Only directories under the instance's own init directory are ever removed.
  */
 export const EXTRACT_DIR_NAME = 'bun_extract';
 export function cleanupAfterSuccess(ctx: Pick<ActContext, 'initDir' | 'io' | 'lstat'>): string[] {
@@ -1454,6 +1520,19 @@ function dismod(ctx: ActContext, mods: readonly string[]): void {
   if (ctx.family === 'debian' && mods.length > 0) ctx.exec.disableApacheModules(mods);
 }
 
+/**
+ * Whether the target already holds what the transaction writes: its journaled afterSha — a vhost
+ * edit's new bytes, and (RCZ-184) a map seed's too, of BOTH kinds: the kept bytes of a mixed file,
+ * the include at the hand map's own path. A seed whose file goes journals none (the journal holds
+ * only real shas): there, and for a seed begun before afterSha was journaled, a stand-alone
+ * file's absence is the written state.
+ */
+function reachedAfter(d: Readonly<Record<string, unknown>>, isSeed: boolean, current: string | null): boolean {
+  const afterSha = str(d, 'afterSha');
+  if (afterSha !== null) return current === afterSha;
+  return isSeed && d.standalone === true && current === null;
+}
+
 /** An operator-file transaction's open begin, settled by the target's sha (spec §7). */
 function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'done' | 'rolled_back'; detail: string } | 'decision' {
   const d = record.detail;
@@ -1476,9 +1555,7 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
   };
   const lock = ctx.webLock();
   try {
-    const afterSha = str(d, 'afterSha');
-    const reachedAfter = isSeed ? (d.standalone === true ? current === null : false) : afterSha !== null && current === afterSha;
-    if (reachedAfter) {
+    if (reachedAfter(d, isSeed, current)) {
       const settled = configtestAndReload(ctx, undo);
       return settled.outcome === 'done'
         ? { phase: 'done', detail: 'the edit was in place: configtest and reload passed' }

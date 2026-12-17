@@ -3,10 +3,12 @@
  * server after a failed configtest, and a second run writes nothing.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/provision/exec_contract';
-import { MAP_RENDERER_FILES, rendererDigest } from '../src/provision/host_map_renderer';
+import { MAP_RENDERER_FILES, rendererDigest, renderRendererVersion } from '../src/provision/host_map_renderer';
+import { renderAuditRotatorVersion } from '../src/provision/audit_rotator';
 import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
 import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import type { ProvisionIo } from '../src/provision/apply';
@@ -258,12 +260,18 @@ class SiteHost extends FakeInitHost {
   sleepSync(ms: number): void {
     this.lockIo.sleepSync(ms);
   }
-  installFile(src: string, dst: string, mode: number, uid: number, gid: number): void {
+  installFile(src: string, dst: string, mode: number, uid: number, gid: number): string {
     this.calls.push(`installFile ${dst}`);
     this.installs.push(dst);
     const from = this.entries.get(src);
     if (from?.type !== 'file') throw new Error(`ENOENT: ${src}`);
     this.entries.set(dst, { ...from, mode, uid, gid });
+    return createHash('sha256').update(from.body).digest('hex');
+  }
+  fileSha256(path: string): string {
+    const entry = this.entries.get(path);
+    if (entry?.type !== 'file') throw new Error(`ENOENT: ${path}`);
+    return createHash('sha256').update(entry.body).digest('hex');
   }
 }
 
@@ -492,6 +500,57 @@ describe('host-wide filesystem ops', () => {
     expect(host.calls.slice(-2)).toEqual(['rename /var/lib/c/gone.json.dedalo-provision.tmp', 'removeTemp /var/lib/c/gone.json.dedalo-provision.tmp']);
   });
 
+  const SOURCES = ['src/a.ts', 'src/b/c.ts'].map(file => ({ path: file, bytes: new TextEncoder().encode(file) }));
+  const BUN_SOURCE = { path: 'bun', bytes: new TextEncoder().encode('BUN') };
+
+  // Review round 3 #4, the renderer class: copied IN PLACE, so the sources are hashed FIRST against
+  // the digest VERSION names — with the Bun when the identity counts it (the audit rotator), without
+  // (the host map renderer). Changed after the plan: nothing copied. Changed DURING the copy: VERSION
+  // not rewritten (the next apply copies again).
+  test('the renderer copy is the digest VERSION names: changed after the plan → nothing copied; during the copy → no VERSION', () => {
+    const seeded = (): SiteHost => {
+      const host = siteHost();
+      host.seedDir('/r');
+      for (const file of SOURCES) host.seedFile(`/agent/${file.path}`, file.path);
+      host.seedFile('/bun', 'BUN', 0o755);
+      return host;
+    };
+    const action = (digest: string): RendererInstallAction => ({
+      op: 'renderer-install',
+      dir: '/r',
+      sourceDir: '/agent',
+      files: SOURCES.map(file => file.path),
+      subdirs: ['src', 'src/b'],
+      bun: '/bun',
+      versionBody: renderAuditRotatorVersion(digest, 'test'),
+      why: 'digest',
+      uid: 0,
+      gid: 0,
+      label: 'the audit rotator',
+    });
+    // The audit rotator's identity counts its Bun: whole → copied, VERSION last.
+    const rotator = seeded();
+    expect(apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], rotator).failure).toBeNull();
+    expect(rotator.body('/r/src/a.ts')).toBe('src/a.ts');
+    // agent_dir changed after the plan (or a digest that matches neither identity): nothing copied.
+    const after = seeded();
+    after.seedFile('/agent/src/a.ts', 'changed after the plan');
+    const refused = apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], after);
+    expect(refused.failure?.detail).toContain('the audit rotator in agent_dir no longer makes the digest the plan judged');
+    expect(after.installs).toEqual([]);
+    expect(after.entries.has('/r/VERSION')).toBe(false);
+    // Changed during the copy: what was written is not what was judged — no VERSION.
+    const during = seeded();
+    const copy = during.installFile.bind(during);
+    during.installFile = (src, dst, mode, uid, gid) => {
+      if (dst === '/r/src/a.ts') during.seedFile(src, 'changed during the copy');
+      return copy(src, dst, mode, uid, gid);
+    };
+    const torn = apply([action(rendererDigest([...SOURCES, BUN_SOURCE]))], during);
+    expect(torn.failure?.detail).toContain('changed while it was copied into /r');
+    expect(during.entries.has('/r/VERSION')).toBe(false);
+  });
+
   test('the renderer copy: subdirectories, every file, bun, the bunfig, and VERSION LAST', () => {
     const host = siteHost();
     host.seedDir('/r');
@@ -504,7 +563,7 @@ describe('host-wide filesystem ops', () => {
       files: ['src/a.ts', 'src/b/c.ts'],
       subdirs: ['src', 'src/b'],
       bun: '/bun',
-      versionBody: 'V\n',
+      versionBody: renderRendererVersion({ grammar: 1, revision: 1, digest: rendererDigest(SOURCES), from: 'test' }),
       why: 'absent',
       uid: 0,
       gid: 0,
@@ -517,6 +576,7 @@ describe('host-wide filesystem ops', () => {
     const writes = host.calls.filter(call => call.startsWith('rename /r/'));
     expect(writes.at(-1)).toBe('rename /r/VERSION');
     expect(report.written).toEqual(['/r/VERSION']);
+    expect(host.body('/r/VERSION')).toBe(action.versionBody);
     const bare = new FakeHost(S);
     bare.seedDir('/r');
     expect(apply([action], bare).failure?.detail).toContain('cannot copy files');
@@ -618,6 +678,8 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       semoduleRemove: () => ok(),
       scratchInstances: () => ok(),
       clearScratchInstance: () => ok(),
+      v2SocketGroupCreate: () => ok(),
+      v2SocketGroupJoin: () => ok(),
     };
   }
 

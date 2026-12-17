@@ -89,7 +89,7 @@ import { DeclarationError, parseDeclaration } from '../schema';
 import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from './act';
-import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, rerunEnvText, resumeOpen, sharedPin } from './act';
+import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, resumeOpen, sharedPin } from './act';
 import { ANSWER_KEPT_ITEM, ANSWER_STATED_ITEM, isKeptAnswer, keptAnswerDetail, keptAnswers, statedAnswerRecords, statedAnswers, withKeptAnswer } from './answers_kept';
 import type { PendingAnswers, PendingCollector, PendingIo, PendingRead } from './answers_pending';
 import { allConfirmed, confirmedAskedCounts, confirmedAt, confirmedNow, forgetPending, keptDecision, keptLine, keptPrompter, newCollector, pendingIdentity, pendingOf, pendingPath, pendingRunTimes, readPending, runsPhrase, writePending } from './answers_pending';
@@ -107,12 +107,14 @@ import {
   BUN_CONFIG_FLAG_PREFIX,
   BUN_HANDOVER_FLAGS,
   EMPTY_BUNFIG_NAME,
+  firstRunInstruction,
+  installScriptWhole,
   INVOCATION_NAME,
   KEPT_DIR_NAME,
+  KEPT_INSTALL_NAME,
   MARIADB_SOCKET_CANDIDATES,
   MARIADB_TCP_PORT,
   RERUN_ARGS_NAME,
-  RERUN_ENV_NAME,
   STAGE_DIR_NAME,
 } from './constants';
 import { classifyDecision } from './decision_class';
@@ -474,7 +476,7 @@ function declaredPorts(world: InitWorld): DeclaredPorts {
     io: world.io,
     exec: world.exec,
     fs: world.fs,
-    observeHost: layout => world.observeHost(layout),
+    observeHost: (layout, siblings) => world.observeHost(layout, siblings), // RCZ-197: plans what cli.ts plans
     listDeclarations: dir => world.listDeclarations(dir),
     treeReader: world.tree.reader,
   };
@@ -702,6 +704,7 @@ function compute(world: InitWorld, inputs: Inputs, facts: HostFacts, answers: Re
     args: inputs.args,
     journalOpen: inputs.journalOpen,
     lock: inputs.lockState,
+    keptInstall: keptInstallOf(world, inputs.initDir),
     account: { refused: lastAccountRefusal(inputs.history), held: heldAccounts(world, completion.layout, declared, facts.mariadb.socket), configuredHere: configuredHere(world, completion.layout, declared) },
   };
   const compared = adjustPairing(compare(facts, completion, declared, ctx), facts, completion, inputs, world);
@@ -733,34 +736,33 @@ function rememberAnswers(journal: Journal | null, inputs: Inputs, items: readonl
 }
 
 /**
- * init.keep_ref ON A RE-RUN: the root copies of the templates and rerun.env are already what this
+ * init.keep_ref ON A RE-RUN: the root copies of the templates are already what this
  * run would write (same bytes) — the item is right, not "Apply these 1 changes?" on every run of a
  * converged host (C6, every OS).
  */
 function keptTemplates(items: ComparedItem[], world: InitWorld, inputs: Inputs, layout: AgentLayout | null): ComparedItem[] {
   const index = items.findIndex(row => row.id === 'init.keep_ref' && row.list === 'change' && row.action?.kind === 'keep_ref');
   const action = items[index]?.action;
-  if (layout === null || action?.kind !== 'keep_ref' || !templatesKept(world, inputs.initDir, action.files, layout)) return items;
+  if (layout === null || action?.kind !== 'keep_ref' || !templatesKept(world, inputs.initDir, action.files)) return items;
   items[index] = Object.freeze({
     ...(items[index] as ComparedItem),
     list: 'right',
     title: 'templates for re-runs',
-    facts: [`${join(inputs.initDir, KEPT_DIR_NAME)} already holds these templates, byte for byte, and ${RERUN_ENV_NAME} names this Bun and this agent tree`],
+    facts: [`${join(inputs.initDir, KEPT_DIR_NAME)} already holds these templates, byte for byte`],
     action: undefined,
   }) as ComparedItem;
   return items;
 }
 
-/** What keep_ref writes (act.ts keepRef) is already there: each kept copy has its source's sha256, rerun.env its two lines. */
-function templatesKept(world: InitWorld, initDir: string, files: readonly string[], layout: AgentLayout): boolean {
+/** What keep_ref writes (act.ts keepRef) is already there: each kept copy has its source's sha256. */
+function templatesKept(world: InitWorld, initDir: string, files: readonly string[]): boolean {
   const kept = readKept(world, initDir);
   if (kept === null) return false;
   try {
-    if (!files.every(file => kept.files[basename(file)] === world.io.readOperatorFile(file).sha)) return false;
+    return files.every(file => kept.files[basename(file)] === world.io.readOperatorFile(file).sha);
   } catch {
     return false;
   }
-  return world.io.readRootFile(join(initDir, RERUN_ENV_NAME)) === rerunEnvText(layout);
 }
 
 /* ── resolution ──────────────────────────────────────────────────────────────────── */
@@ -1299,12 +1301,14 @@ function actContext(a: ActWorld): ActContext {
         throw error;
       }
     },
+    // This instance: its own declaration under the lock this run holds. A sibling (Q7: its runtime
+    // copy re-made after a restore of the code it shares): its own declaration, its own lock.
     runApply: instance =>
-      runProvision(['apply', instance, '--declaration', layout.declarationPath], {
+      runProvision(instance === layout.instance ? ['apply', instance, '--declaration', layout.declarationPath] : ['apply', instance], {
         deps: world.provisionDeps,
         out: line => sinks.out(`  apply: ${line}`),
         err: line => sinks.err(`  apply: ${line}`),
-        lockHeld: a.lock,
+        ...(instance === layout.instance ? { lockHeld: a.lock } : {}),
       }),
     declarationProblems: body => declarationProblems(a, body),
     verifyAgent: () => a.verified ?? { outcome: 'failed', reason: 'the agent check did not run' },
@@ -1498,17 +1502,37 @@ function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answ
 
 /**
  * The command that runs init again for this instance (the end of a run that left something to the
- * operator). Once rerun.env exists (keep_ref wrote it: the agent code is installed), the installed
- * install.sh needs no source; before that, the operator's own first command is the only one that
- * works: quoted exactly as install.sh wrote it into the stage (INVOCATION_NAME, C8 S2 F2 — a line
- * to copy, not a description), and named only when that file is absent or not the one line
- * install.sh writes.
+ * operator). Once keep_ref (or `--keep`) wrote root's own copy of install.sh (`keptInstall`), THAT
+ * copy, which needs no source — never the one in agent_dir (owner ruling 2026-12-16, RCZ-053: a
+ * script in the tree it judges is judged by nobody, and agent_dir may sit in a home). Without the
+ * kept copy there is NO fallback to a source-less command (owner ruling 2026-12-17, Q9): only the
+ * operator's own command quoted back when it carries `--source` or `--kit` (install.sh wrote it into
+ * the stage as INVOCATION_NAME, C8 S2 F2 — a line to copy, not a description), else the instruction
+ * to run install.sh once with one of them, which also keeps the copy.
  */
-export function rerunCommand(instance: string, agentDir: string | null, rerunEnvPresent: boolean, invocation: string | null = null): string {
-  if (rerunEnvPresent && agentDir !== null) return `sh ${join(agentDir, 'deploy', 'install.sh')} ${instance}`;
+export function rerunCommand(instance: string, keptInstall: string | null, invocation: string | null = null): string {
+  if (keptInstall !== null) return `sh ${keptInstall} ${instance}`;
   const line = invocation === null ? null : invocationLine(invocation);
-  if (line !== null) return line;
-  return `sh install.sh ${instance} with the same --source or --kit as this run (no agent code is installed yet, so a re-run needs it)`;
+  if (line !== null && carriesSource(line)) return line;
+  return firstRunInstruction(instance);
+}
+
+/** A quoted first command that can run without the kept copy: it names its source (`--source`/`--kit`). */
+function carriesSource(line: string): boolean {
+  return / --(source|kit)( |=)/.test(line);
+}
+
+/**
+ * Root's copy of install.sh a re-run runs (rerunCommand), or null. What it runs comes from the
+ * declaration on every run (owner ruling 2026-12-17, Q12: no rerun.env). A host installed before
+ * RCZ-053 has none: its next re-run needs --source once. A copy cut short (empty, truncated: review
+ * finding 6) is none — never named as a command to run as root; the --source run keeps a whole one.
+ */
+export function keptInstallOf(world: InitWorld, initDir: string): string | null {
+  const script = join(initDir, KEPT_DIR_NAME, KEPT_INSTALL_NAME);
+  if (world.fs.lstat(script)?.type !== 'file') return null;
+  const text = world.io.readRootFile(script);
+  return text !== null && installScriptWhole(text) ? script : null;
 }
 
 /** The longest invocation line quoted back (install.sh's own command with its paths fits many times over). */
@@ -2027,10 +2051,9 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   // rule file there. Never before (review 5efca2cddb..1f2927897d #4): a run refused by the footgun
   // guards or by INIT_BASE's ancestry takes no lock and touches no file under a chain it refused.
   let worldOfRun: InitWorld | null = null;
-  // How to run init again, once the run knows (its instance directory; the agent's directory once
-  // the plan derives a layout): what a failure that ends the run says last (failureExit).
+  // How to run init again, once the run knows (its instance directory, and whether root's copy of
+  // install.sh is kept there): what a failure that ends the run says last (failureExit).
   let rerunOfRun: (() => string) | null = null;
-  let agentDirOfRun: string | null = null;
   // install.sh's stage whose hand-over mark this run took (handover.ts), or null: where a rule this
   // run deliberately leaves is said (INIT_RULE_KEPT_NAME); and the stop-signal withdrawal's disarm.
   let handoverDir: string | null = null;
@@ -2073,7 +2096,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // nothing after them is relative to it. Leave it for `/` now, once.
     world.io.leaveWorkingDirectory();
     const initDir = join(world.initBase, args.instance);
-    rerunOfRun = () => rerunCommand(args.instance, agentDirOfRun, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
+    rerunOfRun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).
     if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
@@ -2126,7 +2149,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     const answers = answersOfRun(journal, inputs, args);
     const observe = () => observeHostWide(observedDraft(inputs.draft, answers), world);
     let computed = compute(world, inputs, observe(), answers);
-    agentDirOfRun = computed.completion.layout?.agentDir ?? null;
     if (args.resume && journal !== null && journal.openUnfinished.length > 0) {
       const layout = computed.completion.layout;
       if (layout === null) throw refuse('refused.unfinished', 'provision init: --resume needs a declaration whose layout derives; fix the draft first');
@@ -2207,7 +2229,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // pre-P2 rule, heldBackByManual). A non-blocking one is listed at the end of the run.
     const needsAction = needsActionOf(resolution, unasked);
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
-    const rerun = () => rerunCommand(args.instance, computed.completion.layout?.agentDir ?? null, world.fs.lstat(join(initDir, RERUN_ENV_NAME)) !== null, world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
+    const rerun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     if (blockingOpen.length > 0 || blockingAction.length > 0) {
       // What the next run REALLY asks (C10 S1 F2, S4 F2; C11 S3#3): the census on the host once the
       // prerequisite is done — the decisions, the confirmation, the values — never a kept answer.
@@ -2282,8 +2304,8 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     }
     printUndo(sinks, report.undoIfAbandoned);
     // The non-blocking needs_action decisions (a blocking one refused above): last, with their facts
-    // and commands, and how to run init again once they are done (rerun.env is read NOW: this run's
-    // keep_ref may just have written it).
+    // and commands, and how to run init again once they are done (the kept copy is looked for NOW:
+    // this run's keep_ref may just have written it).
     // The host as this run left it, read again whole (the declaration it wrote, the journal it kept).
     // A host that cannot be read again (C11 S1#1: the web server's configuration broken in a file
     // init does not manage — `apache2ctl -S` fails) never replaces this screen with a FAILED line

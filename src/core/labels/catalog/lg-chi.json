@@ -843,7 +843,6 @@
 	"publication_hosts_draft_site_home_fact": "站点主目录",
 	"publication_hosts_draft_state": "状态",
 	"publication_hosts_draft_v1_user": "v1 进程池账户",
-	"publication_hosts_draft_v2_port": "v2 本地端口",
 	"publication_hosts_draft_v2_unit": "v2 服务",
 	"publication_hosts_draft_v2_user": "v2 账户",
 	"publication_hosts_draft_web_apache": "Apache",

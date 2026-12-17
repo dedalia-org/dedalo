@@ -45,7 +45,7 @@ import {
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
-import { restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { encodeSelinuxState, parseSelinuxState, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost, FakeInitHost } from './support/provision_fake_host';
 
@@ -136,6 +136,9 @@ describe('plan on a fresh host', () => {
       ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/audit_rotator/test', undefined, 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'dedalo_pubhost', 0o750],
+      // Root's agent runtime copies (RCZ-057): the same shape as the rotator's, read and run by the agent and v2.
+      ['/var/lib/dedalo_publication_host/_host/runtime', '/var/lib/dedalo_publication_host/_host/.runtime.dedalo-provision.tmp', 'root', 'root', 0o755],
+      ['/var/lib/dedalo_publication_host/_host/runtime/test', undefined, 'root', 'root', 0o755],
     ]);
     expect(mkdirs.find(a => a.path === l.credentialsDir)).toMatchObject({ owner: 'root', group: 'root', mode: 0o700 });
     expect(mkdirs.find(a => a.path === l.state.root)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
@@ -261,6 +264,28 @@ describe('plan on a converged host', () => {
       { op: 'chmod', path: l.state.auditFile, mode: 0o600 },
       { op: 'append-only', path: l.state.auditFile },
     ]);
+  });
+
+  // review r3 (S2, RCZ-047): a rotation killed inside its swap leaves audit/ root 0700 and the new
+  // trail without +a. apply must never reopen it — its fs phase runs before the trail's +a; root's
+  // rotator reopens after its own +a. Executed: the directory stays closed, the trail gets +a.
+  test("a CLOSED audit/ (root 0700: the rotation's window) is not drift: never reopened by apply, the trail's +a still planned", () => {
+    const l = layout();
+    const host = converged(l);
+    entry(host, l.state.audit).mode = 0o700;
+    host.appendOnlyPaths.delete(l.state.auditFile); // killed after the rename, before its +a
+    const actions = plan(l, host.state());
+    expect(actions).toEqual([{ op: 'append-only', path: l.state.auditFile }]);
+    expect(apply(actions, host).ok).toBe(true);
+    expect(entry(host, l.state.audit).mode).toBe(0o700);
+    expect(host.appendOnlyPaths.has(l.state.auditFile)).toBe(true);
+    expect(plan(l, host.state())).toEqual([]); // converged as far as apply goes: the rotator reopens
+    // any OTHER drift of audit/ is fixed as before: another mode, or the closed mode under another owner
+    entry(host, l.state.audit).mode = 0o750;
+    expect(plan(l, host.state())).toEqual([{ op: 'chmod', path: l.state.audit, mode: 0o755 }]);
+    entry(host, l.state.audit).mode = 0o700;
+    entry(host, l.state.audit).uid = 990;
+    expect(plan(l, host.state()).map(a => a.op)).toEqual(['chown', 'chmod']);
   });
 
   test('the token and the audit log are never rewritten, whatever they hold', () => {
@@ -836,11 +861,11 @@ describe('a site (spec S4, S5): pool, web include, v1 directories, validators, t
 });
 
 describe('SELinux (spec S9, §5.9)', () => {
-  test('enforcing: ONE import holding exactly the S9 rules + the port, then restorecon, both before every configtest', () => {
+  test('enforcing: ONE import holding exactly the S9 rules (no port: RCZ-049), then restorecon, both before every configtest', () => {
     const { l, host } = siteHost(siteDecl({ web: { server: 'apache', unit: 'httpd' } }), { os: 'el', selinux: 'enforcing' });
     const actions = plan(l, stateOf(host, l));
     const imp = actions.find(a => a.op === 'selinux-import') as SelinuxImportAction;
-    const expected = [...selinuxRules(l).map(r => `fcontext -a -f ${r.fileType} -t ${r.type} '${r.spec}'`), 'port -a -t http_port_t -p tcp 3100'];
+    const expected = selinuxRules(l).map(r => `fcontext -a -f ${r.fileType} -t ${r.type} '${r.spec}'`);
     expect(imp.lines).toEqual(expected);
     expect(imp.file).toBe('/etc/dedalo_publication_host/test/selinux.import');
     expect(imp.statePath).toBe('/etc/dedalo_publication_host/test/selinux.state');
@@ -856,7 +881,7 @@ describe('SELinux (spec S9, §5.9)', () => {
     const report = apply(plan(l, stateOf(host, l)), host);
     expect(report.failure).toBeNull();
     expect(host.fcontext.map(r => r.spec)).toEqual(selinuxRules(l).map(r => r.spec));
-    expect(host.localPorts.get(3100)).toBe('http_port_t');
+    expect(host.localPorts.size).toBe(0); // RCZ-049: v2 holds no port to label
     expect(plan(l, stateOf(host, l))).toEqual([]);
   });
 
@@ -867,20 +892,22 @@ describe('SELinux (spec S9, §5.9)', () => {
     expect(refusalsOf(l, stateOf(host, l)).join('\n')).toContain(`the local SELinux rule '${v1.spec}' types it 'httpd_sys_rw_content_t'`);
   });
 
-  test('a v2 port the policy types otherwise is refused; an http_port_t one is not labelled again', () => {
-    const { l, host } = siteHost(siteDecl({ v2: { ...unixDeclaration().v2, port: 3306, health_url: 'http://127.0.0.1:3306/health' } }), { os: 'el', selinux: 'enforcing' });
-    expect(refusalsOf(l, stateOf(host, l)).join('\n')).toContain("v2.port 3306 is typed 'mysqld_port_t'");
-    const { l: l2, host: h2 } = siteHost(siteDecl({ v2: { ...unixDeclaration().v2, port: 443, health_url: 'http://127.0.0.1:443/health' } }), { os: 'el', selinux: 'enforcing' });
-    const imp = plan(l2, stateOf(h2, l2)).find(a => a.op === 'selinux-import') as SelinuxImportAction;
-    expect(imp.lines.some(line => line.startsWith('port '))).toBe(false);
-  });
-
-  test('a port change deletes our previous label; a relocation deletes the old specs — unless a sibling still needs them', () => {
+  test('RCZ-049: the v2 port label an earlier apply registered is unregistered (still ours, still local); a relocation deletes the old specs — unless a sibling still needs them', () => {
     const { l, host } = siteHost(siteDecl(), { os: 'el', selinux: 'enforcing' });
     apply(plan(l, stateOf(host, l)), host);
-    const moved = derive(siteDecl({ v2: { ...unixDeclaration().v2, port: 3200, health_url: 'http://127.0.0.1:3200/health' } }));
-    const imp = plan(moved, stateOf(host, moved)).find(a => a.op === 'selinux-import') as SelinuxImportAction;
-    expect(imp.lines).toEqual(['port -d -t http_port_t -p tcp 3100', 'port -a -t http_port_t -p tcp 3200']);
+    // the state an agent from before the socket ruling left: its port recorded and labelled
+    const statePath = '/etc/dedalo_publication_host/test/selinux.state';
+    const recorded = parseSelinuxState(host.body(statePath) as string) as NonNullable<ReturnType<typeof parseSelinuxState>>;
+    host.seedFile(statePath, encodeSelinuxState({ ...recorded, ports: [3100] }));
+    host.localPorts.set(3100, 'http_port_t');
+    const imp = plan(l, stateOf(host, l)).find(a => a.op === 'selinux-import') as SelinuxImportAction;
+    expect(imp.lines).toEqual(['port -d -t http_port_t -p tcp 3100']);
+    apply(plan(l, stateOf(host, l)), host);
+    expect(host.localPorts.has(3100)).toBe(false);
+    expect(plan(l, stateOf(host, l))).toEqual([]);
+    // a recorded port the operator already removed (no longer local) is not asked for again
+    host.seedFile(statePath, encodeSelinuxState({ ...recorded, ports: [3100] }));
+    expect((plan(l, stateOf(host, l)).find(a => a.op === 'selinux-import') as SelinuxImportAction | undefined)?.lines ?? []).not.toContain('port -d -t http_port_t -p tcp 3100');
     // relocation to the system layout: the home rules go
     const system = derive({ ...siteDecl(), agent_dir: '/opt/dedalo_publication_host/host_agent', bun_bin: '/opt/dedalo_publication_host/bun/bin/bun', state_root: '/srv/dedalo_publication_host/test' });
     host.seedDir('/srv/dedalo_publication_host');
@@ -891,7 +918,7 @@ describe('SELinux (spec S9, §5.9)', () => {
     expect(reloc.lines).toContain(`fcontext -d -f d -t home_root_t '/home/museum\\.example\\.org'`);
     expect(reloc.lines).toContain(`fcontext -d -f a -t usr_t '/home/museum\\.example\\.org/host_agent(/.*)?'`);
     // a sibling that still needs a spec keeps it
-    const sibling = { layout: derive({ ...siteDecl(), instance: 'other', v1: { user: 'other_v1' }, v2: { ...unixDeclaration().v2, port: 3300, unit: 'v2-other', user: 'other_v2', group: 'other_v2', health_url: 'http://127.0.0.1:3300/health' }, agent_user: 'other_agent', site: { domain: 'other.example.org', fpm: { flavor: 'debian', version: '8.2' } } }), agentUid: 2001 };
+    const sibling = { layout: derive({ ...siteDecl(), instance: 'other', v1: { user: 'other_v1' }, v2: { ...unixDeclaration().v2, unit: 'v2-other', user: 'other_v2', group: 'other_v2' }, agent_user: 'other_agent', site: { domain: 'other.example.org', fpm: { flavor: 'debian', version: '8.2' } } }), agentUid: 2001 };
     const kept = plan(system, stateOf(host, system, { siblings: [sibling] })).find(a => a.op === 'selinux-import') as SelinuxImportAction;
     expect(kept.lines).not.toContain(`fcontext -d -f a -t usr_t '/home/museum\\.example\\.org/host_agent(/.*)?'`);
   });
@@ -972,6 +999,26 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       ['other.json.bak', 'not a contribution name (<instance>.json)'],
     ]);
     expect(actions.filter(a => a.op === 'start').map(a => (a as { unit: string }).unit)).toContain('dedalo-pubhost-map');
+  });
+
+  test("RCZ-200: root reserves this instance's contribution name for its agent — created when free, REPLACED when squatted, left when the agent owns it", () => {
+    const { l, host } = nginxHost();
+    const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' } }));
+    const reserve = (contributions: { name: string; type: 'file' | 'symlink'; uid: number }[]) =>
+      plan(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }], contributions }).filter(
+        a => a.op === 'write' && a.label === 'host_contribution_reserve',
+      ) as WriteAction[];
+    const free = reserve([]);
+    expect(free).toHaveLength(1);
+    expect(free[0]).toMatchObject({ path: `${l.host.nginxContribDir}/test.json`, disposition: 'create', mode: 0o640, owner: l.identity.agentUser, uid: 990 });
+    expect(free[0]?.content).toEqual({ source: 'literal', body: '' });
+    // a sibling squatted the final name (its uid, or a link): root's atomic rename takes the name back
+    expect(reserve([{ name: 'test.json', type: 'file', uid: 2001 }])[0]?.disposition).toBe('rewrite');
+    expect(reserve([{ name: 'test.json', type: 'symlink', uid: 2001 }])[0]?.disposition).toBe('rewrite');
+    // the agent owns it already: nothing to do (its contribution is never clobbered)
+    expect(reserve([{ name: 'test.json', type: 'file', uid: 990 }])).toEqual([]);
+    // a sibling's own name is reserved by the sibling's apply, never by ours
+    expect(reserve([]).some(a => a.path.endsWith('/other.json'))).toBe(false);
   });
 
   test('the renderer copy: installed when absent, never downgraded, refused when agent_dir cannot be read whole', () => {
@@ -1056,7 +1103,7 @@ describe('planReport (spec §5.9 check facts)', () => {
     expect(planReport(l, { ...host.state(), webReference: true }).drift).toEqual([]);
   });
 
-  test('host-wide ProtectHome and scratch overrides are printed as facts; SELinux pending and booleans as drift', () => {
+  test('host-wide ProtectHome and scratch overrides are printed as facts; SELinux pending as drift, the network booleans no longer (RCZ-049)', () => {
     const l = derive({ ...unixDeclaration(), paths: { host_base: '/scratch/host' } });
     const facts = planReport(l, new FakeHost(l).state()).facts.join('\n');
     expect(facts).toContain('ProtectHome=yes on the agent unit');
@@ -1064,8 +1111,11 @@ describe('planReport (spec §5.9 check facts)', () => {
     const { l: el, host } = siteHost(siteDecl(), { os: 'el', selinux: 'enforcing' });
     host.booleans.set('httpd_graceful_shutdown', false);
     const report = planReport(el, { ...host.state(), selinux: { ...selinuxOf(host, el), pending: [{ path: '/x', from: 'a', to: 'b' }] } });
-    expect(report.drift.join('\n')).toContain('carry another label than their rule');
-    expect(report.drift.join('\n')).toContain('httpd cannot connect to the v2 port');
+    // v2 is a unix socket now: httpd_can_network_relay/_connect do not govern it, so neither off is
+    // drift. The WHOLE drift list is the pending-label line alone — a boolean line in any wording is red.
+    expect(host.booleans.get('httpd_can_network_relay') ?? false).toBe(false);
+    expect(report.drift).toEqual([expect.stringContaining('carry another label than their rule')]);
+    expect(report.facts.join('\n')).toContain('httpd_can_network_relay=false');
   });
 });
 

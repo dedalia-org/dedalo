@@ -116,8 +116,7 @@ function agentLayout(apis: 'both' | 'v2') {
 			unit: 'dedalo-publication-api-v2-census',
 			user: 'dedalo-api-v2',
 			group: 'dedalo-api-v2',
-			port: 3100,
-			health_url: 'http://127.0.0.1:3100/health',
+			health_url: 'http://localhost/health',
 		},
 	} as never);
 }

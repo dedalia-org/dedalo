@@ -8,21 +8,22 @@ import { handler } from './app';
 import { logRequest } from './middleware/logger';
 import { closePools } from './db/pool';
 import { startRateLimitCleanup, stopRateLimitCleanup } from './security/rate-limiter';
-import { setSocketIp } from './security/client-ip';
+import { captureSocketIp } from './security/client-ip';
+import { describeTarget, listenTarget, type Server, startServer } from './listen';
 
 // The limiter's per-IP buckets are an in-memory Map; without this sweep an IP that
 // calls once and never returns would keep its bucket for the life of the process.
 startRateLimitCleanup();
 
-const server = Bun.serve({
-  port: config.PORT,
-  hostname: config.HOST,
+const target = listenTarget(config);
+const server = await startServer(target, {
   maxRequestBodySize: config.MAX_BODY_SIZE,
-  async fetch(req, server) {
+  async fetch(req: Request, server: Server) {
     // The peer address is only reachable from the server, and only here — capture it
     // before the middleware chain so the rate limiter can bucket per client even when
-    // there is no proxy in front of us (see security/client-ip.ts).
-    setSocketIp(req, server.requestIP(req)?.address);
+    // there is no proxy in front of us (see security/client-ip.ts). Over a unix socket
+    // there is none (null): the identity is then the proxy's forwarded header alone.
+    captureSocketIp(req, server);
 
     const start = performance.now();
     const res = await handler(req);
@@ -32,9 +33,10 @@ const server = Bun.serve({
   },
 });
 
-console.log(`Dédalo Publication API v2 running at http://${config.HOST}:${config.PORT}${config.BASE_PATH}`);
+const where = describeTarget(target);
+console.log(`Dédalo Publication API v2 running at ${where}${config.BASE_PATH}`);
 console.log(`Deployment mode: ${config.DEPLOYMENT_MODE}`);
-console.log(`Documentation: http://${config.HOST}:${config.PORT}${config.BASE_PATH}/docs`);
+console.log(`Documentation: ${where}${config.BASE_PATH}/docs`);
 
 // Both signals drain the same way: stop accepting, drop the interval that would keep the
 // loop alive, and hand the MariaDB connections back before exiting. Leaving pools open on

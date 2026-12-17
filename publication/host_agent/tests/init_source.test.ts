@@ -33,6 +33,7 @@ function stageSource(): void {
   put('.bun-sha256', '# bun-v1.4.3\n');
   put('publication/host_agent/package.json', JSON.stringify({ dependencies: { zod: '^4' }, devDependencies: { typescript: '^7' } }));
   put('publication/host_agent/src/index.ts', 'export {};\n');
+  put('publication/host_agent/deploy/install.sh', '#!/bin/sh\n');
   put('publication/host_agent/node_modules/zod/package.json', '{}');
   put('publication/server_api/v2/.env.example', 'DB_HOST=localhost\n');
   put('publication/server_api/v1/config_api/sample.server_config_api.php', '<?php\n');

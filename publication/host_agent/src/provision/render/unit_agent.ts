@@ -37,13 +37,39 @@
  * prefix (absent is fine, never 226/NAMESPACE). The home layout's site logs live in
  * `/var/log/nginx/<domain>` (layout.ts webLogBase), under NGINX_CONFIGTEST_WRITE_PATHS already.
  *
+ * BINDS ARE ITS OWN (RCZ-049, RCY-104's class at the agent): the agent account is root-reaching (sudo
+ * configtest, polkit reload), so no code running as it may hold a sibling's loopback agent port.
+ * A TLS agent may bind only its own listener port, a unix one no IP port at all (`SocketBindAllow=`
+ * + `SocketBindDeny=any`, systemd 249 cgroup bind hooks — an IP-family rule: its unix socket and
+ * every outbound connection are untouched). Every child of the unit is fenced with it (the sudo'd
+ * configtest, php -l, systemctl): none binds a port. The v1 PHP-FPM pool, which runs pushed v1
+ * code, is the distribution's master — NOT fenced here (an OWNER topology question, RCZ-049).
+ *
  * HOST-WIDE STATE (spec S11, §13.5). Every agent gets PUBHOST_GROUP (dedalo_pubhost) through
  * SupplementaryGroups= — it opens the host web lock read-only to flock it (no write path needed),
  * and on nginx `conf_d` writes its own map contribution in the sticky contrib directory (its only
  * host-wide write path, `-` prefixed). No existing account is ever modified to join it.
  *
+ * ROOT'S ROTATOR RUNS FIRST (RCZ-047 follow-up). A rotation killed inside its closed-directory
+ * window (SIGKILL at its TimeoutStartSec, the OOM killer, a power cut) leaves audit/ root 0700; the
+ * agent's boot preflight then cannot reach its trail, and Restart=always would spend the start
+ * limit in seconds. So the unit WANTS `<unit>-audit-rotate.service` and is ordered AFTER it: every
+ * start — boot, apply, an automatic restart — first runs root's rotator (a oneshot: recover, +a,
+ * reopen; a due rotation too), in ITS own root sandbox. Wants, not Requires: a BROKEN rotation
+ * (evidence kept, exit 1) never keeps the agent down — its preflight judges the trail itself and
+ * waits out a closed directory within a bound (instance/roots.ts). Not ExecStartPre=+: that would
+ * run root code under this unit, outside the rotator's own confinement, and restate its command.
+ *
  * THE systemd PROFILE (spec S10, ./systemd_floors.ts): every directive form is dated and at most
  * SYSTEMD_FLOOR (249; LoadCredential= delivers the token); `checkDirectives` throws otherwise.
+ *
+ * WHAT IT RUNS IS ROOT'S (owner ruling 2026-12-16, RCZ-057): `<host_base>/runtime/<instance>/bun` on
+ * the copy's own `src/index.ts`, with `--no-env-file --no-install --config=<the copy's empty bunfig>`,
+ * from the copy (provision/agent_runtime.ts, installed by apply from a judged agent_dir). NEVER bun_bin
+ * or agent_dir: in the home layout both sit under the site account's home, and a home handed back to
+ * that account would hand it this root-reaching account's code (gate: the unit census of
+ * tests/provision_agent_runtime.test.ts). `<bun> <entry>`, not `bun run`: no node shim links in the
+ * unit's PrivateTmp (render/unit_v2.ts says why that matters under SELinux).
  *
  * Apache's `-t` writes nothing while Apache runs. Debian's apache2ctl creates /run/apache2 and
  * /run/lock/apache2 only when they are MISSING (Apache not started since boot, /run is tmpfs);
@@ -53,8 +79,11 @@
  */
 
 import { dirname, join } from 'node:path';
+import { AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_ENTRY, runtimeBun } from '../agent_runtime';
+import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import type { AgentLayout } from '../layout';
 import { PUBHOST_GROUP, SERVICE_TOKEN_CREDENTIAL } from '../layout';
+import { auditRotateUnitName } from './audit_rotate';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts, UnitGroups } from './types';
 import { artifact } from './types';
@@ -79,6 +108,12 @@ export const NNP_IMPLYING_DIRECTIVES = Object.freeze([
 
 /** Paths `nginx -t` writes as root (logs, temp dirs). Apache's `-t` writes nothing while Apache runs (header). */
 export const NGINX_CONFIGTEST_WRITE_PATHS = Object.freeze(['-/var/log/nginx', '-/var/lib/nginx']);
+
+/** The agent's ExecStart: root's copy of Bun on the copy's entry, with no env file, no install and the copy's empty bunfig. */
+export function agentExecStart(layout: AgentLayout): string {
+  const dir = layout.agentRuntimeDir;
+  return `${runtimeBun(layout)} --no-env-file --no-install ${BUN_CONFIG_FLAG_PREFIX}${join(dir, AGENT_RUNTIME_BUNFIG)} ${join(dir, AGENT_RUNTIME_ENTRY)}`;
+}
 
 /** The ambient variable naming the env file src/config.ts parses (ENV_FILE_VAR). */
 export const AGENT_ENV_FILE_VAR = 'DEDALO_HOST_AGENT_ENV_FILE';
@@ -119,6 +154,11 @@ export function nginxLogWritePaths(layout: AgentLayout): string[] {
  * listener (the socket's group) and absent on tls; SupplementaryGroups= is
  * agentSupplementaryGroups(). The renderer emits its lines from this, plan.ts judges with it.
  */
+/** The agent's bind fence: its TLS port, or (unix listener) no IP port at all. */
+export function agentBindLines(layout: AgentLayout): string[] {
+  return layout.listen.kind === 'tls' ? [`SocketBindAllow=tcp:${layout.listen.port}`, 'SocketBindDeny=any'] : ['SocketBindDeny=any'];
+}
+
 export function agentUnitGroups(layout: AgentLayout): UnitGroups {
   return {
     group: layout.listen.kind === 'unix' ? layout.identity.engineGroup : null,
@@ -162,8 +202,11 @@ export const agentUnitRenderer: Renderer = {
       `Documentation=file://${layout.declarationPath}`,
       `After=network-online.target`,
       `Wants=network-online.target`,
-      `AssertPathIsDirectory=${layout.agentDir}`,
-      `AssertFileIsExecutable=${layout.bunBin}`,
+      // a rotation killed inside its closed-directory window is reopened BEFORE the agent starts (see the header)
+      `Wants=${auditRotateUnitName(layout)}.service`,
+      `After=${auditRotateUnitName(layout)}.service`,
+      `AssertPathIsDirectory=${layout.agentRuntimeDir}`,
+      `AssertFileIsExecutable=${runtimeBun(layout)}`,
       `StartLimitIntervalSec=300`,
       `StartLimitBurst=5`,
       ``,
@@ -182,14 +225,15 @@ export const agentUnitRenderer: Renderer = {
       );
     }
     lines.push(
-      `WorkingDirectory=${layout.agentDir}`,
-      `# The PINNED bun, never one on PATH.`,
-      `ExecStart=${layout.bunBin} run ${layout.agentEntry}`,
+      `# Root's copy of the pinned Bun and the agent's code (RCZ-057) — never bun_bin or agent_dir, never a Bun on PATH.`,
+      `WorkingDirectory=${layout.agentRuntimeDir}`,
+      `ExecStart=${agentExecStart(layout)}`,
       `Environment=NODE_ENV=production`,
       `# src/config.ts PARSES this file itself (no EnvironmentFile=: one parser, one grammar).`,
       `Environment=${AGENT_ENV_FILE_VAR}=${layout.envFile}`,
     );
     if (runtimeDirectory !== null) lines.push(`RuntimeDirectory=${runtimeDirectory}`, `RuntimeDirectoryMode=0750`);
+    lines.push(`# Binds: its own listener only, never a sibling's loopback port (RCZ-049; see the header).`, ...agentBindLines(layout));
     lines.push(
       `# The bearer: a root-only file -> $CREDENTIALS_DIRECTORY/${SERVICE_TOKEN_CREDENTIAL}. Never in an env file.`,
       `LoadCredential=${SERVICE_TOKEN_CREDENTIAL}:${layout.serviceTokenPath}`,

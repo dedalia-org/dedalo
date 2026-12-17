@@ -21,17 +21,23 @@
  * directions at every apply — the instance applied second is refused, never only the first one at
  * its next apply. One engine_group shared by two instances is the normal case (one work system).
  *
- * LOOPBACK PORTS, ONE SET PER INSTANCE (RCY-104, RCY-265): v2.port, its scratch band
- * (render/unit_v2.ts v2ScratchBand: the ports the scratch template may bind and polkit lets the
- * agent start it on) and a loopback TLS agent listener. Two instances' sets never meet, so each
- * unit's own-port bind rule (SocketBindAllow=) never admits a sibling's port.
+ * v2 SOCKETS, ONE TREE PER INSTANCE (RCY-104; owner ruling 2026-12-16, RCZ-049): v2 has no port.
+ * Its live socket and every scratch slot's live in `<V2_RUNTIME_BASE>/<instance>/` (layout.ts
+ * v2Sockets, derived from the instance name, which holds no '/'): two trees overlap only when the
+ * instance names are equal — refused first below (one declaration per instance). So no grant of
+ * one (polkit's slots, the units' RuntimeDirectory=) reaches the other's; held by
+ * tests/provision_siblings.test.ts (every socket path of one never inside the other's tree).
+ *
+ * LOOPBACK PORTS (RCY-265): only a loopback TLS agent listener holds one now; two instances never
+ * share it.
  *
  * Pure, ZERO-DEPENDENCY (tests/provision_zero_dep.test.ts): the CLI reads and parses the
  * sibling declarations (schema.ts), this module only judges the derived layouts.
  */
 import type { AgentLayout, SiteV1Layout } from './layout';
 import { isLoopbackListenHost, pathsOverlap, sameListenHost } from './layout';
-import { bandPorts, v2ScratchBand } from './render/unit_v2';
+import { agentUnitGroups } from './render/unit_agent';
+import { v2UnitGroups } from './render/unit_v2';
 
 export interface Sibling {
   /** The declaration file, named in every refusal. */
@@ -89,9 +95,16 @@ function namedGroup(what: string, name: string, ids: SiblingIds | null, engine: 
   return { what, name, gid: ids?.groupId(name) ?? null, engine };
 }
 
-/** The groups that OPEN an instance: v2.group (reads v2.env) and engine_group (its agent socket). */
+/**
+ * The groups that OPEN an instance: v2.group (reads v2.env), engine_group (its agent socket) and the
+ * v2 socket group (connects to v2: owner ruling 2026-12-17, Q5 — the web account and the agent only,
+ * so a sibling's account holding it is a refusal like any other).
+ */
 function openingGroups(layout: AgentLayout, ids: SiblingIds | null): GroupRef[] {
-  const refs = [namedGroup('v2.group', layout.identity.v2Group, ids, false)];
+  const refs = [
+    namedGroup('v2.group', layout.identity.v2Group, ids, false),
+    namedGroup('the v2 socket group', layout.v2.socketGroup, ids, false),
+  ];
   const engine = layout.identity.engineGroup;
   if (engine !== null) refs.push(namedGroup('engine_group', engine, ids, true));
   return refs;
@@ -108,9 +121,25 @@ function principalGroups(user: string, field: string, ids: SiblingIds): GroupRef
   ];
 }
 
-/** Every group an instance's side holds: its declared groups and every group of its principals. */
+/**
+ * RCZ-171: the groups systemd GRANTS an instance's units at run time (Group=/SupplementaryGroups= of
+ * the agent and v2 units) — the account database (`id -G`) never shows them, yet the process holds them.
+ */
+function unitGrantedGroups(layout: AgentLayout, ids: SiblingIds | null): GroupRef[] {
+  const named: [string, string][] = [];
+  for (const [unit, groups] of [['agent unit', agentUnitGroups(layout)], ['v2 unit', v2UnitGroups(layout)]] as const) {
+    if (groups.group !== null) named.push([`the ${unit}'s Group=`, groups.group]);
+    for (const group of groups.supplementary) named.push([`a group the ${unit} holds (SupplementaryGroups=)`, group]);
+  }
+  // The declared ones (v2.group, engine_group) are already held through openingGroups, with the
+  // engine_group's shared-by-design exemption: only the groups no declaration field names remain.
+  const declared = new Set([layout.identity.v2Group, layout.identity.engineGroup, layout.v2.socketGroup]);
+  return named.filter(([, name]) => !declared.has(name)).map(([what, name]) => namedGroup(what, name, ids, false));
+}
+
+/** Every group an instance's side holds: its declared groups, its units' run-time groups and every group of its principals. */
 function heldGroups(layout: AgentLayout, ids: SiblingIds | null): GroupRef[] {
-  const refs = openingGroups(layout, ids);
+  const refs = [...openingGroups(layout, ids), ...unitGrantedGroups(layout, ids)];
   if (ids === null) return refs;
   for (const [user, field] of principals(layout)) refs.push(...principalGroups(user, field, ids));
   return refs;
@@ -196,29 +225,16 @@ function unitClash(own: AgentLayout, other: AgentLayout, clash: Clash): void {
   }
 }
 
-/** One loopback port of an instance and what it is. */
-interface PortRef {
-  readonly port: number;
-  readonly what: string;
-}
-
-/**
- * An instance's loopback ports: v2.port, its scratch band, and a loopback TLS agent listener
- * (127.0.0.0/8 or ::1 — a v2 service bound to a dual-stack `localhost` holds both).
- */
-function loopbackPortRefs(layout: AgentLayout): PortRef[] {
-  const band = v2ScratchBand(layout.v2.port);
-  const refs: PortRef[] = [{ port: layout.v2.port, what: `v2.port ${layout.v2.port}` }];
-  // Worded from v2.port (the declared field that moves the band): the engine's draft form names the field by the first word.
-  for (const port of bandPorts(band)) refs.push({ port, what: `v2.port ${layout.v2.port}'s scratch port ${port} (its band ${band.first}-${band.last})` });
+/** An instance's loopback TLS agent listener port (127.0.0.0/8 or ::1), or null: v2 holds none (RCZ-049). */
+function loopbackListenerPort(layout: AgentLayout): number | null {
   const { listen } = layout;
-  if (listen.kind === 'tls' && isLoopbackListenHost(listen.host)) refs.push({ port: listen.port, what: `listen ${listen.host}:${listen.port}` });
-  return refs;
+  return listen.kind === 'tls' && isLoopbackListenHost(listen.host) ? listen.port : null;
 }
 
-/** Every loopback port an instance holds: v2.port, its scratch band, a loopback agent listener. */
+/** Every loopback port an instance holds: its loopback agent listener, if any. */
 export function loopbackPorts(layout: AgentLayout): ReadonlySet<number> {
-  return new Set(loopbackPortRefs(layout).map(ref => ref.port));
+  const port = loopbackListenerPort(layout);
+  return new Set(port === null ? [] : [port]);
 }
 
 /** Every loopback port the given instances hold together: what a port proposer must step past. */
@@ -226,26 +242,11 @@ export function heldLoopbackPorts(layouts: readonly AgentLayout[]): ReadonlySet<
   return new Set(layouts.flatMap(layout => [...loopbackPorts(layout)]));
 }
 
-/**
- * The ports a v2.port would make an instance hold: itself and its scratch band. A proposer
- * (init's draft, the engine's draft form) offers a v2.port only when NONE of them is held — never
- * the next port up alone, which is in the band of the instance below it.
- */
-export function v2PortSet(port: number): number[] {
-  return [port, ...bandPorts(v2ScratchBand(port))];
-}
-
-/** RCY-104/265: the two instances' loopback port sets never meet — one comparison, both directions. */
+/** RCY-265: two loopback agent listeners on one port — one comparison, both directions. */
 function loopbackPortClashes(own: AgentLayout, other: AgentLayout, clash: Clash): void {
-  const theirs = new Map(loopbackPortRefs(other).map(ref => [ref.port, ref.what]));
-  for (const mine of loopbackPortRefs(own)) {
-    const what = theirs.get(mine.port);
-    if (what === undefined) continue;
-    clash(
-      `${mine.what} is that instance's ${what}`,
-      "give each instance its own loopback ports (v2.port, the scratch band beside it and a loopback agent listener never meet another instance's)",
-    );
-  }
+  const mine = loopbackListenerPort(own);
+  if (mine === null || mine !== loopbackListenerPort(other)) return;
+  clash(`listen port ${mine} is that instance's loopback agent listener port`, 'give each instance its own listener port');
 }
 
 /**
@@ -300,6 +301,24 @@ function rootClashes(own: AgentLayout, other: AgentLayout, clash: Clash): void {
 }
 
 /**
+ * RCZ-054: ONE media backend, ONE publication instance. The backend loads exactly one include
+ * (`<rulesDir>/dedalo_media_publication.apache.conf`, no instance in the name) from a directory
+ * each instance's apply chowns to ITS agent — two instances on one backend ping-pong that
+ * ownership and each agent overwrites the other's include (parsed by root at configtest). Judged
+ * on the unit and on the rules directory, both directions (the check is symmetric).
+ */
+function backendClash(own: AgentLayout, other: AgentLayout, clash: Clash): void {
+  const mine = own.media.backend;
+  const theirs = other.media.backend;
+  if (mine === null || theirs === null) return;
+  if (mine.unit !== theirs.unit && !overlap(mine.rulesDir, theirs.rulesDir)) return;
+  clash(
+    `media.backend.unit '${mine.unit}' (rules directory '${mine.rulesDir}') is that instance's media backend`,
+    "one work instance's media backend serves one publication instance (it loads one include): publish the other site with its own media mode",
+  );
+}
+
+/**
  * Every reason `own` cannot coexist with the given siblings; empty = isolated. `ids` resolves the
  * host's groups and accounts (the CLI's hostIds); null compares declared group NAMES only. Every
  * line starts with OUR declared field (src/core/publication_host/drafts.ts names the form field by
@@ -320,6 +339,7 @@ export function siblingRefusals(own: AgentLayout, siblings: readonly Sibling[], 
     siteClashes(own, other, clash);
     listenClash(own, other, clash);
     rootClashes(own, other, clash);
+    backendClash(own, other, clash);
   }
   return refusals;
 }

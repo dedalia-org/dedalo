@@ -6,11 +6,12 @@
  * `current` (the agent's atomic symlink swap, spec §3); the state is `shared/v2.env`, read by
  * systemd as root.
  *
- * LOOPBACK AND PORT ARE ENFORCED IN ExecStart, NOT WITH Environment=. systemd.exec(5):
- * settings from EnvironmentFile= override Environment= whatever their order, and v2.env is
- * operator-edited state — a HOST=0.0.0.0 there would publish v2 on every interface, past the
- * web server and its media rules. env(1) sets NODE_ENV/HOST/PORT after every file is loaded,
- * the same override the scratch template unit below applies to a release under test.
+ * THE SOCKET IS ENFORCED IN ExecStart, NOT WITH Environment= (owner ruling 2026-12-16, RCZ-049: v2
+ * listens on a per-instance unix socket, no loopback port). systemd.exec(5): settings from
+ * EnvironmentFile= override Environment= whatever their order, and v2.env is operator-edited state —
+ * a HOST=0.0.0.0/PORT there would publish v2 past the web server and its media rules. env(1) sets
+ * NODE_ENV and UNIX_SOCKET after every file is loaded (v2 reads no HOST/PORT once UNIX_SOCKET is
+ * set: server_api/v2 src/listen.ts), the same override the scratch template applies.
  *
  * BASE_PATH TOO, on an instance with a site: v2 builds every self-link (docs, their assets, the
  * spec URL, openapi `servers`) from BASE_PATH, and the web include (./web_include.ts) proxies
@@ -23,33 +24,42 @@
  * release.install promotes one, `current` does not exist and AssertPathIsDirectory= would fail
  * the start. The agent's polkit-granted `restart` starts it then.
  *
+ * THE BUN IS ROOT'S COPY (owner ruling 2026-12-16, RCZ-057): `<host_base>/runtime/<instance>/bun`
+ * (provision/agent_runtime.ts), never bun_bin — which in the home layout sits under the site
+ * account's home, so a home handed back to that account handed it code as the v2 user. Only the
+ * Bun moved: v2 runs the RELEASE tree (`current`, `scratch`) as before, the agent's to write.
+ *
  * MemoryDenyWriteExecute= is deliberately ABSENT: Bun's JIT needs W+X pages.
  *
  * THE systemd PROFILE (spec S10, ./systemd_floors.ts): every directive form is dated and at most
  * SYSTEMD_FLOOR; `checkDirectives` throws otherwise.
  *
  * THE SCRATCH TEMPLATE (`v2_scratch_unit`, `<v2.unit>-scratch@.service`): the agent boots a
- * release under test on a scratch port as THIS unit's instance `@<port>` (polkit grants exactly
- * start/stop of `<v2.unit>-scratch@<port>.service` for a port of the instance's SCRATCH BAND,
- * v2ScratchBand), never as its own child — pushed release code must not run with the agent's
- * credential, TLS key, sudo or polkit grants. Same user and sandbox as v2; runs `<v2>/scratch`
- * (the agent's symlink); no LoadCredential=, no [Install] (never enabled), Restart=no. Port and
- * loopback via env(1) for the same reason as above (an `Environment=PORT=%i` would lose to v2.env:
- * EnvironmentFile= overrides Environment=).
+ * release under test as THIS unit's instance `@<slot>` (polkit grants exactly start/stop of
+ * `<v2.unit>-scratch@<slot>.service`, slot 0-3: render/polkit.ts), never as its own child — pushed
+ * release code must not run with the agent's credential, TLS key, sudo or polkit grants. Same user
+ * and sandbox as v2; runs `<v2>/scratch` (the agent's symlink); no LoadCredential=, no [Install]
+ * (never enabled), Restart=no. Its socket is `scratch<slot>/v2.sock` of THIS instance's runtime tree
+ * (layout.ts v2Sockets): the template names its own instance, so no slot of it can land in a
+ * sibling's directory — the RCY-104 property, now by path instead of by port band.
  *
- * BINDS ARE THE INSTANCE'S OWN PORTS (RCY-104): one instance's v2 code must not bind a sibling's
- * loopback port (the sibling's site would proxy to it, its release health check would be answered
- * by it). The v2 unit may bind only `tcp:<v2.port>`, the scratch template only its band
- * (`SocketBindAllow=` + `SocketBindDeny=any`, systemd 249, cgroup bind hooks; port 0 — an
- * ephemeral bind — is never matched, so outbound connections are untouched). siblings.ts keeps
- * every instance's loopback ports (v2.port, the band, a loopback agent listener) disjoint. A
- * systemd built without its BPF framework skips the rule: the install's listener-identity proof
- * (releases/install.ts) is the check that never depends on it.
+ * EACH UNIT ITS OWN RuntimeDirectory= (layout.ts V2_RUNTIME_BASE): systemd creates it at the start,
+ * owned by User=/Group= with V2_RUNTIME_DIRECTORY_MODE, and removes it at the stop — a killed v2
+ * never leaves a stale socket, and only the v2 uid (and root) can create an entry in it: that is
+ * what the agent's identity proof reads (releases/listeners.ts). ProtectSystem=strict makes a
+ * RuntimeDirectory= writable by itself; v2 writes nothing else.
+ *
+ * NO TCP AT ALL (RCZ-049, RCY-104): `SocketBindDeny=any` (systemd 249 cgroup bind hooks) — v2 binds
+ * no IP port, so no instance's v2 code can hold a port anything trusts. An IP-family rule: the unix
+ * socket and every outbound connection (MariaDB over TCP) are untouched; RestrictAddressFamilies=
+ * keeps AF_UNIX (the listener) and AF_INET/AF_INET6 (the database). A systemd built without its
+ * BPF framework skips the rule; nothing then listens on TCP anyway (UNIX_SOCKET is env(1)'s).
  */
 
 import { join } from 'node:path';
+import { runtimeBun } from '../agent_runtime';
 import type { AgentLayout } from '../layout';
-import { HOME_TREES } from '../layout';
+import { HOME_TREES, MODES, V2_SOCKET_NAME } from '../layout';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts, UnitGroups } from './types';
 import { artifact } from './types';
@@ -59,8 +69,17 @@ import { v2MountPath } from './web_include';
 export const V2_ENTRY = 'src/index.ts';
 /** The env file under `<state>/publication_api/v2/shared/` (spec §3). */
 export const V2_ENV_FILE_NAME = 'v2.env';
-export const V2_LOOPBACK_HOST = '127.0.0.1';
 export const ENV_BIN = '/usr/bin/env';
+
+/**
+ * THE RUNTIME DIRECTORY'S MODE, from layout.ts MODES.v2Runtime (owner ruling 2026-12-17, Q5/RCZ-049):
+ * owner (the v2 uid) rwx — it binds and, on a clean stop, unlinks its socket; group (the instance's
+ * v2 SOCKET GROUP, the units' Group=: v2UnitGroups) traverse only; others nothing. The socket inside
+ * is 0660 (server_api/v2 src/listen.ts SOCKET_MODE) with the same group (v2's egid). The group's
+ * members are exactly the web server's account (it proxies v2) and the agent (SupplementaryGroups=):
+ * no sibling's account, and v2.group — which reads v2.env — is not it. DAC only.
+ */
+export const V2_RUNTIME_DIRECTORY_MODE = `0${MODES.v2Runtime.mode.toString(8)}`;
 
 /**
  * `<bun> <entry>`, never `<bun> run <entry>`: `bun run` writes its node shim links into the unit's
@@ -68,16 +87,27 @@ export const ENV_BIN = '/usr/bin/env';
  * when it removes that directory at the stop — one AVC per stop (measured, RHEL 9.8, the EL drill's
  * first v2 push). A file entry needs no shim.
  */
-export function v2ExecStart(layout: AgentLayout, port: string = String(layout.v2.port)): string {
+export function v2ExecStart(layout: AgentLayout, socket: string = layout.v2.sockets.live): string {
   // API_PATH_PATTERN ([A-Za-z0-9._/-], no '..'): no '%' specifier, no quote, no '$', no space — a bare word to systemd.
+  // The socket path is derived from the instance (INSTANCE_PATTERN) plus fixed names, and `%i` (the scratch slot).
   const mount = v2MountPath(layout);
   const basePath = mount === null ? '' : ` BASE_PATH=${mount}`;
-  return `${ENV_BIN} NODE_ENV=production HOST=${V2_LOOPBACK_HOST} PORT=${port}${basePath} ${layout.bunBin} ${V2_ENTRY}`;
+  return `${ENV_BIN} NODE_ENV=production UNIX_SOCKET=${socket}${basePath} ${runtimeBun(layout)} ${V2_ENTRY}`;
 }
 
-/** Both v2 units' groups (./types.ts UnitGroups): Group=<v2.group>, no SupplementaryGroups=. plan.ts judges v2 with it. */
+/** The scratch template's socket: its own RuntimeDirectory= (the slot is `%i`) + the socket name. */
+export function v2ScratchSocketTemplate(layout: AgentLayout): string {
+  return `/run/${layout.v2.sockets.scratchRuntimeDirectory}/${V2_SOCKET_NAME}`;
+}
+
+/**
+ * Both v2 units' groups (./types.ts UnitGroups; plan.ts judges v2 with it): Group= is the socket
+ * group (Q5) — systemd gives the RuntimeDirectory= the unit's Group=, and v2's socket takes its
+ * egid, so the web server's account reaches the socket through it; v2.group (v2.env, the shared
+ * tree) is held as SupplementaryGroups=, read access unchanged.
+ */
 export function v2UnitGroups(layout: AgentLayout): UnitGroups {
-  return { group: layout.identity.v2Group, supplementary: [] };
+  return { group: layout.v2.socketGroup, supplementary: [layout.identity.v2Group] };
 }
 
 /** The Group=/SupplementaryGroups= lines, from v2UnitGroups — never written by hand. */
@@ -89,36 +119,15 @@ function v2GroupLines(layout: AgentLayout): string[] {
   ];
 }
 
-/** A closed range of loopback TCP ports, both ends included. */
-export interface PortBand {
-  readonly first: number;
-  readonly last: number;
-}
-
-/** How many ports the scratch template may bind (one scratch is live at a time: the per-API lock). */
-export const V2_SCRATCH_PORT_COUNT = 4;
-
-/**
- * THE SCRATCH BAND of an instance: the V2_SCRATCH_PORT_COUNT ports right above v2.port (right
- * below when that would pass 65535). ONE definition, read by this template's SocketBindAllow=,
- * the polkit grant (./polkit.ts), the sibling judgment (../siblings.ts) and the agent's scratch
- * boot (src/exec.ts, src/releases/install.ts — from V2_HEALTH_URL's port, which derive() pins
- * to v2.port).
- */
-export function v2ScratchBand(v2Port: number): PortBand {
-  const above = v2Port + V2_SCRATCH_PORT_COUNT <= 65535;
-  const first = above ? v2Port + 1 : v2Port - V2_SCRATCH_PORT_COUNT;
-  return Object.freeze({ first, last: first + V2_SCRATCH_PORT_COUNT - 1 });
-}
-
-/** Every port of a band, ascending. */
-export function bandPorts(band: PortBand): number[] {
-  return Array.from({ length: band.last - band.first + 1 }, (_, index) => band.first + index);
-}
-
-/** The bind rule lines: only `allowed` (a port or a `first-last` range), every other positive port denied. */
-function bindLines(allowed: string): string[] {
-  return [`SocketBindAllow=tcp:${allowed}`, `SocketBindDeny=any`];
+/** The listener lines both v2 units share: its own runtime directory, and no IP bind at all. */
+function listenLines(runtimeDirectory: string): string[] {
+  return [
+    `# Its socket's directory: created at the start (User=/Group=, the mode below), removed at the stop.`,
+    `RuntimeDirectory=${runtimeDirectory}`,
+    `RuntimeDirectoryMode=${V2_RUNTIME_DIRECTORY_MODE}`,
+    `# No TCP: v2 listens on its unix socket only (RCZ-049); outbound connections are untouched.`,
+    `SocketBindDeny=any`,
+  ];
 }
 
 function refuseSharedUser(kind: string, layout: AgentLayout): void {
@@ -134,7 +143,7 @@ function refuseSharedUser(kind: string, layout: AgentLayout): void {
 /** The sandbox both v2 units share (the public-facing code, current or under test). */
 function v2Sandbox(layout: AgentLayout): string[] {
   // v2's OWN paths (it runs no configtest, so the host-wide agent fact of spec S10 does not apply).
-  const homeBound = HOME_TREES.test(layout.state.root) || HOME_TREES.test(layout.bunBin);
+  const homeBound = HOME_TREES.test(layout.state.root) || HOME_TREES.test(runtimeBun(layout));
   return [
     `NoNewPrivileges=yes`,
     `ProtectSystem=strict`,
@@ -180,7 +189,7 @@ export const v2UnitRenderer: Renderer = {
       `After=network-online.target`,
       `Wants=network-online.target`,
       `AssertPathIsDirectory=${current}`,
-      `AssertFileIsExecutable=${layout.bunBin}`,
+      `AssertFileIsExecutable=${runtimeBun(layout)}`,
       `AssertFileIsExecutable=${ENV_BIN}`,
       `StartLimitIntervalSec=300`,
       `StartLimitBurst=5`,
@@ -193,13 +202,12 @@ export const v2UnitRenderer: Renderer = {
       `WorkingDirectory=${current}`,
       `# State outside the code (spec §3), read by systemd as root.`,
       `EnvironmentFile=${envFile}`,
-      `# NODE_ENV/HOST/PORT (and BASE_PATH, the web include's mount path) set by env(1) AFTER the file:`,
-      `# v2.env cannot move v2 off loopback, nor off the path the web include proxies.`,
+      `# NODE_ENV/UNIX_SOCKET (and BASE_PATH, the web include's mount path) set by env(1) AFTER the file:`,
+      `# v2.env cannot move v2 off its socket, nor off the path the web include proxies.`,
       `ExecStart=${v2ExecStart(layout)}`,
       ``,
       ...v2Sandbox(layout),
-      `# Binds only its own port (RCY-104): never a sibling instance's loopback port.`,
-      ...bindLines(String(layout.v2.port)),
+      ...listenLines(layout.v2.sockets.liveRuntimeDirectory),
       ``,
       `Restart=always`,
       `RestartSec=3`,
@@ -232,19 +240,18 @@ export const v2ScratchUnitRenderer: Renderer = {
     refuseSharedUser('v2_scratch_unit', layout);
     const { identity } = layout;
     const scratch = layout.state.apis.v2.scratch;
-    const band = v2ScratchBand(layout.v2.port);
     const envFile = join(layout.state.apis.v2.shared, V2_ENV_FILE_NAME);
     const lines = [
       `# GENERATED by publication/host_agent/src/provision/render/unit_v2.ts — do NOT edit.`,
       `# Derived from ${layout.declarationPath}; a hand edit is refused by 'provision check' as drift.`,
-      `# TEMPLATE: the agent starts/stops '<this unit>@<port>' (polkit) to health-check a release`,
-      `# under test on a scratch port. Never enabled; the agent repoints ${scratch} first.`,
+      `# TEMPLATE: the agent starts/stops '<this unit>@<slot>' (polkit, slot 0-3) to health-check a release`,
+      `# under test on that slot's socket. Never enabled; the agent repoints ${scratch} first.`,
       ``,
       `[Unit]`,
-      `Description=Dedalo Publication API v2 scratch boot on port %i - instance ${layout.instance}`,
+      `Description=Dedalo Publication API v2 scratch boot in slot %i - instance ${layout.instance}`,
       `Documentation=file://${layout.declarationPath}`,
       `AssertPathIsDirectory=${scratch}`,
-      `AssertFileIsExecutable=${layout.bunBin}`,
+      `AssertFileIsExecutable=${runtimeBun(layout)}`,
       `AssertFileIsExecutable=${ENV_BIN}`,
       ``,
       `[Service]`,
@@ -254,13 +261,13 @@ export const v2ScratchUnitRenderer: Renderer = {
       `# The release under test (the agent's scratch symlink), never the agent's own uid.`,
       `WorkingDirectory=${scratch}`,
       `EnvironmentFile=${envFile}`,
-      `# NODE_ENV/HOST/PORT (and BASE_PATH, as the v2 unit) set by env(1) AFTER the file: v2.env cannot move it off loopback.`,
-      `ExecStart=${v2ExecStart(layout, '%i')}`,
+      `# NODE_ENV/UNIX_SOCKET (and BASE_PATH, as the v2 unit) set by env(1) AFTER the file: v2.env cannot move it off its socket.`,
+      `ExecStart=${v2ExecStart(layout, v2ScratchSocketTemplate(layout))}`,
       `# No LoadCredential=: the scratch boot holds no secret of the agent.`,
       ``,
       ...v2Sandbox(layout),
-      `# Binds only the instance's scratch band (RCY-104), the ports polkit lets the agent start it on.`,
-      ...bindLines(`${band.first}-${band.last}`),
+      `# The slot's own directory of THIS instance's runtime tree (RCY-104: never a sibling's).`,
+      ...listenLines(layout.v2.sockets.scratchRuntimeDirectory),
       ``,
       `Restart=no`,
       `TimeoutStopSec=30`,

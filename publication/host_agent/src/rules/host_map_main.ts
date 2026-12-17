@@ -202,7 +202,11 @@ async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
   });
   if (outcome.result === 'configtest_failed') {
     deps.log(`[host-map] nginx configtest refused the map (exit ${outcome.configtest.code}); ${outcome.restored}:\n${txnOutput(outcome.configtest)}`);
-    return writeResult(deps, 'configtest_failed', { ...common, host_hash: loadedHash(deps) });
+    // RCZ-051: the RESTORED file is what nginx serves, so `contributions` must describe IT — the
+    // previous result's loaded set (writeResult's default), never plan.kept, which nginx never
+    // loaded. Recording plan.kept here made hostMapStatus report this instance's NEW hash as loaded
+    // and the engine skip every later push as 'current'.
+    return writeResult(deps, 'configtest_failed', { refused: plan.refused, invalid: plan.invalid, host_hash: loadedHash(deps) });
   }
   if (outcome.result === 'reload_failed' && outcome.rollback !== undefined) {
     // nginx died at the reload and the map was ROLLED BACK (txn.ts): the rendered file is not on

@@ -45,7 +45,7 @@ module off in the v1 directory.
 ## SELinux
 
 **SELinux.** On a host where SELinux is enforcing or permissive (`getenforce`), `provision
-apply` registers the file contexts of the instance's own paths and the v2 port, then relabels
+apply` registers the file contexts of the instance's own paths, then relabels
 them (`restorecon`), before any service starts. A permissive host is labelled too, so a later
 switch to enforcing breaks nothing. On a host where SELinux is disabled but its policy is
 installed, the rules are registered and nothing is relabelled. What gets which type
@@ -58,10 +58,13 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 | `/home/museum.org/dedalo/publication_api` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api/v1` | `a` | `httpd_sys_content_t` | v1 only: httpd serves it, the v1 pool reads it |
 | `/home/museum.org/dedalo/publication_api/v2` | `a` | `dedalo_publication_v2_t` | systemd must read `v2.env` and the release links to start v2, which it may not under the home's own `user_home_t`; httpd may not read it under any boolean. The type comes from the publication host's own policy module (below) |
+| `/run/dedalo_publication_v2/museum_org` | `a` | `dedalo_publication_v2_run_t` | v2's socket and the directories systemd creates for it at each start: httpd may pass through, write to the socket and connect to v2, and nothing else. The type comes from the policy module (below) |
 | `/home/museum.org/dedalo/rules` | `a` | `httpd_config_t` | the media rules, included by the web server |
 | `/home/museum.org/host_agent` | `a` | `usr_t` | the agent's code (no secret) |
 | `/home/museum.org/.bun/bin` | `a` | `usr_t` | the site's Bun directory |
 | `/home/museum.org/.bun/bin/bun` | `f` | `bin_t` | systemd may start it |
+| `/var/lib/dedalo_publication_host/_host/runtime/museum_org` | `a` | `usr_t` | root's own copy of the agent's code and the site's Bun, which the agent and the Publication API v2 run |
+| `/var/lib/dedalo_publication_host/_host/runtime/museum_org/[0-9a-f]{64}/bun` | `f` | `bin_t` | its Bun, in each version of the copy (`current` points at the one in use): systemd may start it |
 | `/var/lib/dedalo_publication_host/_host/audit_rotator/museum_org` | `a` | `usr_t` | root's own copy of the audit rotator, which the hourly audit-rotate unit runs: never the site's agent or Bun |
 | `/var/lib/dedalo_publication_host/_host/audit_rotator/museum_org/bun` | `f` | `bin_t` | its Bun: systemd may start it |
 | `/var/lib/dedalo_publication_host/museum_org/v1/tmp` | `a` | `httpd_sys_rw_content_t` | v1 only: the v1 pool's temporary files |
@@ -76,9 +79,24 @@ ours: `/var/log/httpd/museum.org` and `/var/log/nginx/museum.org` are `httpd_log
 policy's own `/var/log/httpd(/.*)?` and `/var/log/nginx(/.*)?` rules. Everything else keeps a type `httpd_t`
 cannot read: the v2 configuration (`v2.env`), the v2 releases and the audit log above all. The
 v1 configuration is readable by `httpd_t` (the v1 pool must read it) and is protected by its
-owner and mode instead (`museum_org_v1`, `0400`). The v2 port gets `http_port_t`, so httpd may
-proxy to it; a port the policy already gives another type (3306, 8080) is refused, and init
-proposes another.
+owner and mode instead (`museum_org_v1`, `0400`). v2 has no port: it listens on its own unix
+socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, and a v2 port label an earlier
+`provision apply` registered is removed.
+
+httpd reaches v2 through that socket. Two things let it, and `provision apply` sets up both:
+
+- **The socket's group.** Each instance has its own group, `museum_org_v2sock`. Only the web
+  server's account (`apache` or `nginx`) and the agent are in it. `provision apply` creates the
+  group, adds the web server's account to it, then reloads the web server so its new processes
+  pick up the group. No other instance's accounts are ever in it.
+- **The socket's SELinux type.** `/run/dedalo_publication_v2/museum_org` and everything under it
+  get the type `dedalo_publication_v2_run_t`, from the publication host's own policy module
+  (below). httpd may pass through those directories, write to the socket file and connect to v2.
+  It gets nothing else from this type.
+
+If the v2 API answers 503 on an enforcing host, look for a denial with
+`ausearch -m avc -c httpd -ts recent`, and check the socket's type with
+`ls -Z /run/dedalo_publication_v2/museum_org/live/`.
 
 ## The SELinux policy module
 
@@ -89,11 +107,12 @@ publication host's own policy module,
 `/var/lib/dedalo_publication_host/_host/dedalo_publication_host.cil` (CIL source, root `0644`,
 stamped on its first line like every file the provisioner writes, one for all the instances on
 the host), and installs it with `semodule -X 400 -i` before it registers the rule that names its
-type. It defines one file type and grants one thing:
+type. It defines two file types:
 
 | Type | Who may read it | Who may not |
 | --- | --- | --- |
-| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/home/museum.org/dedalo/publication_api/v2`, or `/srv/dedalo_publication_host/museum_org/publication_api/v2` in the system layout: releases, `shared/v2.env`, the `current` and `scratch` links) | systemd (`init_t`): the units' `EnvironmentFile=` and `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 over its port |
+| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/home/museum.org/dedalo/publication_api/v2`, or `/srv/dedalo_publication_host/museum_org/publication_api/v2` in the system layout: releases, `shared/v2.env`, the `current` and `scratch` links) | systemd (`init_t`): the units' `EnvironmentFile=` and `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 through its socket |
+| `dedalo_publication_v2_run_t`, the rule `-f a` on `/run/dedalo_publication_v2/museum_org`, which holds v2's socket | systemd creates and removes the directories at each v2 start and stop. httpd (`httpd_t`) may pass through them, write to the socket file, and connect to the v2 service (`unconfined_service_t`) through it | everything else |
 
 init lists it as `selinux.v2_policy`, a *will change* item. A site installed in its home before
 this module existed has its v2 tree typed `data_home_t`: the next `provision apply` (or init)
@@ -114,8 +133,8 @@ command that restores it if the run fails later:
 
 | Boolean | When init asks | What it lets httpd do |
 | --- | --- | --- |
-| `httpd_can_network_relay` | the v2 proxy (the default answer) | connect to the web ports, `http_port_t` included |
-| `httpd_can_network_connect` | the v2 proxy (second answer) | connect to **any** port |
+| `httpd_can_network_relay` | no longer asked: the v2 proxy goes to a unix socket, which this boolean does not govern | connect to the web ports, `http_port_t` included |
+| `httpd_can_network_connect` | no longer asked (as above) | connect to **any** port |
 | `httpd_can_network_connect_db` | (v1 only) v1 reaches MariaDB over TCP, not its socket | connect to database ports |
 | `httpd_enable_homedirs` | the home cannot carry the one-directory rule above (second answer) | search every home directory on the host and read `httpd_user_content_t` in all of them |
 | `httpd_use_nfs`, `httpd_use_cifs`, `httpd_use_fusefs` | the media are on a network mount (second answer) | read every mount of that kind on the host |
@@ -198,8 +217,10 @@ allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<ins
   install's own state, and the state the instances of this host share. They name
   *directories*, so a release you push tomorrow is already covered: a push changes nothing
   under `/etc/fapolicyd` and asks root for nothing.
-- That same Bun runs the agent, the Publication API v2, and the guided install when you run it
-  again. This file is all that lets it open a file fapolicyd types as a language, wherever the
+- The same lines are written for root's own copies of Bun under
+  `/var/lib/dedalo_publication_host/_host/`: the runtime copy (`runtime/<instance>/`), which the
+  agent and the Publication API v2 run, and the audit rotator's copy.
+- The site's Bun itself runs the guided install when you run it again, and `provision`. This file is all that lets it open a file fapolicyd types as a language, wherever the
   file is, so every directory of Dédalo's that it reads is named. The guided install keeps a
   PHP sample under `/var/lib/dedalo_publication_host_init/<instance>/kept/`, for instance.
 - The two lines that name `publication_api/v1` are there only when the instance serves the

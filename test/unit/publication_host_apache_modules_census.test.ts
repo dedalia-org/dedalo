@@ -45,8 +45,7 @@ const DECLARATION = {
 		unit: 'dedalo-publication-api-v2-census',
 		user: 'census_v2',
 		group: 'census_v2',
-		port: 3100,
-		health_url: 'http://127.0.0.1:3100/health',
+		health_url: 'http://localhost/health',
 	},
 } satisfies HostDeclaration;
 const INCLUDE = apacheWebInclude(derive(DECLARATION));

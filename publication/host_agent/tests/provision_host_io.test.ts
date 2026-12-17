@@ -21,6 +21,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -29,15 +30,16 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import type { ApplyReport, ProvisionIo } from '../src/provision/apply';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
 import { INSTANCE_MARKER, WEB_CONFIGTEST_CANDIDATES, derive } from '../src/provision/layout';
-import type { Action, PinExpectation } from '../src/provision/plan';
+import type { Action, PinExpectation, RuntimeInstallAction } from '../src/provision/plan';
 import { RENDERERS, plan as planWith } from '../src/provision/plan';
 import type { Renderer } from '../src/provision/render/types';
 import { recordPath } from '../src/provision/retire';
@@ -102,6 +104,8 @@ const stubExec: ProvisionExec = {
   semoduleRemove: () => ok,
   scratchInstances: () => ok,
   clearScratchInstance: () => ok,
+  v2SocketGroupCreate: () => ok,
+  v2SocketGroupJoin: () => ok,
   // The real door's checks (exec.ts removeTree), then the removal itself: BSD rm has no --one-file-system.
   removeTree: path => {
     const stats = lstatSync(path);
@@ -159,6 +163,9 @@ beforeAll(() => {
   }
   writeFileSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), '');
   chmodSync(join(SCRATCH, 'opt/host_agent/src/index.ts'), 0o644);
+  // …and its manifest (RCZ-057): root's agent runtime copy is package.json + src/ + the production
+  // dependencies it names (none here: a node_modules/ the gates below plant and remove is not one).
+  writeFileSync(join(SCRATCH, 'opt/host_agent/package.json'), '{"dependencies":{}}\n');
   // A real agent_dir holds the audit rotator's closure (RCY-100): root copies it from there.
   const packageRoot = join(import.meta.dir, '..');
   for (const rel of AUDIT_ROTATOR_FILES) {
@@ -239,12 +246,275 @@ describe('hostIo + observeHost on a real tree', () => {
       writeFileSync(bun, 'a newer bun');
       const after = observe();
       expect(after.auditRotator?.ownDigest).not.toBe(before);
-      const install = plan(layout, after).filter(a => a.op === 'renderer-install');
-      expect(install.map(a => [(a as { dir: string }).dir, (a as { why: string }).why])).toEqual([[layout.auditRotatorDir, 'digest']]);
+      const install = plan(layout, after).filter(a => a.op === 'renderer-install' || a.op === 'runtime-install');
+      // Both root copies hold the Bun: the rotator's and the agent runtime's (RCZ-057), each replaced —
+      // the runtime's as a new version directory beside the one serving (finding 7).
+      expect(install.map(a => [(a as { dir: string }).dir, (a as { why: string }).why])).toEqual([
+        [layout.auditRotatorDir, 'digest'],
+        [join(layout.agentRuntimeRoot, after.agentRuntime?.ownDigest as string), 'digest'],
+      ]);
+      expect(after.agentRuntime?.bunCurrent).toBe(false);
     } finally {
       writeFileSync(bun, '');
     }
     expect(observe().auditRotator?.ownDigest).toBe(before);
+  });
+
+  /**
+   * Puts agent_dir's code back and the runtime copy with it — in a `finally` (review round 3 #5): a red
+   * leg must never leave `current` naming another digest, or every later empty-plan gate goes red too.
+   */
+  const lstatExists = (path: string): boolean => {
+    try {
+      lstatSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const restoreAgentCode = (entry: string, code: string): ApplyReport => {
+    writeFileSync(entry, code);
+    return apply(plan(layout, observe()), io());
+  };
+
+  // Review finding 7: root's agent runtime copy is switched WHOLE. An apply that stops half-way
+  // through a new version — here the io dies at the version's second file, as a killed process
+  // stops: no code after that point runs — leaves `current` naming the previous version, every byte
+  // of it as it was, and the half-made directory never named. The next apply clears it, switches,
+  // and only after the restarts removes the previous version.
+  test('an apply stopped mid-install leaves the previous agent runtime serving, whole; the next one switches, then clears', () => {
+    const link = layout.agentRuntimeDir;
+    const bytesOf = (dir: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const rel of readdirSync(dir, { recursive: true }) as string[]) {
+        const path = join(dir, rel);
+        if (lstatSync(path).isFile()) out[rel] = readFileSync(path, 'utf8');
+      }
+      return out;
+    };
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    const serving = realpathSync(link);
+    const before = bytesOf(serving);
+    expect(Object.keys(before)).toEqual(expect.arrayContaining(['VERSION', 'bun', 'src/index.ts', 'package.json']));
+    const entry = join(layout.agentDir, 'src/index.ts');
+    const code = readFileSync(entry, 'utf8');
+    let restored: ApplyReport | undefined;
+    try {
+      writeFileSync(entry, `${code}// the next version\n`);
+      const first = plan(layout, observe());
+      const install = first.find(a => a.op === 'runtime-install') as RuntimeInstallAction;
+      expect(install).toMatchObject({ link, clear: false });
+      expect(install.dir).not.toBe(serving);
+      let copied = 0;
+      const live = io();
+      const dying: ProvisionIo = {
+        ...live,
+        installFile(src, dst, mode, owner, group) {
+          if (dst.startsWith(`${install.dir}/`) && ++copied === 2) throw new Error('stopped here');
+          return live.installFile?.(src, dst, mode, owner, group) ?? '';
+        },
+      };
+      expect(apply(first, dying).ok).toBe(false);
+      expect(realpathSync(link)).toBe(serving);
+      expect(bytesOf(serving)).toEqual(before);
+      expect(existsSync(install.dir)).toBe(true); // half-made, never named
+      expect(existsSync(join(install.dir, 'VERSION'))).toBe(false);
+      const second = plan(layout, observe());
+      expect(second.find(a => a.op === 'runtime-install')).toMatchObject({ dir: install.dir, clear: true });
+      // The previous version goes in the tail, after the restarts — never while it may still run.
+      const ops = second.map(a => a.op);
+      expect(ops.lastIndexOf('remove-tree')).toBeGreaterThan(ops.indexOf('restart'));
+      expect(apply(second, io()).failure).toBeNull();
+      expect(realpathSync(link)).toBe(install.dir);
+      expect(readFileSync(join(link, 'src/index.ts'), 'utf8')).toBe(`${code}// the next version\n`);
+      expect(readdirSync(layout.agentRuntimeRoot).sort()).toEqual([basename(install.dir), 'current'].sort());
+      expect(plan(layout, observe())).toEqual([]);
+    } finally {
+      restored = restoreAgentCode(entry, code);
+    }
+    expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Final review #8/#9, on a real tree: interruptions at each of the install's steps — a copy stopped,
+  // then the clear's `rm -rf` cut short (its retire temp left non-empty), then a copy stopped again —
+  // and the next apply still converges. The clear renames onto that temp: the install finishes a
+  // leftover there FIRST. Then the state the review names, built directly (a half-made version AND
+  // its non-empty retire temp): one apply converges, the next plan is empty.
+  test('interrupted twice and more (copy stopped, its clear\'s rm cut short, copy stopped): the next apply converges', () => {
+    const entry = join(layout.agentDir, 'src/index.ts');
+    const code = readFileSync(entry, 'utf8');
+    const installOf = (): RuntimeInstallAction => plan(layout, observe()).find(a => a.op === 'runtime-install') as RuntimeInstallAction;
+    const stopCopy = (dir: string): ProvisionIo => {
+      const live = io();
+      let copied = 0;
+      return {
+        ...live,
+        installFile(src, dst, mode, owner, group) {
+          if (dst.startsWith(`${dir}/`) && ++copied === 2) throw new Error('stopped here');
+          return live.installFile?.(src, dst, mode, owner, group) ?? '';
+        },
+      };
+    };
+    // rm -rf cut short: one file gone, the tree left (non-empty), the step failed.
+    const cutRm: ProvisionIo = {
+      ...io(),
+      exec: { ...stubExec, removeTree: path => (rmSync(join(path, 'package.json'), { force: true }), { code: 1, stdout: '', stderr: 'killed' }) },
+    };
+    let restored: ApplyReport | undefined;
+    try {
+      writeFileSync(entry, `${code}// interrupted twice\n`);
+      const dir = installOf().dir;
+      const temp = `${dir}.dedalo-provision.retired`;
+      expect(apply(plan(layout, observe()), stopCopy(dir)).ok).toBe(false);
+      expect(installOf()).toMatchObject({ clear: true, resumeRetired: false });
+      expect(apply(plan(layout, observe()), cutRm).ok).toBe(false);
+      expect(existsSync(dir)).toBe(false);
+      expect(readdirSync(temp).length).toBeGreaterThan(0);
+      expect(apply(plan(layout, observe()), stopCopy(dir)).ok).toBe(false);
+      expect(apply(plan(layout, observe()), io()).failure).toBeNull();
+      expect(realpathSync(layout.agentRuntimeDir)).toBe(dir);
+      expect(plan(layout, observe())).toEqual([]);
+      // The state itself: a half-made version of the digest installed now beside its non-empty retire temp.
+      writeFileSync(entry, `${code}// the state the review names\n`);
+      const next = installOf().dir;
+      expect(apply(plan(layout, observe()), stopCopy(next)).ok).toBe(false);
+      mkdirSync(`${next}.dedalo-provision.retired/src`, { recursive: true });
+      writeFileSync(`${next}.dedalo-provision.retired/src/left.ts`, 'left\n');
+      expect(installOf()).toMatchObject({ clear: true, resumeRetired: true });
+      expect(apply(plan(layout, observe()), io()).failure).toBeNull();
+      expect(realpathSync(layout.agentRuntimeDir)).toBe(next);
+      expect(readdirSync(layout.agentRuntimeRoot).sort()).toEqual([basename(next), 'current'].sort());
+      expect(plan(layout, observe())).toEqual([]);
+    } finally {
+      restored = restoreAgentCode(entry, code);
+    }
+    expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Review round 3 #0, the plan EXECUTED: an apply killed inside switchLink leaves the temp link
+  // `current.dedalo-provision.tmp` beside `current`. Installing, the switch clears that name itself —
+  // a removal planned after it would find it gone (ENOENT after the switch: no restart, no tail). Not
+  // installing, it is removed. Both converge; the next plan is empty.
+  test('a switch temp left by a killed apply: an install converges over it; with nothing to install it is removed', () => {
+    const entry = join(layout.agentDir, 'src/index.ts');
+    const code = readFileSync(entry, 'utf8');
+    const temp = join(layout.agentRuntimeRoot, 'current.dedalo-provision.tmp');
+    const serving = realpathSync(layout.agentRuntimeDir);
+    let restored: ApplyReport | undefined;
+    try {
+      symlinkSync(basename(serving), temp);
+      expect(apply(plan(layout, observe()), io()).failure).toBeNull();
+      expect(lstatExists(temp)).toBe(false);
+      expect(plan(layout, observe())).toEqual([]);
+      symlinkSync(basename(serving), temp);
+      writeFileSync(entry, `${code}// over a switch temp\n`);
+      const report = apply(plan(layout, observe()), io());
+      expect(report.failure).toBeNull();
+      expect(realpathSync(layout.agentRuntimeDir)).not.toBe(serving);
+      expect(lstatExists(temp)).toBe(false);
+      expect(plan(layout, observe())).toEqual([]);
+    } finally {
+      rmSync(temp, { force: true });
+      restored = restoreAgentCode(entry, code);
+    }
+    expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Review round 3 #4: the version directory is named by the digest the plan judged; the bytes copied
+  // are hashed as they are written and must make that digest before VERSION and the switch. agent_dir
+  // changed between plan and apply: refused, `current` still names the previous version, the directory
+  // never named; the next apply copies what agent_dir holds now.
+  test('agent_dir changed between plan and apply: the copy does not make its digest — refused before VERSION and the switch', () => {
+    const entry = join(layout.agentDir, 'src/index.ts');
+    const code = readFileSync(entry, 'utf8');
+    const serving = realpathSync(layout.agentRuntimeDir);
+    let restored: ApplyReport | undefined;
+    try {
+      writeFileSync(entry, `${code}// judged\n`);
+      const judged = plan(layout, observe());
+      const dir = (judged.find(a => a.op === 'runtime-install') as RuntimeInstallAction).dir;
+      writeFileSync(entry, `${code}// changed after the plan\n`);
+      const report = apply(judged, io());
+      expect(report.ok).toBe(false);
+      expect(report.failure?.detail).toContain(`does not hold the digest it is named by`);
+      expect(realpathSync(layout.agentRuntimeDir)).toBe(serving);
+      expect(existsSync(join(dir, 'VERSION'))).toBe(false);
+      expect(apply(plan(layout, observe()), io()).failure).toBeNull();
+      expect(readFileSync(join(layout.agentRuntimeDir, 'src/index.ts'), 'utf8')).toBe(`${code}// changed after the plan\n`);
+      expect(existsSync(dir)).toBe(false);
+      expect(plan(layout, observe())).toEqual([]);
+    } finally {
+      restored = restoreAgentCode(entry, code);
+    }
+    expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // Review round 3 #4, the renderer class (owner ruling: same check): `renderer-install` copies IN
+  // PLACE, so the sources are hashed BEFORE the first byte is copied — agent_dir (or bun_bin, part of
+  // the audit rotator's identity) changed after the plan: refused, nothing copied, the previous copy
+  // keeps serving byte-for-byte and its VERSION unchanged. The next apply copies what agent_dir holds.
+  test("the audit rotator's copy: agent_dir or bun_bin changed after the plan — refused before any byte is copied", () => {
+    const rel = AUDIT_ROTATOR_FILES[0] as string;
+    const source = join(layout.agentDir, rel);
+    const bun = join(SCRATCH, 'bin/bun');
+    const original = readFileSync(source, 'utf8');
+    const copy = join(layout.auditRotatorDir, rel);
+    const version = join(layout.auditRotatorDir, 'VERSION');
+    const served = { copy: readFileSync(copy, 'utf8'), bun: readFileSync(join(layout.auditRotatorDir, 'bun'), 'utf8'), version: readFileSync(version, 'utf8') };
+    const rotatorInstall = () => plan(layout, observe()).filter(a => a.op === 'renderer-install' && a.dir === layout.auditRotatorDir);
+    let restored: ApplyReport | undefined;
+    try {
+      for (const [what, change] of [
+        ['agent_dir', () => writeFileSync(source, `${original}// changed after the plan\n`)],
+        ['bun_bin', () => writeFileSync(bun, 'another bun after the plan')],
+      ] as const) {
+        writeFileSync(source, `${original}// judged\n`);
+        const judged = rotatorInstall();
+        expect(judged.length).toBe(1);
+        change();
+        const report = apply(judged, io());
+        expect([what, report.failure?.detail]).toEqual([what, expect.stringContaining('apply: the audit rotator in agent_dir no longer makes the digest the plan judged')]);
+        expect(readFileSync(copy, 'utf8')).toBe(served.copy);
+        expect(readFileSync(join(layout.auditRotatorDir, 'bun'), 'utf8')).toBe(served.bun);
+        expect(readFileSync(version, 'utf8')).toBe(served.version);
+        writeFileSync(bun, '');
+      }
+      expect(apply(rotatorInstall(), io()).failure).toBeNull();
+      expect(readFileSync(copy, 'utf8')).toBe(`${original}// judged\n`);
+    } finally {
+      writeFileSync(bun, '');
+      restored = restoreAgentCode(source, original);
+    }
+    expect(restored?.failure).toBeNull();
+    expect(plan(layout, observe())).toEqual([]);
+  });
+
+  // The one switch door (finding 7): a name beside the link only; an existing link replaced by rename
+  // (never a moment without one), no temp left; a rename that fails (a real directory in the way)
+  // removes its temp and says so.
+  test('switchLink: a name beside it only; replaced by rename, no temp left; a failed rename leaves nothing of its own', () => {
+    const dir = join(SCRATCH, 'switch');
+    mkdirSync(dir, { mode: 0o755 });
+    chmodSync(dir, 0o755);
+    const link = join(dir, 'current');
+    try {
+      for (const bad of ['a/b', '../x', '.hidden', '']) expect(() => io().switchLink?.(link, bad, uid, gid)).toThrow(/a name beside it only/);
+      io().switchLink?.(link, 'one', uid, gid);
+      io().switchLink?.(link, 'two', uid, gid);
+      expect(readlinkSync(link)).toBe('two');
+      expect(readdirSync(dir)).toEqual(['current']);
+      rmSync(link);
+      mkdirSync(link);
+      expect(() => io().switchLink?.(link, 'three', uid, gid)).toThrow();
+      expect(readdirSync(dir)).toEqual(['current']);
+      expect(lstatSync(link).isDirectory()).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('modes are what MODES says, not what the umask left', () => {
@@ -305,7 +575,9 @@ describe('hostIo + observeHost on a real tree', () => {
     expect(plan(layout, observe())).toEqual([]);
   });
 
-  test("observeHost walks agent_dir's whole tree, and plan refuses a file the agent cannot read (owner bits: every account is this uid)", () => {
+  // RCZ-057 (owner ruling 2026-12-16): the agent runs root's copy, never agent_dir — a file of the
+  // checkout the agent cannot read is no refusal any more (root reads it; it was one before).
+  test("observeHost walks agent_dir's whole tree; a file the agent cannot read is no refusal (owner bits: every account is this uid)", () => {
     const tree = observe().agentTree;
     expect(tree.incomplete).toBeNull();
     expect(tree.paths[0]).toBe(layout.agentDir);
@@ -316,10 +588,7 @@ describe('hostIo + observeHost on a real tree', () => {
     writeFileSync(deep, '');
     chmodSync(deep, 0o044); // group/other may read; the OWNER — this uid, every account here — may not
     try {
-      expect(() => plan(layout, observe())).toThrow(
-        `agent_dir '${layout.agentDir}' holds 1 entry not readable by dedalo-pubhost (the agent) ('${deep}')`,
-      );
-      chmodSync(deep, 0o444);
+      expect(observe().agentTree.paths).toContain(deep);
       expect(plan(layout, observe())).toEqual([]);
     } finally {
       rmSync(join(layout.agentDir, 'node_modules'), { recursive: true, force: true });
@@ -431,18 +700,49 @@ describe('hostIo + observeHost on a real tree', () => {
     expect(groups.get('dedalo-pubhost')).toEqual({ primary: OWN_PRIMARY_GID, all: [OWN_PRIMARY_GID] });
   });
 
+  test('RCZ-059: with a media backend, observeHost resolves its account and group — plan never calls an installed backend missing', () => {
+    const backend = {
+      unit: 'dedalo-web@museo',
+      user: 'dw_museo',
+      group: 'ded_museo',
+      port: 8081,
+      config: join(SCRATCH, 'etc/apache2/dedalo/museo/backend.conf'),
+      httpd: join(SCRATCH, 'bin/apachectl'),
+      path: '/dedalo/media',
+      rulesDir: join(SCRATCH, 'etc/apache2/dedalo/museo/publication'),
+    };
+    const withBackend = { ...layout, media: { ...layout.media, backend } } as AgentLayout;
+    const asked: string[] = [];
+    const state = observeHost(
+      withBackend,
+      { ...stubExec, userId: name => (asked.push(`u:${name}`), uid), groupId: name => (asked.push(`g:${name}`), gid) },
+      { trustRoot: SCRATCH, appendOnlyProbe, renderers: SCRATCH_RENDERERS },
+    );
+    expect(asked).toContain('u:dw_museo');
+    expect(asked).toContain('g:ded_museo');
+    expect(state.users.get('dw_museo')).toBe(uid);
+    expect(state.groups.get('ded_museo')).toBe(gid);
+    let reasons: readonly string[] = [];
+    try {
+      plan(withBackend, state);
+    } catch (error) {
+      reasons = (error as { reasons?: readonly string[] }).reasons ?? [String(error)];
+    }
+    expect(reasons.filter(reason => /media\.backend\.(user|group)/.test(reason))).toEqual([]); // the account + group refusals (the scratch tree holds no backend.conf)
+  });
+
   test("observeHost lists the v2 scratch template's instances (plan.ts scratch-clear); a failed listing is NOT observed, never 'none'", () => {
     const asked: string[] = [];
     const listing = [
       `${layout.v2.unit}-scratch@41234.service loaded failed failed scratch`,
-      `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service loaded active running scratch`,
+      `${layout.v2.unit}-scratch@2.service loaded active running scratch`,
       'sshd.service loaded active running not ours',
     ].join('\n');
     const seen = (answer: { code: number; stdout: string; stderr: string }) =>
       observeHost(layout, { ...stubExec, scratchInstances: unit => (asked.push(unit), answer) }, { trustRoot: SCRATCH, appendOnlyProbe, renderers: SCRATCH_RENDERERS });
     expect(seen({ code: 0, stdout: listing, stderr: '' }).scratchInstances).toEqual([
-      { unit: `${layout.v2.unit}-scratch@${layout.v2.port + 1}.service`, port: layout.v2.port + 1 },
-      { unit: `${layout.v2.unit}-scratch@41234.service`, port: 41234 },
+      { unit: `${layout.v2.unit}-scratch@2.service`, slot: 2 },
+      { unit: `${layout.v2.unit}-scratch@41234.service`, slot: null },
     ]);
     expect(asked).toEqual([layout.v2.unit]);
     expect('scratchInstances' in seen({ code: 1, stdout: '', stderr: 'Failed to connect to bus' })).toBe(false);

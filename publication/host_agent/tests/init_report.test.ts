@@ -70,6 +70,18 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['RequestHeader set X-Api-Key', `RequestHeader set X-Api-Key ${SECRET}`, `RequestHeader set X-Api-Key ${REDACTED}`],
     ['proxy_set_header X-Auth-Token', `proxy_set_header X-Auth-Token ${SECRET};`, `proxy_set_header X-Auth-Token ${REDACTED}`],
     ['Header always set X-Secret', `Header always set X-Secret ${SECRET}`, `Header always set X-Secret ${REDACTED}`],
+    // RCZ-191: THE CLASS, not a list — any directive whose second word is a credential NAME or $var,
+    // every *_param, every *_set_header, and URL userinfo (each row measured unchanged before).
+    ['Apache Define', `Define DB_PASSWORD ${SECRET}`, `Define DB_PASSWORD ${REDACTED}`],
+    ['nginx set $var', `set $db_password ${SECRET};`, `set $db_password ${REDACTED};`],
+    ['nginx set inside the old guide location', `location /publication_api/v1/ { set $dbpass ${SECRET}; fastcgi_param DB_PASSWORD $dbpass; }`, `location /publication_api/v1/ { set $dbpass ${REDACTED}; fastcgi_param DB_PASSWORD ${REDACTED};`],
+    ['a directive init has never heard of', `  my_module_secret_directive API_TOKEN "${SECRET}"`, `  my_module_secret_directive API_TOKEN ${REDACTED}`],
+    ['uwsgi_param', `uwsgi_param DB_PASSWORD ${SECRET};`, `uwsgi_param DB_PASSWORD ${REDACTED};`],
+    ['scgi_param', `scgi_param DB_PASSWORD ${SECRET};`, `scgi_param DB_PASSWORD ${REDACTED};`],
+    ['grpc_set_header Authorization', `grpc_set_header Authorization "Bearer ${SECRET}";`, `grpc_set_header Authorization ${REDACTED}`],
+    ['ProxyPass URL userinfo', `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`, `ProxyPass /x http://admin:${REDACTED}@127.0.0.1:8080/`],
+    ['proxy_pass URL userinfo', `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`, `proxy_pass http://admin:${REDACTED}@127.0.0.1:8080;`],
+    ['a token written as the URL user', `git clone https://${SECRET}@example.org/x.git`, `git clone https://${REDACTED}@example.org/x.git`],
   ])('%s', (_name, input, expected) => {
     const out = redactLine(input);
     expect(out).toBe(expected);
@@ -90,6 +102,12 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['AuthType', 'AuthType Basic'],
     ['a sentence that starts with the word', 'passwd and group come from local files'],
     ['a capitalised one', 'Token files are kept 0600'],
+    // RCZ-191 class neighbours: a non-credential NAME, prose naming a credential word, a URL with a port.
+    ['nginx set of a path', 'set $dedalo_root /var/www/dedalo;'],
+    ['Define of a path', 'Define DEDALO_ROOT /var/www/dedalo'],
+    ['prose naming a key', 'copy the key file to /etc/ssl'],
+    ['proxy_pass with a port, no userinfo', 'proxy_pass http://127.0.0.1:3100;'],
+    ['grpc_set_header Host', 'grpc_set_header Host $host;'],
   ])('left alone: %s', (_name, input) => {
     expect(redactLine(input)).toBe(input);
   });
@@ -102,6 +120,24 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     sink(redactLine(raw));
     expect(printed).toEqual([`DB_PASSWORD=${REDACTED}`]);
     expect(REDACTED.length).toBeLessThan(8);
+  });
+
+  // RCZ-191: both doors close the same class — every raw form is refused by the guard, every
+  // redacted form passes it.
+  test.each([
+    `Define DB_PASSWORD ${SECRET}`,
+    `set $dbpass ${SECRET};`,
+    `uwsgi_param DB_PASSWORD ${SECRET};`,
+    `scgi_param DB_PASSWORD ${SECRET};`,
+    `grpc_set_header Authorization "Bearer ${SECRET}";`,
+    `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`,
+    `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`,
+  ])('the class at both doors: %s', raw => {
+    const printed: string[] = [];
+    const sink = guarded(line => printed.push(line));
+    expect(() => sink(raw)).toThrow(/refusing to print/);
+    sink(redactLine(raw));
+    expect(printed.join('\n')).not.toContain(SECRET);
   });
 });
 

@@ -105,7 +105,8 @@ describe('the kit constants: sh twins equal the TS ones', () => {
 
   // The ORDER of main's guards (hashed before tar reads it, listed and typed before extraction) is
   // gated by outcome on real archives in init_install_sh_questions.test.ts (RCY-370: which guard
-  // speaks), never by where their spellings sit here. What a non-root run cannot observe stays a
+  // speaks; RCZ-274: tar through a recording seam — no tar call on a wrong-sha kit, no `tar -x` on a
+  // '..' or symlink kit, no `<stage>/kit` entry after either), never by where their spellings sit here. What a non-root run cannot observe stays a
   // pinned spelling: extraction never keeps the archive's owners or modes (the init drill's
   // kit-install leg extracts as root).
   test('main: extraction never keeps the archive owners or modes', () => {

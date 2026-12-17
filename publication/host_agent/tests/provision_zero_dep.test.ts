@@ -40,6 +40,8 @@ const ZERO_DEP = [
   'host_map_renderer.ts',
   // The audit rotator's root-owned copy (RCY-100): its closure and install decision; plan.ts imports it.
   'audit_rotator.ts',
+  // The agent runtime copy (RCZ-057): its file set and install decision; plan.ts and the unit renderers import it.
+  'agent_runtime.ts',
   // Retired artifacts (the provision record and its guards): plan.ts imports it.
   'retire.ts',
   // The instance's fapolicyd rule set (C7 S4): plan.ts renders the rule file with it.

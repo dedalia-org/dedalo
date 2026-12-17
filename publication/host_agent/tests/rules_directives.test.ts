@@ -11,6 +11,10 @@ import { parseNginx } from '../src/provision/init/parse/nginx';
 import { type RulesServer, refuseDirectives } from '../src/rules/directives';
 
 const ROOT = '/srv/media';
+/** The media-URL refusal's tail (directives.ts mediaUrlProblem). */
+const NOT_MEDIA_URL = "is not the media URL /dedalo/<media dir> (the include is loaded at the site's top level: no other URL is its to take)";
+/** An nginx body inside the renderer's outer block, on the same line (so line numbers stay put). */
+const inMedia = (body: string): string => `location ^~ /dedalo/media/ { ${body} }`;
 
 /** The refusal's `why` for one line placed after a stamp line (so the offending line is 2). */
 function why(server: RulesServer, body: string, root: string | null = ROOT): string | null {
@@ -47,7 +51,13 @@ describe('apache', () => {
     ].join('\n');
     expect(why('apache', include)).toBeNull();
     // the slash-safe Alias shapes (RCY-374's Apache twin): none appends the URI rest past ROOT's segment
-    for (const alias of [`Alias /m "${ROOT}"`, `Alias /m "${ROOT}/"`, `Alias /m/ "${ROOT}/"`, `Alias /m/ "${ROOT}/x/"`]) {
+    for (const alias of [
+      `Alias /dedalo/media "${ROOT}"`,
+      `Alias /dedalo/media "${ROOT}/"`,
+      `Alias /dedalo/media/ "${ROOT}/"`,
+      `Alias /dedalo/media/ "${ROOT}/x/"`,
+      `Alias /dedalo/media.v7 "${ROOT}"`,
+    ]) {
       expect(why('apache', alias), alias).toBeNull();
     }
   });
@@ -59,13 +69,18 @@ describe('apache', () => {
     ['ErrorLog "|/bin/sh -c id"', '2:ErrorLog: a value starting with | (a piped program) is never accepted'],
     ['CustomLog /srv/media/log common', "2:CustomLog: not a directive the media include may carry"],
     ['SetEnv X 1', "2:SetEnv: not a directive the media include may carry"],
-    ['Alias /x "/etc"', "2:Alias: path '/etc' is outside MEDIA_ROOT"],
+    ['Alias /dedalo/media "/etc"', "2:Alias: path '/etc' is outside MEDIA_ROOT"],
     ['Alias /x', '2:Alias: takes a URL and a path'],
     // the RCY-374 law's Apache twin: a slash-ended URL with a path that is not — /m/_old/x serves ROOT_old/x
-    ['Alias /m/ "/srv/media"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
-    ['Alias /m/ "/srv/media/x"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
-    ['Alias m "/srv/media"', '2:Alias: the URL is an absolute URL-path'],
-    ['Alias /x "/srv/media/../etc"', "2:Alias: path '/srv/media/../etc' has a '.' or '..' segment"],
+    ['Alias /dedalo/media/ "/srv/media"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
+    ['Alias /dedalo/media/ "/srv/media/x"', "2:Alias: a URL ending in '/' needs a path ending in '/' (Apache appends the rest of the URL to the path)"],
+    ['Alias m "/srv/media"', `2:Alias: 'm' ${NOT_MEDIA_URL}`],
+    ['Alias /dedalo/media "/srv/media/../etc"', "2:Alias: path '/srv/media/../etc' has a '.' or '..' segment"],
+    // RCZ-048: the include is loaded at VHOST level — no Alias may take a URL of the site's
+    ['Alias / "/srv/media/"', `2:Alias: '' ${NOT_MEDIA_URL}`],
+    ['Alias /wp-config.php "/srv/media/x"', `2:Alias: '/wp-config.php' ${NOT_MEDIA_URL}`],
+    ['Alias /dedalo/a/b "/srv/media"', `2:Alias: '/dedalo/a/b' ${NOT_MEDIA_URL}`],
+    ['Alias /dedalo/.. "/srv/media"', `2:Alias: '/dedalo/..' ${NOT_MEDIA_URL}`],
     ['AllowOverride All', "2:AllowOverride: only 'AllowOverride None'"],
     ['Require ip 10.0.0.1', "2:Require: only 'Require all granted|denied'"],
     ['SetHandler cgi-script', "2:SetHandler: only 'SetHandler none'"],
@@ -82,7 +97,7 @@ describe('apache', () => {
     ['<VirtualHost *:80>\n</VirtualHost>', '2:VirtualHost: not a section the media include may carry'],
     ['<IfModule mod_x.c', '2:<IfModule mod_x.c: unterminated section'],
     ['</Directory>', '2:</Directory>: unbalanced section'],
-    ['<IfModule mod_x.c>', '3:<ifmodule>: unclosed section'],
+    ['<Directory "/srv/media">', '3:<directory>: unclosed section'],
     ['Require all granted \\', '2:(continuation): line continuations are not accepted'],
     ['Header always set X "unclosed', '2:Header always set X "unclosed: unbalanced quote'],
     // Apache groups a word that starts with ' as one quoted value; this reader does not. A shape the two cut differently is refused, never read.
@@ -94,7 +109,7 @@ describe('apache', () => {
   });
 
   test('no MEDIA_ROOT: no path may be named', () => {
-    expect(why('apache', 'Alias /x "/srv/media"', null)).toBe(
+    expect(why('apache', 'Alias /dedalo/media "/srv/media"', null)).toBe(
       '2:Alias: this host has no MEDIA_ROOT, so the include may name no path',
     );
   });
@@ -191,36 +206,36 @@ describe('nginx', () => {
     ['load_module /srv/media/evil.so;', '2:load_module: not a directive the media include may carry'],
     ['include /srv/media/x.conf;', '2:include: not a directive the media include may carry'],
     ['error_log /etc/cron.d/x;', '2:error_log: not a directive the media include may carry'],
-    ['location / { access_log /tmp/x; }', '2:access_log: not a directive the media include may carry'],
-    ['location / { proxy_pass http://x; }', '2:proxy_pass: not a directive the media include may carry'],
-    ['location / { root /; }', '2:root: not a directive the media include may carry'],
-    ['location / { alias /etc/; }', "2:alias: path '/etc/' is outside MEDIA_ROOT"],
-    ['location / { alias a b; }', '2:alias: takes one path'],
-    ['location / { return 301 http://x; }', '2:return: only a status code'],
-    ['location / { deny 10.0.0.1; }', "2:deny: only 'deny all'"],
-    ['location / { add_header X; }', '2:add_header: name value [always]'],
-    ['location / { mp4 on; }', '2:mp4: takes no argument'],
-    ['location { }', '2:location: takes [modifier] uri'],
-    ['location / { if { } }', '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
-    ['location / { if (-f /srv/media/x) extra { } }', '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
-    ['location / { if (-f /etc/x) { } }', "2:if: path '/etc/x' is outside MEDIA_ROOT"],
-    ['location ~~ / { }', '2:location: the modifier is one of = ~ ~* ^~'],
-    ['location x { }', '2:location: a location without a modifier takes a /path'],
-    ['location ^~ x { }', '2:location: a prefix location takes a /path'],
-    ['location ~ "" { }', '2:location: takes a uri'],
-    ['location / { add_header X:y v; }', '2:add_header: the header name is letters, digits and - only'],
-    ['location / { return 404} }', "2:}: '}' inside an unquoted word is not accepted"],
-    ['location / { deny a"b; }', "2:(word): '\"' inside an unquoted word is not accepted"],
-    ['location / { deny a\\; }', '2:(backslash): a \\ outside a quote may only precede regex punctuation'],
-    ['location / { add_header X "a"b; }', '2:(quote): a closing quote must be followed by a blank, ; or {'],
-    ['location / { "deny" all; }', '2:deny: not a directive the media include may carry'],
-    ['location / { constructor; }', '2:constructor: not a directive the media include may carry'],
+    [inMedia('location / { access_log /tmp/x; }'), '2:access_log: not a directive the media include may carry'],
+    [inMedia('location / { proxy_pass http://x; }'), '2:proxy_pass: not a directive the media include may carry'],
+    [inMedia('location / { root /; }'), '2:root: not a directive the media include may carry'],
+    [inMedia('location / { alias /etc/; }'), "2:alias: path '/etc/' is outside MEDIA_ROOT"],
+    [inMedia('location / { alias a b; }'), '2:alias: takes one path'],
+    [inMedia('location / { return 301 http://x; }'), '2:return: only a status code'],
+    [inMedia('location / { deny 10.0.0.1; }'), "2:deny: only 'deny all'"],
+    [inMedia('location / { add_header X; }'), '2:add_header: name value [always]'],
+    [inMedia('location / { mp4 on; }'), '2:mp4: takes no argument'],
+    [inMedia('location { }'), '2:location: takes [modifier] uri'],
+    [inMedia('location / { if { } }'), '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
+    [inMedia('location / { if (-f /srv/media/x) extra { } }'), '2:if: only the file test `if (-f <path>)` or `if (!-f <path>)`'],
+    [inMedia('location / { if (-f /etc/x) { } }'), "2:if: path '/etc/x' is outside MEDIA_ROOT"],
+    [inMedia('location ~~ / { }'), '2:location: the modifier is one of = ~ ~* ^~'],
+    [inMedia('location x { }'), '2:location: a location without a modifier takes a /path'],
+    [inMedia('location ^~ x { }'), '2:location: a prefix location takes a /path'],
+    [inMedia('location ~ "" { }'), '2:location: takes a uri'],
+    [inMedia('location / { add_header X:y v; }'), '2:add_header: the header name is letters, digits and - only'],
+    [inMedia('location / { return 404} }'), "2:}: '}' inside an unquoted word is not accepted"],
+    [inMedia('location / { deny a"b; }'), "2:(word): '\"' inside an unquoted word is not accepted"],
+    [inMedia('location / { deny a\\; }'), '2:(backslash): a \\ outside a quote may only precede regex punctuation'],
+    [inMedia('location / { add_header X "a"b; }'), '2:(quote): a closing quote must be followed by a blank, ; or {'],
+    [inMedia('location / { "deny" all; }'), '2:deny: not a directive the media include may carry'],
+    [inMedia('location / { constructor; }'), '2:constructor: not a directive the media include may carry'],
     ['location /;', '2:location: must open a block'],
-    ['location / { deny all { } }', '2:deny: must not open a block'],
-    ['location / { return 404;', '2:{: unclosed block'],
+    [inMedia('location / { deny all { } }'), '2:deny: must not open a block'],
+    ['location ^~ /dedalo/media/ { return 404;', '2:{: unclosed block'],
     ['}', '2:}: unbalanced block'],
-    ['location / { return 404 }', '2:}: unbalanced block'],
-    ['location / { ; }', '2:;: empty statement'],
+    ['location ^~ /dedalo/media/ { return 404 }', '2:}: unbalanced block'],
+    ['location ^~ /dedalo/media/ { ; }', '2:;: empty statement'],
     ['return 404', '2:return: statement without ;'],
     ['add_header X "unclosed;', '2:(quote): a quoted value is printable ASCII on one line'],
     ['deny ${x', '2:(variable): a ${ must be a whole ${name}'],
@@ -235,10 +250,10 @@ describe('nginx', () => {
   });
 
   test('no MEDIA_ROOT: no path may be named', () => {
-    expect(why('nginx', 'location / { if (-f /srv/media/x) { } }', null)).toBe('2:if: this host has no MEDIA_ROOT, so the include may name no path');
-    expect(why('nginx', 'location / { alias /srv/media/; }', null)).toBe(
-      '2:alias: this host has no MEDIA_ROOT, so the include may name no path',
+    expect(why('nginx', inMedia('if (-f /srv/media/x) { return 404; } return 404;'), null)).toBe(
+      '2:if: this host has no MEDIA_ROOT, so the include may name no path',
     );
+    expect(why('nginx', inMedia('alias /srv/media/;'), null)).toBe('2:alias: this host has no MEDIA_ROOT, so the include may name no path');
   });
 });
 
@@ -294,7 +309,8 @@ describe('nginx: hostile includes are refused (RCX-114)', () => {
   ];
   for (const [name, body] of HOSTILE) {
     test(name, () => {
-      expect(refuseDirectives('nginx', `# config-hash: x\n${body}\n`, ROOT)).not.toBeNull();
+      // inside the renderer's outer block: each is refused by its own law, not by law 4's top level
+      expect(refuseDirectives('nginx', `# config-hash: x\n${inMedia(`${body}\nreturn 404;`)}\n`, ROOT)).not.toBeNull();
     });
   }
 
@@ -310,6 +326,7 @@ describe('nginx: hostile includes are refused (RCX-114)', () => {
       '\tadd_header Content-Disposition $dedalo_svg_disposition always;',
       "\tadd_header X-A 'b; c { } # d';",
       '\tmp4;# a comment after a ;',
+      '\treturn 404;',
       '}',
     ].join('\n');
     expect(why('nginx', fine)).toBeNull();
@@ -344,15 +361,18 @@ describe('nginx: an alias that serves outside MEDIA_ROOT is refused (RCY-374)', 
     ['a POSIX class', `location ~ "^/m/[[:alpha:]/](?<p>.*)$" { alias ${ROOT}/$p; }`],
     ['a capture after a class', `location ~ "^/m[/](?<p>.*)$" { alias ${ROOT}/$p; }`],
     ['an alias in an if', `location /m/ { if (-f ${ROOT}/x) { alias ${ROOT}/; } }`],
-    ['an alias at the top level', `alias ${ROOT}/;`],
     ['an alias with a backslash', `location /m/ { alias "${ROOT}/a\\\\b/"; }`],
   ];
   for (const [name, body] of HOSTILE) {
     test(name, () => {
-      // refused BY THE ALIAS LAW (not by the lexer: a refusal for another reason would prove nothing here)
-      expect(refuseDirectives('nginx', `# config-hash: x\n${body}\n`, ROOT)?.directive).toBe('alias');
+      // refused BY THE ALIAS LAW (not by the lexer, nor by law 4's top level: inside the outer block)
+      expect(refuseDirectives('nginx', `# config-hash: x\n${inMedia(`${body} return 404;`)}\n`, ROOT)?.directive).toBe('alias');
     });
   }
+
+  test('an alias at the top level', () => {
+    expect(why('nginx', `alias ${ROOT}/;`)).toBe('2:alias: alias is accepted only directly inside a location');
+  });
 
   test('the confined shapes pass: slash-paired prefixes, a whole-segment capture to the end, a fixed path', () => {
     const fine = [
@@ -363,7 +383,7 @@ describe('nginx: an alias that serves outside MEDIA_ROOT is refused (RCY-374)', 
       `location ~ "^/m/x$" { alias ${ROOT}/x.jpg; }`,
       `location ~ "^/dedalo/media/(?<dd_path>(?:av/404|image/1\\.5MB)/(?:.+/)?[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)\\.[A-Za-z0-9]+$)" { alias ${ROOT}/$dd_path; }`,
     ].join('\n');
-    expect(why('nginx', fine)).toBeNull();
+    expect(why('nginx', inMedia(`${fine}\nreturn 404;`))).toBeNull();
   });
 });
 
@@ -380,14 +400,21 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
   const BLOCKS = new Set(['location', 'if']);
   const SIMPLE = new Set(['return', 'deny', 'alias', 'add_header', 'mp4']);
 
-  type Read = { name: string; args: readonly string[]; block: boolean; parent: { name: string; args: readonly string[] } | null };
+  type Read = {
+    name: string;
+    args: readonly string[];
+    block: boolean;
+    parent: { name: string; args: readonly string[] } | null;
+    /** The names of its block's direct children (null: not a block). */
+    children: readonly string[] | null;
+  };
 
   /** Every directive of the tree nginx would build (with its enclosing block); throws when nginx would not parse the text. */
   function asNginxReads(text: string): Read[] {
     const out: Read[] = [];
     const walk = (nodes: readonly ReturnType<typeof parseNginx>[number][], parent: Read['parent']): void => {
       for (const node of nodes) {
-        out.push({ name: node.name, args: node.args, block: node.block !== null, parent });
+        out.push({ name: node.name, args: node.args, block: node.block !== null, parent, children: node.block?.map(child => child.name) ?? null });
         if (node.block !== null) walk(node.block, { name: node.name, args: node.args });
       }
     };
@@ -464,8 +491,31 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     return modifier === '~' || modifier === '~*' ? regexAliasOffence(alias, modifier, target) : prefixAliasOffence(alias, modifier, target);
   }
 
-  /** The offence of an ACCEPTED text as nginx reads it, or null. */
-  function offence(text: string): string | null {
+  /**
+   * RCZ-192, THE SCOPE nginx serves from. The include is loaded inside the SITE's server{}: a
+   * top-level statement acts on the whole site (`return 503;`), and a location (or an `if`) with
+   * no direct content decision serves `$document_root$uri` from the site's INHERITED root —
+   * outside MEDIA_ROOT (`location = /wp-config.php { }` hands out the PHP source). Only the outer
+   * `location ^~ /dedalo/<media dir>/` may stand at the top.
+   */
+  const OUTER_URI = /^\/dedalo\/(?!\.\.?\/$)[A-Za-z0-9._-]{1,64}\/$/;
+  function scopeOffence(directive: Read): string | null {
+    const { name, args, parent, children } = directive;
+    if (parent === null && !(name === 'location' && children !== null && args[0] === '^~' && OUTER_URI.test(args[1] ?? '') && args.length === 2)) {
+      return `nginx reads '${name} ${args.join(' ')}' at the site's server{} level`;
+    }
+    if (name === 'location' && !children?.some(child => child === 'alias' || child === 'return')) {
+      return `location ${args.join(' ')} decides no content: nginx serves it from the site's inherited root`;
+    }
+    if (name === 'if' && !children?.includes('return')) return `if ${args.join(' ')} returns nothing: its content is the inherited one`;
+    return null;
+  }
+
+  /**
+   * The offence of an ACCEPTED text as nginx reads it, or null (a root door first, then scope and
+   * alias). `aliasOnly`: the alias law's offences alone (the RCY-374 anti-vacuity count).
+   */
+  function offence(text: string, aliasOnly = false): string | null {
     let seen: ReturnType<typeof asNginxReads>;
     try {
       seen = asNginxReads(text);
@@ -475,6 +525,10 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     for (const directive of seen) {
       const listed = directive.block ? BLOCKS.has(directive.name) : SIMPLE.has(directive.name);
       if (!listed) return `nginx reads the directive '${directive.name}'${directive.block ? ' {' : ''}`;
+    }
+    for (const directive of seen) {
+      const scope = aliasOnly ? null : scopeOffence(directive);
+      if (scope !== null) return scope;
       if (directive.name === 'alias') {
         const outside = aliasOffence(directive.args[0] ?? '', directive.parent);
         if (outside !== null) return `nginx serves outside MEDIA_ROOT through alias '${directive.args[0]}': ${outside}`;
@@ -501,6 +555,19 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     '~ "^/m(?<p>.*)$"', '~ "^/m/(?<p>.*)$"', '~* "^/m/(?<p>.*$)"', '~ "^/m/(?<p>[^/]*)"', '~ "^/m/(?<p>.*)"',
     '~ "^/m/(?<p>\\.\\.|.*$)"', '~ "^/m/(.*)$"', '~ "^/m(.*)$"', '~ "^/m/x$"', '~ "^/(?<p>m.*)$"', '~ "^/m/(?:(?<p>.*))?$"',
   ];
+  /** RCZ-192: outer blocks (the media URL, and ones that take a URL of the site's) and top-level shapes. */
+  const OUTER_URIS = ['/dedalo/media/', '/dedalo/media/', '/dedalo/media/', '/dedalo/media/', '/dedalo/media/', '/dedalo/media.v7/', '/m/', '/', '/dedalo/../', '/dedalo/a/b/'];
+  const TOP_LEVEL = [
+    'location = /wp-config.php { }',
+    'location ~ \\.php$ { }',
+    'location ^~ /wp-config.php { add_header X-A "b"; }',
+    'return 503;',
+    'deny all;',
+    'add_header X v;',
+    'location ^~ /dedalo/media/ { add_header X v; }',
+    `location ^~ /dedalo/media/ { if (-f ${ROOT}/x) { } return 404; }`,
+    `location ^~ /dedalo/media/ { location = /dedalo/media/x.php { } return 404; }`,
+  ];
   const ALIASES = [ROOT, `${ROOT}/`, `${ROOT}/sub`, `${ROOT}/sub/`, `${ROOT}/$p`, `${ROOT}$p`, `${ROOT}/\${p}`, `${ROOT}/$p/x`, `${ROOT}/$1`, `${ROOT}/x/$p`];
 
   function generated(count: number): string[] {
@@ -517,15 +584,24 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
       if (kind === 5) return `add_header N\${x V; ${pick(DOORS)} location /m/q { } mp4;`;
       if (kind === 6) return `add_header X ${word()}; ${pick(DOORS)} ${word()};`;
       const body = Array.from({ length: Math.floor(random() * 4) }, () => statement(depth + 1)).join(pick([' ', '\n']));
-      if (kind === 7) return `location ${word()} { ${body} }`;
-      if (kind === 8) return `location ${pick(['~', '~*', '^~', '='])} ${word()} { ${body} }`;
-      return `if (!-f ${ROOT}/${word()}) { ${body} }`;
+      // RCZ-192: most blocks decide their content; the rest would serve from the inherited root
+      const decided = random() < 0.75 ? `${body} return 404;` : body;
+      if (kind === 7) return `location ${word()} { ${decided} }`;
+      if (kind === 8) return `location ${pick(['~', '~*', '^~', '='])} ${word()} { ${decided} }`;
+      return `if (!-f ${ROOT}/${word()}) { ${random() < 0.75 ? 'return 404;' : body} }`;
     };
-    return Array.from({ length: count }, () => Array.from({ length: 1 + Math.floor(random() * 3) }, () => statement(0)).join('\n'));
+    const statements = (): string => Array.from({ length: 1 + Math.floor(random() * 3) }, () => statement(0)).join('\n');
+    return Array.from({ length: count }, () => {
+      // RCZ-192: mostly inside the renderer's outer block (or a wrong one); else at the site's top level
+      if (random() < 0.15) return random() < 0.5 ? pick(TOP_LEVEL) : statements();
+      const close = random() < 0.85 ? '\nreturn 404;\n}' : '\n}';
+      return `location ^~ ${pick(OUTER_URIS)} {\n${statements()}${close}`;
+    });
   }
 
-  test('the property holds over 20 000 generated includes, and the generator reaches both sides', () => {
-    const texts = generated(20_000);
+  test('the property holds over 40 000 generated includes, and the generator reaches both sides', () => {
+    // 40 000 since RCZ-192: most texts now sit in an outer block, and a scope-refused text accepts no pair
+    const texts = generated(40_000);
     // The escape that MOVES a statement boundary is in the corpus: a backslash directly before
     // `;`. (The piece was once spelled '\;' in a single-quoted string, which is just ';' — no
     // generated include held the shape.)
@@ -534,11 +610,14 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     let acceptedWithShapes = 0;
     let acceptedAliasPairs = 0;
     let refusedAliasEscapes = 0;
+    let refusedScope = 0;
     const offences: string[] = [];
     for (const text of texts) {
       const pairsAlias = /location [^{]*\{ alias /.test(text);
       if (refuseDirectives('nginx', text, ROOT) !== null) {
-        if (pairsAlias && /^nginx serves outside MEDIA_ROOT/.test(offence(text) ?? '')) refusedAliasEscapes++;
+        const found = offence(text) ?? '';
+        if (pairsAlias && /^nginx serves outside MEDIA_ROOT/.test(offence(text, true) ?? '')) refusedAliasEscapes++;
+        if (/server\{\} level|inherited/.test(found)) refusedScope++;
         continue;
       }
       accepted++;
@@ -556,6 +635,8 @@ describe('nginx: what the allowlist accepts, nginx reads as listed directives on
     // MEDIA_ROOT (the oracle says so) are generated — and refused.
     expect(acceptedAliasPairs).toBeGreaterThan(100);
     expect(refusedAliasEscapes).toBeGreaterThan(100);
+    // RCZ-192 anti-vacuity: texts nginx would serve from the site's top level / inherited root are generated — and refused.
+    expect(refusedScope).toBeGreaterThan(1_000);
     expect(texts.length - accepted).toBeGreaterThan(5_000);
     const doorsNginxReads = texts.filter(text => {
       try {

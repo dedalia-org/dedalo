@@ -199,7 +199,8 @@ export interface Scene {
 	readonly agentPort: number;
 	readonly agentSocket: string;
 	readonly webPort: number;
-	readonly v2Port: number;
+	/** v2's live unix socket, `<dir>/v2run/live/v2.sock` (owner ruling 2026-12-16, RCZ-049: no port). */
+	readonly v2Socket: string;
 	readonly shared: Shared;
 	web: ReturnType<typeof Bun.spawn> | null;
 	agent: ReturnType<typeof Bun.spawn> | null;
@@ -290,7 +291,7 @@ export function logLines(scene: Scene): string[] {
 	return existsSync(scene.log) ? readFileSync(scene.log, 'utf8').split('\n').filter(Boolean) : [];
 }
 
-/** A wanted line is exact text, or a RegExp for a line carrying a run-time value (the scratch port). */
+/** A wanted line is exact text, or a RegExp for a line carrying a run-time value (the scratch slot). */
 export function callsSince(scene: Scene, since: number, want: (string | RegExp)[]): string | null {
 	const got = logLines(scene).slice(since);
 	const same =
@@ -318,16 +319,16 @@ export const applyCalls = (server: Server, mapPushed: boolean): string[] => [
 	reloadCall(server),
 ];
 const reEscape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** `systemctl start|stop <V2_UNIT>-scratch@<port>.service` — the polkit rule's 4-5 digit port. */
+/** `systemctl start|stop <V2_UNIT>-scratch@<slot>.service` — the polkit rule's one digit 0-3 (RCZ-049). */
 export const scratchCall = (verb: 'start' | 'stop') =>
 	new RegExp(
-		`^${reEscape(`${SYSTEMCTL} ${verb} ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[1-9][0-9]{3,4}\\.service$`,
+		`^${reEscape(`${SYSTEMCTL} ${verb} ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]\\.service$`,
 	);
 /** The orphan sweep every v2 install and rollback runs first (exec.ts v2ScratchStopOrphans, RCY-373). */
 export const scratchListCall = `${SYSTEMCTL} list-units --all --plain --no-legend ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}*.service`;
-/** The listener-identity proof's User= lookup (exec.ts v2PortOwnership, RCY-104): v2 or one scratch instance. */
+/** The socket-identity proof's User= lookup (exec.ts v2SocketOwnership, RCY-104): v2 or one scratch slot. */
 export const unitUserCall = new RegExp(
-	`^${reEscape(`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`)}(${reEscape(V2_SCRATCH_TEMPLATE_SUFFIX)}[1-9][0-9]{3,4}\\.service)?$`,
+	`^${reEscape(`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`)}(${reEscape(V2_SCRATCH_TEMPLATE_SUFFIX)}[0-3]\\.service)?$`,
 );
 /** A scratch boot of releases/<id>: the template unit started from it, then stopped. */
 export const scratchCalls = (dir: string): (string | RegExp)[] => [
@@ -455,7 +456,8 @@ export function writeAgentEnv(
 			MEDIA_ROOT: scene.media,
 			PHP_BIN: join(scene.shims, 'php'),
 			V2_UNIT,
-			V2_HEALTH_URL: `http://127.0.0.1:${scene.v2Port}${V2_BASE_PATH}/health`,
+			V2_HEALTH_URL: `http://localhost${V2_BASE_PATH}/health`,
+			V2_SOCKET: scene.v2Socket,
 			RELEASES_RETAINED: 3,
 			MAX_BUNDLE_BYTES,
 			MAX_BUNDLE_ENTRIES,
@@ -644,7 +646,7 @@ export async function setupScene(
 		agentPort: options.listen === 'tls' ? freePort() : 0,
 		agentSocket,
 		webPort: freePort(),
-		v2Port: freePort(),
+		v2Socket: join(dir, 'v2run', 'live', 'v2.sock'),
 		shared,
 		web: null,
 		agent: null,
@@ -659,10 +661,9 @@ export async function setupScene(
 		v2Env,
 		renderEnvFile({
 			NODE_ENV: 'production',
-			DEPLOYMENT_MODE: 'standalone',
-			TRUST_PROXY: 'false',
-			HOST: '127.0.0.1',
-			PORT: scene.v2Port,
+			// UNIX_SOCKET (the stand-in's env(1), as the unit's) needs a proxy-fronted mode: v2
+			// refuses a socket with standalone (src/config.ts unixSocketIssues).
+			DEPLOYMENT_MODE: server,
 			BASE_PATH: V2_BASE_PATH,
 			DB_SOCKET: shared.mariadbSocket,
 			DB_HOST: '',
@@ -705,6 +706,7 @@ export async function setupScene(
 		v2Current: join(scene.state, 'publication_api', 'v2', 'current'),
 		v2Scratch: join(scene.state, 'publication_api', 'v2', 'scratch'),
 		v2EnvFile: v2Env,
+		v2Socket: scene.v2Socket,
 		v2PidFile: scene.v2Pid,
 		v2Output: join(dir, 'v2.log'),
 		bun: process.execPath,
@@ -860,7 +862,7 @@ export function postRelease(scene: Scene, bundle: Bundle): Promise<Response> {
 export async function v2Health(
 	scene: Scene,
 ): Promise<{ status: number; body: { databases?: Record<string, string> } }> {
-	const res = await fetch(`http://127.0.0.1:${scene.v2Port}${V2_BASE_PATH}/health`);
+	const res = await fetch(`http://localhost${V2_BASE_PATH}/health`, { unix: scene.v2Socket });
 	return { status: res.status, body: (await res.json()) as { databases?: Record<string, string> } };
 }
 

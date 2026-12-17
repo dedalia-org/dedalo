@@ -25,6 +25,7 @@ import {
   SELINUX_MODULE_FILE_MODE,
   SELINUX_MODULE_KIND,
   SELINUX_MODULE_NAME,
+  V2_RUN_TYPE,
   V2_TREE_TYPE,
   installedModule,
   moduleSourceProblem,
@@ -52,8 +53,8 @@ describe('the module source (CIL)', () => {
     expect(SELINUX_MODULE_FILE_MODE).toBe(0o644);
   });
 
-  test('ONE file type, a normal one (files_type()), and only init_t is granted anything — never httpd', () => {
-    expect(forms).toEqual([
+  test('the v2 tree: ONE normal file type (files_type()), read-only to init_t, never to httpd', () => {
+    expect(forms.slice(0, 8)).toEqual([
       `(type ${V2_TREE_TYPE})`,
       `(roletype object_r ${V2_TREE_TYPE})`,
       `(typeattributeset file_type (${V2_TREE_TYPE}))`,
@@ -63,11 +64,16 @@ describe('the module source (CIL)', () => {
       `(allow init_t ${V2_TREE_TYPE} (file (getattr open read)))`,
       `(allow init_t ${V2_TREE_TYPE} (lnk_file (getattr read)))`,
     ]);
-    // Read-only: no write/create/execute/relabel/setattr permission for anyone.
-    for (const form of forms.filter(f => f.startsWith('(allow'))) {
+    // The v2 tree is read-only: no write/create/execute/relabel/setattr permission for anyone on it,
+    // and no rule names it for httpd. (The socket tree's rules follow: tests/v2_socket_selinux.test.ts.)
+    const onTree = forms.filter(f => f.startsWith('(allow') && f.includes(` ${V2_TREE_TYPE} `));
+    expect(onTree).toHaveLength(3);
+    for (const form of onTree) {
       expect(form).not.toMatch(/\b(write|create|add_name|remove_name|unlink|rename|execute|relabelfrom|relabelto|setattr|append)\b/);
+      expect(form).not.toMatch(/httpd/);
     }
-    expect(forms.join('\n')).not.toMatch(/httpd/);
+    // Nothing else on the v2 tree's type and nothing wider than the socket tree's (Q6) for httpd.
+    expect(forms.slice(8).every(f => f.includes(V2_RUN_TYPE) || f === '(allow httpd_t unconfined_service_t (unix_stream_socket (connectto)))')).toBe(true);
     // No form other than those: no typetransition, no boolean, no domain.
     expect(body).not.toMatch(/\((typetransition|boolean|booleanif|tunable|typealias|allowx|neverallow)\b/);
     expect(HTTPD_READABLE_TYPES).not.toContain(V2_TREE_TYPE);

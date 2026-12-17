@@ -214,7 +214,7 @@ describe('names only: a credential beside them is refused, by the panel and by t
 		site: { domain: 'museum.org' },
 		v1: { user: 'museum_org_v1' },
 		media: { mode: 'shared', root: '/srv/dedalo/media' },
-		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 	};
 	const fieldsOf = (databases: unknown): string[] => {
 		try {
@@ -266,6 +266,11 @@ describe('names only: a credential beside them is refused, by the panel and by t
 		expect(() =>
 			parseDraft({ ...JSON.parse(JSON.stringify(v2Only)), databases: { v2: ['a'], v1: 'a' } }, 'd'),
 		).toThrow('databases.v1');
+	});
+
+	test('RCZ-049: a draft that still carries v2.port (saved before the ruling) is refused, saying what to do', () => {
+		const stale = { ...JSON.parse(JSON.stringify(base)), v2: { ...base.v2, port: 3100 } };
+		expect(() => readPanelDraft(stale)).toThrow("Remove 'v2.port'");
 	});
 
 	test('a draft without the block is as valid as before (init then asks for the names)', () => {

@@ -5,7 +5,7 @@
  *
  * WHAT A DRAFT IS. Exactly the agent's draft format (publication/host_agent/src/provision/init/
  * draft.ts DraftDeclaration) restricted to the fields the panel asks — instance, layout, apis,
- * listen, the accounts, the v2 unit and port, web.server, site.domain, media — and nothing else:
+ * listen, the accounts, the v2 unit (no port: RCZ-049), web.server, site.domain, media — and nothing else:
  * whatever discovery fills on the publication host (the web unit, the PHP-FPM install, the vhost,
  * the OS family, nginx's map mode) is left to `provision init`, which shows each value with its
  * source before it changes anything. The draft carries NO secret, ever (owner decision D6: the
@@ -56,6 +56,7 @@ import {
 	draftServesV1,
 	draftWorkProblem,
 	proposedDatabase,
+	V2_HEALTH_URL_DEFAULT,
 } from '../../../publication/host_agent/src/provision/init/draft.ts';
 import {
 	type AgentLayout,
@@ -72,12 +73,12 @@ import {
 	listenHostProblem,
 	sameListenHost,
 	V1_PHP_FLOOR,
+	V2_PORT_RETIRED,
 } from '../../../publication/host_agent/src/provision/layout.ts';
 import {
 	heldLoopbackPorts,
 	type Sibling,
 	siblingRefusals,
-	v2PortSet,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
 import {
 	publicationHostCommand,
@@ -124,7 +125,6 @@ export const DRAFT_FIELDS = Object.freeze([
 	'engine_group',
 	'v2.user',
 	'v2.unit',
-	'v2.port',
 	'databases.v2',
 	'databases.v1',
 ] as const);
@@ -172,7 +172,8 @@ export interface PanelDraft {
 	site: { domain: string; home?: string };
 	v1?: { user: string };
 	media: { mode: 'shared' | 'copy' | 'none'; root?: string };
-	v2: { unit: string; user: string; port: number };
+	/** No port (owner ruling 2026-12-16, RCZ-049): v2 listens on its own unix socket, derived from the instance. */
+	v2: { unit: string; user: string };
 	/**
 	 * The NAMES of the MariaDB databases the public APIs read (the agent's draft-only
 	 * `databases` block): `v2` the list API v2 serves, `v1` the one database API v1 reads by
@@ -332,13 +333,23 @@ function readMedia(r: Reader, value: unknown): PanelDraft['media'] {
  * the right type, collected field by field (every shape issue at once). Grammar only — derive()
  * and the siblings judge the meaning (validateDraft).
  */
+/**
+ * `v2`: unit and user. A `port` is not merely unknown: it is the retired v2 port (owner ruling
+ * 2026-12-16, RCZ-049 — v2 listens on its unix socket), on a draft saved before the ruling, so the
+ * refusal says what to do (the agent's own sentence), never drops it silently.
+ */
+function readV2(r: Reader, value: unknown): Record<string, unknown> {
+	if (isObject(value) && 'port' in value) r.refuse('v2.unit', V2_PORT_RETIRED);
+	return r.object('v2.unit', value, ['unit', 'user']);
+}
+
 export function readPanelDraft(value: unknown): PanelDraft {
 	const r = new Reader();
 	const raw = r.object('instance', value, DRAFT_KEYS);
 	const apis = r.choice('apis', raw.apis, ['v2_only', 'v1_and_v2'] as const);
 	const web = r.object('web.server', raw.web, ['server']);
 	const site = r.object('site.domain', raw.site, ['domain', 'home']);
-	const v2 = r.object('v2.unit', raw.v2, ['unit', 'user', 'port']);
+	const v2 = readV2(r, raw.v2);
 	const draft: PanelDraft = {
 		instance: r.text(
 			'instance',
@@ -363,7 +374,6 @@ export function readPanelDraft(value: unknown): PanelDraft {
 		v2: {
 			unit: r.text('v2.unit', v2.unit, UNIT_NAME, 'a systemd unit name (without .service)'),
 			user: r.text('v2.user', v2.user, UNIX_NAME, 'a system account name'),
-			port: r.port('v2.port', v2.port),
 		},
 	};
 	const home = readSiteHome(r, site.home, draft.layout);
@@ -496,8 +506,7 @@ export function standInDeclaration(draft: PanelDraft): HostDeclaration {
 			unit: draft.v2.unit,
 			user: draft.v2.user,
 			group: draft.v2.user,
-			port: draft.v2.port,
-			health_url: `http://127.0.0.1:${draft.v2.port}/health`,
+			health_url: V2_HEALTH_URL_DEFAULT,
 		},
 	};
 }
@@ -535,7 +544,7 @@ const FORM_FIELD_RULES: readonly (readonly [RegExp, DraftField])[] = [
 	[/^site\.home/, 'site.home'],
 	[/^(state_root|agent_dir|bun_bin)/, 'layout'],
 	[/^v2\.group/, 'v2.user'],
-	[/^v2\.health_url/, 'v2.port'],
+	[/^v2\.health_url/, 'v2.unit'],
 	[/^web\./, 'web.server'],
 	[/^media\./, 'media.root'],
 	[/^listen/, 'listen.port'],
@@ -780,21 +789,13 @@ export function proposalDomainProblem(domain: string): string | null {
 	return instanceFromDomain(domain) === '' ? `'${domain}' gives no instance name` : null;
 }
 
-/** Every loopback port the drafts hold: derived (v2.port, its band, a loopback listener) or, underivable, the declared v2.port. */
+/** Every loopback port the drafts hold: a loopback agent listener's (v2 holds none since RCZ-049). */
 function loopbackPortsHeld(drafts: readonly StoredDraft[]): ReadonlySet<number> {
 	const layouts = drafts.flatMap((stored) => {
 		const derived = deriveDraft(stored.draft);
 		return 'layout' in derived ? [derived.layout] : [];
 	});
-	return new Set([...heldLoopbackPorts(layouts), ...drafts.map((stored) => stored.draft.v2.port)]);
-}
-
-/** The first port from `from` whose v2PortSet meets nothing taken; `from` when none does (save_draft names it). */
-function firstClearV2Port(from: number, taken: ReadonlySet<number>): number {
-	for (let port = from; port <= 65535; port += 1) {
-		if (v2PortSet(port).every((held) => !taken.has(held))) return port;
-	}
-	return from;
+	return heldLoopbackPorts(layouts);
 }
 
 function nextFree(from: number, taken: ReadonlySet<number>): number {
@@ -854,7 +855,7 @@ export function proposeDraft(
 	const problem = proposalDomainProblem(input.domain);
 	if (problem !== null) throw new DraftInvalid([{ field: 'site.domain', message: problem }]);
 	const instance = instanceFromDomain(input.domain);
-	const { listen, v2Port } = proposedListen(input, context);
+	const listen = proposedListen(input, context);
 	const draft: PanelDraft = {
 		instance,
 		layout: proposedLayout(input),
@@ -867,7 +868,6 @@ export function proposeDraft(
 		v2: {
 			unit: DEFAULTS.v2Unit(instance),
 			user: DEFAULTS.v2User(instance),
-			port: v2Port,
 		},
 	};
 	if (listen.kind === 'unix') draft.engine_group = proposedEngineGroup(input.engineAccount);
@@ -957,23 +957,17 @@ function proposedEngineGroup(account: string | null): string {
 }
 
 /**
- * The listener (unix on one machine, TLS on the next free port otherwise) and the first v2 port
- * whose WHOLE set (itself and its scratch band, siblings.ts v2PortSet) no draft on the machine
- * holds — never the next port up alone: that one is in the scratch band of the draft below it, and
- * save_draft would refuse the proposal (RCY-104).
+ * The listener: unix on one machine, TLS on the next free port otherwise. v2 needs no port of its
+ * own (owner ruling 2026-12-16, RCZ-049: it listens on a unix socket derived from the instance).
  */
-function proposedListen(
-	input: ProposalInput,
-	context: DraftContext,
-): { listen: PanelDraft['listen']; v2Port: number } {
+function proposedListen(input: ProposalInput, context: DraftContext): PanelDraft['listen'] {
 	const listen: PanelDraft['listen'] =
 		input.machines === 'one'
 			? { kind: 'unix' }
 			: { kind: 'tls', host: proposedListenHost(input.listenHost), port: DEFAULT_TLS_PORT };
 	const onMachine = context.drafts.filter((stored) => sameMachine(listen, stored.draft.listen));
-	const v2Port = firstClearV2Port(DEFAULTS.v2Port, loopbackPortsHeld(onMachine));
-	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context, v2Port);
-	return { listen, v2Port };
+	if (listen.kind === 'tls') listen.port = proposedTlsPort(listen.host, onMachine, context);
+	return listen;
 }
 
 /**
@@ -984,12 +978,11 @@ function proposedListenHost(host: unknown): string {
 	return typeof host === 'string' ? comparableHost(host.trim()) : '';
 }
 
-/** The next free TLS port on `host`: past the drafts on that machine, its paired hosts, and v2's port set. */
+/** The next free TLS port on `host`: past the drafts on that machine (their loopback listeners included) and its paired hosts. */
 function proposedTlsPort(
 	host: string,
 	onMachine: readonly StoredDraft[],
 	context: DraftContext,
-	v2Port: number,
 ): number {
 	const taken = new Set<number>([
 		...onMachine.flatMap((stored) =>
@@ -1000,7 +993,7 @@ function proposedTlsPort(
 				? [paired.address.port]
 				: [],
 		),
-		...v2PortSet(v2Port),
+		...loopbackPortsHeld(onMachine),
 	]);
 	return nextFree(DEFAULT_TLS_PORT, taken);
 }

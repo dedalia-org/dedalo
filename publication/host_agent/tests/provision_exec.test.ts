@@ -88,7 +88,7 @@ describe('provisionExec', () => {
   });
 });
 
-test('the closed set: exactly these 31 named commands, nothing else (spec §2.4; the 25th is retire.ts\'s removeTree, 26-29 the SELinux policy module\'s, 30-31 the v2 scratch instances\')', () => {
+test('the closed set: exactly these 33 named commands, nothing else (spec §2.4; the 25th is retire.ts\'s removeTree, 26-29 the SELinux policy module\'s, 30-31 the v2 scratch instances\', 32-33 the v2 socket group\'s)', () => {
   expect(Object.keys(provisionExec()).sort()).toEqual([
     'apacheIncludes',
     'appendOnly',
@@ -118,6 +118,8 @@ test('the closed set: exactly these 31 named commands, nothing else (spec §2.4;
     'unitState',
     'userGroups',
     'userId',
+    'v2SocketGroupCreate',
+    'v2SocketGroupJoin',
     'visudoCheck',
     'visudoCheckPolicy',
     'webConfigtest',
@@ -242,6 +244,8 @@ describe('provisionExec 14-24 (spec §2.4): argv through the injected spawner', 
       semoduleRemove: () => x.semoduleRemove(),
       scratchInstances: () => x.scratchInstances('dedalo-publication-api-v2'),
       clearScratchInstance: () => x.clearScratchInstance('dedalo-publication-api-v2-scratch@41234.service'),
+      v2SocketGroupCreate: () => x.v2SocketGroupCreate('museum_org', 'museum_org_v2sock'),
+      v2SocketGroupJoin: () => x.v2SocketGroupJoin('museum_org', 'museum_org_v2sock', 'www-data'),
     };
     const expected = (argv: readonly string[]): number =>
       argv[0] === 'systemctl' && ['start', 'stop', 'restart', 'reload', 'daemon-reload'].includes(argv[1] as string)

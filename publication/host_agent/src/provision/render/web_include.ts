@@ -4,10 +4,17 @@
  * so a removed instance never breaks the web server. It maps the instance into the site: the
  * agent's media rules, the v1 API (its own FPM pool, decision A — only when the declaration has the
  * v1 block: a v2-only instance's include carries no Alias and no PHP handler) and the v2 API
- * (loopback proxy).
+ * (a proxy to its unix socket).
+ *
+ * THE v2 PROXY GOES TO v2's UNIX SOCKET (owner ruling 2026-12-16, RCZ-049): Apache mod_proxy's
+ * `unix:<socket>|http://localhost<v2 path>/` (2.4.7+, the same mod_proxy_http that APACHE_MODULES
+ * already requires), nginx `proxy_pass http://unix:<socket>:<v2 path>/;`. The socket is layout.ts
+ * v2Sockets(instance).live — derived, never declared — so no loopback port exists for another local
+ * process to take; v2 identifies the caller by the X-Forwarded-For entry this proxy appends (a unix
+ * peer has no address: server_api/v2 src/listen.ts, security/client-ip.ts).
  *
  * THE v2 PROXY KEEPS THE MOUNT PATH. `site.api_paths.v2` reaches the v2 process unchanged
- * (`ProxyPass http://127.0.0.1:<port><v2 path>/`; nginx `proxy_pass http://127.0.0.1:<port><v2 path>/;`)
+ * (`ProxyPass unix:<socket>|http://localhost<v2 path>/`; nginx `proxy_pass http://unix:<socket>:<v2 path>/;`)
  * and the v2 units start the process with `BASE_PATH=<v2 path>` (render/unit_v2.ts), both read from
  * ONE function, `v2MountPath` — so the include and the process cannot disagree. v2 builds every
  * self-link (docs pages, their assets, the spec URL, openapi `servers`) from BASE_PATH; a proxy
@@ -139,10 +146,8 @@ export function v2MountPath(layout: AgentLayout): string | null {
 function values(layout: AgentLayout) {
   const site = layout.site;
   if (site === null) throw new Error('render(web_include): the declaration has no site. Nothing was rendered.');
-  const v2Port = layout.v2.port;
-  if (!Number.isInteger(v2Port) || v2Port < 1 || v2Port > 65535) {
-    throw new Error(`render(web_include): v2.port '${v2Port}' is not a port. Nothing was rendered.`);
-  }
+  // A clean absolute path: no space, quote, '|' or ':' can split Apache's `unix:…|http://…` or nginx's `unix:…:`.
+  const v2Socket = checked('the v2 socket', ABSOLUTE_PATH_PATTERN, layout.v2.sockets.live);
   if ((site.v1 === null) !== (layout.v1 === null)) {
     throw new Error('render(web_include): the site and the instance disagree about v1. Nothing was rendered.');
   }
@@ -169,7 +174,7 @@ function values(layout: AgentLayout) {
           },
     v1,
     v2Path: v2MountPath(layout) as string,
-    v2Port,
+    v2Socket,
   };
 }
 
@@ -276,12 +281,12 @@ export function apacheWebInclude(layout: AgentLayout): string {
     ...apacheMedia(v),
     '',
     ...(v.v1 === null ? [] : apacheV1(v.v1)),
-    `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
+    `# Publication API v2, on its unix socket ${v.v2Socket}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
     `# ${v.v2Path} without its slash is sent to ${v.v2Path}/ (the Location below matches only below it; the query is kept).`,
     `RedirectMatch 301 ^${regexLiteral(v.v2Path)}$ ${v.v2Path}/`,
     `<Location ${v.v2Path}/>`,
-    `    ProxyPass        http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
-    `    ProxyPassReverse http://127.0.0.1:${v.v2Port}${v.v2Path}/`,
+    `    ProxyPass        unix:${v.v2Socket}|http://localhost${v.v2Path}/`,
+    `    ProxyPassReverse http://localhost${v.v2Path}/`,
     '</Location>',
     '',
   ].join('\n');
@@ -296,11 +301,11 @@ export function nginxWebInclude(layout: AgentLayout): string {
     `include ${zeroMatchGlob(`${v.rules}/${MEDIA_RULES_FILE_PREFIX}.nginx.conf`)};`,
     '',
     ...(v.v1 === null ? [] : nginxV1(v.v1)),
-    `# Publication API v2, on 127.0.0.1:${v.v2Port}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
+    `# Publication API v2, on its unix socket ${v.v2Socket}. The path passes unchanged: v2 runs with BASE_PATH=${v.v2Path}.`,
     `# ${v.v2Path} without its slash: nginx itself answers 301 ${v.v2Path}/ (a proxied prefix location ending in /).`,
     "# ^~: no regex location of the site (a `~* \\.(css|js)$` static block) takes the docs pages' assets.",
     `location ^~ ${v.v2Path}/ {`,
-    `    proxy_pass http://127.0.0.1:${v.v2Port}${v.v2Path}/;`,
+    `    proxy_pass http://unix:${v.v2Socket}:${v.v2Path}/;`,
     '    proxy_set_header Host $host;',
     '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
     '    proxy_set_header X-Forwarded-Proto $scheme;',

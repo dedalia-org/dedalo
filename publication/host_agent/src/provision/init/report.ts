@@ -22,9 +22,13 @@
  *   line an item carries as a command where it is built — operatorText, the one door) → sanitizeLine → the
  *   cli.ts `guarded` sink (the caller's). redactLine replaces the VALUE of every directive that
  *   can carry a credential (SetEnv/PassEnv/SetEnvIf, env[...], php_value/php_admin_value with a
- *   credential-shaped key, fastcgi_param, proxy_set_header/RequestHeader/Header naming Authorization,
- *   Cookie or a credential-shaped header, systemd Environment=, a directive named like a password,
- *   secret or token (AuthLDAPBindPassword), any KEY/TOKEN/SECRET/PASS assignment) with REDACTED, which is short on purpose: the
+ *   credential-shaped key, EVERY `*_param` value (fastcgi_/uwsgi_/scgi_param…), `*_set_header`/
+ *   RequestHeader/Header naming Authorization, Cookie or a credential-shaped header, systemd
+ *   Environment=, a directive named like a password, secret or token (AuthLDAPBindPassword), any
+ *   KEY/TOKEN/SECRET/PASS assignment) and — THE CLASS, whatever the directive is called (RCZ-191:
+ *   Apache `Define`, nginx `set`…) — every `<directive> <credential-shaped NAME or $var> <value>`,
+ *   plus the password of any URL userinfo (`//user:pass@`, ProxyPass/proxy_pass targets) with
+ *   REDACTED, which is short on purpose: the
  *   guard refuses a credential-shaped assignment of 8 characters or more, and the placeholder
  *   must never trip it. sanitizeLine strips C0/C1 controls (`\n` aside) and ESC sequences
  *   (CSI, OSC — OSC 52 writes the clipboard —, DCS, single-character escapes), so an operator
@@ -68,6 +72,24 @@ const CREDENTIAL_HEADER = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SE
  */
 const CREDENTIAL_DIRECTIVE = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token|Credential)/;
 
+/**
+ * A directive's second word that names a credential (RCZ-191, the class rule): credential-shaped
+ * (CREDENTIAL_NAME) AND identifier-shaped — an nginx variable (`$db_password`, `${token}`), a name
+ * with an underscore (DB_PASSWORD), an ALL-CAPS one (APIKEY), a hyphenated header (X-Api-Key) or
+ * Authorization / Cookie. A lowercase prose word ("the key file") is none of those. cli.ts's
+ * guard (secretShapedDirective) uses THIS test for the same class: one name rule, both doors.
+ */
+export function credentialArgument(name: string): boolean {
+  if (!CREDENTIAL_NAME.test(name)) return false;
+  return (
+    /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/.test(name) ||
+    /^[A-Za-z0-9]*_[A-Za-z0-9_]*$/.test(name) ||
+    /^[A-Z][A-Z0-9]+$/.test(name) ||
+    /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/.test(name) ||
+    /^(?:Proxy-)?Authorization$|^(?:Set-)?Cookie$/i.test(name)
+  );
+}
+
 interface Rule {
   readonly pattern: RegExp;
   readonly replace: (...groups: string[]) => string;
@@ -89,12 +111,14 @@ const RULES: readonly Rule[] = Object.freeze([
     pattern: /\b(php_(?:admin_)?(?:value|flag))(\[[^\]\r\n]*\]\s*=\s*|\s+\S+\s+)(.+)$/i,
     replace: (m, d, key) => (CREDENTIAL_NAME.test(key) ? `${d}${key}${REDACTED}` : m),
   },
-  // nginx: every fastcgi_param value (they carry DB credentials in hand-written vhosts).
-  { pattern: /\b(fastcgi_param)(\s+)(\S+)(\s+)([^;]*)(;?.*)$/i, replace: (_m, d, s1, name, s2, _v, tail) => `${d}${s1}${name}${s2}${REDACTED}${tail.startsWith(';') ? ';' : ''}` },
-  // proxy_set_header / RequestHeader / Header naming Authorization, Cookie, or any credential-shaped
-  // header (X-Api-Key, X-Auth-Token…).
+  // nginx: every `*_param` value — fastcgi_param, uwsgi_param, scgi_param… (they carry DB
+  // credentials in hand-written vhosts, whatever the upstream protocol; RCZ-191).
+  { pattern: /\b([a-z][a-z0-9]*_param)(\s+)(\S+)(\s+)([^;]*)(;?.*)$/i, replace: (_m, d, s1, name, s2, _v, tail) => `${d}${s1}${name}${s2}${REDACTED}${tail.startsWith(';') ? ';' : ''}` },
+  // `*_set_header` (proxy_/grpc_…) / RequestHeader / Header naming Authorization, Cookie, or any
+  // credential-shaped header (X-Api-Key, X-Auth-Token…). `\b` sits before the WHOLE directive:
+  // `grpc_set_header` has no word boundary before `header` (RCZ-191).
   {
-    pattern: /\b(proxy_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
+    pattern: /\b([a-z][a-z0-9]*_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
     replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(name) ? `${d}${mid}${name}${s}${REDACTED}` : m),
   },
   // systemd: Environment=NAME=value… — every value (a unit's environment carries what SetEnv does).
@@ -108,6 +132,10 @@ const RULES: readonly Rule[] = Object.freeze([
     pattern: /^([+\- ]?\s*)([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S.*)$/,
     replace: (m, lead, name, s) => (CREDENTIAL_DIRECTIVE.test(name) ? `${lead}${name}${s}${REDACTED}` : m),
   },
+  // URL userinfo anywhere (RCZ-191): `scheme://user:pass@host` keeps the user, loses the password;
+  // `http(s)://token@host` (a token written as the user) loses the user.
+  { pattern: /(\/\/)([^\s/@:]*):([^\s/@]+)@/g, replace: (_m, slashes, user) => `${slashes}${user}:${REDACTED}@` },
+  { pattern: /\b(https?:\/\/)([^\s/@:]+)@/gi, replace: (_m, scheme) => `${scheme}${REDACTED}@` },
   // Any KEY/TOKEN/SECRET/PASS-shaped name assigned with '=' or ':' (shell, env files, JSON, define()).
   {
     pattern: /(["']?)([A-Za-z_][A-Za-z0-9_.-]*)(\1)(\s*[=:]\s*|['"]\s*,\s*)("[^"]*"|'[^']*'|[^\s,;)]+)/g,
@@ -115,11 +143,38 @@ const RULES: readonly Rule[] = Object.freeze([
   },
 ]);
 
+/**
+ * THE CLASS (RCZ-191): `<directive> <NAME or $var> <value>` at a word start (line start, blank, `;`
+ * or `{` before it), whatever the directive is called — Apache `Define DB_PASSWORD v`, nginx
+ * `set $db_password v` (to the `;`), a module's own directive. Sticky (`y`): tried at EVERY position, so a
+ * non-credential triple (`location /x/ { set …`) never swallows the statement after it.
+ * The value runs to the end of its statement (`;` or end of line), quoted or not.
+ */
+const DIRECTIVE_ARGUMENT = /(?<=^|[\s;{])([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S+)(\s+)("[^"]*"|'[^']*'|[^\s;]+(?:[ \t]+[^\s;]+)*)/y;
+
+/** Every DIRECTIVE_ARGUMENT whose NAME is a credentialArgument, its value replaced by REDACTED. */
+function redactDirectiveArguments(line: string): string {
+  let out = '';
+  let at = 0;
+  while (at < line.length) {
+    DIRECTIVE_ARGUMENT.lastIndex = at;
+    const match = DIRECTIVE_ARGUMENT.exec(line);
+    if (match !== null && credentialArgument(match[3] ?? '')) {
+      out += `${match[1]}${match[2]}${match[3]}${match[4]}${REDACTED}`;
+      at += match[0].length;
+      continue;
+    }
+    out += line[at];
+    at += 1;
+  }
+  return out;
+}
+
 /** One line with every credential-carrying value replaced by REDACTED (spec §1.2). */
 export function redactLine(line: string): string {
   let out = line;
   for (const rule of RULES) out = out.replace(rule.pattern, rule.replace as (substring: string, ...args: string[]) => string);
-  return out;
+  return redactDirectiveArguments(out);
 }
 
 /* ── the three lists ──────────────────────────────────────────────────────────────── */

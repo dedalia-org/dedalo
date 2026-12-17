@@ -85,9 +85,13 @@ describe('polkit', () => {
   const M = 'org.freedesktop.systemd1.manage-units';
   const U = 'dedalo-pubhost';
 
-  test('YES for exactly: reload the web unit, restart the v2 unit — as the agent user', () => {
+  test('YES for exactly: reload the web unit, restart/stop its OWN v2 unit — as the agent user', () => {
     expect(decide(body, U, M, 'apache2.service', 'reload')).toBe('yes');
     expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'restart')).toBe('yes');
+    // RCZ-199, owner ruling 2026-12-16: stop of the agent's own v2 unit only
+    expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'stop')).toBe('yes');
+    expect(decide(body, U, M, 'dedalo-publication-api-v2-other.service', 'stop')).toBe('not_handled');
+    expect(decide(body, 'www-data', M, 'dedalo-publication-api-v2.service', 'stop')).toBe('not_handled');
   });
 
   test('a media backend: the reload granted is the BACKEND unit (where the media rules load), never the site\'s web server', () => {
@@ -101,55 +105,47 @@ describe('polkit', () => {
   test('everything else falls through (NOT_HANDLED, never YES)', () => {
     expect(decide(body, U, M, 'apache2.service', 'restart')).toBe('not_handled');
     expect(decide(body, U, M, 'apache2.service', 'stop')).toBe('not_handled');
-    expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'stop')).toBe('not_handled');
+    expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'start')).toBe('not_handled');
+    expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'kill')).toBe('not_handled');
     expect(decide(body, U, M, 'dedalo-publication-host-test.service', 'restart')).toBe('not_handled');
     expect(decide(body, U, M, 'sshd.service', 'reload')).toBe('not_handled');
     expect(decide(body, 'www-data', M, 'apache2.service', 'reload')).toBe('not_handled');
     expect(decide(body, U, 'org.freedesktop.login1.reboot', 'apache2.service', 'reload')).toBe('not_handled');
   });
 
-  test("YES for start/stop of a v2 scratch instance on a port of THIS instance's band (v2.port 3100: 3101-3104) — and nothing near it", () => {
+  test("RCZ-049: YES for start/stop of a v2 scratch SLOT of THIS instance (0-3, its own sockets) — and nothing near it", () => {
     const S = 'dedalo-publication-api-v2-scratch@';
     for (const verb of ['start', 'stop']) {
-      for (const port of [3101, 3102, 3103, 3104]) expect(decide(body, U, M, `${S}${port}.service`, verb)).toBe('yes');
+      for (const slot of [0, 1, 2, 3]) expect(decide(body, U, M, `${S}${slot}.service`, verb)).toBe('yes');
     }
     for (const unit of [
-      `${S}3100.service`, // v2's own port
-      `${S}3105.service`, // past the band: a sibling's v2.port may be anywhere else on loopback (RCY-104)
-      `${S}1024.service`,
-      `${S}49152.service`,
-      `${S}65535.service`,
-      `${S}1023.service`,
-      `${S}65536.service`,
-      `${S}999.service`,
-      `${S}123456.service`,
-      `${S}03101.service`, // leading zero
+      `${S}4.service`, // past the slots
+      `${S}3101.service`, // a legacy band port (before the socket ruling)
+      `${S}31.service`,
+      `${S}00.service`,
+      `${S}-1.service`,
       `${S}.service`, // the template itself
-      `${S}3101.service.bak`,
-      `x${S}3101.service`, // another prefix
-      `${S}3101xservice`,
-      `dedalo-publication-api-v2-scratch@3101.socket`,
-      `dedalo-publication-api-v2Xscratch@3101.service`,
-      `dedalo-publication-host-test-scratch@3101.service`,
+      `${S}1.service.bak`,
+      `x${S}1.service`, // another prefix
+      `${S}1xservice`,
+      `dedalo-publication-api-v2-scratch@1.socket`,
+      `dedalo-publication-api-v2Xscratch@1.service`,
+      `dedalo-publication-host-test-scratch@1.service`,
+      `dedalo-publication-api-v2-other-scratch@1.service`, // another instance's slot
     ]) {
       expect(decide(body, U, M, unit, 'start')).toBe('not_handled');
     }
     for (const verb of ['restart', 'reload', 'enable', 'kill', 'reload-or-restart']) {
-      expect(decide(body, U, M, `${S}3101.service`, verb)).toBe('not_handled');
+      expect(decide(body, U, M, `${S}1.service`, verb)).toBe('not_handled');
     }
-    expect(decide(body, 'www-data', M, `${S}3101.service`, 'start')).toBe('not_handled');
-    expect(decide(body, U, 'org.freedesktop.systemd1.manage-unit-files', `${S}3101.service`, 'start')).toBe('not_handled');
-    // the band follows v2.port (render/unit_v2.ts v2ScratchBand), below it near 65535
-    const high = polkitRenderer.render({ ...UNIX, v2: { ...UNIX.v2, port: 65534 } }, FIXTURE_FACTS)[0]!.body;
-    expect(decide(high, U, M, `${S}65530.service`, 'start')).toBe('yes');
-    expect(decide(high, U, M, `${S}65535.service`, 'start')).toBe('not_handled');
-    expect(decide(high, U, M, `${S}3101.service`, 'start')).toBe('not_handled');
+    expect(decide(body, 'www-data', M, `${S}1.service`, 'start')).toBe('not_handled');
+    expect(decide(body, U, 'org.freedesktop.systemd1.manage-unit-files', `${S}1.service`, 'start')).toBe('not_handled');
   });
 
   test('a v2 unit name with a regex metacharacter is matched literally', () => {
     const dotted = polkitRenderer.render({ ...UNIX, v2: { ...UNIX.v2, unit: 'api.v2' } }, FIXTURE_FACTS)[0]!.body;
-    expect(decide(dotted, U, M, 'api.v2-scratch@3101.service', 'start')).toBe('yes');
-    expect(decide(dotted, U, M, 'apiXv2-scratch@3101.service', 'start')).toBe('not_handled');
+    expect(decide(dotted, U, M, 'api.v2-scratch@1.service', 'start')).toBe('yes');
+    expect(decide(dotted, U, M, 'apiXv2-scratch@1.service', 'start')).toBe('not_handled');
   });
 
   test('stamped with // (the file is JavaScript), 0644 root, at the layout path', () => {

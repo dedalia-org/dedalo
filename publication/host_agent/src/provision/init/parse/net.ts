@@ -1,5 +1,5 @@
 /**
- * DISCOVERY: the listening TCP ports (spec §3.2 row Ports; §4.3 `declaration.v2_port`).
+ * DISCOVERY: the listening TCP ports (spec §3.2 row Ports; the TLS agent listener's port).
  * /proc/net/tcp and /proc/net/tcp6, proc(5): `sl local_address rem_address st …` with the
  * local address as `<hex address>:<hex port>` and the state `0A` = LISTEN.
  *

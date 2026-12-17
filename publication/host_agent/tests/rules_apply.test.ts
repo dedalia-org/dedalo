@@ -50,8 +50,9 @@ const MEDIA_ROOT = config.MEDIA_ROOT as string;
 const BODY = {
   apache: {
     a: `Alias /dedalo/media "${MEDIA_ROOT}"`,
-    b: `Alias /dedalo/media "${MEDIA_ROOT}"\nRewriteEngine On`,
-    c: `Alias /dedalo/media "${MEDIA_ROOT}"\nRewriteEngine Off`,
+    // RewriteEngine only inside the confined <Directory>, where the renderer writes it (RCZ-048 scope law)
+    b: `Alias /dedalo/media "${MEDIA_ROOT}"\n<Directory "${MEDIA_ROOT}">\nRewriteEngine On\n</Directory>`,
+    c: `Alias /dedalo/media "${MEDIA_ROOT}"\n<Directory "${MEDIA_ROOT}">\nRewriteEngine Off\n</Directory>`,
   },
   nginx: {
     a: `location ^~ /dedalo/media/ { alias ${MEDIA_ROOT}/; }`,
@@ -82,6 +83,8 @@ function configtestFailure(): string {
 interface FakeExec {
   calls: string[];
   seenAtConfigtest: (string | null)[];
+  /** RCZ-198: how often the active poll asked (kept out of `calls`, which pins configtest/reload order). */
+  polls: number;
 }
 
 let restoreExec: (() => void) | null = null;
@@ -135,10 +138,11 @@ function installFakeLock(script: { held?: boolean; missing?: boolean } = {}): vo
 }
 
 /** Scripted exit codes, consumed in order; an exhausted script answers 0. */
-function installFakeExec(script: { configtest?: number[]; reload?: number[]; configtestThrows?: boolean } = {}): FakeExec {
+function installFakeExec(script: { configtest?: number[]; reload?: number[]; active?: boolean[]; configtestThrows?: boolean } = {}): FakeExec {
   const configtest = [...(script.configtest ?? [])];
   const reload = [...(script.reload ?? [])];
-  const state: FakeExec = { calls: [], seenAtConfigtest: [] };
+  const active = [...(script.active ?? [])];
+  const state: FakeExec = { calls: [], seenAtConfigtest: [], polls: 0 };
   const fake: Exec = {
     async mediaAccessLists() {
       throw new Error('rules tests never read a media access list');
@@ -158,8 +162,16 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; con
       const code = reload.shift() ?? 0;
       return { code, stdout: '', stderr: code === 0 ? '' : `Job for ${config.WEB_UNIT}.service failed (/etc/secret.conf)` };
     },
+    async webActive() {
+      state.polls += 1;
+      return active.shift() ?? true; // an exhausted script answers up
+    },
+    async sleep() {},
     async v2Restart() {
       throw new Error('rules.apply must never restart the v2 unit');
+    },
+    async v2Stop() {
+      throw new Error('rules.apply must never stop the v2 unit');
     },
     async phpLint() {
       throw new Error('rules.apply must never lint PHP');
@@ -170,8 +182,8 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; con
     async v2ScratchStopOrphans() {
       throw new Error('rules.apply must never stop a v2 scratch');
     },
-    async v2PortOwnership() {
-      throw new Error('rules.apply never probes a v2 port');
+    async v2SocketOwnership() {
+      throw new Error('rules.apply never probes a v2 socket');
     },
     async startHostMap() {
       throw new Error('rules.apply must never start the host map renderer');
@@ -347,6 +359,23 @@ describe('applyRules — reload failure', () => {
     expect(existsSync(rulesPaths().pending)).toBe(false);
     expect(appliedRulesHash()).toBe(H2);
     expect(await outcomes()).toEqual(['failed:reload_failed', 'ok:applied', 'ok:applied']);
+  });
+
+  test('RCZ-198: a reload that returned 0 but left the web server DOWN is reload_failed — marker kept, never "applied"', async () => {
+    installFakeExec();
+    await apply(rulesText(H1), H1);
+    const dying = installFakeExec({ active: [true, true, false] });
+
+    const error = await caught(apply(rulesText(H2, BODY.b), H2));
+
+    expect(error.status).toBe(503);
+    expect(error.extensions).toMatchObject({ reason: 'reload_failed', applied_hash: H2, reload_pending: true, reload: { code: 0 } });
+    expect(error.message).toContain('DOWN');
+    expect(dying.calls).toEqual(['configtest', 'reload']);
+    expect(dying.polls).toBe(3); // the poll stopped at the first inactive answer
+    expect(existsSync(rulesPaths().pending)).toBe(true);
+    expect(appliedRulesHash()).toBeNull();
+    expect(await outcomes()).toEqual(['failed:reload_failed', 'ok:applied']); // newest first
   });
 
   test('a different apply after a failed reload restores the LOADED include, not the pending one', async () => {

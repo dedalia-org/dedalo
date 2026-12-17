@@ -161,6 +161,64 @@ describe('the audit trail is append-only by the filesystem (enforce mode)', () =
     expect(refusal(() => bootPreflight(cfg(root), enforce))).toContain('without O_APPEND');
     expect(readFileSync(file, 'utf8')).toBe('kept\n');
   });
+
+  // RCZ-047 follow-up: a root-owned audit/ at 0700 is a rotation's closed window (a swap in
+  // progress, or one killed inside it) — waited for within a bound, then named; never "does not exist".
+  async function enforcedRoot(name: string): Promise<string> {
+    const root = await validRoot(name);
+    writeFileSync(join(root, AUDIT_DIR, AUDIT_FILE_NAME), '', { mode: 0o600 });
+    return root;
+  }
+  const enforcedAs = (wait: { ms: number; sleep(ms: number): void }, rootUid = UID as number) => ({
+    auditProtection: 'enforce' as const,
+    rootUid,
+    appendOnlyProbe: () => 'append_only', // stands in for chattr +a (an unprivileged suite cannot set it)
+    auditClosedWait: wait,
+  });
+
+  test('a CLOSED audit/ (root 0700: a rotation swapping) is waited out within the bound; reopened, the boot passes', async () => {
+    expect(UID).not.toBeNull();
+    const root = await enforcedRoot('pf_audit_closed_wait');
+    const audit = join(root, AUDIT_DIR);
+    chmodSync(audit, 0o700);
+    let pauses = 0;
+    const wait = { ms: 5_000, sleep: () => { pauses++; if (pauses === 2) chmodSync(audit, 0o755); } };
+    expect(() => bootPreflight(cfg(root), enforcedAs(wait))).not.toThrow();
+    expect(pauses).toBe(2);
+  });
+
+  test('closed past the bound: refused as a rotation closed or killed inside its window, with the way out — never "does not exist"', async () => {
+    expect(UID).not.toBeNull();
+    const root = await enforcedRoot('pf_audit_closed_refused');
+    chmodSync(join(root, AUDIT_DIR), 0o700);
+    const message = refusal(() => bootPreflight(cfg(root), enforcedAs({ ms: 150, sleep: (ms) => Bun.sleepSync(ms) })));
+    expect(message).toContain('assertAuditTrail');
+    expect(message).toContain('is CLOSED (mode 700) and stayed closed past 150 ms');
+    expect(message).toContain('killed inside that window');
+    expect(message).toContain("systemctl start <agent unit>-audit-rotate.service");
+    expect(message).not.toContain('does not exist');
+  });
+
+  test('an agent-owned 0700 audit/ is NOT taken for a rotation: refused as not root at once, no wait', async () => {
+    expect(UID).not.toBeNull();
+    const root = await enforcedRoot('pf_audit_closed_agent');
+    chmodSync(join(root, AUDIT_DIR), 0o700);
+    const wait = { ms: 5_000, sleep: () => { throw new Error('waited on a directory root does not own'); } };
+    expect(refusal(() => bootPreflight(cfg(root), enforcedAs(wait, (UID as number) + 1)))).toContain('not root');
+  });
+
+  test.if(UID !== 0)('a trail this account cannot reach (EACCES) is said as EACCES, never "does not exist"', async () => {
+    const root = await enforcedRoot('pf_audit_eacces');
+    const audit = join(root, AUDIT_DIR);
+    chmodSync(audit, 0o000);
+    try {
+      const message = refusal(() => bootPreflight(cfg(root), enforcedAs({ ms: 0, sleep: () => {} })));
+      expect(message).toContain('cannot be reached (EACCES)');
+      expect(message).not.toContain('does not exist');
+    } finally {
+      chmodSync(audit, 0o755);
+    }
+  });
 });
 
 describe('the audit trail cannot be moved aside (enforce mode): every ancestor is root-owned', () => {

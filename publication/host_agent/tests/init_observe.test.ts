@@ -1028,7 +1028,7 @@ const HOME_DECLARATION = {
   media: { mode: 'none' },
   php_bin: '/usr/bin/php',
   bun_bin: '/home/museum.org/.bun/bin/bun',
-  v2: { unit: 'museum_org_v2', user: 'museum_org_v2', group: 'museum_org_v2', port: 3100, health_url: 'http://127.0.0.1:3100/health' },
+  v2: { unit: 'museum_org_v2', user: 'museum_org_v2', group: 'museum_org_v2', health_url: 'http://localhost/health' },
 };
 
 const SYSTEM_SIBLING = {
@@ -1040,7 +1040,7 @@ const SYSTEM_SIBLING = {
   v1: { user: 'other_org_v1' },
   state_root: '/srv/dedalo_publication_host/other_org',
   bun_bin: '/opt/dedalo_publication_host/bun/bin/bun',
-  v2: { unit: 'other_org_v2', user: 'other_org_v2', group: 'other_org_v2', port: 3101, health_url: 'http://127.0.0.1:3101/health' },
+  v2: { unit: 'other_org_v2', user: 'other_org_v2', group: 'other_org_v2', health_url: 'http://localhost/health' },
 };
 
 const EMPTY_HOST_STATE: HostState = {
@@ -1450,6 +1450,18 @@ describe('observeDeclared — branches', () => {
     const withSibling = observeDeclared(layout, observeHostWide(EL_DRAFT, ports(host)), declared);
     expect(withSibling.siblings.map(sibling => sibling.layout.instance)).toEqual(['museum_org']);
     expect(withSibling.hostShared.anyHomeBound).toBe(true);
+  });
+
+  test('RCZ-197: init plans on a host state observed WITH the sibling declarations, as cli.ts does', () => {
+    const { host, declared, layout } = declaredHost();
+    const seen: (readonly string[] | undefined)[] = [];
+    const recording: DeclaredPorts = {
+      ...declared,
+      observeHost: (_layout, siblings) => (seen.push(siblings?.map(sibling => sibling.layout.instance)), EMPTY_HOST_STATE),
+    };
+    const result = observeDeclared(layout, observeHostWide(EL_DRAFT, ports(host)), recording);
+    expect(seen).toEqual([result.siblings.map(sibling => sibling.layout.instance)]);
+    expect(seen[0]).toEqual(['other_org']); // the sibling declaration declaredHost plants
   });
 
   test('an error from the host reader propagates (only PlanRefused becomes a fact)', () => {

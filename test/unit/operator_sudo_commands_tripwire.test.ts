@@ -2751,7 +2751,7 @@ function judgePublicationHostBlock(): string[] {
 		web: { server: 'nginx' },
 		site: { domain: 'museum.test' },
 		media: { mode: 'shared', root: '/home/ded_x/media' },
-		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 	} as unknown as PanelDraft;
 	const blocks = [
 		oneMachineInstall('museum_org', draft, source).command,

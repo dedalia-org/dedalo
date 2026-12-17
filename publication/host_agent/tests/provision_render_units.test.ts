@@ -29,6 +29,18 @@ const agentUnit = (layout: AgentLayout) => agentUnitRenderer.render(layout, FIXT
 const v2Unit = (layout: AgentLayout) => v2UnitRenderer.render(layout, FIXTURE_FACTS)[0]!;
 
 describe('agent unit', () => {
+  // RCZ-047 follow-up: a rotation killed inside its closed-directory window is reopened by root's
+  // rotator BEFORE the agent starts — every start (boot, apply, automatic restart) — not an hour later.
+  test("wants root's audit rotator and is ordered after it (Wants, never Requires; never ExecStartPre=+)", () => {
+    for (const layout of [UNIX, TLS]) {
+      const lines = directives(agentUnit(layout).body);
+      const rotator = `${layout.agentUnitName}-audit-rotate.service`;
+      expect(lines).toContain(`Wants=${rotator}`);
+      expect(lines).toContain(`After=${rotator}`);
+      expect(lines.filter(line => line.startsWith('Requires=') || line.startsWith('ExecStartPre=+'))).toEqual([]);
+    }
+  });
+
   test('one stamped root 0644 unit that reloads systemd, restarts the agent, is enabled and started', () => {
     const a = agentUnit(UNIX);
     expect([a.path, a.owner, a.group, a.mode]).toEqual([
@@ -43,11 +55,17 @@ describe('agent unit', () => {
     expect(a.validate).toBeNull();
   });
 
-  test('pinned bun, the checkout, the state root writable, the env file NAMED, the token a credential', () => {
+  // RCZ-057 (owner ruling 2026-12-16): root's runtime copy, never agent_dir or bun_bin.
+  test("root's runtime copy (its bun, its code), the state root writable, the env file NAMED, the token a credential", () => {
     const d = directives(agentUnit(UNIX).body);
+    // `current`: the link to the version serving (finding 7) — systemd follows it at each start.
+    const copy = '/var/lib/dedalo_publication_host/_host/runtime/test/current';
     expect(d).toContain('User=dedalo-pubhost');
-    expect(d).toContain('WorkingDirectory=/opt/dedalo/publication/host_agent');
-    expect(d).toContain('ExecStart=/usr/local/bin/bun run /opt/dedalo/publication/host_agent/src/index.ts');
+    expect(d).toContain(`WorkingDirectory=${copy}`);
+    expect(d).toContain(`ExecStart=${copy}/bun --no-env-file --no-install --config=${copy}/empty.bunfig.toml ${copy}/src/index.ts`);
+    expect(d).toContain(`AssertFileIsExecutable=${copy}/bun`);
+    expect(agentUnit(UNIX).body).not.toContain('/opt/dedalo/publication/host_agent');
+    expect(agentUnit(UNIX).body).not.toContain('/usr/local/bin/bun');
     expect(d).toContain('ProtectSystem=strict');
     expect(d).toContain('ReadWritePaths=/srv/dedalo_publication');
     expect(d).toContain('Environment=DEDALO_HOST_AGENT_ENV_FILE=/etc/dedalo_publication_host/test/agent.env');
@@ -71,14 +89,14 @@ describe('agent unit', () => {
     }
   });
 
-  test('groups: unix → Group= the engine group; the v2 group and dedalo_pubhost are supplementary on both', () => {
+  test('groups: unix → Group= the engine group; the v2 group, the v2 socket group (Q5) and dedalo_pubhost are supplementary on both', () => {
     const unix = directives(agentUnit(UNIX).body);
     expect(unix).toContain('Group=dedalo');
-    expect(unix).toContain(`SupplementaryGroups=dedalo-api-v2 ${PUBHOST_GROUP}`);
+    expect(unix).toContain(`SupplementaryGroups=dedalo-api-v2 test_v2sock ${PUBHOST_GROUP}`); // + the v2 socket group (Q5)
     const tls = directives(agentUnit(TLS).body);
     expect(tls.filter(line => line.startsWith('Group='))).toEqual([]);
-    expect(tls).toContain(`SupplementaryGroups=dedalo-api-v2 ${PUBHOST_GROUP}`);
-    expect(agentUnitGroups(UNIX).supplementary).toEqual(['dedalo-api-v2', PUBHOST_GROUP]);
+    expect(tls).toContain(`SupplementaryGroups=dedalo-api-v2 test_v2sock ${PUBHOST_GROUP}`);
+    expect(agentUnitGroups(UNIX).supplementary).toEqual(['dedalo-api-v2', 'test_v2sock', PUBHOST_GROUP]);
   });
 
   test('nginx gets its configtest write paths; apache does not', () => {
@@ -140,7 +158,8 @@ describe('v2 unit', () => {
     expect(a.service).toEqual({ unit: 'dedalo-publication-api-v2', start: false });
     const d = directives(a.body);
     expect(d).toContain('User=dedalo-api-v2');
-    expect(d).toContain('Group=dedalo-api-v2');
+    expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
+    expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
     expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/current');
     expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
     expect(d).toContain('NoNewPrivileges=yes');
@@ -148,10 +167,11 @@ describe('v2 unit', () => {
     expect(d.filter(line => line.startsWith('MemoryDenyWriteExecute='))).toEqual([]);
   });
 
-  test('loopback + port are set by env(1) in ExecStart — EnvironmentFile= would beat any Environment=', () => {
+  test('RCZ-049: the unix socket is set by env(1) in ExecStart — EnvironmentFile= would beat any Environment=', () => {
     const d = directives(v2Unit(UNIX).body);
     // No site in this declaration: no web include, so no BASE_PATH (v2.env's). With a site: provision_render_v2_mount_path.test.ts.
-    expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production HOST=127.0.0.1 PORT=3100 /usr/local/bin/bun src/index.ts`);
+    expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production UNIX_SOCKET=/run/dedalo_publication_v2/test/live/v2.sock /var/lib/dedalo_publication_host/_host/runtime/test/current/bun src/index.ts`);
+    expect(d.join('\n')).not.toMatch(/\b(HOST|PORT)=/);
     expect(d).toContain(`AssertFileIsExecutable=${ENV_BIN}`);
     expect(d.filter(line => line.startsWith('Environment='))).toEqual([]);
   });
@@ -188,11 +208,14 @@ describe('v2 scratch template unit (the scratch boot runs as v2, never as the ag
   test("v2's user and sandbox, the scratch link, v2.env; no credential, no writable path", () => {
     const d = directives(scratch(UNIX).body);
     expect(d).toContain('User=dedalo-api-v2');
-    expect(d).toContain('Group=dedalo-api-v2');
+    expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
+    expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
     expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/scratch');
     expect(d).toContain('AssertPathIsDirectory=/srv/dedalo_publication/publication_api/v2/scratch');
     expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
-    expect(d.filter(line => /^(LoadCredential|SetCredential|ReadWritePaths|SupplementaryGroups)/.test(line))).toEqual([]);
+    expect(d.filter(line => /^(LoadCredential|SetCredential|ReadWritePaths)/.test(line))).toEqual([]);
+    // Its only supplementary group is v2.group (Q5: Group= is the socket group): nothing of the agent's.
+    expect(d.filter(line => line.startsWith('SupplementaryGroups='))).toEqual(['SupplementaryGroups=dedalo-api-v2']);
     // The SAME sandbox as the v2 unit, line for line.
     const sandbox = (body: string) =>
       directives(body).filter(line => /^(NoNewPrivileges|Protect|Private|Restrict|LockPersonality|UMask)/.test(line));
@@ -200,23 +223,36 @@ describe('v2 scratch template unit (the scratch boot runs as v2, never as the ag
     expect(sandbox(scratch(UNIX).body)).toContain('NoNewPrivileges=yes');
   });
 
-  test('RCY-104: v2 may bind only its own port, the scratch template only its band — every other positive port denied', () => {
-    expect(directives(v2Unit(UNIX).body).filter(line => line.startsWith('SocketBind'))).toEqual([
-      'SocketBindAllow=tcp:3100',
+  test('RCZ-049: v2 binds no IP port at all — each unit its own runtime directory (the socket\'s), 0710, SocketBindDeny=any', () => {
+    const listen = (body: string) => directives(body).filter(line => /^(SocketBind|RuntimeDirectory)/.test(line));
+    expect(listen(v2Unit(UNIX).body)).toEqual([
+      'RuntimeDirectory=dedalo_publication_v2/test/live',
+      'RuntimeDirectoryMode=0710',
       'SocketBindDeny=any',
     ]);
-    expect(directives(scratch(UNIX).body).filter(line => line.startsWith('SocketBind'))).toEqual([
-      'SocketBindAllow=tcp:3101-3104',
+    expect(listen(scratch(UNIX).body)).toEqual([
+      'RuntimeDirectory=dedalo_publication_v2/test/scratch%i',
+      'RuntimeDirectoryMode=0710',
       'SocketBindDeny=any',
     ]);
-    const high = derive({ ...unixDeclaration(), v2: { ...unixDeclaration().v2, port: 65534, health_url: 'http://127.0.0.1:65534/health' } });
-    expect(directives(scratch(high).body)).toContain('SocketBindAllow=tcp:65530-65533');
-    expect(directives(v2Unit(high).body)).toContain('SocketBindAllow=tcp:65534');
+    // the socket each ExecStart names lies inside that unit's own runtime directory
+    for (const body of [v2Unit(UNIX).body, scratch(UNIX).body]) {
+      const dir = directives(body).find(line => line.startsWith('RuntimeDirectory='))!.slice('RuntimeDirectory='.length);
+      expect(directives(body).find(line => line.startsWith('ExecStart='))).toContain(`UNIX_SOCKET=/run/${dir}/v2.sock `);
+    }
+    // AF_UNIX stays (the socket); AF_INET stays for MariaDB over TCP — but no bind on it
+    expect(directives(v2Unit(UNIX).body)).toContain('RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6');
   });
 
-  test('the port is the instance (%i) and loopback is forced by env(1), not Environment=', () => {
+  test('RCZ-049: the root-reaching agent binds only its own listener — a TLS agent its port, a unix agent no IP port', () => {
+    const tls = TLS.listen.kind === 'tls' ? TLS.listen.port : -1;
+    expect(directives(agentUnit(TLS).body).filter(line => line.startsWith('SocketBind'))).toEqual([`SocketBindAllow=tcp:${tls}`, 'SocketBindDeny=any']);
+    expect(directives(agentUnit(UNIX).body).filter(line => line.startsWith('SocketBind'))).toEqual(['SocketBindDeny=any']);
+  });
+
+  test('the slot is the instance (%i): its socket is forced by env(1), not Environment=', () => {
     const d = directives(scratch(UNIX).body);
-    expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production HOST=127.0.0.1 PORT=%i /usr/local/bin/bun src/index.ts`);
+    expect(d).toContain(`ExecStart=${ENV_BIN} NODE_ENV=production UNIX_SOCKET=/run/dedalo_publication_v2/test/scratch%i/v2.sock /var/lib/dedalo_publication_host/_host/runtime/test/current/bun src/index.ts`);
     // Never `bun run`: its node shim links in PrivateTmp cost an AVC at every stop (systemd may not unlink tmp_t links).
     expect(d).not.toContain(' run src/index.ts');
     expect(d.filter(line => line.startsWith('Environment='))).toEqual([]);

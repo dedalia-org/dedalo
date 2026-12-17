@@ -1674,7 +1674,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		web: { server: 'apache' },
 		site: { domain: `${instance}.test` },
 		media: { mode: 'shared', root: '/home/ded_1/media' },
-		v2: { unit: `dedalo-publication-api-v2-${instance}`, user: `${instance}_v2`, port: 3100 },
+		v2: { unit: `dedalo-publication-api-v2-${instance}`, user: `${instance}_v2` },
 	});
 	const stored = (name: string, draft: PanelDraft): StoredDraft => ({
 		name,

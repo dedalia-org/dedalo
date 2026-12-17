@@ -4,19 +4,25 @@
  * one renderer (fapolicyd_rules.ts: its header says why directories and never trust entries, and
  * why the name sorts where it does). DERIVED from the layout, never from an argument:
  *
+ *   allow perm=execute all : dir=<host_base>/runtime/<instance>/
+ *       root's agent runtime copy (agent_runtime.ts, owner ruling 2026-12-16, RCZ-057): the Bun the
+ *       agent and both v2 units run, beside the agent's code they run — every version directory
+ *       (`<digest>/`) the `current` link switches between (finding 7);
  *   allow perm=execute all : dir=<dirname(bun_bin)>/
- *       the instance's pinned Bun (the agent's and the v2 service's runtime) may run;
- *   allow perm=open dir=<dirname(bun_bin)>/ : dir=<tree>/        one line per tree of instanceTrees():
- *       <agent_dir>      the agent's own code (root's, read-only to the agent);
+ *       the instance's pinned Bun — no unit runs it any more: root's own commands do (`provision
+ *       apply`, the guided install's re-run), on agent_dir, the SOURCE the copy is made from;
+ *   allow perm=open dir=<runtime>/ : dir=<tree>/        one line per runtime and tree of instanceTrees():
+ *       <agent_dir>      the agent's code as root's commands run it (the copy's source);
  *       <state_root>     the instance's state: every v2 release (its code and its node_modules) —
  *                        the directory, so a release installed tomorrow needs nothing: no trust
  *                        entry, no root step at a push — and the shared API config, the marker,
  *                        the audit trail and the rule files, all written by the agent or by root;
  *       <config_base>/<instance>         what the provisioner wrote for the instance;
- *       <INIT_BASE>/<instance>           the guided install's own state: its journal, rerun.env,
+ *       <INIT_BASE>/<instance>           the guided install's own state: its journal,
  *                        and the templates it keeps for re-runs (one is a PHP sample);
- *       <host_base>      the host-wide state root's: the host-map renderer's copy, the policy
- *                        module's source;
+ *       <host_base>      the host-wide state root's: the agent runtime copy (the code the
+ *                        agent runs), the host-map renderer's and audit rotator's copies, the
+ *                        policy module's source;
  *   allow perm=open dir=<dirname(bun_bin)>/ : path=<config_base>/<instance>.json
  *       the declaration — one file: the directory holds every other instance's;
  *   nginx `conf_d` — the same lines for root's host-map renderer (its own Bun and its own copy of
@@ -120,15 +126,20 @@ export function installRunFapolicydRules(
 }
 
 /**
- * The directories whose Bun the rules let run: the instance's, root's audit-rotator copy (RCY-100:
- * the hourly root rotation runs `<dir>/bun`, never the pinned Bun), and on nginx `conf_d` root's
- * host-map renderer's.
+ * The directories whose Bun the rules let run: the instance's (root's own commands on agent_dir),
+ * root's agent runtime copy (RCZ-057: the agent and v2 units run `<dir>/bun`, never the pinned Bun),
+ * root's audit-rotator copy (RCY-100: the hourly root rotation runs `<dir>/bun`), and on nginx
+ * `conf_d` root's host-map renderer's.
  */
 export function instanceRuntimeDirs(
 	layout: AgentLayout,
 ): { readonly dir: string; readonly created: boolean }[] {
 	return [
 		{ dir: dirname(layout.bunBin), created: false },
+		// The plan creates the runtime copy's directory itself (root 0755) and fills it from agent_dir:
+		// the instance's REAL directory, never `current` (a link: fapolicyd matches the resolved path,
+		// so one rule covers every version directory beside it — finding 7).
+		{ dir: layout.agentRuntimeRoot, created: true },
 		// The plan creates the rotator's directory itself (root 0755), like the renderer's below.
 		{ dir: layout.auditRotatorDir, created: true },
 		// The plan creates the renderer's directory itself (root 0755): a level not there yet is its own.
@@ -138,7 +149,7 @@ export function instanceRuntimeDirs(
 	];
 }
 
-/** `<INIT_BASE>/<instance>`: the guided install's own state (its journal, rerun.env, the kept templates, the stage). */
+/** `<INIT_BASE>/<instance>`: the guided install's own state (its journal, the kept templates, the stage). */
 export function initStateDir(instance: string): string {
 	return `${INIT_BASE}/${instance}`;
 }

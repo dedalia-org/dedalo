@@ -200,8 +200,12 @@ export interface ObservePorts {
 
 /** Pass 2 adds the provisioner's own host reader and the tree reader treeDigest walks with. */
 export interface DeclaredPorts extends ObservePorts {
-  /** apply.ts observeHost(layout, exec) in production. */
-  observeHost(layout: AgentLayout): HostState;
+  /**
+   * apply.ts observeHost(layout, exec, {siblings}) in production. RCZ-197: WITH the sibling
+   * declarations, as cli.ts plans — without them plan() skips identities.json, the contribution
+   * sweep and the SELinux module retirement, and init would call a host converged that apply is not.
+   */
+  observeHost(layout: AgentLayout, siblings: readonly Sibling[]): HostState;
   /** The `*.json` files directly in a directory (the sibling declarations), sorted. */
   listDeclarations(dir: string): string[];
   readonly treeReader: TreeReader;
@@ -1535,7 +1539,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
 
   let hostState: HostState | null = null;
   let planned: DeclaredFacts['plan'] = null;
-  hostState = ports.observeHost(layout);
+  hostState = ports.observeHost(layout, siblings);
   try {
     // The token's fingerprint as cli.ts's apply renders it: a converged host plans nothing.
     planned = Object.freeze(plan(layout, hostState, renderFacts(layout, path => io.readRootFile(path))));

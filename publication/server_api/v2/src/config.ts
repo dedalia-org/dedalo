@@ -100,12 +100,29 @@ export const basePathSchema = z
   .regex(/^(?:\/[A-Za-z0-9._~-]+)*$/, "must be empty or '/segment[/segment…]' (letters, digits, . _ ~ -), no trailing '/'")
   .refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'), "must not contain a '.' or '..' segment");
 
+/** sun_path holds 104 bytes on macOS (108 on Linux), the NUL included: the portable bound. */
+export const UNIX_SOCKET_PATH_MAX = 103;
+
 const envSchema = z.object({
   DEPLOYMENT_MODE: z.enum(['apache', 'nginx', 'standalone']).default('apache'),
   PORT: z.coerce.number().default(3100),
   // Loopback by default: the expected deployment is behind Apache or nginx, so binding
   // 0.0.0.0 would publish the origin alongside the proxy rather than behind it.
   HOST: z.string().default('127.0.0.1'),
+  // A UNIX SOCKET instead of HOST:PORT (owner ruling 2026-12-16, RCZ-049): the publication host
+  // runs each instance's v2 on its own socket the web server proxies to, so no loopback port
+  // exists for another local process to take or to answer on. Set, HOST and PORT are not read.
+  // Absolute and within sun_path (108 bytes on Linux, 104 on macOS: the smaller bound). A
+  // socket is reachable only through a local proxy, so the refine below refuses `standalone`
+  // and TRUST_PROXY=false with it (security/client-ip.ts: a unix peer has no address).
+  UNIX_SOCKET: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .refine(value => value.startsWith('/'), 'must be an absolute path')
+      .refine(value => Buffer.byteLength(value) <= UNIX_SOCKET_PATH_MAX, `must be at most ${UNIX_SOCKET_PATH_MAX} bytes (sun_path)`)
+      .optional(),
+  ),
   // The public subpath the API is served under (utils/base-path.ts): stripped from a request
   // that carries it, and the prefix of every self-link (docs, spec URL, openapi `servers`).
   // Empty = served from the root. The grammar is not cosmetic: the value is interpolated into
@@ -275,7 +292,38 @@ export const environmentSchema = z.preprocess(withoutBlankValues, envSchema.supe
         'TRUST_PROXY=true with DEPLOYMENT_MODE=standalone lets any client forge X-Forwarded-For and get a fresh rate-limit bucket per request. Put the API behind the proxy it claims to be behind (DEPLOYMENT_MODE=apache|nginx), drop TRUST_PROXY, or set TRUST_PROXY_IN_STANDALONE=true to state that a proxy you control terminates every request.',
     });
   }
+  unixSocketIssues(env, ctx);
 }));
+
+/**
+ * RCZ-049: a unix socket is reached only through the local web server, and its peer has no
+ * address (server.requestIP() is null there) — the caller's identity is the forwarded header
+ * that server appends, nothing else. So the two deployments that contradict it are refused:
+ * `standalone` (directly exposed: no proxy writes the header) and TRUST_PROXY=false (every
+ * caller would share the one `anonymous` bucket — a global rate limit, not a per-client one).
+ */
+function unixSocketIssues(
+  env: { UNIX_SOCKET?: string; DEPLOYMENT_MODE: string; TRUST_PROXY?: boolean },
+  ctx: z.RefinementCtx,
+): void {
+  if (env.UNIX_SOCKET === undefined) return;
+  if (env.DEPLOYMENT_MODE === 'standalone') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['UNIX_SOCKET'],
+      message:
+        'UNIX_SOCKET with DEPLOYMENT_MODE=standalone: a socket is reachable only through a local proxy. Set DEPLOYMENT_MODE=apache|nginx (the web server that proxies to it), or listen on HOST:PORT.',
+    });
+  }
+  if (env.TRUST_PROXY === false) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TRUST_PROXY'],
+      message:
+        "TRUST_PROXY=false with UNIX_SOCKET: a unix peer has no address, so the proxy's X-Forwarded-For is the only caller identity and every caller would share one rate-limit bucket. Drop TRUST_PROXY (it follows the deployment) or set it true.",
+    });
+  }
+}
 
 const parsed = environmentSchema.safeParse(process.env);
 

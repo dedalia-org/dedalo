@@ -85,7 +85,7 @@ function tlsDraft(host: string, port = 8471, over: Partial<PanelDraft> = {}): Pa
 		web: { server: 'apache' },
 		site: { domain: 'museum.org' },
 		media: { mode: 'copy', root: '/srv/dedalo_pub/museum_org' },
-		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 		...over,
 	};
 }
@@ -97,7 +97,7 @@ function otherDraft(host: string, port: number): PanelDraft {
 		agent_user: 'archive_org_agent',
 		site: { domain: 'archive.org' },
 		media: { mode: 'copy', root: '/srv/dedalo_pub/archive_org' },
-		v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2', port: 3105 },
+		v2: { unit: 'dedalo-publication-api-v2-archive_org', user: 'archive_org_v2' },
 	});
 }
 

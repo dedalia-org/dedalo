@@ -88,7 +88,7 @@ export const INSTALL_LOCK_NAME = 'install.lock';
  * The operator's own install.sh command, as one line a root shell runs again from anywhere
  * (`cd <dir> && sh <script> <args…>`, each word shell-quoted; `--dry-run`/`--questions` after
  * `--` left out): written into the stage by install.sh (invocation_text) before the hand-over,
- * read by run.ts rerunCommand while no rerun.env exists yet (C8 S2 F2: the re-run line named the
+ * read by run.ts rerunCommand while no kept install.sh exists yet (C8 S2 F2: the re-run line named the
  * first command instead of quoting it). root:root 0600.
  */
 export const INVOCATION_NAME = 'invocation';
@@ -102,10 +102,56 @@ export const INVOCATION_NAME = 'invocation';
 export const RERUN_ARGS_NAME = 'rerun_args';
 /** A `--questions` run's own stage under `<INIT_BASE>/<instance>/`: this prefix + install.sh's pid (install.sh QUESTIONS_STAGE_PREFIX). */
 export const QUESTIONS_STAGE_PREFIX = 'questions.';
-/** The re-run trampoline file (spec §1.1 step 2): `BUN=` and `AGENT=` lines, root:root 0600. */
-export const RERUN_ENV_NAME = 'rerun.env';
 /** Root copies of the source's templates kept for re-runs without --source (spec §1.2). */
 export const KEPT_DIR_NAME = 'kept';
+/**
+ * Root's own copy of deploy/install.sh in KEPT_DIR_NAME (owner ruling 2026-12-16, RCZ-053): the script
+ * every re-run runs — never the one in the agent tree, which would judge the tree it lives in.
+ */
+export const KEPT_INSTALL_NAME = 'install.sh';
+/**
+ * The last line of deploy/install.sh (install.sh INSTALL_SH_TRAILER, gated equal): a copy whose last
+ * line is anything else was cut short — empty or truncated — and is never kept, named or run (review
+ * finding 6). install.sh's own first lines refuse such a copy of itself; init judges root's kept copy
+ * (run.ts keptInstallOf) and the source's before keeping it (act.ts keepRef) by installScriptWhole.
+ */
+export const INSTALL_SH_TRAILER = '# dedalo-publication-host install.sh: end of file';
+
+/** Whether `text` is a whole install.sh: its last line (a final newline aside) is INSTALL_SH_TRAILER. */
+export function installScriptWhole(text: string): boolean {
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  return body.slice(body.lastIndexOf('\n') + 1) === INSTALL_SH_TRAILER;
+}
+
+/** The verb root's kept install.sh takes for `provision apply` (owner ruling 2026-12-17, Q8). */
+export const KEPT_APPLY_VERB = 'apply';
+/** And for `provision check`: the same entry, the same walk before Bun (owner decision 2026-12-17). */
+export const KEPT_CHECK_VERB = 'check';
+
+/**
+ * THE root entry for `provision apply` on an installed host (owner ruling 2026-12-17, Q8): root's
+ * kept install.sh, which walks the installed agent tree (agent_tree_trusted) before Bun runs any of
+ * it. A bare `bun run … provision apply` from agent_dir is for development only.
+ */
+export function keptApplyCommand(initBase: string, instance: string): string {
+  return keptVerbCommand(initBase, instance, KEPT_APPLY_VERB);
+}
+
+/** `sh <initBase>/<instance>/kept/install.sh <instance> <verb>`: root's entry for a provision verb. */
+export function keptVerbCommand(initBase: string, instance: string, verb: typeof KEPT_APPLY_VERB | typeof KEPT_CHECK_VERB): string {
+  return `sh ${initBase}/${instance}/${KEPT_DIR_NAME}/${KEPT_INSTALL_NAME} ${instance} ${verb}`;
+}
+
+/**
+ * What to run while root keeps no install.sh for the instance yet (owner ruling 2026-12-17, Q9: no
+ * fallback): one run with --source/--kit, which keeps it — never the agent tree's own install.sh.
+ */
+export function firstRunInstruction(instance: string): string {
+  return `sh install.sh ${instance} --source <dir> (or --kit <file>), once: root keeps no whole copy of install.sh for this instance (none yet, or one cut short), and that run keeps it`;
+}
+
+/** Where the source holds the installer that KEPT_INSTALL_NAME copies (SOURCE_MANIFEST's publication/host_agent tree). */
+export const SOURCE_INSTALL_REL = 'publication/host_agent/deploy/install.sh';
 
 /* ── the step-2 kit (`bun run hostagent:pack` on the work host → `install.sh --kit`) ─────── */
 

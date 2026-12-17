@@ -119,6 +119,9 @@ describe('the rule set: by directory, derived from the layout', () => {
     const bunDir = dirname(layout.bunBin);
     // RCY-100: root's audit-rotator copy runs its own Bun (`<auditRotatorDir>/bun`) — a runtime like the instance's.
     const rotator = layout.auditRotatorDir;
+    // RCZ-057: root's agent runtime copy — the Bun the agent and v2 run — is a runtime the same way.
+    // The instance's REAL runtime directory, never `current` (fapolicyd matches resolved paths: finding 7).
+    const runtime = layout.agentRuntimeRoot;
     const opens = (dir: string) => [
       `allow perm=open dir=${dir}/ : dir=${layout.agentDir}/`,
       `allow perm=open dir=${dir}/ : dir=${layout.state.root}/`,
@@ -129,15 +132,21 @@ describe('the rule set: by directory, derived from the layout', () => {
     expect(rotator).toBe('/var/lib/dedalo_publication_host/_host/audit_rotator/test');
     expect(linesOf(layout)).toEqual([
       `allow perm=execute all : dir=${bunDir}/`,
+      `allow perm=execute all : dir=${runtime}/`,
       `allow perm=execute all : dir=${rotator}/`,
       ...opens(bunDir),
+      ...opens(runtime),
       ...opens(rotator),
       `allow perm=open dir=${bunDir}/ : path=${layout.declarationPath}`,
+      `allow perm=open dir=${runtime}/ : path=${layout.declarationPath}`,
       `allow perm=open dir=${rotator}/ : path=${layout.declarationPath}`,
       `allow perm=open all : path=${layout.polkitPath}`,
     ]);
     // The rotator's own entry is covered, and opened: its copy lies under the host base.
     expect(fapolicydRulesCover([renderOf(layout)], join(rotator, 'bun'), join(rotator, 'src', 'audit_rotate_main.ts'))).toBe(true);
+    // The agent's and v2's Bun (the copy) opens its own code, and v2's releases.
+    expect(fapolicydRulesCover([renderOf(layout)], join(runtime, 'bun'), join(runtime, 'src', 'index.ts'))).toBe(true);
+    expect(fapolicydRulesCover([renderOf(layout)], join(runtime, 'bun'), join(layout.state.apis.v2.releases, '7.0.1_aaaaaaa', 'src', 'index.ts'))).toBe(true);
     // The releases are named by the state root that holds them: a release installed tomorrow is covered.
     const text = renderOf(layout);
     expect(fapolicydRulesCover([text], layout.bunBin, join(layout.state.apis.v2.releases, '7.0.1_aaaaaaa', 'node_modules', 'zod', 'index.js'))).toBe(true);
@@ -166,6 +175,7 @@ describe('the rule set: by directory, derived from the layout', () => {
     expect(fapolicydRulesCover([renderOf(layout)], layout.bunBin, join(layout.v1?.dirs.shared as string, 'server_config_api.php'))).toBe(true);
     expect(lines.filter(line => line.startsWith('allow perm=execute'))).toEqual([
       `allow perm=execute all : dir=${dirname(layout.bunBin)}/`,
+      `allow perm=execute all : dir=${layout.agentRuntimeRoot}/`,
       `allow perm=execute all : dir=${layout.auditRotatorDir}/`,
     ]);
     expect(lines.some(line => line.includes('perm=any'))).toBe(false);

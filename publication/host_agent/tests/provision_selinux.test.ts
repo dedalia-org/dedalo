@@ -31,7 +31,6 @@ import {
   parseSelinuxState,
   portEntry,
   restoreconTargets,
-  selinuxPort,
   selinuxRules,
 } from '../src/provision/selinux';
 import { SELINUX_BOOLEANS as EXEC_BOOLEANS } from '../src/provision/exec_contract';
@@ -115,6 +114,7 @@ describe('the closed sets', () => {
       'httpd_log_t',
       'httpd_config_t',
       'dedalo_publication_v2_t',
+      'dedalo_publication_v2_run_t', // v2's socket tree (Q6, owner ruling 2026-12-17)
     ]);
     // The module's type (the v2 tree, every layout) is ours and is given to httpd by no rule at all.
     expect(SELINUX_TYPES).toContain(V2_TREE_TYPE);
@@ -141,10 +141,16 @@ describe('the S9 table', () => {
       ['S/publication_api/v1', 'a', 'httpd_sys_content_t', '/home/museum\\.example\\.org/dedalo/publication_api/v1(/.*)?'],
       // systemd (init_t) must read v2.env and the agent's current/scratch links: not under user_home_t.
       ['S/publication_api/v2', 'a', 'dedalo_publication_v2_t', '/home/museum\\.example\\.org/dedalo/publication_api/v2(/.*)?'],
+      // v2's socket tree (Q6): httpd_t connects to v2 through it (selinux_module.ts V2_RUN_TYPE).
+      ['Y', 'a', 'dedalo_publication_v2_run_t', '/run/dedalo_publication_v2/test(/.*)?'],
       ['S/rules', 'a', 'httpd_config_t', '/home/museum\\.example\\.org/dedalo/rules(/.*)?'],
       ['A', 'a', 'usr_t', '/home/museum\\.example\\.org/host_agent(/.*)?'],
       ['dirname(B)', 'a', 'usr_t', '/home/museum\\.example\\.org/\\.bun/bin(/.*)?'],
       ['B', 'f', 'bin_t', '/home/museum\\.example\\.org/\\.bun/bin/bun'],
+      // Root's agent runtime copy the agent and v2 run (RCZ-057): code usr_t, its Bun bin_t — on the
+      // instance's real directory and every version directory's Bun (a context matches resolved paths: finding 7).
+      ['P', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/runtime/test(/.*)?'],
+      ['P/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/runtime/test/[0-9a-f]{64}/bun'],
       // The audit rotator's root-owned copy (RCY-100): code usr_t, its Bun bin_t.
       ['Q', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test(/.*)?'],
       ['Q/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test/bun'],
@@ -156,7 +162,7 @@ describe('the S9 table', () => {
   test('system layout: no H, no H/logs; the rest identical in shape', () => {
     const rows = rowsOf(systemDecl()).map(r => r[0]);
     expect(isHomeLayout(derive(systemDecl()))).toBe(false);
-    expect(rows).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'S/rules', 'A', 'dirname(B)', 'B', 'Q', 'Q/bun', 'V/tmp', 'V/log']);
+    expect(rows).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'dirname(B)', 'B', 'P', 'P/bun', 'Q', 'Q/bun', 'V/tmp', 'V/log']);
   });
 
   test('the v2 tree: the module type under EVERY layout (one v2 type), always the whole subtree; every layout needs the module', () => {
@@ -171,7 +177,7 @@ describe('the S9 table', () => {
   });
 
   test('no site: no V rows; every flavour gives the same table (the FPM socket directory is never ours)', () => {
-    expect(rowsOf({ ...unixDeclaration() }).map(r => r[0])).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'S/rules', 'A', 'B', 'Q', 'Q/bun']);
+    expect(rowsOf({ ...unixDeclaration() }).map(r => r[0])).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'B', 'P', 'P/bun', 'Q', 'Q/bun']);
     expect(rowsOf(systemDecl('remi'))).toEqual(rowsOf(systemDecl('el')));
     expect(rowsOf(homeDecl('remi'))).toEqual(rowsOf(homeDecl('debian')));
     for (const flavor of ['debian', 'el', 'remi'] as const) {
@@ -269,10 +275,6 @@ describe('the S9 table', () => {
 });
 
 describe('port, restorecon targets, scope', () => {
-  test('the v2 port is http_port_t tcp', () => {
-    expect(selinuxPort(derive(homeDecl()))).toEqual({ type: 'http_port_t', proto: 'tcp', port: 3100 });
-  });
-
   test('restorecon: H, S, S/publication_api and the exact files without -R; subtrees with -R', () => {
     const targets = restoreconTargets(derive(homeDecl()));
     const byPath = new Map(targets.map(t => [t.path, t.recursive]));

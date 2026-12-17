@@ -38,20 +38,36 @@
  * A CRASH MID-ROTATION is finished by the next run, at any step: a `.sealing.jsonl` the head
  * already covers (its content sha256 is the head's `content_sha256`: sealed, crashed before the
  * unlink) is only unlinked; any other is seized (root 0400, +a) BEFORE it is read, then sealed
- * against its capture; a capture with no sealing file (crashed before the link) is dropped; a `.next.jsonl` that never replaced the live file
- * is removed. EVERY run then re-asserts +a on the live file (a crash or a failed chattr after the
- * rename would otherwise leave it truncatable until the next rotation).
+ * against its capture; a capture whose swap never renamed (crashed before the link, or the half
+ * swap undone) is PROVED against the live file — which still begins with the captured bytes, or
+ * the run refuses and keeps both as evidence (RCZ-253: +a may have been off since 'append-off') —
+ * and KEPT until the next swap's capture proves it again under the lock and replaces it — unless
+ * the head's segment already sealed exactly those bytes (a leftover of the pre-RCZ-253 dropSealing
+ * order: dropped and said, never proved against a live file it does not describe); a
+ * `.next.jsonl` that never replaced the live file is removed. EVERY run then — a refused recovery
+ * too — re-asserts +a on the live file (a crash or a failed chattr after the rename would
+ * otherwise leave it truncatable until the next rotation), and only then reopens the directory a
+ * crashed swap left closed (RCZ-047, swapLive). A swap step that THROWS (the process alive) is
+ * repaired at once in that same order — +a, the set-aside inode seized, the ready file removed,
+ * THEN the directory reopened; a failed repair step leaves it closed — and the failure rethrown.
+ *
+ * ROOT ACTS ON DESCRIPTORS, NOT NAMES (RCZ-052): every mode and owner change here is fchmod/fchown
+ * on a descriptor root opened (O_EXCL or O_NOFOLLOW|O_DIRECTORY) — never chown/chmod by path,
+ * which follows a symlink another account swapped in (census: tests/audit_chain.test.ts). The
+ * entry (audit_rotate_main.ts) refuses an audit directory whose ancestry a non-root account
+ * controls before any of this runs.
  *
  * Root-run only through audit_rotate_main.ts; the drill (tests/audit_chain.test.ts) drives the
  * same functions on a scratch audit directory with the attribute calls recorded.
  */
 import { createHash } from 'node:crypto';
 import {
-	chmodSync,
-	chownSync,
 	closeSync,
 	existsSync,
 	constants as FS,
+	fchmodSync,
+	fchownSync,
+	fstatSync,
 	fsyncSync,
 	linkSync,
 	lstatSync,
@@ -65,7 +81,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { AUDIT_FILE_NAME } from './instance/roots';
+import { AUDIT_DIR_CLOSED_MODE, AUDIT_DIR_OPEN_MODE, AUDIT_FILE_NAME } from './instance/roots';
 import { flockIo } from './provision/flock';
 
 export const SEGMENT_DIR = 'segments';
@@ -90,7 +106,9 @@ export type ChainStep =
 	| 'swapped'
 	| 'segment'
 	| 'sealed'
-	| 'head';
+	| 'head'
+	/** dropSealing, between the capture's removal and the sealing link's (RCZ-253: capture first). */
+	| 'unsealing';
 
 /** The attribute calls (chattr) — root's on a host; recorded by the drill. */
 export interface AttrOps {
@@ -191,20 +209,54 @@ function fsyncDir(path: string): void {
 	}
 }
 
-/** Write a small root file whole: temp, fsync, rename, its final mode, then its directory flushed. */
+/** Unlink `path` if it is there (never follows it: unlink(2) removes the name, link or not). */
+function unlinkIfPresent(path: string): void {
+	try {
+		unlinkSync(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+}
+
+/**
+ * Write a small root file whole: a FRESH temp (O_EXCL — a stale temp a crash left is unlinked
+ * first, never reopened), its final mode set ON THE DESCRIPTOR, fsync, rename, then its directory
+ * flushed. No mode change ever goes by path (RCZ-052: a path is a name another account may swap
+ * for a symlink between two calls; a descriptor is the inode root created).
+ */
 function writeRootFile(path: string, text: string | Uint8Array, mode: number): void {
 	const temp = `${path}.tmp`;
-	const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_TRUNC | FS.O_NOFOLLOW, 0o600);
+	unlinkIfPresent(temp);
+	const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
 	try {
 		if (typeof text === 'string') writeSync(fd, text);
 		else writeSync(fd, text);
+		fchmodSync(fd, mode);
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
 	}
 	renameSync(temp, path);
-	chmodSync(path, mode);
 	fsyncDir(dirname(path));
+}
+
+/** The audit directory's open (0755) and closed (0700, RCZ-047) modes — instance/roots.ts, the boot preflight's too. */
+export { AUDIT_DIR_CLOSED_MODE, AUDIT_DIR_OPEN_MODE };
+
+/**
+ * Set the audit directory's mode ON A DESCRIPTOR of it (O_DIRECTORY | O_NOFOLLOW: the directory
+ * itself, never what a name points at). RCZ-047: CLOSED (0700) from before the next live file
+ * exists until it is append-only, so no other account can look a name up in it — and Linux checks
+ * search permission at every lookup (fs/namei.c may_lookup), against the directory's CURRENT mode:
+ * a directory descriptor or a working directory opened earlier does not reopen the way.
+ */
+export function setAuditDirMode(dir: string, mode: number): void {
+	const fd = openSync(dir, FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW);
+	try {
+		fchmodSync(fd, mode);
+	} finally {
+		closeSync(fd);
+	}
 }
 
 /** The file is its START line and nothing else (read only when it is that small). */
@@ -250,25 +302,30 @@ export function rotationDue(livePath: string, now: Date): string | null {
 		: null;
 }
 
-/** Create the next live file: the live file's owner, 0600, its START line first. */
+/**
+ * Create the next live file: its START line first, 0600, then the live file's owner — the mode and
+ * the owner set ON THE O_EXCL DESCRIPTOR root created (RCZ-052: never chown/chmod by path, which
+ * follows a symlink swapped in for the name), the mode first while the file is still root's. The
+ * owner is read from the LOCKED live descriptor, not from a name.
+ */
 function prepareNext(
 	dir: string,
-	live: string,
+	liveFd: number,
 	seq: number,
 	io: ChainIo,
 	after: string | null,
 ): string {
 	const next = join(dir, NEXT_NAME);
-	const owner = lstatSync(live);
+	const owner = fstatSync(liveFd);
 	const fd = openSync(next, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
 	try {
 		writeSync(fd, startLine(seq, io.now(), after));
+		fchmodSync(fd, 0o600);
+		fchownSync(fd, owner.uid, owner.gid);
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
 	}
-	chownSync(next, owner.uid, owner.gid);
-	chmodSync(next, 0o600);
 	return next;
 }
 
@@ -297,29 +354,90 @@ function quiesce(path: string, io: ChainIo): void {
 /**
  * The swap, under an EXCLUSIVE lock on the live file: the next file (its START stamped now), link
  * aside, rename the ready file over the path, +a on it. No instant without a trail.
+ *
+ * THE DIRECTORY IS CLOSED AROUND THE NEW INODE (RCZ-047). The next file is the agent's (it must
+ * append to it) and cannot be +a before its chown (Linux refuses chown/chmod on an append-only
+ * inode). From its chown to its +a the agent could open it O_RDWR and keep that descriptor — the
+ * kernel checks append-only only at open, F_SETFL, truncate and fallocate — and pwrite the next
+ * segment at will. So audit/ is 0700 from before the next file exists until it is +a (and the
+ * set-aside inode seized): no lookup of any name in it by another account, so no descriptor on the
+ * new inode can exist before +a, and every open after +a is refused unless O_APPEND. Hence no
+ * /proc fd scan: the inode is born inside the closed window, and nothing but root can name it
+ * there. An append in that window waits (audit_append.ts retries EACCES within its deadline). A
+ * crash inside it leaves the directory closed — safe — until the next run reopens it, after +a: the
+ * agent unit wants and is ordered after the rotator unit (render/unit_agent.ts), so that run comes
+ * at the latest when the agent (re)starts or the host boots, and the agent's boot preflight waits a
+ * closed directory out within a bound, then names it (instance/roots.ts). A step that THROWS is
+ * repaired at once (repairFailedSwap), the failure still thrown.
  */
 function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): void {
 	const live = join(dir, AUDIT_FILE_NAME);
-	const sealing = join(dir, SEALING_NAME);
 	const fd = openSync(live, FS.O_RDONLY | FS.O_NOFOLLOW);
 	try {
 		exclusiveLock(fd, live, io);
 		io.window?.('locked');
 		captureLive(dir, fd, io);
 		io.window?.('captured');
-		const next = prepareNext(dir, live, seq, io, after);
-		io.attr.appendOnly(live, false);
-		io.window?.('append-off');
-		linkSync(live, sealing);
-		io.window?.('linked');
-		renameSync(next, live);
-		io.window?.('renamed');
-		io.attr.appendOnly(live, true);
-		protectSealing(sealing, io);
+		setAuditDirMode(dir, AUDIT_DIR_CLOSED_MODE);
+		try {
+			swapClosed(dir, fd, io, seq, after);
+		} catch (error) {
+			repairFailedSwap(dir, io); // a THROW, the process alive: never an hour closed (see below)
+			throw error; // …and still a failed rotation: the unit says BROKEN
+		}
+		setAuditDirMode(dir, AUDIT_DIR_OPEN_MODE); // the new inode is +a: the agent may look again
 		io.window?.('swapped');
 	} finally {
 		closeSync(fd); // releases the lock: a waiting append finds another inode and reopens
 	}
+}
+
+/** The swap's steps inside the closed directory: the next file, link aside, rename over, +a, seize. */
+function swapClosed(
+	dir: string,
+	liveFd: number,
+	io: ChainIo,
+	seq: number,
+	after: string | null,
+): void {
+	const live = join(dir, AUDIT_FILE_NAME);
+	const sealing = join(dir, SEALING_NAME);
+	const next = prepareNext(dir, liveFd, seq, io, after);
+	io.attr.appendOnly(live, false);
+	io.window?.('append-off');
+	linkSync(live, sealing);
+	io.window?.('linked');
+	renameSync(next, live);
+	io.window?.('renamed');
+	io.attr.appendOnly(live, true);
+	protectSealing(sealing, io);
+}
+
+/**
+ * A step inside the closed window THREW (a failed chattr, link, rename or seize — the process is
+ * alive). Left as is, audit/ would stay 0700 until the next hourly run: every agent append waits
+ * its whole deadline and fails. So the same repair the next run would make, now, in the order that
+ * never opens the directory over a writable inode: `+a` on the live file (whichever inode it is),
+ * the set-aside inode seized and `+a` when it is a separate one, the ready file removed (agent-
+ * owned, never `+a`) — and only then the directory reopened. Any of those failing leaves it CLOSED
+ * (safe; the next run's recover finishes it). The capture stays: the next run proves it (RCZ-253).
+ */
+function repairFailedSwap(dir: string, io: ChainIo): void {
+	const live = join(dir, AUDIT_FILE_NAME);
+	const sealing = join(dir, SEALING_NAME);
+	try {
+		io.attr.appendOnly(live, true);
+		if (existsSync(sealing) && lstatSync(sealing).ino !== lstatSync(live).ino)
+			protectSealing(sealing, io);
+		unlinkIfPresent(join(dir, NEXT_NAME));
+	} catch (error) {
+		io.say(
+			`[audit-rotate] the failed swap could not be repaired (${(error as Error).message}): '${dir}' stays closed until the next run`,
+		);
+		return;
+	}
+	setAuditDirMode(dir, AUDIT_DIR_OPEN_MODE);
+	io.say(`[audit-rotate] the failed swap was repaired: the live file +a, '${dir}' reopened`);
 }
 
 /**
@@ -333,8 +451,31 @@ function swapLive(dir: string, io: ChainIo, seq: number, after: string | null): 
 function captureLive(dir: string, fd: number, io: ChainIo): void {
 	io.sync(fd); // durable first: the capture never claims bytes a power cut can still take back
 	const content = readFileSync(fd);
+	// RCZ-253: a capture a crashed run left (recover kept it, proved) is of THIS inode, whose +a may
+	// have been off since: it is replaced only by bytes that still begin with it — the chain of
+	// custody from the crashed run's lock to this one has no gap a rewrite could fall into
+	const earlier = readCapture(dir);
+	if (earlier !== null && !beginsWithCapture(content, earlier))
+		throw rewrittenSinceCapture(join(dir, AUDIT_FILE_NAME), earlier, CRASHED_REWRITE);
 	const capture: Capture = { bytes: content.length, sha256: sha256(content) };
 	writeRootFile(join(dir, CAPTURE_NAME), `${JSON.stringify(capture)}\n`, 0o400);
+}
+
+/** Do `content`'s first bytes match the capture exactly (its length and sha256)? */
+function beginsWithCapture(content: Uint8Array, capture: Capture): boolean {
+	const head = content.subarray(0, capture.bytes);
+	return head.length === capture.bytes && sha256(head) === capture.sha256;
+}
+
+const SEAL_REWRITE =
+	"it was rewritten after the swap: refused to seal; the file is kept, root's and append-only, as evidence";
+const CRASHED_REWRITE = `a rotation crashed with its append-only attribute off, and it was rewritten since: refused to drop the capture or rotate; the file and ${CAPTURE_NAME} are kept as evidence`;
+
+/** The one refusal: `path` no longer begins with the bytes captured under the lock. */
+function rewrittenSinceCapture(path: string, capture: Capture, why: string): Error {
+	return new Error(
+		`audit rotate: '${path}' no longer begins with the ${capture.bytes} bytes captured under the lock (sha256 ${capture.sha256}) — ${why}`,
+	);
 }
 
 /** The capture of the pending seal, or null (none: a sealing file from before RCY-101). */
@@ -376,12 +517,8 @@ function readSealing(
 	}
 	const capture = readCapture(dir);
 	if (capture === null) return { content, captured: null };
-	const head = content.subarray(0, capture.bytes);
-	if (head.length !== capture.bytes || sha256(head) !== capture.sha256) {
-		throw new Error(
-			`audit rotate: '${sealing}' no longer begins with the ${capture.bytes} bytes captured under the lock (sha256 ${capture.sha256}) — it was rewritten after the swap: refused to seal; the file is kept, root's and append-only, as evidence`,
-		);
-	}
+	if (!beginsWithCapture(content, capture))
+		throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
 	if (content.length > capture.bytes) {
 		io.say(
 			`[audit-rotate] WARNING: ${content.length - capture.bytes} byte(s) reached '${sealing}' after the capture — a writer bypassed the append lock; sealed as evidence`,
@@ -437,11 +574,17 @@ function sealPending(dir: string, io: ChainIo): Head {
 	return head;
 }
 
-/** The sealing link goes (its +a first: an append-only inode cannot be unlinked), then its capture. */
+/**
+ * The capture goes, then the sealing link (its +a first: an append-only inode cannot be unlinked).
+ * Capture FIRST: a crash between the two leaves a sealing file the head already covers (recover
+ * removes it), never a capture beside a live file it does not describe (RCZ-253: recover would
+ * prove the NEW live file against it and refuse).
+ */
 function dropSealing(dir: string, sealing: string, io: ChainIo): void {
+	dropCapture(dir);
+	io.window?.('unsealing');
 	io.attr.appendOnly(sealing, false);
 	unlinkSync(sealing);
-	dropCapture(dir);
 }
 
 function dropCapture(dir: string): void {
@@ -449,38 +592,134 @@ function dropCapture(dir: string): void {
 	if (existsSync(path)) unlinkSync(path);
 }
 
+/**
+ * RCZ-253: a crash before the rename leaves the live path the OLD inode, its +a possibly off since
+ * 'append-off' — the agent could rewrite or truncate it until the next run. That run proves the
+ * live file still BEGINS with the captured bytes, and KEEPS the capture: the next captureLive (under
+ * the lock) proves it again before replacing it, so no instant between the crashed run's lock and
+ * the next seal escapes the proof. Appends after the crash only add (honest); a rewrite does not —
+ * refused like readSealing: the file and the capture are kept as evidence, and every later run
+ * refuses again (the unit reports BROKEN, audit_rotate_main.ts).
+ */
+function proveLiveKeepsCapture(dir: string, live: string): void {
+	const capture = readCapture(dir);
+	if (capture === null) return;
+	const fd = openSync(live, FS.O_RDONLY | FS.O_NOFOLLOW);
+	let content: Buffer;
+	try {
+		content = readFileSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+	if (!beginsWithCapture(content, capture)) throw rewrittenSinceCapture(live, capture, CRASHED_REWRITE);
+}
+
+/**
+ * The no-sealing-file case's capture: proved against the live file — unless it is STALE. The
+ * pre-RCZ-253 dropSealing unlinked the sealing link FIRST and the capture second; a crash between
+ * them (state an upgrade inherits) left a capture of the segment chain.head already sealed beside
+ * a NEW live file, which never begins with it: proving it would refuse on every run for an intact
+ * trail. Stale = the head's own segment (its sha256 the head's) sealed exactly these captured bytes
+ * (`captured_bytes` and the prefix's sha256): dropped and said, no proof. Unambiguous: a genuine
+ * capture is of the live file, whose START names the NEXT seq, never a prefix of the head's body.
+ */
+function proveOrDropCapture(dir: string, live: string, io: ChainIo): void {
+	const capture = readCapture(dir);
+	const sealedAs = capture === null ? null : segmentSealingCapture(dir, capture);
+	if (sealedAs === null) {
+		proveLiveKeepsCapture(dir, live);
+		return;
+	}
+	dropCapture(dir);
+	io.say(
+		`[audit-rotate] ${CAPTURE_NAME} was left by a crash after ${sealedAs} was sealed (it describes that segment, not the live file): removed`,
+	);
+}
+
+/** The head's segment name when it sealed exactly `capture`'s bytes, else null. */
+function segmentSealingCapture(dir: string, capture: Capture): string | null {
+	const head = readHead(dir);
+	if (head === null) return null;
+	const bytes = headSegmentBytes(dir, head);
+	if (bytes === null) return null;
+	const text = gunzipSync(bytes);
+	const cut = text.indexOf(0x0a) + 1;
+	const header = JSON.parse(text.subarray(0, cut).toString('utf8')) as SealHeader;
+	const sealedIt =
+		header.captured_bytes === capture.bytes && beginsWithCapture(text.subarray(cut), capture);
+	return sealedIt ? head.name : null;
+}
+
+/** The head's segment bytes, only when they are the head's (its sha256): anything else excuses nothing. */
+function headSegmentBytes(dir: string, head: Head): Buffer | null {
+	const path = join(dir, SEGMENT_DIR, head.name);
+	if (!existsSync(path)) return null;
+	const bytes = readFileSync(path);
+	return sha256(bytes) === head.sha256 ? bytes : null;
+}
+
 /** A crash's leftovers: a pending seal is finished; a ready file that never swapped is removed. */
 function recover(dir: string, io: ChainIo): void {
 	const sealing = join(dir, SEALING_NAME);
-	const next = join(dir, NEXT_NAME);
 	const live = join(dir, AUDIT_FILE_NAME);
-	if (existsSync(sealing) && lstatSync(sealing).ino === lstatSync(live).ino) {
-		// crashed between the link and the rename: the live path is still the old file, and the
-		// agent may have appended to it since. UNDO the half swap (the sealing name is only a second
-		// link to the live inode; the ready file's START was stamped before those appends) — the
-		// run then rotates afresh under the lock, with a START dated after every entry it seals
-		// (review of f625296fa1 #6). Never rename the stale ready file over the live trail.
-		if (existsSync(next)) unlinkSync(next);
-		unlinkSync(sealing);
-		dropCapture(dir);
-		io.attr.appendOnly(live, true);
-		io.say(`[audit-rotate] an interrupted swap was undone; the rotation runs again`);
-		return;
-	} else if (existsSync(next)) {
-		unlinkSync(next);
-	}
 	if (!existsSync(sealing)) {
-		// crashed after the capture, before the link: nothing was set aside
-		dropCapture(dir);
+		recoverBeforeLink(dir, live, io);
 		return;
 	}
-	// a crash after the rename may have left the old inode the agent's: root's before any read.
-	// A crash AFTER protectSealing left it +a, and the kernel refuses chown/chmod on an append-only
-	// inode (EPERM): clear +a first, or every later run fails here for good (review of 3b21825d40,
-	// S2). Harmless when already root's 0400: no other account can open it for writing.
+	if (lstatSync(sealing).ino === lstatSync(live).ino) {
+		undoHalfSwap(dir, live, sealing, io);
+		return;
+	}
+	finishSealing(dir, sealing, io);
+}
+
+/**
+ * Crashed after the capture, before the link: nothing was set aside — but the live inode may have
+ * been without +a since 'append-off': its captured prefix proved first (RCZ-253). A capture the
+ * head's segment already sealed is a leftover, not a proof owed (proveOrDropCapture). The capture
+ * stays until the next captureLive proves and replaces it.
+ */
+function recoverBeforeLink(dir: string, live: string, io: ChainIo): void {
+	proveOrDropCapture(dir, live, io);
+	unlinkIfPresent(join(dir, NEXT_NAME));
+}
+
+/**
+ * Crashed (or failed) between the link and the rename: the live path is still the old file, and
+ * the agent may have appended to it since. UNDO the half swap (the sealing name is only a second
+ * link to the live inode; the ready file's START was stamped before those appends) — the run then
+ * rotates afresh under the lock, with a START dated after every entry it seals (review of
+ * f625296fa1 #6). Never rename the stale ready file over the live trail.
+ *
+ * The inode may be APPEND-ONLY (a failed swap's repair re-asserted +a on it, or a refused run's
+ * finally did) and the kernel refuses to unlink a name of an append-only inode (may_delete: EPERM)
+ * — every later run would fail here for good (final review, S2). So +a comes off for the unlink
+ * INSIDE A CLOSED DIRECTORY (RCZ-047: no other account can look the trail up while it is -a), then
+ * back on; rotateAudit's finally reopens the directory only after its own +a. The capture stays:
+ * the fresh swap's captureLive proves it again, so a descriptor that cleared O_APPEND meanwhile
+ * cannot rewrite unseen.
+ */
+function undoHalfSwap(dir: string, live: string, sealing: string, io: ChainIo): void {
+	proveLiveKeepsCapture(dir, live); // RCZ-253: never drop the proof unread
+	setAuditDirMode(dir, AUDIT_DIR_CLOSED_MODE);
+	io.attr.appendOnly(live, false);
+	unlinkIfPresent(join(dir, NEXT_NAME));
+	unlinkSync(sealing);
+	io.attr.appendOnly(live, true);
+	io.say(`[audit-rotate] an interrupted swap was undone; the rotation runs again`);
+}
+
+/**
+ * Crashed after the rename: the old inode is set aside. It may still be the agent's: root's before
+ * any read. A crash AFTER protectSealing left it +a, and the kernel refuses chown/chmod on an
+ * append-only inode (EPERM): clear +a first, or every later run fails here for good (review of
+ * 3b21825d40, S2). Harmless when already root's 0400: no other account can open it for writing.
+ * Sealed, head written, crashed before the unlink: the head already covers it — never twice.
+ */
+function finishSealing(dir: string, sealing: string, io: ChainIo): void {
+	unlinkIfPresent(join(dir, NEXT_NAME));
 	io.attr.appendOnly(sealing, false);
 	protectSealing(sealing, io);
-	// sealed, head written, crashed before the unlink: the head already covers it — never twice
 	const head = readHead(dir);
 	if (head?.content_sha256 !== undefined && head.content_sha256 === sha256(readFileSync(sealing))) {
 		dropSealing(dir, sealing, io);
@@ -490,16 +729,50 @@ function recover(dir: string, io: ChainIo): void {
 	sealPending(dir, io);
 }
 
+/**
+ * recover, then — every run, a refused recovery too — +a on the live file, whatever an earlier run
+ * left (idempotent), THEN the directory reopened (RCZ-047: a crash inside the swap left it closed).
+ * A failed +a throws first and leaves it closed: never an open directory over a writable trail.
+ *
+ * THE PRIMARY ERROR WINS (review r4): a recovery REFUSED as evidence (RCZ-253, "rewritten since
+ * capture … kept as evidence") is the run's verdict. If the +a or the reopen then fails too, that
+ * failure is said on the journal and the REFUSAL is what is thrown (and reported BROKEN by the
+ * entry) — never replaced by a chattr or chmod message. Without a refusal, the +a/reopen failure
+ * is thrown as before.
+ */
+function recoverThenReopen(dir: string, io: ChainIo): void {
+	let refusal: unknown = null;
+	try {
+		recover(dir, io);
+	} catch (error) {
+		refusal = error;
+	}
+	try {
+		reassertAndReopen(dir, io);
+	} catch (error) {
+		if (refusal === null) throw error;
+		io.say(
+			`[audit-rotate] WARNING: after the refused recovery, re-asserting +a / reopening '${dir}' failed too — ${(error as Error).message}`,
+		);
+	}
+	if (refusal !== null) throw refusal;
+}
+
+/** +a on the live file (when there is one), THEN the directory reopened. */
+function reassertAndReopen(dir: string, io: ChainIo): void {
+	const live = join(dir, AUDIT_FILE_NAME);
+	if (existsSync(live)) io.attr.appendOnly(live, true);
+	setAuditDirMode(dir, AUDIT_DIR_OPEN_MODE);
+}
+
 /** One timer run: finish a crashed rotation, rotate when due, prune when declared. */
 export function rotateAudit(
 	dir: string,
 	io: ChainIo,
 	deleteAfterMonths: number | null = null,
 ): Head | null {
-	recover(dir, io);
 	const live = join(dir, AUDIT_FILE_NAME);
-	// every run: +a on the live file, whatever an earlier run left (idempotent)
-	if (existsSync(live)) io.attr.appendOnly(live, true);
+	recoverThenReopen(dir, io);
 	const why = rotationDue(live, io.now());
 	let sealed: Head | null = null;
 	if (why !== null) {

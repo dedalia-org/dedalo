@@ -50,10 +50,10 @@ describe('parseDeclaration', () => {
     expect(paths).toContain('listen.kind');
   });
 
-  test('a tls port out of range and a non-integer v2 port are refused', () => {
+  test('a tls port out of range is refused; a v2 port at all is refused (RCZ-049: v2 has none)', () => {
     const decl = tlsDeclaration();
     expect(issues({ ...decl, listen: { kind: 'tls', host: '10.8.0.2', port: 70000 } })).toEqual(['listen.port']);
-    expect(issues({ ...decl, v2: { ...decl.v2, port: 3100.5 } })).toEqual(['v2.port']);
+    expect(issues({ ...decl, v2: { ...decl.v2, port: 3100 } } as never)).toEqual(['v2']);
   });
 
   test("derive's cross-field laws surface as a DeclarationError with the field", () => {

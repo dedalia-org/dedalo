@@ -1,6 +1,16 @@
 #!/bin/sh
+# FIRST, before a word below runs: this file must end with INSTALL_SH_TRAILER (init/constants.ts) —
+# sh runs a script as it reads it, so a copy cut short (a truncated kept copy) would half-run or end
+# at exit 0 having done nothing. Refused instead, exit 3 (library mode, `--lib`, is sourced: no file).
+INSTALL_SH_TRAILER='# dedalo-publication-host install.sh: end of file'
+if [ "${1-}" != --lib ] && [ "$(tail -n 1 "$0" 2>/dev/null)" != "$INSTALL_SH_TRAILER" ]; then
+  printf 'install.sh: %s does not end with its last line (%s): a copy cut short, refused before anything ran — replace it (sh <agent_dir>/deploy/install.sh <instance> --keep, or a run with --source/--kit)\n' "$0" "$INSTALL_SH_TRAILER" >&2
+  exit 3
+fi
 # Dédalo publication host — THE ONLY ENTRY POINT of `provision init` (spec §1.1, S3, S7).
 #
+#   sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check   (provision apply/check, root's entry: Q8)
+#   sh <agent_dir>/deploy/install.sh <instance> --keep   (once, ending the manual install: Q10)
 #   sh deploy/install.sh <instance> [--source <dir>] [--draft <file>]
 #                        [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>]
 #                        [--source-digest <sha256>] [-- <init flags>]
@@ -9,7 +19,12 @@
 # First run: --source <dir> (the work checkout, or the copied SOURCE_MANIFEST entries), or
 # --kit <file>: the ONE archive `bun run hostagent:pack -- --draft <draft.json>` built on the work
 # host (the source layout + the draft + a MANIFEST of every file's sha256).
-# Re-runs: no --source; the Bun and agent init installed are reused through rerun.env.
+# Re-runs: no --source; the Bun and agent the declaration names (bun_bin, agent_dir — read from the
+# root-owned declaration on every run, owner ruling 2026-12-17, Q12) are reused — run ROOT'S
+# OWN COPY of this file, `sh <INIT_BASE>/<instance>/kept/install.sh <instance>` (init.keep_ref keeps
+# it there; owner ruling 2026-12-16, RCZ-053), never the one in the agent tree: a script judging the
+# tree it lives in is judged by nobody. Before Bun starts, the copy walks the installed agent tree
+# file by file (agent_tree_trusted) and refuses it whole unless every entry is root's.
 #
 # THE KIT. Its sha256 is the trust anchor: the copy staged here is hashed BEFORE any tar reads it
 # and must equal --kit-sha256 (the value the work host printed), or the operator confirms it on the
@@ -26,12 +41,16 @@
 #      is a cross-check that must agree; `bun --version` runs only after the hash matched;
 #   3. starts Bun from the stage with `env -i`, --no-env-file, --no-install and an empty bunfig
 #      (--config=<file>; see the hand-over below for why never `-c`).
+# A re-run stages nothing: it runs the declared Bun on the declared agent tree, so it holds BOTH to
+# trusted_chain (the path and every directory above it) and the tree to agent_tree_trusted (every
+# entry below it, `find -P`: root's, not group/other-writable, no special file, no symlink that is
+# absolute or leaves the tree) — before Bun starts.
 # Whoever can write the source can become root through init: give it only a source you trust.
 #
 # Library mode (the tests): `set -- --lib; . deploy/install.sh` defines the functions and does
 # not run main. The library functions (verify_bun, check_tree, tree_digest, family_of,
 # refuse_host, refuse_kernel, hold_install_lock, pick_asset, kit_names_ok, kit_types_ok,
-# verify_kit, kit_unreleased_notice, fetch_https) use POSIX tools plus $SHA256 (and hold_install_lock util-linux flock,
+# verify_kit, kit_unreleased_notice, fetch_https, agent_tree_trusted) use POSIX tools plus $SHA256 (and hold_install_lock util-linux flock,
 # fetch_https curl) only; GNU-only forms (stat -c) are confined to main and the
 # re-run trust check, which run only on Linux. There is no `set -e`: a function that dies inside
 # `$(…)` exits only that subshell, so every such assignment in main ends `|| exit 3`.
@@ -80,10 +99,15 @@ INSTALL_LOCK_NAME=install.lock
 # before any Bun is fetched (parse/os.ts OS_SUPPORT holds the supported rows: 9 and 10).
 EL_MAJOR_FLOOR=9
 BUN_KERNEL_FLOOR=5.1
-RERUN_ENV_NAME=rerun.env
+# Root's kept copy of this script under <INIT_BASE>/<instance>/ (init/constants.ts KEPT_DIR_NAME,
+# KEPT_INSTALL_NAME): every re-run, `apply` and `--keep` name it.
+KEPT_DIR_NAME=kept
+KEPT_INSTALL_NAME=install.sh
+# Where the declarations live (layout.ts DEFAULT_PATHS.configBase): `--keep` reads bun_bin/agent_dir there.
+CONFIG_BASE=/etc/dedalo_publication_host
 # The answers a run that did not finish kept (init/answers_pending.ts PENDING_ANSWERS_NAME, gate-held
 # equal). `--abort` forgets them HERE, with no source and no Bun: forgetting kept answers never
-# needs the source (C9 S3 F4: after a failed FIRST run there is no rerun.env, and the documented
+# needs the source (C9 S3 F4: after a failed FIRST run there is no kept copy, and the documented
 # `install.sh <instance> -- --abort` was refused).
 PENDING_ANSWERS_NAME=answers_pending.json
 # A kept answer's time exactly as init writes it (toISOString; answers_pending.ts AT): one spelling,
@@ -112,6 +136,9 @@ INIT_HANDOVER_NAME=init_handover
 # returns is undone here — the mark proves init started, never that it cleaned up (review5)
 INIT_RULE_KEPT_NAME=init_rule_kept
 INSTANCE_RE='^[a-z][a-z0-9_]{1,31}$'
+# The owner every entry of the installed agent tree must have before a re-run runs it (agent_tree_trusted):
+# root. A constant like INIT_BASE (the gates, run by an account that is not root, set their own uid).
+TREE_OWNER_UID=0
 PIN_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_PIN_RE='^# bun-v[0-9]+\.[0-9]+\.[0-9]+$'
 TABLE_SIGNED_BY_RE='^# signed-by: [0-9A-F]{40}$'
@@ -1316,29 +1343,64 @@ trusted_chain() {
   done
 }
 
+# agent_tree_trusted <dir> (RCZ-053, owner ruling 2026-12-16): EVERY entry below the installed agent
+# tree — walked by `find -P`, a symlink listed and never followed — is a directory or regular file
+# owned by TREE_OWNER_UID and not group- or other-writable, or a relative symlink that resolves inside
+# the tree (bad_links); no special file, no name with a newline. trusted_chain judges the path and
+# what is above it; this judges what is below, in root's own copy of this script, BEFORE Bun runs any
+# of it (the plan's own walk, plan.ts agentTreeTrustRefusals, runs inside the code it would judge).
+# Exit 3 naming the first offender. POSIX find only (-user takes a numeric uid).
+agent_tree_trusted() {
+  _tree=$(readlink -f "$1") || die "$1 cannot be resolved (re-run trust)"
+  [ -d "$_tree" ] || die "$1 is not a directory (re-run trust)"
+  _nl=$(printf '\n_')
+  _nl=${_nl%_}
+  _bad=$(find -P "$_tree" -name "*${_nl}*" -print | head -n 1)
+  [ -z "$_bad" ] || die "$_tree holds a file name with a newline (re-run trust)"
+  _bad=$(find -P "$_tree" ! -type f ! -type d ! -type l -print | head -n 1)
+  [ -z "$_bad" ] || die "$_bad is not a file, directory or symlink (re-run trust)"
+  _bad=$(find -P "$_tree" \( -type f -o -type d \) ! -user "$TREE_OWNER_UID" -print | head -n 1)
+  [ -z "$_bad" ] || die "$_bad is not root-owned (re-run trust): chown -R root:root $_tree"
+  _bad=$(find -P "$_tree" \( -type f -o -type d \) \( -perm -020 -o -perm -002 \) -print | head -n 1)
+  [ -z "$_bad" ] || die "$_bad is group- or other-writable (re-run trust): chmod -R go-w $_tree"
+  _bad=$(bad_links "$_tree" | head -n 1)
+  [ -z "$_bad" ] || die "$_bad is a symlink that is absolute, dangling or leaves $_tree (re-run trust)"
+  return 0
+}
+
 # as_source_owner <owner> <cmd…>: THE ONE DOOR for every child this root script runs as another
 # account (RCY-260, the RCX-088 class): never in root's session. `setsid --wait` gives it a session of
 # its own with no controlling terminal, stdin is /dev/null and stderr discarded, `env -i` hands it no
 # root environment — so whatever the account can make it run (its git config: an fsmonitor, a clean
 # filter, a hook) can neither read what the operator types nor write to the terminal, nor push input
 # into it (TIOCSTI). It runs as that account, which may run its own code anyway: the door only keeps
-# it out of root's terminal. Its stdout is the caller's (a pipe), never shown unsanitized.
+# it out of root's terminal AND out of root's descriptors (RCZ-169): every descriptor above stderr
+# is closed at the door (3-9, all a POSIX sh can name — this script opens only fd 9, the instance
+# lock take_install_lock holds; one leaked to the account's code would let it flock(LOCK_UN) root's
+# lock mid-run, or hold it open past init forever). Its stdout is the caller's (a pipe), never
+# shown unsanitized.
 as_source_owner() {
   _aso_owner=$1
   shift
-  setsid --wait runuser -u "$_aso_owner" -- env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/ "$@" </dev/null 2>/dev/null
+  setsid --wait runuser -u "$_aso_owner" -- env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/ "$@" </dev/null 2>/dev/null \
+    3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-
 }
 
 # source_git_line <owner> <dir>: the one informational line about a git checkout given as --source
 # (its HEAD and how many uncommitted changes), asked of git AS ITS OWNER through as_source_owner, its
-# fsmonitor and hooks switched off and no system/global config read. What comes back is the owner's
-# to write: the line shows a HEAD only when it is 40 or 64 hex digits and a count only when it is
-# digits — never a byte that could drive root's terminal. Nothing when there is no .git or no git.
+# fsmonitor and hooks switched off, no system/global config or attributes read (GIT_ATTR_NOSYSTEM,
+# core.attributesFile=/dev/null) and no optional lock taken on the owner's index
+# (--no-optional-locks: root's question leaves the checkout as it was). The checkout's OWN filters
+# (.gitattributes / .git/info/attributes naming a filter its .git/config defines) still run: they
+# are the account's code, run as the account — argv cannot name every filter.<driver>, and the
+# door (no terminal, no descriptor, no environment of root's) is what keeps them from root. What
+# comes back is the owner's to write: the line shows a HEAD only when it is 40 or 64 hex digits
+# and a count only when it is digits — never a byte that could drive root's terminal. Nothing when there is no .git or no git.
 # util-linux setsid + runuser (main's tool census): Linux only, like main.
 source_git_line() {
   [ -d "$2/.git" ] || return 0
   command -v git >/dev/null 2>&1 || return 0
-  _sgl_git='GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C'
+  _sgl_git='GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -C'
   # shellcheck disable=SC2086 # _sgl_git is a constant list of words (env assignments, git and its flags)
   _sgl_head=$(as_source_owner "$1" $_sgl_git "$2" rev-parse HEAD)
   # shellcheck disable=SC2086
@@ -1391,7 +1453,7 @@ one_line_command() {
 # invocation_text <cwd> <script> <args...>: the command that ran this install as ONE line a root
 # shell runs again from anywhere — `cd <cwd> && sh <script> <args...>`. After `--`, --dry-run,
 # --questions and --abort are left out (the line is for the run that changes the host). init quotes it as its
-# re-run command until rerun.env exists (init/constants.ts INVOCATION_NAME).
+# re-run command until root's kept install.sh exists (init/constants.ts INVOCATION_NAME).
 invocation_text() {
   _cwd=$1
   shift
@@ -1484,8 +1546,134 @@ abort_kept_answers() {
   forget_kept_answers "$1"
 }
 
+# read_declared_paths (owner ruling 2026-12-17, Q12: one source): BUN and AGENT are the declaration's
+# bun_bin and agent_dir, read on EVERY run (re-run, apply, check, --keep) from
+# <CONFIG_BASE>/<instance>.json — the file and every directory above it root's alone (trusted_chain),
+# each key once on its own line (decl_path_value). So a new bun_bin is the Bun the next run starts:
+# no second copy of the two paths that could go stale. A first run has no declaration: it needs
+# --source or --kit.
+read_declared_paths() {
+  _decl=$CONFIG_BASE/$INSTANCE.json
+  if [ ! -e "$_decl" ] && [ ! -L "$_decl" ]; then die "no --source and no declaration $_decl: the first run needs --source <dir> (or --kit <file>)"; fi
+  trusted_chain "$_decl"
+  [ -f "$_decl" ] || die "$_decl is not a regular file"
+  BUN=$(decl_path_value "$_decl" bun_bin) || exit 3
+  AGENT=$(decl_path_value "$_decl" agent_dir) || exit 3
+}
+
+# installed_trusted: the installed Bun and agent tree the declaration names, judged before Bun runs either —
+# the path and every directory above each (trusted_chain), every entry below the tree
+# (agent_tree_trusted, RCZ-053). A re-run and the `apply` verb both start Bun only after it.
+installed_trusted() {
+  if printf '%s\n%s\n' "$BUN" "$AGENT" | grep -Evq "$SAFE_PATH_RE"; then die "the declared bun_bin/agent_dir are not clean paths"; fi
+  trusted_chain "$BUN"
+  trusted_chain "$AGENT"
+  agent_tree_trusted "$AGENT"
+  [ -f "$BUN" ] || die "$BUN is not a regular file"
+}
+
+# provision_verb <apply|check> (owner ruling 2026-12-17, Q8; `check` the same entry, one for every
+# host): `sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check` is THE root entry for
+# `provision apply`/`provision check` on a host. It runs the declared Bun on the declared agent tree
+# only after installed_trusted, with no environment, no env file, no install and an empty bunfig,
+# from the instance's root-only state directory. A bare `bun run … provision` from agent_dir runs
+# code nobody judged first: developer use only.
+provision_verb() {
+  for _t in stat find readlink; do
+    command -v "$_t" >/dev/null 2>&1 || die "missing '$_t'"
+  done
+  STATE=$INIT_BASE/$INSTANCE
+  read_declared_paths
+  installed_trusted
+  _bunfig=$STATE/$EMPTY_BUNFIG_NAME
+  if ! : >"$_bunfig" || ! chmod 0600 "$_bunfig"; then die 'cannot write the empty bunfig'; fi
+  cd "$STATE" || die "cannot enter $STATE"
+  # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
+  exec env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
+    "$BUN" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$AGENT/src/provision/cli.ts" "$1" "$INSTANCE"
+}
+
+# script_path: this script's own path (a function, so the library-mode gates can name the file
+# they stand for).
+script_path() { printf '%s\n' "$0"; }
+
+# decl_path_value <file> <key>: the declaration's "<key>": "<path>" — the key named exactly once,
+# on a line of its own (a declaration that spells it otherwise is refused, never guessed at).
+decl_path_value() {
+  [ "$(grep -c "\"$2\"" "$1")" = 1 ] || die "$1 must name \"$2\" exactly once, on a line of its own"
+  _v=$(sed -n "s|^[[:space:]]*\"$2\"[[:space:]]*:[[:space:]]*\"\(/[A-Za-z0-9._/-]*\)\"[[:space:]]*,\{0,1\}[[:space:]]*\$|\1|p" "$1")
+  [ -n "$_v" ] || die "$1: \"$2\" must be an absolute path written as \"$2\": \"/…\" on its own line"
+  printf '%s\n' "$_v"
+}
+
+# script_whole <file>: a non-empty file whose last line is INSTALL_SH_TRAILER — a whole install.sh,
+# never one cut short (the guard at the top judges the running script the same way).
+script_whole() {
+  [ -s "$1" ] && [ "$(tail -n 1 "$1")" = "$INSTALL_SH_TRAILER" ]
+}
+
+# keep_verb (owner ruling 2026-12-17, Q10; refresh: review finding 8): `sh <agent_dir>/deploy/install.sh
+# <instance> --keep`, the manual install's last step — and, after a code upgrade, the step that
+# refreshes the copy. From the root-owned declaration it takes bun_bin and agent_dir, requires this
+# script to be agent_dir's own, runs the re-run trust walk on both (installed_trusted) BEFORE anything
+# is written, then, under the instance's install lock, makes <INIT_BASE>/<instance>/kept/install.sh
+# (root 0600) agent_dir's install.sh: written beside it whole (script_whole) and durable (the file
+# synced before the rename, the directory after: a crash leaves the old copy or the new, never an
+# empty one). An existing copy with the same bytes is left as it is (said so); one that differs is
+# replaced, its old and new sha256 printed. No Bun runs (Q12: the paths are the declaration's, read on
+# every run — nothing else is kept).
+keep_verb() {
+  for _t in stat find readlink grep sed tail cmp sync; do
+    command -v "$_t" >/dev/null 2>&1 || die "missing '$_t'"
+  done
+  resolve_sha256
+  read_declared_paths
+  _self=$(script_path)
+  _here=$(cd "$(dirname "$_self")/.." 2>/dev/null && pwd -P) || die "cannot resolve the directory of $_self"
+  [ "$_here" = "$AGENT" ] || die "this install.sh is under $_here, not the declared agent_dir: run sh $AGENT/deploy/install.sh $INSTANCE --keep"
+  installed_trusted
+  STATE=$INIT_BASE/$INSTANCE
+  _kept=$STATE/$KEPT_DIR_NAME
+  _dst=$_kept/$KEPT_INSTALL_NAME
+  root_dir "$INIT_BASE" || die "$INIT_BASE went away"
+  root_dir "$STATE" || die "$STATE went away"
+  take_install_lock "$STATE" || die "cannot take $STATE/$INSTALL_LOCK_NAME"
+  root_dir "$_kept" || die "$_kept went away"
+  if [ -L "$_dst" ] || { [ -e "$_dst" ] && [ ! -f "$_dst" ]; }; then die "$_dst is not a regular file: remove it, then run --keep again"; fi
+  _tmp=$_kept/.$KEPT_INSTALL_NAME.tmp
+  rm -f "$_tmp"
+  if ! (set -C && cat "$AGENT/deploy/install.sh" >"$_tmp") || ! chmod 0600 "$_tmp"; then
+    rm -f "$_tmp"
+    die "cannot write $_tmp"
+  fi
+  if ! script_whole "$_tmp"; then
+    rm -f "$_tmp"
+    die "$AGENT/deploy/install.sh does not end with its last line ($INSTALL_SH_TRAILER): a copy cut short is never kept — reinstall the agent tree"
+  fi
+  _new=$(sha_of "$_tmp")
+  if [ -f "$_dst" ] && cmp -s "$_tmp" "$_dst"; then
+    rm -f "$_tmp"
+    printf 'install.sh: the kept copy %s is already agent_dir'"'"'s install.sh (sha256 %s): nothing to replace\n' "$_dst" "$_new"
+  else
+    _old=
+    [ ! -f "$_dst" ] || _old=$(sha_of "$_dst")
+    if ! sync "$_tmp" || ! mv -f "$_tmp" "$_dst" || ! sync "$_kept"; then
+      rm -f "$_tmp"
+      die "cannot write $_dst durably"
+    fi
+    if [ -n "$_old" ]; then
+      printf 'install.sh: replaced the kept copy %s: sha256 %s (old) -> %s (new)\n' "$_dst" "$_old" "$_new"
+    else
+      printf 'install.sh: kept %s (sha256 %s)\n' "$_dst" "$_new"
+    fi
+  fi
+  printf 'install.sh: from now on, provision apply: sh %s %s apply\n' "$_dst" "$INSTANCE"
+  printf 'install.sh: and provision check: sh %s %s check\n' "$_dst" "$INSTANCE"
+  exit 0
+}
+
 usage() {
-  die 'usage: sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
+  die 'usage: sh deploy/install.sh <instance> apply|check | sh deploy/install.sh <instance> --keep | sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
 }
 
 main() {
@@ -1500,6 +1688,16 @@ main() {
   INSTANCE=$1
   shift
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"
+  case "${1-}" in
+    apply | check)
+      [ $# -eq 1 ] || die "$1 takes nothing after it: sh $0 $INSTANCE $1"
+      provision_verb "$1"
+      ;;
+  esac
+  if [ "${1-}" = --keep ]; then
+    [ $# -eq 1 ] || die "--keep takes nothing after it: sh $0 $INSTANCE --keep"
+    keep_verb
+  fi
   SOURCE='' DRAFT='' OFFLINE='' OFFLINE_SUMS='' MIRROR='' DIGEST_GIVEN='' KIT='' KIT_SHA_GIVEN='' KIT_FILE=''
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1529,7 +1727,7 @@ main() {
     case " $HANDOVER_FLAGS " in *" $_arg "*) die "$_arg is set by install.sh itself, not after --" ;; esac
   done
   # `--abort` before anything about a source or Bun: it forgets the kept answers in this shell,
-  # whatever the run state (a first run that failed has no rerun.env). Init never ran here: nothing
+  # whatever the run state (a first run that failed has no kept install.sh). Init never ran here: nothing
   # is created. Otherwise under the instance's install lock, so never under a running init.
   for _arg in "$@"; do
     [ "$_arg" = --abort ] || continue
@@ -1579,17 +1777,7 @@ main() {
 
   STATE=$INIT_BASE/$INSTANCE
   STAGE=$STATE/$STAGE_DIR_NAME
-  if [ -z "$SOURCE" ] && [ -z "$KIT" ]; then
-    _rerun=$STATE/$RERUN_ENV_NAME
-    if [ -L "$_rerun" ] || [ ! -f "$_rerun" ]; then die "no --source and no $_rerun: the first run needs --source <dir>"; fi
-    [ "$(stat -c '%u %g %a' "$_rerun")" = '0 0 600' ] || die "$_rerun must be root:root 0600"
-    [ "$(wc -l <"$_rerun" | tr -d ' ')" = 2 ] || die "$_rerun must hold exactly two lines"
-    BUN=$(sed -n 's/^BUN=//p' "$_rerun")
-    AGENT=$(sed -n 's/^AGENT=//p' "$_rerun")
-    if ! grep -Eqx 'BUN=/[A-Za-z0-9._/-]+' "$_rerun" || ! grep -Eqx 'AGENT=/[A-Za-z0-9._/-]+' "$_rerun"; then
-      die "$_rerun must hold exactly BUN=<path> and AGENT=<path>"
-    fi
-  fi
+  [ -n "$SOURCE" ] || [ -n "$KIT" ] || read_declared_paths
   if [ -z "$DRAFT" ] && [ -z "$KIT" ] && [ ! -f "/etc/dedalo_publication_host/$INSTANCE.json" ]; then
     die "first run: give the draft with --draft <file>"
   fi
@@ -1749,10 +1937,7 @@ main() {
     [ "$SUMS" = - ] || set -- --bun-sums "$SUMS" "$@"
     set -- --source "$STAGE/source" --source-digest-confirmed "$DIGEST" --bun-archive "$ZIP" "$@"
   else
-    if printf '%s\n%s\n' "$BUN" "$AGENT" | grep -Evq "$SAFE_PATH_RE"; then die 'rerun.env paths are not clean'; fi
-    trusted_chain "$BUN"
-    trusted_chain "$AGENT"
-    [ -f "$BUN" ] || die "$BUN is not a regular file"
+    installed_trusted
     BUNX=$BUN
     ENTRY=$AGENT/src/provision/cli.ts
   fi
@@ -1786,3 +1971,4 @@ if [ "${1:-}" = --lib ]; then
 else
   main "$@"
 fi
+# dedalo-publication-host install.sh: end of file

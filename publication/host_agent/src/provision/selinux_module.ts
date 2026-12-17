@@ -15,12 +15,28 @@
  *     init_t: search/read its directories, read its files and links (the unit start).
  *     the v2 service and the agent: `unconfined_service_t` (init_t → bin_t execs transition there;
  *       a `files_unconfined_type`), so they need no rule.
- *     httpd_t: NOTHING. It reaches v2 over the v2 port (http_port_t), never by file; the policy's
- *       own `httpd_t file_type:dir { getattr open search }` lets it traverse, never read a file.
+ *     httpd_t: NOTHING here. It reaches v2 over v2's unix socket (owner ruling 2026-12-16, RCZ-049),
+ *       never by a file of this tree; the policy's own `httpd_t file_type:dir { getattr open search }`
+ *       lets it traverse, never read a file.
  *
- * It is a NORMAL file type (`file_type`, `non_security_file_type`, `non_auth_file_type` — what the
- * reference policy's `files_type()` gives), so restorecon, backups and the unconfined domains treat it
- * like any other. Nothing else lives in the module: no domain, no boolean, no rule for another type.
+ *   dedalo_publication_v2_run_t — v2's SOCKET TREE, `/run/dedalo_publication_v2/<instance>(/.*)?`
+ *     (selinux.ts row Y; owner ruling 2026-12-17, Q6/RCZ-049): the instance directory, each unit's
+ *     RuntimeDirectory= and the socket v2 binds in it (a new file takes its directory's type: no
+ *     type_transition is needed).
+ *     init_t: create, chown and remove the runtime directories (systemd, at each unit's start/stop).
+ *     httpd_t: search the directories, write the socket file (a connect needs it), and CONNECT to
+ *       the process listening on it — `allow httpd_t unconfined_service_t:unix_stream_socket
+ *       connectto`: v2 runs in unconfined_service_t (no domain of ours: the 2026-10-09 decision
+ *       stands), so httpd may connect to a STREAM socket of any unconfined service — but only
+ *       through a socket FILE it can write, and the only one this module lets it write is this type.
+ *     UNMEASURED: the EL drill that proves these rules (and that systemd labels the runtime
+ *       directories from the file context) is OWED (spec §9.11); until it ran, an AVC there is a
+ *       rule this module lacks, never a reason to widen httpd elsewhere.
+ *
+ * Both are NORMAL file types (`file_type`, `non_security_file_type`, `non_auth_file_type` — what the
+ * reference policy's `files_type()` gives), so restorecon, backups and the unconfined domains treat
+ * them like any other. Nothing else lives in the module: no domain, no boolean; the one rule naming
+ * another module's type is httpd_t's connectto on unconfined_service_t (Q6).
  *
  * FORMAT: CIL, installed with `semodule -X 400 -i <dir>/dedalo_publication_host.cil` — no compiler
  * (checkmodule/semodule_package are not needed; EL 9 and EL 10 build CIL in libsemanage). semodule
@@ -51,6 +67,10 @@ export const SELINUX_MODULE_KIND = 'selinux_module';
 export const SELINUX_MODULE_FILE_MODE = 0o644;
 /** The module's one type: the Publication API v2 tree of every layout (selinux.ts row S/publication_api/v2). */
 export const V2_TREE_TYPE = 'dedalo_publication_v2_t';
+/** The module's socket-tree type: `/run/dedalo_publication_v2/<instance>` (selinux.ts row Y, Q6). */
+export const V2_RUN_TYPE = 'dedalo_publication_v2_run_t';
+/** The domain v2 runs in (systemd's default for a service in bin_t): never a domain of ours. */
+export const V2_DOMAIN = 'unconfined_service_t';
 /** CIL's comment prefix (the stamp's). */
 const CIL_COMMENT = ';';
 
@@ -78,8 +98,31 @@ export function selinuxModuleBody(): string {
     `(allow init_t ${t} (dir (getattr open read search)))`,
     `(allow init_t ${t} (file (getattr open read)))`,
     `(allow init_t ${t} (lnk_file (getattr read)))`,
+    ...socketTreeRules(),
     '',
   ].join('\n');
+}
+
+/** The v2 socket tree's type and the rules httpd and systemd need on it (Q6; the header's second type). */
+function socketTreeRules(): string[] {
+  const r = V2_RUN_TYPE;
+  return [
+    ';',
+    `; ${r}: each instance's v2 socket tree, /run/dedalo_publication_v2/<instance> (owner ruling`,
+    ';   2026-12-17, Q6). systemd creates and removes the runtime directories; httpd connects to v2.',
+    `(type ${r})`,
+    `(roletype object_r ${r})`,
+    `(typeattributeset file_type (${r}))`,
+    `(typeattributeset non_security_file_type (${r}))`,
+    `(typeattributeset non_auth_file_type (${r}))`,
+    '; systemd: RuntimeDirectory= (created at the start, owned User=/Group=, removed with its socket at the stop).',
+    `(allow init_t ${r} (dir (getattr open read search create write add_name remove_name rmdir setattr)))`,
+    `(allow init_t ${r} (sock_file (getattr unlink)))`,
+    '; httpd: the way to the socket, the socket file, and the connection to v2 (no domain of ours).',
+    `(allow httpd_t ${r} (dir (getattr open search)))`,
+    `(allow httpd_t ${r} (sock_file (getattr write)))`,
+    `(allow httpd_t ${V2_DOMAIN} (unix_stream_socket (connectto)))`,
+  ];
 }
 
 /** The stamped module source, byte for byte what provision apply writes and semodule installs. */

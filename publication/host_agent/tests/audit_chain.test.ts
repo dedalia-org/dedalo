@@ -21,14 +21,16 @@ import {
 	renameSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	truncateSync,
 	unlinkSync,
 	writeFileSync,
 	writeSync,
 	closeSync,
 } from 'node:fs';
+import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { audit, readAudit } from '../src/audit';
 import { appendTrailLine, gateSeams, MAX_REOPENS } from '../src/audit_append';
@@ -51,6 +53,16 @@ import {
 	tombstoneName,
 	verifyChain,
 } from '../src/audit_chain';
+import {
+	type AncestryFs,
+	AUDIT_DIR,
+	bootPreflight,
+	INSTANCE_MARKER,
+	markerContent,
+	STATE_SUBDIRS,
+} from '../src/instance/roots';
+import { freshScratch } from './fixtures/instance';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { trailContact } from '../src/provision/init/pair';
 
 const dirs: string[] = [];
@@ -118,8 +130,37 @@ function drillIo(clock: { now: Date }): ChainIo & { calls: string[] } {
 	};
 }
 
+/**
+ * A CRASH, not a failure: the process dies at `step` — a throw there, and from then on every root
+ * operation of the dead run throws too (its journal line aside), so nothing of it runs after: no
+ * in-process repair (swapLive repairs a step that THROWS, the process alive — RCZ-047). The state
+ * left is what a real crash leaves.
+ */
+function crashing<T extends ChainIo>(io: T, step: ChainStep): T {
+	let dead = false;
+	const alive =
+		<A extends unknown[], R>(fn: (...args: A) => R) =>
+		(...args: A): R => {
+			if (dead) throw new Error('crashed: the process is gone');
+			return fn(...args);
+		};
+	return {
+		...io,
+		attr: { appendOnly: alive(io.attr.appendOnly), immutable: alive(io.attr.immutable) },
+		seize: alive(io.seize),
+		sync: alive(io.sync),
+		now: alive(io.now),
+		settle: alive(io.settle),
+		window(at: ChainStep) {
+			if (at !== step) return;
+			dead = true;
+			throw new Error(`crash at ${at}`);
+		},
+	};
+}
+
 const live = (dir: string): string => join(dir, 'audit.jsonl');
-const base = (dir: string): string => dir.split('/').at(-1) as string;
+const base =(dir: string): string => dir.split('/').at(-1) as string;
 const AUDIT = join(import.meta.dir, '../src/audit.ts');
 const APPEND = join(import.meta.dir, '../src/audit_append.ts');
 
@@ -497,12 +538,7 @@ describe('audit rotation — the real drill', () => {
 		seed(dir);
 		const now = { now: new Date('2026-12-06T00:00:00Z') };
 		expect(() =>
-			rotateAudit(dir, {
-				...drillIo(now),
-				window(step: ChainStep) {
-					if (step === 'renamed') throw new Error('crash at renamed');
-				},
-			}),
+			rotateAudit(dir, crashing(drillIo(now), 'renamed')),
 		).toThrow('crash at renamed');
 		writeFileSync(join(dir, SEALING_NAME), '{"forged":1}\n'); // the owner, in the crash's window
 		const io = drillIo(now);
@@ -525,6 +561,7 @@ describe('audit rotation — the real drill', () => {
 		'segment',
 		'sealed',
 		'head',
+		'unsealing',
 	];
 	for (const crash of STEPS) {
 		test(`a crash at '${crash}' is finished by the next run: one segment, sealed once, +a re-asserted`, () => {
@@ -532,12 +569,7 @@ describe('audit rotation — the real drill', () => {
 			seed(dir);
 			const now = { now: new Date('2026-12-06T00:00:00Z') };
 			expect(() =>
-				rotateAudit(dir, {
-					...drillIo(now),
-					window(step: ChainStep) {
-						if (step === crash) throw new Error(`crash at ${step}`);
-					},
-				}),
+				rotateAudit(dir, crashing(drillIo(now), crash)),
 			).toThrow(`crash at ${crash}`);
 			const io = drillIo(now);
 			rotateAudit(dir, io);
@@ -582,12 +614,7 @@ describe('audit rotation — the real drill', () => {
 		seed(dir);
 		const crashedAt = new Date('2026-06-01T00:00:00Z'); // the START the crashed run stamped
 		expect(() =>
-			rotateAudit(dir, {
-				...drillIo({ now: crashedAt }),
-				window(step: ChainStep) {
-					if (step === 'linked') throw new Error('crash at linked');
-				},
-			}),
+			rotateAudit(dir, crashing(drillIo({ now: crashedAt }), 'linked')),
 		).toThrow('crash at linked');
 		await audit(entry('rules.apply'), live(dir)); // the agent goes on appending to the old inode
 		const now = new Date(Date.now() + 1000);
@@ -960,6 +987,7 @@ describe('the root entry, its door and its units', () => {
 		const lines: string[] = [];
 		const deps = (uid: number | undefined) => ({
 			uid,
+			rootUid: process.getuid?.() ?? 0, // the scratch tree is the drill's own
 			io: drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
 			lockOwner: { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
 			out: (line: string) => lines.push(`out ${line}`),
@@ -1054,5 +1082,884 @@ describe('the root entry, its door and its units', () => {
 		expect(() =>
 			derive({ ...(unixDeclaration() as object), audit_retention_months: 6 } as never),
 		).toThrow(/audit_retention_months.*12-1200/);
+	});
+});
+
+/** The fs modules a by-path mode or owner change comes from. */
+const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
+
+/** The named imports of an import clause `{ a, b as c, type d }` — the IMPORTED names. */
+function importedNames(clause: string): string[] {
+	const braces = /\{([\s\S]*)\}/.exec(clause)?.[1] ?? '';
+	return braces
+		.split(',')
+		.map((spec) => spec.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]?.trim() ?? '')
+		.filter((name) => name !== '');
+}
+
+/**
+ * Every way `code` could change a mode or owner BY PATH (RCZ-052): a chown/chmod/lchown/lchmod
+ * import from fs or fs/promises whatever its local name, a namespace or default fs import (any
+ * member), a dynamic fs load, a spawned `chown`/`chmod` argv or shell template. Comments stripped.
+ */
+function byPathModeChanges(source: string): string[] {
+	const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+	return [...fsImportFindings(code), ...spawnFindings(code)];
+}
+
+/**
+ * The fs names the rotator closure may import — an ALLOW-LIST (review r5): every other name,
+ * whatever it is (`promises`, `default`, a new by-path door), is a finding until judged and added.
+ * None changes an EXISTING path's mode or owner: creation calls (mkdirSync, mkdtempSync, openSync
+ * O_EXCL) and the descriptor calls (fchmodSync, fchownSync) only.
+ */
+const FS_ALLOWED = new Set([
+	'closeSync', 'constants', 'existsSync', 'fchmodSync', 'fchownSync', 'fstatSync', 'fsyncSync', 'linkSync',
+	'lstatSync', 'mkdirSync', 'mkdtempSync', 'openSync', 'readdirSync', 'readFileSync', 'readSync',
+	'realpathSync', 'renameSync', 'rmSync', 'statSync', 'symlinkSync', 'unlinkSync', 'writeFileSync', 'writeSync',
+]);
+
+/** The fs imports outside the allow-list, a namespace/default import, or a dynamic fs load. */
+function fsImportFindings(code: string): string[] {
+	const found: string[] = [];
+	for (const [, clause = '', module = ''] of code.matchAll(/\bimport\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]/g)) {
+		if (!FS_MODULE.test(module)) continue;
+		if (!clause.trim().startsWith('{')) found.push(`a namespace/default import of ${module}`);
+		found.push(...importedNames(clause).filter((name) => !FS_ALLOWED.has(name)).map((name) => `imports ${name} from ${module}`));
+	}
+	if (/\b(?:require|import)\s*\(\s*['"](?:node:)?fs\b/.test(code)) found.push('loads fs dynamically');
+	return found;
+}
+
+/** A spawned `chown`/`chmod` argv (bare or absolute) or a shell template running one. */
+function spawnFindings(code: string): string[] {
+	const found = [...code.matchAll(/['"`](?:[\w./-]*\/)?(chown|chmod)['"`]/g)].map((m) => `spawns ${m[1]}`);
+	if (/\$`[^`]*\b(?:chown|chmod)\b/.test(code)) found.push('a shell chown/chmod');
+	return found;
+}
+
+/**
+ * RCZ-052: root's rotator acts by NAME in a directory that, in the home layout, sits under a site's
+ * home. It refuses — before its first operation — a directory another account can move, and it
+ * changes modes and owners only on descriptors.
+ */
+describe("RCZ-052: root never acts in an audit directory another account controls", () => {
+	const uid = process.getuid?.() ?? 0;
+	function rotationDeps(rootUid: number, io: ChainIo & { calls: string[] }, lines: string[], ancestryFs?: AncestryFs) {
+		return {
+			uid: 0,
+			rootUid,
+			...(ancestryFs === undefined ? {} : { ancestryFs }),
+			io,
+			lockOwner: { uid, gid: process.getgid?.() ?? 0 },
+			out: (line: string) => lines.push(`out ${line}`),
+			err: (line: string) => lines.push(`err ${line}`),
+		};
+	}
+	/** A due trail in `<parent>/audit`, the parent a directory THIS (non-root) account owns. */
+	function underOwnParent(): string {
+		const parent = scratch();
+		const dir = join(parent, 'audit');
+		mkdirSync(dir, { mode: 0o755 });
+		chmodSync(dir, 0o755);
+		writeFileSync(live(dir), `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`, { mode: 0o600 });
+		return dir;
+	}
+
+	test.if(uid !== 0)('a non-root uid owns the parent (the real filesystem): both verbs refuse (2) before their first operation', async () => {
+		const { runRotation } = await import('../src/audit_rotate_main');
+		const dir = underOwnParent();
+		for (const verb of ['rotate', 'verify']) {
+			const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+			const lines: string[] = [];
+			expect(runRotation([verb, '--audit-dir', dir], rotationDeps(0, io, lines))).toBe(2);
+			expect(lines.join('\n')).toContain(`is owned by uid ${uid}, not root`);
+			expect(io.calls).toEqual([]); // no chattr, no seize, no sync
+			expect(readdirSync(dir)).toEqual(['audit.jsonl']); // no lock file, no capture, no next file
+		}
+	});
+
+	test('the injected ancestry: a non-root owner of the parent, a symlinked or group-writable audit dir — refused untouched; a root-owned chain runs', async () => {
+		const { runRotation, auditDirProblem } = await import('../src/audit_rotate_main');
+		const dir = underOwnParent();
+		const parent = join(dir, '..');
+		const asRoot = (override: (path: string) => Partial<{ uid: number; mode: number; link: boolean }> | null): AncestryFs => ({
+			realpath: (path) => path,
+			lstat: (path) => {
+				const real = lstatSync(path);
+				const over = override(path) ?? {};
+				return {
+					uid: over.uid ?? 0,
+					mode: over.mode ?? real.mode,
+					isSymbolicLink: () => over.link ?? real.isSymbolicLink(),
+				};
+			},
+		});
+		const cases: Array<[string, AncestryFs, RegExp]> = [
+			['parent owned by uid 1001', asRoot((p) => (p === dirname(dir) ? { uid: 1001 } : null)), /is owned by uid 1001, not root/],
+			['the audit dir a symlink', asRoot((p) => (p === dir ? { link: true } : null)), /is not a directory/],
+			['the audit dir group-writable', asRoot((p) => (p === dir ? { mode: lstatSync(dir).mode | 0o020 } : null)), /group- or world-writable/],
+			['the audit dir owned by uid 1001', asRoot((p) => (p === dir ? { uid: 1001 } : null)), /is owned by uid 1001/],
+		];
+		for (const [what, fs, why] of cases) {
+			const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+			const lines: string[] = [];
+			expect([what, runRotation(['rotate', '--audit-dir', dir], rotationDeps(0, io, lines, fs))]).toEqual([what, 2]);
+			expect(lines.join('\n')).toMatch(why);
+			expect(io.calls).toEqual([]);
+			expect(readdirSync(dir)).toEqual(['audit.jsonl']);
+		}
+		expect(existsSync(parent)).toBe(true);
+		// the same tree, every entry root's: it runs (0) and seals
+		expect(auditDirProblem(dir, 0, asRoot(() => null))).toBeNull();
+		const lines: string[] = [];
+		expect(runRotation(['rotate', '--audit-dir', dir], rotationDeps(0, drillIo({ now: new Date('2026-12-06T00:00:00Z') }), lines, asRoot(() => null)))).toBe(0);
+		expect(verifyChain(dir).segments).toBe(1);
+	});
+
+	// review (S3): the census JUDGES THE IMPORT, not a call spelling — an aliased import
+	// (`chmodSync as setMode`), a namespace or default import of fs, a dynamic load, or a spawned
+	// `chown`/`chmod` argv all change a mode or owner by path however the call is spelled.
+	// review r3/r5: the census reads the rotator's WHOLE closure (AUDIT_ROTATOR_FILES, derived — a
+	// helper module cannot bypass it), not a hand list, against an fs ALLOW-LIST. ONE named
+	// exemption: flock.ts's mkdirExact (chownSync/chmodSync right after its own mkdirSync), the
+	// provisioner's directory maker, reached only through lock.ts ensureInitDirs /
+	// acquireInstanceLockSync. That the rotator never reaches it is proved by OUTCOME (the next
+	// test: every rotator path runs with by-path chown/chmod spied, none called); the spelling
+	// check below is only its backstop, over every closure file but flock.ts and lock.ts.
+	test('census: no chown/chmod BY PATH in the rotator closure (AUDIT_ROTATOR_FILES) — descriptors only; a planted alias and a spawned argv are red', () => {
+		const FLOCK_EXEMPT = ['imports chmodSync from node:fs', 'imports chownSync from node:fs'];
+		for (const file of AUDIT_ROTATOR_FILES) {
+			const code = readFileSync(join(import.meta.dir, '..', file), 'utf8');
+			expect([file, byPathModeChanges(code)]).toEqual([file, file === 'src/provision/flock.ts' ? FLOCK_EXEMPT : []]);
+		}
+		const flock = readFileSync(join(import.meta.dir, '..', 'src/provision/flock.ts'), 'utf8');
+		const mkdirExact = /function mkdirExact\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(flock)?.[1] ?? '';
+		for (const call of [/\bchownSync\(/g, /\bchmodSync\(/g]) {
+			const count = (text: string) => text.match(call)?.length ?? 0;
+			expect([call.source, count(flock), count(mkdirExact)]).toEqual([call.source, 1, 1]);
+		}
+		for (const file of AUDIT_ROTATOR_FILES.filter((f) => f !== 'src/provision/flock.ts' && f !== 'src/provision/lock.ts')) {
+			const code = readFileSync(join(import.meta.dir, '..', file), 'utf8');
+			expect([file, /\.mkdir\s*\(|\bensureInitDirs\b|\bacquireInstanceLock(?:Sync)?\b/.test(code)]).toEqual([file, false]);
+		}
+		for (const file of ['src/audit_chain.ts', 'src/audit_rotate_main.ts'])
+			expect(readFileSync(join(import.meta.dir, '..', file), 'utf8')).toMatch(/\bfchmodSync\(/);
+		// planted (each red): the old spelling, an alias, a promises alias, a namespace, a default,
+		// a dynamic load, a spawned argv, a shell template
+		const planted = [
+			"import { chownSync, chmodSync } from 'node:fs';",
+			"import { closeSync, chmodSync as setMode } from 'node:fs';\nsetMode(p, 0o400);",
+			"import { lchown as own } from 'fs/promises';",
+			"import { promises as fsp } from 'node:fs';\nawait fsp.chmod(path, 0o400);",
+			"import { default as fs } from 'node:fs';\nfs.chownSync(path, 0, 0);",
+			"import { closeSync, utimesSync } from 'node:fs';",
+			"import * as fs from 'node:fs';",
+			"import fs, { openSync } from 'fs';",
+			"const fs = require('node:fs');",
+			"Bun.spawnSync(['chown', '0:0', path]);",
+			"Bun.spawnSync(['/usr/bin/chmod', '0400', path]);",
+			'await $`chmod 0400 ${path}`;',
+		];
+		for (const code of planted) expect([code, byPathModeChanges(code).length > 0]).toEqual([code, true]);
+		// and what the rotator legitimately writes is not
+		expect(byPathModeChanges("import { closeSync, constants as FS, fchmodSync, fchownSync } from 'node:fs';")).toEqual([]);
+	});
+
+	// review r5: the OUTCOME of "root never changes a mode or owner BY PATH" over every path the
+	// rotator runs — rotate + verify through the entry, a crash at every step and its recovery, a
+	// repaired failure, a refused recovery — with chown/chmod/lchown/lchmod (sync and promises)
+	// spied: none is ever called. A by-path helper anywhere in the closure (flock.ts mkdirExact
+	// through lock.ts included) is red here whatever its spelling. The seize stand-in acts on a
+	// descriptor like ROOT_IO's (fchmod; fchown needs root).
+	test('OUTCOME: no chown/chmod by path on any rotator path (entry rotate+verify, every crash and recovery, a repaired failure, a refused recovery)', async () => {
+		const { runRotation } = await import('../src/audit_rotate_main');
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		const fdIo = () => {
+			const io = drillIo(now);
+			return {
+				...io,
+				seize: (path: string) => {
+					const fd = nodeFs.openSync(path, nodeFs.constants.O_RDONLY | nodeFs.constants.O_NOFOLLOW);
+					try {
+						nodeFs.fchmodSync(fd, 0o400);
+					} finally {
+						nodeFs.closeSync(fd);
+					}
+				},
+			};
+		};
+		const entry = (dir: string) =>
+			runRotation(['rotate', '--audit-dir', dir], {
+				uid: 0,
+				rootUid: uid,
+				io: fdIo(),
+				lockOwner: { uid, gid: process.getgid?.() ?? 0 },
+				out: () => {},
+				err: () => {},
+			});
+		const seeded = () => {
+			const dir = scratch();
+			nodeFs.chmodSync(dir, 0o755);
+			seed(dir);
+			return dir;
+		};
+		const STEPS: ChainStep[] = ['locked', 'captured', 'append-off', 'linked', 'renamed', 'swapped', 'segment', 'sealed', 'head', 'unsealing'];
+		const dirsFor = { plain: seeded(), crashes: STEPS.map(seeded), repaired: seeded(), refused: seeded() };
+		const byPath: string[] = [];
+		const spies = [
+			...(['chownSync', 'chmodSync', 'lchownSync', 'lchmodSync'] as const).map((name) =>
+				spyOn(nodeFs, name).mockImplementation(((path: unknown) => {
+					byPath.push(`${name} ${String(path)}`);
+				}) as never),
+			),
+			...(['chown', 'chmod', 'lchown', 'lchmod'] as const).map((name) =>
+				spyOn(nodeFs.promises, name).mockImplementation((async (path: unknown) => {
+					byPath.push(`promises.${name} ${String(path)}`);
+				}) as never),
+			),
+		];
+		try {
+			expect(entry(dirsFor.plain)).toBe(0);
+			STEPS.forEach((step, i) => {
+				const dir = dirsFor.crashes[i] as string;
+				expect(() => rotateAudit(dir, crashing(fdIo(), step))).toThrow(`crash at ${step}`);
+				expect([step, entry(dir)]).toEqual([step, 0]);
+			});
+			expect(() =>
+				rotateAudit(dirsFor.repaired, {
+					...fdIo(),
+					window(step: ChainStep) {
+						if (step === 'renamed') throw new Error('failed at renamed');
+					},
+				}),
+			).toThrow('failed at renamed');
+			expect(entry(dirsFor.repaired)).toBe(0);
+			expect(() => rotateAudit(dirsFor.refused, crashing(fdIo(), 'append-off'))).toThrow('crash at append-off');
+			nodeFs.truncateSync(live(dirsFor.refused), 0);
+			expect(entry(dirsFor.refused)).toBe(1);
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+		expect(byPath).toEqual([]);
+	});
+
+	// review (S3): the OUTCOME of RCZ-052 on the production seize — a symlink planted at the
+	// set-aside name is refused (O_NOFOLLOW → ELOOP), its target untouched; without O_NOFOLLOW the
+	// open follows it and the error is the chown's EPERM on the target (red).
+	test.if(uid !== 0)('ROOT_IO.seize on a symlink refuses ELOOP — the target keeps its mode and owner (skipped as root: the victim\'s owner change needs a non-root runner)', async () => {
+		const { ROOT_IO } = await import('../src/audit_rotate_main');
+		const dir = scratch();
+		const victim = join(dir, 'victim');
+		writeFileSync(victim, 'untouched\n', { mode: 0o644 });
+		chmodSync(victim, 0o644);
+		const link = join(dir, SEALING_NAME);
+		symlinkSync(victim, link);
+		const before = lstatSync(victim);
+		let code: string | undefined;
+		try {
+			ROOT_IO.seize(link);
+		} catch (error) {
+			code = (error as NodeJS.ErrnoException).code;
+		}
+		expect(code).toBe('ELOOP');
+		const after = lstatSync(victim);
+		expect([after.mode & 0o7777, after.uid, after.gid]).toEqual([0o644, before.uid, before.gid]);
+		expect(readFileSync(victim, 'utf8')).toBe('untouched\n');
+	});
+
+	// review r3: the OUTCOME of prepareNext's descriptor-only owner/mode (RCZ-052): a symlink swapped
+	// in for `.next.jsonl` between its O_EXCL open and the owner/mode change (io.now() stamps the
+	// START in between) is never followed — the victim keeps its mode, owner and bytes, whatever the
+	// rotation does after. A by-path chmod/chown after the close follows it (red).
+	test("prepareNext: a symlink swapped in for '.next.jsonl' before its owner/mode change is never followed", () => {
+		const dir = scratch();
+		seed(dir);
+		const victim = join(dir, '..', `${base(dir)}-next-victim`);
+		writeFileSync(victim, 'untouched\n', { mode: 0o644 });
+		chmodSync(victim, 0o644);
+		dirs.push(victim);
+		const before = lstatSync(victim);
+		const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+		let swapped = false;
+		try {
+			rotateAudit(dir, {
+				...io,
+				now() {
+					const next = join(dir, NEXT_NAME);
+					if (!swapped && existsSync(next) && !existsSync(join(dir, SEALING_NAME))) {
+						swapped = true;
+						renameSync(next, join(dir, 'next-aside'));
+						symlinkSync(victim, next);
+					}
+					return io.now();
+				},
+			});
+		} catch {
+			// whatever the rotation does with a swapped name: only the victim is judged
+		}
+		expect(swapped).toBe(true);
+		const after = lstatSync(victim);
+		expect([after.mode & 0o7777, after.uid, after.gid]).toEqual([0o644, before.uid, before.gid]);
+		expect(readFileSync(victim, 'utf8')).toBe('untouched\n');
+	});
+
+	test('a stale root temp beside chain.head (a symlink planted or a crash left) is replaced, never followed', () => {
+		const dir = scratch();
+		seed(dir);
+		const victim = join(dir, '..', `${base(dir)}-victim`);
+		writeFileSync(victim, 'untouched\n', { mode: 0o644 });
+		dirs.push(victim);
+		symlinkSync(victim, join(dir, `${CHAIN_HEAD}.tmp`));
+		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
+		expect(verifyChain(dir).ok).toBe(true);
+		expect(readFileSync(victim, 'utf8')).toBe('untouched\n');
+		expect(lstatSync(victim).mode & 0o777).toBe(0o644);
+		expect(lstatSync(join(dir, CHAIN_HEAD)).mode & 0o777).toBe(0o444);
+	});
+});
+
+/**
+ * RCZ-047: the NEW live inode is the agent's and cannot be +a before its chown. audit/ is closed
+ * (0700) from before it exists until it is +a, so no other account can name it — no descriptor on
+ * it can predate +a (Linux checks append-only only at open/F_SETFL). An append waits the window out.
+ */
+describe('RCZ-047: the directory is closed around the new live inode', () => {
+	const modeOf = (dir: string): number => statSync(dir).mode & 0o777;
+
+	// review (S2): the mode is SAMPLED where the agent could act — at the BIRTH of the next file
+	// (prepareNext stamps its START through io.now() once the O_EXCL inode exists) and at the seize
+	// and +a of the set-aside inode — not only at the window steps, which a reordered close (after
+	// prepareNext) or reopen (before protectSealing) leaves unchanged.
+	test('closed (no search for any other account) from before the next file exists until it is +a; open again at the lock release', () => {
+		const dir = scratch();
+		chmodSync(dir, 0o755);
+		seed(dir);
+		const seen: string[] = [];
+		const at = (what: string) => seen.push(`${what} @ ${modeOf(dir).toString(8)}`);
+		const sealing = join(dir, SEALING_NAME);
+		const io = drillIo({ now: new Date('2026-12-06T00:00:00Z') });
+		rotateAudit(dir, {
+			...io,
+			attr: {
+				...io.attr,
+				appendOnly(path, on) {
+					// the +a on the NEW live inode, and on the set-aside one, land while it is still closed
+					if (on && path === live(dir) && existsSync(sealing)) at('+a new live');
+					if (on && path === sealing) at('+a sealing');
+					io.attr.appendOnly(path, on);
+				},
+			},
+			seize(path) {
+				at('seize sealing');
+				io.seize(path);
+			},
+			now() {
+				if (existsSync(join(dir, NEXT_NAME)) && !existsSync(sealing)) at('next born');
+				return io.now();
+			},
+			window(step: ChainStep) {
+				at(step);
+			},
+		});
+		expect(seen).toEqual([
+			'locked @ 755',
+			'captured @ 755',
+			'next born @ 700',
+			'append-off @ 700',
+			'linked @ 700',
+			'renamed @ 700',
+			'+a new live @ 700',
+			'seize sealing @ 700',
+			'+a sealing @ 700',
+			'swapped @ 755',
+			'segment @ 755',
+			'sealed @ 755',
+			'head @ 755',
+			'unsealing @ 755',
+		]);
+		expect(lstatSync(live(dir)).mode & 0o777).toBe(0o600);
+	});
+
+	for (const crash of ['append-off', 'linked', 'renamed'] as const) {
+		test(`a crash at '${crash}' leaves it closed; the next run reopens it only after +a on the live file`, () => {
+			const dir = scratch();
+			chmodSync(dir, 0o755);
+			seed(dir);
+			const now = { now: new Date('2026-12-06T00:00:00Z') };
+			expect(() =>
+				rotateAudit(dir, crashing(drillIo(now), crash)),
+			).toThrow(`crash at ${crash}`);
+			expect(modeOf(dir)).toBe(0o700);
+			const order: string[] = [];
+			const io = drillIo(now);
+			rotateAudit(dir, {
+				...io,
+				attr: {
+					...io.attr,
+					appendOnly(path, on) {
+						if (on && path === live(dir)) order.push(`+a live @ ${modeOf(dir).toString(8)}`);
+						io.attr.appendOnly(path, on);
+					},
+				},
+			});
+			expect(order[0]).toBe('+a live @ 700');
+			expect(modeOf(dir)).toBe(0o755);
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		});
+	}
+
+	// review (S3): a step that THROWS — a failed chattr, link, rename or seize; the process alive —
+	// is not a crash: left closed, audit/ would be 0700 until the next hourly run and every agent
+	// append would wait its whole deadline and fail. Repaired at once, the failure still thrown.
+	for (const fail of ['append-off', 'linked', 'renamed'] as const) {
+		test(`a swap step that THROWS at '${fail}' is repaired at once: live +a, set-aside inode seized, no ready file, then 0755 — and still thrown`, () => {
+			const dir = scratch();
+			chmodSync(dir, 0o755);
+			seed(dir);
+			const now = { now: new Date('2026-12-06T00:00:00Z') };
+			const io = drillIo(now);
+			const said: string[] = [];
+			let reopenedAt = -1;
+			// review r5 (S2): the directory's mode SAMPLED at every repair act — +a live, seize and +a
+			// of the set-aside inode — and at the repair's last word: every act at 700, the reopen after
+			const repairModes: string[] = [];
+			let failed = false;
+			const sample = (what: string) => {
+				if (failed) repairModes.push(`${what} @ ${modeOf(dir).toString(8)}`);
+			};
+			const realUnlink = nodeFs.unlinkSync;
+			const unlinkSpy = spyOn(nodeFs, 'unlinkSync').mockImplementation((path) => {
+				if (String(path) === join(dir, NEXT_NAME)) sample('unlink next'); // the agent-owned ready file
+				realUnlink(path);
+			});
+			try {
+				expect(() =>
+					rotateAudit(dir, {
+						...io,
+						attr: {
+							...io.attr,
+							appendOnly(path, on) {
+								if (on) sample(`+a ${path === live(dir) ? 'live' : 'sealing'}`);
+								io.attr.appendOnly(path, on);
+							},
+						},
+						seize(path) {
+							sample('seize sealing');
+							io.seize(path);
+						},
+						say: (line) => {
+							said.push(line);
+							if (line.includes('repaired')) {
+								reopenedAt = io.calls.length;
+								sample('repaired');
+							}
+						},
+						window(step: ChainStep) {
+							if (step !== fail) return;
+							failed = true;
+							throw new Error(`failed at ${step}`);
+						},
+					}),
+				).toThrow(`failed at ${fail}`);
+			} finally {
+				unlinkSpy.mockRestore();
+			}
+			expect(repairModes).toEqual([
+				'+a live @ 700',
+				...(fail === 'renamed' ? ['seize sealing @ 700', '+a sealing @ 700'] : []),
+				'unlink next @ 700',
+				'repaired @ 755',
+			]);
+			expect(modeOf(dir)).toBe(0o755);
+			expect(existsSync(join(dir, NEXT_NAME))).toBe(false);
+			// +a on the live file AFTER its -a, before the directory reopened
+			const off = io.calls.lastIndexOf(`-a ${base(dir)}/audit.jsonl`);
+			expect(io.calls.slice(off + 1, reopenedAt)).toContain(`+a ${base(dir)}/audit.jsonl`);
+			if (fail === 'renamed') {
+				expect(io.calls.slice(off + 1, reopenedAt)).toContain(`seize ${base(dir)}/${SEALING_NAME}`);
+				expect(io.calls.slice(off + 1, reopenedAt)).toContain(`+a ${base(dir)}/${SEALING_NAME}`);
+			}
+			expect(said.join('\n')).toContain('the failed swap was repaired');
+			rotateAudit(dir, drillIo(now)); // and the next run finishes it
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+			expect(sealed(dir, 1).body).toBe(`${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`);
+		});
+	}
+
+	// final review (S2): the kernel refuses to UNLINK a name of an append-only inode (may_delete,
+	// EPERM). A throw between the link and the rename is repaired with +a on the live inode — which
+	// the sealing name still shares — so the next run's undo must clear +a (in a closed directory)
+	// before its unlink, or every later run fails there for good. The drill models that EPERM.
+	function withAppendOnlyUnlink<T>(run: () => T): T {
+		const real = nodeFs.unlinkSync;
+		const spy = spyOn(nodeFs, 'unlinkSync').mockImplementation((path) => {
+			const key = inodeKey(String(path));
+			if (key !== null && appendOnlyInodes.has(key))
+				throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${String(path)}'`), { code: 'EPERM' });
+			real(path);
+		});
+		try {
+			return run();
+		} finally {
+			spy.mockRestore();
+		}
+	}
+	for (const fail of ['locked', 'captured', 'append-off', 'linked', 'renamed', 'swapped'] as const) {
+		test(`a swap that THROWS at '${fail}', repaired, then the next run (unlink of an append-only inode refused, as the kernel does): the rotation completes`, () => {
+			appendOnlyInodes.clear(); // inode numbers reused from earlier tests must not read as +a
+			const dir = scratch();
+			chmodSync(dir, 0o755);
+			seed(dir);
+			const now = { now: new Date('2026-12-06T00:00:00Z') };
+			withAppendOnlyUnlink(() => {
+				expect(() =>
+					rotateAudit(dir, {
+						...drillIo(now),
+						window(step: ChainStep) {
+							if (step === fail) throw new Error(`failed at ${step}`);
+						},
+					}),
+				).toThrow(`failed at ${fail}`);
+				expect(modeOf(dir)).toBe(0o755);
+				const io = drillIo(now);
+				const offAt: string[] = [];
+				rotateAudit(dir, {
+					...io,
+					attr: {
+						...io.attr,
+						appendOnly(path, on) {
+							if (!on && path === live(dir)) offAt.push(modeOf(dir).toString(8)); // RCZ-047: -a only while closed
+							io.attr.appendOnly(path, on);
+						},
+					},
+				});
+				expect(offAt.filter((mode) => mode !== '700')).toEqual([]);
+			});
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+			expect(sealed(dir, 1).body).toBe(`${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`);
+			expect(existsSync(join(dir, SEALING_NAME)) || existsSync(join(dir, NEXT_NAME))).toBe(false);
+			expect(modeOf(dir)).toBe(0o755);
+			expect(appendOnlyInodes.has(inodeKey(live(dir)) as string)).toBe(true);
+		});
+	}
+
+	test("a throw whose repair's +a fails too: the directory stays CLOSED (never open over a writable trail), the swap's failure is thrown, the next run reopens it", () => {
+		const dir = scratch();
+		chmodSync(dir, 0o755);
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		const io = drillIo(now);
+		const said: string[] = [];
+		let failed = false;
+		expect(() =>
+			rotateAudit(dir, {
+				...io,
+				attr: {
+					...io.attr,
+					appendOnly(path, on) {
+						if (failed && on) throw new Error('chattr +a failed');
+						io.attr.appendOnly(path, on);
+					},
+				},
+				say: (line) => said.push(line),
+				window(step: ChainStep) {
+					if (step !== 'append-off') return;
+					failed = true;
+					throw new Error('failed at append-off');
+				},
+			}),
+		).toThrow('failed at append-off');
+		expect(modeOf(dir)).toBe(0o700);
+		expect(said.join('\n')).toContain('could not be repaired (chattr +a failed)');
+		rotateAudit(dir, drillIo(now));
+		expect(modeOf(dir)).toBe(0o755);
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+	});
+
+	// review (S3): the inode RE-CHECK's EACCES (stillNamesPath) — the directory closed AFTER the
+	// open, before the stat — is a rotation: reopened and waited out, never a failed line.
+	test.if(process.getuid?.() !== 0)('the agent side: the inode re-check refused EACCES (closed between the open and the stat) reopens, waits it out, and the line lands once (skipped as root, which reads through any mode)', async () => {
+		const dir = scratch();
+		chmodSync(dir, 0o755);
+		let closed = false;
+		let reopened: Promise<void> = Promise.resolve();
+		try {
+			await appendTrailLine(
+				live(dir),
+				'{"n":"rechecked"}\n',
+				gateSeams({
+					afterOpen: async () => {
+						if (closed) return;
+						closed = true;
+						chmodSync(dir, 0o000);
+						reopened = Bun.sleep(100).then(() => chmodSync(dir, 0o755));
+					},
+				}),
+			);
+		} finally {
+			await reopened;
+			chmodSync(dir, 0o755);
+		}
+		expect(closed).toBe(true);
+		expect(readFileSync(live(dir), 'utf8')).toBe('{"n":"rechecked"}\n');
+	});
+
+	test.if(process.getuid?.() !== 0)('the agent side: an append refused EACCES (the directory closed) waits it out and lands; past its deadline it fails, writing nothing (skipped as root, which reads through any mode)', async () => {
+		const dir = scratch();
+		chmodSync(dir, 0o755);
+		chmodSync(dir, 0o000); // closed even to its owner: this account stands in for the agent
+		const reopened = Bun.sleep(150).then(() => chmodSync(dir, 0o755));
+		await appendTrailLine(live(dir), '{"n":"waited"}\n');
+		await reopened;
+		expect(readFileSync(live(dir), 'utf8')).toBe('{"n":"waited"}\n');
+		chmodSync(dir, 0o000);
+		try {
+			await expect(appendTrailLine(live(dir), '{"n":"lost?"}\n', gateSeams({ waitMs: 100 }))).rejects.toThrow(
+				/stayed closed \(EACCES\) past 100 ms/,
+			);
+		} finally {
+			chmodSync(dir, 0o755);
+		}
+		expect(readFileSync(live(dir), 'utf8')).toBe('{"n":"waited"}\n');
+	});
+});
+
+/**
+ * RCZ-253: a crash at 'append-off' or 'linked' leaves the OLD live inode without +a until the next
+ * run. That run proves the live file still begins with the capture before anything is dropped, and
+ * the next swap proves it again under the lock: a rewrite in the crash window is never sealed.
+ */
+describe("RCZ-253: a crash with +a off, then a forgery — never sealed as intact", () => {
+	const forgeries: Array<[string, (dir: string, fd: number) => void]> = [
+		['truncated by path', (dir) => truncateSync(live(dir), 0)],
+		['rewritten by path', (dir) => writeFileSync(live(dir), '{"forged":1}\n')],
+		['rewritten in place through a descriptor held across the crash', (_dir, fd) => writeSync(fd, 'XXXX', 0)],
+	];
+	for (const crash of ['append-off', 'linked'] as const) {
+		for (const [how, forge] of forgeries) {
+			test(`crash at '${crash}', then ${how}: refused on every later run, live file and capture kept, nothing sealed, the entry says BROKEN`, async () => {
+				const { runRotation } = await import('../src/audit_rotate_main');
+				const dir = scratch();
+				seed(dir);
+				const now = { now: new Date('2026-12-06T00:00:00Z') };
+				const fd = openSync(live(dir), 'r+'); // the agent's, opened before the rotation
+				try {
+					expect(() =>
+						rotateAudit(dir, crashing(drillIo(now), crash)),
+					).toThrow(`crash at ${crash}`);
+					forge(dir, fd);
+				} finally {
+					closeSync(fd);
+				}
+				const forged = readFileSync(live(dir));
+				for (let run = 0; run < 2; run++) {
+					chmodSync(dir, 0o700); // as a crash inside the swap leaves it
+					const io = drillIo(now);
+					expect(() => rotateAudit(dir, io)).toThrow('no longer begins with the');
+					expect(io.calls).toContain(`+a ${base(dir)}/audit.jsonl`); // the evidence made append-only
+					expect(statSync(dir).mode & 0o777).toBe(0o755); // a REFUSED run reopens audit/ too
+				}
+				expect(existsSync(join(dir, CAPTURE_NAME))).toBe(true);
+				expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+				expect(existsSync(join(dir, SEGMENT_DIR, segmentName(1)))).toBe(false);
+				expect(readFileSync(live(dir))).toEqual(forged);
+				const lines: string[] = [];
+				const code = runRotation(['rotate', '--audit-dir', dir], {
+					uid: 0,
+					rootUid: process.getuid?.() ?? 0,
+					io: drillIo(now),
+					lockOwner: { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
+					out: (line: string) => lines.push(line),
+					err: (line: string) => lines.push(line),
+				});
+				expect(code).toBe(1);
+				expect(lines.join('\n')).toContain('[audit-rotate] BROKEN: the rotation refused or failed');
+				expect(lines.join('\n')).toContain('— BROKEN');
+			});
+		}
+	}
+
+	// review r4: the evidence refusal is the run's verdict — a failing +a/reopen after it is said,
+	// never thrown in its place (a finally's throw would replace it).
+	test('a refused recovery whose +a then fails too: the REFUSAL is thrown, the chattr failure said, the directory left closed', () => {
+		const dir = scratch();
+		chmodSync(dir, 0o755);
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		expect(() => rotateAudit(dir, crashing(drillIo(now), 'append-off'))).toThrow('crash at append-off');
+		truncateSync(live(dir), 0);
+		const io = drillIo(now);
+		const said: string[] = [];
+		expect(() =>
+			rotateAudit(dir, {
+				...io,
+				attr: {
+					...io.attr,
+					appendOnly(path, on) {
+						if (on && path === live(dir)) throw new Error('chattr +a exited 1');
+						io.attr.appendOnly(path, on);
+					},
+				},
+				say: (line) => said.push(line),
+			}),
+		).toThrow('no longer begins with the');
+		expect(said.join('\n')).toContain('failed too — chattr +a exited 1');
+		expect(statSync(dir).mode & 0o777).toBe(0o700); // never an open directory over a writable trail
+		// with no refusal, the same +a failure is the run's error
+		const clean = scratch();
+		const io2 = drillIo(now);
+		expect(() =>
+			rotateAudit(clean, { ...io2, attr: { ...io2.attr, appendOnly: () => { throw new Error('chattr +a exited 1'); } } }),
+		).toThrow('chattr +a exited 1');
+	});
+
+	test("a forgery AFTER the next run's proof and before its capture (the descriptor still writes): the capture refuses to replace the proof", () => {
+		const dir = scratch();
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		const fd = openSync(live(dir), 'r+');
+		try {
+			expect(() =>
+				rotateAudit(dir, crashing(drillIo(now), 'append-off')),
+			).toThrow('crash');
+			expect(() =>
+				rotateAudit(dir, {
+					...drillIo(now),
+					window(step: ChainStep) {
+						if (step === 'locked') writeSync(fd, 'XXXX', 0); // recover proved it; now rewritten
+					},
+				}),
+			).toThrow('no longer begins with the');
+		} finally {
+			closeSync(fd);
+		}
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		expect(existsSync(join(dir, CAPTURE_NAME))).toBe(true);
+	});
+
+	test("an honest append after a crash at 'append-off' only adds: the next run seals the seed and the append", async () => {
+		const dir = scratch();
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		expect(() =>
+			rotateAudit(dir, crashing(drillIo(now), 'append-off')),
+		).toThrow('crash');
+		await audit(entry('rules.apply'), live(dir));
+		rotateAudit(dir, drillIo({ now: new Date(Date.now() + 1000) }));
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		expect(sealed(dir, 1).body).toContain('"action":"rules.apply"');
+		expect(existsSync(join(dir, CAPTURE_NAME))).toBe(false);
+	});
+
+	// review (S2): dropSealing drops the capture FIRST. A crash between its two removals then leaves
+	// a sealing file the head covers (removed by the next run) — never a capture beside the NEW live
+	// file, which the next run would prove against it.
+	test("dropSealing's order: a crash between its removals leaves no capture, the head-covered sealing file only; the next run removes it by the head, not by the stale-capture belt", () => {
+		const dir = scratch();
+		seed(dir);
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		expect(() => rotateAudit(dir, crashing(drillIo(now), 'unsealing'))).toThrow('crash at unsealing');
+		expect([existsSync(join(dir, CAPTURE_NAME)), existsSync(join(dir, SEALING_NAME))]).toEqual([false, true]);
+		const said: string[] = [];
+		rotateAudit(dir, { ...drillIo(now), say: (line) => said.push(line) });
+		expect(said.join('\n')).toContain(`${SEALING_NAME} was already sealed as ${segmentName(1)}: removed`);
+		expect(said.join('\n')).not.toContain(`${CAPTURE_NAME} was left by a crash`);
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		expect(existsSync(join(dir, SEALING_NAME))).toBe(false);
+	});
+
+	// review (S3): the state the PRE-fix dropSealing order (sealing link first, capture second) left
+	// on a crash between them — an upgrade inherits it: the head sealed, no sealing file, the capture
+	// of the sealed segment beside a NEW live file. It is stale: dropped and said, never proved
+	// (which would refuse every run for an intact trail). A genuine capture after a head still proves.
+	for (const [how, late] of [['exactly the captured bytes', ''], ['bytes past the capture too (a writer that bypassed the lock)', '{"late":1}\n']] as const) {
+		test(`a capture the head already sealed (${how}), left beside the next live file: dropped and said; the trail rotates on`, async () => {
+			const dir = scratch();
+			seed(dir);
+			const captured = readFileSync(live(dir));
+			rotateAudit(dir, {
+				...drillIo({ now: new Date('2026-12-06T00:00:00Z') }),
+				window(step: ChainStep) {
+					if (step === 'renamed' && late !== '') appendFileSync(join(dir, SEALING_NAME), late);
+				},
+			});
+			writeFileSync(join(dir, CAPTURE_NAME), `${JSON.stringify({ bytes: captured.length, sha256: sha256(captured) })}\n`, { mode: 0o400 });
+			await audit(entry('rules.apply'), live(dir));
+			const said: string[] = [];
+			expect(rotateAudit(dir, { ...drillIo({ now: new Date('2027-02-01T00:00:00Z') }), say: (line) => said.push(line) })?.seq).toBe(2);
+			expect(said.join('\n')).toContain(`${CAPTURE_NAME} was left by a crash after ${segmentName(1)} was sealed`);
+			expect(verifyChain(dir)).toEqual({ ok: true, segments: 2, pruned: 0, problems: [] });
+			expect(sealed(dir, 2).body).toContain('"action":"rules.apply"');
+			expect(existsSync(join(dir, CAPTURE_NAME))).toBe(false);
+		});
+	}
+
+	test('after a head, a GENUINE capture (a crash at append-off, then a truncation) is still proved and refused — the stale-capture rule excuses only what the head sealed', () => {
+		const dir = scratch();
+		seed(dir);
+		rotateAudit(dir, drillIo({ now: new Date('2026-12-06T00:00:00Z') }));
+		appendFileSync(live(dir), `${JSON.stringify({ ts: '2026-12-07T00:00:00.000Z', action: 'x' })}\n`);
+		const later = { now: new Date('2027-02-01T00:00:00Z') };
+		expect(() => rotateAudit(dir, crashing(drillIo(later), 'append-off'))).toThrow('crash at append-off');
+		truncateSync(live(dir), 0);
+		expect(() => rotateAudit(dir, drillIo(later))).toThrow('no longer begins with the');
+		expect(existsSync(join(dir, CAPTURE_NAME))).toBe(true);
+		expect(verifyChain(dir).segments).toBe(1);
+	});
+});
+
+/**
+ * RCZ-047 follow-up (review, S2): a rotation KILLED inside its closed window (SIGKILL at its
+ * timeout, the OOM killer, a power cut) leaves audit/ root 0700 — no in-process repair runs. The
+ * agent's boot must name exactly that (never "does not exist"), and root's rotator — the unit the
+ * agent unit wants and is ordered after (render/unit_agent.ts) — must reopen it before the agent
+ * starts, so the agent boots without an operator.
+ */
+describe('RCZ-047 follow-up: a rotation killed inside its closed window, then an agent boot', () => {
+	test("killed after 'append-off': the boot names the closed directory, the rotator run before the agent reopens it, the boot then passes", async () => {
+		const uid = process.getuid?.() ?? 0;
+		const state = join(await freshScratch('audit_kill_boot'), 'state');
+		mkdirSync(state);
+		chmodSync(state, 0o755);
+		writeFileSync(join(state, INSTANCE_MARKER), markerContent('test'));
+		for (const sub of STATE_SUBDIRS) {
+			mkdirSync(join(state, sub));
+			chmodSync(join(state, sub), 0o755);
+		}
+		const dir = join(state, AUDIT_DIR);
+		writeFileSync(live(dir), `${JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', action: 'seed' })}\n`, { mode: 0o600 });
+		dirs.push(dir);
+		const cfg = { INSTANCE: 'test', STATE_ROOT: state, NODE_ENV: 'test' as const };
+		const boot = () =>
+			bootPreflight(cfg, {
+				auditProtection: 'enforce',
+				rootUid: uid, // the scratch tree is this account's: it stands in for root's
+				appendOnlyProbe: () => 'append_only', // stands in for chattr +a
+				auditClosedWait: { ms: 150, sleep: (ms) => Bun.sleepSync(ms) },
+			});
+		expect(boot).not.toThrow(); // the provisioned tree boots
+
+		const now = { now: new Date('2026-12-06T00:00:00Z') };
+		expect(() => rotateAudit(dir, crashing(drillIo(now), 'append-off'))).toThrow('crash at append-off');
+		expect(statSync(dir).mode & 0o777).toBe(0o700);
+		expect(boot).toThrow(/is CLOSED \(mode 700\) and stayed closed past 150 ms: .*killed inside that window/);
+		expect(boot).not.toThrow(/does not exist/);
+
+		// the boot-time path: root's rotator unit, run before the agent (Wants= + After=)
+		const { runRotation } = await import('../src/audit_rotate_main');
+		const lines: string[] = [];
+		const code = runRotation(['rotate', '--audit-dir', dir], {
+			uid: 0,
+			rootUid: uid,
+			io: drillIo(now),
+			lockOwner: { uid, gid: process.getgid?.() ?? 0 },
+			out: (line: string) => lines.push(line),
+			err: (line: string) => lines.push(line),
+		});
+		expect([code, lines.join('\n')]).toEqual([0, expect.stringContaining('intact')]);
+		expect(statSync(dir).mode & 0o777).toBe(0o755);
+		expect(boot).not.toThrow();
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
 	});
 });

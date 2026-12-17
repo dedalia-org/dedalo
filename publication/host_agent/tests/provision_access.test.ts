@@ -4,7 +4,9 @@
  * judged exhaustively against the kernel's rule; the plan cases are the operator's real
  * failures (a root-only agent_dir that passed every trust check, then systemd's "Changing to
  * the requested working directory failed: Permission denied"; an engine_group that was the
- * agent's own group, so pairing only ever said "unreachable").
+ * agent's own group, so pairing only ever said "unreachable"). Since RCZ-057 (owner ruling
+ * 2026-12-16) the units run root's runtime copy: agent_dir and bun_bin are judged for trust only,
+ * never for the agent's or v2's reach — the way down to the copy is.
  */
 import { describe, expect, test } from 'bun:test';
 import type { AccessFacts, Credentials } from '../src/provision/access';
@@ -141,11 +143,12 @@ describe("access: plan's unit groups ARE the rendered units' Group=/Supplementar
     });
   }
 
-  test('the values are what the spec states: unix Group=engine_group, tls none; v2 Group=v2.group alone', () => {
+  test('the values are what the spec states: unix Group=engine_group, tls none; v2 Group=the socket group, v2.group supplementary', () => {
     const unix = derive(unixDeclaration());
     expect(agentUnitGroups(unix).group).toBe(unix.identity.engineGroup);
     expect(agentUnitGroups(derive(tlsDeclaration())).group).toBeNull();
-    expect(v2UnitGroups(unix)).toEqual({ group: unix.identity.v2Group, supplementary: [] });
+    // Q5 (owner ruling 2026-12-17): Group= is the v2 socket group, v2.group is held as supplementary.
+    expect(v2UnitGroups(unix)).toEqual({ group: unix.v2.socketGroup, supplementary: [unix.identity.v2Group] });
   });
 });
 
@@ -190,47 +193,20 @@ const accepted = (l: AgentLayout, host: FakeHost): void => {
   expect(() => plan(l, host.state())).not.toThrow();
 };
 
-describe('rule 1: the agent can read its checkout', () => {
-  test("the operator's case: host_agent root:root 0750 → refused, naming the account, the path and the fix", () => {
+/*
+ * RCZ-057 (owner ruling 2026-12-16): the agent and v2 run ROOT'S COPY (agent_runtime.ts), never
+ * agent_dir or bun_bin — both are SOURCES only root reads. What once was "the agent can read its
+ * checkout" is now its opposite: nothing about the agent's reach of agent_dir is judged, while
+ * EVERY entry is still judged for trust (root copies from it) and a walk that stopped is refused.
+ */
+describe('rule 1 (RCZ-057): agent_dir is a source only root reads — the agent never needs to', () => {
+  test("a root-only checkout (root:root 0700, files 0600) is accepted: no unit reads it any more", () => {
     const { l, host } = site();
-    entry(host, AGENT_DIR).mode = 0o750;
-    expect(refusals(l, host)).toEqual([
-      `'${AGENT_DIR}' is not readable by dedalo-pubhost (the agent) — chmod -R u=rwX,go=rX ${AGENT_DIR}`,
-    ]);
-    entry(host, AGENT_DIR).mode = 0o755;
-    accepted(l, host);
-  });
-
-  test('a directory it can read but not enter is named as such', () => {
-    const { l, host } = site();
-    entry(host, AGENT_DIR).mode = 0o754;
-    expect(refusals(l, host)).toEqual([
-      `'${AGENT_DIR}' cannot be traversed by dedalo-pubhost (the agent) — chmod -R u=rwX,go=rX ${AGENT_DIR}`,
-    ]);
-  });
-
-  test('the WHOLE tree is judged: an unreadable file deep in node_modules is refused, with examples and a count', () => {
-    const { l, host } = site();
+    entry(host, AGENT_DIR).mode = 0o700;
     host.seedDir(`${AGENT_DIR}/node_modules/zod`);
-    for (const name of ['a.js', 'b.js', 'c.js', 'd.js']) {
-      host.entries.set(`${AGENT_DIR}/node_modules/zod/${name}`, { type: 'file', uid: 0, gid: 0, mode: 0o600, body: '' });
-    }
-    expect(refusals(l, host)).toEqual([
-      `agent_dir '${AGENT_DIR}' holds 4 entries not readable by dedalo-pubhost (the agent) ` +
-        `('${AGENT_DIR}/node_modules/zod/a.js', '${AGENT_DIR}/node_modules/zod/b.js', '${AGENT_DIR}/node_modules/zod/c.js', …) — ` +
-        `chmod -R u=rwX,go=rX ${AGENT_DIR}`,
-    ]);
-    for (const name of ['a.js', 'b.js', 'c.js', 'd.js']) entry(host, `${AGENT_DIR}/node_modules/zod/${name}`).mode = 0o644;
+    host.entries.set(`${AGENT_DIR}/node_modules/zod/a.js`, { type: 'file', uid: 0, gid: 0, mode: 0o600, body: '' });
+    entry(host, `${AGENT_DIR}/node_modules`).mode = 0o700;
     accepted(l, host);
-  });
-
-  test('a directory in the tree needs r AND x (a 0644 directory cannot be entered)', () => {
-    const { l, host } = site();
-    host.seedDir(`${AGENT_DIR}/node_modules`);
-    entry(host, `${AGENT_DIR}/node_modules`).mode = 0o644;
-    expect(refusals(l, host)).toEqual([
-      `agent_dir '${AGENT_DIR}' holds 1 entry not readable by dedalo-pubhost (the agent) ('${AGENT_DIR}/node_modules') — chmod -R u=rwX,go=rX ${AGENT_DIR}`,
-    ]);
   });
 
   test('plan: a symlink entry in the tree is never judged by its own (meaningless) mode', () => {
@@ -241,71 +217,40 @@ describe('rule 1: the agent can read its checkout', () => {
     accepted(l, host);
   });
 
-  test('an unlistable directory in the tree: REFUSED as a tree not walked whole, never skipped', () => {
+  test('RCZ-167: a symlinked directory on the path of code root copies (src/provision) is REFUSED — what it points at was never judged', () => {
+    const { l, host } = site();
+    for (const key of [...host.entries.keys()]) if (key.startsWith(`${AGENT_DIR}/src/provision/`)) host.entries.delete(key);
+    host.entries.set(`${AGENT_DIR}/src/provision`, { type: 'symlink', uid: 0, gid: 0, mode: 0o777, body: '', target: '/home/example.org/agent_src/provision' });
+    expect(refusals(l, host).join('\n')).toContain(`'${AGENT_DIR}/src/provision' (a symlink on the path of code root copies — it must be a real directory)`);
+  });
+
+  const notWhole = (why: string) =>
+    `agent_dir '${AGENT_DIR}' could not be walked whole (${why}) — root copies the code it runs from this tree, so every entry ` +
+    'must be judged; agent_dir must hold the agent checkout only (src/, node_modules/, package.json…)';
+
+  test('an unlistable directory in the tree: REFUSED as a tree not walked whole (the trust walk), never skipped', () => {
     const { l, host } = site();
     host.unlistable.add(`${AGENT_DIR}/src`);
-    expect(refusals(l, host)).toEqual([
-      `agent_dir '${AGENT_DIR}' could not be walked whole ('${AGENT_DIR}/src' could not be listed (EACCES)) — whether ` +
-        'dedalo-pubhost (the agent) can read every file of it is unproven; agent_dir must hold the agent checkout only (src/, node_modules/, package.json…)',
-    ]);
+    expect(refusals(l, host)).toEqual([notWhole(`'${AGENT_DIR}/src' could not be listed (EACCES)`)]);
   });
 
   test('past the walk cap: REFUSED, never skipped', () => {
     const { l, host } = site();
     host.agentTreeCap = 2;
-    expect(refusals(l, host)).toEqual([
-      `agent_dir '${AGENT_DIR}' could not be walked whole (it holds more than 2 entries) — whether dedalo-pubhost ` +
-        '(the agent) can read every file of it is unproven; agent_dir must hold the agent checkout only (src/, node_modules/, package.json…)',
-    ]);
+    expect(refusals(l, host)).toEqual([notWhole('it holds more than 2 entries')]);
     host.agentTreeCap = 3; // agent_dir, src/, src/index.ts
     accepted(l, host);
   });
 
-  test('the owner case: the agent owning a file reads it through the OWNER bits only', () => {
+  test('a file the agent account owns is refused on the trust law alone, whatever its bits', () => {
     const { l, host } = site();
     const owned = `${AGENT_DIR}/package.json`;
     host.entries.set(owned, { type: 'file', uid: 990, gid: 0, mode: 0o044, body: '' });
-    // RCY-259: a file the agent owns is ALSO a file root would copy from a tree a non-root principal
-    // can replace — refused on its own law, whatever its bits. The access verdict is judged beside it.
-    const trust =
-      `agent_dir '${AGENT_DIR}' holds 1 entry a non-root principal could replace ('${owned}' (owned by uid 990, not root)) — ` +
-      `root copies the code it runs from this tree: chown -R root:root ${AGENT_DIR} && chmod -R u=rwX,go=rX ${AGENT_DIR}`;
-    expect(refusals(l, host).join('\n')).toContain(`holds 1 entry not readable by dedalo-pubhost (the agent) ('${owned}')`);
-    expect(refusals(l, host)).toContain(trust);
-    entry(host, owned).mode = 0o400;
-    // The owner bits grant the read: only the trust refusal remains.
-    expect(refusals(l, host)).toEqual([trust]);
-  });
-
-  test("group-readable: Group= (the engine group, unix) reads it; a group the agent is NOT in does not; the database's membership does", () => {
-    const { l, host } = site();
-    entry(host, AGENT_DIR).mode = 0o750;
-    entry(host, AGENT_DIR).gid = 1000; // the engine group: the unit's Group=
-    accepted(l, host);
-    entry(host, AGENT_DIR).gid = 33; // www-data: the agent is not in it
+    // RCY-259: root would copy from a tree a non-root principal can replace.
     expect(refusals(l, host)).toEqual([
-      `'${AGENT_DIR}' is not readable by dedalo-pubhost (the agent) — chmod -R u=rwX,go=rX ${AGENT_DIR}`,
+      `agent_dir '${AGENT_DIR}' holds 1 entry a non-root principal could replace ('${owned}' (owned by uid 990, not root)) — ` +
+        `root copies the code it runs from this tree: chown -R root:root ${AGENT_DIR} && chmod -R u=rwX,go=rX ${AGENT_DIR}`,
     ]);
-    host.accountGroups.set('dedalo-pubhost', { primary: 990, all: [990, 33] }); // usermod -aG www-data
-    accepted(l, host);
-  });
-
-  test("SupplementaryGroups= counts: a root:<v2 group> 0750 agent_dir is the agent's to read", () => {
-    const { l, host } = site();
-    entry(host, AGENT_DIR).mode = 0o750;
-    entry(host, AGENT_DIR).gid = 991;
-    accepted(l, host);
-  });
-
-  test("on unix the agent's PRIMARY group does not apply (Group= replaces it); on tls it does", () => {
-    const unix = site();
-    entry(unix.host, AGENT_DIR).mode = 0o750;
-    entry(unix.host, AGENT_DIR).gid = 990;
-    expect(refusals(unix.l, unix.host)[0]).toContain('is not readable by dedalo-pubhost (the agent)');
-    const tls = site(tlsDeclaration());
-    entry(tls.host, AGENT_DIR).mode = 0o750;
-    entry(tls.host, AGENT_DIR).gid = 990;
-    accepted(tls.l, tls.host);
   });
 });
 
@@ -335,22 +280,26 @@ describe('rule 1: the way down, and the pinned runtimes', () => {
     accepted(l, host);
   });
 
-  test("the operator's real host: home root 0751 (traverse only) + host_agent root:root 0750 → only host_agent is refused", () => {
+  test("the operator's real host: home root 0751 (traverse only) + host_agent root:root 0750 → accepted (RCZ-057: nothing but root reads it)", () => {
     const { l, host } = site();
     entry(host, SITE).mode = 0o751;
     entry(host, AGENT_DIR).mode = 0o750;
-    expect(refusals(l, host)).toEqual([
-      `'${AGENT_DIR}' is not readable by dedalo-pubhost (the agent) — chmod -R u=rwX,go=rX ${AGENT_DIR}`,
-    ]);
-    entry(host, AGENT_DIR).mode = 0o755; // what chmod -R u=rwX,go=rX gives the directory
     accepted(l, host);
   });
 
-  test('a directory above agent_dir alone (nothing else lies below it) is judged for the agent', () => {
+  test('a directory above agent_dir alone is no account\'s way any more (RCZ-057); one above the runtime copy is the agent\'s and v2\'s', () => {
     const l = derive(unixDeclaration()); // agent_dir /opt/dedalo/publication/host_agent
     const host = new FakeHost(l);
     entry(host, '/opt/dedalo').mode = 0o700;
-    expect(refusals(l, host)).toEqual([`'/opt/dedalo' cannot be traversed by dedalo-pubhost (the agent) — chmod o+x /opt/dedalo`]);
+    accepted(l, host);
+    // The copy the units run lies below host_base: an existing directory above it closed to others is named for both.
+    const above = '/var/lib/dedalo_publication_host';
+    host.seedDir(above);
+    entry(host, above).mode = 0o700;
+    expect(refusals(l, host)).toEqual([
+      `'${above}' cannot be traversed by dedalo-pubhost (the agent) — chmod o+x ${above}`,
+      `'${above}' cannot be traversed by dedalo-api-v2 (v2) — chmod o+x ${above}`,
+    ]);
   });
 
   test('a group-owned ancestor: the account in that group traverses it, the others are told the class that applies', () => {
@@ -363,23 +312,17 @@ describe('rule 1: the way down, and the pinned runtimes', () => {
     ]);
   });
 
-  test('bun_bin not executable by v2 → refused for v2 (it runs v2 and the scratch boot) and the agent', () => {
+  test('bun_bin only root can run (root:root 0744) → accepted: the agent and v2 exec root\'s copy of it (RCZ-057)', () => {
     const { l, host } = site();
     entry(host, BUN).mode = 0o744;
-    expect(refusals(l, host)).toEqual([
-      `bun_bin '${BUN}' is not executable by dedalo-pubhost (the agent) — chmod o+x ${BUN}`,
-      `bun_bin '${BUN}' is not executable by dedalo-api-v2 (v2) — chmod o+x ${BUN}`,
-    ]);
-    entry(host, BUN).mode = 0o750;
-    entry(host, BUN).gid = 991; // root:<v2 group> 0750: v2 by Group=, the agent by SupplementaryGroups=
     accepted(l, host);
   });
 
-  test('an ancestor of bun_bin only v2 cannot cross is named for v2 alone', () => {
+  test('an ancestor of bun_bin v2 cannot cross is no refusal any more (RCZ-057)', () => {
     const { l, host } = site();
     entry(host, `${SITE}/.bun`).mode = 0o750;
-    entry(host, `${SITE}/.bun`).gid = 1000; // the engine group: the agent's Group=
-    expect(refusals(l, host)).toEqual([`'${SITE}/.bun' cannot be traversed by dedalo-api-v2 (v2) — chmod o+x ${SITE}/.bun`]);
+    entry(host, `${SITE}/.bun`).gid = 1000;
+    accepted(l, host);
   });
 
   test('php_bin is judged for the agent (the v1 syntax check), never for v2', () => {

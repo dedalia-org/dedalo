@@ -55,7 +55,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { opendir, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import { access, opendir, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../config';
 import { exec } from '../exec';
@@ -144,6 +145,83 @@ export async function systemWebIdentity(
  * The real ProbeFs, its system files read through <read> (tests hand it recorded files; production
  * reads the host's). getfacl goes through the exec door (exec(): setExecForTests in tests).
  */
+/**
+ * RCZ-183 (RCY-257's class, agent side): every /v1/status counts pub/ — and Bun's opendir is NOT
+ * incremental (its first read lists the WHOLE directory), so a ~1M-marker store cost a multi-second
+ * full read per engine poll (every 5 s during a push). The count is cached per directory and reused
+ *   - while pub/ itself is unchanged (dev, ino, mtime and ctime in ns: an entry added, removed or
+ *     renamed changes them) — but only a SETTLED count: one taken more than PUB_COUNT_RACY_MS after
+ *     the directory's last change. On a coarse-clock kernel a write in the same tick as the count
+ *     leaves mtime/ctime equal, so a racy count is never trusted on its identity alone (git's
+ *     racy-index rule) and the next status recounts;
+ *   - or, for a LARGE store (PUB_COUNT_REUSE_MIN entries and up), for PUB_COUNT_MAX_AGE_MS after it
+ *     was taken even if it changed — the SAME store only (dev:ino equal: a replaced or remounted
+ *     store is recounted at once). A status then reports a count at most that old, never a recount
+ *     per poll while a push marks records. A small store is recounted on any change (cheap, and its
+ *     zero is what host_status judges an empty store by).
+ */
+export const PUB_COUNT_MAX_AGE_MS = 60_000;
+export const PUB_COUNT_REUSE_MIN = 10_000;
+export const PUB_COUNT_RACY_MS = 2_000;
+
+/** One look at pub/: its node (dev:ino), its full identity, and when it last changed (ms). */
+export interface PubDirLook {
+  node: string;
+  identity: string;
+  changedMs: number;
+}
+/** A count held for one directory, as taken. */
+export interface PubCountHeld {
+  dir: string;
+  node: string;
+  identity: string;
+  changedMs: number;
+  count: number;
+  at: number;
+}
+
+/** May the held count answer for <dir> as it looks now? (Pure: the cache's whole rule.) */
+export function reusablePubCount(held: PubCountHeld | null, dir: string, look: PubDirLook, now: number): boolean {
+  if (held === null || held.dir !== dir) return false;
+  const settled = held.at - held.changedMs > PUB_COUNT_RACY_MS;
+  if (held.identity === look.identity && settled) return true;
+  const fresh = now - held.at < PUB_COUNT_MAX_AGE_MS;
+  return fresh && held.count >= PUB_COUNT_REUSE_MIN && held.node === look.node;
+}
+
+let pubCount: PubCountHeld | null = null;
+let pubCountReads = 0;
+export function pubCountReadsForTests(): number {
+  return pubCountReads;
+}
+
+async function lookAtDir(dir: string): Promise<PubDirLook> {
+  const st = await stat(dir, { bigint: true });
+  const changedNs = st.mtimeNs > st.ctimeNs ? st.mtimeNs : st.ctimeNs;
+  return {
+    node: `${st.dev}:${st.ino}`,
+    identity: `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`,
+    changedMs: Number(changedNs / 1_000_000n),
+  };
+}
+
+async function countFilesCached(dir: string, now: number = Date.now()): Promise<number> {
+  const look = await lookAtDir(dir); // ENOENT propagates: probeMedia's absent-pub/ branch
+  if (reusablePubCount(pubCount, dir, look, now)) {
+    // A reused count never hides a lost read grant: pub/ must still be listable by the agent, or
+    // the EACCES reaches probeMedia exactly as a full read's would (pub_readable false).
+    await access(dir, fsConstants.R_OK | fsConstants.X_OK);
+    return (pubCount as PubCountHeld).count;
+  }
+  let count = 0;
+  pubCountReads += 1;
+  for await (const entry of await opendir(dir)) {
+    if (entry.isFile()) count++;
+  }
+  pubCount = { dir, ...look, count, at: now };
+  return count;
+}
+
 export function createNodeProbeFs(read: ReadText): ProbeFs {
   return {
   async isDirectory(path) {
@@ -161,13 +239,7 @@ export function createNodeProbeFs(read: ReadText): ProbeFs {
   async remove(path) {
     await unlink(path);
   },
-  async countFiles(dir) {
-    let count = 0;
-    for await (const entry of await opendir(dir)) {
-      if (entry.isFile()) count++;
-    }
-    return count;
-  },
+  countFiles: dir => countFilesCached(dir),
   async statOf(path) {
     try {
       const facts = await stat(path);

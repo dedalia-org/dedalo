@@ -65,7 +65,6 @@ export const DRAFT_FORM_FIELDS = Object.freeze([
 	'engine_group',
 	'v2.user',
 	'v2.unit',
-	'v2.port',
 	'databases.v2',
 	'databases.v1',
 ]);
@@ -101,7 +100,8 @@ export const read_draft_form = function (inputs) {
 			text('media.mode') === 'none'
 				? { mode: 'none' }
 				: { mode: text('media.mode'), root: text('media.root') },
-		v2: { unit: text('v2.unit'), user: text('v2.user'), port: number('v2.port') },
+		// no port: v2 listens on its own unix socket (owner ruling 2026-12-16, RCZ-049)
+		v2: { unit: text('v2.unit'), user: text('v2.user') },
 	};
 	// a custom site home exists only on the 'home' layout
 	const home = text('site.home');
@@ -172,7 +172,6 @@ export const fill_draft_form = function (inputs, proposal) {
 	set('engine_group', draft.engine_group);
 	set('v2.user', draft.v2?.user);
 	set('v2.unit', draft.v2?.unit);
-	set('v2.port', draft.v2?.port);
 	set('databases.v2', (draft.databases?.v2 || []).join(', '));
 	set('databases.v1', draft.databases?.v1);
 
@@ -918,7 +917,6 @@ const render_draft_form = function (self, parent, body_response) {
 	text_field('v1.user', get_label.publication_hosts_draft_v1_user || 'v1 pool account');
 	text_field('v2.user', get_label.publication_hosts_draft_v2_user || 'v2 account');
 	text_field('v2.unit', get_label.publication_hosts_draft_v2_unit || 'v2 service');
-	text_field('v2.port', get_label.publication_hosts_draft_v2_port || 'v2 local port');
 	// NAMES only, proposed from what this installation publishes to. No field asks for a
 	// database account or password: the guided install CREATES a read-only one on the host
 	// (owner decision 2026-11-30; it asks for one only where it cannot create it, and says why)

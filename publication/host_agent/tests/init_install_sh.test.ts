@@ -28,6 +28,7 @@ import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import type { PendingAnswers } from '../src/provision/init/answers_pending';
 import { PENDING_ANSWERS_NAME, parsePending, pendingRunTimes, VALUE_LABELS, writePending } from '../src/provision/init/answers_pending';
+import { RERUN_PATH_PATTERN } from '../src/provision/init/act';
 import { INIT_FLAGS } from '../src/provision/init/args';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
 import {
@@ -38,14 +39,17 @@ import {
   INVOCATION_NAME,
   QUESTIONS_STAGE_PREFIX,
   RERUN_ARGS_NAME,
-  RERUN_ENV_NAME,
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
+  KEPT_DIR_NAME,
+  KEPT_INSTALL_NAME,
+  INSTALL_SH_TRAILER,
+  installScriptWhole,
 } from '../src/provision/init/constants';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
 import { parseRerunLine, withoutDecide } from '../src/provision/init/rerun_args';
 import { invocationLine } from '../src/provision/init/run';
-import { BUN_KERNEL_FLOOR, fapolicydRulesName, INSTANCE_PATTERN, initFapolicydRulesName } from '../src/provision/layout';
+import { BUN_KERNEL_FLOOR, DEFAULT_PATHS, fapolicydRulesName, INSTANCE_PATTERN, initFapolicydRulesName } from '../src/provision/layout';
 import { INIT_BASE } from '../src/provision/lock';
 import { fakeBunZip, shaTable } from './fixtures/bun/zip_store';
 import { LOCK_IDENTITY_SHIMS, mainArgv, runMain, shQuote, TIMEOUT_SHIM } from './support/install_sh_main';
@@ -76,6 +80,62 @@ function shConst(name: string): string {
   if (match === null) throw new Error(`install.sh has no ${name}=`);
   return match[1] ?? match[2] ?? '';
 }
+
+/*
+ * Review finding 6: sh runs a script as it reads it, so a copy cut short — root's kept install.sh
+ * after a crash mid-write, a truncated transfer — would half-run, or end at exit 0 having done nothing.
+ * The file's first lines refuse it (exit 3) unless its last line is INSTALL_SH_TRAILER; init judges
+ * the kept copy by the same line (installScriptWhole). Measured on REAL copies run as files.
+ */
+describe('install.sh refuses a copy of itself cut short (finding 6)', () => {
+  test('the trailer is the last line and the only line of its kind; init reads it the same way', () => {
+    const lines = TEXT.split('\n');
+    expect(lines.at(-1)).toBe('');
+    expect(lines.at(-2)).toBe(INSTALL_SH_TRAILER);
+    expect(lines.filter(line => line === INSTALL_SH_TRAILER)).toHaveLength(1);
+    expect(installScriptWhole(TEXT)).toBe(true);
+    expect(installScriptWhole(TEXT.slice(0, -1))).toBe(true);
+    expect(installScriptWhole(TEXT.slice(0, -2))).toBe(false);
+    expect(installScriptWhole('')).toBe(false);
+    expect(installScriptWhole(TEXT.slice(0, TEXT.length >> 1))).toBe(false);
+  });
+
+  const cutRun = (text: string, verb: string) => {
+    const dir = join(SCRATCH, `cut_${Math.random().toString(36).slice(2)}`);
+    mkdirSync(dir, { recursive: true });
+    const copy = join(dir, 'install.sh');
+    writeFileSync(copy, text);
+    const run = spawnSync('sh', [copy, 'museo', verb], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } });
+    rmSync(dir, { recursive: true, force: true });
+    return { code: run.status ?? -1, err: run.stderr, out: run.stdout, copy };
+  };
+
+  // Cut between two functions: before the guard, sh read the definitions and ended at exit 0, silent.
+  const lines = TEXT.split('\n');
+  const betweenFunctions = lines.slice(0, lines.indexOf('keep_verb() {') - 1).join('\n') + '\n';
+  for (const [name, text] of [
+    ['cut between two functions', betweenFunctions],
+    ['only the trailer lost (main would have run)', TEXT.slice(0, TEXT.lastIndexOf(INSTALL_SH_TRAILER))],
+    ['the trailer itself cut', TEXT.slice(0, -5)],
+  ] as const) {
+    for (const verb of ['apply', 'check', '--keep']) {
+      test(`${name}: \`${verb}\` refused before anything ran (exit 3)`, () => {
+        const run = cutRun(text, verb);
+        expect(run.out).toBe('');
+        expect(run.err).toBe(
+          `install.sh: ${run.copy} does not end with its last line (${INSTALL_SH_TRAILER}): a copy cut short, refused before anything ran — replace it (sh <agent_dir>/deploy/install.sh <instance> --keep, or a run with --source/--kit)\n`,
+        );
+        expect(run.code).toBe(3);
+      });
+    }
+  }
+
+  test('control: the whole file passes the guard (main runs and refuses this host instead)', () => {
+    const run = cutRun(TEXT, 'apply');
+    expect(run.err).not.toContain('a copy cut short');
+    expect(run.code).toBe(3);
+  });
+});
 
 describe('install.sh syntax', () => {
   test('sh -n', () => {
@@ -123,7 +183,10 @@ describe('install.sh constants equal the TS ones', () => {
     expect(shConst('INIT_HANDOVER_NAME')).toBe(INIT_HANDOVER_NAME);
     expect(shConst('INIT_RULE_KEPT_NAME')).toBe(INIT_RULE_KEPT_NAME);
     expect(shConst('STAGE_DIR_NAME')).toBe(STAGE_DIR_NAME);
-    expect(shConst('RERUN_ENV_NAME')).toBe(RERUN_ENV_NAME);
+    expect(shConst('KEPT_DIR_NAME')).toBe(KEPT_DIR_NAME);
+    expect(shConst('KEPT_INSTALL_NAME')).toBe(KEPT_INSTALL_NAME);
+    expect(shConst('CONFIG_BASE')).toBe(DEFAULT_PATHS.configBase);
+    expect(shConst('INSTALL_SH_TRAILER')).toBe(INSTALL_SH_TRAILER);
     expect(shConst('PENDING_ANSWERS_NAME')).toBe(PENDING_ANSWERS_NAME);
     expect(shConst('INVOCATION_NAME')).toBe(INVOCATION_NAME);
     expect(shConst('RERUN_ARGS_NAME')).toBe(RERUN_ARGS_NAME);
@@ -657,7 +720,8 @@ describe('install.sh invocation_text: the operator\'s command, one line a shell 
     expect(captured).toBeLessThan(at('  INSTANCE=$1\n  shift'));
     const written = at('"$INVOCATION" >"$STAGE/$INVOCATION_NAME"');
     expect(written).toBeGreaterThan(at('mkdir -m 0700 "$STAGE"'));
-    expect(written).toBeLessThan(at('exec env -i'));
+    // The init hand-over (the `apply` verb's own exec comes earlier in the file, Q8).
+    expect(written).toBeLessThan(at('"$BUNX" $BUN_HANDOVER_FLAGS --config="$STAGE/$EMPTY_BUNFIG_NAME" "$ENTRY" init'));
   });
 });
 
@@ -804,7 +868,7 @@ describe('install.sh --abort: forgets the kept answers with no source and no Bun
     const branch = main.indexOf('abort_kept_answers "$INIT_BASE/$INSTANCE"');
     expect(branch).toBeGreaterThan(-1);
     // C9 #7: nor the kit's or the source's confirmation question (confirm_terminal)
-    for (const later of ['$RERUN_ENV_NAME', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'confirm_terminal "', 'rm -rf "$STAGE"', 'exec env -i'])
+    for (const later of ['read_declared_paths', 'first run: give the draft', 'FAMILY=$(family_of', '_tools=', 'resolve_sha256', 'confirm_terminal "', 'rm -rf "$STAGE"', 'exec env -i'])
       expect(main.indexOf(later), later).toBeGreaterThan(branch);
     expect(main.slice(branch, branch + 60)).toContain('\n    exit 0');
   });
@@ -2210,5 +2274,51 @@ describe('install.sh confirm_terminal: a pasted block does not answer the questi
         terminal.close();
       }
     });
+  });
+});
+
+/*
+ * Final review #5: keep_ref (TS) refuses a bun_bin/agent_dir outside RERUN_PATH_PATTERN because the
+ * kept install.sh reads both back from the declaration on every run — decl_path_value's sed class,
+ * then installed_trusted's SAFE_PATH_RE. Two spellings of one grammar drift silently; this holds them
+ * equal by VERDICT: every sample is written into a real declaration line and read back by the real
+ * shell functions, and TS must admit exactly what the shell reads back.
+ */
+describe('RERUN_PATH_PATTERN is the grammar the kept install.sh reads back (final review #5)', () => {
+  const SAMPLES = [
+    '/', '//', '/opt/bun/bin/bun', '/srv/dedalo/agent', '/a.b_c-d/E9', '/a/../b', '/.', '/-x',
+    '', 'relative/bun', './bun', '/a b', '/a\tb', '/a+b', '/a@b', '/a:b', '/a~b', '/a,b', '/a=b',
+    '/a"b', "/a'b", '/a\\b', '/a|b', '/a$b', '/a*b', '/a[b]', '/a(b)', '/a&b', '/a;b', '/a#b', '/a%b',
+    '/ä', '/a\nb', '/a b',
+  ];
+
+  // Its own directory: an earlier describe's afterAll removes SCRATCH.
+  const dir = scratchDir('dd_rerun_grammar', { realpath: true });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** The shell's verdict: the declaration line read back by decl_path_value, then judged by SAFE_PATH_RE. */
+  function shellReadsBack(sample: string): boolean {
+    const decl = join(dir, 'rerun_grammar.json');
+    writeFileSync(decl, `{\n  "bun_bin": ${JSON.stringify(sample)},\n  "instance": "museo"\n}\n`);
+    const run = lib('eval', `v=$(decl_path_value ${shQuote(decl)} bun_bin) && [ "$v" = ${shQuote(sample)} ] && printf '%s\\n' "$v" | grep -Eq "$SAFE_PATH_RE"`);
+    return run.code === 0;
+  }
+
+  /** SAFE_PATH_RE alone, spelled as installed_trusted judges (any line outside it refuses). */
+  function safePathAdmits(sample: string): boolean {
+    return lib('eval', `! printf '%s\n' ${shQuote(sample)} | grep -Evq "$SAFE_PATH_RE"`).code === 0;
+  }
+
+  test('TS admits exactly the samples the real shell functions read back', () => {
+    const verdicts = SAMPLES.map(sample => ({ sample, shell: shellReadsBack(sample), safe: safePathAdmits(sample), ts: RERUN_PATH_PATTERN.test(sample) }));
+    // The read back as a whole, and SAFE_PATH_RE on its own (a widening masked by the sed class
+    // would still let --kit and installed_trusted drift from TS).
+    expect(verdicts.filter(v => v.shell !== v.ts || v.safe !== v.ts)).toEqual([]);
+    // Not vacuous: the set holds paths both admit and paths both refuse.
+    expect(verdicts.some(v => v.shell) && verdicts.some(v => !v.shell)).toBe(true);
+  });
+
+  test('the pattern spelled in TS is the constant install.sh judges by', () => {
+    expect(RERUN_PATH_PATTERN.source.replaceAll('\\/', '/')).toBe(shConst('SAFE_PATH_RE'));
   });
 });

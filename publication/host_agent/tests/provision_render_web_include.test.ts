@@ -68,8 +68,10 @@ describe('Apache', () => {
     expect(lines).toContain('Alias /dedalo/publication/server_api/v1 /srv/dedalo_publication/publication_api/v1/current');
     expect(lines).toContain('<Directory /srv/dedalo_publication/publication_api/v1>');
     expect(lines).toContain('<Location /dedalo/publication/server_api/v2/>');
-    expect(lines).toContain('ProxyPass        http://127.0.0.1:3100/dedalo/publication/server_api/v2/');
-    expect(lines).toContain('ProxyPassReverse http://127.0.0.1:3100/dedalo/publication/server_api/v2/');
+    // RCZ-049: v2 on its unix socket — the path after `|` is what mod_proxy sends, kept whole
+    expect(lines).toContain('ProxyPass        unix:/run/dedalo_publication_v2/test/live/v2.sock|http://localhost/dedalo/publication/server_api/v2/');
+    expect(lines).toContain('ProxyPassReverse http://localhost/dedalo/publication/server_api/v2/');
+    expect(body).not.toMatch(/127\.0\.0\.1:\d+\/dedalo/);
     expect(at('IncludeOptional')).toBeLessThan(at('Alias'));
     expect(at('Alias')).toBeLessThan(at('<Location'));
     for (const directive of ['Options FollowSymLinks', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
@@ -179,7 +181,7 @@ describe('nginx', () => {
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
     expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');
     expect(lines).toContain('location ^~ /dedalo/publication/server_api/v2/ {');
-    expect(lines).toContain('proxy_pass http://127.0.0.1:3100/dedalo/publication/server_api/v2/;');
+    expect(lines).toContain('proxy_pass http://unix:/run/dedalo_publication_v2/test/live/v2.sock:/dedalo/publication/server_api/v2/;');
     for (const header of ['Host $host', 'X-Forwarded-For $proxy_add_x_forwarded_for', 'X-Forwarded-Proto $scheme']) {
       expect(lines).toContain(`proxy_set_header ${header};`);
     }
@@ -217,6 +219,7 @@ describe('grammar re-check (every interpolated value)', () => {
     expect(bad(l => ({ ...l, site: { ...site, v2ApiPath: '/x\nAlias / /' } }))).toThrow(/site.api_paths.v2/);
     expect(bad(l => ({ ...l, site: { ...site, v1: { ...v1, fpm: { ...v1.fpm, listen: '/run/../x.sock' } } } }))).toThrow(/site.fpm.listen/);
     expect(bad(l => ({ ...l, state: { ...l.state, rules: '/srv/x y' } }))).toThrow(/rules directory/);
-    expect(bad(l => ({ ...l, v2: { ...l.v2, port: 0 } }))).toThrow(/not a port/);
+    expect(bad(l => ({ ...l, v2: { ...l.v2, sockets: { ...l.v2.sockets, live: '/run/x|http://evil/' } } }))).toThrow(/the v2 socket/);
+    expect(bad(l => ({ ...l, v2: { ...l.v2, sockets: { ...l.v2.sockets, live: '/run/../x.sock' } } }))).toThrow(/the v2 socket/);
   });
 });

@@ -25,6 +25,7 @@ import {
   RELEASES_RETAINED_MIN,
   UNIT_NAME_PATTERN,
   UNIX_NAME_PATTERN,
+  V2_PORT_RETIRED,
 } from './layout';
 
 /**
@@ -118,13 +119,17 @@ export const declarationSchema = z.strictObject({
   // Only with v1 (and then required) — derive() names the field either way.
   php_bin: absolutePath.optional(),
   bun_bin: absolutePath,
-  v2: z.strictObject({
-    unit: unitName,
-    user: unixName,
-    group: unixName,
-    port,
-    health_url: z.string().min(1),
-  }),
+  v2: z.strictObject(
+    {
+      unit: unitName,
+      user: unixName,
+      group: unixName,
+      health_url: z.string().min(1),
+    },
+    // `port` is RETIRED (owner ruling 2026-12-16, RCZ-049): refused with what to do — never an
+    // anonymous "unrecognized key", never silently ignored. derive() refuses it too.
+    { error: issue => (issue.code === 'unrecognized_keys' && issue.keys.includes('port') ? V2_PORT_RETIRED : undefined) },
+  ),
   releases_retained: z.number().int().min(RELEASES_RETAINED_MIN).max(RELEASES_RETAINED_MAX).optional(),
   audit_retention_months: z.number().int().min(AUDIT_RETENTION_MONTHS_MIN).max(AUDIT_RETENTION_MONTHS_MAX).optional(),
   paths: z

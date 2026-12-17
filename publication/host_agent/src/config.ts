@@ -63,6 +63,7 @@ import {
   isBackendHttpd,
   isConfigtestBinary,
   UNIX_NAME_PATTERN,
+  v2Sockets,
   WEB_CONFIGTEST_CANDIDATES,
 } from './provision/layout';
 
@@ -130,7 +131,19 @@ export interface AgentConfig {
    */
   PHP_BIN?: string;
   V2_UNIT: string;
+  /**
+   * The request the agent sends over v2's socket to judge a release: only its path and query are
+   * used (owner ruling 2026-12-16, RCZ-049 — v2 has no TCP port; the provisioner renders
+   * `http://localhost<path>`; an older `http://127.0.0.1:<port>/…` still reads, its port unused).
+   */
   V2_HEALTH_URL: string;
+  /**
+   * The live v2 unit's unix socket (layout.ts v2Sockets). Rendered by the provisioner; ABSENT (an
+   * env file from before RCZ-049, between the code update and `provision apply`) it is derived from
+   * INSTANCE by the same function — one derivation, never a second spelling. The scratch slots'
+   * sockets are derived from it (layout.ts v2ScratchSocket).
+   */
+  V2_SOCKET: string;
   RELEASES_RETAINED: number;
   MAX_BUNDLE_BYTES: number;
   MAX_BUNDLE_ENTRIES: number;
@@ -309,6 +322,7 @@ function envObject(baseDir: string) {
     MEDIA_ROOT: path.optional(),
     PHP_BIN: bin('PHP_BIN').optional(),
     V2_UNIT: unit('V2_UNIT'),
+    V2_SOCKET: path.optional(),
     V2_HEALTH_URL: z
       .string()
       .refine(isLoopbackHttpUrl, 'V2_HEALTH_URL must be an http:// URL on 127.0.0.1, [::1] or localhost'),
@@ -407,6 +421,8 @@ function toAgentConfig(v: EnvValues): AgentConfig {
   for (const [key, value] of Object.entries(v)) {
     if (value !== undefined) out[key] = value;
   }
+  // RCZ-049: an env file rendered before the socket ruling has no V2_SOCKET (see AgentConfig).
+  out.V2_SOCKET ??= v2Sockets(v.INSTANCE).live;
   return Object.freeze(out) as unknown as AgentConfig;
 }
 

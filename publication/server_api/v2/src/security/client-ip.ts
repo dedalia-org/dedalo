@@ -24,6 +24,15 @@ export function setSocketIp(req: Request, ip: string | undefined): void {
 }
 
 /**
+ * THE serve-boundary capture (index.ts, and the unix-socket gate through this same function): the
+ * transport's own peer address, or nothing. Over a unix socket Bun reports none (null), so the
+ * identity is the proxy's forwarded header alone — never an address made up here.
+ */
+export function captureSocketIp(req: Request, server: { requestIP(req: Request): { address: string } | null }): void {
+  setSocketIp(req, server.requestIP(req)?.address);
+}
+
+/**
  * The caller's IP.
  *
  * Standalone, only the socket address can be trusted: the forwarding headers are

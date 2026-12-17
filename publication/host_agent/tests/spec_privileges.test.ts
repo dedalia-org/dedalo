@@ -69,7 +69,7 @@ describe('spec §2 states the privilege boundary the code enforces', () => {
 
   test('the README states both controls', () => {
     expect(README).toContain('`src/rules/directives.ts`');
-    expect(README).toContain('`<V2_UNIT>-scratch@<port>`');
+    expect(README).toContain('`<V2_UNIT>-scratch@<slot>`'); // RCZ-049: a slot on its own socket, no port
     expect(README).not.toMatch(/Open: the scratch template/);
   });
 });

@@ -28,7 +28,9 @@
  * WHAT ROOT RECORDS (RCY-264): a refusal names an instance only when the entry is exactly
  * `<instance>.json` (or `_seed.json`) — any other name is counted `invalid`, never recorded, so no
  * file a sibling plants can speak for another instance; and refusals for UNDECLARED names are
- * capped (UNDECLARED_REFUSALS_CAP), so result.json stays far below what root reads back.
+ * capped (UNDECLARED_REFUSALS_CAP) whatever the entry's type (RCZ-170: a planted symlink, dir or
+ * FIFO is undeclared first, foreign never), so result.json stays far below what root reads back:
+ * uncapped refusals can only name DECLARED instances (at most one each).
  *
  * ZERO-DEPENDENCY (it is part of root's renderer copy, src/provision/host_map_renderer.ts):
  * node: builtins and ./directives.
@@ -332,10 +334,24 @@ export function ownerProblem(
   return entry.facts === null ? 'skip' : factsProblem(entry.facts, ownerUid(stem, identities));
 }
 
+/**
+ * RCZ-200: an EMPTY owner-valid regular file is root's reservation of the name for that agent
+ * (provision apply pre-creates it, plan.ts reserveOwnContribution): no contribution yet — neither
+ * kept nor refused, exactly as if the agent had not pushed. Judged on the facts judgeEntries holds,
+ * which on disk are the OPENED file's (host_map_main.ts readJudged, RCY-106), never the lstat's.
+ */
+function isReservation(entry: ContribEntry): boolean {
+  return entry.facts !== null && entry.facts.type === 'file' && entry.facts.size === 0;
+}
+
 /** A contribution-named entry's facts against the uid that may own it (undefined: not declared). */
 function factsProblem(facts: NonNullable<ContribEntry['facts']>, uid: number | undefined): HostMapRefusalReason | null {
-  if (facts.type !== 'file') return 'map_contribution_foreign';
+  // RCZ-170: DECLARATION is judged before TYPE. An undeclared name is `undeclared` whatever it is
+  // (file, symlink, dir, FIFO), so it falls under UNDECLARED_REFUSALS_CAP; judging type first
+  // recorded every planted non-file as an uncapped `foreign`, and ~10k symlinks pushed result.json
+  // past ROOT_RECORD_MAX (seq reset to 1, every sibling's rules.map 'recorded no result').
   if (uid === undefined) return 'undeclared';
+  if (facts.type !== 'file') return 'map_contribution_foreign';
   if (facts.uid !== uid) return 'map_contribution_foreign';
   return facts.size > MAX_CONTRIBUTION_BYTES ? 'map_refused' : null;
 }
@@ -405,6 +421,7 @@ function judgeEntries(entries: readonly ContribEntry[], identities: Readonly<Rec
     if (owner === 'skip') continue;
     const stem = contributionStem(entry.name);
     if (owner !== null) ledger.reject(stem, owner);
+    else if (isReservation(entry)) continue;
     else if (read++ >= CONTRIB_SCAN_CAP) ledger.invalid++;
     else seed = judgeRead(entry, stem as string, ledger, judged) ?? seed;
   }

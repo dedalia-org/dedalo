@@ -181,7 +181,7 @@ describe('two instances on one IPv6 address (siblings.ts)', () => {
     state_root: '/srv/pub_other',
     media: { mode: 'shared', root: '/mnt/media_other' },
     v1: { user: 'pool-other' },
-    v2: { unit: 'api-v2-other', user: 'api-v2-other', group: 'api-v2-other', port: 3999, health_url: 'http://127.0.0.1:3999/health' },
+    v2: { unit: 'api-v2-other', user: 'api-v2-other', group: 'api-v2-other', health_url: 'http://localhost/health' },
     listen,
   });
   const judge = (own: AgentLayout, theirs: AgentLayout) => siblingRefusals(own, [{ source: 'other.json', layout: theirs }]);
@@ -196,10 +196,11 @@ describe('two instances on one IPv6 address (siblings.ts)', () => {
     expect(judge(own, derive(other(tlsAt(ULA), { kind: 'tls', host: 'fd00:20::3', port: 7443 })))).toEqual([]);
   });
 
-  test('an agent on ::1 at their v2 port is refused like one on 127.0.0.1', () => {
+  test('two loopback agents on ::1 and 127.0.0.1 at one port are refused like two on one address (RCZ-049: v2 holds none)', () => {
     const own = derive(tlsAt('::1', 3999));
-    const theirs = derive(other(tlsAt(ULA), { kind: 'tls', host: ULA, port: 7443 }));
-    expect(judge(own, theirs).join('\n')).toContain("listen ::1:3999 is that instance's v2.port");
+    const theirs = derive(other(tlsAt(ULA), { kind: 'tls', host: '127.0.0.1', port: 3999 }));
+    expect(judge(own, theirs).join('\n')).toContain("listen port 3999 is that instance's loopback agent listener port");
+    expect(judge(own, derive(other(tlsAt(ULA), { kind: 'tls', host: ULA, port: 3999 })))).toEqual([]);
   });
 });
 

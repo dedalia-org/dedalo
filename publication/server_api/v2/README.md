@@ -49,6 +49,7 @@ DB_NAMES=dedalo_web
 DEPLOYMENT_MODE=apache  # apache | nginx | standalone
 PORT=3100
 HOST=127.0.0.1
+# UNIX_SOCKET=/run/v2.sock  # listen on a unix socket instead of HOST:PORT (behind a proxy only)
 BASE_PATH=/publication/server_api/v2
 
 # Security (optional)

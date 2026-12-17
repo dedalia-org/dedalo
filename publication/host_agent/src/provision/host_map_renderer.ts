@@ -65,6 +65,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 3, digest: '052b1ede47cff89df57e0b029ddd514b2615d7a0292b0f1ee55d646ff5e11c4c' }, // rules/directives.ts: Apache Alias slash law (RCY-374 twin)
   { revision: 4, digest: 'b4b531550ae85e0b1283b975b5dedc2496a01a2041a6ccd006c8d0ebade0143c' }, // exec.ts + exec_contract.ts: scratch sweep band-only, provision scratch-clear doors
   { revision: 5, digest: 'a47c8cd6ac5b009759244dea55efee9126325e789c6409c9b965478e726781e8' }, // layout.ts + config.ts + exec.ts: media.backend (one-machine shared media via the work instance's backend)
+  { revision: 6, digest: '5bb3a885347c94192f8c5e9ba399412aaf3fefb13c46c8048cda5b24363a1243' }, // Z7b: directives.ts scope law (RCZ-048), host_map(_main).ts (RCZ-051/170/200), txn.ts + exec.ts active poll (RCZ-198/294), layout.ts (v2 unix socket RCZ-049, runtime copy RCZ-057, socket group Q5)
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

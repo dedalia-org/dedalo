@@ -138,9 +138,10 @@ export interface FapolicydExec {
 }
 
 /**
- * The provisioner's closed set (31 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
- * policy module's, selinux_module.ts; 30-31 the v2 scratch instances outside the band, plan.ts
- * `scratch-clear`). Synchronous: `provision` is a sync CLI.
+ * The provisioner's closed set (33 commands, spec §2.4; the 25th is retire.ts's, 26-29 the SELinux
+ * policy module's, selinux_module.ts; 30-31 the listed v2 scratch instances that are no slot, plan.ts
+ * `scratch-clear`; 32-33 the v2 socket group's, plan.ts `group-create` / `group-join`). Synchronous:
+ * `provision` is a sync CLI.
  */
 export interface ProvisionExec {
   userId(name: string): number | null; //               ['id','-u',name]
@@ -192,6 +193,11 @@ export interface ProvisionExec {
    * failed instance stays listed until then; reset-failed's own result is not the step's).
    */
   clearScratchInstance(unit: string): ExecResult; //     ['systemctl','stop',unit] + ['systemctl','reset-failed',unit]
+  // ── 32-33: the v2 socket group (owner ruling 2026-12-17, Q5/RCZ-049; plan.ts group-create / group-join) ──
+  /** Only `<instance>_v2sock` (exec.ts v2SocketGroupProblem). */
+  v2SocketGroupCreate(instance: string, group: string): ExecResult; //     ['/usr/sbin/groupadd','--system',group]
+  /** Only a web server's account (layout.ts WEB_SERVER_ACCOUNTS) into a `_v2sock` group. */
+  v2SocketGroupJoin(instance: string, group: string, user: string): ExecResult; // ['/usr/sbin/usermod','-aG',group,user]
 }
 
 /**

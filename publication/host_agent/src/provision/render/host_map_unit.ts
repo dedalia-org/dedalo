@@ -38,9 +38,13 @@ import { artifact } from './types';
 
 /**
  * systemd kills a renderer run still going after this many seconds (RCY-106). Above the run's own
- * bounded worst case — the web lock wait (30 s), five spawns bounded by exec.ts COMMAND_TIMEOUT_MS
- * (60 s each: configtest, reload, rollback configtest, restart, a restore's second configtest) and
- * two active polls (5 s each) ≈ 340 s; the gate holds the inequality on the real constants.
+ * bounded worst case (RCZ-294) — the web lock wait (30 s), then the transaction's longest path: the
+ * poll finds nginx down at its last check and the roll back runs. That is four commands bounded by
+ * exec.ts COMMAND_TIMEOUT_MS (60 s each: configtest, reload, roll back configtest, restart), 22
+ * `systemctl is-active` spawns bounded by ACTIVE_CHECK_TIMEOUT_MS (5 s each: RELOAD_ACTIVE_POLL.count
+ * + 1 in the poll, one after the restart) and the poll's 5 s of sleeps ≈ 385 s.
+ * tests/host_map_unit_sandbox.test.ts DERIVES that sum by driving runTxn on every path with a
+ * recording exec, and holds this above it.
  */
 export const HOST_MAP_TIMEOUT_START_SEC = 600;
 

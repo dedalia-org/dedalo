@@ -18,7 +18,7 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements, listedScratchInstances } from '../../src/exec';
+import { accessAsArgv, adminProvisionStatements, listedScratchInstances, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
 import { dirname, join } from 'node:path';
 import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
@@ -78,6 +78,10 @@ export interface FakeFcontext {
   ftype: 'a' | 'f' | 'd';
   type: string;
 }
+
+/** The seeded v2 socket group's gid, and the web accounts' ids (Debian's www-data, EL's apache/nginx). */
+export const FAKE_SOCKET_GID = 985;
+const FAKE_WEB_IDS: Record<string, number> = { 'www-data': 33, apache: 48, nginx: 986 };
 
 export class FakeHost implements ProvisionIo {
   readonly entries = new Map<string, Entry>();
@@ -184,6 +188,16 @@ export class FakeHost implements ProvisionIo {
       this.entries.set(backend.config, { type: 'file', uid: 0, gid: 0, mode: 0o644, body: '' });
       this.groups.set(backend.group, 4800);
       this.users.set(backend.user, 4800);
+    }
+    // Q5 (owner ruling 2026-12-17): a provisioned host — the v2 socket group exists and the site's web
+    // account holds it. A gate deletes the group / the membership to see apply create them.
+    this.groups.set(layout.v2.socketGroup, FAKE_SOCKET_GID);
+    const web = layout.v2.webAccount;
+    if (web !== null) {
+      const id = FAKE_WEB_IDS[web] ?? 33;
+      this.users.set(web, id);
+      if (!this.groups.has(web)) this.groups.set(web, id);
+      this.accountGroups.set(web, { primary: id, all: [id, FAKE_SOCKET_GID] });
     }
     this.exec = this.watchedForCwd(this.buildExec());
     this.lockIo = new FakeLockIo(path => {
@@ -350,6 +364,24 @@ export class FakeHost implements ProvisionIo {
       clearScratchInstance: unit => {
         const result = this.command(`clear-scratch ${unit}`);
         if (result.code === 0) this.scratchListed.delete(unit);
+        return result;
+      },
+      // 32-33: the v2 socket group (Q5) — the real doors' validators, the database changed like shadow-utils.
+      v2SocketGroupCreate: (instance, group) => {
+        const problem = v2SocketGroupProblem(instance, group);
+        if (problem !== null) throw new Error(`exec: ${problem}`);
+        if (this.groups.has(group)) return { code: 9, stdout: '', stderr: `groupadd: group '${group}' already exists` };
+        const result = this.command(`groupadd ${group}`);
+        if (result.code === 0) this.groups.set(group, Math.max(...this.groups.values()) + 1);
+        return result;
+      },
+      v2SocketGroupJoin: (instance, group, user) => {
+        for (const problem of [v2SocketGroupProblem(instance, group), v2SocketMemberProblem(user)]) if (problem !== null) throw new Error(`exec: ${problem}`);
+        const gid = this.groups.get(group);
+        const held = this.accountGroups.get(user);
+        if (gid === undefined || held === undefined) return { code: 6, stdout: '', stderr: `usermod: group '${group}' or user '${user}' does not exist` };
+        const result = this.command(`usermod -aG ${group} ${user}`);
+        if (result.code === 0) this.accountGroups.set(user, { primary: held.primary, all: [...new Set([...held.all, gid])] });
         return result;
       },
       restorecon: (targets, dryRun) => this.restorecon(targets, dryRun),
@@ -818,8 +850,7 @@ export function siteHomeDeclaration(overrides: Partial<HostDeclaration> = {}): H
       unit: 'dedalo-publication-api-v2-test',
       user: 'test_v2',
       group: 'test_v2',
-      port: 3100,
-      health_url: 'http://127.0.0.1:3100/health',
+      health_url: 'http://localhost/health',
     },
     ...overrides,
   };

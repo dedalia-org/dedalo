@@ -166,7 +166,7 @@ describe('committed rendered examples', () => {
     expect(v2Only.map(a => a.kind)).not.toContain('fpm_pool');
     expect(v2Only.map(a => a.kind)).not.toContain('logrotate_v1');
     const include = v2Only.find(a => a.kind === 'web_include')?.body ?? '';
-    expect(include).toContain('ProxyPass        http://127.0.0.1:3100/');
+    expect(include).toContain('ProxyPass        unix:/run/dedalo_publication_v2/'); // RCZ-049
     expect(include).not.toMatch(/^Alias /m);
     expect(include).not.toMatch(/SetHandler|FilesMatch|fcgi|php|server_api\/v1/);
     expect(v2Only.find(a => a.kind === 'env')?.body).not.toContain('PHP_BIN');

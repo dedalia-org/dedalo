@@ -199,7 +199,7 @@ describe('siblings', () => {
       instance: 'other',
       agent_user: 'other_agent',
       v1: { user: 'other_v1' },
-      v2: { unit: 'other_v2', user: 'other_v2', group: 'other_v2', port: 3200, health_url: 'http://127.0.0.1:3200/health' },
+      v2: { unit: 'other_v2', user: 'other_v2', group: 'other_v2', health_url: 'http://localhost/health' },
       agent_dir: '/home/other.org/host_agent',
       state_root: '/home/other.org/dedalo',
       bun_bin: '/home/other.org/.bun/bin/bun',

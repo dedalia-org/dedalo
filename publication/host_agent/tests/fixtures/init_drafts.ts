@@ -495,7 +495,7 @@ export const PANEL_ONE_MACHINE_DRAFT = Object.freeze({
   web: { server: 'apache' },
   site: { domain: DOMAIN },
   media: { mode: 'shared', root: '/srv/dedalo_media' },
-  v2: { unit: 'dedalo-publication-api-v2-test', user: 'test_v2', port: 3100 },
+  v2: { unit: 'dedalo-publication-api-v2-test', user: 'test_v2' },
   databases: { v2: ['web_museum'] },
   entity: 'museo',
   work: { checkout: '/home/dedalo/v7/master_dedalo', user: 'ded_museo', bun: '/home/dedalo/.bun/bin/bun', private_dir: '/home/dedalo/v7/private' },

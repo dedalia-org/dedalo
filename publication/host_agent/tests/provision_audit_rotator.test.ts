@@ -6,7 +6,9 @@
  * included): every rendered systemd unit that runs as root runs a program, reads its bunfig and
  * entry, and works in a directory that are ALL under root's own host directory — never under a
  * home tree, never agent_dir, never bun_bin. A home given back to the site account can then no
- * longer hand root its bytes.
+ * longer hand root its bytes. Since RCZ-057 (owner ruling 2026-12-16) the census also takes the
+ * units of the ROOT-REACHING account — the agent (its configtest grant reaches root) — which now
+ * run root's agent runtime copy under the same host directory.
  *
  * THE CLOSURE: AUDIT_ROTATOR_FILES is exactly the value-import closure of audit_rotate_main.ts,
  * with no package import and src/config.ts outside it (root's oneshot has no node_modules, no env).
@@ -40,6 +42,8 @@ import {
 	renderAll,
 } from '../src/provision/plan';
 import { auditRotateUnitBody } from '../src/provision/render/audit_rotate';
+import { floorRow } from '../src/provision/render/systemd_floors';
+import { SYSTEMD_FLOOR } from '../src/provision/layout';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { selinuxRules } from '../src/provision/selinux';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
@@ -135,16 +139,20 @@ interface RootUnit {
 	readonly paths: readonly string[];
 }
 
-/** Every root-run unit's program, its absolute path arguments (`--config=<p>` included) and its working directory. */
+/**
+ * Every unit run by root or by a root-reaching account (`reaching`: the agent — RCZ-057): its
+ * program, its absolute path arguments (`--config=<p>` included) and its working directory.
+ */
 function rootUnits(
 	artifacts: readonly { readonly path: string; readonly body: string }[],
+	reaching: readonly string[] = [],
 ): RootUnit[] {
 	const out: RootUnit[] = [];
 	for (const art of artifacts) {
 		const body = art.body;
 		if (!/^\[Service\]$/m.test(body)) continue;
 		const user = /^User=(.*)$/m.exec(body)?.[1] ?? 'root';
-		if (user !== 'root') continue;
+		if (user !== 'root' && !reaching.includes(user)) continue;
 		const paths: string[] = [];
 		for (const line of body.split('\n')) {
 			const exec = /^Exec[A-Za-z]*=[-@+!:]*(.*)$/.exec(line);
@@ -172,7 +180,7 @@ function rootUnitViolations(
 	artifacts = renderAll(layout, PENDING_FACTS, RENDERERS),
 ): string[] {
 	const out: string[] = [];
-	for (const unit of rootUnits(artifacts)) {
+	for (const unit of rootUnits(artifacts, [layout.identity.agentUser])) {
 		if (unit.paths.length === 0) out.push(`${unit.path}: no path seen (the parse went blind)`);
 		const rotate = unit.path.endsWith('-audit-rotate.service');
 		for (const path of unit.paths) {
@@ -281,9 +289,10 @@ describe('the copy runs from AUDIT_ROTATOR_FILES alone', () => {
 describe("the root-unit census (RCY-100): root runs only what is under root's own host directory", () => {
 	for (const [name, layout] of LAYOUTS) {
 		test(name, () => {
-			// anti-vacuity: the audit rotation is every instance's root unit
-			const units = rootUnits(renderAll(layout, PENDING_FACTS, RENDERERS));
+			// anti-vacuity: the audit rotation is every instance's root unit, the agent unit its root-reaching one
+			const units = rootUnits(renderAll(layout, PENDING_FACTS, RENDERERS), [layout.identity.agentUser]);
 			expect(units.map((u) => u.path).some((p) => p.endsWith('-audit-rotate.service'))).toBe(true);
+			expect(units.map((u) => u.path)).toContain(layout.agentUnitPath);
 			expect(rootUnitViolations(layout)).toEqual([]);
 		});
 	}
@@ -311,6 +320,28 @@ describe("the root-unit census (RCY-100): root runs only what is under root's ow
 			`ExecStart=${dir}/bun --no-env-file --no-install --config=${dir}/empty.bunfig.toml ${dir}/src/audit_rotate_main.ts rotate --audit-dir ${layout.state.audit}\n`,
 		);
 		expect(body).toContain(`WorkingDirectory=${dir}\n`);
+	});
+
+	test('RCZ-052: the root rotate unit gets no /dev and only the capabilities a rotation uses', () => {
+		for (const [, layout] of LAYOUTS) {
+			const lines = auditRotateUnitBody(layout as AgentLayout).split('\n');
+			expect(lines).toContain('PrivateDevices=yes');
+			expect(lines.filter((line) => line.startsWith('CapabilityBoundingSet='))).toEqual([
+				'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE',
+			]);
+		}
+	});
+
+	// RCZ-047 follow-up: a rotator KILLED inside its closed window (the agent still running) reruns
+	// recovery at once; a BROKEN (1) or refused (2) verdict never loops. Oneshot + Restart= is 244+.
+	test('a killed rotation is rerun: Restart=on-abnormal, RestartSec=30s — never always/on-failure; the form dated 244 ≤ the floor', () => {
+		for (const [, layout] of LAYOUTS) {
+			const lines = auditRotateUnitBody(layout as AgentLayout).split('\n');
+			expect(lines).toContain('Type=oneshot');
+			expect(lines.filter((line) => /^Restart(Sec)?=/.test(line))).toEqual(['Restart=on-abnormal', 'RestartSec=30s']);
+		}
+		expect(floorRow('Restart=on-abnormal')?.since).toBe(244);
+		expect(244).toBeLessThanOrEqual(SYSTEMD_FLOOR);
 	});
 
 	test("SELinux: the copy is usr_t, its bun bin_t (the renderer copy's labels)", () => {

@@ -62,7 +62,7 @@ const DRAFT = Object.freeze({
 	web: { server: 'apache' },
 	site: { domain: 'museum.org' },
 	media: { mode: 'copy', root: '/srv/pub/museum_org' },
-	v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+	v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 });
 
 const draft_row = (overrides = {}) =>
@@ -277,7 +277,7 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			options: { domain: 'museum.org', machines: 'two', listen_host: '10.20.0.2', apis: 'v2_only' },
 		});
 		assert.strictEqual(inputs.instance.value, 'museum_org');
-		assert.strictEqual(inputs['v2.port'].value, '3100');
+		assert.isUndefined(inputs['v2.port'], 'no v2 port field: v2 listens on a unix socket (RCZ-049)');
 		assert.strictEqual(inputs['media.root'].value, '/srv/pub/museum_org');
 
 		self.next_response = { ok: true, data: { name: 'museum_org' }, msg: 'OK. Draft saved.' };
@@ -369,14 +369,13 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			engine_group: field('dedalo'),
 			'v2.user': field('a_b_v2'),
 			'v2.unit': field('u'),
-			'v2.port': field('3101'),
 		};
 		const { draft } = read_draft_form(inputs);
 		assert.deepEqual(draft.listen, { kind: 'unix' });
 		assert.strictEqual(draft.engine_group, 'dedalo');
 		assert.deepEqual(draft.v1, { user: 'a_b_v1' });
 		assert.deepEqual(draft.media, { mode: 'none' });
-		assert.strictEqual(draft.v2.port, 3101);
+		assert.deepEqual(draft.v2, { unit: 'u', user: 'a_b_v2' }, 'no port (RCZ-049)');
 	});
 
 	it('the databases: Propose fills NAMES (and says which exist); Save sends names only; the form has no field for an account or a password', async () => {
@@ -499,8 +498,8 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 				code: 'publication_host_setup.draft_invalid',
 				status: 400,
 				label_key: 'error_publication_host_setup_draft_invalid',
-				message: 'Error. The draft was refused:\nv2.port: v2.port 3100 — also used by instance x',
-				details: { fields: 'v2.port,agent_user' },
+				message: "Error. The draft was refused:\nv2.unit: v2.unit 'u' — also used by instance x",
+				details: { fields: 'v2.unit,agent_user' },
 				category: 'caller',
 				retryable: false,
 				source: 'envelope',
@@ -508,10 +507,10 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		};
 		content.querySelector('.button_save_draft').click();
 		await settle();
-		assert.isTrue(inputs['v2.port'].classList.contains('field_error'));
+		assert.isTrue(inputs['v2.unit'].classList.contains('field_error'));
 		assert.isTrue(inputs.agent_user.classList.contains('field_error'));
 		assert.isFalse(inputs.instance.classList.contains('field_error'));
-		assert.strictEqual(inputs['v2.port'].getAttribute('aria-invalid'), 'true');
+		assert.strictEqual(inputs['v2.unit'].getAttribute('aria-invalid'), 'true');
 		const console_text = content.querySelector('.body_response').textContent;
 		assert.include(console_text, 'also used by instance x', 'the sentence');
 		assert.strictEqual(self.reloads, 0, 'no reload on a refusal');

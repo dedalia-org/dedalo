@@ -66,8 +66,7 @@ function provisionedInclude(): string {
 			unit: 'dedalo-publication-api-v2',
 			user: 'dedalo-api-v2',
 			group: 'dedalo-api-v2',
-			port: 3100,
-			health_url: 'http://127.0.0.1:3100/health',
+			health_url: 'http://localhost/health',
 		},
 		paths: { host_base: HOST_BASE, nginx_conf_d: CONF_D },
 	});

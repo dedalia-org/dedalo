@@ -66,7 +66,8 @@ test('unix: the rendered env + the SERVICE_TOKEN credential resolve through reso
     MEDIA_ROOT: '/mnt/dedalo_media',
     PHP_BIN: '/usr/bin/php',
     V2_UNIT: 'dedalo-publication-api-v2',
-    V2_HEALTH_URL: 'http://127.0.0.1:3100/health',
+    V2_HEALTH_URL: 'http://localhost/health',
+    V2_SOCKET: '/run/dedalo_publication_v2/test/live/v2.sock',
     RELEASES_RETAINED: 3,
   });
 });

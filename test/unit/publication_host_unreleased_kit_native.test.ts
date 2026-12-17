@@ -84,7 +84,7 @@ function draft(over: Partial<PanelDraft> = {}): PanelDraft {
 		web: { server: 'apache' },
 		site: { domain: 'museum.org' },
 		media: { mode: 'copy', root: '/srv/dedalo_pub/museum_org' },
-		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2', port: 3100 },
+		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 		...over,
 	};
 }

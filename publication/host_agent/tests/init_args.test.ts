@@ -11,7 +11,6 @@ import {
   EMPTY_BUNFIG_NAME,
   INIT_FLAGS_HANDOVER,
   KEPT_DIR_NAME,
-  RERUN_ENV_NAME,
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
 } from '../src/provision/init/constants';
@@ -182,10 +181,9 @@ describe('the trampoline constants (init/constants.ts)', () => {
   });
 
   test('the stage names', () => {
-    expect([EMPTY_BUNFIG_NAME, STAGE_DIR_NAME, RERUN_ENV_NAME, KEPT_DIR_NAME]).toEqual([
+    expect([EMPTY_BUNFIG_NAME, STAGE_DIR_NAME, KEPT_DIR_NAME]).toEqual([
       'empty.bunfig.toml',
       'stage',
-      'rerun.env',
       'kept',
     ]);
   });

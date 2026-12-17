@@ -97,6 +97,8 @@ export const DETAIL_KEYS: Readonly<Record<string, DetailShape>> = Object.freeze(
   mods: 'words',
   modsEnabled: 'words',
   units: 'words',
+  // unit_restart's sibling instances applied first (owner ruling 2026-12-17): instance names
+  applyFirst: 'words',
   files: 'words',
   others: 'words',
   // what init remembers of a draft (draft_kept.ts): the work system and the database NAMES — never a secret

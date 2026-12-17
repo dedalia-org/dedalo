@@ -28,7 +28,7 @@ let restoreSeams: () => void;
 
 beforeAll(() => {
   restoreExec = setExecForTests(host.exec);
-  restoreSeams = setInstallSeamsForTests({ timing: FAST_TIMING, v2HealthUrl: host.healthUrl });
+  restoreSeams = setInstallSeamsForTests({ timing: FAST_TIMING, v2Socket: host.liveSocket });
 });
 afterAll(() => {
   restoreSeams();

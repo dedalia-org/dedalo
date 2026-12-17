@@ -181,20 +181,21 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    `WEB_CONFIGTEST_CANDIDATES` — apache: `/usr/sbin/apache2ctl` (Debian/Ubuntu, where
    `apachectl` is a symlink), `/usr/sbin/apachectl` (RHEL); nginx: `/usr/sbin/nginx` —
    rendered into both the sudoers rule and the agent env `WEB_CONFIGTEST_BIN`), and a **polkit** rule allowing `reload` of the
-   observed web unit, `restart` of the v2 unit, and `start`/`stop` of the v2 scratch
-   template unit `<v2 unit>-scratch@<port>` (a port of the instance's SCRATCH BAND only — the four
-   ports right above `v2.port`, below it when that would pass 65535, `render/unit_v2.ts`
-   `v2ScratchBand`, never any other loopback port: RCY-104; the `publication/site_builder`
+   observed web unit, `restart` and `stop` of its OWN v2 unit (`stop`: owner ruling 2026-12-16, RCZ-199), and `start`/`stop` of the v2 scratch
+   template unit `<v2 unit>-scratch@<slot>` (one of the instance's four SCRATCH SLOTS `0`-`3` only,
+   each on its own socket `/run/dedalo_publication_v2/<instance>/scratch<slot>/v2.sock` —
+   `layout.ts` `v2Sockets`/`v2ScratchSocket`, owner ruling 2026-12-16, RCZ-049: v2 has no port;
+   RCY-104; the `publication/site_builder`
    precedent; RCX-267, RCY-373: EVERY v2 install and rollback first lists its scratch units with
-   an unprivileged `systemctl list-units --all` and stops each one ON A PORT OF THE BAND through
+   an unprivileged `systemctl list-units --all` and stops each SLOT through
    the same pair, under the per-API lock where none is legitimately live — a scratch the agent died
    before stopping, or one whose `systemctl stop` failed after its refused release dir was removed,
-   never keeps running. A listed instance OUTSIDE the band — a pre-band agent's ephemeral port, the
-   band of a re-ported `v2.port`, a failed instance `--all` keeps — is never asked for (polkit
+   never keeps running. A listed instance that is NO SLOT — a port instance of an agent from before
+   RCZ-049, a failed instance `--all` keeps — is never asked for (polkit
    would refuse it, and the sweep must not refuse every install after it): the install goes on,
    the agent's journal names it with root's command, the audit line carries it (`scratch_left`),
    and `provision apply` clears it as root (§9.3: `scratch-clear` = `systemctl stop` + `reset-failed`
-   of every listed instance outside the band, never one inside it — that is the agent's, possibly a
+   of every listed instance that is no slot, never a slot — that is the agent's, possibly a
    live install's). The sweep and the rule are gated as one contract against the RENDERED rule:
    `publication/host_agent/tests/scratch_sweep_grant.test.ts`) — and,
    on an nginx host whose http{} map is provisioned (§9.7), `start` of
@@ -220,6 +221,15 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    and runs to the end of the URI. Apache's `Alias` is held to the same law: mod_alias appends
    the rest of the URI to the path, so a URL ending in `/` needs a path ending in `/`
    (`Alias /m/ "<ROOT>"` would serve `/m/_old/x` from the sibling `<ROOT>_old/x`).
+   SCOPE IS PART OF THE SHAPE (RCZ-048, RCZ-192): the include is loaded at the hosting site's
+   vhost/server{} level, so a statement that judges well but stands outside the media scope acts on
+   the whole site (a top-level `<If>`/`<FilesMatch>` with `SetHandler none`, an nginx
+   `location = /wp-config.php { }` with no content decision, serve the site's PHP source). Apache:
+   at the top level only `Alias` (its URL pinned to the engine's media URL) and a confined
+   `<Directory <under MEDIA_ROOT>>`; every other listed directive or section only inside it.
+   nginx: at the top level only the outer `location ^~ /dedalo/<segment>/`; each directive only
+   in its listed blocks; a `location` closes only after a direct `alias` (the alias law) or a
+   `return`, an `if` only after a `return`.
    The Apache check follows the same three laws (RCY-103): Apache's readers split words on
    apr_isspace (blank, tab, LF, VT, FF, CR) and mod_rewrite drops every word after the third, so
    a directive line is printable ASCII and tab only (a comment line may carry non-ASCII text,
@@ -266,23 +276,42 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    root (the census in the same gate: every `User=root` unit's Exec paths and WorkingDirectory
    lie under `<host_base>/`). Root copies from agent_dir, so plan refuses an agent_dir holding
    ANY entry a non-root principal could replace (`agentTreeTrustRefusals`, RCY-259 — owner,
-   group/other write, judged on every walked entry). It rotates at a calendar month or
+   group/other write, judged on every walked entry), and any symbolic link standing on the path of
+   a file root copies (RCZ-167: the walk never descends a link, and the copy's O_NOFOLLOW guards
+   only the last component). It rotates at a calendar month or
    64 MiB. No line is lost to it, by a LOCK (`src/audit_append.ts`): every agent append takes
    a shared flock on the live file and re-checks that its descriptor still names the path;
    root takes an exclusive flock, which waits for every append in flight, and holding it
    stamps the next file's START line, links the live file aside and renames a ready
-   agent-owned file over the path (no instant without a trail). Before the link the live
+   agent-owned file over the path (no instant without a trail). `audit/` is `0700` (fchmod on a
+   directory descriptor) from before the ready file exists until it carries `+a`, so no agent
+   descriptor on the new inode can exist without O_APPEND; agent appends wait the window out
+   (EACCES retried within their deadline — RCZ-047). Before the link the live
    bytes are made durable (fsync) and their length and sha256 recorded (root `0400`, RCY-101),
    and before the lock goes the set-aside inode is seized (root `0400`, `chattr +a`); the seal
    proves the file still begins with exactly the recorded bytes, or refuses and keeps it as
    evidence. A run that finishes a crashed rotation clears `+a` before seizing again (the
-   kernel refuses chown/chmod on an append-only inode). The old inode is sealed under
+   kernel refuses chown/chmod on an append-only inode). A capture whose swap never renamed is
+   PROVED against the live file (it must still begin with the captured bytes) and kept until the
+   next capture re-proves it; a mismatch is refused as evidence and every later run reports
+   BROKEN (RCZ-253). The entry refuses (exit 2), before any operation, an audit directory — or
+   any ancestor — that is not root-owned or is group/other-writable, and every owner/mode change
+   is fchown/fchmod on a descriptor, never by path (RCZ-052); the unit has `PrivateDevices=yes`
+   and `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE`. The old inode is sealed under
    an exclusive lock again: gzip, root `0400`, `chattr +i`, `audit/segments/audit.<n>.jsonl.gz`.
    Each segment starts with the sha256 of the previous sealed file; `audit/chain.head` names
    the newest and the sha256 of the content it sealed, so a run that crashed after the head
    only removes the leftover (never seals it twice); one that crashed after the link but before
    the rename is undone and redone under the lock (never the stale START). Every run re-asserts `chattr +a` on the
-   live file. The
+   live file, then reopens `audit/` to `0755` — even after a refused recovery; a swap step that
+   throws (the process alive) is repaired at once in that order and still reported BROKEN, and a
+   capture the head's segment already sealed (a crash in the pre-RCZ-253 cleanup order) is
+   dropped and said, never proved against the new live file. A run KILLED inside the closed
+   window leaves `audit/` root `0700`: the rotate service reruns a killed run (`Restart=on-abnormal`,
+   30 s; never a BROKEN exit), and the agent unit `Wants=`/`After=` it, so
+   root's rotator recovers and reopens it before every agent start (boot included), and the
+   agent's boot preflight waits a root `0700` `audit/` out within 10 s, then refuses naming the
+   closed window — never "does not exist" (EACCES is said as EACCES). The
    file starts with a `start` line, which readers skip (`audit.ts`) and init reads as
    "rotated: not known" (`init/pair.ts`). Retention keeps all; only the declaration's
    `audit_retention_months` deletes, leaving a tombstone the chain verifies. Gate:
@@ -306,9 +335,66 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    exempt (no root, writes nothing). Residual: the read after the check is a plain read,
    not an fstat of an `O_NOFOLLOW` descriptor; it is closed only because the checked chain
    is root-only.
+   **Root-owned runtime copy; agent_dir is source-only** (owner ruling 2026-12-16, RCZ-057:
+   "(a) root-owned copy. Agent + v2 units run a root copy of bun + agent tree under
+   <host_base>/<i>/; agent_dir is source-only"). The copy lives at `<host_base>/runtime/<i>/`,
+   NOT the ruling's literal `<host_base>/<i>/` (owner noted 2026-12-17: instance names like
+   `locks`/`nginx_map` would collide). The agent unit and both v2 units exec
+   `<host_base>/runtime/<instance>/current/bun` (`layout.agentRuntimeDir`; `runtime/` because a bare
+   `<host_base>/<instance>` collides with the host-wide `locks`/`nginx_map`/`map_renderer`/
+   `audit_rotator` names, all valid instance names); the agent runs that copy's
+   `src/index.ts` with `--no-env-file --no-install --config=<copy>/empty.bunfig.toml`, v2 still
+   runs its RELEASE tree (only its Bun moved). `src/provision/agent_runtime.ts` derives the
+   file set (`package.json`, `src/` whole, each production dependency's `node_modules/<name>/`
+   transitively from the manifests; a link or special file refuses), `plan.ts`
+   `planAgentRuntime` installs it with the `runtime-install` action (root:root, dirs 0755,
+   files 0644, bun 0755, VERSION last) only after the per-file trust walk of agent_dir
+   (RCY-259), replaces it by digest (set + bun), restarts the agent on a reinstall and v2 when
+   the copied Bun changed. SWITCHED WHOLE (review finding 7): `runtime/<instance>/` is the
+   instance's real directory (`layout.agentRuntimeRoot`, root 0755); each version is installed
+   into a FRESH `<digest>/` beside the serving one (VERSION last, fsynced), then the root-owned
+   link `current` is pointed at it by rename (`ProvisionIo.switchLink`); the previous version and
+   any leftover are removed in the plan's tail, after the restarts (a leftover version with
+   nothing to install restarts both units: an earlier switch's follow-through did not run). A
+   `current` that is not root's link to a root-owned, group/other-closed version directory is
+   refused (`runtimeLinkVerdict`), never replaced. Versions live INSIDE the instance's directory,
+   not as `runtime/<instance>.<digest>` siblings, because fapolicyd's `dir=` and SELinux file
+   contexts match the resolved path: the fapolicyd runtime rule and row P name
+   `agentRuntimeRoot`, row P/bun `<root>/[0-9a-f]{64}/bun` — no rule widens. Gate:
+   `tests/provision_host_io.test.ts` "an apply stopped mid-install …" (real io: the previous
+   version serves byte-for-byte, the next apply clears the half-made one and switches) and "interrupted twice and more …"
+   (the clear renames onto `<digest>.dedalo-provision.retired`: a retirement of that name cut short
+   is finished by the install first, never left to the tail — final review #8/#9). The copy is hashed
+   as it is written and must make the digest its directory is named by before VERSION and the switch
+   (agent_dir changed after the plan: refused, never named — review round 3 #4; gate "agent_dir changed
+   between plan and apply …"); a switch temp link left by a killed apply is the next switch's to clear,
+   never a removal after it (round 3 #0). The same check holds for `renderer-install` (the host map
+   renderer, the audit rotator — copied in place): its sources are hashed BEFORE the first byte is
+   copied and must make the digest its VERSION names (the rotator's counting its Bun), else nothing
+   is copied and the previous copy keeps serving; the bytes written are hashed again, and a copy torn
+   by a change during it gets no VERSION (owner ruling on round 3 #4; gates `provision_apply.test.ts`
+   "the renderer copy is the digest VERSION names …", `provision_host_io.test.ts` "the audit
+   rotator's copy: agent_dir or bun_bin changed after the plan …"). Init rollback (owner ruling
+   2026-12-17, Q7): after `restoreTrees` puts agent_dir back, `provision apply` runs again for
+   this instance (when its apply ran in the run) and for every sibling sharing agent_dir
+   (`code_install.sharedBy`; each with its own declaration and lock), so no runtime copy is left
+   differing from its restored source; a failing re-apply is said, never thrown over the first
+   failure (gates: `tests/init_act.test.ts` Q7 legs, `tests/init_run.test.ts` case 12b). Forward
+   path, same invariant (owner ruling 2026-12-17): `declaration.shared_code=act` runs each sibling
+   sharing agent_dir OR bun_bin through its own `provision apply` (`unit_restart.applyFirst`, own
+   declaration + lock, before this instance's restart) instead of restarting its old copy; a
+   sibling apply that does not finish fails the step (rollback + re-apply). Printed apply commands
+   name the kept install.sh only once it exists before the run (`CompareCtx.keptInstall`);
+   before that, a refusal prints the Q9 first-run instruction and an item init runs itself prints
+   none (gates: `tests/init_act.test.ts` sibling legs, `tests/init_compare.test.ts`,
+   `tests/init_run.test.ts` case 12 + P2). No unit names `agent_dir`,
+   `bun_bin` or a home path (gate: `tests/provision_agent_runtime.test.ts`, the unit census
+   over every committed example; the copy BOOTS from the derived set alone). SELinux rows
+   `P` (usr_t) / `P/bun` (bin_t); fapolicyd treats the copy as a runtime directory. The
+   agent's reach of agent_dir/bun_bin is no longer judged (Access below).
    **Bun per site.** `bun_bin` is each instance's own Bun, at the work host's `.bun-version`,
-   in `/home/<site>/.bun/` and root-owned (it runs the agent and its grants), so sites
-   upgrade independently; the panel's `bun_version` check (§2.1) reds on any drift. The
+   in `/home/<site>/.bun/` and root-owned (root copies it into the runtime copy, and runs it
+   for its own `provision` commands), so sites upgrade independently; the panel's `bun_version` check (§2.1) reds on any drift. The
    binary is installed from the release archive checked against the committed hash table
    `.bun-sha256`, generated only from Bun's signed `SHASUMS256.txt.asc` (§9.10), never a
    download piped into a root shell: the panel check compares a SELF-REPORTED version, so it
@@ -327,10 +413,10 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    the renderer emits its lines from and `plan` judges with — `provision_access.test.ts`
    parses the rendered units back against it; v1
    its database groups via the pinned `id -g`/`id -G` command), on the single mode class the
-   kernel consults: x above `agent_dir` and r (dirs r+x) over its whole lstat-walked tree
-   (symlinks never followed; over `AGENT_TREE_WALK_CAP` or an unlistable dir refuses, never
-   skips); r+x on `bun_bin` (agent, v2) and `php_bin` (agent); x above the state root (all
-   three). Mode bits only, so an ACL grant is refused: the check errs toward refusal, never
+   kernel consults: x above root's runtime copy (agent, v2; RCZ-057 — agent_dir and
+   `bun_bin` are sources only root reads, so a root-only checkout is fine; the walk of
+   agent_dir is the TRUST walk's, and over `AGENT_TREE_WALK_CAP` or an unlistable dir it
+   refuses, never skips); r+x on `php_bin` (agent); x above the state root (all three). Mode bits only, so an ACL grant is refused: the check errs toward refusal, never
    toward a unit that dies with `EACCES`. On a unix listener `engineGroupRefusal` refuses an
    `engine_group` that is a primary group of `agent_user`/`v1.user`/`v2.user` or is
    `v2.group` (by name). Membership of the work system's account is unknown to the
@@ -338,15 +424,54 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    **Several instances on one host** (`siblings.ts`, judged on every `check`/`apply` against
    every sibling declaration, BOTH directions, so the instance applied second is refused):
    disjoint principals (agent, v1, v2 users); a group that OPENS an instance (`v2.group` reads
-   `v2.env`, `engine_group` its socket) held by none of the other's side — its `v2.group`,
+   `v2.env`, `engine_group` its socket, the v2 socket group its v2) held by none of the other's side — its `v2.group`,
    `engine_group`, or any primary or supplementary group of its agent/v1/v2 users, compared by
    gid through `provision`'s own `getent group`/`id -g`/`id -G` (RCY-271; one `engine_group`
-   shared by two instances of one work system is the normal case); and ONE SET OF LOOPBACK
-   PORTS per instance — `v2.port`, its scratch band, a loopback TLS agent listener — never
-   meeting another's (RCY-104, RCY-265). systemd holds each instance's v2 code to them: the v2
-   unit binds only `tcp:<v2.port>`, the scratch template only its band (`SocketBindAllow=` +
-   `SocketBindDeny=any`, §9.9). The release install proves each 200 it acts on came from the unit
-   itself (below, §3) — the check that holds even where systemd lacks its BPF framework.
+   shared by two instances of one work system is the normal case); a loopback TLS agent listener
+   never on another's port (RCY-265); and ONE v2 SOCKET TREE per instance,
+   `/run/dedalo_publication_v2/<instance>/` (live + slots, derived from the instance name, so two
+   instances' trees never meet — one declaration per instance is the gate). **Owner ruling
+   2026-12-16 (RCZ-049): v2 listens on a per-instance unix socket, the web server proxies to it
+   (Apache `ProxyPass unix:<socket>|http://localhost<path>/`, nginx `proxy_pass
+   http://unix:<socket>:<path>/`), and the loopback ports go away.** Each v2 unit's socket lives in
+   its OWN systemd `RuntimeDirectory=` (created at start, removed at stop: no stale socket, no
+   free-slot bookkeeping), v2 creates it 0660 (`UNIX_SOCKET`, set by env(1) in `ExecStart=`; v2
+   refuses it in standalone mode and takes the caller only from `X-Forwarded-For`), and systemd
+   binds no IP port for any v2 unit (`SocketBindDeny=any`, §9.9), nor for the root-reaching AGENT
+   beyond its own TLS listener port (a unix agent none). A declaration that still names `v2.port`
+   is refused with what to do. **Owner ruling 2026-12-17 (Q5/Q6, RCZ-049): WHO connects.** Q5 —
+   a per-instance group, `<instance>_v2sock` (`layout.ts` `v2SocketGroup`, derived, never
+   declared; `v2.group` or `engine_group` naming it is refused), holds exactly the web server's
+   account and the agent. The joining account is the SITE server's (`webUserFor(site.family,
+   web.server)`), never a media backend's (`layout.agentWeb`): the v2 proxy (`ProxyPass unix:` /
+   `proxy_pass http://unix:`) lives in the site's web include, so only the site server's workers
+   ever connect; a media backend serves media files and never proxies v2 (engineering fact, ruled
+   with Q11). Both v2 units run with it as `Group=` (`v2.group` moves to
+   `SupplementaryGroups=`), so systemd creates the runtime directory v2-owned with that group,
+   `MODES.v2Runtime` 0710, and the socket carries it (v2's egid); the agent holds it through its
+   unit's `SupplementaryGroups=` (its account untouched). `provision apply` creates the group
+   (`groupadd --system`) and puts the web account in it (`usermod -aG`) — the one named exception
+   to "apply never creates accounts" (§9.1, Q11) — first in the tail, then
+   configtests and reloads the web server, whose new workers take the group — through two doors
+   that admit only THIS instance's group (`v2SocketGroup(instance)`, re-derived from the instance
+   the action carries; another instance's `_v2sock` is refused, Q11) and only a web server account (`exec.ts`
+   `v2SocketGroupProblem`/`v2SocketMemberProblem`; the closed set is 33). A membership already
+   there is right, never redone. No site: the group holds the agent only and `check` names the
+   operator's `usermod -aG` for the account of the web server they proxy with. A sibling's
+   account holding the group is refused like any opening group. DAC only, no ACL. Q6 — under
+   SELinux the instance's socket tree `/run/dedalo_publication_v2/<instance>(/.*)?` gets its own
+   file type `dedalo_publication_v2_run_t` (§9.8, row Y), and the policy module lets `httpd_t`
+   search it, write its socket file and `connectto` `unconfined_service_t` (no domain of ours:
+   the 2026-10-09 decision stands). The v1 PHP-FPM pool, which runs pushed v1 code in the
+   distribution's master, is not fenced (OPEN, RCZ-049: an owner topology question). The release
+   install proves each 200 it acts on came from the unit itself (below, §3) — the check that holds
+   even where systemd lacks its BPF framework. A group that OPENS an instance is never the
+   host-wide `dedalo_pubhost` (every agent unit holds it, `derive()` refuses it), and the groups a
+   unit is GRANTED at run time (`Group=`/`SupplementaryGroups=`) count as held (RCZ-171). One work
+   instance's media backend serves ONE publication instance: two declarations naming the same
+   `media.backend.unit` or rules directory are refused (RCZ-054 — the backend loads one include;
+   owner ruling 2026-12-16: two publication instances on one media backend is not a wanted
+   topology, so a refusal, never a namespace).
 
 Rejected alternatives, for the record: manual operation (drift, no panel visibility,
 unpublish depends on a human); SSH scripts from the engine (a shell credential for a
@@ -559,15 +684,23 @@ release, state outside the code:
   (fapolicyd) the agent opens one language file of the committed release, refusing
   `fapolicyd_denied` on EPERM (§9.11) → (v1) `php -l` lint of the COMMITTED tree (on staging, fapolicyd
   with `allow_filesystem_mark = 1` denied php the files — outside the directory the rule file names: measured, RHEL 10.2, 2026-10-09) →
-  (v2) boot the release on a free port of the scratch band and probe its health → atomic `current` swap
+  (v2) boot the release in a free scratch slot (its runtime directory absent) and probe its health over its socket → atomic `current` swap
   (temporary symlink + `rename`) → (v2) restart the unit, then health. Every v2 health verdict
-  (scratch, restart, the already-current reuse) also proves WHO answered (RCY-104): every LISTEN
-  socket on the port (`/proc/net/tcp{,6}`) belongs to the uid the unit runs as (`systemctl show
-  --property=User` + `id -u`, `exec.ts` `v2PortOwnership`); a 200 from another process — a
-  sibling instance's code holding the port in a restart gap — is unhealthy
+  (scratch, restart, the already-current reuse) also proves WHO answered (RCY-104, narrowed by
+  RCZ-295): the socket file is a socket owned by the uid the unit runs as (`systemctl show
+  --property=User` + `id -u`), and every directory from it up to `/` is owned by root or that uid
+  and writable by no one else (or sticky) — `lstat`, never following a link (`exec.ts`
+  `v2SocketOwnership`, `releases/listeners.ts`). PROVED: the process that bound the socket ran
+  as that uid, and no other account could have replaced it. NOT PROVED: which process of that uid
+  (there is no peer credential in Bun) — a scratch and the live unit share the uid, each on its own
+  socket. A 200 failing that proof is unhealthy
   (`scratch_health_failed` / `health_failed`), never audited ok. A failure before
   the swap leaves the old release serving. A failed post-restart health swaps `current`
-  back and restarts the unit on the previous release. **Rollback** = swap back to the
+  back and restarts the unit on the previous release; on a FIRST release (no previous) it removes
+  `current` — STOPPING the v2 unit first, then unlinking (owner ruling 2026-12-16, RCZ-199: polkit
+  grants `stop` of the agent's own v2 unit), so no refused release serves from a removed tree. A
+  stop that fails is said: `current` is still removed and the refusal and audit note say the unit
+  may still run the refused release until an operator stops it (never "not serving"). **Rollback** = swap back to the
   newest non-current release. Keep `RELEASES_RETAINED` releases (default 3, minimum 2).
   Pruning never removes the current or the previous release.
 - **Why `shared/`:** the engine's code updater keeps only `.git` across a tree swap
@@ -854,7 +987,7 @@ already guarded by one fact, and deleting v1 deletes those branches.
   instance lock, before the journal is read; for an instance init never ran here, no lock and
   nothing created; it says which runs' answers it removed, and nothing else is done). Through
   `install.sh <i> -- --abort` the trampoline forgets them itself, before any source, kit,
-  rerun.env or Bun (C9 S3 F4: a failed first run has no rerun.env), under the instance's
+  declaration or Bun (C9 S3 F4: a failed first run has no kept copy), under the instance's
   install lock, with the same three answers — a file is read only in the writer's exact shape
   (`kept_answers_read`), else said unreadable as init says it (`forget_kept_answers`; gate:
   `tests/init_install_sh.test.ts` *install.sh --abort*); ignored, and said, when the identity (instance + site
@@ -1082,7 +1215,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 |---|---|---|
 | (pairing) | `GET /health` | liveness + `instance_fingerprint` (§2.3); unauthenticated |
 | `status` | `GET /v1/status` | agent + Bun version, platform, fingerprint, per-API `current`/`previous` release, applied rule hash, media probe, state-root free bytes |
-| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` and `web_account` (the web server's account — www-data on Debian/Ubuntu, else `apache`/`nginx` — may SEARCH every directory from `/` down to `.publication/pub` of the media root's real path, so it can stat a marker: the agent computes the kernel's discretionary answer from each level's owner, group, mode and POSIX access list — `getfacl`, the exec door's `mediaAccessLists`, confined to exactly that chain — and the account's uid and groups from /etc/passwd and /etc/group (`src/media/web_access.ts`); without getfacl installed the mode bits are the list, said in the line. `false` = a level refuses the account, with a `problems[]` line naming it and the `setfacl` that grants it — every published file 404s; `null` = not measured — mode `none`, root absent, an access list, the account or the mount table could not be read, or a level is on a network/FUSE filesystem (its server decides: never computed from what this host displays), said in `problems[]`; SELinux labels the web server's domain, not its account, and is not judged), marker count, `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
+| `media.probe` | `GET /v1/media/probe` | mount present, read-only, `pub/` readable (as the agent), `web_traversable` and `web_account` (the web server's account — www-data on Debian/Ubuntu, else `apache`/`nginx` — may SEARCH every directory from `/` down to `.publication/pub` of the media root's real path, so it can stat a marker: the agent computes the kernel's discretionary answer from each level's owner, group, mode and POSIX access list — `getfacl`, the exec door's `mediaAccessLists`, confined to exactly that chain — and the account's uid and groups from /etc/passwd and /etc/group (`src/media/web_access.ts`); without getfacl installed the mode bits are the list, said in the line. `false` = a level refuses the account, with a `problems[]` line naming it and the `setfacl` that grants it — every published file 404s; `null` = not measured — mode `none`, root absent, an access list, the account or the mount table could not be read, or a level is on a network/FUSE filesystem (its server decides: never computed from what this host displays), said in `problems[]`; SELinux labels the web server's domain, not its account, and is not judged), marker count (`pub_markers`: exact below `PUB_COUNT_REUSE_MIN` = 10 000 markers; above it a count at most `PUB_COUNT_MAX_AGE_MS` = 60 s old, of the SAME `pub/` — a replaced or remounted store, a racy same-tick count and a lost read grant are never answered from the cache — RCZ-183, `media/probe.ts`: Bun's opendir lists the whole directory, so a ~1M-marker store cost a full read per engine poll), `publication_dir` (`<root>/.publication` is a directory) and `own_filesystem` (the root is on another device than its parent directory — `st_dev`, not the mount table: the agent's unit runs in its own mount namespace, where systemd binds the paths it grants, so the root is a mount point there whatever is mounted on the host, while a bind keeps the device of what it binds). The agent judges neither of the last two: they are the facts the panel's `media_mount` needs (§2.3). The engine REQUIRES every field: a probe or status from an agent that predates one is unreadable (`agent_client.ts isMediaProbe`) — engine and agent ship from one tree, no skew window is carried (TS-era beta) |
 | `rules.apply {server, text, hash}` | `POST /v1/rules/apply` | write the include, `configtest`, reload; on a failed configtest restore the previous file, re-run configtest, never reload |
 | `rules.map {text, hash}` | `POST /v1/rules/map` | nginx only (§9.7). Validate the pushed http{} map against the closed map grammar, write THIS instance's contribution (one envelope) into the host-wide sticky `contrib/` store, start the root map renderer (`dedalo-pubhost-map.service`) and answer from its `result.json`: `{hash, host_hash, contributions, reloaded}`. The agent never writes the live map. `map_unmanaged` (409) when the host's `web.nginx_map` is `none`; `server_mismatch` on apache |
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
@@ -1220,7 +1353,13 @@ two API configuration files, prove the agent (B4) and pair it (B5).
 ### 9.1 Decisions (final)
 
 - **Accounts.** init creates the missing accounts after confirmation and never modifies an
-  existing one. `provision apply` never creates accounts. **Web server config.** init edits the
+  existing one. `provision apply` never creates accounts. **The ONE named exception (owner
+  ruling 2026-12-17, Q11):** `provision apply` creates and converges this instance's v2 socket
+  group `<instance>_v2sock` and the web server's account's membership in it (§1, the Q5/Q6
+  ruling) — a group DERIVED from the instance, never declared, with no account and no uid of its
+  own; its one member change is `usermod -aG` of `www-data`/`apache`/`nginx` into exactly that
+  group. Both doors re-derive the name from the instance the action carries and refuse any other
+  (another instance's `_v2sock` included), and a converged host plans neither. **Web server config.** init edits the
   operator's vhost only on a typed answer, with backup, configtest and rollback; which vhost
   (and its address-family twins) is §9.17, and how every decision is asked is §9.16. **Bun** is
   downloaded on the publication host and verified (§9.10). **Pairing** through the work
@@ -1260,7 +1399,50 @@ two API configuration files, prove the agent (B4) and pair it (B5).
 ### 9.2 Entry
 
 `publication/host_agent/deploy/install.sh` is the ONLY entry point (first run with `--source`
-or `--kit` (§9.13), re-runs through `<INIT_BASE>/<instance>/rerun.env`). Root never runs code or config a non-root
+or `--kit` (§9.13), re-runs on the declared bun_bin/agent_dir). Re-runs run ROOT'S OWN
+COPY `<INIT_BASE>/<instance>/kept/install.sh` (owner ruling 2026-12-16, RCZ-053: "The install.sh
+re-run runs from a root copy under INIT_BASE/<i>/ after a trust walk of agent_dir"): init.keep_ref
+copies it from the source with the templates (`readStagedSource` refuses a source without it),
+and before Bun starts it walks the declared agent tree in shell (`agent_tree_trusted`, `find -P`):
+every file/directory owned by uid 0 and not g/o-writable, no special file, no symlink that is
+absolute or leaves the tree — exit 3 naming the first offender (gate:
+`tests/init_install_sh_questions.test.ts`, the RCZ-053 legs). The same kept copy is root's entry
+for `provision apply` (owner ruling 2026-12-17, Q8): `sh <INIT_BASE>/<instance>/kept/install.sh
+<instance> apply` (`keptApplyCommand`; `apply` takes nothing after it) reads the declaration, runs
+the same walk (`installed_trusted`), then execs the declared Bun with `--no-env-file --no-install
+--config=<INIT_BASE>/<instance>/empty.bunfig.toml` on `<AGENT>/src/provision/cli.ts apply
+<instance>`, `env -i`, from the instance's state dir; every apply command init prints names it.
+`check` is the same entry (owner decision 2026-12-17: one entry for every host): `… <instance>
+check` → `cli.ts check <instance>`, same walk first (`provision_verb`; gates: the RCZ-053 `check:`
+legs).
+A manually installed host keeps the copy once (owner ruling 2026-12-17, Q10): `sh
+<agent_dir>/deploy/install.sh <instance> --keep` reads bun_bin and agent_dir from the root-owned
+declaration `<CONFIG_BASE>/<instance>.json` (`trusted_chain`; each `"key": "/path"` exactly once on
+its own line, else refused), requires the running script to be agent_dir's own, runs
+`installed_trusted` BEFORE anything is written, then writes `kept/install.sh` (agent_dir's bytes),
+root 0600, under the instance's install lock; no Bun runs. REFRESH (review finding 8, superseding
+Q10's "refuses when a kept copy exists" for the refresh case only): a later `--keep` — after the
+same `installed_trusted` — replaces a kept copy whose bytes differ, printing old and new sha256,
+and leaves an identical one alone (said so); an untrusted tree is still refused. DURABLE AND WHOLE
+(finding 6): the copy is `sync`ed before its rename and the directory after; install.sh ends with
+`INSTALL_SH_TRAILER` (= `init/constants.ts`), its first lines refuse a copy of itself whose last
+line is not it (exit 3, nothing run), `--keep` never keeps one, init's `keep_ref` refuses one before
+writing any template and `keptInstallOf` never names one (the first-run instruction instead). An
+empty kept file cannot refuse itself (sh runs nothing): durability and those two TS checks are what
+cover it. Gates: `tests/init_install_sh_questions.test.ts` "--keep … (Q10)",
+`tests/init_install_sh.test.ts` "refuses a copy of itself cut short", `tests/init_act.test.ts`
+keep_ref, `tests/init_run.test.ts` the cut kept copy legs.
+ONE SOURCE (owner ruling 2026-12-17, Q12): there is no rerun.env — every run of the kept copy
+(re-run, `apply`, `check`) and `--keep` read bun_bin and agent_dir from the root-owned,
+trust-chained declaration (`read_declared_paths` → `decl_path_value`), so a changed bun_bin is the
+Bun the next run starts; no declaration = "the first run needs --source". init.keep_ref keeps only
+the copies and refuses a bun_bin/agent_dir the copy could not read back (`RERUN_PATH_PATTERN`).
+Gates: the RCZ-053 legs "after the declaration's bun_bin changes, the next apply runs the NEW Bun"
+and "no declaration"; `tests/init_act.test.ts` keep_ref (no rerun.env).
+A bare `bun run … provision` from a tree is developer use. A host without a kept copy (owner
+ruling 2026-12-17, Q9, no fallback): `rerunCommand` tells the operator to run once with
+`--source`/`--kit` (that run keeps it) — it never names agent_dir's install.sh; only a quoted
+first command that itself carries `--source`/`--kit` is printed back. Root never runs code or config a non-root
 account can write: before Bun starts it stages the closed source manifest
 (`publication/host_agent/src/provision/init/constants.ts` `SOURCE_MANIFEST`) into root-owned
 0700 directories, refusing special files and escaping symlinks, shows the source digest for
@@ -1276,7 +1458,7 @@ instead of wiping a stage a running init reads (a file of its own, never init's 
 ### 9.3 Command sets
 
 Every spawn stays in `publication/host_agent/src/exec.ts`. `provisionExec()` is the closed set
-of **31** commands the provisioner may run (read-only probes, the web/FPM configtests, the
+of **33** commands the provisioner may run (read-only probes, the web/FPM configtests, the
 SELinux label commands of apply, `rm -rf --one-file-system` of a RETIRED tree — only a
 root-owned 0700 directory named `*.dedalo-provision.retired`, §9.15 — the four commands of
 the provisioner's own SELinux policy module, §9.8: `semodule --list-modules=full`, `semodule -X
@@ -1284,9 +1466,12 @@ the provisioner's own SELinux policy module, §9.8: `semodule --list-modules=ful
 root-owned source file, `semodule -X 400 -r dedalo_publication_host` — and the two of the v2
 scratch template's instances: `systemctl list-units --all --plain --no-legend <v2
 unit>-scratch@*.service` (read-only, observeHost), and `systemctl stop` then `systemctl
-reset-failed` of ONE `<unit>-scratch@<port>.service` (`SCRATCH_INSTANCE_PATTERN`; the plan's
-`scratch-clear`, only for a listed instance outside the instance's scratch band, §1 item 5)); none
-creates an account.
+reset-failed` of ONE `<unit>-scratch@<n>.service` (`SCRATCH_INSTANCE_PATTERN`; the plan's
+`scratch-clear`, only for a listed instance that is no slot, §1 item 5) — and the two of v2's
+socket group (owner ruling 2026-12-17, Q5/Q6, RCZ-049): `/usr/sbin/groupadd --system
+<instance>_v2sock` (`v2SocketGroupProblem(instance, group)`: exactly `v2SocketGroup(instance)`, Q11) and `/usr/sbin/usermod -aG
+<instance>_v2sock <web account>` (`v2SocketMemberProblem`: `www-data`, `apache` or `nginx`
+only)); none creates an account.
 Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `COMMAND_TIMEOUT_MS`,
 `UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
@@ -1526,7 +1711,9 @@ declaration says `web.nginx_map: conf_d` the engine pushes `buildNginxMap()` as 
 (`POST /v1/rules/map`, §6) BEFORE the media include. The agent validates it against the closed
 map grammar (`parseNginxMap`, `publication/host_agent/src/rules/directives.ts`) and writes only
 its OWN contribution (one envelope) into the sticky store
-`/var/lib/dedalo_publication_host/_host/nginx_map/contrib/`; the ROOT oneshot
+`/var/lib/dedalo_publication_host/_host/nginx_map/contrib/` — under a name root's apply
+PRE-CREATES empty for that agent (RCZ-200: no sibling can squat it before the first push; the
+renderer skips an empty owner-valid file); the ROOT oneshot
 `dedalo-pubhost-map.service` (`publication/host_agent/src/rules/host_map_main.ts`, one
 root-owned code copy per host installed by apply, never downgraded: ordered by (map grammar,
 `MAP_RENDERER_REVISION`), the revision raised with every change of the closure's bytes and its
@@ -1546,12 +1733,20 @@ as what was opened (`map_contribution_foreign`), never waited on while the run h
 lock; and the oneshot carries `TimeoutStartSec=` above its own bounded worst case. A refusal names
 an instance only when the entry is exactly `<instance>.json` (RCY-264): any other name is counted
 `invalid` and never recorded, the owner is judged before the size, and refusals of undeclared names
-are capped (`UNDECLARED_REFUSALS_CAP`), so `result.json` stays bounded whatever a sibling plants.
+are capped (`UNDECLARED_REFUSALS_CAP`) whatever the entry's type — a planted link, dir or FIFO is
+undeclared first, never an uncapped foreign (RCZ-170) — so `result.json` stays bounded whatever a
+sibling plants. A render nginx's configtest refused records the RESTORED set as `contributions`
+(the previous result's), never the refused one (RCZ-051): an agent's status reports its hash loaded
+only when nginx loaded it, so the engine re-pushes.
 The oneshot has kernel and privilege hardening but NO filesystem write fence (RCY-105): its
 `nginx -t` opens every log of the host's whole configuration — every instance's `web.log_dirs`
 and vhosts no declaration names — and its body is host-wide, so no fence derived from
 declarations is right for all of them (`render/host_map_unit.ts`; gate
-`tests/host_map_unit_sandbox.test.ts`). The
+`tests/host_map_unit_sandbox.test.ts`, which DERIVES the worst case by driving `runTxn` on every
+path with each spawn charged its own kill bound — an `is-active` `ACTIVE_CHECK_TIMEOUT_MS`, 5 s,
+RCZ-294). The agent's own `rules.apply` runs the same active poll (`systemctl is-active` of its
+web unit, unprivileged): a server the reload killed is `reload_failed` with the marker kept — the
+agent has no restart grant (RCZ-198). The
 renderer's spawns are a closed set (`src/exec.ts` `rendererExec`: `nginx -t`, `systemctl reload
 nginx.service`, `systemctl is-active nginx.service`, `systemctl restart nginx.service`). After a
 reload that returned 0 the unit is watched for the provisioner's window (`txn.ts`
@@ -1570,7 +1765,8 @@ engine skips the map step; the operator places the map by hand.
 ### 9.8 SELinux
 
 On EL with SELinux enforcing or permissive, `provision apply` registers the instance's file
-contexts and the v2 port label (`http_port_t`) in ONE `semanage import` transaction, relabels
+contexts in ONE `semanage import` transaction (and unregisters a v2 port label (`http_port_t`) an
+earlier apply recorded: v2 has no port since RCZ-049), relabels
 with `restorecon`, and requires a following `restorecon -n` to report nothing pending — all
 before any configtest or unit restart. The table is
 `publication/host_agent/src/provision/selinux.ts` `selinuxRules`: label only what `httpd_t`
@@ -1617,9 +1813,17 @@ and 10.2). It defines ONE file type, `dedalo_publication_v2_t` (the reference po
 `files_type()` attributes: `file_type`, `non_security_file_type`, `non_auth_file_type`), and
 grants `init_t` read-only access to it (`dir` getattr open read search, `file` getattr open
 read, `lnk_file` getattr read: `EnvironmentFile=`, `WorkingDirectory=`, `AssertPathIsDirectory=`).
-Nothing else: no rule for `httpd_t` (it reaches v2 over the port; the policy's own `httpd_t
-file_type:dir { getattr open search }` lets it traverse, never read a file — the EL drill's
-control), no domain (the v2 service and the agent run `unconfined_service_t`: `init_t` executing
+No rule gives `httpd_t` anything on that tree (the policy's own `httpd_t file_type:dir { getattr
+open search }` lets it traverse, never read a file — the EL drill's control). **Owner ruling
+2026-12-17 (Q6, RCZ-049):** a SECOND file type, `dedalo_publication_v2_run_t`, on each instance's
+v2 socket tree (`selinux.ts` row Y, `/run/dedalo_publication_v2/<instance>(/.*)?`, an fcontext of the
+instance's own import; the shared base stays the policy's): systemd labels each `RuntimeDirectory=`
+it creates from it and v2's socket inherits its directory's type. The module grants `init_t` create,
+chown and removal there (`dir` getattr open read search create write add_name remove_name rmdir
+setattr, `sock_file` getattr unlink) and `httpd_t` exactly the way to v2 (`dir` getattr open
+search, `sock_file` getattr write) plus `allow httpd_t unconfined_service_t:unix_stream_socket
+connectto` — httpd may connect to a stream socket of any unconfined service, but only through a
+socket file it may write, and this type is the only one the module lets it write. No domain (the v2 service and the agent run `unconfined_service_t`: `init_t` executing
 `bin_t` transitions there, and it is a `files_unconfined_type`), no boolean. It is needed exactly
 when the layout's S9 table names its type (`selinux.ts` `moduleNeeded`: every layout) and is
 host-wide: one source, `<host_base>/dedalo_publication_host.cil` (root `0644`,
@@ -1643,8 +1847,8 @@ it; right once ours is installed and current, blocked by a foreign one).
 
 ### 9.9 systemd profile
 
-ONE profile: `SYSTEMD_FLOOR` = 249 (`layout.ts`; `SocketBindAllow=`/`SocketBindDeny=` keep each v2
-unit on its own loopback ports, RCY-104; `LoadCredential=` delivers the token, `ProtectProc=`
+ONE profile: `SYSTEMD_FLOOR` = 249 (`layout.ts`; `SocketBindDeny=any` keeps every v2 unit off
+every IP port — it listens on its unix socket, RCZ-049; `LoadCredential=` delivers the token, `ProtectProc=`
 hides other processes). Every supported OS ships more (Debian 12 and EL 9 252,
 Ubuntu 24.04 255, Debian 13 and EL 10 257, Ubuntu 26.04 259). There is no declaration field: below the floor
 `host.systemd` blocks init and `plan` refuses. Every rendered directive form is dated in
@@ -1720,6 +1924,13 @@ inside the CI image's container, with no privileged sibling and no SELinux kerne
   failed request across the reload), v1 on PHP 8.5 (clean under `error_reporting=-1` on the
   exercised paths), no fapolicyd item rendered. With `mariadb-server` installed, `mariadbd` IS
   enforced (Ubuntu ships its profile), and v1/v2 over its unix socket raise no `DENIED` line.
+- **OWED (Phase D): the EL drill of the v2 socket (owner ruling 2026-12-17, Q5/Q6, RCZ-049).**
+  Nothing here is measured yet: that systemd labels the runtime directories
+  `dedalo_publication_v2_run_t` from the fcontext, that the module's `init_t` and `httpd_t` rules
+  are complete (an empty AVC search with Apache and nginx proxying a pushed release over the
+  socket, enforcing), that the web account's `_v2sock` membership reaches workers on a reload, and
+  that no other account connects. Until a recorded EL run proves it, the Q6 rules are the design,
+  not a measurement — an AVC there is a rule the module lacks, never a reason to widen httpd.
 - **EL** (`bun run test:pubhost:init:el`, same script, `--family el --in-place`) on a
   disposable RHEL/Rocky/Alma 9 or 10 VM with SELinux enforcing, refusing any host without
   `/etc/dedalo_init_drill_host`. It proves the `<If>` handler (a `.php` and a `.phtml` probe
@@ -2009,8 +2220,7 @@ IPv4 or a ULA IPv6 (§2 grammar) and a port), `agent_user`, `web.server`, `site.
 port). Everything discovery fills (the web unit, the PHP-FPM install, the OS family, the vhost,
 nginx's map mode) is left to init. `propose_draft` starts the form from the domain: the
 instance by the convention (`.` and `-` → `_`), init's own account and unit proposals
-(`init/draft.ts` `DEFAULTS`), the next free v2 port among the drafts on that machine (from
-3100), the next free TLS port on that address (from 8471) among the drafts and paired hosts
+(`init/draft.ts` `DEFAULTS`; no v2 port since RCZ-049), the next free TLS port on that address (from 8471) among the drafts and paired hosts
 there, the work system's own group (one machine) and its media root (one machine, shared).
 The form asks *Where the public website runs*: *On this server (another vhost)*, first and
 default, or *On another server (mTLS over a private network)*; a missing or unknown `machines`
@@ -2054,9 +2264,11 @@ one bootstrap door): `sudo sh install.sh --release "$URL" --release-sha256 "$SHA
 --publication-host <instance> --draft <file>`, plus `--pair-name <name>` when the registry name
 is not the instance, so init's own pairing (§9.1 B5) lands under the name the panel shows.
 **Root runs nothing from the work system's tree** (owner ruling 2026-12-10: the root stage is a
-release archive checked against a PUBLISHED sha256). `release` is this work system's
-`RELEASE_IDENTITY`, NAMED in a comment beside the recipe (`UNITS_REFRESH_RECIPE`); the block
-never fills in `$URL` or `$SHA` — every source the engine has is the engine account's, and a
+release archive checked against a PUBLISHED sha256). The block names NO release (RCZ-196; the
+WC 2026-12-13 addendum removed `release`, and release_identity_separation_tripwire forbids the
+panel reading `RELEASE_IDENTITY`): its comment says "the version this work system runs" and
+points to the recipe (`UNITS_REFRESH_RECIPE`); the release, its URL and its SHA are the
+operator's to take from the release listing. The block never fills in `$URL` or `$SHA` — every source the engine has is the engine account's, and a
 sha256 the panel computed (the 2026-12-11 interim: a pinned `install.sh` copy,
 `install_sh_sha256`) is the engine vouching for itself. install.sh verifies the archive before
 extracting it and refuses a mismatch, an empty `$SHA` or an empty `$URL` (exit 3); the verb
@@ -2217,8 +2429,10 @@ on a terminal (a `--dry-run` on a terminal included: it previews the interactive
 the dry-run state). Each typed decision carries the hint line *type the option: this changes
 your files or the whole host, so Enter takes nothing*; the count line ends `…, N need your
 action`. After acting, `renderNeedsAction` lists the manual items left with their facts and
-commands, then `then re-run: <command>` (`rerunCommand`: `sh <agent_dir>/deploy/install.sh
-<instance>` once `rerun.env` exists, else the operator's own command quoted back: install.sh
+commands, then `then re-run: <command>` (`rerunCommand`: `sh <INIT_BASE>/<instance>/kept/install.sh
+<instance>` — root's own copy, owner ruling 2026-12-16, RCZ-053 — once that copy exists
+(Q12: no rerun.env), else (Q9) the operator's own command quoted back ONLY when it carries `--source`/`--kit`,
+else `sh install.sh <instance> --source <dir> (or --kit <file>), once: …`: install.sh
 writes it into the stage as `invocation` — one line, `cd <dir> && sh <script> <args…>`, each
 word shell-quoted, `--dry-run`/`--questions`/`--abort` after `--` left out — and `invocationLine` takes it
 only as that one bounded line without control characters; anything else falls back to naming
