@@ -575,8 +575,16 @@ function valueParts(atoms: MetaValueIR[], where: string): string[] {
 interface BuildState {
 	graph: RdfGraph;
 	errors: RdfPropertyError[];
-	/** `${classTipo}|${section_tipo}|${section_id}` already built (link cycles). */
-	built: Set<string>;
+	/**
+	 * `${classTipo}|${section_tipo}|${section_id}` already built (link cycles) →
+	 * the SMALLEST link hop it was built at (RCZ-068): the walk is depth-first,
+	 * so a record first reached on a deep path is re-expanded when a shorter
+	 * path reaches it later — its links then go `levels` hops from THAT hop,
+	 * as the row path's level-ordered frontier decides (a record within
+	 * `levels` hops of the published one is never left out by locator order).
+	 * Re-emitted triples are idempotent (RdfGraph.add dedupes).
+	 */
+	built: Map<string, LinkDepth>;
 }
 
 /** Where a property is built: its record's link HOP (0 = the published record). */
@@ -754,7 +762,14 @@ async function buildLinks(
 				message: rdfReportSentence(error, `rdf link '${property.nodeTipo}'`),
 			};
 			if (error instanceof RdfSubjectError && error.source === 'record') report.cut = true;
-			state.errors.push(report);
+			// a record re-expanded at a smaller hop reports the same failure once
+			if (
+				!state.errors.some(
+					(known) => known.fieldId === report.fieldId && known.message === report.message,
+				)
+			) {
+				state.errors.push(report);
+			}
 		}
 	}
 }
@@ -769,8 +784,9 @@ async function buildClass(
 	depth: LinkDepth,
 ): Promise<void> {
 	const key = `${rdfClass.classTipo}|${record.section_tipo}|${record.section_id}`;
-	if (state.built.has(key)) return;
-	state.built.add(key);
+	const builtAt = state.built.get(key);
+	if (builtAt !== undefined && builtAt <= depth) return;
+	state.built.set(key, depth);
 	const where = `rdf class '${rdfClass.classTipo}' (${section.tableName})`;
 	const subject = await subjectIri(env, rdfClass.subject, record, where);
 	state.graph.resource(subject, rdfClass.typeUri);
@@ -796,7 +812,7 @@ export async function buildRdfRecordGraph(
 			message: `rdf graph: section '${section.sectionTipo}' has no compiled class`,
 		});
 	}
-	const state: BuildState = { graph: new RdfGraph(), errors: [], built: new Set() };
+	const state: BuildState = { graph: new RdfGraph(), errors: [], built: new Map() };
 	await buildClass(env, state, section, rdfClass, record, 0);
 	return { graph: state.graph, errors: state.errors };
 }

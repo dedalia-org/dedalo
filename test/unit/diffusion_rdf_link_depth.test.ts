@@ -111,6 +111,50 @@ describe('rdf link inlining: depth-bounded by levels (RCY-247)', () => {
 		expect(subjectsOf(graph)).toEqual([`${BASE}1`, `${BASE}2`]);
 	});
 
+	test('RCZ-068 a DIAMOND: a record first reached on a deep path is re-expanded at its minimal hop', async () => {
+		// 1 → [2, 3]; 2 → [3]; 3 → [4]. levels = 2. Depth-first, 3 is first built
+		// at hop 2 (via 2), where its links are not followed; reached again at
+		// hop 1 (directly from 1) it was skipped as "built", so 4 (hop 2 from 1
+		// through 3) was silently left out — order-dependent, no cut reported.
+		const links: Record<number, number[]> = { 1: [2, 3], 2: [3], 3: [4], 4: [] };
+		const diamond = (n: number) => (links[n] === undefined ? null : recordOf(n, links[n]));
+		const env = envOf(diamond, { items: 10, depth: 2 });
+		const { graph, errors } = await buildRdfRecordGraph(env, section, diamond(1) as MatrixRecord);
+		expect(errors).toEqual([]);
+		expect(subjectsOf(graph).sort()).toEqual([1, 2, 3, 4].map((id) => `${BASE}${id}`));
+		// the reverse locator order reaches the same set (order never decides)
+		const reversed: Record<number, number[]> = { 1: [3, 2], 2: [3], 3: [4], 4: [] };
+		const env2 = envOf((n) => (reversed[n] === undefined ? null : recordOf(n, reversed[n])), {
+			items: 10,
+			depth: 2,
+		});
+		const second = await buildRdfRecordGraph(env2, section, recordOf(1, [3, 2]));
+		expect(subjectsOf(second.graph).sort()).toEqual([1, 2, 3, 4].map((id) => `${BASE}${id}`));
+		// and the bound still holds: nothing past hop 2 (5 would be hop 3)
+		const deeper: Record<number, number[]> = { 1: [2, 3], 2: [3], 3: [4], 4: [5], 5: [] };
+		const env3 = envOf((n) => (deeper[n] === undefined ? null : recordOf(n, deeper[n])), {
+			items: 10,
+			depth: 2,
+		});
+		const third = await buildRdfRecordGraph(env3, section, recordOf(1, [2, 3]));
+		expect(subjectsOf(third.graph)).not.toContain(`${BASE}5`);
+	});
+
+	test('RCZ-298 the PRODUCTION env binds both link bounds to the run levels', async () => {
+		const { rdfGraphEnvOf } = await import('../../src/diffusion/resolve/resolver.ts');
+		for (const maxLevels of [1, 2, 3]) {
+			const env = rdfGraphEnvOf({
+				plan: { sections: [] },
+				maxLevels,
+				rdfBaseMemo: new Map(),
+			} as never);
+			expect({ depth: env.maxLinkDepth, items: env.maxLinkItems }).toEqual({
+				depth: maxLevels,
+				items: maxLevels,
+			});
+		}
+	});
+
 	test('a link scanning past the skip ceiling stops LOUDLY, charged before the loads', async () => {
 		const ids = Array.from({ length: RDF_LINK_SKIP_CEILING * 3 }, (_, i) => 1000 + i);
 		const primary = recordOf(1, ids);

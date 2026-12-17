@@ -87,3 +87,20 @@ defaults — wire unchanged on an install that sets neither), read into
 as `RdfGraphEnv.linkSkipCeiling` / `documentRecordCeiling`; the constants are deleted (the catalog
 holds the one default). Gate: `diffusion_rdf_link_depth` — the bounds driven at small env values,
 and a CHILD process with both keys set proves key → config → `rdfGraphEnvOf`.
+
+## Addendum 2026-12-17 — Phase C re-audit (Z6: RCZ-068, RCZ-298)
+
+- **The minimal hop decides (RCZ-068).** The per-document dedup (`BuildState.built`) carried no
+  hop: the walk is depth-first, so a record first reached on a deep path was locked at that hop and
+  its links within `levels` of the published record were silently left out (diamond graphs; which
+  records landed depended on locator order). `built` now maps each class subject to the SMALLEST
+  hop it was built at; a record reached again at a smaller hop is re-expanded from there (re-emitted
+  triples are idempotent; a repeated property error is reported once). The promise above holds as
+  written: records are inlined up to hop `levels` from the published record, whatever the order.
+- **The production wiring is pinned (RCZ-298).** `rdfGraphEnvOf` binds `maxLinkDepth` and
+  `maxLinkItems` to the run's `maxLevels`; a gate now reads both.
+- Gates: `diffusion_rdf_link_depth` "RCZ-068 a DIAMOND" (mutant: hop-less dedup → red),
+  "RCZ-298 the PRODUCTION env" (mutant: `maxLinkDepth: Number.MAX_SAFE_INTEGER` → red).
+- Wire: an rdf document over a diamond-shaped link graph may now hold MORE records (those within
+  `levels` hops that a deeper first visit used to lock out). Documents whose link graph is a tree:
+  byte-identical.

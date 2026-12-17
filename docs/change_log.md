@@ -679,6 +679,14 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
+- **The wiped-filter and portal-order reconcile applies now write as the operator who pressed them.**
+
+    In Maintenance › Reconcile, applying `wiped_filter_projects` or `portal_declared_order`
+    wrote every repaired record as the superuser: the Time Machine named root, and the write
+    was not checked against the operator's own grants. Both applies now write as the
+    operator, and each record is checked against that operator's write permission on it; a
+    record the operator may not write is reported as failed with its reason, not written.
+
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 
     Before each upload, Dédalo used to go through every file the user had waiting in their upload area. A user with thousands of small unfinished uploads could make every request of every user wait for seconds. The hourly clean-up of abandoned uploads also ran inside whichever request triggered it.
@@ -2181,7 +2189,7 @@ Merged since the last release; these ship with the next one.
 
 - **RDF publication follows links only as deep as the configured resolution levels.**
 
-    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report. Both limits are settings: `DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING` and `DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING`.
+    An RDF element whose class links to itself (a person's related persons, a term's related terms) copied the whole chain of linked records into every published document, however deep it went, and such a run could occupy a publication runner for hours. Linked records are now followed only as many steps as `DEDALO_DIFFUSION_RESOLVE_LEVELS` (or the run's *levels*) allows — the limit that already applied to how many records each link adds. The steps are counted along the shortest way from the published record, so which linked records a document holds no longer depends on the order their references are stored in. A link is examined over at most its limit plus 1 000 skipped references and one document holds at most 10 000 linked records; reaching either is reported in the run report. Both limits are settings: `DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING` and `DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING`.
 
     Wire contract: `WC-2026-12-11-rdf-link-depth-bound`.
 
