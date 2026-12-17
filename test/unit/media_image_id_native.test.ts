@@ -673,7 +673,9 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		// (b) a data wipe's `_r`, a re-upload, then the operator deletes it (`_f`) — one minute:
 		// the record outlived that file, nothing comes back
 		const b = [retire('WIPED', 2030, 'r'), retire('EDIT', 2020, 'f')];
-		await undelete();
+		const quietB = await undelete();
+		expect(quietB.files).toEqual([]);
+		expect(quietB.errors).toEqual([]);
 		expect(existsSync(live), 'the `_f` is the newest entry').toBe(false);
 		for (const path of b) rmSync(path, { force: true });
 		// (c) same DAY, different minutes: an earlier `_r` never beats a later `_f`
@@ -684,9 +686,16 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 			`${dir}/${base}_deleted_2026-02-02_1030_f${SECTION}_${sectionId}.jpg`,
 		];
 		for (const path of c) writeFileSync(path, path);
-		await undelete();
+		const quietC = await undelete();
+		expect(quietC.files).toEqual([]);
+		expect(quietC.errors).toEqual([]);
 		expect(existsSync(live)).toBe(false);
-		for (const path of c) rmSync(path);
+		for (const path of c) expect(existsSync(path)).toBe(true);
+		// positive control: without the later `_f`, the hand-built `_r` name IS read and taken
+		rmSync(c[1] as string);
+		await undelete();
+		expect(readFileSync(live, 'utf8')).toBe(c[0] ?? '');
+		rmSync(live);
 	}, 60_000);
 
 	test('census: every moveToDeleted retirement names its record — only the overwrite backup is ownerless', () => {
