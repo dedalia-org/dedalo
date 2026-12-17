@@ -43,3 +43,20 @@ stays deleted; an editor of the record's project recovers it (mutant: judged bef
 red); a media column the mover cannot handle → `ok:true` + exactly `['tool.media_not_restored']`, a
 clean restore → no notices (mutant: errors dropped → red). `error_registry_native`,
 `error_taxonomy_tripwire`, `labels_tripwire` (the code, its label, 17 translations).
+
+## Addendum 2026-12-16 (review) — the undelete asks the component door for every key it writes
+
+Opening the undelete to non-admins (the scope judged on the restored row) left
+the birth with no per-component door: `persistRecordBirth` asks none (a birth
+was "authorized at the section like a create" while only global admins could
+undelete), and ANY whole-record TM row of the record is a valid source, not only
+its delete snapshot — so a field the caller may only READ was written from an
+older image. `restoreJudgedUndelete` now asks the caller's `ChangedKeysDoor` for
+every component key the restored row holds (`record_write.ts bornComponentKeys`,
+the four audit stamps excepted), AFTER the scope verdict (out_of_scope first,
+SEC-16) and in the restore's transaction: a refusal rolls the row back and the
+record stays deleted. Wire: a non-admin undelete whose image carries a field the
+caller cannot write answers that door's `perm.*` refusal (it answered `ok:true`).
+Bulk revert's undelete is unchanged (`global_admin`). Gate:
+`tm_apply_value_section_write_door_native` → "an undelete asks the COMPONENT door
+for every key its image writes" (mutant: door skipped on the birth → red).

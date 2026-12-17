@@ -71,6 +71,7 @@ import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import {
 	absorbComponentItemIds,
+	type MatrixWriteValues,
 	readMatrixKeyForUpdate,
 } from '../../../src/core/db/matrix_write.ts';
 import { withTransaction } from '../../../src/core/db/postgres.ts';
@@ -113,6 +114,7 @@ import {
 	REFUSED_KEY,
 } from '../../../src/core/section/record/write_value_gates.ts';
 import {
+	bornComponentKeys,
 	type ChangedKeysDoor,
 	persistRecordBirth,
 	persistRecordColumns,
@@ -161,7 +163,8 @@ import { assertRestoredKeysStored } from './restore_common.ts';
  *
  * `door`: the caller's write door for every component the restore CHANGES on a
  * live record (persistRecordColumns — asked behind the row lock; a throw rolls
- * the restore back). apply_value passes the dd128-aware one; an engine caller
+ * the restore back), and for EVERY component an undelete's image writes
+ * ({@link restoreJudgedUndelete}, after the scope verdict). apply_value passes the dd128-aware one; an engine caller
  * that already authorized the whole record passes none.
  *
  * `principal`: who the RESTORE RELATION RULE judges (relations/restored_relation_rule.ts —
@@ -220,6 +223,7 @@ export async function restoreSection(
 							sectionId,
 							userId,
 							judgeRestoredRow,
+							door,
 							principal,
 						);
 			await recordRecoverRow(sectionTipo, sectionId, userId);
@@ -255,8 +259,23 @@ async function restoreJudgedUndelete(
 	sectionId: number,
 	userId: number,
 	judge: () => Promise<void>,
+	door?: ChangedKeysDoor,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
+	// THE COMPONENT DOOR ON THE BIRTH (RCZ-159 review): once a non-admin may
+	// undelete, the image — ANY whole-record row of the record, not only its
+	// delete snapshot — writes every component it carries, so the caller's write
+	// door is asked for each (the audit stamps excepted), AFTER the scope verdict
+	// (out_of_scope first, SEC-16) and in the same transaction: a refusal rolls
+	// the row back. An undelete is a write of everything it restores.
+	const judgeThenDoor = async (): Promise<void> => {
+		await judge();
+		if (door === undefined) return;
+		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
+		const restored = await readMatrixRecord(table, sectionTipo, sectionId);
+		if (restored === null) return;
+		await door(bornComponentKeys(restored.columns as MatrixWriteValues));
+	};
 	const written = await restoreAbsentSectionRow(
 		snapshot,
 		tmId,
@@ -264,7 +283,7 @@ async function restoreJudgedUndelete(
 		sectionId,
 		{ userId },
 		userId,
-		judge,
+		judgeThenDoor,
 		principal,
 	);
 	if (written !== null) return written;

@@ -35,6 +35,7 @@ export {
 	afterRecordWrite,
 	applyKeySaveRules,
 	assertNotCoveredSlot,
+	bornComponentKeys,
 	buildModifiedAuditWrites,
 	type ChangedKeysDoor,
 	dropCoveredObserverUnits,

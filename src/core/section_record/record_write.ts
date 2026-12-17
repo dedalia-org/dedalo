@@ -2223,6 +2223,17 @@ function changedComponentKeys(
 	return [...changed].sort();
 }
 
+/**
+ * Every component key a BIRTH writes (an undelete's image — no live row to
+ * diff against), minus the four audit stamps the birth writes itself (never
+ * the caller's to authorize). RCZ-159 review: the undelete asks its caller's
+ * write door with these — a historical image writes every one of them.
+ */
+export function bornComponentKeys(values: MatrixWriteValues): string[] {
+	const stamps = new Set<string>(Object.values(AUDIT_TIPOS));
+	return changedComponentKeys(values, {}).filter((tipo) => !stamps.has(tipo));
+}
+
 /** The written columns that hold no component (changedComponentKeys skips them). */
 const NON_COMPONENT_COLUMNS: ReadonlySet<string> = new Set(['relation_search', 'data', 'meta']);
 

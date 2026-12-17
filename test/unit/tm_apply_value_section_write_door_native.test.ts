@@ -385,6 +385,33 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		expect(await isLive(id)).toBe(true);
 	}, 60_000);
 
+	test('an undelete asks the COMPONENT door for every key its image writes: a read-only field refuses it (RCZ-159 review)', async () => {
+		const id = await projectRecord();
+		const column = getColumnNameByModel((await getModelByTipo(AUTHZ_TEXT_AREA)) ?? '') as string;
+		const reader = await resolvePrincipal(AUTHZ_READ_COMPONENT_USER_ID);
+		// FLOOR: the identity may write the section and is in the record's
+		// project, but holds only READ on the field the image carries.
+		expect(await getRecordComponentPermission(reader, AUTHZ_SECTION, AUTHZ_TEXT_AREA, id)).toBe(1);
+		// An OLDER whole-record image writing that field (any whole-record row of
+		// the record is a valid undelete source, not only its delete snapshot).
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		image[column] = {
+			...(image[column] ?? {}),
+			[AUTHZ_TEXT_AREA]: [{ id: 1, lang: 'lg-eng', value: '<p>forged</p>' }],
+		};
+		const older = await wholeRecordRow(AUTHZ_SECTION, id, image);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const refusal = await refusalOf(restoreAs(reader, AUTHZ_SECTION, id, older));
+		expect(refusal.code.startsWith('perm.')).toBe(true);
+		expect(await isLive(id)).toBe(false);
+		// CONTROL: the identity that may write the field recovers from the same row.
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		expect((await restoreAs(editor, AUTHZ_SECTION, id, older)).ok).toBe(true);
+		expect(await liveKey('matrix_test', column, AUTHZ_SECTION, id, AUTHZ_TEXT_AREA)).toEqual([
+			{ id: 1, lang: 'lg-eng', value: '<p>forged</p>' },
+		]);
+	}, 60_000);
+
 	test('media the file half cannot put back: restored, with the tool.media_not_restored notice', async () => {
 		const id = await projectRecord();
 		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
