@@ -106,3 +106,11 @@ export function readsProperty(member: AstNode, name: string): boolean {
 		? literalSpecifier(property) === name
 		: property.type === 'Identifier' && property.name === name;
 }
+
+/**
+ * A TS node that is a TYPE position (Babel 7 and 8 names): an identifier under one is not a
+ * value. A value-bearing TS node — a parameter property, a namespace body, an enum, a value
+ * wrapper (`as`, `satisfies`, `!`) — is NOT listed: what it holds is code.
+ */
+export const TYPE_POSITION =
+	/^TS(TypeAnnotation|TypeReference|TypeQuery|InterfaceDeclaration|InterfaceBody|TypeAliasDeclaration|DeclareFunction|DeclareMethod|TypeLiteral|FunctionType|ConstructorType|IndexedAccessType|TypeParameterInstantiation|TypeParameterDeclaration|ExpressionWithTypeArguments|InterfaceHeritage|ClassImplements|TypeOperator|ImportType|PropertySignature|MethodSignature|CallSignatureDeclaration)$/;

@@ -66,7 +66,13 @@ import { isSafeLocalAsrUrl } from '../../src/core/tools/transcription_local_asr.
 // String-literal aware. The regex version this replaced ate 71 lines of
 // dd_mcp_api.ts, because the literal 'image/*' opens a block comment that runs
 // to the next `*/` — and a marker planted in that window scanned as absent.
-import { isNameOnly, patternNames, readsProperty, walkAst } from '../helpers/ast_walk.ts';
+import {
+	isNameOnly,
+	patternNames,
+	readsProperty,
+	TYPE_POSITION,
+	walkAst,
+} from '../helpers/ast_walk.ts';
 import {
 	HARVEST_ARMING_BINDERS,
 	HARVEST_ARMING_DOOR,
@@ -586,12 +592,6 @@ function bunAliasName(node: AstNode, parent: AstNode | undefined): string | null
 
 /** Expression wrappers the value flows THROUGH (`Bun as X`); any other `TS*` parent is a type. */
 const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
-/**
- * A TS node that is a TYPE position (review-diff 3 #7): a value-bearing TS node — a parameter
- * property, a namespace body, an enum, a value wrapper — is walked as code.
- */
-const TYPE_POSITION =
-	/^TS(TypeAnnotation|TypeReference|TypeQuery|InterfaceDeclaration|InterfaceBody|TypeAliasDeclaration|DeclareFunction|DeclareMethod|TypeLiteral|FunctionType|ConstructorType|IndexedAccessType|TypeParameterInstantiation|TypeParameterDeclaration|ExpressionWithTypeArguments|InterfaceHeritage|TypeOperator|ImportType|PropertySignature|MethodSignature|CallSignatureDeclaration)$/;
 
 /**
  * The Bun global read like a namespace (`namespaceUseKinds`): `Bun.connect`, `Bun?.connect`,
@@ -4887,25 +4887,64 @@ function staticKey(key: AstNode, computed: unknown): string | null {
 		: null;
 }
 
+/** The static name of a string node (a string literal, a no-substitution template), or null. */
+function stringValue(node: AstNode): string | null {
+	if (node.type === 'StringLiteral') return node.value as string;
+	const quasis = node.quasis as AstNode[] | undefined;
+	return node.type === 'TemplateLiteral' && quasis?.length === 1
+		? ((quasis[0] as AstNode).value as { cooked: string }).cooked
+		: null;
+}
+
+/** Is `node` a key / member name the property forms below already judge? */
+function isJudgedKey(node: AstNode, parent: AstNode | undefined): boolean {
+	if (parent === undefined) return false;
+	if (/^(Object|Class|ClassPrivate|ClassAccessor)(Property|Method)$/.test(parent.type))
+		return parent.key === node;
+	return (
+		(parent.type === 'MemberExpression' || parent.type === 'OptionalMemberExpression') &&
+		parent.property === node
+	);
+}
+
 /**
- * How `node` SETS a vetter-typed field to a vetter its setter was not given, or null: an
- * object property (plain or computed-literal key), an object METHOD (always a fresh
- * function), a member assignment `o.vetHop = …` / `o['vetHop'] = …`, or the field's name
- * handed to a call as a string (`Object.defineProperty(o, 'vetHop', …)`, `Reflect.set`).
+ * How `node` SETS a vetter-typed field to a vetter its setter was not given, or null — every
+ * form (review-diff 3 #0/#1, 4 #6/#7/#11): an object or class property / accessor (plain or
+ * computed-literal key), an object or class METHOD / getter (always a fresh function), a
+ * member assignment `o.vetHop = …` / `o['vetHop'] = …`, a destructuring or parameter-property
+ * DEFAULT (only the guard's vetDownloadHop), or the field's name as a string anywhere in code
+ * (`defineProperty(o, 'vetHop', …)`, `Object.fromEntries([['vetHop', v]])`, `const k = 'vetHop'`).
  */
 function vetterFieldSet(
 	node: AstNode,
 	ancestors: readonly AstNode[],
 	fields: ReadonlySet<string>,
+	guardNames: ReadonlySet<string>,
 ): string | null {
-	if (node.type === 'ObjectProperty' || node.type === 'ObjectMethod') {
+	const parent = ancestors.at(-1);
+	const guardDefault = (fallback: AstNode) =>
+		fallback.type === 'Identifier' && guardNames.has(fallback.name as string);
+	if (/^(Object|Class|ClassPrivate|ClassAccessor)(Property|Method)$/.test(node.type)) {
 		const name = staticKey(node.key as AstNode, node.computed);
 		if (name === null || !fields.has(name)) return null;
-		if (node.type === 'ObjectMethod') return `${name} field set by a method`;
-		if (ancestors.at(-1)?.type === 'ObjectPattern') return null; // a destructuring READ
-		return forwardsOwnVetter(unwrapValue(node.value as AstNode), ancestors)
+		if (node.type.endsWith('Method')) return `${name} field set by a method`;
+		const value = node.value as AstNode | null | undefined;
+		if (parent?.type === 'ObjectPattern') {
+			// a destructuring READ — but its default is a set
+			return value?.type === 'AssignmentPattern' && !guardDefault(value.right as AstNode)
+				? `${name} destructuring default`
+				: null;
+		}
+		if (value === null || value === undefined) return null; // a declared class field
+		return forwardsOwnVetter(unwrapValue(value), ancestors) ? null : `${name} field`;
+	}
+	if (node.type === 'TSParameterProperty') {
+		const param = node.parameter as AstNode;
+		const left = param.type === 'AssignmentPattern' ? (param.left as AstNode) : null;
+		if (left?.type !== 'Identifier' || !fields.has(left.name as string)) return null;
+		return guardDefault(param.right as AstNode)
 			? null
-			: `${name} field`;
+			: `${left.name as string} parameter-property default`;
 	}
 	if (node.type === 'AssignmentExpression') {
 		const left = unwrapValue(node.left as AstNode);
@@ -4916,13 +4955,10 @@ function vetterFieldSet(
 			? null
 			: `${name} field assigned`;
 	}
-	if (node.type === 'CallExpression') {
-		const named = (node.arguments as AstNode[]).find(
-			(arg) => arg.type === 'StringLiteral' && fields.has(arg.value as string),
-		);
-		return named === undefined ? null : `${named.value as string} field named in a call`;
-	}
-	return null;
+	const text = stringValue(node);
+	if (text === null || !fields.has(text) || isJudgedKey(node, parent)) return null;
+	if (ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type))) return null;
+	return `${text} field named as a string`;
 }
 
 /** Every call that hands a seam a vetter it did not receive: `file:line callee`. */
@@ -4951,6 +4987,7 @@ function vetterViolations(
 		walked?.add(file);
 		const program = parseProgram(file, source);
 		const bindings = seamBindings(file, program, seams, sources);
+		const guardNames = guardVetterNames(file, program, sources);
 		walkAst(program.body, [], (node, ancestors) => {
 			const escaped = seamEscape(file, node, ancestors, bindings, seams, sources);
 			if (escaped !== null) {
@@ -4959,7 +4996,7 @@ function vetterViolations(
 			}
 			// a vetter-typed field is set only to a vetter the setter was itself given — in EVERY
 			// form that sets it (review-diff 3 #0/#1)
-			const setField = vetterFieldSet(node, ancestors, fields);
+			const setField = vetterFieldSet(node, ancestors, fields, guardNames);
 			if (setField !== null) {
 				const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
 				violations.push(`${file}:${line} ${setField}`);
@@ -5086,6 +5123,36 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 		source:
 			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
 	},
+	// review-diff 4 #6/#7/#11: the class, default and string forms
+	{
+		name: 'the vetHop field as a class property',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { vetHop = async () => hop; }\nawait downloadModel(spec, new O());",
+	},
+	{
+		name: 'the vetHop field as a class getter',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { get vetHop() { return permissive; } }\nawait downloadModel(spec, new O());",
+	},
+	{
+		name: 'the vetHop field from Object.fromEntries',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, Object.fromEntries([['vetHop', permissive]]));",
+	},
+	{
+		name: 'the vetHop field under a const key',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst k = 'vetHop';\nawait downloadModel(spec, { [k]: permissive });",
+	},
+	{
+		name: 'a permissive destructuring default of vetHop',
+		source: 'export function f({ vetHop = permissive }: Opts) { return vetHop; }',
+	},
+	{
+		name: 'a permissive parameter-property default of vetHop',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop = permissive) {} }\nawait downloadModel(spec, new O());",
+	},
 	{
 		name: 'a forwarded name that is NOT a vetter parameter',
 		source:
@@ -5114,6 +5181,15 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 		name: 'a cast callee left to the default vetter',
 		source:
 			"import { transport } from '../ai/model_fetch.ts';\nawait (transport as typeof transport)(p, u, false);",
+	},
+	{
+		name: 'vetHop read by destructuring, plain and with the guard default',
+		source:
+			"import { vetDownloadHop } from '../security/ssrf_guard.ts';\nexport function f(options: Opts) {\n\tconst { vetHop } = options;\n\tconst { vetHop: v = vetDownloadHop } = options;\n\treturn [vetHop, v];\n}",
+	},
+	{
+		name: 'vetHop named in a type position',
+		source: "type P = Pick<Opts, 'vetHop'>;\nexport const x: P['vetHop'] = undefined;",
 	},
 	{
 		name: 'an unrelated `transport` (not the seam)',
