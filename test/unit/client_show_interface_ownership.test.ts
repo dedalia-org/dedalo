@@ -45,7 +45,21 @@ else {
 	);
 	const COMMON_PATH = join(CLIENT_COMMON, 'common.js');
 
-	type SetContextVars = (self: Record<string, any>) => void;
+	/** The flags set_context_vars builds (button_edit_options is the one nested flag the legs read). */
+	type ShowInterface = Record<string, unknown> & {
+		button_edit_options: { action_mousedown: unknown };
+	};
+	/** the minimum `self` shape set_context_vars touches */
+	interface FakeSelf {
+		id: string;
+		context: Record<string, unknown>;
+		request_config_object: Record<string, unknown> | undefined;
+		show_interface?: ShowInterface;
+	}
+	/** It WRITES `self.show_interface` — the call asserts the field is there afterwards. */
+	type SetContextVars = (
+		self: FakeSelf,
+	) => asserts self is FakeSelf & { show_interface: ShowInterface };
 
 	const globals = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
@@ -98,11 +112,10 @@ else {
 			globals[key] = saved[key];
 	});
 
-	/** the minimum `self` shape set_context_vars touches */
 	const fake_self = (
 		context: Record<string, unknown> = {},
 		request_config_object?: Record<string, unknown>,
-	): Record<string, any> => ({
+	): FakeSelf => ({
 		id: 'ddo_test',
 		context: {
 			type: 'component',

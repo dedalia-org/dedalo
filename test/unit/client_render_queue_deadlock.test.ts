@@ -51,10 +51,19 @@ else {
 	mock.module(CSS_PATH, () => ({ ...real_css, get_inserted_rules: () => [] }));
 
 	const saved_globals: Record<string, unknown> = {};
-	const g = globalThis as Record<string, any>;
+	const g = globalThis as unknown as Record<string, unknown>;
 
-	function make_node(): Record<string, any> {
-		const node: Record<string, any> = {
+	/** The node a render mode answers: only what common.render touches on it. */
+	interface FakeNode {
+		nodeType: number;
+		replaced_with?: unknown;
+		replaceWith: (other: unknown) => void;
+		appendChild: () => void;
+		hasAttribute: () => boolean;
+	}
+
+	function make_node(): FakeNode {
+		const node: FakeNode = {
 			nodeType: 1,
 			replaceWith: (other: unknown) => {
 				node.replaced_with = other;
@@ -107,7 +116,14 @@ else {
 			return make_node();
 		};
 
-		const self: Record<string, any> = Object.create(common.prototype);
+		/** The probe instance: common.render and the render-pipeline state it leaves behind. */
+		interface RenderProbe {
+			render: (options: { render_mode: string }) => Promise<unknown>;
+			status?: unknown;
+			_render_waiter?: unknown;
+			_pending_render_options?: unknown;
+		}
+		const self: RenderProbe = Object.create(common.prototype);
 		Object.assign(self, {
 			id: 'render_queue_probe',
 			tipo: 'test1',

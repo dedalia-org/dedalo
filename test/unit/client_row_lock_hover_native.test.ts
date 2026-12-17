@@ -170,7 +170,7 @@ else {
 	const real_css = await import(CSS_PATH);
 	mock.module(CSS_PATH, () => ({ ...real_css, get_inserted_rules: () => [] }));
 
-	const g = globalThis as Record<string, any>;
+	const g = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 	beforeAll(() => {
 		for (const key of [
@@ -232,6 +232,11 @@ else {
 
 	describe('A. lock_rows: the release that reaches depth 0 thaws, in any order', () => {
 		let lock_rows: (owner: object) => Promise<(() => void) | null>;
+		/** The owner lock_rows freezes: its windows, and the nesting depth it keeps on it. */
+		interface LockOwner {
+			record_windows: Record<string, FakeWindow>;
+			row_lock_depth?: number;
+		}
 		beforeAll(async () => {
 			({ lock_rows } = await import(join(CLIENT_CORE, 'common', 'js', 'common.js')));
 		});
@@ -239,7 +244,7 @@ else {
 		test('nested holder releases LAST → the rows thaw', async () => {
 			const rows = fake_window();
 			const alt = fake_window();
-			const owner: Record<string, any> = { record_windows: { rows, alt } };
+			const owner: LockOwner = { record_windows: { rows, alt } };
 			const outer = await lock_rows(owner);
 			const inner = await lock_rows(owner);
 			expect(outer).toBeFunction();
@@ -255,7 +260,7 @@ else {
 
 		test('first holder releases LAST → the rows thaw (the order that always worked)', async () => {
 			const rows = fake_window();
-			const owner: Record<string, any> = { record_windows: { rows } };
+			const owner: LockOwner = { record_windows: { rows } };
 			const outer = await lock_rows(owner);
 			const inner = await lock_rows(owner);
 			inner?.();
@@ -266,7 +271,7 @@ else {
 
 		test('a nested acquire neither re-commits nor re-freezes; release is idempotent', async () => {
 			const rows = fake_window();
-			const owner: Record<string, any> = { record_windows: { rows } };
+			const owner: LockOwner = { record_windows: { rows } };
 			const outer = await lock_rows(owner);
 			const inner = await lock_rows(owner);
 			expect(rows.commits).toBe(1);
@@ -281,7 +286,7 @@ else {
 
 		test('re-acquire after a full release commits and freezes again; a stale release does nothing', async () => {
 			const rows = fake_window();
-			const owner: Record<string, any> = { record_windows: { rows } };
+			const owner: LockOwner = { record_windows: { rows } };
 			const first = await lock_rows(owner);
 			first?.();
 			const second = await lock_rows(owner);
@@ -298,7 +303,7 @@ else {
 			const node = new FakeEl('input');
 			(node as unknown as { focus: () => void }).focus = () => {};
 			rows.pending = [{ node, instance: null, index: 0 }];
-			const owner: Record<string, any> = { record_windows: { rows } };
+			const owner: LockOwner = { record_windows: { rows } };
 			g.confirm = () => false;
 			const release = await lock_rows(owner);
 			expect(release).toBeNull();
@@ -341,7 +346,7 @@ else {
 			}
 			const rendered: number[] = [];
 			const editors = new Map<number, FakeEl>();
-			const caller: Record<string, any> = {
+			const caller = {
 				model: 'component_portal',
 				tipo: 'test80',
 				ar_instances: [],
@@ -360,7 +365,7 @@ else {
 					fresh.parentElement = content_data;
 					content_data.children[index] = fresh;
 				}
-				const instance: Record<string, any> = {
+				const instance = {
 					status: 'rendered',
 					caller,
 					destroy: async () => {},
@@ -566,21 +571,31 @@ else {
 				content_data.appendChild(row);
 			}
 			const destroyed: object[] = [];
+			/** A client instance as the destroy cascade sees it. */
+			interface FakeInstance extends Record<string, unknown> {
+				status: string;
+				ar_instances?: FakeInstance[];
+				destroy?: (self?: boolean, deps?: boolean) => Promise<void>;
+			}
 			const make = (extra: Record<string, unknown> = {}) => {
-				const instance: Record<string, any> = { status: 'rendered', ...extra };
+				const instance: FakeInstance = { status: 'rendered', ...extra };
 				instance.destroy = async (_self?: boolean, deps?: boolean) => {
 					instance.status = 'destroyed';
 					destroyed.push(instance);
 					// the common.destroy cascade: children go, and leave the unsaved registry
 					if (deps)
-						for (const child of instance.ar_instances ?? []) await child.destroy(true, true);
+						for (const child of instance.ar_instances ?? []) await child.destroy?.(true, true);
 					unsaved.delete(instance);
 				};
 				return instance;
 			};
 			const window_row = make();
 			const other = make();
-			const owner: Record<string, any> = {
+			const owner: {
+				ar_instances: FakeInstance[];
+				row_hovers?: Record<string, unknown>;
+				[key: string]: unknown;
+			} = {
 				model: 'component_portal',
 				tipo: 'test80',
 				ar_instances: [window_row, other],
@@ -588,7 +603,7 @@ else {
 					rows: { size: 1, record_at: (i: number) => (i === 0 ? window_row : null) },
 				},
 			};
-			const made: { editor?: Record<string, any> } = {};
+			const made: { editor?: FakeInstance } = {};
 			const render_hover = async () => {
 				const hover = make({ caller: owner });
 				made.editor = make({ caller: hover });
@@ -600,11 +615,11 @@ else {
 			const controller = delegate_row_hover({ caller: owner, content_data, render_hover });
 			fire('pointerover', content_data.children[0] as FakeEl);
 			await controller.idle();
-			const hover = controller.instance as Record<string, any>;
+			const hover = controller.instance as FakeInstance;
 			expect(hover, 'the hover overlay is live').toBeTruthy();
 			expect(owner.ar_instances).toContain(hover);
 			// the user typed in the overlay; the save failed → still unsaved
-			const editor = made.editor as Record<string, any>;
+			const editor = made.editor as FakeInstance;
 			unsaved.add(editor);
 			if (save_fails) failing.add(editor);
 			return { owner, controller, hover, editor, window_row, other, destroyed };

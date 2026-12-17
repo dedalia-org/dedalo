@@ -33,6 +33,7 @@ import { rqoSchema, SOURCE_PROPERTIES_BYTES } from '../../src/core/concepts/rqo.
 import { CLIENT_MAX_LIMIT } from '../../src/core/concepts/sqo.ts';
 import {
 	clientNamesWithin,
+	type JudgedConfig,
 	resolveClientConfig,
 } from '../../src/core/relations/request_config/client_config.ts';
 import { readComponentData, readSection } from '../../src/core/section/read.ts';
@@ -55,7 +56,29 @@ const SF = `${TLD}7`; // field of S
 const UNCONFIGURED = `${TLD}8`; // a section P does not target
 const PUBLIC_LIST = 'dd1324'; // tools register: RULE_READ for every user
 
-const P_CONFIG = {
+/** One ddo of a config item: every key a client may send or forge. */
+type ConfigDdo = Record<string, unknown>;
+/** A config item as a client sends it — a forgery may set any sqo / show key. */
+interface ConfigItem {
+	sqo: Record<string, unknown>;
+	show: { ddo_map: [ConfigDdo, ...ConfigDdo[]] };
+}
+/** Properties carrying config items: what the door judges, and the shape it serves back. */
+interface ConfigProperties extends Record<string, unknown> {
+	source: { request_config: [ConfigItem, ...ConfigItem[]] };
+}
+
+/** The judged config's items (the door serves the client's shape back, branded). */
+function itemsOf(judged: JudgedConfig | undefined): ConfigItem[] {
+	return (judged as unknown as ConfigProperties | undefined)?.source.request_config ?? [];
+}
+
+/** The judged config's `source` (undefined: no override was served). */
+function sourceOf(judged: JudgedConfig | undefined): unknown {
+	return (judged as unknown as ConfigProperties | undefined)?.source;
+}
+
+const P_CONFIG: ConfigProperties = {
 	source: {
 		request_config: [
 			{
@@ -79,7 +102,7 @@ const SECTION_NODE = { model: 'section', parent: 'dd14', relations: [{ tipo: 'te
 const TOOL = 'tool_cataloging';
 const TOOL_NODE = `${TLD}10`;
 const TOOL_PROPS = (() => {
-	const properties = structuredClone(P_CONFIG) as { source: { request_config: any[] } };
+	const properties = structuredClone(P_CONFIG);
 	properties.source.request_config[0].show.ddo_map.push({ tipo: SF, parent: F1, section_tipo: S });
 	return properties;
 })();
@@ -91,7 +114,8 @@ const S_LIST_CONFIG = {
 };
 // A portal with TWO items: item 0 declares no sections, item 1 targets [T2].
 const P_TWO = `${TLD}11`;
-const P_TWO_CONFIG = {
+/** Items that declare only an sqo (no show): narrowing reads and sets nothing else. */
+const P_TWO_CONFIG: { source: { request_config: { sqo: Record<string, unknown> }[] } } = {
 	source: {
 		request_config: [
 			{ sqo: { limit: 5 } },
@@ -203,8 +227,8 @@ afterAll(async () => {
 // ---------------------------------------------------------------- the matrix
 
 /** P's config item with `edit` applied to a clone (the client's forged properties). */
-function forgedConfig(edit: (item: Record<string, any>) => void): Record<string, unknown> {
-	const properties = structuredClone(P_CONFIG) as Record<string, any>;
+function forgedConfig(edit: (item: ConfigItem) => void): Record<string, unknown> {
+	const properties = structuredClone(P_CONFIG);
 	edit(properties.source.request_config[0]);
 	return properties;
 }
@@ -258,7 +282,7 @@ const REFUSED: Record<string, Record<string, unknown>> = {
 		item.sqo.section_tipo = [UNCONFIGURED];
 	}),
 	'an extra config item': (() => {
-		const properties = structuredClone(P_CONFIG) as Record<string, any>;
+		const properties = structuredClone(P_CONFIG);
 		properties.source.request_config.push(structuredClone(properties.source.request_config[0]));
 		return properties;
 	})(),
@@ -286,7 +310,7 @@ async function narrowedSections(sections: unknown[], who: IdentityName): Promise
 			}),
 			principals[who],
 		);
-		return (judged as any).source.request_config[0].sqo.section_tipo;
+		return itemsOf(judged)[0]?.sqo.section_tipo;
 	} catch (error) {
 		return (error as { code?: string }).code;
 	}
@@ -397,7 +421,7 @@ describe('RCY-027: client section names judged before resolution, bounded', () =
 describe('what a client MAY change', () => {
 	test('an exact echo of the ontology config is accepted unchanged', async () => {
 		const judged = await judge(structuredClone(P_CONFIG), principals.crossGrant);
-		expect((judged as any).source).toEqual(P_CONFIG.source);
+		expect(sourceOf(judged)).toEqual(P_CONFIG.source);
 	});
 
 	test('presentation keys apply; server-owned tool_config never does', async () => {
@@ -416,7 +440,7 @@ describe('what a client MAY change', () => {
 			}),
 			principals.own,
 		);
-		expect((judged as any).source.request_config[0].show.ddo_map).toEqual([
+		expect(itemsOf(judged)[0]?.show.ddo_map).toEqual([
 			{ tipo: F2, parent: 'self', section_tipo: T2, view: 'text' },
 		]);
 	});
@@ -428,7 +452,7 @@ describe('what a client MAY change', () => {
 			}),
 			principals.own,
 		);
-		expect((judged as any).source.request_config[0].sqo.limit).toBe(CLIENT_MAX_LIMIT);
+		expect(itemsOf(judged)[0]?.sqo.limit).toBe(CLIENT_MAX_LIMIT);
 	});
 
 	test('no source.properties → no override (the builders read the ontology)', async () => {
@@ -525,14 +549,14 @@ describe("a held tool's entry is a base only for the tool holder (S2-c)", () => 
 
 	test('the HOLDER is served the tool layout', async () => {
 		const judged = await judge(structuredClone(TOOL_PROPS), toolPrincipals.holder);
-		expect((judged as any).source.request_config[0].show.ddo_map).toHaveLength(3);
+		expect(itemsOf(judged)[0]?.show.ddo_map).toHaveLength(3);
 	});
 
 	test('a presentation-only entry is selected AS ITSELF for the holder, the own config for the rest', async () => {
 		const asHolder = await judge(structuredClone(TOOL_VIEW_ONLY), toolPrincipals.holder);
 		expect({ ...asHolder }).toEqual(TOOL_VIEW_ONLY);
 		const asToolless = await judge(structuredClone(TOOL_VIEW_ONLY), toolPrincipals.toolless);
-		expect((asToolless as any).source).toEqual(P_CONFIG.source);
+		expect(sourceOf(asToolless)).toEqual(P_CONFIG.source);
 		expect(asToolless?.view).toBe('mosaic');
 	});
 
@@ -595,14 +619,16 @@ describe("the section read judges narrowing with the CALLER's grants (principal 
 describe("narrowing an item is judged against THAT item's targets (S3 #12)", () => {
 	const P_TWO_TARGET = { tipo: P_TWO, sectionTipo: S, mode: 'edit', model: 'component_portal' };
 	const narrow = (position: number, sections: string[]) => {
-		const properties = structuredClone(P_TWO_CONFIG) as { source: { request_config: any[] } };
-		properties.source.request_config[position].sqo.section_tipo = sections;
+		const properties = structuredClone(P_TWO_CONFIG);
+		const item = properties.source.request_config[position];
+		if (item === undefined) throw new Error(`P_TWO has no config item ${position}`);
+		item.sqo.section_tipo = sections;
 		return resolveClientConfig({ source: { properties } }, principals.own, P_TWO_TARGET);
 	};
 
 	test('control: item 1 narrows to its own [T2]', async () => {
 		const judged = await narrow(1, [T2]);
-		expect((judged as any).source.request_config[1].sqo.section_tipo).toEqual([T2]);
+		expect(itemsOf(judged)[1]?.sqo.section_tipo).toEqual([T2]);
 	});
 
 	test("item 0 cannot take item 1's target", async () => {

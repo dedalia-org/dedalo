@@ -70,7 +70,7 @@ else {
 		},
 	}));
 
-	const g = globalThis as Record<string, any>;
+	const g = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 	// biome-ignore lint/suspicious/noExplicitAny: the class under test is untyped client JS
 	let DDModal: any = null;

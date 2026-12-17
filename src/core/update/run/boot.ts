@@ -395,7 +395,7 @@ export async function probeDatabaseForConfirmation(
  */
 export async function settleBootConfirmationWhenReachable(options: {
 	probe: () => Promise<boolean>;
-	settle: () => Promise<BootConfirmOutcome | 'resumed' | void>;
+	settle: () => Promise<BootConfirmOutcome | 'resumed'> | Promise<void>;
 	stopping: () => boolean;
 	wait?: (ms: number) => Promise<void>;
 }): Promise<'settled' | 'stopped'> {
@@ -419,7 +419,7 @@ function sayWaitingOnce(attempt: number): void {
 
 /** One settle attempt: true unless the confirmation itself FAILED (RCY-315: retried). */
 async function settledOnce(
-	settle: () => Promise<BootConfirmOutcome | 'resumed' | void>,
+	settle: () => Promise<BootConfirmOutcome | 'resumed'> | Promise<void>,
 ): Promise<boolean> {
 	const outcome = await settle().catch((error) => {
 		console.error('[code update] boot confirmation errored:', error);

@@ -57,7 +57,36 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-async function runDriver(mediaTable: string): Promise<Record<string, any>> {
+/** One AV fragment an endpoint answers: the keys the legs read, among the rest it carries. */
+interface AvFragment extends Record<string, unknown> {
+	transcription: string;
+	media: {
+		video_url: string;
+		image_url: string;
+		subtitles_url: string;
+		tc_in?: number;
+		tc_out?: number;
+	};
+	speakers: unknown[];
+}
+
+/** An endpoint's answer: the HTTP status and its JSON body (a problem document when refused). */
+interface Answer<Data> {
+	status: number;
+	body: { data: Data; type?: string };
+}
+
+/** What DRIVER prints: one answer per probed path. */
+interface DriverOut {
+	tag: Answer<AvFragment>;
+	window: Answer<AvFragment>;
+	missingTag: Answer<unknown>;
+	media: Answer<AvFragment[]>;
+	interview: Answer<AvFragment[]>;
+	numeric: Answer<AvFragment>;
+}
+
+async function runDriver(mediaTable: string): Promise<DriverOut> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
 		cwd: API_DIR,
 		env: {
@@ -92,7 +121,7 @@ async function runDriver(mediaTable: string): Promise<Record<string, any>> {
 	const line = stdout.trim().split('\n').pop() ?? '';
 	if (code !== 0 || !line.startsWith('{'))
 		throw new Error(`driver exited ${code}: ${stderr.slice(-2000)} ${stdout.slice(-500)}`);
-	return JSON.parse(line);
+	return JSON.parse(line) as DriverOut;
 }
 
 async function dropTables(): Promise<void> {
@@ -101,8 +130,8 @@ async function dropTables(): Promise<void> {
 		await pool.unsafe(`DROP TABLE IF EXISTS \`${table}\``, []);
 }
 
-let out: Record<string, any>;
-let unconfigured: Record<string, any>;
+let out: DriverOut;
+let unconfigured: DriverOut;
 
 beforeAll(async () => {
 	await requireSuiteMariadb(import.meta.path, [TARGET_DATABASE]);
@@ -254,19 +283,19 @@ describe('TODO-108 — Publication API v2 AV endpoints on the published (split) 
 	test('av-fragments on the audiovisual table: that record, its own media', () => {
 		expect(out.media.status).toBe(200);
 		expect(out.media.body.data).toHaveLength(1);
-		const [fragment] = out.media.body.data;
-		expect(fragment.transcription).toContain('<mark>guerra</mark>');
-		expect(fragment.media.video_url.startsWith(`${VIDEO_84}?vbegin=`)).toBe(true);
-		expect(fragment.media.image_url).toBe('/dedalo/media/av/posterframe/test35_test3_84.jpg');
-		expect(fragment.media.subtitles_url.startsWith(`${SUBTITLES_84}&tc_in=`)).toBe(true);
+		const fragment = out.media.body.data[0];
+		expect(fragment?.transcription).toContain('<mark>guerra</mark>');
+		expect(fragment?.media.video_url.startsWith(`${VIDEO_84}?vbegin=`)).toBe(true);
+		expect(fragment?.media.image_url).toBe('/dedalo/media/av/posterframe/test35_test3_84.jpg');
+		expect(fragment?.media.subtitles_url.startsWith(`${SUBTITLES_84}&tc_in=`)).toBe(true);
 	});
 
 	test('av-fragments on the interview: every related tape, each fragment with its tape’s media', () => {
 		expect(out.interview.status).toBe(200);
 		expect(
-			out.interview.body.data.map((fragment: any) => fragment.media.video_url.split('?')[0]),
+			out.interview.body.data.map((fragment) => fragment.media.video_url.split('?')[0]),
 		).toEqual([VIDEO_84, '/dedalo/media/av/404/test35_test3_85.mp4']);
-		expect(out.interview.body.data[1].media.subtitles_url).toBe('');
+		expect(out.interview.body.data[1]?.media.subtitles_url).toBe('');
 	});
 
 	test('av-indexation-fragment: an interview relation stored as JSON numbers still yields its speakers', () => {
@@ -276,13 +305,13 @@ describe('TODO-108 — Publication API v2 AV endpoints on the published (split) 
 	});
 
 	test('a database without the AV media table: 501 av-not-configured on both endpoints', () => {
-		for (const key of ['tag', 'interview']) {
+		for (const key of ['tag', 'interview'] as const) {
 			expect(unconfigured[key].status).toBe(501);
 			expect(unconfigured[key].body.type).toBe('https://dedalo.dev/api/problems/av-not-configured');
 		}
 		// Any other table that carries the transcription itself is still searched (no media join).
 		expect(unconfigured.media.status).toBe(200);
-		expect(unconfigured.media.body.data[0].media.video_url.startsWith(`${VIDEO_84}?vbegin=`)).toBe(
+		expect(unconfigured.media.body.data[0]?.media.video_url.startsWith(`${VIDEO_84}?vbegin=`)).toBe(
 			true,
 		);
 	});

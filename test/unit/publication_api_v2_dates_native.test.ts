@@ -51,7 +51,41 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-async function runDriver(): Promise<Record<string, any>> {
+/** One published row: the columns its probe asked for. */
+interface Row extends Record<string, unknown> {
+	section_id: number;
+}
+
+/** A row whose `documentos` relation was resolved into the image rows. */
+interface ResolvedRow extends Row {
+	documentos: { section_id: number; dating: string }[];
+}
+
+/** An endpoint's answer: the HTTP status and its JSON body. */
+interface Answer<Data> {
+	status: number;
+	body: { data: Data };
+}
+
+/** One batch sub-query's result. */
+interface BatchResult {
+	id: string;
+	status: number;
+	data: { data: Row[] };
+}
+
+/** What DRIVER prints: one answer per probe, and the batch. */
+interface DriverOut {
+	fields: Answer<Row[]>;
+	list: Answer<Row[]>;
+	sortedDesc: Answer<Row[]>;
+	dateFilter: Answer<Row[]>;
+	whole: Answer<Row[]>;
+	resolved: Answer<ResolvedRow[]>;
+	batch: { results: BatchResult[] };
+}
+
+async function runDriver(): Promise<DriverOut> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
 		cwd: API_DIR,
 		env: {
@@ -75,7 +109,7 @@ async function runDriver(): Promise<Record<string, any>> {
 	const line = stdout.trim().split('\n').pop() ?? '';
 	if (code !== 0 || !line.startsWith('{'))
 		throw new Error(`driver exited ${code}: ${stderr.slice(-2000)} ${stdout.slice(-500)}`);
-	return JSON.parse(line);
+	return JSON.parse(line) as DriverOut;
 }
 
 async function dropTables(): Promise<void> {
@@ -86,7 +120,7 @@ async function dropTables(): Promise<void> {
 /** Zero / partial dates need a permissive sql_mode for THIS statement only (no session state left). */
 const permissive = (sql: string) => `SET STATEMENT sql_mode='' FOR ${sql}`;
 
-let out: Record<string, any>;
+let out: DriverOut;
 
 beforeAll(async () => {
 	await requireSuiteMariadb(import.meta.path, [TARGET_DATABASE]);
@@ -153,16 +187,12 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null },
 			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null },
 		]);
-		expect(out.sortedDesc.body.data.map((row: { section_id: number }) => row.section_id)).toEqual([
-			82, 76, 51, 77, 75, 84,
-		]);
+		expect(out.sortedDesc.body.data.map((row) => row.section_id)).toEqual([82, 76, 51, 77, 75, 84]);
 	});
 
 	test('a filter on a date column still compares the stored DATE', () => {
 		expect(out.dateFilter.status).toBe(200);
-		expect(
-			out.dateFilter.body.data.map((row: { section_id: number }) => row.section_id).sort(),
-		).toEqual([82]);
+		expect(out.dateFilter.body.data.map((row) => row.section_id).sort()).toEqual([82]);
 	});
 
 	test('no `fields` (the whole row) answers 200', () => {
@@ -174,9 +204,9 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 
 	test('relation resolution over rows with partial dates resolves objects, in stored order', () => {
 		expect(out.resolved.status).toBe(200);
-		const docs = out.resolved.body.data[0].documentos;
-		expect(docs.map((row: { section_id: number }) => row.section_id)).toEqual([224, 223, 160, 161]);
-		expect(docs.map((row: { dating: string }) => row.dating)).toEqual([
+		const docs = out.resolved.body.data[0]?.documentos ?? [];
+		expect(docs.map((row) => row.section_id)).toEqual([224, 223, 160, 161]);
+		expect(docs.map((row) => row.dating)).toEqual([
 			'1984-00-00',
 			'1984-00-00',
 			'2011-00-00',
@@ -185,12 +215,10 @@ describe('TODO-106 — Publication API v2 serves temporal columns as stored', ()
 	});
 
 	test('batch over rows with partial dates: every sub-query 200', () => {
-		const byId = Object.fromEntries(
-			out.batch.results.map((result: { id: string }) => [result.id, result]),
-		);
-		expect(byId.events.status).toBe(200);
-		expect(byId.events.data.data).toHaveLength(6);
-		expect(byId.image.status).toBe(200);
-		expect(byId.image.data.data[0].dating).toBe('2011-00-00');
+		const byId = Object.fromEntries(out.batch.results.map((result) => [result.id, result]));
+		expect(byId.events?.status).toBe(200);
+		expect(byId.events?.data.data).toHaveLength(6);
+		expect(byId.image?.status).toBe(200);
+		expect(byId.image?.data.data[0]?.dating).toBe('2011-00-00');
 	});
 });

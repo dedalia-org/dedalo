@@ -190,6 +190,12 @@
 			"!**/test/parity/fixtures/oracle_harvest",
 			"!**/src/core/components/**/*/samples/**/*.json",
 			"!**/.claude_migration_component_alias_preimage.json",
+			// The builder byte-identity snapshot (builder_shallow_snapshot.test.ts):
+			// captured from the unmodified search builders 2026-09-24, edited only as a
+			// named WC rewrite, read parsed. 1.3 MiB — over files.maxSize, so biome
+			// skipped it with a warning anyway; the exclusion states it instead of the
+			// size limit hiding it.
+			"!**/test/fixtures/builder_shallow_snapshot.json",
 
 			// INSTALL SEED DATA (gzipped pg dumps + generated registries), machine
 			// written and machine read.

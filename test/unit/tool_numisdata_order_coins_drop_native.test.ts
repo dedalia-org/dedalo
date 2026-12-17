@@ -210,7 +210,7 @@ else {
 	const real_css = await import(CSS_PATH);
 	mock.module(CSS_PATH, () => ({ ...real_css, get_inserted_rules: () => [] }));
 
-	const g = globalThis as Record<string, any>;
+	const g = globalThis as unknown as Record<string, unknown>;
 	const saved: Record<string, unknown> = {};
 	// biome-ignore lint/suspicious/noExplicitAny: the module under test is untyped client JS
 	let coins: any;
@@ -340,7 +340,20 @@ else {
 
 		const assigned: Array<{ caller: unknown; locator: unknown }> = [];
 		let rebuilds = 0;
-		const self: Record<string, any> = {
+		/** The tool instance: its two portals, the assign door, and what build() leaves on it. */
+		interface ToolSelf {
+			node: { content_data: { right_container: FakeEl } };
+			ordered_coins: Record<string, unknown> & {
+				record_windows: { rows: unknown };
+				row_lock_depth?: number;
+				/** build() subscribes into it (the leg seeds it empty). */
+				events_tokens?: unknown[];
+			};
+			coins: Record<string, unknown>;
+			assign_element: (options: { caller: unknown; locator: unknown }) => Promise<boolean>;
+			error?: unknown;
+		}
+		const self: ToolSelf = {
 			node: { content_data: { right_container: new FakeEl('right_container') } },
 			ordered_coins: {
 				record_windows: { rows: page1.record_window },
@@ -476,7 +489,7 @@ else {
 			try {
 				expect(await tool.prototype.build.call(s.self, false)).toBe(true);
 				expect(s.self.error, 'build() ran its role loop without throwing').toBeUndefined();
-				expect(ordered_coins.events_tokens.length, 'window_blur_ + add_row_').toBe(2);
+				expect((ordered_coins.events_tokens ?? []).length, 'window_blur_ + add_row_').toBe(2);
 
 				// a full portal refresh: a NEW wrapper (page 2) replaces the bound one
 				const page2 = s.make_rows('p2');
@@ -504,7 +517,7 @@ else {
 				expect(fresh.listeners.get('drop')?.length, 'fresh wrapper bound once').toBe(1);
 				expect(s.wrapper.listeners.get('drop')?.length, 'old wrapper not re-bound').toBe(1);
 			} finally {
-				for (const token of ordered_coins.events_tokens) event_manager.unsubscribe(token);
+				for (const token of ordered_coins.events_tokens ?? []) event_manager.unsubscribe(token);
 				common_build.mockRestore();
 				errors.mockRestore();
 			}

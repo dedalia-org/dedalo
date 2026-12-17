@@ -141,6 +141,7 @@ const EXPECTED_EXCLUSIONS = [
 	'!**/test/parity/fixtures/oracle_harvest',
 	'!**/src/core/components/**/*/samples/**/*.json',
 	'!**/.claude_migration_component_alias_preimage.json',
+	'!**/test/fixtures/builder_shallow_snapshot.json',
 	// Install seed data and generated registries.
 	'!**/install/import',
 	'!**/tools/**/*/register.json',

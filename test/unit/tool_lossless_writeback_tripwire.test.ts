@@ -444,13 +444,24 @@ else {
 	});
 
 	/** A DOM node with only what the tool's status/overlay writes touch. */
-	function fakeNode(): Record<string, any> {
-		const node: Record<string, any> = {
+	interface FakeNode {
+		className: string;
+		textContent: string;
+		innerHTML: string;
+		innerText: string;
+		children: unknown[];
+		classList: { add: () => void; remove: () => void };
+		appendChild: (child: unknown) => void;
+		replaceChildren: (...children: unknown[]) => void;
+	}
+
+	function fakeNode(): FakeNode {
+		const node: FakeNode = {
 			className: '',
 			textContent: '',
 			innerHTML: '',
 			innerText: '',
-			children: [] as unknown[],
+			children: [],
 			classList: { add: () => {}, remove: () => {} },
 			appendChild: (child: unknown) => {
 				node.children.push(child);
@@ -463,12 +474,14 @@ else {
 	}
 
 	/** Every line of text the status area ended up carrying, flattened. */
-	function statusLines(container: Record<string, any>): string[] {
+	function statusLines(container: FakeNode): string[] {
 		const lines: string[] = [];
-		for (const child of container.children as Record<string, any>[]) {
+		// the tool appends real-looking elements (createElement → fakeNode) or plain
+		// objects; only their text slots are read, so each is read as a partial node
+		for (const child of container.children as Partial<FakeNode>[]) {
 			if (typeof child.textContent === 'string' && child.textContent !== '')
 				lines.push(child.textContent);
-			for (const line of (child.children ?? []) as Record<string, any>[]) {
+			for (const line of (child.children ?? []) as Partial<FakeNode>[]) {
 				if (typeof line.textContent === 'string') lines.push(line.textContent);
 			}
 		}
@@ -501,30 +514,32 @@ else {
 			save?: () => Promise<unknown>;
 			dbData?: Record<string, unknown>;
 			refreshFails?: boolean;
-			beforeSettle?: (status: ReturnType<typeof fakeNode>) => void;
+			beforeSettle?: (status: FakeNode) => void;
 		}
 
 		async function runTranslation(
 			messages: { status: string; data: Record<string, unknown> }[],
 			behaviour: TargetBehaviour = {},
 		) {
-			const globals = globalThis as Record<string, any>;
+			const globals = globalThis as unknown as Record<string, unknown>;
 			const savedDocument = globals.document;
 			const savedWorker = globals.Worker;
-			let worker: Record<string, any> | null = null;
-			globals.document = { createElement: () => fakeNode() };
-			globals.Worker = class {
+			/** The stub the tool constructs as its Worker; the leg drives its onmessage. */
+			class StubWorker {
 				onmessage: ((event: { data: unknown }) => void) | null = null;
 				onerror: ((event: unknown) => void) | null = null;
 				posted: unknown[] = [];
 				constructor() {
-					worker = this as unknown as Record<string, any>;
+					created.push(this);
 				}
 				postMessage(message: unknown) {
 					this.posted.push(message);
 				}
 				terminate() {}
-			};
+			}
+			const created: StubWorker[] = [];
+			globals.document = { createElement: () => fakeNode() };
+			globals.Worker = StubWorker;
 			try {
 				const { translate_component_browser, dispose_browser_worker } = await import(
 					'../../tools/tool_lang/js/browser_translation.js'
@@ -534,7 +549,13 @@ else {
 				// one. dispose_browser_worker is the tool's own way of dropping it.
 				dispose_browser_worker();
 				const saves: unknown[] = [];
-				const target: Record<string, any> = {
+				/** The target component: its live `data` (what the operator sees), the stored baseline, save and refresh. */
+				const target: {
+					data: { value: unknown[]; entries: unknown[] };
+					db_data: Record<string, unknown>;
+					save: (items: unknown) => Promise<unknown>;
+					refresh: () => Promise<unknown>;
+				} = {
 					data: { value: [STORED], entries: [{ id: 7, value: STORED }] },
 					db_data: behaviour.dbData ?? { entries: [{ id: 7, value: STORED }] },
 					save: (items: unknown) => {
@@ -569,9 +590,11 @@ else {
 				});
 				// the orchestrator awaits get_json_langs before it builds the worker
 				await new Promise((done) => setTimeout(done, 20));
-				if (worker === null) throw new Error('the tool never created its worker');
+				const worker = created[0];
+				if (worker === undefined) throw new Error('the tool never created its worker');
 				for (const message of messages) {
-					(worker as Record<string, any>).onmessage({ data: message });
+					if (worker.onmessage === null) throw new Error('the tool never listened to its worker');
+					worker.onmessage({ data: message });
 				}
 				behaviour.beforeSettle?.(status);
 				let rejected = false;
