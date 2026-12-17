@@ -691,6 +691,10 @@ export interface OpsConfig {
 	/** Bare time-machine COUNT(*) cache TTL backstop ms, 0 = no cache/exact
 	 * (TM_COUNT_CACHE_TTL_MS). */
 	readonly tmCountCacheTtlMs: number;
+	/** The mirror recomputes ONE save's propagation runs inline (every edge, its
+	 * cascade included); past it an edge's targets are deferred to durable
+	 * dd1604 rows drained by a background job (OBSERVER_INLINE_TARGETS_MAX, min 1). */
+	readonly observerInlineTargetsMax: number;
 	/** Bun.serve idleTimeout SECONDS for both listeners (SERVER_IDLE_TIMEOUT_S).
 	 * Bun's default 10 s killed any slow request on the TCP listener (S2-33);
 	 * 255 is Bun's maximum. */
@@ -1449,6 +1453,7 @@ export const config: DedaloConfig = Object.freeze({
 		dbMaintenancePoolMax: Math.max(1, readNumber('DB_MAINTENANCE_POOL_MAX')),
 		searchLateRowLookupOffset: Math.max(-1, readNumber('SEARCH_LATE_ROW_LOOKUP_OFFSET')),
 		tmCountCacheTtlMs: Math.max(0, readNumber('TM_COUNT_CACHE_TTL_MS')),
+		observerInlineTargetsMax: Math.max(1, readNumber('OBSERVER_INLINE_TARGETS_MAX')),
 		idleTimeoutSeconds: Math.min(255, Math.max(1, readNumber('SERVER_IDLE_TIMEOUT_S'))),
 		shutdownGraceMs: Math.max(0, readNumber('SERVER_SHUTDOWN_GRACE_MS')),
 		apiJsonBodyAnonBytes: readNumber('SERVER_MAX_JSON_BODY_ANON_BYTES'),

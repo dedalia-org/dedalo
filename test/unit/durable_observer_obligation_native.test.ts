@@ -54,6 +54,7 @@ import {
 	insertMatrixRecordWithCounter,
 	insertMatrixRecordWithExplicitId,
 	insertMatrixRowSequenceId,
+	insertMatrixRowsSequenceId,
 	lockMatrixRowsForKeyShare,
 	lockMatrixRowsForUpdate,
 	pruneMatrixEventRowsByAge,
@@ -994,13 +995,22 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			() => insertMatrixRowSequenceId(T, 'dd1604', { string: { dd1608: [] } }, token),
 		],
 		[
+			'insertMatrixRowsSequenceId',
+			() => insertMatrixRowsSequenceId(T, 'dd1604', [{ string: { dd1608: [] } }], token),
+		],
+		[
 			'pruneMatrixEventRowsByAge',
 			() => pruneMatrixEventRowsByAge(T, '2999-01-01T00:00:00Z', { apply: true } as never),
 		],
 		['deleteMatrixRecord', () => deleteMatrixRecord(T, 'dd1604', id, token)],
 	];
-	/** The doors whose signature carries a capability (the store's three). */
-	const CAPABLE = ['updateMatrixKeysData', 'insertMatrixRowSequenceId', 'deleteMatrixRecord'];
+	/** The doors whose signature carries a capability (the store's four). */
+	const CAPABLE = [
+		'updateMatrixKeysData',
+		'insertMatrixRowSequenceId',
+		'insertMatrixRowsSequenceId',
+		'deleteMatrixRecord',
+	];
 
 	test('the door census is DERIVED and fails closed: every export classified off the parsed source (call graph to the table gate), hand lists equal', () => {
 		const source = readFileSync(
@@ -1082,6 +1092,7 @@ const id = ${id};
 const calls = {
 	updateMatrixKeysData: (...extra) => mw.updateMatrixKeysData(T, 'dd1604', id, [{ column: 'string', key: 'dd1608', value: [{ value: 'failed' }] }], ...extra),
 	insertMatrixRowSequenceId: (...extra) => mw.insertMatrixRowSequenceId(T, 'dd1604', { string: { dd1608: [] } }, ...extra),
+	insertMatrixRowsSequenceId: (...extra) => mw.insertMatrixRowsSequenceId(T, 'dd1604', [{ string: { dd1608: [] } }], ...extra),
 	deleteMatrixRecord: (...extra) => mw.deleteMatrixRecord(T, 'dd1604', id, ...extra),
 };
 const refusals = [];

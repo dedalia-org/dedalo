@@ -23,7 +23,7 @@
  * THE DOOR IS INTERNAL. No TM row, no Activity row: a task is bookkeeping of
  * the engine, not a curator's write (dd1604 is consultation-only — every user
  * door refuses it). Its section_id comes from the table's OWN sequence
- * (matrix_write.ts insertMatrixRowSequenceId — the activity shape): a
+ * (matrix_write.ts insertMatrixRowSequenceId / insertMatrixRowsSequenceId — the activity shape): a
  * matrix_counter allocation would hold the dd1604 counter row lock until the
  * CALLER's transaction commits, so every observed save of the instance would
  * queue behind any long import (owner ruling 2026-11-28; the counter doors
@@ -43,7 +43,9 @@ import { encodeForJsonb } from '../db/json_codec.ts';
 import {
 	deleteMatrixRecord,
 	insertMatrixRowSequenceId,
+	insertMatrixRowsSequenceId,
 	type MatrixKeyWrite,
+	type MatrixWriteValues,
 	registerTableWriteCapability,
 	updateMatrixKeysData,
 } from '../db/matrix_write.ts';
@@ -170,11 +172,45 @@ export interface NewPendingTask {
  * counted (obligation_ledger.ts persistInline).
  */
 export async function insertPendingTask(task: NewPendingTask): Promise<number> {
-	const t = PENDING_TASK_TIPOS;
 	// The stamp names THIS process only while its liveness lease is held — a
 	// peer probing it then sees it alive (held once per process, detached).
 	await holdProcessLiveness();
-	const values = {
+	try {
+		return await insertMatrixRowSequenceId(
+			PENDING_TASK_TABLE,
+			PENDING_TASK_SECTION_TIPO,
+			taskValues(task),
+			PENDING_TASK_WRITE_CAPABILITY,
+		);
+	} catch (error) {
+		throw missingTableRefusal(error, task.kind);
+	}
+}
+
+/**
+ * WRITE many new tasks in ONE statement (insertPendingTask's contract, one
+ * round trip — the obligation ledger's deferred recomputes, RCZ-012) and return
+ * their section_ids ASCENDING (not paired with `tasks`). Empty → [].
+ */
+export async function insertPendingTasks(tasks: readonly NewPendingTask[]): Promise<number[]> {
+	if (tasks.length === 0) return [];
+	await holdProcessLiveness();
+	try {
+		return await insertMatrixRowsSequenceId(
+			PENDING_TASK_TABLE,
+			PENDING_TASK_SECTION_TIPO,
+			tasks.map(taskValues),
+			PENDING_TASK_WRITE_CAPABILITY,
+		);
+	} catch (error) {
+		throw missingTableRefusal(error, tasks[0]?.kind ?? '');
+	}
+}
+
+/** A task's row: owner stamp + every slot, one item each. */
+function taskValues(task: NewPendingTask): MatrixWriteValues {
+	const t = PENDING_TASK_TIPOS;
+	return {
 		data: { [PENDING_TASK_OWNER_KEY]: processBootId() },
 		string: {
 			[t.kind]: textItems(task.kind),
@@ -209,20 +245,15 @@ export async function insertPendingTask(task: NewPendingTask): Promise<number> {
 			t.who,
 		]),
 	};
-	try {
-		return await insertMatrixRowSequenceId(
-			PENDING_TASK_TABLE,
-			PENDING_TASK_SECTION_TIPO,
-			values,
-			PENDING_TASK_WRITE_CAPABILITY,
-		);
-	} catch (error) {
-		if (sqlStateOf(error) !== UNDEFINED_TABLE) throw error;
-		throw new DedaloError('internal.invariant', {
-			message: `pending tasks: table '${PENDING_TASK_TABLE}' is missing — migration 0016_matrix_pending_task.sql has not run on this database; a ${task.kind} cannot be recorded durably`,
-			coordinates: { table: PENDING_TASK_TABLE, migration: '0016_matrix_pending_task.sql' },
-		});
-	}
+}
+
+/** A missing table (0016 not applied) → the loud refusal; any other error as it came. */
+function missingTableRefusal(error: unknown, kind: string): unknown {
+	if (sqlStateOf(error) !== UNDEFINED_TABLE) return error;
+	return new DedaloError('internal.invariant', {
+		message: `pending tasks: table '${PENDING_TASK_TABLE}' is missing — migration 0016_matrix_pending_task.sql has not run on this database; a ${kind} cannot be recorded durably`,
+		coordinates: { table: PENDING_TASK_TABLE, migration: '0016_matrix_pending_task.sql' },
+	});
 }
 
 /**

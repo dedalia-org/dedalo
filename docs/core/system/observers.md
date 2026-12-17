@@ -1048,7 +1048,11 @@ Work the list top-down.
    Volume signals: `observers_removed_targets_visited`,
    `observers_equivalence_class_wide`, `observers_equivalence_class_moved` (an
    equivalence class changed while a save was recomputing it; that save's
-   mirrors were recomputed a second time).
+   mirrors were recomputed a second time), `observers_recompute_deferred`
+   (mirrors a save left to a background job because it already had
+   `OBSERVER_INLINE_TARGETS_MAX` to update — see the configuration reference) and
+   `observers_recompute_deferred_inline` (such a job could not be started and
+   the save did the work itself).
 7. **Mirror short by thousands?** Look at the `data_from_field` peer: it must be
    a `component_relation_related` (no other model computes a closure at all),
    its `relation_type_rel` must be `dd621` for the full closure, and its

@@ -209,7 +209,7 @@ const CENSUS: Census = {
 	'src/core/section/record/observers.ts#recomputeExternalRelation': {
 		verdict: 'non_literal',
 		reason:
-			"the observer mirror recompute (persistObserverMirrorKeys): column 'relation' only — locators derived from stored truth",
+			"the observer mirror recompute (persistObserverMirrorKeys; the ledgered portal refresh through persistRefreshedMirrorKeys, RCZ-087): column 'relation' only — locators derived from stored truth",
 	},
 	'src/core/section/record/observers.ts#resaveObserverThroughSaveRules': {
 		verdict: 'non_literal',
@@ -316,7 +316,7 @@ describe('component value gate census (T1-14)', () => {
 		expect(violations(closure, CENSUS, entries)).toEqual([]);
 	});
 
-	test('the entries are DERIVED from the chokepoint module — all nine, none hand-listed', () => {
+	test('the entries are DERIVED from the chokepoint module — all ten, none hand-listed', () => {
 		// A new `persist*` export is walked the day it lands; this pin only makes
 		// its author read the header (what value do its callers carry?).
 		expect(entries.map((entry) => entry.split('#')[1])).toEqual([
@@ -327,6 +327,7 @@ describe('component value gate census (T1-14)', () => {
 			'persistRecordBirth',
 			'persistRecordColumns',
 			'persistRecordKeys',
+			'persistRefreshedMirrorKeys',
 			'persistRelationRemovalKeys',
 			'persistRestoredKeys',
 		]);

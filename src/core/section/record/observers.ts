@@ -106,6 +106,7 @@
  * section) is the counted no-op. The former named exemption is gone.
  */
 
+import { config } from '../../../config/config.ts';
 import { incrementCounter } from '../../api/counters.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
@@ -260,6 +261,14 @@ export interface CascadeGuard {
 	 * `resaved`.
 	 */
 	generations?: CascadeGenerations;
+	/**
+	 * The mirror recomputes this logical operation has run INLINE so far (RCZ-012,
+	 * owner ruling 2026-12-17 — recomputeEdgeTargets): past
+	 * `config.ops.observerInlineTargetsMax` an edge's targets are DEFERRED to
+	 * durable dd1604 rows a background job drains. Counted per edge before it
+	 * runs; SHARED like `visited` (one save, its cascade included); absent = 0.
+	 */
+	inlineTargets?: number;
 	/**
 	 * The generation of the derived write whose hop REACHED this propagation (0 /
 	 * absent = a primary write's: the root, or a hop of a write that bumped
@@ -1014,6 +1023,7 @@ async function recomputeEdgeTargets(
 	now: Date,
 	guard: CascadeGuard,
 ): Promise<void> {
+	if (await deferredPastBound(observerTipo, targets, userId, now, guard)) return;
 	// Each target ISOLATED (RCZ-082): a throwing recompute leaves the edge's
 	// other targets to run (isolated — logged, counted, noted on the guard).
 	const pass = async (memo: { classes?: RelatedClassMemo }): Promise<void> => {
@@ -1045,6 +1055,40 @@ async function recomputeEdgeTargets(
 		guard.recomputed.delete(`${observerTipo}|${target.section_tipo}|${Number(target.section_id)}`);
 	}
 	await pass({});
+}
+
+/**
+ * BOUND + DEFER (RCZ-012, owner ruling 2026-12-17): an edge whose targets would
+ * take the operation past `config.ops.observerInlineTargetsMax` inline
+ * recomputes is NOT run here — every target becomes a durable dd1604
+ * `recompute` row (obligation_ledger.ts deferObserverRecomputes), written
+ * before this returns, drained by a background job. All or nothing per edge:
+ * the edge's class memo and convergence re-walk stay whole on the inline side.
+ * Returns true when deferred. Within the bound the edge's count is added.
+ */
+async function deferredPastBound(
+	observerTipo: string,
+	targets: readonly { section_tipo?: unknown; section_id?: unknown }[],
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<boolean> {
+	const inline = (guard.inlineTargets ?? 0) + targets.length;
+	if (inline <= config.ops.observerInlineTargetsMax) {
+		guard.inlineTargets = inline;
+		return false;
+	}
+	const { deferObserverRecomputes } = await import('../../section_record/obligation_ledger.ts');
+	await deferObserverRecomputes(
+		observerTipo,
+		targets.map((target) => ({
+			sectionTipo: String(target.section_tipo),
+			sectionId: Number(target.section_id),
+		})),
+		userId,
+		now,
+	);
+	return true;
 }
 
 /**

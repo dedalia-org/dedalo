@@ -125,6 +125,7 @@ const REPO_ROOT = join(import.meta.dir, '..', '..');
  */
 const EXTRA_WRITE_DOORS: Readonly<Record<string, string>> = {
 	'src/core/db/matrix_write.ts#insertMatrixRowSequenceId': 'an activity row',
+	'src/core/db/matrix_write.ts#insertMatrixRowsSequenceId': 'a page of engine pending-task rows',
 	'src/core/db/matrix_write.ts#appendMatrixUpdateRow': 'an update-process row',
 	'src/core/db/matrix_write.ts#allocateComponentItemId':
 		'an item-id counter UPDATE (a resend would burn another id)',
@@ -588,6 +589,7 @@ describe('LEG 3 — the scope and its doors', () => {
 	 */
 	const CLASSIFIED_WRITERS = [
 		'insertMatrixRowSequenceId',
+		'insertMatrixRowsSequenceId',
 		'appendMatrixUpdateRow',
 		'allocateComponentItemId',
 		'absorbComponentItemIds',

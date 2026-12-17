@@ -107,3 +107,32 @@ redoes the edge's targets on fresh per-target walks — the pre-memo convergence
 A non-symmetric class is still walked per root. Gate:
 `test/unit/observer_equivalence_query_budget_native.test.ts` (statements at N and
 4N members must grow linearly; the per-root mutant measured 271 → 2755, ×10).
+
+### Addendum 2026-12-17 — bound + defer (RCZ-012, owner ruling 2026-12-17)
+
+The linear walk above still left the NUMBER of targets one save recomputes unbounded inside
+the saving request (a term used by thousands of records, a large class). New operator key
+`OBSERVER_INLINE_TARGETS_MAX` (catalog `src/config/catalog/db.ts`; min 1; default 200, owner
+ruling 2026-12-17 — the measurements and derivation are in the catalog doc): the mirror
+recomputes ONE save's propagation runs inline, counted over every edge and its cascade
+(`CascadeGuard.inlineTargets`). An edge that would pass it is deferred WHOLE (its class memo
+and convergence re-walk stay whole on the inline side): each target becomes a dd1604
+`observer_obligation` row — a `recompute` of that one covered slot — written in ONE
+transaction, ONE multi-row INSERT per 200 targets (`pending_task_store.ts insertPendingTasks`
+→ `matrix_write.ts insertMatrixRowsSequenceId`), before the propagation returns
+(`obligation_ledger.ts` `deferObserverRecomputes`), then drained by a maintenance-lane background job
+(`observer_deferred_recompute`) with the spilled-group drain
+(WC-2026-12-13-obligation-ledger-spill): each row settled or kept with its error; a process
+that dies first leaves the group to the next boot's replay; a refused submit drains it in the
+request (`observers_recompute_deferred_inline`). Counter `observers_recompute_deferred`
+(targets). Wire: the save's answer no longer waits for deferred mirrors — their records show
+the value from before the save until the job reaches them; `observers_data` of the save
+response carries only the inline ones. LIMITS, stated: (a) the deferral itself stays in the
+request — one statement per 200-target page, the Time Machine high water read once per group
+(measured on the suite DB: 13 ms for 200 targets, 71 ms for 2000; per-row INSERTs had cost
+~0.5 ms per target); the rest of a large save's time is writing its own N locators, deferral
+or not. (b) a deferred target recomputes on its own walk (no class memo), and its
+covered-slot recompute always hops (as every `recompute` row does): the background drain costs
+what the request used to (2000 targets: job done 3.1–3.4 s after the save vs 2.9 s inline). Gate: `test/unit/observer_inline_bound_native.test.ts` (B1 within the bound inline; B2
+past it deferred to one job that converges and settles; B3 a death before the job, replayed;
+B4 a refused submit drained in the request). Mutant (never defer) → B2–B4 red.

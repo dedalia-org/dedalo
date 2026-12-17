@@ -1335,6 +1335,80 @@ export async function insertMatrixRowSequenceId(
 }
 
 /**
+ * The same door for MANY rows of one table and section tipo: ONE multi-row
+ * INSERT (the obligation ledger's deferred recomputes — one statement per page,
+ * RCZ-012). Every row names the SAME columns (one VALUES shape). Returns the
+ * allocated section_ids ASCENDING — not paired with `rows` (Postgres promises
+ * no RETURNING order): a caller that must pair an id with its row inserts it
+ * through insertMatrixRowSequenceId, one row.
+ */
+export async function insertMatrixRowsSequenceId(
+	tableName: string,
+	sectionTipo: string,
+	rows: readonly MatrixWriteValues[],
+	capability?: symbol,
+): Promise<number[]> {
+	assertNotReadOnlyRequest('insertMatrixRowsSequenceId');
+	assertWritableTable(tableName, 'insertMatrixRowsSequenceId', capability);
+	if (!SEQUENCE_ID_MATRIX_TABLES.includes(tableName)) {
+		throw new DedaloError('internal.invariant', {
+			message: `insertMatrixRowsSequenceId: '${tableName}' allocates no section_id sequence — use insertMatrixRecordWithCounter`,
+			coordinates: { table: tableName },
+		});
+	}
+	if (rows.length === 0) return [];
+	const columns = sequenceRowColumns(rows, tableName, sectionTipo);
+	const parameters: (string | null)[] = [sectionTipo];
+	const tuples: string[] = [];
+	for (const values of rows) {
+		const placeholders = ['$1'];
+		for (const column of columns) {
+			parameters.push(toBoundParameter(values[column], false));
+			placeholders.push(`$${parameters.length}::text::jsonb`);
+		}
+		tuples.push(`(${placeholders.join(', ')})`);
+	}
+	const returned = (await sql.unsafe(
+		`INSERT INTO "${tableName}" (section_tipo, ${columns.map((column) => `"${column}"`).join(', ')})
+		 VALUES ${tuples.join(', ')}
+		 RETURNING section_id`,
+		parameters,
+	)) as { section_id: number }[];
+	return returned.map((row) => Number(row.section_id)).sort((a, b) => a - b);
+}
+
+/** The one column set every row names (allowlisted), or a refusal. */
+function sequenceRowColumns(
+	rows: readonly MatrixWriteValues[],
+	tableName: string,
+	sectionTipo: string,
+): MatrixJsonbColumn[] {
+	const columns = Object.keys(rows[0] as MatrixWriteValues) as MatrixJsonbColumn[];
+	if (columns.length === 0) {
+		throw new DedaloError('internal.invariant', {
+			message: 'insertMatrixRowsSequenceId: empty values payload',
+			coordinates: { table: tableName, section_tipo: sectionTipo },
+		});
+	}
+	for (const column of columns) {
+		if (!MATRIX_JSONB_COLUMNS.includes(column)) {
+			throw new DedaloError('internal.invariant', {
+				message: `insertMatrixRowsSequenceId: column '${column}' is not allowlisted (spec §7.6)`,
+				coordinates: { table: tableName, column },
+			});
+		}
+	}
+	const shape = columns.join(',');
+	if (rows.some((values) => Object.keys(values).join(',') !== shape)) {
+		throw new DedaloError('internal.invariant', {
+			message: 'insertMatrixRowsSequenceId: the rows name different columns (one VALUES shape)',
+			coordinates: { table: tableName, section_tipo: sectionTipo },
+		});
+	}
+	return columns;
+}
+
+/**
  * Append one row to matrix_updates — the (id, data) data-version / migration
  * log (PHP update_dedalo_data_version). NOT a record table (no section
  * address, so not on MATRIX_TABLE_ALLOWLIST); the ONLY writer is this door,

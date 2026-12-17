@@ -318,6 +318,40 @@ exactly on every request — the right setting for parity test environments.
 TM_COUNT_CACHE_TTL_MS=30000
 \`\`\``,
 	},
+	OBSERVER_INLINE_TARGETS_MAX: {
+		type: 'number',
+		scope: 'operator',
+		default: 200,
+		heading: 'Related-list updates done during a save',
+		typeLabel: 'int',
+		doc: `How many related lists one save brings up to date before it answers. Default \`200\`,
+minimum \`1\`.
+
+Some lists are built from other records (for example the list of records that point at a
+thesaurus term, or the records grouped as equivalents). Saving one record can change many
+such lists at once — a term used by thousands of records, a large group of equivalents —
+and each update locks and rewrites one record and writes its history. Up to this many
+updates run inside the save. Past it, the rest are recorded as pending tasks in the same
+moment and a background job (in the maintenance lane, listed with the other running
+processes) carries them out after the save has answered; a server that stops first carries
+them out when it starts again. Until the job reaches a record, its list shows the value from
+before the save.
+
+Raise it when users must see every list up to date the moment a save returns and saves may
+take longer; lower it when large saves keep users waiting.
+
+How the default was chosen (measured on the test database, with the cheapest kind of list,
+one per record): updating a list inside the save costs about 1.2 to 1.5 ms per record, while
+recording them as pending tasks costs about 13 ms for 200 records and 71 ms for 2,000. With
+200, the updates a
+save does itself stay near a quarter of a second, and a save that changes 2,000 lists answers
+in less than a third of the time it took to update them all (0.9 s instead of 2.9 s). The
+background job then takes about as long as the save would have. Owner ruling 2026-12-17: 200.
+
+\`\`\`bash
+OBSERVER_INLINE_TARGETS_MAX=200
+\`\`\``,
+	},
 	DEDALO_SLOW_QUERY_MS: {
 		type: 'number',
 		scope: 'operator',

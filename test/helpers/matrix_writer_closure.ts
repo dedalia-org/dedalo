@@ -133,12 +133,14 @@ export const MATRIX_WRITE_NON_DML: Record<string, string> = {
 	counterFloorExpression: 'a pure SQL fragment builder for the counter floor.',
 	insertMatrixRowSequenceId:
 		'DML on a SEQUENCE-ID table (matrix_activity, matrix_pending_task — the door refuses any other, SEQUENCE_ID_MATRIX_TABLES): an audit row or an engine pending task, not a curated record — no component value, no stamp, no TM, no RAG obligation. Moved into the writer home by P1-15 (T2), classified here so the census stays TOTAL over the module.',
+	insertMatrixRowsSequenceId:
+		'the same DML as insertMatrixRowSequenceId for many rows in ONE statement (the same SEQUENCE_ID_MATRIX_TABLES refusal, the same capability): the obligation ledger’s deferred recomputes (RCZ-012) — engine pending tasks, not a curated record. A read-only-scope door, pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
 	appendMatrixUpdateRow:
 		'DML on matrix_updates (the update-process version / marker rows): system bookkeeping, not a curated record — no component value, no stamp, no TM, no RAG obligation. Moved into the writer home by P1-15 (T2).',
 	MATRIX_COPY_COLUMNS:
 		'a frozen column-name LIST (the psql \\copy export order); data, not a callable — nothing can write through it.',
 	SEQUENCE_ID_MATRIX_TABLES:
-		'the table allowlist insertMatrixRowSequenceId checks; data, not a callable — the door itself is classified above.',
+		'the table allowlist insertMatrixRowSequenceId / insertMatrixRowsSequenceId check; data, not a callable — the door itself is classified above.',
 	AGE_PRUNABLE_MATRIX_TABLES:
 		'the table allowlist pruneMatrixEventRowsByAge checks; data, not a callable — the door itself is a primitive.',
 	asRawJsonText:

@@ -830,6 +830,8 @@ export const NEW_IN_V7: readonly string[] = [
 	// query performance
 	'SEARCH_LATE_ROW_LOOKUP_OFFSET',
 	'TM_COUNT_CACHE_TTL_MS',
+	// RCZ-012 (owner ruling 2026-12-17): the mirror recomputes one save runs inline; past it they are deferred to dd1604.
+	'OBSERVER_INLINE_TARGETS_MAX',
 	// CORS. NEW_IN_V7 rather than a RESHAPED rule off the v7-PHP `DEDALO_CORS`
 	// array: that constant is not in the v6 census this map is keyed on, and the
 	// shape is narrower on purpose — only the origin list is an operator's to
