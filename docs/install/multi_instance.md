@@ -18,7 +18,7 @@ Every name and path of a production instance derives from its instance name `<i>
 | web root, media, published client | `/srv/dedalo/<i>/`, `…/dedalo/media/`, `…/client/` |
 | socket | `/run/dedalo-<i>/dedalo_ts.sock` |
 | database and role | `dedalo_<i>`, owned by the peer role named like the service user |
-| publication database (default) | `web_<i>` |
+| MariaDB database the install-time connection check opens (default; not written — each publication names its own target database) | `web_<i>` |
 | units | `dedalo-ts@<i>` and its watchdog, restart, rollback and backup instances, with this instance's drop-ins |
 | site file | `dedalo-<i>.conf`, with the nginx names `dedalo_<i>` and `dedalo_<i>_api` |
 | certificate | `dedalo-<i>` (Let's Encrypt) |

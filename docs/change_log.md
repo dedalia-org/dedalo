@@ -1662,6 +1662,10 @@ Merged since the last release; these ship with the next one.
 
     When files were imported into a portal (the "Add images" button, a field's own import, or a file processor such as the coin crop) and a value of the import form was refused — a text typed into a number field, for example — the new image record, the link to it and the values saved before the refused one stayed in the database, although the file was reported as failed; importing it again added a second record. The new record, its link and every form value are now saved together — and so is the record the import creates to hold the image (the list's "Add images" button, a named group, a new number in the file name): a refused value leaves none of them, and the file can simply be imported again. An import without a portal checks every form value before saving the first one.
 
+- **The installer guide says what `--mysql-name` really does.**
+
+    The installer reference and the multi-instance guide described `--mysql-name` as the database every publication writes to. It only names the database the installer's connection check opens; each publication names its own target database. The two guides now say so.
+
 - **Media copy no longer withdraws every record's media when the work server's media volume is not mounted.**
 
     When the media volume of the work server was not mounted, publishing any record created a new marker store on the empty mount point. The next media copy round took that nearly empty store as real and withdrew the media of every other published record from every publication host. Each marker store now has an identity, and the copy round refuses a store that is not the one it was publishing from. Once the volume is mounted again, the copy carries on. A store replaced on purpose is accepted after **Rebuild media index** finishes without errors. See [Copy mode troubleshooting](./install/publication_host_troubleshooting.md#copy-mode).
