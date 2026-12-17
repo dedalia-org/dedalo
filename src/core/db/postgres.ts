@@ -547,8 +547,30 @@ export function recyclePoolConnections(reason: string): number {
  * 0A000 on an already-retired generation is that generation draining.
  */
 function noteStaleStatement(error: unknown, generation: PoolGeneration): void {
-	if (sqlStateOf(error) !== '0A000' || generation.retired) return;
+	if (generation.retired || !isStaleCachedPlan(error)) return;
 	recyclePoolConnections('a cached statement met a changed result type (0A000)');
+}
+
+/**
+ * Is this the STALE CACHED PLAN failure — 0A000 AND its message — not any
+ * feature_not_supported? 0A000 is a whole class (FOR UPDATE on an outer join's
+ * nullable side, a locking clause with an aggregate…); a query shape a caller
+ * can repeat must never churn every lane's pool.
+ */
+function isStaleCachedPlan(error: unknown): boolean {
+	if (sqlStateOf(error) !== '0A000') return false;
+	let current: unknown = error;
+	for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
+		const message = (current as { message?: unknown }).message;
+		if (
+			typeof message === 'string' &&
+			message.includes('cached plan must not change result type')
+		) {
+			return true;
+		}
+		current = (current as { cause?: unknown }).cause;
+	}
+	return false;
 }
 
 /**
@@ -2366,6 +2388,35 @@ export function holdProcessLiveness(): Promise<boolean> {
 export async function reverifyProcessLiveness(): Promise<boolean> {
 	const lease = livenessLease === null ? null : await livenessLease;
 	return lease === null ? holdProcessLiveness() : verifyLivenessLease(lease);
+}
+
+/**
+ * A DEDICATED SESSION OUTSIDE THE LANE POOLS — one connection of its own, pinned
+ * (reserved) for `fn`, closed after it. For a long run that must not hold a lane
+ * generation (POOL GENERATIONS above): the online migration run (migrate.ts
+ * runOnlineMigrations) recycles the lanes itself mid-run (id_widening.ts → the
+ * stale-statement recycle), and a lane reservation held across that would pin
+ * the retired generation — every idle connection it had stayed open for the
+ * whole backfill while the new generation opened its own (the per-process
+ * connection budget exceeded). This session belongs to no lane, so a recycle
+ * leaves nothing held and the retired generation closes at once. Its
+ * `application_name` names it in pg_stat_activity, as the liveness lease's does.
+ */
+export async function withDedicatedSession<T>(
+	applicationName: string,
+	fn: (session: typeof sql) => Promise<T>,
+): Promise<T> {
+	const client = new SQL(buildSqlOptions(1, undefined, applicationName));
+	try {
+		const session = await client.reserve();
+		try {
+			return await fn(session as unknown as typeof sql);
+		} finally {
+			session.release();
+		}
+	} finally {
+		await client.close({ timeout: 5 }).catch(() => undefined);
+	}
 }
 
 /** Open the lease's own client and take the lock on it (see holdProcessLiveness). */

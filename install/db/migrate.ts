@@ -115,7 +115,7 @@
 
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { sql, withDedicatedSession, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	ensureRecordGenerationTable,
 	ensureTmRoleColumn,
@@ -606,44 +606,60 @@ async function runOnlineMigrationsAs(
 		}
 	}
 	if (pending.length === 0) return { applied: [], skipped: recorded.size };
-	const reserved = await sql.reserve();
 	const applied: string[] = [];
-	try {
-		const [backend] = (await reserved.unsafe('SELECT pg_backend_pid() AS pid', [])) as {
-			pid: number;
-		}[];
-		run.pid = backend?.pid ?? null;
-		const [lock] = (await reserved.unsafe('SELECT pg_try_advisory_lock($1) AS got', [
-			ONLINE_MIGRATION_LOCK_KEY,
-		])) as { got: boolean }[];
-		if (lock?.got !== true) {
-			console.warn('[migrations] online run skipped: another process holds the lock');
-			return { applied, skipped: recorded.size };
-		}
-		try {
-			await reserved.unsafe('SET statement_timeout = 0', []);
-			await reserved.unsafe('SET lock_timeout = 0', []);
-			for (const { record, statements } of pending) {
-				const { file } = record;
-				for (const statement of statements) {
-					if (run.stopping) throw new OnlineRunStopped(`online run stopped before ${file}`);
-					await runOnlineStatement(reserved, file, statement, run);
-				}
-				if (run.stopping) throw new OnlineRunStopped(`online run stopped before recording ${file}`);
-				await reserved.unsafe(
-					`INSERT INTO "${versionTable}" (version, sha256, release) VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING`,
-					[file, record.sha256, record.release],
-				);
-				applied.push(file);
-				console.log(`[migrations] applied ${file} (online)`);
+	// A DEDICATED session, never a lane reservation (review of a9c88e7ffa): the
+	// widening recycles the lane pools mid-run, and a lane reservation held for
+	// the whole run would pin the retired generation's idle connections open
+	// (postgres.ts withDedicatedSession).
+	await withDedicatedSession(
+		`dedalo_online_migrations:${process.pid}`,
+		async (reserved): Promise<boolean> => {
+			const [backend] = (await reserved.unsafe('SELECT pg_backend_pid() AS pid', [])) as {
+				pid: number;
+			}[];
+			run.pid = backend?.pid ?? null;
+			const [lock] = (await reserved.unsafe('SELECT pg_try_advisory_lock($1) AS got', [
+				ONLINE_MIGRATION_LOCK_KEY,
+			])) as { got: boolean }[];
+			if (lock?.got !== true) {
+				console.warn('[migrations] online run skipped: another process holds the lock');
+				return false;
 			}
-		} finally {
-			await resetOnlineSession(reserved);
-		}
-	} finally {
-		reserved.release();
-	}
+			try {
+				await reserved.unsafe('SET statement_timeout = 0', []);
+				await reserved.unsafe('SET lock_timeout = 0', []);
+				for (const { record, statements } of pending) {
+					await applyOnlineMigration(reserved, record, statements, versionTable, run);
+					applied.push(record.file);
+				}
+			} finally {
+				await resetOnlineSession(reserved);
+			}
+			return true;
+		},
+	);
 	return { applied, skipped: recorded.size };
+}
+
+/** One pending online migration: every statement, then its version row. */
+async function applyOnlineMigration(
+	reserved: typeof sql,
+	record: MigrationRecord,
+	statements: readonly OnlineStatement[],
+	versionTable: string,
+	run: OnlineRun,
+): Promise<void> {
+	const { file } = record;
+	for (const statement of statements) {
+		if (run.stopping) throw new OnlineRunStopped(`online run stopped before ${file}`);
+		await runOnlineStatement(reserved, file, statement, run);
+	}
+	if (run.stopping) throw new OnlineRunStopped(`online run stopped before recording ${file}`);
+	await reserved.unsafe(
+		`INSERT INTO "${versionTable}" (version, sha256, release) VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING`,
+		[file, record.sha256, record.release],
+	);
+	console.log(`[migrations] applied ${file} (online)`);
 }
 
 /** One online statement; an index build is checked VALID after it runs. */

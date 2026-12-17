@@ -1629,7 +1629,13 @@ quoting of list keys and the mangled value then outranks the file).
     swap recycles its pool connections at once; any other engine process on the
     same database (a peer instance, a worker) recycles its own on the first
     `0A000` it meets, so at most one transaction per stale connection fails there
-    (`src/core/db/postgres.ts` POOL GENERATIONS). No restart is needed.
+    (`src/core/db/postgres.ts` POOL GENERATIONS). No restart is needed. Only
+    that exact failure recycles — any other `0A000` (feature not supported) is
+    the caller's error and recycles nothing. The online run itself holds no
+    pool connection: it runs on a dedicated session
+    (`dedalo_online_migrations:<pid>` in `pg_stat_activity`), so the generation
+    a recycle retires has no holder and its idle connections close at once —
+    the process never holds two full pools' worth of connections.
   - Index attribute names in `\d <index>` may still read `id_wide` after the
     swap: a label only — every definition names the column `id`.
 - **Integer id headroom — a ledgered limit** (owner ruling 2026-12-13, "leave

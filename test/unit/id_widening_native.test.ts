@@ -25,10 +25,16 @@
  * 0A000 recycle dropped (W7: one failure per stale statement).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { twinDefinition, widenIdColumn } from '../../install/db/id_widening.ts';
 import { parseOnlineMigration } from '../../install/db/online_migration.ts';
-import { sql, sqlStateOf, withTransaction } from '../../src/core/db/postgres.ts';
+import {
+	recyclePoolConnections,
+	sql,
+	sqlStateOf,
+	withDedicatedSession,
+	withTransaction,
+} from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const TABLE = 'zz_e9_widen_drill';
@@ -233,6 +239,70 @@ describe('E9 / RCZ-017: prepared statements across the id type change', () => {
 		for (const outcome of failed) expect(outcome).toBe('0A000');
 		expect(outcomes.slice(-20).every((outcome) => outcome === 'ok')).toBe(true);
 	}, 300_000);
+});
+
+describe('E9: the online run holds no lane generation (review of a9c88e7ffa)', () => {
+	/**
+	 * W8 — the online run recycles the lanes mid-run. On a LANE reservation the
+	 * retired main generation kept a holder for the whole run, so every idle
+	 * connection it had stayed open while the new generation opened its own.
+	 * On the dedicated session (migrate.ts runOnlineMigrations →
+	 * withDedicatedSession) the retired generation has no holder and closes at
+	 * once. Mutant (the door reserves from the lane) → red: the warmed main
+	 * connections are still there after the recycle.
+	 */
+	test('W8 a recycle inside the dedicated session closes the retired main generation at once', async () => {
+		const [own] = (await sql.unsafe(
+			'SELECT application_name AS name FROM pg_stat_activity WHERE pid = pg_backend_pid()',
+			[],
+		)) as { name: string }[];
+		const mainName = own?.name ?? '';
+		// warm: several main-pool connections open at once
+		await Promise.all(Array.from({ length: 6 }, () => sql.unsafe('SELECT pg_sleep(0.1)', [])));
+		const mainBackends = (session: typeof sql) =>
+			session.unsafe(
+				`SELECT count(*)::int AS n FROM pg_stat_activity
+				  WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()`,
+				[mainName],
+			) as Promise<{ n: number }[]>;
+		const left = await withDedicatedSession(`dedalo_w8:${process.pid}`, async (session) => {
+			const [before] = await mainBackends(session);
+			// FLOOR: the warm-up opened main connections for the recycle to retire
+			expect(before?.n ?? 0).toBeGreaterThan(1);
+			recyclePoolConnections('W8 drill');
+			for (let i = 0; i < 50; i++) {
+				const [now] = await mainBackends(session);
+				if ((now?.n ?? 0) === 0) return 0;
+				await Bun.sleep(100);
+			}
+			const [after] = await mainBackends(session);
+			return after?.n ?? -1;
+		});
+		expect(left, 'retired main connections still open after the recycle').toBe(0);
+	}, 60_000);
+});
+
+describe('E9: only the STALE PLAN recycles (review of a9c88e7ffa)', () => {
+	/**
+	 * W9 — 0A000 is the whole feature_not_supported class. A caller-repeatable
+	 * shape (FOR UPDATE with an aggregate) must not recycle every
+	 * lane; only "cached plan must not change result type" does (W7). Mutant
+	 * (the SQLSTATE alone) → red: the recycle line is logged.
+	 */
+	test('W9 a non-plan 0A000 in a transaction recycles nothing', async () => {
+		const lines: string[] = [];
+		const spy = spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		});
+		let state: string;
+		try {
+			state = await txOutcome(['SELECT count(*) FROM pg_class FOR UPDATE']);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(state).toBe('0A000');
+		expect(lines.filter((line) => line.includes('pool connections recycled'))).toEqual([]);
+	});
 });
 
 describe('E9: the grammar', () => {
