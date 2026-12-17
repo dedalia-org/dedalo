@@ -2245,7 +2245,11 @@ export async function startServer() {
 	const bootHold = bootHoldFor(socketPath, dev);
 	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
 		smokeBoot,
-		withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured),
+		withEncodingRecheck(
+			productionBootSchemaSeams({ hold: bootHold.raise }),
+			encodingMeasured,
+			bootHold.release,
+		),
 	);
 
 	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending

@@ -944,8 +944,11 @@ describe('server.ts runs the preamble with the production seams, and moves nothi
 		expect(preambleArgument?.type).toBe('CallExpression');
 		expect(recheck.has(nameOf(preambleArgument?.callee as AstNode))).toBe(true);
 		const [seamsArgument, measuredArgument] = (preambleArgument?.arguments ?? []) as AstNode[];
-		expect(((preambleArgument?.arguments ?? []) as AstNode[]).length).toBe(2);
+		const [, , releaseArgument] = (preambleArgument?.arguments ?? []) as AstNode[];
+		expect(((preambleArgument?.arguments ?? []) as AstNode[]).length).toBe(3);
 		expect(measuredArgument?.type).toBe('Identifier');
+		// the holding listener's release (a late refusal frees its socket before exit 78)
+		expect(releaseArgument?.type).toBe('MemberExpression');
 		expect(seamsArgument?.type).toBe('CallExpression');
 		expect(seams.has(nameOf(seamsArgument?.callee as AstNode))).toBe(true);
 		// The ONE collaborator server.ts may plant is the holding listener (it owns the

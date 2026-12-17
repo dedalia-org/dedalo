@@ -102,12 +102,16 @@ async function bootDatabaseEncodingVerdict(
  */
 export async function refuseBootOnNonUtf8Database(
 	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
+	beforeExit: () => Promise<void> = async () => {},
 ): Promise<boolean> {
 	const verdict = await bootDatabaseEncodingVerdict(read, ENCODING_READ_TIMEOUT_MS);
 	if (verdict.refusal === null) return verdict.measured;
 	console.error(
 		`[boot] REFUSED — ${verdict.refusal} (exit ${NOT_INSTALLED_EXIT_CODE}; supervisors must not restart)`,
 	);
+	// a LATE refusal (withEncodingRecheck) may find the holding listener bound: it is
+	// released first, so the exit leaves no socket file behind
+	await beforeExit();
 	process.exit(NOT_INSTALLED_EXIT_CODE);
 }
 
@@ -118,20 +122,30 @@ export async function refuseBootOnNonUtf8Database(
  * SQL_ASCII database that came up late was migrated and served. This wraps the
  * boot's data-version read: the FIRST time it answers while the encoding is still
  * unmeasured, the encoding is asked again BEFORE the state is handed on (a measured
- * non-UTF8 exits 78 there, before any migration); still unreachable → the read
- * answers null, so the boot keeps holding and asks both again.
+ * non-UTF8 exits 78 there, before any migration, releasing the holding listener
+ * first); still unmeasured at that answered moment → the boot goes on, as it does for
+ * a database unmeasured at the first ask.
  */
 export function encodingCheckedRead<T>(
 	readDataVersion: () => Promise<T | null>,
 	measuredAtBoot: boolean,
 	ask: () => Promise<boolean> = refuseBootOnNonUtf8Database,
 ): () => Promise<T | null> {
-	let measured = measuredAtBoot;
+	let asked = measuredAtBoot;
 	return async () => {
 		const state = await readDataVersion();
-		if (state === null || measured) return state;
-		measured = await ask();
-		return measured ? state : null;
+		if (state === null || asked) return state;
+		asked = true;
+		// ONE re-ask, at the first answered read. A database that answers its data version
+		// but still not its encoding (a role without pg_database, a read past the timeout)
+		// is the boot's own rule — UNREACHABLE IS NOT REFUSED: the boot goes on, said once.
+		// Holding on it would hold forever (nothing about it changes between retries).
+		if (!(await ask())) {
+			console.warn(
+				'[boot] the database answers but its encoding could not be read: not refused (unmeasured), the boot goes on',
+			);
+		}
+		return state;
 	};
 }
 
@@ -146,8 +160,10 @@ export function encodingCheckedRead<T>(
 export function withEncodingRecheck<S extends { readonly readDataVersion: () => Promise<unknown> }>(
 	seams: S,
 	measuredAtBoot: boolean,
-	ask: () => Promise<boolean> = refuseBootOnNonUtf8Database,
+	releaseHold: () => Promise<void>,
+	read: () => Promise<MeasuredEncoding | null> = readEngineDatabaseEncoding,
 ): S {
+	const ask = () => refuseBootOnNonUtf8Database(read, releaseHold);
 	return {
 		...seams,
 		readDataVersion: encodingCheckedRead(seams.readDataVersion, measuredAtBoot, ask),

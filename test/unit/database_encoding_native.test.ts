@@ -34,7 +34,7 @@
  * scratch database that cannot be built FAILS the run, never skips a leg.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,6 +47,7 @@ import {
 import {
 	bootDatabaseEncodingRefusal,
 	encodingCheckedRead,
+	type MeasuredEncoding,
 	withEncodingRecheck,
 } from '../../src/core/install/database_encoding_boot.ts';
 import {
@@ -316,21 +317,27 @@ describe('E. a database down at the first ask is asked again before the first mi
 		expect(order).toEqual(['data_version', 'encoding']);
 	});
 
-	test('still unreachable at the re-ask: the read answers null (the boot keeps holding), then asks again', async () => {
-		const answers = [false, true];
+	// review-diff #15: the database answers its data version but never its encoding (a
+	// role without pg_database, a read past the timeout) — holding on it held FOREVER.
+	// Unmeasured is the boot's own "not refused": asked ONCE, then the boot goes on.
+	test('unmeasured at the re-ask (the database answers, its encoding does not): asked once, the boot goes on', async () => {
 		let asks = 0;
 		const read = encodingCheckedRead(
 			async () => STATE,
 			false,
 			async () => {
 				asks += 1;
-				return answers.shift() as boolean;
+				return false;
 			},
 		);
-		expect(await read()).toBeNull();
-		expect(await read()).toBe(STATE);
-		expect(await read()).toBe(STATE); // measured: never asked again
-		expect(asks).toBe(2);
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			expect(await read()).toBe(STATE);
+			expect(await read()).toBe(STATE);
+		} finally {
+			warn.mockRestore();
+		}
+		expect(asks).toBe(1);
 	});
 
 	test('measured at boot, or no answer yet: the encoding is not asked (control)', async () => {
@@ -346,7 +353,10 @@ describe('E. a database down at the first ask is asked again before the first mi
 
 	// THE OUTCOME through the real preamble (run/boot.ts runBootSchemaPreamble): a late
 	// refusal lands after the data-version read and BEFORE the first migration / backfill.
-	function preambleSeams(ask: () => Promise<boolean>, measuredAtBoot: boolean) {
+	function preambleSeams(
+		encoding: () => Promise<MeasuredEncoding | null>,
+		measuredAtBoot: boolean,
+	) {
 		const calls: string[] = [];
 		const seams: BootSchemaSeams = {
 			readRun: async () => {
@@ -375,23 +385,40 @@ describe('E. a database down at the first ask is asked again before the first mi
 				calls.push('hold');
 			},
 		};
-		const asking = async () => {
+		const reading = async () => {
 			calls.push('encoding');
-			return ask();
+			return encoding();
 		};
-		return { calls, seams: withEncodingRecheck(seams, measuredAtBoot, asking) };
+		const release = async () => {
+			calls.push('release');
+		};
+		return { calls, seams: withEncodingRecheck(seams, measuredAtBoot, release, reading) };
 	}
+	const utf8 = async () => ({ database: 'zz_db', encoding: 'UTF8' });
 
-	test('through the boot preamble: a late non-UTF8 verdict stops the boot before any migration', async () => {
-		const { calls, seams } = preambleSeams(async () => {
-			throw new Error('exit 78'); // refuseBootOnNonUtf8Database exits on a measured SQL_ASCII
-		}, false);
-		await expect(runBootSchemaPreamble(false, seams)).rejects.toThrow('exit 78');
-		expect(calls).toEqual(['readRun', 'readDataVersion', 'encoding']);
+	// The REAL refusal (refuseBootOnNonUtf8Database) runs; only process.exit is caught.
+	test('through the boot preamble: a late non-UTF8 verdict releases the hold, then exits 78 — before any migration', async () => {
+		const { calls, seams } = preambleSeams(
+			async () => ({ database: 'zz_db', encoding: 'SQL_ASCII' }),
+			false,
+		);
+		const exit = spyOn(process, 'exit').mockImplementation(((code: number) => {
+			calls.push(`exit:${code}`);
+			throw new Error('exited');
+		}) as never);
+		const error = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await expect(runBootSchemaPreamble(false, seams)).rejects.toThrow('exited');
+		} finally {
+			exit.mockRestore();
+			error.mockRestore();
+		}
+		// review-diff #12: the holding listener (its socket file) is released BEFORE the exit
+		expect(calls).toEqual(['readRun', 'readDataVersion', 'encoding', 'release', 'exit:78']);
 	});
 
 	test('through the boot preamble (control): a late UTF8 verdict migrates; measured at boot asks nothing', async () => {
-		const late = preambleSeams(async () => true, false);
+		const late = preambleSeams(utf8, false);
 		await runBootSchemaPreamble(false, late.seams);
 		expect(late.calls).toEqual([
 			'readRun',
@@ -401,7 +428,7 @@ describe('E. a database down at the first ask is asked again before the first mi
 			'refreshDataVersion',
 			'provisionSearchStores',
 		]);
-		const atBoot = preambleSeams(async () => true, true);
+		const atBoot = preambleSeams(utf8, true);
 		await runBootSchemaPreamble(false, atBoot.seams);
 		expect(atBoot.calls).not.toContain('encoding');
 		expect(atBoot.calls).toContain('runMigrations');
@@ -415,7 +442,7 @@ describe('E. a database down at the first ask is asked again before the first mi
 			(m[1] ?? '').replace(/\s+/g, ' ').trim().replace(/,$/, ''),
 		);
 		expect(calls).toEqual([
-			'smokeBoot, withEncodingRecheck(productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured)',
+			'smokeBoot, withEncodingRecheck( productionBootSchemaSeams({ hold: bootHold.raise }), encodingMeasured, bootHold.release, )',
 		]);
 	});
 });
