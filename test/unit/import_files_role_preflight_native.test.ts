@@ -43,13 +43,14 @@
  * swept in afterAll.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { requestStructureLimits } from '../../src/core/api/request_budget.ts';
 import { BULK_PROCESS_TIPOS } from '../../src/core/concepts/section.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { isInTransaction, sql } from '../../src/core/db/postgres.ts';
+import * as fileDate from '../../src/core/media/file_date.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -364,9 +365,23 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const second = await scratchRecord(fileName);
 		const caller = await scratchRecord();
 		stage(`${TOKEN}-p6.jpg`);
-		const result = await runImport(
-			matchRequest(fileName, `${TOKEN}-p6.jpg`, { callerId: caller, extra: [DATE_ROLE] }),
-		);
+		// Every call of the date reader, and whether a transaction was open at it —
+		// the outcome itself, whatever guard the handler keeps (review fold).
+		const reads: boolean[] = [];
+		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => {
+			reads.push(isInTransaction());
+			return null;
+		});
+		let result: ImportData;
+		try {
+			result = await runImport(
+				matchRequest(fileName, `${TOKEN}-p6.jpg`, { callerId: caller, extra: [DATE_ROLE] }),
+			);
+		} finally {
+			reader.mockRestore();
+		}
+		// ONE read for the file (not one per target, twice), never inside a transaction
+		expect(reads).toEqual([false]);
 		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
 		expect(result.imported).toBe(1);
 		expect(await mediaOf(first)).not.toBeNull();

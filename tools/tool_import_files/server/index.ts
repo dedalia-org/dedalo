@@ -2369,9 +2369,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 							// PHP file_data['file_path'] stays the ORIGINAL staged file for
 							// every target; on the LAST step the ingest above has already
 							// consumed it → the date read skips (PHP-identical ordering).
-							// The others reuse the ONE read made before the rehearsal (RCZ-132).
+							// The others reuse the ONE read made before the rehearsal (RCZ-132);
+							// the last one is the consumed original's null, without a read.
 							...matchedRoleInputs(step.fileName, stagedOriginalPath),
-							...(step.isLast ? {} : { mediaDate: fileDate }),
+							mediaDate: step.isLast ? null : fileDate,
 							// the run, spelled at the call (bulk_process_id census reads the call's arguments)
 							bulkProcessId: runId,
 							principal: ctx.principal,
