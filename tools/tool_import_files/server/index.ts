@@ -965,6 +965,8 @@ interface MediaDestination {
  * `runFile`): `write` runs inside it, `ingest` after it commits.
  */
 interface FileUnit {
+	/** The unit's own file name — the upload's, or the processor output's (its per-file error line). */
+	fileName: string;
 	/** Does the unit add a portal child (a birth: only the file's transaction may hold it)? */
 	linksPortal: boolean;
 	/** Inside the file's transaction: the portal add and the role writes onto the host. */
@@ -1928,7 +1930,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * inside rolls the file back but leaves the run, possibly empty: the
 	 * first-write registry's stated contract (bulk_run_registry.ts
 	 * withRunMintedOnFirstWrite). The media ingests run AFTER the commit: disk
-	 * work cannot join a transaction.
+	 * work cannot join a transaction. Every committed unit's ingest is TRIED (review
+	 * fold 4b6546be36): one failing does not leave its siblings' committed children
+	 * without media; each failure is its own error line, named by the unit's file.
+	 * Answers how many ingests failed (each already reported).
 	 *
 	 * An EXISTING host whose units add no portal child births nothing: the
 	 * transaction is skipped for the rehearsed path (`writeRehearsed`), so a role
@@ -1938,13 +1943,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		host: FileHost,
 		units: readonly FileUnit[],
 		onIngested: () => void,
-	): Promise<void> => {
+	): Promise<number> => {
 		if (host.kind === 'existing' && units.every((unit) => !unit.linksPortal)) {
 			for (const unit of units) {
 				await unit.ingest(await unit.writeRehearsed(host.id));
 				onIngested();
 			}
-			return;
+			return 0;
 		}
 		const run = await runId();
 		const births: [string, number][] = [];
@@ -1966,10 +1971,32 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			throw error;
 		}
 		if (host.kind === 'planned') host.committed(hostId);
+		let failed = 0;
 		for (const { unit, destination } of written) {
-			await unit.ingest(destination);
-			onIngested();
+			try {
+				await unit.ingest(destination);
+				onIngested();
+			} catch (error) {
+				failed += 1;
+				reportFileFailure(unit.fileName, error);
+			}
 		}
+		return failed;
+	};
+
+	/**
+	 * THE FILE'S SENTENCE, never `.message` (RCZ-152): a raw fs error names absolute
+	 * server paths, and a DedaloError's `message` is LOG-ONLY. The thrower's vetted
+	 * operator sentence when it wrote one, else the code's wire sentence — the import
+	 * tools' one rule (MARC21 / Zotero reports). The log keeps the original — the
+	 * first few per run (a batch of a thousand cheap failures must not become a
+	 * thousand log writes).
+	 */
+	const reportFileFailure = (name: string, error: unknown): void => {
+		if (errors.length < IMPORT_FILES_FRAME_ERRORS) {
+			console.warn(`[tool_import_files] ${name}:`, (error as Error)?.message ?? error);
+		}
+		errors.push(`${name}: ${importFileSentence(error)}`);
 	};
 
 	/**
@@ -2133,6 +2160,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		});
 		const linked = portal;
 		return {
+			fileName: resolvedFileName,
 			write: async (hostId, run, born) => {
 				let destination: MediaDestination = { sectionTipo, sectionId: hostId };
 				if (linked !== null) {
@@ -2237,6 +2265,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		await assertHostComponent(host, sectionTipo, portalComponentTipo);
 		const mediaDate = await unitMediaDate(sourceFilePath, dates);
 		return {
+			fileName: resolvedFileName,
 			write: async (hostId, run, born) => {
 				await assertWritableComponent(sectionTipo, hostId, portalComponentTipo);
 				const created = await addPortalChild(
@@ -2564,15 +2593,17 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 						if (unit !== null) units.push(unit);
 					}
 					let producedAny = false;
+					let failedIngests = 0;
 					if (units.length > 0) {
-						await runFile(host, units, () => {
+						failedIngests = await runFile(host, units, () => {
 							imported += 1;
 							producedAny = true;
 						});
 					}
 					if (producedAny) {
 						filesProcessed += 1;
-					} else {
+					} else if (failedIngests === 0) {
+						// (a failed ingest already reported its own line)
 						errors.push(
 							`${fileName}: file_processor '${processorName}' produced no importable output`,
 						);
@@ -2684,16 +2715,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					filesProcessed += 1;
 				});
 			} catch (error) {
-				// THE FILE'S SENTENCE, never `.message` (RCZ-152): a raw fs error names
-				// absolute server paths, and a DedaloError's `message` is LOG-ONLY. The
-				// thrower's vetted operator sentence when it wrote one, else the code's
-				// wire sentence — the import tools' one rule (MARC21 / Zotero reports).
-				// The log keeps the original — the first few per run (a batch of a
-				// thousand cheap failures must not become a thousand log writes).
-				if (errors.length < IMPORT_FILES_FRAME_ERRORS) {
-					console.warn(`[tool_import_files] ${fileName}:`, (error as Error)?.message ?? error);
-				}
-				errors.push(`${fileName}: ${importFileSentence(error)}`);
+				reportFileFailure(fileName, error);
 			} finally {
 				// Publish AFTER the file settles (in `finally`, so a failed file still
 				// advances the counter — otherwise the bar stalls on the first error),

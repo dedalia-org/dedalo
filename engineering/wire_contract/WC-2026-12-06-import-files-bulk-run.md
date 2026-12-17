@@ -285,3 +285,23 @@ R13 (`enumerate` free id: no record, counter unchanged), R14 (a two-output proce
 output refused: no host, no child), R15 control. Mutants red: the create outside the transaction
 (R10/R12/R13/R14), the group remembered at the create (R12), one transaction per output (R14), the
 enumerate create committed on its own (R13).
+
+## Addendum 2026-12-17 (c) — review fold of 4b6546be36: every committed unit's ingest is tried
+
+- The ingests run after the file's commit, one per unit. One that fails used to stop the loop: a
+  later output's committed child stayed linked with no media, and a retry added two more. Now every
+  unit's ingest is tried; each failure is its own `errors` line named by that unit's file (a processor
+  output's own name), its committed record keeps no media (the run's revert removes it), and the
+  processor's "produced no importable output" line is not added when a failed ingest already spoke.
+- Narrowed: a processor's outputs share the ONE transaction whenever one adds a portal child or the
+  import creates the host. Outputs with no portal on an EXISTING host take the rehearsed path one by
+  one (no birth to roll back, a lazy run), as an ordinary file does.
+
+Gates (`import_files_role_preflight_native`): R16 (two outputs, the first never staged: its line, no
+media on its child; the second child holds media; imported 1), R8 (an existing host's id is handed
+to the processor) and R14/R15 (`section_id: null` for a created host), R13 pinned to the refusal on
+the record born at the free id (+ R13c control: created AT the id), R17/R17c (a created host with no
+portal, section_resource), R18 (an undeclared component_option skips the file before any host
+exists: no record, no run). Mutants red: the ingest loop stopping at a failure (R16), the processor
+always handed null (R8), the host created before the unit is prepared (R10–R13c, R17, R17c, R18),
+the create outside the transaction (R10, R12–R14, R17).

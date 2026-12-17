@@ -64,7 +64,14 @@
  *      after its file committed).
  *   R13 'enumerate', a free id: refused — no record at the id, counter unchanged.
  *   R14 a processor splitting the upload in two, on a created host, the SECOND
- *      output refused: no host, no child (one transaction per upload). R15 control.
+ *      output refused: no host, no child (one transaction per upload); the
+ *      processor is handed section_id null. R15 control. R8 hands an existing id.
+ *   R13 is pinned to the refusal ON the record born at the free id; R13c control.
+ *   R16 (review fold) the first output's ingest fails after the commit: the
+ *      second output is still ingested; the failure is its own line.
+ *   R17 no portal (section_resource), a created host refused: no record, run
+ *      empty. R17c control. R18 an undeclared component_option: skipped before
+ *      any host exists — no record, no run.
  *
  * SITUATION: the generic `test` TLD — test3 records created at runtime (root,
  * a global admin: no permission noise; the refusals here are ROUTING, which
@@ -644,7 +651,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 
 	/** A test processor: one copy of the upload, added through PORTAL on the host (importIntoPortal). */
 	const PROCESSOR = 'zz_rcz117_split';
+	/** The `section_id` every test processor was handed, in call order. */
+	const processorHosts: unknown[] = [];
 	registerFileProcessor(PROCESSOR, async (input) => {
+		processorHosts.push(input.section_id);
 		const source = String(input.file_path);
 		const tmpName = `${String(input.file_name).replace(/\.jpg$/, '')}_out.jpg`;
 		copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
@@ -690,7 +700,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 	test('R8 control: the processor path with a stored value links the output and writes both roles', async () => {
 		const host = await scratchRecord();
 		stage(`${TOKEN}-r8.jpg`);
+		const handed = processorHosts.length;
 		const result = await runImport(processorRequest(host, `${TOKEN}-r8.jpg`, [{ value: 7 }]));
+		// an EXISTING host: the processor is handed its id
+		expect(processorHosts.slice(handed)).toEqual([host]);
 		const children = await portalChildrenOf(host);
 		scratchIds.push(...children);
 		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
@@ -946,42 +959,83 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(created[0]?.n).toBe(1);
 	}, 120_000);
 
-	test("R13 'enumerate', a FREE id: a refused value leaves no record at the id and the counter where it was", async () => {
+	test("R13 'enumerate', a FREE id: the value refused ON the host born at the id — no record there, the counter where it was, the run empty", async () => {
 		const free = (await currentCounterFloor('matrix_test', SECTION)) + 1;
 		const name = `${free}-${TOKEN}-r13.jpg`;
 		stage(name);
 		const floor = await currentCounterFloor('matrix_test', SECTION);
 		const before = await test3Ceiling();
-		const result = await runImport(
-			createdHostRequest([name], ['not an item'], { nameMode: 'enumerate' }),
-		);
+		const refusal = refuseNumberSave(1);
+		let result: ImportData;
+		try {
+			result = await runImport(
+				createdHostRequest([name], [{ value: 7 }], { nameMode: 'enumerate' }),
+			);
+		} finally {
+			refusal.restore();
+		}
 		const survivors = await survivorsSince(before);
+		// the situation: the number save ran on the record the transaction bore at `free`
+		expect(refusal.refusedOn).toEqual([free]);
 		expect(result.imported).toBe(0);
 		expect(result.errors).toHaveLength(1);
-		expect(result.errors[0]).toContain(name);
+		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
 		expect(await readMatrixRecord('matrix_test', SECTION, free)).toBeNull();
 		expect(survivors).toEqual([]);
 		expect(await currentCounterFloor('matrix_test', SECTION)).toBe(floor);
+		const run = mustGet(result.bulk_process_id, 'the run minted before the transaction');
+		const carried = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE bulk_process_id = $1',
+			[run],
+		)) as { n: number }[];
+		expect(carried[0]?.n).toBe(0);
 	}, 60_000);
+
+	test("R13c control: the same 'enumerate' file with a stored value creates the record AT the id, the number written", async () => {
+		const free = (await currentCounterFloor('matrix_test', SECTION)) + 1;
+		const name = `${free}-${TOKEN}-r13c.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], [{ value: 7 }], { nameMode: 'enumerate' }),
+		);
+		const survivors = await survivorsSince(before);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(await hostAmong(survivors)).toBe(free);
+		const numbers = (await numberOf(free)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+	}, 120_000);
 
 	/** A test processor that SPLITS the upload in two, both added through PORTAL on the host. */
 	const PAIR = 'zz_rcz117_pair';
-	registerFileProcessor(PAIR, async (input) => {
-		const source = String(input.file_path);
-		const stem = String(input.file_name).replace(/\.jpg$/, '');
-		const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix) => {
-			const tmpName = `${stem}${suffix}`;
-			copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
-			return { tmpName, fileName: tmpName, portalComponentTipo: PORTAL };
+	/** The same split, whose FIRST output it never stages (its ingest fails after the commit). */
+	const PAIR_GONE = 'zz_rcz117_pair_gone';
+	for (const [name, stageFirst] of [
+		[PAIR, true],
+		[PAIR_GONE, false],
+	] as const) {
+		registerFileProcessor(name, async (input) => {
+			processorHosts.push(input.section_id);
+			const source = String(input.file_path);
+			const stem = String(input.file_name).replace(/\.jpg$/, '');
+			const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix, index) => {
+				const tmpName = `${stem}${suffix}`;
+				if (index > 0 || stageFirst) {
+					copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
+				}
+				return { tmpName, fileName: tmpName, portalComponentTipo: PORTAL };
+			});
+			return { ok: true, message: '', outputs };
 		});
-		return { ok: true, message: '', outputs };
-	});
+	}
 
 	test('R14 a processor that splits the upload, on a host the import creates: the SECOND output refused by value rolls back the host and BOTH children (one transaction per upload)', async () => {
 		const name = `${TOKEN}-r14.jpg`;
 		const staged = stage(name);
 		const before = await test3Ceiling();
 		const refusal = refuseNumberSave(2);
+		const handed = processorHosts.length;
 		let result: ImportData;
 		try {
 			result = await runImport(createdHostRequest([name], [{ value: 7 }], { processor: PAIR }));
@@ -991,6 +1045,8 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const survivors = await survivorsSince(before);
 		// the situation: output 1's roles saved, output 2's number refused
 		expect(refusal.refusedOn).toHaveLength(1);
+		// a host the import creates does not exist while the processor runs: no id
+		expect(processorHosts.slice(handed)).toEqual([null]);
 		expect(result.imported).toBe(0);
 		expect(result.errors).toHaveLength(1);
 		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
@@ -1002,8 +1058,10 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const name = `${TOKEN}-r15.jpg`;
 		stage(name);
 		const before = await test3Ceiling();
+		const handed = processorHosts.length;
 		const result = await runImport(createdHostRequest([name], [{ value: 7 }], { processor: PAIR }));
 		const survivors = await survivorsSince(before);
+		expect(processorHosts.slice(handed)).toEqual([null]);
 		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
 		expect(result.imported).toBe(2);
 		const host = await hostAmong(survivors);
@@ -1011,4 +1069,93 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(children).toHaveLength(2);
 		expect(ascending(survivors)).toEqual(ascending([host, ...children]));
 	}, 120_000);
+
+	test("R16 a split upload whose FIRST output's ingest fails after the commit: the second output is still ingested — the failure is its own line", async () => {
+		// The children commit together; the ingests run after (disk work joins no
+		// transaction). One failed ingest used to stop the loop: the next committed
+		// child stayed linked with no media, and a retry added two more children.
+		const name = `${TOKEN}-r16.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], [{ value: 7 }], { processor: PAIR_GONE }),
+		);
+		const survivors = await survivorsSince(before);
+		const stem = `${TOKEN}-r16`;
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toHaveLength(1);
+		expect(result.errors[0]?.startsWith(`${stem}_obverse.jpg: `)).toBe(true);
+		expect(result.imported).toBe(1);
+		const host = await hostAmong(survivors);
+		const [first, second] = await portalChildrenOf(host);
+		expect(await mediaOf(mustGet(first, 'the first child'))).toBeNull();
+		expect(await mediaOf(mustGet(second, 'the second child'))).not.toBeNull();
+	}, 120_000);
+
+	/** A section_resource request with NO caller record and no pre-match: the import creates the host. */
+	const resourceHostRequest = (name: string, numberEntries: unknown[]) => ({
+		section_tipo: SECTION,
+		tipo: MEDIA,
+		key_dir: KEY_DIR,
+		tool_config: {
+			import_mode: 'section_resource',
+			ddo_map: [
+				{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+				filenameRole,
+				VALUE_ROLE,
+			],
+		},
+		components_temp_data: [{ ...VALUE_ROLE, entries: numberEntries }],
+		files_data: [{ name, tmp_name: name }],
+	});
+
+	test('R17 no portal, a host the import creates (section_resource): a refused value leaves no record, the run empty', async () => {
+		const name = `${TOKEN}-r17.jpg`;
+		const staged = stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(resourceHostRequest(name, ['not an item']));
+		const survivors = await survivorsSince(before);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
+		expect(survivors).toEqual([]);
+		expect(existsSync(staged)).toBe(true);
+		const run = mustGet(result.bulk_process_id, 'the run minted before the transaction');
+		const carried = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE bulk_process_id = $1',
+			[run],
+		)) as { n: number }[];
+		expect(carried[0]?.n).toBe(0);
+	}, 60_000);
+
+	test('R17c control: the same section_resource import with a stored value creates ONE record holding the media and both roles', async () => {
+		const name = `${TOKEN}-r17c.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(resourceHostRequest(name, [{ value: 7 }]));
+		const survivors = await survivorsSince(before);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		expect(survivors).toHaveLength(1);
+		const record = mustGet(survivors[0], 'the created record');
+		expect(await mediaOf(record)).not.toBeNull();
+		const names = (await filenameOf(record)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([name]);
+		const numbers = (await numberOf(record)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+	}, 120_000);
+
+	test('R18 a component_option the ddo_map does not declare: the file is skipped BEFORE any host exists — no record, no run', async () => {
+		const name = `${TOKEN}-r18.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const request = createdHostRequest([name], [{ value: 7 }]);
+		request.files_data = [{ name, tmp_name: name, component_option: 'test999' }] as never;
+		const result = await runImport(request);
+		const survivors = await survivorsSince(before);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain('empty target_ddo');
+		expect(survivors).toEqual([]);
+		expect(result.bulk_process_id).toBeNull();
+	}, 60_000);
 });

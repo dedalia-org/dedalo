@@ -66,7 +66,10 @@ export type FileProcessor = (input: Record<string, unknown>) => Promise<{
 	 * photo -> obverse + reverse) reports them here instead of transforming the
 	 * source in place. The `import_files` per-file loop then runs each output
 	 * through the ordinary portal + role + ingest path, exactly as if it had
-	 * been uploaded directly, every output in the file's ONE transaction — the
+	 * been uploaded directly — in the file's ONE transaction whenever an output
+	 * adds a portal child or the host is created by the import (outputs with no
+	 * portal on an existing host are rehearsed and written one by one, as an
+	 * ordinary file is); the ingests follow the commit, each tried. The
 	 * processor only ever produces files, it never creates a record itself.
 	 */
 	outputs?: FileProcessorOutput[];
