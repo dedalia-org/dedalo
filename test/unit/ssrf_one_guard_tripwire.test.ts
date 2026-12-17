@@ -368,8 +368,22 @@ const NODE_DIALLERS: Readonly<Record<string, readonly string[]>> = {
 	dgram: ['createSocket', 'Socket'],
 };
 
-/** Bun's own socket clients (`Bun.listen`/`Bun.serve` are inbound). */
-const BUN_DIALLERS: readonly string[] = ['connect', 'udpSocket'];
+/**
+ * Bun's own outbound clients (`Bun.listen`/`Bun.serve` are inbound): its sockets, its
+ * `fetch` (the guard's code path is the BARE global; `Bun.fetch` is a second spelling of
+ * the same socket — RCZ-279), and its native object-store / cache clients. NOT `SQL`:
+ * Bun's database client dials only the configured database, and its confinement is
+ * `sql_confinement_tripwire` (T1) — named in OUTBOUND_SPEC §6's BLIND list.
+ */
+const BUN_DIALLERS: readonly string[] = [
+	'connect',
+	'udpSocket',
+	'fetch',
+	'S3Client',
+	's3',
+	'RedisClient',
+	'redis',
+];
 
 /** Client packages: ANY runtime import is a site (none is a dependency today). */
 const CLIENT_PACKAGES: ReadonlySet<string> = new Set([
@@ -415,7 +429,7 @@ const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global', 'se
  * spells `curl` — the planted controls run through this filter too.
  */
 const TRANSPORT_HINT =
-	/(?:http|https|http2|net|tls|dgram)['"`]|['"`](?:bun|ws|undici|axios|node-fetch|got)['"`]|\bBun\b|\bconnect\b|udpSocket|WebSocket|EventSource|curl|wget/;
+	/(?:http|https|http2|net|tls|dgram)['"`]|['"`](?:bun|ws|undici|axios|node-fetch|got)['"`]|\bBun\b|\bconnect\b|udpSocket|WebSocket|EventSource|curl|wget|\b(?:globalThis|global|self|window)\b/;
 
 interface TransportModule {
 	/** `node:https`, `Bun`, `package:ws` — the prefix of every kind it yields. */
@@ -584,6 +598,41 @@ function bunGlobalKinds(node: AstNode, parent: AstNode | undefined): (string | n
 	if (parent?.type.startsWith('TS') === true && !VALUE_WRAPPER.test(parent.type)) return [];
 	return namespaceUseKinds(BUN_GLOBAL, node, parent);
 }
+
+/**
+ * `fetch` READ OFF a global object (RCZ-279) — `globalThis.fetch(u)`, `self?.fetch`,
+ * `window['fetch']`, `const { fetch: dial } = globalThis` — the same socket as the bare
+ * global the `fetch` census reads, under a member spelling that census cannot see (it
+ * deliberately skips `x.fetch`: a deps object's member is a handed-in value). Not a
+ * use: an ASSIGNMENT to it (a stub), a `typeof` probe, a type.
+ */
+function globalFetchKinds(node: AstNode, parent: AstNode | undefined): (string | null)[] {
+	if (node.type === 'VariableDeclarator') return globalFetchDestructured(node);
+	if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return [];
+	const object = node.object as AstNode;
+	if (object.type !== 'Identifier' || !GLOBAL_OBJECTS.has(object.name as string)) return [];
+	if (!readsProperty(node, 'fetch')) return [];
+	if (parent?.type === 'AssignmentExpression' && parent.left === node) return [];
+	if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return [];
+	if (parent?.type.startsWith('TS') === true && !VALUE_WRAPPER.test(parent.type)) return [];
+	return [GLOBAL_FETCH];
+}
+
+/** `const { fetch } = globalThis` / `const { fetch: f } = self` — the destructured half. */
+function globalFetchDestructured(declarator: AstNode): (string | null)[] {
+	const init = declarator.init as AstNode | null;
+	const id = declarator.id as AstNode;
+	if (init?.type !== 'Identifier' || !GLOBAL_OBJECTS.has(init.name as string)) return [];
+	if (id.type !== 'ObjectPattern') return [];
+	return (id.properties as AstNode[]).map((property) => {
+		if (property.type === 'RestElement') return GLOBAL_FETCH;
+		const key = property.computed === true ? literalSpecifier(property.key) : nameOf(property.key);
+		return key === 'fetch' ? GLOBAL_FETCH : null;
+	});
+}
+
+/** The kind of a `fetch` read off a global object. */
+const GLOBAL_FETCH = 'globalThis.fetch';
 
 /** `new WebSocket(…)` / `new globalThis.EventSource(…)`. */
 function constructorKind(node: AstNode): string | null {
@@ -763,7 +812,12 @@ function transportSites(file: string, source: string): string[] {
 		if (space !== undefined && !isNameOnly(node, parent)) {
 			kinds.push(...namespaceUseKinds(space, node, parent));
 		}
-		kinds.push(...bunGlobalKinds(node, parent), constructorKind(node), childKind(node));
+		kinds.push(
+			...bunGlobalKinds(node, parent),
+			...globalFetchKinds(node, parent),
+			constructorKind(node),
+			childKind(node),
+		);
 	});
 	return [...new Set(kinds.filter((kind): kind is string => kind !== null))].sort();
 }
@@ -1052,6 +1106,36 @@ const PLANTED_TRANSPORTS: readonly { name: string; source: string; kind: string 
 		source: "const B = Bun;\nB.connect({ hostname: 'example.org', port: 443, socket: {} });",
 		kind: 'Bun.connect',
 	},
+	// fetch / Bun's native clients under a member spelling (RCZ-279).
+	{
+		name: 'Bun.fetch',
+		source: "const r = await Bun.fetch(url, { redirect: 'follow' });",
+		kind: 'Bun.fetch',
+	},
+	{ name: 'globalThis.fetch', source: 'const r = globalThis.fetch(u);', kind: 'globalThis.fetch' },
+	{ name: "self?.['fetch']", source: "await self?.['fetch'](u);", kind: 'globalThis.fetch' },
+	{
+		name: 'fetch destructured off globalThis',
+		source: 'const { fetch: dial } = globalThis;\nawait dial(u);',
+		kind: 'globalThis.fetch',
+	},
+	{
+		name: 'a rest element off a global object',
+		source: 'const { ...g } = window;\nawait g.fetch(u);',
+		kind: 'globalThis.fetch',
+	},
+	{
+		name: "S3Client from 'bun'",
+		source: "import { S3Client } from 'bun';\nnew S3Client({ endpoint: options.url });",
+		kind: 'Bun.S3Client',
+	},
+	{ name: 'Bun.s3', source: "await Bun.s3.file('k').text();", kind: 'Bun.s3' },
+	{
+		name: 'RedisClient off a loaded bun',
+		source: "const { RedisClient } = await import('bun');\nnew RedisClient(url);",
+		kind: 'Bun.RedisClient',
+	},
+	{ name: 'Bun.redis', source: "await Bun.redis.get('k');", kind: 'Bun.redis' },
 	{
 		name: 'Bun handed on whole',
 		source: 'export const runtime = { dial: Bun };',
@@ -1118,6 +1202,12 @@ const PLANTED_CLEAN: readonly { name: string; source: string }[] = [
 			"if (typeof Bun !== 'undefined') Bun.file('x');\nconst B = globalThis.Bun;\nB.file('y');\nlet t: typeof Bun.connect;",
 	},
 	{ name: 'curl inside a longer argument', source: "fact('cURL', 'curl is built in');" },
+	{
+		name: 'a stub ASSIGNED to globalThis.fetch, a typeof probe, a deps member',
+		source:
+			"globalThis.fetch = stub;\nif (typeof self.fetch === 'function') x();\nawait deps.fetch(u);",
+	},
+	{ name: "Bun's database client (T1's)", source: "import { SQL } from 'bun';\nnew SQL(url);" },
 	{
 		name: 'curl as a package behind a non-launcher',
 		source: "run(['apt-get', 'install', 'curl']);",
@@ -1683,6 +1773,33 @@ function computeExposure(state: CensusState, file: string, links: ModuleLinks): 
 	return exposure;
 }
 
+/**
+ * A SEED module's exposure: its seed names, its re-exports and door-carrying exports
+ * (as any module), and every export that renames or aliases one of its OWN doors.
+ */
+function seedExposure(state: CensusState, file: string, links: ModuleLinks): Exposure {
+	const own = new Set(state.seeds[file] ?? []);
+	const exposure = computeExposure(state, file, links);
+	for (const door of own) addDoors(exposure, door, new Set([door]));
+	for (const ref of links.localExports) {
+		const root = ref.member === null ? aliasRoot(links, ref.local) : null;
+		if (root !== null && own.has(root)) addDoors(exposure, ref.exported, new Set([root]));
+	}
+	return exposure;
+}
+
+/** The module-local name a chain of top-level `const x = y` renames ends at. */
+function aliasRoot(links: ModuleLinks, local: string): string | null {
+	let current = local;
+	for (let step = 0; step < 8; step++) {
+		const alias = links.aliases.get(current);
+		if (alias === undefined) return current;
+		if (alias.member !== null) return null;
+		current = alias.local;
+	}
+	return null;
+}
+
 /** A stable fingerprint, so the fixpoint knows when nothing changed. */
 function exposureKey(exposure: Exposure | undefined): string {
 	const entries = [...(exposure ?? new Map<string, Set<string>>())];
@@ -1702,12 +1819,18 @@ function exposurePass(state: CensusState): boolean {
 	for (const [file, source] of state.sources) {
 		// Only a module whose text spells a carrier's name can bind to it — which is
 		// what keeps this from parsing the whole tree.
-		if (file === GUARD || !stems.some((stem) => source.includes(stem))) continue;
+		// what keeps this from parsing the whole tree. A seed is always read (RCZ-300).
+		const seeded = state.seeds[file] !== undefined;
+		if (file === GUARD || (!seeded && !stems.some((stem) => source.includes(stem)))) continue;
 		const links = state.links.get(file) ?? parseLinks(file, source);
 		state.links.set(file, links);
-		// A seeded door module hands out exactly its seed (its own imports still count).
-		if (state.seeds[file] !== undefined) continue;
-		const next = computeExposure(state, file, links);
+		// A seeded door module hands out its seed AND whatever it re-exports or aliases
+		// (RCZ-300: frozen to the seed names, `export { fetchPinnedHop as hop } from …`
+		// or `export { runWithGeoServiceSeams as withSeams }` inside a seed was unseen).
+		const next =
+			state.seeds[file] === undefined
+				? computeExposure(state, file, links)
+				: seedExposure(state, file, links);
 		if (exposureKey(next) === exposureKey(state.exposure.get(file))) continue;
 		if (next.size > 0) state.exposure.set(file, next);
 		grew = true;
@@ -4242,5 +4365,308 @@ describe('the harvest transport arming scope is opened only by the four test sea
 		for (const [what, files] of Object.entries(refused)) {
 			expect(run(files).problems, what).not.toEqual([]);
 		}
+	});
+});
+
+// ---------------------------------------------------------------------------
+// THE VETTER SEAM, BY ITS TYPE (RCZ-292). The pinned-download hop loop takes its
+// vetter as a PARAMETER (`followVettedDownload(…, vet)`, the model-fetch transports,
+// the installer's `downloadBunZip`) so a gate can drive a loopback hub. A production
+// caller that passes a vetter of its own admits what `vetDownloadHop` refuses. The
+// leg above pins two spellings (`vetHop`, `downloadBunZip(ctx)`); this one derives
+// the seam from the TYPE — every function with a `DownloadHopVetter` parameter — and
+// requires every call to one, through any import alias or namespace, to leave that
+// argument out, unless it FORWARDS its own caller's vetter (a `DownloadHopVetter`
+// parameter of the enclosing function, or `.vetHop`, downloadModel's seam that the
+// leg above confines to model_fetch.ts).
+// ---------------------------------------------------------------------------
+
+const VETTER_TYPE = 'DownloadHopVetter';
+
+/** The type name a parameter is annotated with (`x: T`, `x: T = d`, `x?: T`), or null. */
+function parameterTypeName(param: AstNode): string | null {
+	const binding = param.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
+	const annotation = (binding.typeAnnotation as AstNode | undefined)?.typeAnnotation as
+		| AstNode
+		| undefined;
+	if (annotation?.type !== 'TSTypeReference') return null;
+	const name = annotation.typeName as AstNode;
+	return name.type === 'Identifier' ? (name.name as string) : null;
+}
+
+/** The parameter name a binding pattern declares (`vet`, `vet = d`), or null. */
+function parameterName(param: AstNode): string | null {
+	const binding = param.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
+	return binding.type === 'Identifier' ? (binding.name as string) : null;
+}
+
+/** The index of a function's `DownloadHopVetter` parameter, or -1. */
+function vetterIndex(fn: AstNode): number {
+	return ((fn.params as AstNode[] | undefined) ?? []).findIndex(
+		(param) => parameterTypeName(param) === VETTER_TYPE,
+	);
+}
+
+/** A top-level statement's named functions: `function f`, `export function f`, `const f = () =>`. */
+function namedFunctions(statement: AstNode): [string, AstNode][] {
+	const node = (statement.declaration as AstNode | null | undefined) ?? statement;
+	if (node.type === 'FunctionDeclaration' && node.id) return [[nameOf(node.id), node]];
+	if (node.type !== 'VariableDeclaration') return [];
+	return (node.declarations as AstNode[]).flatMap((declarator) => {
+		const init = declarator.init as AstNode | null;
+		const isFunction =
+			init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression';
+		const id = declarator.id as AstNode;
+		return isFunction && id.type === 'Identifier'
+			? [[id.name as string, init] as [string, AstNode]]
+			: [];
+	});
+}
+
+/** definer file → (function name → its vetter index): the seam's surface, from the TYPE. */
+function vetterSeams(sources: ReadonlyMap<string, string>): Map<string, Map<string, number>> {
+	const seams = new Map<string, Map<string, number>>();
+	for (const [file, source] of sources) {
+		if (!source.includes(VETTER_TYPE)) continue;
+		const own = new Map<string, number>();
+		for (const statement of parseProgram(file, source).body as AstNode[]) {
+			for (const [name, fn] of namedFunctions(statement)) {
+				const index = vetterIndex(fn);
+				if (index >= 0) own.set(name, index);
+			}
+		}
+		if (own.size > 0) seams.set(file, own);
+	}
+	return seams;
+}
+
+/** A module's local names bound to a seam: name → index; namespaces separately. */
+function seamBindings(
+	file: string,
+	program: AstNode,
+	seams: ReadonlyMap<string, ReadonlyMap<string, number>>,
+	known: ReadonlyMap<string, string>,
+): { names: Map<string, number>; spaces: Map<string, ReadonlyMap<string, number>> } {
+	const names = new Map<string, number>(seams.get(file) ?? []);
+	const spaces = new Map<string, ReadonlyMap<string, number>>();
+	for (const statement of program.body as AstNode[]) {
+		if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') continue;
+		const target = resolveSpecifier(file, (statement.source as AstNode).value as string, known);
+		const surface = target === null ? undefined : seams.get(target);
+		if (surface === undefined) continue;
+		for (const binding of statement.specifiers as AstNode[]) {
+			if (binding.type === 'ImportNamespaceSpecifier') spaces.set(nameOf(binding.local), surface);
+			if (binding.type !== 'ImportSpecifier') continue;
+			const index = surface.get(nameOf(binding.imported));
+			if (index !== undefined) names.set(nameOf(binding.local), index);
+		}
+	}
+	return { names, spaces };
+}
+
+/** The vetter index a call's callee is bound to (`f(…)`, `ns.f(…)`), or undefined. */
+function calleeVetterIndex(
+	callee: AstNode,
+	bindings: ReturnType<typeof seamBindings>,
+): number | undefined {
+	if (callee.type === 'Identifier') return bindings.names.get(callee.name as string);
+	if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return;
+	const object = callee.object as AstNode;
+	if (object.type !== 'Identifier') return;
+	return bindings.spaces.get(object.name as string)?.get(calleeName(callee) ?? '');
+}
+
+/** Is `arg` the enclosing function's own vetter handed on (or downloadModel's `.vetHop`)? */
+function forwardsOwnVetter(arg: AstNode, ancestors: readonly AstNode[]): boolean {
+	if (arg.type === 'MemberExpression' && readsProperty(arg, 'vetHop')) return true;
+	if (arg.type !== 'Identifier') return false;
+	for (let index = ancestors.length - 1; index >= 0; index--) {
+		const params = (ancestors[index] as AstNode).params as AstNode[] | undefined;
+		if (!Array.isArray(params)) continue;
+		const own = params.find((param) => parameterName(param) === arg.name);
+		if (own !== undefined) return parameterTypeName(own) === VETTER_TYPE;
+	}
+	return false;
+}
+
+/** Every call that hands a seam a vetter it did not receive: `file:line callee`. */
+function vetterViolations(
+	sources: ReadonlyMap<string, string>,
+	seams: ReadonlyMap<string, ReadonlyMap<string, number>>,
+): string[] {
+	const seamNames = [...seams.values()].flatMap((surface) => [...surface.keys()]);
+	const violations: string[] = [];
+	for (const [file, source] of sources) {
+		// a declaration file makes no call
+		if (file.endsWith('.d.ts') || !seamNames.some((name) => source.includes(name))) continue;
+		const program = parseProgram(file, source);
+		const bindings = seamBindings(file, program, seams, sources);
+		walkAst(program.body, [], (node, ancestors) => {
+			if (node.type !== 'CallExpression') return;
+			const index = calleeVetterIndex(node.callee as AstNode, bindings);
+			if (index === undefined) return;
+			const args = node.arguments as AstNode[];
+			const spread = args.some((arg) => arg.type === 'SpreadElement');
+			const arg = args[index];
+			if (!spread && (arg === undefined || forwardsOwnVetter(arg, ancestors))) return;
+			const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
+			violations.push(`${file}:${line} ${calleeName(node.callee as AstNode) ?? '?'}`);
+		});
+	}
+	return violations.sort();
+}
+
+/** A planted module beside the seams: it must be reported. */
+const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
+	{
+		name: 'a vetter of its own to transport',
+		source:
+			"import { transport } from '../ai/model_fetch.ts';\nawait transport(p, u, false, async () => hop);",
+	},
+	{
+		name: 'an aliased followVettedDownload with a permissive vetter',
+		source:
+			"import { followVettedDownload as fvd } from '../security/ssrf_guard.ts';\nawait fvd(u, send, permissive);",
+	},
+	{
+		name: 'a namespace call to plainFetch',
+		source:
+			"import * as mf from '../ai/model_fetch.ts';\nawait mf.plainFetch(t, u, 1, permissive);",
+	},
+	{
+		name: 'curlFetch with a spread argument list',
+		source: "import { curlFetch } from '../ai/model_fetch.ts';\nawait curlFetch(...args);",
+	},
+	{
+		name: 'downloadBunZip with a vetter',
+		source:
+			"import { downloadBunZip } from '../install/host/production/runtime.ts';\nawait downloadBunZip(ctx, mine);",
+	},
+	{
+		name: 'a forwarded name that is NOT a vetter parameter',
+		source:
+			"import { transport } from '../ai/model_fetch.ts';\nexport async function f(vet: Other) { return transport(p, u, false, vet); }",
+	},
+];
+
+/** Calls that leave the vetter to its default, or forward their own: clean. */
+const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
+	{
+		name: 'the default vetter',
+		source:
+			"import { transport, plainFetch } from '../ai/model_fetch.ts';\nawait transport(p, u, false);\nawait plainFetch(t, u, 5);",
+	},
+	{
+		name: 'a seam of its own forwarding its own vetter',
+		source:
+			"import { followVettedDownload, type DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport async function f(u: string, vet: DownloadHopVetter = d) { return followVettedDownload(u, send, vet); }",
+	},
+	{
+		name: 'an unrelated `transport` (not the seam)',
+		source:
+			"import { transport } from '../../external/transport.ts';\nawait transport(a, b, c, d);",
+	},
+];
+
+describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
+	// RAW text: the parser reads comments as comments (the stripper misreads a `//` inside
+	// a template literal in scripts/, and a parse failure throws)
+	const sources = new Map<string, string>(
+		[...sourceFiles(), ...scriptFiles()].map((entry) => [
+			entry.file,
+			readFileSync(join(REPO_ROOT, entry.file), 'utf8'),
+		]),
+	);
+	const seams = vetterSeams(sources);
+	const PLANTED_FILE = 'src/core/planted/vetter.ts';
+
+	test('the seam surface is derived from the type (anti-vacuity, and a NEW seam is named here)', () => {
+		const surface = Object.fromEntries(
+			[...seams].map(([file, own]) => [file, Object.fromEntries([...own].sort())]),
+		);
+		expect(surface).toEqual({
+			'src/core/ai/model_fetch.ts': { curlFetch: 3, plainFetch: 3, streamToFile: 3, transport: 3 },
+			'src/core/install/host/production/runtime.ts': { downloadBunZip: 1 },
+			'src/core/security/ssrf_guard.ts': { followVettedDownload: 2 },
+		});
+	});
+
+	test('no production call hands a seam a vetter it did not receive', () => {
+		expect(
+			vetterViolations(sources, seams),
+			'Only a gate passes a vetter other than vetDownloadHop (the loopback hub); a production ' +
+				'caller leaves the argument out, or forwards the vetter IT was given.',
+		).toEqual([]);
+	});
+
+	for (const planted of PLANTED_VETTERS) {
+		test(`planted: ${planted.name} → reported`, () => {
+			const withPlant = new Map([...sources, [PLANTED_FILE, planted.source]]);
+			const found = vetterViolations(withPlant, vetterSeams(withPlant));
+			expect(found.filter((entry) => entry.startsWith(`${PLANTED_FILE}:`)).length).toBe(1);
+		});
+	}
+
+	test('planted clean calls are not reported', () => {
+		for (const clean of PLANTED_VETTERS_CLEAN) {
+			const withPlant = new Map([...sources, [PLANTED_FILE, clean.source]]);
+			const found = vetterViolations(withPlant, vetterSeams(withPlant));
+			expect(
+				found.filter((entry) => entry.startsWith(`${PLANTED_FILE}:`)),
+				clean.name,
+			).toEqual([]);
+		}
+	});
+});
+
+// RCZ-300 — a SEED module is read like any other: its re-exports and aliases count. The
+// seed modules ARE the doors (follow.ts, the geo seams, the arming opener, the agent
+// channel), so a rename written inside one handed the door out under a name no census saw.
+describe('a seed module’s own re-export or alias hands its door out (RCZ-300, synthetic tree)', () => {
+	const up = '../../../src/core';
+	const guardStub =
+		'export async function fetchPinnedHop() {}\nexport async function fetchBoundedText() {}\n' +
+		'export async function fetchGuardedText() {}\nexport function isPrivateIp() {}';
+
+	test('follow.ts re-exporting or aliasing the pinned hop: its importer holds fetchPinnedHop', () => {
+		for (const follow of [
+			"export { fetchPinnedHop as sendHop } from '../security/ssrf_guard.ts';\nexport async function followVetted() {}",
+			"import { fetchPinnedHop } from '../security/ssrf_guard.ts';\nexport const sendHop = fetchPinnedHop;\nexport async function followVetted() {}",
+		]) {
+			const census = doorCensus(
+				new Map([
+					[GUARD, guardStub],
+					[FOLLOW, follow],
+					['tools/tool_x/server/index.ts', `import { sendHop } from '${up}/harvest/follow.ts';`],
+				]),
+			);
+			expect([...(census.get('tools/tool_x/server/index.ts') ?? [])], follow).toEqual([
+				'fetchPinnedHop',
+			]);
+		}
+	});
+
+	test('a seed renaming its OWN door (export-as, a const alias, a default): the importer holds it', () => {
+		const seams = 'src/core/g/seams.ts';
+		const census = doorCensus(
+			new Map([
+				[
+					seams,
+					'export function runSeams() {}\nexport { runSeams as withSeams };\n' +
+						'const again = runSeams;\nexport const twice = again;\nexport default runSeams;\nexport const other = 1;',
+				],
+				['src/core/g/a.ts', "import { withSeams } from './seams.ts';"],
+				['src/core/g/b.ts', "import { twice } from './seams.ts';"],
+				['src/core/g/c.ts', "import seamsDefault from './seams.ts';"],
+				['src/core/g/clean.ts', "import { other } from './seams.ts';"],
+			]),
+			{ [seams]: ['runSeams'] },
+		);
+		const doorsOf = (file: string) => [...(census.get(file) ?? [])];
+		expect(doorsOf('src/core/g/a.ts')).toEqual(['runSeams']);
+		expect(doorsOf('src/core/g/b.ts')).toEqual(['runSeams']);
+		expect(doorsOf('src/core/g/c.ts')).toEqual(['runSeams']);
+		// control: an export of the seed that carries no door
+		expect(doorsOf('src/core/g/clean.ts')).toEqual([]);
 	});
 });
