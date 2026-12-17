@@ -242,24 +242,50 @@ async function buildTagsAsTerms(
 	lang: string,
 ): Promise<TagTermElement[]> {
 	const locators = await readTagLocators(config, host, hostRecord);
-	const elements: TagTermElement[] = [];
+	// Each DISTINCT term resolved once and WEIGHED BEFORE THE WORK (RCZ-105,
+	// RCY-130 class): N copies of one locator were N resolutions, uncharged. One
+	// element per stored locator still (the wire is unchanged).
+	const terms = new Map<string, TermLocator>();
 	for (const locator of locators) {
-		const label = await getTermByLocator(
-			{
-				section_tipo: locator.section_tipo,
-				section_id: locator.section_id,
-				// PHP set the locator's component_tipo from from_component_tipo.
-				component_tipo:
-					typeof locator.from_component_tipo === 'string'
-						? locator.from_component_tipo
-						: locator.component_tipo,
-			},
-			lang,
-			true,
-		);
-		elements.push({ data: locator, label });
+		const term = termLocatorOf(locator);
+		terms.set(termKeyOf(term), term);
 	}
-	return elements;
+	chargeRequestBudget(terms.size * TAG_TERM_UNITS, 'tags_info.terms');
+	const labels = new Map<string, Awaited<ReturnType<typeof getTermByLocator>>>();
+	for (const [key, term] of terms) labels.set(key, await getTermByLocator(term, lang, true));
+	return locators.map((locator) => ({
+		data: locator,
+		label: labels.get(termKeyOf(termLocatorOf(locator))) ?? null,
+	}));
+}
+
+/** One distinct term resolution of a tag (RCZ-105) — the budget's unit for it. */
+export const TAG_TERM_UNITS = 10;
+
+type TermLocator = { section_tipo: string; section_id: StoredSectionId; component_tipo?: string };
+
+/** The term a tag locator resolves: PHP set its component_tipo from from_component_tipo. */
+function termLocatorOf(locator: TagLocator): TermLocator {
+	return {
+		section_tipo: locator.section_tipo,
+		section_id: locator.section_id,
+		component_tipo:
+			typeof locator.from_component_tipo === 'string'
+				? locator.from_component_tipo
+				: locator.component_tipo,
+	};
+}
+
+/** section_id as the locator law compares it: trimmed numeric text as a number, else the text. */
+function looseSectionIdKey(sectionId: unknown): string {
+	const text = String(sectionId).trim();
+	const number = Number(text);
+	return text !== '' && Number.isFinite(number) ? String(number) : String(sectionId);
+}
+
+/** The dedup key: section_tipo strict, section_id loose (the locator law), component_tipo. */
+function termKeyOf(term: TermLocator): string {
+	return `${term.section_tipo}\u0000${looseSectionIdKey(term.section_id)}\u0000${term.component_tipo ?? ''}`;
 }
 
 /**

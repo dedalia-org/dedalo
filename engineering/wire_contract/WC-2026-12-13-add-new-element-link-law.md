@@ -42,3 +42,20 @@
   unlinked record.
 - OPEN (shared with the save door's monovalue insert): the replaced link's paired frames are
   not cascaded.
+
+## Addendum 2026-12-17 — the temporal host is never an autoreference address; its creates are one transaction (RCZ-103)
+
+- The previous addendum's "the save's transaction drops the record" did not hold on the TEMPORAL
+  door: it ran outside any transaction, so an autoreference refusal (a self-targeting portal of
+  an EMPTY section: the fresh id equals the sentinel host id 1) answered 500 with X/1 committed
+  and unlinked, and a batch refused after its first create kept that create.
+- The temporal host's id is a sentinel, never a record: `RelationInsertContext.hostIsTemporal`
+  skips the autoreference drop on BOTH temporal judgements (the picked set, `confineTemporalPicks`;
+  the '+' link, `applyAddNewElement({temporalHost: true})`). Wire changes: the '+' on such a
+  portal answers 200 and links the new record; a pick of the section's record 1 on a
+  self-targeting temporal portal is KEPT (it was silently dropped).
+- Every `add_new_element` of one temporal save runs in ONE transaction
+  (`applyTemporalAddNewElements`): a later refusal rolls back every record the batch created.
+  The scratch persist stays after the commit (it swallows its own failure).
+- **Gate reconciliation:** `test/unit/temporal_add_new_element_tx_native.test.ts` legs 1–3. No
+  parity fixture records a temporal save on a self-targeting portal → no fixture change.

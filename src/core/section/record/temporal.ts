@@ -61,6 +61,7 @@ import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { ApiResult } from '../../api/response.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
+import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError, ok } from '../../errors/index.ts';
 import {
 	effectiveSaveLang,
@@ -446,6 +447,7 @@ async function confineTemporalPicks(
 			model: context.model,
 			hostSectionTipo: context.sectionTipo,
 			hostSectionId: TEMPORAL_SECTION_ID_SENTINEL,
+			hostIsTemporal: true, // the sentinel is no record: never an autoreference (RCZ-103)
 			translatable,
 			lang: context.lang,
 			existingItems: [...accepted],
@@ -492,6 +494,79 @@ function assertTemporalRemoveNamesItem(
 		publicMessage: refusal,
 		coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
 	});
+}
+
+/**
+ * The temporal relation save's `add_new_element` changes, in order — the ONE
+ * write of the temporal door (see resolveTemporalSave). Run inside the
+ * caller's transaction (RCZ-103). Returns the picked set with each new link and
+ * the last created record's address (WC-081).
+ */
+async function applyTemporalAddNewElements(
+	initialPicked: Record<string, unknown>[],
+	changedData: readonly ChangedDataItem[],
+	site: {
+		componentTipo: string;
+		sectionTipo: string;
+		hostSectionId: number;
+		principal: Principal;
+	},
+): Promise<{ picked: Record<string, unknown>[]; createdSectionId: number | null }> {
+	let picked = initialPicked;
+	/** WC-081: the address of the record created below, echoed to the client. */
+	let createdSectionId: number | null = null;
+	for (const change of changedData) {
+		if (change.action !== 'add_new_element') continue;
+		// add_new_element genuinely creates a record — in the TARGET section,
+		// never in the host. PHP's temp store behaved the same way: the target
+		// is real, only the host anchor was scratch. The host-filter read is
+		// SKIPPED (there is no host record to read), so the created record
+		// inherits the default project locator.
+		//
+		// (!) This is the ONE action on this door that writes, so it carries the
+		// gates the door's read-level entry check deliberately does not: the
+		// caller was admitted at level >= 2 for it (see the save handler), and
+		// the TARGET must be a real, writable section. Without the
+		// consultation-only check the createSectionRecord engine THROWS on
+		// dd542/dd15 — a 500 where a 400 is the honest answer.
+		const targetSectionTipo = String(change.value ?? '');
+		if (targetSectionTipo === '' || isConsultationOnlySection(targetSectionTipo)) {
+			// The target is caller-supplied; it stays LOG-ONLY (echoing it back
+			// would confirm which sections are consultation-only).
+			throw new DedaloError('request.invalid_source', {
+				message: `add_new_element: invalid target section '${targetSectionTipo}'`,
+				coordinates: { target_section_tipo: targetSectionTipo },
+			});
+		}
+		const { applyAddNewElement } = await import('../../relations/save.ts');
+		const outcome = await applyAddNewElement(
+			picked,
+			targetSectionTipo,
+			site.componentTipo,
+			site.sectionTipo,
+			site.hostSectionId,
+			{
+				skipHostFilterRead: true,
+				temporalHost: true, // the sentinel host is never an autoreference (RCZ-103)
+				// T0-2: the New-button predicate on the target, then the portal's
+				// target_sections membership (after the 400 above).
+				access: { mode: 'create', principal: site.principal, membership: 'target_sections' },
+			},
+		);
+		if (outcome === null) {
+			throw new DedaloError('record.save_failed', {
+				message: 'add_new_element failed',
+				coordinates: { target_section_tipo: targetSectionTipo, tipo: site.componentTipo },
+			});
+		}
+		// The temporal scratch has no record and so no item counter: the new
+		// link takes the next position-local id, as it did before
+		// applyAddNewElement stopped minting one (RCX-306). Unchanged behaviour:
+		// the scratch value is the caller's to send back, through the save door.
+		picked = withScratchItemIds(outcome.items as Record<string, unknown>[]);
+		createdSectionId = outcome.sectionId;
+	}
+	return { picked, createdSectionId };
 }
 
 export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promise<ApiResult> {
@@ -563,58 +638,19 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 			lang,
 			principal,
 		});
-		/** WC-081: the address of the record created below, echoed to the client. */
-		let createdSectionId: number | null = null;
-		for (const change of changedData) {
-			if (change.action !== 'add_new_element') continue;
-			// add_new_element genuinely creates a record — in the TARGET section,
-			// never in the host. PHP's temp store behaved the same way: the target
-			// is real, only the host anchor was scratch. The host-filter read is
-			// SKIPPED (there is no host record to read), so the created record
-			// inherits the default project locator.
-			//
-			// (!) This is the ONE action on this door that writes, so it carries the
-			// gates the door's read-level entry check deliberately does not: the
-			// caller was admitted at level >= 2 for it (see the save handler), and
-			// the TARGET must be a real, writable section. Without the
-			// consultation-only check the createSectionRecord engine THROWS on
-			// dd542/dd15 — a 500 where a 400 is the honest answer.
-			const targetSectionTipo = String(change.value ?? '');
-			if (targetSectionTipo === '' || isConsultationOnlySection(targetSectionTipo)) {
-				// The target is caller-supplied; it stays LOG-ONLY (echoing it back
-				// would confirm which sections are consultation-only).
-				throw new DedaloError('request.invalid_source', {
-					message: `add_new_element: invalid target section '${targetSectionTipo}'`,
-					coordinates: { target_section_tipo: targetSectionTipo },
-				});
-			}
-			const { applyAddNewElement } = await import('../../relations/save.ts');
-			const outcome = await applyAddNewElement(
-				picked,
-				targetSectionTipo,
+		// Every add_new_element create in ONE transaction (RCZ-103): a refusal of
+		// a later change (or of a link) rolls back every record the batch created
+		// — none stays behind, committed and unlinked, under a 500.
+		const created = await withTransaction(() =>
+			applyTemporalAddNewElements(picked, changedData, {
 				componentTipo,
 				sectionTipo,
-				Number(source.section_id ?? TEMPORAL_SECTION_ID_SENTINEL),
-				{
-					skipHostFilterRead: true,
-					// T0-2: the New-button predicate on the target, then the portal's
-					// target_sections membership (after the 400 above).
-					access: { mode: 'create', principal, membership: 'target_sections' },
-				},
-			);
-			if (outcome === null) {
-				throw new DedaloError('record.save_failed', {
-					message: 'add_new_element failed',
-					coordinates: { target_section_tipo: targetSectionTipo, tipo: componentTipo },
-				});
-			}
-			// The temporal scratch has no record and so no item counter: the new
-			// link takes the next position-local id, as it did before
-			// applyAddNewElement stopped minting one (RCX-306). Unchanged behaviour:
-			// the scratch value is the caller's to send back, through the save door.
-			picked = withScratchItemIds(outcome.items as Record<string, unknown>[]);
-			createdSectionId = outcome.sectionId;
-		}
+				hostSectionId: Number(source.section_id ?? TEMPORAL_SECTION_ID_SENTINEL),
+				principal,
+			}),
+		);
+		picked = created.picked;
+		const createdSectionId = created.createdSectionId;
 		// TEMPORAL SCRATCH (WC-079). Persist the RAW picked locators, and do it
 		// HERE — before resolveRelationEcho — precisely because what comes back
 		// from that call are resolved CHIPS. A stored chip freezes a label the next

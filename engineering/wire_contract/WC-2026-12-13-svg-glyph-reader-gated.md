@@ -37,3 +37,13 @@
 PUBLISHED. An unpublished one renders `src=""` like a frontier refusal, global-admin runs and
 runs with no principal included (unless the run skips the publication state check):
 WC-2026-12-11-diffusion-hop-target-frontier addendum (4).
+
+## Addendum 2026-12-17 — the per-text bound comes before the gate (RCZ-075)
+
+The reader gate asked every distinct locator of a text BEFORE the 64-per-text bound
+(`SVG_TAG_RESOLUTIONS_PER_TEXT`): ~200 record-scope probes per capped text, per list row. Now
+only the FIRST 64 distinct locators of a text (document order) are judged and resolved; the rest
+render `src=""` unjudged, with the one over-bound warning. Wire change: a locator past the 64th
+renders `src=""` even when an earlier text of the same read had resolved it (the bound no longer
+depends on the memo — a text renders the same whatever was read before it). Gate:
+`test/unit/text_area_svg_tag_path_native.test.ts` G5.

@@ -58,3 +58,14 @@ The `related_sections` / `tags_persons` the text_area emit hook embeds in EDIT d
 now take the reader's scope, as `related_search` does: out-of-scope referencing records are absent, and
 with no principal the sections item fails closed to `value: []` (still data[0], per this entry). See
 WC-2026-11-28-text-area-emit-persons-scoped.
+
+## Addendum 2026-12-17 — person tag cuts count code points (RCZ-104)
+
+The initials (3+2+2) and the tag's 22-unit label were cut by UTF-16 `slice`: a name with an
+astral character (𠮷, U+20BB7) at the cut left a lone surrogate in the tag, and every later save
+of the transcription was refused (not storable text). The initials now count CODE POINTS; the
+label keeps the grammar's 22 UTF-16 unit cap (`[^-]{0,22}`) and drops a code point that would
+cross it, never half of one. ONE clip for both sides: `client/dedalo/core/component_text_area/js/tag_label.js`
+(`safe_tag_label`), imported by the server person tag (tags_persons.ts) and the client's
+`build_data_tag`. Byte change only for names with astral characters at a cut. Gate:
+`test/unit/tags_persons_code_points.test.ts`.

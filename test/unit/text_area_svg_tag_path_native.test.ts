@@ -31,6 +31,10 @@
  *       mark — `src=""`, the list read still answers.
  *   G4  one text with more distinct locators than SVG_TAG_RESOLUTIONS_PER_TEXT:
  *       the first 64 resolve, the rest render `src=""`, ONE warning says so.
+ *   G5  (RCZ-075) the bound comes BEFORE the access gate: a text of 200 distinct
+ *       locators is judged at most 64 times (each judgement is a record-scope
+ *       read); memoised locators count too, so a re-render judges the same 64.
+ *       Mutant: the bound back after the gate → G5 red (200 judgements).
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -38,7 +42,11 @@ import { existsSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { handleTagRequest } from '../../src/core/components/component_text_area/tag_endpoint.ts';
-import { SVG_TAG_RESOLUTIONS_PER_TEXT } from '../../src/core/components/component_text_area/tag_html.ts';
+import {
+	createSvgTagPathMemo,
+	renderTagsWithResolvedSvg,
+	SVG_TAG_RESOLUTIONS_PER_TEXT,
+} from '../../src/core/components/component_text_area/tag_html.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -321,5 +329,35 @@ describe('G4 — distinct locators per text are bounded (no unbounded record rea
 		expect(boundLines).toEqual([
 			'[component_text_area] svg tag locators over the per-text bound, src="" for 6 distinct locator(s) (resolved 64, bound 64)',
 		]);
+	});
+});
+
+describe('G5 — the per-text bound is applied BEFORE the access gate (RCZ-075)', () => {
+	test('200 distinct locators → at most 64 access judgements, the same 64 on a warm memo', async () => {
+		const total = 200;
+		const text = Array.from(
+			{ length: total },
+			(_, index) =>
+				`[svg-n-${index + 1}--data:{'section_tipo':'test3','section_id':'${index + 1}','component_tipo':'test177'}:data]`,
+		).join('');
+		const judged: number[] = [];
+		const gate = {
+			audience: 'served' as const,
+			reader: async (identity: { sectionId: unknown }) => {
+				judged.push(Number(identity.sectionId));
+				return false; // refused: nothing is read past the gate
+			},
+		};
+		const memo = createSvgTagPathMemo();
+		const warn = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			await renderTagsWithResolvedSvg(text, gate, memo);
+			expect(judged.length).toBe(SVG_TAG_RESOLUTIONS_PER_TEXT);
+			expect(judged).toEqual(Array.from({ length: 64 }, (_, index) => index + 1)); // document order
+			await renderTagsWithResolvedSvg(text, gate, memo);
+			expect(judged.length).toBe(2 * SVG_TAG_RESOLUTIONS_PER_TEXT);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });

@@ -123,7 +123,9 @@ export function createSvgTagPathMemo(): SvgTagPathMemo {
 const SVG_TAG_MEMO_LIMIT = 8000;
 
 /**
- * Bound on DISTINCT locators one text may send to the resolver. The DOS-01
+ * Bound on DISTINCT locators one text may send to the GATE and the resolver —
+ * the first N in document order, memoised or not, so a text renders the same
+ * whatever the memo holds; the rest are never judged (RCZ-075). The DOS-01
  * source cap bounds BYTES (16 KB), not locators: ~200 distinct section_ids fit
  * in it, and a locator whose component declares `additional_path` costs one
  * record read — so a single cell could fan out into hundreds of reads. Real
@@ -213,23 +215,28 @@ async function resolveTextLocators(
 	const local = new Map<string, string | null>();
 	const fresh = new Map<string, string | null>();
 	let overCap = 0;
+	let asked = 0;
 	for (const [key, locator] of distinctSvgLocators(text)) {
-		const path = await textLocatorPath(key, locator, { memo, fresh, access });
-		if (path === OVER_CAP) overCap++;
-		local.set(key, path === OVER_CAP ? null : path);
+		// The bound comes BEFORE the gate (RCZ-075): a locator past it is never
+		// judged — the access probe is a record-scope read, and ~200 distinct
+		// locators fit in one capped text.
+		if (asked >= SVG_TAG_RESOLUTIONS_PER_TEXT) {
+			overCap++;
+			local.set(key, null);
+			continue;
+		}
+		asked++;
+		local.set(key, await textLocatorPath(key, locator, { memo, fresh, access }));
 	}
-	reportOverCap(overCap, fresh.size);
+	reportOverCap(overCap, asked);
 	writeBack(memo, fresh);
 	return local;
 }
 
-/** A distinct locator past the per-text resolution bound: rendered src="". */
-const OVER_CAP = Symbol('svg locator over the per-text bound');
-
 /**
- * ONE distinct locator of a text: refused → null (never read, never cached);
- * memoised → the memo's path; past the per-text bound → OVER_CAP; else resolved
- * once and recorded in `fresh` (written back between texts).
+ * ONE distinct locator of a text (within the per-text bound): refused → null
+ * (never read, never cached); memoised → the memo's path; else resolved once
+ * and recorded in `fresh` (written back between texts).
  */
 async function textLocatorPath(
 	key: string,
@@ -239,10 +246,9 @@ async function textLocatorPath(
 		fresh: Map<string, string | null>;
 		access: TagLocatorAccess;
 	},
-): Promise<string | null | typeof OVER_CAP> {
+): Promise<string | null> {
 	if (!(await isAllowed(locator, text.access))) return null;
 	if (text.memo.paths.has(key)) return text.memo.paths.get(key) ?? null;
-	if (text.fresh.size >= SVG_TAG_RESOLUTIONS_PER_TEXT) return OVER_CAP;
 	const path = await resolveOne(key, locator, text.memo, text.access);
 	text.fresh.set(key, path);
 	return path;
@@ -275,10 +281,10 @@ function keyedSvgLocator(payload: string): { key: string; locator: SvgTagLocator
 }
 
 /** ONE warning per text whose distinct locators exceeded the bound. */
-function reportOverCap(overCap: number, resolved: number): void {
+function reportOverCap(overCap: number, asked: number): void {
 	if (overCap === 0) return;
 	console.warn(
-		`[component_text_area] svg tag locators over the per-text bound, src="" for ${overCap} distinct locator(s) (resolved ${resolved}, bound ${SVG_TAG_RESOLUTIONS_PER_TEXT})`,
+		`[component_text_area] svg tag locators over the per-text bound, src="" for ${overCap} distinct locator(s) (resolved ${asked}, bound ${SVG_TAG_RESOLUTIONS_PER_TEXT})`,
 	);
 }
 

@@ -567,7 +567,8 @@ function emitHierarchyRow(walk: HierarchyWalk, locator: AddressLocator): void {
 			message: `get_coins_by_period: the period thesaurus flattens to more than ${walk.maxRows} rows (a poly-hierarchy expanded once per path)`,
 			coordinates: {
 				section_tipo: String(locator.section_tipo),
-				section_id: String(locator.section_id),
+				// log-only coordinate: the address key, never a minted section_id
+				address: addressKey(locator) ?? '',
 			},
 			details: { limit: 'nodes', cap: walk.maxRows },
 		});

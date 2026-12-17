@@ -548,6 +548,13 @@ export async function applyAddNewElement(
 		 * does. Absent = the request's data lang.
 		 */
 		lang?: string;
+		/**
+		 * The host is a TEMPORAL instance (section/record/temporal.ts): its
+		 * `sectionId` is a sentinel, never a record, so a link to the new record
+		 * can never be an autoreference (RCZ-103 — a self-targeting portal's
+		 * fresh id colliding with the sentinel was refused AFTER the create).
+		 */
+		temporalHost?: boolean;
 	},
 ): Promise<{ items: unknown[]; sectionId: number } | null> {
 	if (targetSectionTipo === '') return null;
@@ -563,11 +570,12 @@ export async function applyAddNewElement(
 	});
 
 	// THE LINK LAW (RCY-045), judged BEFORE the create: a refused link must not
-	// leave a record behind (the temporal door runs outside any transaction).
+	// leave a record behind. The temporal door also wraps its creates in ONE
+	// transaction (RCZ-103), so a later refusal of the batch drops them all.
 	const link = await addNewElementLinkLaw(
 		items,
 		{ targetSectionTipo, componentTipo, sectionTipo, sectionId },
-		{ principal, lang: options?.lang },
+		{ principal, lang: options?.lang, temporalHost: options?.temporalHost === true },
 	);
 
 	// ONE insert carries the host's project filter (PHP passes it as
@@ -680,7 +688,7 @@ async function addedTargetFilter(
 async function addNewElementLinkLaw(
 	items: unknown[],
 	where: AddNewElementSite,
-	options: { principal: Principal; lang: string | undefined },
+	options: { principal: Principal; lang: string | undefined; temporalHost: boolean },
 ): Promise<{ withLinkTo: (newSectionId: number) => Promise<unknown[]> }> {
 	const context = await addNewElementInsertContext(items, where, options);
 	const monovalue = isMonovalueModel(context.model);
@@ -693,10 +701,10 @@ async function addNewElementLinkLaw(
 				new RelationLinkIndex(context.translatable, context.existingItems),
 			);
 			// A duplicate: the held set already links it (a dangling locator to the
-			// fresh id) — unchanged. Any other refusal (an autoreference: the
-			// temporal sentinel host id colliding with the fresh id of a
-			// self-targeting portal) must not leave the new record silently
-			// unlinked — it throws, and the save's transaction drops the record.
+			// fresh id) — unchanged. Any other refusal must not leave the new record
+			// silently unlinked — it throws, and the save's transaction drops the
+			// record (the temporal door's too, RCZ-103). The temporal sentinel is
+			// never an autoreference host (context.hostIsTemporal).
 			if (normalized.value === undefined) {
 				if (normalized.code === 'duplicate') return [...items];
 				throw new DedaloError('internal.invariant', {
@@ -722,7 +730,7 @@ interface AddNewElementSite {
 async function addNewElementInsertContext(
 	items: unknown[],
 	where: AddNewElementSite,
-	options: { principal: Principal; lang: string | undefined },
+	options: { principal: Principal; lang: string | undefined; temporalHost: boolean },
 ): Promise<RelationInsertContext> {
 	const { getModelByTipo, getTranslatableByTipo } = await import('../ontology/resolver.ts');
 	const { currentDataLang } = await import('../resolve/request_lang.ts');
@@ -736,6 +744,7 @@ async function addNewElementInsertContext(
 		existingItems: items,
 		principal: options.principal,
 		attributedUserId: options.principal.userId,
+		...(options.temporalHost ? { hostIsTemporal: true } : {}),
 	};
 }
 
@@ -1038,6 +1047,13 @@ export interface RelationInsertContext {
 	model: string;
 	hostSectionTipo: string;
 	hostSectionId: number | string;
+	/**
+	 * The host is a TEMPORAL instance: `hostSectionId` is the sentinel
+	 * (temporal.ts TEMPORAL_SECTION_ID_SENTINEL), never a record — no locator is
+	 * an autoreference of it (RCZ-103). A pick of the section's record 1 on a
+	 * self-targeting temporal portal is a link, not a self-link.
+	 */
+	hostIsTemporal?: boolean;
 	translatable: boolean;
 	lang: string;
 	/**
@@ -1385,6 +1401,7 @@ function malformedOrSelfLink(
 		return { code: 'bad_form', reason: 'the locator carries no section_tipo + section_id' };
 	}
 	if (
+		context.hostIsTemporal !== true &&
 		compareLocators(
 			value as never,
 			{ section_tipo: context.hostSectionTipo, section_id: context.hostSectionId } as never,

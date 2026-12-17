@@ -52,6 +52,7 @@
 	import {dd_console} from '../../common/js/utils/index.js'
 	import {common} from '../../common/js/common.js'
 	import {tr} from '../../common/js/tr.js'
+	import {safe_tag_label} from './tag_label.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {component_common} from '../../component_common/js/component_common.js'
@@ -1087,8 +1088,8 @@ component_text_area.prototype.update_tag = async function(options) {
 *   - Closing tags:  [/type_name-state-tag_id-safe_label-data_string]
 *   - Timecode (tc): the raw tag_id string (which already embeds the TC brackets)
 *
-* Labels are truncated to 22 characters and hyphens replaced with underscores
-* to avoid ambiguity with the hyphen delimiter in the token format.
+* Labels are clipped to 22 UTF-16 units on a code-point boundary and hyphens
+* replaced with underscores (tag_label.js safe_tag_label, shared with the server).
 *
 * (!) Uses alert() on invalid type — retained from original; flag only.
 *
@@ -1124,7 +1125,7 @@ component_text_area.prototype.build_data_tag = function(type, tag_id, state, lab
 	// label. Truncate and replace - avoid future errors
 		const safe_label = (typeof label==='undefined')
 			? ''
-			: (label.substring(0,22)).replace(new RegExp('-', 'g'), '_');
+			: safe_tag_label(label) // code-point clip, shared with the server (RCZ-104)
 
 	// data
 		const data_string = ( data )

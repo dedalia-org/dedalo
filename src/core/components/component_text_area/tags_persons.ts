@@ -31,6 +31,7 @@
  * two sides with loose `==` (view_default_edit_text_area.js:1170).
  */
 
+import { safe_tag_label } from '../../../../client/dedalo/core/component_text_area/js/tag_label.js';
 import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { StoredSectionId } from '../../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
@@ -94,6 +95,31 @@ export interface PersonTagElement {
 }
 
 /**
+ * The tag-safe label: '-'→'_', clipped to the grammar's 22 UTF-16 units WITHOUT
+ * splitting a code point (RCZ-104) — the client's build_data_tag runs the SAME
+ * bytes (tag_label.js), so a tag either side builds is storable and parses.
+ */
+export function personTagLabel(label: string): string {
+	return safe_tag_label(label);
+}
+
+/**
+ * The PHP 3+2+2 initials of a resolved person label — first word 3, next two
+ * words 2 each — counted in CODE POINTS (RCZ-104), never UTF-16 units.
+ */
+export function personInitials(fullName: string): string {
+	const words = fullName.split(/[\s,;|]+/).filter((word) => word.length > 0);
+	return (
+		leadingCodePoints(words[0], 3) + leadingCodePoints(words[1], 2) + leadingCodePoints(words[2], 2)
+	);
+}
+
+/** The first `count` CODE POINTS of `word` (never half a surrogate pair — RCZ-104). */
+function leadingCodePoints(word: string | undefined, count: number): string {
+	return word === undefined ? '' : Array.from(word).slice(0, count).join('');
+}
+
+/**
  * Build the person wire tag (PHP TR::build_tag 'person' case, class.TR.php:514).
  * The label field separator is '-', so labels are '-'→'_' sanitized and capped
  * at 22 chars (the v7 grammar RE_PERSON requires [^-]{0,22}; initials are ≤7
@@ -107,7 +133,7 @@ export function buildTagPerson(
 	label: string,
 	locator: PersonMarkerLocator,
 ): string {
-	const safeLabel = label.trim().replace(/-/g, '_').slice(0, 22);
+	const safeLabel = personTagLabel(label);
 	const data = JSON.stringify(locator).replace(/"/g, "'");
 	return `[person-${state}-${tagId}-${safeLabel}-data:${data}:data]`;
 }
@@ -165,9 +191,7 @@ export async function getTagPersonLabel(locator: {
 		full_name = surname.length > 0 && name.length > 0 ? `${name} ${surname}` : name || surname;
 	}
 
-	const words = full_name.split(/[\s,;|]+/).filter((word) => word.length > 0);
-	const initials =
-		(words[0]?.slice(0, 3) ?? '') + (words[1]?.slice(0, 2) ?? '') + (words[2]?.slice(0, 2) ?? '');
+	const initials = personInitials(full_name);
 	const role = (await termByTipo(locator.component_tipo, currentApplicationLang())) ?? '';
 	return { initials, full_name: full_name.trim(), role };
 }
@@ -429,7 +453,7 @@ async function personElement(candidate: PersonCandidate): Promise<PersonTagEleme
 		full_name: label.full_name,
 		state: plan.state,
 		tag_id: plan.tagId,
-		label: label.initials.trim().replace(/-/g, '_').slice(0, 22),
+		label: personTagLabel(label.initials),
 		data: personLocator,
 	};
 }

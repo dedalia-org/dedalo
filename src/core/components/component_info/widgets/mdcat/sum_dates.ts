@@ -64,11 +64,26 @@ function toUtcDate(date: DdDateLike): Date {
 }
 
 /**
+ * Days in the month before `date`'s month — built by `setUTCFullYear` like
+ * {@link toUtcDate} (RCZ-106): `Date.UTC` would move years 0-99 into the 20th
+ * century, so a borrow in year 0 (a leap year) took 1900's 28-day February.
+ */
+function previousMonthLength(date: Date): number {
+	const lastOfPrevious = new Date(0);
+	lastOfPrevious.setUTCFullYear(date.getUTCFullYear(), date.getUTCMonth(), 0);
+	return lastOfPrevious.getUTCDate();
+}
+
+/**
+ * Exported for its gate (sum_dates_year0_borrow): computeSumDates never feeds
+ * it year 0 today (hasYear drops it, PHP's "no year"), so the borrow is pinned
+ * on the door itself.
+ *
  * PHP DateTime::diff calendar semantics for date-only values (UTC — the h>0
  * DST correction of the PHP original can never trigger here, matching the
  * whole-day totals it was compensating toward).
  */
-function dateDiff(from: Date, to: Date): Interval {
+export function dateDiff(from: Date, to: Date): Interval {
 	const invert = to.getTime() < from.getTime() ? 1 : 0;
 	const [a, b] = invert === 1 ? [to, from] : [from, to];
 	let years = b.getUTCFullYear() - a.getUTCFullYear();
@@ -76,8 +91,7 @@ function dateDiff(from: Date, to: Date): Interval {
 	let days = b.getUTCDate() - a.getUTCDate();
 	if (days < 0) {
 		// borrow the previous month's length (PHP diff semantics)
-		const prevMonthDays = new Date(Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), 0)).getUTCDate();
-		days += prevMonthDays;
+		days += previousMonthLength(b);
 		months--;
 	}
 	if (months < 0) {

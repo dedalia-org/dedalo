@@ -319,6 +319,26 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-30-inverse-emit-ceiling`, `WC-2026-11-10-indexation-grid-read-door`.
 
+- **Summed durations that end in March of year 0 count February of that year as 29 days.**
+
+    The duration calculation borrowed the length of the previous month from the 20th century for years 0 to 99, so February of year 0 (a leap year) counted as 28 days. It now uses the real year.
+
+- **List views of transcriptions with very many image marks no longer check access to every mark.**
+
+    A transcription shows at most 64 different image marks; the rest appear empty. The access check that decides whether you may see each mark's image ran for every mark before that limit was applied, so a text with a few hundred marks cost a few hundred checks in every row of a list. Only the first 64 different marks of a text are now checked and shown. A text now shows the same marks whatever was displayed before it.
+
+- **The '+' button of a new, unsaved record no longer leaves an unlinked record behind.**
+
+    On a record that is still being filled in (not saved yet), the '+' button of a field that links records of the same section failed with an error when that section was empty, and the record it had just created stayed in the section, linked to nothing. Choosing that section's first record in such a field was also silently ignored. Both now work. When one save creates several records and a later step is refused, none of the records it created is kept.
+
+- **Opening a transcription whose index holds the same term many times no longer looks the term up again for each copy.**
+
+    The index and reference tags of a transcription were each resolved to their term one by one, even when the same term appeared hundreds of times, and that work was not counted against the request's limit. Each distinct term is now looked up once, and the work is counted before it starts. The list of tags shown is the same.
+
+- **A transcription can be saved again after tagging a speaker whose name contains rare characters.**
+
+    A speaker tag is labelled with the person's initials, cut from their name. When the cut fell in the middle of a character outside the common range (for example some CJK characters such as 𠮷), the tag held half a character, and every later save of the transcription was refused. The initials and labels are now cut between whole characters, in the browser and on the server alike.
+
 - **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.

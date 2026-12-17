@@ -28,6 +28,9 @@
  *      request.budget_exceeded having done NONE of the charged work (spied:
  *      note/owner record reads, cell resolutions, person labels = 0), the exact
  *      budget serves.
+ *   T. TERMS (RCZ-105): index tags resolve each DISTINCT term once (31 locators,
+ *      2 terms), charged before the first resolution; one element per stored
+ *      locator still.
  *
  * Mutants (each red, run 2026-12-13):
  *   - relatedRecordsFeed without the ceiling slice → F, E red;
@@ -35,6 +38,8 @@
  *   - positiveWindowLimit passes `false` through → W red;
  *   - distinctNoteLocators without the seen-set → N red;
  *   - either chargeRequestBudget removed → B red;
+ *   - (RCZ-105) tags_info.terms charge after the resolutions → T red (terms > 0);
+ *     the distinct-term map keyed per locator → T red (31 resolutions);
  *   - (review fold) notes charge moved after the loop → B red (note reads > 0);
  *     cells charge moved after the loop → B red (cell resolutions > 0); persons
  *     owner charge after the reads → B red (owner reads > 0); persons label
@@ -62,7 +67,7 @@ else {
 	const { RequestBudget, runWithRequestBudget } = await import(
 		'../../src/core/api/request_budget.ts'
 	);
-	const { buildTagsInfo, NOTE_RESOLUTION_UNITS } = await import(
+	const { buildTagsInfo, NOTE_RESOLUTION_UNITS, TAG_TERM_UNITS } = await import(
 		'../../src/core/components/component_text_area/tags_info.ts'
 	);
 	const { CLIENT_MAX_LIMIT } = await import('../../src/core/concepts/sqo.ts');
@@ -99,6 +104,20 @@ else {
 	const WHOLE_REFS = [21, 22, 23];
 	const NOTE_A = 31;
 	const NOTE_B = 32;
+	const TAG_PORTAL = 'zzrfb14'; // the host's tags_index pointer (RCZ-105)
+	/** 30 copies of one index term + one other: TWO distinct term resolutions. */
+	const tagLocator = (id: number, sectionId: number) => ({
+		id,
+		type: 'dd151',
+		section_tipo: REF,
+		section_id: sectionId,
+		from_component_tipo: TAG_PORTAL,
+		tag_id: String(id),
+	});
+	const INDEX_LOCATORS = [
+		...Array.from({ length: 30 }, (_, i) => tagLocator(i + 1, NOTE_A)),
+		tagLocator(99, NOTE_B),
+	];
 
 	const link = (sectionTipo: string, sectionId: number, id = 1) => ({
 		id,
@@ -137,8 +156,10 @@ else {
 					tags_persons: {
 						[REF]: [{ state: 'a', section_tipo: REF, component_tipo: PERSONS }],
 					},
+					tags_index: { tipo: TAG_PORTAL },
 				},
 			},
+			{ tipo: TAG_PORTAL, model: 'component_portal', parent: HOST },
 			{ tipo: REF, model: 'section', parent: 'dd14' },
 			{ tipo: TITLE, model: 'component_input_text', parent: REF },
 			{ tipo: PERSONS, model: 'component_portal', parent: REF },
@@ -148,7 +169,10 @@ else {
 			{
 				section_tipo: HOST,
 				section_id: HOST_CUT,
-				columns: { string: { [TEXT]: [{ id: 1, lang: LANG, value: NOTES_TEXT }] } },
+				columns: {
+					string: { [TEXT]: [{ id: 1, lang: LANG, value: NOTES_TEXT }] },
+					relation: { [TAG_PORTAL]: INDEX_LOCATORS },
+				},
 			},
 			{ section_tipo: HOST, section_id: HOST_WHOLE, columns: { data: {} } },
 			...CUT_REFS.map((id) => refRecord(id, HOST_CUT)),
@@ -239,11 +263,13 @@ else {
 		refBatches: number;
 		cells: number;
 		labels: number;
+		terms: number;
 	}> {
 		const reads = spyOn(matrixModule, 'readMatrixRecord');
 		const batches = spyOn(matrixModule, 'readMatrixRecordBatch');
 		const cells = spyOn(relationListModule, 'resolveCellValue');
 		const labels = spyOn(termResolverModule, 'getTermTipos');
+		const terms = spyOn(termResolverModule, 'getTermByLocator');
 		try {
 			const outcome = await refusalOf(() => runWithRequestBudget(new RequestBudget(units), call));
 			return {
@@ -252,8 +278,10 @@ else {
 				refBatches: batches.mock.calls.filter((args) => args[1] === REF).length,
 				cells: cells.mock.calls.length,
 				labels: labels.mock.calls.length,
+				terms: terms.mock.calls.length,
 			};
 		} finally {
+			terms.mockRestore();
 			reads.mockRestore();
 			batches.mockRestore();
 			cells.mockRestore();
@@ -391,6 +419,31 @@ else {
 			const personsExact = await weighed(personsCost, personsCall);
 			expect(personsExact.outcome).toBe('served');
 			expect(personsExact.labels, 'non-vacuity: four labels').toBe(4);
+		}, 30_000);
+
+		test('T. index tags: each DISTINCT term resolved once, charged before the work (RCZ-105)', async () => {
+			let served: unknown;
+			const termsCall = async () => {
+				served = await buildTagsInfo(
+					['index'],
+					{ tipo: TEXT, section_tipo: HOST, section_id: HOST_CUT },
+					LANG,
+					undefined,
+				);
+			};
+			const termsCost = 2 * TAG_TERM_UNITS; // two distinct terms under 31 locators
+			const short = await weighed(termsCost - 1, termsCall);
+			expect(short.outcome).toBe('request.budget_exceeded');
+			expect(short.terms, 'no term resolved before the charge').toBe(0);
+			const exact = await weighed(termsCost, termsCall);
+			expect(exact.outcome).toBe('served');
+			expect(exact.terms, 'each distinct term once').toBe(2);
+			const index = (served as { tags_info: { tags_index?: { data: { tag_id?: string } }[] } })
+				.tags_info.tags_index;
+			// the wire is unchanged: one element per stored locator, in stored order
+			expect(index?.map((element) => element.data.tag_id)).toEqual(
+				INDEX_LOCATORS.map((locator) => locator.tag_id),
+			);
 		}, 30_000);
 	});
 }

@@ -491,13 +491,13 @@ const CENSUS: Readonly<Record<string, Readonly<Record<string, CensusRow>>>> = {
 			reason:
 				'the human save door’s add_new_element (portal / select / any relation model): `create` access mode with target_sections membership, the gate is applyAddNewElement’s. A tool saving through saveComponentData passes its server-minted `toolCreateAccess` instead (SECTION level — TOOL_MINTERS); the wire cannot (dd_core_api save builds the request field by field, and the access carries a symbol brand).',
 		},
-		'src/core/section/record/temporal.ts#resolveTemporalSave': {
+		'src/core/section/record/temporal.ts#applyTemporalAddNewElements': {
 			verdict: 'authorizes-create',
 			gate: 'callee',
 			probes: ['temporal:add_new_element'],
 			sectionArgs: ['targetSectionTipo'],
 			reason:
-				'the temporal save door: `create` access mode with target_sections membership (its consultation-only 400 is asked first); the gate is applyAddNewElement’s.',
+				'the temporal save door (resolveTemporalSave → applyTemporalAddNewElements, every create of the batch in ONE transaction — RCZ-103): `create` access mode with target_sections membership (its consultation-only 400 is asked first); the gate is applyAddNewElement’s.',
 		},
 		'src/core/relations/children_write.ts#createChildRecord': {
 			verdict: 'authorizes-create',
@@ -761,7 +761,7 @@ describe('the create-door census is TOTAL', () => {
 			'src/core/api/handlers/dd_core_api.ts#coreApiActions',
 		);
 		expect(deriveCallers(closure, ADD_NEW_ELEMENT)).toContain(
-			'src/core/section/record/temporal.ts#resolveTemporalSave',
+			'src/core/section/record/temporal.ts#applyTemporalAddNewElements',
 		);
 	});
 
