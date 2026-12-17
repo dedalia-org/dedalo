@@ -58,13 +58,11 @@ const SCOPED_DOOR_GATES: Readonly<Record<string, readonly string[]>> = {
 	'dd_rag_api:search_by_text_image': ['test/unit/rag_image_context_acl_native.test.ts'],
 	'dd_rag_api:characterize_object': ['test/unit/rag_multimodal.test.ts'],
 	// identify_scope_native drives the PRODUCTION scope defaults with an
-	// out-of-project candidate + a root control (RCY-428); the older files only
-	// refuse at the section grant and inject the scope seam open.
-	'dd_identify_api:get_proposals': [
-		'test/unit/identify_api.test.ts',
-		'test/unit/identify_scope_native.test.ts',
-	],
-	'dd_identify_api:resolve_type_link': ['test/unit/identify_api.test.ts'],
+	// out-of-project candidate + a root control (RCY-428; resolve_type_link and the
+	// get_proposals multi-hop target since RCZ-290). identify_api.test.ts only NAMED
+	// these two in its registration list — it reaches neither (RCZ-290).
+	'dd_identify_api:get_proposals': ['test/unit/identify_scope_native.test.ts'],
+	'dd_identify_api:resolve_type_link': ['test/unit/identify_scope_native.test.ts'],
 	'dd_identify_api:find_matches': [
 		'test/unit/identify_api.test.ts',
 		'test/unit/identify_scope_native.test.ts',
@@ -98,6 +96,37 @@ const NON_ADMIN = /isGlobalAdmin:\s*false|profileIdentities\(/;
 /** The census predicate over a gate's source (code only: comments and literal contents blanked). */
 function drivesNonAdmin(source: string): boolean {
 	return NON_ADMIN.test(stripComments(source, { blankStrings: true, blankRegexBodies: true }));
+}
+
+/**
+ * Does a gate REACH the door's action in its CODE (comments stripped) — not merely name
+ * it (RCZ-290: a registration list and a header comment counted as MEASURED)? One of:
+ *   - a call of its handler or builder: an identifier ending in the action's PascalCase
+ *     form, or its camelCase form, called (`buildResolveTypeLink(`, `readRaw(`,
+ *     `findSimilarObjects(`), or the action table's member called (`ragApiActions.retrieve(`);
+ *   - an RQO naming it: `action: '<action>'`;
+ *   - a door constant it dispatches: `= '<action>'`;
+ *   - an action TABLE indexed by a variable (`componentAvApiActions[action]`) in a file
+ *     whose code holds the action as a literal (the loop's list).
+ * LIMIT, named: a regex over code, not a call graph — a gate that calls the builder and
+ * asserts nothing still passes; the outcome is each gate's own legs.
+ */
+function reachesDoor(source: string, action: string): boolean {
+	const code = stripComments(source);
+	const pascal = action
+		.split('_')
+		.map((word) => (word[0] ?? '').toUpperCase() + word.slice(1))
+		.join('');
+	const camel = (pascal[0] ?? '').toLowerCase() + pascal.slice(1);
+	const quoted = `['"\`]${action}['"\`]`;
+	return [
+		new RegExp(`(?:\\w${pascal}|\\b${pascal}|\\b${camel})\\s*\\(`),
+		new RegExp(`\\.${action}\\s*\\(`),
+		new RegExp(`\\baction\\s*:\\s*${quoted}`),
+		new RegExp(`=\\s*${quoted}`),
+	].some((pattern) => pattern.test(code))
+		? true
+		: new RegExp(quoted).test(code) && /\w(?:Actions|Handlers)\[[a-z_]\w*\]/.test(code);
 }
 
 const registered = listRegisteredActions().map(({ apiClass, action }) => `${apiClass}:${action}`);
@@ -142,7 +171,6 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 				continue;
 			}
 			const action = door.slice(door.indexOf(':') + 1);
-			const drives = new RegExp(`\\b${action}\\b`);
 			for (const gate of gates) {
 				const path = join(REPO, gate);
 				if (!existsSync(path)) {
@@ -150,11 +178,35 @@ describe('record_scope_doors — the census is total, well-formed and measured',
 					continue;
 				}
 				const source = readFileSync(path, 'utf8');
-				if (!drives.test(source)) problems.push(`${door}: ${gate} never names '${action}'`);
+				if (!reachesDoor(source, action))
+					problems.push(`${door}: ${gate} never reaches '${action}'`);
 				if (!drivesNonAdmin(source)) problems.push(`${door}: ${gate} drives no non-admin`);
 			}
 		}
 		expect(problems).toEqual([]);
+	});
+
+	test('the reach predicate reads a CALL, never a name in a list or a comment (planted controls, RCZ-290)', () => {
+		const reach = (source: string) => reachesDoor(source, 'resolve_type_link');
+		// a registration list, a comment, a test name: named, not reached
+		expect(reach("expect(Object.keys(identifyApiActions)).toEqual(['resolve_type_link']);")).toBe(
+			false,
+		);
+		expect(reach('// resolve_type_link is gated elsewhere\nconst x = 1;')).toBe(false);
+		expect(reach("test('resolve_type_link refuses', () => {});")).toBe(false);
+		// reached
+		expect(reach('await buildResolveTypeLink(deps)(rqo, ctx);')).toBe(true);
+		expect(reach('await resolveTypeLink(input);')).toBe(true);
+		expect(
+			reach("await dispatch({ dd_api: 'dd_identify_api', action: 'resolve_type_link' });"),
+		).toBe(true);
+		expect(reach("const DOOR = 'resolve_type_link';")).toBe(true);
+		expect(reach('await identifyApiActions.resolve_type_link(rqo, ctx);')).toBe(true);
+		expect(
+			reach(
+				"const READS = ['resolve_type_link'] as const;\nfor (const a of READS) identifyApiActions[a](rqo, ctx);",
+			),
+		).toBe(true);
 	});
 
 	test('the non-admin predicate reads CODE, never prose (planted controls)', () => {

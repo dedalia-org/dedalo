@@ -21,7 +21,11 @@
  *   - identify_by_image: `filterAccessible: aclFilterCandidates` on the hits and
  *     `scopeRecords: scopeRecordHits` on the Type records the answer quotes;
  *   - get_proposals: `proposeElements` with its default access filter on the
- *     voting neighbours.
+ *     voting neighbours, and (RCZ-290) the multi-hop target's `open_records`
+ *     through `scopeRecords: scopeRecordHits`;
+ *   - resolve_type_link (RCZ-290): `defaultTypeLinkDeps` whole but the profile and
+ *     the label component — the typed-id check (`check_type_id`), the member
+ *     survey and the Type survey each through `scopeRecords: scopeRecordHits`.
  * Each leg runs as the synthetic non-admin reader (one project) and as root,
  * whose answer CONTAINS the out-of-project record — the control that proves
  * the situation would have shown it.
@@ -41,9 +45,11 @@ import {
 	buildFindMatches,
 	buildGetProposals,
 	buildIdentifyByImage,
+	buildResolveTypeLink,
 	defaultIdentifyApiDeps,
 	defaultIdentifyByImageDeps,
 	defaultIdentifyProposalsDeps,
+	defaultTypeLinkDeps,
 } from '../../src/core/api/handlers/dd_identify_api.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { findMatches, IdentifyAccessError } from '../../src/core/identify/match.ts';
@@ -103,7 +109,21 @@ const PROPOSE_OUT = 946780;
 const VOTE_IN = { section_tipo: 'dd64', section_id: '946791' };
 const VOTE_OUT = { section_tipo: 'dd64', section_id: '946792' };
 
+// resolve_type_link (RCZ-290): a foreign member linking a Type only it carries.
+const TL_MEMBER_OUT = 946811;
+const TL_TYPE_VIA_OUT = 946812;
+// get_proposals multi-hop (RCZ-290): a seed linking an in-project and a foreign record.
+const MH_SEED = 946813;
+const MH_LINK_IN = 946814;
+const MH_LINK_OUT = 946815;
+const MH_VOTE = { section_tipo: 'dd64', section_id: '946816' };
+
 const ALL_IDS = [
+	TL_MEMBER_OUT,
+	TL_TYPE_VIA_OUT,
+	MH_SEED,
+	MH_LINK_IN,
+	MH_LINK_OUT,
 	MATCH_SEED,
 	MATCH_IN,
 	MATCH_OUT,
@@ -213,6 +233,11 @@ beforeAll(async () => {
 		await record(PROPOSE_SEED, ACL_PROJECT_ID);
 		await record(PROPOSE_IN, ACL_PROJECT_ID, [VOTE_IN]);
 		await record(PROPOSE_OUT, FOREIGN_PROJECT, [VOTE_OUT]);
+		await record(TL_TYPE_VIA_OUT, ACL_PROJECT_ID);
+		await record(TL_MEMBER_OUT, FOREIGN_PROJECT, [own(TL_TYPE_VIA_OUT)]);
+		await record(MH_LINK_IN, ACL_PROJECT_ID);
+		await record(MH_LINK_OUT, FOREIGN_PROJECT);
+		await record(MH_SEED, ACL_PROJECT_ID, [own(MH_LINK_IN), own(MH_LINK_OUT)]);
 	}
 }, 60_000);
 
@@ -323,6 +348,52 @@ const getProposalsAs = (principal: Principal) =>
 			}),
 	})(rqo({ section_tipo: SECTION, section_id: PROPOSE_SEED }), ctx(principal));
 
+/* ── resolve_type_link (RCZ-290) ──────────────────────────────────────────── */
+
+const resolveTypeLinkAs = (principal: Principal, options: Record<string, unknown>) =>
+	buildResolveTypeLink({
+		...defaultTypeLinkDeps(),
+		loadProfile: async () => TYPE_PROFILE,
+		labelComponent: async () => null,
+	})(rqo({ section_tipo: SECTION, ...options }), ctx(principal));
+
+/* ── get_proposals, a MULTI-HOP target (RCZ-290) ──────────────────────────── */
+
+/** A criterion two hops deep: the value lives on the record the seed links through test92. */
+const MULTI_HOP_PROFILE = profile('scope_multi_hop', [
+	linkCriterion('deep', [...OWN_LINK, { section_tipo: SECTION, component_tipo: LINK }]),
+]);
+
+const multiHopProposalsAs = (principal: Principal) =>
+	buildGetProposals({
+		...defaultIdentifyProposalsDeps(),
+		loadProfile: async () => MULTI_HOP_PROFILE,
+		// The VOTE is handed in (not under test here); the target's open_records are read
+		// and scoped by the production deps — the seam under test.
+		runNeighbourVote: async () => ({
+			seed: { sectionTipo: SECTION, sectionId: MH_SEED },
+			profileId: MULTI_HOP_PROFILE.id,
+			neighbourSource: 'structural',
+			neighbourSourceReason: 'injected vote (identify_scope_native)',
+			neighboursConsidered: 1,
+			proposals: [
+				{
+					criterionId: 'deep',
+					label: 'deep',
+					role: 'identifying',
+					votes: 1,
+					evidence: [],
+					confidence: 1,
+					kind: 'categorical',
+					display: 'deep',
+					value: { kind: 'locators', locators: [MH_VOTE] },
+					distribution: [],
+				},
+			],
+			skipped: [],
+		}),
+	})(rqo({ section_tipo: SECTION, section_id: MH_SEED }), ctx(principal));
+
 describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', () => {
 	test('find_matches: an out-of-project candidate and one in an ungranted section are absent for the reader; root sees both', async () => {
 		const reader = dataOf(await findMatchesAs(READER));
@@ -353,6 +424,59 @@ describe.if(DB_READY)('identify doors: the production record scope (RCY-428)', (
 		const body = JSON.stringify(reader);
 		expect(body).not.toContain(String(IMAGE_HIT_OUT));
 		expect(body).not.toContain(String(TYPE_OUT));
+	}, 30_000);
+
+	test('resolve_type_link: a typed id of an out-of-project Type is not_found for the reader; root finds it (RCZ-290)', async () => {
+		const typeRecord = async (principal: Principal, id: number) =>
+			dataOf(await resolveTypeLinkAs(principal, { check_type_id: id })).type_record as {
+				exists: boolean;
+				reason: string;
+				label: unknown;
+			};
+		expect(await typeRecord(ROOT, TYPE_OUT)).toMatchObject({ exists: true }); // the control
+		expect(await typeRecord(READER, TYPE_IN)).toMatchObject({ exists: true }); // the reader does check
+		expect(await typeRecord(READER, TYPE_OUT)).toMatchObject({
+			exists: false,
+			reason: 'not_found',
+			label: null,
+		});
+	}, 30_000);
+
+	test('resolve_type_link: the survey neither reads an out-of-project member nor quotes an out-of-project Type (RCZ-290)', async () => {
+		const survey = async (principal: Principal) =>
+			dataOf(
+				await resolveTypeLinkAs(principal, {
+					records: [own(IMAGE_HIT_IN), own(TL_MEMBER_OUT)],
+				}),
+			);
+		const typeIds = (data: Record<string, unknown>) => idsOf(data.existing_types).sort();
+		const root = await survey(ROOT);
+		const reader = await survey(READER);
+		// the controls: root surveys both members and sees all three Types
+		expect(root.members_surveyed).toBe(2);
+		expect(typeIds(root)).toEqual([TYPE_IN, TYPE_OUT, TL_TYPE_VIA_OUT].sort());
+		// the reader: one member; its out-of-project Type dropped, and the in-project Type
+		// only the foreign member links never surveyed
+		expect(reader.members_surveyed).toBe(1);
+		expect(typeIds(reader)).toEqual([TYPE_IN]);
+		const body = JSON.stringify(reader);
+		for (const hidden of [TYPE_OUT, TL_TYPE_VIA_OUT, TL_MEMBER_OUT]) {
+			expect(body).not.toContain(String(hidden));
+		}
+	}, 30_000);
+
+	test('get_proposals: a multi-hop target offers only the in-project linked record to open; root gets both (RCZ-290)', async () => {
+		const openRecords = async (principal: Principal) => {
+			const data = dataOf(await multiHopProposalsAs(principal));
+			const proposals = data.proposals as { target: { open_records: unknown } }[];
+			expect(proposals.length).toBe(1);
+			return idsOf(proposals[0]?.target.open_records).sort();
+		};
+		expect(await openRecords(ROOT)).toEqual([MH_LINK_IN, MH_LINK_OUT].sort()); // the control
+		expect(await openRecords(READER)).toEqual([MH_LINK_IN]);
+		expect(JSON.stringify(dataOf(await multiHopProposalsAs(READER)))).not.toContain(
+			String(MH_LINK_OUT),
+		);
 	}, 30_000);
 
 	test('get_proposals: an out-of-project neighbour casts no vote; root counts it', async () => {
