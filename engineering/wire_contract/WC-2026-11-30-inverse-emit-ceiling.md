@@ -153,3 +153,8 @@
   P asserts no empty page and the settled total. The forward-cell opt-ins of Referencias
   (`related_sections.ts cellEntry`) and related labels (`related.ts labelOfReference`) are
   gated (legs 4b, 4c; mutants: each opt-in dropped → red).
+- **Pass 3 (same day).** The emission graph memo (`related.ts memoizedGraphIO`) forwards the
+  walk's `wall` and keys by it — it had dropped it, so every emission walk of a
+  MULTIDIRECTIONAL related read a hub hop unbounded. Gate: `related_closure_bounds_native`
+  drives both real IO doors under a spy on the DB read (walled read = wall + 1, bidirectional
+  = complete). Mutants: wall not forwarded / not in the key → red.

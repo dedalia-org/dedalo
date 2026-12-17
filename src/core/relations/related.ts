@@ -1149,7 +1149,13 @@ async function rootOnlyStoredKeys(
 	io: RelatedGraphIO,
 ): Promise<Set<string>> {
 	const stored = await io.readStored(root.from_component_tipo, root.section_tipo, root.section_id);
-	const inverse = await io.getInverse(root.from_component_tipo, root.section_tipo, root.section_id);
+	// a class is a MULTIDIRECTIONAL walk's: its root hop is read walled, as the walk read it
+	const inverse = await io.getInverse(
+		root.from_component_tipo,
+		root.section_tipo,
+		root.section_id,
+		RELATED_CLOSURE_MAX_NODES,
+	);
 	const inverseKeys = new Set(inverse.map((hit) => nodeKeyOf(hit, lang)));
 	const keys = new Set<string>();
 	for (const link of stored) {
@@ -1308,11 +1314,14 @@ export function memoizedGraphIO(): RelatedGraphIO {
 	const keyOf = (tipo: string, sectionTipo: string, sectionId: number | string) =>
 		`${tipo}|${sectionTipo}|${sectionId}`;
 	return {
-		getInverse(tipo, sectionTipo, sectionId) {
-			const key = keyOf(tipo, sectionTipo, sectionId);
+		// the WALL is part of the answer (a walled read refuses what a complete
+		// one returns): forwarded, and in the key (review pass 3 — the memo dropped
+		// it, so every emission walk read a hub hop unbounded)
+		getInverse(tipo, sectionTipo, sectionId, wall) {
+			const key = `${keyOf(tipo, sectionTipo, sectionId)}|${wall ?? 'all'}`;
 			let hit = inverse.get(key);
 			if (hit === undefined) {
-				hit = DB_GRAPH_IO.getInverse(tipo, sectionTipo, sectionId);
+				hit = DB_GRAPH_IO.getInverse(tipo, sectionTipo, sectionId, wall);
 				inverse.set(key, hit);
 			}
 			return hit;

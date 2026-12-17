@@ -520,8 +520,9 @@ describe('RCX-271 census: every write to a record-write-channel cache goes throu
  * callers are a CLOSED census, exact both ways, each naming the native gate
  * that must prove its dependency set (an unrelated write keeps the memo, a
  * dependency's write refuses it, an undeclarable dependency falls back to every
- * write). A caller is any module that IMPORTS either guard from save_event.ts —
- * aliased (`as`), re-exported or passed as a value, not only a literal call. The
+ * write). A caller is any module that REFERENCES either guard (see
+ * NARROWED_GUARD) — aliased, namespaced, dynamically imported, re-exported or
+ * passed as a value, not only a literal call. The
  * census checks the named gate imports the caller and drives section writes
  * (fireSaveEvent); what those legs assert is the gate's own review (review-diff
  * 2026-12-17 #19, pass 2 #14).
@@ -529,9 +530,14 @@ describe('RCX-271 census: every write to a record-write-channel cache goes throu
 const NARROWED_GUARD_CALLERS: Record<string, string> = {
 	'src/core/relations/datalist.ts': 'test/unit/datalist_section_generation_native.test.ts',
 };
-/** An import or re-export of either narrowed guard from save_event.ts (any binding form). */
-const NARROWED_GUARD =
-	/\b(?:import|export)\s*(?:type\s+)?\{[^}]*\b(?:mayMemoizeSectionsAt|memoizeSectionsReadAt)\b[^}]*\}\s*from\s*['"][^'"]*section_record\/save_event(?:\.ts)?['"]/;
+/**
+ * ANY reference to either narrowed guard outside a comment: a named or aliased
+ * import, a namespace member (`ns.mayMemoizeSectionsAt(`), a destructured
+ * dynamic import, a barrel re-export (and so its importers, which name it too)
+ * — review pass 3: an import-syntax match lost the namespace / dynamic / barrel
+ * forms the call-spelling match had caught.
+ */
+const NARROWED_GUARD = /\b(?:mayMemoizeSectionsAt|memoizeSectionsReadAt)\b/;
 
 describe('the narrowed section guard: a closed caller census, each naming its dependency gate', () => {
 	test('every importer is listed, every listed file imports it, its gate imports it and writes', async () => {
@@ -552,13 +558,17 @@ describe('the narrowed section guard: a closed caller census, each naming its de
 		}
 	});
 
-	test('controls: an aliased import and a re-export are callers; a mention is not', () => {
+	test('controls: every binding form is a caller; a comment or another guard is not', () => {
 		const from = "from '../section_record/save_event.ts';";
-		expect(NARROWED_GUARD.test(`import { mayMemoizeSectionsAt as fresh } ${from}`)).toBe(true);
-		expect(NARROWED_GUARD.test(`import {\n\ta,\n\tmemoizeSectionsReadAt,\n} ${from}`)).toBe(true);
-		expect(NARROWED_GUARD.test(`export { memoizeSectionsReadAt } ${from}`)).toBe(true);
-		expect(NARROWED_GUARD.test(`import { mayMemoizeDerivedAt } ${from}`)).toBe(false);
-		expect(NARROWED_GUARD.test('const s = "mayMemoizeSectionsAt(";')).toBe(false);
+		const caller = (code: string) => NARROWED_GUARD.test(stripComments(code));
+		expect(caller(`import { mayMemoizeSectionsAt as fresh } ${from}`)).toBe(true);
+		expect(caller(`export { memoizeSectionsReadAt } ${from}`)).toBe(true);
+		expect(caller(`import * as events ${from}\nevents.mayMemoizeSectionsAt(g, s);`)).toBe(true);
+		expect(
+			caller("const { memoizeSectionsReadAt } = await import('../section_record/save_event.ts');"),
+		).toBe(true);
+		expect(caller(`import { mayMemoizeDerivedAt } ${from}`)).toBe(false);
+		expect(caller('// mayMemoizeSectionsAt is not called here')).toBe(false);
 	});
 });
 

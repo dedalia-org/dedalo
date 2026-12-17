@@ -29,9 +29,10 @@
  * machine being slow does not fail it and the regression does.
  */
 
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import {
 	getReferencesRecursive,
+	memoizedGraphIO,
 	RELATED_BIDIRECTIONAL,
 	RELATED_CLOSURE_BOUNDS,
 	RELATED_MULTIDIRECTIONAL,
@@ -40,6 +41,7 @@ import {
 	relatedClosureStats,
 	resetRelatedClosureStats,
 } from '../../src/core/relations/related.ts';
+import * as searchRelated from '../../src/core/search/search_related.ts';
 
 // TLD OWNED BY THIS FILE ALONE (scratch_tld_uniqueness_tripwire): nothing is
 // written to the database here — the graph is synthetic — but the tipos still
@@ -197,4 +199,46 @@ test('the node wall governs only the walk that expands every hit (review-diff 20
 	);
 	expect(walls.length).toBeGreaterThan(0); // FLOOR
 	expect(new Set(walls)).toEqual(new Set([undefined]));
+});
+
+test('the REAL graph IO doors carry the wall to the DB read: default and the emission memo (review pass 3)', async () => {
+	const limits: unknown[] = [];
+	const spy = spyOn(searchRelated, 'findInverseReferences').mockImplementation((async (
+		_filter: unknown,
+		options: { limit?: unknown },
+	) => {
+		limits.push(options.limit);
+		return [];
+	}) as never);
+	try {
+		const root = { section_tipo: SECTION, section_id: 0, from_component_tipo: COMPONENT };
+		const wallRead = RELATED_CLOSURE_BOUNDS.maxNodes + 1;
+		for (const io of [undefined, memoizedGraphIO()]) {
+			limits.length = 0;
+			await getReferencesRecursive(
+				COMPONENT,
+				root,
+				RELATED_MULTIDIRECTIONAL,
+				false,
+				'lg-nolan',
+				new Set(),
+				io,
+			);
+			expect(limits).toEqual([wallRead]); // FLOOR: one hop read, walled
+			limits.length = 0;
+			await getReferencesRecursive(
+				COMPONENT,
+				root,
+				RELATED_BIDIRECTIONAL,
+				false,
+				'lg-nolan',
+				new Set(),
+				io,
+			);
+			// complete — and on the memo a walled entry never answers the complete read
+			expect(limits).toEqual([false]);
+		}
+	} finally {
+		spy.mockRestore();
+	}
 });

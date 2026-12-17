@@ -41,6 +41,12 @@
  *  10. COMPUTED STEP (pass 2 #6): a filter on H's relation_index matches
  *     pointers OTHER sections hold — no path step names them — so the list
  *     falls to the global gate: an unrelated write keeps it out and evicts it.
+ *  11. CHAINED HOPS (pass 3 #7): H.HP → A.AP2 → C.CN, AP2 targeting C and D
+ *     (one table): the second hop's candidates are resolved FROM the first's
+ *     (A), so a D write gates and evicts the list. An OUTCOME control: a
+ *     static request_config names the same targets from any source, so the
+ *     chaining of sources is load-bearing only for a self-relative config
+ *     (relation_parent/children…), which this leg does not build.
  *  Legs 2, 3 and 7 floor at TWO write rounds inside the build (one round can
  *  land before the build's generation snapshot).
  *
@@ -50,7 +56,8 @@
  * red; datalistDependencies answering the target sections always → 6 red;
  * the filter's path sections left out of the dependencies → 7 red; the hop's
  * candidate sections left out (declared section only) → 8 red; the computed-step
- * check removed → 10 red.
+ * check removed → 10 red. (Leg 11 is an outcome control: unchaining the sources
+ * stays green on its static config — see the leg.)
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -144,6 +151,11 @@ const AN = 'zzdlgen13';
 const B = 'zzdlgen14';
 /** Leg 10: a component_relation_index on H (pointers held by OTHER sections' records). */
 const HX = 'zzdlgen15';
+/** Leg 11: A's portal AP2 targets C and D (one table); a two-hop path declares C only. */
+const AP2 = 'zzdlgen16';
+const C = 'zzdlgen17';
+const CN = 'zzdlgen18';
+const D = 'zzdlgen19';
 const SECTION_NODE = { model: 'section', parent: 'test1', relations: [{ tipo: 'test24' }] };
 const CANDIDATES = situation({
 	name: 'datalist hop candidates',
@@ -163,6 +175,19 @@ const CANDIDATES = situation({
 		{ tipo: A, ...SECTION_NODE },
 		{ tipo: AN, parent: A, model: 'component_input_text' },
 		{ tipo: B, ...SECTION_NODE },
+		{
+			tipo: AP2,
+			parent: A,
+			model: 'component_portal',
+			properties: {
+				source: {
+					request_config: [{ sqo: { section_tipo: [{ value: [C, D], source: 'section' }] } }],
+				},
+			},
+		},
+		{ tipo: C, ...SECTION_NODE },
+		{ tipo: CN, parent: C, model: 'component_input_text' },
+		{ tipo: D, ...SECTION_NODE },
 		{
 			tipo: HX,
 			parent: H,
@@ -357,8 +382,12 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		clearDatalistCache();
 		// the search refuses a hop it cannot place — loudly, no list (so none is stale);
 		// datalistDependencies' null for such a step is the belt behind it
-		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toThrow();
-		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toThrow();
+		const refusal = {
+			code: 'search.invalid_sqo',
+			message: expect.stringMatching(/multi-hop path step/),
+		};
+		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toMatchObject(refusal);
+		await expect(getDatalist('zzdlgen9a', unnamed, OWNER, LANG)).rejects.toMatchObject(refusal);
 	});
 
 	test('10. COMPUTED STEP: a relation_index filter step falls to the global gate', async () => {
@@ -377,5 +406,27 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		expect(await getDatalist('zzdlgen10a', computed, OWNER, LANG)).toBe(first); // FLOOR: it memoizes
 		await fireSaveEvent(UNRELATED);
 		expect(await getDatalist('zzdlgen10a', computed, OWNER, LANG)).not.toBe(first);
+	});
+
+	test('11. CHAINED HOPS: the second hop resolves from the first hop’s sections', async () => {
+		const chained = structuredClone(CANDIDATE_PROPERTIES);
+		const leaf = chained.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
+			path: { section_tipo: string; component_tipo: string }[];
+		};
+		leaf.path = [
+			{ section_tipo: H, component_tipo: HP },
+			{ section_tipo: A, component_tipo: AP2 },
+			{ section_tipo: C, component_tipo: CN },
+		];
+		const during = await buildWhile('zzdlgen11a', () => fireSaveEvent(D), chained);
+		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
+		expect(during.memoized).toBe(false);
+		clearDatalistCache();
+		const first = await getDatalist('zzdlgen11a', chained, OWNER, LANG);
+		expect(await getDatalist('zzdlgen11a', chained, OWNER, LANG)).toBe(first); // FLOOR: it memoizes
+		await fireSaveEvent(UNRELATED);
+		expect(await getDatalist('zzdlgen11a', chained, OWNER, LANG)).toBe(first);
+		await fireSaveEvent(D);
+		expect(await getDatalist('zzdlgen11a', chained, OWNER, LANG)).not.toBe(first);
 	});
 });
