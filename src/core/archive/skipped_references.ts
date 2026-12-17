@@ -101,7 +101,7 @@ export interface SkippedReferenceLedger {
 export function skippedReferenceLedger(tally: SkippedReferenceTally): SkippedReferenceLedger {
 	const listed = new Map<string, DroppedReferenceTarget>();
 	for (const target of tally.dropped_targets) {
-		listed.set(`${target.section_tipo}/${String(target.section_id)}`, target);
+		listed.set(droppedTargetKey(target.section_tipo, target.section_id), target);
 	}
 	return { tally, listed };
 }
@@ -220,8 +220,8 @@ export function noteDropped(
 ): void {
 	const { tally } = ledger;
 	tally.dropped += 1;
-	const id = String(target.section_id);
-	const key = `${target.section_tipo}/${id}`;
+	const address = archivedAddressOf(target.section_id);
+	const key = droppedTargetKey(target.section_tipo, address);
 	const listed = ledger.listed.get(key);
 	if (listed !== undefined) {
 		listed.locators += 1;
@@ -231,7 +231,6 @@ export function noteDropped(
 		tally.dropped_unlisted += 1;
 		return;
 	}
-	const address = archivedAddressOf(target.section_id);
 	const entry: DroppedReferenceTarget = {
 		section_tipo: target.section_tipo,
 		section_id: address,
@@ -242,6 +241,18 @@ export function noteDropped(
 	};
 	tally.dropped_targets.push(entry);
 	ledger.listed.set(key, entry);
+}
+
+/**
+ * THE one key of a dropped target, from its NORMALIZED address — the live drop
+ * and an entry a resumed run carries (whose section_id is already the address)
+ * collide by construction. A raw id that is no address ('abc', missing) keys as
+ * `<tipo>/` with every other unaddressable id of that section: it is listed with
+ * `section_id: null` either way (review of 6ca23069c0: keyed on the RAW value, a
+ * carried 'tipo/null' never matched a live 'tipo/abc' — one target listed twice).
+ */
+function droppedTargetKey(sectionTipo: string, address: SectionId | null): string {
+	return `${sectionTipo}/${address === null ? '' : String(address)}`;
 }
 
 /** An archived locator's section_id as a record address (an int, or a strict numeric string), else null. */

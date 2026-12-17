@@ -631,6 +631,46 @@ describe('owner ruling 2026-12-13: the tools registry is never restored', () => 
 		]);
 	});
 
+	test('T1d a CARRIED target (resumed run) and a live drop of the same target are ONE entry — a non-address id too', () => {
+		const refs: SkippedReferences = {
+			sections: new Set(['dd1324']),
+			remap: new Map([['dd1324', new Map()]]),
+			archivedNames: new Map([['dd1324', new Map()]]),
+		};
+		const carried = emptySkippedReferenceTally();
+		carried.dropped = 2;
+		carried.dropped_targets.push(
+			{
+				section_tipo: 'dd1324',
+				section_id: null,
+				name: null,
+				locators: 1,
+				first_holder: 'zzasr1/1',
+			},
+			{
+				section_tipo: 'dd1324',
+				section_id: 5 as SectionId,
+				name: null,
+				locators: 1,
+				first_holder: 'zzasr1/1',
+			},
+		);
+		const ledger = skippedReferenceLedger(carried);
+		const column = JSON.stringify({
+			[GRANTS]: [
+				{ type: 'dd151', section_tipo: 'dd1324', section_id: 'abc' },
+				{ type: 'dd151', section_tipo: 'dd1324', section_id: '5' },
+			],
+		});
+		rewriteReferenceColumn(column, refs, 'zzasr1/2', ledger);
+		expect(ledger.tally.dropped_targets.map((entry) => [entry.section_id, entry.locators])).toEqual(
+			[
+				[null, 2],
+				[5 as SectionId, 2],
+			],
+		);
+	});
+
 	test('T4 a record pointing into dd1324 archived WITHOUT dd1324 is refused at plan time, naming the fix (RCZ-067)', async () => {
 		const tools = (await sql.unsafe(
 			"SELECT section_id FROM matrix_tools WHERE section_tipo = 'dd1324' ORDER BY section_id LIMIT 1",
