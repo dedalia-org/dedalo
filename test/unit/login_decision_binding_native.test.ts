@@ -18,6 +18,11 @@
  *    a different sentence. Now the deactivation refusal is COUNTED like a wrong
  *    password, and maintenance is decided before the verify for every non-root
  *    caller (no oracle, no write).
+ *  - RCZ-102: a held refusal consumed the real-attempt `login|<source>` bucket, so
+ *    staff retrying through a maintenance window locked root's own login (the one
+ *    that lifts it) out of a shared address, and everybody after the lift. Now it
+ *    is counted on its own `login_held|<source>` bucket (LOGIN_HELD_SOURCE_MAX_ATTEMPTS)
+ *    and touches no real-attempt bucket.
  *
  * The interleaves are DETERMINISTIC, not timed: Bun.password.verify is spied,
  * and the revoking write runs INSIDE the login's verify of the stored hash —
@@ -30,6 +35,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { SECURITY_KEYS } from '../../src/config/catalog/security.ts';
 import * as postgres from '../../src/core/db/postgres.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
@@ -45,9 +51,14 @@ import {
 	currentRevocationEpoch,
 	destroyUserSessions,
 	isThrottled,
+	LOGIN_HELD_SOURCE_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
 	recordFailedAttempt,
 } from '../../src/core/security/session_store.ts';
+import {
+	ensureSuiteLoginPassword,
+	SUITE_LOGIN_PASSWORD,
+} from '../../src/core/test_data/suite_login.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
 	ACL_NON_ADMIN_USER_ID,
@@ -115,6 +126,7 @@ function clearThrottle(): void {
 	clearAttempts(buildThrottleKey('login', USERNAME, IP));
 	clearAttempts(buildAccountThrottleKey('login', USERNAME));
 	clearAttempts(buildSourceThrottleKey('login', IP));
+	clearAttempts(buildSourceThrottleKey('login_held', IP));
 }
 
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
@@ -306,13 +318,14 @@ describe('maintenance is decided before the verify, for every non-root caller', 
 	}, 15_000);
 });
 
-describe('a maintenance refusal gives back ONLY its own ACCOUNT slots (RCX-286 review; RCY-042)', () => {
-	test('N failures, one login under maintenance, maintenance lifted: still N on the account buckets, N+1 on the source', async () => {
+describe('a maintenance refusal touches NO real-attempt bucket (RCX-286 review; RCY-042; RCZ-102)', () => {
+	test('N failures, one login under maintenance, maintenance lifted: still N on every login bucket, 1 on login_held', async () => {
 		const accountKeys = [
 			buildThrottleKey('login', USERNAME, IP),
 			buildAccountThrottleKey('login', USERNAME),
 		];
 		const sourceKey = buildSourceThrottleKey('login', IP);
+		const heldKey = buildSourceThrottleKey('login_held', IP);
 		const FAILURES = 3;
 		for (const key of [...accountKeys, sourceKey])
 			for (let i = 0; i < FAILURES; i++) recordFailedAttempt(key);
@@ -320,18 +333,22 @@ describe('a maintenance refusal gives back ONLY its own ACCOUNT slots (RCX-286 r
 		const answer = await quietly(() => login(USERNAME, 'wrong-Passw0rd-xx', IP));
 		expect(answer.ok).toBe(false);
 		setServerState({ maintenance_mode: false });
-		for (const key of accountKeys) {
+		// RCX-286: the failures before the refusal are not erased; RCZ-102: none added
+		for (const key of [...accountKeys, sourceKey]) {
 			expect(isThrottled(key, FAILURES)).toBe(true);
-			expect(isThrottled(key, FAILURES + 1)).toBe(false); // the refusal's own slot returned
+			expect(isThrottled(key, FAILURES + 1)).toBe(false);
 		}
-		// RCY-042: the source keeps the slot — the refusal paid a verify
-		expect(isThrottled(sourceKey, FAILURES + 1)).toBe(true);
+		// RCY-042: the refusal paid a verify — counted, on its OWN bucket
+		expect(isThrottled(heldKey, 1)).toBe(true);
+		expect(isThrottled(heldKey, 2)).toBe(false);
+		clearAttempts(heldKey);
 	});
 
-	test('RCY-042: a maintenance flood from one source locks its source bucket — past it, no verify is spent', async () => {
+	test('RCY-042: a maintenance flood from one source locks its login_held bucket — past it, no verify is spent', async () => {
 		const FLOOD_IP = '203.0.113.42';
+		const heldKey = buildSourceThrottleKey('login_held', FLOOD_IP);
 		const sourceKey = buildSourceThrottleKey('login', FLOOD_IP);
-		for (let i = 0; i < LOGIN_SOURCE_MAX_ATTEMPTS - 2; i++) recordFailedAttempt(sourceKey);
+		for (let i = 0; i < LOGIN_HELD_SOURCE_MAX_ATTEMPTS - 2; i++) recordFailedAttempt(heldKey);
 		setServerState({ maintenance_mode: true });
 		const verify = spyOn(Bun.password, 'verify');
 		try {
@@ -344,11 +361,156 @@ describe('a maintenance refusal gives back ONLY its own ACCOUNT slots (RCX-286 r
 			for (const answer of answers) expect(answer.ok).toBe(false);
 			// two slots were left: two decoy verifies, then the bucket refuses before any
 			expect(verify.mock.calls.length).toBe(2);
-			expect(isThrottled(sourceKey, LOGIN_SOURCE_MAX_ATTEMPTS)).toBe(true);
+			expect(isThrottled(heldKey, LOGIN_HELD_SOURCE_MAX_ATTEMPTS)).toBe(true);
+			// RCZ-102: the real-attempt source bucket never saw the flood
+			expect(isThrottled(sourceKey, 1)).toBe(false);
 		} finally {
 			verify.mockRestore();
 			setServerState({ maintenance_mode: false });
+			clearAttempts(heldKey);
 			clearAttempts(sourceKey);
 		}
 	}, 30_000);
+});
+
+describe('RCZ-102: held logins never lock root (or staff after the lift) out of their source', () => {
+	test('LOGIN_SOURCE_MAX_ATTEMPTS held correct logins from A; root logs in from A; lifted, staff logs in from A', async () => {
+		const A = '203.0.113.102';
+		const sourceKey = buildSourceThrottleKey('login', A);
+		const heldKey = buildSourceThrottleKey('login_held', A);
+		const rows = (await sql.unsafe(
+			`SELECT string->'dd132'->0->>'value' AS name FROM matrix_users
+			  WHERE section_tipo = 'dd128' AND section_id = -1`,
+		)) as { name: string | null }[];
+		const rootName = rows[0]?.name;
+		if (typeof rootName !== 'string') throw new Error('suite root has no username');
+		await ensureSuiteLoginPassword(rootName, SUITE_LOGIN_PASSWORD);
+		await setPassword(await Bun.password.hash(PASSWORD, ARGON2_OPTIONS));
+		const keys = [
+			sourceKey,
+			heldKey,
+			buildThrottleKey('login', USERNAME, A),
+			buildAccountThrottleKey('login', USERNAME),
+			buildThrottleKey('login', rootName, A),
+			buildAccountThrottleKey('login', rootName),
+		];
+		for (const key of keys) clearAttempts(key);
+		setServerState({ maintenance_mode: true });
+		try {
+			// staff's CORRECT password — a login that would verify — held every time
+			const decoy = spyOn(Bun.password, 'verify').mockResolvedValue(false);
+			let held: Awaited<ReturnType<typeof login>>[] = [];
+			try {
+				held = await quietly(async () => {
+					const out = [];
+					for (let i = 0; i < LOGIN_SOURCE_MAX_ATTEMPTS; i++)
+						out.push(await login(USERNAME, PASSWORD, A));
+					return out;
+				});
+			} finally {
+				decoy.mockRestore();
+			}
+			expect(held).toHaveLength(LOGIN_SOURCE_MAX_ATTEMPTS);
+			for (const answer of held) expect(answer.ok).toBe(false);
+			expect(new Set(held.map((answer) => answer.message)).size).toBe(1);
+			// counted up to the held ceiling (an operator may set it below the source one)
+			expect(
+				isThrottled(heldKey, Math.min(LOGIN_HELD_SOURCE_MAX_ATTEMPTS, LOGIN_SOURCE_MAX_ATTEMPTS)),
+			).toBe(true);
+			expect(isThrottled(sourceKey, 1)).toBe(false);
+
+			const rootLogin = await quietly(() => login(rootName, SUITE_LOGIN_PASSWORD, A));
+			expect(rootLogin.ok).toBe(true);
+			expect(rootLogin.userId).toBe(-1);
+
+			setServerState({ maintenance_mode: false });
+			const staff = await quietly(() => login(USERNAME, PASSWORD, A));
+			expect(staff.ok).toBe(true);
+			expect(staff.userId).toBe(ACL_NON_ADMIN_USER_ID);
+		} finally {
+			setServerState({ maintenance_mode: false });
+			destroyUserSessions(-1);
+			for (const key of keys) clearAttempts(key);
+		}
+	}, 60_000);
+});
+
+describe('RCZ-102: a root-named login under maintenance is a REAL attempt, counted', () => {
+	const B = '203.0.113.103';
+	async function rootName(): Promise<string> {
+		const rows = (await sql.unsafe(
+			`SELECT string->'dd132'->0->>'value' AS name FROM matrix_users
+			  WHERE section_tipo = 'dd128' AND section_id = -1`,
+		)) as { name: string | null }[];
+		const name = rows[0]?.name;
+		if (typeof name !== 'string') throw new Error('suite root has no username');
+		return name;
+	}
+	const keysFor = (name: string) => [
+		buildThrottleKey('login', name, B),
+		buildAccountThrottleKey('login', name),
+		buildSourceThrottleKey('login', B),
+	];
+
+	test("root's WRONG password: one slot on each of the three real buckets, none on login_held", async () => {
+		const name = await rootName();
+		await ensureSuiteLoginPassword(name, SUITE_LOGIN_PASSWORD);
+		const keys = keysFor(name);
+		const heldKey = buildSourceThrottleKey('login_held', B);
+		for (const key of [...keys, heldKey]) clearAttempts(key);
+		setServerState({ maintenance_mode: true });
+		try {
+			const answer = await quietly(() => login(name, 'wrong-Passw0rd-xx', B));
+			expect(answer).toEqual({ ok: false, message: LOGIN_FAILED_MESSAGE });
+			for (const key of keys) {
+				expect(isThrottled(key, 1)).toBe(true);
+				expect(isThrottled(key, 2)).toBe(false);
+			}
+			expect(isThrottled(heldKey, 1)).toBe(false);
+		} finally {
+			setServerState({ maintenance_mode: false });
+			for (const key of [...keys, heldKey]) clearAttempts(key);
+		}
+	}, 15_000);
+
+	test('root named but with no Argon2 hash: each attempt keeps its slots (the decoy stays bounded)', async () => {
+		const name = await rootName();
+		const keys = keysFor(name);
+		for (const key of keys) clearAttempts(key);
+		const pinned = (await sql.unsafe(
+			`UPDATE matrix_users
+			    SET string = jsonb_set(string, '{dd133}', '[{"id":1,"lang":"lg-nolan","value":"5f4dcc3b5aa765d61d8327deb882cf99"}]'::jsonb)
+			  WHERE section_tipo = 'dd128' AND section_id = -1 RETURNING 1`,
+		)) as unknown[];
+		expect(pinned).toHaveLength(1);
+		setServerState({ maintenance_mode: true });
+		try {
+			const ATTEMPTS = 3;
+			const answers = await quietly(async () => {
+				const out = [];
+				for (let i = 0; i < ATTEMPTS; i++) out.push(await login(name, 'x', B));
+				return out;
+			});
+			for (const answer of answers) expect(answer.ok).toBe(false);
+			for (const key of keys) expect(isThrottled(key, ATTEMPTS)).toBe(true);
+		} finally {
+			setServerState({ maintenance_mode: false });
+			for (const key of keys) clearAttempts(key);
+			await ensureSuiteLoginPassword(name, SUITE_LOGIN_PASSWORD);
+		}
+	}, 30_000);
+});
+
+describe('RCZ-102: the held ceiling defaults to LOGIN_SOURCE_MAX_ATTEMPTS, read — not a copied literal', () => {
+	test('the catalog default is computed from the resolved LOGIN_SOURCE_MAX_ATTEMPTS', () => {
+		const entry = SECURITY_KEYS.LOGIN_HELD_SOURCE_MAX_ATTEMPTS;
+		expect(typeof entry.default).toBe('function');
+		const read: string[] = [];
+		const value = (entry.default as (get: (key: string) => string) => unknown)((key) => {
+			read.push(key);
+			return key === 'LOGIN_SOURCE_MAX_ATTEMPTS' ? '7' : '';
+		});
+		expect(read).toEqual(['LOGIN_SOURCE_MAX_ATTEMPTS']);
+		expect(Number(value)).toBe(7);
+	});
 });

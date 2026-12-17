@@ -54,6 +54,7 @@ import {
 	createSessionAtEpoch,
 	currentRevocationEpoch,
 	LOGIN_ACCOUNT_MAX_ATTEMPTS,
+	LOGIN_HELD_SOURCE_MAX_ATTEMPTS,
 	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
 	releaseAttempt,
@@ -509,13 +510,10 @@ function releaseLoginAttempt(
 
 /**
  * Give back ONLY the slot this attempt reserved on the two ACCOUNT buckets (RCX-286
- * review): a request that never reached the password (the maintenance refusal)
- * must not erase the failures before it — clearing there let any anonymous
- * caller reset any account's lockout once per maintenance window. The SOURCE
- * bucket keeps the slot (RCY-042): the refusal still costs a decoy verify and an
- * activity row, so a source must stay volume-bounded under maintenance — giving
- * that slot back too let one address queue unbounded 64 MiB verifies on the shared
- * pool, ahead of root's own login (the one that lifts maintenance).
+ * review): never `clearAttempts` — clearing on a request that delivered nothing let
+ * any anonymous caller reset any account's lockout. The SOURCE slot is the caller's
+ * to decide (a proven current password returns it; a held login, RCZ-102, never
+ * reserved one — refuseHeldLogin counts it on `login_held|<source>`).
  */
 function returnAccountSlots(throttleKey: string, accountKey: string): void {
 	releaseAttempt(throttleKey);
@@ -714,7 +712,17 @@ export async function login(
 	// THE REVOCATION EPOCH, read BEFORE the account (RCX-050): the session is minted
 	// only if no revocation ran since (mintLoginSession).
 	const epoch = currentRevocationEpoch();
+	// MAINTENANCE (RCX-289 / RCX-286 / RCZ-102): decided BEFORE the verify AND
+	// before any real-attempt bucket, for every caller but root — the answer says
+	// nothing about the password (it was a second correct-credential oracle after
+	// the verify), no login writes anything (the cost-upgrade rehash) while the
+	// system is held, and a held refusal is counted on its OWN source bucket
+	// (refuseHeldLogin), never on `login|<source>`: staff retrying through the hold
+	// filled that bucket and locked root's own login — the one that lifts it — out
+	// of a shared address, and everybody's logins after the lift.
 	const maintenance = await maintenanceModeOn();
+	const held = await heldBeforeAnyBucket(maintenance, { username, password, clientIp });
+	if (held !== null) return held;
 	const candidate = await resolveLoginCandidate({
 		username,
 		password,
@@ -723,18 +731,13 @@ export async function login(
 		accountKey,
 		sourceKey,
 	});
-	// MAINTENANCE (RCX-289 / RCX-286): decided BEFORE the verify, for every caller
-	// but root, so the answer says nothing about the password (it was a second
-	// correct-credential oracle after the verify) and no login writes anything
-	// (the cost-upgrade rehash) while the system is held.
-	if (maintenance && !isRootCandidate(candidate)) {
-		return await refuseHeldLogin(candidate, {
-			username,
-			password,
-			clientIp,
-			keys: [throttleKey, accountKey, sourceKey],
-		});
-	}
+	const heldLate = await heldAfterResolve(maintenance, candidate, {
+		username,
+		password,
+		clientIp,
+		keys: [throttleKey, accountKey, sourceKey],
+	});
+	if (heldLate !== null) return heldLate;
 	if (candidate.user === null) return candidate.refusal;
 	const user = candidate.user;
 
@@ -771,21 +774,69 @@ function isDeactivatedNonRoot(user: {
 }
 
 /**
- * The maintenance refusal: the same cost whether or not the account exists, and
- * the ACCOUNT slots given back — it was no attempt at the password. The source
- * slot is kept (returnAccountSlots, RCY-042).
+ * Does `username` name ROOT's record (dd128/-1)? The one account a maintenance hold
+ * lets through. Root's name is never ambiguous (announceRootUsernameCollision): when
+ * another record holds it too, root answers.
  */
-async function refuseHeldLogin(
-	candidate: { user: unknown; reserved: boolean },
+async function namesRootAccount(username: string): Promise<boolean> {
+	const found = await findUserByUsername(username);
+	return found !== null && !('ambiguous' in found) && found.section_id === ROOT_USER_SECTION_ID;
+}
+
+/** Under maintenance, the held refusal of any username but root's — before any bucket. */
+async function heldBeforeAnyBucket(
+	maintenance: boolean,
+	attempt: { username: string; password: string; clientIp: string },
+): Promise<LoginResult | null> {
+	if (!maintenance || (await namesRootAccount(attempt.username))) return null;
+	return await refuseHeldLogin(attempt);
+}
+
+/**
+ * Root's name moved between the two reads (namesRootAccount, then the candidate) and
+ * now resolves to ANOTHER loginable account: held after all, and every slot the
+ * candidate reserved is given back — a held login touches no real-attempt bucket.
+ *
+ * ONLY that race. A refusal the candidate already answered (`user === null`: root's
+ * name with no Argon2 hash, a throttled root name) is NOT held: it paid its decoy
+ * against the real buckets and keeps those slots — releasing them let one address
+ * queue unbounded verifies under maintenance by naming a root that cannot log in
+ * (RCZ-102 review; the RCY-042 bound). It falls through to its own refusal.
+ */
+async function heldAfterResolve(
+	maintenance: boolean,
+	candidate: { user: { section_id: number } | null; reserved: boolean },
 	attempt: {
 		username: string;
 		password: string;
 		clientIp: string;
 		keys: [string, string, string | null];
 	},
-): Promise<LoginResult> {
-	if (candidate.user !== null) await normalizeTiming(attempt.password);
-	if (candidate.reserved) returnAccountSlots(attempt.keys[0], attempt.keys[1]);
+): Promise<LoginResult | null> {
+	if (!maintenance || candidate.user === null || isRootCandidate(candidate)) return null;
+	// a candidate with a user always reserved (resolveLoginCandidate)
+	returnAccountSlots(attempt.keys[0], attempt.keys[1]);
+	releaseAttempt(attempt.keys[2]);
+	return await refuseHeldLogin(attempt);
+}
+
+/**
+ * The maintenance refusal (RCZ-102). It was no attempt at the password, so it
+ * touches NONE of the three real-attempt buckets — the failures before it are not
+ * erased (RCX-286 review) and none is added. It is counted on its own source
+ * bucket, `login_held|<source>` (LOGIN_HELD_SOURCE_MAX_ATTEMPTS): below that
+ * ceiling every refusal pays one decoy verify, existing account or not (no
+ * existence tell); at it, none — one address cannot queue unbounded 64 MiB
+ * verifies on the shared pool ahead of root's own login (RCY-042).
+ */
+async function refuseHeldLogin(attempt: {
+	username: string;
+	password: string;
+	clientIp: string;
+}): Promise<LoginResult> {
+	const heldKey = sourceThrottleKey('login_held', attempt.clientIp);
+	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }]))
+		await normalizeTiming(attempt.password);
 	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }

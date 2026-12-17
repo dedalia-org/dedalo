@@ -85,6 +85,17 @@ export const LOGIN_ACCOUNT_MAX_ATTEMPTS = readNumber('LOGIN_ACCOUNT_MAX_ATTEMPTS
  */
 export const LOGIN_SOURCE_MAX_ATTEMPTS = readNumber('LOGIN_SOURCE_MAX_ATTEMPTS');
 
+/**
+ * The SOURCE bucket of the logins a maintenance hold refuses (RCZ-102), keyed
+ * `login_held|<source>` — its OWN dimension, so a held refusal never consumes the
+ * real-attempt `login|<source>` bucket above: staff retrying through a maintenance
+ * window must not lock root's own login (the one that lifts it) out of a shared
+ * address, nor everybody's logins after the lift. It still bounds VOLUME (RCY-042):
+ * every held refusal spends a decoy verify until this ceiling, none after it.
+ * Default: the value of LOGIN_SOURCE_MAX_ATTEMPTS (a computed catalog default).
+ */
+export const LOGIN_HELD_SOURCE_MAX_ATTEMPTS = readNumber('LOGIN_HELD_SOURCE_MAX_ATTEMPTS');
+
 /** One authenticated session as the dispatch layer consumes it. */
 export interface Session {
 	userId: number;

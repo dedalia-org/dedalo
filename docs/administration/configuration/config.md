@@ -2745,6 +2745,31 @@ LOGIN_SOURCE_MAX_ATTEMPTS=100
 
 ---
 
+### Defining the source-wide limit of logins refused under maintenance
+
+LOGIN_HELD_SOURCE_MAX_ATTEMPTS `int`
+
+While the system is held in **maintenance mode**, every login but root's is refused
+before its password is checked. Those refusals are counted per **address** in their own
+bucket, with this ceiling, inside `LOGIN_ATTEMPT_WINDOW`; once an address reaches it, its
+further refused logins are answered at once, without the decoy password check that
+otherwise makes every refusal cost the same.
+
+They are NOT counted against `LOGIN_SOURCE_MAX_ATTEMPTS`: staff retrying during a
+maintenance window must never fill the bucket that root's own login — the one that lifts
+maintenance — and everybody's logins after the lift are measured against.
+
+The default is **the value of `LOGIN_SOURCE_MAX_ATTEMPTS`** (read, not copied: raise that
+key and this one follows unless you set it).
+
+```bash
+LOGIN_HELD_SOURCE_MAX_ATTEMPTS=100
+```
+
+*Default: the value of `LOGIN_SOURCE_MAX_ATTEMPTS`*
+
+---
+
 ### Defining the login attempt window
 
 LOGIN_ATTEMPT_WINDOW `int`

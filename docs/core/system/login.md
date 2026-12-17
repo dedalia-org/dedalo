@@ -35,8 +35,8 @@ the admin flag. The split is:
 ## Responsibilities
 
 - **Authenticate** a username/password pair (`login()` in `auth.ts`), running the
-  gate: throttle check → user lookup → Argon2id verification → maintenance-mode
-  gate → session issuance.
+  gate: maintenance-mode gate (refuses all but root) → throttle check → user lookup →
+  Argon2id verification → session issuance.
 - **Throttle** brute-force / credential-stuffing attempts, keyed by
   `namespace|lower(username)|source` (the canonical client address, see
   [Brute-force throttle](#brute-force-throttle-sec-019)), persisted in the sqlite
@@ -264,11 +264,17 @@ stored password, legacy hash). A confirmed success clears the counter
 `login()` blocks any non-superuser while the server state `maintenance_mode` is
 set, returning an "under maintenance" message. Only `root` (`-1`) passes.
 
-A refused attempt never reached the password, so it gives its slot back on the
-two account buckets and the earlier failures stay counted. It keeps its slot on
-the **source** bucket: the refusal still costs a decoy Argon2id verify and an
-activity row, and without that bound one address could queue unlimited verifies
-ahead of root's own login, the one that lifts maintenance.
+The gate is decided before any throttle bucket is touched: a username that does
+not name root's record is refused at once. A refused attempt never reached the
+password, so it adds nothing to the three login buckets (account, account and
+source, source) and erases nothing from them. It is counted on a bucket of its
+own, `login_held|<source>`, with the ceiling `LOGIN_HELD_SOURCE_MAX_ATTEMPTS`
+(by default the value of `LOGIN_SOURCE_MAX_ATTEMPTS`). Below that ceiling each
+refusal costs one decoy Argon2id verify, whether or not the account exists; at
+it, none, so one address cannot queue unlimited verifies on the shared pool.
+Because the held refusals never fill the real source bucket, staff retrying
+behind a shared address cannot lock out root's own login, the one that lifts
+maintenance, nor anybody's login after the lift.
 
 The same rule holds for a session that already exists. The API dispatcher refuses
 a non-superuser session with `auth.maintenance`, and every route outside the

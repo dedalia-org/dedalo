@@ -677,6 +677,17 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Logins refused during maintenance no longer lock root out of a shared address.**
+
+    While the system is in maintenance mode, every login but root's is refused. Those refusals
+    used to count against the address's failed-login limit, so staff retrying behind one
+    address (a museum network, a reading room) could lock out root's own login, the one that
+    ends maintenance, and everybody's logins after it. They are now counted on their own
+    limit, `LOGIN_HELD_SOURCE_MAX_ATTEMPTS`, which by default takes the value of
+    `LOGIN_SOURCE_MAX_ATTEMPTS`.
+
+    Wire contract: `WC-2026-12-18-login-held-source-bucket`.
+
 - **A user manager who is not an administrator can no longer change an administrator's password, username, recovery email or other account settings.**
 
     A profile that grants write access on the Users section, given to a departmental user manager, also let
@@ -1652,19 +1663,6 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
-
-- **A publication field built from a map template can no longer grow past its column and crash the publication.**
-
-    A field published with a map template repeats a value that has only one entry once for every entry
-    of another (one surname next to many names). One record's data could make such a field gigabytes
-    long, and the publication process ran out of memory, then repeated the same records on every
-    restart. Each such field is now limited to what its database column can store: 64 KiB for a text
-    column, 16 MiB for a medium-text column, or 16 MiB when no column limit applies. A record whose
-    field would pass it is held back with a message naming the limit. Its previous publication stays,
-    and the rest of the run publishes. Shorten the record's data or the template, and the next run
-    publishes it.
-
-    Wire contract: `WC-2026-12-18-diffusion-map-custom-weight`.
 
 - **The root user's code update, data update, ontology update, backup and database build no longer wait behind other users' imports; one user may queue at most two maintenance jobs.**
 
@@ -3162,7 +3160,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`
     - `WC-2026-12-18-diffusion-follow-stream-lifetime-and-cap`
-    - `WC-2026-12-18-diffusion-map-custom-weight`
+    - `WC-2026-12-18-login-held-source-bucket`
     - `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`
 
 ## 7.0.0-beta.10 — 2026-12-08
