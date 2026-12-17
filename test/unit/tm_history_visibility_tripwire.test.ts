@@ -26,6 +26,20 @@
  * shared lister census_derivation_tripwire registers; scripts included
  * because an operator script (detect_csv_import_damage) reports history to a
  * human.
+ *
+ * THE INTERPOLATED READER (RCZ-280). The literal spelling is not the only one:
+ * the codebase's ordinary form is `sql.unsafe(\`SELECT … FROM "${table}" …\`)`,
+ * and a reader written that way with `table = 'matrix_time_machine'` was invisible
+ * to every count above. A file is TM-REACHABLE when it holds the table's name as a
+ * VALUE (a quoted literal: a constant, a table-list entry, an argument) AND reads
+ * through an interpolated table identifier; every such file is classified with its
+ * EXACT interpolated-read count and why those reads are not history served bare
+ * (INTERPOLATED_READERS). A new reachable file, or a new interpolated read in a
+ * classified one, is red until classified; and no module may EXPORT the name as a
+ * constant (an importer would reach the table with no literal). HONEST LIMIT: a file that receives the
+ * name from ANOTHER module (no literal of its own — the search engine's main-table
+ * plumbing) is outside this census; those doors are measured by OUTCOME in
+ * tm_history_visibility_native.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -51,6 +65,12 @@ import {
  */
 const TM_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+matrix_time_machine\b/gi;
 
+/** The table's name as a VALUE (a constant, a table-list entry, an argument) — RCZ-280. */
+const TM_VALUE = /(['"`])matrix_time_machine\1/g;
+
+/** A read through an INTERPOLATED table identifier (`FROM "${t}"`, `JOIN ${t}`), sweeps excluded. */
+const INTERPOLATED_READ = /(?<!DELETE\s+)\b(?:FROM|JOIN)\s+"?\$\{[^}]+\}"?/gi;
+
 /** The two ways a statement declares itself visibility-narrowed. */
 const TM_VISIBLE = /\bwithTmHistory\(|\btmVisiblePredicate\(/g;
 
@@ -59,6 +79,10 @@ interface TmReader {
 	reads: number;
 	/** Visibility narrowings in the file (definitions excluded: `function withTmHistory(` is not a call). */
 	visible: number;
+	/** Quoted `'matrix_time_machine'` values (RCZ-280). */
+	tmValues: number;
+	/** Reads through an interpolated table identifier (RCZ-280). */
+	interpolatedReads: number;
 }
 
 function measure(file: string, source: string): TmReader {
@@ -72,14 +96,83 @@ function measure(file: string, source: string): TmReader {
 		file,
 		reads: (body.match(TM_READ) ?? []).length,
 		visible: (body.match(TM_VISIBLE) ?? []).length,
+		tmValues: (body.match(TM_VALUE) ?? []).length,
+		interpolatedReads: (body.match(INTERPOLATED_READ) ?? []).length,
 	};
 }
 
-function tmReaders(): TmReader[] {
-	return writePathSourceFiles()
-		.map((file) => measure(file, readFileSync(join(REPO_ROOT, file), 'utf8')))
-		.filter((reader) => reader.reads > 0);
+/** Every corpus file, measured once. */
+function measuredCorpus(): TmReader[] {
+	return writePathSourceFiles().map((file) =>
+		measure(file, readFileSync(join(REPO_ROOT, file), 'utf8')),
+	);
 }
+
+function tmReaders(): TmReader[] {
+	return measuredCorpus().filter((reader) => reader.reads > 0);
+}
+
+/** A file that names the table as a value AND reads through an interpolated identifier. */
+const isTmReachable = (reader: TmReader): boolean =>
+	reader.tmValues > 0 && reader.interpolatedReads > 0;
+
+/**
+ * THE TM-REACHABLE FILES (RCZ-280), each with its EXACT interpolated-read count and why
+ * those reads are not history served bare. A count that moves is red: a new
+ * interpolated read in one of these files must be judged, not inherited.
+ */
+const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reason: string }>> = {
+	'src/core/update/transform/locators.ts': {
+		interpolated: 8,
+		reason:
+			'v6→v7 UPDATE_PROCESS address move / rebase over a table list that INCLUDES the time machine (re-key of the moved section’s TM tail, the embedded-locator rebase): it rewrites every row — a hidden BEFORE carries the same addresses — and serves no history.',
+	},
+	'src/core/update/transform/tipos.ts': {
+		interpolated: 7,
+		reason:
+			'move_tld rename (renameColumn / rewriteEmbeddedTipo) over every table, the time machine included: every row rewritten so the undo log keeps naming the tipo its history pairs with; serves no history.',
+	},
+	'src/core/update/transform/lang.ts': {
+		interpolated: 5,
+		reason:
+			'move_lang rewrite over every row of every table incl. the time machine (EXEMPT_READERS lang.ts for the literal reads): the undo log’s lang tags move with their history; serves no history.',
+	},
+	'src/core/update/transform/portalize.ts': {
+		interpolated: 3,
+		reason:
+			'move_to_portal: its interpolated reads are over the SOURCE record table (max id, the rows to portalize); the time machine is named only as a report label of its UPDATE pass — no read serves history.',
+	},
+	'src/core/search/conform.ts': {
+		interpolated: 2,
+		reason:
+			'the search engine’s relation-path JOINs over relation-index step tables; the literal is TIME_MACHINE_TABLES, the set of tables WITHOUT an ancestor index — a TM-table search is the dd15 history list, measured by OUTCOME in tm_history_visibility_native.',
+	},
+	'src/core/search/builders/builder_relation_children.ts': {
+		interpolated: 1,
+		reason:
+			'relation_children search over the caller table; the literal is the REFUSAL that keeps the builder off the time machine (no relation column there), so its one interpolated read never reaches it.',
+	},
+	'src/core/test_data/test_corpus/ensure.ts': {
+		interpolated: 3,
+		reason:
+			'suite fixture builder (marker-guarded): min-id probes and residue counts over the corpus tables, the time machine counted by id for teardown — not a history view, never on an installation.',
+	},
+	'scripts/census_section_id.ts': {
+		interpolated: 1,
+		reason:
+			'read-only operator census of section_id shapes over a surface list that includes the TM data column: it COUNTS every row, hidden ones included — a census of storage shape, not a history view.',
+	},
+	'scripts/migrate_section_id_locators.ts': {
+		interpolated: 3,
+		reason:
+			'one-off operator migration of locator section_id shapes over every surface incl. the TM data column (--skip-tm to leave it): it rewrites every row so a revert restores the canonical shape; serves no history.',
+	},
+	'scripts/detect_csv_import_damage.ts': {
+		interpolated: 3,
+		reason:
+			'its interpolated reads scan the allowlisted RECORD tables; the time machine is read only by its literal quotesDeletedQuery, narrowed by tmHistoryNarrowing (NARROWED_READERS) — the literal here is the run label and the information_schema probe.',
+	},
+};
 
 /**
  * Readers that must see EVERY row, hidden ones included — each with WHY.
@@ -273,6 +366,53 @@ describe('TM history visibility tripwire', () => {
 		for (const [file, entry] of Object.entries(EXEMPT_READERS)) {
 			expect(entry.reason.length, `${file} carries no real reason`).toBeGreaterThan(60);
 		}
+	});
+
+	test('RCZ-280: an INTERPOLATED reader is seen — a planted `FROM "${table}"` with the name as a value is reachable and unclassified', () => {
+		const planted = measure(
+			'zz_planted.ts',
+			"const t = 'matrix_time_machine'; await sql.unsafe(`SELECT data FROM \"${t}\" WHERE section_tipo = $1`, ['x']);",
+		);
+		expect([planted.reads, planted.tmValues, planted.interpolatedReads]).toEqual([0, 1, 1]);
+		expect(isTmReachable(planted)).toBe(true);
+		expect(INTERPOLATED_READERS[planted.file]).toBeUndefined();
+		// a sweep through the same identifier is not a read
+		const sweep = measure(
+			'x.ts',
+			'const t = \'matrix_time_machine\'; q(`DELETE FROM "${t}" WHERE id = 1`);',
+		);
+		expect(isTmReachable(sweep)).toBe(false);
+	});
+
+	test('RCZ-280: every TM-reachable file is classified, at its EXACT interpolated-read count', () => {
+		const reachable = measuredCorpus().filter(isTmReachable);
+		// anti-vacuity: the census sees the transforms it exists for
+		expect(reachable.length).toBeGreaterThanOrEqual(8);
+		const drift = reachable
+			.filter((r) => INTERPOLATED_READERS[r.file]?.interpolated !== r.interpolatedReads)
+			.map(
+				(r) =>
+					`${r.file}: ${r.interpolatedReads} interpolated read(s), classified ${INTERPOLATED_READERS[r.file]?.interpolated ?? 'NOT AT ALL'}`,
+			);
+		expect(drift).toEqual([]);
+		const reachableFiles = new Set(reachable.map((r) => r.file));
+		const stale = Object.keys(INTERPOLATED_READERS).filter((file) => !reachableFiles.has(file));
+		expect(stale).toEqual([]);
+		for (const [file, entry] of Object.entries(INTERPOLATED_READERS)) {
+			expect(entry.reason.length, `${file} carries no real reason`).toBeGreaterThan(60);
+		}
+	});
+
+	test('RCZ-280: no module EXPORTS the table name as a value (an importer would read it with no literal of its own)', () => {
+		const EXPORTED = /\bexport\s+const\s+\w+\s*(?::[^=]+)?=\s*(['"`])matrix_time_machine\1/;
+		expect(EXPORTED.test("export const TM_TABLE = 'matrix_time_machine';")).toBe(true);
+		expect(EXPORTED.test("const TM_TABLE = 'matrix_time_machine';")).toBe(false);
+		const corpus = writePathSourceFiles();
+		expect(corpus.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
+		const exporters = corpus.filter((file) =>
+			EXPORTED.test(stripComments(readFileSync(join(REPO_ROOT, file), 'utf8'))),
+		);
+		expect(exporters).toEqual([]);
 	});
 
 	test('the helpers are measured by what they EMIT, not by their names', () => {
