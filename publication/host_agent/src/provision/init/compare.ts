@@ -62,7 +62,7 @@ import {
   V2_TREE_TYPE,
 } from '../selinux_module';
 import { proposedAccount } from './api_ask';
-import { MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, SOURCE_INSTALL_REL, firstRunInstruction, keptApplyCommand } from './constants';
+import { firstRunInstruction, keptApplyCommand, MARIADB_SERVER_PACKAGE, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_HOST, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, SOURCE_INSTALL_REL } from './constants';
 import { lineEditDiff, unifiedDiff } from './diff';
 import type { DraftCompletion, DraftDecision } from './draft';
 import {

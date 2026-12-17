@@ -34,15 +34,28 @@ afterEach(() => {
 
 const issues = (env: Record<string, string>) => {
 	const parsed = environmentSchema.safeParse(env);
-	return parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+	return parsed.success
+		? []
+		: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
 };
 
 describe('UNIX_SOCKET configuration', () => {
 	test('an absolute socket path parses and wins over HOST/PORT', () => {
-		const parsed = environmentSchema.parse({ UNIX_SOCKET: '/run/dedalo_publication_v2/x/live/v2.sock' });
-		expect((parsed as { UNIX_SOCKET?: string }).UNIX_SOCKET).toBe('/run/dedalo_publication_v2/x/live/v2.sock');
-		expect(listenTarget(parsed)).toEqual({ kind: 'unix', path: '/run/dedalo_publication_v2/x/live/v2.sock' });
-		expect(listenTarget(environmentSchema.parse({}))).toEqual({ kind: 'tcp', hostname: '127.0.0.1', port: 3100 });
+		const parsed = environmentSchema.parse({
+			UNIX_SOCKET: '/run/dedalo_publication_v2/x/live/v2.sock',
+		});
+		expect((parsed as { UNIX_SOCKET?: string }).UNIX_SOCKET).toBe(
+			'/run/dedalo_publication_v2/x/live/v2.sock',
+		);
+		expect(listenTarget(parsed)).toEqual({
+			kind: 'unix',
+			path: '/run/dedalo_publication_v2/x/live/v2.sock',
+		});
+		expect(listenTarget(environmentSchema.parse({}))).toEqual({
+			kind: 'tcp',
+			hostname: '127.0.0.1',
+			port: 3100,
+		});
 	});
 
 	test('a relative or over-long path is refused', () => {
@@ -50,17 +63,21 @@ describe('UNIX_SOCKET configuration', () => {
 		// The portable sun_path bound (macOS: 104 bytes with the NUL), pinned at its edge.
 		expect(UNIX_SOCKET_PATH_MAX).toBe(103);
 		expect(issues({ UNIX_SOCKET: `/${'a'.repeat(UNIX_SOCKET_PATH_MAX - 1)}` })).toEqual([]);
-		expect(issues({ UNIX_SOCKET: `/${'a'.repeat(UNIX_SOCKET_PATH_MAX)}` }).join('\n')).toContain('UNIX_SOCKET');
-	});
-
-	test('standalone on a socket is refused: nothing but a local proxy can reach it', () => {
-		expect(issues({ UNIX_SOCKET: '/run/v2.sock', DEPLOYMENT_MODE: 'standalone' }).join('\n')).toContain(
+		expect(issues({ UNIX_SOCKET: `/${'a'.repeat(UNIX_SOCKET_PATH_MAX)}` }).join('\n')).toContain(
 			'UNIX_SOCKET',
 		);
 	});
 
+	test('standalone on a socket is refused: nothing but a local proxy can reach it', () => {
+		expect(
+			issues({ UNIX_SOCKET: '/run/v2.sock', DEPLOYMENT_MODE: 'standalone' }).join('\n'),
+		).toContain('UNIX_SOCKET');
+	});
+
 	test('TRUST_PROXY=false on a socket is refused: the forwarded header is the only identity there', () => {
-		expect(issues({ UNIX_SOCKET: '/run/v2.sock', TRUST_PROXY: 'false' }).join('\n')).toContain('TRUST_PROXY');
+		expect(issues({ UNIX_SOCKET: '/run/v2.sock', TRUST_PROXY: 'false' }).join('\n')).toContain(
+			'TRUST_PROXY',
+		);
 		expect(issues({ UNIX_SOCKET: '/run/v2.sock' })).toEqual([]);
 	});
 });
@@ -70,17 +87,20 @@ describe('the unix listener', () => {
 		const path = join(scratchDir(), 'v2.sock');
 		const seen: string[] = [];
 		const peers: unknown[] = [];
-		const server = await startServer({ kind: 'unix', path }, {
-			// The production serve boundary (index.ts): capture the transport's peer address FIRST,
-			// through the same function, then read the identity — so a unix peer that ever reported
-			// an address (or a capture that fell back to one) would bucket on it and turn this red.
-			fetch(req, srv) {
-				peers.push(srv.requestIP(req));
-				captureSocketIp(req, srv);
-				seen.push(clientIp(req, true, 1));
-				return new Response('ok');
+		const server = await startServer(
+			{ kind: 'unix', path },
+			{
+				// The production serve boundary (index.ts): capture the transport's peer address FIRST,
+				// through the same function, then read the identity — so a unix peer that ever reported
+				// an address (or a capture that fell back to one) would bucket on it and turn this red.
+				fetch(req, srv) {
+					peers.push(srv.requestIP(req));
+					captureSocketIp(req, srv);
+					seen.push(clientIp(req, true, 1));
+					return new Response('ok');
+				},
 			},
-		});
+		);
 		try {
 			expect(lstatSync(path).isSocket()).toBe(true);
 			expect(lstatSync(path).mode & 0o777).toBe(0o660);
@@ -110,7 +130,10 @@ describe('the unix listener', () => {
 		]);
 		expect(dead.exitCode).not.toBe(0);
 		expect(lstatSync(path).isSocket()).toBe(true);
-		const server = await startServer({ kind: 'unix', path }, { fetch: () => new Response('fresh') });
+		const server = await startServer(
+			{ kind: 'unix', path },
+			{ fetch: () => new Response('fresh') },
+		);
 		try {
 			expect(await (await fetch('http://localhost/', { unix: path })).text()).toBe('fresh');
 		} finally {
@@ -136,30 +159,40 @@ describe('the unix listener', () => {
 	});
 
 	// Root connects through any mode, so EACCES needs an unprivileged runner: skipped OUT LOUD as root.
-	test.if(process.getuid?.() !== 0)('a socket the probe cannot reach (EACCES; skipped as root, which connects through any mode) is refused naming the code, never unlinked: only ECONNREFUSED is stale', async () => {
-		const live = join(scratchDir(), 'locked.sock');
-		const first = Bun.serve({ unix: live, fetch: () => new Response('first') });
-		try {
-			chmodSync(live, 0o000);
-			await expect(clearStaleSocket(live)).rejects.toThrow(/EACCES/);
-			// Still there and still the live server's: the second start did not take its path.
-			expect(lstatSync(live).isSocket()).toBe(true);
-			chmodSync(live, 0o660);
-			expect(await (await fetch('http://localhost/', { unix: live })).text()).toBe('first');
-		} finally {
-			first.stop(true);
-		}
-	});
+	test.if(process.getuid?.() !== 0)(
+		'a socket the probe cannot reach (EACCES; skipped as root, which connects through any mode) is refused naming the code, never unlinked: only ECONNREFUSED is stale',
+		async () => {
+			const live = join(scratchDir(), 'locked.sock');
+			const first = Bun.serve({ unix: live, fetch: () => new Response('first') });
+			try {
+				chmodSync(live, 0o000);
+				await expect(clearStaleSocket(live)).rejects.toThrow(/EACCES/);
+				// Still there and still the live server's: the second start did not take its path.
+				expect(lstatSync(live).isSocket()).toBe(true);
+				chmodSync(live, 0o660);
+				expect(await (await fetch('http://localhost/', { unix: live })).text()).toBe('first');
+			} finally {
+				first.stop(true);
+			}
+		},
+	);
 });
 
 describe('the listen target in a log line, and the TCP path', () => {
 	test('describeTarget names a socket as unix:<path> and TCP as its URL', () => {
-		expect(describeTarget({ kind: 'unix', path: '/run/v2/live/v2.sock' })).toBe('unix:/run/v2/live/v2.sock');
-		expect(describeTarget({ kind: 'tcp', hostname: '127.0.0.1', port: 3100 })).toBe('http://127.0.0.1:3100');
+		expect(describeTarget({ kind: 'unix', path: '/run/v2/live/v2.sock' })).toBe(
+			'unix:/run/v2/live/v2.sock',
+		);
+		expect(describeTarget({ kind: 'tcp', hostname: '127.0.0.1', port: 3100 })).toBe(
+			'http://127.0.0.1:3100',
+		);
 	});
 
 	test('a TCP target binds HOST:PORT and touches no socket file', async () => {
-		const server = await startServer({ kind: 'tcp', hostname: '127.0.0.1', port: 0 }, { fetch: () => new Response('tcp') });
+		const server = await startServer(
+			{ kind: 'tcp', hostname: '127.0.0.1', port: 0 },
+			{ fetch: () => new Response('tcp') },
+		);
 		try {
 			expect(await (await fetch(`http://127.0.0.1:${server.port}/`)).text()).toBe('tcp');
 		} finally {
@@ -180,7 +213,9 @@ describe('the unix listener refuses, never half-starts', () => {
 		const failingMode = (): void => {
 			throw new Error('chmod refused');
 		};
-		await expect(startServer({ kind: 'unix', path }, { fetch: () => new Response('half') }, failingMode)).rejects.toThrow('chmod refused');
+		await expect(
+			startServer({ kind: 'unix', path }, { fetch: () => new Response('half') }, failingMode),
+		).rejects.toThrow('chmod refused');
 		// Stopped: nothing answers on the path (Bun removes the socket on stop, or it is a dead one).
 		await expect(fetch('http://localhost/', { unix: path })).rejects.toThrow();
 	});
@@ -216,62 +251,70 @@ describe('the REAL process on UNIX_SOCKET (src/index.ts, review r4 #0): the wiri
 
 	const HOSTILE_ENV = 'HOST=0.0.0.0\nPORT=1\nTRUSTED_PROXY_HOPS=2\nUNIX_SOCKET=/nowhere/v2.sock\n';
 	for (const planted of [false, true]) {
-	test(`binds the socket 0660 and no TCP port; /health answers over unix; distinct forwarded callers are distinct buckets${planted ? ' — a hostile .env in its cwd changes nothing' : ''}`, async () => {
-		const dir = scratchDir();
-		const path = join(dir, 'v2.sock');
-		const port = freePort();
-		const empty = join(dir, 'empty.env');
-		writeFileSync(empty, '');
-		if (planted) writeFileSync(join(dir, '.env'), HOSTILE_ENV);
-		const child = Bun.spawn([process.execPath, `--env-file=${empty}`, INDEX], {
-			cwd: dir,
-			env: {
-				PATH: process.env.PATH ?? '/usr/bin:/bin',
-				HOME: process.env.HOME ?? '/',
-				NODE_ENV: 'test',
-				UNIX_SOCKET: path,
-				DEPLOYMENT_MODE: 'apache',
-				PORT: String(port),
-				RATE_LIMIT_RPM: '1',
-				// No MariaDB in this hermetic suite: a socket that is not there fails the probe fast.
-				DB_SOCKET: join(dir, 'no-mariadb.sock'),
-			},
-			stdout: 'ignore',
-			stderr: 'pipe',
-		});
-		const base = 'http://localhost/publication/server_api/v2';
-		const health = (forwarded?: string) =>
-			fetch(`${base}/health`, { unix: path, headers: forwarded === undefined ? {} : { 'x-forwarded-for': forwarded } });
-		try {
-			const deadline = Date.now() + 20_000;
-			// existsSync, not Bun.file().exists(): the latter answers false for a socket.
-			while (!existsSync(path) || !lstatSync(path).isSocket()) {
-				if (child.exitCode !== null || Date.now() > deadline) {
-					const stderr = await new Response(child.stderr as ReadableStream).text();
-					throw new Error(`v2 did not bind ${path} (exit ${child.exitCode}): ${stderr.slice(0, 2000)}`);
+		test(`binds the socket 0660 and no TCP port; /health answers over unix; distinct forwarded callers are distinct buckets${planted ? ' — a hostile .env in its cwd changes nothing' : ''}`, async () => {
+			const dir = scratchDir();
+			const path = join(dir, 'v2.sock');
+			const port = freePort();
+			const empty = join(dir, 'empty.env');
+			writeFileSync(empty, '');
+			if (planted) writeFileSync(join(dir, '.env'), HOSTILE_ENV);
+			const child = Bun.spawn([process.execPath, `--env-file=${empty}`, INDEX], {
+				cwd: dir,
+				env: {
+					PATH: process.env.PATH ?? '/usr/bin:/bin',
+					HOME: process.env.HOME ?? '/',
+					NODE_ENV: 'test',
+					UNIX_SOCKET: path,
+					DEPLOYMENT_MODE: 'apache',
+					PORT: String(port),
+					RATE_LIMIT_RPM: '1',
+					// No MariaDB in this hermetic suite: a socket that is not there fails the probe fast.
+					DB_SOCKET: join(dir, 'no-mariadb.sock'),
+				},
+				stdout: 'ignore',
+				stderr: 'pipe',
+			});
+			const base = 'http://localhost/publication/server_api/v2';
+			const health = (forwarded?: string) =>
+				fetch(`${base}/health`, {
+					unix: path,
+					headers: forwarded === undefined ? {} : { 'x-forwarded-for': forwarded },
+				});
+			try {
+				const deadline = Date.now() + 20_000;
+				// existsSync, not Bun.file().exists(): the latter answers false for a socket.
+				while (!existsSync(path) || !lstatSync(path).isSocket()) {
+					if (child.exitCode !== null || Date.now() > deadline) {
+						const stderr = await new Response(child.stderr as ReadableStream).text();
+						throw new Error(
+							`v2 did not bind ${path} (exit ${child.exitCode}): ${stderr.slice(0, 2000)}`,
+						);
+					}
+					await Bun.sleep(50);
 				}
-				await Bun.sleep(50);
+				expect(lstatSync(path).mode & 0o777).toBe(0o660);
+				expect(await tcpAnswers(port)).toBe(false);
+
+				// v2's own health answer, over the socket (503 = no MariaDB here; still v2's diagnosis).
+				const first = await health('203.0.113.1');
+				expect([200, 503]).toContain(first.status);
+				const body = (await first.json()) as {
+					status: string;
+					databases: Record<string, string>;
+					version: string;
+				};
+				expect(Object.keys(body.databases)).toEqual(['dedalo_web']);
+				expect(typeof body.version).toBe('string');
+
+				// RATE_LIMIT_RPM=1: each forwarded caller has ONE request. Another rightmost entry is
+				// another bucket; the same one again is limited. With the defaults (apache: TRUST_PROXY on,
+				// one hop) the identity is the proxy-appended hop, the transport having none.
+				expect((await health('203.0.113.2')).status).not.toBe(429);
+				expect((await health('forged, 203.0.113.1')).status).toBe(429);
+			} finally {
+				child.kill();
+				await child.exited;
 			}
-			expect(lstatSync(path).mode & 0o777).toBe(0o660);
-			expect(await tcpAnswers(port)).toBe(false);
-
-			// v2's own health answer, over the socket (503 = no MariaDB here; still v2's diagnosis).
-			const first = await health('203.0.113.1');
-			expect([200, 503]).toContain(first.status);
-			const body = (await first.json()) as { status: string; databases: Record<string, string>; version: string };
-			expect(Object.keys(body.databases)).toEqual(['dedalo_web']);
-			expect(typeof body.version).toBe('string');
-
-			// RATE_LIMIT_RPM=1: each forwarded caller has ONE request. Another rightmost entry is
-			// another bucket; the same one again is limited. With the defaults (apache: TRUST_PROXY on,
-			// one hop) the identity is the proxy-appended hop, the transport having none.
-			expect((await health('203.0.113.2')).status).not.toBe(429);
-			expect((await health('forged, 203.0.113.1')).status).toBe(429);
-		} finally {
-			child.kill();
-			await child.exited;
-		}
-	}, 30_000);
+		}, 30_000);
 	}
 });
-

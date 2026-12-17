@@ -15,8 +15,18 @@ import { type PathEntry, socketOwnershipProblem } from '../src/releases/listener
 
 const UNIT = 'dedalo-publication-v2-x';
 const OWN = 990;
-const dir = (path: string, uid: number, mode: number): PathEntry => ({ path, kind: 'dir', uid, mode });
-const sock = (uid: number): PathEntry => ({ path: '/run/dedalo_publication_v2/x/live/v2.sock', kind: 'socket', uid, mode: 0o140660 });
+const dir = (path: string, uid: number, mode: number): PathEntry => ({
+	path,
+	kind: 'dir',
+	uid,
+	mode,
+});
+const sock = (uid: number): PathEntry => ({
+	path: '/run/dedalo_publication_v2/x/live/v2.sock',
+	kind: 'socket',
+	uid,
+	mode: 0o140660,
+});
 /** The production shape: the unit's runtime dir 0710, then root's parents 0755 up to /. */
 const chain = (overrides: Partial<Record<number, PathEntry>> = {}): PathEntry[] =>
 	[
@@ -29,15 +39,23 @@ const chain = (overrides: Partial<Record<number, PathEntry>> = {}): PathEntry[] 
 
 describe('socketOwnershipProblem (pure)', () => {
 	test('the unit-owned socket in a directory only the unit and root can write: proved', () => {
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: chain() })).toBeNull();
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: chain() }),
+		).toBeNull();
 	});
 
 	test('an unresolved unit uid, a missing socket or a non-socket prove nothing', () => {
-		expect(socketOwnershipProblem(UNIT, { unitUid: null, socket: sock(OWN), chain: chain() })).toContain('could not be resolved');
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: null, socket: sock(OWN), chain: chain() }),
+		).toContain('could not be resolved');
 		const absent: PathEntry = { ...sock(OWN), kind: 'absent' };
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: absent, chain: chain() })).toContain('is not a socket');
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: absent, chain: chain() }),
+		).toContain('is not a socket');
 		const file: PathEntry = { ...sock(OWN), kind: 'other' };
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: file, chain: chain() })).toContain('is not a socket');
+		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: file, chain: chain() })).toContain(
+			'is not a socket',
+		);
 	});
 
 	test("a socket bound by another uid is another process's answer", () => {
@@ -48,17 +66,29 @@ describe('socketOwnershipProblem (pure)', () => {
 
 	test('a directory another account could write (or a symlink) voids the proof', () => {
 		const groupWritable = chain({ 0: dir('/run/dedalo_publication_v2/x/live', OWN, 0o40770) });
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: groupWritable })).toContain('writable by others');
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: groupWritable }),
+		).toContain('writable by others');
 		const foreignParent = chain({ 1: dir('/run/dedalo_publication_v2/x', 4242, 0o40755) });
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: foreignParent })).toContain('owned by uid 4242');
-		const linked = chain({ 2: { path: '/run/dedalo_publication_v2', kind: 'other', uid: 0, mode: 0o120777 } });
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: linked })).toContain('not a directory');
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: [] })).toContain('no directory of the path was read');
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: foreignParent }),
+		).toContain('owned by uid 4242');
+		const linked = chain({
+			2: { path: '/run/dedalo_publication_v2', kind: 'other', uid: 0, mode: 0o120777 },
+		});
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: linked }),
+		).toContain('not a directory');
+		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: [] })).toContain(
+			'no directory of the path was read',
+		);
 	});
 
 	test('a sticky world-writable ancestor (/tmp) cannot have its root- or unit-owned child replaced: accepted', () => {
 		const sticky = chain({ 3: dir('/run', 0, 0o41777) });
-		expect(socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: sticky })).toBeNull();
+		expect(
+			socketOwnershipProblem(UNIT, { unitUid: OWN, socket: sock(OWN), chain: sticky }),
+		).toBeNull();
 	});
 });
 
@@ -79,7 +109,12 @@ describe('exec.v2SocketOwnership reads the facts (real filesystem)', () => {
 			const facts = socketChain(join(live, 'v2.sock'));
 			expect(facts.socket.kind).toBe('socket');
 			expect(facts.socket.uid).toBe(process.getuid?.() ?? -1);
-			expect(facts.chain[0]).toEqual({ path: live, kind: 'dir', uid: process.getuid?.() ?? -1, mode: expect.any(Number) });
+			expect(facts.chain[0]).toEqual({
+				path: live,
+				kind: 'dir',
+				uid: process.getuid?.() ?? -1,
+				mode: expect.any(Number),
+			});
 			expect(facts.chain.at(-1)?.path).toBe('/');
 		} finally {
 			server.stop(true);
@@ -98,12 +133,22 @@ describe('exec.v2SocketOwnership reads the facts (real filesystem)', () => {
 				return { code: 0, stdout: argv[0] === '/usr/bin/id' ? '990\n' : 'v2user\n', stderr: '' };
 			},
 		};
-		const x = createExec({ ...config, V2_UNIT: UNIT, V2_SOCKET: '/run/dedalo_publication_v2/x/live/v2.sock' }, spawner);
+		const x = createExec(
+			{ ...config, V2_UNIT: UNIT, V2_SOCKET: '/run/dedalo_publication_v2/x/live/v2.sock' },
+			spawner,
+		);
 		const live = await x.v2SocketOwnership(UNIT);
-		expect([live.unitUid, live.socket.path]).toEqual([990, '/run/dedalo_publication_v2/x/live/v2.sock']);
+		expect([live.unitUid, live.socket.path]).toEqual([
+			990,
+			'/run/dedalo_publication_v2/x/live/v2.sock',
+		]);
 		const slot = await x.v2SocketOwnership(`${UNIT}-scratch@3.service`);
 		expect(slot.socket.path).toBe('/run/dedalo_publication_v2/x/scratch3/v2.sock');
-		for (const bad of [`${UNIT}-scratch@4.service`, `${UNIT}-scratch@3101.service`, 'other-v2.service']) {
+		for (const bad of [
+			`${UNIT}-scratch@4.service`,
+			`${UNIT}-scratch@3101.service`,
+			'other-v2.service',
+		]) {
 			await expect(x.v2SocketOwnership(bad)).rejects.toThrow('not this instance');
 		}
 	});

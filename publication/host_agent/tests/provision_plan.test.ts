@@ -5,10 +5,10 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { apply } from '../src/provision/apply';
-import { stamp } from '../src/provision/hash';
 import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
+import { apply } from '../src/provision/apply';
 import { renderAuditRotatorVersion } from '../src/provision/audit_rotator';
+import { stamp } from '../src/provision/hash';
 import { MAP_GRAMMAR, MAP_RENDERER_FILES, MAP_RENDERER_REVISION } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, HOST_MAP_UNIT, markerContent, PUBHOST_GROUP } from '../src/provision/layout';

@@ -20,6 +20,7 @@ import { describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { scratchDir } from '../../../test/helpers/scratch_dir';
+import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
 import {
 	AUDIT_ROTATOR_ENTRY,
 	AUDIT_ROTATOR_FILES,
@@ -32,6 +33,7 @@ import {
 	derive,
 	HOME_TREES,
 	type HostDeclaration,
+	SYSTEMD_FLOOR,
 } from '../src/provision/layout';
 import {
 	type HostState,
@@ -41,10 +43,8 @@ import {
 	type RuntimeInstallAction,
 	renderAll,
 } from '../src/provision/plan';
-import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
 import { auditRotateUnitBody } from '../src/provision/render/audit_rotate';
 import { floorRow } from '../src/provision/render/systemd_floors';
-import { SYSTEMD_FLOOR } from '../src/provision/layout';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { selinuxRules } from '../src/provision/selinux';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
@@ -291,7 +291,9 @@ describe("the root-unit census (RCY-100): root runs only what is under root's ow
 	for (const [name, layout] of LAYOUTS) {
 		test(name, () => {
 			// anti-vacuity: the audit rotation is every instance's root unit, the agent unit its root-reaching one
-			const units = rootUnits(renderAll(layout, PENDING_FACTS, RENDERERS), [layout.identity.agentUser]);
+			const units = rootUnits(renderAll(layout, PENDING_FACTS, RENDERERS), [
+				layout.identity.agentUser,
+			]);
 			expect(units.map((u) => u.path).some((p) => p.endsWith('-audit-rotate.service'))).toBe(true);
 			expect(units.map((u) => u.path)).toContain(layout.agentUnitPath);
 			expect(rootUnitViolations(layout)).toEqual([]);
@@ -339,7 +341,10 @@ describe("the root-unit census (RCY-100): root runs only what is under root's ow
 		for (const [, layout] of LAYOUTS) {
 			const lines = auditRotateUnitBody(layout as AgentLayout).split('\n');
 			expect(lines).toContain('Type=oneshot');
-			expect(lines.filter((line) => /^Restart(Sec)?=/.test(line))).toEqual(['Restart=on-abnormal', 'RestartSec=30s']);
+			expect(lines.filter((line) => /^Restart(Sec)?=/.test(line))).toEqual([
+				'Restart=on-abnormal',
+				'RestartSec=30s',
+			]);
 		}
 		expect(floorRow('Restart=on-abnormal')?.since).toBe(244);
 		expect(244).toBeLessThanOrEqual(SYSTEMD_FLOOR);
@@ -351,14 +356,19 @@ describe("the root-unit census (RCY-100): root runs only what is under root's ow
 		// On the REAL directory, never `current` (a context matches the resolved path): every version's Bun.
 		expect(rules).toContainEqual(['Q', layout.auditRotatorRoot, 'usr_t']);
 		expect(rules).toContainEqual(['Q/bun', layout.auditRotatorRoot, 'bin_t']);
-		expect(selinuxRules(layout).find((r) => r.row === 'Q/bun')?.spec).toBe(`${layout.auditRotatorRoot}/[0-9a-f]{64}/bun`);
+		expect(selinuxRules(layout).find((r) => r.row === 'Q/bun')?.spec).toBe(
+			`${layout.auditRotatorRoot}/[0-9a-f]{64}/bun`,
+		);
 	});
 });
 
 /* ── the plan: the copy installed, and the tree it is copied from judged ──────────────── */
 
 /** A root copy as observed with no `current` link: `installed` the VERSION text the decision reads (agent_runtime.ts). */
-function observedCopy(installed: string | null, ownDigest: string | null): NonNullable<HostState['auditRotator']> {
+function observedCopy(
+	installed: string | null,
+	ownDigest: string | null,
+): NonNullable<HostState['auditRotator']> {
 	return { installed, ownDigest, active: null, linkProblem: null, entries: [] };
 }
 
@@ -415,10 +425,22 @@ describe("plan: root's audit-rotator copy", () => {
 		const l = derive(unixDeclaration());
 		const state = new FakeHost(l).state();
 		// The link is not root's own (uid 1000): another account could have pointed it anywhere.
-		const facts = { type: 'symlink' as const, uid: 1000, text: D2, named: { type: 'dir' as const, uid: 0, mode: 0o755 } };
+		const facts = {
+			type: 'symlink' as const,
+			uid: 1000,
+			text: D2,
+			named: { type: 'dir' as const, uid: 0, mode: 0o755 },
+		};
 		const verdict = runtimeLinkVerdict(l.auditRotatorDir, facts, 0, "root's audit rotator copy");
 		expect(verdict.problem).toContain(`root's audit rotator copy: its link '${l.auditRotatorDir}'`);
-		const broken = { ...observedCopy(null, D1), linkProblem: verdict.problem, entries: [{ name: 'current', type: 'symlink' as const }, { name: 'bun', type: 'file' as const }] };
+		const broken = {
+			...observedCopy(null, D1),
+			linkProblem: verdict.problem,
+			entries: [
+				{ name: 'current', type: 'symlink' as const },
+				{ name: 'bun', type: 'file' as const },
+			],
+		};
 		expect(refusalsOf(l, { ...state, auditRotator: broken })).toContain(verdict.problem as string);
 		const both = refusalsOf(l, { ...state, auditRotator: { ...broken, ownDigest: null } });
 		expect(both).toContain(verdict.problem as string);

@@ -45,7 +45,9 @@ import { dirname, join } from 'node:path';
  * (`chattr ±a` on the agent's file). Root without CAP_SYS_ADMIN, CAP_MKNOD, CAP_SYS_MODULE… cannot
  * turn a path race into anything beyond the audit directory.
  */
-export const ROTATOR_CAPABILITIES = 'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE';
+export const ROTATOR_CAPABILITIES =
+	'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_LINUX_IMMUTABLE';
+
 import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_BUNFIG, AUDIT_ROTATOR_ENTRY } from '../audit_rotator';
 import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import type { AgentLayout } from '../layout';

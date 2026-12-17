@@ -85,10 +85,7 @@ describe('the agent sweep stops only what the rendered rule grants', () => {
 			const layout = withUnit(unit);
 			const units = listedUnits(layout);
 			const host = polkitJudgedSystemd(layout, units);
-			const x = createExec(
-				{ ...config, V2_UNIT: layout.v2.unit },
-				host.spawner,
-			);
+			const x = createExec({ ...config, V2_UNIT: layout.v2.unit }, host.spawner);
 
 			const sweep = await x.v2ScratchStopOrphans();
 

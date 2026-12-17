@@ -118,10 +118,16 @@ interface ManifestDependencies {
 }
 
 /** A manifest's `dependencies` value (undefined = none), or the problem that stops it being read. */
-function dependenciesValue(text: string | null, where: string): { readonly deps?: unknown; readonly problem: string | null } {
+function dependenciesValue(
+	text: string | null,
+	where: string,
+): { readonly deps?: unknown; readonly problem: string | null } {
 	if (text === null) return { problem: `'${where}' cannot be read` };
 	try {
-		return { deps: (JSON.parse(text) as { dependencies?: unknown } | null)?.dependencies, problem: null };
+		return {
+			deps: (JSON.parse(text) as { dependencies?: unknown } | null)?.dependencies,
+			problem: null,
+		};
 	} catch {
 		return { problem: `'${where}' is not JSON` };
 	}
@@ -136,7 +142,8 @@ function isDependencyMap(deps: unknown): deps is Record<string, unknown> {
 export function manifestDependencies(text: string | null, where: string): ManifestDependencies {
 	const { deps, problem } = dependenciesValue(text, where);
 	if (problem !== null || deps === undefined) return { names: [], problem };
-	if (!isDependencyMap(deps)) return { names: [], problem: `'${where}' dependencies is not an object` };
+	if (!isDependencyMap(deps))
+		return { names: [], problem: `'${where}' dependencies is not an object` };
 	const names = Object.keys(deps).sort();
 	const bad = names.find((name) => !PACKAGE_NAME.test(name));
 	return bad === undefined
@@ -151,7 +158,10 @@ function rootComponents(root: string): string[] {
 }
 
 /** Every directory on the way to `root` (and `root` itself) must be a real directory of the walked tree. */
-function rootProblem(root: string, types: ReadonlyMap<string, RuntimeTreeEntry['type']>): string | null {
+function rootProblem(
+	root: string,
+	types: ReadonlyMap<string, RuntimeTreeEntry['type']>,
+): string | null {
 	for (const component of rootComponents(root)) {
 		const type = types.get(component);
 		if (type === undefined) return `'${component}' is missing`;
@@ -170,7 +180,8 @@ function filesBelow(
 	for (const entry of entries) {
 		if (!entry.rel.startsWith(`${root}/`)) continue;
 		if (entry.type === 'file') files.push(entry.rel);
-		else if (entry.type !== 'dir') problems.push(`'${entry.rel}' is a ${entry.type} (the copy takes regular files only)`);
+		else if (entry.type !== 'dir')
+			problems.push(`'${entry.rel}' is a ${entry.type} (the copy takes regular files only)`);
 	}
 }
 
@@ -202,7 +213,9 @@ function dependencyClosure(
 /** package.json must be a regular file of the tree: [] when it is, else the one problem. */
 function manifestProblem(type: RuntimeTreeEntry['type'] | undefined): string[] {
 	if (type === 'file') return [];
-	return [`'${AGENT_RUNTIME_MANIFEST}' is ${type === undefined ? 'missing' : `a ${type}, not a regular file`}`];
+	return [
+		`'${AGENT_RUNTIME_MANIFEST}' is ${type === undefined ? 'missing' : `a ${type}, not a regular file`}`,
+	];
 }
 
 /**
@@ -246,7 +259,9 @@ export const PROVISION_TEMP_SUFFIX = '.dedalo-provision.tmp';
  * install hashes what it WROTE as it writes it, and must make the digest its directory is named by
  * before VERSION and the switch (review round 3 #4) — without holding the whole copy in memory.
  */
-export function digestOfFileHashes(files: readonly { readonly path: string; readonly sha256: string }[]): string {
+export function digestOfFileHashes(
+	files: readonly { readonly path: string; readonly sha256: string }[],
+): string {
 	const hash = createHash('sha256');
 	for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
 		hash.update(`${file.path}\0${file.sha256}\n`);
@@ -267,7 +282,11 @@ export interface RuntimeLinkFacts {
 	/** The link's text (readlink), null when it is no link. */
 	readonly text: string | null;
 	/** The entry the text names beside it, lstat (null = none). */
-	readonly named: { readonly type: RuntimeRootEntry['type']; readonly uid: number; readonly mode: number } | null;
+	readonly named: {
+		readonly type: RuntimeRootEntry['type'];
+		readonly uid: number;
+		readonly mode: number;
+	} | null;
 }
 
 /** Root by uid: 0, or the host's own `root` uid. */
@@ -276,10 +295,17 @@ function isRoot(uid: number, rootUid: number): boolean {
 }
 
 /** What `current`'s text names: a version name beside it, a root-owned directory closed to group and others — or why not. */
-function namedProblem(text: string, named: RuntimeLinkFacts['named'], rootUid: number): string | null {
-	if (!AGENT_RUNTIME_VERSION_NAME.test(text)) return `names '${text}', not a version directory beside it`;
+function namedProblem(
+	text: string,
+	named: RuntimeLinkFacts['named'],
+	rootUid: number,
+): string | null {
+	if (!AGENT_RUNTIME_VERSION_NAME.test(text))
+		return `names '${text}', not a version directory beside it`;
 	const closed = named?.type === 'dir' && isRoot(named.uid, rootUid) && (named.mode & 0o022) === 0;
-	return closed ? null : `names '${text}', which is not a root-owned directory closed to group and others`;
+	return closed
+		? null
+		: `names '${text}', which is not a root-owned directory closed to group and others`;
 }
 
 /** Why `current` is not root's switch, or null: a link, root's, naming a judged version directory. */
@@ -311,7 +337,10 @@ export function runtimeLinkVerdict(
 }
 
 /** What a switch leaves to remove: every entry of a root copy's real directory but `current` and the names in `keep`. */
-export function runtimeRemovals(entries: readonly RuntimeRootEntry[], keep: ReadonlySet<string>): RuntimeRootEntry[] {
+export function runtimeRemovals(
+	entries: readonly RuntimeRootEntry[],
+	keep: ReadonlySet<string>,
+): RuntimeRootEntry[] {
 	return entries
 		.filter((entry) => entry.name !== AGENT_RUNTIME_CURRENT && !keep.has(entry.name))
 		.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -322,10 +351,15 @@ export type AgentRuntimeDecision =
 	| { readonly install: false; readonly why: 'same' };
 
 /** Install when nothing (readable) is installed or the installed digest is not this agent's (the rotator's rule). */
-export function agentRuntimeDecision(installedText: string | null, ownDigest: string): AgentRuntimeDecision {
+export function agentRuntimeDecision(
+	installedText: string | null,
+	ownDigest: string,
+): AgentRuntimeDecision {
 	const installed = parseRendererVersion(installedText);
 	if (installed === null) return { install: true, why: 'absent' };
-	return installed.digest === ownDigest ? { install: false, why: 'same' } : { install: true, why: 'digest' };
+	return installed.digest === ownDigest
+		? { install: false, why: 'same' }
+		: { install: true, why: 'digest' };
 }
 
 /** The VERSION body the install writes last. */

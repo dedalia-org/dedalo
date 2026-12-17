@@ -71,7 +71,7 @@ import { parseHostMapResult } from '../rules/host_map';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
 import type { RuntimeRootEntry } from './agent_runtime';
-import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, PROVISION_TEMP_SUFFIX, agentRuntimeDecision, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
+import { AGENT_RUNTIME_SWITCH_TEMP, AGENT_RUNTIME_VERSION_NAME, agentRuntimeDecision, PROVISION_TEMP_SUFFIX, renderAgentRuntimeVersion, runtimeRemovals } from './agent_runtime';
 import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } from './audit_rotator';
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
@@ -158,9 +158,9 @@ import {
   restoreconTargets,
   SELINUX_IMPORT_NAME,
   SELINUX_STATE_NAME,
-  V2_PORT_TYPE,
   selinuxRules,
   siteLogsProvisioned,
+  V2_PORT_TYPE,
 } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import {

@@ -136,22 +136,42 @@ describe('RCY-106: a hung renderer cannot hold the host web lock without bound',
 	 * COMMAND_TIMEOUT_MS — exec.ts) and every sleep its milliseconds. A spawn added to the poll or the
 	 * roll back, or a bound raised, moves the sum.
 	 */
-	async function boundedMs(script: { configtest: number[]; reload: number; active: boolean[] }): Promise<number> {
+	async function boundedMs(script: {
+		configtest: number[];
+		reload: number;
+		active: boolean[];
+	}): Promise<number> {
 		const dir = mkdtempSync(join(tmpdir(), 'host_map_worst_'));
 		const configtest = [...script.configtest];
 		const active = [...script.active];
 		let total = 0;
 		const exec: RendererExec = {
-			webConfigtest: async () => ((total += COMMAND_TIMEOUT_MS), { code: configtest.shift() ?? 0, stdout: '', stderr: '' }),
-			webReload: async () => ((total += COMMAND_TIMEOUT_MS), { code: script.reload, stdout: '', stderr: '' }),
-			webRestart: async () => ((total += COMMAND_TIMEOUT_MS), { code: 0, stdout: '', stderr: '' }),
-			webActive: async () => ((total += ACTIVE_CHECK_TIMEOUT_MS), active.shift() ?? true),
+			webConfigtest: async () => {
+				total += COMMAND_TIMEOUT_MS;
+				return { code: configtest.shift() ?? 0, stdout: '', stderr: '' };
+			},
+			webReload: async () => {
+				total += COMMAND_TIMEOUT_MS;
+				return { code: script.reload, stdout: '', stderr: '' };
+			},
+			webRestart: async () => {
+				total += COMMAND_TIMEOUT_MS;
+				return { code: 0, stdout: '', stderr: '' };
+			},
+			webActive: async () => {
+				total += ACTIVE_CHECK_TIMEOUT_MS;
+				return active.shift() ?? true;
+			},
 			sleep: async (ms: number) => {
 				total += ms;
 			},
 		};
 		try {
-			await runTxn(txnPaths(dir, join(dir, 'map.conf')), Buffer.from('x\n'), exec, { fileMode: 0o644, dirMode: 0o755, marker: 'h' });
+			await runTxn(txnPaths(dir, join(dir, 'map.conf')), Buffer.from('x\n'), exec, {
+				fileMode: 0o644,
+				dirMode: 0o755,
+				marker: 'h',
+			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -162,7 +182,11 @@ describe('RCY-106: a hung renderer cannot hold the host web lock without bound',
 		const body = hostMapUnitBody(DECLARATIONS[0] as AgentLayout);
 		expect(body.split('\n')).toContain(`TimeoutStartSec=${HOST_MAP_TIMEOUT_START_SEC}`);
 		// the longest path: the poll finds nginx down at its LAST check, then the roll back (configtest, restart, is-active)
-		const upUntilLast = [...Array.from({ length: RELOAD_ACTIVE_POLL.count }, () => true), false, true];
+		const upUntilLast = [
+			...Array.from({ length: RELOAD_ACTIVE_POLL.count }, () => true),
+			false,
+			true,
+		];
 		const paths = await Promise.all([
 			boundedMs({ configtest: [0, 0], reload: 0, active: upUntilLast }),
 			boundedMs({ configtest: [1, 0], reload: 0, active: [] }), // configtest refused: restore + second configtest
@@ -171,7 +195,11 @@ describe('RCY-106: a hung renderer cannot hold the host web lock without bound',
 		]);
 		const worstMs = LOCK_WAIT_MS.web + Math.max(...paths);
 		// the derivation counts what the run spawns: 21 polls + 1 after the restart, 4 bounded commands
-		expect(paths[0]).toBe(4 * COMMAND_TIMEOUT_MS + (RELOAD_ACTIVE_POLL.count + 2) * ACTIVE_CHECK_TIMEOUT_MS + RELOAD_ACTIVE_POLL.count * RELOAD_ACTIVE_POLL.intervalMs);
+		expect(paths[0]).toBe(
+			4 * COMMAND_TIMEOUT_MS +
+				(RELOAD_ACTIVE_POLL.count + 2) * ACTIVE_CHECK_TIMEOUT_MS +
+				RELOAD_ACTIVE_POLL.count * RELOAD_ACTIVE_POLL.intervalMs,
+		);
 		expect(HOST_MAP_TIMEOUT_START_SEC * 1000).toBeGreaterThan(worstMs);
 		expect(Number.isSafeInteger(HOST_MAP_TIMEOUT_START_SEC)).toBe(true);
 	});

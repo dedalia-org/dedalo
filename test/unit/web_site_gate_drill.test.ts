@@ -658,7 +658,6 @@ async function withPublicationSite(
 ): Promise<void> {
 	const root = mkdtempSync(join(DIR, 'pubsite_'));
 	mkdirSync(join(root, 'www'), { recursive: true });
-	const v2Port = freePort();
 	const layout = derive({
 		instance: 'pubgate',
 		listen: { kind: 'unix' },
@@ -686,8 +685,9 @@ async function withPublicationSite(
 			unit: 'dedalo-publication-api-v2-pubgate',
 			user: 'pubgate_v2',
 			group: 'pubgate_v2',
-			port: v2Port,
-			health_url: `http://127.0.0.1:${v2Port}/health`,
+			// RCZ-049: v2 listens on its own unix socket (layout.v2.sockets); no port, and the health
+			// url is port-less (http://localhost<path>, sent over that socket).
+			health_url: 'http://localhost/health',
 		},
 	} as never);
 	// The agent's rules writer puts its include where the backend loads it: RULES_DIR (rules/apply.ts

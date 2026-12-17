@@ -153,7 +153,9 @@ describe("install.sh: the source owner's git children run outside root's session
 		expect(seen).toContain('filter tty=no'); // the filter ran: the leg is not vacuous
 		expect(seen).not.toContain('ROOT-INSTALL-LOCK');
 		expect(seen).not.toContain('ROOT-OTHER-FD');
-		expect(out).toMatch(new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`));
+		expect(out).toMatch(
+			new RegExp(`source ${repo}: git [0-9a-f]{40}, 1 uncommitted change\\(s\\)`),
+		);
 	});
 
 	test('whatever the owner\'s side prints, root\'s terminal gets a HEAD of hex digits or "unknown", a count of digits or "?"', () => {

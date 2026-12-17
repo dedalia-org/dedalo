@@ -50,7 +50,8 @@ const STICKY = 0o1000;
 /** Why one directory on the path could have been written by another account, or null. */
 function directoryProblem(entry: PathEntry, unitUid: number): string | null {
 	if (entry.kind !== 'dir') return `${entry.path} is not a directory (a symlink or another file)`;
-	if (entry.uid !== 0 && entry.uid !== unitUid) return `${entry.path} is owned by uid ${entry.uid}, not root nor the unit's uid ${unitUid}`;
+	if (entry.uid !== 0 && entry.uid !== unitUid)
+		return `${entry.path} is owned by uid ${entry.uid}, not root nor the unit's uid ${unitUid}`;
 	const othersWrite = (entry.mode & GROUP_OR_OTHER_WRITE) !== 0;
 	if (othersWrite && (entry.mode & STICKY) === 0) {
 		return `${entry.path} is writable by others (mode ${(entry.mode & 0o7777).toString(8)})`;
@@ -71,11 +72,15 @@ function chainProblem(chain: readonly PathEntry[], unitUid: number): string | nu
 /** null = the answer is proved to be a process of the unit's uid; else why it cannot be trusted. */
 export function socketOwnershipProblem(unit: string, owned: SocketOwnership): string | null {
 	const { unitUid, socket } = owned;
-	if (unitUid === null) return `the uid ${unit} runs as could not be resolved, so the answer on ${socket.path} is not proved to be its own`;
-	if (socket.kind !== 'socket') return `${socket.path} is not a socket (${socket.kind}), so the answer is not proved to be ${unit}'s`;
+	if (unitUid === null)
+		return `the uid ${unit} runs as could not be resolved, so the answer on ${socket.path} is not proved to be its own`;
+	if (socket.kind !== 'socket')
+		return `${socket.path} is not a socket (${socket.kind}), so the answer is not proved to be ${unit}'s`;
 	if (socket.uid !== unitUid) {
 		return `${socket.path} was bound by uid ${socket.uid}, not by ${unit} (uid ${unitUid}) — another process answered in its place`;
 	}
 	const problem = chainProblem(owned.chain, unitUid);
-	return problem === null ? null : `${problem}, so the answer on ${socket.path} is not proved to be ${unit}'s`;
+	return problem === null
+		? null
+		: `${problem}, so the answer on ${socket.path} is not proved to be ${unit}'s`;
 }

@@ -26,9 +26,9 @@ import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/cli';
 import { BUN_ASSETS, FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { installerFapolicydRules } from '../src/provision/fapolicyd_instance';
 import { FAPOLICYD_RULES_DIR, FAPOLICYD_RULES_PREFIX, judgeClosedRuntimeDir, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { RERUN_PATH_PATTERN } from '../src/provision/init/act';
 import type { PendingAnswers } from '../src/provision/init/answers_pending';
 import { PENDING_ANSWERS_NAME, parsePending, pendingRunTimes, VALUE_LABELS, writePending } from '../src/provision/init/answers_pending';
-import { RERUN_PATH_PATTERN } from '../src/provision/init/act';
 import { INIT_FLAGS } from '../src/provision/init/args';
 import { BUN_RELEASE_BASE, SHA_TABLE_PIN_LINE, SHA_TABLE_SIGNED_BY_LINE, sha256Hex } from '../src/provision/init/bun_asset';
 import {
@@ -36,15 +36,15 @@ import {
   EMPTY_BUNFIG_NAME,
   INIT_FLAGS_HANDOVER,
   INSTALL_LOCK_NAME,
+  INSTALL_SH_TRAILER,
   INVOCATION_NAME,
+  installScriptWhole,
+  KEPT_DIR_NAME,
+  KEPT_INSTALL_NAME,
   QUESTIONS_STAGE_PREFIX,
   RERUN_ARGS_NAME,
   SOURCE_MANIFEST,
   STAGE_DIR_NAME,
-  KEPT_DIR_NAME,
-  KEPT_INSTALL_NAME,
-  INSTALL_SH_TRAILER,
-  installScriptWhole,
 } from '../src/provision/init/constants';
 import { OS_SUPPORT } from '../src/provision/init/parse/os';
 import { parseRerunLine, withoutDecide } from '../src/provision/init/rerun_args';

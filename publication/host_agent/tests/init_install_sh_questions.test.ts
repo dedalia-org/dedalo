@@ -39,9 +39,9 @@ import { sha256Hex } from '../src/provision/init/bun_asset';
 import {
 	EMPTY_BUNFIG_NAME,
 	INSTALL_LOCK_NAME,
-	INSTALL_SH_TRAILER as TRAILER,
 	RERUN_ARGS_NAME,
 	STAGE_DIR_NAME,
+	INSTALL_SH_TRAILER as TRAILER,
 } from '../src/provision/init/constants';
 import { shaTable, zipStore } from './fixtures/bun/zip_store';
 import { bundle } from './fixtures/ustar_writer';

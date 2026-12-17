@@ -22,14 +22,20 @@ export type ListenTarget =
 	| { readonly kind: 'tcp'; readonly hostname: string; readonly port: number };
 
 /** UNIX_SOCKET wins; otherwise HOST:PORT. */
-export function listenTarget(cfg: { UNIX_SOCKET?: string; HOST: string; PORT: number }): ListenTarget {
+export function listenTarget(cfg: {
+	UNIX_SOCKET?: string;
+	HOST: string;
+	PORT: number;
+}): ListenTarget {
 	if (cfg.UNIX_SOCKET !== undefined) return { kind: 'unix', path: cfg.UNIX_SOCKET };
 	return { kind: 'tcp', hostname: cfg.HOST, port: cfg.PORT };
 }
 
 /** How the target reads in a log line. */
 export function describeTarget(target: ListenTarget): string {
-	return target.kind === 'unix' ? `unix:${target.path}` : `http://${target.hostname}:${target.port}`;
+	return target.kind === 'unix'
+		? `unix:${target.path}`
+		: `http://${target.hostname}:${target.port}`;
 }
 
 /** The socket file mode: owner and group (the proxy's / the health probe's grant) read+write. */
@@ -48,7 +54,10 @@ async function probe(path: string): Promise<string> {
 }
 
 /** The only connect failures that tell liveness: nothing listens (stale), nothing is there (free). */
-const PROBE_VERDICTS: Readonly<Record<string, string>> = Object.freeze({ ECONNREFUSED: 'stale', ENOENT: 'free' });
+const PROBE_VERDICTS: Readonly<Record<string, string>> = Object.freeze({
+	ECONNREFUSED: 'stale',
+	ENOENT: 'free',
+});
 
 /**
  * Make `path` free for a bind: absent → nothing to do; a socket whose connect is ECONNREFUSED →
@@ -63,17 +72,24 @@ export async function clearStaleSocket(path: string): Promise<void> {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
 		throw error;
 	}
-	if (!isSocket) throw new Error(`UNIX_SOCKET '${path}' exists and is not a socket; it was not removed.`);
+	if (!isSocket)
+		throw new Error(`UNIX_SOCKET '${path}' exists and is not a socket; it was not removed.`);
 	const verdict = await probe(path);
 	if (verdict === 'free') return;
-	if (verdict === 'answers') throw new Error(`UNIX_SOCKET '${path}': another process listens on it.`);
-	if (verdict !== 'stale') throw new Error(`UNIX_SOCKET '${path}': the liveness probe failed with ${verdict}, not ECONNREFUSED; it was not removed.`);
+	if (verdict === 'answers')
+		throw new Error(`UNIX_SOCKET '${path}': another process listens on it.`);
+	if (verdict !== 'stale')
+		throw new Error(
+			`UNIX_SOCKET '${path}': the liveness probe failed with ${verdict}, not ECONNREFUSED; it was not removed.`,
+		);
 	unlinkSync(path);
 }
 
 type ServeOptions = Parameters<typeof Bun.serve>[0];
 /** What the caller hands Bun.serve besides the listen target (fetch, body cap…). */
-export type ServeRest = Omit<ServeOptions, 'port' | 'hostname' | 'unix'> & { fetch: (...args: never[]) => unknown };
+export type ServeRest = Omit<ServeOptions, 'port' | 'hostname' | 'unix'> & {
+	fetch: (...args: never[]) => unknown;
+};
 export type Server = ReturnType<typeof Bun.serve>;
 
 /**
@@ -88,7 +104,11 @@ export async function startServer(
 	setMode: (path: string, mode: number) => void = chmodSync,
 ): Promise<Server> {
 	if (target.kind === 'tcp') {
-		return Bun.serve({ ...rest, hostname: target.hostname, port: target.port } as unknown as ServeOptions);
+		return Bun.serve({
+			...rest,
+			hostname: target.hostname,
+			port: target.port,
+		} as unknown as ServeOptions);
 	}
 	await clearStaleSocket(target.path);
 	const server = Bun.serve({ ...rest, unix: target.path } as unknown as ServeOptions);

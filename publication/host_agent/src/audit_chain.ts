@@ -611,7 +611,8 @@ function proveLiveKeepsCapture(dir: string, live: string): void {
 	} finally {
 		closeSync(fd);
 	}
-	if (!beginsWithCapture(content, capture)) throw rewrittenSinceCapture(live, capture, CRASHED_REWRITE);
+	if (!beginsWithCapture(content, capture))
+		throw rewrittenSinceCapture(live, capture, CRASHED_REWRITE);
 }
 
 /**
