@@ -381,6 +381,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// Union-lock-wait test seam (media_index_union_race_native): the timeout path
 	// in milliseconds — a gate moves it, null restores the constant.
 	'diffusion/targets/mediastore/media_index.ts:unionLockBoundOverrideForTests',
+	// Union-lock window test seam (media_index_union_race_native, RCZ-182): keys per
+	// hold — a gate shrinks it, null restores MEDIA_INDEX_UNION_WINDOW_KEYS.
+	'diffusion/targets/mediastore/media_index.ts:unionWindowOverrideForTests',
 	// The started media-copy worker (PUBLICATION_HOST_SPEC §5.2, M3/M4): set once by
 	// startMediaCopyWorker at boot, cleared by its stop (shutdown drain, gates). It
 	// holds per-HOST lanes (registry names) and marker keys, never a user, session
