@@ -73,12 +73,9 @@ import {
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
-import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
+import { type AstNode, nameOf, TYPE_POSITION, walkAst } from '../helpers/ast_walk.ts';
 
 const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
-/** A TS node that is a TYPE position (a value-bearing TS node — a parameter property, a namespace body — is not). */
-const TYPE_POSITION =
-	/^TS(TypeAnnotation|TypeReference|TypeQuery|InterfaceDeclaration|InterfaceBody|TypeAliasDeclaration|DeclareFunction|DeclareMethod|TypeLiteral|FunctionType|ConstructorType|IndexedAccessType|TypeParameterInstantiation|TypeParameterDeclaration|ExpressionWithTypeArguments|InterfaceHeritage|TypeOperator|ImportType|PropertySignature|MethodSignature|CallSignatureDeclaration)$/;
 
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
@@ -636,7 +633,10 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			(await withoutList(() => selectMultiDeleteTargets(restricted, SECTION, sqo))).sort(),
 		).toEqual([IN_LIST, OUT_OF_LIST]);
 	});
+});
 
+// Static censuses: pure AST, no database (review-diff 4 #12 — they ran behind DB_READY).
+describe('RCZ-065 / RCY-163 — static censuses', () => {
 	// RCZ-065 class census (review-diff #11: by AST, not a spelling over two roots): EVERY
 	// buildSearchSql call of src/ + tools/ hands the assembler a principal — the record ACL
 	// (dd478 included) applies only to a principal it is GIVEN. Bound by import binding
@@ -704,7 +704,7 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			if (
 				(node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') &&
 				node.exportKind !== 'type' &&
-				/sql_assembler(\.ts)?$/.test(
+				/sql_assembler(\.[jt]s)?$/.test(
 					((node.source as AstNode | null)?.value as string | undefined) ?? '',
 				)
 			) {
@@ -769,6 +769,12 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			}
 		});
 		return out;
+	}
+
+	/** The real scan's door: null = a file that can neither call nor re-export the assembler. */
+	function scanSearches(file: string, text: string): string[] | null {
+		if (!text.includes('buildSearchSql') && !text.includes('sql_assembler')) return null;
+		return unboundSearches(file, text);
 	}
 
 	/** The name of the innermost NAMED function holding a node (`<module>` at top level). */
@@ -870,6 +876,11 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		// review-diff 3 #5: re-export, computed member, defaulted destructuring, value-bearing TS
 		expect(planted("export { buildSearchSql } from '../search/sql_assembler.ts';")).toBe(1);
 		expect(planted("export * from '../search/sql_assembler.ts';")).toBe(1);
+		// through the SCAN path (prefilter + predicate together, review-diff 4 #5/#9): a barrel
+		// that never spells the function is still read
+		expect(scanSearches('planted.ts', "export * from '../search/sql_assembler.js';")?.length).toBe(
+			1,
+		);
 		expect(
 			planted(
 				"import { buildSearchSql } from './sql_assembler.ts';\nexport { buildSearchSql as b };",
@@ -910,9 +921,10 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
 				if (file.endsWith('.d.ts')) continue;
 				const text = readFileSync(join(root, file), 'utf8');
-				if (!text.includes('buildSearchSql')) continue;
+				const found = scanSearches(file, text);
+				if (found === null) continue;
 				files += 1;
-				for (const entry of unboundSearches(file, text)) {
+				for (const entry of found) {
 					const site = entry.slice(0, entry.lastIndexOf(':', entry.indexOf(' ')));
 					if (Object.hasOwn(INTERNAL_SEARCH_CALLERS, site)) {
 						internalSeen.set(site, (internalSeen.get(site) ?? 0) + 1);
@@ -936,53 +948,207 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		}
 	});
 
-	// review-diff 3 #2: the rankLocatorsByColumns exemption above rests on WHO reaches the
-	// system-scoped ranker — pinned, both ways: a third importer is red until reasoned in.
-	test('census: who reaches the principal-less ranker (order_locators) is a reasoned list', () => {
-		const RANKERS = new Set([
-			'rankLocatorsByColumns',
-			'rankByViewColumn',
-			'orderLocatorsByViewOrder',
-			'orderLocatorsByDeclaredColumns',
-			'sortByDeclaredOrder',
-		]);
-		const RANKER_IMPORTERS: Record<string, string> = {
-			'src/core/relations/save.ts#rankLocatorsByColumns':
-				"save-time sort_by_column: re-orders the record's OWN stored locators being saved",
-			'src/core/relations/relation_core.ts#rankByViewColumn':
-				'read-time view_order: rankedForView, reached only after assertViewOrder and on the scopedPortalPage-admitted locators',
-			'src/core/relations/declared_order_reconcile.ts#sortByDeclaredOrder':
-				'declared-order reconcile: re-sorts stored locators of records whose declared order changed (engine write, nothing served)',
-			'src/core/section_record/record_write.ts#sortByDeclaredOrder':
-				'the record write chokepoint: every persisted portal is stored in its declared order (engine write)',
-		};
-		const root = join(import.meta.dir, '..', '..');
-		const reached = new Set<string>();
-		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
-			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
-				if (file === 'src/core/relations/order_locators.ts' || file.endsWith('.d.ts')) continue;
-				const text = readFileSync(join(root, file), 'utf8');
-				if (!text.includes('order_locators')) continue;
-				const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
-				walkAst(program, [], (node, ancestors) => {
-					const importsIt =
-						node.type === 'ImportSpecifier' && RANKERS.has(nameOf(node.imported as AstNode));
-					const destructures =
-						node.type === 'ObjectProperty' &&
-						ancestors.at(-1)?.type === 'ObjectPattern' &&
-						RANKERS.has(nameOf(node.key as AstNode));
-					const namespaced =
-						(node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') &&
-						RANKERS.has(nameOf(node.property as AstNode)) &&
-						(node.object as AstNode).type === 'Identifier';
-					if (importsIt) reached.add(`${file}#${nameOf(node.imported as AstNode)}`);
-					if (destructures || namespaced) {
-						reached.add(`${file}#${nameOf((destructures ? node.key : node.property) as AstNode)}`);
-					}
-				});
+	// review-diff 3 #2 / 4 #0-#3: the rankLocatorsByColumns exemption above rests on WHO reaches
+	// the system-scoped ranker. The ranker set is DERIVED (order_locators' exported functions that
+	// reach rankLocatorsByColumns); every reference site — import, alias, dynamic-import
+	// destructuring, any member access — is keyed file#enclosingFunction with an exact count, and
+	// a re-export of order_locators (or of a ranker) is red: a new reacher is red until reasoned in.
+	const ORDER_LOCATORS = 'src/core/relations/order_locators.ts';
+
+	/** order_locators' exported functions that reach the principal-less ranking engine. */
+	function derivedRankers(text: string): Set<string> {
+		const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
+		const calls = new Map<string, Set<string>>();
+		const exported = new Set<string>();
+		for (const statement of program.body as AstNode[]) {
+			const declaration =
+				statement.type === 'ExportNamedDeclaration'
+					? (statement.declaration as AstNode | null)
+					: statement;
+			if (declaration?.type !== 'FunctionDeclaration' || !declaration.id) continue;
+			const name = nameOf(declaration.id as AstNode);
+			if (statement.type === 'ExportNamedDeclaration') exported.add(name);
+			const called = new Set<string>();
+			walkAst(declaration.body as AstNode, [], (node) => {
+				if (node.type === 'Identifier') called.add(node.name as string);
+			});
+			calls.set(name, called);
+		}
+		const reaching = new Set(['rankLocatorsByColumns']);
+		for (let grew = true; grew; ) {
+			grew = false;
+			for (const [name, called] of calls) {
+				if (!reaching.has(name) && [...called].some((callee) => reaching.has(callee))) {
+					reaching.add(name);
+					grew = true;
+				}
 			}
 		}
-		expect([...reached].sort()).toEqual(Object.keys(RANKER_IMPORTERS).sort());
+		return new Set([...reaching].filter((name) => exported.has(name)));
+	}
+
+	/** Every reference site of a ranker in `text`: `file#enclosingFunction` (or `file#<re-export>`). */
+	function rankerReach(file: string, text: string, rankers: ReadonlySet<string>): string[] {
+		const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
+		const locals = new Set<string>();
+		const out: string[] = [];
+		walkAst(program, [], (node, ancestors) => {
+			if (node.type === 'ImportSpecifier' && rankers.has(nameOf(node.imported as AstNode))) {
+				locals.add(nameOf(node.local as AstNode));
+			}
+			if (
+				node.type === 'ObjectProperty' &&
+				ancestors.at(-1)?.type === 'ObjectPattern' &&
+				rankers.has(nameOf(node.key as AstNode))
+			) {
+				const raw = node.value as AstNode;
+				const value = raw.type === 'AssignmentPattern' ? (raw.left as AstNode) : raw;
+				if (value.type === 'Identifier') locals.add(value.name as string);
+			}
+			if (
+				(node.type === 'ExportAllDeclaration' || node.type === 'ExportNamedDeclaration') &&
+				node.exportKind !== 'type' &&
+				/order_locators(\.[jt]s)?$/.test(
+					((node.source as AstNode | null)?.value as string | undefined) ?? '',
+				)
+			) {
+				out.push(`${file}#<re-export>`);
+			}
+		});
+		walkAst(program, [], (node, ancestors) => {
+			if (ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type))) return;
+			const parent = ancestors.at(-1);
+			const member = node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression';
+			const property = node.property as AstNode | undefined;
+			const memberName = !member
+				? null
+				: node.computed !== true
+					? nameOf(property as AstNode)
+					: property?.type === 'StringLiteral'
+						? (property.value as string)
+						: null;
+			if (memberName !== null && rankers.has(memberName)) {
+				out.push(`${file}#${enclosingFunction(ancestors)}`);
+				return;
+			}
+			if (node.type !== 'Identifier' || !locals.has(node.name as string)) return;
+			if (
+				parent?.type === 'ImportSpecifier' ||
+				(parent?.type === 'MemberExpression' && parent.property === node)
+			)
+				return;
+			if (parent?.type === 'ObjectProperty' && parent.key === node && parent.value !== node) return;
+			if (
+				parent?.type === 'ObjectProperty' &&
+				parent.value === node &&
+				ancestors.at(-2)?.type === 'ObjectPattern'
+			)
+				return;
+			if (
+				parent?.type === 'AssignmentPattern' &&
+				parent.left === node &&
+				ancestors.at(-3)?.type === 'ObjectPattern'
+			)
+				return;
+			if (parent?.type === 'ExportSpecifier') {
+				if (parent.local === node && !(ancestors.at(-2) as AstNode | undefined)?.source)
+					out.push(`${file}#<re-export>`);
+				return;
+			}
+			out.push(`${file}#${enclosingFunction(ancestors)}`);
+		});
+		return out;
+	}
+
+	test('census: who reaches the principal-less ranker (order_locators) is a reasoned list, per site', () => {
+		const root = join(import.meta.dir, '..', '..');
+		const rankers = derivedRankers(readFileSync(join(root, ORDER_LOCATORS), 'utf8'));
+		// floor: the derivation sees the engine and its read/write fronts
+		for (const name of ['rankLocatorsByColumns', 'rankByViewColumn', 'sortByDeclaredOrder']) {
+			expect(rankers.has(name), name).toBe(true);
+		}
+		const RANKER_SITES: Record<string, { sites: number; reason: string }> = {
+			'src/core/relations/save.ts#applySortByColumn': {
+				sites: 1,
+				reason:
+					"save-time sort_by_column: re-orders the record's OWN stored locators being saved (a write, nothing served)",
+			},
+			'src/core/relations/relation_core.ts#rankedForView': {
+				sites: 1,
+				reason:
+					'read-time view_order: rankedForView takes a ValidViewOrder (assertViewOrder ran: column offered + readable) and ranks only the scopedPortalPage-ADMITTED locators',
+			},
+			'src/core/relations/declared_order_reconcile.ts#rankedIfDrifted': {
+				sites: 1,
+				reason:
+					'declared-order reconcile: re-sorts the stored locators of records whose declared order changed (an engine write, nothing served)',
+			},
+			'src/core/section_record/record_write.ts#applyKeySaveRules': {
+				sites: 1,
+				reason:
+					'the record write chokepoint: every persisted portal is stored in its declared order (an engine write, nothing served)',
+			},
+		};
+		const planted = (source: string) => rankerReach('planted.ts', source, rankers).length;
+		// anti-vacuity: every reach form counts once per site; a type position does not
+		expect(
+			planted(
+				"import { rankByViewColumn } from './order_locators.ts';\nawait rankByViewColumn(a, b, c);",
+			),
+		).toBe(1);
+		expect(
+			planted(
+				"import { rankByViewColumn as r } from './order_locators.ts';\nawait r(a, b, c);\nawait r(d, e, f);",
+			),
+		).toBe(2);
+		expect(
+			planted(
+				"import * as ol from './order_locators.ts';\nawait ol.rankLocatorsByColumns(a, b, c);",
+			),
+		).toBe(1);
+		expect(planted("await (await import('./order_locators.ts')).sortByDeclaredOrder(a);")).toBe(1);
+		expect(
+			planted(
+				"const { rankLocatorsByColumns: r = x } = await import('./order_locators.ts');\nawait r(a);",
+			),
+		).toBe(1);
+		expect(planted("export { rankByViewColumn } from './order_locators.ts';")).toBe(1);
+		expect(planted("export * from './order_locators.ts';")).toBe(1);
+		expect(
+			planted(
+				"import { rankByViewColumn } from './order_locators.ts';\nexport { rankByViewColumn as r };",
+			),
+		).toBe(1);
+		expect(
+			planted(
+				"import { rankByViewColumn } from './order_locators.ts';\nconst f = rankByViewColumn;",
+			),
+		).toBe(1);
+		expect(
+			planted(
+				"import type { rankByViewColumn } from './order_locators.ts';\ntype T = typeof rankByViewColumn;",
+			),
+		).toBe(0);
+
+		const reached = new Map<string, number>();
+		for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
+			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
+				if (file === ORDER_LOCATORS || file.endsWith('.d.ts')) continue;
+				const text = readFileSync(join(root, file), 'utf8');
+				if (!text.includes('order_locators') && ![...rankers].some((name) => text.includes(name)))
+					continue;
+				for (const site of rankerReach(file, text, rankers))
+					reached.set(site, (reached.get(site) ?? 0) + 1);
+			}
+		}
+		expect(Object.fromEntries([...reached].sort())).toEqual(
+			Object.fromEntries(
+				Object.entries(RANKER_SITES)
+					.map(([site, row]) => [site, row.sites])
+					.sort(),
+			),
+		);
+		for (const row of Object.values(RANKER_SITES)) expect(row.reason.length).toBeGreaterThan(40);
 	});
 
 	// The two spellings the shortcut took, censused over every engine + tool source:
