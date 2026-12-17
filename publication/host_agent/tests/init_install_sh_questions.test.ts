@@ -184,15 +184,16 @@ function host(opts: {
 		{ mode: 0o755 },
 	);
 	// fagenrules --load (C10 S4 F1, C11 S4 F1): the SAME process rereads rules.d — at once (reloads), or
-	// as the real daemon does, LATER: 0.6 s after the signal (late, review6 #2/#5: a probe right away,
-	// or 20 without the wait between them, still sees the old rules); or it is not installed (missing:
+	// as the real daemon does, LATER: 0.3 s after the signal — past the load's first probe (0.25 s
+	// in), so a probe right away, or 20 without the wait between them, still sees the old rules
+	// (late, review6 #2/#5); or it is not installed (missing:
 	// FAPOLICYD_FAGENRULES names no file), fails, exits 0 and the daemon never reads (ignored), or works
 	// once and then fails / is ignored (once, onceThenIgnored: the undo's load)
 	const readRules = `for _r in '${rules}'/*; do [ -e "$_r" ] || continue; printf '%s\\n' "\${_r##*/}"; cat "$_r"; done > '${loaded}'`;
 	const fagenrules = (
 		{
 			reloads: `echo reloaded >> '${log}'; ${readRules}`,
-			late: `echo reloaded >> '${log}'; ( sleep 0.6; ${readRules} ) >/dev/null 2>&1 &`,
+			late: `echo reloaded >> '${log}'; ( sleep 0.3; ${readRules} ) >/dev/null 2>&1 &`,
 			missing: 'exit 127',
 			fails: `echo 'fagenrules failed' >> '${log}'; exit 1`,
 			ignored: `echo 'fagenrules ignored' >> '${log}'; exit 0`,
@@ -301,7 +302,7 @@ exit ${opts.initExit ?? 0}
 		`FAPOLICYD_SYSTEMCTL='${root}/systemctl'`,
 		...(opts.restartHangs === true ? ['FAPOLICYD_RESTART_LIMIT=2'] : []),
 		// fagenrules --load (C10 S4 F1): the SAME process rereads rules.d — at once (reloads), or as the
-		// real daemon does, LATER: 0.6 s after the signal (late, review6 #2/#5: a probe right away, or 20
+		// real daemon does, LATER: 0.3 s after the signal (late, review6 #2/#5: a probe right away, or 20
 		// without the wait between them, still sees the old rules); or it is not
 		// installed (missing: no function, none on PATH), fails, exits 0 and the daemon never reads
 		// (ignored), or works once and then fails (once: the undo's load fails)
@@ -554,6 +555,24 @@ function digestOf(h: ReturnType<typeof host>, instance: string): string {
 	return (match as RegExpExecArray)[1] as string;
 }
 
+/**
+ * The same digest, by install.sh's OWN tree_digest (library mode) over the host's source: the fixture's
+ * source holds exactly the manifest's paths, so main's staged copy is this tree. One process, no refused
+ * run (digestOf's refusal-leaves-nothing is proved by every other caller) — for a test whose budget is
+ * its fapolicyd waits. A digest that drifted from main's is loud: the run refuses it (status 3).
+ */
+function treeDigestOf(h: ReturnType<typeof host>): string {
+	const run = spawnSync(
+		'/bin/sh',
+		['-c', 'script=$1; dir=$2; set -- --lib; . "$script"; resolve_sha256; tree_digest "$dir"', 'sh', INSTALL_SH, h.source],
+		{ encoding: 'utf8', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } },
+	);
+	expect(run.status, run.stderr).toBe(0);
+	const digest = run.stdout.trim();
+	expect(digest).toMatch(/^[0-9a-f]{64}$/);
+	return digest;
+}
+
 describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
 	test('a first run on a host where fapolicyd runs: init asked as a child; then INIT_BASE, the rules and what fapolicyd read are as before', () => {
 		const h = host({ fapolicyd: true });
@@ -589,7 +608,7 @@ describe('install.sh --questions changes nothing on the host (C9 #5)', () => {
 	test('fagenrules late (the daemon rereads on a later probe): read without a restart, both ways; everything as before', () => {
 		const h = host({ fapolicyd: true, fagenrules: 'late' });
 		const before = h.seen();
-		const run = h.run('museo', '--source-digest', digestOf(h, 'museo'), '--', '--questions');
+		const run = h.run('museo', '--source-digest', treeDigestOf(h), '--', '--questions');
 		expect(run.code, run.err).toBe(0);
 		expect(h.said().filter((line) => line.startsWith('init '))).toHaveLength(1);
 		expect(h.said().filter((line) => line === 'reloaded')).toHaveLength(2);
