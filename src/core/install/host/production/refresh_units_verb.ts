@@ -86,16 +86,25 @@ export interface RefreshUnitsVerbDeps extends UnitsRefreshDeps {
 	readonly allowDowngrade?: boolean;
 }
 
+/** Where the media-rule copies were rendered, and who serves them (RCZ-120: by web server). */
+export interface MediaRulesRefresh {
+	/** Root's copy dir (os row rulesDir) — what the site (nginx) or the backend (Apache) includes. */
+	readonly dir: string;
+	/** nginx: the host's nginx, reloaded by the script; Apache: the instance's own backend. */
+	readonly servedBy: 'nginx' | `dedalo-web@${string}`;
+}
+
 export interface RefreshUnitsVerbReport extends UnitsRefreshReport {
 	/** The root-run scripts re-staged into the instance's bin dir. */
 	readonly scripts: string[];
 	/**
 	 * The media-rule copies the web server serves (RCX-087): rendered again by root
-	 * from the engine's current rules and the web server reloaded — on nginx and
-	 * Apache, whatever the mode (RCY-058). An update rewrites only the engine's
-	 * files; this is root's half.
+	 * from the engine's current rules, whatever the mode (RCY-058) — nginx reloaded by
+	 * the script; on Apache the instance's own backend includes them and the backend
+	 * door tests and reloads it when they moved (backend_refresh.ts). An update
+	 * rewrites only the engine's files; this is root's half.
 	 */
-	readonly mediaRules: 'refreshed';
+	readonly mediaRules: MediaRulesRefresh;
 	/** The verified stage the run came from. */
 	readonly stage: string;
 }
@@ -290,18 +299,21 @@ function stagedRuleArgv(ctx: HostPlanCtx, stage: string): string[] {
  * and before bin/ is restaged: a refusal here leaves the instance's scripts, its
  * bin/.release and its units as they were.
  */
-function refreshMediaRules(
-	deps: RefreshUnitsVerbDeps,
-	ctx: HostPlanCtx,
-	stage: string,
-): 'refreshed' {
+function refreshMediaRules(deps: RefreshUnitsVerbDeps, ctx: HostPlanCtx, stage: string): void {
 	const argv = stagedRuleArgv(ctx, stage);
 	assertMapPrefix(deps, ctx, argv);
 	deps.fs.mkdir(dirname(ruleCopyDir(ctx)), 0o755, 'root', 'root');
 	const run = deps.runRoot(argv);
 	if (run.exitCode !== 0)
 		refuseFailedRun('rendering the media rules the web server serves', argv, run);
-	return 'refreshed';
+}
+
+/** Where the verb renders the copies and who serves them, by web server (RCZ-120). */
+function mediaRulesOf(ctx: HostPlanCtx): MediaRulesRefresh {
+	return {
+		dir: ruleCopyDir(ctx),
+		servedBy: ctx.facts.web.kind === 'apache' ? `dedalo-web@${ctx.paths.instance}` : 'nginx',
+	};
 }
 
 /** Run the verb (see the header). Every refusal comes before the first write. */
@@ -341,7 +353,7 @@ export function refreshUnitsVerb(
 				},
 			},
 		);
-		return { ...report, scripts, stage, mediaRules: 'refreshed' };
+		return { ...report, scripts, stage, mediaRules: mediaRulesOf(ctx) };
 	} finally {
 		release();
 	}

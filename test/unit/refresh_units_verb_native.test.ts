@@ -355,7 +355,7 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 		]);
 		// the staging dir is gone
 		expect(existsSync(join(scene.host.root, `/etc/nginx/dedalo/.stage-${INSTANCE}`))).toBe(false);
-		expect(report.mediaRules).toBe('refreshed');
+		expect(report.mediaRules).toEqual({ dir: `/etc/nginx/dedalo/${INSTANCE}`, servedBy: 'nginx' });
 		// the run lock was taken and released: none left behind
 		expect(existsSync(lockFileOf(scene.host))).toBe(false);
 		// a second run changes no template; an unreadable lock (a run that died writing it) is warned
@@ -376,7 +376,10 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			for (const path of paths)
 				expect(lines.filter((line) => line === `${label}${path}`)).toHaveLength(1);
 		}
-		expect(lines).toContain('copied    the media rules nginx serves (validated), nginx reloaded');
+		// RCZ-120: worded by web server — the copy dir, and nginx reloaded
+		expect(lines).toContain(
+			`copied    the media rules into /etc/nginx/dedalo/${INSTANCE} (validated), nginx reloaded`,
+		);
 		expect(lines).toHaveLength(
 			3 +
 				[
@@ -1346,6 +1349,12 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		// RCZ-037: a stopped backend is never tested as root (its runtime dir is absent:
 		// convertingDeps answers that test as httpd does) — the unit's ExecStartPre tests it
 		expect(order).not.toContain(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		// RCZ-120: the report names the copies' dir and the backend that serves them — no nginx
+		const said = refreshUnitsLines(report).join('\n');
+		expect(said).toContain(
+			`copied    the media rules into ${RULES} (validated), served by ${UNIT.replace(/\.service$/, '')}:`,
+		);
+		expect(said).not.toContain('nginx');
 		const enable = order.indexOf(`enable ${UNIT}`);
 		const restart = order.indexOf(`restart ${UNIT}`);
 		const gpasswd = order.indexOf(`<root> /usr/bin/gpasswd -d www-data ded_${INSTANCE}`);

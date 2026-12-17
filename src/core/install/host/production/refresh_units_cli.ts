@@ -18,11 +18,19 @@ import { runBoundedSync } from '../runner.ts';
 import { readHostRootSeam } from '../scratch.ts';
 import { sourceTreeRoot } from '../source.ts';
 import {
+	type MediaRulesRefresh,
 	type RefreshUnitsVerbDeps,
 	type RefreshUnitsVerbReport,
 	refreshUnitsVerb,
 	VERIFIED_STAGE_ROOT,
 } from './refresh_units_verb.ts';
+
+/** The media-rule copies, by web server: where they are and who serves (reloads) them — RCZ-120. */
+function mediaRulesLine(rules: MediaRulesRefresh): string {
+	return rules.servedBy === 'nginx'
+		? `copied    the media rules into ${rules.dir} (validated), nginx reloaded`
+		: `copied    the media rules into ${rules.dir} (validated), served by ${rules.servedBy}: tested and reloaded with it when they changed`;
+}
 
 /** The report as the operator reads it. */
 export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
@@ -35,9 +43,7 @@ export function refreshUnitsLines(report: RefreshUnitsVerbReport): string[] {
 		...report.dropins.map((path) => `rendered  ${path}`),
 		...(report.site === null ? [] : [`rendered  ${report.site} (the body caps in private/.env)`]),
 		...report.scripts.map((path) => `staged    ${path}`),
-		report.mediaRules === 'refreshed'
-			? 'copied    the media rules nginx serves (validated), nginx reloaded'
-			: 'media rules: nginx serves no copy here (Apache, or the media gate off)',
+		mediaRulesLine(report.mediaRules),
 		report.next,
 	];
 }

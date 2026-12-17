@@ -1745,6 +1745,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-publication-api-v2-resolve-paths-and-columns`.
 
+- **The `--refresh-units` report says which web server tested and serves the media rules.**
+
+    After refreshing the installed units, the report always said the media rules had been copied and nginx reloaded — on an Apache host too, where nginx is not involved. It now names the directory and the server: nginx (validated and reloaded) or the instance's own `dedalo-web@<instance>` backend (tested and reloaded with it when the rules changed).
+
 - **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
 
     On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.
