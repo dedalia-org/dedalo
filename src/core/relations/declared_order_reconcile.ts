@@ -46,10 +46,17 @@
  * The read path never sorts by the declared order (relation_core.ts
  * expandPortal serves the stored array): drift stays visible until applied.
  *
- * WRITE ACTOR. The registry's doors carry no principal: the TM actor is the
- * system user (-1), and the save is judged as the superuser — a re-persist of
- * locators already stored (relations/save.ts gate 0: every insert gate skips an
- * already-stored locator), never a net-new link.
+ * WRITE ACTOR (RCY-070 class, RCZ-061). An APPLY names its actor
+ * (DeclaredOrderReconcileOptions.actor; through the registry
+ * ReconcileRunOptions.actorUserId, refused without one — requireReconcileActor):
+ * every re-sort is a save JUDGED under that principal's grants (the record write
+ * door, authorizeRecordAccess — write on the portal of that record) and AUTHORED by it
+ * (TM row, modified stamp). The operator who pressed Maintenance › Reconcile is
+ * that actor; the ONE system run — the ontology-change sweep
+ * (queueDeclaredOrderReconcile → runScopedSweep), a consequence of a committed
+ * ontology write no operator pressed — names the system user (-1) explicitly. A
+ * save is a re-persist of locators already stored (relations/save.ts gate 0:
+ * every insert gate skips an already-stored locator), never a net-new link.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -69,6 +76,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { currentJobSignal } from '../media/job_scope.ts';
 import { mediaJobs } from '../media/jobs.ts';
 import { getEffectivePropertiesByTipo } from '../ontology/alias.ts';
+import { requireReconcileActor } from '../ontology/apply_actor.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -85,8 +93,9 @@ import {
 } from '../reconcile/registry.ts';
 import { sectionDeclaresComponent } from '../section/record/external_laws/resolvers.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
-import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
+import { type Principal, resolvePrincipal, SUPERUSER_ID } from '../security/permissions.ts';
 import { currentPrincipal, currentRequestContext } from '../security/request_context.ts';
+import { authorizeRecordAccess } from '../security/write_door.ts';
 import {
 	aliasOwnDeclaredOrder,
 	hasDeclaredColumnOrder,
@@ -96,13 +105,6 @@ import {
 
 /** The reconcile's registry name (REGISTERED_NAMES, the update script id, the WC entry). */
 export const PORTAL_DECLARED_ORDER = 'portal_declared_order';
-
-/** The actor of a reconcile write: the registry's doors carry none (module header, WRITE ACTOR). */
-const RECONCILE_PRINCIPAL: Principal = {
-	userId: SUPERUSER_ID,
-	isGlobalAdmin: true,
-	isDeveloper: true,
-};
 
 /**
  * How many drifted / failed addresses one portal's report LISTS. The counts
@@ -165,6 +167,12 @@ export interface DeclaredOrderReconcileSummary {
 export interface DeclaredOrderReconcileOptions {
 	/** false (default) = dry run. */
 	apply?: boolean;
+	/**
+	 * WHO APPLIES (module header, WRITE ACTOR): every re-sort is saved as, and
+	 * judged under, this principal. REQUIRED on an apply (`internal.invariant`
+	 * before anything is read); ignored on a dry run.
+	 */
+	actor?: Principal;
 	/** Portal tipos to narrow to; absent = every declared-order portal. */
 	scope?: readonly string[];
 	/**
@@ -387,10 +395,11 @@ async function applyRecord(
 	storage: { table: string; column: MatrixJsonbColumn },
 	portal: string,
 	address: RecordAddress,
+	actor: Principal,
 ): Promise<{ written: boolean; error: string | null }> {
 	try {
 		return await withSavepointIfInTransaction(() =>
-			withTransaction(() => rewriteLocked(storage, portal, address)),
+			withTransaction(() => rewriteLocked(storage, portal, address, actor)),
 		);
 	} catch (error) {
 		if (error instanceof ReconcileSaveRefused) return { written: false, error: error.refusal };
@@ -410,7 +419,16 @@ async function rewriteLocked(
 	storage: { table: string; column: MatrixJsonbColumn },
 	portal: string,
 	address: RecordAddress,
+	actor: Principal,
 ): Promise<{ written: boolean; error: string | null }> {
+	// JUDGED as the actor (module header, WRITE ACTOR): saveComponentData asks no
+	// write grant itself (its callers' door does) — a refusal throws its perm.* /
+	// request.invalid* code, which applyHolder reports for this record.
+	await authorizeRecordAccess(
+		actor,
+		{ section_tipo: address.section_tipo, component_tipo: portal, section_id: address.section_id },
+		{ mode: 'write', level: 2, door: PORTAL_DECLARED_ORDER, sectionFloor: 2 },
+	);
 	const locked = await readMatrixKeyForUpdate(
 		storage.table,
 		address.section_tipo,
@@ -427,8 +445,8 @@ async function rewriteLocked(
 		sectionId: address.section_id,
 		lang: 'lg-nolan',
 		changedData: [{ action: 'set_data', value: ranked }],
-		userId: RECONCILE_PRINCIPAL.userId,
-		principal: RECONCILE_PRINCIPAL,
+		userId: actor.userId,
+		principal: actor,
 	});
 	if (!saved.ok) throw new ReconcileSaveRefused(saved.message || 'save refused');
 	return { written: true, error: null };
@@ -482,10 +500,10 @@ async function reconcileHolder(
 	portal: string,
 	address: RecordAddress,
 	stored: unknown,
-	apply: boolean,
+	actor: Principal | null,
 ): Promise<void> {
 	if (!(await judgeHolder(report, portal, address, stored))) return;
-	if (apply) await applyHolder(report, storage, portal, address);
+	if (actor !== null) await applyHolder(report, storage, portal, address, actor);
 }
 
 /** reconcileHolder's verdict half: true when the stored array is drifted (counted and sampled). */
@@ -512,9 +530,10 @@ async function applyHolder(
 	storage: { table: string; column: MatrixJsonbColumn },
 	portal: string,
 	address: RecordAddress,
+	actor: Principal,
 ): Promise<void> {
 	try {
-		const outcome = await applyRecord(storage, portal, address);
+		const outcome = await applyRecord(storage, portal, address, actor);
 		if (outcome.written) report.applied++;
 		if (outcome.error !== null) noteFailure(report, address, outcome.error);
 	} catch (error) {
@@ -527,6 +546,7 @@ async function reconcilePortal(
 	portal: string,
 	sections: string[],
 	options: DeclaredOrderReconcileOptions,
+	actor: Principal | null,
 ): Promise<DeclaredOrderPortalReport> {
 	const report: DeclaredOrderPortalReport = {
 		tipo: portal,
@@ -545,7 +565,7 @@ async function reconcilePortal(
 			checkAborted(options.signal);
 			report.records++;
 			const address = { section_tipo: sectionTipo, section_id: row.id };
-			await reconcileHolder(report, storage, portal, address, row.value, options.apply === true);
+			await reconcileHolder(report, storage, portal, address, row.value, actor);
 		}
 	}
 	return report;
@@ -559,13 +579,14 @@ async function reconcilePortal(
 export async function reconcilePortalDeclaredOrder(
 	options: DeclaredOrderReconcileOptions = {},
 ): Promise<DeclaredOrderReconcileSummary> {
+	const actor = applyingActor(options);
 	const skipped: DeclaredOrderReconcileSummary['skipped'] = [];
 	const portals = await portalsInScope(options.scope, skipped);
 	const hosts = await hostSectionsByPortal(portals);
 	const reports: DeclaredOrderPortalReport[] = [];
 	for (const portal of portals) {
 		checkAborted(options.signal);
-		reports.push(await reconcilePortal(portal, hosts.get(portal) ?? [], options));
+		reports.push(await reconcilePortal(portal, hosts.get(portal) ?? [], options, actor));
 	}
 	return {
 		apply: options.apply === true,
@@ -575,6 +596,17 @@ export async function reconcilePortalDeclaredOrder(
 		applied: reports.reduce((sum, report) => sum + report.applied, 0),
 		failed: reports.reduce((sum, report) => sum + report.failedCount, 0),
 	};
+}
+
+/** The principal an APPLY writes as (null: a dry run); an apply without one is refused first. */
+function applyingActor(options: DeclaredOrderReconcileOptions): Principal | null {
+	if (options.apply !== true) return null;
+	if (options.actor === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `reconcile '${PORTAL_DECLARED_ORDER}': apply without an actor — every re-sort is an authored save`,
+		});
+	}
+	return options.actor;
 }
 
 /** The operator lines of a summary (the trigger's log, the CLI's report). */
@@ -601,8 +633,12 @@ function portalReportLines(portal: DeclaredOrderPortalReport): string[] {
 
 /** The registry run: the summary as a ReconcileReport. */
 async function runDeclaredOrder(options: ReconcileRunOptions): Promise<ReconcileReport> {
+	const actor = options.apply
+		? await resolvePrincipal(requireReconcileActor(PORTAL_DECLARED_ORDER, options.actorUserId))
+		: undefined;
 	const summary = await reconcilePortalDeclaredOrder({
 		apply: options.apply,
+		...(actor === undefined ? {} : { actor }),
 		...(options.scope === undefined ? {} : { scope: options.scope }),
 		...(options.signal === undefined ? {} : { signal: options.signal }),
 	});
@@ -690,6 +726,8 @@ async function runScopedSweep(scope: readonly string[], signal?: AbortSignal): P
 		const { report } = await runReconcile(PORTAL_DECLARED_ORDER, {
 			apply: true,
 			scope,
+			// THE system run (module header, WRITE ACTOR): no operator pressed it.
+			actorUserId: SUPERUSER_ID,
 			...(signal === undefined ? {} : { signal }),
 		});
 		const summary = report.detail as unknown as DeclaredOrderReconcileSummary;

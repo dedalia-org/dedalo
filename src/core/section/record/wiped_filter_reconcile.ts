@@ -41,9 +41,13 @@
  * `project_missing` and STILL restored — it is the record's history; the
  * report names it so the operator can re-file it.
  *
- * WRITE ACTOR. The registry's doors carry no principal (same posture as
- * portal_declared_order): the TM actor and the modified stamp are the system
- * user (-1).
+ * WRITE ACTOR (RCY-070 class, RCZ-061). An APPLY is an operator's: it refuses
+ * without an actor (ReconcileRunOptions.actorUserId — requireReconcileActor,
+ * internal.invariant before anything is read), and every restore is JUDGED under
+ * that actor's own grants (the record write door, authorizeRecordAccess: write on
+ * the filter component of that record) and AUTHORED by them (modified stamp, TM
+ * row). A record the actor may not write is reported `failed` with its refusal
+ * code, never written as the superuser.
  */
 
 import { config } from '../../../config/config.ts';
@@ -53,6 +57,7 @@ import { absorbComponentItemIds, readMatrixKeyForUpdate } from '../../db/matrix_
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { readTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { requireReconcileActor } from '../../ontology/apply_actor.ts';
 import {
 	getComponentFilterTipo,
 	getMatrixTableFromTipo,
@@ -73,7 +78,8 @@ import {
 } from '../../relations/dataframe_slots.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
 import { persistRestoredKeys, type RecordWriteTarget } from '../../section_record/index.ts';
-import { SUPERUSER_ID } from '../../security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../security/permissions.ts';
+import { authorizeRecordAccess } from '../../security/write_door.ts';
 
 /** The reconcile's registry name (REGISTERED_NAMES, the widget row). */
 export const WIPED_FILTER_PROJECTS = 'wiped_filter_projects';
@@ -295,7 +301,15 @@ async function restoreWipedFilterKey(
 	site: FilterSite,
 	sectionId: number,
 	value: unknown[],
+	actor: Principal,
 ): Promise<boolean> {
+	// Judged as the ACTOR (RCZ-061): a refusal throws a perm.* / request.invalid*
+	// code the run reports per record (applyRestore), before any lock or write.
+	await authorizeRecordAccess(
+		actor,
+		{ section_tipo: site.sectionTipo, component_tipo: site.filterTipo, section_id: sectionId },
+		{ mode: 'write', level: 2, door: WIPED_FILTER_PROJECTS, sectionFloor: 2 },
+	);
 	return withTransaction(async () => {
 		const locked = await readMatrixKeyForUpdate(
 			site.table,
@@ -315,14 +329,14 @@ async function restoreWipedFilterKey(
 		await persistRestoredKeys(
 			target,
 			[{ column: site.column, key: site.filterTipo, value }],
-			{ userId: SUPERUSER_ID },
-			{ actor: SUPERUSER_ID },
+			{ userId: actor.userId },
+			{ actor: actor.userId },
 		);
 		// Restored items carry explicit ids: raise the counter so a later insert
 		// cannot mint a duplicate (as apply_value does).
 		await absorbComponentItemIds(site.table, site.sectionTipo, sectionId, site.filterTipo, value);
 		const after = await readMainState(target, identity);
-		await recordMainHistory(target, identity, { before, after }, historyStamp(SUPERUSER_ID, null));
+		await recordMainHistory(target, identity, { before, after }, historyStamp(actor.userId, null));
 		return true;
 	});
 }
@@ -356,9 +370,10 @@ async function applyRestore(
 	site: FilterSite,
 	match: WipedFilterMatch,
 	preWipe: unknown[],
+	actor: Principal,
 ): Promise<void> {
 	try {
-		match.restored = await restoreWipedFilterKey(site, match.section_id, preWipe);
+		match.restored = await restoreWipedFilterKey(site, match.section_id, preWipe, actor);
 		if (!match.restored) match.status = 'changed';
 	} catch (error) {
 		console.error(
@@ -374,7 +389,7 @@ async function applyRestore(
 async function reconcileKey(
 	site: FilterSite,
 	sectionId: number,
-	apply: boolean,
+	actor: Principal | null,
 ): Promise<WipedFilterMatch> {
 	const preWipe = await preWipeFilter(site, sectionId);
 	const match: WipedFilterMatch = {
@@ -385,8 +400,8 @@ async function reconcileKey(
 		status: await dryStatusOf(preWipe),
 		restored: false,
 	};
-	if (!apply || preWipe === null) return match;
-	await applyRestore(site, match, preWipe);
+	if (actor === null || preWipe === null) return match;
+	await applyRestore(site, match, preWipe, actor);
 	return match;
 }
 
@@ -400,9 +415,13 @@ function tally(summary: WipedFilterSummary, match: WipedFilterMatch): void {
 	if (summary.matches.length < REPORT_SAMPLE) summary.matches.push(match);
 }
 
-/** THE RUN: scan every site in scope, judge each match, restore on apply. */
-export async function reconcileWipedFilters(
+/**
+ * THE RUN: scan every site in scope, judge each match, restore when `actor` is
+ * given — as that actor (module header, WRITE ACTOR). null = a dry run.
+ */
+async function reconcileWipedFilters(
 	options: ReconcileRunOptions,
+	actor: Principal | null,
 ): Promise<WipedFilterSummary> {
 	const summary: WipedFilterSummary = {
 		scanned: 0,
@@ -418,14 +437,18 @@ export async function reconcileWipedFilters(
 		summary.scanned++;
 		for (const sectionId of await candidates(site)) {
 			checkAborted(options.signal);
-			tally(summary, await reconcileKey(site, sectionId, options.apply));
+			tally(summary, await reconcileKey(site, sectionId, actor));
 		}
 	}
 	return summary;
 }
 
+/** The registry run: an APPLY names its actor (refused without one, before anything is read). */
 async function runWipedFilters(options: ReconcileRunOptions): Promise<ReconcileReport> {
-	const summary = await reconcileWipedFilters(options);
+	const actor = options.apply
+		? await resolvePrincipal(requireReconcileActor(WIPED_FILTER_PROJECTS, options.actorUserId))
+		: null;
+	const summary = await reconcileWipedFilters(options, actor);
 	return {
 		drift: summary.drift,
 		applied: summary.applied,

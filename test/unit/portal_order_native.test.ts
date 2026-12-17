@@ -1789,7 +1789,11 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		await seedHost(host, [bravo, charlie, alpha]);
 		const run = async (): Promise<{ failed: number; lines: string }> => {
 			const dry = await reconcilePortalDeclaredOrder({ scope: [PORTAL] });
-			const applied = await reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL] });
+			const applied = await reconcilePortalDeclaredOrder({
+				apply: true,
+				actor: ROOT,
+				scope: [PORTAL],
+			});
 			return {
 				failed: applied.failed,
 				lines: [...declaredOrderReportLines(dry), ...declaredOrderReportLines(applied)].join('\n'),
@@ -1840,7 +1844,11 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		try {
 			const dry = await reconcilePortalDeclaredOrder({ scope: [PORTAL] });
 			expect(dry.failed, declaredOrderReportLines(dry).join('\n')).toBe(0);
-			const applied = await reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL] });
+			const applied = await reconcilePortalDeclaredOrder({
+				apply: true,
+				actor: ROOT,
+				scope: [PORTAL],
+			});
 			const lines = declaredOrderReportLines(applied).join('\n');
 			expect(applied.failed, lines).toBe(1);
 			const report = applied.portals.find((portal) => portal.tipo === PORTAL);
@@ -1896,7 +1904,7 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		let applied: Awaited<ReturnType<typeof reconcilePortalDeclaredOrder>>;
 		try {
 			applied = await withTransaction(() =>
-				reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL] }),
+				reconcilePortalDeclaredOrder({ apply: true, actor: ROOT, scope: [PORTAL] }),
 			);
 		} finally {
 			save.mockRestore();
@@ -1936,7 +1944,7 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 			reason: 'portal_order_native stop',
 		} as unknown as AbortSignal;
 		const aborted = await thrown(() =>
-			reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL], signal }),
+			reconcilePortalDeclaredOrder({ apply: true, actor: ROOT, scope: [PORTAL], signal }),
 		);
 		expect(aborted?.code).toBe('update.failed');
 		expect(reads).toBe(allowed + 1);
@@ -1947,15 +1955,44 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		// through): the SIGTERM drain — scheduler.ts stopReconcileScheduler — stops
 		// a run in flight; the gauge records the typed abort, nothing is rewritten
 		registerReconcile(PORTAL_DECLARED_ORDER_RECONCILE);
-		const inFlight = runReconcile(PORTAL_DECLARED_ORDER, { apply: true, scope: [PORTAL] });
+		const inFlight = runReconcile(PORTAL_DECLARED_ORDER, {
+			apply: true,
+			actorUserId: USER_ID,
+			scope: [PORTAL],
+		});
 		stopReconcileScheduler();
 		expect((await thrown(() => inFlight))?.code).toBe('update.failed');
 		const gauge = reconcileGauge()[PORTAL_DECLARED_ORDER] as { last_error?: unknown };
 		expect(gauge.last_error).toBe('update.failed');
 		expect(await hostIds(second)).toEqual([bravo, charlie, alpha]);
 
+		// RCZ-061: the apply is JUDGED as its actor — an operator with no grant on the
+		// host section rewrites nothing (each record refused, counted), never saved as -1;
+		// an apply with no actor is refused before anything is read
+		const ungranted = 938771; // no dd128 record: not admin, no profile, no grant
+		const refused = await runReconcile(PORTAL_DECLARED_ORDER, {
+			apply: true,
+			actorUserId: ungranted,
+			scope: [PORTAL],
+		});
+		expect(refused.report.applied).toBe(0);
+		expect((refused.report.detail as { failed?: number }).failed).toBeGreaterThan(0);
+		expect(await hostIds(second)).toEqual([bravo, charlie, alpha]);
+		expect(
+			(await thrown(() => reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL] })))?.code,
+		).toBe('internal.invariant');
+		expect(
+			(await thrown(() => runReconcile(PORTAL_DECLARED_ORDER, { apply: true, scope: [PORTAL] })))
+				?.code,
+		).toBe('internal.invariant');
+		expect(await hostIds(second)).toEqual([bravo, charlie, alpha]);
+
 		// control: the same run NOT stopped re-sorts it (a later run gets a fresh controller)
-		await runReconcile(PORTAL_DECLARED_ORDER, { apply: true, scope: [PORTAL] });
+		await runReconcile(PORTAL_DECLARED_ORDER, {
+			apply: true,
+			actorUserId: USER_ID,
+			scope: [PORTAL],
+		});
 		expect(await hostIds(second)).toEqual([alpha, bravo, charlie]);
 	}, 120000);
 
@@ -2009,7 +2046,11 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		});
 		await clearOntologyDerivedCaches();
 		try {
-			const applied = await reconcilePortalDeclaredOrder({ apply: true, scope: [PORTAL, BROKEN] });
+			const applied = await reconcilePortalDeclaredOrder({
+				apply: true,
+				actor: ROOT,
+				scope: [PORTAL, BROKEN],
+			});
 			expect(applied.skipped).toContainEqual({
 				tipo: BROKEN,
 				reason: 'unresolvable node (ontology.invalid_node)',

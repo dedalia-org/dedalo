@@ -55,6 +55,8 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { HIERARCHY_RECONCILE } from '../../src/core/ontology/hierarchy_state.ts';
 import { ONTOLOGY_RECONCILE } from '../../src/core/ontology/ontology_state.ts';
 import { POST_RESTORE_PLAN } from '../../src/core/reconcile/post_restore.ts';
+import { PORTAL_DECLARED_ORDER_RECONCILE } from '../../src/core/relations/declared_order_reconcile.ts';
+import { WIPED_FILTER_PROJECTS_RECONCILE } from '../../src/core/section/record/wiped_filter_reconcile.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -267,7 +269,12 @@ describe('B. database_info.rebuild_user_stats is authored by the pressing admin'
 });
 
 describe('C. an operator-only writing reconcile refuses an apply with no actor', () => {
-	for (const definition of [HIERARCHY_RECONCILE, ONTOLOGY_RECONCILE]) {
+	for (const definition of [
+		HIERARCHY_RECONCILE,
+		ONTOLOGY_RECONCILE,
+		WIPED_FILTER_PROJECTS_RECONCILE,
+		PORTAL_DECLARED_ORDER_RECONCILE,
+	]) {
 		test(`${definition.name}: apply without actorUserId → internal.invariant`, async () => {
 			// An unresolvable scope: a refusal that came AFTER the work would still be a
 			// write as the superuser — the refusal must come first, so no row is read.
@@ -310,6 +317,12 @@ const EXEMPT: readonly { file: string; line: string; reason: string }[] = [
 		line: '{ actor: SUPERUSER_ID },',
 		reason:
 			'the package IMPORT rewrite (persistImportedUnit) — the import door, no reconcile apply',
+	},
+	{
+		file: 'src/core/relations/declared_order_reconcile.ts',
+		line: 'actorUserId: SUPERUSER_ID,',
+		reason:
+			'runScopedSweep — the ontology-change SYSTEM sweep (a consequence of a committed ontology write no operator pressed); the operator apply names its own actor (RCZ-061, gated in portal_order_native)',
 	},
 	{
 		file: 'src/core/area_maintenance/user_stats.ts',
@@ -365,13 +378,30 @@ function walk(dir: string): string[] {
 	});
 }
 
+/**
+ * Every file a ReconcileDefinition declares in its `sources` (RCZ-061): a definition
+ * whose run DELEGATES to an in-file helper (wiped_filter_projects, portal_declared_order
+ * wrote as -1 there, unseen by a body-only scan) is read whole — the helpers are DERIVED
+ * from the definitions, not a hand list a new one can miss.
+ */
+function definitionSources(): string[] {
+	const files = new Set<string>();
+	for (const path of walk(join(REPO, 'src'))) {
+		for (const body of reconcileBodies(readFileSync(path, 'utf8'))) {
+			const list = /\bsources:\s*\[([^\]]*)\]/.exec(body)?.[1] ?? '';
+			for (const entry of list.matchAll(/'([^']+\.ts)'/g)) files.add(entry[1] as string);
+		}
+	}
+	return [...files].sort();
+}
+
 function censusHits(): { file: string; line: string }[] {
 	const hits: { file: string; line: string }[] = [];
 	const widgets = join(REPO, 'src/core/area_maintenance/widgets');
 	for (const path of walk(widgets)) {
 		hits.push(...actorLines(path.slice(REPO.length + 1), readFileSync(path, 'utf8')));
 	}
-	for (const file of APPLY_HELPERS) {
+	for (const file of new Set([...APPLY_HELPERS, ...definitionSources()])) {
 		hits.push(...actorLines(file, readFileSync(join(REPO, file), 'utf8')));
 	}
 	for (const path of walk(join(REPO, 'src'))) {
@@ -390,6 +420,11 @@ describe('D. census — no human-pressed maintenance door names the superuser as
 
 	test('the census reads the doors (non-vacuous)', () => {
 		expect(walk(join(REPO, 'src/core/area_maintenance/widgets')).length).toBeGreaterThan(20);
+		// the definitions' own sources are read whole — the two RCZ-061 writers among them
+		const sources = definitionSources();
+		expect(sources.length).toBeGreaterThan(10);
+		expect(sources).toContain('src/core/section/record/wiped_filter_reconcile.ts');
+		expect(sources).toContain('src/core/relations/declared_order_reconcile.ts');
 		const definitions = walk(join(REPO, 'src')).filter(
 			(path) => reconcileBodies(readFileSync(path, 'utf8')).length > 0,
 		);
@@ -419,7 +454,25 @@ function callArguments(text: string, open: number): string {
 	return text.slice(open + 1);
 }
 
-/** Every operator-only definition: `{ constName, name }` of the bodies that call requireReconcileActor. */
+/**
+ * The text of the function a definition's `run:` NAMES (`run: runX,` → `function runX(…) {…}`
+ * in the same file), or '' for an inline run (its text is in the body already).
+ */
+function namedRunText(text: string, body: string): string {
+	const named = /\brun:\s*(\w+)\s*,/.exec(body)?.[1];
+	if (named === undefined) return '';
+	const start = text.search(new RegExp(`function ${named}\\(`));
+	if (start === -1) return '';
+	const end = text.indexOf('\n}', start);
+	return text.slice(start, end === -1 ? undefined : end);
+}
+
+/**
+ * Every operator-only definition: `{ constName, name }` of the definitions whose run —
+ * inline in the body, or the function `run:` names (RCZ-061: wiped_filter_projects,
+ * portal_declared_order) — calls requireReconcileActor. The name is a literal or a
+ * constant resolved to its value.
+ */
 function actorRequiringDefinitions(): { constName: string; name: string }[] {
 	const found: { constName: string; name: string }[] = [];
 	for (const path of walk(join(REPO, 'src'))) {
@@ -427,9 +480,11 @@ function actorRequiringDefinitions(): { constName: string; name: string }[] {
 		for (const match of text.matchAll(/export const (\w+): ReconcileDefinition = \{/g)) {
 			const end = text.indexOf('\n};', match.index);
 			const body = text.slice(match.index, end === -1 ? undefined : end);
-			if (!body.includes('requireReconcileActor(')) continue;
-			const name = /\bname:\s*'([^']+)'/.exec(body)?.[1];
-			if (name !== undefined) found.push({ constName: match[1] as string, name });
+			if (!`${body}\n${namedRunText(text, body)}`.includes('requireReconcileActor(')) continue;
+			const literal = /\bname:\s*'([^']+)'/.exec(body)?.[1];
+			const constant = /\bname:\s*([A-Z][A-Z0-9_]*)\s*,/.exec(body)?.[1];
+			const name = literal ?? (constant === undefined ? null : constantValue(constant));
+			if (name !== null && name !== undefined) found.push({ constName: match[1] as string, name });
 		}
 	}
 	return found;
@@ -535,6 +590,8 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 		expect(definitions.map((definition) => definition.name).sort()).toEqual([
 			'hierarchy',
 			'ontology',
+			'portal_declared_order',
+			'wiped_filter_projects',
 		]);
 	});
 
@@ -574,7 +631,7 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 			'src/core/area_maintenance/widgets/reconcile_status.ts: computed name, actor named',
 			'src/core/reconcile/post_restore.ts: computed name, exempt',
 			'src/core/reconcile/scheduler.ts: computed name, exempt',
-			'src/core/relations/declared_order_reconcile.ts: other definition (portal_declared_order)',
+			'src/core/relations/declared_order_reconcile.ts: actor-requiring, actor named',
 		]);
 	});
 
@@ -587,7 +644,12 @@ describe('E. census — every caller of an actor-requiring reconcile names the a
 	});
 
 	test("the exemptions' own invariants hold", () => {
-		for (const definition of [HIERARCHY_RECONCILE, ONTOLOGY_RECONCILE]) {
+		for (const definition of [
+			HIERARCHY_RECONCILE,
+			ONTOLOGY_RECONCILE,
+			WIPED_FILTER_PROJECTS_RECONCILE,
+			PORTAL_DECLARED_ORDER_RECONCILE,
+		]) {
 			expect(definition.autoApply).toBeUndefined();
 		}
 		for (const { name } of definitions) {

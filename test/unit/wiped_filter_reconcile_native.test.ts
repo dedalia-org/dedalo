@@ -35,6 +35,7 @@ import { applyPolicyOf, getReconcile, runReconcile } from '../../src/core/reconc
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { principalCanAccessRecord } from '../../src/core/security/record_scope.ts';
+import { setSectionPermissions } from '../../src/core/security/section_permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -42,6 +43,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
+	ACL_ADMIN_USER_ID,
 	ACL_NON_ADMIN_USER_ID,
 	ACL_PROJECT_ID,
 	clearAclIdentityCaches,
@@ -113,6 +115,16 @@ async function tmRows(id: number): Promise<{ data: unknown }[]> {
 	)) as { data: unknown }[];
 }
 
+/** The user of each TM row of the filter key, in id order (the restore's author). */
+async function tmUsers(id: number): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT user_id FROM matrix_time_machine
+		 WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3 ORDER BY id`,
+		[FSECTION, id, FILTER],
+	)) as { user_id: number | string }[];
+	return rows.map((row) => Number(row.user_id));
+}
+
 async function setLiveFilter(id: number, value: unknown): Promise<void> {
 	await sql.unsafe(
 		`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
@@ -176,6 +188,15 @@ beforeAll(async () => {
 	await assertTestDatabase('wiped_filter_reconcile_native');
 	await ensureSituation(SITUATION);
 	await installAclIdentityFixture();
+	// The applying OPERATOR (RCZ-061): a non-root global admin whose own profile may
+	// write the scratch section — the apply is judged under these grants, not root's.
+	// The profile record is the fixture's own (removed in afterAll).
+	const granted = await setSectionPermissions({
+		sectionTipos: [FSECTION],
+		userId: ACL_ADMIN_USER_ID,
+		permissions: 2,
+	});
+	if (!granted.ok) throw new Error(`grant zzwfr1 to the ACL admin: ${granted.error}`);
 	clearAclIdentityCaches();
 	restorable = await legacyWipedRecord([projectFilter(ACL_PROJECT_ID)]);
 	missing = await legacyWipedRecord([projectFilter(MISSING_PROJECT_ID)]);
@@ -250,9 +271,35 @@ describe('wiped_filter_projects reconcile (T0-5 D1)', () => {
 		expect(after).toEqual(before);
 	});
 
+	// RCZ-061 (RCY-070 class): the apply is an operator's — refused with no actor before
+	// anything is read, JUDGED under the actor's grants (one without write on the section
+	// restores nothing: each record `failed` with its perm code), AUTHORED by the actor.
+	test('APPLY with no actor → internal.invariant; an actor without a write grant restores nothing', async () => {
+		const noActor = await runReconcile(NAME, { apply: true, scope: [FSECTION] }).catch(
+			(error: unknown) => error,
+		);
+		expect((noActor as { code?: string }).code).toBe('internal.invariant');
+		const { report } = await runReconcile(NAME, {
+			apply: true,
+			actorUserId: ACL_NON_ADMIN_USER_ID,
+			scope: [FSECTION],
+		});
+		expect(report.applied).toBe(0);
+		const rows = matchesOf(report.detail) as (MatchRow & { error?: string })[];
+		const tried = rows.filter((row) => row.status === 'failed');
+		expect(tried.map((row) => row.section_id)).toEqual([restorable, missing]);
+		for (const row of tried) expect(row.error).toStartWith('perm.');
+		expect(await liveFilter(restorable)).toEqual(legacyWiped());
+		expect(await liveFilter(missing)).toEqual(legacyWiped());
+	});
+
 	test('APPLY restores restorable + project_missing with a TM row; unrecoverable untouched', async () => {
 		const tmBefore = (await tmRows(restorable)).length;
-		const { report } = await runReconcile(NAME, { apply: true, scope: [FSECTION] });
+		const { report } = await runReconcile(NAME, {
+			apply: true,
+			actorUserId: ACL_ADMIN_USER_ID,
+			scope: [FSECTION],
+		});
 		expect(report.drift).toBe(3);
 		expect(report.applied).toBe(2);
 		const rows = matchesOf(report.detail);
@@ -271,6 +318,9 @@ describe('wiped_filter_projects reconcile (T0-5 D1)', () => {
 		const history = await tmRows(restorable);
 		expect(history.length).toBe(tmBefore + 1);
 		expect(history[history.length - 1]?.data).toEqual(projectFilter(ACL_PROJECT_ID));
+		// …AUTHORED by the operator who applied it, never the superuser (RCZ-061)
+		expect((await tmUsers(restorable)).at(-1)).toBe(ACL_ADMIN_USER_ID);
+		expect((await tmUsers(missing)).at(-1)).toBe(ACL_ADMIN_USER_ID);
 
 		clearAclIdentityCaches();
 		const member = await resolvePrincipal(ACL_NON_ADMIN_USER_ID);
@@ -278,7 +328,11 @@ describe('wiped_filter_projects reconcile (T0-5 D1)', () => {
 	});
 
 	test('a second APPLY is idempotent: only the unrecoverable key remains', async () => {
-		const { report } = await runReconcile(NAME, { apply: true, scope: [FSECTION] });
+		const { report } = await runReconcile(NAME, {
+			apply: true,
+			actorUserId: ACL_ADMIN_USER_ID,
+			scope: [FSECTION],
+		});
 		expect(report.drift).toBe(1);
 		expect(report.applied).toBe(0);
 		expect(matchesOf(report.detail).map((row) => [row.section_id, row.status])).toEqual([
@@ -358,7 +412,11 @@ describe('wiped_filter_projects reconcile — history-walk regressions (review 2
 		const dry = await runReconcile(NAME, { apply: false, scope: [FSECTION] });
 		expect(matchFor(dry.report.detail, id)?.pre_wipe_filter).toEqual(projectFilter(ACL_PROJECT_ID));
 
-		const applied = await runReconcile(NAME, { apply: true, scope: [FSECTION] });
+		const applied = await runReconcile(NAME, {
+			apply: true,
+			actorUserId: ACL_ADMIN_USER_ID,
+			scope: [FSECTION],
+		});
 		expect(matchFor(applied.report.detail, id)?.restored).toBe(true);
 		expect(await liveFilter(id)).toEqual(projectFilter(ACL_PROJECT_ID));
 
