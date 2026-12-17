@@ -23,10 +23,10 @@ import { pruneMatrixEventRowsByAge } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
 	activityTable,
-	ensureDiffusionActivityTable,
 	pruneSettledLedgerRows,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
 
 /** Past int4 — the ids the widening exists for. */
 const BASE_ID = 3_000_000_000;
@@ -82,7 +82,8 @@ async function sweep(): Promise<void> {
 
 beforeAll(async () => {
 	await assertTestDatabase('log_id_keyset_bigint_native');
-	await ensureDiffusionActivityTable();
+	// the ledger rows go to the SCRATCH activity table (refused if the preload seam is asleep)
+	await ensureDiffusionScratchTables();
 	await sweep();
 	await plantActivity();
 	await plantLedger();
