@@ -32,6 +32,7 @@
  */
 
 import { expect, spyOn, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import * as resolver from '../../src/core/ontology/resolver.ts';
 import {
 	closurePage,
@@ -40,6 +41,7 @@ import {
 	RELATED_BIDIRECTIONAL,
 	RELATED_CLOSURE_BOUNDS,
 	RELATED_MULTIDIRECTIONAL,
+	RELATED_REACH_NODES_PER_UNIT,
 	type RelatedClassMemo,
 	type RelatedGraphIO,
 	type RelatedReference,
@@ -298,6 +300,62 @@ test('a page derived from a known class reads its root hop walled — a memo hit
 		// memberPage → rootOnlyStoredKeys: the root's own two reads, walled — no re-walk
 		expect([...log].sort()).toEqual([`inverse 0 ${wall}`, 'stored 0']);
 		expect(doors.limits.length).toBe(reads); // both answered by the memo
+	} finally {
+		doors.restore();
+	}
+});
+
+/**
+ * A BIDIRECTIONAL hop is read COMPLETE at any size — inverse relations are never
+ * refused by count (owner, 2026-12-18) — and is CHARGED BY WEIGHT: its rows
+ * against the request budget (`related.inverse_rows`), so a hub hop spends the
+ * request's budget instead of riding a flat per-query charge.
+ */
+test('a bidirectional hop past the node wall is read complete and charged by its rows (owner 2026-12-18)', async () => {
+	const rows = RELATED_CLOSURE_BOUNDS.maxNodes + 10_000;
+	const hub = Array.from({ length: rows }, (_, index) => ({
+		section_tipo: SECTION,
+		section_id: index + 1,
+	}));
+	const spentFor = async (size: number) => {
+		const doors = spyRealDoors((id) => (id === 0 ? hub.slice(0, size) : []));
+		try {
+			const budget = new RequestBudget(1_000_000);
+			const found = await runWithRequestBudget(budget, () =>
+				getReferencesRecursive(
+					COMPONENT,
+					ROOT,
+					RELATED_BIDIRECTIONAL,
+					false,
+					'lg-nolan',
+					new Set(),
+				),
+			);
+			return { spent: budget.spent, found: found.length };
+		} finally {
+			doors.restore();
+		}
+	};
+	const empty = await spentFor(0);
+	const full = await spentFor(rows);
+	expect(full.found).toBe(rows); // complete — no count refusal, no truncation
+	expect(full.spent - empty.spent).toBe(Math.ceil(rows / RELATED_REACH_NODES_PER_UNIT));
+	// and the weight is what stops a request that cannot afford it
+	const doors = spyRealDoors((id) => (id === 0 ? hub : []));
+	try {
+		const small = new RequestBudget(empty.spent + 100);
+		await expect(
+			runWithRequestBudget(small, () =>
+				getReferencesRecursive(
+					COMPONENT,
+					ROOT,
+					RELATED_BIDIRECTIONAL,
+					false,
+					'lg-nolan',
+					new Set(),
+				),
+			),
+		).rejects.toMatchObject({ code: 'request.budget_exceeded' });
 	} finally {
 		doors.restore();
 	}

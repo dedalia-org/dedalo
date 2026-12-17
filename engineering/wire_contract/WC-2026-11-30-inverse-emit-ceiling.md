@@ -161,3 +161,9 @@
   A page derived from a known class (`memberPage` → `rootOnlyStoredKeys`) reads its root hop
   walled too — the memo entry the walk left, no second read (pass 4; gate: the same file's
   known-class leg, mutant: the wall dropped there → red).
+- **Owner ruling 2026-12-18.** A BIDIRECTIONAL hop is never refused by count (inverse relations
+  stay complete) and is charged by WEIGHT: `readInverseHop` charges its rows at the reach weight
+  (`related.inverse_rows`, ceil(rows / RELATED_REACH_NODES_PER_UNIT)), so a hub hop the request
+  cannot afford answers `request.budget_exceeded`. Gate: `related_closure_bounds_native` (a hop
+  past the node wall: complete, spent difference = the row weight, a small budget refused);
+  mutant: the row charge skipped for complete hops → red.

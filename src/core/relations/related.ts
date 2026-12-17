@@ -114,6 +114,11 @@ async function readInverseHop(
 			`relation graph too WIDE at ${sectionTipo}/${sectionId}: one hop holds more than ${wall} nodes (component ${tipo})`,
 		);
 	}
+	// CHARGED BY WEIGHT (owner, 2026-12-18): a hop read complete (BIDIRECTIONAL,
+	// never refused by count — inverse relations stay complete) costs its rows,
+	// so a hub hop spends the request's budget rather than a flat query charge;
+	// before the rows are materialized as references.
+	chargeInverseRows(hits.length);
 	return hits.map((hit) => inverseHopReference(hit, tipo));
 }
 
@@ -139,13 +144,20 @@ export const RELATED_HOP_UNITS = 5;
 /**
  * In-memory reach work (RCZ-021): nodes spliced from, or searched in, the
  * per-emission reach memo — no query, a Set lookup and a push each, so one unit
- * stands for this many nodes.
+ * stands for this many nodes. The same weight prices an inverse hop's ROWS
+ * (`related.inverse_rows`): each one a reference built and walked.
  */
 export const RELATED_REACH_NODES_PER_UNIT = 64;
 
 function chargeReachNodes(nodes: number): void {
 	if (nodes > 0)
 		chargeRequestBudget(Math.ceil(nodes / RELATED_REACH_NODES_PER_UNIT), 'related.reach');
+}
+
+/** An inverse hop's rows, at the reach weight (see readInverseHop). */
+function chargeInverseRows(rows: number): void {
+	if (rows > 0)
+		chargeRequestBudget(Math.ceil(rows / RELATED_REACH_NODES_PER_UNIT), 'related.inverse_rows');
 }
 
 /**

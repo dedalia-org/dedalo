@@ -636,6 +636,8 @@ describe('request weight budget — E2', () => {
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
 			// and the references page + labels, each before its work
 			'src/core/relations/related.ts related.inverse_hop',
+			// Z1, owner 2026-12-18: a complete (bidirectional) hop is charged by its rows
+			'src/core/relations/related.ts related.inverse_rows',
 			'src/core/relations/related.ts related.stored_hop',
 			'src/core/relations/related.ts related.reach',
 			'src/core/relations/related.ts related.references_page',
