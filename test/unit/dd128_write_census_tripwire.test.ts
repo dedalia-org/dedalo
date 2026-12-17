@@ -156,6 +156,8 @@ const NON_PRIMITIVE_EXPORTS: Record<string, string> = {
 		'§3h for the INSERT doors (owner C28, 2026-11-13): locks every relation target of a BORN row `FOR KEY SHARE` and refuses a deleted one (relation.target_deleted) inside the insert’s transaction. A lock and a refusal — it writes no column, no key, no row; the create/duplicate primitives that call it are the writers, and they are censused.',
 	bornInCurrentTransaction:
 		'a READ-ONLY xmin predicate (2026-10-01): one SELECT comparing a row’s xmin with the ambient transaction’s xid, answering whether the record was written by that transaction (the conflict-tolerant create’s birth law, shared with the CSV importer); refuses outside a transaction and writes nothing.',
+	bornComponentKeys:
+		'a PURE census (RCZ-159): the component keys an undelete image writes, minus the four audit stamps, computed IN MEMORY from the image columns — the TM undelete asks its caller’s write door with them BEFORE the birth primitive writes. It writes nothing and reaches no matrix seed (PROVEN below on the writer closure, not by this sentence), so it cannot write a dd128 component either: it is what makes the undelete’s dd128 components ASKED.',
 	afterRecordWrite:
 		'writes NOTHING to the matrix: it is the post-write obligation hook (P1-8, 2026-09-03) every primitive ends in — save event, the security reaction, the RAG seam — and the two insert doors call it AFTER their own primitive. A caller of it is already a caller of a primitive; listing it would double-count every door.',
 };
@@ -182,6 +184,9 @@ const WRITE_PRIMITIVES = [
 	'persistObserverResaveKeys(',
 	'persistAppendedKeyItems(',
 	'persistRecordBirth(',
+	// the ledgered twin of persistObserverMirrorKeys (RCZ-087): the portal refresh door's
+	// mirror write — it DOES write a record's covered relation slot (any section, dd128 too).
+	'persistRefreshedMirrorKeys(',
 	'duplicateSectionRecordWithVerdict(',
 ];
 
@@ -383,7 +388,7 @@ const CENSUS: Record<string, CensusRow> = {
 	'src/core/section/record/observers.ts': {
 		verdict: 'system',
 		reason:
-			"the observer propagation: its mirror recompute writes through persistObserverMirrorKeys and its default branch's re-save (an observer whose own save rules change its stored value — a declared-order portal re-sorted) through persistObserverResaveKeys. It runs as the engine after a committed save, with no actor to judge; gating it would make a derived value depend on who happened to trigger it.",
+			"the observer propagation: its mirror recompute writes through persistObserverMirrorKeys (the portal refresh door's, ledgered, through persistRefreshedMirrorKeys — RCZ-087) and its default branch's re-save (an observer whose own save rules change its stored value — a declared-order portal re-sorted) through persistObserverResaveKeys. It runs as the engine after a committed save, with no actor to judge; gating it would make a derived value depend on who happened to trigger it.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		verdict: 'system',
@@ -1193,6 +1198,8 @@ const PRIMITIVE_REACH: Record<string, 'chokepoint' | 'callee' | 'n/a' | 'caller'
 	'persistObserverResaveKeys(': 'chokepoint',
 	'persistAppendedKeyItems(': 'chokepoint',
 	'persistRecordBirth(': 'chokepoint',
+	// RCZ-087: the refresh door's ledgered mirror write — same chokepoint as its twin.
+	'persistRefreshedMirrorKeys(': 'chokepoint',
 	// the duplicate's verdict-returning twin: writes a NEW record, like duplicateSectionRecord.
 	'duplicateSectionRecordWithVerdict(': 'n/a',
 };
@@ -1277,6 +1284,27 @@ describe('every record-write door REACHES the revocation seam', () => {
 			unclassified,
 			`Export(s) of a record-write module classified as neither a write primitive nor a non-writer:\n  ${unclassified.join('\n  ')}\nAdd it to WRITE_PRIMITIVES (and give it a PRIMITIVE_REACH verdict), or to NON_PRIMITIVE_EXPORTS with a reason.`,
 		).toEqual([]);
+	});
+
+	test('a non-writer the census CLAIMS writes nothing is outside the writer closure; a new primitive is inside it', () => {
+		// Proof on the CALL GRAPH, over-approximated (namespace escapes count as reach): a
+		// declaration that is not a closure member reaches no matrix seed at all, so it
+		// writes no dd128 component through any path.
+		const closure = writerClosure();
+		const key = (name: string) => `src/core/section_record/record_write.ts#${name}`;
+		for (const pure of ['bornComponentKeys']) {
+			expect(closure.bodies.has(key(pure)), `${pure}: not parsed — the proof names nothing`).toBe(
+				true,
+			);
+			expect(
+				closure.members.has(key(pure)),
+				`${pure} reaches a matrix write: ${closure.witness(key(pure)).join(' → ')}`,
+			).toBe(false);
+		}
+		// anti-vacuity: the writers beside it ARE members
+		for (const writer of ['persistRefreshedMirrorKeys', 'persistModifiedStamp']) {
+			expect(closure.members.has(key(writer)), `${writer} is not a closure member`).toBe(true);
+		}
 	});
 
 	test('every declared non-writer is still an export of a write module', () => {
