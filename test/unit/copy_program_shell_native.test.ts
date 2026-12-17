@@ -29,6 +29,12 @@ import {
 	exportDirRefusal,
 } from '../../src/core/area_maintenance/widgets/export_hierarchy.ts';
 import { copyProgramPathRefusal, gzipToFileProgram } from '../../src/core/ontology/copy_program.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
+import {
+	REPO_ROOT,
+	WRITE_PATH_CORPUS_FLOOR,
+	writePathSourceFiles,
+} from '../helpers/write_path_corpus.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_copy_program_'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -119,5 +125,38 @@ describe('3. the production doors build through it', () => {
 			expect(source).toContain('gzipToFileProgram(');
 			expect(source).not.toMatch(/TO PROGRAM '[^'$]*gzip -c > \$\{/);
 		}
+	});
+	/**
+	 * Review of RCZ-158 (#10): the two files above are not the census — EVERY `TO PROGRAM`
+	 * in code (comments blanked) over the write-path corpus is in a file classified at its
+	 * EXACT count, and every program-building file imports the door. No exemption list:
+	 * a new site is red until it builds through gzipToFileProgram.
+	 */
+	const TO_PROGRAM = /\bTO\s+PROGRAM\b/gi;
+	const TO_PROGRAM_SITES: Readonly<Record<string, number>> = {
+		'src/core/ontology/copy_program.ts': 1, // the door itself: its refusal sentence names the clause
+		'src/core/ontology/data_io.ts': 1, // exportToFile's \copy
+		'src/core/area_maintenance/widgets/export_hierarchy.ts': 1, // the partial dump's \copy
+	};
+
+	test('every TO PROGRAM site in code is classified, at its exact count, and builds through the door', () => {
+		const planted = "const c = `\\copy (${q}) TO PROGRAM '${p}';`; // TO PROGRAM in a comment";
+		expect(stripComments(planted).match(TO_PROGRAM)).toHaveLength(1);
+		const corpus = writePathSourceFiles();
+		expect(corpus.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
+		const found: Record<string, number> = {};
+		for (const file of corpus) {
+			const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+			const count = (stripComments(source).match(TO_PROGRAM) ?? []).length;
+			if (count === 0) continue;
+			found[file] = count;
+			if (file !== 'src/core/ontology/copy_program.ts') {
+				expect(source, `${file} builds a TO PROGRAM without the door`).toContain(
+					'gzipToFileProgram(',
+				);
+			}
+		}
+		expect(Object.keys(found).length).toBeGreaterThanOrEqual(2);
+		expect(found).toEqual(TO_PROGRAM_SITES);
 	});
 });

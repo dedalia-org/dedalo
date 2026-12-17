@@ -395,9 +395,9 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'move_to_portal: the per-row matrix_time_machine relocation of the moved components (tipo / section_id / section_tipo re-keyed onto the new record), in the file transaction — history rows, not records; the record writes themselves go through the record chokepoint (persistRestoredKeys, RCY-235).',
 	},
 	'src/core/update/transform/tables.ts': {
-		writes: 2,
+		writes: 3,
 		reason:
-			'move_to_table, ON THE SERVING ENGINE (a maintenance job; RCZ-128): INSERT … SELECT + DELETE between two record tables, whole rows relocated verbatim in one transaction — address and content unchanged, so the one obligation owed is the section-data fan-out (fireSaveEvent, after COMMIT).',
+			'move_to_table, ON THE SERVING ENGINE (a maintenance job; RCZ-128): INSERT … SELECT + DELETE between two record tables, whole rows relocated verbatim in one transaction — address and content unchanged, so the one obligation owed is the section-data fan-out (fireSaveEvent, after COMMIT); plus a no-op `SET section_tipo = section_tipo` on the moved rows, which re-derives the address-keyed trigger stores (matrix_relation_index, matrix_string_search) the source DELETE took away (review of RCZ-128).',
 	},
 	'src/core/update/transform/tipos.ts': {
 		writes: 4,

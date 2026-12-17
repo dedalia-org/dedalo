@@ -35,8 +35,10 @@
  * through an interpolated table identifier; every such file is classified with its
  * EXACT interpolated-read count and why those reads are not history served bare
  * (INTERPOLATED_READERS). A new reachable file, or a new interpolated read in a
- * classified one, is red until classified; and no module may EXPORT the name as a
- * constant (an importer would reach the table with no literal). HONEST LIMIT: a file that receives the
+ * classified one, is red until classified; no module may EXPORT the name as a scalar
+ * constant (an importer would reach the table with no literal), and every AGGREGATE
+ * export holding it (a list/catalog, followed through same-file consts) is classified
+ * with what its importers do with it (AGGREGATE_EXPORTS). HONEST LIMIT: a file that receives the
  * name from ANOTHER module (no literal of its own — the search engine's main-table
  * plumbing) is outside this census; those doors are measured by OUTCOME in
  * tm_history_visibility_native.
@@ -403,7 +405,7 @@ describe('TM history visibility tripwire', () => {
 		}
 	});
 
-	test('RCZ-280: no module EXPORTS the table name as a value (an importer would read it with no literal of its own)', () => {
+	test('RCZ-280: no module EXPORTS the table name as a SCALAR value (an importer would read it with no literal of its own)', () => {
 		const EXPORTED = /\bexport\s+const\s+\w+\s*(?::[^=]+)?=\s*(['"`])matrix_time_machine\1/;
 		expect(EXPORTED.test("export const TM_TABLE = 'matrix_time_machine';")).toBe(true);
 		expect(EXPORTED.test("const TM_TABLE = 'matrix_time_machine';")).toBe(false);
@@ -413,6 +415,75 @@ describe('TM history visibility tripwire', () => {
 			EXPORTED.test(stripComments(readFileSync(join(REPO_ROOT, file), 'utf8'))),
 		);
 		expect(exporters).toEqual([]);
+	});
+
+	/**
+	 * Review of RCZ-280 (#15): an AGGREGATE export (an array/object/Set whose initializer
+	 * holds the name, directly or through a same-file const it references) hands the name
+	 * to an importer too. Each one is classified with what its importers do with it; a new
+	 * one is red. Honest limit: one file deep — a re-export of a re-export is not followed.
+	 */
+	const AGGREGATE_EXPORTS: Readonly<
+		Record<string, { bindings: readonly string[]; reason: string }>
+	> = {
+		'src/core/db/matrix_index_policy.ts': {
+			bindings: ['MATRIX_INDEX_POLICIES'],
+			reason:
+				'the index-policy catalog: its importers create/drop/verify INDEXES on the table (schema), never read its rows',
+		},
+		'src/core/retention/registry.ts': {
+			bindings: ['REGISTERED_NAMES'],
+			reason:
+				'the retention store census: a NAME list its importers match against registered definitions (prune + reconcile plans), never a table they select from',
+		},
+	};
+
+	function aggregateExports(source: string): string[] {
+		const NAME = /(['"`])matrix_time_machine\1/;
+		const chunks = stripComments(source).split(/\n(?=\S)/);
+		const declarations = new Map<string, string>();
+		for (const chunk of chunks) {
+			const declared = /^(?:export\s+)?(?:const|let|var)\s+(\w+)/.exec(chunk)?.[1];
+			if (declared !== undefined) declarations.set(declared, chunk);
+		}
+		const carries = (id: string, seen: Set<string>): boolean => {
+			const body = declarations.get(id);
+			if (body === undefined || seen.has(id)) return false;
+			seen.add(id);
+			if (NAME.test(body)) return true;
+			return [...body.matchAll(/\b[A-Za-z_]\w*\b/g)].some(
+				(ref) => ref[0] !== id && declarations.has(ref[0]) && carries(ref[0], seen),
+			);
+		};
+		return chunks.flatMap((chunk) => {
+			const exported = /^export\s+(?:const|let|var)\s+(\w+)/.exec(chunk)?.[1];
+			return exported !== undefined && carries(exported, new Set()) ? [exported] : [];
+		});
+	}
+
+	test('review of RCZ-280: every AGGREGATE export of the table name is classified', () => {
+		// planted: direct, through a same-file const, and the scalar/unexported controls
+		expect(aggregateExports("export const A = ['x', 'matrix_time_machine'];")).toEqual(['A']);
+		expect(
+			aggregateExports("const P = {\n\ttable: 'matrix_time_machine',\n};\nexport const ALL = [P];"),
+		).toEqual(['ALL']);
+		expect(aggregateExports("const A = ['matrix_time_machine'];\nexport const B = ['x'];")).toEqual(
+			[],
+		);
+		const found: Record<string, string[]> = {};
+		for (const file of writePathSourceFiles()) {
+			const bindings = aggregateExports(readFileSync(join(REPO_ROOT, file), 'utf8'));
+			if (bindings.length > 0) found[file] = bindings;
+		}
+		expect(Object.keys(found).length).toBeGreaterThanOrEqual(1);
+		expect(found).toEqual(
+			Object.fromEntries(
+				Object.entries(AGGREGATE_EXPORTS).map(([file, entry]) => [file, [...entry.bindings]]),
+			),
+		);
+		for (const [file, entry] of Object.entries(AGGREGATE_EXPORTS)) {
+			expect(entry.reason.length, `${file} carries no real reason`).toBeGreaterThan(40);
+		}
 	});
 
 	test('the helpers are measured by what they EMIT, not by their names', () => {

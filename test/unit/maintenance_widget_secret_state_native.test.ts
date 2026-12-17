@@ -49,8 +49,14 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-	const { information: _i, info_key: _k, ...rest } = getServerState();
-	setServerState({ ...rest, ...before });
+	// setServerState MERGES over the stored state: the canaries go only when their keys are
+	// set back explicitly (an absent key is undefined here, dropped by the JSON write)
+	setServerState({ ...before, information: before.information, info_key: before.info_key });
+	// zero residue: the state file holds what it held before, never a canary
+	const after = getServerState();
+	expect(after.information).toBe(before.information);
+	expect(after.info_key).toBe(before.info_key);
+	expect(JSON.stringify(after)).not.toContain('rcz150');
 });
 
 /** Every widget's get_value, serialized (a widget that refuses or fails here is its own gate's). */

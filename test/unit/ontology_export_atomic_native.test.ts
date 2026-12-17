@@ -48,12 +48,15 @@ const PREVIOUS = gzipSync(Buffer.from('previous\tserved\tslice\n'));
 const tempRoots: string[] = [];
 
 /** A fresh base + its versioned IO dir, with a previous served `<name>` in place. */
-function situation(name: string): { ioBaseDir: string; ioPath: string; served: string } {
+function situation(
+	name: string,
+	base = 'io',
+): { ioBaseDir: string; ioPath: string; served: string } {
 	const root = mkdtempSync(join(tmpdir(), 'zz_export_atomic_'));
 	tempRoots.push(root);
 	// confinedCopyPath refuses quotes/backslash (copy_program.ts) — such a temp root would read as a refusal.
 	expect(/[\s'"\\]/.test(root)).toBe(false);
-	const ioBaseDir = join(root, 'io');
+	const ioBaseDir = join(root, base);
 	mkdirSync(ioBaseDir);
 	const ioPath = setOntologyIoPath(ioBaseDir);
 	if (typeof ioPath !== 'string') throw new Error(ioPath.error);
@@ -164,6 +167,30 @@ describe('U-21 atomic ontology export', () => {
 			},
 		}).catch(() => undefined);
 		expect(gzipTarget(script)).toMatch(new RegExp(`/${TLD}\\.copy\\.gz\\.tmp-[a-z0-9]+$`));
+	});
+
+	/**
+	 * Review of RCZ-158 (#14): the ontology half by OUTCOME — the real psql export into an
+	 * IO dir whose name carries a space and `;&()` (the 'My Dedalo' case) lands its gzip
+	 * there and nothing beside it; a `$` dir is refused by name and writes nothing.
+	 */
+	test('the REAL export into a spaced, `;&()` IO dir lands there; a `$` dir is refused, nothing written', async () => {
+		const spaced = situation(`${TLD}.copy.gz`, 'My Dedalo; (export) & co');
+		const before = readdirSync(spaced.ioPath).sort();
+		expect(before).toEqual([`${TLD}.copy.gz`]);
+		const out = await exportToFile(TLD, { ioBaseDir: spaced.ioBaseDir });
+		expect(out.ok).toBe(true);
+		expect(gunzipSync(readFileSync(spaced.served)).length).toBe(0);
+		expect(readdirSync(spaced.ioPath).sort()).toEqual(before);
+		// nothing escaped beside the IO dir (a shell splitting the path would write there)
+		expect(readdirSync(join(spaced.ioBaseDir, '..')).sort()).toEqual(['My Dedalo; (export) & co']);
+
+		const dollar = situation(`${TLD}.copy.gz`, 'cost$HOME');
+		const refusal = await exportToFile(TLD, { ioBaseDir: dollar.ioBaseDir });
+		expect(refusal.ok).toBe(false);
+		expect(refusal.msg).toContain('Unsafe export file path');
+		expect(readdirSync(dollar.ioPath)).toEqual([`${TLD}.copy.gz`]);
+		expect(readFileSync(dollar.served)).toEqual(Buffer.from(PREVIOUS));
 	});
 
 	test('writeTextFileAtomic replaces the target; a failed publish leaves it and no temp', async () => {

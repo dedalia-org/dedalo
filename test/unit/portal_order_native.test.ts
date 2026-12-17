@@ -135,8 +135,10 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { setSectionPermissions } from '../../src/core/security/section_permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
+	ACL_ADMIN_USER_ID,
 	ACL_DENIED_COMPONENT,
 	ACL_GRANTED_COMPONENT,
 	ACL_NON_ADMIN_PROFILE_ID,
@@ -1987,13 +1989,35 @@ describe('backfill — ontology-change trigger, the operator run', () => {
 		).toBe('internal.invariant');
 		expect(await hostIds(second)).toEqual([bravo, charlie, alpha]);
 
-		// control: the same run NOT stopped re-sorts it (a later run gets a fresh controller)
-		await runReconcile(PORTAL_DECLARED_ORDER, {
-			apply: true,
-			actorUserId: USER_ID,
-			scope: [PORTAL],
-		});
-		expect(await hostIds(second)).toEqual([alpha, bravo, charlie]);
+		// control: the same run NOT stopped re-sorts it (a later run gets a fresh controller).
+		// Review of RCZ-061 (#12): run by a GRANTED NON-ROOT operator, so the rewrite's
+		// author is told apart from -1 — the TM row is the operator's, never the system's
+		await installAclIdentityFixture();
+		try {
+			const granted = await setSectionPermissions({
+				sectionTipos: [TRIGGER_HOST],
+				userId: ACL_ADMIN_USER_ID,
+				permissions: 2,
+			});
+			if (!granted.ok) throw new Error(`grant ${TRIGGER_HOST} to the ACL admin: ${granted.error}`);
+			clearAclIdentityCaches();
+			await runReconcile(PORTAL_DECLARED_ORDER, {
+				apply: true,
+				actorUserId: ACL_ADMIN_USER_ID,
+				scope: [PORTAL],
+			});
+			expect(await hostIds(second)).toEqual([alpha, bravo, charlie]);
+			const authored = (await sql.unsafe(
+				`SELECT user_id FROM matrix_time_machine
+				  WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3
+				  ORDER BY id DESC LIMIT 1`,
+				[TRIGGER_HOST, second, PORTAL],
+			)) as { user_id: number | null }[];
+			expect(authored.map((row) => Number(row.user_id))).toEqual([ACL_ADMIN_USER_ID]);
+		} finally {
+			await removeAclIdentityFixture();
+			clearAclIdentityCaches();
+		}
 	}, 120000);
 
 	test('the unscoped census SKIPS and NAMES a node the ontology layer refuses (ontology.invalid_node), and still lists the declared portals', async () => {

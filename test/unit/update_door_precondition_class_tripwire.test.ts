@@ -628,6 +628,16 @@ describe('4. terminal-run orders and a queued job’s start (RCZ-040, RCZ-144)',
 
 	const dataMoving = destructive.filter((what) => DOOR_CLASSES[what]?.remedy !== true);
 
+	// review of RCZ-040 (#9): the exemption is PINNED — the data-moving set is derived from the
+	// very flag under test, so a second `remedy: true` would silently shrink it
+	test('only restore_code declares the remedy; the data-moving set is exactly what it was', () => {
+		const remedies = Object.keys(DOOR_CLASSES).filter(
+			(what) => DOOR_CLASSES[what]?.remedy === true,
+		);
+		expect(remedies).toEqual(['update_code.restore_code']);
+		expect(dataMoving).toHaveLength(8);
+	});
+
 	test.each([
 		['rollback_ordered', orderedOut],
 		['restore_pending', restorePending],
@@ -637,7 +647,7 @@ describe('4. terminal-run orders and a queued job’s start (RCZ-040, RCZ-144)',
 			setServerState({ maintenance_mode: true });
 			const root = scratchRoot();
 			await writeRunJournal(root, plant());
-			expect(dataMoving.length).toBeGreaterThanOrEqual(7);
+			expect(dataMoving).toHaveLength(8);
 			for (const what of dataMoving) {
 				const refusal = await enterDestructiveDoor(
 					what,
