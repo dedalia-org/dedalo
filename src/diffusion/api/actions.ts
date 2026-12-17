@@ -176,7 +176,8 @@ export function buildJobFollowStream(
 	resolveJob: () => Promise<DiffusionJobRow | null>,
 	processIdForNotFound: string,
 	pollMs: number,
-	options: { commentHeartbeat: boolean },
+	/** heartbeatMs: a gate's seam (the period is DIFFUSE/STATUS_COMMENT_HEARTBEAT_MS otherwise). */
+	options: { commentHeartbeat: boolean; heartbeatMs?: number },
 ): ReadableStream<Uint8Array> {
 	let pollTimer: ReturnType<typeof setInterval> | undefined;
 	let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -276,7 +277,8 @@ export function buildJobFollowStream(
 					}
 					heartbeatRead();
 				},
-				options.commentHeartbeat ? STATUS_COMMENT_HEARTBEAT_MS : DIFFUSE_HEARTBEAT_MS,
+				options.heartbeatMs ??
+					(options.commentHeartbeat ? STATUS_COMMENT_HEARTBEAT_MS : DIFFUSE_HEARTBEAT_MS),
 			);
 		},
 		cancel() {

@@ -102,12 +102,16 @@ describe('RCZ-187: one read in flight per stream, however slow the database', ()
 	test('the per-job stream (diffuse: poll + state heartbeat)', async () => {
 		const { state, read } = slowRead(runningJob);
 		await follow(
-			buildJobFollowStream(read, 'rcz187', POLL_MS, { commentHeartbeat: false }),
+			// the heartbeat driven at the poll's period: it ticks ~12 times per read
+			buildJobFollowStream(read, 'rcz187', POLL_MS, {
+				commentHeartbeat: false,
+				heartbeatMs: POLL_MS,
+			}),
 			READ_MS * 4,
 		);
 		expect(state.reads).toBeGreaterThanOrEqual(3); // floor: it kept polling across the window
-		// the poll loop and the heartbeat each hold at most one read
-		expect(state.maxInFlight).toBeLessThanOrEqual(2);
+		// the poll loop and the heartbeat each hold ONE read — both ran (floor), neither stacked
+		expect(state.maxInFlight).toBe(2);
 	});
 
 	test('the per-job stream (get_process_status: poll + comment heartbeat)', async () => {
