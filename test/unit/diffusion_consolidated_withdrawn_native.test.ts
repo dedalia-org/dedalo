@@ -21,10 +21,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { CONSOLIDATED_ARTIFACT_NAMES } from '../../src/core/diffusion_bridge/published_files.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import type { ProjectedRow } from '../../src/diffusion/project/lang_ladder.ts';
-import { localCloseContext } from '../../src/diffusion/writers/files.ts';
+import { FILE_NOT_WITHDRAWN_REASON, localCloseContext } from '../../src/diffusion/writers/files.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
 import { rdfWriter } from '../../src/diffusion/writers/rdf.ts';
 import type { DiffusionWriter, WriterSession } from '../../src/diffusion/writers/types.ts';
@@ -85,7 +86,10 @@ interface Case {
 	readonly dir: string;
 	readonly section: SectionPlan;
 	readonly column: string;
-	/** The consolidated artifacts the writer's close lands (relative to the dir). */
+	/** The consolidated artifacts the writer's close lands (relative to the dir) — THE
+	 * door's map (published_files.ts, the ONE definition the writers import, RCZ-299):
+	 * the census below proves each close lands exactly these names, so a writer that
+	 * drifted from the map (or a map entry that names nothing) reds here. */
 	readonly consolidated: readonly string[];
 }
 
@@ -101,7 +105,7 @@ const CASES: readonly Case[] = [
 			fields: [field('dc:title')],
 		},
 		column: 'dc:title',
-		consolidated: ['diffusion_rdf_merged.rdf', 'diffusion_rdf.zip'],
+		consolidated: CONSOLIDATED_ARTIFACT_NAMES.rdf as readonly string[],
 	},
 	{
 		writer: xmlWriter,
@@ -114,7 +118,7 @@ const CASES: readonly Case[] = [
 			fields: [field('title')],
 		},
 		column: 'title',
-		consolidated: ['diffusion_xml_merged.xml', 'diffusion_xml.zip'],
+		consolidated: CONSOLIDATED_ARTIFACT_NAMES.xml as readonly string[],
 	},
 	{
 		writer: markdownWriter,
@@ -127,7 +131,7 @@ const CASES: readonly Case[] = [
 			fields: [field('title')],
 		},
 		column: 'title',
-		consolidated: ['diffusion_md.zip'],
+		consolidated: CONSOLIDATED_ARTIFACT_NAMES.markdown as readonly string[],
 	},
 ];
 
@@ -291,6 +295,106 @@ describe('a file writer says which records the target holds (WriterSession.holds
 			await session.holds?.(c.section, [2]);
 			expect(session.takeArtifacts()).toEqual([]);
 			await session.abort();
+		});
+	}
+});
+
+/** Run 1 of the legs below: records 1 and 2 published and consolidated (the map's names land). */
+async function publishTwoAndClose(c: Case, dir: string): Promise<void> {
+	rmSync(dir, { recursive: true, force: true });
+	const first = await openRun(c);
+	if (c.format === 'rdf') {
+		await first.writeGraphs?.(c.section, [
+			testRdfDocument(1, [['run-one', 'en']]),
+			testRdfDocument(2, [['run-two', 'en']]),
+		]);
+	} else {
+		await first.writeRows(c.section, [row(1, c.column, 'run-one'), row(2, c.column, 'run-two')]);
+	}
+	expect((await closeRun(first, first.takeArtifacts())).errors).toEqual([]);
+	for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
+}
+
+/** The record files of the directory (everything but the consolidated set and temps). */
+const recordFilesIn = (c: Case, dir: string): string[] =>
+	readdirSync(dir)
+		.filter((name) => !name.includes('.tmp-') && !c.consolidated.includes(name))
+		.sort();
+
+/**
+ * RCZ-046 (RCY-090 class): the RUN's own withdrawal goes through THE file-record
+ * withdrawal rule (published_files.ts withdrawRecordFiles) — the consolidated set
+ * first. A run that removes a record and then never reaches its close (cancelled:
+ * abort() consolidates nothing; a later batch failed) used to leave the previous
+ * merged document + zip holding the record at a fixed public URL while the ledger
+ * said 'unpublished'.
+ */
+describe("a run's own removal withdraws the consolidated artifacts — no close needed (RCZ-046)", () => {
+	for (const c of CASES) {
+		test(`${c.format}: publish 1,2 → a run removes 1 and is ABORTED → no merged document, no zip; 2 stays`, async () => {
+			const dir = `${ROOT}/${c.dir}`;
+			await publishTwoAndClose(c, dir);
+			const records = recordFilesIn(c, dir);
+			expect(records, 'FLOOR: two record files').toHaveLength(2);
+
+			const run = await openRun(c);
+			const removed = await run.removeRecords(c.section, [1]);
+			expect(removed).toEqual({ written: 0, deleted: 1 });
+			await run.abort(); // a cancel: nothing consolidated
+			for (const name of c.consolidated) {
+				expect(
+					existsSync(`${dir}/${name}`),
+					`${name} still holds the removed record after a run that never closed`,
+				).toBe(false);
+			}
+			expect(recordFilesIn(c, dir)).toHaveLength(1);
+		});
+
+		test(`${c.format}: removing a record that has NO file withdraws nothing shared`, async () => {
+			const dir = `${ROOT}/${c.dir}`;
+			await publishTwoAndClose(c, dir);
+			const run = await openRun(c);
+			expect(await run.removeRecords(c.section, [99])).toEqual({ written: 0, deleted: 0 });
+			await run.abort();
+			for (const name of c.consolidated) expect(existsSync(`${dir}/${name}`)).toBe(true);
+		});
+	}
+});
+
+/**
+ * RCZ-194 (RCY-244 class for file targets): a removal that cannot unlink answers
+ * `unconfirmed` PER RECORD (the runner ledgers it pending, and the records it did
+ * remove 'unpublished') — it used to THROW out of removeRecords, losing both.
+ */
+describe('a file removal that cannot unlink answers unconfirmed, per record (RCZ-194)', () => {
+	for (const c of CASES) {
+		test(`${c.format}: record 2's file cannot be unlinked → 1 removed, 2 unconfirmed, no throw`, async () => {
+			const dir = `${ROOT}/${c.dir}`;
+			await publishTwoAndClose(c, dir);
+			// Learn record 2's file name by removing it once, then put a DIRECTORY at
+			// that path: existsSync sees it, unlink refuses it (EPERM / EISDIR).
+			const before = recordFilesIn(c, dir);
+			const probe = await openRun(c);
+			await probe.removeRecords(c.section, [2]);
+			await probe.abort();
+			const name2 = before.find((name) => !recordFilesIn(c, dir).includes(name)) as string;
+			expect(name2, 'FLOOR: record 2 had a file').toBeDefined();
+			mkdirSync(`${dir}/${name2}`);
+
+			const run = await openRun(c);
+			const removed = await run.removeRecords(c.section, [1, 2]);
+			expect(removed).toEqual({
+				written: 0,
+				deleted: 1,
+				unconfirmed: { sectionIds: [2], reason: FILE_NOT_WITHDRAWN_REASON },
+			});
+			// both still leave the manifest: neither is ever merged again
+			expect(run.takeArtifacts().map((event) => [event.op, event.sectionId])).toEqual([
+				['removed', 1],
+				['removed', 2],
+			]);
+			await run.abort();
+			rmSync(`${dir}/${name2}`, { recursive: true, force: true });
 		});
 	}
 });

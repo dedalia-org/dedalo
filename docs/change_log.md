@@ -1484,6 +1484,20 @@ Merged since the last release; these ship with the next one.
 
     The backend now tests its configuration itself before every start (`ExecStartPre` in its drop-in), after systemd has made that directory. A failed test fails the start, as before. `--refresh-units` and the media-rules refresh test as root only a backend that is running. A stopped one tests the new configuration at its next start. The manual install no longer runs the test by hand before the first start ([Manual install](./install/manual_install.md)).
 
+- **A destructive maintenance operation now refuses on a version ordered out, and a queued one checks its rules again when it starts.**
+
+    When an update run fails after the code swap, it orders the new version out and the
+    previous one is put back. In that window **Update data**, a `move_*` transform, the
+    hierarchy reset and the dd_ontology recovery still ran on the version being rolled back,
+    so the previous code could come back over a database already moved to the new data model.
+    They are now refused (`rollback_ordered`), as is any of them while a database restore is
+    still owed (`restore_pending`). The code restore stays open: it is the remedy.
+
+    A destructive operation that runs as a background job waits in the maintenance queue. It
+    now checks every rule again when it starts — maintenance mode, the database backup (or
+    its waiver), no update run or open order — so a job queued before maintenance was lifted
+    no longer runs on a live installation.
+
 - **After "update external data" rewrites a list, the lists that depend on it are now updated reliably, and retried after a failure or a restart.**
 
     The "update external data" button of a related-records list recomputes that list from the current data. When the list changed and other lists are built from it in turn, their update used to run with no record kept: a failure, or a server restart at that moment, left them out of date, and pressing the button again did not fix them because the first list was already current. Their update is now recorded as a pending task together with the change: it is removed once done, kept with its error when it fails, and carried out at the next start of the server when the server stopped first.
@@ -2279,7 +2293,11 @@ Merged since the last release; these ship with the next one.
       under its own name or folder) was looked for in the wrong place, so its withdrawal gave up;
     - the combined download of a file publication (the merged document and the zip next to the
       per-record files) kept a withdrawn record until the next publication run. It is now removed
-      together with the record's own file and rebuilt on the next run;
+      together with the record's own file — also when a publication run withdraws the record and is
+      then stopped or fails — and rebuilt on the next run;
+    - a publication run that could not delete a withdrawn record's file stopped with an error, and
+      neither that record nor the ones it had already withdrawn were recorded. The record now stays
+      owed (retried automatically) and the others show as withdrawn;
     - a table set to publish every record (`is_publishable`) was ignored when checking whether a
       removal was still owed, and when checking the public site;
     - a record created again under the same number was taken for the deleted one, and the deleted
@@ -2592,7 +2610,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 97 entries"
+??? note "Wire contract — 98 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2691,6 +2709,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-account-rank-guard`
     - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
+    - `WC-2026-12-17-section-terms-id-identity`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

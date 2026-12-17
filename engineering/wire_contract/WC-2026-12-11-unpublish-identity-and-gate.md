@@ -67,3 +67,29 @@
   listed core→diffusion seam in `diffusion_boundaries`, whose dynamic-import
   scan now runs on full file text (a formatter-split `import(\n'…')` evaded the
   per-line scan; planted control + stale-seam check).
+
+## Addendum 2026-12-17 — Phase C re-audit (Z6: RCZ-046, RCZ-194, RCZ-299)
+
+CLASS (RCY-090 / RCY-244 for file targets): the RCY-090 consolidated withdrawal held at the delete
+door and the reconcile file-ghost apply only; a publication RUN's own withdrawal (the rdf / xml /
+markdown writers' `removeRecords`) left the merged document + zip holding the record until a close
+that a cancel or a failed later batch never reaches, while RCY-246 ledgered it 'unpublished'; and
+an unlink failure THREW out of `removeRecords` (no pending debt for the file left public, no
+'unpublished' row for the ones removed).
+
+- **One rule, three doors.** `published_files.ts` `withdrawRecordFiles(dir, type, files)` (the
+  consolidated set FIRST, then the record's files; ENOENT is success) + `recordFilesToWithdraw`
+  (canonical file + rdf legacy variants) serve the delete door (`unlinkRecordFiles`), the reconcile
+  file-ghost apply (`unpublishTargetGhosts`) and the writers (`files.ts` `removePerRecordFiles`).
+- **Per-record `unconfirmed`.** `removePerRecordFiles` catches per record and answers
+  `unconfirmed` {sectionIds, reason: 'record file not withdrawn (cause in the server log)'}; the
+  runner ledgers those pending and the rest 'unpublished' (`removeOrLedgerDebt`, unchanged).
+- **One name source (RCZ-299).** The consolidated names (`RDF_MERGED_NAME`, `RDF_ZIP_NAME`,
+  `XML_MERGED_NAME`, `XML_ZIP_NAME`, `MD_ZIP_NAME`) are defined once in `published_files.ts`; the
+  writers import them and `CONSOLIDATED_ARTIFACT_NAMES` is built from them.
+
+Wire: a run that removes a published per-record file now withdraws that directory's merged
+document and zip at once (the close re-renders them, as before). Gates:
+`diffusion_consolidated_withdrawn_native` "a run's own removal…" (rdf/xml/markdown; mutant: the
+consolidated loop dropped → 3 red), "a file removal that cannot unlink…" (mutant: rethrow → 3 red);
+its census cases now read the door's map, so a writer/map drift reds there.

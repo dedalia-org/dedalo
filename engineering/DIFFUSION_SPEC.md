@@ -246,8 +246,12 @@ Study these in the reference trees, then re-express their *semantics*:
   transaction, so the retry never removes the reborn copy; a publish supersedes the
   runner debt of EVERY element writing the same table (RCY-092); a confirmed
   runner withdrawal is ledgered 'unpublished' (RCY-246); unlinking a record's
-  file withdraws the directory's merged document + zip with it (delete door
-  and reconcile apply; the next run re-renders them, RCY-090); the reconcile
+  file withdraws the directory's merged document + zip with it — ONE rule,
+  `published_files.ts` `withdrawRecordFiles`, at every door: the delete door,
+  the reconcile apply and a run's own `removeRecords` (a run cancelled or
+  failed before its close leaves no merged copy; RCY-090 / RCZ-046); the next
+  run re-renders them. A file writer's removal that cannot unlink answers
+  `unconfirmed` per record (pending debt), never a throw (RCZ-194); the reconcile
   apply re-asks each ghost's verdict under the target fence (RCY-251); a retry
   window is clamped to [1, 1000] (RCX-204). Gate:
   `test/unit/diffusion_unpublish_identity_native.test.ts`.

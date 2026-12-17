@@ -35,8 +35,9 @@
  * a crashed PHP per-record save loop — and it never consolidates.
  */
 
-import { existsSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
+import { MD_ZIP_NAME } from '../../core/diffusion_bridge/published_files.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
@@ -48,6 +49,7 @@ import {
 	manifestPaths,
 	planColumnNames,
 	recordFileName,
+	removePerRecordFiles,
 	sweepStaleTemps,
 	WriterRunLog,
 } from './files.ts';
@@ -66,9 +68,6 @@ import type {
 
 /** Lang-null rows group under the nolan heading (oracle sentinel vocabulary). */
 const NOLAN_HEADING = 'nolan';
-
-/** The run's archive (the old engine's `diffusion_md_<date>.zip` minus the wall-clock tag). */
-const MD_ZIP_NAME = 'diffusion_md.zip';
 
 /** The characters the `m` flag's `^` follows (a line starts after each). */
 const LINE_TERMINATORS = '\n\r\u2028\u2029';
@@ -218,26 +217,20 @@ class MarkdownWriterSession implements WriterSession {
 	}
 
 	/**
-	 * Unlink the deterministic per-record files. Missing file = idempotent
-	 * success with zero deletions (diffusion_delete.ts markdown branch / PHP
-	 * delete_record_file "no file found (already removed)").
+	 * Withdraw the per-record files (files.ts removePerRecordFiles — the delete
+	 * door's rule: the run archive first; a failure answers `unconfirmed`).
+	 * Missing file = idempotent success with zero deletions.
 	 */
 	async removeRecords(
 		section: SectionPlan,
 		sectionIds: (number | string)[],
 	): Promise<WriteBatchResult> {
-		let deleted = 0;
-		for (const sectionId of sectionIds) {
-			const filePath = this.recordPath(section, sectionId);
-			if (existsSync(filePath)) {
-				unlinkSync(filePath);
-				this.log.barrier.add(this.targetDir); // durable at checkpoint()
-				deleted++;
-			}
-			this.log.note('removed', section.sectionTipo, sectionId); // never zipped again
-		}
-		this.log.countersFor(section.tableName).records_affected += deleted;
-		return { written: 0, deleted };
+		return removePerRecordFiles(this.log, {
+			type: 'markdown',
+			section,
+			sectionIds,
+			pathOf: (sectionId) => this.recordPath(section, sectionId),
+		});
 	}
 
 	/** The records whose per-record FILE stands — a regular file, never whatever else holds the name (WriterSession.holds). */

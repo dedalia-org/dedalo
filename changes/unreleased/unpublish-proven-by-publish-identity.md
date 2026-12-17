@@ -13,7 +13,11 @@ withdrawn, or remove one that was meant to stay:
   under its own name or folder) was looked for in the wrong place, so its withdrawal gave up;
 - the combined download of a file publication (the merged document and the zip next to the
   per-record files) kept a withdrawn record until the next publication run. It is now removed
-  together with the record's own file and rebuilt on the next run;
+  together with the record's own file — also when a publication run withdraws the record and is
+  then stopped or fails — and rebuilt on the next run;
+- a publication run that could not delete a withdrawn record's file stopped with an error, and
+  neither that record nor the ones it had already withdrawn were recorded. The record now stays
+  owed (retried automatically) and the others show as withdrawn;
 - a table set to publish every record (`is_publishable`) was ignored when checking whether a
   removal was still owed, and when checking the public site;
 - a record created again under the same number was taken for the deleted one, and the deleted

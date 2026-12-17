@@ -38,7 +38,6 @@ import {
 	existsSync,
 	fsyncSync,
 	openSync,
-	readdirSync,
 	readSync,
 	renameSync,
 	statSync,
@@ -47,6 +46,8 @@ import {
 import { dirname } from 'node:path';
 import {
 	publishedRecordFileName,
+	RDF_MERGED_NAME,
+	RDF_ZIP_NAME,
 	sanitizePublishedFileName,
 } from '../../core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../core/errors/index.ts';
@@ -62,6 +63,7 @@ import {
 	formatTargetDir,
 	manifestPaths,
 	readManifestPart,
+	removePerRecordFiles,
 	sweepStaleTemps,
 	WriterRunLog,
 	withTrailingPath,
@@ -421,10 +423,6 @@ export async function writeMergedRdf(
 	}
 }
 
-/** Consolidated artifact names — old grammar minus the wall-clock date tag. */
-const RDF_MERGED_NAME = 'diffusion_rdf_merged.rdf';
-const RDF_ZIP_NAME = 'diffusion_rdf.zip';
-
 class RdfWriterSession implements WriterSession {
 	private readonly serviceName: string;
 	private readonly targetDir: string;
@@ -505,39 +503,23 @@ class RdfWriterSession implements WriterSession {
 	}
 
 	/**
-	 * Unlink the canonical per-record file PLUS the legacy '{base}_*.rdf'
-	 * variants — the EXACT diffusion_delete.ts unlinkPublishedFiles rdf branch
-	 * (:412-423; PHP delete_record_file legacy glob :369-379). Missing files =
-	 * idempotent success with zero deletions. The removal event names the
-	 * RECORD (its canonical file leaves the manifest); legacy variants were
-	 * never in a manifest.
+	 * Withdraw the canonical per-record file PLUS the legacy '{base}_*.rdf'
+	 * variants (files.ts removePerRecordFiles — the delete door's rule and
+	 * listing, published_files.ts recordFilesToWithdraw: consolidated set
+	 * first; a failure answers `unconfirmed`). Missing files = idempotent
+	 * success with zero deletions. The removal event names the RECORD (its
+	 * canonical file leaves the manifest); legacy variants were never in one.
 	 */
 	async removeRecords(
 		section: SectionPlan,
 		sectionIds: (number | string)[],
 	): Promise<WriteBatchResult> {
-		let deleted = 0;
-		for (const sectionId of sectionIds) {
-			const filePath = this.recordPath(section, sectionId);
-			const toUnlink: string[] = [];
-			if (existsSync(filePath)) toUnlink.push(filePath);
-			const base = rdfRecordFileName(section, sectionId).replace(/\.rdf$/, '');
-			if (existsSync(this.targetDir)) {
-				for (const name of readdirSync(this.targetDir)) {
-					if (name.startsWith(`${base}_`) && name.endsWith('.rdf')) {
-						toUnlink.push(`${this.targetDir}/${name}`);
-					}
-				}
-			}
-			for (const path of toUnlink) {
-				unlinkSync(path);
-				this.log.barrier.add(this.targetDir); // durable at checkpoint()
-				deleted++;
-			}
-			this.log.note('removed', section.sectionTipo, sectionId);
-		}
-		this.log.countersFor(section.tableName).records_affected += deleted;
-		return { written: 0, deleted };
+		return removePerRecordFiles(this.log, {
+			type: 'rdf',
+			section,
+			sectionIds,
+			pathOf: (sectionId) => this.recordPath(section, sectionId),
+		});
 	}
 
 	/** The records whose per-record FILE stands — a regular file, never whatever else holds the name (WriterSession.holds). */

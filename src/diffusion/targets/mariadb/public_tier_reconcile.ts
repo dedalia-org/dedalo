@@ -66,10 +66,10 @@ import {
 	parseGlobalRowKey,
 } from '../../../core/diffusion_bridge/global_tables.ts';
 import {
-	CONSOLIDATED_ARTIFACT_NAMES,
 	diffusionFilesRoot,
 	PER_RECORD_FILE_FORMATS,
 	parsePublishedRecordFileName,
+	withdrawRecordFiles,
 } from '../../../core/diffusion_bridge/published_files.ts';
 import {
 	type MatrixVerdict,
@@ -82,13 +82,13 @@ import {
 	sqlTargetLockKey,
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
+import { fsyncDirectory } from '../../../core/files/durable.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
-import { withdrawConsolidated } from '../../writers/rdf.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
@@ -845,14 +845,13 @@ async function unpublishTargetGhosts(
 						`marker ${ghost.target} ${ghost.section_tipo}_${ghost.section_id}: not applied`,
 					);
 			} else if (ghost.store === 'file' && ghost.path !== undefined) {
-				// RCY-090: the directory's merged document + zip still carry the
-				// record — withdrawn FIRST (a failure keeps the record file, so the
-				// next apply repeats both); the next run re-renders them.
-				withdrawConsolidated(
-					path.dirname(ghost.path),
-					CONSOLIDATED_ARTIFACT_NAMES[ghost.target.slice(0, ghost.target.indexOf(':'))] ?? [],
-				);
-				await fs.unlink(ghost.path);
+				// RCY-090 / RCZ-046: THE file-record withdrawal rule — the directory's
+				// merged document + zip still carry the record, so they go FIRST (a
+				// failure keeps the record file, so the next apply repeats both); the
+				// next run re-renders them.
+				const dir = path.dirname(ghost.path);
+				withdrawRecordFiles(dir, ghost.target.slice(0, ghost.target.indexOf(':')), [ghost.path]);
+				fsyncDirectory(dir);
 				outcome.removed++;
 			}
 		} catch (error) {

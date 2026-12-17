@@ -66,6 +66,8 @@ import {
 	MissingDiffusionFilesRootError,
 	publishedRecordFileName,
 	publishedTargetDir,
+	recordFilesToWithdraw,
+	withdrawRecordFiles,
 } from '../../core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 import {
@@ -83,6 +85,7 @@ import {
 	type ManifestEntry,
 	restoredCounters,
 	type TableCounters,
+	type WriteBatchResult,
 	type WriterCloseContext,
 	type WriterContinuity,
 	type WriterOpenContext,
@@ -492,6 +495,59 @@ export class WriterErrors {
  * summary error lines (restored too), and the artifact events
  * (ArtifactEventLog).
  */
+/** The fixed reason of a per-record file the run could not prove withdrawn (cause LOG-ONLY). */
+export const FILE_NOT_WITHDRAWN_REASON = 'record file not withdrawn (cause in the server log)';
+
+/**
+ * THE per-record file writers' removeRecords (rdf / xml / markdown — RCZ-046,
+ * RCZ-194). One rule, the delete door's (published_files.ts
+ * withdrawRecordFiles): a record that HAD a file withdraws the directory's
+ * consolidated merged document + zip FIRST, then its own files — so a run
+ * cancelled or failed before its close leaves no merged copy still holding
+ * the record (close rebuilds them from the manifest anyway). A failure is
+ * caught PER RECORD and answered `unconfirmed` (RCY-244 contract, types.ts):
+ * the runner ledgers it as unpublish_pending debt for the retry drain and the
+ * records already withdrawn as 'unpublished' — never a bare throw that loses
+ * both. Every record is noted 'removed' (it never enters a merged document
+ * again); every touched directory joins the barrier (fsynced at checkpoint()).
+ */
+export function removePerRecordFiles(
+	log: WriterRunLog,
+	spec: {
+		type: 'rdf' | 'xml' | 'markdown';
+		section: SectionPlan;
+		sectionIds: readonly (number | string)[];
+		pathOf: (sectionId: number | string) => string;
+	},
+): WriteBatchResult {
+	let deleted = 0;
+	const failed: (number | string)[] = [];
+	for (const sectionId of spec.sectionIds) {
+		const filePath = spec.pathOf(sectionId);
+		const dir = dirname(filePath);
+		try {
+			const files = recordFilesToWithdraw(filePath, spec.type);
+			if (files.length > 0) log.barrier.add(dir); // durable at checkpoint()
+			deleted += withdrawRecordFiles(dir, spec.type, files);
+		} catch (error) {
+			console.error(
+				`[diffusion ${spec.type}] could not withdraw ${spec.section.sectionTipo}_${String(sectionId)} in ${dir} (the unpublish stays pending for the retry queue):`,
+				error,
+			);
+			failed.push(sectionId);
+		}
+		log.note('removed', spec.section.sectionTipo, sectionId);
+	}
+	log.countersFor(spec.section.tableName).records_affected += deleted;
+	return failed.length === 0
+		? { written: 0, deleted }
+		: {
+				written: 0,
+				deleted,
+				unconfirmed: { sectionIds: failed, reason: FILE_NOT_WITHDRAWN_REASON },
+			};
+}
+
 export class WriterRunLog {
 	readonly continuity: WriterContinuity;
 	/** Insertion-ordered so summaries report tables in plan order. */

@@ -41,7 +41,6 @@
  * rewrite/CUTOVER_RUNBOOK.md §5) — the native paths are primary since S2-31.
  */
 
-import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { readEnv } from '../../config/env.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -65,11 +64,12 @@ import type { DiffusionSqlTarget } from './diffusion_graph.ts';
 import { getElementIdentity, getSectionDiffusionTargets } from './diffusion_map.ts';
 import { globalRowKey } from './global_tables.ts';
 import {
-	CONSOLIDATED_ARTIFACT_NAMES,
 	diffusionFilesRoot,
 	PER_RECORD_FILE_FORMATS,
 	publishedRecordFilePath,
+	recordFilesToWithdraw,
 	sanitizePublishedFileName,
+	withdrawRecordFiles,
 } from './published_files.ts';
 import { type MatrixVerdict, recordPublicationVerdicts } from './record_verdict.ts';
 import { fileTargetLockKey, withDeleteDoorLock } from './target_lock.ts';
@@ -2048,29 +2048,16 @@ export const NOT_OWED_UNDER_LOCK =
  * Unlink one record's file (+ the rdf legacy variants) AND the directory's
  * consolidated artifacts (RCY-090: the merged document and zip a close built
  * still carry the record — 'unpublished' over them was a false success), then
- * fsync the directory. The consolidated set goes FIRST: a failure after it
- * leaves the record file in place, so the retry repeats the whole step; a
- * failure before it leaves everything (the row stays pending). Only when the
- * record HAD a file — a never-published record withdraws nothing shared. The
- * next run re-renders the set without the record.
+ * fsync the directory — THE file-record withdrawal rule
+ * (published_files.ts withdrawRecordFiles, shared with the writers' own
+ * removeRecords, RCZ-046): the consolidated set FIRST, only when the record had
+ * a file. The next run re-renders the set without the record.
  */
 function unlinkRecordFiles(filePath: string, type: string): void {
-	const slash = filePath.lastIndexOf('/');
-	const dir = filePath.slice(0, slash);
-	const toUnlink: string[] = [];
-	if (existsSync(filePath)) toUnlink.push(filePath);
-	if (type === 'rdf' && existsSync(dir)) {
-		const base = filePath.slice(slash + 1).replace(/\.rdf$/, '');
-		for (const name of readdirSync(dir)) {
-			if (name.startsWith(`${base}_`) && name.endsWith('.rdf')) toUnlink.push(`${dir}/${name}`);
-		}
-	}
-	if (toUnlink.length === 0) return;
-	for (const name of CONSOLIDATED_ARTIFACT_NAMES[type] ?? []) {
-		const path = `${dir}/${name}`;
-		if (existsSync(path)) unlinkSync(path);
-	}
-	for (const path of toUnlink) unlinkSync(path);
+	const files = recordFilesToWithdraw(filePath, type);
+	if (files.length === 0) return;
+	const dir = filePath.slice(0, filePath.lastIndexOf('/'));
+	withdrawRecordFiles(dir, type, files);
 	fsyncDirectory(dir);
 }
 

@@ -47,8 +47,9 @@
  *   source of truth on this side.
  */
 
-import { existsSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { isRegexWhitespace } from '../../core/concepts/linear_text.ts';
+import { XML_MERGED_NAME, XML_ZIP_NAME } from '../../core/diffusion_bridge/published_files.ts';
 import { mkdirDurably } from '../../core/files/durable.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
@@ -60,6 +61,7 @@ import {
 	planColumnNames,
 	readManifestPart,
 	recordFileName,
+	removePerRecordFiles,
 	sweepStaleTemps,
 	WriterRunLog,
 	withTrailingPath,
@@ -335,10 +337,6 @@ export async function writeMergedXml(
 	}
 }
 
-/** Consolidated artifact names — old grammar minus the wall-clock date tag. */
-const XML_MERGED_NAME = 'diffusion_xml_merged.xml';
-const XML_ZIP_NAME = 'diffusion_xml.zip';
-
 class XmlWriterSession implements WriterSession {
 	private readonly serviceName: string;
 	private readonly targetDir: string;
@@ -412,26 +410,20 @@ class XmlWriterSession implements WriterSession {
 	}
 
 	/**
-	 * Unlink the deterministic per-record files. Missing file = idempotent
-	 * success with zero deletions (diffusion_delete.ts xml grammar; PHP
-	 * delete_record_file "no file found (already removed)").
+	 * Withdraw the per-record files (files.ts removePerRecordFiles — the delete
+	 * door's rule: consolidated set first; a failure answers `unconfirmed`).
+	 * Missing file = idempotent success with zero deletions.
 	 */
 	async removeRecords(
 		section: SectionPlan,
 		sectionIds: (number | string)[],
 	): Promise<WriteBatchResult> {
-		let deleted = 0;
-		for (const sectionId of sectionIds) {
-			const filePath = this.recordPath(section, sectionId);
-			if (existsSync(filePath)) {
-				unlinkSync(filePath);
-				this.log.barrier.add(this.targetDir); // durable at checkpoint()
-				deleted++;
-			}
-			this.log.note('removed', section.sectionTipo, sectionId); // never merged/zipped again
-		}
-		this.log.countersFor(section.tableName).records_affected += deleted;
-		return { written: 0, deleted };
+		return removePerRecordFiles(this.log, {
+			type: 'xml',
+			section,
+			sectionIds,
+			pathOf: (sectionId) => this.recordPath(section, sectionId),
+		});
 	}
 
 	/** The records whose per-record FILE stands — a regular file, never whatever else holds the name (WriterSession.holds). */

@@ -31,6 +31,7 @@
  * test-media guard (core/media/test_media_root.ts) like every other resolver.
  */
 
+import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { trimChars, trimEndChars, trimStartChars } from '../concepts/linear_text.ts';
@@ -77,21 +78,93 @@ export function diffusionFilesRoot(): string {
  */
 export const PER_RECORD_FILE_FORMATS: ReadonlySet<string> = new Set(['rdf', 'xml', 'markdown']);
 
+/** The rdf format's consolidated merged document (the old grammar minus the wall-clock date tag). */
+export const RDF_MERGED_NAME = 'diffusion_rdf_merged.rdf';
+/** The rdf format's consolidated zip. */
+export const RDF_ZIP_NAME = 'diffusion_rdf.zip';
+/** The xml format's consolidated merged feed. */
+export const XML_MERGED_NAME = 'diffusion_xml_merged.xml';
+/** The xml format's consolidated zip. */
+export const XML_ZIP_NAME = 'diffusion_xml.zip';
+/** The markdown format's run archive (the old engine's `diffusion_md_<date>.zip` minus the date tag). */
+export const MD_ZIP_NAME = 'diffusion_md.zip';
+
 /**
  * The CONSOLIDATED artifacts a per-record format's close builds next to the
  * record files (merged document + zip, one set per target directory, rebuilt
  * from each run's manifest). A record in them is as public as its own file, so
- * the delete door withdraws them together with a record file it unlinks
- * (RCY-090): the next run re-renders them without the record. The writers
- * (src/diffusion/writers/{rdf,xml,markdown}.ts) build exactly these names —
- * `diffusion_unpublish_identity_native` drives the real writers' close and
- * proves the door leaves none of them behind.
+ * EVERY door that unlinks a record file withdraws them with it
+ * ({@link withdrawRecordFiles}, RCY-090 / RCZ-046): the next close re-renders
+ * them without the record. ONE definition (RCZ-299): the writers
+ * (src/diffusion/writers/{rdf,xml,markdown}.ts) import these names — there is
+ * no second copy to drift. `diffusion_consolidated_withdrawn_native` drives
+ * all three writers' close and every withdrawing door against this map.
  */
 export const CONSOLIDATED_ARTIFACT_NAMES: Readonly<Record<string, readonly string[]>> = {
-	rdf: ['diffusion_rdf_merged.rdf', 'diffusion_rdf.zip'],
-	xml: ['diffusion_xml_merged.xml', 'diffusion_xml.zip'],
-	markdown: ['diffusion_md.zip'],
+	rdf: [RDF_MERGED_NAME, RDF_ZIP_NAME],
+	xml: [XML_MERGED_NAME, XML_ZIP_NAME],
+	markdown: [MD_ZIP_NAME],
 };
+
+/**
+ * The files ONE record's withdrawal unlinks, those that exist: its canonical
+ * per-record file plus, for rdf, the legacy `{base}_*.rdf` variants (PHP
+ * delete_record_file legacy glob). Shared by the delete door, the reconcile
+ * file-ghost apply and the writers' own removeRecords — one listing.
+ */
+export function recordFilesToWithdraw(filePath: string, type: string): string[] {
+	const slash = filePath.lastIndexOf('/');
+	const dir = filePath.slice(0, slash);
+	const files = existsSync(filePath) ? [filePath] : [];
+	if (type !== 'rdf' || !existsSync(dir)) return files;
+	return [...files, ...rdfLegacyVariants(dir, filePath.slice(slash + 1).replace(/\.rdf$/, ''))];
+}
+
+/** The legacy `{base}_*.rdf` variants of one rdf record file in `dir`. */
+function rdfLegacyVariants(dir: string, base: string): string[] {
+	return readdirSync(dir)
+		.filter((name) => name.startsWith(`${base}_`) && name.endsWith('.rdf'))
+		.map((name) => `${dir}/${name}`);
+}
+
+/**
+ * THE FILE-RECORD WITHDRAWAL RULE (RCY-090 / RCZ-046 — one rule for every door
+ * that unlinks a per-record file: the delete door, the reconcile file-ghost
+ * apply, a publication run's own removeRecords). When the record HAD a file
+ * (`recordFiles` non-empty), the directory's consolidated set goes FIRST, then
+ * the record's files: a failure after the set leaves the record file in place,
+ * so a retry repeats the whole step; a run that never reaches its close (a
+ * cancel, a failed later batch) leaves no merged copy still holding the record.
+ * A never-published record withdraws nothing shared. Missing = already gone
+ * (ENOENT is success); any other failure THROWS — the caller answers it as an
+ * unconfirmed withdrawal (pending debt), never as done. Durability (the
+ * directory fsync) is the caller's: a door fsyncs now, a writer at checkpoint().
+ * Answers how many record files were unlinked.
+ */
+export function withdrawRecordFiles(
+	dir: string,
+	type: string,
+	recordFiles: readonly string[],
+): number {
+	if (recordFiles.length === 0) return 0;
+	for (const name of CONSOLIDATED_ARTIFACT_NAMES[type] ?? []) unlinkIfPresent(`${dir}/${name}`);
+	let unlinked = 0;
+	for (const path of recordFiles) {
+		if (unlinkIfPresent(path)) unlinked++;
+	}
+	return unlinked;
+}
+
+/** Unlink `path`; false when it was already gone (ENOENT), any other failure throws. */
+function unlinkIfPresent(path: string): boolean {
+	try {
+		unlinkSync(path);
+		return true;
+	} catch (error) {
+		if ((error as { code?: unknown } | null)?.code === 'ENOENT') return false;
+		throw error;
+	}
+}
 
 /** The file extension of a per-record format (PHP get_record_file_path). */
 export function perRecordFileExtension(type: string): string | null {
