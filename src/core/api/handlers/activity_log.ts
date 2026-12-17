@@ -196,19 +196,43 @@ export function boundActivityData(data: Record<string, unknown>): Record<string,
 	};
 }
 
-/** Every string in `value` shortened, to a bounded depth and breadth. */
+/** What stands for a structure nested past the depth bound (a string: storable). */
+export const ACTIVITY_NESTED_TOO_DEEP = '[nested too deep]';
+
+/**
+ * Every string in `value` shortened, to a bounded depth and breadth — and NOTHING the
+ * row's encoder refuses survives (RCZ-071): a structure past depth 6 becomes a note
+ * instead of riding through unvisited (its strings were never made storable), and a
+ * value JSON cannot hold is given its JSON meaning here (see {@link storableScalar}).
+ */
 function shortenValue(value: unknown, depth: number): unknown {
 	if (typeof value === 'string') return truncateField(value);
-	if (depth >= 6 || value === null || typeof value !== 'object') return value;
-	if (Array.isArray(value)) return value.slice(0, 256).map((item) => shortenValue(item, depth + 1));
+	if (value === null || typeof value !== 'object') return storableScalar(value);
+	if (depth >= 6) return ACTIVITY_NESTED_TOO_DEEP;
+	if (Array.isArray(value)) {
+		return value.slice(0, 256).map((item) => shortenValue(item, depth + 1) ?? null);
+	}
 	return shortenEntries(value as Record<string, unknown>, depth);
 }
 
-/** One object level: bounded keys, bounded values. */
+/**
+ * A non-string scalar as JSON would store it: a bigint as its decimal string, a
+ * non-finite number as null; undefined, a function or a symbol as ABSENT (undefined —
+ * an object drops the key, an array stores null). The encoder refuses each raw.
+ */
+function storableScalar(value: unknown): unknown {
+	if (typeof value === 'bigint') return value.toString();
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+	if (typeof value === 'boolean' || value === null) return value;
+	return undefined;
+}
+
+/** One object level: bounded keys, bounded values; an absent value drops its key. */
 function shortenEntries(value: Record<string, unknown>, depth: number): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	for (const [key, item] of Object.entries(value)) {
-		out[truncateField(key)] = shortenValue(item, depth + 1);
+		const shortened = shortenValue(item, depth + 1);
+		if (shortened !== undefined) out[truncateField(key)] = shortened;
 	}
 	return out;
 }

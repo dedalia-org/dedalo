@@ -30,9 +30,12 @@ process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
 import {
 	ACTIVITY_DATA_MAX_BYTES,
 	ACTIVITY_FIELD_MAX_CHARS,
+	ACTIVITY_NESTED_TOO_DEEP,
+	boundActivityData,
 	logActivity,
 	storableText,
 } from '../../src/core/api/handlers/activity_log.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { pruneMatrixEventRowsByAge } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
@@ -253,6 +256,31 @@ describe('a caller string jsonb cannot hold never drops the row (RCZ-071)', () =
 
 	test('storableText: NUL and unpaired surrogates become U+FFFD, a pair is kept', () => {
 		expect(storableText('a\u0000b\uD800c\uDC00d😀')).toBe('a\uFFFDb\uFFFDc\uFFFDd😀');
+	});
+
+	// review-diff (Z2): the bound walked six levels and then passed the rest through
+	// UNVISITED — a refusable string below depth 6 (or an undefined / bigint value at any
+	// depth) still made encodeForJsonb throw, i.e. no row. Every payload now encodes.
+	test('a payload the encoder would refuse anywhere in it — deep strings, undefined, bigint, NaN — encodes', () => {
+		let deep: Record<string, unknown> = { 'k\u0000': 'x\u0000\uD800' };
+		for (let level = 0; level < 9; level += 1) deep = { nested: deep };
+		const payload = {
+			msg: 'm',
+			deep,
+			gone: undefined,
+			list: [undefined, 1n, Number.NaN, () => 1],
+			big: 12345678901234567890n,
+		};
+		expect(() => encodeForJsonb(payload)).toThrow(); // the raw payload: refused
+		const bounded = boundActivityData(payload);
+		expect(() => encodeForJsonb(bounded)).not.toThrow();
+		expect(bounded.gone).toBeUndefined();
+		expect('gone' in bounded).toBe(false);
+		expect(bounded.list).toEqual([null, '1', null, null]);
+		expect(bounded.big).toBe('12345678901234567890');
+		expect(JSON.stringify(bounded.deep)).toContain(ACTIVITY_NESTED_TOO_DEEP);
+		// a shallow refusable string is cleaned, not cut away
+		expect(boundActivityData({ k: { v: 'a\u0000' } })).toEqual({ k: { v: 'a\uFFFD' } });
 	});
 });
 
