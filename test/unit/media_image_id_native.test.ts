@@ -539,9 +539,63 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		for (const path of [...restored.files, retired ?? '']) rmSync(path, { force: true });
 	}, 60_000);
 
+	test("the NEWEST of the record's own history decides: a later `_f` keeps an older backup and an older `_r` deleted", async () => {
+		// An IDENTIFIER stem (no image_id): its ownerless backups are the record's own history.
+		const sectionId = await scratchRecord();
+		const pathOpts = {
+			...(await resolveMediaPathOptions(PLAIN_IMAGE, SECTION, sectionId)),
+			mediaRoot: ROOT,
+		};
+		const identity = identityOf(sectionId, PLAIN_IMAGE);
+		const live = buildMediaLocation(
+			image,
+			identity,
+			image.defaultQuality,
+			'jpg',
+			pathOpts,
+		).absolutePath;
+		const { dir, base } = {
+			dir: `${dirname(live)}/deleted`,
+			base: live.slice(dirname(live).length + 1, -4),
+		};
+		mkdirSync(dir, { recursive: true });
+		const history = [
+			`${dir}/${base}_deleted_2026-01-01_1000_r${SECTION}_${sectionId}.jpg`, // an earlier deletion
+			`${dir}/${base}_deleted_2026-01-02_1000.jpg`, // an overwrite backup
+			`${dir}/${base}_deleted_2026-01-03_1000_f${SECTION}_${sectionId}.jpg`, // the operator deleted it
+		];
+		for (const path of history) writeFileSync(path, path);
+		const restored = await restoreDeletedSectionMediaFiles(
+			SECTION,
+			sectionId,
+			{ [PLAIN_IMAGE]: [{ lang: null, files_info: [] }] },
+			{ mediaRoot: ROOT },
+		);
+		expect(restored.errors).toEqual([]);
+		expect(existsSync(live), 'the quality the record outlived stays deleted').toBe(false);
+		for (const path of history) expect(existsSync(path)).toBe(true);
+		// …and when the record's DELETION is newest, it is taken (the control)
+		const deletion = `${dir}/${base}_deleted_2026-01-04_1000_r${SECTION}_${sectionId}.jpg`;
+		writeFileSync(deletion, 'DELETION');
+		await restoreDeletedSectionMediaFiles(
+			SECTION,
+			sectionId,
+			{ [PLAIN_IMAGE]: [{ lang: null, files_info: [] }] },
+			{ mediaRoot: ROOT },
+		);
+		expect(readFileSync(live, 'utf8')).toBe('DELETION');
+		for (const path of [live, ...history]) rmSync(path, { force: true });
+	}, 60_000);
+
 	test('census: every moveToDeleted retirement names its record — only the overwrite backup is ownerless', () => {
 		const root = resolve(import.meta.dir, '../..');
-		const calls: { file: string; ownerless: boolean; inBackup: boolean }[] = [];
+		const calls: {
+			file: string;
+			ownerless: boolean;
+			inBackup: boolean;
+			recordKind: boolean;
+			enclosing: string;
+		}[] = [];
 		for (const file of new Bun.Glob('{src,tools}/**/*.ts').scanSync({ cwd: root })) {
 			const source = readFileSync(join(root, file), 'utf8');
 			for (const match of source.matchAll(/\bmoveToDeleted\(/g)) {
@@ -564,6 +618,8 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 					file,
 					ownerless: owner === undefined || owner === 'null',
 					inBackup: enclosing.includes('renameOldFiles'),
+					recordKind: /\bofRecordDeletion:\s*true\b/.test(args),
+					enclosing,
 				});
 			}
 		}
@@ -575,6 +631,13 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		// thumb, overlay, posterframe, ingest ×2, versions ×3, backup) — a scan that finds
 		// nothing would pass vacuously
 		expect(calls.length).toBeGreaterThanOrEqual(14);
+		// the `_r` kind — the one an undelete takes — is the record deletion's ALONE
+		expect(
+			calls.filter((call) => call.recordKind).map((call) => `${call.file} ${call.enclosing}`),
+		).toEqual([
+			'src/core/media/file_ops.ts function removeSectionMediaFiles(',
+			'src/core/media/file_ops.ts function removeSectionMediaFiles(',
+		]);
 	});
 
 	test('an OWNERLESS version of a shared stem is never taken: the restore says so, nothing moves', async () => {

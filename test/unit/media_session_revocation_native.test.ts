@@ -32,6 +32,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -372,7 +373,29 @@ describe('RCZ-261 — a marker records its owner {instance, store}', () => {
 		expect(existsSync(fifo)).toBe(true);
 	});
 
-	test('a FIFO at a marker name is replaced by a regular marker when stamped', () => {
+	test('a SOCKET at a marker name is replaced by a regular marker when stamped (its open fails: ENXIO / EOPNOTSUPP)', () => {
+		const key = '7'.repeat(128);
+		mkdirSync(authDir, { recursive: true });
+		// bound under a short name (sun_path is ~104 bytes), then moved to the marker name
+		const short = join(authDir, 's');
+		const listener = Bun.listen({ unix: short, socket: { data() {} } });
+		try {
+			renameSync(short, join(authDir, key));
+			expect(lstatSync(join(authDir, key)).isSocket()).toBe(true);
+			const warns = spyOn(console, 'warn').mockImplementation(() => undefined);
+			try {
+				layAuthMarker(key, self());
+			} finally {
+				warns.mockRestore();
+			}
+		} finally {
+			listener.stop(true);
+		}
+		expect(lstatSync(join(authDir, key)).isFile()).toBe(true);
+		expect(readFileSync(join(authDir, key), 'utf8')).toBe(markerOwnerText(self()));
+	});
+
+	test('a FIFO at a marker name is replaced by a regular marker when stamped (it opens; fstat says not a file)', () => {
 		const key = '6'.repeat(128);
 		mkdirSync(authDir, { recursive: true });
 		expect(Bun.spawnSync(['mkfifo', join(authDir, key)]).exitCode).toBe(0);

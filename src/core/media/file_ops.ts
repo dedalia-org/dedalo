@@ -807,28 +807,45 @@ export async function restoreDeletedSectionMediaFiles(
 }
 
 /**
- * The version an undelete of record `owner` may take (RCZ-015): the newest one its OWN
- * DELETION named — section_tipo AND section_id (`_r<tipo>_<id>`; a file-level `_f` version
- * was retired while the record lived and stays retired); failing that, the newest ownerless one
- * when the stem is the record's identifier. Another record's version is never taken.
- * `unattributed` — nothing was taken while ownerless versions of a shared (`image_id`)
- * stem exist: the record's bytes may be among them, a human must say which.
+ * The version an undelete of record `owner` may take (RCZ-015), decided by the NEWEST
+ * entry of the record's own history (`versions` is oldest-first, deletedVersionOrder):
+ * its own versions — section_tipo AND section_id, either kind — plus the ownerless ones
+ * when the stem is the record's identifier (which names that record alone). Newest is
+ * `_r` (the record's own deletion) or ownerless → take it. Newest is `_f` → nothing: the
+ * record outlived that file (a deleted quality, a retired stale twin), and an older
+ * backup or an earlier deletion behind it must not come back either. Another record's
+ * version is never taken.
+ * `unattributed` — nothing was taken while an ownerless version of a shared (`image_id`)
+ * stem is NEWER than anything of the record's own: the record's bytes may be among them,
+ * a human must say which.
  */
 function ownVersion(
 	versions: DeletedVersion[],
 	owner: MediaOwner,
 	legacyIsOwn: boolean,
 ): { path: string | null; unattributed: boolean } {
-	const own = versions.filter(
-		(version) =>
-			version.ofRecordDeletion &&
-			version.owner !== null &&
-			version.owner.sectionTipo === owner.sectionTipo &&
-			version.owner.sectionId === owner.sectionId,
+	const isOwn = (version: DeletedVersion): boolean =>
+		version.owner !== null &&
+		version.owner.sectionTipo === owner.sectionTipo &&
+		version.owner.sectionId === owner.sectionId;
+	const history = versions.filter(
+		(version) => isOwn(version) || (legacyIsOwn && version.owner === null),
 	);
-	const legacy = versions.filter((version) => version.owner === null);
-	const pick = own.at(-1) ?? (legacyIsOwn ? legacy.at(-1) : undefined);
-	return { path: pick?.path ?? null, unattributed: pick === undefined && legacy.length > 0 };
+	const newest = history.at(-1);
+	const path =
+		newest !== undefined && (newest.owner === null || newest.ofRecordDeletion) ? newest.path : null;
+	const lastIndexOf = (match: (version: DeletedVersion) => boolean): number => {
+		for (let at = versions.length - 1; at >= 0; at--) {
+			const version = versions[at];
+			if (version !== undefined && match(version)) return at;
+		}
+		return -1;
+	};
+	const unattributed =
+		!legacyIsOwn &&
+		path === null &&
+		lastIndexOf((version) => version.owner === null) > lastIndexOf(isOwn);
+	return { path, unattributed };
 }
 
 /** The wire line of an unattributed restore — no filesystem path (RCZ-272 class). */

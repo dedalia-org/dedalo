@@ -408,12 +408,13 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   `<k>` = `r` for the record's own deletion, `f` for a FILE-level retirement (a deleted quality
   or version, a retired stale twin, thumb, overlay, posterframe — `moveToDeleted`'s `owner` is
   required), so an untagged name means an older deletion or an overwrite backup. The
-  undelete of record T/N takes the newest version tagged `_rT_N` — an `_f` version was retired
-  while the record lived and stays retired (an undelete never brings back a deleted quality or a
-  stale twin); failing that, the newest UNTAGGED
-  one only when the stem is the record's identifier (which names that record alone). An untagged
-  version of an `image_id` stem is never taken: the restore reports "not restored … restore it by
-  hand" in its `errors` (the TM surfaces it as the `tool.media_not_restored` notice), and the file
+  undelete of record T/N decides by the NEWEST entry of the record's own history (its `_rT_N`
+  and `_fT_N` versions, plus the untagged ones for an identifier stem): `_r` or untagged → taken;
+  `_f` → nothing, the record outlived that file and an older backup or deletion behind it stays
+  deleted too (an undelete never brings back a deleted quality or a stale twin). For an
+  `image_id` stem the untagged ones are not its history: one is never taken, and when it is
+  NEWER than everything of the record's own and nothing was taken, the restore reports "not
+  restored … restore it by hand" in its `errors` (the TM surfaces it as the `tool.media_not_restored` notice), and the file
   stays in `deleted/` (one line per component and extension). Overwrite backups
   (`renameOldFiles`) stay untagged. The `_s<section_id>` tag of the first cut of this addendum
   (same day, never released) is not read: TS-era data before 7.0.0 carries no compatibility.
@@ -422,7 +423,10 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L7b (two holders, both
   deleted: each undelete takes its own bytes; another section's newer version with the same
   section_id is not taken; a file-level retirement is tagged `_f` and stays retired, nothing
-  reported; census: every `moveToDeleted` call outside the overwrite backup names an owner;
+  reported; the newest of an identifier stem's history decides (`_r` < backup < `_f` → nothing
+  restored; a newer `_r` → taken); census: every `moveToDeleted` call outside the overwrite
+  backup names an owner, and only removeSectionMediaFiles lays `_r`; a socket at a marker name is
+  replaced (media_session_revocation);
   an untagged shared-stem version is refused, nothing moves) and L10;
   `media_lifecycle_native` pins the tagged names. Mutants (newest-any, legacy-always,
   legacy-never, no tag, no report, no section_tipo compare, file-level untagged, kind
