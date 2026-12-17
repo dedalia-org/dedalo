@@ -586,6 +586,12 @@ function bunAliasName(node: AstNode, parent: AstNode | undefined): string | null
 
 /** Expression wrappers the value flows THROUGH (`Bun as X`); any other `TS*` parent is a type. */
 const VALUE_WRAPPER = /^TS(As|Satisfies|NonNull|TypeAssertion|Instantiation)Expression$/;
+/**
+ * A TS node that is a TYPE position (review-diff 3 #7): a value-bearing TS node — a parameter
+ * property, a namespace body, an enum, a value wrapper — is walked as code.
+ */
+const TYPE_POSITION =
+	/^TS(TypeAnnotation|TypeReference|TypeQuery|InterfaceDeclaration|InterfaceBody|TypeAliasDeclaration|DeclareFunction|DeclareMethod|TypeLiteral|FunctionType|ConstructorType|IndexedAccessType|TypeParameterInstantiation|TypeParameterDeclaration|ExpressionWithTypeArguments|InterfaceHeritage|TypeOperator|ImportType|PropertySignature|MethodSignature|CallSignatureDeclaration)$/;
 
 /**
  * The Bun global read like a namespace (`namespaceUseKinds`): `Bun.connect`, `Bun?.connect`,
@@ -771,6 +777,22 @@ function importedDiallers(program: AstNode): Map<string, string> {
 			if (kind !== null) out.set(nameOf(binding.local), kind);
 		}
 	}
+	// a local alias (`const S = SQL`) dials as the binding it names (review-diff 3 #4/#7):
+	// followed to a fixed point, so every `new S()` is a site too
+	for (let grew = out.size > 0; grew; ) {
+		grew = false;
+		walkAst(program.body, [], (node) => {
+			if (node.type !== 'VariableDeclarator' || (node.id as AstNode).type !== 'Identifier') return;
+			const init =
+				node.init === null || node.init === undefined ? null : unwrapValue(node.init as AstNode);
+			const kind = init?.type === 'Identifier' ? out.get(init.name as string) : undefined;
+			const alias = (node.id as AstNode).name as string;
+			if (kind !== undefined && !out.has(alias)) {
+				out.set(alias, kind);
+				grew = true;
+			}
+		});
+	}
 	return out;
 }
 
@@ -846,9 +868,8 @@ function transportSiteList(file: string, source: string): string[] {
 		if (
 			dialler !== undefined &&
 			!isNameOnly(node, parent) &&
-			!ancestors.some(
-				(ancestor) => ancestor.type.startsWith('TS') && !VALUE_WRAPPER.test(ancestor.type),
-			)
+			!ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type)) &&
+			!(parent?.type === 'VariableDeclarator' && parent.id === node)
 		) {
 			kinds.push(dialler);
 		}
@@ -1365,6 +1386,16 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 				"import { SQL } from 'bun';\nnew SQL(a);\nnew SQL(b);\nlet t: SQL;\ntype P = typeof SQL;",
 			).filter((kind) => kind === 'Bun.SQL').length,
 		).toBe(3);
+		// review-diff 3 #4/#7: an alias dials, a parameter property and a namespace body are code
+		const sqlSites = (source: string) =>
+			transportSiteList(PLANTED_SQL_FILE, source).filter((kind) => kind === 'Bun.SQL').length;
+		expect(sqlSites("import { SQL } from 'bun';\nconst S = SQL;\nnew S(a);\nnew S(b);")).toBe(4);
+		expect(
+			sqlSites("import { SQL } from 'bun';\nclass C { constructor(private db = new SQL(a)) {} }"),
+		).toBe(2);
+		expect(
+			sqlSites("import { SQL } from 'bun';\nnamespace N { export const db = new SQL(a); }"),
+		).toBe(2);
 	});
 
 	test('the transport rows may only SHRINK: a row whose site is gone is red', () => {
@@ -4656,6 +4687,17 @@ function vetterDefaultViolations(sources: ReadonlyMap<string, string>): string[]
 			if (params.some(isVetterParam) && !node.type.startsWith('TS') && !named.has(node)) {
 				out.push(`${file}:${line} unnamed seam`);
 			}
+			// a function TYPE with a vetter parameter types a function CONTEXTUALLY (`const f: T
+			// = (vet) => …` has no annotation of its own): the seam would be invisible (review-diff 3 #3)
+			const typeParams = ((node.parameters ?? node.params) as AstNode[] | undefined) ?? [];
+			if (
+				/^TS(FunctionType|ConstructorType|CallSignatureDeclaration|MethodSignature)$/.test(
+					node.type,
+				) &&
+				typeParams.some(isVetterParam)
+			) {
+				out.push(`${file}:${line} vetter-typed function type`);
+			}
 			for (const param of params) {
 				if (param.type !== 'AssignmentPattern' || !isVetterParam(param)) continue;
 				const fallback = param.right as AstNode;
@@ -4779,11 +4821,7 @@ function seamEscape(
 	const parent = ancestors.at(-1);
 	// a TYPE position (`typeof f`) is not a value; a TS VALUE wrapper (`f as T`, `f!`) is
 	// looked through (review-diff 2 #0/#1)
-	if (
-		ancestors.some(
-			(ancestor) => ancestor.type.startsWith('TS') && !VALUE_WRAPPER.test(ancestor.type),
-		)
-	) {
+	if (ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type))) {
 		return null;
 	}
 	let position = ancestors.length - 1;
@@ -4836,10 +4874,62 @@ function vetterFields(sources: ReadonlyMap<string, string>): Set<string> {
 	return fields;
 }
 
+/** A key's static name: a plain key, or a computed string / no-substitution template literal. */
+function staticKey(key: AstNode, computed: unknown): string | null {
+	if (computed !== true)
+		return key.type === 'Identifier' || key.type === 'StringLiteral'
+			? nameOf(key) || (key.value as string)
+			: null;
+	if (key.type === 'StringLiteral') return key.value as string;
+	const quasis = key.quasis as AstNode[] | undefined;
+	return key.type === 'TemplateLiteral' && quasis?.length === 1
+		? ((quasis[0] as AstNode).value as { cooked: string }).cooked
+		: null;
+}
+
+/**
+ * How `node` SETS a vetter-typed field to a vetter its setter was not given, or null: an
+ * object property (plain or computed-literal key), an object METHOD (always a fresh
+ * function), a member assignment `o.vetHop = …` / `o['vetHop'] = …`, or the field's name
+ * handed to a call as a string (`Object.defineProperty(o, 'vetHop', …)`, `Reflect.set`).
+ */
+function vetterFieldSet(
+	node: AstNode,
+	ancestors: readonly AstNode[],
+	fields: ReadonlySet<string>,
+): string | null {
+	if (node.type === 'ObjectProperty' || node.type === 'ObjectMethod') {
+		const name = staticKey(node.key as AstNode, node.computed);
+		if (name === null || !fields.has(name)) return null;
+		if (node.type === 'ObjectMethod') return `${name} field set by a method`;
+		if (ancestors.at(-1)?.type === 'ObjectPattern') return null; // a destructuring READ
+		return forwardsOwnVetter(unwrapValue(node.value as AstNode), ancestors)
+			? null
+			: `${name} field`;
+	}
+	if (node.type === 'AssignmentExpression') {
+		const left = unwrapValue(node.left as AstNode);
+		if (left.type !== 'MemberExpression' && left.type !== 'OptionalMemberExpression') return null;
+		const name = staticKey(left.property as AstNode, left.computed);
+		if (name === null || !fields.has(name)) return null;
+		return forwardsOwnVetter(unwrapValue(node.right as AstNode), ancestors)
+			? null
+			: `${name} field assigned`;
+	}
+	if (node.type === 'CallExpression') {
+		const named = (node.arguments as AstNode[]).find(
+			(arg) => arg.type === 'StringLiteral' && fields.has(arg.value as string),
+		);
+		return named === undefined ? null : `${named.value as string} field named in a call`;
+	}
+	return null;
+}
+
 /** Every call that hands a seam a vetter it did not receive: `file:line callee`. */
 function vetterViolations(
 	sources: ReadonlyMap<string, string>,
 	seams: ReadonlyMap<string, ReadonlyMap<string, number>>,
+	walked?: Set<string>,
 ): string[] {
 	const fields = vetterFields(sources);
 	const seamNames = [...seams.values()].flatMap((surface) => [...surface.keys()]);
@@ -4858,6 +4948,7 @@ function vetterViolations(
 		) {
 			continue;
 		}
+		walked?.add(file);
 		const program = parseProgram(file, source);
 		const bindings = seamBindings(file, program, seams, sources);
 		walkAst(program.body, [], (node, ancestors) => {
@@ -4866,15 +4957,12 @@ function vetterViolations(
 				const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
 				violations.push(`${file}:${line} ${escaped}`);
 			}
-			// a vetter-typed field is set only to a vetter the setter was itself given
-			if (
-				node.type === 'ObjectProperty' &&
-				node.computed !== true &&
-				fields.has(nameOf(node.key)) &&
-				!forwardsOwnVetter(unwrapValue(node.value as AstNode), ancestors)
-			) {
+			// a vetter-typed field is set only to a vetter the setter was itself given — in EVERY
+			// form that sets it (review-diff 3 #0/#1)
+			const setField = vetterFieldSet(node, ancestors, fields);
+			if (setField !== null) {
 				const line = (node.loc as { start: { line: number } } | undefined)?.start.line ?? 0;
-				violations.push(`${file}:${line} ${nameOf(node.key)} field`);
+				violations.push(`${file}:${line} ${setField}`);
 			}
 			if (node.type !== 'CallExpression') return;
 			const index = calleeVetterIndex(node.callee as AstNode, bindings);
@@ -4976,6 +5064,27 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 		name: 'a permissive vetter set on the vetHop option',
 		source:
 			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { vetHop: async () => hop });",
+	},
+	// review-diff 3 #0/#1: every form that sets the field
+	{
+		name: 'the vetHop option set by a method',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { async vetHop() { return hop; } });",
+	},
+	{
+		name: 'the vetHop option assigned on a member',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\no.vetHop = async () => hop;\nawait downloadModel(spec, o);",
+	},
+	{
+		name: 'the vetHop option under a computed literal key',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nawait downloadModel(spec, { ['vetHop']: permissive });",
+	},
+	{
+		name: 'the vetHop option defined by name',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nObject.defineProperty(o, 'vetHop', { value: permissive });\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'a forwarded name that is NOT a vetter parameter',
@@ -5095,6 +5204,17 @@ describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport class C { go(vet: DownloadHopVetter) { return vet; } }",
 			),
 		).toBe(1);
+		// review-diff 3 #3: a function TYPE carrying the vetter types its functions contextually
+		expect(
+			planted(
+				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ntype Seam = (u: string, vet: DownloadHopVetter) => Promise<void>;\nexport const go: Seam = async (u, vet) => { await use(u, vet); };",
+			),
+		).toBe(1);
+		expect(
+			planted(
+				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\ninterface Api { go(vet: DownloadHopVetter): void }\nexport const api: Api = { go(vet) { use(vet); } };",
+			),
+		).toBe(1);
 		expect(
 			planted(
 				"import type { DownloadHopVetter } from '../security/ssrf_guard.ts';\nexport function f() {\n\tconst go = (vet: DownloadHopVetter = permissive) => vet;\n\treturn go();\n}",
@@ -5115,9 +5235,10 @@ describe('the pinned-download vetter seam, by its TYPE (RCZ-292)', () => {
 	for (const clean of PLANTED_VETTERS_CLEAN) {
 		test(`planted clean: ${clean.name} → not reported`, () => {
 			const withPlant = new Map([...sources, [PLANTED_FILE, clean.source]]);
-			const found = vetterViolations(withPlant, vetterSeams(withPlant));
-			// floor: the plant's own file was parsed and walked (it names a seam module)
-			expect(clean.source).toMatch(/model_fetch|ssrf_guard|transport/);
+			const walked = new Set<string>();
+			const found = vetterViolations(withPlant, vetterSeams(withPlant), walked);
+			// floor (review-diff 3 #6): the plant's own file was walked, not skipped
+			expect(walked.has(PLANTED_FILE)).toBe(true);
 			expect(
 				found.filter((entry) => entry.startsWith(`${PLANTED_FILE}:`)),
 				clean.name,
