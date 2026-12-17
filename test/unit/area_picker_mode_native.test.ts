@@ -52,7 +52,7 @@ import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { ensureHierarchy } from '../../src/core/ontology/hierarchy_state.ts';
-import { getNode } from '../../src/core/ontology/resolver.ts';
+import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
@@ -152,6 +152,17 @@ let outsider: Identity | undefined;
  * ONLY through the caller's verified chain (security/writer_chain_scope.ts).
  */
 let scopedWriter: Identity | undefined;
+/**
+ * RCZ-285 — the PROJECTS half of the RCY-221 record scope. Both hold dd100, the
+ * scratch thesaurus, READ on the HOST section and EDIT on the picker caller, so
+ * both pass scopeRecords' LEG 1 (the section grant). `projectless` holds no
+ * project, so only the projects filter can refuse it. `projectMember` holds the
+ * one project the HOST record carries (in the leg) and is admitted.
+ */
+let projectless: Identity | undefined;
+let projectMember: Identity | undefined;
+/** The scratch dd153 project `projectMember` holds (0 until built). */
+let scratchProjectId = 0;
 let superuser: Principal;
 /** The second, deliberately NON-selectable root term. */
 let unselectableTermId = 0;
@@ -159,9 +170,28 @@ let unselectableTermId = 0;
 /** A throwaway user + profile pair carrying exactly the given grants. */
 async function buildIdentity(
 	grants: { tipo: string; section_tipo: string; value: number }[],
+	projects: readonly number[] = [],
 ): Promise<Identity> {
 	const profileId = await createSectionRecord('dd234', -1);
 	const userId = await createSectionRecord('dd128', -1);
+	// dd170 = the user's projects (component_filter_master) — written BEFORE the
+	// principal's first projects read, so no cached projects list can hide it.
+	if (projects.length > 0) {
+		await updateMatrixKeyData(
+			'matrix_users',
+			'dd128',
+			userId,
+			'relation',
+			'dd170',
+			projects.map((projectId, index) => ({
+				id: index + 1,
+				type: 'dd151',
+				section_tipo: 'dd153',
+				section_id: projectId,
+				from_component_tipo: 'dd170',
+			})),
+		);
+	}
 	// dd1725 = the user's profile-select locator (security::get_user_profile).
 	await updateMatrixKeyData('matrix_users', 'dd128', userId, 'relation', 'dd1725', [
 		{
@@ -269,7 +299,25 @@ async function purgeScratch(): Promise<void> {
 		HOST,
 		HOST_ID,
 	]);
-	for (const identity of [provisioner, reader, outsider, scopedWriter]) {
+	if (scratchProjectId !== 0) {
+		const projectsTable = (await getMatrixTableFromTipo('dd153')) ?? 'matrix_projects';
+		await sql.unsafe(
+			`DELETE FROM "${projectsTable}" WHERE section_tipo = 'dd153' AND section_id = $1`,
+			[scratchProjectId],
+		);
+		await sql.unsafe(
+			`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd153' AND section_id = $1`,
+			[scratchProjectId],
+		);
+	}
+	for (const identity of [
+		provisioner,
+		reader,
+		outsider,
+		scopedWriter,
+		projectless,
+		projectMember,
+	]) {
 		if (identity === undefined) continue;
 		for (const [table, sectionTipo, sectionId] of [
 			['matrix_profiles', 'dd234', identity.profileId],
@@ -501,6 +549,15 @@ beforeAll(async () => {
 		{ tipo: SCOPED_CALLER, section_tipo: HOST, value: 2 },
 		{ tipo: SCOPED_CALLER_R, section_tipo: HOST, value: 1 },
 	]);
+	const hostCallerGrants = [
+		{ tipo: AREA, section_tipo: AREA, value: 2 },
+		{ tipo: TERMS, section_tipo: TERMS, value: 2 },
+		{ tipo: HOST, section_tipo: HOST, value: 1 },
+		{ tipo: PICKER_CALLER, section_tipo: HOST, value: 2 },
+	];
+	projectless = await buildIdentity(hostCallerGrants);
+	scratchProjectId = await createSectionRecord('dd153', -1);
+	projectMember = await buildIdentity(hostCallerGrants, [scratchProjectId]);
 	superuser = await resolvePrincipal(-1);
 }, 180000);
 
@@ -673,6 +730,46 @@ describe.if(DB_READY)('the picker read — mode and constraint are DERIVED from 
 			expect(picker?.selection_limit).toBe(3);
 			expect(picker?.remaining).toBe(3);
 		} finally {
+			await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', PICKER_CALLER, null);
+		}
+	});
+
+	// RCZ-285: the RCY-221 leg above refuses its reader by the SECTION grant
+	// (LEG 1). These two readers pass LEG 1 and differ ONLY in projects, so a
+	// regression that judges the section and not the record ("section judged,
+	// record not": a getSectionPermissions check in place of scopeRecords) turns
+	// the project-less leg red, and one that refuses every scoped user turns the
+	// member red.
+	test('remaining: a reader with the section grant but outside the host record’s project is answered as for an empty record (RCZ-285)', async () => {
+		const held = [1, 2].map((id) => ({
+			id,
+			type: 'dd151',
+			section_tipo: TERMS,
+			section_id: id,
+			from_component_tipo: PICKER_CALLER,
+		}));
+		const hostProject = [
+			{
+				id: 1,
+				type: 'dd151',
+				section_tipo: 'dd153',
+				section_id: scratchProjectId,
+				from_component_tipo: 'test101',
+			},
+		];
+		expect(scratchProjectId).toBeGreaterThan(0);
+		await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', PICKER_CALLER, held);
+		await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', 'test101', hostProject);
+		try {
+			const outside = await readTree(projectless?.principal as Principal, callerAddress);
+			expect(outside.body.data?.context?.[0]?.thesaurus_mode).toBe('relation');
+			expect(outside.body.data?.context?.[0]?.picker?.selection_limit).toBe(3);
+			expect(outside.body.data?.context?.[0]?.picker?.remaining).toBe(3);
+			// the twin whose project the HOST record carries: counted, like the superuser
+			const member = await readTree(projectMember?.principal as Principal, callerAddress);
+			expect(member.body.data?.context?.[0]?.picker?.remaining).toBe(1);
+		} finally {
+			await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', 'test101', null);
 			await updateMatrixKeyData('matrix_test', HOST, HOST_ID, 'relation', PICKER_CALLER, null);
 		}
 	});
