@@ -147,11 +147,13 @@ request could later be handed. The pool is opened only when maintenance work fir
 runs, and its idle connections close after 30 seconds.
 
 Count these connections in the installation's budget TWICE: every process may hold up
-to `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 2` connections (16 with the defaults).
+to `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` connections (18 with the defaults).
 The index-rebuild lane (REINDEX/VACUUM) is a second set of these connections that keeps
-its own idle ones for 30 seconds, and a stop or an update verdict opens up to 2
-short-lived connections of its own. All processes together (the server, each diffusion
-runner) must stay below the PostgreSQL server's `max_connections`.
+its own idle ones for 30 seconds; a stop or an update verdict opens up to 2
+short-lived connections of its own; a database update that runs after start-up holds 1
+connection of its own while it runs; and every process keeps 1 connection open for its
+whole life so other processes can tell it is alive. All processes together (the server,
+each diffusion runner) must stay below the PostgreSQL server's `max_connections`.
 
 ```bash
 DB_MAINTENANCE_POOL_MAX=2

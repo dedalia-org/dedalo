@@ -1209,6 +1209,10 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **Each Dédalo process may now hold one more database connection while a database update runs after start-up; the connection budget is now 4 more than the pool sizes.**
+
+    Some database updates run after the server has started (they build indexes or widen columns without stopping the site). Such an update now runs on a connection of its own instead of borrowing one from the request pool. When the update reconnects the pools, the old connections now close at once; before, they stayed open until the update finished. The connection budget for each process is now `DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4` (18 with the defaults). The database settings page also now counts the connection every process keeps open so that other processes can tell it is alive, which it left out before. Check that the server, each publication runner and any other Dédalo process together still stay below PostgreSQL's `max_connections`.
+
 - **"Publication host: API v2 listens on its own unix socket; the v2 port is gone."** *(action needed)*
 
     On a publication host, each instance's Publication API v2 now listens on a unix socket,

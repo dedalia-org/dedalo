@@ -865,6 +865,10 @@ describe('the clear, end to end through the save door', () => {
 		await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
 		await setMilestone(milestone2);
 		const payload = await capturedObligation([locator(PERSON_FIELD, PERSON, personA)]);
+		// FLOOR: the pick is on the host, so an empty slot after the replay is the clear
+		expect(await milestoneOnHost(), 'precondition: the pick is on the host').toEqual([
+			expect.objectContaining({ section_id: milestone2 }),
+		]);
 		const id = await insertPendingTask({
 			kind: OBSERVER_OBLIGATION_KIND,
 			target: { sectionTipo: HOST, sectionId: host },

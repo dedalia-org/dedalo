@@ -58,6 +58,7 @@ import {
 	planDataframeRestore,
 } from '../../tools/tool_time_machine/server/dataframe_restore.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { assertLinearAsync } from '../helpers/linear_timing.ts';
 import {
 	dropObserverTerm,
 	ensureObserverTerm,
@@ -1002,21 +1003,16 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 		return Number(rows[0]?.id);
 	};
 
-	/** The fastest of three reads of one history, in ms (the least noisy sample). */
-	const fastestRead = async (recordId: number): Promise<number> => {
-		const newestId = await newestRowOf(recordId);
-		let fastest = Number.POSITIVE_INFINITY;
-		for (let run = 0; run < 3; run++) {
-			const started = performance.now();
-			await readOtherLangItemIds(
-				{ sectionTipo: SECTION, sectionId: recordId, componentTipo: HISTORY_TIPO },
-				[],
-				newestId,
-				false,
-			);
-			fastest = Math.min(fastest, performance.now() - started);
-		}
-		return fastest;
+	/** One read of a seeded history: N = 750 (the quarter record) or 4N = 3000. */
+	const readHistory = async (rows: number): Promise<unknown> => {
+		const recordId = rows === 750 ? quarterRecord : rows === 3000 ? historyRecord : 0;
+		if (recordId === 0) throw new Error(`no history seeded at ${rows} rows`);
+		return readOtherLangItemIds(
+			{ sectionTipo: SECTION, sectionId: recordId, componentTipo: HISTORY_TIPO },
+			[],
+			await newestRowOf(recordId),
+			false,
+		);
 	};
 
 	test('the frame-first proof is LINEAR: a seeded two-language history answers fast, weighed', async () => {
@@ -1037,12 +1033,10 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 		// The OUTCOME: the eng items are known (the newest eng row holds them).
 		expect(known.size).toBe(30);
 		// LINEAR, measured as SCALING, never against a wall clock (a slow host is
-		// not a regression): 4× the rows costs ~4× linear, ~16× for the quadratic
-		// per-item pass (~17 s at 3000 rows). The bound sits between the two.
-		await fastestRead(quarterRecord); // warm-up (JIT, plan cache)
-		const quarter = await fastestRead(quarterRecord);
-		const full = await fastestRead(historyRecord);
-		expect(full / Math.max(quarter, 1)).toBeLessThan(8);
+		// not a regression): the repo's linear proof (interleaved N/4N, min of
+		// repeats, one re-measure) over the 750- and 3000-row histories — ~4×
+		// linear, ~16× for the quadratic per-item pass (~17 s at 3000 rows).
+		await assertLinearAsync('apply_value history read (RCZ-045)', readHistory, 750, 3000);
 		// Every row x item the SQL returned was weighed (3000 x 30 eng + 3000 spa).
 		expect(weighed).toBeGreaterThanOrEqual(3000 * 30 + 1500);
 	}, 60_000);

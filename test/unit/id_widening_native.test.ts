@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import { twinDefinition, widenIdColumn } from '../../install/db/id_widening.ts';
 import { runMigrations, runOnlineMigrations } from '../../install/db/migrate.ts';
 import { parseOnlineMigration } from '../../install/db/online_migration.ts';
+import { DEDICATED_SESSION_CONNECTIONS } from '../../src/core/db/connection_budget.ts';
 import {
 	isStaleCachedPlan,
 	recyclePoolConnections,
@@ -198,6 +199,9 @@ describe('E9: an int4 log id widens online', () => {
 });
 
 /** Run `statements` in ONE transaction; the SQLSTATE it failed with, or 'ok'. */
+/** The errors txOutcome caught, in order (W7 reads the real 0A000's fields). */
+const caughtTxErrors: unknown[] = [];
+
 async function txOutcome(statements: readonly string[]): Promise<string> {
 	try {
 		await withTransaction(async () => {
@@ -205,6 +209,7 @@ async function txOutcome(statements: readonly string[]): Promise<string> {
 		});
 		return 'ok';
 	} catch (error) {
+		caughtTxErrors.push(error);
 		return sqlStateOf(error) ?? String(error);
 	}
 }
@@ -238,8 +243,17 @@ describe('E9 / RCZ-017: prepared statements across the id type change', () => {
 		// the peer's swap, as this process sees it: the type changes, nobody here recycled
 		await sql.unsafe(`ALTER TABLE "${TABLE}" ALTER COLUMN id TYPE bigint`, []);
 		const outcomes: string[] = [];
+		caughtTxErrors.length = 0;
 		for (let i = 0; i < 25; i++) outcomes.push(await txOutcome(ID_STATEMENTS));
 		const failed = outcomes.filter((outcome) => outcome !== 'ok');
+		// The REAL stale-plan error carries the routine W10 judges by (review of
+		// 359d3cddd6): the locale-proof branch, not the English fallback, is the
+		// path a live server takes — the same fields with a translated text still recycle.
+		for (const error of caughtTxErrors) {
+			const level = levelWithRoutine(error);
+			expect(level?.routine, 'the real 0A000 carries no routine').toBe('RevalidateCachedQuery');
+			expect(isStaleCachedPlan({ ...level, message: 'texto traducido' })).toBe(true);
+		}
 		// the first 0A000 recycles the pools: ONE failure, never one per stale statement
 		expect(failed.length, `outcomes ${outcomes.join(',')}`).toBeLessThanOrEqual(1);
 		for (const outcome of failed) expect(outcome).toBe('0A000');
@@ -418,6 +432,54 @@ describe('E9: only the STALE PLAN recycles (review of a9c88e7ffa)', () => {
 			isStaleCachedPlan({ cause: stale('…', 'RevalidateCachedQuery'), message: 'wrapped' }),
 		).toBe(true);
 	});
+});
+
+/** The first error level (walking `cause`) that carries a server `routine`. */
+function levelWithRoutine(error: unknown): Record<string, unknown> | undefined {
+	let current: unknown = error;
+	for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
+		const level = current as Record<string, unknown>;
+		if (typeof level.routine === 'string') return { ...level };
+		current = level.cause;
+	}
+	return undefined;
+}
+
+describe('E9: the dedicated session is ONE counted slot (review of 359d3cddd6)', () => {
+	/**
+	 * W11 — connection_budget.ts counts DEDICATED_SESSION_CONNECTIONS per process;
+	 * the counter makes it true: concurrent callers WAIT, never open one more.
+	 * Mutant (no acquire/release in withDedicatedSession) → red: the peak is 3.
+	 */
+	test('W11 three concurrent dedicated sessions: at most DEDICATED_SESSION_CONNECTIONS open, every caller served', async () => {
+		const name = `dedalo_w11:${process.pid}`;
+		let peak = 0;
+		let sampling = true;
+		const sampler = (async () => {
+			while (sampling) {
+				const [row] = (await sql.unsafe(
+					'SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = $1',
+					[name],
+				)) as { n: number }[];
+				peak = Math.max(peak, row?.n ?? 0);
+				await Bun.sleep(20);
+			}
+		})();
+		const served = await Promise.all(
+			Array.from({ length: 3 }, () =>
+				withDedicatedSession(name, async (session) => {
+					await session.unsafe('SELECT pg_sleep(0.3)', []);
+					return true;
+				}),
+			),
+		);
+		sampling = false;
+		await sampler;
+		expect(served).toEqual([true, true, true]);
+		// FLOOR: the sampler saw a session open (else the bound proves nothing)
+		expect(peak).toBeGreaterThan(0);
+		expect(peak).toBeLessThanOrEqual(DEDICATED_SESSION_CONNECTIONS);
+	}, 30_000);
 });
 
 describe('E9: the grammar', () => {

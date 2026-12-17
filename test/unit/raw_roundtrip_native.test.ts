@@ -574,6 +574,8 @@ describe.if(DB_READY)(
 			writeFileSync(live, 'another writer, in flight');
 			const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
 			utimesSync(aged, hourAgo, hourAgo);
+			// the live writer's temp is AGED too: only the pid guard can keep it
+			utimesSync(live, hourAgo, hourAgo);
 			try {
 				await restoreArchive({
 					archiveDir: ARCHIVE,

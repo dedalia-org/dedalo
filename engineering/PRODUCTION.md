@@ -570,7 +570,7 @@ gates bound connections IN USE, and a Bun pool keeps an idle connection open
 until its idle timeout. Each process may hold `DB_POOL_MAX +
 2 × DB_MAINTENANCE_POOL_MAX + 4` connections to the matrix database
 (`src/core/db/connection_budget.ts`, measured against `pg_stat_activity` by
-`statement_ceiling_scope_native`): the request pool; BOTH maintenance pools —
+`statement_ceiling_scope_native`; the dedicated session by `id_widening_native` W11): the request pool; BOTH maintenance pools —
 the transactional one and its non-transactional twin
 (`runWithoutStatementTimeout`, which the shutdown cancel must tell apart), which
 share one slot gate but each keep up to `DB_MAINTENANCE_POOL_MAX` idle
