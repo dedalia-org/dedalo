@@ -1201,7 +1201,7 @@ describe('CORE-1: restore and undelete propagate to observers', () => {
 		expect(await mirrorOf(T58)).not.toContain(r);
 		const historyBefore = await mirrorHistoryRows(T58);
 
-		await restoreSection(snapshot, 0, REF_SECTION, r, USER_ID);
+		await restoreSection(snapshot, 0, REF_SECTION, r, USER_ID, { judgedBy: 'caller' });
 
 		expect(
 			await keyOf(REF_SECTION, r, 'relation', INDEXER),
@@ -1260,7 +1260,7 @@ describe('CORE-1: restore and undelete propagate to observers', () => {
 		expect((await keyOf(REF_SECTION, r, 'relation_search', INDEXER)) ?? []).not.toEqual([]);
 		expect(await mirrorOf(T58)).toContain(r);
 
-		await restoreSection(snapshot, 0, REF_SECTION, r, USER_ID);
+		await restoreSection(snapshot, 0, REF_SECTION, r, USER_ID, { judgedBy: 'caller' });
 
 		expect(await keyOf(REF_SECTION, r, 'relation', INDEXER)).toBeUndefined();
 		expect(
@@ -1388,7 +1388,7 @@ describe('CORE-1: restore and undelete propagate to observers', () => {
 
 		let inside: number[] = [];
 		await withTransaction(async () => {
-			await restoreSection(snapshot, 0, TERM_SECTION, T13, USER_ID);
+			await restoreSection(snapshot, 0, TERM_SECTION, T13, USER_ID, { judgedBy: 'caller' });
 			// The ledger defers the recompute to COMMIT: what a read sees NOW is what
 			// the replace itself wrote into the slot.
 			inside = await mirrorOf(T13);
@@ -2782,7 +2782,7 @@ describe('the covered UNIT: a mirror and the frames that pair with its items mov
 		const live = [`${f.first}->${f.rateFirst}`, `${third}->${rateThird}`].sort();
 		expect(await framePairing(HUBF_SECTION, f.hub)).toEqual(live); // FLOOR
 
-		await restoreSection(snapshot, 0, HUBF_SECTION, f.hub, USER_ID);
+		await restoreSection(snapshot, 0, HUBF_SECTION, f.hub, USER_ID, { judgedBy: 'caller' });
 		expect(
 			await framePairing(HUBF_SECTION, f.hub),
 			'the replace kept the LIVE mirror but wrote the SNAPSHOT’s frames beside it — a frame pairs with no item (orphan) or with another referencer, and the live item lost its frame',

@@ -265,7 +265,9 @@ describe('a whole-record restore of root strips the password and restores the re
 				data: unknown;
 			}[]
 		)[0]?.data;
-		const outcome = await restoreSection(snapshot, tmId, USERS, ROOT_ID, ROOT_ID);
+		const outcome = await restoreSection(snapshot, tmId, USERS, ROOT_ID, ROOT_ID, {
+			judgedBy: 'caller',
+		});
 		expect(outcome.keptKeys).toEqual([PASSWORD]);
 		const after = await stringOf(ROOT_ID);
 		expect(after[FULL_NAME]).toEqual(name);

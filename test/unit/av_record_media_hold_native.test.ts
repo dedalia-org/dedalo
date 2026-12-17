@@ -358,7 +358,9 @@ describe('the Time Machine undelete holds its av components', () => {
 		const release = holdAsUpload(s);
 		try {
 			const refused = await refusalOf(
-				restoreSection(snapshot.data, snapshot.id, SECTION, s.identity.sectionId, -1),
+				restoreSection(snapshot.data, snapshot.id, SECTION, s.identity.sectionId, -1, {
+					judgedBy: 'caller',
+				}),
 			);
 			expect(refused.code).toBe('media.build_running');
 			expect(await rowExists(s.identity.sectionId)).toBe(false);
@@ -366,7 +368,9 @@ describe('the Time Machine undelete holds its av components', () => {
 		} finally {
 			release();
 		}
-		await restoreSection(snapshot.data, snapshot.id, SECTION, s.identity.sectionId, -1);
+		await restoreSection(snapshot.data, snapshot.id, SECTION, s.identity.sectionId, -1, {
+			judgedBy: 'caller',
+		});
 		expect(await rowExists(s.identity.sectionId)).toBe(true);
 		// Restored by the file half, which ran under the restore's own hold.
 		expect(existsSync(s.tier)).toBe(true);

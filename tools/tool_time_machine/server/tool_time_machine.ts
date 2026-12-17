@@ -172,9 +172,13 @@ import { assertRestoredKeysStored } from './restore_common.ts';
  * (RCY-073) the image adds over the live row). Absent:
  * the request's, else `userId` — never skipped.
  *
- * `judgeRestoredRow` (RCZ-159): the caller judged the record ABSENT — an
- * undelete — and asks its verdict of the restored row, in the restore's
- * transaction ({@link restoreJudgedUndelete}); refused, nothing is restored.
+ * `scope` (RCZ-159), REQUIRED — data, never an injectable verdict: `caller`,
+ * the caller judged the record's write target itself before the call (an engine
+ * caller that authorized the whole record says so too); `restore`, the caller
+ * found the record ABSENT — an undelete — so the record target is judged HERE,
+ * of the restored row, by the direct {@link judgeRestoreTarget} call as
+ * `principal`, in the restore's transaction ({@link restoreJudgedUndelete});
+ * refused, nothing is restored.
  *
  * Answers the keys the restore kept as stored and the file half's errors
  * (RCZ-151 — the caller reports them; they are never swallowed).
@@ -185,9 +189,9 @@ export async function restoreSection(
 	sectionTipo: string,
 	sectionId: number,
 	userId: number,
+	scope: RestoreScope,
 	door?: ChangedKeysDoor,
 	principal?: Principal,
-	judgeRestoredRow?: () => Promise<void>,
 ): Promise<{ keptKeys: readonly string[]; mediaErrors: readonly string[] }> {
 	// THE RECORD AV HOLD (A1-01 review M3), BEFORE anything is written: a build,
 	// upload or av operation live on an av component of the record refuses the
@@ -203,7 +207,7 @@ export async function restoreSection(
 	try {
 		const columns = await withTransaction(async () => {
 			const written =
-				judgeRestoredRow === undefined
+				scope.judgedBy === 'caller'
 					? await restoreSectionRow(
 							snapshot,
 							tmId,
@@ -222,7 +226,7 @@ export async function restoreSection(
 							sectionTipo,
 							sectionId,
 							userId,
-							judgeRestoredRow,
+							scope.principal,
 							door,
 							principal,
 						);
@@ -243,7 +247,8 @@ export async function restoreSection(
 
 /**
  * AN UNDELETE JUDGED ON THE RESTORED ROW (RCZ-159): the record has no live row
- * for a scope search to find, so the caller's verdict (`judge`) is asked of the
+ * for a scope search to find, so the record-target gate
+ * ({@link judgeRestoreTarget}, called directly, of `judgedAs`) is asked of the
  * row as restored, in this transaction — insert-only, through
  * {@link restoreAbsentSectionRow}'s judged insert, so the verdict comes BEFORE
  * any refusal of the image itself (a value gate, the restore relation rule):
@@ -258,7 +263,7 @@ async function restoreJudgedUndelete(
 	sectionTipo: string,
 	sectionId: number,
 	userId: number,
-	judge: () => Promise<void>,
+	judgedAs: Principal,
 	door?: ChangedKeysDoor,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
@@ -269,7 +274,7 @@ async function restoreJudgedUndelete(
 	// (out_of_scope first, SEC-16) and in the same transaction: a refusal rolls
 	// the row back. An undelete is a write of everything it restores.
 	const judgeThenDoor = async (): Promise<void> => {
-		await judge();
+		await judgeRestoreTarget(judgedAs, sectionTipo, sectionId);
 		if (door === undefined) return;
 		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
 		const restored = await readMatrixRecord(table, sectionTipo, sectionId);
@@ -783,6 +788,36 @@ async function gatedLaneState(
 }
 
 /**
+ * Who judged the record target of a whole-record restore ({@link restoreSection}):
+ * the caller, before the call — or the restore itself, of the row an UNDELETE
+ * puts back, in its transaction (RCZ-159). Data, never a callable:
+ * the gate is a direct call either way (tool_permission_census_tripwire's
+ * direct-call rule).
+ */
+export type RestoreScope = { judgedBy: 'caller' } | { judgedBy: 'restore'; principal: Principal };
+
+/**
+ * THE RECORD TARGET GATE of a whole-record restore: the save door's
+ * non-positive-id refusal (assertRecordWriteTarget), with the account's OWN
+ * record as its one exception, as at every write door.
+ */
+async function judgeRestoreTarget(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	await assertRecordWriteTarget(
+		sectionTipo,
+		sectionId,
+		principal,
+		'tool_time_machine.apply_value',
+		{
+			selfServiceAccountWrite: isActorsOwnUserRecord(principal, sectionTipo, sectionId),
+		},
+	);
+}
+
+/**
  * The SECTION branch of {@link toolTimeMachineApplyValue}: overwrite the whole
  * record from the snapshot columns (or put a deleted record back).
  * `scopeDeferred`: the record was absent when the request was judged, so its
@@ -812,19 +847,9 @@ async function applySectionRestore(
 	// caller stamped its modified-by on root and ended every root session. The
 	// non-positive-id refusal is the save door's (assertRecordWriteTarget); the
 	// account's OWN record is its one exception, as at every write door. For an
-	// UNDELETE (`scopeDeferred`) it is asked of the RESTORED row, in the restore's
-	// transaction (RCZ-159): there is no live row to judge before it.
-	const judgeTarget = () =>
-		assertRecordWriteTarget(
-			sectionTipo,
-			sectionId,
-			context.principal,
-			'tool_time_machine.apply_value',
-			{
-				selfServiceAccountWrite: isActorsOwnUserRecord(context.principal, sectionTipo, sectionId),
-			},
-		);
-	if (!scopeDeferred) await judgeTarget();
+	// UNDELETE (`scopeDeferred`) restoreSection asks it itself, of the RESTORED row,
+	// in the restore's transaction (RCZ-159): there is no live row to judge before it.
+	if (!scopeDeferred) await judgeRestoreTarget(context.principal, sectionTipo, sectionId);
 	// THE WRITE DOOR of every component the restore CHANGES (cross-write:r3):
 	// the declarative 'tipo' gate read the (section, section) pair, which names
 	// no component — so on dd128 the own-record downgrade never applied, and a
@@ -848,9 +873,9 @@ async function applySectionRestore(
 		sectionTipo,
 		sectionId,
 		context.userId,
+		scopeDeferred ? { judgedBy: 'restore', principal: context.principal } : { judgedBy: 'caller' },
 		door,
 		context.principal,
-		scopeDeferred ? judgeTarget : undefined,
 	);
 	await logRecoverActivity(
 		context,

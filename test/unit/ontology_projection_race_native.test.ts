@@ -272,7 +272,10 @@ describe('ONT under concurrency: node presence follows record presence', () => {
 		const snapshot = await deletedSnapshot();
 
 		const { blocked, result } = await interleave(
-			() => asDeveloper(() => restoreSection(snapshot.data, snapshot.id, SECTION, ID, USER_ID)),
+			() =>
+				asDeveloper(() =>
+					restoreSection(snapshot.data, snapshot.id, SECTION, ID, USER_ID, { judgedBy: 'caller' }),
+				),
 			() => rebuildOntology(TLD, USER_ID, { mainNode: 'existing' }),
 		);
 		expect(blocked).toBe(true);
@@ -307,7 +310,10 @@ describe('ONT under concurrency: node presence follows record presence', () => {
 
 		const { blocked } = await interleave(
 			() => retractOntology(TLD),
-			() => asDeveloper(() => restoreSection(snapshot.data, snapshot.id, SECTION, ID, USER_ID)),
+			() =>
+				asDeveloper(() =>
+					restoreSection(snapshot.data, snapshot.id, SECTION, ID, USER_ID, { judgedBy: 'caller' }),
+				),
 		);
 		expect(blocked).toBe(true);
 		expect(await recordExists()).toBe(true);

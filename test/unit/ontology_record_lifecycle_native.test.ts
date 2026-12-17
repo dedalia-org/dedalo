@@ -367,7 +367,9 @@ describe('L2/L3/L4: undeleting an ontology record re-projects its node, transact
 		async () => {
 			const snapshot = await deletedOwnRecord();
 
-			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 1, USER_ID);
+			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 1, USER_ID, {
+				judgedBy: 'caller',
+			});
 			expect(await matrixRowExists(OWN_SECTION, 1)).toBe(true);
 			expect(await termOf(`${OWN}1`)).toBe('own 1');
 			const state = await inspectOntology(OWN);
@@ -439,7 +441,9 @@ describe('L5: a FOREIGN record never touches the namespace its ontology7 names',
 			expect(await rowOf(`${OTHER}2`)).toEqual(canonical);
 
 			const snapshot = await deletedSnapshot(OWN_SECTION, 2);
-			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 2, USER_ID);
+			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 2, USER_ID, {
+				judgedBy: 'caller',
+			});
 			expect(await matrixRowExists(OWN_SECTION, 2)).toBe(true);
 			expect(await rowOf(`${OTHER}2`)).toEqual(canonical);
 			expect(await readDdOntologyRow(`${OWN}2`)).toBeNull();
@@ -476,7 +480,9 @@ describe('L6/L7: an override record re-projects the node it overrides', () => {
 		expect(await termOf(`${OWN}3`)).toBe('canon');
 
 		const snapshot = await deletedSnapshot(LOCAL, LOCAL_IDS[0]);
-		await restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[0], USER_ID);
+		await restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[0], USER_ID, {
+			judgedBy: 'caller',
+		});
 		expect(await termOf(`${OWN}3`)).toBe('local');
 		expect(kinds(await inspectOntology(OWN), 'stale')).toEqual([]);
 	});
@@ -507,7 +513,9 @@ describe('L6/L7: an override record re-projects the node it overrides', () => {
 			await deleteSectionRecord(LOCAL, LOCAL_IDS[1], USER_ID);
 			expect(await readDdOntologyRow(`${OWN}6`)).toBeNull();
 			const snapshot = await deletedSnapshot(LOCAL, LOCAL_IDS[1]);
-			await restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[1], USER_ID);
+			await restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[1], USER_ID, {
+				judgedBy: 'caller',
+			});
 			expect(await readDdOntologyRow(`${OWN}6`)).toBeNull();
 		},
 	);
@@ -520,7 +528,9 @@ describe('L8: a birth never re-plants a tld that is not projected', () => {
 		await deleteSectionRecord(OTHER_SECTION, 9, USER_ID);
 		const snapshot = await deletedSnapshot(OTHER_SECTION, 9);
 
-		await restoreSection(snapshot.data, snapshot.id, OTHER_SECTION, 9, USER_ID);
+		await restoreSection(snapshot.data, snapshot.id, OTHER_SECTION, 9, USER_ID, {
+			judgedBy: 'caller',
+		});
 		expect(await matrixRowExists(OTHER_SECTION, 9)).toBe(true);
 		expect(await readDdOntologyRow(`${OTHER}9`)).toBeNull();
 		expect(await scratchTipos()).toEqual([]);
@@ -540,13 +550,9 @@ describe('L10: only the namespace refusal is tolerated by a birth', () => {
 				throw new DedaloError('ontology.invalid_node', { message: 'L10 forced grammar refusal' });
 			});
 			try {
-				const outcome = await restoreSection(
-					snapshot.data,
-					snapshot.id,
-					OWN_SECTION,
-					13,
-					USER_ID,
-				).catch((error: unknown) => error);
+				const outcome = await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 13, USER_ID, {
+					judgedBy: 'caller',
+				}).catch((error: unknown) => error);
 				expect(spy).toHaveBeenCalled();
 				expect(String((outcome as Error)?.message ?? outcome)).toContain(
 					'L10 forced grammar refusal',
@@ -586,7 +592,9 @@ describe('L12: a defective record is HELD by the lifecycle — the event still c
 			expect(await readDdOntologyRow(`${OWN}14`)).toBeNull();
 			const snapshot = await deletedSnapshot(OWN_SECTION, 14);
 
-			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 14, USER_ID);
+			await restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 14, USER_ID, {
+				judgedBy: 'caller',
+			});
 			expect(await matrixRowExists(OWN_SECTION, 14)).toBe(true);
 			expect(await readDdOntologyRow(`${OWN}14`)).toBeNull();
 			const state = await inspectOntology(OWN);
@@ -662,7 +670,7 @@ describe('L11: content projection is developer-only; removal is not', () => {
 		const snapshot = await deletedOwnRecord(21);
 
 		await as(NON_DEVELOPER, () =>
-			restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 21, USER_ID),
+			restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 21, USER_ID, { judgedBy: 'caller' }),
 		);
 		expect(await matrixRowExists(OWN_SECTION, 21)).toBe(true);
 		expect(await readDdOntologyRow(`${OWN}21`)).toBeNull();
@@ -672,7 +680,9 @@ describe('L11: content projection is developer-only; removal is not', () => {
 	test('L11e the same undelete as a DEVELOPER projects the node', async () => {
 		const snapshot = await deletedOwnRecord(22);
 
-		await as(DEVELOPER, () => restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 22, USER_ID));
+		await as(DEVELOPER, () =>
+			restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 22, USER_ID, { judgedBy: 'caller' }),
+		);
 		expect(await termOf(`${OWN}22`)).toBe('own 22');
 	});
 
@@ -704,7 +714,9 @@ describe('L11: content projection is developer-only; removal is not', () => {
 
 		const snapshot = await deletedSnapshot(LOCAL, LOCAL_IDS[0]);
 		await as(NON_DEVELOPER, () =>
-			restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[0], USER_ID),
+			restoreSection(snapshot.data, snapshot.id, LOCAL, LOCAL_IDS[0], USER_ID, {
+				judgedBy: 'caller',
+			}),
 		);
 		expect(await matrixRowExists(LOCAL, LOCAL_IDS[0])).toBe(true);
 		expect(await rowOf(`${OWN}25`)).toEqual(canonical);
@@ -730,7 +742,9 @@ describe('L11: content projection is developer-only; removal is not', () => {
 
 	test('L11f no principal FAILS CLOSED (2): an undelete in an UNAUTHENTICATED scope writes no node', async () => {
 		const snapshot = await deletedOwnRecord(27);
-		await as(undefined, () => restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 27, USER_ID));
+		await as(undefined, () =>
+			restoreSection(snapshot.data, snapshot.id, OWN_SECTION, 27, USER_ID, { judgedBy: 'caller' }),
+		);
 		expect(await matrixRowExists(OWN_SECTION, 27)).toBe(true);
 		expect(await readDdOntologyRow(`${OWN}27`)).toBeNull();
 	});

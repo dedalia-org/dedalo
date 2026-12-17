@@ -2116,7 +2116,7 @@ describe('(i-snap) the RECORD-SNAPSHOT list (whole-record rows, tipo = section_t
 		const snapRow = (await sql.unsafe('SELECT data FROM matrix_time_machine WHERE id = $1', [
 			snapshot,
 		])) as { data: unknown }[];
-		await restoreSection(snapRow[0]?.data, snapshot, SECTION, id, USER_ID);
+		await restoreSection(snapRow[0]?.data, snapshot, SECTION, id, USER_ID, { judgedBy: 'caller' });
 		// The recover's own audit row: ONE visible whole-record row after the snapshot.
 		const recover = await rowsOf(SECTION, id, SECTION, snapshot);
 		expect(recover.length).toBe(1);
