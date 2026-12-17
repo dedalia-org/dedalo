@@ -40,7 +40,6 @@ import {
 	fstatSync,
 	fsyncSync,
 	mkdirSync,
-	opendirSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -57,6 +56,7 @@ import { readMediaAccessMode, readString } from '../../config/readers.ts';
 import { trimChars, trimEndChars } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAllSync } from '../files/durable.ts';
+import { type BoundedDirLister, openBoundedDirLister } from '../publication_host/bounded_dir.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { writeAtomicallySync } from './atomic.ts';
 import {
@@ -309,47 +309,47 @@ export async function markerStoreFacts(): Promise<{
 export const MARKER_COUNT_CAP = 1000;
 
 /**
- * The regular files of `dir`, counted through a directory ITERATOR that stops at `cap`
- * (never a whole-directory readdir): `{count, capped}`, or 'absent' (nothing there:
- * ABSENT_ROOT_ERRNOS) / 'unreadable' (there, and not listable — not ours to call empty).
+ * The regular files of `dir`, counted ONE ENTRY AT A TIME through libc
+ * (publication_host/bounded_dir.ts — RCZ-165): `{count, capped}`, or 'absent' (nothing
+ * there: ABSENT_ROOT_ERRNOS) / 'unreadable' (there, and not listable — not ours to call
+ * empty). Bun's `opendirSync` was the RCY-257 iterator, but its first `readSync` lists the
+ * WHOLE directory, so a 500 000-marker `pub/` cost a full listing per poll on the event
+ * loop; entries read here are at most cap + 1. `lister` is injectable for the gate.
  */
 export function countRegularFilesBounded(
 	dir: string,
 	cap: number,
+	lister: BoundedDirLister = openBoundedDirLister(),
 ): { count: number; capped: boolean } | 'absent' | 'unreadable' {
-	let handle: ReturnType<typeof opendirSync>;
 	try {
-		handle = opendirSync(dir);
-	} catch (error) {
-		return absentOrUnreadable(error);
-	}
-	try {
-		return countEntriesUpTo(handle, cap);
-	} catch {
-		return 'unreadable';
+		const cursor = lister.open(dir);
+		if (cursor === null) return absentOrUnreadable(dir);
+		try {
+			let count = 0;
+			for (let entry = cursor.next(); entry !== null; entry = cursor.next()) {
+				if (entry.kind !== 'file') continue;
+				if (count === cap) return { count, capped: true };
+				count++;
+			}
+			return { count, capped: false };
+		} finally {
+			cursor.close();
+		}
 	} finally {
-		handle.closeSync();
+		lister.close();
 	}
 }
 
-function absentOrUnreadable(error: unknown): 'absent' | 'unreadable' {
-	return ABSENT_ROOT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? '')
-		? 'absent'
-		: 'unreadable';
-}
-
-/** Regular files read off `handle`, one entry at a time, stopping past `cap`. */
-function countEntriesUpTo(
-	handle: ReturnType<typeof opendirSync>,
-	cap: number,
-): { count: number; capped: boolean } {
-	let count = 0;
-	for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-		if (!entry.isFile()) continue;
-		if (count === cap) return { count, capped: true };
-		count++;
+/** Why `dir` could not be opened: nothing there (ABSENT_ROOT_ERRNOS), or there and not listable. */
+function absentOrUnreadable(dir: string): 'absent' | 'unreadable' {
+	try {
+		statSync(dir);
+		return 'unreadable';
+	} catch (error) {
+		return ABSENT_ROOT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? '')
+			? 'absent'
+			: 'unreadable';
 	}
-	return { count, capped: false };
 }
 
 /**

@@ -57,6 +57,10 @@ import {
 	syncAuthMarkers,
 	writeRuleFiles,
 } from '../../src/core/media/protection.ts';
+import {
+	type BoundedDirLister,
+	openBoundedDirLister,
+} from '../../src/core/publication_host/bounded_dir.ts';
 import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -881,6 +885,35 @@ describe("markerStoreFacts — this work system's own marker store, as the publi
 		});
 		expect(protection.countRegularFilesBounded(pub(), 3)).toEqual({ count: 3, capped: true });
 		expect(protection.countRegularFilesBounded(join(pub(), 'nope'), 3)).toBe('absent');
+	});
+
+	test('RCZ-165: the count READS at most cap + 1 entries of a 20 000-entry pub/ (a counting lister)', () => {
+		mkdirSync(pub(), { recursive: true });
+		for (let i = 0; i < 20_000; i++) writeFileSync(join(pub(), `test3_${i}`), '');
+		let read = 0;
+		const inner = openBoundedDirLister();
+		const lister: BoundedDirLister = {
+			open(path) {
+				const cursor = inner.open(path);
+				if (cursor === null) return null;
+				return {
+					next() {
+						const entry = cursor.next();
+						if (entry !== null) read += 1;
+						return entry;
+					},
+					close: () => cursor.close(),
+				};
+			},
+			close: () => inner.close(),
+		};
+		expect(protection.countRegularFilesBounded(pub(), 100, lister)).toEqual({
+			count: 100,
+			capped: true,
+		});
+		// the count goes THROUGH the one-at-a-time lister (anti-vacuity) and stops at cap + 1
+		expect(read).toBeGreaterThan(100);
+		expect(read).toBeLessThanOrEqual(101);
 	});
 
 	test('a pub/ that is there and cannot be listed is null — never zero: "nothing published" is not ours to say', async () => {
