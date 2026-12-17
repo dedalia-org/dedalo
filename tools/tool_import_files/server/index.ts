@@ -902,10 +902,10 @@ export async function authorizeRoleWrites(scope: RoleWriteScope): Promise<Author
  * the save itself here: a value the door refuses (`saveRefused`) throws after
  * the roles before it in ddo_map order have committed. The match modes rule that
  * out by rehearsing every value first (`rehearseRoleWrites`, authorizeMatchedFile);
- * the portal paths (importResolvedFile, importIntoPortal) call this INSIDE the
- * one transaction that also adds the portal child (RCZ-117, owner ruling
- * 2026-12-17 (b): `inOneFileTransaction`) — a refused value rolls back the child,
- * the host's locator and every earlier role. Inside a transaction the caller
+ * the non-match paths call this INSIDE the file's one transaction, which also
+ * creates the host the import makes and adds the portal child (RCZ-117, owner
+ * ruling 2026-12-17 (b) and the coordinator's of the same day: `runFile`) — a
+ * refused value rolls back the host, the child, its locator and every earlier role. Inside a transaction the caller
  * passes the run (`bulkProcessId` as a number) and the capture date (`mediaDate`)
  * read BEFORE it opened: neither may be asked inside one. The no-portal path
  * rehearses then calls `persistRoleWrites` (no birth to roll back, a lazy run).
@@ -923,12 +923,59 @@ export async function persistRoleWrites(
 	for (const write of writes) await persistRoleWrite(write, context);
 }
 
-/** What one file's transaction (RCZ-117) takes before it opens: the capture date and the run. */
-interface FileTransactionInputs {
-	/** The target_date capture date (undefined: the map has no target_date role). */
-	mediaDate: DdDate | null | undefined;
-	/** The batch's run, minted outside the transaction (null: nothing tracks a run). */
-	run: number | null;
+/**
+ * A unit that adds a portal child BEARS a record: only the file's transaction
+ * may hold it (`runFile` never takes the rehearsed path for one).
+ */
+function portalUnitNotRehearsable(fileName: string): DedaloError {
+	return new DedaloError('internal.invariant', {
+		coordinates: { tool: 'tool_import_files' },
+		message: `${fileName}: a unit that adds a portal child has no rehearsed path`,
+	});
+}
+
+/** Marks a record born inside a file's transaction (forgotten if it rolls back). */
+type Born = (sectionTipo: string, sectionId: number) => void;
+
+/**
+ * WHERE ONE FILE LANDS — its HOST record (import_files `planHost`). An EXISTING
+ * one is bound and proven writable before anything is written; one the import
+ * CREATES is PLANNED and created inside the file's transaction (RCZ-117: a
+ * refused value leaves no host behind).
+ */
+type FileHost =
+	| { kind: 'existing'; id: number }
+	| {
+			kind: 'planned';
+			/** Inside the file's transaction (the run minted before it): create the host, answer its id. */
+			create: (run: number | null, born: Born) => Promise<number>;
+			/** After the commit: what the batch remembers of the host (a named group's id). */
+			committed: (id: number) => void;
+	  };
+
+/** Where one unit's media lands: the host itself, or the portal child its transaction bore. */
+interface MediaDestination {
+	sectionTipo: string;
+	sectionId: number;
+}
+
+/**
+ * ONE UNIT OF AN IMPORTED FILE — the upload, or one output of a processor that
+ * splits it — authorized and dated BEFORE the file's transaction (import_files
+ * `runFile`): `write` runs inside it, `ingest` after it commits.
+ */
+interface FileUnit {
+	/** Does the unit add a portal child (a birth: only the file's transaction may hold it)? */
+	linksPortal: boolean;
+	/** Inside the file's transaction: the portal add and the role writes onto the host. */
+	write: (hostId: number, run: number | null, born: Born) => Promise<MediaDestination>;
+	/**
+	 * A unit that adds NO portal child, on an EXISTING host: authorize, rehearse and
+	 * write with a lazy run instead (a unit that links a portal refuses it).
+	 */
+	writeRehearsed: (hostId: number) => Promise<MediaDestination>;
+	/** After the commit: the media into its destination (disk work joins no transaction). */
+	ingest: (destination: MediaDestination) => Promise<void>;
 }
 
 /** What the role saves share: the file, the form, the actor and the run. */
@@ -1469,8 +1516,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// new media record — is asked of the door as a triple: section floor, the
 	// dd128-aware pair (the own-record downgrade needs the record), the scope. A
 	// record born in this run has no prior state to scope: its pair is asked as
-	// a section target (the create rule). Memoized per (record, component).
+	// a section target (the create rule, `assertCreatableComponent`). Memoized
+	// per (record, component).
 	const writableComponents = new Set<string>();
+	const door = 'tool_import_files.import_files';
 	const assertWritableComponent = async (
 		recordSectionTipo: string,
 		recordSectionId: number,
@@ -1478,23 +1527,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	): Promise<void> => {
 		const key = `${recordKey(recordSectionTipo, recordSectionId)}/${componentTipo}`;
 		if (writableComponents.has(key)) return;
-		const door = 'tool_import_files.import_files';
-		// THE MEMBERSHIP LAW (RCD-50) at the write: a component bound at run time
-		// (a processor's portal, the media target of a resolved portal) too.
-		await assertImportedComponentMember(
-			recordSectionTipo,
-			componentTipo,
-			ctx.principal,
-			door,
-			memberMemo,
-		);
 		if (bornRecords.has(recordKey(recordSectionTipo, recordSectionId))) {
-			await authorizeSectionTarget(
-				ctx.principal,
-				{ section_tipo: recordSectionTipo, tipo: componentTipo },
-				{ level: 2, door },
-			);
+			await assertCreatableComponent(recordSectionTipo, componentTipo);
 		} else {
+			// THE MEMBERSHIP LAW (RCD-50) at the write: a component bound at run time
+			// (a processor's portal, the media target of a resolved portal) too.
+			await assertImportedComponentMember(
+				recordSectionTipo,
+				componentTipo,
+				ctx.principal,
+				door,
+				memberMemo,
+			);
 			await authorizeRecordAccess(
 				ctx.principal,
 				{
@@ -1506,6 +1550,28 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 		}
 		writableComponents.add(key);
+	};
+	/**
+	 * The door for a component of a record CREATED in this run — born already, or
+	 * planned for the file's transaction (`assertHostComponent`): the membership
+	 * law, then the pair as a section target (no prior record, no scope to check).
+	 */
+	const assertCreatableComponent = async (
+		recordSectionTipo: string,
+		componentTipo: string,
+	): Promise<void> => {
+		await assertImportedComponentMember(
+			recordSectionTipo,
+			componentTipo,
+			ctx.principal,
+			door,
+			memberMemo,
+		);
+		await authorizeSectionTarget(
+			ctx.principal,
+			{ section_tipo: recordSectionTipo, tipo: componentTipo },
+			{ level: 2, door },
+		);
 	};
 
 	const namedGroups = new Map<string, number>();
@@ -1625,24 +1691,39 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	};
 
 	/**
-	 * Resolve the HOST record id for one staged file — enumerate / named /
-	 * default name-mode, PHP :916-1070 — WITHOUT the portal chain or ingest.
-	 * Split out so the file_processor branch can resolve a real host BEFORE
-	 * calling the processor (crop_50 needs a real record to add its two portal
-	 * children onto — see `importIntoPortal`), sharing the exact same
-	 * enumerate/named/create-fresh logic the ordinary per-file path uses, rather
-	 * than a second, drifting copy of it.
+	 * WHERE ONE FILE LANDS — its HOST record, by the enumerate / named / default
+	 * name-mode (PHP :916-1070) — resolved WITHOUT writing anything a refusal
+	 * could leave behind. An EXISTING record (the caller's own, a pre-matched id,
+	 * an enumerate id that exists, a named group an earlier file of the batch
+	 * committed) is bound now. A record the import CREATES — the plain default
+	 * (the section-LIST "Add images" button: a fresh record per file), a new named
+	 * group, a free enumerate id — is PLANNED: created inside the file's
+	 * transaction (`runFile`), so a value the save door refuses rolls the host
+	 * back with the portal child and every role (RCZ-117, coordinator ruling
+	 * 2026-12-17 after the owner's (b)). Shared by the ordinary path and the
+	 * file_processor branch (crop_50 attaches both outputs to ONE host), so
+	 * neither keeps a second, drifting copy of the resolution.
 	 *
 	 * Returns `null` when the file should be skipped (already pushed its own
 	 * error) — either an incompatible mode combination, or `import_mode:
 	 * 'default'` with no caller record to attach to (that mode's whole contract
 	 * is "the CALLING record's own portal", PHP's `else` branch at :1141 — there
 	 * is no fresh-record fallback for it, unlike every other mode here).
+	 *
+	 * An EXISTING host is PROVEN WRITABLE here (audit CARRY-08, the record axis):
+	 * it is bound at RUN TIME, so no declarative gate could have named it, and
+	 * every consumer of the id writes into it next. A planned host is admitted by
+	 * the create rule — unless a concurrent create took its id first, which the
+	 * transaction then probes like any existing record.
 	 */
-	const resolveHostSectionIdRaw = async (
+	const planHost = async (
 		resolvedFileName: string,
 		sectionIdHint: number | string | null | undefined,
-	): Promise<number | null> => {
+	): Promise<FileHost | null> => {
+		const existing = async (id: number): Promise<FileHost> => {
+			await assertWritableRecord(sectionTipo, id);
+			return { kind: 'existing', id };
+		};
 		if (
 			ddoMap.length > 0 &&
 			nameMode === 'enumerate' &&
@@ -1667,25 +1748,14 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				);
 				return null;
 			}
-			return callerSectionId;
+			return existing(callerSectionId);
 		}
 		if (sectionIdHint != null) {
-			return Number(sectionIdHint); // pre-matched
+			return existing(Number(sectionIdHint)); // pre-matched
 		}
 		if (nameMode === 'enumerate' && parsedForResolve.section_id) {
 			// PHP :1060-1070: the numeric prefix is the explicit section_id;
 			// create_record() returns the existing id without duplicating.
-			// An EXISTING row is somebody's record and gets the scope probe in the
-			// wrapper below; a row this call creates is born in this run.
-			//
-			// BORN = THE CREATE'S OWN ANSWER, never a prior existence read
-			// (refuter-surviving, closure Step 3 — the 286fc181f9 race class). A
-			// read-then-create leaves a window: a concurrent create takes the free
-			// id, this conflict-tolerant insert is a no-op, and the record is
-			// SOMEONE ELSE'S — yet an empty read would admit it as born, skipping
-			// the scope probe and asking its components only the create rule. So
-			// the create runs in its own transaction and the row's xmin decides
-			// (bornInCurrentTransaction), asked before anything else writes it.
 			//
 			// THE ID IS USER INPUT (RCX-230 / RCX-079): the shared record-id grammar
 			// (1..INT4_MAX, digits only — '0', '000' are no record number), then the
@@ -1713,129 +1783,192 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			};
 			// Asked BEFORE the run is minted (outside any transaction, as the mint
 			// must be): a refused id leaves no empty dd800 behind. The check inside
-			// the create's transaction below stays the authoritative one.
+			// the create's transaction stays the authoritative one.
 			await assertHeadroom();
-			// AN EXISTING RECORD IS NOT CREATED, so its CREATE mints no run (review fold
-			// d8173b887b #4: an existing record's create is no write). Its media write-back
-			// asks the lazy run itself, after a successful ingest (owner ruling 2026-12-06:
-			// the upload is an audited edit in the run). Asked unlocked, before the mint (which
-			// must be outside any transaction); the create's own answer below stays the
-			// authority: a record SEEN here that vanished before the create and is BORN by it
-			// (no run was minted for it) is refused, rolled back — never a birth outside the
-			// run. Gate: tool_import_files_bounds_native 'a record deleted between the
-			// existence read and the create is refused'.
+			// Asked unlocked, before the mint (which must be outside any transaction);
+			// the create's own answer stays the authority either way.
 			const hostTable = await getMatrixTableFromTipo(sectionTipo);
 			const exists =
 				hostTable !== null && (await readMatrixRecord(hostTable, sectionTipo, explicitId)) !== null;
-			const bulkProcessId = exists ? null : await runId();
-			const born = await withTransaction(async () => {
+			if (!exists) {
+				// A FREE id: the host is born in the file's transaction. BORN = THE
+				// CREATE'S OWN ANSWER, never the existence read above (refuter-surviving,
+				// closure Step 3 — the 286fc181f9 race class): a concurrent create may
+				// take the free id first, this conflict-tolerant insert is then a no-op,
+				// and the record is SOMEONE ELSE'S — so the row's xmin decides
+				// (bornInCurrentTransaction), and a record not born here is probed for
+				// scope like any existing one.
+				return {
+					kind: 'planned',
+					create: async (run, born) => {
+						await assertHeadroom();
+						await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
+							conflictTolerant: true,
+							bulkProcessId: run,
+						});
+						// Non-null here: the create above refuses a section with no matrix table.
+						const table = await getMatrixTableFromTipo(sectionTipo);
+						if (
+							table !== null &&
+							(await bornInCurrentTransaction(table, sectionTipo, explicitId))
+						) {
+							born(sectionTipo, explicitId);
+						} else {
+							await assertWritableRecord(sectionTipo, explicitId);
+						}
+						return explicitId;
+					},
+					committed: () => {},
+				};
+			}
+			// AN EXISTING RECORD IS NOT CREATED, so its create mints no run (review fold
+			// d8173b887b #4: an existing record's create is no write). Its media write-back
+			// asks the lazy run itself, after a successful ingest (owner ruling 2026-12-06:
+			// the upload is an audited edit in the run). A record SEEN here that vanished
+			// before the create and is BORN by it (no run was minted for it) is refused,
+			// rolled back — never a birth outside the run. Gate: tool_import_files_bounds_native
+			// 'a record deleted between the existence read and the create is refused'.
+			await withTransaction(async () => {
 				await assertHeadroom();
 				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
 					conflictTolerant: true,
-					bulkProcessId,
+					// the run if an earlier file minted one — this create mints none: it
+					// writes nothing, and a birth here is refused below
+					bulkProcessId: firstWriteRun?.current() ?? null,
 				});
-				// Non-null here: the create above refuses a section with no matrix table.
 				const table = await getMatrixTableFromTipo(sectionTipo);
-				const bornNow =
-					table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId));
-				if (bornNow && exists) {
+				if (table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId))) {
 					throw new DedaloError('resource.conflict', {
 						message: `record ${explicitId} was deleted while the import ran — import the file again`,
 						publicMessage: `record ${explicitId} was deleted while the import ran — import the file again`,
 						coordinates: { section_tipo: sectionTipo, section_id: explicitId },
 					});
 				}
-				return bornNow;
 			});
-			if (born) bornInThisRun(sectionTipo, explicitId);
-			return explicitId;
+			return existing(explicitId);
 		}
 		if (nameMode === 'named') {
 			const key = parsedForResolve.base_name || parsedForResolve.section_id || resolvedFileName;
-			const existing = namedGroups.get(key);
-			if (existing !== undefined) return existing;
-			const created = await createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
-				bulkProcessId: await runId(),
-			});
-			namedGroups.set(key, created);
-			bornInThisRun(sectionTipo, created);
-			return created;
+			const grouped = namedGroups.get(key);
+			if (grouped !== undefined) return existing(grouped);
+			// The group's id is remembered only once its file COMMITTED: a file refused
+			// by value takes its host with it, and the group's next file creates anew.
+			return {
+				kind: 'planned',
+				create: (run, born) => createFreshHost(run, born),
+				committed: (id) => namedGroups.set(key, id),
+			};
 		}
-		// RCZ-117 residual (open): a host CREATED here (this branch, 'named', a new
-		// enumerate id) commits before the file transaction (inOneFileTransaction),
-		// so a refused role value keeps it. Pinned: import_files_role_preflight_native R10.
 		// Plain default: a brand-new record per file — this is the branch the
 		// section-LIST "Add images" button rides (import_mode 'section', no
 		// name_mode, no caller record at all: each upload becomes its own record).
+		return {
+			kind: 'planned',
+			create: (run, born) => createFreshHost(run, born),
+			committed: () => {},
+		};
+	};
+
+	/** Inside the file's transaction: a fresh host at the counter's next id, born into the run. */
+	const createFreshHost = async (run: number | null, born: Born): Promise<number> => {
 		const fresh = await createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
-			bulkProcessId: await runId(),
+			bulkProcessId: run,
 		});
-		bornInThisRun(sectionTipo, fresh);
+		born(sectionTipo, fresh);
 		return fresh;
 	};
 
 	/**
-	 * The host record, PROVEN WRITABLE (audit CARRY-08, the record axis). The
-	 * resolution above binds the record at RUN TIME — a filename's numeric
-	 * prefix, a named group, the caller's own record — so no declarative gate
-	 * could have named it; every consumer of this id writes into it next (the
-	 * portal link, the role writes, the media itself), which is why the probe
-	 * lives here, once, rather than at each call site. A row born in this run is
-	 * admitted without the probe (the create rule is the whole authorization);
-	 * `assertWritableRecord` memoizes, so repeats cost nothing.
+	 * The write door for a component of the HOST, asked BEFORE the file's
+	 * transaction (req 10): the record's triple for an existing host; the create
+	 * rule for a planned one (it has no id yet). `write` re-asks it on the record
+	 * inside the transaction once the host has an id — memoized for an existing or
+	 * a born host, the record's own rule for an id a concurrent create took.
 	 */
-	const resolveHostSectionId = async (
-		resolvedFileName: string,
-		sectionIdHint: number | string | null | undefined,
-	): Promise<number | null> => {
-		const hostSectionId = await resolveHostSectionIdRaw(resolvedFileName, sectionIdHint);
-		if (hostSectionId === null) return null;
-		await assertWritableRecord(sectionTipo, hostSectionId);
-		return hostSectionId;
+	const assertHostComponent = async (
+		host: FileHost,
+		componentSectionTipo: string,
+		componentTipo: string,
+	): Promise<void> => {
+		if (host.kind === 'existing') {
+			await assertWritableComponent(componentSectionTipo, host.id, componentTipo);
+			return;
+		}
+		await assertCreatableComponent(componentSectionTipo, componentTipo);
 	};
 
 	/** Does the ddo_map write a target_date role (its capture date must be read first)? */
 	const writesTargetDate = ddoMap.some((ddo) => dataRoleOf(ddo) === 'target_date');
 
-	/**
-	 * ONE FILE'S PORTAL ADD AND ROLE WRITES ARE ONE TRANSACTION (RCZ-117, owner
-	 * ruling 2026-12-17 (b)). On the non-match paths the portal child, the host's
-	 * locator and each role used to commit one by one: a role value the save door
-	 * refused (judged only by the save on these paths — no rehearsal) left the
-	 * child, the link and every earlier role behind, and a retry linked a second
-	 * child. Now `work` runs in ONE transaction: a refusal rolls all of it back,
-	 * and a birth it marked is forgotten (`forgetBirth`).
-	 *
-	 * What may NOT run inside a transaction is taken BEFORE it opens: the run
-	 * (the first-write mint refuses inside one — the portal add always writes, so
-	 * minting it up front is what the add did before) and the capture date of a
-	 * target_date role (a subprocess; RCZ-132). A refusal inside rolls the file
-	 * back but leaves the run, possibly empty: the first-write registry's stated
-	 * contract (bulk_run_registry.ts withRunMintedOnFirstWrite). The media ingest
-	 * stays AFTER the commit: disk work cannot join a transaction. The no-portal
-	 * path births nothing and rehearses instead (importResolvedFile).
-	 */
-	const inOneFileTransaction = async (
+	/** The capture date a unit's role writes take, read BEFORE any transaction (RCZ-132). */
+	const unitMediaDate = async (
 		mediaFilePath: string,
-		work: (
-			prepared: FileTransactionInputs,
-			born: (tipo: string, id: number) => void,
-		) => Promise<void>,
-	): Promise<void> => {
-		const mediaDate = writesTargetDate
-			? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', new Map())
+		dates: Map<string, DdDate | null>,
+	): Promise<DdDate | null | undefined> =>
+		ddoMap.length > 0 && writesTargetDate
+			? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', dates)
 			: undefined;
+
+	/**
+	 * ONE FILE IS ONE TRANSACTION (RCZ-117, owner ruling 2026-12-17 (b) and the
+	 * coordinator's ruling of the same day on a created host). On the non-match
+	 * paths the host record the import creates, the portal child, the host's
+	 * locator and each role used to commit one by one: a role value the save door
+	 * refused (judged only by the save on these paths) left the host, the child,
+	 * the link and every earlier role behind, and a retry linked a second child.
+	 * Now the host's creation and every unit's `write` — a processor that splits
+	 * the upload contributes one unit per output — run in ONE transaction: a
+	 * refusal rolls all of it back, and every birth it marked is forgotten
+	 * (`forgetBirth`); a named group remembers its host only after the commit.
+	 *
+	 * What may NOT run inside a transaction is taken BEFORE it opens: the run (the
+	 * first-write mint refuses inside one — the transaction always writes, a host
+	 * or a portal child, so minting it up front is what the create did before) and
+	 * each unit's capture date (`unitMediaDate`, at its preparation). A refusal
+	 * inside rolls the file back but leaves the run, possibly empty: the
+	 * first-write registry's stated contract (bulk_run_registry.ts
+	 * withRunMintedOnFirstWrite). The media ingests run AFTER the commit: disk
+	 * work cannot join a transaction.
+	 *
+	 * An EXISTING host whose units add no portal child births nothing: the
+	 * transaction is skipped for the rehearsed path (`writeRehearsed`), so a role
+	 * that finds its component filled mints no run.
+	 */
+	const runFile = async (
+		host: FileHost,
+		units: readonly FileUnit[],
+		onIngested: () => void,
+	): Promise<void> => {
+		if (host.kind === 'existing' && units.every((unit) => !unit.linksPortal)) {
+			for (const unit of units) {
+				await unit.ingest(await unit.writeRehearsed(host.id));
+				onIngested();
+			}
+			return;
+		}
 		const run = await runId();
 		const births: [string, number][] = [];
-		const born = (tipo: string, id: number): void => {
+		const born: Born = (tipo, id) => {
 			births.push([tipo, id]);
 			bornInThisRun(tipo, id);
 		};
+		let hostId = 0;
+		const written: { unit: FileUnit; destination: MediaDestination }[] = [];
 		try {
-			await withTransaction(() => work({ mediaDate, run }, born));
+			await withTransaction(async () => {
+				hostId = host.kind === 'existing' ? host.id : await host.create(run, born);
+				for (const unit of units) {
+					written.push({ unit, destination: await unit.write(hostId, run, born) });
+				}
+			});
 		} catch (error) {
 			for (const [tipo, id] of births) forgetBirth(tipo, id);
 			throw error;
+		}
+		if (host.kind === 'planned') host.committed(hostId);
+		for (const { unit, destination } of written) {
+			await unit.ingest(destination);
+			onIngested();
 		}
 	};
 
@@ -1843,8 +1976,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * Create + link ONE media record through `portalTipo` on the host — the
 	 * add_new_element relation hook (relations/save.ts) inside the TM-audited
 	 * saveComponentData (PHP :1217-1232). Runs inside the file's transaction
-	 * (`inOneFileTransaction`), so `run` was minted before it opened. Answers the
-	 * born record's id; a failed create aborts the batch (PHP :1220-1227).
+	 * (`runFile`), so `run` was minted before it opened. Answers the born record's
+	 * id; a failed create aborts the batch (PHP :1220-1227).
 	 */
 	const addPortalChild = async (
 		portalTipo: string,
@@ -1882,35 +2015,31 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	};
 
 	/**
-	 * Resolve the destination record for ONE staged file (enumerate / named /
-	 * default name-mode + the component_option portal chain), apply the ddo_map
-	 * role writes, and ingest — the body every non-matcher file goes through.
+	 * Prepare ONE staged file for its host (the component_option portal chain +
+	 * the ddo_map role writes + the ingest) — the unit every non-matcher file
+	 * becomes, authorized and dated BEFORE the file's transaction (`runFile`).
 	 *
 	 * Factored out of the main loop so a `file_processor` that SPLITS one upload
-	 * into several files (crop_50: one photo -> obverse + reverse) can run this
-	 * once per output, exactly as if each output had been uploaded directly —
-	 * without duplicating the portal/record-creation logic a second time.
+	 * into several files (crop_50: one photo -> obverse + reverse) can prepare one
+	 * unit per output, exactly as if each output had been uploaded directly —
+	 * without duplicating the portal logic a second time.
 	 *
-	 * `sectionIdHint`/`componentOption` are the ORIGINAL file entry's
-	 * `section_id`/`component_option` (pre-matched routing), reused unchanged for
-	 * every output of a processor-split file — the routing choice was made once,
-	 * by the operator, for the upload as a whole.
+	 * `componentOption` is the ORIGINAL file entry's `component_option`
+	 * (pre-matched routing), reused unchanged for every output of a
+	 * processor-split file — the routing choice was made once, by the operator,
+	 * for the upload as a whole. Answers `null` when the file is skipped (its
+	 * error already pushed).
 	 */
-	const importResolvedFile = async (
+	const prepareResolvedUnit = async (
 		resolvedFileName: string,
 		resolvedTmpName: string,
 		resolvedExtension: string,
 		resolvedKeyDir: string,
-		sectionIdHint: number | string | null | undefined,
+		host: FileHost,
 		componentOption: string | undefined,
-	): Promise<'imported' | 'skipped'> => {
-		const resolvedSectionId = await resolveHostSectionId(resolvedFileName, sectionIdHint);
-		if (resolvedSectionId === null) return 'skipped';
-
-		// ── media destination: portal chain vs the record itself ─────────
-		let targetSectionTipo = sectionTipo;
-		let targetSectionId = resolvedSectionId;
-		/** The authorized portal that will receive the new media record (null: the record itself). */
+		dates: Map<string, DdDate | null>,
+	): Promise<FileUnit | null> => {
+		/** The authorized portal that will receive the new media record (null: the host itself). */
 		let portal: { tipo: string; sectionTipo: string; target: string } | null = null;
 		if (ddoMap.length > 0 && importMode !== 'section_resource') {
 			// PORTAL-LINKING chain (PHP :1108-1251): the component_option ddo
@@ -1922,13 +2051,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					(ddo) => ddo.role === 'component_option' && ddo.tipo === optionTipo,
 				);
 				if (found === undefined) {
-					// PHP :1113-1122 skips the file. (TS checks BEFORE creating the
-					// destination record, so a config error leaves no orphan row —
-					// deliberate ordering improvement over PHP.)
+					// PHP :1113-1122 skips the file. (TS checks BEFORE the host is
+					// created — a planned host is created only in the file's transaction —
+					// so a config error leaves no orphan row: deliberate improvement over PHP.)
 					errors.push(
 						`${resolvedFileName}: empty target_ddo for role "component_option" and tipo "${optionTipo}"`,
 					);
-					return 'skipped';
+					return null;
 				}
 				// 'self' placeholder substitution (PHP :1128-1130).
 				portalDdo = found.section_tipo === 'self' ? { ...found, section_tipo: sectionTipo } : found;
@@ -1938,15 +2067,15 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			}
 			const portalTipo = String(portalDdo.tipo ?? '');
 			const portalSectionTipo = String(portalDdo.section_tipo ?? '');
-			// The portal receives the locator ON THE RESOLVED RECORD, whose id is
-			// an address in the caller's section only — a component_option ddo
-			// declared in another section would write a record of THAT section
-			// at the same number. Refused per file (a configuration error).
+			// The portal receives the locator ON THE HOST, whose id is an address in
+			// the caller's section only — a component_option ddo declared in another
+			// section would write a record of THAT section at the same number.
+			// Refused per file (a configuration error).
 			if (portalSectionTipo !== sectionTipo) {
 				errors.push(
 					`${resolvedFileName}: component_option '${portalTipo}' lives in '${portalSectionTipo}', not in the caller section '${sectionTipo}'`,
 				);
-				return 'skipped';
+				return null;
 			}
 			const portalTarget =
 				portalDdo.target_section_tipo ??
@@ -1967,91 +2096,106 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				targetComponentTipo,
 				memberMemo,
 			);
-			// The portal on the HOST record is written (the new locator): asked of the
-			// write door for that triple (req 10).
-			await assertWritableComponent(portalSectionTipo, resolvedSectionId, portalTipo);
+			// The portal on the HOST is written (the new locator): the write door (req 10).
+			await assertHostComponent(host, portalSectionTipo, portalTipo);
 			portal = { tipo: portalTipo, sectionTipo: portalSectionTipo, target: portalTarget };
+		} else {
+			// The media lands on the HOST itself: its media component, asked before
+			// anything of the file is written (the ingest re-asks it, memoized).
+			await assertHostComponent(host, sectionTipo, targetComponentTipo);
 		}
 
-		// The portal add and the role writes — BEFORE the media move (PHP order
-		// :1254-1285), the staged file still in place for the target_date capture
-		// read — in ONE transaction (RCZ-117).
+		// The role writes run BEFORE the media move (PHP order :1254-1285), the
+		// staged file still in place for the target_date capture read.
 		const mediaFilePath = join(
 			stagingDir(ctx.userId, resolvedKeyDir),
 			sanitizeSegment(resolvedTmpName),
 		);
-		const roleOptions = (prepared: FileTransactionInputs): SetComponentsDataOptions => ({
+		const mediaDate = await unitMediaDate(mediaFilePath, dates);
+		const roleOptions = (
+			hostId: number,
+			destination: MediaDestination,
+		): SetComponentsDataOptions => ({
 			ddoMap,
 			sectionTipo,
-			sectionId: resolvedSectionId,
-			targetSectionTipo,
-			targetSectionId,
+			sectionId: hostId,
+			targetSectionTipo: destination.sectionTipo,
+			targetSectionId: destination.sectionId,
 			currentFileName: resolvedFileName,
 			mediaFilePath,
-			mediaDate: prepared.mediaDate,
+			mediaDate,
 			targetComponentModel: targetComponentModel ?? '',
 			componentsTempData,
 			userId: ctx.userId,
 			principal: ctx.principal,
 			dataLang,
 			memberMemo,
-			bulkProcessId: prepared.run,
 		});
-		if (portal !== null) {
-			const linked = portal;
-			await inOneFileTransaction(mediaFilePath, async (prepared, born) => {
-				targetSectionTipo = linked.target;
-				targetSectionId = await addPortalChild(
-					linked.tipo,
-					linked.sectionTipo,
-					resolvedSectionId,
-					linked.target,
-					prepared.run,
-				);
-				born(targetSectionTipo, targetSectionId);
-				await setComponentsData(roleOptions(prepared));
-			});
-		} else if (ddoMap.length > 0) {
-			// No portal: nothing is born, so the run stays LAZY (a role that finds its
-			// component filled must mint none). The roles are authorized, then their
-			// VALUES judged by the save door in a rolled-back rehearsal — as the match
-			// modes do — so a refused value leaves no earlier role behind (RCZ-117);
-			// only then written, each save minting the run right before it lands.
-			const mediaDate = writesTargetDate
-				? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', new Map())
-				: undefined;
-			const inputs = { ...roleOptions({ mediaDate, run: null }), bulkProcessId: runId };
-			const writes = await authorizeRoleWrites(inputs);
-			await rehearseRoleWrites([{ writes, inputs }]);
-			await persistRoleWrites(writes, inputs);
-		}
-		await ingest(
-			targetSectionTipo,
-			targetSectionId,
-			resolvedKeyDir,
-			resolvedTmpName,
-			resolvedExtension,
-			resolvedFileName,
-		);
-		return 'imported';
+		const linked = portal;
+		return {
+			write: async (hostId, run, born) => {
+				let destination: MediaDestination = { sectionTipo, sectionId: hostId };
+				if (linked !== null) {
+					await assertWritableComponent(linked.sectionTipo, hostId, linked.tipo);
+					const child = await addPortalChild(
+						linked.tipo,
+						linked.sectionTipo,
+						hostId,
+						linked.target,
+						run,
+					);
+					born(linked.target, child);
+					destination = { sectionTipo: linked.target, sectionId: child };
+				}
+				if (ddoMap.length > 0) {
+					await setComponentsData({ ...roleOptions(hostId, destination), bulkProcessId: run });
+				}
+				return destination;
+			},
+			linksPortal: linked !== null,
+			// No portal on an existing host: nothing is born, so the run stays LAZY (a
+			// role that finds its component filled must mint none). The roles are
+			// authorized, then their VALUES judged by the save door in a rolled-back
+			// rehearsal — as the match modes do — so a refused value leaves no earlier
+			// role behind (RCZ-117); only then written, each save minting the run
+			// right before it lands.
+			writeRehearsed: async (hostId) => {
+				if (linked !== null) throw portalUnitNotRehearsable(resolvedFileName);
+				const destination: MediaDestination = { sectionTipo, sectionId: hostId };
+				if (ddoMap.length === 0) return destination;
+				const inputs = { ...roleOptions(hostId, destination), bulkProcessId: runId };
+				const writes = await authorizeRoleWrites(inputs);
+				await rehearseRoleWrites([{ writes, inputs }]);
+				await persistRoleWrites(writes, inputs);
+				return destination;
+			},
+			ingest: (destination) =>
+				ingest(
+					destination.sectionTipo,
+					destination.sectionId,
+					resolvedKeyDir,
+					resolvedTmpName,
+					resolvedExtension,
+					resolvedFileName,
+				),
+		};
 	};
 
 	/**
-	 * Add ONE staged file as a new child through a SPECIFIC portal, on a HOST
-	 * record — never a fresh top-level record of its own. This is the exact PHP
+	 * Prepare ONE processor output as a new child through a SPECIFIC portal, on
+	 * the HOST — never a fresh top-level record of its own. This is the exact PHP
 	 * crop_50 behaviour (:139-171): `component_portal->add_new_element` called
-	 * with a real `section_id`, once per `custom_arguments` destination — which
-	 * is why "splitting a photo" reads as filling two portals on ONE record: two
-	 * new portal-CHILD records, never new top-level rows.
+	 * once per `custom_arguments` destination — which is why "splitting a photo"
+	 * reads as filling two portals on ONE record: two new portal-CHILD records,
+	 * never new top-level rows.
 	 *
-	 * `hostSectionId` is NOT always the caller's own `section_id` — resolved by
-	 * `resolveHostSectionId` before this is called: opening an existing record's
-	 * own Other-images field uses that record directly, but the section-LIST
-	 * "Add images" button (no caller record at all) creates a FRESH host per
-	 * photo first, same as an ordinary import would, then both crop outputs
-	 * attach to that new record. Passing `callerSectionId` straight through here
-	 * — the earlier version of this function — is what produced an unaddressable
-	 * `section_id: 0` record: a portal write with no real host to write onto.
+	 * The host is NOT always the caller's own record — `planHost` resolved it
+	 * before the processor ran: opening an existing record's own Other-images
+	 * field uses that record directly, but the section-LIST "Add images" button
+	 * (no caller record at all) PLANS a fresh host per photo, created in the
+	 * file's transaction with both crop outputs' children. Passing
+	 * `callerSectionId` straight through — an earlier version — produced an
+	 * unaddressable `section_id: 0` record: a portal write with no real host.
 	 *
 	 * ROLE-WRITE SOURCING (PHP crop_50 parity): `sourceFileName`/`sourceFilePath`
 	 * are the ORIGINAL upload's name and staged path, not the output file's —
@@ -2062,22 +2206,21 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	 * output's own name (`resolvedFileName`) is used ONLY for the media file's
 	 * recorded human name, exactly like PHP's set_media_file `name`.
 	 *
-	 * Deliberately NOT `importResolvedFile`: that function's whole job is
-	 * choosing/creating a DESTINATION record (enumerate/named/default,
-	 * component_option) — a decision this path never makes, because the
-	 * processor already named the exact portal. Bending that function to
-	 * skip its own logic would be more surprising than a small, direct twin.
+	 * Deliberately NOT `prepareResolvedUnit`: that one chooses the portal
+	 * (component_option) — a decision this path never makes, because the
+	 * processor already named the exact portal.
 	 */
-	const importIntoPortal = async (
+	const preparePortalUnit = async (
 		resolvedFileName: string,
 		resolvedTmpName: string,
 		resolvedExtension: string,
 		resolvedKeyDir: string,
 		portalComponentTipo: string,
-		hostSectionId: number,
+		host: FileHost,
 		sourceFileName: string,
 		sourceFilePath: string,
-	): Promise<'imported' | 'skipped'> => {
+		dates: Map<string, DdDate | null>,
+	): Promise<FileUnit> => {
 		const portalTarget = await portalTargetSectionTipo(portalComponentTipo, sectionTipo);
 		if (portalTarget == null || portalTarget === '') {
 			throw new DedaloError('tool.unsupported_target', {
@@ -2090,47 +2233,55 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// is named by the PROCESSOR (crop_50's custom_arguments), which the
 		// declarative extractor sees even less of. Authorize before creating.
 		await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo, memberMemo);
-		// The processor's portal on the HOST record — the write door's triple (req 10).
-		await assertWritableComponent(sectionTipo, hostSectionId, portalComponentTipo);
-		// The portal add and the role writes in ONE transaction (RCZ-117).
-		let created = 0;
-		await inOneFileTransaction(sourceFilePath, async (prepared, born) => {
-			created = await addPortalChild(
-				portalComponentTipo,
-				sectionTipo,
-				hostSectionId,
-				portalTarget,
-				prepared.run,
-			);
-			born(portalTarget, created);
-			if (ddoMap.length === 0) return;
-			await setComponentsData({
-				ddoMap,
-				sectionTipo,
-				sectionId: hostSectionId,
-				targetSectionTipo: portalTarget,
-				targetSectionId: created,
-				currentFileName: sourceFileName,
-				mediaFilePath: sourceFilePath,
-				mediaDate: prepared.mediaDate,
-				targetComponentModel: targetComponentModel ?? '',
-				componentsTempData,
-				userId: ctx.userId,
-				principal: ctx.principal,
-				dataLang,
-				memberMemo,
-				bulkProcessId: prepared.run,
-			});
-		});
-		await ingest(
-			portalTarget,
-			created,
-			resolvedKeyDir,
-			resolvedTmpName,
-			resolvedExtension,
-			resolvedFileName,
-		);
-		return 'imported';
+		// The processor's portal on the HOST — the write door's triple (req 10).
+		await assertHostComponent(host, sectionTipo, portalComponentTipo);
+		const mediaDate = await unitMediaDate(sourceFilePath, dates);
+		return {
+			write: async (hostId, run, born) => {
+				await assertWritableComponent(sectionTipo, hostId, portalComponentTipo);
+				const created = await addPortalChild(
+					portalComponentTipo,
+					sectionTipo,
+					hostId,
+					portalTarget,
+					run,
+				);
+				born(portalTarget, created);
+				if (ddoMap.length > 0) {
+					await setComponentsData({
+						ddoMap,
+						sectionTipo,
+						sectionId: hostId,
+						targetSectionTipo: portalTarget,
+						targetSectionId: created,
+						currentFileName: sourceFileName,
+						mediaFilePath: sourceFilePath,
+						mediaDate,
+						targetComponentModel: targetComponentModel ?? '',
+						componentsTempData,
+						userId: ctx.userId,
+						principal: ctx.principal,
+						dataLang,
+						memberMemo,
+						bulkProcessId: run,
+					});
+				}
+				return { sectionTipo: portalTarget, sectionId: created };
+			},
+			linksPortal: true,
+			writeRehearsed: async () => {
+				throw portalUnitNotRehearsable(resolvedFileName);
+			},
+			ingest: (destination) =>
+				ingest(
+					destination.sectionTipo,
+					destination.sectionId,
+					resolvedKeyDir,
+					resolvedTmpName,
+					resolvedExtension,
+					resolvedFileName,
+				),
+		};
 	};
 
 	/**
@@ -2334,11 +2485,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				// several files (crop_50) reports them as `outputs`. An output that
 				// names its own `portalComponentTipo` (crop_50 does, from
 				// custom_arguments) is added through THAT portal on the calling
-				// record via `importIntoPortal` — no new top-level record. An output
-				// with no portal tipo falls back to `importResolvedFile`, the
-				// ordinary enumerate/named/default + component_option path, for a
-				// future processor that transforms a file without also choosing its
-				// destination.
+				// record via `preparePortalUnit` — no new top-level record. An output
+				// with no portal tipo falls back to `prepareResolvedUnit`, the
+				// ordinary component_option path, for a future processor that
+				// transforms a file without also choosing its destination. Every
+				// output is a unit of the ONE file transaction (`runFile`).
 				if (file.file_processor) {
 					const processorName = String(file.file_processor);
 					const processor = getFileProcessor(processorName);
@@ -2348,22 +2499,25 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 						);
 						continue;
 					}
-					// Resolve a REAL host record BEFORE running the processor — the same
+					// Resolve the host BEFORE running the processor — the same
 					// enumerate/named/create-fresh resolution an ordinary file goes
-					// through. crop_50's two outputs need somewhere real to attach their
-					// portals; using the raw, possibly-absent `callerSectionId` here is
+					// through. crop_50's two outputs need ONE real host to attach their
+					// portals to; using the raw, possibly-absent `callerSectionId` here is
 					// what produced an unaddressable `section_id: 0` record when this
 					// tool was launched with no caller record at all (the section-LIST
-					// "Add images" button).
-					const hostSectionId = await resolveHostSectionId(fileName, file.section_id);
-					if (hostSectionId === null) continue; // resolveHostSectionId already logged why
+					// "Add images" button). A host the import CREATES does not exist yet:
+					// it is born in the file's transaction with the outputs' children, so
+					// the processor is told no id (it only produces files — FileProcessor).
+					const host = await planHost(fileName, file.section_id);
+					if (host === null) continue; // planHost already logged why
+					const sourcePath = join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName));
 					const outcome = await processor({
 						file_name: fileName,
-						file_path: join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
+						file_path: sourcePath,
 						user_id: ctx.userId,
 						key_dir: keyDir,
 						section_tipo: sectionTipo,
-						section_id: hostSectionId,
+						section_id: host.kind === 'existing' ? host.id : null,
 						tool_config: toolConfig,
 						// PHP naming (options->file_processor_properties): the button's OWN
 						// tool_config.file_processor array, carrying this processor's
@@ -2379,35 +2533,42 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 						);
 						continue;
 					}
-					let producedAny = false;
+					const dates = new Map<string, DdDate | null>();
+					const units: FileUnit[] = [];
 					for (const output of outcome.outputs) {
-						const result =
+						const unit =
 							output.portalComponentTipo !== undefined
-								? await importIntoPortal(
+								? await preparePortalUnit(
 										output.fileName,
 										output.tmpName,
 										extension,
 										keyDir,
 										output.portalComponentTipo,
-										hostSectionId,
+										host,
 										// Role writes read the ORIGINAL upload (PHP crop_50
 										// parity): target_filename records the operator's name,
 										// target_date reads the source bytes' capture date.
 										fileName,
-										join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName)),
+										sourcePath,
+										dates,
 									)
-								: await importResolvedFile(
+								: await prepareResolvedUnit(
 										output.fileName,
 										output.tmpName,
 										extension,
 										keyDir,
-										hostSectionId,
+										host,
 										file.component_option,
+										dates,
 									);
-						if (result === 'imported') {
+						if (unit !== null) units.push(unit);
+					}
+					let producedAny = false;
+					if (units.length > 0) {
+						await runFile(host, units, () => {
 							imported += 1;
 							producedAny = true;
-						}
+						});
 					}
 					if (producedAny) {
 						filesProcessed += 1;
@@ -2506,18 +2667,22 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 				// ── enumerate / named / default: resolve the destination record,
 				// portal chain, role writes and ingest ──────────────────────────
-				const result = await importResolvedFile(
+				const host = await planHost(fileName, file.section_id);
+				if (host === null) continue; // planHost already logged why
+				const unit = await prepareResolvedUnit(
 					fileName,
 					tmpName,
 					extension,
 					keyDir,
-					file.section_id,
+					host,
 					file.component_option,
+					new Map(),
 				);
-				if (result === 'imported') {
+				if (unit === null) continue; // its error already pushed
+				await runFile(host, [unit], () => {
 					imported += 1;
 					filesProcessed += 1;
-				}
+				});
 			} catch (error) {
 				// THE FILE'S SENTENCE, never `.message` (RCZ-152): a raw fs error names
 				// absolute server paths, and a DedaloError's `message` is LOG-ONLY. The

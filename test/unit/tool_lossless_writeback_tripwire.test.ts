@@ -1009,13 +1009,13 @@ else {
 					verdict: 'new-record',
 					sites: 3,
 					reason:
-						'the three record births of an import: the explicit-id host named by the file, the fresh host for an unnamed file, and the fresh record of the section_resource mode — each written only onto the record it has just created.',
+						"the host births of an import (planHost), each inside the file's transaction or a no-op: the explicit-id host a free enumerate id names, the conflict-tolerant create of an enumerate id that EXISTS (writes nothing; a birth there is refused), and the fresh host of a named group or an unnamed file (createFreshHost) — each written only onto the record it has just created.",
 				},
 				saveComponentData: {
 					verdict: 'new-record',
-					sites: 2,
+					sites: 1,
 					reason:
-						'the portal branches: add_new_element creates the media record in the portal target and links it from the host. The write targets the record it just created, so no stored value is overwritten by it.',
+						'addPortalChild, the one portal add both portal units share: add_new_element creates the media record in the portal target and links it from the host. The write targets the record it just created, so no stored value is overwritten by it.',
 				},
 				'src/core/tools/import_execute.ts#createBulkProcessRecord': {
 					verdict: 'new-record',

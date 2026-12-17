@@ -257,3 +257,31 @@ residual, open): that run is not empty, its revert removes the host, and the fil
 reported in `errors`. Gate: R10 pins the residual. Before, the child committed at the mint,
 so the run held a write. The no-portal path stays lazy (rehearsal; a refusal mints nothing).
 Gate: `import_files_role_preflight_native` R3 pins the run non-null and empty.
+
+## Addendum 2026-12-17 (b) — a host the import CREATES joins the file's transaction (RCZ-117)
+
+Coordinator ruling 2026-12-17 (owner-delegated, following the owner's (b)): the host record the
+import creates for a file — the plain default (the list's "Add images"), a new `named` group, a free
+`enumerate` id — is created INSIDE the file's one transaction (`runFile`), with the portal child, the
+host's link and every role write. A refused value rolls the host back too: the residual the addendum
+above left open is closed. Consequences on the wire and in the run:
+
+- The run is minted before that transaction (the host create always writes). A rolled-back file
+  with a created host leaves the run EMPTY, as a rolled-back portal file onto an existing host does
+  (the `withRunMintedOnFirstWrite` "possibly empty" case); before, the committed host held a write.
+- A file processor's outputs are units of ONE transaction per upload: a refused value on any output
+  rolls back the host and EVERY output's child (before, each output committed on its own).
+- A processor is told `section_id: null` when its host is created by the import (it does not exist
+  yet while the processor runs; a processor only produces files). An existing host's id is passed as
+  before.
+- A `named` group remembers its host only after the creating file committed: a refused first file
+  takes the host with it and the group's next file creates it anew.
+- A planned `enumerate` id a concurrent create took first is not born in this run: it is probed for
+  scope inside the transaction, as before.
+
+Gates: `import_files_role_preflight_native` R10 (an "Add images" file refused by value leaves no host,
+the run empty), R11 control, R12 (`named`: refused first file, second file creates the host anew),
+R13 (`enumerate` free id: no record, counter unchanged), R14 (a two-output processor, the second
+output refused: no host, no child), R15 control. Mutants red: the create outside the transaction
+(R10/R12/R13/R14), the group remembered at the create (R12), one transaction per output (R14), the
+enumerate create committed on its own (R13).

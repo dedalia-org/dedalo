@@ -55,6 +55,16 @@
  *      (left marked "born in this run" it would be written unprobed).
  *   R3 also pins the run: minted before the transaction (the portal add writes),
  *      it survives the rollback EMPTY — the first-write registry's contract.
+ *   R10 (RCZ-117, coordinator ruling 2026-12-17) an "Add images" import (section
+ *      mode, no caller record) refused by value leaves NO host: the record the
+ *      import creates joins the file's one transaction; the run stays, empty.
+ *      R11 control: a stored value creates the host, links the child, writes roles.
+ *   R12 'named': the group's first file refused takes its host with it; the
+ *      group's second file creates the host anew (the group remembers a host only
+ *      after its file committed).
+ *   R13 'enumerate', a free id: refused — no record at the id, counter unchanged.
+ *   R14 a processor splitting the upload in two, on a created host, the SECOND
+ *      output refused: no host, no child (one transaction per upload). R15 control.
  *
  * SITUATION: the generic `test` TLD — test3 records created at runtime (root,
  * a global admin: no permission noise; the refusals here are ROUTING, which
@@ -81,6 +91,7 @@ import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import * as matrixModule from '../../src/core/db/matrix.ts';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { isInTransaction, sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/index.ts';
 import * as fileDate from '../../src/core/media/file_date.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { requireMediaRoot } from '../../src/core/media/path.ts';
@@ -776,44 +787,228 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		// authorization probes the record under their own doors whatever the memo says
 		expect(probed).toContain(`${SECTION}/${reissued} tool_import_files.import_files`);
 	}, 120_000);
-	test('R10 KNOWN OPEN (RCZ-117 residual): an "Add images" import refused by value keeps the FRESH host it created — nothing else', async () => {
-		// The host the import creates for the file (section mode, no caller record)
-		// is created BEFORE the file transaction, so a refused value rolls back the
-		// child, the link and the roles but not the host. This leg PINS today's
-		// behaviour: fixing the residual turns it red — update the reference, the
-		// fragment and this leg together.
-		stage(`${TOKEN}-r10.jpg`);
-		const before = await test3Ceiling();
-		const result = await runImport({
-			section_tipo: SECTION,
-			tipo: MEDIA,
-			key_dir: KEY_DIR,
-			tool_config: {
-				import_mode: 'section',
-				ddo_map: [
-					{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
-					{ role: 'component_option', tipo: PORTAL, section_tipo: SECTION },
-					filenameRole,
-					VALUE_ROLE,
-				],
-			},
-			components_temp_data: [{ ...VALUE_ROLE, entries: ['not an item'] }],
-			files_data: [
-				{ name: `${TOKEN}-r10.jpg`, tmp_name: `${TOKEN}-r10.jpg`, component_option: PORTAL },
-			],
-		});
+	/** The test3 records above `before` that exist now (every one goes to the sweep). */
+	async function survivorsSince(before: number): Promise<number[]> {
 		const survivors: number[] = [];
 		for (let id = before + 1; id <= (await test3Ceiling()); id++) {
 			if ((await readMatrixRecord('matrix_test', SECTION, id)) !== null) survivors.push(id);
 		}
-		scratchIds.push(...survivors);
+		for (const id of survivors) if (!scratchIds.includes(id)) scratchIds.push(id);
+		return survivors;
+	}
+
+	/** A section-mode request with NO caller record: the import creates each file's host. */
+	const createdHostRequest = (
+		names: string[],
+		numberEntries: unknown[],
+		options: { nameMode?: string; processor?: string } = {},
+	) => ({
+		section_tipo: SECTION,
+		tipo: MEDIA,
+		key_dir: KEY_DIR,
+		tool_config: {
+			import_mode: 'section',
+			...(options.nameMode === undefined ? {} : { import_file_name_mode: options.nameMode }),
+			ddo_map: [
+				{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+				{ role: 'component_option', tipo: PORTAL, section_tipo: SECTION },
+				filenameRole,
+				VALUE_ROLE,
+			],
+			...(options.processor === undefined
+				? {}
+				: { file_processor: [{ function_name: options.processor }] }),
+		},
+		components_temp_data: [{ ...VALUE_ROLE, entries: numberEntries }],
+		files_data: names.map((name) => ({
+			name,
+			tmp_name: name,
+			component_option: PORTAL,
+			...(options.processor === undefined
+				? {}
+				: { extension: 'jpg', file_processor: options.processor }),
+		})),
+	});
+
+	/**
+	 * Refuse the `nth` save of the number role (1-based) as the save door refuses a
+	 * value (record.save_failed, inside the file's transaction); every other save runs.
+	 */
+	function refuseNumberSave(nth: number): { restore: () => void; refusedOn: number[] } {
+		const original = saveModule.saveComponentData;
+		const refusedOn: number[] = [];
+		let seen = 0;
+		const spy = spyOn(saveModule, 'saveComponentData').mockImplementation(async (options) => {
+			if (options.componentTipo === NUMBER && ++seen === nth) {
+				refusedOn.push(options.sectionId);
+				throw new DedaloError('record.save_failed', {
+					coordinates: { tool: 'tool_import_files', tipo: NUMBER },
+					message: 'refused by the gate',
+				});
+			}
+			return original(options);
+		});
+		return { restore: () => spy.mockRestore(), refusedOn };
+	}
+
+	/** A copy of `ids`, ascending. */
+	const ascending = (ids: number[]): number[] => [...ids].sort((a, b) => a - b);
+
+	/** The one created host among `survivors` (the record whose portal holds children). */
+	async function hostAmong(survivors: number[]): Promise<number> {
+		const hosts: number[] = [];
+		for (const id of survivors) if ((await portalChildrenOf(id)).length > 0) hosts.push(id);
+		expect(hosts).toHaveLength(1);
+		return mustGet(hosts[0], 'the created host');
+	}
+
+	test('R10 an "Add images" import refused by value leaves NO host record: the creation joins the file transaction (RCZ-117)', async () => {
+		// Coordinator ruling 2026-12-17 (after the owner's (b)): the host the import
+		// creates for the file (section mode, no caller record) is created INSIDE the
+		// file's transaction, so a refused value rolls it back with the child, the
+		// link and the roles. It used to commit before the transaction and survive.
+		const name = `${TOKEN}-r10.jpg`;
+		const staged = stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(createdHostRequest([name], ['not an item']));
+		const survivors = await survivorsSince(before);
 		expect(result.imported).toBe(0);
 		expect(result.errors).toHaveLength(1);
-		// exactly the fresh host, with no child link and no role value
-		expect(survivors).toHaveLength(1);
-		const fresh = mustGet(survivors[0], 'the fresh host');
-		expect(await portalChildrenOf(fresh)).toEqual([]);
-		expect(await filenameOf(fresh)).toEqual([]);
-		expect(await numberOf(fresh)).toEqual([]);
+		expect(result.errors[0]).toContain(name);
+		expect(survivors).toEqual([]);
+		expect(existsSync(staged)).toBe(true);
+		// the run, minted before the transaction (it creates the host), survives EMPTY
+		const run = mustGet(result.bulk_process_id, 'the run minted before the transaction');
+		const carried = (await sql.unsafe(
+			'SELECT count(*)::int AS n FROM matrix_time_machine WHERE bulk_process_id = $1',
+			[run],
+		)) as { n: number }[];
+		expect(carried[0]?.n).toBe(0);
 	}, 60_000);
+
+	test('R11 control: the same "Add images" import with a stored value creates the host, links the child, writes both roles', async () => {
+		const name = `${TOKEN}-r11.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(createdHostRequest([name], [{ value: 7 }]));
+		const survivors = await survivorsSince(before);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(1);
+		const host = await hostAmong(survivors);
+		const children = await portalChildrenOf(host);
+		expect(children).toHaveLength(1);
+		expect(ascending(survivors)).toEqual(ascending([host, ...children]));
+		expect(await mediaOf(mustGet(children[0], 'child'))).not.toBeNull();
+		const names = (await filenameOf(host)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([name]);
+		const numbers = (await numberOf(host)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+	}, 120_000);
+
+	test("R12 'named': a group's first file refused by value takes its host with it — the group's next file creates the host anew", async () => {
+		// The group remembers its host only once the file COMMITTED: remembered at the
+		// create, the next file would bind a record the rollback removed.
+		const first = `${TOKEN}-r12-a.jpg`;
+		const second = `${TOKEN}-r12-b.jpg`;
+		stage(first);
+		stage(second);
+		const before = await test3Ceiling();
+		const refusal = refuseNumberSave(1);
+		let result: ImportData;
+		try {
+			result = await runImport(
+				createdHostRequest([first, second], [{ value: 7 }], { nameMode: 'named' }),
+			);
+		} finally {
+			refusal.restore();
+		}
+		const survivors = await survivorsSince(before);
+		// the situation: file 1's number save was refused, on the host it created
+		expect(refusal.refusedOn).toHaveLength(1);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]?.startsWith(`${first}: `)).toBe(true);
+		expect(result.imported).toBe(1);
+		// ONE host — file 2's — holding file 2's child and roles, nothing of file 1
+		const host = await hostAmong(survivors);
+		const children = await portalChildrenOf(host);
+		expect(children).toHaveLength(1);
+		expect(ascending(survivors)).toEqual(ascending([host, ...children]));
+		const names = (await filenameOf(host)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual([second]);
+		const numbers = (await numberOf(host)) as { value?: unknown }[];
+		expect(numbers.map((item) => item.value)).toEqual([7]);
+		// born by its own create: the host's creation row carries the run
+		const created = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND section_id = $2 AND bulk_process_id = $3 AND tipo = $1`,
+			[SECTION, host, mustGet(result.bulk_process_id, 'the run')],
+		)) as { n: number }[];
+		expect(created[0]?.n).toBe(1);
+	}, 120_000);
+
+	test("R13 'enumerate', a FREE id: a refused value leaves no record at the id and the counter where it was", async () => {
+		const free = (await currentCounterFloor('matrix_test', SECTION)) + 1;
+		const name = `${free}-${TOKEN}-r13.jpg`;
+		stage(name);
+		const floor = await currentCounterFloor('matrix_test', SECTION);
+		const before = await test3Ceiling();
+		const result = await runImport(
+			createdHostRequest([name], ['not an item'], { nameMode: 'enumerate' }),
+		);
+		const survivors = await survivorsSince(before);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toContain(name);
+		expect(await readMatrixRecord('matrix_test', SECTION, free)).toBeNull();
+		expect(survivors).toEqual([]);
+		expect(await currentCounterFloor('matrix_test', SECTION)).toBe(floor);
+	}, 60_000);
+
+	/** A test processor that SPLITS the upload in two, both added through PORTAL on the host. */
+	const PAIR = 'zz_rcz117_pair';
+	registerFileProcessor(PAIR, async (input) => {
+		const source = String(input.file_path);
+		const stem = String(input.file_name).replace(/\.jpg$/, '');
+		const outputs = ['_obverse.jpg', '_reverse.jpg'].map((suffix) => {
+			const tmpName = `${stem}${suffix}`;
+			copyFileSync(source, join(stagingDir(USER_ID, KEY_DIR), tmpName));
+			return { tmpName, fileName: tmpName, portalComponentTipo: PORTAL };
+		});
+		return { ok: true, message: '', outputs };
+	});
+
+	test('R14 a processor that splits the upload, on a host the import creates: the SECOND output refused by value rolls back the host and BOTH children (one transaction per upload)', async () => {
+		const name = `${TOKEN}-r14.jpg`;
+		const staged = stage(name);
+		const before = await test3Ceiling();
+		const refusal = refuseNumberSave(2);
+		let result: ImportData;
+		try {
+			result = await runImport(createdHostRequest([name], [{ value: 7 }], { processor: PAIR }));
+		} finally {
+			refusal.restore();
+		}
+		const survivors = await survivorsSince(before);
+		// the situation: output 1's roles saved, output 2's number refused
+		expect(refusal.refusedOn).toHaveLength(1);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]?.startsWith(`${name}: `)).toBe(true);
+		expect(survivors).toEqual([]);
+		expect(existsSync(staged)).toBe(true);
+	}, 60_000);
+
+	test('R15 control: the same split upload with no refusal creates ONE host holding both children', async () => {
+		const name = `${TOKEN}-r15.jpg`;
+		stage(name);
+		const before = await test3Ceiling();
+		const result = await runImport(createdHostRequest([name], [{ value: 7 }], { processor: PAIR }));
+		const survivors = await survivorsSince(before);
+		expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+		expect(result.imported).toBe(2);
+		const host = await hostAmong(survivors);
+		const children = await portalChildrenOf(host);
+		expect(children).toHaveLength(2);
+		expect(ascending(survivors)).toEqual(ascending([host, ...children]));
+	}, 120_000);
 });

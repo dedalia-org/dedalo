@@ -36,23 +36,28 @@ export interface FileProcessorOutput {
 	 * The display name recorded for this output's media file (e.g.
 	 * `<stem>_crop-0.<ext>`) — the human name the ingest stores, like PHP's
 	 * set_media_file `name`. NOT what the target_filename role writes: that role
-	 * records the ORIGINAL upload name (PHP crop_50 parity — see importIntoPortal
+	 * records the ORIGINAL upload name (PHP crop_50 parity — see preparePortalUnit
 	 * in tool_import_files' index.ts).
 	 */
 	fileName: string;
 	/**
 	 * The PORTAL component tipo this output must be added through, on the
-	 * CALLING record itself (no new top-level record — PHP crop_50 :139-148
-	 * uses the caller's own `section_id` for every `custom_arguments`
-	 * destination). When set, the per-file loop skips its normal
-	 * destination-resolution entirely and adds one child through this exact
-	 * portal (`import_files()`'s `importIntoPortal`). Omit it for a processor
-	 * whose outputs should go through the ordinary enumerate/named/default +
+	 * file's HOST record (no new top-level record — PHP crop_50 :139-148 uses
+	 * the caller's own `section_id` for every `custom_arguments` destination).
+	 * When set, the per-file loop adds one child through this exact portal
+	 * (`import_files()`'s `preparePortalUnit`) instead of choosing one. Omit it
+	 * for a processor whose outputs should go through the ordinary
 	 * component_option path instead.
 	 */
 	portalComponentTipo?: string;
 }
 
+/**
+ * A processor's input carries the file (`file_name`, `file_path`, `key_dir`), the
+ * caller (`user_id`, `section_tipo`) and `section_id`: the HOST record's id when it
+ * exists before the import, `null` when the import CREATES it — then it is born in
+ * the file's one transaction, after the processor ran (RCZ-117).
+ */
 export type FileProcessor = (input: Record<string, unknown>) => Promise<{
 	ok: boolean;
 	message: string;
@@ -60,9 +65,9 @@ export type FileProcessor = (input: Record<string, unknown>) => Promise<{
 	 * A processor that SPLITS one upload into several new files (crop_50: one
 	 * photo -> obverse + reverse) reports them here instead of transforming the
 	 * source in place. The `import_files` per-file loop then runs each output
-	 * through the ordinary destination-resolution + portal + ingest path, exactly
-	 * as if it had been uploaded directly — the processor only ever produces
-	 * files, it never creates a record itself.
+	 * through the ordinary portal + role + ingest path, exactly as if it had
+	 * been uploaded directly, every output in the file's ONE transaction — the
+	 * processor only ever produces files, it never creates a record itself.
 	 */
 	outputs?: FileProcessorOutput[];
 }>;
