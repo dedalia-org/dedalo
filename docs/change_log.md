@@ -1692,6 +1692,21 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-18-maintenance-lane-operator-slot-and-cap`.
 
+- **The user activity panel now shows each user's whole history on new installations too; the daily activity statistics are saved every night.**
+
+    The activity panel of a user record shows the user's whole history from saved daily statistics,
+    plus the activity of the days not yet saved. Nothing saved those statistics: on a new installation
+    the panel showed only the last year, and on an upgraded one it got slower to open every day as the
+    unsaved days piled up.
+
+    Now every night at 03:00 (the server's local time), and once shortly after the server starts, a
+    background job saves each user's activity days up to yesterday. The job runs on the maintenance
+    lane, one at a time, and can be stopped like any other job; the next one continues where it
+    stopped. Set `DEDALO_USER_STATS_SCHEDULER_ENABLED=false` on a copy of an installation that shares
+    its database, so the copy does not write the live installation's statistics.
+
+    Wire contract: `WC-2026-08-12-user-activity-full-history`.
+
 - **The publication activity log now refuses a second row for the same record; an updated installation starts that log empty to get there.**
 
     Every Dédalo table that stores records allows one row per record, except the publication activity log (`matrix_activity_diffusion`): new installations created it without that rule, although the database settings declare it. New installations now include it. An updated installation adds it in the background after the server starts: because v7 is still in beta, the publication activity log is emptied to do so, and the server log says how many rows were removed. Its history of past publications and any pending unpublish retries are lost; the next publication starts the log again.

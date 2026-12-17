@@ -462,18 +462,7 @@ export async function updateUserActivityStats(
 		errors: [],
 	};
 
-	// last aggregated day (newest stats row of the user)
-	const lastRows = (await sql.unsafe(
-		'SELECT date FROM matrix_stats WHERE (relation @> $1::text::jsonb OR relation @> $2::text::jsonb) ORDER BY id DESC LIMIT 1',
-		[...userLocatorFilterPair(UA_USER, userId)],
-	)) as {
-		date: Record<string, { start?: { year?: number; month?: number; day?: number } }[]> | null;
-	}[];
-	const lastStart = lastRows[0]?.date?.[UA_DATE]?.[0]?.start;
-	let lastAggregated: Date | null = null;
-	if (lastStart?.year && lastStart.month && lastStart.day) {
-		lastAggregated = new Date(lastStart.year, lastStart.month - 1, lastStart.day);
-	}
+	const lastAggregated = await lastSavedStatsDay(userId);
 
 	// LEDGER — coverage plan §4.4 D5, CLOCK INCONSISTENCY, KNOWN-OPEN AND UNGATED.
 	// today/yesterday are derived from the PROCESS-LOCAL clock, while the widget
@@ -485,28 +474,19 @@ export async function updateUserActivityStats(
 	// part of every day. No gate: pinning either clock would freeze the
 	// divergence as a contract. Fixing it is a behaviour change and needs a
 	// wire-contract entry.
-	const now = new Date();
-	const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-	const yesterday = new Date(today.getTime() - 24 * 3600 * 1000);
-	if (lastAggregated !== null && lastAggregated.getTime() >= yesterday.getTime()) {
+	const window = catchUpWindow(lastAggregated);
+	if (window === null) {
 		response.ok = true;
 		response.value = 0;
 		response.msg = 'Stats are already updated';
 		return response;
 	}
 
-	const isoDate = (date: Date): string =>
-		`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-			date.getDate(),
-		).padStart(2, '0')}`;
-
 	// activity scan: [day after last, today)
-	const from =
-		lastAggregated !== null ? isoDate(new Date(lastAggregated.getTime() + 24 * 3600 * 1000)) : null;
 	const { tallies, rows: rowCount } = await aggregateActivity(
 		userId,
-		from,
-		isoDate(today),
+		window.from,
+		window.until,
 		pageRows,
 	);
 
@@ -541,6 +521,135 @@ export async function updateUserActivityStats(
 	return response;
 }
 
+/**
+ * The newest SAVED stats day of one user — the date of their newest dd1521 row (by
+ * id: the writer only appends, so the newest row is where it resumes), or null
+ * when they have none or it carries no full day.
+ */
+async function lastSavedStatsDay(userId: number): Promise<Date | null> {
+	const lastRows = (await sql.unsafe(
+		'SELECT date FROM matrix_stats WHERE (relation @> $1::text::jsonb OR relation @> $2::text::jsonb) ORDER BY id DESC LIMIT 1',
+		[...userLocatorFilterPair(UA_USER, userId)],
+	)) as {
+		date: Record<string, { start?: { year?: number; month?: number; day?: number } }[]> | null;
+	}[];
+	const lastStart = lastRows[0]?.date?.[UA_DATE]?.[0]?.start;
+	if (!(lastStart?.year && lastStart.month && lastStart.day)) return null;
+	return new Date(lastStart.year, lastStart.month - 1, lastStart.day);
+}
+
+/** A local calendar day as `YYYY-MM-DD`. */
+function isoDay(date: Date): string {
+	const month = String(date.getMonth() + 1).padStart(2, '0');
+	const day = String(date.getDate()).padStart(2, '0');
+	return `${date.getFullYear()}-${month}-${day}`;
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+
+/**
+ * The days one user's incremental fill would aggregate: `[from, until)` — from the
+ * day after their last saved day (or the beginning) up to TODAY exclusive, so the
+ * last day saved is yesterday (today is never saved: it is not over). Null when they
+ * are already caught up (their last saved day is yesterday or later). The ONE window
+ * of updateUserActivityStats and of the nightly catch-up's selection, so the users
+ * the catch-up picks are exactly the users the fill has work for. The process-local
+ * clock — see the D5 ledger in updateUserActivityStats.
+ */
+function catchUpWindow(
+	lastAggregated: Date | null,
+	now: Date = new Date(),
+): { from: string | null; until: string } | null {
+	const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+	const yesterday = new Date(today.getTime() - DAY_MS);
+	if (lastAggregated !== null && lastAggregated.getTime() >= yesterday.getTime()) return null;
+	const from = lastAggregated === null ? null : isoDay(new Date(lastAggregated.getTime() + DAY_MS));
+	return { from, until: isoDay(today) };
+}
+
+/** Whether one user has at least one activity row in `[from, until)` — an index probe (whoScope), never a scan. */
+async function hasActivityIn(userId: number, from: string | null, until: string): Promise<boolean> {
+	const params: unknown[] = [];
+	const scope = [whoScope(userId, params)];
+	params.push(until);
+	scope.push(`a."timestamp" < date($${params.length})`);
+	if (from !== null) {
+		params.push(from);
+		scope.push(`a."timestamp" >= date($${params.length})`);
+	}
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM matrix_activity a WHERE ${scope.join(' AND ')} LIMIT 1`,
+		params,
+	)) as unknown[];
+	return rows.length > 0;
+}
+
+/**
+ * THE NIGHTLY CATCH-UP'S POPULATION (RCZ-143): every user (dd128 record) with activity
+ * after their last saved stats day and before today — the users the incremental fill
+ * has work for, in id order. Per user: the newest dd1521 day, then ONE indexed
+ * existence probe over the window; a caught-up user costs the first read only.
+ */
+export async function usersWithActivityToAggregate(now: Date = new Date()): Promise<number[]> {
+	const users = (await sql.unsafe(
+		'SELECT section_id FROM matrix_users WHERE section_tipo = $1 ORDER BY section_id',
+		[USERS_SECTION],
+	)) as { section_id: number | string }[];
+	const pending: number[] = [];
+	for (const { section_id } of users) {
+		const userId = Number(section_id);
+		const window = catchUpWindow(await lastSavedStatsDay(userId), now);
+		if (window !== null && (await hasActivityIn(userId, window.from, window.until))) {
+			pending.push(userId);
+		}
+	}
+	return pending;
+}
+
+/** What one catch-up pass did — the job's data frame and its log line. */
+export interface UserStatsCatchUpReport {
+	users: number;
+	days: number;
+	errors: string[];
+	stopped: boolean;
+}
+
+/**
+ * ONE CATCH-UP PASS (RCZ-143): the incremental fill (updateUserActivityStats) for every
+ * user with activity since their last saved day. Authored by the system, named
+ * (saveDayUnlessPresent: SUPERUSER_ID, RCY-071). A user whose fill fails is reported
+ * and the pass goes on; the signal stops it BETWEEN users (every saved day stands).
+ */
+export async function runUserStatsCatchUp(
+	options: {
+		signal?: AbortSignal;
+		/** The pass's population (default: usersWithActivityToAggregate) — a gate's scratch subset. */
+		users?: readonly number[];
+	} = {},
+): Promise<UserStatsCatchUpReport> {
+	const report: UserStatsCatchUpReport = { users: 0, days: 0, errors: [], stopped: false };
+	for (const userId of options.users ?? (await usersWithActivityToAggregate())) {
+		if (options.signal?.aborted === true) {
+			report.stopped = true;
+			break;
+		}
+		await catchUpOneUser(userId, report);
+	}
+	return report;
+}
+
+/** One user of a pass: counted, its saved days added, a failure reported — never thrown. */
+async function catchUpOneUser(userId: number, report: UserStatsCatchUpReport): Promise<void> {
+	report.users += 1;
+	try {
+		const result = await updateUserActivityStats(userId);
+		if (Array.isArray(result.value)) report.days += result.value.length;
+		if (!result.ok) report.errors.push(`user ${userId}: ${result.msg}`);
+	} catch (error) {
+		report.errors.push(`user ${userId}: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
 /** Save one day's aggregate unless the user already has it; true when it was saved. */
 async function saveDayUnlessPresent(
 	totals: Record<string, unknown>[],
@@ -559,8 +668,8 @@ async function saveDayUnlessPresent(
 		[...userLocatorFilterPair(UA_USER, userId), year, month, dayNum],
 	)) as unknown[];
 	if (exists.length > 0) return false;
-	// The incremental fill has no human door (no production caller presses it): the
-	// system authors it, named — never a defaulted actor (RCY-071).
+	// The incremental fill's door is the nightly catch-up job (user_stats_scheduler.ts,
+	// RCZ-143), no human: the system authors it, named — never a defaulted actor (RCY-071).
 	await saveUserActivity(totals, userId, 'day', year, month, dayNum, SUPERUSER_ID);
 	return true;
 }
@@ -849,7 +958,9 @@ export interface SavedStatsBounds {
  * a fixed window (WC-2026-08-12-user-activity-full-history): the widget reads
  * the saved range this returns, and aggregates the raw log only for the tail
  * AFTER `lastDay` — so the cost of "everything" is the pre-aggregated rows,
- * which is what the nightly catch-up built them for.
+ * which is what the nightly catch-up built them for: the maintenance-lane job
+ * user_stats_scheduler.ts submits every night at 03:00 and once after boot
+ * (runUserStatsCatchUp, RCZ-143), saving each user's days up to yesterday.
  *
  * Same `make_date` triple as `crossUsersRangeData` deliberately — one date
  * expression, one exposure: the ledgered D15 (year/month-only rows excluded)

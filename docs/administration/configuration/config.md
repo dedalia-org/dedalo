@@ -4697,6 +4697,30 @@ DEDALO_RETENTION_SCHEDULER_ENABLED=false
 
 ---
 
+### User activity statistics scheduler
+
+DEDALO_USER_STATS_SCHEDULER_ENABLED `bool`
+
+Whether **this** server saves each user's daily activity statistics by itself: every night
+at 03:00 (the server's local time), and once shortly after it starts, a background job adds the
+days each user has worked since their statistics were last saved, up to yesterday. These saved
+days are what the user activity panel of a user record shows as the user's whole history; without
+them it shows only the last year, and it gets slower to open as the unsaved days pile up.
+
+The job runs on the maintenance lane, one at a time, owned by the root user; it can be stopped
+like any other job, and the next one continues where it stopped.
+
+Set it to `false` on an instance that shares a database with the live installation — a
+maintenance or smoke-test copy — where it would write the live installation's statistics.
+
+```bash
+DEDALO_USER_STATS_SCHEDULER_ENABLED=false
+```
+
+*Default: true*
+
+---
+
 ### Defining the slow request threshold
 
 DEDALO_SLOW_REQUEST_MS `int`

@@ -366,6 +366,14 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	'core/retention/scheduler.ts:drain',
 	'core/retention/scheduler.ts:started',
 	'core/retention/scheduler.ts:timer',
+	// User-stats catch-up scheduler (RCZ-143): process-lifetime timer handles armed by
+	// startUserStatsScheduler / released by stopUserStatsScheduler, and the id of the pass
+	// this process last submitted (a second pass is never queued behind a live one).
+	// Request-INDEPENDENT.
+	'core/area_maintenance/user_stats_scheduler.ts:firstTimer',
+	'core/area_maintenance/user_stats_scheduler.ts:lastPassId',
+	'core/area_maintenance/user_stats_scheduler.ts:nightTimer',
+	'core/area_maintenance/user_stats_scheduler.ts:nightly',
 	// Login-timing decoy hash (foundation audit AUTHZ-03): a memoized Argon2id
 	// hash of a random string, verified against on the no-user / legacy-hash
 	// failure paths so login timing never reveals whether an account exists.

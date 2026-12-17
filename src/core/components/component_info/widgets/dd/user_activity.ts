@@ -20,14 +20,20 @@
  *   rows over their OWN span (savedStatsDayBounds → crossUsersRangeData), then
  *   merge the raw activity log for the TAIL after the last saved day (today
  *   included, since today is never saved). Cost is the aggregate the nightly
- *   catch-up already built, plus however far behind that catch-up is.
+ *   catch-up already built, plus however far behind that catch-up is. The
+ *   catch-up is a maintenance-lane job the server submits every night at 03:00
+ *   and once after boot (area_maintenance/user_stats_scheduler.ts, RCZ-143): it
+ *   saves each user's days up to yesterday, so on a running install the tail is
+ *   today and at most the days since the last pass.
  *
  *   NO SAVED HISTORY — nothing to bound the read with, so the raw log is
  *   aggregated over the fallback window (last year .. today). This is the one
  *   place a bound is imposed rather than derived, and it is deliberate: an
  *   unbounded live aggregation over an actor with millions of rows is the
  *   statement-timeout this subsystem was rewritten to avoid (user_stats.ts
- *   aggregateActivity). A user in this state has never been aggregated at all.
+ *   aggregateActivity). A user in this state has never been aggregated at all:
+ *   a brand-new user before their first night, or an install whose catch-up is
+ *   switched off (DEDALO_USER_STATS_SCHEDULER_ENABLED=false).
  *
  * One output item per IPO entry: {widget, key, widget_id:'totals', value}
  * where value is the canonical {who, what, where, when, publish} or null.
@@ -156,7 +162,7 @@ export async function resolveActivityTotals(
 ): Promise<CanonicalTotals | null> {
 	const bounds = await deps.savedStatsDayBounds(userId);
 
-	// No saved history — the catch-up has never run for this user. Aggregate the
+	// No saved history — the nightly catch-up has not reached this user yet. Aggregate the
 	// raw log over the FALLBACK window only (see the header: the one imposed
 	// bound, against an unbounded scan of a millions-of-rows actor).
 	if (bounds === null) {

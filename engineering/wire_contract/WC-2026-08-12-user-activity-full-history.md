@@ -146,3 +146,28 @@ scratch fixture; no fixture response changes.
 only). Its TS pins (the saved stats day two days ago plus today's activity row,
 merged) moved verbatim to `test/unit/get_widget_data_native.test.ts`. The PHP
 tier-1 defect pin is a fossil in the kept frozen JSON.
+
+
+## Addendum 2026-12-18 — the nightly catch-up now exists (RCZ-143)
+
+This entry relied on "the nightly catch-up", but no production code ran it. The
+incremental fill (`updateUserActivityStats`) was called only by the gates. On a fresh
+install no `dd1521` row was ever written, so every user stayed in the
+`bounds === null` branch (the last year only). On a migrated install the saved span
+stopped at the migration date, and the raw tail grew without bound.
+
+Now `src/core/area_maintenance/user_stats_scheduler.ts` submits a MAINTENANCE-lane job
+every night at 03:00 local time, and once about two minutes after boot. The job is owned
+by the system actor (`SUPERUSER_ID`, which also authors every saved row, RCY-071). For
+each user with activity after their last saved day and before today
+(`usersWithActivityToAggregate`), it runs the incremental fill (`runUserStatsCatchUp`).
+Only one pass is live at a time; a stopped pass ends between users, and the next pass
+resumes. `DEDALO_USER_STATS_SCHEDULER_ENABLED=false` turns it off on a copy that shares
+the live database.
+
+Wire: nothing in the widget's shape changes. What changes is which branch a user is
+in. After their first night every user with activity has saved history, so "the whole
+history" holds on a fresh install too. The live tail is today plus the days since the
+last pass. Gate: `test/unit/user_stats_catchup_native.test.ts`, which covers the
+population, the pass and its author, one job at a time on the maintenance lane, the boot
+and nightly timers, and the server wiring.

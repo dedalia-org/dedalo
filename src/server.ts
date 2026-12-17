@@ -1983,6 +1983,14 @@ async function shutdownGracefully(
 	} catch (error) {
 		console.error('[shutdown] stopping retention scheduler failed:', error);
 	}
+	try {
+		const { stopUserStatsScheduler } = await import(
+			'./core/area_maintenance/user_stats_scheduler.ts'
+		);
+		stopUserStatsScheduler();
+	} catch (error) {
+		console.error('[shutdown] stopping user-stats scheduler failed:', error);
+	}
 	// Stop ACCEPTING; in-flight requests keep running until the drain deadline.
 	for (const server of servers) server.stop();
 	const deadline = Date.now() + config.ops.shutdownGraceMs;
@@ -2461,6 +2469,23 @@ export async function startServer() {
 			}
 		} catch (error) {
 			console.error('[retention] scheduler boot failed — retention windows will not run:', error);
+		}
+
+		// USER-STATS CATCH-UP (RCZ-143): the nightly maintenance-lane job that saves each
+		// user's activity days (dd1521) — what the user_activity widget reads as the whole
+		// history. Off on an instance sharing a database it does not own.
+		try {
+			if (readString('DEDALO_USER_STATS_SCHEDULER_ENABLED') !== 'false') {
+				const { startUserStatsScheduler } = await import(
+					'./core/area_maintenance/user_stats_scheduler.ts'
+				);
+				startUserStatsScheduler();
+			}
+		} catch (error) {
+			console.error(
+				'[user_stats] scheduler boot failed — activity stats will not be saved:',
+				error,
+			);
 		}
 
 		// TOOL BOOT HOOKS (ToolServerModule.onBoot — e.g. tool_export's TTL

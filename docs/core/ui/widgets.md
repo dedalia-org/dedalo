@@ -288,8 +288,20 @@ the pre-aggregated user-stats pipeline (`src/core/area_maintenance/user_stats.ts
     saved rows is the one bounded case: their raw log is aggregated over the last
     365 days and a warning naming the user is logged, because an unbounded live
     aggregation over a multi-million-row actor is the statement timeout this
-    pipeline exists to avoid. Run the user-stats catch-up to give such a user a
-    real history.
+    pipeline exists to avoid.
+
+!!! note "Where the saved days come from"
+    Every night at 03:00 (the server's local time), and once shortly after the
+    server starts, Dédalo runs a background job on the maintenance lane that saves
+    each user's activity days up to yesterday — for every user with activity since
+    their last saved day, starting from that day (`user_stats_scheduler.ts`,
+    `runUserStatsCatchUp`). So on a running installation the live tail is today plus
+    any day since the last pass, and a user with no saved history is one who has not
+    been through a night yet. The job is owned by the root user, runs one at a time,
+    and can be stopped like any job; the next pass continues where it stopped. Turn
+    it off with `DEDALO_USER_STATS_SCHEDULER_ENABLED=false` only on a copy that shares
+    the live installation's database. The per-user full rebuild (Maintenance →
+    user statistics) remains for a user whose saved days are wrong.
 
 !!! warning "A day aggregated twice is counted once"
     A `dd1521` row IS that day's totals, and the stats writer only ever appends
