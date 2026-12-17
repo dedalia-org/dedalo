@@ -368,7 +368,7 @@ export function pruneFragmentFolder(
 	let kept = 1;
 	let removed = 0;
 	for (const entry of entries) {
-		if (kept < FRAGMENT_FOLDER_MAX && held + entry.size <= budgetBytes) {
+		if (!entry.debris && kept < FRAGMENT_FOLDER_MAX && held + entry.size <= budgetBytes) {
 			held += entry.size;
 			kept += 1;
 		} else {
@@ -378,20 +378,37 @@ export function pruneFragmentFolder(
 	return removed;
 }
 
-/** The folder's fragments other than `keep`, with mtime and size; null when unreadable. */
+/**
+ * How old an atomic-writer temp (`….tmp.<pid>.<uuid>.<ext>`, atomic.ts tempSibling)
+ * must be before the prune treats it as a crashed cut's debris. A younger one is
+ * ANOTHER cut in progress — the watermark pass's intermediate or the final temp —
+ * and is never evicted under it (review of 1fc61a2df7). A day is far past any cut.
+ */
+export const FRAGMENT_TEMP_DEBRIS_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The folder's fragments other than `keep`, with mtime and size; null when
+ * unreadable. A fresh temp (a cut in progress) is left out; a stale one is
+ * `debris`, always evicted.
+ */
 function fragmentEntries(
 	dir: string,
 	keep: string,
-): { path: string; mtimeMs: number; size: number }[] | null {
+	now: number = Date.now(),
+): { path: string; mtimeMs: number; size: number; debris: boolean }[] | null {
 	try {
 		return readdirSync(dir)
 			.filter((name) => name.startsWith('fragment_'))
-			.map((name) => join(dir, name))
-			.filter((path) => path !== keep)
-			.map((path) => {
-				const info = statSync(path);
-				return { path, mtimeMs: info.mtimeMs, size: info.size };
-			});
+			.map((name) => ({ name, path: join(dir, name) }))
+			.filter(({ path }) => path !== keep)
+			.map(({ name, path }) => ({ temp: name.includes('.tmp.'), path, info: statSync(path) }))
+			.filter(({ temp, info }) => !temp || now - info.mtimeMs >= FRAGMENT_TEMP_DEBRIS_AGE_MS)
+			.map(({ temp, path, info }) => ({
+				path,
+				mtimeMs: info.mtimeMs,
+				size: info.size,
+				debris: temp,
+			}));
 	} catch {
 		return null;
 	}

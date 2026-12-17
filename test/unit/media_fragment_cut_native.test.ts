@@ -39,6 +39,7 @@ import { buildMediaLocation } from '../../src/core/media/path.ts';
 import {
 	buildAvFragment,
 	FRAGMENT_FOLDER_MAX,
+	FRAGMENT_TEMP_DEBRIS_AGE_MS,
 	fragmentLocation,
 	pruneFragmentFolder,
 	watermarkFilePath,
@@ -387,6 +388,21 @@ describe('RCZ-123 A: fragments/ is a byte budget', () => {
 		},
 		60_000,
 	);
+
+	test('another cut IN PROGRESS is never evicted under it; a day-old temp is debris and goes', () => {
+		const { folder, keep } = plantFolder(0, 100);
+		const live = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_18.tmp.1.aaaa.mp4`);
+		const debris = join(folder, `fragment_${AV}_${SECTION}_${RECORD}_19.tmp.1.bbbb.mp4`);
+		writeFileSync(live, Buffer.alloc(1000));
+		writeFileSync(debris, Buffer.alloc(10));
+		const old = (Date.now() - FRAGMENT_TEMP_DEBRIS_AGE_MS - 60_000) / 1000;
+		utimesSync(debris, old, old);
+		// budget 150: the live temp (1000 bytes) would be the first to go if it counted
+		expect(pruneFragmentFolder(folder, keep, 150)).toBe(1);
+		expect(existsSync(live)).toBe(true);
+		expect(existsSync(debris)).toBe(false);
+		expect(existsSync(keep)).toBe(true);
+	});
 
 	test('the configured budget is the catalog default (2 GiB)', () => {
 		expect(config.media.fragmentCacheBytes).toBe(2 * 1024 ** 3);
