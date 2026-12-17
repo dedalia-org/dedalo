@@ -61,7 +61,7 @@ import {
 import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
 import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
-import { type AstNode, walkAst } from '../helpers/ast_walk.ts';
+import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -306,6 +306,29 @@ describe('RCZ-031 a walk that overlapped growth never refuses on its double coun
 			walk.mockRestore();
 		}
 	});
+
+	test('6d‴. the overlap flag is per WALK: a later refusal on a clean walk re-reads once, not twice', async () => {
+		const user = 98;
+		const ceilings = { maxEntries: 10 };
+		const one = { bytes: 1, entries: 1, transfers: 0 };
+		const ten = { ...one, entries: 10 };
+		let walks = 0;
+		const walk = spyOn(stagingQuota, 'walkStagingTotals').mockImplementation(async () => {
+			walks += 1;
+			if (walks === 2) admitStagingIntake(user, one, ROOT, ceilings); // walk 2 overlaps
+			return { bytes: 0, entries: walks === 1 ? 1 : 2, transfers: 0 };
+		});
+		try {
+			await prepareStagingLedger(user, one, ROOT, ceilings); // walk 1
+			await prepareStagingLedger(user, ten, ROOT, ceilings); // walk 2 (overlap) + walk 3 (clean)
+			expect(walks).toBe(3);
+			await prepareStagingLedger(user, ten, ROOT, ceilings); // walk 4, clean: no retry
+			expect(walks).toBe(4);
+			expect(() => admitStagingIntake(user, ten, ROOT, ceilings)).toThrow();
+		} finally {
+			walk.mockRestore();
+		}
+	});
 });
 
 describe('RCZ-031 concurrency and another instance', () => {
@@ -492,8 +515,34 @@ describe('RCZ-031 the background staging sweeper', () => {
 		expect(found).toHaveLength(1);
 		const ancestors = [...(found[0] ?? [])].reverse(); // nearest first
 		const at = ancestors.findIndex((node) => node.type === 'IfStatement');
-		const guard = ancestors[at] as AstNode & { test: { start: number; end: number } };
+		const guard = ancestors[at] as AstNode & {
+			test: { start: number; end: number };
+			consequent: AstNode;
+		};
 		expect(at, 'an enclosing `if`').toBeGreaterThan(-1);
+		// THEN branch, never `else` (which would run in a smoke boot only)
+		expect(ancestors[at - 1], 'the call is in the guard’s consequent').toBe(guard.consequent);
+		// …and the name is BOUND to staging_gc's export in that very block
+		const block = ancestors[1] as AstNode & { body: AstNode[] };
+		const importsSweeper = block.body.some((statement) => {
+			const declaration = (statement.declarations as AstNode[] | undefined)?.[0];
+			const init = declaration?.init as AstNode | undefined;
+			const call = (init?.type === 'AwaitExpression' ? init.argument : null) as AstNode | null;
+			const specifier =
+				call?.type === 'ImportExpression'
+					? literalSpecifier(call.source)
+					: call?.type === 'CallExpression' && (call.callee as AstNode).type === 'Import'
+						? literalSpecifier((call.arguments as AstNode[])[0])
+						: null;
+			const id = declaration?.id as AstNode | undefined;
+			const binds = ((id?.properties as AstNode[] | undefined) ?? []).some(
+				(property) =>
+					nameOf(property.key) === 'startStagingSweeper' &&
+					nameOf(property.value) === 'startStagingSweeper',
+			);
+			return specifier === './core/media/ingest/staging_gc.ts' && binds;
+		});
+		expect(importsSweeper, 'startStagingSweeper bound from staging_gc.ts in its block').toBe(true);
 		expect(
 			source.slice(guard.test.start, guard.test.end),
 			'the nearest `if` is the serving-boot guard',
