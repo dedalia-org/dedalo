@@ -101,3 +101,13 @@ propose nothing, a real target proposes no new name; `proposedDatabases` unit),
 `client/dedalo/test/client/js/test_publication_host_setup.js` (the new name filled, said as new,
 saved; none known keeps the fields empty). No parity gate covers this TS-only channel; no
 fixture changes, no re-harvest.
+
+## Addendum 2026-12-17 — v2 loses `port` (RCZ-049)
+
+Amended by `WC-2026-12-17-publication-host-v2-unix-socket` (owner ruling 2026-12-16: v2 listens on
+a per-instance unix socket, no loopback port). The panel draft's `v2` is `{unit, user}` in
+`get_value` `drafts[].draft`, in the `propose_draft` answer and in the `save_draft` /
+`validate_draft` body; `propose_draft` proposes no v2 port. A body with `v2.port` is refused
+(`DraftInvalid`, field `v2.unit`, the agent's `V2_PORT_RETIRED` sentence); a stored draft with it
+makes the whole drafts store `drafts_invalid` (that entry says how). The form's v2 port field and
+its label `publication_hosts_draft_v2_port` are removed (master and every catalog).

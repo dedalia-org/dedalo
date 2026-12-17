@@ -31,7 +31,7 @@ Merged since the last release; these ship with the next one.
     - Retrying pending deletions no longer runs twice beside a publication's own retry, and a publication runner now needs a database pool of at least 3.
     - A configuration line whose value is empty but followed by a comment (`KEY= # note`) is now refused instead of setting the key to the comment.
     - The old `DEDALO_PROTECT_MEDIA_FILES=false` no longer opens the media files to everyone; only `DEDALO_MEDIA_ACCESS_MODE=false` does.
-    - Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
+    - Publication host — several instances on one server can no longer take each other's API v2 or agent listener, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.
     - Semantic search no longer shows text from a linked record that the user may not read; existing search groups must be re-indexed.
 
 ### For users
@@ -1072,28 +1072,26 @@ Merged since the last release; these ship with the next one.
     with no terminal, no system or user git configuration, no hooks and no fsmonitor. Its
     output is shown only when it is a plain commit id and a plain count.
 
-- **Publication host — several instances on one server can no longer take each other's local ports, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.** *(action needed)*
+- **Publication host — several instances on one server can no longer take each other's API v2 or agent listener, share a group that opens the other's credentials, or pass another instance's answer off as a healthy release.** *(action needed)*
 
     When one server runs several publication host instances, each one's Publication API v2 now
-    owns a fixed set of local ports: its v2 port and the four ports right above it, where a new
-    release is test-started. The agent may start that test copy only on those four ports, and
-    `provision check`/`apply` refuses two instances whose ports meet — whichever instance is
-    applied second (a loopback agent listener counts too). systemd enforces it as well: each
-    instance's v2 service may bind only its own port and its test copy only those four, so the units
-    now need systemd 249 (every supported system ships 252 or newer). The setup panel and `init` now
-    propose a v2 port five above the instance before it (3100, 3105, 3110…) instead of the next one.
-    `provision check`/`apply` also refuses an instance whose v2 group, or the group that opens its
-    agent socket, is held by another instance's accounts, compared by group id (a user's own group
-    included), in both directions.
+    listens only on its own unix socket, under `/run/dedalo_publication_v2/<instance>/`, and so does
+    the test copy of a new release (see the API v2 unix socket entry). No instance can listen in
+    another's place. systemd enforces it as well: no v2 service of any instance may bind a network
+    port, so the units now need systemd 249 (every supported system ships 252 or newer).
+    `provision check`/`apply` refuses two instances whose agents listen on the same local TLS port,
+    whichever instance is applied second. It also refuses an instance whose v2 group, or the group
+    that opens its agent socket, is held by another instance's accounts, compared by group id (a
+    user's own group included), in both directions.
 
     Installing or rolling back a v2 release now proves that the health answer came from that
-    instance's own service: if another process answers on its port, the release is refused as
+    instance's own service: if anything else answers on its socket, the release is refused as
     unhealthy instead of being reported installed. Every v2 install and rollback also stops any
     test copy left running, including one whose stop failed earlier.
 
-    **On update:** a second instance declared with a v2 port inside the first one's four test
-    ports (for example 3100 and 3101) is now refused; give it a port at least five above the other
-    (3105), then run `provision apply` again.
+    **On update:** an instance whose v2 group or agent socket group is also held by another
+    instance's accounts is now refused. Give each instance groups of its own, then run
+    `provision apply` again.
 
 - **Publication host: the media include check now closes Apache's word splitting and interpreted values, and an nginx alias that would serve outside the media root.**
 
@@ -1242,6 +1240,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-17-emission-weight`.
 
+- **On a publication host, the agent and the Publication API v2 now run root's own copy of the agent's code and Bun, and a re-run of the guided install runs root's own copy of `install.sh`.**
+
+    Before, the services ran the agent's code and the site's Bun where you installed them, usually in the site's home: a hosting panel that gave the home back to the site user let that user change what the agent runs. Now `provision apply` copies them into `/var/lib/dedalo_publication_host/_host/runtime/<instance>/`, owned by root, and the services run that copy; the directory you install into is only a source. `apply` refreshes the copy when the code or Bun changes and restarts the services itself, so after an upgrade you no longer restart them by hand. A re-run of the guided install now runs `sh /var/lib/dedalo_publication_host_init/<instance>/kept/install.sh <instance>`, which first checks that every file of the installed agent code is root's and refuses otherwise. You need to do nothing: the next `provision apply` (or guided install run with `--source` or `--kit`, which also keeps the new `install.sh` copy) makes both. The same copy runs `provision apply` with that check first: `sh /var/lib/dedalo_publication_host_init/<instance>/kept/install.sh <instance> apply`, and that is the command init now prints for it; `… <instance> check` runs `provision check` the same way. Until that copy exists, init tells you to run `install.sh` once with `--source` or `--kit`. When a restart fails and init puts the previous code back, it runs `provision apply` again for this instance and every instance sharing that code. When you let init update the other installs sharing the code, it now runs their `provision apply` (which gives each its copy of the new code) instead of only restarting them. The kept copy reads `bun_bin` and `agent_dir` from the declaration on every run, so after a Bun upgrade you only change `bun_bin` there; init no longer writes `rerun.env`. A host installed by hand keeps that copy once, before its first `provision apply`: `sh <agent_dir>/deploy/install.sh <instance> --keep`, which runs the same check first and refuses when a copy is kept already; from then on its `provision apply` goes through the kept copy too. See [Running a publication host](./install/publication_host_operations.md).
+
 - **"Publication host: API v2 listens on its own unix socket; the v2 port is gone."** *(action needed)*
 
     On a publication host, each instance's Publication API v2 now listens on a unix socket,
@@ -1252,6 +1254,14 @@ Merged since the last release; these ship with the next one.
     `v2.port` is refused: remove `v2.port`, write `v2.health_url` without a port
     (`http://localhost/health`), and run `provision apply`. The panel's *New publication host*
     form no longer asks for a port.
+
+    Only the web server and the publication agent can connect to the socket. Each instance gets its
+    own group, `<instance>_v2sock`, holding just those two. `provision apply` creates the group, adds
+    the web server's account to it (the site's web server, never a separate media server's), and
+    reloads the web server. This group is the one thing `provision apply` creates that is not a file:
+    it never creates accounts, and it touches only its own instance's group. On RHEL, Rocky and Alma with SELinux,
+    the socket's directory gets its own type, and the publication host's policy module lets the web
+    server connect to v2 through it and nothing else.
 
     Wire contract: `WC-2026-12-17-publication-host-v2-unix-socket`.
 
@@ -2039,15 +2049,15 @@ Merged since the last release; these ship with the next one.
 
 - **Publication host: an old v2 scratch copy no longer blocks every API v2 push.**
 
-    Each API v2 release is tested in a scratch copy of the v2 service, which now runs on one of
-    the instance's four ports above its v2 port. The agent may start and stop scratch copies only
-    on those ports. A scratch copy left on another port, for example by an agent from before this
-    change or after the v2 port was changed, could not be stopped, and every API v2 push and
-    rollback was refused with `scratch_stop_failed`.
+    Each API v2 release is tested in a scratch copy of the v2 service, which now runs in one of
+    the instance's four scratch slots, each on its own unix socket. The agent may start and stop
+    scratch copies only in those slots. A scratch copy started any other way, for example by an
+    agent from before this change, could not be stopped, and every API v2 push and rollback was
+    refused with `scratch_stop_failed`.
 
-    The agent now stops only scratch copies on its own ports. It leaves any other copy running,
+    The agent now stops only scratch copies in its own slots. It leaves any other copy running,
     names it in its journal and in the audit line, and the push goes ahead. `provision apply` now
-    stops, as root, every scratch copy of the instance outside those ports. To clear one at once,
+    stops, as root, every scratch copy of the instance outside those slots. To clear one at once,
     run `provision apply` for the instance.
 
 - **A publication API batch with one malformed path now answers that query alone with an error.**
