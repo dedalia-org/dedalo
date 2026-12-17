@@ -652,6 +652,8 @@ describe('request weight budget — E2', () => {
 			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.thesaurus_rows',
 			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.term_row',
 			'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts get_coins_by_period.term_labels',
+			// Z8 RCZ-141: a tree node's link_children affordance probe, 64 child addresses = 1 unit
+			'src/core/ts_object/ts_object.ts ts_object.link_children',
 		]);
 		const root = join(import.meta.dir, '..', '..');
 		const found = new Set<string>();

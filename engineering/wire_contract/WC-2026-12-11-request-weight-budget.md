@@ -147,3 +147,15 @@ the super-linear part is bounded by `SERVER_REQUEST_WORK_UNITS`: a batch past it
 single-change save (the client's shape, every server-built bulk door's) charges nothing more. The
 relation echo's chip merge (`mergeRelationChips`) is linear (a key Set). Gate:
 `save_change_weight_native`.
+
+### Addendum 2026-12-17 (Z8, RCZ-141) — a tree node's children probe is charged
+
+Every tree node a tree read builds (`get_children_data`, `get_node_data`, the `dd_ts_api` tree
+search — all through `buildNodeData`) probes its `link_children` element's children once, for the
+"show children" arrow and the ND button. That probe now charges `ceil(children / 64)` work units
+(`ts_object.link_children`) BEFORE it reads. Wire: a tree read whose nodes' children pass
+`SERVER_REQUEST_WORK_UNITS`, alone or with the request's other charging sites, answers
+`request.budget_exceeded` (`bound: 'work'`) before the work, where it answered `ok: true`
+unbounded. Under the shipped default this is unreachable by an ordinary tree; an install that lowers
+the key reaches it. Gate: `ts_node_children_affordance_bound_native`; the charging-site census
+(`request_budget_native` leg 6) declares the site.

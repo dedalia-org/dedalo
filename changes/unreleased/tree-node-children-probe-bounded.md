@@ -4,6 +4,7 @@ type: fixed
 audience: admin
 date: 2026-12-17
 breaking: false
+wc: WC-2026-12-11-request-weight-budget
 ---
 To draw each term's "show children" arrow and its ND button, the tree read every child
 of the term, in order, and checked each child twice. A level of a few hundred terms, or

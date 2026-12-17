@@ -1896,6 +1896,8 @@ Merged since the last release; these ship with the next one.
     (`SERVER_REQUEST_WORK_UNITS`), so a request too large for it is refused with
     `request.budget_exceeded`.
 
+    Wire contract: `WC-2026-12-11-request-weight-budget`.
+
 - **Restoring a deleted record brings back its own media files, never another record's.**
 
     An image named by a field of the record (`image_id`) can be given to another record once the first record is deleted. When both records had been deleted, restoring the first one from the Time Machine brought back the second record's image.
