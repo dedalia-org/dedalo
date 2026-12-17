@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { Glob } from 'bun';
 import { aclFilterCandidates } from '../../src/ai/rag/retrieval.ts';
 import type { Candidate } from '../../src/ai/rag/types.ts';
+import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
@@ -394,6 +395,57 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			OUT_OF_LIST,
 		);
 		expect(await readableCompanyEntityId(SECTION, '9301801', restricted)).toBeNull();
+	});
+
+	// RCZ-065: the sqo multi-delete's selection ran as NOBODY (`buildSearchSql(sqo, {})`),
+	// so a restricted admin's multi-delete matched — and deleted — what their list hides.
+	test('the sqo multi-delete selects only the list (RCZ-065)', async () => {
+		const sqo = { section_tipo: [SECTION], filter_by_locators: [at(IN_LIST), at(OUT_OF_LIST)] };
+		expect(await selectMultiDeleteTargets(restricted, SECTION, sqo)).toEqual([IN_LIST]);
+		expect((await selectMultiDeleteTargets(CONTROL, SECTION, sqo)).sort()).toEqual([
+			IN_LIST,
+			OUT_OF_LIST,
+		]);
+		expect(
+			(await withoutList(() => selectMultiDeleteTargets(restricted, SECTION, sqo))).sort(),
+		).toEqual([IN_LIST, OUT_OF_LIST]);
+	});
+
+	// RCZ-065 class census: a request door (an API handler, a tool server) never builds a
+	// search without the caller — the assembler applies the record ACL (dd478 included)
+	// only to a principal it is GIVEN. Internal engine doors (observers, diffusion, the
+	// whole-section import lookup) are outside these roots on purpose.
+	test('census: every buildSearchSql call of a request door passes the principal', () => {
+		const callsOf = (text: string): string[] => {
+			const out: string[] = [];
+			let at = text.indexOf('buildSearchSql(');
+			while (at !== -1) {
+				let end = at + 'buildSearchSql('.length;
+				for (let depth = 1; end < text.length && depth > 0; end += 1) {
+					if (text[end] === '(') depth += 1;
+					else if (text[end] === ')') depth -= 1;
+				}
+				out.push(text.slice(at, end));
+				at = text.indexOf('buildSearchSql(', end);
+			}
+			return out;
+		};
+		const unbound = (text: string) => callsOf(text).filter((call) => !/\bprincipal\b/.test(call));
+		// anti-vacuity: the shape RCZ-065 shipped is convicted, a bound call is not
+		expect(unbound('await runSearch(await buildSearchSql(sqo, {}));')).toHaveLength(1);
+		expect(unbound('await buildSearchSql(sqo, { principal, idsOnly: true });')).toEqual([]);
+		const root = join(import.meta.dir, '..', '..');
+		const offenders: string[] = [];
+		let calls = 0;
+		for (const pattern of ['src/core/api/handlers/**/*.ts', 'tools/*/server/**/*.ts']) {
+			for (const file of new Glob(pattern).scanSync({ cwd: root })) {
+				const text = readFileSync(join(root, file), 'utf8');
+				calls += callsOf(text).length;
+				for (const call of unbound(text)) offenders.push(`${file}: ${call.slice(0, 80)}`);
+			}
+		}
+		expect(calls).toBeGreaterThan(10);
+		expect(offenders).toEqual([]);
 	});
 
 	// The two spellings the shortcut took, censused over every engine + tool source:

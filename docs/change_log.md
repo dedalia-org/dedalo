@@ -658,6 +658,13 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
 
+- **Deleting all the records of a list now deletes only the records an administrator's own record list lets them see.**
+
+    A global administrator can be limited to some records of a section by their user record's
+    record list. Their list showed only those records, but **Delete** on the whole list
+    (the multi-delete) searched the section again without that limit and deleted the hidden
+    records too. The multi-delete now selects exactly what the administrator's list shows.
+
 - **With a custom list of public media qualities, the subtitles and rich-text image folders still cannot hide a private file.**
 
     The web-server rules serve a published file only from a public quality folder, and refuse to treat a folder of the same name deeper in the path as that quality. The subtitles folder and the folder of images inserted into rich text were protected this way only while the public list named them, which is the default. If you set `DEDALO_MEDIA_PUBLIC_QUALITIES` without them, they are now protected too. With the default list, the generated rules do not change.

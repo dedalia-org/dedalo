@@ -1524,17 +1524,7 @@ export const coreApiActions: Record<string, ActionHandler> = {
 					coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
 				});
 			}
-			const { sanitizeClientSqo } = await import('../../concepts/sqo.ts');
-			const { buildSearchSql } = await import('../../search/sql_assembler.ts');
-			const { runSearch } = await import('../../search/search_statement.ts');
-			const sqo = sanitizeClientSqo(structuredClone(rqo.sqo) as Record<string, unknown>);
-			const matched = await runSearch<{ section_tipo: string; section_id: number }>(
-				await buildSearchSql(sqo, {}),
-			);
-			// The SQO must stay within the gated section (no cross-section leaks).
-			targets = matched
-				.filter((row) => row.section_tipo === sectionTipo)
-				.map((row) => Number(row.section_id));
+			targets = await selectMultiDeleteTargets(principal, sectionTipo, rqo.sqo);
 		}
 		// THE RECORD-DELETE DOOR (RCD-05, WC-2026-11-28-record-delete-one-door):
 		// the registry cascade (global admin), the children-exist refusal, the
@@ -2604,4 +2594,31 @@ function pageElementLangs(
 		});
 	}
 	return { lang: urlLang ?? currentDataLang(), requestedLang: urlLang };
+}
+
+/**
+ * THE SQO MULTI-DELETE SELECTION (RCZ-065 — the RCY-163 class: "principal dropped
+ * before the assembler"). The caller's sanitized SQO is searched AS THE CALLER: the
+ * assembler then adds the caller's record ACL, which for a global admin is their own
+ * dd478 allow-list (an unrestricted admin's statement is byte-identical to the
+ * principal-less one). Searched as nobody (`{}`, until 2026-12-17), a restricted
+ * admin's multi-delete matched — and deleted — the records their list hides.
+ * Only rows of the gated section are targets (no cross-section leak).
+ * Gate: admin_allow_list_doors_native → "the sqo multi-delete selects only the list".
+ */
+export async function selectMultiDeleteTargets(
+	principal: Principal,
+	sectionTipo: string,
+	clientSqo: unknown,
+): Promise<number[]> {
+	const { sanitizeClientSqo } = await import('../../concepts/sqo.ts');
+	const { buildSearchSql } = await import('../../search/sql_assembler.ts');
+	const { runSearch } = await import('../../search/search_statement.ts');
+	const sqo = sanitizeClientSqo(structuredClone(clientSqo) as Record<string, unknown>);
+	const matched = await runSearch<{ section_tipo: string; section_id: number }>(
+		await buildSearchSql(sqo, { principal }),
+	);
+	return matched
+		.filter((row) => row.section_tipo === sectionTipo)
+		.map((row) => Number(row.section_id));
 }
