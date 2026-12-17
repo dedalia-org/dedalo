@@ -47,7 +47,10 @@ import {
 	getSectionRealTipo,
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
-import { scheduleAccountTransitionRevocation } from './revocation.ts';
+import {
+	ACCOUNT_TRANSITION_COMPONENTS,
+	scheduleAccountTransitionRevocation,
+} from './revocation.ts';
 import { createSecurityCache } from './security_cache.ts';
 import { SUPERUSER_ID } from './superuser.ts';
 
@@ -1462,7 +1465,99 @@ export async function getRecordComponentPermission(
 	}
 	// The IRI label frame (and any fixed dataframe slot): never lowers its main.
 	if (isFixedDataframeSlot(componentTipo)) return FIXED_FRAME_OWN_LEVEL;
-	return matrixLevelWithOwnFloor(principal, sectionTipo, componentTipo, sectionId);
+	const level = await matrixLevelWithOwnFloor(principal, sectionTipo, componentTipo, sectionId);
+	return capByRank(level, principal, sectionTipo, componentTipo, sectionId);
+}
+
+/** A write level (≥ 2) capped at read when the target account outranks the writer (RCZ-023). */
+async function capByRank(
+	level: number,
+	principal: Principal,
+	sectionTipo: string,
+	componentTipo: string,
+	sectionId: number | string | null | undefined,
+): Promise<number> {
+	if (level < 2) return level;
+	return (await targetOutranksWriter(principal, sectionTipo, componentTipo, sectionId)) ? 1 : level;
+}
+
+/**
+ * THE RANK GUARD (RCZ-023, the RCX-154 escalation class): a dd128 component that is
+ * an account's CREDENTIAL or AUTHORITY input, on ANOTHER account that OUTRANKS the
+ * writer, is READ-ONLY for that writer — whatever the matrix grants.
+ *
+ * A departmental user manager (not a global admin) holding (dd128, dd133|dd134) at 2
+ * and sharing one project with a global admin could set that admin's password, or
+ * point their recovery address at themselves and reset it, and log in as a global
+ * admin with no dd244 grant at all. The matrix level and the record scope both said
+ * yes; nothing compared the TARGET's authority with the writer's.
+ *
+ * RANK: global admin 2 > developer 1 > everyone else 0 (`accountRank`). A writer may
+ * change these components on an account of EQUAL or lower rank; a global admin on any
+ * account (root's own record is refused separately — root_password_guard.ts, the
+ * non-positive id rule). The writer's OWN record never reaches here (the own-record
+ * rule answers first).
+ *
+ * THE SET (`RANK_GUARDED_COMPONENTS`): every account transition (revocation.ts —
+ * active, username, password, recovery email, global-admin flag) plus every dd128
+ * authorization input (SELF_ELEVATION_GUARDED — profile, developer flag, section_id,
+ * AI spend limits, the dd478 allow-list): rewriting any of them on a higher-ranked
+ * account is acting on authority the writer does not hold.
+ *
+ * Asked at the LEVEL (this function — every record-addressed door, the form shows the
+ * field read-only) AND at the record-write chokepoint (recovery_email_change.ts
+ * judgeAccountCredentialWrite — the whole-record and import doors that ask no pair).
+ * Gate: test/unit/account_rank_guard_native.test.ts.
+ */
+export const RANK_GUARDED_COMPONENTS: ReadonlySet<string> = new Set([
+	...ACCOUNT_TRANSITION_COMPONENTS,
+	...SELF_ELEVATION_GUARDED,
+]);
+
+/** The authority rank of an account: global admin 2, developer 1, anyone else 0. */
+export function accountRank(principal: Principal): number {
+	if (principal.isGlobalAdmin) return 2;
+	return principal.isDeveloper ? 1 : 0;
+}
+
+/**
+ * Does the TARGET account of a rank-guarded dd128 write outrank the writer? False for
+ * any other section or component, for the writer's own record, and for a global-admin
+ * writer (the top rank).
+ */
+export async function targetOutranksWriter(
+	principal: Principal,
+	sectionTipo: string,
+	componentTipo: string,
+	sectionId: number | string | null | undefined,
+): Promise<boolean> {
+	const targetId = rankGuardedTarget(principal, sectionTipo, componentTipo, sectionId);
+	if (targetId === null) return false;
+	return accountRank(await resolvePrincipal(targetId)) > accountRank(principal);
+}
+
+/**
+ * The OTHER account a rank-guarded write addresses, or null when the rule cannot
+ * apply: another section or component, a global-admin writer (the top rank), no
+ * integer id, or the writer's own record.
+ */
+function rankGuardedTarget(
+	principal: Principal,
+	sectionTipo: string,
+	componentTipo: string,
+	sectionId: number | string | null | undefined,
+): number | null {
+	if (sectionTipo !== USERS_SECTION || !RANK_GUARDED_COMPONENTS.has(componentTipo)) return null;
+	if (principal.isGlobalAdmin) return null;
+	const targetId = integerRecordId(sectionId);
+	return targetId === principal.userId ? null : targetId;
+}
+
+/** A wire section_id as an integer record id, or null (absent, empty, not an integer). */
+function integerRecordId(sectionId: number | string | null | undefined): number | null {
+	if (sectionId === null || sectionId === undefined || sectionId === '') return null;
+	const id = Number(sectionId);
+	return Number.isSafeInteger(id) ? id : null;
 }
 
 /**

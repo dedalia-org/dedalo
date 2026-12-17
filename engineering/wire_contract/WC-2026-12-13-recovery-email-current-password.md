@@ -83,3 +83,10 @@ still change **dd133** (the password itself) with no proof. dd133 is in
 `SELF_EDITABLE_COMPONENTS` and `ACCOUNT_TRANSITION_COMPONENTS` ("acting session kept").
 Gating dd134 alone closes the recovery-email route, not the takeover class. That is an
 owner question, reported in the C2 hand-over.
+
+## Addendum 2026-12-17 — who may write ANOTHER account's dd134 (RCZ-023)
+
+"No proof for an administrator" described a narrower exemption than the code: any writer with the grant
+was exempt. The rule is now stated and enforced: a writer of another account's dd134 proves nothing, and
+an account that OUTRANKS the writer (global admin > developer > other) is refused outright
+(`perm.denied`) — WC-2026-12-17-account-rank-guard.

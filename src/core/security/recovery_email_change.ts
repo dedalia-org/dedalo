@@ -11,6 +11,9 @@
  * the ATTACKER. The ruling: a dd134 change needs the current password and is an
  * account transition. Three parts, each at ONE place:
  *
+ *   0. THE RANK — `assertTargetNotOutranking`: a credential or authority key of ANOTHER
+ *      account that outranks the writer is refused (RCZ-023; the rule is
+ *      permissions.ts targetOutranksWriter, which also answers the level 1).
  *   1. THE PROOF — `assertCurrentPasswordProven`: a SELF-SERVICE write (the actor's
  *      own dd128 record, permissions.ts isActorsOwnUserRecord — root's own record
  *      included) of a key in CURRENT_PASSWORD_PROOF_COMPONENTS is refused unless the
@@ -18,8 +21,9 @@
  *      own verify and throttle, auth.ts proveCurrentPassword). Refusals:
  *      `auth.current_password_required` (absent or wrong) and
  *      `auth.current_password_throttled` (a login bucket is locked: no verify ran).
- *      An administrator writing ANOTHER account's dd134 proves nothing — they are not
- *      that account's holder, and their own authority was judged by the write door.
+ *      A writer of ANOTHER account's dd134 proves nothing — they are not that account's
+ *      holder; their authority was judged by the write door AND by part 0 (an account
+ *      that outranks them is refused).
  *   2. THE TRANSITION — dd134 is in revocation.ts ACCOUNT_TRANSITION_COMPONENTS: the
  *      account's other sessions end (the acting one is kept when it is the account's
  *      own) and its pending recovery codes are dropped, on the COMMIT-only lane —
@@ -51,7 +55,7 @@ import { registerCommitAction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
 import type { CurrentPasswordVerdict } from './auth.ts';
-import { isActorsOwnUserRecord } from './permissions.ts';
+import { isActorsOwnUserRecord, targetOutranksWriter } from './permissions.ts';
 import { currentRequestContext, type RequestContext } from './request_context.ts';
 
 const USERS_SECTION_TIPO = 'dd128';
@@ -89,11 +93,36 @@ export async function judgeAccountCredentialWrite(
 	live?: Record<string, unknown>,
 ): Promise<AfterCredentialWrite | null> {
 	if (target.sectionTipo !== USERS_SECTION_TIPO) return null;
+	await assertTargetNotOutranking(target, changedKeys, door);
 	await assertCurrentPasswordProven(target, changedKeys, door);
 	if (!changedKeys.includes(RECOVERY_EMAIL_COMPONENT)) return null;
 	const previous =
 		live === undefined ? await readRecoveryEmail(target) : recoveryEmailOf(live.string);
 	return () => scheduleRecoveryEmailNotice(target, previous);
+}
+
+/**
+ * PART 0 — THE RANK GUARD at the chokepoint (RCZ-023; the rule and its set live in
+ * permissions.ts targetOutranksWriter). The level already answers 1 for a record-
+ * addressed door; this is the same rule for the doors that ask no pair (the whole-
+ * record write, an importer, a restore). A principal-less write (the engine's own
+ * maintenance) is not a writer of rank and is not asked.
+ */
+async function assertTargetNotOutranking(
+	target: UserRecordTarget,
+	changedKeys: readonly string[],
+	door: string,
+): Promise<void> {
+	const principal = currentRequestContext()?.principal;
+	if (principal === undefined) return;
+	for (const tipo of changedKeys) {
+		if (!(await targetOutranksWriter(principal, target.sectionTipo, tipo, target.sectionId)))
+			continue;
+		throw new DedaloError('perm.denied', {
+			message: `${door}: (${target.sectionTipo}, ${tipo}) of an account that outranks the writer is read-only`,
+			coordinates: { door, section_tipo: target.sectionTipo, tipo, section_id: target.sectionId },
+		});
+	}
 }
 
 /**

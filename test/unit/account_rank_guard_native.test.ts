@@ -1,0 +1,260 @@
+/**
+ * THE RANK GUARD (RCZ-023 — permissions.ts targetOutranksWriter, the RCX-154 class;
+ * WC-2026-12-17-account-rank-guard).
+ *
+ * A departmental user manager (NOT a global admin) holding a write grant on a dd128
+ * credential component, sharing a project with a global admin, could rewrite that
+ * admin's username / password / recovery address and so become a global admin with
+ * no dd244 grant. The legs prove the OUTCOMES, on the authz door fixture's personas
+ * (USER_MANAGER 944005: dd128.dd132 = 2, project P; DD128_ADMIN 944006: global admin,
+ * project P; DEVELOPER 944043: developer, not admin, project P; CONTROL 944001: plain,
+ * project P):
+ *
+ *   A. the LEVEL — the manager's matrix 2 on dd132 is 1 on an admin's and on a
+ *      developer's record, 2 on a plain account's (the control); an admin writer keeps
+ *      the matrix on any account;
+ *   B. the WIRE — the real dispatch save of an admin's dd132 by the manager is
+ *      perm.denied and nothing is written; the same save on the control's record lands;
+ *   C. the CHOKEPOINT — the doors that ask no pair (the key write, the whole-record
+ *      write) refuse a rank-guarded key of an outranking account for a non-admin
+ *      principal, and admit the same write onto an equal-rank account;
+ *   D. the SET — every account transition and every dd128 authorization input is in
+ *      it (a census against the two sets it is built from).
+ *
+ * Generic `test` TLD rule: the identities are the shared authz door fixture's
+ * (installed and swept here); dd128/dd132/dd133 are seed-shipped, no `test` twin.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { persistRecordColumns, persistRecordKeys } from '../../src/core/section_record/index.ts';
+import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
+import {
+	accountRank,
+	clearPrincipalCache,
+	getRecordComponentPermission,
+	RANK_GUARDED_COMPONENTS,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { ACCOUNT_TRANSITION_COMPONENTS } from '../../src/core/security/revocation.ts';
+import {
+	createSession,
+	getSession,
+	resetSessionStoreForTests,
+	type Session,
+} from '../../src/core/security/session_store.ts';
+import {
+	AUTHZ_CONTROL_USER_ID,
+	AUTHZ_DD128_ADMIN_USER_ID,
+	AUTHZ_DEVELOPER_USER_ID,
+	AUTHZ_USER_MANAGER_USER_ID,
+	clearAuthzDoorCaches,
+	installAuthzDoorFixture,
+	removeAuthzDoorFixture,
+} from '../helpers/authz_door_fixture.ts';
+
+const USERS = 'dd128';
+const USERS_TABLE = 'matrix_users';
+const USERNAME = 'dd132';
+const PASSWORD = 'dd133';
+const RUN_TAG = `rcz023_${process.pid}`;
+
+let managerSession: Session;
+
+async function storedPasswordHash(userId: number): Promise<string | null> {
+	const rows = (await sql.unsafe(
+		`SELECT string->$3->0->>'value' AS v FROM matrix_users WHERE section_tipo = $1 AND section_id = $2`,
+		[USERS, userId, PASSWORD],
+	)) as { v: string | null }[];
+	return rows[0]?.v ?? null;
+}
+
+async function storedUsername(userId: number): Promise<string | null> {
+	const rows = (await sql.unsafe(
+		`SELECT string->$3->0->>'value' AS v FROM matrix_users WHERE section_tipo = $1 AND section_id = $2`,
+		[USERS, userId, USERNAME],
+	)) as { v: string | null }[];
+	return rows[0]?.v ?? null;
+}
+
+function usernameSaveRqo(userId: number, value: string): Record<string, unknown> {
+	return {
+		action: 'save',
+		dd_api: 'dd_core_api',
+		source: {
+			model: 'component_input_text',
+			tipo: USERNAME,
+			section_tipo: USERS,
+			section_id: userId,
+			lang: 'lg-nolan',
+		},
+		data: { changed_data: [{ action: 'set_data', value: [{ id: 1, lang: 'lg-nolan', value }] }] },
+	};
+}
+
+async function dispatchAs(session: Session, rqo: Record<string, unknown>): Promise<string | null> {
+	const result = await dispatchRqo(
+		rqo as never,
+		{
+			requestId: crypto.randomUUID(),
+			clientIp: '127.0.0.1',
+			session,
+			csrfCandidate: session.csrfToken,
+			bodyContentType: 'application/json',
+		} as never,
+	);
+	const body = result.body as { ok?: boolean; error?: { code?: string } };
+	return body.ok === false ? (body.error?.code ?? '?') : null;
+}
+
+/** Run `write` as the manager principal; answers the refusal code or null. */
+async function asManager(write: () => Promise<unknown>): Promise<string | null> {
+	const principal = await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID);
+	return runWithRequestContext(
+		{ principal, session: managerSession, requestId: `${RUN_TAG}_c`, clientIp: '127.0.0.1' },
+		async () => {
+			try {
+				await write();
+				return null;
+			} catch (error) {
+				return (error as { code?: string }).code ?? String(error);
+			}
+		},
+	);
+}
+
+beforeAll(async () => {
+	await installAuthzDoorFixture();
+	resetSessionStoreForTests();
+	const token = createSession(AUTHZ_USER_MANAGER_USER_ID, 'USER_MANAGER', false);
+	const session = getSession(token);
+	if (session === null) throw new Error('manager scratch session did not open');
+	managerSession = session;
+});
+
+afterAll(async () => {
+	await removeAuthzDoorFixture();
+	resetSessionStoreForTests();
+});
+
+describe('A — the level: a credential of an account that outranks the writer is read-only', () => {
+	test('the personas are what the legs need (verified, not trusted)', async () => {
+		clearAuthzDoorCaches();
+		expect(accountRank(await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID))).toBe(0);
+		expect(accountRank(await resolvePrincipal(AUTHZ_DD128_ADMIN_USER_ID))).toBe(2);
+		expect(accountRank(await resolvePrincipal(AUTHZ_DEVELOPER_USER_ID))).toBe(1);
+		expect(accountRank(await resolvePrincipal(AUTHZ_CONTROL_USER_ID))).toBe(0);
+	});
+
+	test('manager: 1 on the admin and the developer, 2 on the plain account', async () => {
+		const manager = await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID);
+		const level = (target: number) =>
+			getRecordComponentPermission(manager, USERS, USERNAME, target);
+		expect(await level(AUTHZ_DD128_ADMIN_USER_ID)).toBe(1);
+		expect(await level(AUTHZ_DEVELOPER_USER_ID)).toBe(1);
+		expect(await level(-1)).toBe(1);
+		expect(await level(AUTHZ_CONTROL_USER_ID)).toBe(2);
+		// a non-credential component of the admin's record keeps the matrix
+		expect(
+			await getRecordComponentPermission(manager, USERS, 'dd452', AUTHZ_DD128_ADMIN_USER_ID),
+		).toBe(await getRecordComponentPermission(manager, USERS, 'dd452', AUTHZ_CONTROL_USER_ID));
+	});
+
+	test('a global admin writer keeps its matrix level on an admin and a developer', async () => {
+		const admin = await resolvePrincipal(AUTHZ_DD128_ADMIN_USER_ID);
+		expect(
+			await getRecordComponentPermission(admin, USERS, PASSWORD, AUTHZ_DEVELOPER_USER_ID),
+		).toBe(2);
+		expect(await getRecordComponentPermission(admin, USERS, PASSWORD, AUTHZ_CONTROL_USER_ID)).toBe(
+			2,
+		);
+	});
+});
+
+describe('B — the wire: the manager cannot rename an admin', () => {
+	test('admin target: perm.denied, nothing written; plain target: saved', async () => {
+		const adminBefore = await storedUsername(AUTHZ_DD128_ADMIN_USER_ID);
+		expect(adminBefore).not.toBeNull();
+		const code = await dispatchAs(
+			managerSession,
+			usernameSaveRqo(AUTHZ_DD128_ADMIN_USER_ID, `${RUN_TAG}_taken`),
+		);
+		expect(code).toBe('perm.denied');
+		expect(await storedUsername(AUTHZ_DD128_ADMIN_USER_ID)).toBe(adminBefore);
+
+		const renamed = `${RUN_TAG}_control`;
+		expect(
+			await dispatchAs(managerSession, usernameSaveRqo(AUTHZ_CONTROL_USER_ID, renamed)),
+		).toBeNull();
+		expect(await storedUsername(AUTHZ_CONTROL_USER_ID)).toBe(renamed);
+	});
+});
+
+describe('C — the chokepoint: the doors that ask no pair', () => {
+	test('a key write of an admin password is refused; the same onto a plain account lands', async () => {
+		const target = (id: number) => ({ table: USERS_TABLE, sectionTipo: USERS, sectionId: id });
+		const hash = await Bun.password.hash(`${RUN_TAG}_Pw_77`, ARGON2_OPTIONS);
+		const path = [
+			{ column: 'string', key: PASSWORD, value: [{ id: 1, lang: 'lg-nolan', value: hash }] },
+		];
+		const write = (id: number) => () =>
+			persistRecordKeys(target(id), path as never, false, { actor: AUTHZ_USER_MANAGER_USER_ID });
+		expect(await asManager(write(AUTHZ_DD128_ADMIN_USER_ID))).toBe('perm.denied');
+		expect(await storedPasswordHash(AUTHZ_DD128_ADMIN_USER_ID)).not.toBe(hash);
+		expect(await asManager(write(AUTHZ_CONTROL_USER_ID))).toBeNull();
+		expect(await storedPasswordHash(AUTHZ_CONTROL_USER_ID)).toBe(hash);
+	});
+
+	test('the whole-record write of a developer username is refused', async () => {
+		const live = (await sql.unsafe(
+			'SELECT string FROM matrix_users WHERE section_tipo = $1 AND section_id = $2',
+			[USERS, AUTHZ_DEVELOPER_USER_ID],
+		)) as { string: Record<string, unknown> }[];
+		const image = {
+			...(live[0]?.string ?? {}),
+			[USERNAME]: [{ id: 1, lang: 'lg-nolan', value: `${RUN_TAG}_dev_taken` }],
+		};
+		const before = await storedUsername(AUTHZ_DEVELOPER_USER_ID);
+		expect(
+			await asManager(() =>
+				persistRecordColumns(
+					{ table: USERS_TABLE, sectionTipo: USERS, sectionId: AUTHZ_DEVELOPER_USER_ID },
+					{ string: image } as never,
+					false,
+					{ actor: AUTHZ_USER_MANAGER_USER_ID },
+				),
+			),
+		).toBe('perm.denied');
+		expect(await storedUsername(AUTHZ_DEVELOPER_USER_ID)).toBe(before);
+		clearPrincipalCache();
+	});
+});
+
+describe('D — the set', () => {
+	test('every account transition and every dd128 authorization input is guarded', () => {
+		for (const tipo of ACCOUNT_TRANSITION_COMPONENTS)
+			expect(RANK_GUARDED_COMPONENTS.has(tipo)).toBe(true);
+		// the authorization inputs (permissions.ts SELF_ELEVATION_GUARDED)
+		for (const tipo of [
+			'dd1725',
+			'dd515',
+			'dd132',
+			'dd330',
+			'dd692',
+			'dd693',
+			'dd694',
+			'dd695',
+			'dd478',
+		]) {
+			expect(RANK_GUARDED_COMPONENTS.has(tipo)).toBe(true);
+		}
+		// exactly the union — a third source of authority must be named here deliberately
+		const union = new Set([
+			...ACCOUNT_TRANSITION_COMPONENTS,
+			...['dd1725', 'dd515', 'dd132', 'dd330', 'dd692', 'dd693', 'dd694', 'dd695', 'dd478'],
+		]);
+		expect([...RANK_GUARDED_COMPONENTS].sort()).toEqual([...union].sort());
+	});
+});

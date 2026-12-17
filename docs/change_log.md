@@ -621,6 +621,19 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A user manager who is not an administrator can no longer change an administrator's password, username, recovery email or other account settings.**
+
+    A profile that grants write access on the Users section, given to a departmental user manager, also let
+    that manager change the password, username or recovery email of a global administrator who shared one of
+    their projects — and so log in as that administrator. Now the account fields that carry a person's
+    credentials or authority (active, username, password, recovery email, administrator and developer flags,
+    profile, record allow-list, AI spend limits) are read-only for a writer when the account outranks them:
+    a global administrator outranks a developer, and a developer outranks everyone else. Global
+    administrators keep full control over every account (root's password is still changed only with
+    `bun run root:password`).
+
+    Wire contract: `WC-2026-12-17-account-rank-guard`.
+
 - **A downloaded audiovisual fragment is always the excerpt its index entry describes, and the fragment folders have a size limit.**
 
     The "Download fragment" buttons of an index entry cut an excerpt of the recording. The start and end of that excerpt used to come from the request, so anyone allowed to read a recording could ask for any span under any entry number, and fill each `fragments` folder with full-length copies.
@@ -2565,7 +2578,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 96 entries"
+??? note "Wire contract — 97 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2661,6 +2674,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-import-files-progress-bounded`
     - `WC-2026-12-16-search-picker-date-index-mcp-bounds`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
+    - `WC-2026-12-17-account-rank-guard`
     - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
 

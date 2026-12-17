@@ -165,8 +165,9 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     The email field (`dd134`) is where the password recovery code goes, so saving
     a new address in the Users section works like a password change: every open
     session of that account ends, any pending recovery code stops working, and the
-    previous address receives a notice that the recovery email was changed. An
-    administrator changing another account is not asked for a password. A person
+    previous address receives a notice that the recovery email was changed. Whoever
+    changes another account's email is not asked for a password (and may not change
+    it on an account that outranks them — see below). A person
     changing their own address must type their current password (see
     [Password recovery](password_recovery.md#changing-the-recovery-address)).
 
@@ -175,6 +176,17 @@ steps 3–4 above — lives in `client/dedalo/core/component_security_access/`.
     general admins can then create other admins, developers and ordinary users
     and assign their profiles/projects — but an account cannot edit its own
     admin/developer configuration.
+
+!!! note "A user manager cannot change an account that outranks them"
+    A profile may grant write access on the Users section to a user manager who is
+    not a global admin. That manager may edit ordinary accounts, but on an account
+    that **outranks** them — a global admin outranks a developer, a developer
+    outranks everyone else — the fields that carry the person's credentials or
+    authority are read-only: active account, login name, password, email,
+    the admin and developer flags, profile, record allow-list and AI spend limits.
+    A save of one of them is refused (*permission denied*) from the form, an
+    import, a tool or a Time Machine restore alike. Only a global admin edits
+    those fields on any account.
 
 ## How permissions are computed and enforced
 
