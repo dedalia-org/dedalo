@@ -36,6 +36,7 @@ import {
 	getRecordComponentPermission,
 	RANK_GUARDED_COMPONENTS,
 	resolvePrincipal,
+	targetOutranksWriter,
 } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { ACCOUNT_TRANSITION_COMPONENTS } from '../../src/core/security/revocation.ts';
@@ -268,5 +269,30 @@ describe('D — the set', () => {
 			...['dd1725', 'dd515', 'dd132', 'dd330', 'dd692', 'dd693', 'dd694', 'dd695', 'dd478'],
 		]);
 		expect([...RANK_GUARDED_COMPONENTS].sort()).toEqual([...union].sort());
+	});
+});
+
+describe('E — per component: every credential and authority component of an outranking account', () => {
+	// OWNER RULING 2026-12-18 (RCZ-023): the guard covers the credential AND the
+	// authority components — named LITERALLY here, so shrinking either source set
+	// (revocation.ts ACCOUNT_TRANSITION_COMPONENTS, SELF_ELEVATION_GUARDED) reds this.
+	const OWNER_NAMED = ['dd131', 'dd132', 'dd133', 'dd134', 'dd244'];
+	test('the owner-named components are all account transitions and all guarded', () => {
+		for (const tipo of OWNER_NAMED) {
+			expect(ACCOUNT_TRANSITION_COMPONENTS.has(tipo)).toBe(true);
+			expect(RANK_GUARDED_COMPONENTS.has(tipo)).toBe(true);
+		}
+	});
+	test('manager: each guarded component outranks it on the admin and the developer, never on the plain account', async () => {
+		clearAuthzDoorCaches();
+		const manager = await resolvePrincipal(AUTHZ_USER_MANAGER_USER_ID);
+		const legs = [...new Set([...OWNER_NAMED, ...RANK_GUARDED_COMPONENTS])].sort();
+		expect(legs.length).toBeGreaterThanOrEqual(OWNER_NAMED.length);
+		for (const tipo of legs) {
+			const outranks = (target: number) => targetOutranksWriter(manager, USERS, tipo, target);
+			expect([tipo, await outranks(AUTHZ_DD128_ADMIN_USER_ID)]).toEqual([tipo, true]);
+			expect([tipo, await outranks(AUTHZ_DEVELOPER_USER_ID)]).toEqual([tipo, true]);
+			expect([tipo, await outranks(AUTHZ_CONTROL_USER_ID)]).toEqual([tipo, false]);
+		}
 	});
 });
