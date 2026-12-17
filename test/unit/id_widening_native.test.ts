@@ -26,16 +26,22 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { twinDefinition, widenIdColumn } from '../../install/db/id_widening.ts';
+import { runMigrations, runOnlineMigrations } from '../../install/db/migrate.ts';
 import { parseOnlineMigration } from '../../install/db/online_migration.ts';
 import {
+	isStaleCachedPlan,
 	recyclePoolConnections,
 	sql,
 	sqlStateOf,
 	withDedicatedSession,
 	withTransaction,
+	withUnboundedStatements,
 } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const TABLE = 'zz_e9_widen_drill';
 const SEQUENCE = `${TABLE}_id_seq`;
@@ -282,6 +288,86 @@ describe('E9: the online run holds no lane generation (review of a9c88e7ffa)', (
 	}, 60_000);
 });
 
+describe('E9: the REAL online runner runs on the dedicated session (review of 1c97d16a18)', () => {
+	/**
+	 * W8b — W8 drills the helper; this drives the DOOR. runOnlineMigrations over a
+	 * scratch online file (`CREATE INDEX CONCURRENTLY` on a table a maintenance-lane
+	 * connection is WRITING, uncommitted: the build waits for that writer, so the
+	 * run blocks mid-file). While it waits: its backend
+	 * is the dedicated session (`dedalo_online_migrations:<pid>`), and a recycle
+	 * closes the retired main generation at once — nothing of the run holds it.
+	 * Mutant (migrate.ts back to a lane `sql.reserve()`) → red: no backend of
+	 * that name (and the retired main connections stay).
+	 */
+	test('W8b a recycle during a real online run closes the retired main generation at once', async () => {
+		await assertTestDatabase('id_widening_native W8b');
+		const blocked = 'zz_e9_w8b_blocked';
+		const versionTable = `dedalo_ts_test_migrations_w8b_${process.pid}`;
+		const dir = scratchDir('e9_w8b');
+		await sql.unsafe(`DROP TABLE IF EXISTS "${blocked}"`, []);
+		await sql.unsafe(`CREATE TABLE "${blocked}" (x int)`, []);
+		writeFileSync(
+			join(dir, '0001_w8b.sql'),
+			`-- ONLINE MIGRATION: W8b drill.\nCREATE INDEX CONCURRENTLY IF NOT EXISTS ${blocked}_x_idx ON "${blocked}" (x);\n`,
+		);
+		const [own] = (await sql.unsafe(
+			'SELECT application_name AS name FROM pg_stat_activity WHERE pid = pg_backend_pid()',
+			[],
+		)) as { name: string }[];
+		const mainName = own?.name ?? '';
+		const runName = `dedalo_online_migrations:${process.pid}`;
+		// the blocker: a MAINTENANCE-lane connection (never the main lane it measures)
+		const blocker = await withUnboundedStatements(() => sql.reserve());
+		let run: Promise<unknown> | null = null;
+		try {
+			const boot = await runMigrations({ dir, versionTable });
+			expect(boot.deferred).toEqual(['0001_w8b.sql']);
+			await blocker.unsafe('BEGIN', []);
+			await blocker.unsafe(`INSERT INTO "${blocked}" (x) VALUES (1)`, []);
+			// warm: several main-pool connections open at once
+			await Promise.all(Array.from({ length: 6 }, () => sql.unsafe('SELECT pg_sleep(0.1)', [])));
+			run = runOnlineMigrations({ dir, versionTable });
+			run.catch(() => undefined);
+			// The blocker is IN a transaction: pg_stat_activity is a per-transaction
+			// snapshot there, so every read clears it first.
+			const count = async (where: string, param: string) => {
+				await blocker.unsafe('SELECT pg_stat_clear_snapshot()', []);
+				return Number(
+					(
+						(await blocker.unsafe(
+							`SELECT count(*)::int AS n FROM pg_stat_activity
+							  WHERE datname = current_database() AND ${where}`,
+							[param],
+						)) as { n: number }[]
+					)[0]?.n ?? -1,
+				);
+			};
+			let runWaiting = 0;
+			for (let i = 0; i < 100 && runWaiting === 0; i++) {
+				runWaiting = await count(`application_name = $1 AND wait_event_type = 'Lock'`, runName);
+				if (runWaiting === 0) await Bun.sleep(50);
+			}
+			expect(runWaiting, `no '${runName}' backend waiting: the run is not on its session`).toBe(1);
+			// FLOOR: the warm-up left main connections for the recycle to retire
+			expect(await count('application_name = $1', mainName)).toBeGreaterThan(1);
+			recyclePoolConnections('W8b drill');
+			let left = -1;
+			for (let i = 0; i < 50 && left !== 0; i++) {
+				left = await count('application_name = $1', mainName);
+				if (left !== 0) await Bun.sleep(100);
+			}
+			expect(left, 'retired main connections still open while the run holds its session').toBe(0);
+		} finally {
+			await blocker.unsafe('ROLLBACK', []).catch(() => undefined);
+			blocker.release();
+			if (run !== null) await run.catch(() => undefined);
+			await sql.unsafe(`DROP TABLE IF EXISTS "${blocked}"`, []);
+			await sql.unsafe(`DROP TABLE IF EXISTS "${versionTable}"`, []);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 60_000);
+});
+
 describe('E9: only the STALE PLAN recycles (review of a9c88e7ffa)', () => {
 	/**
 	 * W9 — 0A000 is the whole feature_not_supported class. A caller-repeatable
@@ -302,6 +388,35 @@ describe('E9: only the STALE PLAN recycles (review of a9c88e7ffa)', () => {
 		}
 		expect(state).toBe('0A000');
 		expect(lines.filter((line) => line.includes('pool connections recycled'))).toEqual([]);
+	});
+
+	/**
+	 * The stale-plan judgement reads the server's ROUTINE, which no lc_messages
+	 * translates (review of 1c97d16a18): a peer on a Spanish-locale server must
+	 * recycle too. The shapes are the PostgresError fields Bun exposes (W7's real
+	 * error: errno 0A000, file plancache.c, routine RevalidateCachedQuery).
+	 */
+	test('W10 the stale plan is judged by routine, never by the translated text', () => {
+		const stale = (message: string, routine?: string) => ({
+			name: 'PostgresError',
+			errno: '0A000',
+			message,
+			...(routine === undefined ? {} : { routine }),
+		});
+		expect(
+			isStaleCachedPlan(
+				stale('el plan almacenado no debe cambiar el tipo de resultado', 'RevalidateCachedQuery'),
+			),
+		).toBe(true);
+		// another routine's 0A000 never recycles, whatever its text says
+		expect(
+			isStaleCachedPlan(stale('cached plan must not change result type', 'CheckSelectLocking')),
+		).toBe(false);
+		// no routine at all: the English text is the fallback
+		expect(isStaleCachedPlan(stale('cached plan must not change result type'))).toBe(true);
+		expect(
+			isStaleCachedPlan({ cause: stale('…', 'RevalidateCachedQuery'), message: 'wrapped' }),
+		).toBe(true);
 	});
 });
 

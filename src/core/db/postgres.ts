@@ -46,7 +46,7 @@ import { recordPoolWait } from '../api/counters.ts';
 import { runOutsideRequestBudget } from '../api/request_budget.ts';
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../concepts/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { DEDICATED_CONNECTIONS_MAX } from './connection_budget.ts';
+import { DEDICATED_CONNECTIONS_MAX, DEDICATED_SESSION_CONNECTIONS } from './connection_budget.ts';
 import { observeStatement } from './query_tap.ts';
 import {
 	DO_BLOCK,
@@ -552,25 +552,31 @@ function noteStaleStatement(error: unknown, generation: PoolGeneration): void {
 }
 
 /**
- * Is this the STALE CACHED PLAN failure — 0A000 AND its message — not any
- * feature_not_supported? 0A000 is a whole class (FOR UPDATE on an outer join's
- * nullable side, a locking clause with an aggregate…); a query shape a caller
- * can repeat must never churn every lane's pool.
+ * Is this the STALE CACHED PLAN failure — 0A000 raised by the plan cache's
+ * revalidation — not any feature_not_supported? 0A000 is a whole class (FOR
+ * UPDATE on an outer join's nullable side, a locking clause with an
+ * aggregate…); a query shape a caller can repeat must never churn every lane's
+ * pool. Judged by the server's `routine` (RevalidateCachedQuery, plancache.c),
+ * which no `lc_messages` translates; the English text is only the fallback for
+ * an error that carries no routine.
  */
-function isStaleCachedPlan(error: unknown): boolean {
+export function isStaleCachedPlan(error: unknown): boolean {
 	if (sqlStateOf(error) !== '0A000') return false;
 	let current: unknown = error;
 	for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
-		const message = (current as { message?: unknown }).message;
-		if (
-			typeof message === 'string' &&
-			message.includes('cached plan must not change result type')
-		) {
-			return true;
-		}
+		if (isPlanCacheRevalidation(current as { routine?: unknown; message?: unknown })) return true;
 		current = (current as { cause?: unknown }).cause;
 	}
 	return false;
+}
+
+/** One error level: the plan cache's routine, else (no routine) the English message. */
+function isPlanCacheRevalidation(level: { routine?: unknown; message?: unknown }): boolean {
+	if (typeof level.routine === 'string') return level.routine === 'RevalidateCachedQuery';
+	return (
+		typeof level.message === 'string' &&
+		level.message.includes('cached plan must not change result type')
+	);
 }
 
 /**
@@ -2406,16 +2412,23 @@ export async function withDedicatedSession<T>(
 	applicationName: string,
 	fn: (session: typeof sql) => Promise<T>,
 ): Promise<T> {
-	const client = new SQL(buildSqlOptions(1, undefined, applicationName));
+	// A COUNTED slot (connection_budget.ts DEDICATED_SESSION_CONNECTIONS): the
+	// per-process budget stays true by construction — a second caller waits.
+	await dedicatedSessions.acquire();
 	try {
-		const session = await client.reserve();
+		const client = new SQL(buildSqlOptions(1, undefined, applicationName));
 		try {
-			return await fn(session as unknown as typeof sql);
+			const session = await client.reserve();
+			try {
+				return await fn(session as unknown as typeof sql);
+			} finally {
+				session.release();
+			}
 		} finally {
-			session.release();
+			await client.close({ timeout: 5 }).catch(() => undefined);
 		}
 	} finally {
-		await client.close({ timeout: 5 }).catch(() => undefined);
+		dedicatedSessions.release();
 	}
 }
 
@@ -2617,6 +2630,9 @@ function makeDedicatedCounter(max: number): { acquire(): Promise<void>; release(
 }
 
 const dedicatedConnections = makeDedicatedCounter(DEDICATED_CONNECTIONS_MAX);
+
+/** withDedicatedSession's slots (DEDICATED_SESSION_CONNECTIONS) — connections only, no request identity. */
+const dedicatedSessions = makeDedicatedCounter(DEDICATED_SESSION_CONNECTIONS);
 
 /**
  * Run `work` on a SHORT-LIVED DEDICATED connection (application_name

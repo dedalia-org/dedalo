@@ -33,6 +33,14 @@ export const DEDICATED_CONNECTIONS_MAX = 2;
  */
 export const LIVENESS_LEASE_CONNECTIONS = 1;
 
+/**
+ * DEDICATED SESSIONS (postgres.ts withDedicatedSession — the online migration
+ * run, review of a9c88e7ffa): a long-held connection on its own one-connection
+ * client, so a pool recycle never finds it holding a lane generation. Bounded
+ * by its own counter: a second caller WAITS for the slot, never opens one more.
+ */
+export const DEDICATED_SESSION_CONNECTIONS = 1;
+
 /** Physical backends the maintenance lane may hold: BOTH of its pools. */
 export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): number {
 	return 2 * Math.max(1, maintenancePoolMax);
@@ -40,13 +48,15 @@ export function maintenanceConnectionsPerProcess(maintenancePoolMax: number): nu
 
 /**
  * Physical matrix-database backends ONE process may hold: the request pool,
- * both maintenance pools, the dedicated connections and the liveness lease.
+ * both maintenance pools, the dedicated connections, the dedicated session and
+ * the liveness lease.
  */
 export function connectionsPerProcess(poolMax: number, maintenancePoolMax: number): number {
 	return (
 		poolMax +
 		maintenanceConnectionsPerProcess(maintenancePoolMax) +
 		DEDICATED_CONNECTIONS_MAX +
+		DEDICATED_SESSION_CONNECTIONS +
 		LIVENESS_LEASE_CONNECTIONS
 	);
 }

@@ -568,7 +568,7 @@ ruling 2026-11-13 A3).
 **Connection budget.** Count PHYSICAL backends, not gate slots: the acquire
 gates bound connections IN USE, and a Bun pool keeps an idle connection open
 until its idle timeout. Each process may hold `DB_POOL_MAX +
-2 × DB_MAINTENANCE_POOL_MAX + 3` connections to the matrix database
+2 × DB_MAINTENANCE_POOL_MAX + 4` connections to the matrix database
 (`src/core/db/connection_budget.ts`, measured against `pg_stat_activity` by
 `statement_ceiling_scope_native`): the request pool; BOTH maintenance pools —
 the transactional one and its non-transactional twin
@@ -576,12 +576,14 @@ the transactional one and its non-transactional twin
 share one slot gate but each keep up to `DB_MAINTENANCE_POOL_MAX` idle
 connections for 30 s after an optimize run; at most 2 short-lived dedicated
 connections (a cancel, a transaction-status verdict), which take no pool slot;
-and the process liveness lease (one connection for the process lifetime, its own
-client, outside the request pool — RCY-144).
+one dedicated session (the online migration run, held for the run on its own
+client so a pool recycle never finds it holding a pool generation; a second
+caller waits for it); and the process liveness lease (one connection for the
+process lifetime, its own client, outside the request pool — RCY-144).
 Every engine process counts: the server, each diffusion runner (up to
 `DEDALO_DIFFUSION_MAX_RUNNERS`), the RAG drain. All together must stay under
-Postgres `max_connections` (typically 100). Defaults: 10 + 2 × 2 + 3 = 17 per
-process; server + 2 runners = 51 → fine; server + 8 runners = 153 → NOT. The
+Postgres `max_connections` (typically 100). Defaults: 10 + 2 × 2 + 4 = 18 per
+process; server + 2 runners = 54 → fine; server + 8 runners = 162 → NOT. The
 vector store's own pool (a separate database on the same cluster, when it is
 one) comes on top. `sql.reserve()` takes a gate slot until its `release()` —
 nothing can exhaust a pool behind the gate.
