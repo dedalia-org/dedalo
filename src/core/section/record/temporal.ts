@@ -61,6 +61,7 @@ import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { ApiResult } from '../../api/response.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
+import { CLIENT_MAX_LOCATOR_PINS } from '../../concepts/sqo.ts';
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError, ok } from '../../errors/index.ts';
 import {
@@ -497,6 +498,29 @@ function assertTemporalRemoveNamesItem(
 }
 
 /**
+ * RCZ-073 — THE ECHO'S BOUND, judged before the write. The echo
+ * (resolveRelationEcho → resolveSearchData) refuses a picked set over
+ * {@link CLIENT_MAX_LOCATOR_PINS}; judged only there, an oversized pick was
+ * persisted to the scratch row (and every add_new_element record committed)
+ * and THEN refused, so the next read restored a value the operator was told had
+ * failed. Each add_new_element adds one link, so it counts. Same code as the
+ * echo's refusal: one bound, one answer.
+ */
+function assertTemporalPickWithinEchoBound(
+	picked: readonly unknown[],
+	changedData: readonly ChangedDataItem[],
+	site: { componentTipo: string; sectionTipo: string },
+): void {
+	const created = changedData.filter((change) => change.action === 'add_new_element').length;
+	const projected = picked.length + created;
+	if (projected <= CLIENT_MAX_LOCATOR_PINS) return;
+	throw new DedaloError('request.invalid_source', {
+		message: `temporal save: the pick carries ${projected} locators (max ${CLIENT_MAX_LOCATOR_PINS})`,
+		coordinates: { tipo: site.componentTipo, section_tipo: site.sectionTipo },
+	});
+}
+
+/**
  * The temporal relation save's `add_new_element` changes, in order — the ONE
  * write of the temporal door (see resolveTemporalSave). Run inside the
  * caller's transaction (RCZ-103). Returns the picked set with each new link and
@@ -627,6 +651,9 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 		// re-stamps 1..n positionally). Without this an unlink after a reload is a
 		// silent server-side no-op: the row keeps a locator the operator deleted.
 		picked = picked.map((locator, index) => ({ ...locator, id: index + 1 }));
+		// RCZ-073: the echo's bound is judged BEFORE anything below writes (the
+		// add_new_element creates, the scratch persist) — never stored, then refused.
+		assertTemporalPickWithinEchoBound(picked, changedData, { componentTipo, sectionTipo });
 		// RCZ-019: the picked set meets the persisted door's insert law BEFORE the
 		// add_new_element loop below creates anything — a refused batch leaves no
 		// orphan record in the target section (that loop's own link is judged by
