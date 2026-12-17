@@ -57,6 +57,7 @@ import {
 	lockMatrixRowsForKeyShare,
 	lockMatrixRowsForUpdate,
 	pruneMatrixEventRowsByAge,
+	raiseSectionCounterTo,
 	readMatrixKeyForShare,
 	readMatrixKeyForUpdate,
 	registerTableWriteCapability,
@@ -983,6 +984,7 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			'insertMatrixRecordIfAbsent',
 			() => insertMatrixRecordIfAbsent(T, 'dd1604', id + 1_000_001, {}),
 		],
+		['raiseSectionCounterTo', () => raiseSectionCounterTo(T, 'dd1604', id + 1_000_002)],
 		[
 			'appendMatrixKeyItems',
 			() => appendMatrixKeyItems(T, 'dd1604', id, 'string', 'dd1608', [{ value: 'x' }]),
@@ -1234,7 +1236,8 @@ process.exit(0);
 				});
 				expect(refusal, `${label}: ${door} was not refused`).toBeInstanceOf(DedaloError);
 				expect((refusal as DedaloError).code, `${label}: ${door}`).toBe('internal.invariant');
-				const counterLane = door.startsWith('insertMatrixRecord');
+				const counterLane =
+					door.startsWith('insertMatrixRecord') || door === 'raiseSectionCounterTo';
 				const allowlisted = door === 'pruneMatrixEventRowsByAge';
 				if (!counterLane && !allowlisted) {
 					expect((refusal as DedaloError).message, `${label}: ${door}`).toContain(OWNER);
@@ -1284,6 +1287,7 @@ describe('E: no dd1604 id through matrix_counter (consultation-only, sequence-on
 				'insertMatrixRecordIfAbsent',
 				() => insertMatrixRecordIfAbsent(PENDING_TASK_TABLE, 'dd1604', 900_002, {}),
 			],
+			['raiseSectionCounterTo', () => raiseSectionCounterTo(PENDING_TASK_TABLE, 'dd1604', 900_003)],
 		] as [string, () => Promise<unknown>][]) {
 			await expect(withTransaction(run), door).rejects.toThrow(
 				'allocates its section_id from its own sequence',
