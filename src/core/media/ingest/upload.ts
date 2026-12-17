@@ -726,10 +726,6 @@ function receiveAdmitted(
 			rmSync(whole, { force: true });
 			try {
 				rmdirSync(upDir);
-				// A key_dir THIS refused receipt created goes too (structural verify
-				// refused after the sniff passed). Harmless if another receipt is entering
-				// it: ENOTEMPTY keeps it, and that receipt's recursive mkdir of its own
-				// transfer dir re-creates it.
 			} catch {
 				// ENOTEMPTY: another request is still using it; the age sweep is the
 				// backstop if that request dies (staging_gc.ts).

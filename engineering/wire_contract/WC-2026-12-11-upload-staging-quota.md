@@ -84,20 +84,27 @@
   removed, a no-op tick, a non-idempotent start, a sweep re-added to the route, a stop that
   leaves the first-tick timer.
 
-  *Addendum (review of cb48ee3354, refusal on a double count):* a reconcile walk that overlapped
+## Addendum 2026-12-17 — a refusal is never judged on a double count (review of cb48ee3354)
+
+  A reconcile walk that overlapped
   growth admitted during it may count that growth twice (on disk AND added); such totals are an
   upper bound, so a refusal judged on them walks once more first (bounded: one retry). Gate leg
   6d in `media_staging_ledger_native` (retry removed / overlap flag dropped each red).
 
-  *Addendum (review of cb48ee3354, empty key_dirs):* a key_dir is created only once a receipt
+## Addendum 2026-12-17 — empty key_dirs cannot pile up (review of cb48ee3354)
+
+  A key_dir is created only once a receipt
   passed its checks (`upload.ts` ensureKeyDir — after the sniff / the chunk-index check), and
   the background sweep removes a key_dir left empty past the orphan TTL. An empty directory is
   no staged entry, so without both it escaped every ceiling. Gate legs 12/13 in
   `media_staging_ledger_native` (early mkdir / no sweep rmdir / no TTL each red).
 
-  *Addendum (review of 7e6dab29ab):* a single-shot receipt the STRUCTURAL verify refuses (after
+## Addendum 2026-12-17 — refused single-shot key_dir, overlap per intake, sweeper legs by outcome (review of 7e6dab29ab)
+
+  A single-shot receipt the STRUCTURAL verify refuses (after
   the sniff passed) removes the key_dir it created itself (never a pre-existing one); the
-  overlap flag judges each total separately (a shrinking resend no longer hides entries grown
-  mid-walk). Gates: legs 12 / 6d′; the sweeper legs now measure the cleared HANDLES, the boot
+  overlap flag is set per admitted intake that adds anything (an entry, a transfer, bytes),
+  never read off the signed growth sum (a +N and a −N resend cancel there while the walk may
+  have seen only the +N). Leg 6d″ (bytes only). Gates: legs 12 / 6d′; the sweeper legs now measure the cleared HANDLES, the boot
   call as an unconditional statement in code (comments stripped), and the route by outcome
   (another user's abandoned transfer survives) with a positive control on the spy.

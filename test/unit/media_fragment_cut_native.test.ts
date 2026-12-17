@@ -446,7 +446,8 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 				// named by its content: tag 17's span (0 → 2 s) and the watermark
 				const name = `fragment_${AV}_${SECTION}_${RECORD}_17_0-2000${watermark ? '_wm' : ''}.mp4`;
 				expect(outcome.url.endsWith(`/fragments/${name}`)).toBe(true);
-				expect(readdirSync(dirname(outcome.absolutePath))).toContain(name);
+				// exactly the cut: no temp of the cut or the watermark pass is left behind
+				expect(readdirSync(dirname(outcome.absolutePath))).toEqual([name]);
 			},
 		);
 	}

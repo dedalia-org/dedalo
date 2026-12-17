@@ -37,6 +37,7 @@ import {
 } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import * as verifyContent from '../../src/core/media/engine/verify_content.ts';
@@ -60,10 +61,10 @@ import {
 import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
 import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
+import { type AstNode, walkAst } from '../helpers/ast_walk.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
-import { stripComments } from '../helpers/strip_comments.ts';
 
 const ROOT = scratchDir('media_staging_ledger');
 beforeAll(() => resetMediaRoot(ROOT));
@@ -277,6 +278,34 @@ describe('RCZ-031 a walk that overlapped growth never refuses on its double coun
 			walk.mockRestore();
 		}
 	});
+
+	test('6d″. bytes only: a +N and a −N resend mid-walk sum to zero, the walk saw the +N — re-walked', async () => {
+		const user = 97;
+		const ceilings = { quota: 1 }; // floored to the max file size
+		const limit = stagingQuotaBytes(1) as number;
+		const bytes = (n: number) => ({ bytes: n, entries: 0, transfers: 0 });
+		let walks = 0;
+		const walk = spyOn(stagingQuota, 'walkStagingTotals').mockImplementation(async () => {
+			walks += 1;
+			if (walks === 2) {
+				admitStagingIntake(user, bytes(1), ROOT, ceilings); // part A grows (seen)
+				admitStagingIntake(user, bytes(-1), ROOT, ceilings); // part B shrinks (not yet)
+			}
+			return bytes(walks === 2 ? 2 : 1);
+		});
+		try {
+			await prepareStagingLedger(user, bytes(1), ROOT, ceilings); // walk 1: 1 held
+			admitStagingIntake(user, bytes(1), ROOT, ceilings); // 2 (cancelled, unseen)
+			const big = bytes(limit - 1);
+			// 2 + (limit−1) > limit → re-read. Walk 2: 2 seen + net 0 grown = 2 → still over
+			// (the +1 counted twice); walk 3: 1 → exactly the limit, admitted
+			await prepareStagingLedger(user, big, ROOT, ceilings);
+			admitStagingIntake(user, big, ROOT, ceilings);
+			expect(walks).toBe(3);
+		} finally {
+			walk.mockRestore();
+		}
+	});
 });
 
 describe('RCZ-031 concurrency and another instance', () => {
@@ -442,31 +471,39 @@ describe('RCZ-031 the background staging sweeper', () => {
 		}
 	});
 
-	test('10. the serving process starts it, once, inside the serving-boot guard', () => {
-		// The guard is located on the source (its end marker is a comment); what is
-		// judged inside it is CODE only (comments stripped): a commented-out call is no call.
-		const raw = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
-		const rawOpen = raw.indexOf('if (!smokeBoot) {');
-		const rawClose = raw.indexOf('} // end if (!smokeBoot)', rawOpen);
-		expect(rawOpen, 'the smoke-boot block').toBeGreaterThan(-1);
-		expect(rawClose, 'its end marker').toBeGreaterThan(rawOpen);
-		const before = stripComments(raw.slice(0, rawOpen));
-		const guarded = stripComments(raw.slice(rawOpen, rawClose));
-		const after = stripComments(raw.slice(rawClose));
-		const server = before + guarded + after;
-		const open = before.length;
-		const close = before.length + guarded.length;
-		const calls = [...server.matchAll(/startStagingSweeper\(\)/g)].map((m) => m.index ?? -1);
-		expect(calls).toHaveLength(1);
-		const at = calls[0] ?? -1;
-		expect(at > open && at < close, 'startStagingSweeper() inside the serving-boot guard').toBe(
-			true,
-		);
-		// …as an unconditional statement of a bare block straight under the guard (an
-		// `if (false)` / `&&` / ternary around it is not "starts it").
-		expect(server).toMatch(
-			/\n(\t+)\{\n\t+const \{ startStagingSweeper \} = await import\('\.\/core\/media\/ingest\/staging_gc\.ts'\);\n\t+startStagingSweeper\(\);\n\1\}/,
-		);
+	test('10. the serving process starts it, once, unconditionally inside the serving-boot guard', () => {
+		// Judged on the AST (comments are not nodes): exactly one startStagingSweeper()
+		// call in server.ts, and between it and the `if (!smokeBoot)` guard only blocks —
+		// no other `if`, conditional, loop, function or `&&`.
+		const source = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
+		const program = parse(source, { sourceType: 'module', plugins: ['typescript'] })
+			.program as unknown as AstNode;
+		const found: (readonly AstNode[])[] = [];
+		walkAst(program, [], (node, ancestors) => {
+			const callee = node.callee as AstNode | undefined;
+			if (
+				node.type === 'CallExpression' &&
+				callee?.type === 'Identifier' &&
+				callee.name === 'startStagingSweeper'
+			) {
+				found.push(ancestors);
+			}
+		});
+		expect(found).toHaveLength(1);
+		const ancestors = [...(found[0] ?? [])].reverse(); // nearest first
+		const at = ancestors.findIndex((node) => node.type === 'IfStatement');
+		const guard = ancestors[at] as AstNode & { test: { start: number; end: number } };
+		expect(at, 'an enclosing `if`').toBeGreaterThan(-1);
+		expect(
+			source.slice(guard.test.start, guard.test.end),
+			'the nearest `if` is the serving-boot guard',
+		).toBe('!smokeBoot');
+		const between = ancestors.slice(0, at).map((node) => node.type);
+		expect(between[0], 'the call is a statement of its own').toBe('ExpressionStatement');
+		expect(
+			between.every((type) => type === 'ExpressionStatement' || type === 'BlockStatement'),
+			`only blocks between the call and the guard (got ${between.join(' < ')})`,
+		).toBe(true);
 	});
 
 	test('11. the upload ROUTE never walks the install (the sweep it used to run is the sweeper’s)', async () => {
@@ -488,6 +525,7 @@ describe('RCZ-031 the background staging sweeper', () => {
 		let calls = -1;
 		let survived = false;
 		let control = 0;
+		let foreign = -1;
 		try {
 			const response = await handleMediaUpload(
 				new Request('http://localhost/api/v1/upload', { method: 'POST', body: form }),
@@ -495,6 +533,7 @@ describe('RCZ-031 the background staging sweeper', () => {
 				null,
 			);
 			status = response.status;
+			const answered = performance.now();
 			calls = sweep.mock.calls.length;
 			await Bun.sleep(50);
 			survived = existsSync(elsewhere);
@@ -504,6 +543,14 @@ describe('RCZ-031 the background staging sweeper', () => {
 			for (let wait = 0; wait < 200 && sweep.mock.calls.length === calls; wait++)
 				await Bun.sleep(10);
 			control = sweep.mock.calls.length - calls;
+			// The spy stays armed for a WINDOW after the answer (a route sweep deferred
+			// by a timer is still the route's): 300 ms, far past any deferral a request
+			// path would use, short enough for the suite.
+			await Bun.sleep(Math.max(0, 300 - (performance.now() - answered)));
+			survived &&= existsSync(elsewhere);
+			// every call the spy saw is the control's own (the scratch ROOT): none from
+			// the route, however deferred
+			foreign = sweep.mock.calls.filter(([root]) => root !== ROOT).length;
 		} finally {
 			stopStagingSweeper();
 			sweep.mockRestore();
@@ -514,5 +561,6 @@ describe('RCZ-031 the background staging sweeper', () => {
 		expect(calls, 'no install-wide sweep on the request path').toBe(0);
 		expect(survived, 'another user’s abandoned transfer is untouched by the route').toBe(true);
 		expect(control, 'positive control: the spy sees the tick’s call').toBeGreaterThan(0);
+		expect(foreign, 'no sweep call outside the control').toBe(0);
 	});
 });

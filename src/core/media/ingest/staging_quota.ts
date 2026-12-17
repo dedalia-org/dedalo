@@ -92,6 +92,12 @@ interface UserLedger {
 	 * (the walk saw it on disk AND it was added): an upper bound, never a refusal's basis.
 	 */
 	overlapped: boolean;
+	/**
+	 * Did ANY intake that adds something (an entry, a transfer, or bytes) land during the
+	 * walk in flight? Recorded per intake, never read off the summed growth: a +N and a
+	 * −N resend sum to zero while the walk may have seen only the +N.
+	 */
+	grewDuringWalk: boolean;
 }
 
 /**
@@ -120,6 +126,7 @@ function ledgerAt(userRoot: string): UserLedger {
 			inFlight: null,
 			grownDuringWalk: null,
 			overlapped: false,
+			grewDuringWalk: false,
 		};
 		stagingLedgers.set(userRoot, ledger);
 	}
@@ -230,14 +237,14 @@ function startReconcile(ledger: UserLedger, userId: number, mediaRoot?: string):
 	const startedAt = Date.now();
 	const read = ++ledger.readsStarted;
 	ledger.grownDuringWalk = zeroTotals();
+	ledger.grewDuringWalk = false;
 	ledger.inFlight = walkStagingTotals(userId, mediaRoot)
 		.then((walked) => {
 			// Growth recorded during the walk may already be in `walked` too: an
 			// over-count — `overlapped` keeps a refusal from resting on it.
 			const grown = ledger.grownDuringWalk ?? zeroTotals();
 			addTotals(walked, grown);
-			// per component: a shrinking resend (negative bytes) must not hide an entry
-			ledger.overlapped = grown.entries > 0 || grown.transfers > 0 || grown.bytes !== 0;
+			ledger.overlapped = ledger.grewDuringWalk;
 			ledger.totals = walked;
 			ledger.totalsRead = read;
 			ledger.reconciledAt = startedAt;
@@ -348,7 +355,12 @@ export function admitStagingIntake(
 	const over = excess(ledger.totals, intake, ceilings);
 	if (over !== null) throw stagingRefusal(userId, ledger.totals, intake, over);
 	addTotals(ledger.totals, intake);
-	if (ledger.grownDuringWalk !== null) addTotals(ledger.grownDuringWalk, intake);
+	if (ledger.grownDuringWalk !== null) {
+		addTotals(ledger.grownDuringWalk, intake);
+		if (intake.entries > 0 || intake.transfers > 0 || intake.bytes > 0) {
+			ledger.grewDuringWalk = true;
+		}
+	}
 }
 
 /** The refusal sentence of each ceiling. */
