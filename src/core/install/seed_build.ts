@@ -629,7 +629,7 @@ export async function applyMigrationFiles(
  * never SQL: the seed's schema.sql already declares those log ids bigint, so here
  * it is an assertion — a schema still saying integer refuses the compile
  * instead of shipping a seed every fresh install would have to widen online.
- * A `dedalo_attach_unique_constraint` directive (install/db/attach_unique.ts,
+ * A `dedalo_empty_and_attach_unique` directive (install/db/empty_attach_unique.ts,
  * RCZ-080) is likewise an assertion: schema.sql must already declare the
  * constraint with exactly the directive's columns.
  */
@@ -642,7 +642,7 @@ async function applyOnlineMigration(
 	for (const statement of parseOnlineMigration(file, content)) {
 		if (statement.kind === 'widen_id') {
 			await assertSeedColumnWide(conn, database, file, statement.table, statement.column);
-		} else if (statement.kind === 'attach_unique') {
+		} else if (statement.kind === 'empty_attach_unique') {
 			await assertSeedConstraint(conn, database, file, statement);
 		} else {
 			await psqlSqlOk(conn, database, `${statement.sql};`, `apply migration ${file}`);

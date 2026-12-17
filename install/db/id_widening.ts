@@ -450,7 +450,7 @@ function isLockTimeout(error: unknown): boolean {
 
 /**
  * Run `step`, retrying on a lock timeout (55P03) after a backoff; the last
- * failure propagates. Shared with the online UNIQUE attach (attach_unique.ts).
+ * failure propagates. Shared with the empty + attach (empty_attach_unique.ts).
  */
 export async function withLockRetry<T>(step: () => Promise<T>, label = 'id widening'): Promise<T> {
 	for (const delay of SWAP_RETRY_DELAYS_MS) {

@@ -26,6 +26,12 @@
 			"files": ["0021_activity_diffusion_address_unique_online.sql"],
 			"date": "2026-12-17",
 			"ruling": "Owner (RC Phase C RCZ-080): the seed ships matrix_activity_diffusion's declared UNIQUE (section_id, section_tipo) and an updated 7.0.0 install receives it through an online attach (duplicates: newest row kept, every removed row logged in full first) — 7.0.0 re-sealed with this file."
+		},
+		{
+			"triple": "7.0.0",
+			"files": ["0021_activity_diffusion_address_unique_online.sql"],
+			"date": "2026-12-17",
+			"ruling": "Owner (RC Phase C RCZ-080, second ruling): 7.0.0 is unreleased, so the seal is reopened for 0021 — the dedupe is dropped: \"We are in beta, and no production installations are working with this, so, we can delete all and start fresh.\" 0021 now empties matrix_activity_diffusion (TS-era data) and attaches the constraint; re-sealed after Phase C2."
 		}
 	]
 }

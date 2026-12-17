@@ -106,10 +106,9 @@ const ENGINE_CORPUS = writePathSourceFiles();
  * else is a failure and not a wider census.
  */
 const REACHABLE_OUTSIDE_CORPUS = [
-	// The online UNIQUE attach the runner calls for an `attach_unique` directive (RCZ-080): SQL
-	// over the reserved connection, and the removed rows appended to update.log with
-	// node:fs/promises (open/write/sync) — no synchronous call.
-	'install/db/attach_unique.ts',
+	// The empty + attach the runner calls for an `empty_attach_unique` directive (RCZ-080): SQL
+	// over the reserved connection only, no filesystem.
+	'install/db/empty_attach_unique.ts',
 	// The online id widening the runner calls for a `widen_id` directive (E9): SQL over the
 	// reserved connection only, no filesystem.
 	'install/db/id_widening.ts',

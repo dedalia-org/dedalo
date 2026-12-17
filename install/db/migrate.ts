@@ -101,11 +101,10 @@
  * (install/db/id_widening.ts — it WRITES every row of a log table once, in
  * short batch transactions, and takes three brief ACCESS EXCLUSIVE catalogue
  * locks under a 5 s wait, the last its swap; duration and locks:
- * engineering/PRODUCTION.md → "Log id widening"), and the `attach_unique`
- * directive (install/db/attach_unique.ts — duplicate rows of a declared record
- * address written in full to update.log, then deleted; the index CONCURRENTLY;
- * one brief catalogue lock to attach the constraint; PRODUCTION.md → "Online
- * UNIQUE attach"). A full-heap index build on a shared table belongs there — pre-listen it kept
+ * engineering/PRODUCTION.md → "Log id widening"), and the `empty_attach_unique`
+ * directive (install/db/empty_attach_unique.ts — the table EMPTIED and the
+ * constraint attached in one transaction under a 5 s lock wait, the row count
+ * logged; PRODUCTION.md → "Diffusion ledger reset"). A full-heap index build on a shared table belongs there — pre-listen it kept
  * the socket closed past the systemd watchdog (migration_shared_row_tripwire).
  *
  * Evolving a TS-owned table = append a new numbered .sql here AND ledger it in
@@ -125,7 +124,7 @@ import {
 	ensureTmRoleColumn,
 } from '../../src/core/db/record_generation.ts';
 import { compareVersionArrays, parseVersionString } from '../../src/core/update/version.ts';
-import { attachUniqueConstraint } from './attach_unique.ts';
+import { emptyAndAttachUnique } from './empty_attach_unique.ts';
 import { widenIdColumn } from './id_widening.ts';
 import {
 	ledgerMismatch,
@@ -687,22 +686,13 @@ async function runOnlineStatement(
 		});
 		return;
 	}
-	if (statement.kind === 'attach_unique') {
-		// RCZ-080: duplicates logged in full to update.log, then removed; the
-		// index CONCURRENTLY; the constraint USING INDEX (attach_unique.ts).
-		const outcome = await attachUniqueConstraint(reserved, statement, {
-			file,
-			afterDedupe: () => {
-				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
-			},
-			// between committed dedupe batches, as widen_id asks per batch
-			afterBatch: () => {
-				if (run.stopping) throw new OnlineRunStopped(`online run stopped inside ${file}`);
-			},
-		});
-		if (outcome.removed > 0) {
+	if (statement.kind === 'empty_attach_unique') {
+		// RCZ-080 (owner rulings 2026-12-17): TS-era rows, started fresh — the table
+		// emptied and the constraint attached in one transaction (empty_attach_unique.ts).
+		const outcome = await emptyAndAttachUnique(reserved, statement);
+		if (outcome.state === 'attached') {
 			console.warn(
-				`[migrations] ${file}: removed ${outcome.removed} duplicate row(s) of ${statement.table} before attaching ${statement.constraint} — each written in full to update.log`,
+				`[migrations] ${file}: emptied ${statement.table} (${outcome.removed} row(s) removed) and attached ${statement.constraint}`,
 			);
 		}
 		return;

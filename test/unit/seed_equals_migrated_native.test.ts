@@ -33,7 +33,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SQL } from 'bun';
-import { attachUniqueConstraint } from '../../install/db/attach_unique.ts';
+import { emptyAndAttachUnique } from '../../install/db/empty_attach_unique.ts';
 import { widenIdColumn } from '../../install/db/id_widening.ts';
 import { MIGRATIONS_DIR, MIGRATIONS_VERSION_TABLE } from '../../install/db/migrate.ts';
 import { isOnlineMigration, parseOnlineMigration } from '../../install/db/online_migration.ts';
@@ -114,9 +114,9 @@ async function applyPendingMigrations(conn: DbConnDescriptor): Promise<string[]>
  * `dedalo_widen_id_column` directive is the runner's own `widenIdColumn`, never
  * SQL — on road A it widens the previous seed's integer ids for real, on road B
  * the seed is already bigint and it answers `already_wide`. A
- * `dedalo_attach_unique_constraint` directive likewise (RCZ-080): road A
- * attaches the constraint the previous seed lacked, road B answers
- * `already_attached`.
+ * `dedalo_empty_and_attach_unique` directive likewise (RCZ-080): road A
+ * empties the ledger and attaches the constraint the previous seed lacked,
+ * road B answers `already_attached`.
  */
 async function applyOnlineFile(
 	conn: DbConnDescriptor,
@@ -124,7 +124,7 @@ async function applyOnlineFile(
 	content: string,
 ): Promise<void> {
 	for (const statement of parseOnlineMigration(file, content)) {
-		if (statement.kind === 'widen_id' || statement.kind === 'attach_unique') {
+		if (statement.kind === 'widen_id' || statement.kind === 'empty_attach_unique') {
 			const client = new SQL({
 				database: conn.database,
 				username: config.db.user,
@@ -134,7 +134,7 @@ async function applyOnlineFile(
 			});
 			try {
 				if (statement.kind === 'widen_id') await widenIdColumn(client, statement);
-				else await attachUniqueConstraint(client, statement, { file });
+				else await emptyAndAttachUnique(client, statement);
 			} finally {
 				await client.close();
 			}

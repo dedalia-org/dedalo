@@ -102,7 +102,7 @@
 			"release": "7.0.0"
 		},
 		"0021_activity_diffusion_address_unique_online.sql": {
-			"sha256": "36ec3ce77ec45d07739c51c746e1b1b5b908124aa02bc0e507d50a254f017b13",
+			"sha256": "c8650a77adcdfc1c9d57071a4dc507395b7029a786325ff25c8c31228bf203b7",
 			"class": "incompatible",
 			"release": "7.0.0"
 		}
