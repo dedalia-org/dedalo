@@ -25,7 +25,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
@@ -36,6 +44,7 @@ import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import {
 	duplicateSectionMediaFiles,
+	moveToDeleted,
 	removeSectionMediaFiles,
 	restoreDeletedSectionMediaFiles,
 } from '../../src/core/media/file_ops.ts';
@@ -618,34 +627,66 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		await setValue(sectionId, STEM_SIBLING, '');
 	}, 60_000);
 
-	test('a same-minute backup or `_f` never outranks the record deletion `_r` of that minute', async () => {
+	test('one minute, several retirements: the shared `-n` ladder is event order, whatever the tags or mtimes', async () => {
 		const sectionId = await scratchRecord();
 		const pathOpts = {
 			...(await resolveMediaPathOptions(PLAIN_IMAGE, SECTION, sectionId)),
 			mediaRoot: ROOT,
 		};
+		const identity = identityOf(sectionId, PLAIN_IMAGE);
 		const live = buildMediaLocation(
 			image,
-			identityOf(sectionId, PLAIN_IMAGE),
+			identity,
 			image.defaultQuality,
 			'jpg',
 			pathOpts,
 		).absolutePath;
+		mkdirSync(dirname(live), { recursive: true });
+		const column = { [PLAIN_IMAGE]: [{ lang: null, files_info: [] }] };
+		const minute = new Date(2026, 1, 1, 10, 30);
+		/** Retire `bytes` from the live slot; its mtime is set AGAINST event order (an old upload). */
+		const retire = (bytes: string, mtimeYear: number, kind: 'backup' | 'f' | 'r'): string => {
+			writeFileSync(live, bytes);
+			const mtime = new Date(mtimeYear, 0, 1);
+			utimesSync(live, mtime, mtime);
+			const moved = moveToDeleted(live, {
+				now: minute,
+				mediaRoot: ROOT,
+				owner: kind === 'backup' ? null : identity,
+				...(kind === 'r' ? { ofRecordDeletion: true as const } : {}),
+			});
+			if (moved === null) throw new Error('nothing moved');
+			return moved;
+		};
+		const undelete = () =>
+			restoreDeletedSectionMediaFiles(SECTION, sectionId, column, { mediaRoot: ROOT });
+		// (a) backup, then `_f`, then the record deletion — all in one minute: the DELETION comes back
+		const a = [
+			retire('BACKUP', 2030, 'backup'),
+			retire('EDIT', 2029, 'f'),
+			retire('DELETION', 2020, 'r'),
+		];
+		expect(a.map((path) => path.match(/-(\d+)\.jpg$/)?.[1] ?? '0')).toEqual(['0', '1', '2']);
+		await undelete();
+		expect(readFileSync(live, 'utf8')).toBe('DELETION');
+		for (const path of [live, ...a]) rmSync(path, { force: true });
+		// (b) a data wipe's `_r`, a re-upload, then the operator deletes it (`_f`) — one minute:
+		// the record outlived that file, nothing comes back
+		const b = [retire('WIPED', 2030, 'r'), retire('EDIT', 2020, 'f')];
+		await undelete();
+		expect(existsSync(live), 'the `_f` is the newest entry').toBe(false);
+		for (const path of b) rmSync(path, { force: true });
+		// (c) same DAY, different minutes: an earlier `_r` never beats a later `_f`
 		const dir = `${dirname(live)}/deleted`;
 		const base = live.slice(dirname(live).length + 1, -4);
-		mkdirSync(dir, { recursive: true });
-		const column = { [PLAIN_IMAGE]: [{ lang: null, files_info: [] }] };
-		for (const later of [
-			`${dir}/${base}_deleted_2026-02-01_1030-1.jpg`,
-			`${dir}/${base}_deleted_2026-02-01_1030_f${SECTION}_${sectionId}-1.jpg`,
-		]) {
-			const deletion = `${dir}/${base}_deleted_2026-02-01_1030_r${SECTION}_${sectionId}.jpg`;
-			writeFileSync(deletion, 'DELETION');
-			writeFileSync(later, 'LATER');
-			await restoreDeletedSectionMediaFiles(SECTION, sectionId, column, { mediaRoot: ROOT });
-			expect(readFileSync(live, 'utf8'), later).toBe('DELETION');
-			for (const path of [live, later]) rmSync(path, { force: true });
-		}
+		const c = [
+			`${dir}/${base}_deleted_2026-02-02_0900_r${SECTION}_${sectionId}.jpg`,
+			`${dir}/${base}_deleted_2026-02-02_1030_f${SECTION}_${sectionId}.jpg`,
+		];
+		for (const path of c) writeFileSync(path, path);
+		await undelete();
+		expect(existsSync(live)).toBe(false);
+		for (const path of c) rmSync(path);
 	}, 60_000);
 
 	test('census: every moveToDeleted retirement names its record — only the overwrite backup is ownerless', () => {

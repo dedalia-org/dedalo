@@ -427,11 +427,13 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   restored; a newer `_r` → taken); census: every `moveToDeleted` call outside the overwrite
   backup names an owner, and only removeSectionMediaFiles lays `_r` (fail-closed: any other
   `ofRecordDeletion` spelling or a spread is red); an image_id stem reports "not restored" only
-  when an untagged version is NEWER than the record's own (both orders built); a same-minute
-  backup / `_f` never outranks the record's `_r`;
+  when an untagged version is NEWER than the record's own (both orders built); one minute's
+  retirements of a stem (backup, `_f`, `_r`, driven through moveToDeleted with mtimes against
+  event order) restore by event order, and a same-day earlier `_r` never beats a later `_f`;
   an untagged shared-stem version is refused, nothing moves) and L10;
   `media_lifecycle_native` pins the tagged names. Mutants (newest-any, legacy-always,
   legacy-never, no tag, no report, no section_tipo compare, file-level untagged, kind
-  ignored, report on any untagged, report only without own history, no same-minute
-  tie-break) red. Same-minute rule: within the newest entry's minute (stamps have minute
-  resolution, each tag its own `-n` ladder) the record's `_r` is the newest.
+  ignored, report on any untagged, report only without own history, per-tag `-n` ladder)
+  red. Same-minute rule: the stamp has minute resolution, so the `-n` suffix orders a minute's
+  retirements — ONE ladder per stem × stamp across every tag (`nextStampSuffix`), so
+  (date, time, n) is event order.
