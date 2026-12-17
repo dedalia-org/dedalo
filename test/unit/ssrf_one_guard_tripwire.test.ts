@@ -5320,6 +5320,8 @@ const PLANTED_VETTERS_CLEAN: readonly { name: string; source: string }[] = [
 const DYNAMIC_CODE_SITES: Record<string, string> = {
 	'src/server.ts#warmCoreModuleGraph load()':
 		'boot warm-up (CONVENTIONS §2 rationale 4): imports every file of src/core enumerated from the tree itself — no name from a request, a config or the network',
+	'tools/tool_import_dedalo_csv/server/index.ts#newCsvWorker Worker':
+		"spawns the tool's own csv_worker.ts by an import.meta-relative URL built from a literal — a file of the tool, never a data:/blob: URL nor a name from a request",
 	'src/core/tools/loader.ts#scanRoots load()':
 		'the tool loader: imports a tool server entry only after realpath confinement inside a configured tool root — a code path chosen by the installation, never by a request',
 };
@@ -5358,10 +5360,31 @@ const CODE_BUILDER_NAMES: ReadonlySet<string> = new Set([
 	'require',
 	'createRequire',
 	'constructor',
+	'Worker',
 ]);
 
+/** Modules that evaluate code or open an evaluator by their nature (review-diff 9 #1). */
+const EVALUATOR_MODULE = /^(node:)?(vm|worker_threads|repl|inspector(\/promises)?)$/;
+
+/** A literal specifier that IS code (`data:` / `blob:`): evaluated, not resolved (review-diff 9 #1). */
+const CODE_URL = /^(data|blob):/i;
+
+/** `node` (wrappers seen through) is `import.meta`. */
+function isImportMeta(node: AstNode | undefined): boolean {
+	return node !== undefined && unwrapValue(node).type === 'MetaProperty';
+}
+
+/** Is `member` (a member expression) `import.meta.require`, wrappers seen through? */
+function isMetaRequire(member: AstNode): boolean {
+	return (
+		(member.type === 'MemberExpression' || member.type === 'OptionalMemberExpression') &&
+		staticKey(member.property as AstNode, member.computed) === 'require' &&
+		isImportMeta(member.object as AstNode)
+	);
+}
+
 /** The literal module specifier a node names, of ANY load or re-export form; else null. */
-function anySpecifier(node: AstNode, ancestors: readonly AstNode[]): string | null {
+function anySpecifier(node: AstNode): string | null {
 	if (/^(Import|ExportAll|ExportNamed)Declaration$/.test(node.type)) {
 		return ((node.source as AstNode | null)?.value as string | undefined) ?? null;
 	}
@@ -5370,64 +5393,109 @@ function anySpecifier(node: AstNode, ancestors: readonly AstNode[]): string | nu
 	}
 	const loaded = loadedSpecifier(node);
 	if (typeof loaded === 'string') return loaded;
-	const parent = ancestors.at(-1);
-	return node.type === 'MetaProperty' && parent?.type === 'MemberExpression'
-		? literalSpecifier((ancestors.at(-2)?.arguments as AstNode[] | undefined)?.[0])
-		: null;
+	// import.meta.require('…') — the CALL is judged, its callee exactly that member (review-diff 9 #11)
+	if (node.type === 'CallExpression' && isMetaRequire(unwrapValue(node.callee as AstNode))) {
+		return literalSpecifier((node.arguments as AstNode[])[0]);
+	}
+	return null;
 }
 
-/** Is `node` the callee of a load call whose specifier is a literal (judged by specifier)? */
+/** Is `node` the callee (wrappers seen through) of a call whose first argument is a literal? */
 function isLiteralLoadCallee(node: AstNode, ancestors: readonly AstNode[]): boolean {
-	const call = ancestors.at(-1);
-	return (
-		call?.type === 'CallExpression' &&
-		call.callee === node &&
-		literalSpecifier((call.arguments as AstNode[])[0]) !== null
-	);
+	let child = node;
+	for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+		const holder = ancestors[index] as AstNode;
+		if (
+			(VALUE_WRAPPER.test(holder.type) || holder.type === 'ParenthesizedExpression') &&
+			holder.expression === child
+		) {
+			child = holder;
+			continue;
+		}
+		return (
+			holder.type === 'CallExpression' &&
+			holder.callee === child &&
+			literalSpecifier((holder.arguments as AstNode[])[0]) !== null
+		);
+	}
+	return false;
+}
+
+/** The global-object names a module does NOT re-bind itself (a local `self` is not the global). */
+function globalObjectNames(program: AstNode): Set<string> {
+	const names = new Set(['globalThis', 'global', 'self']);
+	walkAst(program, [], (node, ancestors) => {
+		const parent = ancestors.at(-1);
+		if (node.type !== 'Identifier' || !names.has(node.name as string) || node.name === 'globalThis')
+			return;
+		const binds =
+			(parent?.type === 'VariableDeclarator' && parent.id === node) ||
+			(/Function|Method/.test(parent?.type ?? '') &&
+				(parent?.params as AstNode[] | undefined)?.includes(node)) ||
+			(parent?.type === 'AssignmentPattern' && parent.left === node) ||
+			(parent?.type === 'ObjectProperty' &&
+				parent.value === node &&
+				ancestors.at(-2)?.type === 'ObjectPattern') ||
+			parent?.type === 'ArrayPattern' ||
+			/^Import(Default|Namespace)?Specifier$/.test(parent?.type ?? '');
+		if (binds) names.delete(node.name as string);
+	});
+	return names;
 }
 
 /**
- * Every run-time-built code site of one module: `file#function kind` (review-diff 6 #13, 7, 8)
- * — FAIL CLOSED: not the call spellings but every READ of a builder or loader name.
- * - a load whose specifier is not a literal (`import()`, `require()`): `load()`;
- * - ANY value reference to `eval` / `Function` / `require` / `createRequire` (an alias,
- *   `(0, eval)`, a hand-over), any member read of those names or of `constructor` (dotted,
- *   literal-computed, or destructured `{ eval } = globalThis`), a non-literal computed read
- *   of `globalThis` / `global` / `self` — except `require('lit')` / `import.meta.require('lit')`,
- *   whose literal specifier is judged instead;
- * - `vm` / `node:vm` named by ANY load or re-export form.
+ * Every run-time-built code site of one module: `file#function kind` (review-diff 6 #13, 7, 8,
+ * 9) — every module PARSED (no text prefilter: a `\u0065val` or `import /* c *\/ (x)` is
+ * decoded by the parser only), and every READ, not a call spelling:
+ * - a load whose specifier is not a literal (`import()`, `require()`): `load()`; a literal one
+ *   is judged by its specifier — an evaluator module (`vm`, `worker_threads`, `repl`,
+ *   `inspector`) or a `data:` / `blob:` URL is a site;
+ * - ANY read of `eval` / `Function` / `require` / `createRequire` / `constructor` / `Worker`
+ *   (value reference, alias, member read dotted or literal-computed, destructured key —
+ *   shorthand included — or imported name); `require` / `createRequire` as members only off
+ *   `import.meta`, a global or `module` (`hold.require(…)` is a method); `require('lit')` /
+ *   `import.meta.require('lit')` judged by the specifier;
+ * - the global object itself (`globalThis`, and `global` / `self` where the module does not
+ *   bind its own) read in any way but a static member (`globalThis.x`): an alias, a
+ *   hand-over (`Reflect.get(globalThis, k)`), a computed read.
  */
 function dynamicCodeSites(file: string, source: string): string[] {
 	// a declaration file holds no code (and needs the `.d.ts` grammar)
 	if (file.endsWith('.d.ts')) return [];
-	if (
-		!/\beval\b|\bFunction\b|\bimport\s*\(|[Rr]equire|\bconstructor\b|\bvm\b|globalThis|\bglobal\b|\bself\b/.test(
-			source,
-		)
-	) {
-		return [];
-	}
 	const out: string[] = [];
-	walkAst(parseProgram(file, source).body, [], (node, ancestors) => {
+	const program = parseProgram(file, source);
+	const globals = globalObjectNames(program);
+	walkAst(program.body, [], (node, ancestors) => {
 		const site = (kind: string) => out.push(`${file}#${holderName(ancestors)} ${kind}`);
 		const parent = ancestors.at(-1);
-		const specifier = anySpecifier(node, ancestors);
-		if (specifier !== null && /^(node:)?vm$/.test(specifier)) site('vm');
+		const specifier = anySpecifier(node);
+		if (specifier !== null && EVALUATOR_MODULE.test(specifier))
+			site(specifier.replace(/^node:/, ''));
+		if (specifier !== null && CODE_URL.test(specifier)) site('code URL');
 		if (loadedSpecifier(node) === null) site('load()');
 		if (ancestors.some((ancestor) => TYPE_POSITION.test(ancestor.type))) return;
+		if (node.type === 'Identifier' && globals.has(node.name as string)) {
+			// the global object handed on whole (a static member read is judged by its name below)
+			const staticMember =
+				(parent?.type === 'MemberExpression' || parent?.type === 'OptionalMemberExpression') &&
+				parent.object === node &&
+				staticKey(parent.property as AstNode, parent.computed) !== null;
+			if (!staticMember && isValueReference(node, ancestors)) site('global');
+			return;
+		}
 		if (node.type === 'Identifier' && CODE_BUILDER_NAMES.has(node.name as string)) {
 			const name = node.name as string;
-			// a called `require(…)` is a load: judged by its specifier (load() / vm) above
+			// a called `require(…)` is a load: judged by its specifier (load() / module) above
 			if (name === 'require' && parent?.type === 'CallExpression' && parent.callee === node) return;
 			if (name !== 'constructor' && isValueReference(node, ancestors)) site(name);
 			// an imported one (`import { createRequire } from 'node:module'`)
 			if (parent?.type === 'ImportSpecifier' && parent.imported === node) site(name);
-			// a destructured key: `{ eval } = globalThis`, `{ constructor: C } = f`
-			// (a shorthand one is counted once, by its value)
+			// a destructured key: `{ eval } = globalThis`, `{ constructor } = f` — a shorthand
+			// one is counted once, by its value, unless the value branch skips it (constructor)
 			if (
 				parent?.type === 'ObjectProperty' &&
 				parent.key === node &&
-				parent.shorthand !== true &&
+				(parent.shorthand !== true || name === 'constructor') &&
 				ancestors.at(-2)?.type === 'ObjectPattern'
 			) {
 				site(name);
@@ -5436,23 +5504,14 @@ function dynamicCodeSites(file: string, source: string): string[] {
 		}
 		if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return;
 		const key = staticKey(node.property as AstNode, node.computed);
-		const object = node.object as AstNode;
-		if (key === null) {
-			if (
-				object.type === 'Identifier' &&
-				/^(globalThis|global|self)$/.test(object.name as string)
-			) {
-				site('global[…]');
-			}
-			return;
-		}
-		if (!CODE_BUILDER_NAMES.has(key)) return;
+		const object = unwrapValue(node.object as AstNode);
+		if (key === null || !CODE_BUILDER_NAMES.has(key)) return;
 		if (key === 'require' || key === 'createRequire') {
 			// a loader only off import.meta / a global / `module` (`hold.require(…)` is a method)
 			const loaderHost =
 				object.type === 'MetaProperty' ||
 				(object.type === 'Identifier' &&
-					/^(globalThis|global|self|module)$/.test(object.name as string));
+					(globals.has(object.name as string) || object.name === 'module'));
 			if (!loaderHost) return;
 			if (object.type === 'MetaProperty' && isLiteralLoadCallee(node, ancestors)) return;
 		}
@@ -5511,12 +5570,37 @@ describe('no code is built at run time where the censuses read names (review-dif
 		expect(count('const C = (async () => {}).constructor;')).toBe(1);
 		expect(count("const C = f['constructor'];")).toBe(1);
 		expect(count('const e = globalThis.eval;')).toBe(1);
-		expect(count('const { eval: e } = globalThis;')).toBe(1);
-		expect(count('const { Function } = globalThis;')).toBe(1);
+		expect(count('const { eval: e } = globalThis;')).toBe(2); // the key + the global handed on
+		expect(count('const { Function } = globalThis;')).toBe(2); // the key + the global handed on
 		expect(count('const x = globalThis[k];')).toBe(1);
 		expect(count('o.eval;')).toBe(1);
 		expect(count('const r = globalThis.require;\nconst m = module.createRequire(u);')).toBe(2);
 		expect(count('hold.require(tipo);')).toBe(0);
+		// review-diff 9: no text prefilter; evaluator modules + code URLs; shorthand
+		// constructor; wrapped hosts; the global object handed on; a precise import.meta arm
+		expect(count('\\u0065val(code);')).toBe(1);
+		expect(count('new Fun\\u0063tion(b)();')).toBe(1);
+		expect(count('const m = await import /* c */ (spec);')).toBe(1);
+		expect(count("import { Worker as W } from 'node:worker_threads';")).toBe(2);
+		expect(
+			count("import repl from 'repl';\nimport { Session } from 'node:inspector/promises';"),
+		).toBe(2);
+		expect(count("const m = await import('data:text/javascript,1');")).toBe(1);
+		expect(count('new Worker(url);')).toBe(1);
+		expect(count('const { constructor } = async () => {};')).toBe(1);
+		expect(count('const x = (globalThis as any)[k];')).toBe(1);
+		expect(count('const x = globalThis![k];')).toBe(1);
+		expect(count('const r = (import.meta as any).require(spec);')).toBe(1);
+		expect(count("const v = (import.meta as any).require('node:vm');")).toBe(1);
+		expect(count("const v = import.meta.require('node:vm');")).toBe(1);
+		expect(count("export { Script } from 'vm';")).toBe(1);
+		expect(count('const g = globalThis;')).toBe(1);
+		expect(count("Reflect.get(globalThis, 'ev' + 'al');")).toBe(1);
+		expect(count('const x = self[k];\nconst y = global[k];')).toBe(2);
+		expect(count("f('vm', import.meta.url);")).toBe(0);
+		expect(count('function f(self: Ctx) { return self; }\nconst t = globalThis.setTimeout;')).toBe(
+			0,
+		);
 	});
 });
 
