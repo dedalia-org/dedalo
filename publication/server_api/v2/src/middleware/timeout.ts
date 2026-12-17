@@ -31,6 +31,23 @@ function isStreamingPath(req: Request): boolean {
 }
 
 /**
+ * POST /batch is exempt from the RESPONSE race too (RCZ-185): its contract is a 200 envelope
+ * whose sub-query past the deadline is an INLINE 504 next to its siblings' data
+ * (WC-2026-12-11-publication-api-v2-batch-stops-inline). Both timers would be due at the same
+ * instant, and the envelope's — armed first — always won, discarding the siblings. The batch
+ * still runs inside the deadline scope: services/batch.service.ts races every sub-query
+ * against it, and no statement is sent past it (db/pool.ts).
+ */
+function isBatchPath(req: Request): boolean {
+  if (req.method !== 'POST') return false;
+  try {
+    return stripBasePath(new URL(req.url).pathname) === '/batch';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Run `run()` under the deadline. The rejection is a TimeoutError, so it lands in the normal
  * error handler and the client sees the standard problem+json 504 — a timeout is not a special
  * case on the wire.
@@ -42,6 +59,7 @@ export async function raceWithTimeout(req: Request, run: () => Promise<Response>
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = Date.now() + config.REQUEST_TIMEOUT_MS;
+  if (isBatchPath(req)) return withRequestDeadline(deadline, run);
   try {
     return await Promise.race([
       withRequestDeadline(deadline, run),

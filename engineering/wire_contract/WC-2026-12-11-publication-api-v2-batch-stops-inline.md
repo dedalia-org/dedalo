@@ -36,3 +36,23 @@
   envelope stays `200` and the siblings are served.
 - **Gate:** `publication/server_api/v2/tests/batch-contract.test.ts` 'an UNPARSEABLE path is that
   query's inline 400' (red on the unguarded parse).
+
+## Addendum 2026-12-17 — Phase C re-audit (Z6: RCZ-172, RCZ-185)
+
+- **One parse, routed as judged (RCZ-172).** `dispatch` parsed the routed pathname a SECOND time;
+  dot-segment removal can leave a leading `//` (`/.//x/health`, `/x/..//y/docs`,
+  `/%2e//y/openapi.yaml`), which that second parse read as protocol-relative (host `x`, path
+  `/health`) and ran the meta route. Now `routedBatchPath` refuses a routed pathname starting with
+  `//` (inline `400`, as any path leaving the origin), and the batch dispatches through
+  `router.ts` `dispatchRouted(method, pathname, search)`, which routes the judged string AS IS.
+- **The inline `504` is real (RCZ-185).** The response race (`middleware/timeout.ts`) wrapped
+  `/batch` and, armed first at the same instant, answered an envelope `504` that discarded the
+  siblings. `POST /batch` is now exempt from the response race (like MCP) and still runs inside the
+  deadline scope; the body read and EVERY sub-query are raced against what is left of the deadline
+  (`security/request-deadline.ts` `untilRequestDeadline`): a sub-query past it is an inline `504`
+  problem, a body still arriving at it is the envelope's `504`. No statement is sent past the
+  deadline (`db/pool.ts`, unchanged). The decision above now holds as written.
+- Gates: `tests/batch-contract.test.ts` — the four `//` spellings (mutant: `//` refusal dropped → 4
+  red), `dispatchRouted` routes `//x/health` to 404 (mutant: re-parse → red), `[fast, slow]` under a
+  150 ms deadline → `200` + fast `200` with rows + slow inline `504` (mutant: no per-query race →
+  red), the response race never answers `POST /batch` (mutant: exemption dropped → 2 red).

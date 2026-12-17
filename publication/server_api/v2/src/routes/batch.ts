@@ -19,11 +19,12 @@
  * See docs/diffusion/publication_api/v2/batch.md for the full request shape.
  */
 
-import { executeBatch } from '../services/batch.service';
-import { batchRequestSchema } from '../validators';
-import { json } from '../utils/response';
-import { ValidationError } from '../errors';
+import { TimeoutError, ValidationError } from '../errors';
 import { chargeRateLimit } from '../security/rate-limiter';
+import { untilRequestDeadline } from '../security/request-deadline';
+import { executeBatch } from '../services/batch.service';
+import { json } from '../utils/response';
+import { batchRequestSchema } from '../validators';
 
 export async function handleBatch(req: Request): Promise<Response> {
   // Rejecting anything but JSON up front: this is the one route that reads a
@@ -33,10 +34,15 @@ export async function handleBatch(req: Request): Promise<Response> {
     throw new ValidationError('Content-Type must be application/json');
   }
 
+  // The response race exempts /batch (middleware/timeout.ts, RCZ-185), so the body read is
+  // bounded here: a body still arriving at the request deadline is the envelope's 504.
   let body: unknown;
   try {
-    body = await req.json();
-  } catch {
+    body = await untilRequestDeadline(req.json() as Promise<unknown>, () => {
+      throw new TimeoutError();
+    });
+  } catch (error) {
+    if (error instanceof TimeoutError) throw error;
     // A parse failure is the CLIENT's malformed body — a 400, never a 500.
     throw new ValidationError('Request body must be valid JSON');
   }

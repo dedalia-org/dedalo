@@ -14,10 +14,12 @@
  * thing this file must catch is the pre-dispatch validation it does itself.
  */
 
-import { dispatch } from '../router';
-import { ValidationError } from '../errors';
 import type { BatchResponse, BatchResult } from '../db/types';
-import type { BatchRequest, BatchQuery } from '../validators';
+import { TimeoutError, ValidationError } from '../errors';
+import { handleError } from '../middleware/error-handler';
+import { dispatchRouted } from '../router';
+import { untilRequestDeadline } from '../security/request-deadline';
+import type { BatchQuery, BatchRequest } from '../validators';
 
 // Batch executes GET data routes only; meta/streaming endpoints are excluded.
 //
@@ -43,7 +45,8 @@ const BATCH_ORIGIN = 'http://batch.internal';
  * The guard must judge the path dispatch will route, not the one the client wrote: URL parsing
  * removes dot segments ('/x/../health', '/./docs', '/%2e/openapi.yaml' are '/health', '/docs',
  * '/openapi.yaml'), so a check on the raw text let every meta route run inside a batch. ONE
- * parse here, and dispatch receives its result: validation and routing cannot disagree. A path
+ * parse here, and dispatchRouted routes its result AS IS (no second parse — RCZ-172):
+ * validation and routing cannot disagree. A path
  * that does not stay on the origin ('//health', '/\\health' — protocol-relative, the host
  * becomes 'health') is not a route of this API at all and is refused the same way.
  */
@@ -62,7 +65,10 @@ function routedBatchPath(path: string): string {
   } catch {
     throw new ValidationError(`Batch path is not a valid route: ${path}`);
   }
-  if (url.origin !== BATCH_ORIGIN) {
+  // A routed pathname that starts with '//' (left by dot-segment removal: '/.//x/health',
+  // '/x/..//y/docs') names no route of this API either — and any later parse would read it as
+  // protocol-relative (RCZ-172). Refused here; dispatchRouted never re-parses what passes.
+  if (url.origin !== BATCH_ORIGIN || url.pathname.startsWith('//')) {
     throw new ValidationError(`Batch path must be a route of this API (origin-relative): ${path}`);
   }
   const routed = url.pathname;
@@ -95,6 +101,10 @@ function buildQueryString(params: BatchQuery['params']): string {
   return qs ? `?${qs}` : '';
 }
 
+/** A sub-query's inline 504 — the problem its standalone GET would answer past the deadline. */
+const deadlineProblem = (routed: string): Response =>
+  handleError(new TimeoutError(), new Request(new URL(routed, BATCH_ORIGIN).toString()));
+
 /**
  * Queries run CONCURRENTLY (they are independent reads), while `Promise.all` still hands
  * results back in request order — so a client may correlate by index or by the echoed
@@ -108,6 +118,10 @@ function buildQueryString(params: BatchQuery['params']): string {
  * sub-query refused by the shared budget (413 response-too-large, 429 request-budget-exceeded)
  * or past the request deadline (504) is an inline result with that status and its problem,
  * like any other failed sub-query; the envelope stays 200 and the siblings keep their data.
+ * The 504 is THIS function's (RCZ-185): each sub-query is raced against what is left of the
+ * request deadline (security/request-deadline.ts untilRequestDeadline), and /batch is exempt from the response race
+ * (middleware/timeout.ts) — that race used to fire first and answer an envelope 504 that
+ * threw the siblings' data away.
  */
 export async function executeBatch(request: BatchRequest): Promise<BatchResponse> {
   const results: BatchResult[] = await Promise.all(
@@ -115,7 +129,12 @@ export async function executeBatch(request: BatchRequest): Promise<BatchResponse
       try {
         const routed = routedBatchPath(query.path);
 
-        const res = await dispatch('GET', routed + buildQueryString(query.params));
+        // Raced against what is left of the request deadline (RCZ-185): past it, this
+        // sub-query is an inline 504 and its siblings keep their data.
+        const res = await untilRequestDeadline(
+          dispatchRouted('GET', routed, buildQueryString(query.params)),
+          () => deadlineProblem(routed),
+        );
         const body = await res.json().catch(() => undefined);
 
         // The status is the inner route's, verbatim: a 404 for one unknown table sits next

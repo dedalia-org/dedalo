@@ -171,10 +171,29 @@ export function findRoute(method: string, pathname: string): { handler: RouteHan
  */
 export async function dispatch(method: string, pathAndQuery: string): Promise<Response> {
   const url = new URL(pathAndQuery, 'http://batch.internal');
+  return dispatchRouted(method, url.pathname, url.search);
+}
+
+/**
+ * `dispatch` for a pathname that is ALREADY the routed one (RCZ-172): /batch's guard judged
+ * exactly this string, so it is routed AS IS — never parsed again. A second `new URL` on a
+ * judged pathname could read it differently ('//x/health' is protocol-relative to a parser:
+ * host 'x', path '/health'), and validation and routing would disagree. The URL handed to
+ * the handler is built from the same pathname by assignment, and `search` is the query
+ * string the batch built from its params ('' or '?…').
+ */
+export async function dispatchRouted(
+  method: string,
+  pathname: string,
+  search: string,
+): Promise<Response> {
+  const url = new URL('http://batch.internal');
+  url.pathname = pathname;
+  url.search = search;
   const req = new Request(url.toString(), { method });
 
   try {
-    const { handler, params } = findRoute(method, url.pathname);
+    const { handler, params } = findRoute(method, pathname);
     return await handler(req, params, url);
   } catch (error) {
     return handleError(error, req);

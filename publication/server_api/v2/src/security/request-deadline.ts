@@ -42,3 +42,30 @@ export function remainingRequestMs(now: number = Date.now()): number | null {
 	const deadline = deadlineStore.getStore();
 	return deadline === undefined ? null : deadline - now;
 }
+
+/**
+ * `work`, or `onStop()`'s answer once the current request's deadline passes first (RCZ-185:
+ * /batch, which the response race exempts, bounds its own phases with it — the body read
+ * and every sub-query). `onStop` may throw (the body read: a TimeoutError → the envelope's
+ * 504) or answer (a sub-query: its inline 504). The abandoned `work` is not cancelled; its
+ * database statements are (db/pool.ts). No deadline in force = `work` unraced.
+ */
+export async function untilRequestDeadline<T>(work: Promise<T>, onStop: () => T): Promise<T> {
+	const remaining = remainingRequestMs();
+	if (remaining === null) return work;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stop = new Promise<T>((resolve, reject) => {
+		timer = setTimeout(() => {
+			try {
+				resolve(onStop());
+			} catch (error) {
+				reject(error);
+			}
+		}, Math.max(0, remaining));
+	});
+	try {
+		return await Promise.race([work, stop]);
+	} finally {
+		clearTimeout(timer);
+	}
+}

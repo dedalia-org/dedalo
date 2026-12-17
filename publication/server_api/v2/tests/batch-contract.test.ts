@@ -15,14 +15,19 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { handler } from '../src/app';
-import { dbNames } from '../src/config';
+import { config, dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
 import { PROBE_ALIAS } from '../src/db/result-probe';
 import type { DbRow } from '../src/db/types';
+import { TimeoutError } from '../src/errors';
+import { raceWithTimeout } from '../src/middleware/timeout';
+import { dispatchRouted } from '../src/router';
 import { estimateResultBytes } from '../src/security/request-budget';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0] as string;
+/** How long a statement on the `slow` table takes (the RCZ-185 leg's deadline is far shorter). */
+const SLOW_MS = 600;
 // 500 rows of 40 KB: ~20 MB a half — each fits the ~32 MB budget alone, two do not.
 const TEXT = 'x'.repeat(40_000);
 const srcRows = Array.from({ length: 1000 }, (_, i) => ({
@@ -39,7 +44,7 @@ const probeOf = new RegExp(
 
 function rowsFor(sql: string, params: unknown[]): DbRow[] {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
-		return params[0] === 'src'
+		return params[0] === 'src' || params[0] === 'slow'
 			? COLUMNS.map((name) => ({ COLUMN_NAME: name, DATA_TYPE: 'text' }))
 			: [];
 	}
@@ -60,6 +65,8 @@ function rowsFor(sql: string, params: unknown[]): DbRow[] {
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	sent.push(sql);
 	await Bun.sleep(1);
+	// the RCZ-185 leg's slow table: any statement on it outlives the short request deadline
+	if (sql.includes('`slow`')) await Bun.sleep(SLOW_MS);
 	const inner = probeOf.exec(sql)?.[1];
 	if (inner === undefined) return rowsFor(sql, params);
 	const rows = rowsFor(inner, params);
@@ -145,6 +152,12 @@ describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes'
 		'/HEALTH',
 		'//health',
 		'/\\health',
+		// RCZ-172: dot-segment removal that LEAVES a leading '//' — a second parse read it as
+		// protocol-relative (host 'x', path '/health') and ran the meta route.
+		'/.//x/health',
+		'/x/..//y/docs',
+		'/%2e//y/openapi.yaml',
+		'/.//x/openapi.yaml',
 	];
 
 	for (const path of forbidden) {
@@ -167,6 +180,14 @@ describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes'
 		]);
 	});
 
+	test('RCZ-172: dispatchRouted routes the judged pathname AS IS — never a second parse', async () => {
+		// '//x/health' parsed again is host 'x' + path '/health' (the meta route); routed as
+		// judged it is no route at all.
+		const res = await dispatchRouted('GET', '//x/health', '');
+		expect(res.status).toBe(404);
+		expect(sent.filter((sql) => sql.includes('SELECT 1'))).toEqual([]);
+	});
+
 	test('CONTROL: a data route reached through a dot segment is routed (it is the same route)', async () => {
 		const { body } = await batch([
 			{
@@ -176,5 +197,64 @@ describe('RCY-351: the forbidden-endpoint guard judges the path dispatch routes'
 			},
 		]);
 		expect(body.results[0]?.status).toBe(200);
+	});
+});
+
+describe('RCZ-185: a sub-query past the request deadline is an INLINE 504 — the siblings keep their data', () => {
+	test('[fast, slow] under a short deadline: envelope 200, fast 200 with its rows, slow 504 inline', async () => {
+		const saved = config.REQUEST_TIMEOUT_MS;
+		config.REQUEST_TIMEOUT_MS = 150;
+		try {
+			const started = Date.now();
+			const res = await handler(
+				new Request('http://localhost/batch', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', 'x-forwarded-for': `198.18.73.${++ipSeq}` },
+					body: JSON.stringify({
+						queries: [
+							{ id: 'fast', path: `/${DB}/tables/src/records`, params: { limit: 2, fields: 'section_id' } },
+							{ id: 'slow', path: `/${DB}/tables/slow/records`, params: { limit: 2, fields: 'section_id' } },
+						],
+					}),
+				}),
+			);
+			expect(res.status).toBe(200);
+			const body = (await res.json()) as {
+				results: Array<{ id: string; status: number; data?: { data?: unknown[] }; problem?: { status: number; type: string } }>;
+			};
+			const byId = Object.fromEntries(body.results.map((result) => [result.id, result]));
+			expect(byId.fast?.status).toBe(200);
+			expect(byId.fast?.data?.data).toHaveLength(2);
+			expect(byId.slow?.status).toBe(504);
+			expect(byId.slow?.problem?.status).toBe(504);
+			// answered at the deadline, not after the slow statement
+			expect(Date.now() - started).toBeLessThan(SLOW_MS);
+		} finally {
+			config.REQUEST_TIMEOUT_MS = saved;
+		}
+	});
+});
+
+describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadline races do', () => {
+	test('a /batch run that outlives the deadline is not cut by the envelope race; a GET is', async () => {
+		const saved = config.REQUEST_TIMEOUT_MS;
+		config.REQUEST_TIMEOUT_MS = 30;
+		const late = () =>
+			new Promise<Response>((resolve) => setTimeout(() => resolve(new Response('ok')), 80));
+		try {
+			const batchRes = await raceWithTimeout(
+				new Request('http://localhost/batch', { method: 'POST' }),
+				late,
+			);
+			expect(await batchRes.text()).toBe('ok');
+			// CONTROL: any other request is still raced
+			const other = await raceWithTimeout(
+				new Request(`http://localhost/${DB}/tables/src/records`),
+				late,
+			).catch((error: unknown) => error);
+			expect(other).toBeInstanceOf(TimeoutError);
+		} finally {
+			config.REQUEST_TIMEOUT_MS = saved;
+		}
 	});
 });

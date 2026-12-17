@@ -41,7 +41,7 @@ In addition, two per-query path checks run at dispatch time. Instead of failing 
 
 - The `path` contains a `?` (query string). Use `params` instead.
 - The `path` targets a forbidden meta/streaming endpoint. The forbidden prefixes are `/batch`, `/mcp`, `/docs`, `/openapi.yaml`, `/health`, and `/favicon.ico` (matched case-insensitively, as an exact match or as a `prefix/...` parent). They are matched against the path **as it is routed** — dot segments resolved, so `/x/../health` or `/%2e/docs` is the forbidden route it names.
-- The `path` does not stay on this API (`//host/...`, a protocol-relative form).
+- The `path` does not stay on this API (`//host/...`, a protocol-relative form) — also when the `//` is what is left after its dot segments are resolved (`/.//x/health`).
 
 !!! warning "Params, not query strings"
     `path` is the bare route only. Put everything else in `params`. Because array values expand to repeated keys, you can express the bracketed filter DSL directly, e.g. `"filter[code][like]": "OH-%"` or `"filter[lang][in]": ["lg-eng", "lg-spa"]`.
