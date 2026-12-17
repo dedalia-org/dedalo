@@ -8,6 +8,7 @@
  * (utils/base-path publicPath), the rule discovery and docs already followed.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
 import { handler } from '../src/app';
 import { config, dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
@@ -81,5 +82,33 @@ describe('RCY-107: outbound self-links are BASE_PATH + route path', () => {
 		} finally {
 			config.BASE_PATH = saved;
 		}
+	});
+});
+
+describe('RCY-107 docs (RCZ-186): every documented problem `instance` carries the default mount', () => {
+	// The wire answers `instance` under BASE_PATH (publicPath); an example without it documents a
+	// shape the server cannot emit on a default install. Every example the package serves
+	// (openapi.yaml) or ships (README, the manual's v2 pages) is read, YAML and JSON spellings.
+	const DEFAULT_MOUNT = '/publication/server_api/v2/';
+	const manual = `${import.meta.dir}/../../../../docs/diffusion/publication_api/v2`;
+	const sources = [
+		`${import.meta.dir}/../src/docs/openapi.yaml`,
+		`${import.meta.dir}/../README.md`,
+		...readdirSync(manual)
+			.filter((name) => name.endsWith('.md'))
+			.map((name) => `${manual}/${name}`),
+	];
+	const examples = sources.flatMap((file) =>
+		[
+			...readFileSync(file, 'utf8').matchAll(
+				/"instance":\s*"([^"]*)"|instance:\s*'?([^\s'{][^\s']*)/g,
+			),
+		].map((match) => ({ file, value: (match[1] ?? match[2]) as string })),
+	);
+
+	test('each example starts with the default BASE_PATH', () => {
+		expect(examples.length).toBeGreaterThanOrEqual(20); // floor: the census found the examples
+		const unmounted = examples.filter(({ value }) => !value.startsWith(DEFAULT_MOUNT));
+		expect(unmounted.map(({ file, value }) => `${file.split('/').at(-1)}: ${value}`)).toEqual([]);
 	});
 });
