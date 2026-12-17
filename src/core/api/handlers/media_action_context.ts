@@ -54,20 +54,7 @@ export async function resolveMediaActionContext(
 	expectedModel: 'component_av' | 'component_3d',
 	door: string = `media:${expectedModel}`,
 ): Promise<{ ctx: MediaContext; grant: RecordGrant }> {
-	const source = (rqo.source ?? {}) as {
-		tipo?: string;
-		section_tipo?: string;
-		section_id?: unknown;
-	};
-	const tipo = String(source.tipo ?? '');
-	const sectionTipo = String(source.section_tipo ?? '');
-	const sectionId = Number(source.section_id);
-	if (tipo === '' || sectionTipo === '' || !Number.isInteger(sectionId) || sectionId <= 0) {
-		throw new DedaloError('request.invalid_source', {
-			message:
-				'media action: source.tipo, source.section_tipo and a positive source.section_id are required',
-		});
-	}
+	const { tipo, sectionTipo, sectionId } = mediaActionCoordinates(rqo);
 
 	const principal = requirePrincipal(context);
 	const grant = await authorizeRecordAccess(
@@ -77,14 +64,7 @@ export async function resolveMediaActionContext(
 	);
 
 	const { mediaTypeOf } = await import('../../concepts/media.ts');
-	const { getModelByTipo } = await import('../../ontology/resolver.ts');
-	const model = await getModelByTipo(grant.componentTipo);
-	if (model !== expectedModel) {
-		throw new DedaloError('request.invalid_model', {
-			message: `media action: component ${grant.componentTipo} is not ${expectedModel}`,
-			coordinates: { tipo: grant.componentTipo, model: model ?? 'null', expected: expectedModel },
-		});
-	}
+	await assertMediaActionModel(grant.componentTipo, expectedModel);
 	// 4. CONTAINMENT (RCX-003): the component must be a node OF the record's
 	//    section (virtual-aware). A rule-granted section (dd655 presets, dd1324
 	//    tools — RULE_EDIT for any tipo on the caller's own record) otherwise
@@ -100,12 +80,7 @@ export async function resolveMediaActionContext(
 	// (mediaToolLang) — a translatable av/3d stores one item and one file set per
 	// lang, so a lang-null identity addressed files that never exist and its
 	// write-back overwrote every lang's files_info with that empty scan.
-	const { mediaToolLang } = await import('../../media/tool_support.ts');
-	const { getTranslatableByTipo } = await import('../../ontology/resolver.ts');
-	const requested =
-		(rqo.options as { lang?: unknown } | undefined)?.lang ??
-		(rqo.source as { lang?: unknown } | undefined)?.lang;
-	const lang = mediaToolLang(await getTranslatableByTipo(grant.componentTipo), requested);
+	const lang = await mediaActionLang(rqo, grant.componentTipo);
 	const { resolveMediaPathOptions } = await import('../../media/ontology_path.ts');
 	const identity = {
 		componentTipo: grant.componentTipo,
@@ -121,6 +96,70 @@ export async function resolveMediaActionContext(
 		grant.sectionId,
 	);
 	return { ctx: { spec, identity, pathOpts }, grant };
+}
+
+/**
+ * Step 1 — the coordinates, credless and DB-less: a tipo, a section tipo and a
+ * positive integer section id, or `request.invalid_source`.
+ */
+function mediaActionCoordinates(rqo: Rqo): {
+	tipo: string;
+	sectionTipo: string;
+	sectionId: number;
+} {
+	const source = (rqo.source ?? {}) as {
+		tipo?: string;
+		section_tipo?: string;
+		section_id?: unknown;
+	};
+	const tipo = textOrEmpty(source.tipo);
+	const sectionTipo = textOrEmpty(source.section_tipo);
+	const sectionId = Number(source.section_id);
+	if (tipo === '' || sectionTipo === '' || !isPositiveInteger(sectionId)) {
+		throw new DedaloError('request.invalid_source', {
+			message:
+				'media action: source.tipo, source.section_tipo and a positive source.section_id are required',
+		});
+	}
+	return { tipo, sectionTipo, sectionId };
+}
+
+/** A source field as text: '' when absent. */
+function textOrEmpty(value: string | undefined): string {
+	return String(value ?? '');
+}
+
+/** A positive integer (a section id). */
+function isPositiveInteger(value: number): boolean {
+	return Number.isInteger(value) && value > 0;
+}
+
+/** Step 3 — the granted component is the action's model, or `request.invalid_model`. */
+async function assertMediaActionModel(
+	componentTipo: string,
+	expectedModel: 'component_av' | 'component_3d',
+): Promise<void> {
+	const { getModelByTipo } = await import('../../ontology/resolver.ts');
+	const model = await getModelByTipo(componentTipo);
+	if (model !== expectedModel) {
+		throw new DedaloError('request.invalid_model', {
+			message: `media action: component ${componentTipo} is not ${expectedModel}`,
+			coordinates: { tipo: componentTipo, model: model ?? 'null', expected: expectedModel },
+		});
+	}
+}
+
+/**
+ * The media lang of the action (RCZ-138): mediaToolLang over the component's
+ * translatability and the requested lang (`options.lang`, else `source.lang`).
+ */
+async function mediaActionLang(rqo: Rqo, componentTipo: string): Promise<string | null> {
+	const { mediaToolLang } = await import('../../media/tool_support.ts');
+	const { getTranslatableByTipo } = await import('../../ontology/resolver.ts');
+	const requested =
+		(rqo.options as { lang?: unknown } | undefined)?.lang ??
+		(rqo.source as { lang?: unknown } | undefined)?.lang;
+	return mediaToolLang(await getTranslatableByTipo(componentTipo), requested);
 }
 
 /**
