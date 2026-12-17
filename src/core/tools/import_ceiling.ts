@@ -255,6 +255,12 @@ export function countSeparators(text: string, separator: string): number {
  * the first charge past the bound throws the import's own refusal, before a
  * single piece exists. The twin of the JSON-cell weigh (import_csv.ts
  * chargeJsonCell): a value's inner values are units, whatever their syntax.
+ *
+ * WHAT IS CHARGED: the pieces BEYOND the one the value already is — its
+ * separator count. The value itself was counted where it entered (the parser's
+ * unit for a CSV cell; conformImportData's per-value ceiling otherwise), and a
+ * piece split again ('a<>b' inside 'a<>b|c', an IRI record's fields) adds only
+ * ITS extra pieces: a value is charged exactly its leaves, never a piece twice.
  */
 export function splitImportList(
 	text: string,
@@ -262,6 +268,6 @@ export function splitImportList(
 	ceiling: ImportCeiling,
 	label: string,
 ): string[] {
-	chargeImport(ceiling, label, 0, countSeparators(text, separator) + 1);
+	chargeImport(ceiling, label, 0, countSeparators(text, separator));
 	return text.split(separator);
 }

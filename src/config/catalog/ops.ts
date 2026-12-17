@@ -484,8 +484,9 @@ DEDALO_IMPORT_MAX_RECORDS=200000
 		heading: 'Defining the largest import',
 		typeLabel: 'int',
 		doc: `This parameter defines how much one import may hold, counted in VALUES: the cells of a CSV file
-(rows × columns) plus every value inside a cell (the values of a JSON cell, and the items of a list
-cell such as \`1,2,3\` for a portal or \`a|b\` for dates), the values of a Zotero export (every field,
+(rows × columns), where a cell that holds several values counts once per value: the values of a
+JSON cell, and the items of a list cell (\`1,2,3\` for a portal is 3 values, \`a|b<>c\` for dates is
+3), the values of a Zotero export (every field,
 name and date part), the subfields of a MARC21 file. A CSV file is counted per file; a Zotero or
 MARC21 import is counted over all the files of the batch, and a list value inside it is counted
 against the limit on its own.

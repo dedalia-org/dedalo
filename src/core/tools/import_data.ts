@@ -30,7 +30,7 @@ import {
 	getImportConformId,
 } from '../components/registry.ts';
 import type { ErrorCode } from '../errors/index.ts';
-import { type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
+import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
 import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
 
 /**
@@ -313,6 +313,17 @@ function cellOf(input: ConformInput): JsonCell {
 	return input.cell ?? decodeCell(input.importValue);
 }
 
+/**
+ * The ceiling of ONE value conformed outside a file (Zotero, MARC21): the value
+ * itself is its first unit — a split then charges only its extra pieces
+ * (splitImportList), so the value is charged exactly its leaves, as in a file.
+ */
+function valueCeiling(componentTipo: string): ImportCeiling {
+	const ceiling = openImportCeiling();
+	chargeImport(ceiling, componentTipo, 0, 1);
+	return ceiling;
+}
+
 /** What a facet reads beyond the cell (the defaults applied; a per-value ceiling when none is given). */
 function facetContextOf(input: ConformInput): ImportConformContext {
 	return {
@@ -325,7 +336,7 @@ function facetContextOf(input: ConformInput): ImportConformContext {
 		wrapped: input.wrapped ?? false,
 		decimal: input.decimal,
 		literal: input.literal,
-		ceiling: input.ceiling ?? openImportCeiling(),
+		ceiling: input.ceiling ?? valueCeiling(input.componentTipo),
 		ceilingLabel: input.ceilingLabel ?? input.componentTipo,
 	};
 }

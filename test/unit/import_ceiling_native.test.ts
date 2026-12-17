@@ -21,7 +21,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import {
@@ -45,6 +45,7 @@ import {
 	parseCsvDetailed,
 	planCsvImport,
 } from '../../src/core/tools/import_csv.ts';
+import { conformImportData } from '../../src/core/tools/import_data.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { MARC_RECORD_MAX_BYTES } from '../../src/core/tools/marc21.ts';
@@ -472,7 +473,7 @@ describe('the targets door consumes an extractor bounded (RCY-072)', () => {
  * READ-level validate_import.
  */
 describe('list values inside a flat cell are charged before the split (RCZ-008)', () => {
-	test('Q the split door counts exactly the pieces split() makes, charged first', () => {
+	test('Q the split door charges exactly the pieces split() ADDS, before the split', () => {
 		const cases: [string, string][] = [
 			['', ','],
 			['1', ','],
@@ -484,12 +485,13 @@ describe('list values inside a flat cell are charged before the split (RCZ-008)'
 		for (const [text, separator] of cases) {
 			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 1e9 });
 			const pieces = splitImportList(text, separator, ceiling, 'f.csv');
-			expect([text, ceiling.units]).toEqual([text, pieces.length]);
+			// the value itself was counted where it entered: a split adds pieces - 1
+			expect([text, ceiling.units]).toEqual([text, pieces.length - 1]);
 			expect(countSeparators(text, separator)).toBe(text.split(separator).length - 1);
 		}
 		// past the room: the file's refusal, and no piece built
 		const tight = openImportCeiling({ maxRecords: 1e9, maxUnits: 3 });
-		expect(() => splitImportList('1,2,3,4', ',', tight, 'f.csv')).toThrow(/more than 3 values/);
+		expect(() => splitImportList('1,2,3,4,5', ',', tight, 'f.csv')).toThrow(/more than 3 values/);
 	});
 
 	test('R the planner refuses a 4 M-piece list cell of every splitting model with a bounded heap', async () => {
@@ -548,6 +550,83 @@ describe('list values inside a flat cell are charged before the split (RCZ-008)'
 		);
 		expect(planned[0]?.columns[0]?.conform.errors).toEqual([]);
 		expect((planned[0]?.columns[0]?.conform.result as unknown[]).length).toBe(2);
+	});
+
+	/** One value conformed against `ceiling` (the CSV planner's door, without the file). */
+	const conformWith = (model: string, tipo: string, value: string, ceiling: ImportCeiling) =>
+		conformImportData({
+			importValue: value,
+			model,
+			columnName: tipo,
+			sectionTipo: 'test3',
+			sectionId: 1,
+			componentTipo: tipo,
+			ceiling,
+			ceilingLabel: 'u.csv',
+		});
+
+	test('U every splitting facet charges a value exactly its LEAVES — nested pieces never twice (review fold)', async () => {
+		// [model, tipo, cell, leaves]: the parser counts the cell once; the facets add leaves - 1.
+		const cases: [string, string, string, number][] = [
+			['component_portal', PORTAL, '1,2,3', 3],
+			['component_date', DATE, '2020<>2021|2022', 3],
+			['component_iri', IRI, 'a, http://a.test | b, http://b.test', 4],
+			['component_email', 'test52', 'a@x.test | b@x.test', 2],
+			['component_geolocation', 'test52', '41.1, 2.2', 2],
+			['component_select_lang', 'test89', 'lg-eng,lg-spa', 2],
+		];
+		for (const [model, tipo, cell, leaves] of cases) {
+			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 1e9 });
+			await conformWith(model, tipo, cell, ceiling);
+			expect([model, ceiling.units]).toEqual([model, leaves - 1]);
+		}
+	});
+
+	test('U every splitting facet refuses a list past the ceiling BEFORE it splits (review fold)', async () => {
+		const many = (piece: string, separator: string) =>
+			`${`${piece}${separator}`.repeat(9)}${piece}`;
+		const cases: [string, string, string][] = [
+			['component_portal', PORTAL, many('1', ',')],
+			['component_date', DATE, many('2020', '|')],
+			['component_date', DATE, many('2020', '<>')],
+			['component_iri', IRI, many('http://a.test', ' | ')],
+			['component_email', 'test52', many('a@x.test', ' | ')],
+			['component_geolocation', 'test52', many('1', ',')],
+			['component_select_lang', 'test89', many('lg-eng', ',')],
+		];
+		for (const [model, tipo, cell] of cases) {
+			const ceiling = openImportCeiling({ maxRecords: 1e9, maxUnits: 5 });
+			const refusal = await conformWith(model, tipo, cell, ceiling).then(
+				() => 'conformed',
+				(error: unknown) => (isDedaloError(error) ? error.publicMessage : String(error)),
+			);
+			expect([model, cell.slice(0, 12), refusal]).toEqual([
+				model,
+				cell.slice(0, 12),
+				expect.stringContaining('more than 5 values'),
+			]);
+		}
+	});
+
+	test('T tripwire: a conform facet never splits a value but through splitImportList', () => {
+		// The facets live in import_conform.ts (descriptors name them, importConform)
+		// and are driven by import_data.ts. A bare `.split(` there builds a piece per
+		// separator uncharged — the RCZ-008 DoS. The one allowed site splits a date
+		// token AFTER countSeparators bounded it to three parts.
+		const code = (path: string) =>
+			readFileSync(path, 'utf8')
+				.replace(/\/\*[\s\S]*?\*\//g, '')
+				.replace(/^\s*\/\/.*$/gm, '');
+		const sites: string[] = [];
+		for (const path of ['src/core/tools/import_conform.ts', 'src/core/tools/import_data.ts']) {
+			for (const line of code(path).split('\n')) {
+				if (/\.split\s*\(/.test(line)) sites.push(`${path}: ${line.trim()}`);
+			}
+		}
+		expect(sites).toEqual(["src/core/tools/import_conform.ts: const parts = text.split('/');"]);
+		expect(code('src/core/tools/import_conform.ts')).toMatch(
+			/countSeparators\(text, '\/'\) > 2\)[\s\S]{0,200}const parts = text\.split\('\/'\);/,
+		);
 	});
 
 	test('S validate_import refuses a list cell one id over DEDALO_IMPORT_MAX_UNITS, heap bounded', async () => {
