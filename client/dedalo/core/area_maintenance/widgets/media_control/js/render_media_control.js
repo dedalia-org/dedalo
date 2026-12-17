@@ -29,9 +29,9 @@
 *     mode             : string|false|null  // effective access mode: 'private'|'publication'|false(=off)|null(=unknown)
 *     mode_source      : string             // human-readable origin of the effective mode (config.php constant name)
 *     custom_override  : string|false|null  // DEDALO_MEDIA_ACCESS_MODE_CUSTOM; null = no override written yet
-*     custom_override_stored? : any          // the override AS STORED, present only when it is a value
-*                                           // this widget never writes (hand-edited; a typo reads as
-*                                           // the fail-closed 'publication') — RCZ-029 / RCZ-254
+*     custom_override_stored? : any          // the override AS STORED, present only when the server's one
+*                                           // override grammar does not admit it (a hand-edited typo,
+*                                           // read as the fail-closed 'publication') — RCZ-029 / RCZ-254
 *     config_mode      : string|null        // the RAW DEDALO_MEDIA_ACCESS_MODE value (null = unset)
 *     legacy_protect   : boolean|null       // DEDALO_PROTECT_MEDIA_FILES (old constant, deprecated)
 *     config_layer     : { mode: string|false, source: 'env'|'legacy'|'default' }
@@ -287,8 +287,8 @@ const build_status_block = function(value, parent) {
 			: (value.mode==='publication' ? 'mode_publication' : 'mode_private')
 		add_row('Mode', mode, mode_class)
 		add_row('Mode source', value.mode_source || 'unknown', 'mono')
-		// A hand-edited override this widget never wrote: show it AS STORED next to what
-		// is in force, so a typo is visible (it reads as the fail-closed 'publication').
+		// A hand-edited override the server's grammar does not admit: show it AS STORED next
+		// to what is in force, so a typo is visible (it reads as the fail-closed 'publication').
 		if (Object.hasOwn(value, 'custom_override_stored')) {
 			add_row('Stored override (hand-edited)',
 				`${JSON.stringify(value.custom_override_stored)} — read as: ${value.custom_override===false ? 'off' : value.custom_override}. Set the mode below to replace it.`,

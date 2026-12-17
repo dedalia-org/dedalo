@@ -462,6 +462,17 @@ describe('RCZ-029 — the served copies: what the web server actually enforces',
 		const written = (await getValue?.({}, ROOT)) as { data: Record<string, unknown> };
 		expect(Object.hasOwn(written.data, 'custom_override_stored')).toBe(false);
 		expect(written.data.custom_override).toBe(false);
+		// ONE grammar (protection.ts storedOverrideState): a hand-edit the grammar admits
+		// ('off') is no typo — not flagged, read as off; one it does not (`true`) is shown
+		// verbatim, read as the fail-closed 'publication'
+		setServerState({ media_access_mode: 'off' as never });
+		const admitted = (await getValue?.({}, ROOT)) as { data: Record<string, unknown> };
+		expect(Object.hasOwn(admitted.data, 'custom_override_stored')).toBe(false);
+		expect(admitted.data.custom_override).toBe(false);
+		setServerState({ media_access_mode: true as never });
+		const truthy = (await getValue?.({}, ROOT)) as { data: Record<string, unknown> };
+		expect(truthy.data.custom_override_stored).toBe(true);
+		expect(truthy.data.custom_override).toBe('publication');
 	});
 });
 

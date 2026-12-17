@@ -140,11 +140,10 @@ async function mediaControlGetValue(
 	// nginx's (RCX-087) and Apache's (RCX-245, RCZ-029).
 	const served = await readServedCopies();
 	// The override AS STORED (RCZ-029 / Z5 RCZ-254): ts_state.json is hand-editable,
-	// and a value this widget never writes (a typo, `true`, 'off') is read by the one
-	// parser in protection.ts — a typo as the fail-closed 'publication'. The operator
-	// sees the raw text beside what is in force, never only the reading.
-	const { getServerState } = await import('../../resolve/server_state.ts');
-	const storedOverride = getServerState().media_access_mode;
+	// and a value the one grammar in protection.ts does not admit (a typo, `true`) is read
+	// as the fail-closed 'publication'. The operator sees the raw value beside what is in
+	// force, never only the reading — judged by that grammar, not a copy of it here.
+	const storedOverride = protection.storedOverrideState();
 
 	// NATIVE media-index status (the only source since the cutover retired the old-engine
 	// socket). An unregistered store reports unreachable with the same envelope shape.
@@ -190,9 +189,7 @@ async function mediaControlGetValue(
 			// The prose string is for reading; this is for the widget to branch on.
 			mode_decided_by: protection.resolveMediaAccessModeDetail().source,
 			custom_override: protection.getStateOverride(),
-			...(isWidgetWrittenOverride(storedOverride)
-				? {}
-				: { custom_override_stored: storedOverride }),
+			...(storedOverride.valid ? {} : { custom_override_stored: storedOverride.raw }),
 			config_mode: protection.getConfigFileMode(),
 			// What "use the config file value" resolves to, and which layer decides it
 			// ('env' | 'legacy' | 'default' — 'default' is UNCONFIGURED: nobody chose,
@@ -234,21 +231,6 @@ async function mediaControlGetValue(
  * The client posts one of `config | off | private | publication` (render_media_control.js
  * build_mode_selector): 'config' REMOVES the override and falls back to the .env value.
  */
-/**
- * The stored values this widget itself writes (mediaControlSetAccessMode): null/absent
- * (no override), `false`, 'private', 'publication'. Anything else was put there by
- * hand, and the panel shows it verbatim (`custom_override_stored`).
- */
-function isWidgetWrittenOverride(stored: unknown): boolean {
-	return (
-		stored === null ||
-		stored === undefined ||
-		stored === false ||
-		stored === 'private' ||
-		stored === 'publication'
-	);
-}
-
 /**
  * What an operator must DO after a mode change, in the order they must do it.
  *

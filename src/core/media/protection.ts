@@ -508,6 +508,23 @@ function stateOverrideText(raw: unknown): string | undefined {
 	return typeof raw === 'string' ? raw.trim() : undefined;
 }
 
+/** The override's word when the grammar admits it (STATE_OVERRIDE_WORDS), else undefined. */
+function stateOverrideWord(raw: unknown): string | undefined {
+	const text = stateOverrideText(raw);
+	return text !== undefined && STATE_OVERRIDE_WORDS.has(text) ? text : undefined;
+}
+
+/**
+ * The override AS STORED and whether the one grammar reads it (RCZ-029 / RCZ-254): the
+ * media_control widget shows an invalid one verbatim beside the fail-closed reading in
+ * force, judged by THIS grammar — never a second copy of it. No override: raw null, valid.
+ */
+export function storedOverrideState(): { raw: unknown; valid: boolean } {
+	if (!hasStateOverride()) return { raw: null, valid: true };
+	const raw: unknown = getServerState().media_access_mode;
+	return { raw, valid: stateOverrideWord(raw) !== undefined };
+}
+
 /**
  * THE ONE PARSER for the ts_state.json override (RCZ-254): the .env key's
  * (config/readers.ts readMediaAccessMode), so the override layer fails CLOSED the same
@@ -517,8 +534,8 @@ function stateOverrideText(raw: unknown): string | undefined {
  * as OFF: a typo in the layer that WINS opened the whole media tree.
  */
 function stateOverrideMode(raw: unknown): MediaAccessMode {
-	const text = stateOverrideText(raw);
-	if (text === undefined || !STATE_OVERRIDE_WORDS.has(text)) {
+	const text = stateOverrideWord(raw);
+	if (text === undefined) {
 		console.error(
 			`[media_protection] ts_state.json media_access_mode=${JSON.stringify(raw)} is not a valid mode ('private' | 'publication' | false) — the fail-closed 'publication' applies. Set it again in the media_control widget.`,
 		);
