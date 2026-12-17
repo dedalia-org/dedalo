@@ -32,6 +32,8 @@
  *   P6 (RCZ-132) two matched targets + a target_date role: imported — the
  *      capture date is read before the rehearsal's transaction (the reader
  *      refuses to run inside one), once per file.
+ *   P7 (RCZ-152 review fold) two matched targets, nothing staged: refused with
+ *      the public sentence before any copy, nothing written.
  *   D1 (review fold) a ddo_map of maxArray+1 entries: request.invalid_options,
  *      nothing written. D2 control: exactly the bound runs.
  *
@@ -387,6 +389,24 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(await mediaOf(first)).not.toBeNull();
 		expect(await mediaOf(second)).not.toBeNull();
 	}, 120_000);
+
+	test('P7 two matched targets, the staged upload GONE: the file is refused with its own sentence before any copy (RCZ-152)', async () => {
+		// A copy of a missing source threw the filesystem's own text (server paths);
+		// the check before the copy loop answers tool.target_not_found, public sentence.
+		const fileName = `${TOKEN}-p7.jpg`;
+		const first = await scratchRecord(fileName);
+		const second = await scratchRecord(fileName);
+		const caller = await scratchRecord();
+		// nothing staged under this tmp name
+		const result = await runImport(matchRequest(fileName, `${TOKEN}-p7.jpg`, { callerId: caller }));
+		expect(result.imported).toBe(0);
+		expect(result.errors).toEqual([
+			`${fileName}: The uploaded file '${fileName}' is no longer staged — upload it again`,
+		]);
+		expect(await mediaOf(first)).toBeNull();
+		expect(await mediaOf(second)).toBeNull();
+		expect(result.bulk_process_id).toBeNull();
+	});
 
 	test('D1 a ddo_map longer than one request array may be: refused whole, before anything (request.invalid_options)', async () => {
 		const target = await scratchRecord();
