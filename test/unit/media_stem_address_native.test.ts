@@ -329,6 +329,17 @@ describe('A2 a stem another record holds AT THE SAME ADDRESS is refused, whateve
 		expect(reverse?.details?.section_id).toBe(v2);
 	}, 60_000);
 
+	test("RCZ-039: the address probe folds case — V claiming R's stem in another case is refused", async () => {
+		const stem = freshStem();
+		const r = await scratchRecord(REAL);
+		const v = await scratchRecord(VIRTUAL);
+		expect(await saveStem(REAL, r, SIB, stem)).toBeNull();
+		const refusal = await saveStem(VIRTUAL, v, SIB, stem.toUpperCase());
+		expect(refusal?.code).toBe('media.stem_in_use');
+		expect(refusal?.details?.section_tipo).toBe(REAL);
+		expect(refusal?.details?.section_id).toBe(r);
+	}, 60_000);
+
 	test('an UNRELATED section whose image shares the folder (another sibling) is refused too', async () => {
 		const stem = freshStem();
 		const r = await scratchRecord(REAL);

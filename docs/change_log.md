@@ -254,6 +254,15 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **An image file name (image_id) that differs from another record's only in upper or lower case is refused, because many media volumes store both as one file.**
+
+    On a media volume that ignores case — macOS, Docker Desktop on macOS, most Windows/SMB network
+    shares — `MI-001` and `mi-001` are the same file. Two records could hold those two values, and
+    an upload to one replaced the other's master image. The uniqueness rule now compares the values
+    without regard to case or accent spelling, and names the record that already uses the name.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
 - **Numismatic and bibliographic acquisition imports no longer merge distinct auctions or persons whose names happen to join alike.**
 
     Inside one import batch, the numismatic acquisition tool remembered each auction by its house and number joined with a space, and the bibliographic one remembered each person by surname and given name joined with a bar. Two different auctions such as house "Kuenker", number "Auction 5" and house "Kuenker Auction", number "5" were therefore treated as one, and a lot could be linked to the other sale's auction or skipped as already imported; two authors could likewise become one person. Each pair is now kept as a pair.

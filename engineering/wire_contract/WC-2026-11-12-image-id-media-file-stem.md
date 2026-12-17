@@ -376,3 +376,20 @@ Not changed here (hand-off to the media lane, RCY-061 c): the undelete's FILE ha
 STEM, so a stem reused by another record and deleted after this one can hand its bytes back.
 
 Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
+
+## Addendum 2026-12-17 — stems compared under the media volume's equality (RCZ-039)
+
+- **Shape before:** the C20 (c) holder probe, the RCD-37 address probe, their claim locks and
+  `stemRecord` compared the stored spelling byte-exact: `MI-001` on record A and `mi-001` on
+  record B both saved — one file on an APFS / SMB / Docker Desktop media volume, so B's upload
+  replaced A's master.
+- **Shape after:** every comparison folds (`foldStem`: NFC + lower case; SQL
+  `lower(normalize(…, NFC))` in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
+  variant answers `media.stem_in_use` naming the holder; an upper-case spelling of another
+  record's identifier answers `media.invalid_identifier`. The stored value keeps its spelling.
+  The folded probe reads the section's rows (no GIN index answers it) — curator-rate claims.
+  Postgres `lower()` follows the database ctype; JS `toLowerCase()` is full Unicode — they
+  agree on Latin/Greek/Cyrillic, the stems seen in practice.
+- **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
+  variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
+  with the fold reverted.

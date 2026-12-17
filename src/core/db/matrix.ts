@@ -389,6 +389,12 @@ function basenameCandidateRows(
  *
  * `afterSectionId` (keyset page, RCD-37 review): only ids above it — the
  * address probe reads EVERY holder page by page instead of a silent cap.
+ *
+ * `foldCase` (RCZ-039): match `value` under a CASE- and NORMALIZATION-INSENSITIVE
+ * filesystem's equality (`lower(normalize(…, NFC))`) — a media file stem: on APFS,
+ * an SMB NAS or a Docker Desktop bind mount `MI-001` and `mi-001` are one file. No
+ * GIN index answers it; it reads the section's rows (section_tipo-indexed), which a
+ * curator-rate stem claim affords.
  */
 export async function readOtherSectionIdsHoldingValue(
 	tableName: string,
@@ -399,6 +405,7 @@ export async function readOtherSectionIdsHoldingValue(
 	exceptSectionId: number | null,
 	limit = 5,
 	afterSectionId: number | null = null,
+	foldCase = false,
 ): Promise<number[]> {
 	assertMatrixTable(tableName);
 	if (!(MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) {
@@ -412,16 +419,26 @@ export async function readOtherSectionIdsHoldingValue(
 	// the codec (RCY-416): a value jsonb cannot hold is request.invalid_data here,
 	// never the bind's untyped 22P05.
 	const probe = encodeForJsonb({ [componentTipo]: [{ value }] });
+	// $2 is the containment probe, or (folded) the bare value; $5 the component tipo.
+	const matches = foldCase
+		? `EXISTS (SELECT 1
+		             FROM jsonb_array_elements(
+		                    CASE WHEN jsonb_typeof(m."${column}"->$5) = 'array'
+		                         THEN m."${column}"->$5 ELSE '[]'::jsonb END) AS item
+		            WHERE lower(normalize(item->>'value', NFC)) = lower(normalize($2::text, NFC)))`
+		: `m."${column}" @> $2::text::jsonb`;
 	const rows = (await sql.unsafe(
 		`SELECT m.section_id
 		   FROM "${tableName}" AS m
 		  WHERE m.section_tipo = $1
-		    AND m."${column}" @> $2::text::jsonb
+		    AND ${matches}
 		    AND ($3::integer IS NULL OR m.section_id <> $3::integer)
 		    AND ($4::integer IS NULL OR m.section_id > $4::integer)
 		  ORDER BY m.section_id
 		  LIMIT ${Math.max(1, Math.trunc(limit))}`,
-		[sectionTipo, probe, exceptSectionId, afterSectionId],
+		foldCase
+			? [sectionTipo, value, exceptSectionId, afterSectionId, componentTipo]
+			: [sectionTipo, probe, exceptSectionId, afterSectionId],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }

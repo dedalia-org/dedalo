@@ -557,6 +557,29 @@ describe('L12 a stem another record of the section holds is refused on save AND 
 		expect(await resolveFileIdOverride(IMAGE, SECTION, b)).toBeNull();
 	}, 60_000);
 
+	test('RCZ-039: a stem differing only by CASE or Unicode normalization is the same file on a case-insensitive volume — refused', async () => {
+		const { sectionId: a, stem } = await stemRecord();
+		const b = await scratchRecord();
+		for (const variant of [stem.toUpperCase(), `Photo_${a}`]) {
+			const refusal = await setValue(b, STEM_SIBLING, variant).then(
+				() => null,
+				(error: unknown) => error as { code?: string; details?: Record<string, unknown> },
+			);
+			expect(refusal?.code, variant).toBe('media.stem_in_use');
+			expect(refusal?.details?.section_id, variant).toBe(a);
+		}
+		// NFC vs NFD: 'é' composed on A, decomposed on C
+		const c = await scratchRecord();
+		const d = await scratchRecord();
+		await setValue(c, STEM_SIBLING, `caf\u00e9_${c}`);
+		const nfd = await setValue(d, STEM_SIBLING, `CAFE\u0301_${c}`).then(
+			() => null,
+			(error: unknown) => (error as { code?: string }).code ?? 'other',
+		);
+		expect(nfd).toBe('media.stem_in_use');
+		expect(await resolveFileIdOverride(IMAGE, SECTION, b)).toBeNull();
+	}, 60_000);
+
 	test('a PHP-era pair already sharing a stem: the UPLOAD to one is refused before anything moves', async () => {
 		const { sectionId: a, stem } = await stemRecord();
 		const b = await scratchRecord();

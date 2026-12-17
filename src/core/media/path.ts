@@ -263,13 +263,28 @@ function otherComponentIdentifierRefusal(prefix: string, componentTipo: string):
 export function stemRecord(
 	value: string,
 ): { sectionTipo: string; sectionId: number; prefix: string } | null {
-	const parsed = MEDIA_FILE_RECORD_GRAMMAR.exec(`${value}.x`);
+	// Parsed FOLDED (RCZ-039): on a case-insensitive media volume `TEST94_TEST3_1` IS the
+	// file `test94_test3_1.jpg` — record test3/1's — so it names that record too.
+	const folded = foldStem(value);
+	const parsed = MEDIA_FILE_RECORD_GRAMMAR.exec(`${folded}.x`);
 	const sectionTipo = parsed?.[1] ?? '';
 	if (!isValidTipo(sectionTipo)) return null;
 	const sectionId = Number(parsed?.[2]);
 	// What precedes `_<section>_<id>` — the component tipo when the stem IS an identifier.
-	const prefix = value.slice(0, value.lastIndexOf(`_${sectionTipo}_${parsed?.[2]}`));
+	const prefix = folded.slice(0, folded.lastIndexOf(`_${sectionTipo}_${parsed?.[2]}`));
 	return { sectionTipo, sectionId, prefix };
+}
+
+/**
+ * A file stem under the WEAKEST filesystem equality a media root may have (RCZ-039):
+ * APFS (macOS installs, Docker Desktop bind mounts) and SMB/CIFS NAS volumes resolve
+ * `MI-001` and `mi-001` — and NFC/NFD spellings — to ONE file. Every stem uniqueness
+ * judgement (stemRecord, the C20 (c) holder probe, the RCD-37 address probe, their
+ * claim locks) compares folded stems, so two records can never name one file there.
+ * The stored stem keeps its spelling; only the comparison folds.
+ */
+export function foldStem(value: string): string {
+	return value.normalize('NFC').toLowerCase();
 }
 
 /**

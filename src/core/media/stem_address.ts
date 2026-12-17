@@ -64,7 +64,7 @@ import {
 	resolveAdditionalPathOverride,
 	resolveMediaPathOptions,
 } from './ontology_path.ts';
-import { additionalPath } from './path.ts';
+import { additionalPath, foldStem } from './path.ts';
 
 /** The record whose stem is judged (stem_rules.ts StemRuleOwner's shape). */
 export interface StemAddressOwner {
@@ -249,6 +249,7 @@ async function peerHolderIds(
 			null,
 			HOLDER_PAGE_SIZE,
 			after,
+			true, // RCZ-039: under the media volume's equality (foldStem)
 		);
 		ids.push(...page);
 		if (page.length < HOLDER_PAGE_SIZE) break;
@@ -305,6 +306,6 @@ export async function acquireStemAddressLocks(
 	stem: string,
 ): Promise<void> {
 	for (const address of await ownerAddresses(owner, sibling)) {
-		await acquireValueClaimLock(ADDRESS_LOCK_SCOPE, address, stem);
+		await acquireValueClaimLock(ADDRESS_LOCK_SCOPE, address, foldStem(stem));
 	}
 }

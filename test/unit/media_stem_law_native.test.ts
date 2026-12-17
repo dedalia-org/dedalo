@@ -90,4 +90,9 @@ describe('RCY-067 the stem law is component-exact on the record', () => {
 	test('another record is still refused naming the record', () => {
 		expect(mediaFileStemRefusal('test99_test3_6', identity)).toContain('test3/6');
 	});
+	test('RCZ-039: an upper-case spelling names the same record (a case-insensitive volume is one file)', () => {
+		expect(mediaFileStemRefusal('TEST99_TEST3_6', identity)).toContain('test3/6');
+		expect(mediaFileStemRefusal('TEST88_TEST3_5', identity)).not.toBeNull();
+		expect(mediaFileStemRefusal('TEST99_TEST3_5', identity)).toBeNull(); // its own identifier
+	});
 });

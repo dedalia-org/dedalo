@@ -69,6 +69,7 @@ import {
 import {
 	buildMediaLocation,
 	buildStoredStemLocation,
+	foldStem,
 	isStoredStemSegment,
 	type MediaIdentity,
 	type MediaPathOptions,
@@ -537,7 +538,7 @@ async function claimStem(
 	stem: string,
 	door: string,
 ): Promise<void> {
-	await acquireValueClaimLock(owner.sectionTipo, sibling.tipo, stem);
+	await acquireValueClaimLock(owner.sectionTipo, sibling.tipo, foldStem(stem));
 	await acquireStemAddressLocks(owner, sibling, stem);
 	await assertStemNotHeldElsewhere(owner, sibling, stem, door);
 	await assertStemAddressFree(owner, sibling, stem, door);
@@ -593,6 +594,9 @@ async function assertStemNotHeldElsewhere(
 		sibling.tipo,
 		stem,
 		owner.sectionId,
+		5,
+		null,
+		true, // RCZ-039: under the media volume's equality (foldStem)
 	);
 	const holder = holders[0];
 	if (holder === undefined) return;
