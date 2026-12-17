@@ -191,13 +191,17 @@ describe('RCZ-003 — the ModeJudge walk is linear', () => {
 	});
 
 	/** A linear parent chain of `n` distinct components, each asking for 'edit'. */
-	const chain = (n: number) =>
-		components.slice(0, n).map((component, index) => ({
+	const chain = (n: number) => {
+		// a clamped chain would time N against N, not 4N: refuse it loudly
+		if (n > components.length)
+			throw new Error(`chain(${n}) exceeds ${components.length} components`);
+		return components.slice(0, n).map((component, index) => ({
 			tipo: component.tipo,
 			parent: index === 0 ? 'self' : components[index - 1]?.tipo,
 			section_tipo: component.section,
 			mode: 'edit',
 		}));
+	};
 
 	test('a deep chain of edit ddos costs O(N): t(4N) < 8 × t(N)', async () => {
 		const size = Math.floor(components.length / 4);
@@ -209,6 +213,7 @@ describe('RCZ-003 — the ModeJudge walk is linear', () => {
 				'ModeJudge chain',
 				(n) => runWithRequestBudget(new RequestBudget(), () => stageOneShow(chain(n))),
 				size,
+				components.length, // the chain is bounded by the components that exist: 4N must fit
 			);
 		} finally {
 			own.mockRestore();
@@ -719,6 +724,25 @@ describe('RCZ-100 — picker text that is no date drops the date clause', () => 
 		// control: the sibling text leaf still renders (the group is not dropped whole)
 		expect(built.sql).toContain('test52');
 		expect(JSON.stringify(built.params)).toContain('#12');
+		await sql.unsafe(built.sql, built.params as never);
+	});
+	test('under $and the dropped date clause WIDENS — the group keeps only its text leaf (WC addendum 2026-12-17)', async () => {
+		const leaf = (tipo: string) => ({
+			q: '#12',
+			path: [{ section_tipo: SECTION, component_tipo: tipo }],
+		});
+		const built = await withLangs(() =>
+			buildSearchSql(
+				{
+					section_tipo: [SECTION],
+					limit: 5,
+					filter: { $and: [leaf('test52'), leaf(DATE)] },
+				} as never,
+				{},
+			),
+		);
+		expect(built.sql).not.toContain(DATE); // no 503, no "match nothing"
+		expect(built.sql).toContain('test52');
 		await sql.unsafe(built.sql, built.params as never);
 	});
 });

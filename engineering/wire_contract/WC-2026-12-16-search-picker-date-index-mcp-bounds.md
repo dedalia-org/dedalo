@@ -16,13 +16,8 @@
 | MCP tool arguments past `SERVER_REQUEST_*` structure bounds (stdio or HTTP bridge) | reached zod and the handler | `request.budget_exceeded`, before zod |
 | MCP `order` / filter `and`/`or` past the SQO clause bound; `path` past the path-step bound; `find_or_create` `match`/`set` past the clause bound | accepted | `request.invalid` (zod `.max()`) |
 
-**Deliberate widening under `$and` (RCZ-100, kept by owner ruling 2026-12-17).** A dropped date
-clause contributes NOTHING to its group, in every group. Under `$or` that is the picker's intent
-(the text matches through its other leaves). Under `$and` it WIDENS the result: `$and[date '#12',
-X]` returns every record matching `X`, where before the whole search failed (503) and a strict
-reading would return none. That widening is the contract, the same rule every other non-date text the
-picker sends already follows. It is not a "no match". A caller who means "no match" for such text
-sends no date clause (or an explicit `q_operator`, which still refuses: row 3).
+A dropped date clause under `$and` narrows nothing — identical to every other non-date text the
+picker sends; a caller who means "no match" for such text sends no date clause.
 
 ## Gates
 
@@ -33,3 +28,15 @@ the walk; one label resolved once). `test/unit/relation_index_semijoin_native.te
 unnamed-section leg now asserts the rendered predicate).
 
 **Fixture interaction (DEC-14b):** none — no frozen fixture carries these shapes; no re-harvest.
+
+## Addendum 2026-12-17 — the `$and` widening is the contract (RCZ-100, owner ruling)
+
+A dropped date clause contributes NOTHING to its group, in every group. Under `$or` that is the
+picker's intent: the text matches through its other leaves. Under `$and` it WIDENS the result.
+`$and[date '#12', X]` returns every record matching `X`. Before, the whole search failed (503); a
+strict reading would return none. The widening is kept deliberately, by the same rule every other
+non-date text the picker sends follows; it is not a "no match". A caller who means "no match"
+sends no date clause, or an explicit `q_operator`, which still refuses (row 3).
+
+Gate: `test/unit/request_inner_fanout_native.test.ts` — RCZ-100 `$and` leg: `$and[test52 '#12',
+test145 '#12']` on test3 builds without the date tipo, keeps the text leaf, and executes.
