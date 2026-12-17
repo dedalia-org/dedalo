@@ -46,7 +46,15 @@
  * Elsewhere a missing server is a skip with its reason.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { derive } from '../../publication/host_agent/src/provision/layout.ts';
@@ -79,6 +87,11 @@ import type { SiteInput } from '../../src/core/install/host/web/site.ts';
 import type { InstallAnswers } from '../../src/core/install/install_plan.ts';
 import { buildHtaccess, buildNginxConf, buildNginxMap } from '../../src/core/media/protection.ts';
 import { buildPublicationHostApacheConf } from '../../src/core/media/publication_host_rules.ts';
+import {
+	SVG_ENVELOPE_CSP,
+	SVG_QUARANTINE_CSP,
+	SVG_QUARANTINE_DISPOSITION,
+} from '../../src/core/media/svg_safety.ts';
 import {
 	assertDrillScratch,
 	containerBackendFiles,
@@ -130,6 +143,7 @@ function fakeEngine(): { socket: string; stop: () => void } {
 			forwardedFor.push(request.headers.get('x-forwarded-for'));
 			secretSeen.push(request.headers.get(BACKEND_SECRET_HEADER));
 			if (request.method === 'POST') return new Response('REFUSED', { status: 404 });
+			if (new URL(request.url).pathname.endsWith(SLOW_HTML)) return slowHtml();
 			return new Response(`ENGINE:${new URL(request.url).pathname}`, {
 				headers: { 'Content-Security-Policy': ENGINE_CSP, 'Content-Type': 'text/html' },
 			});
@@ -142,6 +156,56 @@ function fakeEngine(): { socket: string; stop: () => void } {
 			rmSync(dirname(socket), { recursive: true, force: true });
 		},
 	};
+}
+
+/** (l) the file name the fake engine answers in two parts, SLOW_HTML_HOLD_MS apart. */
+const SLOW_HTML = '/slow.html';
+const SLOW_HTML_HOLD_MS = 3000;
+
+/** (l) an HTML answer whose first part arrives at once and its rest SLOW_HTML_HOLD_MS later. */
+function slowHtml(): Response {
+	const body = new ReadableStream<Uint8Array>({
+		async start(controller) {
+			controller.enqueue(new TextEncoder().encode('FIRST\n'));
+			await Bun.sleep(SLOW_HTML_HOLD_MS);
+			controller.enqueue(new TextEncoder().encode('REST\n'));
+			controller.close();
+		},
+	});
+	return new Response(body, {
+		headers: { 'Content-Security-Policy': ENGINE_CSP, 'Content-Type': 'text/html' },
+	});
+}
+
+/** (l) how long the first byte of `path` takes through the site, and the whole body. */
+async function firstByte(port: number, path: string): Promise<{ ms: number; text: string }> {
+	const started = performance.now();
+	const response = await fetch(`https://127.0.0.1:${port}${path}`, {
+		headers: { Host: HOST },
+		tls: { rejectUnauthorized: false },
+	});
+	const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+	const first = await reader.read();
+	const ms = performance.now() - started;
+	let text = new TextDecoder().decode(first.value);
+	for (let part = await reader.read(); !part.done; part = await reader.read()) {
+		text += new TextDecoder().decode(part.value);
+	}
+	return { ms, text };
+}
+
+/**
+ * (l) RCZ-119: an export artifact named `*.html` is answered by the artifact location —
+ * unbuffered, its first part through at once — never by the HTML-document regex, which
+ * buffers (the CONTROL: the same slow answer on an engine page waits for its end).
+ */
+async function artifactLegs(port: number): Promise<void> {
+	const artifact = await firstByte(port, `/dedalo/export/artifact/exp_1${SLOW_HTML}`);
+	expect(artifact.text).toBe('FIRST\nREST\n');
+	expect(artifact.ms).toBeLessThan(SLOW_HTML_HOLD_MS / 2);
+	const page = await firstByte(port, `/dedalo/core/page${SLOW_HTML}`);
+	expect(page.text).toBe('FIRST\nREST\n');
+	expect(page.ms).toBeGreaterThan(SLOW_HTML_HOLD_MS * 0.8);
 }
 
 /** The scratch trees: media (one jpg, the auth marker) and the client publish dir. */
@@ -508,6 +572,110 @@ async function withNginx(
 	}
 }
 
+/** The shipped trial confs (docker-compose.simple.yml): the plain-HTTP one, run as shipped. */
+const TRIAL_CONF = join(import.meta.dir, '..', '..', 'deploy', 'nginx.simple.conf');
+
+/** One swap of the shipped trial conf for the drill's scratch (refused when it is not there once). */
+function trialSwap(text: string, from: string, to: string): string {
+	expect(text.split(from).length - 1, from).toBe(1);
+	return text.replace(from, to);
+}
+
+/**
+ * The SHIPPED trial conf on a real nginx (RCZ-154) — only its addresses moved to the
+ * scratch: the port, the media root (`root /srv;`), the engine socket. Its media trees:
+ * an uploader's SVG, the server-generated envelope, a planted HTML document.
+ */
+async function withTrialNginx(legs: (port: number) => Promise<void>): Promise<void> {
+	const root = mkdtempSync(join(DIR, 'trial_'));
+	const port = freePort();
+	const engine = fakeEngine();
+	const media = join(root, 'srv', 'dedalo', 'media');
+	mkdirSync(join(media, 'svg', 'web'), { recursive: true });
+	mkdirSync(join(media, 'image', 'svg', '0'), { recursive: true });
+	mkdirSync(join(media, 'pdf', 'web'), { recursive: true });
+	writeFileSync(join(media, 'svg', 'web', 'evil.svg'), '<svg><script>alert(1)</script></svg>');
+	writeFileSync(join(media, 'image', 'svg', '0', 'env.svg'), '<svg/>');
+	writeFileSync(join(media, 'pdf', 'web', 'page.html'), '<script>alert(1)</script>');
+	let site = readFileSync(TRIAL_CONF, 'utf8');
+	site = trialSwap(site, '\tlisten 80;\n', `\tlisten 127.0.0.1:${port};\n`);
+	site = trialSwap(site, '\tlisten [::]:80;\n', '');
+	site = trialSwap(site, '\troot /srv;\n', `\troot ${root}/srv;\n`);
+	site = trialSwap(
+		site,
+		'server unix:/run/dedalo/dedalo_ts.sock;',
+		`server unix:${engine.socket};`,
+	);
+	writeFileSync(join(root, 'site.conf'), site);
+	const tmp = join(root, 'nginx_tmp');
+	mkdirSync(tmp);
+	writeFileSync(
+		join(root, 'nginx.conf'),
+		[
+			'daemon off;',
+			`pid ${root}/nginx.pid;`,
+			`error_log ${root}/nginx_error.log warn;`,
+			'events { worker_connections 512; }',
+			'http {',
+			'\taccess_log off;',
+			...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
+				(t) => `\t${t}_temp_path ${tmp}/${t};`,
+			),
+			'\ttypes { image/svg+xml svg; text/html html; }',
+			`\tinclude ${root}/site.conf;`,
+			'}',
+			'',
+		].join('\n'),
+	);
+	const server = Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+	});
+	try {
+		for (let attempt = 0; ; attempt++) {
+			if (server.exitCode !== null || attempt >= 60) {
+				throw new Error(
+					`the trial conf did not serve: ${await new Response(server.stderr).text()}`,
+				);
+			}
+			const up = await fetch(`http://127.0.0.1:${port}/health`).then(
+				() => true,
+				() => false,
+			);
+			if (up) break;
+			await Bun.sleep(100);
+		}
+		await legs(port);
+	} finally {
+		server.kill('SIGQUIT');
+		await server.exited;
+		engine.stop();
+	}
+}
+
+/**
+ * (m) RCZ-154: the trial stack serves media with no ACCESS gate (its stated trade), never
+ * an uploader's SVG inline on the application's origin: a download in an opaque origin
+ * (MEDIA-03, svg_safety.ts); the server-generated envelope inline with script blocked; an
+ * active document under the media root never served.
+ */
+async function trialMediaLegs(port: number): Promise<void> {
+	const evil = await fetch(`http://127.0.0.1:${port}/dedalo/media/svg/web/evil.svg`);
+	await evil.text();
+	expect(evil.status).toBe(200);
+	expect(evil.headers.get('content-disposition')).toBe(SVG_QUARANTINE_DISPOSITION);
+	expect(evil.headers.get('content-security-policy')).toBe(SVG_QUARANTINE_CSP);
+	const envelope = await fetch(`http://127.0.0.1:${port}/dedalo/media/image/svg/0/env.svg`);
+	await envelope.text();
+	expect(envelope.status).toBe(200);
+	expect(envelope.headers.get('content-disposition')).toBeNull();
+	expect(envelope.headers.get('content-security-policy')).toBe(SVG_ENVELOPE_CSP);
+	const page = await fetch(`http://127.0.0.1:${port}/dedalo/media/pdf/web/page.html`);
+	await page.text();
+	expect(page.status).toBe(404);
+}
+
 async function withApache(
 	mode: 'private' | 'absent',
 	legs: (port: number, backendPort: number) => Promise<void>,
@@ -835,6 +1003,12 @@ describe.skipIf(nginxMissing && !LINUX)(
 		}, 30_000);
 		test('(e) RCY-427: a client header never moves a request out of the per-address ceiling', async () => {
 			await withNginx('absent', rateLegs);
+		}, 30_000);
+		test('(l) RCZ-119: an `.html` export artifact is streamed by the artifact location, never buffered by the HTML regex', async () => {
+			await withNginx('absent', artifactLegs);
+		}, 30_000);
+		test('(m) RCZ-154: the shipped trial conf serves an uploaded SVG as a download in an opaque origin, never inline', async () => {
+			await withTrialNginx(trialMediaLegs);
 		}, 30_000);
 		test('(e2) RCZ-148: a Content-Type case the engine does not take as an upload stays in the API zone', async () => {
 			await withNginx('absent', mixedCaseUploadLegs);

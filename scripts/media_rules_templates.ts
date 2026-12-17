@@ -192,21 +192,143 @@ export function withRegion(script: string, region: string): string {
 	return `${script.slice(0, start)}${region}${script.slice(end + END.length)}`;
 }
 
-if (import.meta.main) {
+/**
+ * THE TRIAL STACKS' MEDIA HARDENING (RCZ-154). docker-compose.simple.yml's nginx serves the
+ * media from the tree with NO access gate (the trial's stated trade) — but never with less
+ * than the full stack's OFF artifact: scripts, active documents, working files and the
+ * marker store refused, every uploader-supplied SVG/XML a download in an opaque origin
+ * (MEDIA-03, svg_safety.ts). The trial has no root to render a copy, so the copy is
+ * rendered HERE, into the two shipped trial confs, from the same templates root renders
+ * from — the holes filled with the trial's fixed layout (`/dedalo/media`, the release's
+ * type folders). Two regions per file: the maps (http scope) and the rules (server).
+ */
+export const TRIAL_NGINX_CONFS: readonly string[] = Object.freeze([
+	join(import.meta.dir, '..', 'deploy', 'nginx.simple.conf'),
+	join(import.meta.dir, '..', 'deploy', 'nginx.simple-tls.conf.tpl'),
+]);
+
+/** The trial's media dir (its root rule: `root /srv;` + `/dedalo/media/` = MEDIA_PATH). */
+const TRIAL_MEDIA_DIR = 'media';
+
+/** The trial region markers: `map` at http scope, `rules` inside the server. */
+function trialMarkers(region: 'map' | 'rules'): { begin: string; end: string; indent: string } {
+	const indent = region === 'rules' ? '\t' : '';
+	return {
+		begin: `${indent}# >>> GENERATED trial media hardening: ${region} (bun run scripts/media_rules_templates.ts) — do not edit`,
+		end: `${indent}# <<< GENERATED trial media hardening: ${region}`,
+		indent,
+	};
+}
+
+/** A template with the trial's values in its holes (no hole left: refused otherwise). */
+function trialFilled(name: string): string {
+	const template = mediaRuleTemplates().find((entry) => entry.name === name);
+	if (template === undefined) throw new Error(`media_rules_templates: no template ${name}`);
+	const folder = config.media.image.folder.replace(/^\/+|\/+$/g, '');
+	let out = template.text.replace(
+		/^# config-hash: @HASH@$/m,
+		'# config-hash: none — a static copy for the trial stack (scripts/media_rules_templates.ts)',
+	);
+	out = swap(out, '@TYPEFOLDERS@', typeFolderAlternation());
+	out = swap(out, '@PREFIX@', `${pcreLiteral(TRIAL_MEDIA_DIR)}/${pcreLiteral(folder)}`);
+	out = swap(out, '@MEDIADIR@', TRIAL_MEDIA_DIR);
+	const left = /@[A-Z]+@/.exec(out);
+	if (left !== null) throw new Error(`media_rules_templates: ${name} keeps the hole ${left[0]}`);
+	return out;
+}
+
+/** A server-level `add_header` line of a trial conf: its header name, and the line. */
+const SERVER_HEADER = /^\tadd_header\s+(\S+)\s/;
+
+/**
+ * The trial conf's server-level security headers the media location must REPEAT: nginx
+ * inherits no `add_header` into a location that declares its own (RCY-188), and the OFF
+ * artifact declares the MEDIA-03 set. A header the artifact already sets is not repeated.
+ */
+function repeatedServerHeaders(conf: string, rules: string): string[] {
+	const declared = new Set(
+		rules.split('\n').flatMap((line) => /^\tadd_header\s+(\S+)\s/.exec(line)?.[1] ?? []),
+	);
+	return conf
+		.split('\n')
+		.filter((line) => {
+			const name = SERVER_HEADER.exec(line)?.[1];
+			return name !== undefined && !declared.has(name);
+		})
+		.map((line) => line.trim());
+}
+
+/** The OFF rules with the conf's server headers repeated after the artifact's own. */
+function trialRules(conf: string): string {
+	const rules = trialFilled('nginx_off');
+	const lines = rules.split('\n');
+	const last = lines.findLastIndex((line) => line.startsWith('\tadd_header '));
+	if (last < 0) throw new Error('media_rules_templates: the OFF artifact declares no add_header');
+	const repeated = repeatedServerHeaders(conf, rules).map((line) => `\t${line}`);
+	const comment =
+		repeated.length === 0
+			? []
+			: [
+					"\t# The server's security headers, repeated (RCY-188: a location's add_header drops them).",
+				];
+	return [...lines.slice(0, last + 1), ...comment, ...repeated, ...lines.slice(last + 1)].join(
+		'\n',
+	);
+}
+
+/** One trial region of `conf` (markers included), its lines indented for its scope. */
+export function trialRegion(region: 'map' | 'rules', conf: string): string {
+	const { begin, end, indent } = trialMarkers(region);
+	const text = region === 'map' ? trialFilled('nginx_map') : trialRules(conf);
+	const body = text
+		.replace(/\n$/, '')
+		.split('\n')
+		.map((line) => (line === '' ? '' : `${indent}${line}`));
+	return [begin, ...body, end].join('\n');
+}
+
+/** A trial conf with both regions replaced (refuses a conf without the markers). */
+export function withTrialRegions(conf: string): string {
+	let out = conf;
+	for (const region of ['map', 'rules'] as const) {
+		const { begin, end } = trialMarkers(region);
+		const start = out.indexOf(begin);
+		const stop = out.indexOf(end);
+		if (start < 0 || stop < start) {
+			throw new Error(`media_rules_templates: a trial conf has no ${region} region markers`);
+		}
+		out = `${out.slice(0, start)}${trialRegion(region, conf)}${out.slice(stop + end.length)}`;
+	}
+	return out;
+}
+
+/** Every generated file: the script's templates and the two trial confs. */
+function generatedFiles(): { path: string; current: string; next: string }[] {
 	const script = readFileSync(MEDIA_RULES_SCRIPT, 'utf8');
-	const next = withRegion(script, generatedRegion());
+	return [
+		{ path: MEDIA_RULES_SCRIPT, current: script, next: withRegion(script, generatedRegion()) },
+		...TRIAL_NGINX_CONFS.map((path) => {
+			const current = readFileSync(path, 'utf8');
+			return { path, current, next: withTrialRegions(current) };
+		}),
+	];
+}
+
+if (import.meta.main) {
+	const stale = generatedFiles().filter((file) => file.next !== file.current);
 	if (process.argv.includes('--check')) {
-		if (next !== script) {
+		if (stale.length > 0) {
 			console.error(
-				'deploy/dedalo-media-rules.sh: the media-rule templates are stale — run bun run scripts/media_rules_templates.ts',
+				`${stale.map((file) => file.path).join(', ')}: the media-rule templates are stale — run bun run scripts/media_rules_templates.ts`,
 			);
 			process.exit(1);
 		}
 		console.log('media-rule templates current');
-	} else if (next !== script) {
-		writeFileSync(MEDIA_RULES_SCRIPT, next);
-		console.log('deploy/dedalo-media-rules.sh: media-rule templates re-rendered');
 	} else {
-		console.log('media-rule templates already current');
+		for (const file of stale) {
+			writeFileSync(file.path, file.next);
+			console.log(`${file.path}: media-rule templates re-rendered`);
+		}
+		if (stale.length === 0) console.log('media-rule templates already current');
 	}
 }

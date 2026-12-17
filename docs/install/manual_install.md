@@ -1209,7 +1209,7 @@ server {
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
 	}
-	location /dedalo/export/artifact/ {
+	location ^~ /dedalo/export/artifact/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;

@@ -347,7 +347,7 @@ server {
 	location /dedalo/install/seed_build/             { proxy_pass http://dedalo_ts; }
 	location /dedalo/ai_models/                      { proxy_pass http://dedalo_ts; }
 	location /dedalo/upload_tmp/                     { proxy_pass http://dedalo_ts; }
-	location /dedalo/export/artifact/                { proxy_buffering off; proxy_pass http://dedalo_ts; }
+	location ^~ /dedalo/export/artifact/             { proxy_buffering off; proxy_pass http://dedalo_ts; }
 
 	# The app page and every HTML document: the engine, with its
 	# Content-Security-Policy. Served from the folder below they would carry none.

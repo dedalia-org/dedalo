@@ -784,6 +784,12 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-06-tree-node-record-scope`.
 
+- **The trial Docker stack never serves an uploaded SVG inline or an active document from the media tree.**
+
+    The trial stack (`docker-compose.simple.yml`) serves media with no access control: anyone who can reach it can read every file. That is its stated trade. Its nginx configuration also left out the hardening the full stack keeps even with protection off: an uploaded SVG or XML file was served inline on the application's own origin, where a script inside it could run with the user's session, and HTML documents or scripts placed under the media tree were served too.
+
+    Both trial configurations (`deploy/nginx.simple.conf`, `deploy/nginx.simple-tls.conf.tpl`) now carry the full stack's protection-off media rules, generated from the same source: uploaded SVG and XML download in an isolated origin, the server-generated SVG envelopes display with script blocked, and active documents, scripts, working files and the marker store are never served. Restart the trial's nginx container to pick the new file up.
+
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 
     Before each upload, Dédalo used to go through every file the user had waiting in their upload area. A user with thousands of small unfinished uploads could make every request of every user wait for seconds. The hourly clean-up of abandoned uploads also ran inside whichever request triggered it.
@@ -1708,6 +1714,10 @@ Merged since the last release; these ship with the next one.
     forgets the old address and indexes the new one, the caches are refreshed after the
     change is committed, and the dependent values are recalculated. **move_to_table** now
     refreshes the caches of the section it moves.
+
+- **An exported HTML file downloads as it is produced on an nginx site, not after it is finished.**
+
+    nginx sites stream the export download location unbuffered, so a long export starts arriving at once. An export saved as `.html` was taken by the site's HTML-page rule instead, which buffers, so its download waited for the whole file. The export location now wins over every pattern rule (`location ^~ /dedalo/export/artifact/`). The shipped nginx configurations and the reverse-proxy guide carry the same line; a hand-written site should change its export `location` the same way.
 
 - **A database that is not UTF8 is now refused at boot even when it starts after the server.**
 

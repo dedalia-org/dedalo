@@ -162,6 +162,9 @@ function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	]);
 }
 
+/** tool_export's built files: streamed, never buffered (the one engine prefix with its own directives). */
+export const ARTIFACT_PREFIX = '/dedalo/export/artifact/';
+
 /** The engine's own routes and the entry redirects. */
 function engineLocations(name: string, limits: ProxyBodyLimits, mediaDir: string): string[] {
 	return [
@@ -170,7 +173,10 @@ function engineLocations(name: string, limits: ProxyBodyLimits, mediaDir: string
 		...uploadLocation(name, limits),
 		...ENGINE_PREFIXES.flatMap((prefix) => proxied(name, prefix)),
 		...proxied(name, '= /dedalo/core/component_text_area/tag/'),
-		...proxied(name, '/dedalo/export/artifact/', ['proxy_buffering off;']),
+		// `^~` (RCZ-119): an artifact named `*.html` (the HTML export) would otherwise be
+		// taken by the HTML-document regex below — nginx prefers a regex to a plain prefix —
+		// and lose `proxy_buffering off` (a multi-GB export spooled to proxy temp files).
+		...proxied(name, `^~ ${ARTIFACT_PREFIX}`, ['proxy_buffering off;']),
 		...['/dedalo', '/dedalo/', '/dedalo/core', '/dedalo/core/'].map(
 			(path) => `\tlocation = ${path} { return 302 /dedalo/core/page/; }`,
 		),

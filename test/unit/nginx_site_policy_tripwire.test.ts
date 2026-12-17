@@ -181,8 +181,13 @@ function problems(text: string, mediaDir = 'media'): string[] {
 			);
 			if (page === undefined)
 				out.push('(d) the app page is served from disk, without the engine CSP');
+			// A `^~` that itself proxies to the engine shadows nothing: what it takes from the
+			// page regex (an `.html` export artifact, RCZ-119) still reaches the engine's CSP.
 			const shadow = locations.find(
-				(location) => location.args[0] === '^~' && (location.args[1] ?? '').startsWith('/dedalo'),
+				(location) =>
+					location.args[0] === '^~' &&
+					(location.args[1] ?? '').startsWith('/dedalo') &&
+					own(location, 'proxy_pass').length === 0,
 			);
 			if (shadow !== undefined && !(shadow.args[1] ?? '').startsWith(`/dedalo/${mediaDir}/`))
 				out.push(`(d) ^~ ${shadow.args[1]} shadows the page location`);
@@ -365,6 +370,16 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 			expect(
 				problems(broken(production, 'location /dedalo/ {', 'location ^~ /dedalo/ {')).join(),
 			).toContain('(d) ^~ /dedalo/ shadows the page location');
+			// the artifact prefix served from disk instead of proxied: it shadows
+			expect(
+				problems(
+					broken(
+						production,
+						/location \^~ \/dedalo\/export\/artifact\/ \{[^}]*\}/,
+						'location ^~ /dedalo/export/artifact/ { root /srv; }',
+					),
+				).join(),
+			).toContain('(d) ^~ /dedalo/export/artifact/ shadows the page location');
 		});
 	});
 });

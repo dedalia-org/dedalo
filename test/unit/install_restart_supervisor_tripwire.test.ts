@@ -541,11 +541,12 @@ describe('restart supervisor contract', () => {
 				// the body is part of the match, so a rule with no proxy_pass, or one
 				// aimed at another instance, fails.
 				const block = new RegExp(
-					`location\\s+(?:=\\s+)?${prefix}/?\\s*\\{[^}]*proxy_pass\\s+http://${upstream};`,
+					`location\\s+(?:(?:=|\\^~)\\s+)?${prefix}/?\\s*\\{[^}]*proxy_pass\\s+http://${upstream};`,
 				);
 				expect(block.test(text), `${path}: nginx must proxy ${prefix} to ${upstream}`).toBe(true);
 				expect(
-					hasLiveRule(text, new RegExp(`^\\s*location\\s+(?:=\\s+)?${prefix}/?\\s*\\{`)),
+					// `^~` (RCZ-119): a prefix no regex location can take over — still this proxy
+					hasLiveRule(text, new RegExp(`^\\s*location\\s+(?:(?:=|\\^~)\\s+)?${prefix}/?\\s*\\{`)),
 					`${path}: the ${prefix} rule must not be commented out`,
 				).toBe(true);
 			}

@@ -48,7 +48,10 @@ import { join } from 'node:path';
 import {
 	generatedRegion,
 	MEDIA_RULES_SCRIPT,
+	TRIAL_NGINX_CONFS,
+	trialRegion,
 	withRegion,
+	withTrialRegions,
 } from '../../scripts/media_rules_templates.ts';
 import { sameMapRules } from '../../src/core/install/host/web/nginx.ts';
 import {
@@ -166,6 +169,28 @@ test('(1) positive control: a generator change makes the region stale', () => {
 	const drifted = script.replace('# 3. Default deny:', '# 3. Default deny (edited):');
 	expect(drifted).not.toBe(script);
 	expect(withRegion(drifted, generatedRegion())).not.toBe(drifted);
+});
+
+// RCZ-154: the trial stacks' media hardening is the full stack's OFF artifact (same templates
+// root renders from, the trial's layout in the holes) — held equal, so it cannot drift.
+test('(1b) RCZ-154: both trial nginx confs carry the OFF hardening render, map and rules', () => {
+	expect(TRIAL_NGINX_CONFS).toHaveLength(2);
+	for (const path of TRIAL_NGINX_CONFS) {
+		const conf = readFileSync(path, 'utf8');
+		expect(withTrialRegions(conf), path).toBe(conf);
+		const rules = trialRegion('rules', conf);
+		expect(conf).toContain(trialRegion('map', conf));
+		expect(conf).toContain(rules);
+		// the hardening is really in it: the MEDIA-03 headers, the media prefix, no hole left
+		expect(rules).toContain('add_header Content-Security-Policy $dedalo_svg_csp always;');
+		expect(rules).toContain('location ^~ /dedalo/media/ {');
+		expect(rules).not.toMatch(/@[A-Z]+@/);
+		// RCY-188: the server's security set repeated in the media location, once each
+		expect(rules).toContain('add_header X-Frame-Options');
+		expect(rules).toContain('add_header Referrer-Policy');
+		expect(rules.split('add_header X-Content-Type-Options').length - 1).toBe(1);
+	}
+	expect(trialRegion('map', '')).toContain('map $uri $dedalo_svg_disposition {');
 });
 
 test('the generated root is known (the marker probes name it)', () => {
