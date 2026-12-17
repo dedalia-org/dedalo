@@ -60,3 +60,12 @@
   evicted, the cut kept even alone over budget), count bound, catalog default. Mutants
   (fixed caller-like span, any text_area, no budget, no count, keep uncounted, no range
   check) each red. The cut legs moved there from `media_lifecycle_native`.
+
+  *Correction, same day (review of 1fc61a2df7):* the text consulted is the ONE the grid row
+  shows for `source.lang` (indexation_grid.ts `langDataFor`: that lang, DATA_LANG_DEFAULT,
+  `lg-nolan`, the project langs — not "any lang holding the tag"); only a transcription the
+  caller may read on the record is consulted (component level ≥ 1 — an unreadable one
+  answers as one without the tag); two transcriptions placing the tag at different spans are
+  refused. The prune never evicts another cut in progress (a fresh atomic temp); a day-old
+  temp is debris. Gate legs + mutants in `media_fragment_cut_native` (lang choice, read law,
+  ambiguity, the handler's lang + read-law pass-through, a real cut's prune).

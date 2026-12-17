@@ -10,9 +10,12 @@
  *  - the transcription is the record's component_text_area whose ontology
  *    `relations` name this component_av (PHP get_related_component_av_tipo — the
  *    pairing the indexation grid and tool_transcription use);
- *  - its stored text (the request's data lang first, then `lg-nolan`, then any
- *    other lang) must hold the index tag pair `[index-…-<tag_id>…]…[/index-…-<tag_id>…]`
- *    (indexation_grid.ts fragmentFromTag — the same span the grid row shows);
+ *  - only a transcription the CALLER may read on this record is consulted (an
+ *    unreadable one answers as one without the tag);
+ *  - the text is the one the grid row shows for the request's data lang
+ *    (indexation_grid.ts langDataFor: that lang, then DATA_LANG_DEFAULT, `lg-nolan`,
+ *    the project langs) and must hold the index tag pair
+ *    `[index-…-<tag_id>…]…[/index-…-<tag_id>…]` (fragmentFromTag);
  *  - the in/out seconds are the grid's own: the time code nearest before the open
  *    tag and after the close tag, with the grid's margins (0 in, 100 out —
  *    optimize_tc.ts), so the clip a button cuts is the span its row displays.
@@ -22,7 +25,7 @@
  * nothing of it reaches the wire, and the clip it bounds is part of a recording the
  * caller may already stream (the door's level-1 read gate on the AV).
  */
-import { readMatrixRecord } from '../../db/matrix.ts';
+import { type MatrixRecord, readMatrixRecord } from '../../db/matrix.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import {
 	getMatrixTableFromTipo,
@@ -33,7 +36,7 @@ import {
 } from '../../ontology/resolver.ts';
 import { readComponentItems } from '../../resolve/component_data.ts';
 import { optimizeTcIn, optimizeTcOut, tcToSeconds } from '../../resolve/optimize_tc.ts';
-import { fragmentFromTag } from '../../section/indexation_grid.ts';
+import { fragmentFromTag, langDataFor } from '../../section/indexation_grid.ts';
 
 /** The span an index tag covers on the record, in seconds. */
 export interface IndexTagSpan {
@@ -48,8 +51,15 @@ export interface IndexTagTarget {
 	/** The component_av the fragment is cut from. */
 	avTipo: string;
 	tagId: string;
-	/** The request's data lang — tried first among the transcription's langs. */
+	/** The request's data lang — the grid's lang choice starts from it. */
 	lang: string;
+	/**
+	 * May the caller read this transcription on this record? Only a readable one is
+	 * consulted (review of 1fc61a2df7): an unreadable transcription answers exactly as
+	 * one without the tag, so neither the verdict nor the clip says anything about
+	 * text the caller cannot read.
+	 */
+	canRead: (textTipo: string) => Promise<boolean>;
 }
 
 /** The section's component_text_area tipos whose related component_av is `avTipo`. */
@@ -67,17 +77,19 @@ async function transcriptionTiposOf(sectionTipo: string, avTipo: string): Promis
 	return found;
 }
 
-/** The stored texts of one text_area, the request lang first, then `lg-nolan`, then the rest. */
-function textsInLangOrder(
-	items: readonly { lang?: unknown; value?: unknown }[],
-	lang: string,
-): string[] {
-	const rank = (itemLang: unknown): number =>
-		itemLang === lang ? 0 : itemLang === 'lg-nolan' ? 1 : 2;
-	return [...items]
-		.sort((a, b) => rank(a.lang) - rank(b.lang))
-		.map((item) => (typeof item.value === 'string' ? item.value : ''))
-		.filter((text) => text !== '');
+/**
+ * The ONE text of a text_area the grid row shows for `lang` (indexation_grid.ts
+ * langDataFor: the request lang, then DATA_LANG_DEFAULT, `lg-nolan`, the project
+ * langs — the first non-empty slice), or null.
+ */
+async function gridText(items: unknown[], lang: string, textTipo: string): Promise<string | null> {
+	const { data, fallback } = await langDataFor(
+		lang,
+		items as { lang?: string; value?: unknown }[],
+		textTipo,
+	);
+	const value = data[0]?.value ?? fallback[0]?.value;
+	return typeof value === 'string' && value !== '' ? value : null;
 }
 
 /** The grid's seconds for a tag found in `text`, or null when `text` does not hold it. */
@@ -91,24 +103,28 @@ function spanInText(text: string, tagId: string): IndexTagSpan | null {
 
 /**
  * Resolve `tagId` against the record's AV transcription index. Throws
- * `media.invalid_timecode` when the record holds no such tag.
+ * `media.invalid_timecode` when no readable transcription holds the tag, or when
+ * two of them hold it at different spans (no single row to follow).
  */
 export async function resolveIndexTagSpan(target: IndexTagTarget): Promise<IndexTagSpan> {
-	const { sectionTipo, sectionId, avTipo, tagId, lang } = target;
+	const { sectionTipo, sectionId, avTipo, tagId, lang, canRead } = target;
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	const record = table !== null ? await readMatrixRecord(table, sectionTipo, sectionId) : null;
-	if (record !== null) {
-		for (const textTipo of await transcriptionTiposOf(sectionTipo, avTipo)) {
-			const items = (readComponentItems(record, textTipo, 'component_text_area') ?? []) as {
-				lang?: unknown;
-				value?: unknown;
-			}[];
-			for (const text of textsInLangOrder(items, lang)) {
-				const span = spanInText(text, tagId);
-				if (span !== null) return span;
-			}
-		}
+	const spans: IndexTagSpan[] = [];
+	for (const textTipo of record === null ? [] : await transcriptionTiposOf(sectionTipo, avTipo)) {
+		if (!(await canRead(textTipo))) continue;
+		const items = readComponentItems(record as MatrixRecord, textTipo, 'component_text_area');
+		const text = await gridText(items ?? [], lang, textTipo);
+		const span = text === null ? null : spanInText(text, tagId);
+		if (span !== null) spans.push(span);
 	}
-	const reason = `download_fragment: tag ${tagId} is not an index tag of this record's transcription`;
+	const [first] = spans;
+	const ambiguous = spans.some(
+		(span) => span.tcInSeconds !== first?.tcInSeconds || span.tcOutSeconds !== first?.tcOutSeconds,
+	);
+	if (first !== undefined && !ambiguous) return first;
+	const reason = ambiguous
+		? `download_fragment: tag ${tagId} marks different spans in two transcriptions of this recording`
+		: `download_fragment: tag ${tagId} is not an index tag of this record's transcription`;
 	throw new DedaloError('media.invalid_timecode', { message: reason, publicMessage: reason });
 }

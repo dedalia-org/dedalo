@@ -33,7 +33,7 @@
 * @module component_av
 * @exports {Function} component_av - constructor
 * @exports {Function} open_av_player - static: open a standalone AV viewer window
-* @exports {Function} download_av_fragment - static: request and download a time-range clip
+* @exports {Function} download_av_fragment - static: request and download the clip of one index entry
 */
 
 
@@ -552,11 +552,10 @@ export const open_av_player = async function(options) {
 * @param {string} options.tipo - ontology tipo of the AV component
 * @param {string} options.section_tipo - ontology tipo of the parent section
 * @param {string|number} options.section_id - record id of the parent section
-* @param {string} options.tag_id - tag identifier for the fragment (used server-side)
-* @param {string} options.lang - language code for multi-language media lookup
+* @param {string} options.tag_id - the index entry; the server cuts the span its
+*        transcription tag marks (RCZ-123 — no time range is sent)
+* @param {string} options.lang - the data language the index row is shown in
 * @param {string} options.quality - quality label, e.g. 'low' | 'medium' | 'high'
-* @param {number} [options.tc_in_secs=0] - fragment start in seconds
-* @param {number|null} [options.tc_out_secs=null] - fragment end in seconds; null = end of file
 * @param {boolean} [options.watermark=false] - whether to add a watermark to the output
 * @param {HTMLElement} [options.button_caller] - button that triggered the action;
 *        receives 'loading' class during the request

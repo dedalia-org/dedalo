@@ -198,8 +198,10 @@ export interface FragmentRequest {
 	 * index for the span (fragment_tag.ts), and part of the fragment filename.
 	 */
 	tagId: string;
-	/** The request's data lang — the transcription's lang tried first. */
+	/** The request's data lang — the grid's lang choice starts from it. */
 	lang: string;
+	/** May the caller read a transcription of this record (fragment_tag.ts IndexTagTarget.canRead)? */
+	canReadTranscription: (textTipo: string) => Promise<boolean>;
 	watermark: boolean;
 	/** Source container extension; defaults to the type's normalized one. */
 	extension?: string | null;
@@ -260,6 +262,7 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		avTipo: identity.componentTipo,
 		tagId,
 		lang: request.lang,
+		canRead: request.canReadTranscription,
 	});
 	const tcIn = assertedRange(span);
 	// The IN-POINT goes to ffmpeg as an HH:MM:SS.mmm timecode (PHP

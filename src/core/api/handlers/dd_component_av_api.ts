@@ -206,6 +206,17 @@ async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Pro
 	const { quality, tagId } = request;
 
 	const { buildAvFragment } = await import('../../media/tools/fragment.ts');
+	const { getRecordComponentPermission } = await import('../../security/permissions.ts');
+	const principal = requirePrincipal(context);
+	// The span comes from the record's transcription: only one THIS caller may read
+	// on this record is consulted (the read door's component law, level ≥ 1).
+	const canReadTranscription = async (textTipo: string): Promise<boolean> =>
+		(await getRecordComponentPermission(
+			principal,
+			identity.sectionTipo,
+			textTipo,
+			identity.sectionId,
+		)) >= 1;
 	try {
 		const fragment = await buildAvFragment({
 			spec,
@@ -214,6 +225,7 @@ async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Pro
 			quality,
 			tagId,
 			lang: request.lang,
+			canReadTranscription,
 			watermark: request.watermark,
 		});
 		return { status: 200, body: ok(fragment.url, { requestId: context.requestId }) };

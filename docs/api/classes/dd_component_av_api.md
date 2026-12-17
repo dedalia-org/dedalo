@@ -152,9 +152,9 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 
 ### Accepts
 
-- `source`: object (required) — `tipo`, `section_tipo`, `section_id`, plus `tag_id` (the index entry).
+- `source`: object (required) — `tipo`, `section_tipo`, `section_id`, plus `tag_id` (the index entry, digits) and `lang` (the data language the grid row is shown in).
 - `options.quality`: string (optional) — the source quality; the component default when absent. A master tier (`original`, `modified`) is refused (`media.invalid_quality`): a fragment is cut from a served tier.
-- `options.tc_in_secs` / `options.tc_out_secs`: number — the cut window in seconds. The window ends at the source's end at most (`tc_out_secs` past it is clamped); an in-point at or past the end is refused (`media.invalid_timecode`).
+- The cut window is **not** a request option. The server finds `tag_id` in the record's transcription of this AV (the `component_text_area` whose ontology `relations` name the `component_av`), in the text the indexation grid shows for `source.lang` (that language, then the installation's default data language, then `lg-nolan`, then the project languages), and cuts the span between the time codes around the tag, exactly as the grid row shows it. Only a transcription the caller may read is consulted. A tag that is not there, or that two transcriptions place at different spans, is refused (`media.invalid_timecode`). The window ends at the source's end at most; an in-point at or past the end is refused.
 - `options.watermark`: boolean (optional).
 
 ### Returns
@@ -164,7 +164,7 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 !!! note
     The gate is section **read** (level ≥ 1) even though the action writes a file. The output is a derivative of bytes the caller may already stream in the player, and the button lives on every index row a consultation user can open — raising the bar would silently remove the capability from the users it exists for. A long clip really can take an hour, so the handler imposes no budget of its own; the producer's inactivity cap is what distinguishes slow from wedged.
 
-    The cut files are a bounded cache: a quality folder's `fragments/` keeps its newest 64 cuts, and an older one is cut again on its next download.
+    The cut files are a bounded cache: a quality folder's `fragments/` holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (2 GiB by default) and 64 cuts; the oldest go first, and are cut again on their next download.
 
 ### Example request
 
@@ -172,8 +172,8 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 {
   "dd_api": "dd_component_av_api",
   "action": "download_fragment",
-  "source": { "tipo": "rsc35", "section_tipo": "rsc167", "section_id": 528, "tag_id": "1" },
-  "options": { "tc_in_secs": 12.5, "tc_out_secs": 48.0, "watermark": false }
+  "source": { "tipo": "rsc35", "section_tipo": "rsc167", "section_id": 528, "tag_id": "1", "lang": "lg-spa" },
+  "options": { "watermark": false }
 }
 ```
 

@@ -428,9 +428,22 @@ export async function langData(
 	items: DataItem[],
 	tipo: string,
 ): Promise<{ data: DataItem[]; fallback: DataItem[] }> {
+	return await langDataFor(ctx.dataLang, items, tipo);
+}
+
+/**
+ * langData's slice choice for one data lang — shared with the AV fragment door
+ * (media/tools/fragment_tag.ts, RCZ-123), so a clip is cut from the very text the
+ * grid row shows.
+ */
+export async function langDataFor(
+	dataLang: string,
+	items: DataItem[],
+	tipo: string,
+): Promise<{ data: DataItem[]; fallback: DataItem[] }> {
 	if (items.length === 0) return { data: [], fallback: [] };
 	const translatable = await getTranslatableByTipo(tipo);
-	const effectiveLang = translatable ? ctx.dataLang : 'lg-nolan';
+	const effectiveLang = translatable ? dataLang : 'lg-nolan';
 	const data = sliceByLang(items, effectiveLang);
 	if (data.length > 0) return { data, fallback: [] };
 	// v6 get_component_data_fallback: main lang → nolan → all langs. The main

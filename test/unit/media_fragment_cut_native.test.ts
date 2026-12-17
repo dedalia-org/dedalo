@@ -32,10 +32,13 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
+import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_av_api.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
+import * as fragmentModule from '../../src/core/media/tools/fragment.ts';
 import {
 	buildAvFragment,
 	FRAGMENT_FOLDER_MAX,
@@ -45,6 +48,7 @@ import {
 	watermarkFilePath,
 } from '../../src/core/media/tools/fragment.ts';
 import { resolveIndexTagSpan } from '../../src/core/media/tools/fragment_tag.ts';
+import * as permissions from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -62,6 +66,13 @@ const RECORD = 1;
 /** A second AV of the section, and ITS transcription — whose tags are not the first AV's. */
 const OTHER_AV = 'zzfrg4';
 const OTHER_TRANSCRIPT = 'zzfrg5';
+/** A third AV with a TRANSLATABLE transcription: the grid's lang choice. */
+const LANG_AV = 'zzfrg6';
+const LANG_TRANSCRIPT = 'zzfrg7';
+/** A SECOND transcription of the first AV: tag 22 at another span (ambiguous), 23 at the same. */
+const SECOND_TRANSCRIPT = 'zzfrg8';
+const MAIN_LANG = config.lang.dataLangDefault;
+const OTHER_LANG = MAIN_LANG === 'lg-fra' ? 'lg-deu' : 'lg-fra';
 
 /**
  * The record's transcription: four index tags, each between its own time codes.
@@ -78,6 +89,8 @@ const TRANSCRIPT_TEXT = [
 	entry(18, '00:00:01.000', '23:59:00.000'),
 	entry(19, '00:10:00.000', '00:11:40.000'),
 	entry(20, '00:00:10.000', '00:00:04.000'),
+	entry(22, '00:00:00.000', '00:00:01.000'),
+	entry(23, '00:00:00.000', '00:00:01.000'),
 ].join('');
 
 const S = situation({
@@ -95,6 +108,20 @@ const S = situation({
 			model: 'component_text_area',
 			relations: [{ tipo: OTHER_AV }],
 		},
+		{ tipo: LANG_AV, parent: SECTION, model: 'component_av' },
+		{
+			tipo: LANG_TRANSCRIPT,
+			parent: SECTION,
+			model: 'component_text_area',
+			is_translatable: true,
+			relations: [{ tipo: LANG_AV }],
+		},
+		{
+			tipo: SECOND_TRANSCRIPT,
+			parent: SECTION,
+			model: 'component_text_area',
+			relations: [{ tipo: AV }],
+		},
 	],
 	records: [
 		{
@@ -105,6 +132,21 @@ const S = situation({
 					[TRANSCRIPT]: [{ id: 1, lang: 'lg-nolan', value: TRANSCRIPT_TEXT }],
 					[OTHER_TRANSCRIPT]: [
 						{ id: 1, lang: 'lg-nolan', value: entry(21, '00:00:00.000', '00:00:01.000') },
+					],
+					// OTHER_LANG stored FIRST: a lookup that takes any lang holding the tag
+					// picks it; the grid's choice for an absent lang is MAIN_LANG.
+					[LANG_TRANSCRIPT]: [
+						{ id: 1, lang: OTHER_LANG, value: entry(30, '00:00:07.000', '00:00:08.000') },
+						{ id: 2, lang: MAIN_LANG, value: entry(30, '00:00:05.000', '00:00:06.000') },
+					],
+					[SECOND_TRANSCRIPT]: [
+						{
+							id: 1,
+							lang: 'lg-nolan',
+							value:
+								entry(22, '00:00:00.000', '00:00:02.000') +
+								entry(23, '00:00:00.000', '00:00:01.000'),
+						},
 					],
 				},
 			},
@@ -134,8 +176,19 @@ function request(tagId: string, extra: { watermark?: boolean; quality?: string }
 		quality: extra.quality ?? av.defaultQuality,
 		tagId,
 		lang: 'lg-eng',
+		canReadTranscription: async () => true,
 		watermark: extra.watermark ?? false,
 	};
+}
+
+/** A resolve target on the record; every transcription readable unless said. */
+function target(
+	avTipo: string,
+	tagId: string,
+	lang = 'lg-eng',
+	canRead: (textTipo: string) => Promise<boolean> = async () => true,
+) {
+	return { sectionTipo: SECTION, sectionId: RECORD, avTipo, tagId, lang, canRead };
 }
 
 function sourcePath(): string {
@@ -196,14 +249,88 @@ async function cutRecording(tagId: string): Promise<{ starts: string[]; duration
 
 describe('RCZ-123 B: the span is the record’s index tag', () => {
 	test('the tag resolves to the seconds the grid row shows', async () => {
-		const span = await resolveIndexTagSpan({
-			sectionTipo: SECTION,
-			sectionId: RECORD,
-			avTipo: AV,
-			tagId: '17',
-			lang: 'lg-eng',
-		});
+		const span = await resolveIndexTagSpan(target(AV, '17'));
 		expect(span).toEqual({ tcInSeconds: 0, tcOutSeconds: 2 });
+	});
+
+	test('the text is the one the grid shows for the request lang: that lang, else DATA_LANG_DEFAULT', async () => {
+		expect(await resolveIndexTagSpan(target(LANG_AV, '30', OTHER_LANG))).toEqual({
+			tcInSeconds: 7,
+			tcOutSeconds: 8,
+		});
+		expect(await resolveIndexTagSpan(target(LANG_AV, '30', MAIN_LANG))).toEqual({
+			tcInSeconds: 5,
+			tcOutSeconds: 6,
+		});
+		// a lang with no text: the grid falls back to DATA_LANG_DEFAULT, never to
+		// whichever stored lang happens to hold the tag first
+		expect(await resolveIndexTagSpan(target(LANG_AV, '30', 'lg-zzz'))).toEqual({
+			tcInSeconds: 5,
+			tcOutSeconds: 6,
+		});
+	});
+
+	test('a transcription the caller cannot read answers exactly as one without the tag', async () => {
+		const denied = target(AV, '17', 'lg-eng', async () => false);
+		await expect(resolveIndexTagSpan(denied)).rejects.toThrow(
+			/tag 17 is not an index tag of this record's transcription/,
+		);
+		const consulted: string[] = [];
+		await resolveIndexTagSpan(
+			target(AV, '17', 'lg-eng', async (tipo: string) => {
+				consulted.push(tipo);
+				return tipo === TRANSCRIPT;
+			}),
+		);
+		expect(consulted.sort()).toEqual([SECOND_TRANSCRIPT, TRANSCRIPT].sort());
+	});
+
+	test('two transcriptions marking the tag at different spans: refused; at the same span: cut', async () => {
+		await expect(resolveIndexTagSpan(target(AV, '22'))).rejects.toThrow(/different spans/);
+		expect(await resolveIndexTagSpan(target(AV, '23'))).toEqual({
+			tcInSeconds: 0,
+			tcOutSeconds: 1,
+		});
+	});
+
+	test('the download_fragment handler passes the request lang and THIS caller’s read law to the core', async () => {
+		const captured: { lang?: string; canRead?: (tipo: string) => Promise<boolean> } = {};
+		const core = spyOn(fragmentModule, 'buildAvFragment').mockImplementation(async (req) => {
+			captured.lang = req.lang;
+			captured.canRead = req.canReadTranscription;
+			return { url: 'x', absolutePath: 'x' } as never;
+		});
+		const real = permissions.getRecordComponentPermission;
+		const law = spyOn(permissions, 'getRecordComponentPermission').mockImplementation(
+			async (principal, sectionTipo, tipo, sectionId) =>
+				tipo === TRANSCRIPT ? 0 : real(principal, sectionTipo, tipo, sectionId),
+		);
+		try {
+			await mustGet(componentAvApiActions.download_fragment, 'action')(
+				{
+					action: 'download_fragment',
+					source: {
+						tipo: AV,
+						section_tipo: SECTION,
+						section_id: RECORD,
+						tag_id: '17',
+						lang: OTHER_LANG,
+					},
+					options: {},
+				} as never,
+				{
+					requestId: 'rcz123',
+					clientIp: '127.0.0.1',
+					principal: await permissions.resolvePrincipal(-1),
+				} as unknown as ApiRequestContext,
+			);
+			expect(captured.lang).toBe(OTHER_LANG);
+			expect(await captured.canRead?.(TRANSCRIPT)).toBe(false);
+			expect(await captured.canRead?.(SECOND_TRANSCRIPT)).toBe(true);
+		} finally {
+			core.mockRestore();
+			law.mockRestore();
+		}
 	});
 
 	test('a tag the record does not hold is refused before any spawn', async () => {
@@ -218,14 +345,11 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 	});
 
 	test('a tag of ANOTHER AV’s transcription is not this AV’s index', async () => {
-		const target = { sectionTipo: SECTION, sectionId: RECORD, tagId: '21', lang: 'lg-eng' };
-		expect(await resolveIndexTagSpan({ ...target, avTipo: OTHER_AV })).toEqual({
+		expect(await resolveIndexTagSpan(target(OTHER_AV, '21'))).toEqual({
 			tcInSeconds: 0,
 			tcOutSeconds: 1,
 		});
-		await expect(resolveIndexTagSpan({ ...target, avTipo: AV })).rejects.toThrow(
-			/not an index tag/,
-		);
+		await expect(resolveIndexTagSpan(target(AV, '21'))).rejects.toThrow(/not an index tag/);
 	});
 
 	test('a tag whose time codes are out of order is refused before any spawn', async () => {
