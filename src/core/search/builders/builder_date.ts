@@ -229,21 +229,30 @@ const EMPTY_DATE: NormalizedDate = {
 function parsePlainTextDate(q: string): NormalizedDate | null {
 	const match = /^(\W{1,2})?([0-9]{1,10})-?([0-9]{1,2})?-?([0-9]{1,2})?$/.exec(q.trim());
 	if (match === null) return null;
-	let prefix = (match[1] ?? '').trim();
-	const negative = prefix.endsWith('-');
-	if (negative) prefix = prefix.slice(0, -1).trim();
-	if (!COMPARISON_OPERATORS.has(prefix)) return null;
+	const prefix = comparisonPrefix(match[1]);
+	if (prefix === null) return null;
 	const month = bounded(match[3], 1, 12);
 	// PHP nests the day capture inside the month check — no day without a month.
 	const day = month === null ? null : bounded(match[4], 1, 31);
 	const year = Number.parseInt(match[2] as string, 10);
 	return {
 		...EMPTY_DATE,
-		op: prefix,
-		year: negative ? -year : year,
+		op: prefix.op,
+		year: prefix.negative ? -year : year,
 		month,
 		day,
 	};
+}
+
+/**
+ * The plain-text prefix as a comparison + the year's SIGN (a trailing '-'), or
+ * null when it is no comparison (RCZ-100: not date-shaped).
+ */
+function comparisonPrefix(raw: string | undefined): { op: string; negative: boolean } | null {
+	let op = (raw ?? '').trim();
+	const negative = op.endsWith('-');
+	if (negative) op = op.slice(0, -1).trim();
+	return COMPARISON_OPERATORS.has(op) ? { op, negative } : null;
 }
 
 /**

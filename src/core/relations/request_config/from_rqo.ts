@@ -1021,33 +1021,57 @@ function mergeColumnIdentities(
 	const merged: ConsolidatedDdo[] = [];
 	const sections = new Map<number, Set<string>>();
 	for (const ddo of judged) {
-		const key = JSON.stringify([
-			ddo.tipo,
-			// every spelling of a DIRECT child's parent ('self', the source, the element) is one
-			isDirectChildParent(ddo.parent, requestedSourceTipo, element) ? null : (ddo.parent ?? null),
-			ddo.mode,
-			namesNoPlainSection(ddo.section_tipo),
-		]);
+		const key = resolvedColumnIdentity(ddo, requestedSourceTipo, element);
 		const at = firstAt.get(key);
 		if (at === undefined) {
 			firstAt.set(key, merged.length);
 			merged.push(ddo);
 			continue;
 		}
-		let union = sections.get(at);
-		if (union === undefined) {
-			union = new Set(sectionEntriesOf(merged[at]?.section_tipo));
-			sections.set(at, union);
-		}
-		for (const section of sectionEntriesOf(ddo.section_tipo)) union.add(section);
+		unionSectionsInto(sections, at, merged, ddo);
 	}
+	applySectionUnions(merged, sections);
+	return merged;
+}
+
+/** A judged ddo's merge key: (tipo, parent — a DIRECT child's in any spelling as one, mode, names-no-plain-section). */
+function resolvedColumnIdentity(
+	ddo: ConsolidatedDdo,
+	requestedSourceTipo: unknown,
+	element: RqoElement,
+): string {
+	return JSON.stringify([
+		ddo.tipo,
+		// every spelling of a DIRECT child's parent ('self', the source, the element) is one
+		isDirectChildParent(ddo.parent, requestedSourceTipo, element) ? null : (ddo.parent ?? null),
+		ddo.mode,
+		namesNoPlainSection(ddo.section_tipo),
+	]);
+}
+
+/** Fold a later copy's sections into the kept column's union (seeded from the kept column once). */
+function unionSectionsInto(
+	sections: Map<number, Set<string>>,
+	at: number,
+	merged: readonly ConsolidatedDdo[],
+	ddo: ConsolidatedDdo,
+): void {
+	let union = sections.get(at);
+	if (union === undefined) {
+		union = new Set(sectionEntriesOf(merged[at]?.section_tipo));
+		sections.set(at, union);
+	}
+	for (const section of sectionEntriesOf(ddo.section_tipo)) union.add(section);
+}
+
+/** Write each union that grew back onto its kept column — as a COPY, never in place. */
+function applySectionUnions(merged: ConsolidatedDdo[], sections: Map<number, Set<string>>): void {
 	for (const [at, union] of sections) {
 		const kept = merged[at] as ConsolidatedDdo;
 		const before = sectionEntriesOf(kept.section_tipo);
 		if (union.size === before.length) continue;
 		merged[at] = { ...kept, section_tipo: [...union] };
 	}
-	return merged;
 }
 
 /** A consolidated section_tipo as a list of entries (absent = none). */

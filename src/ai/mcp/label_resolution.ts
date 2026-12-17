@@ -143,15 +143,19 @@ function matchPrepared(
 ): { label: string; lang: string; rank: 0 | 1 | 2 } | null {
 	let best: { label: string; lang: string; rank: 0 | 1 | 2 } | null = null;
 	for (const { lang, label, normalized } of labels) {
-		let rank: 0 | 1 | 2;
-		if (normalized === normalizedQuery) rank = 0;
-		else if (normalized.startsWith(normalizedQuery)) rank = 1;
-		else if (normalized.includes(normalizedQuery)) rank = 2;
-		else continue;
+		const rank = labelRank(normalized, normalizedQuery);
+		if (rank === null) continue;
 		if (best === null || rank < best.rank) best = { label, lang, rank };
 		if (best.rank === 0) break;
 	}
 	return best;
+}
+
+/** One normalized label's rank for a query: 0 exact, 1 prefix, 2 substring, null no match. */
+function labelRank(normalized: string, normalizedQuery: string): 0 | 1 | 2 | null {
+	if (normalized === normalizedQuery) return 0;
+	if (normalized.startsWith(normalizedQuery)) return 1;
+	return normalized.includes(normalizedQuery) ? 2 : null;
 }
 
 /**

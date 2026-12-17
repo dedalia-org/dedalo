@@ -914,6 +914,21 @@ function releasedByCollapse(
 }
 
 /**
+ * THE ONE RELEASE RULE's door (RCZ-092): what a MAIN's batch dropped, via
+ * releasedByReplace; a slot (component_dataframe) is not a main — its own
+ * removes carry their entries, so it releases nothing here.
+ */
+function releasedFromMain(
+	model: string,
+	before: readonly unknown[],
+	after: readonly unknown[],
+	alreadyRemoved: readonly AppliedRemove[],
+): AppliedRemove[] {
+	if (model === 'component_dataframe') return [];
+	return releasedByReplace(before, after, false, alreadyRemoved);
+}
+
+/**
  * What a REPLACE releases (RCX-308, WC-2026-11-30-replace-releases-frames) —
  * `set_data` and `clear` drop items exactly
  * as a `remove` does, so they feed the same deferred frame cascade:
@@ -2952,9 +2967,7 @@ async function applySaveComponentData(
 	// delete_target records were never wiped. Ids already released are not
 	// released twice. A slot (component_dataframe) is not a main: its own
 	// removes carry their entries.
-	if (model !== 'component_dataframe') {
-		appliedRemoves.push(...releasedByReplace(storedValue, items, false, appliedRemoves));
-	}
+	appliedRemoves.push(...releasedFromMain(model, storedValue, items, appliedRemoves));
 
 	// THE LITERAL COLLAPSE (T2-SL-4, collapseEmptyLiteral): an all-empty
 	// lang-sliced literal is stored as ABSENT; the ids it releases join the

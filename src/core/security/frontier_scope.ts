@@ -597,33 +597,49 @@ export interface FrontierRefusal {
  * submitted it — that request's envelope was answered long ago.
  */
 export function noteFrontierRefusal(scope: FrontierScope, refusal: FrontierRefusal): void {
-	const where = `${refusal.sectionTipo}${refusal.componentTipo === undefined ? '' : `.${refusal.componentTipo}`}${refusal.sectionId === undefined ? '' : `#${refusal.sectionId}`}`;
 	const who = scope.principal === undefined ? 'internal' : `user ${scope.principal.userId}`;
 	const context = currentRequestContext();
-	if (context !== undefined) {
-		if (context.frontierRefusals === undefined) context.frontierRefusals = [];
-		const log = refusalLog(context.frontierRefusals);
-		log.noted += 1;
-		// ONCE PER REQUEST per distinct refusal (RCZ-091): N filter leaves on one
-		// hidden component — or one hidden step component on T hop targets, per leaf
-		// — wrote N (N×T) identical log lines and grew the request's array without
-		// bound. The fact is the same each time; the first occurrence carries it.
-		const key = JSON.stringify([
-			who,
-			refusal.surface,
-			refusal.door,
-			refusal.sectionTipo,
-			refusal.componentTipo ?? null,
-			refusal.sectionId ?? null,
-			refusal.key,
-		]);
-		if (log.keys.has(key)) return;
-		log.keys.add(key);
-		context.frontierRefusals.push(refusal);
-	}
+	if (context !== undefined && !recordRefusalOnce(context, refusal, who)) return;
 	console.warn(
-		`[frontier] REFUSED ${refusal.surface}/${refusal.door}: ${who} has no ${refusal.key} access to ${where} — the answer is narrowed, not complete`,
+		`[frontier] REFUSED ${refusal.surface}/${refusal.door}: ${who} has no ${refusal.key} access to ${refusalWhere(refusal)} — the answer is narrowed, not complete`,
 	);
+}
+
+/** The refused coordinates for the log line: `section[.component][#id]`. */
+function refusalWhere(refusal: FrontierRefusal): string {
+	const component = refusal.componentTipo === undefined ? '' : `.${refusal.componentTipo}`;
+	const id = refusal.sectionId === undefined ? '' : `#${refusal.sectionId}`;
+	return `${refusal.sectionTipo}${component}${id}`;
+}
+
+/**
+ * Count the refusal on the request and record it ONCE PER REQUEST per distinct
+ * refusal (RCZ-091): N filter leaves on one hidden component — or one hidden
+ * step component on T hop targets, per leaf — wrote N (N×T) identical log lines
+ * and grew the request's array without bound. The fact is the same each time;
+ * the first occurrence carries it. True when this occurrence is the first.
+ */
+function recordRefusalOnce(
+	context: NonNullable<ReturnType<typeof currentRequestContext>>,
+	refusal: FrontierRefusal,
+	who: string,
+): boolean {
+	if (context.frontierRefusals === undefined) context.frontierRefusals = [];
+	const log = refusalLog(context.frontierRefusals);
+	log.noted += 1;
+	const key = JSON.stringify([
+		who,
+		refusal.surface,
+		refusal.door,
+		refusal.sectionTipo,
+		refusal.componentTipo ?? null,
+		refusal.sectionId ?? null,
+		refusal.key,
+	]);
+	if (log.keys.has(key)) return false;
+	log.keys.add(key);
+	context.frontierRefusals.push(refusal);
+	return true;
 }
 
 /**
