@@ -2006,7 +2006,7 @@ async function recomputeInfoObserver(
 						componentTipo: observerTipo,
 						lang: 'lg-nolan',
 						userId,
-						data: items !== null && items.length > 0 ? items : null,
+						data: nonEmptyItems(items),
 					},
 					dbTimestamp(now),
 				);
@@ -2028,7 +2028,7 @@ async function recomputeInfoObserver(
 				// the "section_id STRING as PHP emits it here" law: a record address on
 				// the app wire is emitted in canonical INT form; the client compares
 				// section_ids loosely (same_section_id), so both forms still match.
-				if (target.sectionTipo === savedSectionTipo && target.sectionId === savedSectionId) {
+				if (isRecord(target, savedSectionTipo, savedSectionId)) {
 					responseItems.push({
 						section_id: target.sectionId,
 						section_tipo: target.sectionTipo,
@@ -2043,6 +2043,20 @@ async function recomputeInfoObserver(
 		);
 	}
 	return responseItems;
+}
+
+/** A recompute's items for its TM row: null when there are none. */
+function nonEmptyItems<T>(items: T[] | null): T[] | null {
+	return items !== null && items.length > 0 ? items : null;
+}
+
+/** Whether `target` is the record at (`sectionTipo`, `sectionId`). */
+function isRecord(
+	target: { sectionTipo: string; sectionId: number },
+	sectionTipo: string,
+	sectionId: number,
+): boolean {
+	return target.sectionTipo === sectionTipo && target.sectionId === sectionId;
 }
 
 /**

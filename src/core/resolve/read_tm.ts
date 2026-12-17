@@ -655,24 +655,32 @@ async function tmValueOrderAdmitted(
 	principal: Principal | undefined,
 ): Promise<boolean> {
 	if (principal === undefined || principal.isGlobalAdmin) return true;
-	const locators = Array.isArray(sqo.filter_by_locators)
+	const locators = filterLocatorsOf(sqo);
+	const admitted = locators.length > 0 && (await everyLocatorValueReadable(locators, principal));
+	if (!admitted) await noteValueOrderRefusal(principal);
+	return admitted;
+}
+
+/** The sqo's `filter_by_locators`, or none. */
+function filterLocatorsOf(sqo: Record<string, unknown>): Record<string, unknown>[] {
+	return Array.isArray(sqo.filter_by_locators)
 		? (sqo.filter_by_locators as Record<string, unknown>[])
 		: [];
-	const admitted = locators.length > 0 && (await everyLocatorValueReadable(locators, principal));
-	if (!admitted) {
-		const { noteFrontierRefusal } = await import('../security/frontier_scope.ts');
-		noteFrontierRefusal(
-			{ principal, surface: 'door', door: 'time_machine.order' },
-			{
-				surface: 'door',
-				door: 'time_machine.order',
-				sectionTipo: currentTimeMachineScopeSection() ?? '',
-				componentTipo: TIPO_DATA,
-				key: 'component',
-			},
-		);
-	}
-	return admitted;
+}
+
+/** The refused Value sort, made loud (the perm.out_of_scope notice). */
+async function noteValueOrderRefusal(principal: Principal): Promise<void> {
+	const { noteFrontierRefusal } = await import('../security/frontier_scope.ts');
+	noteFrontierRefusal(
+		{ principal, surface: 'door', door: 'time_machine.order' },
+		{
+			surface: 'door',
+			door: 'time_machine.order',
+			sectionTipo: currentTimeMachineScopeSection() ?? '',
+			componentTipo: TIPO_DATA,
+			key: 'component',
+		},
+	);
 }
 
 /** Whether every locator names ONE component whose past values `principal` may read. */
@@ -684,12 +692,21 @@ async function everyLocatorValueReadable(
 		'../section/list_definitions/time_machine_list.ts'
 	);
 	for (const locator of locators) {
-		const { section_tipo: sectionTipo, tipo } = locator;
-		if (typeof sectionTipo !== 'string' || typeof tipo !== 'string') return false;
-		if (tipo === '' || tipo === sectionTipo) return false;
-		if (!(await canReadTimeMachineValue(principal, sectionTipo, tipo))) return false;
+		const pair = locatorComponentPair(locator);
+		if (pair === null) return false;
+		if (!(await canReadTimeMachineValue(principal, pair.sectionTipo, pair.tipo))) return false;
 	}
 	return true;
+}
+
+/** The (section, component) a locator names, or null: no component, or the section itself. */
+function locatorComponentPair(
+	locator: Record<string, unknown>,
+): { sectionTipo: string; tipo: string } | null {
+	const { section_tipo: sectionTipo, tipo } = locator;
+	if (typeof sectionTipo !== 'string' || typeof tipo !== 'string') return null;
+	if (tipo === '' || tipo === sectionTipo) return null;
+	return { sectionTipo, tipo };
 }
 
 /**
