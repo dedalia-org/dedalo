@@ -30,8 +30,13 @@ import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
+import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** move_tld executes as an operator (RCZ-128: its writes are attributed record writes). */
+const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
+	asTransformOperator(() => executeChangesInTiposUnscoped(...args));
 
 /** The widget handler signature takes a principal; the counter actions ignore it. */
 const ADMIN = { isGlobalAdmin: true } as unknown as Principal;

@@ -120,7 +120,7 @@ const executeChangesInLocators = (...args: Parameters<typeof executeChangesInLoc
 
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
-import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
+import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
 import { childDriver, driverResult, repoModule } from '../helpers/child_driver.ts';
 import { holdRows, waitUntilBlockedBy } from '../helpers/lock_wait.ts';
 import { moduleRuntimeExports } from '../helpers/module_exports.ts';
@@ -136,6 +136,10 @@ import {
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { column, restoreSeedRaw } from '../helpers/seed_raw_restore.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
+
+/** move_tld executes as an operator (RCZ-128: its writes are attributed record writes). */
+const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
+	asTransformOperator(() => executeChangesInTiposUnscoped(...args));
 
 const TABLE = 'matrix_test';
 const USER_ID = -1;
@@ -2786,9 +2790,14 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 			await deletePendingTask(situation.self);
 			await markPendingTaskRunning(situation.pointer, PENDING_TASK_MAX_ATTEMPTS - 1, new Date());
 			const item = { old: MOVED, new: DESTINATION, type: 'section' };
+			// the failure is the REPLAYED task's drain only: the move's own obligations
+			// (RCZ-128 — drained after its COMMIT, inside the carry) recompute for real
+			let injecting = failing;
+			const realRecompute = observers.recomputeMirrorAndHop;
 			const spy = failing
-				? spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(async () => {
-						throw new Error('durable_obligation: injected recompute failure');
+				? spyOn(observers, 'recomputeMirrorAndHop').mockImplementation(async (...args) => {
+						if (injecting) throw new Error('durable_obligation: injected recompute failure');
+						return realRecompute(...args);
 					})
 				: null;
 			try {
@@ -2796,8 +2805,12 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 				const before = getCounters();
 				try {
 					run = await carryDuringSettle(
-						() =>
-							withTransaction(() => executeChangesInTipos([item], new TransformRecorder(false))),
+						() => {
+							injecting = false;
+							return withTransaction(() =>
+								executeChangesInTipos([item], new TransformRecorder(false)),
+							);
+						},
 						situation.pointer,
 						situation.pointer,
 					);
@@ -2822,6 +2835,14 @@ describe('L: a section move carries its Pending tasks — the store rebases them
 						}[]
 					)[0]?.saved[0]?.section_tipo,
 				).toBe(DESTINATION);
+				// The move itself now discharges its rename and rewrite (RCZ-128), so the
+				// destination's mirror may already list the referencer: PLANT the state a
+				// lost drain leaves (the mirror emptied, raw) — only the CARRIED task's
+				// replay can then recompute it (the expectFencedPointer shape).
+				await sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = relation - $3::text WHERE section_tipo = $1 AND section_id = $2`,
+					[DESTINATION, situation.term, MIRROR],
+				);
 				expect(await mirrorAt(DESTINATION, situation.term), 'FLOOR: nothing mirrored yet').toEqual(
 					[],
 				);

@@ -1582,3 +1582,64 @@ describe('D. every catch in observers.ts increments a counter (DATA-29)', () => 
 		expect(offenders, 'catch block(s) with no incrementCounter').toEqual([]);
 	});
 });
+
+/**
+ * RCZ-128 (the RCY-235 class) — EVERY TRANSFORM EXECUTOR IS A RECORD WRITER ON THE
+ * SERVING ENGINE. The move_* widgets run their executor as a maintenance job in the
+ * live process (move_common.ts executorFor), so each one either discharges the
+ * chokepoint's post-write obligations or the gate says why it owes less. Pinned to
+ * the OUTCOME case that observes it (the real hooks, a mutant-checked leg), never to
+ * a spelling of the discharge: a new executor id with no outcome case is red here.
+ */
+const MOVE_COMMON = 'src/core/area_maintenance/widgets/move_common.ts';
+const EXECUTOR_OUTCOME_CASES: Readonly<Record<string, { file: string; test: string }>> = {
+	move_tld: {
+		file: 'test/unit/transform_tipos_obligations_native.test.ts',
+		test: 'RAG: each renamed record forgotten at the old address',
+	},
+	move_locator: {
+		file: 'test/unit/transform_locators_native.test.ts',
+		test: 'W9 review3 S2-1: every written row is a RECORD WRITE',
+	},
+	move_lang: { file: OBLIGATION_LEDGER_NATIVE, test: '7e: a move_lang RELABEL' },
+	move_to_portal: { file: OBLIGATION_LEDGER_NATIVE, test: '7i: a move_to_portal RELOCATES' },
+	// owes LESS, by construction: rows relocated verbatim (address + content
+	// unchanged) — only the section-data fan-out (tables.ts moveRowsWithTasks)
+	move_to_table: {
+		file: 'test/unit/transform_tables_native.test.ts',
+		test: 'RCZ-128: a table move on the serving engine fans the section’s data caches out',
+	},
+};
+
+/** The executor ids move_common.ts executorFor resolves (its switch's case labels). */
+function executorIds(source: string): string[] {
+	const start = source.indexOf('export async function executorFor(');
+	if (start < 0) return [];
+	const body = source.slice(start, source.indexOf('\n}\n', start));
+	return [...body.matchAll(/case '([a-z_]+)':/g)].map((match) => match[1] ?? '').sort();
+}
+
+describe('RCZ-128: every transform executor has an obligation outcome case', () => {
+	test('the executorFor ids equal the outcome-case table, and each case exists', () => {
+		const ids = executorIds(code(MOVE_COMMON));
+		expect(
+			ids.length,
+			'FLOOR: executorFor resolves the five move_* executors',
+		).toBeGreaterThanOrEqual(5);
+		expect(
+			ids,
+			'a transform executor with no outcome case observing its post-write obligations',
+		).toEqual(Object.keys(EXECUTOR_OUTCOME_CASES).sort());
+		for (const [id, { file, test: title }] of Object.entries(EXECUTOR_OUTCOME_CASES)) {
+			expect(
+				read(file).includes(`test('${title}`),
+				`${id}: its outcome case is missing from ${file}`,
+			).toBe(true);
+		}
+	});
+
+	test('POSITIVE CONTROL: a new executor id is reported', () => {
+		const planted = `export async function executorFor(id: string) {\n\tswitch (id) {\n\t\tcase 'move_tld': {}\n\t\tcase 'move_new': {}\n\t}\n}\n`;
+		expect(executorIds(planted)).toEqual(['move_new', 'move_tld']);
+	});
+});

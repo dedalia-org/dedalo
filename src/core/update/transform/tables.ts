@@ -13,6 +13,7 @@ import {
 	carryPendingTaskAddresses,
 	PENDING_TASK_TABLE,
 } from '../../section_record/pending_task_store.ts';
+import { fireSaveEvent } from '../../section_record/save_event.ts';
 import type { TableMoveItem } from './definitions.ts';
 import type { TransformRecorder } from './report.ts';
 
@@ -90,6 +91,13 @@ async function sectionRowCount(table: string, sectionTipo: string): Promise<numb
  * ONE transaction: copy the section's rows to the target table, delete them
  * from the source, and carry the Pending tasks that address them to the new
  * table (pending_task_store carryPendingTaskAddresses). Returns the tasks carried.
+ *
+ * ON THE SERVING ENGINE (RCZ-128, the RCY-235 class): a table move relocates each
+ * row VERBATIM — its address (section_tipo/section_id) and its content are
+ * unchanged, so no observer source changed and the RAG index (keyed by address)
+ * holds the same text. What it does owe is the SECTION-DATA fan-out: every cache
+ * built over the section's rows (datalists, the security/filter caches) is told,
+ * after COMMIT (save_event.ts fireSaveEvent — once per section per transaction).
  */
 async function moveRowsWithTasks(move: {
 	kind: 'table';
@@ -104,6 +112,7 @@ async function moveRowsWithTasks(move: {
 			[move.sectionTipo],
 		);
 		await sql.unsafe(`DELETE FROM "${move.fromTable}" WHERE section_tipo = $1`, [move.sectionTipo]);
+		await fireSaveEvent(move.sectionTipo);
 		// the Pending tasks that address these records now name the new table
 		return carryPendingTaskAddresses(move, true);
 	});

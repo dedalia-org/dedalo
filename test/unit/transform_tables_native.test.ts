@@ -41,6 +41,10 @@
 
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import {
+	registerSectionDataListener,
+	unregisterSectionDataListener,
+} from '../../src/core/section_record/save_event.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
 
@@ -351,6 +355,26 @@ describe('executeMoveToTable execute', () => {
 		// (MATRIX_COPY_COLUMNS: `id` is deliberately NOT copied — the target's
 		// own sequence assigns it).
 		expect(await snapshot(TARGET, MOVABLE)).toEqual(before);
+	});
+
+	test('RCZ-128: a table move on the serving engine fans the section’s data caches out — once, after COMMIT, never for a bystander', async () => {
+		await seed(SOURCE, MOVABLE, [903001, 903002]);
+		await seed(SOURCE, BYSTANDER, [903031]);
+		const notified: string[] = [];
+		const listener = (tipo: string): void => {
+			if (tipo.startsWith('zzt03')) notified.push(tipo);
+		};
+		registerSectionDataListener(listener);
+		try {
+			await executeMoveToTable(
+				[{ source_section: MOVABLE, source_table: SOURCE, target_table: TARGET }],
+				new TransformRecorder(false),
+			);
+		} finally {
+			unregisterSectionDataListener(listener);
+		}
+		expect(await countOf(TARGET, MOVABLE), 'FLOOR: the section moved').toBe(2);
+		expect(notified).toEqual([MOVABLE]);
 	});
 
 	test('the target rows get FRESH ids from the target sequence', async () => {

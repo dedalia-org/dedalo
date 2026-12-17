@@ -39,9 +39,14 @@ import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { countTimeMachineData, readTimeMachineData } from '../../src/core/resolve/read_tm.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
+import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { cleanScratchTipo } from '../helpers/test_data.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** move_tld executes as an operator (RCZ-128: its writes are attributed record writes). */
+const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
+	asTransformOperator(() => executeChangesInTiposUnscoped(...args));
 
 const TLD = 'zzgen';
 const TIPO = `${TLD}1`;

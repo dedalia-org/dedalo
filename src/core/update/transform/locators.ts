@@ -364,7 +364,7 @@ export interface SectionMove {
 }
 
 /** A moved primary row: its NEW id and its record columns (decoded jsonb). */
-type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
+export type MovedPrimaryRow = Record<string, unknown> & { section_id: unknown };
 
 /**
  * Step 1 of a section move — the primary records, every table: section_tipo →
@@ -624,18 +624,23 @@ function keyedColumnKeys(value: unknown): string[] {
 		: [];
 }
 
-/** One moved row's obligations: a death at the old address, a birth at the new one. */
-async function dischargeAddressMove(
+/**
+ * One moved row's obligations: a death at the old address, a birth at the new one.
+ * Shared with move_tld's section rename (tipos.ts — a move with base 0, RCZ-128):
+ * `door` names the transform the chokepoint reports.
+ */
+export async function dischargeAddressMove(
 	table: string,
 	move: SectionMove,
 	row: MovedPrimaryRow,
 	actor: number,
+	door: 'move_locator' | 'move_tld' = 'move_locator',
 ): Promise<void> {
 	const newId = Number(row.section_id);
 	const { columns, keys } = recordColumnsOf(row);
 	const oldAddress = { table, sectionTipo: move.oldTipo, sectionId: newId - move.base };
 	await afterRecordWrite(oldAddress, {
-		door: 'move_locator',
+		door,
 		touchedKeys: keys,
 		// the old address holds no record any more: its index entry is DELETED below
 		rag: null,
@@ -655,7 +660,7 @@ async function dischargeAddressMove(
 	await afterRecordWrite(
 		{ table, sectionTipo: move.newTipo, sectionId: newId },
 		{
-			door: 'move_locator',
+			door,
 			touchedKeys: keys,
 			rag: 'index',
 			observed: { kind: 'birth', columns, selfRecompute, verbatim: true, actor },
@@ -847,17 +852,21 @@ function keyChangesOf(column: string, before: unknown, after: unknown): KeyChang
 		}));
 }
 
-/** The rebased row's post-write obligations — a keys write of the rebased keys. */
-async function dischargeRebase(
+/**
+ * The rebased row's post-write obligations — a keys write of the rebased keys.
+ * Shared with move_tld's embedded-tipo rewrite (tipos.ts, RCZ-128).
+ */
+export async function dischargeRebase(
 	table: string,
-	row: RebaseRow,
+	row: Readonly<Record<string, unknown>>,
 	changes: readonly KeyChange[],
 	actor: number,
+	door: 'move_locator' | 'move_tld' = 'move_locator',
 ): Promise<void> {
 	await afterRecordWrite(
 		{ table, sectionTipo: String(row.section_tipo), sectionId: Number(row.section_id) },
 		{
-			door: 'move_locator',
+			door,
 			touchedKeys: [...new Set(changes.map((change) => change.tipo))],
 			rag: 'index',
 			observed: { kind: 'keys', changes, actor },

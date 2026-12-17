@@ -397,12 +397,12 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 	'src/core/update/transform/tables.ts': {
 		writes: 2,
 		reason:
-			'v6→v7 table move: INSERT … SELECT + DELETE between two record tables, whole rows, offline.',
+			'move_to_table, ON THE SERVING ENGINE (a maintenance job; RCZ-128): INSERT … SELECT + DELETE between two record tables, whole rows relocated verbatim in one transaction — address and content unchanged, so the one obligation owed is the section-data fan-out (fireSaveEvent, after COMMIT).',
 	},
 	'src/core/update/transform/tipos.ts': {
-		writes: 3,
+		writes: 4,
 		reason:
-			"v6→v7 tipo rename: whole-table section_tipo / locator text rewrites, offline; the counter pair is the counter gate's.",
+			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename and the embedded-tipo rewrite of the record tables run as keyset-paged UPDATEs, each page locked in its own SELECT, and every written row then goes through afterRecordWrite (a death + birth per renamed row, a keys write per rewritten row — locators.ts dischargeAddressMove/dischargeRebase); the matrix_time_machine section_tipo/tipo rename and payload rewrite are history rows, no record hook; the counter pair is the counter gate's.",
 	},
 	// --- operator one-offs (scripts/, never run by the engine) -------------
 	'scripts/migrate_section_id_locators.ts': {

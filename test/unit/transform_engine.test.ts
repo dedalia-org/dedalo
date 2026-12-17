@@ -18,8 +18,13 @@ import { join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
 import { rebaseLocatorsInValue } from '../../src/core/update/transform/locator_rewrite.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import { executeChangesInTipos } from '../../src/core/update/transform/tipos.ts';
+import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
+import { asTransformOperator } from '../helpers/transform_operator.ts';
+
+/** move_tld executes as an operator (RCZ-128: its writes are attributed record writes). */
+const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
+	asTransformOperator(() => executeChangesInTiposUnscoped(...args));
 
 const SCRATCH_ROOT = scratchDir('transform');
 afterAll(() => rmSync(SCRATCH_ROOT, { recursive: true, force: true }));
