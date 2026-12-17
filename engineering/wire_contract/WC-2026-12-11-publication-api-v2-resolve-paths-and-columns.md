@@ -38,3 +38,13 @@ turned each by-id read into MariaDB 1054, a logged `500`. Now, before any read:
 - a data-named one (an `auto` link's table, a `true`-map entry): dropped like an unpublished table.
 Gate: `publication/server_api/v2/tests/record-key.test.ts` (a seam that answers any statement by
 `section_id` on the key-less table with a 1054 — none is sent). No re-harvest.
+
+## Addendum 2026-12-17 — an `auto` level descends (RCZ-173)
+
+RCY-279's recursion was reached only by a fixed target: an `auto` level placed its linked rows
+and returned, so `{"link":"auto","link.documentos":"image"}` (and nested `"a.b":"auto"` with
+`"a.b.c"`) answered `200` with every deeper cell left as its raw stored ids. Now an `auto` level
+runs the same descent over the rows of every table its links reach, before they are placed —
+what querying.md ("Every level the path passes through is resolved") and openapi already said.
+Gate: `publication/server_api/v2/tests/resolve-depth.test.ts` 'an `auto` level descends like any
+other' (links into two tables; the nested form). No re-harvest.

@@ -525,20 +525,27 @@ async function resolveCells(
       group.push({ holder, id: link.id });
       byTable.set(link.table, group);
     }
+    const placements: { holder: Record<string, unknown>; rows: Record<string, unknown>[] }[] = [];
+    const fetched: Record<string, unknown>[] = [];
     for (const [table, links] of byTable) {
       // Rule 2: a table the DATA names but that was not published — or whose records have no
       // id to be linked by (RCZ-201) — its links resolve to nothing, like a missing id.
       if (!(await tableExists(db, table)) || !(await tableHasRecordKey(db, table))) {
-        placeRows(links.map(({ holder }) => ({ holder, rows: [] })), field, costs);
+        placements.push(...links.map(({ holder }) => ({ holder, rows: [] })));
         continue;
       }
       try {
         const index = await fetchIndexedRows(db, table, COLUMNS.SECTION_ID, links.map(link => link.id), context);
-        placeRows(links.map(({ holder, id }) => ({ holder, rows: index.rowsFor(id) })), field, costs);
+        fetched.push(...index.rows);
+        placements.push(...links.map(({ holder, id }) => ({ holder, rows: index.rowsFor(id) })));
       } catch (error) {
         throw asResolutionFailure(error, path, `auto:${table}`);
       }
     }
+    // An auto level descends like any other (RCZ-173): the deeper keys run over the rows of
+    // EVERY linked table, before they are placed.
+    await resolveDeeper(db, fetched, deepKeys, field, depth, context, path);
+    placeRows(placements, field, costs);
     return;
   }
 
@@ -586,34 +593,48 @@ async function resolveCells(
 
   const index = await fetchIndexedRows(db, table, matchColumn, cells.flatMap(cell => cell.ids), context);
 
-  // Deep resolution: the nested resolve keys under this column. `deepKeys` is keyed by path
-  // RELATIVE to the rows this level holds ("eventos.documentos.image" at the top); strip our
-  // own prefix to learn what to expand on the rows we just fetched ("documentos") and what to
-  // hand down to them ("documentos.image") — each level splits the rest of the path again.
-  const { children, descendants } = childKeysOf(deepKeys, field);
-
-  // DoS bound #2 — the DEPTH of the fan-out, which is the dangerous one: each level
-  // multiplies the queries of the level above, so an uncapped chain is exponential.
-  // MAX_RESOLVE_DEPTH bounds it: a deeper path is refused up front (withImpliedPrefixes, a
-  // 400), and this guard is the backstop that holds whatever reaches it.
-  //
-  // Each fetched row is expanded ONCE, before it is placed: a row two parent rows share is
-  // the same object, never resolved twice.
-  if (Object.keys(children).length > 0 && depth < MAX_RESOLVE_DEPTH - 1) {
-    const fetched = index.rows;
-    for (const [childField, childTarget] of Object.entries(children)) {
-      const childPath = `${path}.${childField}`;
-      try {
-        await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, descendants, depth + 1, context, childPath);
-      } catch (error) {
-        throw asResolutionFailure(error, childPath, childTarget);
-      }
-    }
-  }
+  await resolveDeeper(db, index.rows, deepKeys, field, depth, context, path);
 
   // A cell resolves each ROW once, at its first position: ids that are equal for the
   // collation ("abc"/"ABC" on a case-insensitive key) land on the same row.
   placeRows(cells.map(({ holder, ids }) => ({ holder, rows: [...new Set(ids.flatMap(id => index.rowsFor(id)))] })), field, costs);
+}
+
+/**
+ * Deep resolution: the nested resolve keys under `field`, run over the rows its level just
+ * fetched — the ONE descent every level takes, a fixed target's and an `auto` one's alike
+ * (RCZ-173: the auto branch returned before it). `deepKeys` is keyed by path RELATIVE to the
+ * rows this level holds ("eventos.documentos.image" at the top); strip our own prefix to learn
+ * what to expand on the fetched rows ("documentos") and what to hand down to them
+ * ("documentos.image") — each level splits the rest of the path again.
+ *
+ * DoS bound #2 — the DEPTH of the fan-out, which is the dangerous one: each level multiplies
+ * the queries of the level above, so an uncapped chain is exponential. MAX_RESOLVE_DEPTH
+ * bounds it: a deeper path is refused up front (withImpliedPrefixes, a 400), and this guard is
+ * the backstop that holds whatever reaches it.
+ *
+ * Each fetched row is expanded ONCE, before it is placed: a row two parent rows share is the
+ * same object, never resolved twice.
+ */
+async function resolveDeeper(
+  db: string,
+  fetched: Record<string, unknown>[],
+  deepKeys: RelationMap,
+  field: string,
+  depth: number,
+  context: ResolveContext,
+  path: string,
+): Promise<void> {
+  const { children, descendants } = childKeysOf(deepKeys, field);
+  if (Object.keys(children).length === 0 || depth >= MAX_RESOLVE_DEPTH - 1) return;
+  for (const [childField, childTarget] of Object.entries(children)) {
+    const childPath = `${path}.${childField}`;
+    try {
+      await resolveCells(db, fetched.filter(row => childField in row), childField, childTarget, descendants, depth + 1, context, childPath);
+    } catch (error) {
+      throw asResolutionFailure(error, childPath, childTarget);
+    }
+  }
 }
 
 /**

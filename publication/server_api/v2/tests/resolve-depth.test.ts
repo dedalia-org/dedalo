@@ -21,7 +21,15 @@ import { invalidateSchemaCache } from '../src/services/schema.service';
 const DB = dbNames[0] as string;
 
 const TABLES: Record<string, Record<string, unknown>[]> = {
-	eventos: [{ section_id: 1, title: 'event 1', documentos: '[10,11]' }],
+	eventos: [
+		{
+			section_id: 1,
+			title: 'event 1',
+			documentos: '[10,11]',
+			link: JSON.stringify({ table: 'documentos', section_id: 10 }),
+		},
+	],
+	eventos_b: [{ section_id: 5, title: 'event b5', documentos: '[11]' }],
 	documentos: [
 		{ section_id: 10, title: 'doc 10', image: '[100]' },
 		{ section_id: 11, title: 'doc 11', image: '[101]' },
@@ -41,8 +49,9 @@ async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[
 	}
 	if (sql.includes('INFORMATION_SCHEMA')) return [];
 	const table = /FROM `(\w+)`/.exec(sql)?.[1] ?? '';
-	return (TABLES[table] ?? []).filter((row) =>
-		params.map(Number).includes(row.section_id as number),
+	// Copies: resolution places rows into the rows it fetched, a shared row would leak between legs.
+	return structuredClone(
+		(TABLES[table] ?? []).filter((row) => params.map(Number).includes(row.section_id as number)),
 	) as DbRow[];
 }
 
@@ -98,5 +107,34 @@ describe('RCY-279: a path of MAX_RESOLVE_DEPTH segments resolves every level', (
 				ValidationError,
 			);
 		}
+	});
+});
+
+describe('RCZ-173: an `auto` level descends like any other', () => {
+	const autoLink = (table: string, id: number) => JSON.stringify({ table, section_id: id });
+
+	test('{"link":"auto","link.documentos":"documentos"} — the linked rows of EVERY table resolve their documentos', async () => {
+		const holders = [
+			{ section_id: 1, link: autoLink('eventos', 1) },
+			{ section_id: 2, link: autoLink('eventos_b', 5) },
+		];
+		const rows = await resolveRelations(
+			DB,
+			holders,
+			JSON.stringify({ link: 'auto', 'link.documentos': 'documentos' }),
+			[],
+		);
+		const titles = rows.map((row) =>
+			((row.link as Row[])[0]?.documentos as Row[]).map((doc) => doc.title),
+		);
+		expect(titles).toEqual([['doc 10', 'doc 11'], ['doc 11']]);
+	});
+
+	test('nested {"eventos.link":"auto","eventos.link.image":"image"} — the level under the auto one resolves', async () => {
+		const [row] = await resolve({ 'eventos.link': 'auto', 'eventos.link.image': 'image' });
+		const evento = (row?.eventos as Row[] | undefined)?.[0] as Row;
+		const linked = (evento.link as Row[])[0] as Row;
+		expect(linked.title).toBe('doc 10');
+		expect(((linked.image as Row[])[0] as Row).url).toBe('/100.jpg');
 	});
 });
