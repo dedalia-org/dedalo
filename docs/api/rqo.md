@@ -167,7 +167,7 @@ The API class method to execute. The core action set (`ACTION_REGISTRY['dd_core_
 | `duplicate` | Deep-copy a record. Two gates: section write (≥ 2) **and** the caller's project/tenant scope over the source record. | int — the new `section_id` |
 | `delete` | Remove records. Target = `sqo` (preferred, multi-record) or `source->section_id`. Section model only, write (≥ 2). | array of the deleted `section_id`s (ints); children that refused to go ride as a `record.delete_children_refused` notice |
 | `save` | Persist component changes. Only `source->type:'component'` is implemented. | `{context, data}` (the refreshed element) |
-| `count` | `COUNT(*)` for the SQO. Forces `full_count=true`, merges the session filter; a target section the caller cannot read is refused with `perm.denied` (403), exactly as `read` refuses it. | `{total: int}` |
+| `count` | `COUNT(*)` for the SQO it is sent (nothing is merged in from the session's stored SQO). Forces `full_count=true`; a target section the caller cannot read is refused with `perm.denied` (403), exactly as `read` refuses it. | `{total: int}` |
 | `get_element_context` | Structure context for one element, **no data**. `simple:true` → lightweight context. | array of one context entry (empty when nothing resolves) |
 | `get_section_elements_context` | Component contexts for one/more sections (filter panel, export columns). | array of component contexts |
 | `get_indexation_grid` | Thesaurus indexation grid for a component in a record. | array of grid cells |
@@ -219,7 +219,7 @@ The **top-level `action` selects the API method**. `source->action` is a **secon
 
 The two **inserting** actions (`insert`, `add_new_element`) recompute the pagination of the echoed relation datum so the new item is revealed: the echo answers the **last page** — `offset = limit * (ceil(total/limit) - 1)`, or 0 when the list fits on one page — and the page size comes from the client's own `data->pagination->limit` when it sends one (that is how *show all* survives a save). Without this the echo is page one, and a client that reads "the last entry" as the new item picks the first record on a paginated portal (WC-081).
 
-`add_new_element` additionally reports **`result->created_section_id`** — the `section_id` of the record it created in the target section. The key is present only when a record was really created; every other save omits it. Prefer it over inferring the new record from the echoed entries.
+`add_new_element` additionally reports **`data.created_section_id`** (read with `response_data(api_response).created_section_id`) — the `section_id` of the record it created in the target section. The key is present only when a record was really created; every other save omits it. Prefer it over inferring the new record from the echoed entries.
 
 ### sqo : `object` *Optional*
 
@@ -460,12 +460,12 @@ Returns only the structure context (no data) for one element — used to lazily 
 	"dd_api" : "dd_core_api",
 	"prevent_lock" : true,
 	"source" : { "typo":"source", "type":"component", "action":"get_data", "model":"component_input_text",
-		"tipo":"oh16", "section_tipo":"oh1", "section_id":3, "mode":"tm", "lang":"lg-eng",
+		"tipo":"oh16", "section_tipo":"oh1", "section_id":3, "mode":"list", "lang":"lg-eng",
 		"data_source":"tm", "matrix_id":"45012" }
 }
 ```
 
-`source->action:'get_data'` + `data_source:'tm'` addresses a specific historical matrix row (`matrix_id`) through the time-machine service (section `dd15`). Service models are exempt from the normal section permission gate.
+`source->action:'get_data'` + `data_source:'tm'` addresses a specific historical matrix row (`matrix_id`) through the time-machine service (section `dd15`). It is not permission-exempt: the past value is served only when the caller holds the Time Machine list grant (`time_machine_list`) on the row's section and may read that component there (`WC-2026-12-06-tm-preview-grant`); `'tm'` is a row source (`data_source` / `sqo.mode`), the ddo mode stays `list` (`WC-2026-08-14-tm-ddo-mode-retired`).
 
 ### Paginated next page (session SQO continuity)
 

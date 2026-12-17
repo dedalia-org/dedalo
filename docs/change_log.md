@@ -2636,6 +2636,26 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **The API, security and data-model pages now describe what the engine actually does.**
+
+    Several reference pages described behaviour the engine no longer has:
+
+    - A new record created from a portal is reported as `data.created_section_id`, not `result->created_section_id` ([RQO](./api/rqo.md)).
+    - The lock answer's maintenance banner is `{msg, class_name}` or `false`, and the client adopts it only from a successful answer ([events](./core/events.md#dedalo_notification)).
+    - A Time Machine read is never permission-exempt: a past value needs the section's Time Machine grant and read access to that component. A `count` counts the query it is sent. A portal `limit: 0` returns up to the client ceiling (`DEDALO_SEARCH_CLIENT_MAX_LIMIT`), not every row ([request config examples](./core/request_config_examples.md)).
+    - On the [security page](./core/system/security.md), a refused check throws `perm.denied`, a global admin's record access goes through the same per-record check as everyone's, and a non-admin may read Time Machine columns of a section they hold the grant for.
+    - An e-mail address is checked on the client only, and password values are masked on every read and refused by diffusion ([string data](./core/data_model/string.md)).
+
+- **A term lookup no longer keeps a copy of an oversized record id in server memory.**
+
+    `get_section_terms` now reads and caches a record address under its plain number, so a
+    zero-padded id (`"0007"`) is record 7 and no longer leaves one long cache entry per request
+    that a later edit of the record would not clear. An id that is not a record address and is
+    longer than 128 characters is now left out of the answer, like any other malformed entry;
+    it used to be answered with an empty term.
+
+    Wire contract: `WC-2026-12-17-section-terms-id-identity`.
+
 - **A related-records list whose search scope is empty or misspelled is refused instead of emptied.**
 
     An automatic related-records list whose ontology node declares `source.section_to_search` as an

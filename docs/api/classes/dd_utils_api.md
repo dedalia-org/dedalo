@@ -373,7 +373,7 @@ Record a component soft-lock focus/blur event (the edit-lock mechanism).
 
 ### Returns
 
-`{ ok: true, request_id, data: <applied bool>, in_use, full_username, msg, dedalo_notification: null, … }`. `data` is whether the event was applied; the keys the client reads by name ride at the top level as extension keys.
+`{ ok: true, request_id, data: <applied bool>, in_use, full_username, msg, dedalo_notification: {msg, class_name: 'warning'} | false, … }`. `data` is whether the event was applied; the keys the client reads by name ride at the top level as extension keys. `dedalo_notification` is the operator's maintenance banner: an object when one is set, `false` when none — never `null`, never a bare string (`WC-2026-12-06-notification-banner-shape`). The client adopts it only from a success answer (`ok: true`); a refused or failed answer leaves the banner as it was ([events](../../core/events.md#dedalo_notification)).
 
 ### Usage
 

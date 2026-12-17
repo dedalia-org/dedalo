@@ -108,7 +108,7 @@ full column set and the matrix model.
 | --- | --- | --- | --- | --- |
 | [`component_input_text`](../components/component_input_text.md) | **plain text**, single line (no HTML) | yes (by default) | yes | The default literal building block. Stores `{id, lang, value}` items, one per language per logical value. |
 | [`component_text_area`](../components/component_text_area.md) | **formatted / rich** multi-paragraph text (may carry inline markup and annotation tags) | yes (by default) | **mono-value** — array stored, only `[0]` used | One text block per language. Tags are stripped for plain rendering/search. |
-| [`component_email`](../components/component_email.md) | an e-mail address as a plain string | yes | yes | Same envelope as `input_text`, with e-mail format validation client- and server-side. |
+| [`component_email`](../components/component_email.md) | an e-mail address as a plain string | yes | yes | Same envelope as `input_text`, with e-mail format validation client-side only (the server runs no format check on save). |
 | [`component_password`](../components/component_password.md) | a **one-way Argon2id hash** of the user password | n/a — `lg-nolan` | mono-value | The `value` string is the *hash*, never the plaintext. See the security note below. |
 
 !!! warning "Passwords are stored hashed"
@@ -158,8 +158,8 @@ Each of the four string components has its own descriptor —
 `component_email/`, `component_password/` — declaring only routing and
 translation data, not per-model logic. `component_password`'s write-time
 Argon2id hashing lives in `src/core/security/password_hash.ts`, wired into
-`src/core/section/record/save_component.ts` (see the gap note above for what
-is not yet covered).
+`src/core/section/record/save_component.ts`; the read mask and the diffusion
+refusal are described in the note above.
 
 ---
 
@@ -276,8 +276,8 @@ logical value (note the shared `id`):
   them, so multivalue slots and dataframe positions survive an empty edit.
 - **Passwords hardened.** Plaintext/reversible storage gave way to one-way
   Argon2id hashing on write — the `string` item shape is unchanged, only the
-  `value` contents changed. (Export/diffusion masking is not yet
-  implemented — see the gap note above.)
+  `value` contents changed. Every read and the raw export serve a mask, and
+  diffusion refuses the model (see the note above).
 - **`data`, not `dato`.** The stored array is *data*, read via
   `readComponentItems()`; the flattened display string is the *resolved
   value*, via `resolveCellValue()`.

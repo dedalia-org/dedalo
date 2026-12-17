@@ -60,8 +60,8 @@ It sits at the bottom of the authorization stack:
 - **Answer role questions** — `resolvePrincipal` (`isGlobalAdmin`,
   `isDeveloper`), `getAuthorizedAreaTipos` / `getAuthorizedAreasForUser`.
 - **Enforce permissions server-side** via the inline `getPermissions()` checks
-  that dispatch handlers place at their entry, all funnelling failures into the
-  uniform `denied()` response.
+  that dispatch handlers place at their entry: a refusal throws `perm.denied`, and
+  the dispatch catch builds the failure envelope.
 - **Enforce per-record (project) visibility** — the second ACL tier
   (`getUserProjects` + the search projects filter), applied over every list/search
   query and re-checked per-record on writes.
@@ -251,7 +251,7 @@ Grouped by concern. All functions listed below are exported from
 
 | function | purpose |
 | --- | --- |
-| `getPermissions(principal, parentTipo, tipo)` | Resolve the 0–3 level for a `(parent_tipo, tipo)` pair. First-match order: time machine (`dd15`) → admin-only (`1`/`0`); empty tipo → `0`; superuser → `3`; tools register (`dd1324`) → `1`; temp-preset (`dd655`) → `2`; inverse relations (`dd1596`) or `'all'` → `1` (only under a *concrete* parent section tipo — the wildcard can never grant on `'all'` itself); maintenance area (`dd88`) → `0` for non-admin/non-dev; a `component_alias` resolves to its **target** tipo's rights; then the `"<parent>_<tipo>"` matrix lookup (absent → `0`), with a fallback to `1` for public list tables (`matrix_list` / `matrix_dd` / `matrix_notes`). **A rule grant is contained:** the tools register, the temp-preset, the public-list fallback and the Time Machine notes section (`rsc832`) answer their level only for the section itself, its own elements (virtual-aware) and its section-info components — any other tipo paired with them is `0`. A global-admin flag grants **no** level here — admins resolve through their matrix like everyone; only the superuser short-circuits. |
+| `getPermissions(principal, parentTipo, tipo)` | Resolve the 0–3 level for a `(parent_tipo, tipo)` pair. First-match order: time machine (`dd15`) → `1` for a global admin; for anyone else `1` only inside an `sqo.mode: 'tm'` scope, on a column they may read at the scoped section (`canReadTimeMachineColumn`), else `0`; empty tipo → `0`; superuser → `3`; tools register (`dd1324`) → `1`; temp-preset (`dd655`) → `2`; inverse relations (`dd1596`) or `'all'` → `1` (only under a *concrete* parent section tipo — the wildcard can never grant on `'all'` itself); maintenance area (`dd88`) → `0` for non-admin/non-dev; a `component_alias` resolves to its **target** tipo's rights; then the `"<parent>_<tipo>"` matrix lookup (absent → `0`), with a fallback to `1` for public list tables (`matrix_list` / `matrix_dd` / `matrix_notes`). **A rule grant is contained:** the tools register, the temp-preset, the public-list fallback and the Time Machine notes section (`rsc832`) answer their level only for the section itself, its own elements (virtual-aware) and its section-info components — any other tipo paired with them is `0`. A global-admin flag grants **no** level here — admins resolve through their matrix like everyone; only the superuser short-circuits. |
 | `getSectionPermissions(principal, sectionTipo)` | The section-level ACL: `getPermissions(sectionTipo, sectionTipo)`, capped at read (`1`) for consultation-only sections (Activity, Time Machine) — the value the section's own context entry carries. |
 | `ddoIsAuthorized(principal, sectionTipo, componentTipo)` | The per-component READ gate: `true` when the level is ≥ 1. An `undefined` principal (internal resolutions, harnesses) applies no filter; there is **no global-admin bypass**. Used to drop denied elements from the read response — context *and* data. |
 | `inheritSubdatumPermission(childLevel, callerLevel)` | Subdatum inheritance for children expanded *through* an authorized component (portal/autocomplete targets): a child below read is **floored to `1`** (the caller must see the resolved values), and a writable child under a read-only caller is **capped at `1`**. Applies only to derived children — top-level elements at `0` are dropped, never floored. |
@@ -302,7 +302,8 @@ row.
 
 The permission *level* is resolved in one place (`getPermissions()`), but it is
 **checked at several chokepoints**, all server-side, never trusting the client.
-Each handler gates **inline** and returns the uniform `denied()` envelope:
+Each handler gates **inline** and throws `perm.denied` on a refusal; the dispatch
+catch builds the envelope (no handler builds a failure body):
 
 1. **API entry (read).** `dd_core_api.read` resolves the read permission on the
    source `(section_tipo, tipo)` and on **every SQO target section**
@@ -408,17 +409,11 @@ if (perm < 1) {
 ### Per-record scope on a caller-supplied id (layer 2)
 
 ```ts
-// A section_id that bypasses the sqo projects filter (e.g. duplicate): re-run a
-// principal-scoped existence search to confirm the record is in scope.
-if (!principal.isGlobalAdmin) {
-    const scopeSqo = sanitizeClientSqo({
-        section_tipo: [sectionTipo],
-        filter_by_locators: [{ section_tipo: sectionTipo, section_id: String(sourceSectionId) }],
-        limit: 1,
-    });
-    const q = await buildSearchSql(scopeSqo, { principal });
-    const visible = await sql.unsafe(q.sql, q.params);
-    if (visible.length === 0) throw new DedaloError('perm.out_of_scope');
+// A section_id that bypasses the sqo projects filter (e.g. duplicate): ask the ONE
+// per-record door. No `isGlobalAdmin` branch in front of it — a global admin is bound
+// by their own record allow-list (dd478) inside it, so a shortcut here would skip it.
+if (!(await principalCanAccessRecord(sectionTipo, sourceSectionId, principal, 'write'))) {
+    throw new DedaloError('perm.out_of_scope');
 }
 ```
 

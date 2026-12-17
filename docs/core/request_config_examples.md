@@ -966,7 +966,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
     opt-out. `delete_mode` and `filter_by_locators`-based multi-delete are
     fully implemented.
 
-**Count** without blocking the session (forces `full_count`, merges the session filter, and refuses a section the caller cannot read with `perm.denied` (403), as `read` does):
+**Count** without blocking the session (forces `full_count` and refuses a section the caller cannot read with `perm.denied` (403), as `read` does). It counts the SQO it is sent — nothing is merged in from the session's stored SQO:
 
 ```json
 {
@@ -989,7 +989,7 @@ The response's `data` is `{ "total": <int> }`.
 
 ## 15. Time-machine read
 
-**Scenario**: Read a component's historical value from the time-machine (`dd15`). The time-machine service model is permission-exempt by design (it serves snapshots, not live data).
+**Scenario**: Read a component's historical value from the time-machine (`dd15`). A past value is NOT read without a grant: the caller needs the section's Time Machine list grant (`time_machine_list`) and read access to the previewed component at the row's own section — otherwise the preview answers empty.
 
 ```json
 {
@@ -1003,7 +1003,7 @@ The response's `data` is `{ "total": <int> }`.
     "tipo"         : "numisdata27",
     "section_tipo" : "numisdata3",
     "section_id"   : 42,
-    "mode"         : "tm",
+    "mode"         : "list",
     "lang"         : "lg-eng",
     "data_source"  : "tm",
     "matrix_id"    : 987654
@@ -1012,10 +1012,11 @@ The response's `data` is `{ "total": <int> }`.
 ```
 
 **Explanation**:
-- `mode: "tm"` + `source->data_source: "tm"` — route the read through the time-machine instead of the live matrix table.
+- `source->data_source: "tm"` — route the read through the time-machine instead of the live matrix table. `'tm'` is a row source only (`sqo.mode` / `data_source`), never a display mode: the ddo mode stays `list` (`WC-2026-08-14-tm-ddo-mode-retired`; a stale `source.mode: "tm"` is accepted only as an input alias of `list`).
 - `matrix_id` addresses the specific historical matrix row to resolve.
 - `source->action: "get_data"` — data-only for one component (honors `matrix_id`/`data_source`, pagination and `ar_target_section_tipo`).
-- The time-machine section tipo is `dd15`; a `count` over it goes through `service_time_machine`, which is exempt from the usual section permission checks.
+- The admission is the row's (`WC-2026-12-06-tm-preview-grant`): `matrix_id` is honoured only when the caller holds the Time Machine list grant on the row's section and may read that component there.
+- The time-machine section tipo is `dd15`; a read or `count` with `sqo.mode: "tm"` is admitted by the same gate: the Time Machine list grant of the section whose history it reads (the scope the SQO names), or global admin for the bare, unscoped `dd15` browse (every section's history at once).
 
 *See:* [rqo.md → source fields (`matrix_id`, `data_source`)](../api/rqo.md#source-object-mandatory), [`read · get_data` modifier](../api/rqo.md#read-one-record-in-edit-mode).
 
@@ -1177,7 +1178,7 @@ The response's `data` is an object keyed `"{section_tipo}_{section_id}" => term`
 **Explanation**:
 - `sqo.filter_by_locators` + `limit: 1` pin exactly the record to read; `show.ddo_map` is **client-sent**, so the server rebuilds this element's request_config from the RQO (the same `build_request_config_from_rqo` path used by time machine / graph view / `tool_print`).
 - `numisdata163` (Bibliografía) is a `component_portal`. Its **columns are the *sibling* ddos** `rsc368` / `rsc336` / `rsc369`, each carrying `parent: "numisdata163"` + a `column_id` (`a`/`b`/`c`) — **not** nested inside the portal ddo. The server collects them by `parent` (`get_children_recursive`) and grafts them into the portal's own (rebuilt) config. A `request_config`/`sqo` placed *on* the portal ddo would be ignored.
-- **`"limit": 0` on the portal ddo is the key**: it returns **all** related rows in this one read instead of the portal's mode default (1 in list, 10 in edit) — the read equivalent of the portal's "show all". The rows are loaded regardless (a portal always loads its references for sorting); `limit` only sets the *output slice*. See [dd_object.md → How a ddo_map resolves](../api/dd_object.md#how-a-ddo_map-resolves-the-chain).
+- **`"limit": 0` on the portal ddo is the key**: it returns up to `DEDALO_SEARCH_CLIENT_MAX_LIMIT` related rows (default 1000) in this one read instead of the portal's mode default (1 in list, 10 in edit) — the read equivalent of the portal's "show all". A client-sent limit is clamped to that ceiling (0 and anything above it become the ceiling); past it the answer is truncated (DEC-07). The rows are loaded regardless (a portal always loads its references for sorting); `limit` only sets the *output slice*. See [dd_object.md → How a ddo_map resolves](../api/dd_object.md#how-a-ddo_map-resolves-the-chain).
 - `with_value` (per-data mode/view), `children_view` and `fixed_mode` tune how each column renders.
 - The client-sent ddos pass the gate: `sanitize_client_ddo_map()` keeps only whitelisted fields (now including `limit`/`offset`, as non-negative ints) and `validate_requested_ddo()` re-checks tipo/TLD/permissions — so this cannot widen access, only the page size of data the user can already read.
 

@@ -287,6 +287,10 @@ const LEGACY_ENVELOPE_PATTERNS: readonly RegExp[] = [
 	// envelope's `data` (`response_data(api_response).context`). A property of another
 	// value (`environment.result…`) is not the envelope, hence the look-behind.
 	/(?<![\w.])result\.context\b/,
+	// RCZ-234 — ANY key read off the removed top-level `result` (`result->created_section_id`,
+	// `result.created_section_id`): v2 payload keys live in `data`. Same look-behind; a local
+	// variable that happens to be named `result` goes in LEGACY_ENVELOPE_ALLOWED with a reason.
+	/(?<![\w.])result(?:->|\.)\w+/,
 ];
 const LEGACY_ENVELOPE_EXCLUDED_FILES: ReadonlySet<string> = new Set(['change_log.md']);
 const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: string }[] = [
@@ -386,6 +390,30 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 		line: 'the previous `result:false` / `msg` /',
 		reason:
 			'names the REMOVED mirror to say it was removed on 2026-08-16, right after the v2 failure shape',
+	},
+	{
+		file: 'docs/core/sections/section_list.md',
+		line: "// result.data[0] → the 'sections' envelope with entries[]",
+		reason:
+			"`result` is the sample's LOCAL variable holding readSection's in-process answer {context, data} — no wire envelope",
+	},
+	{
+		file: 'docs/core/sections/sections.md',
+		line: "// result.data[0] → { typo: 'sections'",
+		reason:
+			"`result` is the sample's LOCAL variable holding readSection's in-process answer {context, data} — no wire envelope",
+	},
+	{
+		file: 'docs/core/sections/sections.md',
+		line: '// result.data[1…] → one item per resolved component ddo',
+		reason:
+			"`result` is the sample's LOCAL variable holding readSection's in-process answer {context, data} — no wire envelope",
+	},
+	{
+		file: 'docs/diffusion/publication_api/v2/mcp.md',
+		line: 'const payload = JSON.parse(result.content[0].text);',
+		reason:
+			"an MCP tools/call result (the MCP protocol's own `content[]` shape on the publication API), not the engine envelope",
 	},
 	{
 		file: 'docs/development/errors_cookbook.md',
@@ -591,6 +619,9 @@ describe('docs current-engine tripwire', () => {
 			'return { status: 200, body: { result: false, msg: outcome.message } };',
 			'{ "result": false, "msg": [" Forbidden record"], "errors": ["forbidden"] }',
 			"// response → { result:true, msg:'OK', errors:[] }",
+			// RCZ-234: a payload key read off the removed top-level result, arrow or dot
+			'`add_new_element` additionally reports **`result->created_section_id`**',
+			'open the record at result.created_section_id',
 		]) {
 			expect(
 				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),
@@ -614,6 +645,10 @@ describe('docs current-engine tripwire', () => {
 			'const data = response_data(api_response)',
 			"{ ok: false, request_id, error: { code: 'auth.forbidden' } }",
 			'  "ok": true,',
+			// a nested field of another value is not the envelope (the look-behind)
+			'set_environment(api_response.environment.result)',
+			'`environment.result.page_globals`',
+			'response_data(api_response).created_section_id',
 		]) {
 			expect(
 				LEGACY_ENVELOPE_PATTERNS.some((pattern) => pattern.test(sample)),

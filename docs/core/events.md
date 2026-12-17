@@ -401,12 +401,16 @@ event_manager.publish('deactivate_component', component)
 event_manager.publish('dedalo_notification', page_globals.dedalo_notification)
 ```
 
+The operator's maintenance banner: `{msg, class_name}` when one is set, `null` when none
+(the wire sends `false`). It is adopted from a lock answer ONLY when the answer succeeded
+(`ok: true`): a refused or failed answer carries no banner key and must not remove the
+banner (RCY-295).
+
 **Emitted by:**
 
-- component_common.js
-- render_inspector.js
+- notifications.js — `adopt_dedalo_notification`, the one door every lock-answer reader
+  (component_common.js, section.js, page.js) goes through
 - render_page.js
-- section.js
 
 ### delete_section_
 
