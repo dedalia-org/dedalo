@@ -33,7 +33,9 @@
  * union recompute runs under ONE cross-process lock: flock(2) on
  * `.publication/.union.lock` (core/files/atomic_json.ts holdFileLock — the kernel
  * drops it when its holder dies; not re-entrant, so in-process callers serialize on
- * it too), taken around a whole applyTableState batch's RECOMPUTES. Each door writes
+ * it too), taken around an applyTableState batch's RECOMPUTES — one hold per window of
+ * MEDIA_INDEX_UNION_WINDOW_KEYS keys, released between windows (RCZ-182: a reconcile apply's
+ * 100k-key unpublish held it for minutes while every publish timed out). Each door writes
  * its own dbs/ markers BEFORE (and outside) the lock, then recomputes under it, so
  * the last recompute to run sees every dbs/ change that precedes it: pub/K ends
  * equal to the union — and a lock timeout leaves dbs/ right for the reconcile. A holder does only filesystem
@@ -178,6 +180,22 @@ const UNION_LOCK_FILE = '.union.lock';
 
 /** How long a batch waits for the union lock another process (or batch) holds. */
 export const MEDIA_INDEX_UNION_LOCK_BOUND_MS = 30_000;
+
+/**
+ * THE HOLD IS BOUNDED BY WEIGHT, NOT BY CALLER (RCZ-182): a batch recomputes at most this
+ * many keys per union-lock acquisition, then releases it and yields one poll interval, so a
+ * waiter (a runner's one-record publish, an editor's record delete) takes it between windows
+ * instead of timing out behind a reconcile apply's 100k-key unpublish. Measured ~0.7 ms a key
+ * on a local disk: a window holds well under a second against the 30 s bound. Safe to split
+ * for the reason a timeout is: each key's recompute is independent and reads dbs/ under the
+ * lock.
+ */
+export const MEDIA_INDEX_UNION_WINDOW_KEYS = 500;
+let unionWindowOverrideForTests: number | null = null;
+/** Test seam: a smaller window, so a gate measures the hand-over without 100k keys. */
+export function overrideMediaIndexUnionWindowForTests(keys: number | null): void {
+	unionWindowOverrideForTests = keys;
+}
 
 /**
  * @internal TEST SEAM (named exemption, DEC-12): the union-lock wait, so a gate
@@ -498,7 +516,7 @@ export async function applyTableState(
 	try {
 		if (ops.length > 0) {
 			await writeOwnMarkers(tableDir, ops, barrier);
-			await withUnionLock(base, () => recomputeUnions(base, ops, { barrier, flips, progress }));
+			await recomputeInWindows(base, ops, { barrier, flips, progress });
 		}
 	} finally {
 		// What landed before a failure is made durable and told too: a retry finds
@@ -508,6 +526,20 @@ export async function applyTableState(
 	}
 
 	return { applied: progress.applied, skipped };
+}
+
+/** recomputeUnions, one union-lock hold per MEDIA_INDEX_UNION_WINDOW_KEYS keys (RCZ-182). */
+async function recomputeInWindows(
+	base: string,
+	ops: readonly { key: string; publish: boolean }[],
+	into: { barrier: DirectoryBarrier; flips: PubFlip[]; progress: { applied: number } },
+): Promise<void> {
+	const window = unionWindowOverrideForTests ?? MEDIA_INDEX_UNION_WINDOW_KEYS;
+	for (let start = 0; start < ops.length; start += window) {
+		// a yield of one full poll interval: a waiter's next attempt lands while it is free
+		if (start > 0) await Bun.sleep(UNION_LOCK_POLL_MAX_MS + 10);
+		await withUnionLock(base, () => recomputeUnions(base, ops.slice(start, start + window), into));
+	}
 }
 
 /**

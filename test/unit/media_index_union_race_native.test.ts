@@ -26,6 +26,7 @@ import {
 	diffMediaIndex,
 	overrideMediaIndexBaseForTests,
 	overrideMediaIndexUnionLockBoundForTests,
+	overrideMediaIndexUnionWindowForTests,
 } from '../../src/diffusion/targets/mediastore/media_index.ts';
 
 const CHILD = join(import.meta.dir, '..', 'helpers', 'media_index_union_race_child.ts');
@@ -143,4 +144,48 @@ describe('media_index: a union-lock timeout leaves the dbs/ truth the reconcile 
 			overrideMediaIndexBaseForTests(null);
 		}
 	});
+});
+
+describe('RCZ-182: the union lock is held per WINDOW of keys, never for a whole batch', () => {
+	test('a one-record publish takes the lock between the windows of a big unpublish, inside its bound', async () => {
+		const BIG = 3000;
+		const BOUND_MS = 600;
+		const ids = Array.from({ length: BIG }, (_, i) => i + 1);
+		overrideMediaIndexBaseForTests(base);
+		try {
+			await applyTableState('db1', 't1', 'test3', ids, []); // published: the unpublish has work
+			overrideMediaIndexUnionWindowForTests(50);
+			overrideMediaIndexUnionLockBoundForTests(BOUND_MS);
+			const startedAt = Date.now();
+			let bigDoneAt = 0;
+			const big = applyTableState('db1', 't1', 'test3', [], ids).then((result) => {
+				bigDoneAt = Date.now();
+				return result;
+			});
+			// wait until the big batch HOLDS the union lock (its recompute phase began)
+			const lockFile = join(base, '.union.lock');
+			for (let tries = 0; ; tries++) {
+				const probe = holdFileLock(lockFile);
+				if (probe === null) break;
+				probe.release();
+				expect(tries).toBeLessThan(20_000);
+				await Bun.sleep(1);
+			}
+			let singleDoneAt = 0;
+			const single = await applyTableState('db2', 't2', 'test3', [900001], []).then((result) => {
+				singleDoneAt = Date.now();
+				return result;
+			});
+			expect(single.applied).toBe(1); // never diffusion.target_busy
+			expect((await big).applied).toBe(BIG);
+			// non-vacuity: the big batch outlasted the waiter's bound, so ONE hold would have timed it out
+			expect(bigDoneAt - startedAt).toBeGreaterThan(BOUND_MS);
+			expect(singleDoneAt).toBeLessThan(bigDoneAt); // it got in between windows
+			expect(await fs.readdir(join(base, 'pub'))).toEqual(['test3_900001']);
+		} finally {
+			overrideMediaIndexUnionWindowForTests(null);
+			overrideMediaIndexUnionLockBoundForTests(null);
+			overrideMediaIndexBaseForTests(null);
+		}
+	}, 60_000);
 });

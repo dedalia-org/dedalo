@@ -1672,6 +1672,10 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-item-shape`.
 
+- **A large unpublish no longer makes concurrent publications lose their media access.**
+
+    Unpublishing a very large number of records at once (the public-tier reconcile after a database restore, for example) kept the media publication markers locked for the whole run, which could last minutes. Meanwhile every publication and every record deletion waited 30 seconds and then gave up on its media markers, so newly published records' media stayed unavailable to visitors until a later reconcile. The large run now updates the markers in small steps and lets the others in between.
+
 - **Installations that rename a media folder or a master quality can install and refresh their web-server media rules again.**
 
     When an installation set its own name for a media folder (for example `DEDALO_IMAGE_FOLDER`)
