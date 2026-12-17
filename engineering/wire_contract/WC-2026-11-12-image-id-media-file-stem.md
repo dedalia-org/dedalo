@@ -404,11 +404,13 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
 - **After:** every retirement's name carries the owner RECORD — section_tipo AND section_id,
   because a section_id alone is per section and two sections can share a type folder (the
   cross-section address rule, addendum 2026-11-28):
-  `<stem>_deleted_<stamp>_r<section_tipo>_<section_id>[-n].<ext>` (PHP: `<id>_deleted_<Y-m-d_Hi>.<ext>`).
-  This holds for the record deletion and for every FILE-level retirement (a deleted quality or
-  version, a retired twin, thumb, overlay, posterframe — `moveToDeleted`'s `owner` is required),
-  so an untagged name means an older deletion or an overwrite backup. The
-  undelete of record T/N takes the newest version tagged `_rT_N`; failing that, the newest UNTAGGED
+  `<stem>_deleted_<stamp>_<k><section_tipo>_<section_id>[-n].<ext>` (PHP: `<id>_deleted_<Y-m-d_Hi>.<ext>`).
+  `<k>` = `r` for the record's own deletion, `f` for a FILE-level retirement (a deleted quality
+  or version, a retired stale twin, thumb, overlay, posterframe — `moveToDeleted`'s `owner` is
+  required), so an untagged name means an older deletion or an overwrite backup. The
+  undelete of record T/N takes the newest version tagged `_rT_N` — an `_f` version was retired
+  while the record lived and stays retired (an undelete never brings back a deleted quality or a
+  stale twin); failing that, the newest UNTAGGED
   one only when the stem is the record's identifier (which names that record alone). An untagged
   version of an `image_id` stem is never taken: the restore reports "not restored … restore it by
   hand" in its `errors` (the TM surfaces it as the `tool.media_not_restored` notice), and the file
@@ -419,7 +421,9 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   versions of `image_id` stems are recovered by hand.
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L7b (two holders, both
   deleted: each undelete takes its own bytes; another section's newer version with the same
-  section_id is not taken; a file-level retirement is tagged, so the undelete reports nothing
-  unattributed; an untagged shared-stem version is refused, nothing moves) and L10;
+  section_id is not taken; a file-level retirement is tagged `_f` and stays retired, nothing
+  reported; census: every `moveToDeleted` call outside the overwrite backup names an owner;
+  an untagged shared-stem version is refused, nothing moves) and L10;
   `media_lifecycle_native` pins the tagged names. Mutants (newest-any, legacy-always,
-  legacy-never, no tag, no report, no section_tipo compare, file-level untagged) red.
+  legacy-never, no tag, no report, no section_tipo compare, file-level untagged, kind
+  ignored) red.

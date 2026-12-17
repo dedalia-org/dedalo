@@ -44,10 +44,11 @@
   `normalizeAdditionalPath`; a refused value fails the save with `media.invalid_identifier`,
   nothing stored. The wire carries the code and the registry sentence; the component and the
   refused character are in the LOGGED message only. The judge runs at the save door
-  (`record_write.ts` stemRuledPath), never in the shared stem normaliser: the whole-column
+  (`record_write.ts` stemRuledPath), never in the shared stem normaliser: the whole-record
   doors (Time Machine section restore, undelete, archive restore) put back a value the record
   held — for an `image_id` image's folder too — and are not judged; the emit reads such a value
-  soft (addendum above).
+  soft (addendum above). A TM COMPONENT restore or a bulk-revert undo re-saves the one
+  component through the save door and is judged.
 - **Reason:** one stored folder value outside the path law made every read of the record fail
   before the emit fell soft, and still leaves the record's media unreachable.
 - **Gate reconciliation:** no parity fixture. `media_bucket_save_law_native` (av + 3d: five

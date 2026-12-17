@@ -349,17 +349,42 @@ describe('RCZ-261 — a marker records its owner {instance, store}', () => {
 		expect(readFileSync(join(authDir, key), 'utf8')).toBe(markerOwnerText(self()));
 	});
 
-	test('a FIFO at a marker name never blocks the reconcile, and is no marker of this instance', () => {
+	test('a FIFO at a marker name never blocks a read, nor the reconcile, and is no marker of this instance', () => {
 		const key = '4'.repeat(128);
 		mkdirSync(authDir, { recursive: true });
-		expect(Bun.spawnSync(['mkfifo', join(authDir, key)]).exitCode).toBe(0);
+		const fifo = join(authDir, key);
+		expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0);
+		// The owner read in a CHILD with a deadline: a blocking open fails THIS assertion
+		// (killed child) instead of hanging the test process.
+		const probe = Bun.spawnSync(
+			[
+				process.execPath,
+				'-e',
+				`const { readMarkerOwner } = await import(${JSON.stringify(join(REPO_ROOT, 'src/core/media/marker_owner.ts'))}); console.log(JSON.stringify(readMarkerOwner(${JSON.stringify(fifo)})));`,
+			],
+			{ timeout: 5_000, stdout: 'pipe', stderr: 'pipe' },
+		);
+		expect(probe.signalCode ?? null, 'the read returned (no blocked open)').toBeNull();
+		expect(probe.stdout.toString().trim(), probe.stderr.toString()).toBe('null');
 		ageMarker(key);
-		const started = performance.now();
-		reconcileStoreMarkers(); // a blocking open would hang here (the test times out)
-		expect(performance.now() - started).toBeLessThan(5_000);
+		reconcileStoreMarkers();
 		// not this instance's: kept until the foreign cap (never read as an owner line)
-		expect(existsSync(join(authDir, key))).toBe(true);
-	}, 10_000);
+		expect(existsSync(fifo)).toBe(true);
+	});
+
+	test('a FIFO at a marker name is replaced by a regular marker when stamped', () => {
+		const key = '6'.repeat(128);
+		mkdirSync(authDir, { recursive: true });
+		expect(Bun.spawnSync(['mkfifo', join(authDir, key)]).exitCode).toBe(0);
+		const warns = spyOn(console, 'warn').mockImplementation(() => undefined);
+		try {
+			layAuthMarker(key, self());
+		} finally {
+			warns.mockRestore();
+		}
+		expect(lstatSync(join(authDir, key)).isFile()).toBe(true);
+		expect(readFileSync(join(authDir, key), 'utf8')).toBe(markerOwnerText(self()));
+	});
 
 	test('a live key of this store is re-stamped as this store’s (a restored store’s live session)', () => {
 		const session = loginAs(102);

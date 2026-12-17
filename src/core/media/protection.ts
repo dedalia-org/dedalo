@@ -1987,6 +1987,8 @@ const MARKER_STAMP_FLAGS =
  * through: the entry is unlinked (logged) and a regular marker created in its place, so a
  * stamp never truncates or writes a file outside auth/.
  */
+const NOT_A_MARKER_CODES: ReadonlySet<string> = new Set(['ELOOP', 'ENXIO', 'EOPNOTSUPP']);
+
 function openMarkerForStamp(marker: string): number {
 	for (let attempt = 0; ; attempt++) {
 		let fd: number | null = null;
@@ -1994,7 +1996,10 @@ function openMarkerForStamp(marker: string): number {
 			fd = openSync(marker, MARKER_STAMP_FLAGS, 0o666);
 			if (fstatSync(fd).isFile()) return fd;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ELOOP' || attempt > 0) throw error;
+			// ELOOP: a symlink (O_NOFOLLOW); ENXIO (Linux) / EOPNOTSUPP (macOS): a socket —
+			// none is ours to write through
+			const code = String((error as NodeJS.ErrnoException).code);
+			if (!NOT_A_MARKER_CODES.has(code) || attempt > 0) throw error;
 		}
 		if (fd !== null) closeSync(fd);
 		if (attempt > 0) {

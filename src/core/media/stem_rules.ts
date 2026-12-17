@@ -105,7 +105,8 @@ export interface StemRuledKey {
  * Whether `key` is a STEM-RULED key on `sectionTipo` — an image_id sibling, or the
  * bucket sibling of ANY media component (RCZ-124 residual; an image_id image's
  * bucket is also address-ruled). The save door's routing question: none takes the
- * atomic append, every one is judged at the write (normalizeStemRuledItems).
+ * atomic append; at the write the save door runs assertMediaBucketValues (the path law)
+ * and normalizeStemRuledItems (the stem/address rules, shared with the whole-column doors).
  */
 export async function isImageIdSibling(sectionTipo: string, key: string): Promise<boolean> {
 	if ((await imageIdSiblingsOf(sectionTipo)).has(key)) return true;
@@ -122,8 +123,10 @@ export async function isImageIdSibling(sectionTipo: string, key: string): Promis
  * Throws `media.invalid_identifier` (the component and the refused character in the
  * LOGGED message; the wire carries the registry sentence); the write rolls back. Called
  * by the SAVE door only (record_write.ts stemRuledPath) — never from the shared
- * normaliser: the WHOLE-COLUMN doors (TM section restore, undelete, archive restore)
- * put back a value the record held, and the emit reads such a value soft.
+ * normaliser: the WHOLE-RECORD doors (TM section restore, undelete, archive restore)
+ * put back a value the record held, and the emit reads such a value soft. A TM
+ * COMPONENT restore or a bulk-revert undo re-saves one component through the save door
+ * and IS judged — a held refused folder is not put back that way.
  */
 export async function assertMediaBucketValues(
 	sectionTipo: string,

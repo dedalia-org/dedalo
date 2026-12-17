@@ -26,7 +26,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
@@ -512,7 +512,7 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		rmSync(theirs);
 	}, 60_000);
 
-	test('a FILE-level retirement names its record too: a later undelete reports no unattributed version', async () => {
+	test('a FILE-level retirement names its record (`_f`) and STAYS retired: the undelete takes only the record deletion (`_r`)', async () => {
 		const sectionId = await scratchRecord();
 		const stem = `filelevel_${sectionId}`;
 		await setValue(sectionId, STEM_SIBLING, stem);
@@ -524,16 +524,58 @@ describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, neve
 		const modified = buildMediaLocation(image, identity, 'modified', 'jpg', pathOpts).absolutePath;
 		mkdirSync(dirname(modified), { recursive: true });
 		writeFileSync(modified, 'EDIT');
+		// the operator deletes the 'modified' quality while the record lives
 		const retired = deleteVersionCore(image, identity, pathOpts, 'modified', 'jpg');
-		expect(retired ?? '').toEndWith(`_r${SECTION}_${sectionId}.jpg`);
+		expect(retired ?? '').toEndWith(`_f${SECTION}_${sectionId}.jpg`);
 		const snapshot = await holdThenDelete(sectionId, stem, 'MINE', new Date(2026, 0, 3, 10, 0));
 		const restored = await restoreDeletedSectionMediaFiles(SECTION, sectionId, MEDIA_COLUMN, {
 			mediaRoot: ROOT,
 			snapshot,
 		});
-		expect(restored.errors).toEqual([]);
-		for (const path of restored.files) rmSync(path, { force: true });
+		expect(restored.errors, 'an attributed file-level version is no unattributed line').toEqual([]);
+		expect(existsSync(modified), 'the deliberately deleted quality stays deleted').toBe(false);
+		expect(existsSync(retired ?? ''), 'still in deleted/').toBe(true);
+		expect(restored.files.length).toBe(1); // the record deletion's own default-quality file
+		for (const path of [...restored.files, retired ?? '']) rmSync(path, { force: true });
 	}, 60_000);
+
+	test('census: every moveToDeleted retirement names its record — only the overwrite backup is ownerless', () => {
+		const root = resolve(import.meta.dir, '../..');
+		const calls: { file: string; ownerless: boolean; inBackup: boolean }[] = [];
+		for (const file of new Bun.Glob('{src,tools}/**/*.ts').scanSync({ cwd: root })) {
+			const source = readFileSync(join(root, file), 'utf8');
+			for (const match of source.matchAll(/\bmoveToDeleted\(/g)) {
+				const at = match.index ?? 0;
+				if (source.slice(Math.max(0, at - 16), at).includes('function ')) continue;
+				let depth = 0;
+				let end = at + 'moveToDeleted'.length;
+				for (; end < source.length; end++) {
+					if (source[end] === '(') depth++;
+					if (source[end] === ')' && --depth === 0) break;
+				}
+				const args = source.slice(at, end);
+				const owner = /\bowner:\s*([^,\n}]+)/.exec(args)?.[1]?.trim();
+				const enclosing =
+					source
+						.slice(0, at)
+						.match(/function (\w+)\s*\(/g)
+						?.at(-1) ?? '';
+				calls.push({
+					file,
+					ownerless: owner === undefined || owner === 'null',
+					inBackup: enclosing.includes('renameOldFiles'),
+				});
+			}
+		}
+		const ownerless = calls.filter((call) => call.ownerless);
+		expect(ownerless.map((call) => `${call.file}${call.inBackup ? ' (backup)' : ''}`)).toEqual([
+			'src/core/media/file_ops.ts (backup)',
+		]);
+		// floor: the retirement doors the census sees (record deletion ×2, twins ×2, repair,
+		// thumb, overlay, posterframe, ingest ×2, versions ×3, backup) — a scan that finds
+		// nothing would pass vacuously
+		expect(calls.length).toBeGreaterThanOrEqual(14);
+	});
 
 	test('an OWNERLESS version of a shared stem is never taken: the restore says so, nothing moves', async () => {
 		const sectionId = await scratchRecord();

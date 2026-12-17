@@ -99,20 +99,29 @@ function splitPath(absolutePath: string): { dir: string; stem: string; extension
 }
 
 /**
- * Move a file into '<dir>/deleted[/<bulkProcessId>]/<stem>_deleted_<stamp>[_r<tipo>_<id>].<ext>'
+ * Move a file into '<dir>/deleted[/<bulkProcessId>]/<stem>_deleted_<stamp>[_<k><tipo>_<id>].<ext>'
  * (PHP move_deleted_file :1929). Bulk mode drops the stamp (plain '<stem>.<ext>').
  * `owner` — REQUIRED, the record (section_tipo + section_id) whose file this was
  * (RCZ-015): an `image_id` stem is free text two records — of one section or of two
  * sections sharing a type folder — can hold over time, so only the name can say whose
- * bytes a deleted version holds; the undelete restores its own only. Every retirement
- * names its record; `null` is for an overwrite BACKUP (renameOldFiles) only, which is
- * no state of a record an undelete puts back.
+ * bytes a deleted version holds. Every retirement names its record; `null` is for an
+ * overwrite BACKUP (renameOldFiles) only. `<k>` says WHICH retirement: `r` — the
+ * record's own deletion (`ofRecordDeletion`, removeSectionMediaFiles), the one state an
+ * undelete puts back; `f` — a file-level retirement (a deleted quality or version, a
+ * retired stale twin, thumb, overlay, posterframe), deliberately gone while the record
+ * lived, so an undelete never brings it back.
  * Returns the target path, or null when the source is absent (idempotent).
  * Inside a held job or claim whose hold is gone it THROWS before moving.
  */
 export function moveToDeleted(
 	absolutePath: string,
-	opts: { bulkProcessId?: string; now?: Date; mediaRoot?: string; owner: MediaOwner | null },
+	opts: {
+		bulkProcessId?: string;
+		now?: Date;
+		mediaRoot?: string;
+		owner: MediaOwner | null;
+		ofRecordDeletion?: true;
+	},
 ): string | null {
 	const source = assertInsideMediaRoot(absolutePath, opts.mediaRoot);
 	if (!existsSync(source)) return null;
@@ -132,7 +141,7 @@ export function moveToDeleted(
 		renameSync(source, assertInsideMediaRoot(target, opts.mediaRoot));
 		return target;
 	}
-	const base = `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}${ownerTag(opts.owner)}`;
+	const base = `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}${ownerTag(opts.owner, opts.ofRecordDeletion === true)}`;
 	return moveExclusive(source, (n) =>
 		assertInsideMediaRoot(`${base}${n === 0 ? '' : `-${n}`}${extSuffix}`, opts.mediaRoot),
 	);
@@ -144,8 +153,11 @@ export interface MediaOwner {
 	readonly sectionId: number;
 }
 
-/** The `_r<section_tipo>_<section_id>` owner tag of a deleted/ name (RCZ-015); '' = ownerless. */
-function ownerTag(owner: MediaOwner | null): string {
+/**
+ * The `_r<section_tipo>_<section_id>` (record deletion) / `_f…` (file-level) owner tag
+ * of a deleted/ name (RCZ-015); '' = ownerless.
+ */
+function ownerTag(owner: MediaOwner | null, ofRecordDeletion: boolean): string {
 	if (owner === null) return '';
 	const { sectionTipo, sectionId } = owner;
 	if (!OWNER_TIPO.test(sectionTipo) || !Number.isSafeInteger(sectionId) || sectionId < 0) {
@@ -153,11 +165,15 @@ function ownerTag(owner: MediaOwner | null): string {
 			message: `moveToDeleted: owner ${String(sectionTipo)}/${String(sectionId)} is not a record`,
 		});
 	}
-	return `_r${sectionTipo}_${String(sectionId)}`;
+	return `_${ofRecordDeletion ? 'r' : 'f'}${sectionTipo}_${String(sectionId)}`;
 }
 
-/** The section_tipo grammar an owner tag carries (config/tipo_code.ts TIPO_PATTERN, bounded). */
-const OWNER_TIPO = /^[a-z]{1,32}[0-9]{1,16}$/;
+/**
+ * The section_tipo grammar an owner tag carries — ONE source for the writer (OWNER_TIPO)
+ * and the reader (DELETED_VERSION_STAMP): config/tipo_code.ts TIPO_PATTERN, bounded.
+ */
+const OWNER_TIPO_SOURCE = '[a-z]{1,32}[0-9]{1,16}';
+const OWNER_TIPO = new RegExp(`^${OWNER_TIPO_SOURCE}$`);
 
 /** How many `-n` suffixes a stamped deleted/ name tries before it refuses. */
 const DELETED_NAME_LADDER = 1000;
@@ -361,12 +377,13 @@ function deletedVersionName(stem: string, extension: string): { test(name: strin
 
 /**
  * The date + time stamp between a deleted version's stem and its extension, the
- * owner tag `_r<section_tipo>_<section_id>` every retirement adds (RCZ-015), and the
+ * owner tag `_<r|f><section_tipo>_<section_id>` every retirement adds (RCZ-015), and the
  * uniqueness suffix `-<n>` moveToDeleted adds when a minute already holds one (RCX-089).
- * Groups: date, time, owner tipo, owner id, suffix.
+ * Groups: date, time, kind, owner tipo, owner id, suffix.
  */
-const DELETED_VERSION_STAMP =
-	/^([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{3,6})(?:_r([a-z]{1,32}[0-9]{1,16})_([0-9]{1,16}))?(?:-([0-9]{1,4}))?$/;
+const DELETED_VERSION_STAMP = new RegExp(
+	`^([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{3,6})(?:_([rf])(${OWNER_TIPO_SOURCE})_([0-9]{1,16}))?(?:-([0-9]{1,4}))?$`,
+);
 
 /**
  * The ORDER of deleted versions (RCX-249): by the TIME the stamp names, never by
@@ -393,11 +410,13 @@ interface DeletedVersion {
 	mtimeMs: number;
 	/** The record whose file this was (RCZ-015); null = ownerless (an older name, a backup). */
 	owner: MediaOwner | null;
+	/** True for the record's own deletion (`_r`), false for a file-level retirement (`_f`). */
+	ofRecordDeletion: boolean;
 }
 
 /** Parse a deleted version's stamp (already validated by DELETED_VERSION_STAMP). */
 function parseDeletedVersion(path: string, stamp: string, mtimeMs: number): DeletedVersion {
-	const [, date = '', time = '', ownerTipo, ownerId, suffix = '0'] =
+	const [, date = '', time = '', kind, ownerTipo, ownerId, suffix = '0'] =
 		DELETED_VERSION_STAMP.exec(stamp) ?? [];
 	const seconds =
 		time.length <= 4
@@ -413,6 +432,7 @@ function parseDeletedVersion(path: string, stamp: string, mtimeMs: number): Dele
 			ownerTipo === undefined || ownerId === undefined
 				? null
 				: { sectionTipo: ownerTipo, sectionId: Number(ownerId) },
+		ofRecordDeletion: kind === 'r',
 	};
 }
 
@@ -702,6 +722,7 @@ export async function removeSectionMediaFiles(
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
 					owner: identity,
+					ofRecordDeletion: true,
 				});
 				if (target !== null) moved.push(target);
 			}
@@ -718,6 +739,7 @@ export async function removeSectionMediaFiles(
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
 					owner: identity,
+					ofRecordDeletion: true,
 				});
 				if (target !== null) moved.push(target);
 			}
@@ -785,8 +807,9 @@ export async function restoreDeletedSectionMediaFiles(
 }
 
 /**
- * The version an undelete of record `owner` may take (RCZ-015): the newest one
- * named for it — section_tipo AND section_id (`_r<tipo>_<id>`); failing that, the newest ownerless one
+ * The version an undelete of record `owner` may take (RCZ-015): the newest one its OWN
+ * DELETION named — section_tipo AND section_id (`_r<tipo>_<id>`; a file-level `_f` version
+ * was retired while the record lived and stays retired); failing that, the newest ownerless one
  * when the stem is the record's identifier. Another record's version is never taken.
  * `unattributed` — nothing was taken while ownerless versions of a shared (`image_id`)
  * stem exist: the record's bytes may be among them, a human must say which.
@@ -798,6 +821,7 @@ function ownVersion(
 ): { path: string | null; unattributed: boolean } {
 	const own = versions.filter(
 		(version) =>
+			version.ofRecordDeletion &&
 			version.owner !== null &&
 			version.owner.sectionTipo === owner.sectionTipo &&
 			version.owner.sectionId === owner.sectionId,
