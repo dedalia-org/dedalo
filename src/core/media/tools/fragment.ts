@@ -111,16 +111,31 @@ export function watermarkFilePath(mediaRoot?: string): string {
 }
 
 /**
- * `fragment_<tipo>_<section_tipo>_<section_id>[_<lang>]_<tag_id>.<ext>` — PHP's
- * `implode('_', ['fragment', tipo, section_tipo, section_id, tag_id])` plus the
- * component's own identifier rules, so a translatable component's fragments do
+ * What a cut file's CONTENT depends on beyond the identity and the tag: the span it
+ * was cut to (it follows the caller's data lang and readable transcriptions —
+ * RCZ-123) and whether it carries the watermark.
+ */
+export interface FragmentCut {
+	readonly tcInSeconds: number;
+	readonly tcOutSeconds: number;
+	readonly watermark: boolean;
+}
+
+/**
+ * `fragment_<tipo>_<section_tipo>_<section_id>[_<lang>]_<tag_id>[_<in ms>-<out ms>[_wm]].<ext>`
+ * — PHP's `implode('_', ['fragment', tipo, section_tipo, section_id, tag_id])` plus
+ * the component's own identifier rules, so a translatable component's fragments do
  * not collide across langs (the identifier already carries the lang suffix).
- * Concurrent requests for different tags of one record never share a name.
+ * Concurrent requests for different tags of one record never share a name, and
+ * with `cut` (every real cut — review of 74bf4ef1ea) two cuts of different content
+ * (another span, watermarked or not) never share one either: one caller can never
+ * be handed the other's file.
  */
 export function fragmentFileName(
 	identity: MediaIdentity,
 	tagId: string,
 	extension: string,
+	cut?: FragmentCut,
 ): string {
 	if (!TAG_ID.test(tagId)) {
 		throw new DedaloError('media.invalid_identifier', {
@@ -134,7 +149,7 @@ export function fragmentFileName(
 			message: `download_fragment: invalid extension '${extension}'`,
 		});
 	}
-	const stem = `fragment_${buildMediaIdentifier(identity)}_${tagId}`;
+	const stem = `fragment_${buildMediaIdentifier(identity)}_${tagId}${cut === undefined ? '' : cutSuffix(cut)}`;
 	// THE CLASS AT THE NAME (RCZ-033): a fragment never parses to a record under the
 	// media-protection grammar, so no publication marker can ever serve it anonymously.
 	if (stemRecord(stem) !== null) {
@@ -146,6 +161,12 @@ export function fragmentFileName(
 	return `${stem}.${cleanExtension}`;
 }
 
+/** `_<in ms>-<out ms>[_wm]`: digits, one hyphen, the fixed watermark mark. */
+function cutSuffix(cut: FragmentCut): string {
+	const ms = (seconds: number): string => String(Math.max(0, Math.round(seconds * 1000)));
+	return `_${ms(cut.tcInSeconds)}-${ms(cut.tcOutSeconds)}${cut.watermark ? '_wm' : ''}`;
+}
+
 /** Where a fragment lives: `<quality dir>/fragments/<fragment file name>`. */
 export function fragmentLocation(
 	spec: MediaTypeSpec,
@@ -154,9 +175,10 @@ export function fragmentLocation(
 	tagId: string,
 	extension: string,
 	pathOpts: MediaPathOptions,
+	cut?: FragmentCut,
 ): { relativePath: string; absolutePath: string } {
 	const tier = buildMediaLocation(spec, identity, quality, extension, pathOpts);
-	const relativePath = `${tier.relativeDir}/fragments/${fragmentFileName(identity, tagId, extension)}`;
+	const relativePath = `${tier.relativeDir}/fragments/${fragmentFileName(identity, tagId, extension, cut)}`;
 	const root = requireMediaRoot(pathOpts.mediaRoot);
 	return {
 		relativePath,
@@ -241,7 +263,7 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 	}
 
 	// The tag's grammar before any read (it becomes a file name — RCZ-033).
-	const location = fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
+	fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
 
 	const watermarkFile = watermark ? watermarkFilePath(pathOpts.mediaRoot) : null;
 	if (watermarkFile !== null && !existsSync(watermarkFile)) {
@@ -272,6 +294,12 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 	const startTc = secondsToTc(tcIn);
 	// CLAMPED to the source (RCX-099): the cut ends at the file's end at most.
 	const durationSeconds = (await clampedFragmentEnd(source, tcIn, span.tcOutSeconds)) - tcIn;
+	// The file is named by its CONTENT: span (clamped) + watermark.
+	const location = fragmentLocation(spec, identity, quality, tagId, extension, pathOpts, {
+		tcInSeconds: tcIn,
+		tcOutSeconds: tcIn + durationSeconds,
+		watermark: watermarkFile !== null,
+	});
 	await writeAtomically(location.absolutePath, async (temp) => {
 		if (watermarkFile === null) {
 			await runFfmpeg(

@@ -61,16 +61,45 @@
   (fixed caller-like span, any text_area, no budget, no count, keep uncounted, no range
   check) each red. The cut legs moved there from `media_lifecycle_native`.
 
-  *Correction, same day (review of 1fc61a2df7):* the text consulted is the ONE the grid row
-  shows for `source.lang` (indexation_grid.ts `langDataFor`: that lang, DATA_LANG_DEFAULT,
-  `lg-nolan`, the project langs — not "any lang holding the tag"); only a transcription the
-  caller may read on the record is consulted (component level ≥ 1 — an unreadable one
-  answers as one without the tag); two transcriptions placing the tag at different spans are
-  refused. The prune never evicts another cut in progress (a fresh atomic temp); a day-old
-  temp is debris. Gate legs + mutants in `media_fragment_cut_native` (lang choice, read law,
-  ambiguity, the handler's lang + read-law pass-through, a real cut's prune).
 
-  *Addendum (review of 1fc61a2df7):* the indexation grid's two `download_av_fragment` button
-  actions no longer carry `options.tc_in_secs` / `tc_out_secs` (dead since the server cuts the
-  tag's span); `open_av_player` keeps them (it seeks the player). Golden
-  `test/unit/fixtures/indexation_grid_native/av_grid.golden.json` updated in the same commit.
+## Addendum 2026-12-17 — download_fragment reads the grid row's own text, readable transcriptions only (review of 1fc61a2df7)
+
+- **Shape before:** (as of the RCZ-123 addendum) the tag was looked up in any lang of any
+  related transcription: `source.lang` first, then `lg-nolan`, then any other lang.
+- **Shape after:** the text consulted is the ONE the grid row shows for `source.lang`
+  (indexation_grid.ts `langDataFor`: that lang, DATA_LANG_DEFAULT, `lg-nolan`, the project
+  langs — the first non-empty slice). Only a transcription the CALLER may read on the record
+  is consulted (component level ≥ 1, `getRecordComponentPermission` with the request's
+  principal); an unreadable one answers exactly as one without the tag. A tag two
+  transcriptions place at different spans is refused `media.invalid_timecode`. The prune
+  never evicts another cut in progress (a fresh atomic temp); a day-old temp is debris.
+- **Reason:** the clip must be the excerpt the clicked row shows, and the verdict must say
+  nothing about text the caller cannot read.
+- **Gate reconciliation:** `media_fragment_cut_native` legs: lang choice (a translatable
+  transcription, the request lang vs the DATA_LANG_DEFAULT fallback), read law (core), the
+  handler binding (the request's OWN principal object and the record's section/id reach the
+  permission law), ambiguity, the virtual-section owner branch, temps in progress. Mutants
+  in the commit bodies.
+
+## Addendum 2026-12-17 — get_indexation_grid: the download buttons drop tc_in_secs / tc_out_secs (review of 1fc61a2df7)
+
+- **Shape before:** the grid's two `download_av_fragment` button actions carried
+  `options.tc_in_secs` / `tc_out_secs`.
+- **Shape after:** they do not (dead since the server cuts the tag's span);
+  `open_av_player` keeps them (it seeks the player).
+- **Reason:** a wire field the server ignores invites a reader to believe it matters.
+- **Gate reconciliation:** golden `test/unit/fixtures/indexation_grid_native/av_grid.golden.json`
+  updated in the same commit (`indexation_grid_av_native` red on the old golden).
+
+## Addendum 2026-12-17 — a cut file is named by its content (review of 74bf4ef1ea)
+
+- **Shape before:** `fragment_<identifier>_<tag_id>.<ext>` for every cut of a tag, so two
+  concurrent cuts of different content (another span — it follows the caller's lang and
+  readable transcriptions — or watermarked vs plain) wrote one path and one caller could be
+  handed the other's file.
+- **Shape after:** `fragment_<identifier>_<tag_id>_<in ms>-<out ms>[_wm].<ext>` (the span as
+  cut, clamped to the source). The answer is still the URL of the file just cut. The name
+  still never parses to a record (`stemRecord` null — RCZ-033).
+- **Reason:** a shared name for different content is a cross-request leak.
+- **Gate reconciliation:** `media_fragment_cut_native` "a cut file is named by its content"
+  + the real-cut legs assert the name (span-less location / no `_wm` mutants red).

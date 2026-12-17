@@ -37,12 +37,13 @@ import { componentAvApiActions } from '../../src/core/api/handlers/dd_component_
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import * as ffmpeg from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
-import { buildMediaLocation } from '../../src/core/media/path.ts';
+import { buildMediaLocation, stemRecord } from '../../src/core/media/path.ts';
 import * as fragmentModule from '../../src/core/media/tools/fragment.ts';
 import {
 	buildAvFragment,
 	FRAGMENT_FOLDER_MAX,
 	FRAGMENT_TEMP_DEBRIS_AGE_MS,
+	fragmentFileName,
 	fragmentLocation,
 	pruneFragmentFolder,
 	watermarkFilePath,
@@ -321,10 +322,15 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 			captured.canRead = req.canReadTranscription;
 			return { url: 'x', absolutePath: 'x' } as never;
 		});
-		const real = permissions.getRecordComponentPermission;
+		// THIS request's principal: a fresh object (a re-resolved or cached principal is
+		// another object), so `toBe` proves the law judges the caller and nobody else.
+		const caller = { ...(await permissions.resolvePrincipal(-1)) };
+		const asked: unknown[][] = [];
 		const law = spyOn(permissions, 'getRecordComponentPermission').mockImplementation(
-			async (principal, sectionTipo, tipo, sectionId) =>
-				tipo === TRANSCRIPT ? 0 : real(principal, sectionTipo, tipo, sectionId),
+			async (principal, sectionTipo, tipo, sectionId) => {
+				asked.push([principal, sectionTipo, tipo, sectionId]);
+				return principal === caller && tipo === SECOND_TRANSCRIPT ? 1 : 0;
+			},
 		);
 		try {
 			await mustGet(componentAvApiActions.download_fragment, 'action')(
@@ -342,12 +348,19 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 				{
 					requestId: 'rcz123',
 					clientIp: '127.0.0.1',
-					principal: await permissions.resolvePrincipal(-1),
+					principal: caller,
 				} as unknown as ApiRequestContext,
 			);
 			expect(captured.lang).toBe(OTHER_LANG);
+			asked.length = 0;
 			expect(await captured.canRead?.(TRANSCRIPT)).toBe(false);
 			expect(await captured.canRead?.(SECOND_TRANSCRIPT)).toBe(true);
+			expect(asked).toHaveLength(2);
+			for (const [principal, sectionTipo, , sectionId] of asked) {
+				expect(principal).toBe(caller);
+				expect([sectionTipo, Number(sectionId)]).toEqual([SECTION, RECORD]);
+			}
+			expect(asked.map((call) => call[2])).toEqual([TRANSCRIPT, SECOND_TRANSCRIPT]);
 		} finally {
 			core.mockRestore();
 			law.mockRestore();
@@ -429,15 +442,27 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 				}
 				const outcome = await buildAvFragment(request('17', { watermark }));
 				expect(existsSync(outcome.absolutePath)).toBe(true);
-				expect(outcome.url.endsWith(`/fragments/fragment_${AV}_${SECTION}_${RECORD}_17.mp4`)).toBe(
-					true,
-				);
-				expect(readdirSync(dirname(outcome.absolutePath))).toEqual([
-					`fragment_${AV}_${SECTION}_${RECORD}_17.mp4`,
-				]);
+				// named by its content: tag 17's span (0 → 2 s) and the watermark
+				const name = `fragment_${AV}_${SECTION}_${RECORD}_17_0-2000${watermark ? '_wm' : ''}.mp4`;
+				expect(outcome.url.endsWith(`/fragments/${name}`)).toBe(true);
+				expect(readdirSync(dirname(outcome.absolutePath))).toContain(name);
 			},
 		);
 	}
+});
+
+describe('a cut file is named by its content (review of 74bf4ef1ea)', () => {
+	test('another span or the watermark is another name; none parses to a record', () => {
+		const plain = { tcInSeconds: 0, tcOutSeconds: 2, watermark: false };
+		const names = [
+			fragmentFileName(identity, '17', 'mp4', plain),
+			fragmentFileName(identity, '17', 'mp4', { ...plain, tcInSeconds: 5, tcOutSeconds: 6 }),
+			fragmentFileName(identity, '17', 'mp4', { ...plain, watermark: true }),
+		];
+		expect(new Set(names).size).toBe(3);
+		expect(names[0]).toBe(`fragment_${AV}_${SECTION}_${RECORD}_17_0-2000.mp4`);
+		for (const name of names) expect(stemRecord(name.replace(/\.mp4$/, ''))).toBeNull();
+	});
 });
 
 describe('RCZ-123 A: fragments/ is a byte budget', () => {

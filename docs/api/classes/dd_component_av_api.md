@@ -159,7 +159,7 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 
 ### Returns
 
-`{ ok: true, data: "<url>" }` — the URL of the cut file.
+`{ ok: true, data: "<url>" }` — the URL of the cut file. Its name carries what its content depends on: `fragment_<tipo>_<section_tipo>_<section_id>[_<lang>]_<tag_id>_<start ms>-<end ms>[_wm].<ext>`, so a cut of another span, or a watermarked one, never replaces it.
 
 !!! note
     The gate is section **read** (level ≥ 1) even though the action writes a file. The output is a derivative of bytes the caller may already stream in the player, and the button lives on every index row a consultation user can open — raising the bar would silently remove the capability from the users it exists for. A long clip really can take an hour, so the handler imposes no budget of its own; the producer's inactivity cap is what distinguishes slow from wedged.
@@ -183,6 +183,6 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 {
   "ok": true,
   "request_id": "c0ffee23",
-  "data": "/media/av/fragments/rsc35_rsc167_528_1.mp4"
+  "data": "/media/av/404/fragments/fragment_rsc35_rsc167_528_1_12500-48000.mp4"
 }
 ```
