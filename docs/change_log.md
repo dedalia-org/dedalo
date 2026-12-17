@@ -48,6 +48,15 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-failure-lines-wire-safe`.
 
+- **Published media no longer exposes a record's image annotations or audio transcription copy through a folder named like a public quality.**
+
+    When a section stores its media in sub-folders named by a field of the record, and a record
+    was published, a sub-folder named like a public quality (for example `1.5MB`) under the
+    image annotation folder or the audio transcription folder could be read by anyone. Those two
+    folders are now treated like every other private quality.
+
+    Wire contract: `WC-2026-12-11-media-served-tree-allowlist`.
+
 - **CSV import checks no longer let one cell, one row or one file name exhaust memory**
 
     A CSV cell holding JSON now counts every value inside it towards the import limit

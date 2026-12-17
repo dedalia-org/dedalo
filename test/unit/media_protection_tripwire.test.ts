@@ -347,6 +347,19 @@ const GATE_CASES: { path: string; key: string | null; why: string }[] = [
 		why: 'a private av tier, public-named bucket',
 	},
 	{ path: 'av/720/404/test94_test3_5.mp4', key: null, why: 'another private av tier' },
+	// RCZ-149: the image SVG envelope folder and the av transcription tier are written at
+	// the quality position too — a bucket named like a public tier under them is theirs
+	{
+		path: 'image/svg/1.5MB/test94_test3_5.svg',
+		key: null,
+		why: 'the SVG envelope, public-named bucket',
+	},
+	{ path: 'image/svg/thumb/test94_test3_5.svg', key: null, why: 'the SVG envelope, thumb bucket' },
+	{
+		path: 'av/audio_tr/404/test94_test3_5.wav',
+		key: null,
+		why: 'the transcription tier, public-named bucket',
+	},
 	{
 		path: 'image/sub/6MB/1.5MB/0/test94_test3_5.jpg',
 		key: null,

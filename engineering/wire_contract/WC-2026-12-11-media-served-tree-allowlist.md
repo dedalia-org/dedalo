@@ -97,3 +97,18 @@
   tab, quote, backslash, `%`, `#`, `=` or `expr=` spliced at every position) is read by a
   port of Apache's readers (`test/helpers/apache_readers.ts`) as exactly the directive and
   words the engine judged.
+
+## Addendum 2026-12-16 — Rule B's quality-position names are every one the engine writes (RCZ-149)
+
+- **Shape before:** `qualityPositionNames` (the names Rule B's gap may not cross before a
+  public quality) listed the tiers, masters, thumb and `posterframe`, but not the image SVG
+  envelope folder `svg` nor the av transcription tier `audio_tr`; a bucket named like a
+  public tier under either (`image/svg/1.5MB/<id>.svg`, `av/audio_tr/404/<id>.wav`) was
+  served for a published record.
+- **Shape after:** both are refused names in the generated rules (work and host profiles,
+  Apache and nginx), from the writers' own constants (`SVG_ENVELOPE_SEGMENT`,
+  `AUDIO_TR_QUALITY`, concepts/media.ts). Root's copy needs no change: the names list is
+  judged by grammar since TEMPLATE_VERSION 7.
+- **Gate reconciliation:** `media_protection_tripwire` GATE_CASES (+3 rows),
+  `media_protection_served_drill` (both under a real nginx and Apache: 404; each name's
+  mutant red).

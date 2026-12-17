@@ -588,6 +588,14 @@ const QUALITY_CHARSET = /^[A-Za-z0-9_\-.]+$/;
 export const AUDIO_TR_QUALITY = 'audio_tr';
 
 /**
+ * The literal folder the image SVG envelope lives in, at the QUALITY position of the
+ * image tree (svg_location.ts). Here, beside AUDIO_TR_QUALITY, because the
+ * web-server rules must know every name at that position (type_folders.ts
+ * qualityPositionNames, RCZ-149) and the writer must name the same one.
+ */
+export const SVG_ENVELOPE_SEGMENT = 'svg';
+
+/**
  * Validate a client-or-computed quality string. STRONGER than PHP's
  * sanitize_quality (SEC-065): PHP only checks the charset and silently falls
  * back to the original quality; we require the charset AND membership in the

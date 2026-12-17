@@ -15,7 +15,13 @@
 import { statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { trimChars } from '../concepts/linear_text.ts';
-import { type MediaModel, mediaTypeOf, thumbQuality } from '../concepts/media.ts';
+import {
+	AUDIO_TR_QUALITY,
+	type MediaModel,
+	mediaTypeOf,
+	SVG_ENVELOPE_SEGMENT,
+	thumbQuality,
+} from '../concepts/media.ts';
 
 const MEDIA_MODELS: readonly MediaModel[] = [
 	'component_3d',
@@ -46,9 +52,21 @@ export function mediaTypeFolderNames(): string[] {
 export const MEDIA_SEGMENT_NAMES: readonly string[] = Object.freeze(['posterframe']);
 
 /**
+ * The directories ONE model writes at the quality position beside its configured
+ * tiers (RCZ-149): the image SVG envelope folder (svg_location.ts) and the av
+ * transcription WAV tier (tools/transcription.ts) — the writers' own constants.
+ */
+const MODEL_QUALITY_POSITION_NAMES: Readonly<Partial<Record<MediaModel, readonly string[]>>> =
+	Object.freeze({
+		component_image: [SVG_ENVELOPE_SEGMENT],
+		component_av: [AUDIO_TR_QUALITY],
+	});
+
+/**
  * Every directory name the engine writes at the QUALITY position of a type folder
  * (`<folder><initial_media_path>/<HERE><bucket>`, path.ts): every configured
- * quality, every master tier, the thumb and the named segments, of every model that
+ * quality, every master tier, the thumb, the named segments and the model's own
+ * (MODEL_QUALITY_POSITION_NAMES: `svg`, `audio_tr`), of every model that
  * lives in that folder. The generated Rule B may not cross one of these BEFORE the
  * public quality (protection.ts ruleBPathPattern): there, a public quality name met
  * deeper in the path is a bucket under another tier, not the tier itself.
@@ -58,7 +76,12 @@ export function qualityPositionNames(folder: string): string[] {
 	for (const model of MEDIA_MODELS) {
 		const spec = mediaTypeOf(model);
 		if (spec === null || trimChars(spec.folder, '/') !== folder) continue;
-		for (const quality of [...spec.qualities, ...spec.masterQualities]) names.add(quality);
+		for (const quality of [
+			...spec.qualities,
+			...spec.masterQualities,
+			...(MODEL_QUALITY_POSITION_NAMES[model] ?? []),
+		])
+			names.add(quality);
 	}
 	return [...names].filter((name) => name !== '');
 }

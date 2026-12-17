@@ -74,6 +74,8 @@ const FILES: Record<string, string> = {
 	'image/original/0/test94_test3_5.jpg': 'MASTER',
 	'image/sub/1.5MB/0/test94_test3_5.jpg': 'INITIAL-PUBLISHED',
 	'image/6MB/1.5MB/0/test94_test3_5.jpg': 'PRIVATE-TIER-PUBLIC-NAMED-BUCKET',
+	'image/svg/1.5MB/test94_test3_5.svg': 'ENVELOPE-PUBLIC-NAMED-BUCKET',
+	'av/audio_tr/404/test94_test3_5.wav': 'TRANSCRIPTION-PUBLIC-NAMED-BUCKET',
 	'image/sub/original/0/test94_test3_5.jpg': 'INITIAL-MASTER',
 	'image/1.5MB/0/deleted/test94_test3_5.jpg': 'SOFT-DELETED',
 	'image/1.5MB/0/deleted/41/test94_test3_5.jpg': 'BULK-DELETED',
@@ -128,6 +130,9 @@ async function legs(port: number): Promise<void> {
 	expect((await get(port, 'image/sub/original/0/test94_test3_5.jpg')).status).toBe(404);
 	// C5 review: a private tier holding a bucket named like the public one is NOT public
 	expect((await get(port, 'image/6MB/1.5MB/0/test94_test3_5.jpg')).status).toBe(404);
+	// RCZ-149: the envelope folder and the transcription tier sit at the quality position
+	expect((await get(port, 'image/svg/1.5MB/test94_test3_5.svg')).status).toBe(404);
+	expect((await get(port, 'av/audio_tr/404/test94_test3_5.wav')).status).toBe(404);
 	for (const headers of [{}, LOGGED_IN]) {
 		const who = Object.keys(headers).length === 0 ? 'anonymous' : 'logged-in';
 		// RCX-254: soft-deleted files of a published record, to anyone

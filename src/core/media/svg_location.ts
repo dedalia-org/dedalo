@@ -10,7 +10,7 @@
  * public quality (type_folders.ts qualityPositionNames, RCZ-149).
  */
 
-import type { MediaTypeSpec } from '../concepts/media.ts';
+import { type MediaTypeSpec, SVG_ENVELOPE_SEGMENT } from '../concepts/media.ts';
 import {
 	additionalPath,
 	assertInsideMediaRoot,
@@ -20,8 +20,8 @@ import {
 	requireMediaRoot,
 } from './path.ts';
 
-/** The literal folder the envelope lives in, at the quality position of the image tree. */
-export const SVG_ENVELOPE_SEGMENT = 'svg';
+/** The literal folder the envelope lives in (concepts/media.ts — the rules read it too). */
+export { SVG_ENVELOPE_SEGMENT };
 
 /** A resolved SVG-envelope location (relative URL/path + absolute FS path). */
 export interface SvgLocation {
