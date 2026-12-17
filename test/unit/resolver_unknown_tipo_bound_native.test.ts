@@ -42,6 +42,7 @@ import {
 	relatedTipoByModel,
 	resolverCacheSizes,
 	UNKNOWN_TIPO_MEMO_CAP,
+	unknownTipoMemoKeyChars,
 } from '../../src/core/ontology/resolver.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
@@ -167,6 +168,42 @@ describe('resolver: an unknown tipo never grows a cache (UNKNOWN_TIPO_MEMO_CAP)'
 			await sweepScratch();
 		}
 	}, 60_000);
+});
+
+/**
+ * D — WEIGHT, NOT COUNT (RCZ-035): a megabyte "tipo" (SAFE_TIPO-shaped, as get_section_terms
+ * admits it) through every entry point, and through the section map the term-readability
+ * judge reaches, leaves the memo's retained KEY BYTES exactly where they were, every cache
+ * the same size — and the answers stay those of an unknown tipo. A 64-char well-formed tipo
+ * (the grammar's own bound) still lands in the memo: the bound is the grammar, not a guess.
+ * (red before: one ~1 MB key per distinct long tipo — measured 945 MB RSS at 256 of them)
+ */
+describe('resolver: an over-long tipo is never retained (RCZ-035)', () => {
+	test('D: 64 distinct 1 MiB tipos → memo key chars and every cache size unchanged; a 64-char tipo is still memoized', async () => {
+		const { getSectionMap } = await import('../../src/core/ontology/section_map.ts');
+		const { memoizeOntologyRead } = await import('../../src/core/ontology/cache_invalidation.ts');
+		const sizes = resolverCacheSizes();
+		const chars = unknownTipoMemoKeyChars();
+		const body = '1'.repeat(1 << 20);
+		for (let i = 0; i < 64; i++) {
+			const huge = `zzqw${letters(i)}${body}`;
+			await touch(huge);
+			expect(await getNode(huge)).toBeNull();
+			expect(await getSectionRealTipo(huge)).toBe(huge);
+			await getSectionMap(huge);
+			// the hub's memo door asks the same probe (tipoExists): no memo for its subject
+			const scratchMemo = new Map<string, number>();
+			await memoizeOntologyRead(scratchMemo, huge, huge, async () => 0);
+			expect(scratchMemo.size).toBe(0); // an answer about no node is served, never memoized
+		}
+		expect(unknownTipoMemoKeyChars()).toBe(chars);
+		expect(resolverCacheSizes()).toEqual(sizes);
+		// control: the grammar's own bound — a well-formed 64-char unknown tipo IS memoized
+		const longest = `zzqx${'9'.repeat(60)}`;
+		expect(longest.length).toBe(64);
+		expect(await getNode(longest)).toBeNull();
+		expect(unknownTipoMemoKeyChars()).toBe(chars + 64);
+	}, 120_000);
 });
 
 afterAll(async () => {

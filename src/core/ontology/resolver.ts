@@ -160,7 +160,15 @@ const nodeCache = createOntologyCache<string, ResolvedNode>();
  * grows with it. `subject` covers the TIPO half of a key: the other half of a
  * composite key (relatedTipoByModel*'s and findFirstDescendantTipoByModel's
  * `model`) must stay an engine literal, never request input — those caches are
- * unbounded. Gate: test/unit/resolver_unknown_tipo_bound_native.test.ts.
+ * unbounded.
+ *
+ * WEIGHT, NOT COUNT (RCZ-035, the K2 class): a key is the raw tipo a request named,
+ * so the cap alone let 1024 four-megabyte tipos pin ~4 GB. A string that is not a
+ * TIPO (concepts/ontology.ts isValidTipo: the grammar AND its 64-char bound) can name
+ * no node: getNode / tipoExists answer it null / false at once — no SELECT, never a
+ * memo key — so every key here is ≤ 64 characters and the memo weighs at most
+ * UNKNOWN_TIPO_MEMO_CAP × 64. Gate: test/unit/resolver_unknown_tipo_bound_native.test.ts
+ * (A–C count, D key bytes).
  */
 export const UNKNOWN_TIPO_MEMO_CAP = 1024;
 const unknownTipoCache = createOntologyCache<string, true>();
@@ -244,6 +252,7 @@ async function isKnownTipo(tipo: string): Promise<boolean> {
  * nodes on a large ontology), a miss lands in the bounded unknown-tipo memo.
  */
 async function tipoExists(tipo: string): Promise<boolean> {
+	if (!isValidTipo(tipo)) return false; // names no node: never a SELECT, never a memo key (RCZ-035)
 	if (nodeCache.has(tipo)) return true;
 	if (unknownTipoCache.has(tipo)) return false;
 	const generation = currentOntologyGeneration();
@@ -274,6 +283,16 @@ export function resolverCacheSizes(): Record<string, number> {
 		sectionCensus: sectionCensusCache.size,
 		childTipoModels: childTipoModelsCache.size,
 	};
+}
+
+/**
+ * The total length of the unknown-tipo memo's keys — what request input can make the
+ * process RETAIN there (RCZ-035: weight, not count). Read-only; the gate's measure.
+ */
+export function unknownTipoMemoKeyChars(): number {
+	let total = 0;
+	for (const key of unknownTipoCache.keys()) total += key.length;
+	return total;
 }
 
 /**
@@ -313,6 +332,9 @@ function cacheSet(tipo: string, node: ResolvedNode | null, generation: number): 
 
 /** Load one ontology node (cached). Returns null when the tipo does not exist. */
 export async function getNode(tipo: string): Promise<ResolvedNode | null> {
+	// Not a tipo (grammar + length bound): no node can carry it — answered without a
+	// SELECT and never memoized, so a request's megabyte "tipo" weighs nothing (RCZ-035).
+	if (!isValidTipo(tipo)) return null;
 	const cached = nodeCache.get(tipo);
 	if (cached !== undefined) {
 		return cached;
