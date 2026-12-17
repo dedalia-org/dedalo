@@ -71,6 +71,8 @@ const LANG_AV = 'zzfrg6';
 const LANG_TRANSCRIPT = 'zzfrg7';
 /** A SECOND transcription of the first AV: tag 22 at another span (ambiguous), 23 at the same. */
 const SECOND_TRANSCRIPT = 'zzfrg8';
+/** A VIRTUAL section of SECTION: its components are the real section's children. */
+const VIRTUAL = 'zzfrg9';
 const MAIN_LANG = config.lang.dataLangDefault;
 const OTHER_LANG = MAIN_LANG === 'lg-fra' ? 'lg-deu' : 'lg-fra';
 
@@ -122,8 +124,20 @@ const S = situation({
 			model: 'component_text_area',
 			relations: [{ tipo: AV }],
 		},
+		{ tipo: VIRTUAL, parent: 'test1', model: 'section', relations: [{ tipo: SECTION }] },
 	],
 	records: [
+		{
+			section_tipo: VIRTUAL,
+			section_id: RECORD,
+			columns: {
+				string: {
+					[TRANSCRIPT]: [
+						{ id: 1, lang: 'lg-nolan', value: entry(40, '00:00:03.000', '00:00:04.000') },
+					],
+				},
+			},
+		},
 		{
 			section_tipo: SECTION,
 			section_id: RECORD,
@@ -283,6 +297,13 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 			}),
 		);
 		expect(consulted.sort()).toEqual([SECOND_TRANSCRIPT, TRANSCRIPT].sort());
+	});
+
+	test('a VIRTUAL section finds the transcription among its real section’s components', async () => {
+		expect(await resolveIndexTagSpan({ ...target(AV, '40'), sectionTipo: VIRTUAL })).toEqual({
+			tcInSeconds: 3,
+			tcOutSeconds: 4,
+		});
 	});
 
 	test('two transcriptions marking the tag at different spans: refused; at the same span: cut', async () => {
