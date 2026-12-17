@@ -1749,7 +1749,11 @@ delete-propagation executor registers regardless. `DEDALO_DIFFUSION_MAX_RUNNERS`
 (Media AUTH markers need no sharing: each instance's hourly sweep collects only the
 markers its own session store issued (`media_key_ledger`), plus any marker older than
 `SESSION_ABSOLUTE_TTL_SECONDS` + 1 min — so give every instance on one tree the SAME
-absolute session cap. RCY-114; `docs/core/system/media_protection.md`.)
+absolute session cap. RCY-114; `docs/core/system/media_protection.md`. RESIDUAL (RCZ-261):
+a REPLACED or RESTORED session store has an empty ledger, so the markers of the sessions the
+old store held are foreign to it and stay valid up to that cap — never, with a cap of 0.
+Operator remedy: empty `.publication/auth/`, then re-apply the mode in media_control
+(docs/administration/configuration/media_protection.md → *The auth cookie*).)
 
 Media jobs run IN-PROCESS, each instance with its own registry. What keeps two
 instances from building the same av component at once (an upload on one

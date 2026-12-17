@@ -17,6 +17,7 @@ Merged since the last release; these ship with the next one.
 
 !!! warning "Action needed when you update"
 
+    - "Publication host: API v2 listens on its own unix socket; the v2 port is gone."
     - Another website can no longer sign your browser in to someone else's account.
     - Export presets, layout presets and layout templates are private to their owner unless marked public.
     - Installs already on v7 run a one-time command so presets with no owner stay shared.
@@ -620,6 +621,13 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **The media protection guide now explains that replacing or restoring the session store does not revoke media access, and how to revoke it.**
+
+    Deleting the session store to log everyone out, or restoring it from an older backup, ends
+    those sessions in Dédalo, but their media access markers stay valid at the web server for up to
+    the absolute session lifetime. The guide describes how to remove them at the same time. See
+    [Media protection](./administration/configuration/media_protection.md#the-auth-cookie).
+
 - **An archive extraction is now readable only by the user who made it, because it can hold password hashes and tool secrets.**
 
     `bun scripts/archive.ts extract` copies every record exactly as stored, so an archive of the Users
@@ -1200,6 +1208,19 @@ Merged since the last release; these ship with the next one.
     These settings narrow which sections the assistant and the MCP server may write. Left out, they narrow nothing. Written with an empty value — the way an administrator locks writes — they were read as "left out", so every section the user could write stayed writable. An empty value (or `[]`) now allows no section at all. A listed set of sections works as before. See [the assistant's configuration](./administration/ai/assistant/configuration.md).
 
 #### Changed
+
+- **"Publication host: API v2 listens on its own unix socket; the v2 port is gone."** *(action needed)*
+
+    On a publication host, each instance's Publication API v2 now listens on a unix socket,
+    `/run/dedalo_publication_v2/<instance>/live/v2.sock`, and the web server proxies to it; no
+    program on the machine can take its place on a TCP port any more. The release check boots
+    each new release in one of four scratch slots, each on its own socket, and checks who owns the
+    socket before trusting its answer. A host declaration or a panel draft that still names
+    `v2.port` is refused: remove `v2.port`, write `v2.health_url` without a port
+    (`http://localhost/health`), and run `provision apply`. The panel's *New publication host*
+    form no longer asks for a port.
+
+    Wire contract: `WC-2026-12-17-publication-host-v2-unix-socket`.
 
 - **The project field page now describes correctly which project a new or emptied record gets.**
 
@@ -2444,7 +2465,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 94 entries"
+??? note "Wire contract — 95 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -2540,6 +2561,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-import-files-progress-bounded`
     - `WC-2026-12-16-search-picker-date-index-mcp-bounds`
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
+    - `WC-2026-12-17-publication-host-v2-unix-socket`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

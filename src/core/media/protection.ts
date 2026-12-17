@@ -2009,7 +2009,10 @@ function dropRotatedMarker(marker: string, youngerThan: number, reapGraceMs: num
  * protection is re-enabled from the widget (so editors who already hold a cookie keep
  * media access instead of 404ing until their next login) and to collect orphans: a
  * marker can outlive its row only if the process died between the DELETE and the
- * unlink, or if the session database was replaced underneath it.
+ * unlink, or if the session database was replaced underneath it — the latter is NOT
+ * collected promptly since RCY-114 (a replaced store's ledger is empty, so those markers
+ * are foreign and wait out SESSION_ABSOLUTE_TTL_SECONDS + 1 min; RCZ-261 residual,
+ * engineering/PRODUCTION.md §8.1).
  *
  * (!) NOT CALLED AT BOOT, deliberately. The session store is repointable
  * (DEDALO_SESSION_DB_PATH) while the media root is not: the update's smoke boot starts

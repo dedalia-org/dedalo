@@ -411,6 +411,18 @@ the access gate:
     reset. Holders of an old cookie lose access at the first boot after the upgrade and are
     re-issued on their next request; no re-login is needed.
 
+!!! warning "Replacing or restoring the session store does not revoke media access"
+    The markers live in the media tree; the session store (`<private>/dedalo_ts_sessions.sqlite`)
+    only remembers the markers it issued itself. If the store is deleted (for example to log
+    everyone out) or restored from an older backup, the sessions it no longer holds are refused
+    by Dédalo at once, but their markers stay valid at the web server until they are older than
+    `SESSION_ABSOLUTE_TTL_SECONDS` plus one minute (12 hours by default; never, when that
+    setting is `0`). To revoke media access at the same time, delete the files in
+    `<media>/.publication/auth/` and then open the **media_control** widget and re-apply the
+    mode: the markers of the sessions that are still live are laid again. On several instances
+    sharing one media tree, the other instances' users regain media access at their next login
+    or at their instance's next hourly sweep.
+
 A leaked value now grants media read access until that session ends. The cookie NAME is still
 fixed and the value is still 128 hex characters, so none of this needs an nginx reload.
 
