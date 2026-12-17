@@ -965,6 +965,83 @@ describe.if(READY)('restore door — the artifact, the writers, the failure, the
 		RESTORE_TIMEOUT_MS,
 	);
 
+	/**
+	 * Leg 15 (RCZ-134) — the PARK rename fails (a connection appeared after the
+	 * quiesce check): the door drops the sidecar and must report the drop's REAL
+	 * result. (a) the DROP fails too → `sidecar_dropped: 'no'`, the message names the
+	 * sidecar left on the volume, and the cluster agrees; (b) control: the DROP works
+	 * → 'yes', the sidecar is gone. The `adminStatement` seam fails exactly those
+	 * statements; everything else reaches the real cluster.
+	 */
+	async function forcedPark(failDrop: boolean) {
+		const stamp = nextStamp();
+		const names = restoreDatabaseNames(TARGET, stamp);
+		const before = await fingerprint(TARGET);
+		const park = `ALTER DATABASE "${TARGET}" RENAME TO "${names.previous}"`;
+		const drop = `DROP DATABASE IF EXISTS "${names.sidecar}" WITH (FORCE)`;
+		const seed = recorder();
+		setServerState({ maintenance_mode: false });
+		const error = await refusal(
+			runRestoreDoor({
+				artifact: CLEAN,
+				connection: target,
+				configuredDatabase: TARGET,
+				pgRestoreBin: pgRestoreBin as string,
+				reconcile: seed.run,
+				journalDir: join(scratch, 'journal-park'),
+				stamp,
+				adminStatement: async (statement, run) => {
+					if (statement === park || (failDrop && statement === drop))
+						return { ok: false, stderr: 'forced by restore_door_native leg 15' };
+					return run(statement);
+				},
+			}),
+		);
+		return { error, names, before };
+	}
+
+	test(
+		'15a. the park fails AND the sidecar drop fails → sidecar_dropped "no", the sidecar named — never "sidecar dropped"',
+		async () => {
+			const { error, names, before } = await forcedPark(true);
+			try {
+				expect(error.code).toBe('recovery.restore_failed');
+				expect(error.coordinates).toMatchObject({
+					phase: 'swap',
+					sidecar: names.sidecar,
+					sidecar_dropped: 'no',
+				});
+				expect(error.message).toContain(`sidecar '${names.sidecar}' NOT dropped`);
+				expect(error.message).not.toContain('sidecar dropped,');
+				// What the message says IS the cluster: the full restored copy is still there.
+				expect(await databasesLike(TARGET)).toEqual([TARGET, names.sidecar].sort());
+				expect(await fingerprint(TARGET)).toBe(before);
+			} finally {
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.sidecar}" WITH (FORCE)`]);
+				setServerState({ maintenance_mode: false });
+			}
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
+	test(
+		'15b. control: the park fails, the drop works → sidecar_dropped "yes", the sidecar gone, the target untouched',
+		async () => {
+			const { error, names, before } = await forcedPark(false);
+			try {
+				expect(error.code).toBe('recovery.restore_failed');
+				expect(error.coordinates).toMatchObject({ phase: 'swap', sidecar_dropped: 'yes' });
+				expect(error.message).toContain('sidecar dropped, target untouched');
+				expect(await databasesLike(TARGET)).toEqual([TARGET]);
+				expect(await fingerprint(TARGET)).toBe(before);
+			} finally {
+				await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${names.sidecar}" WITH (FORCE)`]);
+				setServerState({ maintenance_mode: false });
+			}
+		},
+		RESTORE_TIMEOUT_MS,
+	);
+
 	test(
 		'10. runPostRestore records a thrown step by its code and runs the rest; held = dry steps with drift',
 		async () => {

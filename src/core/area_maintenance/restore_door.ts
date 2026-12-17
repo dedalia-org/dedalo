@@ -379,6 +379,24 @@ async function dropSidecar(ctx: DoorContext): Promise<AdminResult> {
 	return ctx.admin(`DROP DATABASE IF EXISTS "${ctx.names.sidecar}" WITH (FORCE)`);
 }
 
+/**
+ * Drop the sidecar after a failed phase and say what HAPPENED (RCZ-134): every
+ * failure message names the drop's real result, never a "dropped" it did not
+ * check — a sidecar left behind is a full restored copy on the volume, and an
+ * operator told it is gone reruns into a second one.
+ */
+async function dropSidecarReported(
+	ctx: DoorContext,
+): Promise<{ sentence: string; sidecar_dropped: 'yes' | 'no' }> {
+	const dropped = await dropSidecar(ctx);
+	return dropped.ok
+		? { sentence: 'sidecar dropped', sidecar_dropped: 'yes' }
+		: {
+				sentence: `sidecar '${ctx.names.sidecar}' NOT dropped (${dropped.stderr}) — drop it by hand`,
+				sidecar_dropped: 'no',
+			};
+}
+
 /** Phase 1: a full read of the artifact, before any statement reaches Postgres. */
 async function verifyPhase(
 	artifact: string,
@@ -439,14 +457,14 @@ async function restoreIntoSidecar(
 	await twinSidecar(ctx, targetIdentity);
 	const restored = await pgRestoreInto(pgRestoreBin, ctx.conn, ctx.names.sidecar, artifact);
 	if (restored.exitCode !== 0) {
-		const dropped = await dropSidecar(ctx);
+		const dropped = await dropSidecarReported(ctx);
 		throw new DedaloError('recovery.restore_failed', {
-			message: `restore door: pg_restore exited ${restored.exitCode} into the sidecar '${ctx.names.sidecar}' — ${dropped.ok ? 'sidecar dropped' : `sidecar NOT dropped (${dropped.stderr})`}, '${ctx.names.target}' untouched: ${restored.stderr}`,
+			message: `restore door: pg_restore exited ${restored.exitCode} into the sidecar '${ctx.names.sidecar}' — ${dropped.sentence}, '${ctx.names.target}' untouched: ${restored.stderr}`,
 			coordinates: {
 				phase: 'restore',
 				sidecar: ctx.names.sidecar,
 				exit_code: restored.exitCode,
-				sidecar_dropped: dropped.ok ? 'yes' : 'no',
+				sidecar_dropped: dropped.sidecar_dropped,
 			},
 		});
 	}
@@ -466,13 +484,13 @@ async function twinSidecar(ctx: DoorContext, target: DatabaseIdentity | null): P
 		? await sidecarMismatch(ctx, expected)
 		: `its ACL could not be set: ${granted.stderr}`;
 	if (why === null) return;
-	const dropped = await dropSidecar(ctx);
+	const dropped = await dropSidecarReported(ctx);
 	throw new DedaloError('recovery.restore_failed', {
-		message: `restore door: the sidecar '${ctx.names.sidecar}' is not the twin of '${ctx.names.target}' — ${why}; ${dropped.ok ? 'sidecar dropped' : `sidecar NOT dropped (${dropped.stderr})`}, '${ctx.names.target}' untouched`,
+		message: `restore door: the sidecar '${ctx.names.sidecar}' is not the twin of '${ctx.names.target}' — ${why}; ${dropped.sentence}, '${ctx.names.target}' untouched`,
 		coordinates: {
 			phase: 'restore',
 			sidecar: ctx.names.sidecar,
-			sidecar_dropped: dropped.ok ? 'yes' : 'no',
+			sidecar_dropped: dropped.sidecar_dropped,
 		},
 	});
 }
@@ -491,10 +509,15 @@ async function parkTarget(ctx: DoorContext): Promise<string> {
 		`ALTER DATABASE "${ctx.names.target}" RENAME TO "${ctx.names.previous}"`,
 	);
 	if (!parked.ok) {
-		await dropSidecar(ctx);
+		const dropped = await dropSidecarReported(ctx);
 		throw new DedaloError('recovery.restore_failed', {
-			message: `restore door: cannot rename '${ctx.names.target}' to '${ctx.names.previous}' (a connection appeared after the check?): ${parked.stderr}; sidecar dropped, target untouched`,
-			coordinates: { phase: 'swap', target: ctx.names.target, sidecar_dropped: 'yes' },
+			message: `restore door: cannot rename '${ctx.names.target}' to '${ctx.names.previous}' (a connection appeared after the check?): ${parked.stderr}; ${dropped.sentence}, target untouched`,
+			coordinates: {
+				phase: 'swap',
+				target: ctx.names.target,
+				sidecar: ctx.names.sidecar,
+				sidecar_dropped: dropped.sidecar_dropped,
+			},
 		});
 	}
 	return ctx.names.previous;
