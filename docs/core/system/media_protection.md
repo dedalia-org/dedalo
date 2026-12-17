@@ -181,16 +181,21 @@ own session store. So the sweep collects a marker only when one of two things is
 * **This instance issued it**, and none of its live sessions claims it any more. Each
   issued key is recorded in the session store's `media_key_ledger` when a session row gets
   its media key. A collected key leaves the ledger, so the ledger never grows past the live
-  sessions.
+  sessions. A marker also says who laid it: its content is `<instance id> <store id>`
+  (`src/core/media/marker_owner.ts`). The store id is minted with the session store and kept
+  inside it (`store_identity`); the instance id sits beside the store file
+  (`<store>.instance`, bound to its own path). A marker that names this instance counts as
+  this instance's even when an earlier store laid it, so a replaced or restored store
+  collects its own orphans at the next sweep (RCZ-261).
 * **It is older than any session can live**: the absolute cap `SESSION_ABSOLUTE_TTL_SECONDS`,
   plus one minute. Nobody can still hold a session behind it, on any instance. This rule is
   what clears markers left by an instance that no longer runs, and markers from before the
-  ledger existed. With the absolute cap disabled (`0`), a marker this instance did not
+  ledger and the owner line existed. With the absolute cap disabled (`0`), a marker this instance did not
   issue is never collected here.
 
 Another instance's editors therefore keep their media access through this instance's sweep.
 Instances that share a media tree should use the same `SESSION_ABSOLUTE_TTL_SECONDS`.
-Gate: `test/unit/media_session_revocation_native.test.ts` (RCY-114).
+Gate: `test/unit/media_session_revocation_native.test.ts` (RCY-114, RCZ-261).
 
 ## Maintenance mode withholds every non-root marker
 

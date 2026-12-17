@@ -411,17 +411,27 @@ the access gate:
     reset. Holders of an old cookie lose access at the first boot after the upgrade and are
     re-issued on their next request; no re-login is needed.
 
-!!! warning "Replacing or restoring the session store does not revoke media access"
-    The markers live in the media tree; the session store (`<private>/dedalo_ts_sessions.sqlite`)
-    only remembers the markers it issued itself. If the store is deleted (for example to log
-    everyone out) or restored from an older backup, the sessions it no longer holds are refused
-    by Dédalo at once, but their markers stay valid at the web server until they are older than
-    `SESSION_ABSOLUTE_TTL_SECONDS` plus one minute (12 hours by default; never, when that
-    setting is `0`). To revoke media access at the same time, delete the files in
-    `<media>/.publication/auth/` and then open the **media_control** widget and re-apply the
-    mode: the markers of the sessions that are still live are laid again. On several instances
-    sharing one media tree, the other instances' users regain media access at their next login
-    or at their instance's next hourly sweep.
+!!! warning "Replacing or restoring the session store revokes media access at the next sweep"
+    The markers live in the media tree; each one records which instance and which session
+    store laid it. If the session store (`<private>/dedalo_ts_sessions.sqlite`) is deleted (for
+    example to log everyone out) or restored from an older backup, the sessions it no longer
+    holds are refused by Dédalo at once, and their markers are removed by the next hourly sweep.
+    To remove them at once, open the **media_control** widget and re-apply the mode. Markers of
+    other instances that share the media tree are never touched.
+
+    Markers laid before this rule existed (7.0.0 release candidates) record no owner: they
+    stay valid until they are older than `SESSION_ABSOLUTE_TTL_SECONDS` plus one minute
+    (12 hours by default; never, when that setting is `0`). To remove those as well, delete the
+    files in `<media>/.publication/auth/` and then re-apply the mode: the markers of the
+    sessions that are still live are laid again.
+
+!!! warning "Delete `dedalo_ts_sessions.sqlite.instance` when you clone an installation"
+    The file `<private>/dedalo_ts_sessions.sqlite.instance` is this installation's identity on
+    a shared media tree. It records the path it was created at, so a copy in another directory
+    gets a new identity on its own. A copy at the SAME path on another machine (a copied
+    container volume) cannot be told apart: delete the file in the copy before its first start,
+    or the two instances remove each other's markers and their users lose media access until
+    the next hourly sweep lays them again. Keep the file when you restore THIS installation.
 
 A leaked value now grants media read access until that session ends. The cookie NAME is still
 fixed and the value is still 128 hex characters, so none of this needs an nginx reload.

@@ -1749,13 +1749,15 @@ delete-propagation executor registers regardless. `DEDALO_DIFFUSION_MAX_RUNNERS`
 ### 8.1 Several instances, one media tree: share the processes dir
 
 (Media AUTH markers need no sharing: each instance's hourly sweep collects only the
-markers its own session store issued (`media_key_ledger`), plus any marker older than
-`SESSION_ABSOLUTE_TTL_SECONDS` + 1 min — so give every instance on one tree the SAME
-absolute session cap. RCY-114; `docs/core/system/media_protection.md`. RESIDUAL (RCZ-261):
-a REPLACED or RESTORED session store has an empty ledger, so the markers of the sessions the
-old store held are foreign to it and stay valid up to that cap — never, with a cap of 0.
-Operator remedy: empty `.publication/auth/`, then re-apply the mode in media_control
-(docs/administration/configuration/media_protection.md → *The auth cookie*).)
+markers its own session store issued (`media_key_ledger`) and the markers that record THIS
+instance as their owner (RCZ-261: a marker's content is `<instance id> <store id>`; the
+store id lives in the store, the instance id in `<store path>.instance`), plus any marker
+older than `SESSION_ABSOLUTE_TTL_SECONDS` + 1 min — so give every instance on one tree the
+SAME absolute session cap. A REPLACED or RESTORED store therefore reaps its own instance's
+orphans at its next sweep and never a sibling's live marker. Only OWNERLESS markers (laid
+before RCZ-261) still wait out the cap. Cloning an install at the same path elsewhere
+(a copied container volume) needs the `.instance` sidecar deleted in the copy. RCY-114;
+`docs/core/system/media_protection.md`.)
 
 Media jobs run IN-PROCESS, each instance with its own registry. What keeps two
 instances from building the same av component at once (an upload on one

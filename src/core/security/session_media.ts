@@ -103,8 +103,9 @@ export function endUserSessionsDetail(userId: number, keepTokenHash?: string): n
  * Prune expired sessions and reconcile the whole marker directory against what is still
  * live. THE ORPHAN COLLECTOR.
  *
- * `reconcileAuthMarkers` unlinks the markers THIS store issued that no live session holds
- * (and any marker older than every session can live — RCY-114), so this is also what
+ * `reconcileAuthMarkers` unlinks the markers THIS store issued, or that record THIS
+ * instance as owner (RCZ-261), that no live session holds (and any marker older than
+ * every session can live — RCY-114), so this is also what
  * collected THE BACKLOG: markers orphaned before the fail-closed order
  * landed, by every session the old delete-then-unlink paths expired. An installation
  * running today has some — one per session that expired since the per-session credential

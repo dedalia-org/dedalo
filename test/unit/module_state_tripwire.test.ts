@@ -396,6 +396,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// cleared around each case; never request identity (the production paths are
 	// install-static: config.media.rootPath and <private>/).
 	'core/media/protection.ts:pathOverridesForTests',
+	// The media auth marker OWNER (RCZ-261): set ONCE by session_store at open (install
+	// identity + this store's id), read by every marker lay/reconcile. Install-static, never
+	// request identity.
+	'core/media/protection.ts:registeredMarkerOwner',
 	// Publication-host stores test seam (phase 3, 2026-10-03): the
 	// core/media/protection.ts:pathOverridesForTests shape, stricter — it accepts only a
 	// directory under the OS temp dir that carries `.dedalo_test_publication_hosts`, so no

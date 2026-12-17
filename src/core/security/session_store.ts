@@ -34,7 +34,11 @@ import { dirname, join, resolve } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readNumber } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { dropAuthMarker } from '../media/protection.ts';
+import {
+	dropAuthMarker,
+	readOrCreateInstanceId,
+	registerMarkerOwner,
+} from '../media/protection.ts';
 import { isAddressSource, throttleSource } from './throttle_source.ts';
 
 /** Session cookie name — TS-native, distinct from any PHP cookie. */
@@ -285,6 +289,30 @@ database.exec(`
 		INSERT OR IGNORE INTO media_key_ledger (media_key, issued_at) VALUES (NEW.media_key, unixepoch());
 	END;
 `);
+
+// THE MARKER OWNER (RCZ-261, src/core/media/marker_owner.ts). The STORE id is minted
+// when this store is created and lives INSIDE it — a replaced or restored store carries
+// another; the INSTANCE id is a sidecar beside the store path, kept across a replacement.
+// Every marker this process lays records both, so a reconcile can tell this instance's
+// orphans (any store) from another instance's live markers on a shared media tree.
+database.exec(`
+	CREATE TABLE IF NOT EXISTS store_identity (
+		singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+		store_id TEXT NOT NULL
+	);
+`);
+database
+	.query('INSERT OR IGNORE INTO store_identity (singleton, store_id) VALUES (1, ?)')
+	.run(crypto.randomUUID());
+/** This store's id (RCZ-261) — minted with the store, kept inside it. */
+export const SESSION_STORE_ID = (
+	database.query('SELECT store_id FROM store_identity').get() as { store_id: string }
+).store_id;
+const instanceId =
+	sessionDbPath === ':memory:'
+		? crypto.randomUUID()
+		: readOrCreateInstanceId(`${sessionDbPath}.instance`);
+registerMarkerOwner(instanceId === null ? null : { instanceId, storeId: SESSION_STORE_ID });
 
 /** Every media key THIS store ever issued and has not yet settled (RCY-114). */
 export function listIssuedMediaKeys(): Set<string> {

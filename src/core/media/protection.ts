@@ -39,17 +39,19 @@ import {
 	existsSync,
 	fstatSync,
 	fsyncSync,
+	ftruncateSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readMediaAccessMode, readString } from '../../config/readers.ts';
@@ -59,6 +61,13 @@ import { writeAllSync } from '../files/durable.ts';
 import { type BoundedDirLister, openBoundedDirLister } from '../publication_host/bounded_dir.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { writeAtomicallySync } from './atomic.ts';
+import {
+	INSTANCE_ID_REGEX,
+	type MarkerOwner,
+	markerOwnerText,
+	readBounded,
+	readMarkerOwner,
+} from './marker_owner.ts';
 import {
 	imageEnvelopePcre,
 	MEDIA_ACTIVE_DOCUMENT_EXTENSIONS,
@@ -1898,13 +1907,13 @@ export function syncAuthMarkers(
 	if (dir === null) return []; // media root unset — feature off
 
 	mkdirSync(dir, { recursive: true, mode: AUTH_MARKER_DIR_MODE });
-	const keep = layValidMarkers(dir, values);
+	const keep = layValidMarkers(dir, values, ownership?.self ?? registeredMarkerOwner);
 
 	// Rotation: drop markers for values that are no longer valid — of THIS store only,
 	// or old enough to be nobody's (RCY-114, markerMinAgeMs).
 	for (const entry of readdirSync(dir)) {
 		if (keep.has(entry)) continue;
-		const minAgeMs = markerMinAgeMs(entry, reapGraceMs, ownership);
+		const minAgeMs = markerMinAgeMs(dir, entry, reapGraceMs, ownership);
 		if (minAgeMs !== null) dropRotatedMarker(join(dir, entry), Date.now() - minAgeMs, minAgeMs);
 	}
 	return settledIssuedKeys(dir, keep, ownership);
@@ -1927,17 +1936,122 @@ export interface MarkerOwnership {
 	 * this is a revocation, never a login in flight. Absent = none.
 	 */
 	readonly withheld?: ReadonlySet<string>;
+	/**
+	 * THIS instance (RCZ-261): a marker whose content names this instance is collected
+	 * after the login grace whatever STORE laid it — a replaced or restored store reaps
+	 * its own instance's orphans. Absent = the registered owner (session_store).
+	 */
+	readonly self?: MarkerOwner | null;
+}
+
+/**
+ * The owner the session store registered at open (RCZ-261) — what every marker this
+ * process lays records. Null until then (or when the instance id is unusable): markers
+ * are laid ownerless, the pre-RCZ-261 behaviour.
+ */
+let registeredMarkerOwner: MarkerOwner | null = null;
+
+/**
+ * Create `marker` if absent and make its content `text` — through ONE descriptor
+ * (create-if-absent, never a check-then-write on the path). The file EXISTS from the
+ * open on, so the credential never blinks while the owner line is rewritten; an
+ * unchanged marker is not written at all (its mtime, the reconcile's age, stays).
+ */
+export function stampMarker(marker: string, text: string): void {
+	const fd = openSync(marker, 'a+');
+	try {
+		// OWNERLESS (no registered owner): create only — never wipe a line another
+		// writer put there (CodeQL #9413/#9503: a racing writer's content survives).
+		if (text === '') return;
+		const wanted = Buffer.from(text, 'utf8');
+		const size = fstatSync(fd).size;
+		if (size === wanted.length) {
+			const held = Buffer.alloc(size);
+			if (readSync(fd, held, 0, size, 0) === size && held.equals(wanted)) return;
+		}
+		if (size > 0) ftruncateSync(fd, 0);
+		if (wanted.length > 0) writeAllSync(fd, wanted);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * The instance id kept at `sidecar` (RCZ-261): `<uuid> <the sidecar's own absolute path>`.
+ * Minted when absent, and RE-minted when the line is not one or names another path — a
+ * private dir copied to build a SECOND instance (a clone at another path) must not share
+ * the first one's identity, or each would reap the other's live markers. A fresh id is
+ * always fail-safe: it only turns the old id's markers foreign (they wait out the session
+ * cap). The same path on two machines (a copied container volume) cannot be told apart
+ * here — the docs say to delete the sidecar when cloning.
+ *
+ * Null — markers then stay ownerless, the pre-RCZ-261 behaviour — when the sidecar cannot
+ * be written: logged, never thrown (the session store opens at import; an identity problem
+ * must not stop logins).
+ */
+export function readOrCreateInstanceId(sidecar: string): string | null {
+	const at = resolve(sidecar);
+	const held = instanceIdHeldAt(at);
+	if (held !== null) return held;
+	const id = crypto.randomUUID();
+	try {
+		writeAtomicallySync(at, (temp) => {
+			writeFileSync(temp, `${id} ${at}\n`, { flag: 'wx', mode: 0o600 });
+		});
+		return id;
+	} catch (error) {
+		console.error(
+			`[media_protection] instance id not written at ${at}: ${(error as Error).message} — media auth markers stay ownerless`,
+		);
+		return null;
+	}
+}
+
+/** The id the sidecar at `at` holds FOR `at`; null when absent, garbage or another path's. */
+function instanceIdHeldAt(at: string): string | null {
+	let line: string;
+	try {
+		line = readBounded(at, INSTANCE_SIDECAR_MAX_BYTES).trimEnd();
+	} catch {
+		return null;
+	}
+	const space = line.indexOf(' ');
+	const id = line.slice(0, space);
+	return space > 0 && INSTANCE_ID_REGEX.test(id) && line.slice(space + 1) === at ? id : null;
+}
+
+/** A sidecar is one id and one absolute path (PATH_MAX 4096 on Linux). */
+const INSTANCE_SIDECAR_MAX_BYTES = 4200;
+
+/** Called once by session_store at open: whose markers this process lays and reaps. */
+export function registerMarkerOwner(owner: MarkerOwner | null): void {
+	registeredMarkerOwner = owner;
+}
+
+/** The owner markers laid now record. */
+export function currentMarkerOwner(): MarkerOwner | null {
+	return registeredMarkerOwner;
 }
 
 /** The age a not-live marker must reach before this pass unlinks it; null = never. */
 function markerMinAgeMs(
+	dir: string,
 	entry: string,
 	reapGraceMs: number,
 	ownership: MarkerOwnership | null,
 ): number | null {
 	if (ownership === null) return reapGraceMs;
 	if (ownership.withheld?.has(entry) === true) return 0;
-	return ownership.issued.has(entry) ? reapGraceMs : ownership.foreignMinAgeMs;
+	if (ownership.issued.has(entry)) return reapGraceMs;
+	return isThisInstances(join(dir, entry), ownership.self ?? registeredMarkerOwner)
+		? reapGraceMs
+		: ownership.foreignMinAgeMs;
+}
+
+/** Does the marker record THIS instance as its owner (any store)? */
+function isThisInstances(marker: string, self: MarkerOwner | null): boolean {
+	if (self === null) return false;
+	return readMarkerOwner(marker)?.instanceId === self.instanceId;
 }
 
 /** The issued, not-live keys whose marker is gone after the pass — the ledger may forget them. */
@@ -1959,7 +2073,7 @@ function settledIssuedKeys(
  * filename, and it never enters `keep` either — so a malformed value cannot
  * protect a marker from rotation by being passed in.
  */
-function layValidMarkers(dir: string, values: string[]): Set<string> {
+function layValidMarkers(dir: string, values: string[], owner: MarkerOwner | null): Set<string> {
 	const keep = new Set<string>();
 	for (const value of values) {
 		if (typeof value !== 'string' || !COOKIE_VALUE_REGEX.test(value)) {
@@ -1967,10 +2081,9 @@ function layValidMarkers(dir: string, values: string[]): Set<string> {
 			continue;
 		}
 		keep.add(value);
-		const marker = join(dir, value);
-		// ONE syscall (CodeQL #9503): create-if-absent, never truncate — no window
-		// between an existence check and the write.
-		writeFileSync(marker, '', { flag: 'a' });
+		// ONE descriptor (CodeQL #9503): create-if-absent, no window between an existence
+		// check and the write; a live key of this store is (re)stamped as this owner's.
+		stampMarker(join(dir, value), markerOwnerText(owner));
 	}
 	return keep;
 }
@@ -2009,10 +2122,10 @@ function dropRotatedMarker(marker: string, youngerThan: number, reapGraceMs: num
  * protection is re-enabled from the widget (so editors who already hold a cookie keep
  * media access instead of 404ing until their next login) and to collect orphans: a
  * marker can outlive its row only if the process died between the DELETE and the
- * unlink, or if the session database was replaced underneath it — the latter is NOT
- * collected promptly since RCY-114 (a replaced store's ledger is empty, so those markers
- * are foreign and wait out SESSION_ABSOLUTE_TTL_SECONDS + 1 min; RCZ-261 residual,
- * engineering/PRODUCTION.md §8.1).
+ * unlink, or if the session database was replaced underneath it. A replaced store's ledger
+ * is empty, but each marker records its OWNER (RCZ-261, marker_owner.ts): one of THIS
+ * instance is collected after the login grace whichever store laid it; another
+ * instance's, and an ownerless legacy one, wait out SESSION_ABSOLUTE_TTL_SECONDS + 1 min.
  *
  * (!) NOT CALLED AT BOOT, deliberately. The session store is repointable
  * (DEDALO_SESSION_DB_PATH) while the media root is not: the update's smoke boot starts
@@ -2054,7 +2167,10 @@ export const MARKER_REAP_GRACE_MS = 60_000;
  * validated against the strict hex grammar first — that check is the path-traversal
  * guard, not a formality.
  */
-export function layAuthMarker(value: string): void {
+export function layAuthMarker(
+	value: string,
+	owner: MarkerOwner | null = registeredMarkerOwner,
+): void {
 	// The tree is GONE (unmounted volume, dropped share): nothing is served out of it, so
 	// no marker can be missing from a gate no request ever reaches. Degrade — a throw here
 	// takes down the login door, and this also runs per session on the authenticated hot
@@ -2073,9 +2189,9 @@ export function layAuthMarker(value: string): void {
 		return;
 	}
 	mkdirSync(dir, { recursive: true, mode: AUTH_MARKER_DIR_MODE });
-	const marker = join(dir, value);
-	// ONE syscall (CodeQL #9413): create-if-absent, never truncate.
-	writeFileSync(marker, '', { flag: 'a' });
+	// ONE descriptor (CodeQL #9413): create-if-absent; the content records the OWNER
+	// (RCZ-261, marker_owner.ts) — the filename stays the credential.
+	stampMarker(join(dir, value), markerOwnerText(owner));
 }
 
 /**

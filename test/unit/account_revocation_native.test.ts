@@ -424,7 +424,9 @@ describe('the transition census is TOTAL, by derivation', () => {
 			join(import.meta.dir, '../../src/core/security/session_store.ts'),
 			'utf8',
 		);
-		expect(source).toContain("import { dropAuthMarker } from '../media/protection.ts';");
+		expect(source).toMatch(
+			/import \{[^}]*\bdropAuthMarker\b[^}]*\} from '\.\.\/media\/protection\.ts';/,
+		);
 		// And the fail-OPEN idiom is gone: nothing here frees a credential by deleting
 		// the row that names it. (A RATCHET, secondary to the behavioural legs below —
 		// the order itself is proved by driving the bare store functions.)

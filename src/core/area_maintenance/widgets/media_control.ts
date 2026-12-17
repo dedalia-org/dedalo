@@ -329,9 +329,9 @@ async function mediaControlSetAccessMode(
 	// already logged in keep media access instead of 404ing until their next login. This
 	// used to read the persisted day-global store; since the credential became
 	// per-session (2026-08-24) the sessions table IS the source of truth, and this same
-	// call collects the orphan markers THIS store issued (an unclean shutdown). Markers of
-	// a REPLACED/restored store are foreign to it (RCY-114) and wait out the absolute
-	// session cap (RCZ-261 residual — PRODUCTION.md §8.1).
+	// call collects the orphan markers THIS store issued (an unclean shutdown) and those
+	// that record THIS instance as owner — a REPLACED/restored store's included (RCZ-261,
+	// marker_owner.ts); another instance's and ownerless ones wait out the session cap.
 	if (effective !== false) {
 		const { reconcileStoreMarkers } = await import('../../security/session_media.ts');
 		reconcileStoreMarkers();

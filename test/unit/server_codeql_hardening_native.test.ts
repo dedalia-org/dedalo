@@ -30,8 +30,10 @@ import { handleTagRequest } from '../../src/core/components/component_text_area/
 import { safeDecodeTagId } from '../../src/core/components/component_text_area/tag_grammar.ts';
 import { readStagedDisplayName } from '../../src/core/media/ingest/staged_name_record.ts';
 import {
+	currentMarkerOwner,
 	layAuthMarker,
 	overrideMediaProtectionPathsForTests,
+	registerMarkerOwner,
 	syncAuthMarkers,
 } from '../../src/core/media/protection.ts';
 import { repointEnvelopeRaster } from '../../src/core/media/svg_overlay.ts';
@@ -365,12 +367,26 @@ describe('check-then-write races (#9503 #9413 #9566 #8089)', () => {
 		const lie = spyOn(fs, 'existsSync').mockImplementation((path) =>
 			String(path) === marker ? false : realExists(path),
 		);
+		// OWNERLESS lays (RCZ-261: no owner registered) only create: a racing writer's
+		// content survives. An OWNED lay rewrites the owner line in place — never by
+		// unlink + create, so the credential (the file) never blinks.
+		const registered = currentMarkerOwner();
+		registerMarkerOwner(null);
 		try {
 			layAuthMarker(value); // #9413
 			expect(readFileSync(marker, 'utf8')).toBe('concurrent');
 			syncAuthMarkers([value]); // #9503 (layValidMarkers)
 			expect(readFileSync(marker, 'utf8')).toBe('concurrent');
+			const inode = statSync(marker).ino;
+			const owner = {
+				instanceId: '11111111-1111-4111-8111-111111111111',
+				storeId: '22222222-2222-4222-8222-222222222222',
+			};
+			layAuthMarker(value, owner);
+			expect(readFileSync(marker, 'utf8')).toBe(`${owner.instanceId} ${owner.storeId}\n`);
+			expect(statSync(marker).ino, 'rewritten in place, never re-created').toBe(inode);
 		} finally {
+			registerMarkerOwner(registered);
 			lie.mockRestore();
 		}
 	});

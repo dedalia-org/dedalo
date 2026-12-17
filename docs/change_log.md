@@ -629,12 +629,13 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-rotate-fragment-bounds`.
 
-- **The media protection guide now explains that replacing or restoring the session store does not revoke media access, and how to revoke it.**
+- **Replacing or restoring the session store now also removes the old sessions' media access.**
 
-    Deleting the session store to log everyone out, or restoring it from an older backup, ends
-    those sessions in Dédalo, but their media access markers stay valid at the web server for up to
-    the absolute session lifetime. The guide describes how to remove them at the same time. See
-    [Media protection](./administration/configuration/media_protection.md#the-auth-cookie).
+    When the session store (`dedalo_ts_sessions.sqlite`) was deleted to log everyone out, or restored from a backup, the sessions it no longer held were refused at once, but their media access stayed valid at the web server for up to twelve hours (or forever, with `SESSION_ABSOLUTE_TTL_SECONDS=0`).
+
+    Each media access marker now records which installation and which session store created it. The hourly sweep removes this installation's markers that no current session holds, whichever store created them. It never touches the markers of another installation that shares the media tree. Markers created before this change are removed only after the session time limit, as before.
+
+    The installation's identity is kept in a new file, `dedalo_ts_sessions.sqlite.instance`, next to the session store. Keep it when you restore this installation. Delete it in the copy when you clone an installation into a container or machine at the same path.
 
 - **An upload no longer makes the whole server wait while it checks the user's upload space, and two new per-user upload limits apply.**
 

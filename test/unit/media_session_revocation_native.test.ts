@@ -24,16 +24,34 @@
  */
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+	type MarkerOwner,
+	markerOwnerText,
+	parseMarkerOwner,
+} from '../../src/core/media/marker_owner.ts';
+import {
+	currentMarkerOwner,
 	dropAuthMarker,
 	issueSessionMediaKey,
 	layAuthMarker,
 	MARKER_REAP_GRACE_MS,
 	MEDIA_AUTH_COOKIE,
 	overrideMediaProtectionPathsForTests,
+	readOrCreateInstanceId,
 	reconcileAuthMarkers,
 } from '../../src/core/media/protection.ts';
 import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
@@ -53,6 +71,8 @@ import {
 	listActiveMediaKeys,
 	listIssuedMediaKeys,
 	SESSION_COOKIE,
+	SESSION_DB_PATH,
+	SESSION_STORE_ID,
 	sessionMediaKeyOf,
 } from '../../src/core/security/session_store.ts';
 import { createRequestContext, handleRequest } from '../../src/server.ts';
@@ -234,7 +254,7 @@ describe('RCY-114 — a shared media tree: a reconcile collects only what ITS st
 		// and older than the login grace (the hourly sweep found it), younger than any
 		// session can live.
 		const otherInstance = 'e'.repeat(128);
-		layAuthMarker(otherInstance);
+		layAuthMarker(otherInstance, SIBLING); // RCZ-261: the marker records instance B
 		ageMarker(otherInstance);
 		// This store's own orphan: a session whose row is gone and whose marker was left
 		// behind (a crash between the unlink and the delete).
@@ -256,6 +276,111 @@ describe('RCY-114 — a shared media tree: a reconcile collects only what ITS st
 		expect(listIssuedMediaKeys().has(kept.key)).toBe(true);
 	});
 });
+
+describe('RCZ-261 — a marker records its owner {instance, store}', () => {
+	const self = (): MarkerOwner => mustOwner(currentMarkerOwner());
+	/** The same instance, a store that is not the current one (replaced / restored). */
+	const previousStore = (): MarkerOwner => ({ ...self(), storeId: OLD_STORE });
+
+	test('the open store registers this install’s owner: the store id lives IN the store, the instance id in its sidecar', () => {
+		const owner = self();
+		expect(owner.storeId).toBe(SESSION_STORE_ID);
+		expect(readFileSync(`${SESSION_DB_PATH}.instance`, 'utf8')).toBe(
+			`${owner.instanceId} ${resolve(`${SESSION_DB_PATH}.instance`)}\n`,
+		);
+		const session = loginAs(101);
+		expect(readFileSync(join(authDir, session.key), 'utf8')).toBe(markerOwnerText(owner));
+	});
+
+	test('a REPLACED store: the old store’s markers of this instance are gone after ONE reconcile', () => {
+		const orphans = ['1'.repeat(128), '2'.repeat(128)];
+		for (const key of orphans) {
+			layAuthMarker(key, previousStore());
+			ageMarker(key); // past the login grace, far younger than any session cap
+		}
+		const live = loginAs(101);
+		expect(
+			listIssuedMediaKeys().has(orphans[0] as string),
+			'the current store never issued them',
+		).toBe(false);
+
+		reconcileStoreMarkers();
+
+		for (const key of orphans) expect(existsSync(join(authDir, key))).toBe(false);
+		expect(existsSync(join(authDir, live.key))).toBe(true);
+	});
+
+	test('a SIBLING instance’s live marker is untouched; an ownerless one waits out the cap', () => {
+		const sibling = '3'.repeat(128);
+		layAuthMarker(sibling, SIBLING);
+		ageMarker(sibling);
+		const legacy = '4'.repeat(128);
+		layAuthMarker(legacy, null); // pre-RCZ-261: no owner line
+		ageMarker(legacy);
+
+		reconcileStoreMarkers();
+
+		expect(existsSync(join(authDir, sibling))).toBe(true);
+		expect(existsSync(join(authDir, legacy))).toBe(true);
+		expect(readFileSync(join(authDir, sibling), 'utf8')).toBe(markerOwnerText(SIBLING));
+		ageMarkerPastEverySession(legacy);
+		reconcileStoreMarkers();
+		expect(existsSync(join(authDir, legacy))).toBe(false);
+	});
+
+	test('a login inside the grace is never reaped, whichever store laid it', () => {
+		const inFlight = '5'.repeat(128);
+		layAuthMarker(inFlight, previousStore()); // fresh: younger than the login grace
+		reconcileStoreMarkers();
+		expect(existsSync(join(authDir, inFlight))).toBe(true);
+	});
+
+	test('a live key of this store is re-stamped as this store’s (a restored store’s live session)', () => {
+		const session = loginAs(102);
+		layAuthMarker(session.key, previousStore());
+		reconcileStoreMarkers();
+		expect(readFileSync(join(authDir, session.key), 'utf8')).toBe(markerOwnerText(self()));
+	});
+});
+
+describe('RCZ-261 — the instance sidecar', () => {
+	test('created once, stable, owner-only, bound to its own path', () => {
+		const sidecar = join(scratch, 'store.sqlite.instance');
+		const first = readOrCreateInstanceId(sidecar);
+		expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(readOrCreateInstanceId(sidecar), 'stable across opens (a restored store)').toBe(first);
+		expect(statSync(sidecar).mode & 0o777).toBe(0o600);
+		// A private dir COPIED to build a second instance: the copy names the first path,
+		// so the clone mints its own identity — it must never reap the original's markers.
+		const clone = join(scratch, 'clone', 'store.sqlite.instance');
+		mkdirSync(join(scratch, 'clone'));
+		copyFileSync(sidecar, clone);
+		const cloned = readOrCreateInstanceId(clone);
+		expect(cloned).not.toBeNull();
+		expect(cloned).not.toBe(first);
+		expect(readOrCreateInstanceId(clone)).toBe(cloned);
+		expect(readOrCreateInstanceId(sidecar), 'the original keeps its own').toBe(first);
+		// Garbage is replaced by a fresh id (always fail-safe), never trusted.
+		const broken = join(scratch, 'broken.instance');
+		writeFileSync(broken, 'not an id');
+		const minted = readOrCreateInstanceId(broken);
+		expect(minted).not.toBeNull();
+		expect(readOrCreateInstanceId(broken)).toBe(minted);
+		expect(parseMarkerOwner('x y')).toBeNull();
+		expect(parseMarkerOwner(markerOwnerText(SIBLING))).toEqual(SIBLING);
+	});
+});
+
+/** Another instance on the same media tree. */
+const SIBLING: MarkerOwner = {
+	instanceId: '99999999-9999-4999-8999-999999999999',
+	storeId: '88888888-8888-4888-8888-888888888888',
+};
+const OLD_STORE = '77777777-7777-4777-8777-777777777777';
+function mustOwner(owner: MarkerOwner | null): MarkerOwner {
+	if (owner === null) throw new Error('the session store registered no marker owner');
+	return owner;
+}
 
 /** The markers on disk now (the dir may not exist yet). */
 function markersOnDisk(): Set<string> {
