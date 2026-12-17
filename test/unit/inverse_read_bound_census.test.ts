@@ -20,10 +20,13 @@
  * NOT bound `findInverseReferenceLocators` on a hub: past the owner cap it takes
  * the above-cap statement that cross-joins every owner row before the LIMIT. So a
  * breakdown call is `bounded` only when the function first REFUSES a hub
- * (`inverseLocatorsExceed(…)` before the call) AND names a bound; a page reader
- * goes through the hub-bounded doors (`findInverseReferenceLocatorsBounded`,
- * `findInverseReferenceWindowBounded` — bounded by construction, censused here
- * so a new reader is seen).
+ * (`if (await inverseLocatorsExceed(…))` GUARDING the call — a probe whose
+ * answer is ignored is no refusal) AND names a bound; a page reader goes through
+ * the hub-bounded doors (`findInverseReferenceLocatorsBounded`,
+ * `findInverseReferenceWindowBounded`) — bounded by construction: DB work by
+ * the owner cap, the PAGE by `hubWindowLimit` (checked in the definition below,
+ * so a caller forwarding a raw request limit still reads a bounded page).
+ * The `unbounded` rows are SHRINK-ONLY by count too (UNBOUNDED_CEILING).
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -70,9 +73,9 @@ const SITES: Record<string, Row> = {
 	),
 	// bounded by C1 1f2ae522cf (RCY-130 review fold): RELATED_REFERENCES_PAGE
 	'src/core/relations/related.ts getReferences': bounded,
-	'src/core/relations/related.ts readInverseHop': unbounded(
-		'the related-graph walk hop (RCZ-013): COMPLETE by law — a cut closure is a wrong answer; charged per query, and the walk refuses past RELATED_CLOSURE_MAX_NODES (related_graph_complete_native)',
-	),
+	// the related-graph walk hop (RCZ-013): read at the node wall + 1 and REFUSED
+	// past it — complete within the wall, never a cut (review-diff 2026-12-17)
+	'src/core/relations/related.ts readInverseHop': bounded,
 	'src/core/relations/locator_source.ts computedIndexLocators': unbounded(
 		'the computed index source: a window-showing reader passes ceiling + 1 (relation_list targetCeiling, RCZ-018); the complete set stays for the export and the edit form',
 	),
@@ -95,6 +98,8 @@ const CALL =
 /** The breakdown read: a limit bounds its rows, not its DB work on a hub (RCZ-110). */
 const BREAKDOWN = 'findInverseReferenceLocators';
 /** The doors whose DB work is bounded whatever points at the record (RCY-158, RCZ-110). */
+/** The declared unbounded rows, at most this many — lowered when a row moves to `bounded`. */
+const UNBOUNDED_CEILING = 10;
 const HUB_BOUNDED_DOORS = new Set([
 	'findInverseReferenceLocatorsBounded',
 	'findInverseReferenceWindowBounded',
@@ -171,7 +176,8 @@ function inverseReadSites(file: string, source: string): Map<string, InverseRead
 function namesBound(call: string, before = '', module = '', read = ''): boolean {
 	if (HUB_BOUNDED_DOORS.has(read)) return true;
 	// a breakdown names a bound only behind a hub refusal (RCZ-110)
-	if (read === BREAKDOWN && !/\binverseLocatorsExceed\(/.test(before)) return false;
+	if (read === BREAKDOWN && !/\bif\s*\(\s*await\s+inverseLocatorsExceed\(/.test(before))
+		return false;
 	if (/\bscope\s*[:,}]/.test(call)) return true;
 	const value = /\blimit\s*:\s*([^,}\n]+)/.exec(call)?.[1]?.trim();
 	if (value !== undefined) return isBoundValue(value, module);
@@ -200,6 +206,22 @@ function declaresNumber(module: string, name: string): boolean {
 	return new RegExp(`\\bconst\\s+${name}\\s*(?::\\s*number\\s*)?=\\s*\\d[\\d_]*\\s*;`).test(module);
 }
 
+/** Whether the door `name`'s body (balanced braces) calls hubWindowLimit. */
+function doorClampsPage(code: string, name: string): boolean {
+	const start = code.search(new RegExp(`function\\s+${name}\\s*\\(`));
+	if (start < 0) return false;
+	const open = code.indexOf('{', code.indexOf(')', start));
+	let depth = 0;
+	for (let at = open; at < code.length; at += 1) {
+		if (code[at] === '{') depth += 1;
+		else if (code[at] === '}') {
+			depth -= 1;
+			if (depth === 0) return /\bhubWindowLimit\(/.test(code.slice(open, at));
+		}
+	}
+	return false;
+}
+
 function derivedSites(): Map<string, InverseReadSite> {
 	const all = new Map<string, InverseReadSite>();
 	for (const pattern of ['src/**/*.ts', 'tools/**/*.ts']) {
@@ -219,6 +241,27 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 	test('the derived call sites equal the declared set', () => {
 		expect([...found.keys()].sort()).toEqual(Object.keys(SITES).sort());
 		expect(found.size).toBeGreaterThanOrEqual(20); // floor: the scan still sees the sites
+	});
+
+	test('the unbounded rows never grow (shrink-only by count)', () => {
+		const declared = Object.values(SITES).filter((row) => row.kind === 'unbounded').length;
+		expect(declared).toBeGreaterThan(0); // FLOOR
+		expect(declared).toBeLessThanOrEqual(UNBOUNDED_CEILING);
+	});
+
+	test('the hub-bounded doors clamp their page in the definition (hubWindowLimit)', () => {
+		const code = stripComments(readFileSync(join(ROOT, DEFINITION), 'utf8'));
+		for (const door of HUB_BOUNDED_DOORS) {
+			expect(doorClampsPage(code, door), door).toBe(true);
+		}
+		// controls: a door body without the clamp, and one with it
+		expect(doorClampsPage('export async function d(l, limit) { return x(l, limit); }', 'd')).toBe(
+			false,
+		);
+		expect(
+			doorClampsPage('export async function d(l, n) { const limit = hubWindowLimit(n); }', 'd'),
+			true,
+		).toBe(true);
 	});
 
 	test('a bounded row names its bound; an unbounded row does not (shrink-only)', () => {
@@ -248,6 +291,9 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 		expect(namesBound('(l, { scope })', '', '', BREAKDOWN)).toBe(false);
 		const refused = 'if (await inverseLocatorsExceed(t, CEILING)) throw x;';
 		expect(namesBound('(l, { limit: 50 })', refused, '', BREAKDOWN)).toBe(true);
+		// a probe whose answer is ignored is no refusal (review-diff 2026-12-17)
+		const ignored = 'const big = await inverseLocatorsExceed(t, CEILING);';
+		expect(namesBound('(l, { limit: 50 })', ignored, '', BREAKDOWN)).toBe(false);
 		expect(namesBound('(l, { limit: false })', refused, '', BREAKDOWN)).toBe(false);
 		// the hub-bounded doors are bounded by construction, and censused
 		expect(namesBound('(l, { limit })', '', '', 'findInverseReferenceWindowBounded')).toBe(true);

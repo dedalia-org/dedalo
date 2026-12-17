@@ -87,9 +87,11 @@ export async function getReferences(
 /**
  * The COMPLETE same-section inverse hop of one graph node — the default graph
  * IO's half (RCZ-013). Charged on the request weight budget BEFORE its query
- * (K1: the walk's IO is the work that grows with the class). Its size is not
- * capped here: the walk's node wall (RELATED_CLOSURE_MAX_NODES) refuses a class
- * that outgrows it, loudly, never a cut.
+ * (K1: the walk's IO is the work that grows with the class). Read at the walk's
+ * node wall + 1 (review-diff 2026-12-17): a hop wider than the wall can never be
+ * part of a closure the walk accepts, so it is REFUSED here — before a hub's
+ * whole hit set is held in memory — with the wall's own refusal; a hop within it
+ * is complete, never a cut.
  */
 async function readInverseHop(
 	tipo: string,
@@ -98,10 +100,15 @@ async function readInverseHop(
 ): Promise<RelatedReference[]> {
 	chargeRequestBudget(RELATED_HOP_UNITS, 'related.inverse_hop');
 	const hits = await findInverseReferences(inverseHopFilter(tipo, sectionTipo, sectionId), {
-		limit: false,
+		limit: RELATED_CLOSURE_MAX_NODES + 1,
 		order: 'section_id',
 		sectionTipos: [sectionTipo],
 	});
+	if (hits.length > RELATED_CLOSURE_MAX_NODES) {
+		refuseClosure(
+			`relation graph too WIDE at ${sectionTipo}/${sectionId}: one hop holds more than ${RELATED_CLOSURE_MAX_NODES} nodes (component ${tipo})`,
+		);
+	}
 	return hits.map((hit) => inverseHopReference(hit, tipo));
 }
 
@@ -707,7 +714,9 @@ async function labelOfReference(
 	// THE EMITTER CHECK (security/scope_ledger.ts): a label is the referenced
 	// record's content — emitted only for a record the predicate admitted.
 	assertEmissionScoped('related.labelOfReference', reference.section_tipo, reference.section_id);
-	const { resolveCellValue } = await import('../resolve/relation_list.ts');
+	const { resolveCellValue, INTERACTIVE_TARGET_CEILING } = await import(
+		'../resolve/relation_list.ts'
+	);
 	const { getModelByTipo } = await import('../ontology/resolver.ts');
 	const unresolved: string[] = [];
 	const parts: string[] = [];
@@ -724,6 +733,9 @@ async function labelOfReference(
 			ddoTipo,
 			lang,
 			unresolved,
+			undefined,
+			// a label DISPLAYS: the interactive window of a forward relation (RCZ-018)
+			{ targetCeiling: INTERACTIVE_TARGET_CEILING },
 		);
 		if (value !== null && value.trim() !== '') parts.push(value);
 	}

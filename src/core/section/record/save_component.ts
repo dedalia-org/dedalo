@@ -1865,11 +1865,14 @@ async function mergeAppendForSave(
 }
 
 /**
- * The relation insert law bound to the save — the length-1 VERDICT door
- * (`validateRelationInsertVerdict`: constraint refusals throw exactly as
- * `validateRelationInsert`, a PHP-era drop answers its code + the matched
- * item). The merge supplies `existingItems = stored + accepted` per call and
- * that alone drives the dedup and the cap — the INSERT door's context.
+ * The relation insert law bound to the save — the BATCH verdict door
+ * (`validateRelationAppendVerdicts`, RCZ append_merge linear): ONE call per
+ * import with `existingItems = stored`; the batch's accepted locators join the
+ * dedup and the cap through `validateRelationInserts`' running indexes
+ * (`linked` / `capCounts`), never by re-adding them to `existingItems` (that
+ * would count each twice toward `data_limit`). Constraint refusals throw
+ * exactly as `validateRelationInsert`; a PHP-era drop answers its code + the
+ * matched item.
  *
  * (!) NO `storedItems`. That is the re-persist baseline of a REPLACE, whose
  * whole array is replayed through the door; append hands the law only

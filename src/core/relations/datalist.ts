@@ -361,12 +361,54 @@ const RECORD_LOCAL_LABEL_COLUMNS: ReadonlySet<string> = new Set([
  * dependencies are undeclared (deep paths), see {@link ANY_SECTION}.
  */
 async function datalistDependencies(sources: DatalistSources): Promise<string[] | null> {
-	for (const ddo of [...sources.labelDdos, ...sources.hideDdos]) {
+	if (!(await labelsAreRecordLocal([...sources.labelDdos, ...sources.hideDdos]))) return null;
+	// The option FILTER reads records too: a multi-hop path (X.portal → Y.field)
+	// makes the enumeration depend on Y's records (review-diff 2026-12-17). Its
+	// sections join the set; a step naming no section is unknown → the global gate.
+	const filterSections = filterPathSections(sources.filterGroup ?? []);
+	return filterSections === null
+		? null
+		: [...new Set([...sources.targetSections, ...filterSections])];
+}
+
+/** Whether every ddo reads a column holding the target record's own bytes. */
+async function labelsAreRecordLocal(ddos: readonly { tipo: string }[]): Promise<boolean> {
+	for (const ddo of ddos) {
 		const model = await getModelByTipo(ddo.tipo);
 		const column = model === null ? undefined : getComponentModel(model)?.column;
-		if (column === undefined || !RECORD_LOCAL_LABEL_COLUMNS.has(column)) return null;
+		if (column === undefined || !RECORD_LOCAL_LABEL_COLUMNS.has(column)) return false;
 	}
-	return sources.targetSections;
+	return true;
+}
+
+/** Every section a filter's path steps name; null when a step names none (unknown reads). */
+function filterPathSections(node: unknown): string[] | null {
+	const sections = new Set<string>();
+	return collectFilterSections(node, sections) ? [...sections] : null;
+}
+
+/** Walks a filter node into `sections`; false = a path step named no section. */
+function collectFilterSections(node: unknown, sections: Set<string>): boolean {
+	if (Array.isArray(node)) return node.every((child) => collectFilterSections(child, sections));
+	if (!isPlainObject(node)) return true;
+	const known = pathStepSections(node.path, sections);
+	const nested = Object.entries(node).every(
+		([key, child]) => key === 'path' || key === 'q' || collectFilterSections(child, sections),
+	);
+	return known && nested;
+}
+
+/** One path's step sections into `sections`; false = a step names none. */
+function pathStepSections(path: unknown, sections: Set<string>): boolean {
+	const named = (Array.isArray(path) ? path : []).map(stepSection);
+	for (const sectionTipo of named) if (sectionTipo !== null) sections.add(sectionTipo);
+	return !named.includes(null);
+}
+
+/** A path step's section_tipo, or null when it names none. */
+function stepSection(step: unknown): string | null {
+	const sectionTipo = isPlainObject(step) ? step.section_tipo : undefined;
+	return typeof sectionTipo === 'string' && sectionTipo !== '' ? sectionTipo : null;
 }
 
 /**

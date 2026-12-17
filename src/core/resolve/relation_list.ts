@@ -254,9 +254,12 @@ export interface CellValueResolveOptions {
 	 * bound) — never a silent cut, the inverse cell's own rule
 	 * (inverseCellItems, INVERSE_EMIT_CEILING). Each target resolved is charged
 	 * RELATED_CELL_UNITS on the request budget before it is read, at every depth.
-	 * Default INVERSE_EMIT_CEILING (every interactive reader: the relation_list
-	 * panel, Referencias, related labels, term labels); `false` = every target
-	 * — the EXPORT run, whose cell IS the data it writes (still charged).
+	 * DEFAULT `false` = every target: a value that may be WRITTEN somewhere (the
+	 * export run, a diffusion term label, any reader that never opted in) is
+	 * the data, never a display cut (review-diff S2, 2026-12-17). The
+	 * interactive readers OPT IN with {@link INTERACTIVE_TARGET_CEILING}: the
+	 * relation_list panel rows, Referencias, related labels. Nested cell reads
+	 * inherit the caller's choice through this same options object.
 	 */
 	targetCeiling?: number | false;
 	/**
@@ -765,9 +768,16 @@ async function expandRelationTargets(
 	return targets;
 }
 
-/** The cell's target ceiling (RCZ-018): the caller's, else the interactive default. */
+/**
+ * The window an INTERACTIVE reader shows of a forward relation cell (RCZ-018):
+ * the inverse cell's own ceiling. Passed as `targetCeiling` by the readers that
+ * only display (the default is every target).
+ */
+export const INTERACTIVE_TARGET_CEILING: number = INVERSE_EMIT_CEILING;
+
+/** The cell's target ceiling (RCZ-018): the caller's, else every target. */
 function targetCeilingOf(opts: CellValueResolveOptions | undefined): number | false {
-	return opts?.targetCeiling ?? INVERSE_EMIT_CEILING;
+	return opts?.targetCeiling ?? false;
 }
 
 /** A computed locator source reads one past the ceiling (to know it was cut); none = all. */
@@ -1693,7 +1703,8 @@ async function relationListGrid(
 				lang,
 				unresolved,
 				undefined,
-				{ loadRecord },
+				// the panel DISPLAYS: its window of a forward relation (RCZ-018)
+				{ loadRecord, targetCeiling: INTERACTIVE_TARGET_CEILING },
 			);
 			if (value !== null) cell.value = value;
 			data.push(cell);

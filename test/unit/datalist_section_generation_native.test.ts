@@ -26,11 +26,18 @@
  *     write during its build keeps it out of the memo, and a write to ANY
  *     section evicts it once memoized (a narrowing that ignored the deep path
  *     would serve stale labels).
+ *  7. FILTER HOPS (review-diff 2026-12-17): a list over test183 whose
+ *     fixed_filter hops test183.test185 → test38.test164 depends on test38's
+ *     records too — a test38 write during the build keeps it out of the memo, and one after
+ *     evicts it; an unrelated write still keeps it.
+ *  Legs 2, 3 and 7 floor at TWO write rounds inside the build (one round can
+ *  land before the build's generation snapshot).
  *
  * Mutants (each red, then reverted): rememberDatalist asking the global
  * mayMemoizeDerivedAt → 2 red; the section mark not set on notify → 1 and 3
  * red; the clear-epoch check removed → 4 red; the emission memo bypassed → 5
- * red; datalistDependencies answering the target sections always → 6 red.
+ * red; datalistDependencies answering the target sections always → 6 red;
+ * the filter's path sections left out of the dependencies → 7 red.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -80,6 +87,37 @@ const DEEP_PROPERTIES = {
 	},
 };
 
+/** The select over test183 whose option filter hops (portal test185) into test38 (leg 7). */
+const HOP_HOST = 'test183';
+const HOP_SECTION = 'test38';
+const HOP_PROPERTIES = {
+	source: {
+		request_config: [
+			{
+				sqo: {
+					section_tipo: [{ source: 'section', value: [HOP_HOST] }],
+					fixed_filter: [
+						{
+							source: 'fixed_dato',
+							operator: '$and',
+							value: [
+								{
+									q: 'zzdlgen-hop',
+									path: [
+										{ section_tipo: HOP_HOST, component_tipo: 'test185' },
+										{ section_tipo: HOP_SECTION, component_tipo: 'test164' },
+									],
+								},
+							],
+						},
+					],
+				},
+				show: { ddo_map: [{ tipo: 'test187', parent: HOP_HOST, section_tipo: HOP_HOST }] },
+			},
+		],
+	},
+};
+
 /** Build `tipo`'s list while `during` runs over and over; was it memoized? */
 async function buildWhile(
 	tipo: string,
@@ -117,13 +155,13 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 
 	test('2. a build while an UNRELATED section is written is memoized', async () => {
 		const { memoized, rounds } = await buildWhile('zzdlgen1', () => fireSaveEvent(UNRELATED));
-		expect(rounds).toBeGreaterThan(0);
+		expect(rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
 		expect(memoized).toBe(true);
 	});
 
 	test('3. CONTROL: a build while the TARGET section is written is not memoized', async () => {
 		const { memoized, rounds } = await buildWhile('zzdlgen2', () => fireSaveEvent(SECTION));
-		expect(rounds).toBeGreaterThan(0);
+		expect(rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
 		expect(memoized).toBe(false);
 	});
 
@@ -176,5 +214,18 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		const local = await getDatalist('zzdlgen6', PROPERTIES, OWNER, LANG);
 		await fireSaveEvent(UNRELATED);
 		expect(await getDatalist('zzdlgen6', PROPERTIES, OWNER, LANG)).toBe(local);
+	});
+
+	test('7. FILTER HOPS: the hop section gates the memo and evicts it', async () => {
+		const during = await buildWhile('zzdlgen7', () => fireSaveEvent(HOP_SECTION), HOP_PROPERTIES);
+		expect(during.rounds).toBeGreaterThan(1); // FLOOR: writes landed inside the build
+		expect(during.memoized).toBe(false);
+		clearDatalistCache();
+		const first = await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG);
+		expect(await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG)).toBe(first); // FLOOR: it memoizes
+		await fireSaveEvent(UNRELATED);
+		expect(await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG)).toBe(first); // still narrowed
+		await fireSaveEvent(HOP_SECTION);
+		expect(await getDatalist('zzdlgen7', HOP_PROPERTIES, OWNER, LANG)).not.toBe(first);
 	});
 });

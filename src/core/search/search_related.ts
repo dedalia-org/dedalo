@@ -1218,9 +1218,10 @@ export interface BoundedInverseBreakdown {
  */
 export async function findInverseReferenceLocatorsBounded(
 	locator: RelatedLocatorFilter,
-	limit: number,
+	requestedLimit: number,
 	options: { ownerCap?: number } = {},
 ): Promise<BoundedInverseBreakdown> {
+	const limit = hubWindowLimit(requestedLimit);
 	const tables = await getRelationTables();
 	await requireRelationIndex(tables);
 	const ownerCap = resolveBreakdownOwnerCap([locator], options.ownerCap);
@@ -1231,6 +1232,18 @@ export async function findInverseReferenceLocatorsBounded(
 	// more than `ownerCap` locators exist; a page wider than the cap (never in
 	// production: INVERSE_EMIT_CEILING < cap) still never reports fewer than it shows
 	return { hits, total: Math.max(ownerCap, hits.length), totalIsLowerBound: true };
+}
+
+/**
+ * The page size a hub-bounded door serves, whatever its caller asked
+ * (review-diff 2026-12-17): an integer in [1, BREAKDOWN_OWNER_CAP]. The doors
+ * bound their DB work by the owner cap; this bounds the PAGE the same way, so a
+ * caller forwarding a raw request limit cannot turn either door into an
+ * install-sized read (inverse_read_bound_census counts the doors bounded on it).
+ */
+export function hubWindowLimit(limit: number): number {
+	const whole = Number.isFinite(limit) ? Math.floor(limit) : BREAKDOWN_OWNER_CAP;
+	return Math.min(Math.max(1, whole), BREAKDOWN_OWNER_CAP);
 }
 
 /** What {@link findInverseReferenceWindowBounded} answers. */
@@ -1250,9 +1263,11 @@ export interface BoundedInverseWindow extends BoundedInverseBreakdown {
  *  - at or under the owner cap: the plain breakdown + the owner count grouped
  *    by section (both bounded by the cap — the probe proved it);
  *  - above it (a hub): the page's owners from the index alone (offset + limit
- *    of them), carried into the shared arms; the total is the cap, flagged a
- *    LOWER bound; the sections are the DISTINCT owner sections of the index rows
- *    (index-only — still a read of the hub's index rows, the RCY-158 residue).
+ *    of them), carried into the shared arms; the owners counted up to cap + 1
+ *    (index only): at or under the cap the total is exact, above it a LOWER
+ *    bound that always offers the next page (hubLowerBound); the sections are
+ *    the DISTINCT owner sections of the index rows (index-only — still a read
+ *    of the hub's index rows, the RCY-158 residue).
  * `ownerCap` is the downward-only TEST SEAM of findInverseReferenceLocators.
  */
 export async function findInverseReferenceWindowBounded(
@@ -1267,22 +1282,60 @@ export async function findInverseReferenceWindowBounded(
 	const tables = await getRelationTables();
 	await requireRelationIndex(tables);
 	const ownerCap = resolveBreakdownOwnerCap([locator], window.ownerCap);
+	const limit = hubWindowLimit(window.limit);
 	const place: HubWindowPlace = {
 		offset: window.offset ?? 0,
 		sectionTipos: window.sectionTipos ?? 'all',
 	};
 	// the probe is narrowed like the page: a hub elsewhere is no hub for this window
 	if ((await probeOwnerRows(locator, ownerCap + 1, place.sectionTipos)) <= ownerCap) {
-		return await underCapWindow(locator, window.limit, place, ownerCap);
+		return await underCapWindow(locator, limit, place, ownerCap);
 	}
-	const hits = await hubPage(locator, window.limit, tables, place);
+	const hits = await hubPage(locator, limit, tables, place);
 	const sections = await hubOwnerSections(locator, place.sectionTipos);
+	// The probe counts LOCATORS (one index row each); the total is OWNERS. Many
+	// locators per owner can make a "hub" of few owners: counted exactly (the
+	// distinct-owner count stops at cap + 1).
+	const owners = await hubOwnerCount(locator, place.sectionTipos, ownerCap + 1);
+	if (owners <= ownerCap) return { hits, total: owners, totalIsLowerBound: false, sections };
 	return {
 		hits,
-		total: Math.max(ownerCap, place.offset + hits.length),
+		total: hubLowerBound(ownerCap, place.offset, hits.length, limit),
 		totalIsLowerBound: true,
 		sections,
 	};
+}
+
+/**
+ * A hub's reported total — a LOWER bound that never strands a page (review-diff
+ * S2, 2026-12-17): at least the cap, at least what this window has seen, and
+ * ONE MORE while the page came back full, so a paginator that stops at
+ * `total` always offers the next page past the cap (the total grows as the
+ * reader pages; an empty page past the end settles it).
+ */
+function hubLowerBound(ownerCap: number, offset: number, shown: number, limit: number): number {
+	const seen = Math.max(0, Math.floor(offset)) + shown;
+	return Math.max(ownerCap, shown >= Math.max(1, Math.floor(limit)) ? seen + 1 : seen);
+}
+
+/** Distinct owners of the locator (owners in `sectionTipos`), counted up to `ceiling` — index only. */
+async function hubOwnerCount(
+	locator: RelatedLocatorFilter,
+	sectionTipos: readonly string[] | 'all',
+	ceiling: number,
+): Promise<number> {
+	const params: string[] = [];
+	const push = (value: string): string => {
+		params.push(value);
+		return `$${params.length}`;
+	};
+	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
+	const rows = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM (SELECT 1 FROM matrix_relation_index r WHERE ${clause}
+		 GROUP BY r.section_tipo, r.section_id LIMIT ${ceiling}) owners`,
+		params,
+	)) as { n: number }[];
+	return Number(rows[0]?.n ?? 0);
 }
 
 /** At or under the owner cap: the plain page + the owner count grouped by section. */

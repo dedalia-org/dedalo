@@ -68,4 +68,9 @@ describe('RCZ-104: person tag cuts count code points', () => {
 		expect(client).toContain("import {safe_tag_label} from './tag_label.js'");
 		expect(client).not.toMatch(/label\.substring\(0,\s*22\)/);
 	});
+
+	test('5. only the server person label trims: a client-rebuilt tag keeps its bytes (review-diff)', () => {
+		expect(safe_tag_label('  index label ')).toBe('  index label ');
+		expect(personTagLabel('  AB ')).toBe('AB');
+	});
 });

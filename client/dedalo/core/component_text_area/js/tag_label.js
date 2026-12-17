@@ -22,14 +22,16 @@ export const TAG_LABEL_MAX_UNITS = 22
 /**
 * SAFE_TAG_LABEL
 * '-' → '_' (the field separator) and clipped to TAG_LABEL_MAX_UNITS units on a
-* code-point boundary.
+* code-point boundary. It does NOT trim: the client's tag labels never were
+* trimmed (a rebuilt tag keeps its bytes); the server's person label trims
+* before it clips (tags_persons.ts personTagLabel).
 * @param {string} label
 * @returns {string}
 */
 export const safe_tag_label = function(label) {
 
 	let clipped = ''
-	for (const code_point of String(label).trim().replace(/-/g, '_')) {
+	for (const code_point of String(label).replace(/-/g, '_')) {
 		if (clipped.length + code_point.length > TAG_LABEL_MAX_UNITS) {
 			break
 		}

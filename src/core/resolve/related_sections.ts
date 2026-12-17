@@ -47,6 +47,7 @@ import { findInverseReferences, type InverseReferenceHit } from '../search/searc
 import type { Principal } from '../security/permissions.ts';
 import {
 	authorizedRelationListColumns,
+	INTERACTIVE_TARGET_CEILING,
 	positiveWindowLimit,
 	RELATED_CELL_UNITS,
 	relationListCellCount,
@@ -270,6 +271,9 @@ async function cellEntry(
 		columnTipo,
 		lang,
 		unresolved,
+		undefined,
+		// Referencias DISPLAYS: the interactive window of a forward relation (RCZ-018)
+		{ targetCeiling: INTERACTIVE_TARGET_CEILING },
 	);
 	return {
 		model: (await getModelByTipo(columnTipo)) ?? '',

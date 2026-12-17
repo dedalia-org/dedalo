@@ -69,3 +69,6 @@ cross it, never half of one. ONE clip for both sides: `client/dedalo/core/compon
 (`safe_tag_label`), imported by the server person tag (tags_persons.ts) and the client's
 `build_data_tag`. Byte change only for names with astral characters at a cut. Gate:
 `test/unit/tags_persons_code_points.test.ts`.
+The clip does not trim (review-diff 2026-12-17): the client's `build_data_tag` kept a typed label's
+whitespace before RCZ-104 and still does; the server person tag trims before clipping
+(`safe_tag_label(label.trim())`). Gate leg 5.

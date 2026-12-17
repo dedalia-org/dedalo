@@ -124,3 +124,26 @@
   `N+`) — not added here; the hub owner ordering still reads the hub's index rows (the adopted
   index above serves it).
 - **Gate reconciliation:** no parity fixture holds an index over 10,000 owners; no fixture change.
+
+## Addendum 2026-12-17 — review-diff fold of RCZ-018 / RCZ-110
+
+- **The forward-cell window is OPT-IN (supersedes "every interactive reader" as the default).**
+  `CellValueResolveOptions.targetCeiling` now defaults to `false` (every target): a value that
+  may be WRITTEN — a diffusion term label (`getTermByLocator`), an export cell, any reader that
+  never opted in — is the data, never `… (N)`. The relation_list panel rows, Referencias
+  (`related_sections.ts`) and related labels (`related.ts labelOfReference`) pass
+  `INTERACTIVE_TARGET_CEILING` (= 500); their wire is unchanged. Under the RCZ-018 default the
+  window had also cut published term labels composed of a relation over 500 targets. OPEN
+  (tree lane): interactive term labels (`ts_object/term_resolver.ts cellOptsOf`) do not yet
+  thread the window, so they resolve every target. Gate `relation_forward_cell_bounded_native`
+  legs 3 (no opt-in = every target), 4 (the panel shows the window), 5 (export walk outcome).
+  Mutants: default back to the window → 3; the panel's opt-in dropped → 4.
+- **A hub index total never strands a page (supersedes "pagination.total is the cap").** The hub
+  branch counts DISTINCT owners up to cap + 1 (index only): at or under the cap the total is
+  EXACT (a hub of few owners holding many locators each), above it a lower bound =
+  max(cap, offset + page shown, + 1 while the page came back full) — so the vanilla paginator,
+  which stops at `total`, always offers the page after a full one and walks every owner past the
+  cap. Still not flagged on the wire (OPEN as above). Both hub-bounded doors clamp their page to
+  [1, cap] (`hubWindowLimit`). Gate `relation_index_hub_bounded_native` legs P (a paginator
+  walks all 30 owners past a cap of 8) and O (3 owners × 4 locators under a locator cap of 11 →
+  exact 3). Mutants: lookahead dropped → W, P, R; owner count dropped → O.

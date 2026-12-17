@@ -100,7 +100,7 @@ export interface PersonTagElement {
  * bytes (tag_label.js), so a tag either side builds is storable and parses.
  */
 export function personTagLabel(label: string): string {
-	return safe_tag_label(label);
+	return safe_tag_label(label.trim());
 }
 
 /**

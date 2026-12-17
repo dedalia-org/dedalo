@@ -108,6 +108,10 @@ function linkedIds(response: { body: unknown }): number[] {
 }
 
 beforeAll(async () => {
+	// a killed earlier run leaves zzta1/1 and its counter behind: sweep first, so the
+	// section starts empty and the fresh id IS the sentinel 1 (review-diff 2026-12-17)
+	await sweepScratchSectionActivityRows(SECTION);
+	await dropSituation(S);
 	await ensureSituation(S);
 	table = (await getMatrixTableFromTipo(SECTION)) ?? '';
 	expect(table, 'FLOOR: the scratch section resolves a table').not.toBe('');

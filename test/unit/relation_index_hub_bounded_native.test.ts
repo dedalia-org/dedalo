@@ -25,11 +25,18 @@
  *      seed) through the door: the index item's entries are the page, and no
  *      statement of the whole read carries more than offset + page rows or
  *      counts the owners.
+ *   P. PAST THE CAP — a paginator that stops at `pagination.total` (the vanilla
+ *      client) walks EVERY owner of the hub: the lower bound always offers the
+ *      page after a full one (review-diff S2 2026-12-17: total = the cap
+ *      stranded every owner past it).
+ *   O. FEW OWNERS, MANY LOCATORS — a hub by its index rows (locators) whose
+ *      owners fit under the cap reports the EXACT owner total, unflagged.
  *
  * Mutants (each red, 2026-12-17): the readers back on the plain breakdown +
  * countInverseReferences (HEAD relation_index.ts) → R; hub branch removed
  * (always the under-cap read) → W, N; hub offset dropped → W; hub sections
- * narrowing dropped → N.
+ * narrowing dropped → N; the full-page lookahead dropped → P; the owner count
+ * dropped (every hub a lower bound) → O.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -57,8 +64,13 @@ const TOTAL = A_OWNERS + B_OWNERS;
 const CAP = 8;
 const PAGE = 5;
 const OFFSET = 5;
-/** A hub window's lower-bound total at OFFSET: the cap, or the rows it has seen past it. */
-const HUB_TOTAL_SEEN = Math.max(CAP, OFFSET + PAGE);
+/** A hub window's lower-bound total at OFFSET: the cap, or what it has seen + 1 (a full page). */
+const HUB_TOTAL_SEEN = Math.max(CAP, OFFSET + PAGE + 1);
+/** Leg O: a second target pointed at by few owners through many portals each. */
+const HUB2 = 2;
+const OWNER_C = 'zzrih7';
+const PORTALS_C = ['zzrih8', 'zzrih9', 'zzrih10', 'zzrih11'];
+const C_OWNERS = 3;
 /** The index reads this relation type (config_relation.relation_type). */
 const TYPE = 'dd151';
 
@@ -89,11 +101,26 @@ const S = situation({
 		{ tipo: PORTAL_A, parent: OWNER_A, model: 'component_portal' },
 		{ tipo: OWNER_B, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
 		{ tipo: PORTAL_B, parent: OWNER_B, model: 'component_portal' },
+		{ tipo: OWNER_C, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+		...PORTALS_C.map((tipo) => ({ tipo, parent: OWNER_C, model: 'component_portal' })),
 	],
 	records: [
 		{ section_tipo: TARGET, section_id: HUB, columns: {} },
 		...Array.from({ length: A_OWNERS }, (_, i) => owner(OWNER_A, PORTAL_A, i + 1)),
 		...Array.from({ length: B_OWNERS }, (_, i) => owner(OWNER_B, PORTAL_B, i + 1)),
+		{ section_tipo: TARGET, section_id: HUB2, columns: {} },
+		...Array.from({ length: C_OWNERS }, (_, i) => ({
+			section_tipo: OWNER_C,
+			section_id: i + 1,
+			columns: {
+				relation: Object.fromEntries(
+					PORTALS_C.map((portal) => [
+						portal,
+						[{ section_tipo: TARGET, section_id: HUB2, type: TYPE, from_component_tipo: portal }],
+					]),
+				),
+			},
+		})),
 	],
 });
 
@@ -192,6 +219,36 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			lower: false,
 		});
 		expect(page.sections).toEqual([OWNER_A, OWNER_B]);
+	}, 60_000);
+
+	test('P. a paginator that stops at the total walks EVERY owner past the cap', async () => {
+		const seen: string[] = [];
+		let offset = 0;
+		let total = 1;
+		for (let guard = 0; offset < total && guard < 20; guard++) {
+			const page = await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
+				limit: PAGE,
+				offset,
+				ownerCap: CAP,
+			});
+			seen.push(...keys(page.hits));
+			total = page.total;
+			offset += PAGE; // the client: next_page_offset = offset + limit, offered while < total
+		}
+		expect(seen).toEqual(expectedPage(0, TOTAL));
+	}, 60_000);
+
+	test('O. a hub of few owners (many locators each) reports the exact owner total', async () => {
+		const locator = { type: TYPE, section_tipo: TARGET, section_id: HUB2 };
+		const page = await searchRelated.findInverseReferenceWindowBounded(locator, {
+			limit: PAGE,
+			ownerCap: C_OWNERS * PORTALS_C.length - 1, // a hub by its locators
+		});
+		expect(page.hits.length).toBeGreaterThan(0); // FLOOR
+		expect({ total: page.total, lower: page.totalIsLowerBound }).toEqual({
+			total: C_OWNERS,
+			lower: false,
+		});
 	}, 60_000);
 
 	test('R. readRelationIndexData of a hub page reads a page, counts nothing', async () => {
