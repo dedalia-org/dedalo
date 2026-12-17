@@ -1061,7 +1061,7 @@ describe.skipIf(apacheMissing && !LINUX)(
 		test('(j) RCZ-037: `httpd -t -f backend.conf` fails while the runtime dir is absent, passes once it exists', () => {
 			const root = mkdtempSync(join(DIR, 'runtime_'));
 			const input = siteInput(root, freePort(), join(root, 'engine.sock'), true, 'private');
-			const backend = localBackend(join(root, 'backend', 'zzrt'), 'zzrt', freePort());
+			const backend = localBackend(join(root, 'backend', 'zzrtdir'), 'zzrtdir', freePort());
 			mkdirSync(backend.dir, { recursive: true });
 			const conf = runnableBackendConf(renderApacheBackend(input, backend), backend);
 			const run = join(backend.dir, 'run');
