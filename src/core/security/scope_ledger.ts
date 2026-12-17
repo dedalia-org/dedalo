@@ -90,6 +90,13 @@ export interface RecordScopeLedger {
 	recordless?: string;
 	/** Section tipo → the ids the predicate admitted (filled only while armed). */
 	readonly admitted: Map<string, Set<number>>;
+	/**
+	 * The request's principal is a global admin bound by their OWN dd478 list
+	 * (RCZ-296, the RCY-163 class): judged like any scoped principal. Set by the
+	 * dispatch door while armed ({@link isRestrictedAdmin}); an unrestricted admin
+	 * stays unjudged — no record key binds them.
+	 */
+	restrictedAdmin?: boolean;
 }
 
 /** A fresh, empty ledger — one per request (api/dispatch.ts runHandlerScoped). */
@@ -166,9 +173,34 @@ function judgedRequest(): RecordScopeLedger | null {
 	const context = currentRequestContext();
 	const ledger = context?.recordScope;
 	if (ledger === undefined || !scopeGuardArmed()) return null;
-	const principal = context?.principal;
-	if (principal === undefined || principal.isGlobalAdmin) return null;
-	return ledger;
+	return isJudgedPrincipal(context?.principal, ledger) ? ledger : null;
+}
+
+/**
+ * A SCOPED principal — the ones both checks judge: any non-admin, and a global admin
+ * bound by their own dd478 list (RCZ-296: before, every global admin was skipped,
+ * so no backstop saw a door that ignored a restricted admin's list).
+ */
+export function isJudgedPrincipal(
+	principal: { readonly isGlobalAdmin: boolean } | undefined,
+	ledger: RecordScopeLedger,
+): boolean {
+	if (principal === undefined) return false;
+	return !principal.isGlobalAdmin || ledger.restrictedAdmin === true;
+}
+
+/**
+ * Is this principal a global admin bound by their own dd478 list? Asked ONCE per
+ * request by the dispatch door, only while armed (a test process / dev server), so
+ * production pays nothing. Dynamic import: filter_records is a security sibling the
+ * ledger otherwise does not need.
+ */
+export async function isRestrictedAdmin(
+	principal: { readonly isGlobalAdmin: boolean; readonly userId: number } | undefined,
+): Promise<boolean> {
+	if (principal === undefined || !principal.isGlobalAdmin || !scopeGuardArmed()) return false;
+	const { globalAdminAllowList } = await import('./filter_records.ts');
+	return (await globalAdminAllowList(principal))?.unrestricted === false;
 }
 
 /**
@@ -201,6 +233,7 @@ export function assertDoorAnswerScoped(
 	door: string,
 	records: string,
 	ledger: RecordScopeLedger,
+	globalAdmin = false,
 ): void {
 	if (records === 'scoped' && !ledger.consulted && ledger.recordless === undefined) {
 		throw new DedaloError('internal.invariant', {
@@ -208,7 +241,8 @@ export function assertDoorAnswerScoped(
 			coordinates: { door },
 		});
 	}
-	if (records === 'admin_only') {
+	// a restricted global admin is judged for the record key, but IS a global admin
+	if (records === 'admin_only' && !globalAdmin) {
 		throw new DedaloError('internal.invariant', {
 			message: `${door}: answered a principal that is no global admin (security/record_scope_doors.ts classifies it 'admin_only')`,
 			coordinates: { door },

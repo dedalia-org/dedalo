@@ -50,6 +50,8 @@ import { RECORD_SCOPE_POSTURE } from '../security/record_scope_doors.ts';
 import type { StagedConfigCollector } from '../security/request_context.ts';
 import {
 	assertDoorAnswerScoped,
+	isJudgedPrincipal,
+	isRestrictedAdmin,
 	newRecordScopeLedger,
 	type RecordScopeLedger,
 	scopeGuardArmed,
@@ -1657,6 +1659,9 @@ async function runHandlerScoped(
 	const { runWithRequestContext } = await import('../security/request_context.ts');
 	const { runWithRequestLangs, seedRequestLangs } = await import('../resolve/request_lang.ts');
 	const recordScope = newRecordScopeLedger();
+	// RCZ-296: a global admin bound by their own dd478 list is a JUDGED principal
+	// (asked only while armed — scope_ledger.ts isRestrictedAdmin).
+	recordScope.restrictedAdmin = await isRestrictedAdmin(context.principal);
 	// The staged machine-name config collector — EAGER, one per request, so every
 	// derived context below shares it (request_context.ts `stagedConfig`).
 	const stagedConfig = newStagedConfigCollector();
@@ -1726,18 +1731,24 @@ function judgeRecordScope(
 	recordScope: RecordScopeLedger,
 	result: ApiResult,
 ): void {
-	if (!judgedAnswer(context, result)) return;
+	if (!judgedAnswer(context, recordScope, result)) return;
 	const door = `${rqo.dd_api ?? 'dd_core_api'}:${rqo.action}`;
 	const posture = RECORD_SCOPE_POSTURE.get(door);
 	if (posture === undefined) return;
-	assertDoorAnswerScoped(door, posture.records, recordScope);
+	assertDoorAnswerScoped(door, posture.records, recordScope, context.principal?.isGlobalAdmin);
 }
 
-/** Armed, a scoped principal (no global admin), and an `ok` answer: the answers the door check judges. */
-function judgedAnswer(context: ApiRequestContext, result: ApiResult): boolean {
+/**
+ * Armed, a SCOPED principal (a non-admin, or a global admin bound by their own dd478
+ * list — RCZ-296), and an `ok` answer: the answers the door check judges.
+ */
+function judgedAnswer(
+	context: ApiRequestContext,
+	recordScope: RecordScopeLedger,
+	result: ApiResult,
+): boolean {
 	if (!scopeGuardArmed()) return false;
-	const principal = context.principal;
-	if (principal === undefined || principal.isGlobalAdmin) return false;
+	if (!isJudgedPrincipal(context.principal, recordScope)) return false;
 	return (result.body as { ok?: unknown } | undefined)?.ok === true;
 }
 

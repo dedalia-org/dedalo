@@ -30,6 +30,7 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { applyDataframeDeletePolicy } from '../../src/core/relations/dataframe.ts';
 import { currentRecordWithholding } from '../../src/core/relations/relation_core.ts';
+import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
 import {
@@ -44,8 +45,15 @@ import {
 	scopeRecords,
 } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import {
+	assertDoorAnswerScoped,
+	assertEmissionScoped,
+	isRestrictedAdmin,
+	newRecordScopeLedger,
+} from '../../src/core/security/scope_ledger.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { openExportGrid } from '../../src/diffusion/export/index.ts';
+import { isExternalReferenceSection } from '../../src/external/api/index.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import { readableCompanyEntityId } from '../../tools/tool_numisdata_acquisition/server/index.ts';
 import {
@@ -270,6 +278,42 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 		expect(await frontierRecordAllowed(scope(CONTROL) as never, SECTION, OUT_OF_LIST)).toBe(true);
 	});
 
+	// RCZ-115: the admin arm ran BEFORE the locator carve-outs — with a dd128 entry in
+	// the list, root's author locator (dd128/-1, a label every reader resolves) was
+	// refused, so a restricted admin's export of any authored column died.
+	test('the frontier keeps the carve-outs for a restricted admin (root author label)', async () => {
+		const scope = { principal: restricted, surface: 'test', door: 'rcz115' };
+		const setList = async (value: unknown) => {
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = jsonb_set(misc, '{dd478}', $2::text::jsonb)
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_ADMIN_USER_ID, encodeForJsonb(value)],
+			);
+			clearUserFilterRecordsCache();
+		};
+		await setList([
+			{ id: 1, tipo: SECTION, value: [IN_LIST] },
+			{ id: 2, tipo: 'dd128', value: [ACL_ADMIN_USER_ID] },
+		]);
+		try {
+			expect(await frontierRecordAllowed(scope as never, 'dd128', -1)).toBe(true);
+			expect(await frontierRecordAllowed(scope as never, 'dd128', ACL_ADMIN_USER_ID)).toBe(true);
+			// the list still binds every other record of the listed section
+			expect(await frontierRecordAllowed(scope as never, 'dd128', ACL_ADMIN_USER_ID + 1)).toBe(
+				false,
+			);
+			expect(await frontierRecordAllowed(scope as never, SECTION, OUT_OF_LIST)).toBe(false);
+			// test3 binds an external service and owns a component_external: a NON-address id
+			// there is a remote record's own id — the component key alone governs it, it is
+			// never Number()-ed into the local record it happens to spell (the admin arm made
+			// '000<OUT_OF_LIST>' the local OUT_OF_LIST and refused it)
+			expect(await isExternalReferenceSection(SECTION)).toBe(true);
+			expect(await frontierRecordAllowed(scope as never, SECTION, `000${OUT_OF_LIST}`)).toBe(true);
+		} finally {
+			await setList([{ id: 1, tipo: SECTION, value: [IN_LIST] }]);
+		}
+	});
+
 	test('inverse withholding: the record outside the list is withheld', async () => {
 		const withheldFor = (principal: Principal) =>
 			runWithRequestContext(
@@ -395,6 +439,119 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			OUT_OF_LIST,
 		);
 		expect(await readableCompanyEntityId(SECTION, '9301801', restricted)).toBeNull();
+	});
+
+	// RCZ-296: the CLASS backstop. Both runtime checks (the emitter's assertEmissionScoped,
+	// the dispatch door's assertDoorAnswerScoped) skipped EVERY global admin, so a door
+	// that ignored a restricted admin's list stayed green unless a leg above named it.
+	// A restricted admin is now a judged principal: a door's admission must be on the
+	// ledger, and an unadmitted emission is refused.
+	test('a restricted admin is a JUDGED principal — the class backstop (RCZ-296)', async () => {
+		expect(await isRestrictedAdmin(restricted)).toBe(true);
+		expect(await isRestrictedAdmin(CONTROL)).toBe(false);
+		const inRequest = <T>(
+			principal: Principal,
+			restrictedAdmin: boolean,
+			work: () => Promise<T>,
+		) => {
+			const ledger = newRecordScopeLedger();
+			ledger.restrictedAdmin = restrictedAdmin;
+			return runWithRequestContext(
+				{ requestId: 'rcz296', clientIp: '127.0.0.1', principal, recordScope: ledger } as never,
+				work,
+			);
+		};
+		const emit = (sectionId: number) => () => {
+			try {
+				assertEmissionScoped('read.get_data.context_record', SECTION, sectionId);
+				return Promise.resolve('emitted');
+			} catch (error) {
+				return Promise.resolve((error as { code?: string }).code ?? String(error));
+			}
+		};
+		// a door that asked the predicate: its admin-arm admission is on the ledger
+		expect(
+			await inRequest(restricted, true, async () => {
+				expect(await principalCanAccessRecord(SECTION, IN_LIST, restricted)).toBe(true);
+				expect(await scopeRecords(restricted, SECTION, [IN_LIST, OUT_OF_LIST])).toEqual([IN_LIST]);
+				return emit(IN_LIST)();
+			}),
+		).toBe('emitted');
+		// a door that ignored the list (emits with no admission) is refused
+		expect(await inRequest(restricted, true, emit(OUT_OF_LIST))).toBe('internal.invariant');
+		// an unrestricted admin stays unjudged
+		expect(await inRequest(CONTROL, false, emit(OUT_OF_LIST))).toBe('emitted');
+		// the door check: an unconsulted `scoped` ok to a restricted admin is refused;
+		// `admin_only` is not (they ARE a global admin)
+		const unconsulted = newRecordScopeLedger();
+		unconsulted.restrictedAdmin = true;
+		expect(() => assertDoorAnswerScoped('x:y', 'scoped', unconsulted, true)).toThrow();
+		expect(() => assertDoorAnswerScoped('x:y', 'admin_only', unconsulted, true)).not.toThrow();
+		expect(() => assertDoorAnswerScoped('x:y', 'admin_only', unconsulted, false)).toThrow();
+	});
+
+	test('a real read door, judged for the restricted admin: the listed record is served, the other is not', async () => {
+		const read = (sectionId: number) => {
+			const ledger = newRecordScopeLedger();
+			return runWithRequestContext(
+				{
+					requestId: 'rcz296r',
+					clientIp: '127.0.0.1',
+					principal: restricted,
+					recordScope: ledger,
+				} as never,
+				async () => {
+					ledger.restrictedAdmin = await isRestrictedAdmin(restricted);
+					return JSON.stringify(
+						(
+							await routeSectionRead(
+								{
+									action: 'read',
+									source: {
+										typo: 'source',
+										action: 'get_data',
+										model: 'component_publication',
+										tipo: ACL_GRANTED_COMPONENT,
+										section_tipo: SECTION,
+										section_id: sectionId,
+										mode: 'edit',
+									},
+								} as never,
+								restricted,
+							)
+						).body,
+					);
+				},
+			);
+		};
+		// both records carry a granted value (test92 → dd64/1); the marker is its locator
+		const MARK = '"section_tipo":"dd64"';
+		await sql.unsafe(
+			`UPDATE "${table}" SET relation = COALESCE(relation, '{}'::jsonb) || $3::text::jsonb
+			 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+			[
+				SECTION,
+				[IN_LIST, OUT_OF_LIST],
+				encodeForJsonb({
+					[ACL_GRANTED_COMPONENT]: [
+						{
+							type: 'dd151',
+							section_tipo: 'dd64',
+							section_id: '1',
+							from_component_tipo: ACL_GRANTED_COMPONENT,
+						},
+					],
+				}),
+			],
+		);
+		// in the list: served, with no backstop refusal (its admission is on the ledger)
+		const inList = await read(IN_LIST);
+		expect(inList).toContain(MARK);
+		expect(inList).not.toContain('internal.invariant');
+		// outside it: the value never leaves
+		expect(await read(OUT_OF_LIST)).not.toContain(MARK);
+		// CONTROL: the same admin, list removed — the value is served
+		expect(await withoutList(() => read(OUT_OF_LIST))).toContain(MARK);
 	});
 
 	// RCZ-065: the sqo multi-delete's selection ran as NOBODY (`buildSearchSql(sqo, {})`),

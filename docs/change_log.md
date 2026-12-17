@@ -1506,6 +1506,13 @@ Merged since the last release; these ship with the next one.
 
     Every Dédalo table that stores records allows one row per record, except the publication activity log (`matrix_activity_diffusion`): new installations created it without that rule, although the database settings declare it. New installations now include it. An updated installation adds it in the background after the server starts: because v7 is still in beta, the publication activity log is emptied to do so, and the server log says how many rows were removed. Its history of past publications and any pending unpublish retries are lost; the next publication starts the log again.
 
+- **An export by an administrator limited to a record list keeps the record author and external references.**
+
+    A global administrator can be limited to some records of a section by their user record's
+    record list. Their exports refused two things every other user keeps: the author label of
+    records created by the root user, and references to records of an external service. Both
+    are now exported for them too; records outside their list stay out.
+
 - **A fresh production install on Apache no longer fails at the site step.**
 
     Every Apache instance runs its own web backend, `dedalo-web@<i>.service`. The installer tested that backend's configuration as root before its first start, and the test always failed: the configuration names the unit's runtime directory, which exists only while the unit runs. So every fresh Apache production install stopped at the site step, and `--refresh-units` refused to convert an earlier Apache install.

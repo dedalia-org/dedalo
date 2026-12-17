@@ -13,10 +13,10 @@
  * write scope rule stays byte-identical to list/search enforcement: it runs a
  * PRINCIPAL-SCOPED existence search for the record's locator (buildSearchSql
  * applies the same projects filter as any list) and reports whether the record
- * is visible. Global admins are unscoped and must be short-circuited by the
- * CALLER (they never reach here in the write handlers) — this function makes no
- * admin exception itself so it always answers the literal question "is this
- * record inside the projects filter?".
+ * is visible. A global admin is answered by the CALLER's admin arm
+ * (principalCanAccessRecord: their own dd478 list only, RCY-163) — this function
+ * makes no admin exception itself so it always answers the literal question "is
+ * this record inside the projects filter?".
  *
  * NO SECTION IS SPECIAL-CASED HERE, and none may be. A rule that binds a
  * section (the USERS section's own-record/created_by/shared-projects rule is the
@@ -38,7 +38,7 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
-import { globalAdminAllowList } from './filter_records.ts';
+import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 
@@ -169,8 +169,19 @@ export async function principalCanAccessRecord(
 	if (sectionId < 1) return false;
 	// a global admin: unscoped by projects / ACL, NOT by their own dd478 (RCY-163)
 	const admin = await globalAdminAllowList(principal);
-	if (admin !== null) return admin.admits(sectionTipo, sectionId);
+	if (admin !== null) return admittedByList(admin, sectionTipo, sectionId);
 	return isRecordInScope(sectionTipo, sectionId, principal, intent);
+}
+
+/**
+ * The global-admin arm's verdict on one record, ADMITTED in the request's scope
+ * ledger like every other leg's survivor (RCZ-296): a restricted admin is a judged
+ * principal (scope_ledger.ts), so an emitter must find what the list let through.
+ */
+function admittedByList(admin: AllowListJudge, sectionTipo: string, sectionId: number): boolean {
+	if (!admin.admits(sectionTipo, sectionId)) return false;
+	admitRecords(sectionTipo, [sectionId]);
+	return true;
 }
 
 /**
@@ -276,7 +287,7 @@ async function firstRefusedHostId(
 	const invalid = ids.find((id) => id < 1);
 	if (invalid !== undefined) return invalid;
 	const admin = await globalAdminAllowList(principal);
-	if (admin !== null) return ids.find((id) => !admin.admits(sectionTipo, id)) ?? null;
+	if (admin !== null) return ids.find((id) => !admittedByList(admin, sectionTipo, id)) ?? null;
 	const visible = await visibleSectionIds(sectionTipo, ids, principal);
 	return ids.find((id) => !visible.has(id)) ?? null;
 }
@@ -394,7 +405,8 @@ async function hitsWithSectionGrant<T extends { section_tipo: string; section_id
  * Drop record hits a principal cannot reach (AUTHZ-05) — the LIST-shaped twin of
  * {@link principalCanAccessRecord}. A hit survives only when the caller (a)
  * holds a read grant on its SECTION and (b) has the RECORD inside their projects
- * filter. Global admins are unscoped (the current, correct behavior). One
+ * filter. A global admin skips both legs and is bound by their own dd478 list
+ * only (RCY-163). One
  * getPermissions per distinct section (cached); ONE STATEMENT per (section,
  * chunk of {@link SCOPE_PROBE_CHUNK} records) — never one per hit.
  *
@@ -427,7 +439,7 @@ export async function scopeInverseReferenceHits<
 	// a global admin: no grant / projects / ACL leg — their dd478 only (RCY-163)
 	const admin = await globalAdminAllowList(principal);
 	if (admin !== null) {
-		return hits.filter((hit) => admin.admits(hit.section_tipo, Number(hit.section_id)));
+		return hits.filter((hit) => admittedByList(admin, hit.section_tipo, Number(hit.section_id)));
 	}
 
 	// LEG 1 — the section read grant (or the door's own admission), per
@@ -578,7 +590,8 @@ export type ScopeAddress = { section_tipo: string; section_id: StoredSectionId }
  *     the principal attached), so a per-record answer can never drift from the
  *     list's.
  *
- * Global admins are unscoped (the engine's rule); a non-positive id is never a
+ * A global admin skips the grant / projects / ACL legs and is bound by their own
+ * dd478 allow-list only (RCY-163); a non-positive id is never a
  * record (the root user's dd128/-1 stays a label only).
  *
  * THREE SHAPES, ONE RULE:
@@ -679,7 +692,8 @@ async function scopeSectionIds(
  * locator returned another tenant's field values).
  *
  * Locators with no (section_tipo, section_id) identity carry nothing to scope
- * and pass through. Global admins are unscoped.
+ * and pass through. An unrestricted global admin keeps every locator; a restricted
+ * one is judged per locator (principalCanAccessRecord: their dd478 list, RCY-163).
  *
  * (!) Applied at READ time, not only at write time: a principal's projects
  * assignment can change after a locator was stored, so a write-time filter alone

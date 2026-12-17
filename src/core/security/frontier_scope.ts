@@ -496,10 +496,12 @@ export async function frontierRecordAllowed(
 	sectionId: number | string,
 ): Promise<boolean> {
 	if (scope.principal === undefined) return true; // internal resolution
-	// a global admin: unscoped EXCEPT by their own dd478 list (RCY-163)
+	// an UNRESTRICTED global admin has no record key to apply. A RESTRICTED one (their
+	// own dd478 list, RCY-163) takes the SAME path as everyone below — the carve-outs
+	// first, then the list through principalCanAccessRecord (RCZ-115: an admin arm
+	// ahead of them refused root's dd128/-1 author label and Number()-ed an external id).
 	const { globalAdminAllowList } = await import('./filter_records.ts');
-	const admin = await globalAdminAllowList(scope.principal);
-	if (admin !== null) return admin.admits(sectionTipo, Number(sectionId));
+	if ((await globalAdminAllowList(scope.principal))?.unrestricted === true) return true;
 	const reference = await frontierRecordReference(sectionTipo, sectionId);
 	// THE EXTERNAL-REFERENCE RULE (2026-09-24): a remote record has no LOCAL
 	// record, so the record key has nothing to evaluate — projects containment
