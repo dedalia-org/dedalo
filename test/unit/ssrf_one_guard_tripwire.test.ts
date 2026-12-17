@@ -1390,6 +1390,8 @@ describe('outbound: every transport, not only fetch (RCY-387)', () => {
 		const sqlSites = (source: string) =>
 			transportSiteList(PLANTED_SQL_FILE, source).filter((kind) => kind === 'Bun.SQL').length;
 		expect(sqlSites("import { SQL } from 'bun';\nconst S = SQL;\nnew S(a);\nnew S(b);")).toBe(4);
+		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
+		expect(sqlSites("import { SQL } from 'bun';\nclass C implements SQL {}")).toBe(1);
 		expect(
 			sqlSites("import { SQL } from 'bun';\nclass C { constructor(private db = new SQL(a)) {} }"),
 		).toBe(2);
@@ -4562,7 +4564,8 @@ function annotationTypeNames(annotation: AstNode | undefined): string[] {
 }
 
 /** Is a parameter typed as the vetter (`x: T`, `x: T = d`, `x?: T`, `x: T | undefined`)? */
-function isVetterParam(param: AstNode): boolean {
+function isVetterParam(raw: AstNode): boolean {
+	const param = raw.type === 'TSParameterProperty' ? (raw.parameter as AstNode) : raw;
 	const binding = param.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
 	const annotation = (binding.typeAnnotation as AstNode | undefined)?.typeAnnotation as
 		| AstNode
@@ -4571,7 +4574,8 @@ function isVetterParam(param: AstNode): boolean {
 }
 
 /** The parameter name a binding pattern declares (`vet`, `vet = d`), or null. */
-function parameterName(param: AstNode): string | null {
+function parameterName(raw: AstNode): string | null {
+	const param = raw.type === 'TSParameterProperty' ? (raw.parameter as AstNode) : raw;
 	const binding = param.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
 	return binding.type === 'Identifier' ? (binding.name as string) : null;
 }
@@ -4939,12 +4943,42 @@ function vetterFieldSet(
 		return forwardsOwnVetter(unwrapValue(value), ancestors) ? null : `${name} field`;
 	}
 	if (node.type === 'TSParameterProperty') {
+		// the field is set from a CONSTRUCTOR ARGUMENT the census cannot see (review-diff 5
+		// #1/#3) — a default, even the guard's, is overridden by `new O(permissive)`
 		const param = node.parameter as AstNode;
-		const left = param.type === 'AssignmentPattern' ? (param.left as AstNode) : null;
-		if (left?.type !== 'Identifier' || !fields.has(left.name as string)) return null;
-		return guardDefault(param.right as AstNode)
-			? null
-			: `${left.name as string} parameter-property default`;
+		const binding = param.type === 'AssignmentPattern' ? (param.left as AstNode) : param;
+		if (binding.type !== 'Identifier' || !fields.has(binding.name as string)) return null;
+		return `${binding.name as string} parameter property`;
+	}
+	if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+		// a DESTRUCTURING / for-of target (`[o.vetHop] = …`, `({ x: o.vetHop } = …)`, `for
+		// (o.vetHop of …)`): the value cannot be shown forwarded (review-diff 5 #5)
+		const name = staticKey(node.property as AstNode, node.computed);
+		if (name === null || !fields.has(name)) return null;
+		let child: AstNode = node;
+		let index = ancestors.length - 1;
+		for (; index >= 0; index -= 1) {
+			const holder = ancestors[index] as AstNode;
+			const inPattern =
+				holder.type === 'ArrayPattern' ||
+				holder.type === 'ObjectPattern' ||
+				holder.type === 'RestElement' ||
+				(holder.type === 'ObjectProperty' && holder.value === child) ||
+				(holder.type === 'AssignmentPattern' && holder.left === child);
+			if (!inPattern) break;
+			child = holder;
+		}
+		const holder = ancestors[index];
+		if (child === node) {
+			const loop = holder?.type === 'ForOfStatement' || holder?.type === 'ForInStatement';
+			return loop && holder.left === node ? `${name} field assigned by a loop` : null;
+		}
+		const target =
+			(holder?.type === 'AssignmentExpression' ||
+				holder?.type === 'ForOfStatement' ||
+				holder?.type === 'ForInStatement') &&
+			holder.left === child;
+		return target ? `${name} field assigned by destructuring` : null;
 	}
 	if (node.type === 'AssignmentExpression') {
 		const left = unwrapValue(node.left as AstNode);
@@ -5147,6 +5181,26 @@ const PLANTED_VETTERS: readonly { name: string; source: string }[] = [
 	{
 		name: 'a permissive destructuring default of vetHop',
 		source: 'export function f({ vetHop = permissive }: Opts) { return vetHop; }',
+	},
+	{
+		name: 'vetHop as a parameter property, no default',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nclass O { constructor(public vetHop) {} }\nawait downloadModel(spec, new O(permissive));",
+	},
+	{
+		name: 'vetHop assigned by array destructuring',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n[o.vetHop] = [permissive];\nawait downloadModel(spec, o);",
+	},
+	{
+		name: 'vetHop assigned by object destructuring',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\n({ x: o.vetHop } = { x: permissive });\nawait downloadModel(spec, o);",
+	},
+	{
+		name: 'vetHop assigned by a for-of head',
+		source:
+			"import { downloadModel } from '../ai/model_fetch.ts';\nconst o = {};\nfor (o.vetHop of [permissive]) break;\nawait downloadModel(spec, o);",
 	},
 	{
 		name: 'a permissive parameter-property default of vetHop',
