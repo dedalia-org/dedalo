@@ -378,6 +378,37 @@ describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {
 		expect(readdirSync(dir).sort()).toEqual(['.env', '.env.bak.1']); // no tmp left behind
 	});
 
+	// RCZ-146: the engine reads a key's PHP-catalog alias when the key itself is absent
+	// (env.ts readEnv), so an operator's `DEDALO_MEDIA_PATH=…` IS their MEDIA_PATH: appending
+	// MEDIA_PATH with the v6 value would silently overrule it. A retired spelling is kept too
+	// (config.ts refuses the boot on it: the operator renames it, never the migration).
+	test('merge: a key the target defines under its alias or a retired spelling is never appended over it', () => {
+		const dir = scratch();
+		const target = join(dir, '.env');
+		const original = 'DEDALO_MEDIA_PATH=/srv/new_media\nDATA_LANG=lg-cat\n';
+		writeFileSync(target, original);
+		const result = mergeMigratedEnv({
+			target,
+			header: ['migrated from v6 (gate)'],
+			now: 2,
+			planned: [
+				plannedKey('MEDIA_PATH', '/srv/v6_media'),
+				plannedKey('DEDALO_DATA_LANG', 'lg-spa'),
+				plannedKey('DB_NAME', 'dedalo_v6'),
+			],
+		});
+		expect(result.fresh.map((p) => p.key)).toEqual(['DB_NAME']);
+		expect(result.already.map((p) => [p.key, p.presentAs])).toEqual([
+			['MEDIA_PATH', 'DEDALO_MEDIA_PATH'],
+			['DEDALO_DATA_LANG', 'DATA_LANG'],
+		]);
+		const after = parseEnvFile(readFileSync(target, 'utf8'));
+		expect(after.MEDIA_PATH).toBeUndefined();
+		expect(after.DEDALO_MEDIA_PATH).toBe('/srv/new_media');
+		expect(after.DEDALO_DATA_LANG).toBeUndefined();
+		expect(after.DB_NAME).toBe('dedalo_v6');
+	});
+
 	test('merge: a refused value leaves the target untouched (formatted before any write)', () => {
 		const dir = scratch();
 		const target = join(dir, '.env');

@@ -1786,6 +1786,10 @@ Merged since the last release; these ship with the next one.
     back. The server now keeps retrying the confirmation on its usual backoff until it lands
     (or the server stops), then ends maintenance and starts the online migrations as usual.
 
+- **Migrating a v6 configuration no longer adds a key the `.env` already sets under another name.**
+
+    The v6 configuration migration appends to `../private/.env` only the keys it does not already define. A key the file set under an accepted alias, or under a retired name, counted as missing, so the migration appended a second setting next to it and the two could disagree. The migration now recognises every spelling of a key, leaves the existing line alone, and reports which spelling it found.
+
 - **A restore stopped while copying media no longer leaves a broken file that blocks running it again.**
 
     An archive restore copies the media files after writing the records. A copy that stopped part-way

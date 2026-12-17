@@ -333,7 +333,7 @@ async function main(): Promise<void> {
 	if (already.length > 0) {
 		console.log(
 			`\n  ${already.length} key(s) already present in the target — left untouched: ${already
-				.map((p) => p.key)
+				.map((p) => (p.presentAs === p.key ? p.key : `${p.key} (as ${p.presentAs})`))
 				.join(', ')}`,
 		);
 	}

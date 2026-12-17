@@ -22,7 +22,12 @@ import {
 	writeSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
-import { formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
+import {
+	formatEnvValue,
+	PHP_KEY_ALIASES,
+	parseEnvFile,
+	RETIRED_ENV_KEYS,
+} from '../../src/config/env.ts';
 import {
 	encodeEnvValue,
 	type MigrationRule,
@@ -162,11 +167,34 @@ export function migratedEnvLine(planned: Pick<PlannedKey, 'key' | 'value'>): str
 	return `${planned.key}=${formatEnvValue(planned.value)}`;
 }
 
+/** A planned key the target already defines, and the spelling it is defined under. */
+export interface AlreadyDefined extends PlannedKey {
+	/** `key` itself, its PHP-catalog alias, or a retired spelling of it (RCZ-146). */
+	readonly presentAs: string;
+}
+
+/**
+ * Every spelling under which `key` is defined in a `.env` (RCZ-146): the key, its
+ * PHP-catalog alias (readEnv falls back to it — env.ts PHP_KEY_ALIASES) and any retired
+ * spelling renamed to it (config.ts refuses the boot on one: the operator renames it,
+ * never the migration over it). The key itself first.
+ */
+function spellingsOf(key: string): string[] {
+	const alias = PHP_KEY_ALIASES[key];
+	const retired = Object.keys(RETIRED_ENV_KEYS).filter((old) => RETIRED_ENV_KEYS[old] === key);
+	return [key, ...(alias === undefined ? [] : [alias]), ...retired];
+}
+
+/** The spelling `key` is defined under in `existing`, or null. */
+function presentSpelling(existing: Readonly<Record<string, string>>, key: string): string | null {
+	return spellingsOf(key).find((spelling) => spelling in existing) ?? null;
+}
+
 export interface MergeResult {
 	/** Keys appended. */
 	readonly fresh: readonly PlannedKey[];
-	/** Keys the target already defines — left untouched. */
-	readonly already: readonly PlannedKey[];
+	/** Keys the target already defines, under any spelling the engine reads — left untouched. */
+	readonly already: readonly AlreadyDefined[];
 	/** The previous file's backup, when there was a previous file and something was written. */
 	readonly backupPath: string | null;
 }
@@ -197,9 +225,11 @@ function syncDirectory(dir: string): void {
 
 /**
  * MERGE the planned keys into `target`, never rewriting it: `../private/.env` is
- * append-only. A key the target already defines is left exactly as the operator wrote it
- * (the parser's last-definition-wins would otherwise let the migrated v6 value overrule
- * it); new keys are appended as one commented block; the previous file is kept as
+ * append-only. A key the target already defines — under its own name, its PHP-catalog
+ * alias or a retired spelling (RCZ-146: the engine reads the alias when the key is
+ * absent, so an appended key would silently overrule it) — is left exactly as the
+ * operator wrote it (the parser's last-definition-wins would otherwise let the migrated
+ * v6 value overrule it); new keys are appended as one commented block; the previous file is kept as
  * `<target>.bak.<now>` and the new body lands by tmp + rename at 0600.
  *
  * Every line is formatted BEFORE anything is written, so a value no `.env` line can hold
@@ -215,8 +245,11 @@ export function mergeMigratedEnv(options: {
 	const { target, planned, header } = options;
 	const previous = existsSync(target) ? readFileSync(target, 'utf8') : null;
 	const existing = previous === null ? {} : parseEnvFile(previous);
-	const fresh = planned.filter((p) => !(p.key in existing));
-	const already = planned.filter((p) => p.key in existing);
+	const fresh = planned.filter((p) => presentSpelling(existing, p.key) === null);
+	const already = planned.flatMap((p) => {
+		const presentAs = presentSpelling(existing, p.key);
+		return presentAs === null ? [] : [{ ...p, presentAs }];
+	});
 	if (fresh.length === 0) return { fresh, already, backupPath: null };
 
 	const block = ['', ...header.map((line) => `# ${line}`), ...fresh.map(migratedEnvLine), ''].join(
