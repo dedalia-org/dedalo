@@ -626,6 +626,8 @@ describe('request weight budget — E2', () => {
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
 			// Z10 RCZ-009: import_files weighs its files_data before the per-file loop
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
+			// Z2 RCZ-016: identify_by_image weighs its compare scope before the grant loop
+			'src/core/api/handlers/dd_identify_api.ts identify.scope',
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
 			// and the references page + labels, each before its work
 			'src/core/relations/related.ts related.inverse_hop',

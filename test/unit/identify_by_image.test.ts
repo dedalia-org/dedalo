@@ -54,7 +54,9 @@ import {
 	MAX_IMAGE_BASE64_CHARS,
 	MAX_IMAGE_BYTES,
 	readImageInput,
+	readScope,
 } from '../../src/core/api/handlers/dd_identify_api.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -361,6 +363,66 @@ describe('identify_by_image — the declines (a registered code, never a 500)', 
 		expect(decline.code).toBe('perm.denied');
 		// Running unscoped instead would answer a different question than the asked one.
 		expect(queried).toBe(false);
+	});
+});
+
+/* ═══════════ the compare scope is linear, charged, and judged first (RCZ-016) ═══════════ */
+
+describe('identify_by_image — the compare scope (RCZ-016)', () => {
+	const tipos = (n: number) => Array.from({ length: n }, (_, index) => `a${index + 1}`);
+
+	test('readScope is linear: 4× the entries costs ~4×, never ~16× (the Array.includes shape)', () => {
+		const timed = (n: number) => {
+			const options = { section_tipo: tipos(n) };
+			const started = performance.now();
+			const out = readScope(options);
+			const ms = performance.now() - started;
+			expect(out.length).toBe(n);
+			return ms;
+		};
+		timed(2000); // warm
+		const small = Math.max(timed(15_000), 1);
+		const large = timed(60_000);
+		console.log(`[identify scope] 15k ${small.toFixed(1)} ms, 60k ${large.toFixed(1)} ms`);
+		expect(large).toBeLessThan(small * 10);
+		// the quadratic shape measured ~3 s at 60k
+		expect(large).toBeLessThan(500);
+		// duplicates and junk collapse, first spelling wins
+		expect(readScope({ section_tipo: ['a1', ' a1', 'a1', 7, '', 'not a tipo', 'a2'] })).toEqual([
+			'a1',
+			'a2',
+		]);
+	});
+
+	test('every entry is charged before any is looked at: over budget is refused, the image never read', async () => {
+		let grants = 0;
+		const handler = buildIdentifyByImage(
+			fakeDeps({
+				componentGrant: async () => {
+					grants += 1;
+					return 1;
+				},
+			}),
+		);
+		const budget = new RequestBudget(1000);
+		// no image at all: had the image been read first, the answer would be missing_image
+		const decline = await declineOf(
+			runWithRequestBudget(budget, () =>
+				handler(rqo({ section_tipo: tipos(5000) }), ctx(SUPERUSER)),
+			),
+		);
+		expect(decline.code).toBe('request.budget_exceeded');
+		expect(grants).toBe(0);
+	});
+
+	test('a refused scope is answered before the image is read', async () => {
+		const decline = await declineOf(
+			buildIdentifyByImage(fakeDeps({ componentGrant: async () => 0 }))(
+				rqo({ section_tipo: ['test3'] }),
+				ctx(NO_ACCESS),
+			),
+		);
+		expect(decline.code).toBe('perm.denied');
 	});
 });
 

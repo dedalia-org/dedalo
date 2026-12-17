@@ -152,6 +152,7 @@ import { scopeRecordHits } from '../../security/record_scope.ts';
 import { assertToolGranted } from '../../tools/security.ts';
 import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
 import { INLINE_IMAGE_MAX_BASE64_CHARS, INLINE_IMAGE_MAX_BYTES } from '../inline_files.ts';
+import { chargeRequestBudget } from '../request_budget.ts';
 import type { ApiResult } from '../response.ts';
 
 /**
@@ -738,17 +739,44 @@ export function defaultIdentifyByImageDeps(): IdentifyByImageDeps {
 	};
 }
 
-/** The requested compare scope: `section_tipo` as a string or an array of them. */
-function readScope(options: Record<string, unknown> | undefined): string[] {
+/**
+ * The requested compare scope: `section_tipo` as a string or an array of them.
+ *
+ * RCZ-016 (K1): the array comes from `options`, which the parse door bounds by BYTES
+ * only (512 KiB ≈ 60k tipos). The de-duplication is a Set (it was an Array.includes
+ * scan — O(n²), ~3 s of event loop per request), and every entry is CHARGED to the
+ * request budget before any of them is looked at: one unit per entry, the grant loop
+ * that follows included.
+ */
+export function readScope(options: Record<string, unknown> | undefined): string[] {
 	const raw = options?.section_tipo;
-	const values = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
-	const out: string[] = [];
+	const values: unknown[] = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
+	chargeRequestBudget(values.length, 'identify.scope');
+	const out = new Set<string>();
 	for (const value of values) {
 		if (typeof value !== 'string') continue;
 		const tipo = value.trim();
-		if (tipo !== '' && isValidTipo(tipo) && !out.includes(tipo)) out.push(tipo);
+		if (tipo !== '' && isValidTipo(tipo)) out.add(tipo);
 	}
-	return out;
+	return [...out];
+}
+
+/** The requested scope narrowed to the sections this caller may open (refused when none survives). */
+async function grantedScope(
+	deps: IdentifyByImageDeps,
+	principal: Principal,
+	options: Record<string, unknown> | undefined,
+): Promise<string[]> {
+	const requested = readScope(options);
+	const scope: string[] = [];
+	for (const sectionTipo of requested) {
+		if ((await deps.componentGrant(principal, sectionTipo, sectionTipo)) >= 1) {
+			scope.push(sectionTipo);
+		}
+	}
+	// Running the query unscoped instead would quietly answer a different question.
+	if (requested.length > 0 && scope.length === 0) decline('perm.denied');
+	return scope;
 }
 
 /**
@@ -862,6 +890,10 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			if (!deps.ragEnabled()) decline('identify.rag_disabled');
 			if (!deps.mediaEnabled()) decline('identify.media_disabled');
 
+			// The scope is judged BEFORE the image is read or embedded (RCZ-016): a
+			// refused or over-budget scope costs no decode, no encoder call, no spend.
+			const scope = await grantedScope(deps, principal, options);
+
 			const image = await readRequestImage(options, principal.userId);
 			if (!image.ok) declineImage(image);
 
@@ -900,18 +932,6 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 					`The multimodal provider ('${cfg.provider}', model '${model}') returned no embedding for this image`,
 				);
 			}
-
-			// A requested scope is narrowed to the sections this caller may open. When
-			// nothing survives, refuse — running the query unscoped instead would
-			// quietly answer a different question than the one that was asked.
-			const requested = readScope(options);
-			const scope: string[] = [];
-			for (const sectionTipo of requested) {
-				if ((await deps.componentGrant(principal, sectionTipo, sectionTipo)) >= 1) {
-					scope.push(sectionTipo);
-				}
-			}
-			if (requested.length > 0 && scope.length === 0) decline('perm.denied');
 
 			const limit = clampLimit(options?.limit);
 			// Over-fetch so the ACL filter cannot starve the answer (object_retrieval's
