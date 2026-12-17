@@ -642,7 +642,9 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 	// (dd478 included) applies only to a principal it is GIVEN. Bound by import binding
 	// (renamed, destructured off a dynamic import, a namespace member); `principal:
 	// undefined`/`null`, a missing or opaque options argument, or the function handed on as
-	// a value are offenders. The engine's own internal callers are a reasoned list keyed PER
+	// a value are offenders. Blind by construction (a syntax census): a name BUILT at run time
+	// (concatenation, a non-literal computed key, eval) — refused at review, not here.
+	// The engine's own internal callers are a reasoned list keyed PER
 	// ENCLOSING FUNCTION with an exact site count (review-diff 2 #3/#5/#6): a new unbound
 	// call anywhere — an exempt file included — is red until reasoned in; live both ways.
 	const INTERNAL_SEARCH_CALLERS: Record<string, { sites: number; reason: string }> = {
