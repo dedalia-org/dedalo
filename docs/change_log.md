@@ -37,6 +37,15 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Audiovisual fragment downloads accept only an index tag number, so a fragment can never be published by another record's publication.**
+
+    The download of an audiovisual fragment names its file after the index tag. A tag written
+    like a record reference could give the fragment a name that the public media rules read as
+    that other record, so publishing that record made the fragment of an unpublished one public.
+    The tag must now be a number, as every index tag is.
+
+    Wire contract: `WC-2026-12-11-media-rotate-fragment-bounds`.
+
 - **Error lines of media jobs, version tools and bulk edits no longer show server paths or program output.**
 
     When a media job, the PDF transcription, the media versions tool, the media cache repair or

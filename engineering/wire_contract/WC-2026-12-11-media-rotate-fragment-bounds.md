@@ -19,3 +19,16 @@
   one Activity row by the actor), `media_lifecycle_native` (master tier refused,
   in-point past end refused + far out-point clamped, fragments/ bounded to
   FRAGMENT_FOLDER_MAX).
+
+## Addendum 2026-12-17 — a fragment's tag_id is an index tag number (RCZ-033)
+
+- **Shape before:** `download_fragment` accepted any `tag_id` matching `[A-Za-z0-9_-]{1,64}`
+  and wrote it into `fragment_<identifier>_<tag_id>.<ext>`; Rule B reads a filename's last
+  two `_` tokens as `{section_tipo}_{section_id}`, so a level-1 reader's tag `test3_1`
+  named a file Rule B served to anyone once test3/1 was published.
+- **Shape after:** `tag_id` is digits (1–18) — what every index tag carries; anything else
+  answers `media.invalid_identifier` ("invalid tag_id — it is an index tag number"), and
+  `fragmentFileName` refuses any name the media grammar parses to a record (`stemRecord`).
+- **Gate reconciliation:** no parity fixture. `media_fragment_name_native` (refused tags;
+  accepted tags never capture a tipo under MEDIA_FILENAME_GRAMMAR; the old grammar's
+  mutant red). `media_lifecycle_native` (tag '17') unchanged, green.

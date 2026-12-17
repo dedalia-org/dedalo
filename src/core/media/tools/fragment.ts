@@ -34,12 +34,14 @@
  *    is who clicked. Rule B (the anonymous public path) keys on the LAST TWO
  *    underscore tokens of a filename as `{section_tipo}_{section_id}` and then
  *    requires a `.publication/pub/<tipo>_<id>` marker; on a fragment those two
- *    tokens are `{section_id}_{tag_id}`, both numeric, and no tipo is numeric — so
- *    no marker can ever exist for one and a fragment is never anonymously
- *    reachable, whatever quality folder it sits in.
+ *    tokens are `{section_id}_{tag_id}`, both numeric — TAG_ID is digits and
+ *    fragmentFileName refuses a name stemRecord parses (RCZ-033: the earlier
+ *    `[A-Za-z0-9_-]` tag let `test3_1` name a published record) — and no tipo is
+ *    numeric, so no marker can ever exist for one and a fragment is never
+ *    anonymously reachable, whatever quality folder it sits in.
  *  - The name is a pure function of (component, record, tag), so re-cutting the
  *    same index entry REPLACES its fragment. But the tag id is the CALLER's (any
- *    identifier-shaped value; it is not resolved against the record's index), so
+ *    number; it is not resolved against the record's index), so
  *    the number of distinct names is not bounded by the index — the earlier claim
  *    that the folder "grows with distinct index entries" was false (RCX-099). The
  *    folder is therefore a bounded CACHE: after each cut the oldest fragments
@@ -71,16 +73,20 @@ import {
 	type MediaIdentity,
 	type MediaPathOptions,
 	requireMediaRoot,
+	stemRecord,
 } from '../path.ts';
 
 /**
- * A tag id reaches the FILESYSTEM as part of a filename, so it is validated as an
- * identifier rather than sanitized into one. Silently rewriting `../../x` would
- * hand the caller some other record's fragment (or overwrite it); refusing says
- * what happened. Index tag ids are the grid's own `tag_id` values — digits, and
- * at most an `-`/`_` separator — so nothing legitimate is excluded.
+ * A tag id reaches the FILESYSTEM as part of a filename, so it is validated, never
+ * sanitized. It is the index tag's own `tag_id` — DIGITS (RCZ-033). The grammar
+ * was `[A-Za-z0-9_-]{1,64}`, and the media-protection grammar reads a filename's
+ * last two `_` tokens as `{section_tipo}_{section_id}`: a tag `test3_1` named
+ * `fragment_…_test3_1.mp4`, which Rule B served to ANYONE once test3/1 was
+ * published — a level-1 reader could make an unpublished record's AV public. With
+ * digits the last two tokens are `{section_id}_{tag_id}`, never a tipo, and
+ * fragmentFileName proves it on the name (stemRecord) as well.
  */
-const TAG_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TAG_ID = /^[0-9]{1,18}$/;
 
 /**
  * The watermark still (PHP `DEDALO_AV_WATERMARK_FILE`, sample.config.php:454:
@@ -110,9 +116,8 @@ export function fragmentFileName(
 ): string {
 	if (!TAG_ID.test(tagId)) {
 		throw new DedaloError('media.invalid_identifier', {
-			message: `download_fragment: invalid tag_id '${tagId}' — it becomes part of a filename, so it must be letters, digits, '_' or '-' (max 64)`,
-			publicMessage:
-				"download_fragment: invalid tag_id — it becomes part of a filename, so it must be letters, digits, '_' or '-' (max 64)",
+			message: `download_fragment: invalid tag_id '${tagId}' — it is an index tag number (digits only, RCZ-033)`,
+			publicMessage: 'download_fragment: invalid tag_id — it is an index tag number (digits only)',
 		});
 	}
 	const cleanExtension = String(extension).replace(/^\./, '');
@@ -121,7 +126,16 @@ export function fragmentFileName(
 			message: `download_fragment: invalid extension '${extension}'`,
 		});
 	}
-	return `fragment_${buildMediaIdentifier(identity)}_${tagId}.${cleanExtension}`;
+	const stem = `fragment_${buildMediaIdentifier(identity)}_${tagId}`;
+	// THE CLASS AT THE NAME (RCZ-033): a fragment never parses to a record under the
+	// media-protection grammar, so no publication marker can ever serve it anonymously.
+	if (stemRecord(stem) !== null) {
+		throw new DedaloError('media.invalid_identifier', {
+			message: `download_fragment: '${stem}' would parse to a record under the media-protection grammar`,
+			publicMessage: 'download_fragment: invalid tag_id',
+		});
+	}
+	return `${stem}.${cleanExtension}`;
 }
 
 /** Where a fragment lives: `<quality dir>/fragments/<fragment file name>`. */
