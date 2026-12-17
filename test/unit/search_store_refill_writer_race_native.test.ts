@@ -61,8 +61,9 @@ describe('RCZ-079: a writer committing during the per-table refill', () => {
 			const refill = backfillSearchStoreTables([
 				{ store: 'matrix_string_search', table: 'matrix_test' },
 			]);
-			// THE RACE IS STAGED, not timed: wait until a backend other than the
-			// writer is BLOCKED on a lock (the refill — behind the writer's
+			// THE RACE IS STAGED, not timed: wait until a backend is BLOCKED BY the
+			// writer (pg_blocking_pids — never any lock waiter of the database: a
+			// parallel lane's wait proves nothing here) (the refill — behind the writer's
 			// uncommitted row in the mutant, behind its SHARE lock request here),
 			// and fail loudly if it never is: a run where the refill started after
 			// the COMMIT proves nothing.
@@ -73,7 +74,8 @@ describe('RCZ-079: a writer committing during the per-table refill', () => {
 			for (let i = 0; i < 100 && !blocked; i++) {
 				const waiting = (await sql.unsafe(
 					`SELECT count(*)::int AS n FROM pg_stat_activity
-					  WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> $1`,
+					  WHERE datname = current_database() AND wait_event_type = 'Lock'
+					    AND $1 = ANY(pg_blocking_pids(pid))`,
 					[writerPid?.pid ?? 0],
 				)) as { n: number }[];
 				blocked = (waiting[0]?.n ?? 0) > 0;

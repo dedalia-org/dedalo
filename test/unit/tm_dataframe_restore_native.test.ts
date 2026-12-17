@@ -957,29 +957,67 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 		);
 	};
 
-	beforeAll(async () => {
-		historyRecord = await createSectionRecord(SECTION, -1);
-		twins.push(historyRecord);
-		// 3000 lg-eng saves of 30 items, then 3000 lg-spa saves alternating set
-		// and clear: every eng item walks every spa row in the per-item search.
+	/** The same history at a QUARTER of the rows: the scaling reference (RCZ-045 review). */
+	let quarterRecord = 0;
+
+	/**
+	 * `count` lg-eng saves of 30 items, then `count` lg-spa saves alternating
+	 * set and clear: every eng item walks every spa row in the per-item search.
+	 */
+	const seedHistory = async (recordId: number, count: number) => {
 		await seedRows(
-			historyRecord,
+			recordId,
 			HISTORY_TIPO,
 			`SELECT 'lg-eng'::text AS lang,
 			        (SELECT jsonb_agg(jsonb_build_object('id', i, 'lang', 'lg-eng', 'value', 'v' || g.n))
 			         FROM generate_series(1, 30) i) AS data`,
-			3000,
+			count,
 		);
 		await seedRows(
-			historyRecord,
+			recordId,
 			HISTORY_TIPO,
 			`SELECT 'lg-spa'::text AS lang,
 			        CASE WHEN g.n % 2 = 0 THEN '[]'::jsonb
 			             ELSE jsonb_build_array(jsonb_build_object('id', 1, 'lang', 'lg-spa', 'value', 's'))
 			        END AS data`,
-			3000,
+			count,
 		);
+	};
+
+	beforeAll(async () => {
+		historyRecord = await createSectionRecord(SECTION, -1);
+		twins.push(historyRecord);
+		await seedHistory(historyRecord, 3000);
+		quarterRecord = await createSectionRecord(SECTION, -1);
+		twins.push(quarterRecord);
+		await seedHistory(quarterRecord, 750);
 	});
+
+	/** The newest TM row id of a seeded history. */
+	const newestRowOf = async (recordId: number): Promise<number> => {
+		const rows = (await sql.unsafe(
+			'SELECT max(id) AS id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3',
+			[SECTION, recordId, HISTORY_TIPO],
+		)) as { id: number | string }[];
+		return Number(rows[0]?.id);
+	};
+
+	/** The fastest of three reads of one history, in ms (the least noisy sample). */
+	const fastestRead = async (recordId: number): Promise<number> => {
+		const newestId = await newestRowOf(recordId);
+		let fastest = Number.POSITIVE_INFINITY;
+		for (let run = 0; run < 3; run++) {
+			const started = performance.now();
+			await readOtherLangItemIds(
+				{ sectionTipo: SECTION, sectionId: recordId, componentTipo: HISTORY_TIPO },
+				[],
+				newestId,
+				false,
+			);
+			fastest = Math.min(fastest, performance.now() - started);
+		}
+		return fastest;
+	};
 
 	test('the frame-first proof is LINEAR: a seeded two-language history answers fast, weighed', async () => {
 		const newest = (await sql.unsafe(
@@ -987,7 +1025,6 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 			[SECTION, historyRecord, HISTORY_TIPO],
 		)) as { id: number | string }[];
 		let weighed = 0;
-		const started = performance.now();
 		const known = await readOtherLangItemIds(
 			{ sectionTipo: SECTION, sectionId: historyRecord, componentTipo: HISTORY_TIPO },
 			[],
@@ -997,11 +1034,15 @@ describe('apply_value bounds its history read (RCZ-045)', () => {
 				weighed += rowsRead;
 			},
 		);
-		const elapsed = performance.now() - started;
-		// The OUTCOME: the eng items are known (the newest eng row holds them); the
-		// quadratic pass measured ~17 s here, the linear one well under the bound.
+		// The OUTCOME: the eng items are known (the newest eng row holds them).
 		expect(known.size).toBe(30);
-		expect(elapsed).toBeLessThan(4000);
+		// LINEAR, measured as SCALING, never against a wall clock (a slow host is
+		// not a regression): 4× the rows costs ~4× linear, ~16× for the quadratic
+		// per-item pass (~17 s at 3000 rows). The bound sits between the two.
+		await fastestRead(quarterRecord); // warm-up (JIT, plan cache)
+		const quarter = await fastestRead(quarterRecord);
+		const full = await fastestRead(historyRecord);
+		expect(full / Math.max(quarter, 1)).toBeLessThan(8);
 		// Every row x item the SQL returned was weighed (3000 x 30 eng + 3000 spa).
 		expect(weighed).toBeGreaterThanOrEqual(3000 * 30 + 1500);
 	}, 60_000);
