@@ -26,10 +26,13 @@
  * and the dd800 run are swept. assertTestDatabase first.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { wireMessage } from '../../src/core/errors/convert.ts';
+import { isDedaloError } from '../../src/core/errors/index.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
@@ -154,7 +157,23 @@ describe('update_cache: a refused re-save writes nothing and does not end the ru
 		await seed(refusedId, refusedValue);
 		await seed(healthyId, healthyValue);
 
-		const result = await runSweep([refusedId, healthyId]);
+		// The save door's own refusal, captured on its way to the tool (RCZ-126).
+		const realSave = saveModule.saveComponentData;
+		const refusals: unknown[] = [];
+		const save = spyOn(saveModule, 'saveComponentData').mockImplementation(async (...args) => {
+			try {
+				return await realSave(...args);
+			} catch (error) {
+				refusals.push(error);
+				throw error;
+			}
+		});
+		let result: SweepResult;
+		try {
+			result = await runSweep([refusedId, healthyId]);
+		} finally {
+			save.mockRestore();
+		}
 
 		// R1 — nothing of the refused component stayed, in ANY language.
 		expect(await stored(refusedId)).toEqual(refusedValue);
@@ -163,6 +182,16 @@ describe('update_cache: a refused re-save writes nothing and does not end the ru
 			line.startsWith(`${TEXT}#${refusedId}: the re-save was refused — nothing written (`),
 		);
 		expect(refusalLines).toHaveLength(1);
+		// The reason in the parens is the WIRE sentence of the door's refusal (RCZ-126),
+		// never its log-only `.message` (which may name coordinates).
+		const refusal = refusals.find(isDedaloError);
+		if (refusal === undefined) throw new Error('the save door did not refuse with a typed error');
+		expect(refusalLines[0]).toBe(
+			`${TEXT}#${refusedId}: the re-save was refused — nothing written (${wireMessage(refusal)})`,
+		);
+		if (refusal.message !== wireMessage(refusal)) {
+			expect(refusalLines[0]).not.toContain(refusal.message);
+		}
 		expect(result.summary).toContain('1 re-save(s) refused by the save door');
 
 		// R2 — the record after it was processed and re-saved (an id was stamped).

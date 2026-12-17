@@ -22,7 +22,7 @@
  * (the handlers resolve it from config) swept by this file's own identifiers.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -53,6 +53,7 @@ import {
 	type MediaPathOptions,
 	requireMediaRoot,
 } from '../../src/core/media/path.ts';
+import * as repair from '../../src/core/media/repair.ts';
 import { regenerateMediaDerivatives } from '../../src/core/media/repair.ts';
 import { posterframeAbsolutePath } from '../../src/core/media/tools/posterframe.ts';
 import { wireReason } from '../../src/core/media/wire_line.ts';
@@ -414,6 +415,60 @@ describe('controls: a free component lets the operation run and gives it back', 
 			expect(moved.length).toBe(1);
 			expect(moved[0]).toMatch(new RegExp(`^/av/${av.defaultQuality}/(\\d+/)?deleted/`));
 			expect(JSON.stringify(response.data)).not.toContain(requireMediaRoot());
+		},
+		60_000,
+	);
+
+	// THE OTHER TOOL PAYLOAD SITES of RCZ-135 / RCZ-126 (review of 9a22f22485): each
+	// is driven through the tool action and its PAYLOAD is read — a revert to the
+	// absolute path or to the raw error text names the install's media root here.
+	test.if(HAVE_FFMPEG)(
+		'build_version (the thumb, synchronous): `built` is media-root-relative',
+		async () => {
+			const s = await situation();
+			const response = await toolAction('build_version', s, { quality: THUMB });
+			const built = (response.data as { built?: string[] } | null)?.built ?? [];
+			expect(built.length).toBeGreaterThan(0);
+			for (const path of built) expect(path).toMatch(/^\/av\//);
+			expect(JSON.stringify(response.data)).not.toContain(requireMediaRoot());
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'delete_quality: `moved` is media-root-relative',
+		async () => {
+			const s = await situation();
+			const response = await toolAction('delete_quality', s, { quality: av.defaultQuality });
+			const moved = (response.data as { moved?: string[] } | null)?.moved ?? [];
+			expect(moved.length).toBeGreaterThan(0);
+			for (const path of moved) expect(path).toMatch(/^\/av\//);
+			expect(JSON.stringify(response.data)).not.toContain(requireMediaRoot());
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'sync_files: a rebuild pass that throws a root-bearing error reaches the payload as the wire line',
+		async () => {
+			const s = await situation();
+			const root = requireMediaRoot();
+			const thrown = spyOn(repair, 'regenerateMissingDerivatives').mockImplementation(async () => {
+				throw new Error(`${root}/av/original/secret.mov: no master on this box`);
+			});
+			let response: Awaited<ReturnType<typeof toolAction>>;
+			let calls = 0;
+			try {
+				response = await toolAction('sync_files', s, {});
+				calls = thrown.mock.calls.length;
+			} finally {
+				thrown.mockRestore();
+			}
+			expect(calls).toBe(1); // anti-vacuity: the pass DID throw
+			const errors = (response.data as { errors?: string[] } | null)?.errors ?? [];
+			expect(errors.length).toBe(1);
+			expect(errors[0]).toContain('regenerate of');
+			expect(JSON.stringify(response)).not.toContain(root);
 		},
 		60_000,
 	);
