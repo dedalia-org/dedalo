@@ -26,8 +26,11 @@
  *   B5  the deferral writes ONE multi-row INSERT per REPLAY_PAGE targets, never a
  *       row at a time (the request pays a statement per page): 2 pages + 1 → three
  *       statements of 200/200/1, every row pending, one group, one TM high water.
+ *   B6  a STOPPED job (its signal aborted) settles nothing: every row stays
+ *       pending for the next boot's replay.
  * Mutant (deferredPastBound never defers) → B2, B3, B4 red; mutant (a per-row
- * insert loop in persistDeferredGroup) → B5 red.
+ * insert loop in persistDeferredGroup) → B5 red; mutant (the drain ignores the
+ * signal) → B6 red.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -312,6 +315,40 @@ process.exit(0);`,
 			expect(new Set(rows.map((row) => row.tmSince)).size).toBe(1);
 			expect(range?.firstId).toBe(Number(rows[0]?.section_id));
 			expect(range?.lastId).toBe(Number(rows.at(-1)?.section_id));
+		} finally {
+			for (const row of rows) await store.deletePendingTask(Number(row.section_id));
+		}
+	}, 120_000);
+
+	test('B6 a STOPPED job settles nothing: every deferred row stays pending', async () => {
+		const targets = [1, 2, 3].map((term) => ({ sectionTipo: TERM, sectionId: term }));
+		let drained: Promise<unknown> | undefined;
+		const submit = spyOn(mediaJobs, 'submit').mockImplementation(((
+			kind: string,
+			worker: (context: { signal: AbortSignal }) => Promise<unknown>,
+		) => {
+			const stop = new AbortController();
+			stop.abort(new Error('observer_inline_bound_native: stopped before the first row'));
+			drained = worker({ signal: stop.signal });
+			return { id: 'stopped', kind, status: 'stopped' };
+		}) as never);
+		let range: { group: string; firstId: number; lastId: number } | null = null;
+		try {
+			range = await deferObserverRecomputes(MIRROR, targets, USER_ID, new Date());
+			await drained;
+		} finally {
+			submit.mockRestore();
+		}
+		expect(range).not.toBeNull();
+		const rows = (await sql.unsafe(
+			`SELECT section_id, string->'dd1608'->0->>'value' AS state FROM "${PENDING_TASK_TABLE}"
+			  WHERE section_tipo = 'dd1604' AND section_id BETWEEN $1 AND $2
+			    AND misc->'dd1611'->0->'value'->>'group' = $3
+			  ORDER BY section_id`,
+			[range?.firstId, range?.lastId, range?.group],
+		)) as { section_id: number | string; state: string }[];
+		try {
+			expect(rows.map((row) => row.state)).toEqual(targets.map(() => 'pending'));
 		} finally {
 			for (const row of rows) await store.deletePendingTask(Number(row.section_id));
 		}

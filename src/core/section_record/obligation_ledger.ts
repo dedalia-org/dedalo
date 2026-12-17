@@ -1717,7 +1717,7 @@ async function handDeferredGroup(
 		mediaJobs.submit(
 			DEFERRED_RECOMPUTE_JOB_KIND,
 			async ({ signal }) => {
-				await drainDeferredGroup(guard, spill, () => signal.aborted);
+				await drainDeferredGroup(guard, spill, signal);
 				return { group: spill.group, first_id: spill.firstId, last_id: spill.lastId };
 			},
 			{ lane: 'maintenance', userId: actor },
@@ -1728,15 +1728,20 @@ async function handDeferredGroup(
 			error,
 		);
 		incrementCounter('observers_recompute_deferred_inline');
-		await drainDeferredGroup(guard, spill, () => false);
+		await drainDeferredGroup(guard, spill, undefined);
 	}
 }
 
-/** The job's drain: the spilled-group drain, stopping between rows when the job is stopped. */
+/**
+ * The job's drain: the spilled-group drain, stopping between rows when the job
+ * is stopped — the job manager's own abort reason rethrown (jobAbortReason:
+ * stop / deadline / shutdown), reported by reportGroupLeft; no signal (the
+ * in-request drain) never stops.
+ */
 function drainDeferredGroup(
 	guard: CascadeGuard,
 	spill: SpillState,
-	stopping: () => boolean,
+	signal: AbortSignal | undefined,
 ): Promise<void> {
 	return tracked(
 		(async () => {
@@ -1744,7 +1749,7 @@ function drainDeferredGroup(
 				await eachSpilledPage(spill, [], async (rows) => {
 					const ids = rows.map((row) => row.sectionId);
 					for (const item of await readReplayPage(ids, emptyReplayOutcome())) {
-						if (stopping()) throw new Error('the background job was stopped');
+						signal?.throwIfAborted();
 						const durable = { taskId: item.taskId, attempts: 1, payload: item.payload };
 						await settleEntry(entryOfPayload(item.payload), guard, durable);
 					}
