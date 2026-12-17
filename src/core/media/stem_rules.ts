@@ -119,11 +119,13 @@ export async function isImageIdSibling(sectionTipo: string, key: string): Promis
  * character, a `.`/`..` segment or a NUL are refused). Before, only an image_id
  * image's bucket reached a judge, and a refused folder on an av/3d made every read of
  * the record fail (the emit now falls soft; this stops the value at the write).
- * Throws `media.invalid_identifier` naming the component; the write rolls back. The
- * WHOLE-COLUMN doors (TM section restore, undelete) do not reach it: they put back a
- * value the record held, and the emit reads such a value soft.
+ * Throws `media.invalid_identifier` (the component and the refused character in the
+ * LOGGED message; the wire carries the registry sentence); the write rolls back. Called
+ * by the SAVE door only (record_write.ts stemRuledPath) — never from the shared
+ * normaliser: the WHOLE-COLUMN doors (TM section restore, undelete, archive restore)
+ * put back a value the record held, and the emit reads such a value soft.
  */
-async function assertMediaBucketValues(
+export async function assertMediaBucketValues(
 	sectionTipo: string,
 	items: readonly { key: string; value: unknown }[],
 ): Promise<void> {
@@ -188,7 +190,6 @@ export async function normalizeStemRuledItems<T extends { key: string; value: un
 	items: readonly T[],
 ): Promise<{ items: T[]; ruled: StemRuledKey[] }> {
 	if (items.length === 0) return { items: [...items], ruled: [] };
-	await assertMediaBucketValues(sectionTipo, items);
 	const siblings = await imageIdSiblingsOf(sectionTipo);
 	if (siblings.size === 0) return { items: [...items], ruled: [] };
 	const buckets = await imageIdBucketSiblingsOf(sectionTipo);

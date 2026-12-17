@@ -843,6 +843,9 @@ const MEDIA_ROOT_DOOR_FILES: readonly string[] = [
 	'test/unit/media_config_doc_truth_native.test.ts',
 	// Boots a mkdtemp'd scratch root, then proves the reconcile still reads it EMPTY.
 	'test/unit/media_counter_reconcile_native.test.ts',
+	// mediaTreeEntries only: the declared tree of a literal '/nonexistent/dedalo_media_root'
+	// — pure, no filesystem touched (the RCZ-149 census of quality-position directories).
+	'test/unit/media_protection_tripwire.test.ts',
 	'test/unit/media_tree_provision_native.test.ts',
 	// Provisions the SUITE root (config.media.testRoot — armed seam only) so its
 	// post-restore legs judge an installed tree, never one another file mkdir'd.

@@ -1315,7 +1315,12 @@ async function stemRuledPath(
 	if (!savePath.some((item) => item.column !== 'relation' && item.column !== 'media')) {
 		return { ruled: [], savePath };
 	}
-	const { normalizeStemRuledItems } = await import('../media/stem_rules.ts');
+	const { assertMediaBucketValues, normalizeStemRuledItems } = await import(
+		'../media/stem_rules.ts'
+	);
+	// The media-folder path law (RCZ-124 residual) judges a SAVE only — the whole-column
+	// doors below put back a value the record held.
+	await assertMediaBucketValues(target.sectionTipo, savePath);
 	const { items, ruled } = await normalizeStemRuledItems(target.sectionTipo, savePath);
 	return { ruled, savePath: ruled.length === 0 ? savePath : items };
 }

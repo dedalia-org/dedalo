@@ -41,12 +41,17 @@
   any text, including values the path builder refuses (`box#1`, `../x`).
 - **Shape after:** a save of such a sibling (every action — `set_data` and `insert`; the
   insert no longer takes the atomic append) runs the value through
-  `normalizeAdditionalPath`; a refused value fails the save with `media.invalid_identifier`
-  (message names the component and the refused character), nothing stored. The whole-column
-  doors (Time Machine section restore, undelete) put back a value the record held and are not
-  judged — the emit reads such a value soft (addendum above).
+  `normalizeAdditionalPath`; a refused value fails the save with `media.invalid_identifier`,
+  nothing stored. The wire carries the code and the registry sentence; the component and the
+  refused character are in the LOGGED message only. The judge runs at the save door
+  (`record_write.ts` stemRuledPath), never in the shared stem normaliser: the whole-column
+  doors (Time Machine section restore, undelete, archive restore) put back a value the record
+  held — for an `image_id` image's folder too — and are not judged; the emit reads such a value
+  soft (addendum above).
 - **Reason:** one stored folder value outside the path law made every read of the record fail
   before the emit fell soft, and still leaves the record's media unreachable.
 - **Gate reconciliation:** no parity fixture. `media_bucket_save_law_native` (av + 3d: five
   refused values × set_data + insert, nothing stored; an admitted folder saves; a plain text no
-  media names is not judged). Mutants (judge removed; old routing) red.
+  media names is not judged; an `image_id` image's folder is refused at the save and a held
+  bad value passes `assertColumnStemRules`, the whole-column door). Mutants (judge removed;
+  old routing; judge moved into the shared normaliser) red.

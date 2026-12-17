@@ -169,7 +169,8 @@ The named folder is trimmed and given a leading slash. Saving the other
 component refuses a value that cannot be a folder: a `.` or `..` segment, a
 control character, or one of `" < > \ & # ? %` (error
 `media.invalid_identifier`). This holds for every media component that declares
-`additional_path`.
+`additional_path`. A Time Machine restore, an undelete or an archive restore puts
+back a value the record already held and is not refused for it.
 
 Putting it together for `rsc29_rsc170_1`, quality `1.5MB`, extension `jpg`:
 

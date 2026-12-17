@@ -13,12 +13,13 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { isImageIdSibling } from '../../src/core/media/stem_rules.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import { assertColumnStemRules } from '../../src/core/section_record/record_write.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -33,6 +34,9 @@ const AV_FOLDER = 'zzmbk4';
 const MODEL_3D = 'zzmbk5';
 const FOLDER_3D = 'zzmbk6';
 const PLAIN_TEXT = 'zzmbk7';
+const IMAGE = 'zzmbk8';
+const IMAGE_STEM = 'zzmbk9';
+const IMAGE_FOLDER = 'zzmbk10';
 
 const ONTOLOGY = situation({
 	name: 'media bucket save law',
@@ -64,6 +68,15 @@ const ONTOLOGY = situation({
 		},
 		{ tipo: FOLDER_3D, parent: 'zzmbk2', model: 'component_input_text', order_number: 4 },
 		{ tipo: PLAIN_TEXT, parent: 'zzmbk2', model: 'component_input_text', order_number: 5 },
+		{
+			tipo: IMAGE,
+			parent: 'zzmbk2',
+			model: 'component_image',
+			order_number: 6,
+			properties: { max_items_folder: 1000, image_id: IMAGE_STEM, additional_path: IMAGE_FOLDER },
+		},
+		{ tipo: IMAGE_STEM, parent: 'zzmbk2', model: 'component_input_text', order_number: 7 },
+		{ tipo: IMAGE_FOLDER, parent: 'zzmbk2', model: 'component_input_text', order_number: 8 },
 	],
 });
 
@@ -138,5 +151,21 @@ describe('RCZ-124 residual: an additional_path sibling of ANY media component ob
 		expect(await isImageIdSibling(SECTION, AV_FOLDER)).toBe(true);
 		expect(await isImageIdSibling(SECTION, FOLDER_3D)).toBe(true);
 		expect(await isImageIdSibling(SECTION, PLAIN_TEXT)).toBe(false);
+	});
+
+	test("an image_id image's folder is judged at the save too; a WHOLE-COLUMN door puts a held value back unjudged", async () => {
+		const sectionId = await createSectionRecord(SECTION, USER_ID);
+		scratch.push(sectionId);
+		expect((await refusalOf(save(sectionId, IMAGE_FOLDER, 'set_data', 'box#1'))).code).toBe(
+			'media.invalid_identifier',
+		);
+		// The TM section restore / undelete / archive restore carry a value the record HELD
+		// (PHP-era, or stored before this law): never refused for it (emit reads it soft).
+		const table = await getMatrixTableFromTipo(SECTION);
+		if (table === null) throw new Error('no matrix table');
+		const held = { string: { [IMAGE_FOLDER]: [{ value: 'box#1', lang: 'lg-nolan' }] } };
+		await withTransaction(() =>
+			assertColumnStemRules({ table, sectionTipo: SECTION, sectionId }, held as never, 'test'),
+		);
 	});
 });
