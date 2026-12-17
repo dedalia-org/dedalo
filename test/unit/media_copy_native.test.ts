@@ -41,6 +41,7 @@ import {
 	planCopy,
 	publicFileKey,
 	refuseMassDeletion,
+	refuseVanishedQualities,
 	toManifestView,
 	type WalkEvidence,
 } from '../../src/diffusion/targets/mediastore/media_copy.ts';
@@ -262,6 +263,79 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 			'image/sub/1.5MB/0/test94_test3_9.jpg',
 		]);
 		expect(plan.put.map((p) => p.path)).toEqual(['image/new/1.5MB/0/test94_test3_2.jpg']);
+	});
+
+	test('review 3 of RCZ-271: an unmounted folder holding ONE still-published file among deleted ones is refused', async () => {
+		plant(IMG1, 'aaa');
+		mkdirSync(join(root, 'av/404'), { recursive: true }); // the bare mount point
+		publish('test3_1'); // test3_9 deleted: its marker withdrawn
+		await expect(
+			planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: 'av/404/test95_test3_9.mp4', size: 5, sha256: sha('zzzzz') },
+						{ path: AV1, size: 5, sha256: sha('vvvvv') },
+					],
+					irregular: [],
+					markers: ['test3_1'],
+				}),
+			}),
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining(
+				`the public quality folder av/404 holds no file here while the host holds 2 under it, among them ${AV1}`,
+			),
+		});
+	});
+
+	test("review 3 of RCZ-271: another component's file of the same record never vouches for an unmounted folder", async () => {
+		// the record's test94 image sits under its initial folder; its test99 image's volume is gone
+		plant('image/sub/1.5MB/0/test94_test3_5.jpg', 'sss');
+		mkdirSync(join(root, 'image/1.5MB'), { recursive: true });
+		publish('test3_5');
+		await expect(
+			planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: 'image/sub/1.5MB/0/test94_test3_5.jpg', size: 3, sha256: sha('sss') },
+						{ path: 'image/1.5MB/0/test99_test3_5.jpg', size: 3, sha256: sha('ppp') },
+					],
+					irregular: [],
+					markers: ['test3_5'],
+				}),
+			}),
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining(
+				'the public quality folder image/1.5MB holds no file here while the host holds 1 under it, among them image/1.5MB/0/test99_test3_5.jpg',
+			),
+		});
+	});
+
+	test('review 3 of RCZ-271: the floor is linear in the host manifest — 100k held paths of one empty folder judged in bounded time', async () => {
+		const entries = new Map<string, { size: number; sha256: string }>();
+		for (let index = 0; index < 100_000; index++) {
+			entries.set(`image/1.5MB/${Math.floor(index / 1000) * 1000}/test94_test3_${index}.jpg`, {
+				size: 1,
+				sha256: sha('x'),
+			});
+		}
+		const agent: AgentManifestView = { entries, irregular: new Set(), markers: new Set() };
+		let judged = 0;
+		const started = performance.now();
+		await refuseVanishedQualities('scratch', agent, new Map(), {
+			qualities: QUALITIES,
+			present: new Set(),
+			stillPublished: async () => {
+				judged++;
+				return false; // every record unpublished: an emptied folder, never refused
+			},
+		});
+		expect(judged).toBe(100_000); // floor: every held path reached the judge
+		expect(performance.now() - started).toBeLessThan(3000); // the O(n²) array rebuild took ~10 s
 	});
 
 	test('review 2 of RCZ-271: an initial folder kept as a link in the type folder — its held copies are kept, never judged vanished', async () => {

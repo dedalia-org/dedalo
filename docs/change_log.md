@@ -1799,6 +1799,17 @@ Merged since the last release; these ship with the next one.
     database answers, before any migration, and refuses it then
     ([Troubleshooting](./install/troubleshooting.md)).
 
+- **An ontology update can no longer push a grouper section's record counter near its limit because of one edited typology or parent value.**
+
+    When an ontology update, rebuild or reconcile creates the grouper records for
+    hierarchy and ontology typologies, it creates them at the id that the stored data
+    names. A mistyped typology id, or a parent locator edited to a very large number,
+    raised that section's record counter permanently, close to its maximum. The creation
+    now checks the same headroom limit as the CSV and file imports. A record more than
+    10 000 ids above the section's counter is refused with a message that names the
+    section and the id. Nothing is written, so you can correct the stored value and run
+    again.
+
 - **A public audiovisual request no longer makes the publication API hold many times the transcription in memory.**
 
     The public API v2 reads the whole transcription of an audiovisual record to place a fragment on its video (`av-fragments`, the MCP `get_av_fragment` tool and `av-indexation-fragment`). On a large transcription with dense markup it kept an object for every mark, tag or entity, and one request could use 15 to 40 times the size of the text: about a gigabyte for a 16 MB transcription, enough for repeated anonymous requests to exhaust a small publication server. It now keeps only the time codes and a count every few thousand characters, so a request uses a few bytes per character of the transcription. The answers are unchanged. See [the API's denial-of-service bounds](./diffusion/publication_api/v2/security.md#denial-of-service-bounds).
@@ -2309,9 +2320,9 @@ Merged since the last release; these ship with the next one.
 
     When the media folder of the work server was briefly missing or empty — an external volume that dropped, or a mount that was not ready yet — the periodic copy of published media to the publication hosts read it as "nothing is published any more": it withdrew every record and deleted every copied file on every copy-mode publication host, and the public sites lost all their media until a full re-transfer. The same happened, on a smaller scale, when one temporary read error on a network volume made part of the publication markers look absent.
 
-    Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
+    Now a copy round whose media folder is missing, whose publication markers are missing while the host still holds media, or whose public quality folder is empty while the host holds files under it of records that are still published here is **refused**: nothing is withdrawn or deleted, the publication host turns red in the maintenance panel with `media.not_configured` and the reason, and the copy resumes by itself at the next period once the folder is back. A read error on the publication markers now stops the run instead of being taken for "not published". The rounds that delete a very large number of files (a mass unpublish, a narrowed quality list) now work in bounded steps, so they finish instead of failing every period.
 
-    A media folder that is only PARTLY missing (one sub-folder on a volume that dropped) passed those checks. Now a copy round that would delete files of records that are still published here, but whose files are missing, is refused the same way when they are more than half of the files a publication host holds (and at least 100 of them). The share is the new setting `DEDALO_MEDIA_COPY_MAX_DELETE_SHARE` (default `0.5`; read at server start, `1` turns the rule off). Deleting the files of records you unpublished, however many, is never held back by it.
+    A media folder that is only PARTLY missing (one sub-folder on a volume that dropped) passed those checks. Now a copy round that would delete files of records that are still published here, but whose files are missing, is refused the same way when they are more than half of the files a publication host holds (and at least 100 of them). The share is the new setting `DEDALO_MEDIA_COPY_MAX_DELETE_SHARE` (default `0.5`; read at server start, `1` turns the rule off). Deleting the files of records you unpublished, however many, is never held back by it. A quality folder emptied on purpose — its records deleted or unpublished, or its section's media path moved — has its copies deleted on the publication host as usual.
 
 - **Replacing a media file twice within a minute no longer loses the first backup, and restores pick the right deleted version.**
 
@@ -2970,7 +2981,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 102 entries"
+??? note "Wire contract — 103 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3068,6 +3079,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`
     - `WC-2026-12-17-account-rank-guard`
     - `WC-2026-12-17-check-config-state-allowlist`
+    - `WC-2026-12-17-diffusion-table-too-wide`
     - `WC-2026-12-17-diffusion-unjudgeable-plan`
     - `WC-2026-12-17-emission-weight`
     - `WC-2026-12-17-media-control-served-copies`

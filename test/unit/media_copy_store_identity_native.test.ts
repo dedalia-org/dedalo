@@ -19,7 +19,7 @@
  * never adopted. Mutants: adoption of a `writer` identity under a witness → red; the
  * floor's identity check removed → red.
  */
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as nodeFs from 'node:fs';
 import {
 	existsSync,
@@ -47,6 +47,7 @@ import {
 	readMarkerStoreIdentity,
 	rebuildMediaIndexStore,
 } from '../../src/diffusion/targets/mediastore/media_index.ts';
+import { spyFileHandleSync } from '../helpers/file_handle_sync_spy.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const HOST = 'rcz163';
@@ -164,11 +165,15 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 	test('review 2 of RCZ-163: an adopted witness is made durable — the state dir is fsynced AFTER the witness is in place', async () => {
 		await applyTableState(DB, TABLE, TIPO, [1, 2, 3], []);
 		const witnessFile = join(stateDir, 'marker_store_witness.json');
-		const callThrough = nodeFs.fsyncSync;
-		const sawWitness: boolean[] = [];
-		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
-			sawWitness.push(existsSync(witnessFile));
-			return callThrough(fd);
+		// per fsync: is it the STATE DIRECTORY (same inode), and is the witness already in place?
+		const stateIno = nodeFs.statSync(stateDir).ino;
+		const calls: { stateDir: boolean; witness: boolean }[] = [];
+		const fsyncs = await spyFileHandleSync((fd) => {
+			const stat = nodeFs.fstatSync(fd);
+			calls.push({
+				stateDir: stat.isDirectory() && stat.ino === stateIno,
+				witness: existsSync(witnessFile),
+			});
 		});
 		try {
 			expect(await floor()).toBeNull();
@@ -176,12 +181,11 @@ describe('RCZ-163: the marker store the floor trusts is the one it published fro
 			fsyncs.mockRestore();
 		}
 		expect(witness()).not.toBeNull(); // floor: it adopted
-		expect(sawWitness).toContain(true);
+		expect(calls.filter((call) => call.stateDir && call.witness).length).toBeGreaterThan(0);
 		// a second round adopts nothing: no write, no fsync
 		const again: boolean[] = [];
-		const quiet = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
+		const quiet = await spyFileHandleSync(() => {
 			again.push(true);
-			return callThrough(fd);
 		});
 		try {
 			expect(await floor()).toBeNull();

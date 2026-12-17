@@ -88,13 +88,13 @@ import {
 	withTargetLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
-import { fsyncDirectory } from '../../../core/files/durable.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
 import { planSectionOverride } from '../../api/publication_override.ts';
 import { getCompiledPlan } from '../../plan/cache.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import type { PublicationPlan } from '../../plan/types.ts';
+import { fsyncDirectoryAsync } from '../fsync_directory_async.ts';
 import { applyTableState, markerStoreBase } from '../mediastore/media_index.ts';
 import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
 import { executeSqlDeleteTargets } from './delete_record.ts';
@@ -910,7 +910,7 @@ async function unpublishTargetGhosts(
 	try {
 		for (const ghost of ghosts) await unpublishOneGhost(ghost, outcome, dirs);
 	} finally {
-		flushGhostDirectories(dirs, outcome);
+		await flushGhostDirectories(dirs, outcome);
 	}
 }
 
@@ -969,13 +969,13 @@ function withdrawFileGhost(ghost: PublicTierGhost, filePath: string, dirs: Set<s
  * fsync is its own failure line (its unlinks happened, their survival of a power cut is not
  * assured) and never stops the others (review 2 of RCZ-046).
  */
-function flushGhostDirectories(
+async function flushGhostDirectories(
 	dirs: ReadonlySet<string>,
 	outcome: { removed: number; failed: string[] },
-): void {
+): Promise<void> {
 	for (const dir of [...dirs].sort()) {
 		try {
-			fsyncDirectory(dir);
+			await fsyncDirectoryAsync(dir);
 		} catch (error) {
 			outcome.failed.push(
 				`file ghosts: directory fsync ${dir}: ${error instanceof Error ? error.message : String(error)}`,

@@ -72,8 +72,8 @@
  * (media_index.ts THE STORE IDENTITY) is not the witness kept under mediaCopyStateDir,
  * as a store the writers re-created on a bare mount point during an outage is (RCZ-163:
  * a publish recreates `pub/` there, so "pub/ exists" alone is fabricable); or a public
- * quality folder holds NO file here while the host holds files under it of records still
- * published here that have no file of that quality anywhere here — an unmounted volume (a
+ * quality folder holds NO file here while the host holds a file under it of a record still
+ * published here and that file (by name) is nowhere in its quality here — an unmounted volume (a
  * folder emptied by a record deletion, an unpublish or a moved initial_media_path passes:
  * refuseVanishedQualities). withdrawStrayMarkers applies the same floor to its
  * markers. Absence is read only from ENOENT/ENOTDIR; any other errno throws (RCY-250).
@@ -107,7 +107,6 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
-import { fsyncDirectory } from '../../../core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import {
 	filterPublicQualities,
@@ -132,6 +131,7 @@ import { getHost, RegistryError } from '../../../core/publication_host/registry.
 import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
+import { fsyncDirectoryAsync } from '../fsync_directory_async.ts';
 import { type CopyScope, copyScopeJudge, qualityFolderJudge } from './copy_scope.ts';
 import {
 	type ApplyPlan,
@@ -269,7 +269,7 @@ interface WalkContext {
 	realRoot: string;
 	published: Map<string, boolean>;
 	seen: Set<string>;
-	/** Out: `<quality>|<key>` of every desired file (presentKey) — the floor's "it is here elsewhere". */
+	/** Out: `<quality>|<file name>` of every desired file (presentKey) — the floor's "it is here elsewhere". */
 	present: Set<string>;
 }
 
@@ -366,7 +366,7 @@ async function toDesired(ctx: WalkContext, walked: WalkedFile): Promise<DesiredF
 	if (!stat?.isFile()) return null;
 	const file: DesiredFile = { path: relpath, key, size: stat.size, mtimeMs: stat.mtimeMs };
 	if (walked.viaLink) file.linked = true;
-	ctx.present.add(presentKey(ctx.scopeOf(relpath), key));
+	ctx.present.add(presentKey(ctx.scopeOf(relpath), relpath));
 	return file;
 }
 
@@ -408,9 +408,15 @@ export async function linkedQualities(qualities: readonly string[]): Promise<str
  */
 export type WalkEvidence = Map<string, number>;
 
-/** A record's file of a public quality is here (any folder of that quality): `<quality>|<key>`. */
-function presentKey(quality: CopyScope, key: string): string {
-	return `${String(quality)}|${key}`;
+/**
+ * THIS file of a public quality is here, in any folder of that quality: `<quality>|<file name>`.
+ * The file name carries the component, the record and the language
+ * (`{component_tipo}_{section_tipo}_{section_id}[_lg-xxx].ext`), so a moved
+ * initial_media_path or bucket keeps it while another component's file never stands in
+ * for it (review 3 of RCZ-271 — a record key did).
+ */
+function presentKey(quality: CopyScope, relpath: string): string {
+	return `${String(quality)}|${path.posix.basename(relpath)}`;
 }
 
 export async function* desiredPublicFiles(
@@ -1006,7 +1012,7 @@ async function adoptStoreWitness(id: string): Promise<void> {
 	try {
 		if ((await readStoreWitness()) === id) return;
 		await writeAtomic(witness, `${JSON.stringify({ id })}\n`);
-		fsyncDirectory(dir);
+		await fsyncDirectoryAsync(dir);
 	} finally {
 		held.release();
 	}
@@ -1037,8 +1043,9 @@ async function foreignStore(base: string): Promise<string | null> {
  * there whose record is STILL PUBLISHED here and has NO file of that quality anywhere here:
  * the one signature an unmounted volume leaves. A folder emptied on purpose passes and its
  * copies are deleted — a record deleted (its files moved to `deleted/`, its marker
- * withdrawn) or unpublished, or a section whose initial_media_path moved (the record's file
- * is here, at the new path). A held path under a link the walk named is kept (plan.linked),
+ * withdrawn) or unpublished, or a section whose initial_media_path moved (the same file —
+ * same name — is here, at the new path). Another component's file of the same record never
+ * vouches for it. A held path under a link the walk named is kept (plan.linked),
  * never judged here.
  */
 export async function refuseVanishedQualities(
@@ -1047,38 +1054,36 @@ export async function refuseVanishedQualities(
 	evidence: WalkEvidence,
 	scope: VanishedQualityScope,
 ): Promise<void> {
-	const held = heldPerQualityFolder(agent, scope);
+	const held = heldInEmptyFolders(agent, scope, evidence);
 	const isVanished = vanishedFileJudge(scope);
 	for (const folder of [...held.keys()].sort()) {
-		if ((evidence.get(folder) ?? 0) > 0) continue;
 		const paths = held.get(folder) ?? [];
-		const vanished = await countAsync(paths, isVanished);
-		if (vanished > 0) {
+		const first = await findAsync(paths, isVanished); // the first one decides
+		if (first !== undefined) {
 			throw vanishedTree(
 				host,
-				`the public quality folder ${folder} holds no file here while the host holds ${paths.length} under it, ${vanished} of them of records still published here with no file of that quality here`,
+				`the public quality folder ${folder} holds no file here while the host holds ${paths.length} under it, among them ${first} of a record still published here with no such file here`,
 			);
 		}
 	}
 }
 
-/** How many of `items` the async predicate holds for (one at a time). */
-async function countAsync<T>(
+/** The first of `items` the async predicate holds for (one at a time; stops there). */
+async function findAsync<T>(
 	items: readonly T[],
 	test: (item: T) => Promise<boolean>,
-): Promise<number> {
-	let count = 0;
-	for (const item of items) if (await test(item)) count++;
-	return count;
+): Promise<T | undefined> {
+	for (const item of items) if (await test(item)) return item;
+	return undefined;
 }
 
-/** A held file a vanished volume took: its record is published here and has no file of that quality here. */
+/** A held file a vanished volume took: its record is published here and THIS file (by name) is nowhere in its quality here. */
 function vanishedFileJudge(scope: VanishedQualityScope): (heldPath: string) => Promise<boolean> {
 	const scopeOf = copyScopeJudge(filterPublicQualities(scope.qualities));
 	const classify = publicFileClassifier(filterPublicQualities(scope.qualities));
 	return async (heldPath) => {
-		const key = classify(heldPath);
-		if (key === null || scope.present.has(presentKey(scopeOf(heldPath), key))) return false;
+		if (classify(heldPath) === null) return false;
+		if (scope.present.has(presentKey(scopeOf(heldPath), heldPath))) return false;
 		return scope.stillPublished(heldPath);
 	};
 }
@@ -1094,20 +1099,32 @@ export interface VanishedQualityScope {
 	stillPublished: (relpath: string) => Promise<boolean>;
 }
 
-/** The host's held paths per quality folder, those under a walked link left out. */
-function heldPerQualityFolder(
+/**
+ * The host's held paths in each quality folder the walk found EMPTY, those under a walked
+ * link left out. One linear pass, and only an empty folder's paths are kept (review 3 of
+ * RCZ-271: a per-path array rebuild was O(n²) on the event loop for every round).
+ */
+function heldInEmptyFolders(
 	agent: AgentManifestView,
 	scope: Pick<VanishedQualityScope, 'qualities' | 'links'>,
+	evidence: WalkEvidence,
 ): Map<string, string[]> {
 	const folderOf = qualityFolderJudge(filterPublicQualities(scope.qualities));
 	const links = scope.links ?? [];
 	const held = new Map<string, string[]>();
 	for (const heldPath of agent.entries.keys()) {
-		if (links.some((link) => underPrefix(heldPath, link))) continue;
 		const folder = folderOf(heldPath);
-		if (folder !== null) held.set(folder, [...(held.get(folder) ?? []), heldPath]);
+		if (folder === null || (evidence.get(folder) ?? 0) > 0) continue;
+		if (links.some((link) => underPrefix(heldPath, link))) continue;
+		appendTo(held, folder, heldPath);
 	}
 	return held;
+}
+
+function appendTo(map: Map<string, string[]>, key: string, value: string): void {
+	const list = map.get(key);
+	if (list === undefined) map.set(key, [value]);
+	else list.push(value);
 }
 
 /**

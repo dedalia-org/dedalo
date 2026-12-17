@@ -28,7 +28,6 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import * as nodeFs from 'node:fs';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
 import {
@@ -45,6 +44,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { spyFileHandleSync } from '../helpers/file_handle_sync_spy.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -838,11 +838,9 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			};
 		});
 		// each fsync records whether EVERY ghost was already unlinked when it ran (after the loop)
-		const callThrough = nodeFs.fsyncSync;
 		const sawAllGone: boolean[] = [];
-		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation((fd) => {
+		const fsyncs = await spyFileHandleSync(() => {
 			sawAllGone.push(ghosts.every((ghost) => !existsSync(ghost.path as string)));
-			return callThrough(fd);
 		});
 		try {
 			const outcome = await unpublishGhosts(ghosts, {
@@ -874,9 +872,7 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 				path,
 			};
 		});
-		const fsyncs = spyOn(nodeFs, 'fsyncSync').mockImplementation(() => {
-			throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
-		});
+		const fsyncs = await spyFileHandleSync(() => {}, { fail: true });
 		try {
 			const outcome = await unpublishGhosts(ghosts, {
 				recheck: async (_s, ids) => new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),

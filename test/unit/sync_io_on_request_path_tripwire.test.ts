@@ -602,10 +602,13 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
  */
 // 16 → 17 (2026-10-21, ONTOLOGY_DATA_IO_DIR default): the catalog probes the
 // in-tree ontology release dir to decide whether it holds operator content.
-const WALK_CEILING_FILES = 17;
+// 17 → 16 (2026-12-17, Z6 RCZ-046): writers/rdf.ts no longer lists a directory in a loop —
+// its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
+const WALK_CEILING_FILES = 16;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
-const WALK_CEILING_CALLS = 21;
+// 21 → 20 (2026-12-17): the rdf.ts walk above.
+const WALK_CEILING_CALLS = 20;
 
 const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 	{
@@ -687,11 +690,6 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 		file: 'src/core/update/status.ts',
 		reason:
 			'lists the restore-point and archive directories for the update panel; an admin panel read, off the served data path',
-	},
-	{
-		file: 'src/diffusion/writers/rdf.ts',
-		reason:
-			'merges the part files of a FINISHED diffusion run into one document (the body through a temp-sibling spool, T1-4); a background publication job, never a served request',
 	},
 ];
 

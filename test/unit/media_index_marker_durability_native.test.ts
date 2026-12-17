@@ -99,6 +99,18 @@ interface Recorder {
  * Record the store's changes and the directory fsyncs after them. The spies
  * pass every call through to the real filesystem.
  */
+/**
+ * The FileHandle prototype: an ASYNC fsync (`(await fs.promises.open(dir)).sync()`,
+ * src/diffusion/targets/fsync_directory_async.ts) is a directory flush the recorder must see
+ * too. Read once, from a read-only open of the OS temp directory.
+ */
+const FILE_HANDLE_PROTO = await (async () => {
+	const probe = await nodeFs.promises.open(tmpdir(), 'r');
+	const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+	await probe.close();
+	return proto;
+})();
+
 function recordDurability(failUnlink?: (path: string) => boolean): Recorder {
 	let clock = 0;
 	const lastChange = new Map<string, number>();
@@ -116,7 +128,13 @@ function recordDurability(failUnlink?: (path: string) => boolean): Recorder {
 		rm: nodeFs.promises.rm.bind(nodeFs.promises),
 		openSync: nodeFs.openSync,
 		fsyncSync: nodeFs.fsyncSync,
+		handleSync: FILE_HANDLE_PROTO.sync,
 	};
+	/** A directory the store changed whose inode is `ino` (an async fsync names only its fd). */
+	const changedDirOf = (ino: number): string | undefined =>
+		[...new Set([...lastChange.keys()].map((path) => dirname(path)))].find(
+			(dir) => nodeFs.existsSync(dir) && nodeFs.statSync(dir).ino === ino,
+		);
 	const spies = [
 		spyOn(nodeFs.promises, 'unlink').mockImplementation((async (target: nodeFs.PathLike) => {
 			if (failUnlink?.(String(target)) === true) {
@@ -158,6 +176,12 @@ function recordDurability(failUnlink?: (path: string) => boolean): Recorder {
 			const path = fdPath.get(fd);
 			if (path !== undefined && nodeFs.statSync(path).isDirectory()) lastDirSync.set(path, ++clock);
 		}) as typeof nodeFs.fsyncSync),
+		spyOn(FILE_HANDLE_PROTO, 'sync').mockImplementation(async function (this: { fd: number }) {
+			await real.handleSync.call(this);
+			const stat = nodeFs.fstatSync(this.fd);
+			const dir = stat.isDirectory() ? changedDirOf(stat.ino) : undefined;
+			if (dir !== undefined) lastDirSync.set(dir, ++clock);
+		}),
 	];
 	const durable = (path: string): boolean => {
 		const absolute = resolve(path);
