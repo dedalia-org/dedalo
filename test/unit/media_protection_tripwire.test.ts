@@ -65,6 +65,7 @@ import {
 	SVG_QUARANTINE_DISPOSITION,
 } from '../../src/core/media/svg_safety.ts';
 import { mediaTypeFolderNames, qualityPositionNames } from '../../src/core/media/type_folders.ts';
+import { copyScopeJudge } from '../../src/diffusion/targets/mediastore/copy_scope.ts';
 import { publicFileKey } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { makeMarkerKey } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { mediaSvgSafetyHeaders } from '../../src/server.ts';
@@ -307,10 +308,11 @@ describe('media protection: the three enforcement surfaces stay in lockstep', ()
 
 /**
  * RC remediation C5 (2026-12-11): the rows the GATES decide differently since TEMPLATE 5,
- * run through all four generated surfaces (work/host × Apache/nginx). Not (yet) in CASES:
- * the publication-copy classifier (diffusion media_copy.ts) and the host agent's put
- * classifier are separate lanes' files and still disagree on these rows — recorded in the
- * C5 report as their needed change, never by weakening a row here.
+ * run through all four generated surfaces (work/host × Apache/nginx) AND the publication-copy
+ * classifier + its walk scope (diffusion media_copy.ts / copy_scope.ts — RCZ-271: built from
+ * the same ruleBPathPattern). Not (yet) in CASES: the host agent's put classifier is a
+ * separate lane's file and still disagrees on these rows — recorded as its needed change,
+ * never by weakening a row here.
  *
  *  - RCY-219: a section's initial_media_path segment(s) between the type folder and the
  *    public quality; never a master tier, a hidden or a deleted/ segment, either side.
@@ -445,6 +447,31 @@ describe('media protection: Rule B crosses initial_media_path, never a master or
 			}
 		});
 	}
+
+	test('RCZ-271: the COPY classifier and its walk scope agree with Rule B on every gate row', () => {
+		const scopeOf = copyScopeJudge(filterPublicQualities(QUALITIES));
+		let served = 0;
+		for (const row of GATE_CASES) {
+			expect(publicFileKey(row.path, QUALITIES), `copy: ${row.path} (${row.why})`).toBe(row.key);
+			if (row.key === null) continue;
+			served++;
+			// the walk never prunes a path Rule B serves (it may list more: the key decides)
+			expect(scopeOf(row.path), `copy walk scope: ${row.path} (${row.why})`).not.toBeNull();
+		}
+		expect(served).toBeGreaterThan(3); // floor: the initial-path rows were judged
+		// …and prunes the trees no surface serves, at the depth they sit
+		for (const pruned of [
+			'image/original',
+			'image/sub/original',
+			'image/1.5MB/0/deleted',
+			'image/1.5MB/0/Deleted/41',
+			'image/deleted',
+			'image/6MB',
+			'image/.x',
+		]) {
+			expect(scopeOf(pruned), pruned).toBeNull();
+		}
+	});
 
 	test('every deleted/ row is ALSO denied by the hardening, before Rule B, on all four', () => {
 		const deny = /deleted\//;

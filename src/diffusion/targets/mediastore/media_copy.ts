@@ -6,16 +6,19 @@
  * transition seam (pub_transitions.ts) live beside this code.
  *
  * THE DESIRED SET IS RULE B'S OWN DECISION, not a second definition of "public": a file
- * under a public quality folder (filterPublicQualities — never a master tier) whose path
- * matches the generated Rule B pattern (the SAME MEDIA_FILENAME_GRAMMAR the Apache/nginx
- * rules interpolate) and whose record key has a pub/ marker. MINUS, so that "everything
- * present on a copy host is public" holds literally and every round can converge:
+ * whose path matches the generated Rule B pattern itself (protection.ts ruleBPathPattern for
+ * the host's public qualities — an initial_media_path crossed, never a master tier, a hidden
+ * or a deleted/ segment, never a private tier's public-named bucket; RCZ-271) and whose
+ * record key has a pub/ marker. The walk visits each TYPE folder once (so it reaches a
+ * section's initial_media_path files) and never lists what Rule B can never serve
+ * (copy_scope.ts). MINUS, so that "everything present on a copy host is public" holds
+ * literally and every round can converge:
  *   - what the hardening block 404s for everyone (working, script and active-document
- *     extensions);
+ *     extensions; a `deleted` segment at any depth — the soft-delete and bulk stores);
  *   - what the agent's media.put refuses to hold (its grammar.ts): a hidden segment, a
  *     master-tier segment below the quality, a control character, > 1024 bytes.
- * Both cuts only NARROW the copy (the safe direction). media_protection_tripwire pins the
- * classifier against the generated rules.
+ * Both cuts only NARROW the copy (the safe direction). media_protection_tripwire runs CASES
+ * and the RCY-219/RCX-254 GATE_CASES through the classifier and the walk scope.
  *
  * SYMLINKS ARE NEVER FOLLOWED inside a quality folder: a link could point at a master.
  * The apply opens a file only when NO link lies between the media root's realpath and the
@@ -105,14 +108,13 @@ import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import {
-	escapeRegexLiteral,
 	filterPublicQualities,
 	getPublicQualities,
-	isMasterQuality,
-	MEDIA_FILENAME_GRAMMAR,
 	MEDIA_SCRIPT_DENY_PATTERN,
 	MEDIA_WORKING_FILE_EXTENSIONS,
 	mediaRoot,
+	ruleBPathPattern,
+	ruleBRefusedAlternation,
 } from '../../../core/media/protection.ts';
 import { MEDIA_ACTIVE_DOCUMENT_EXTENSIONS } from '../../../core/media/svg_safety.ts';
 import {
@@ -128,6 +130,12 @@ import { getHost, RegistryError } from '../../../core/publication_host/registry.
 import { updateHostRuntime } from '../../../core/publication_host/runtime.ts';
 import { isAgentMediaRelpath } from '../../../core/publication_host/transport.ts';
 import { engineFailure, hostError, registryError } from '../../../core/publication_host/wire.ts';
+import {
+	type CopyScope,
+	copyScopeJudge,
+	IN_INITIAL_GAP,
+	qualitiesUnderFolder,
+} from './copy_scope.ts';
 import {
 	type ApplyPlan,
 	applyCopyWith,
@@ -188,9 +196,16 @@ function isReservedRelpath(relpath: string): boolean {
 	return AGENT_RESERVED_TOP_LEVEL.has(relpath.split('/', 1)[0] ?? '');
 }
 
-/** A segment the agent's put refuses: hidden, or a master tier below the quality folder. */
-function hasRefusedSegment(relpath: string): boolean {
-	return relpath.split('/').some((segment) => segment.startsWith('.') || isMasterQuality(segment));
+/**
+ * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
+ * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
+ * case-classed names (protection.ts ruleBRefusedAlternation), compiled per classifier
+ * (they are config-derived).
+ */
+function refusedSegmentTest(): (relpath: string) => boolean {
+	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
+	return (relpath) =>
+		relpath.split('/').some((segment) => segment.startsWith('.') || refused.test(segment));
 }
 
 /** Rule B compiled once for a quality list: relpath → record key, or null (not public). */
@@ -199,9 +214,10 @@ export function publicFileClassifier(
 ): (relpath: string) => string | null {
 	const allowed = filterPublicQualities(qualities);
 	if (allowed.length === 0) return () => null;
-	const rule = new RegExp(
-		`^(?:${allowed.map(escapeRegexLiteral).join('|')})/(?:.+/)?${MEDIA_FILENAME_GRAMMAR}`,
-	);
+	// THE generated Rule B (RCZ-271): an initial_media_path crossed, never a master tier, a
+	// hidden or a deleted/ segment, never a quality-position name before the quality
+	const rule = new RegExp(`^(?:${ruleBPathPattern(allowed)})`);
+	const hasRefusedSegment = refusedSegmentTest();
 	return (relpath) => {
 		if (!isSafeRelpath(relpath) || HARDENING_DENIED.test(relpath) || hasRefusedSegment(relpath))
 			return null;
@@ -242,6 +258,9 @@ interface WalkContext {
 	root: string;
 	pubDir: string;
 	classify: (relpath: string) => string | null;
+	/** Where the walk may go, and which quality a path counts for (copy_scope.ts). */
+	scopeOf: (relpath: string) => CopyScope;
+	allowed: readonly string[];
 	published: Map<string, boolean>;
 	seen: Set<string>;
 }
@@ -274,17 +293,33 @@ async function readDirSorted(abs: string): Promise<Dirent[]> {
 }
 
 /**
- * Regular files under root/rel, depth-first, sorted. Sockets/fifos are skipped; a SYMLINK is
- * never yielded nor descended (it could point at a master) but NAMED: its relpath joins
- * `links` (RCZ-195 — header), so its held copies are kept and the round says why.
+ * Regular files in scope under root/rel, depth-first, sorted (RCZ-271: a path Rule B can
+ * never serve — a master tier, a deleted/ store, a hidden or a private tier — is neither
+ * listed nor descended). Sockets/fifos are skipped; a SYMLINK is never yielded nor descended
+ * (it could point at a master) but NAMED: its relpath joins `links` (RCZ-195 — header), so
+ * its held copies are kept and the round says why. A public quality folder that is itself a
+ * link is walked (linkedQualities names its files: header).
  */
-async function* walkFiles(root: string, rel: string, links: string[] = []): AsyncGenerator<string> {
-	for (const entry of await readDirSorted(path.join(root, rel))) {
+async function* walkFiles(ctx: WalkContext, rel: string, links: string[]): AsyncGenerator<string> {
+	for (const entry of await readDirSorted(path.join(ctx.root, rel))) {
 		const child = `${rel}/${entry.name}`;
-		if (entry.isDirectory()) yield* walkFiles(root, child, links);
-		else if (entry.isFile()) yield child;
-		else if (entry.isSymbolicLink()) links.push(child);
+		const kind = ctx.scopeOf(child) === null ? 'skip' : walkKind(ctx, entry, child);
+		if (kind === 'descend') yield* walkFiles(ctx, child, links);
+		else if (kind === 'file') yield child;
+		else if (kind === 'link') links.push(child);
 	}
+}
+
+/** What the walk does with an in-scope entry; a public quality folder that is a link is walked. */
+function walkKind(
+	ctx: WalkContext,
+	entry: Dirent,
+	child: string,
+): 'descend' | 'file' | 'link' | 'skip' {
+	if (entry.isDirectory()) return 'descend';
+	if (entry.isFile()) return 'file';
+	if (!entry.isSymbolicLink()) return 'skip';
+	return ctx.allowed.includes(child) ? 'descend' : 'link';
 }
 
 async function isPublished(ctx: WalkContext, key: string): Promise<boolean> {
@@ -358,27 +393,44 @@ export async function* desiredPublicFiles(
 	const ctx: WalkContext = {
 		...requireMediaStores(),
 		classify: publicFileClassifier(allowed),
+		scopeOf: copyScopeJudge(allowed),
+		allowed,
 		published: new Map(),
 		seen: new Set(),
 	};
-	for (const quality of allowed) yield* walkQuality(ctx, quality, evidence, links);
+	for (const quality of allowed) evidence.set(quality, evidence.get(quality) ?? 0);
+	// RCZ-271: each TYPE folder once — its initial_media_path files are reached too
+	for (const folder of new Set(allowed.map((quality) => quality.split('/', 1)[0] as string))) {
+		yield* walkFolder(ctx, folder, evidence, links);
+	}
 }
 
-/** One quality folder's desired files; its evidence counts every file and every link met. */
-async function* walkQuality(
+/** One type folder's desired files; evidence counts each file and link for its quality. */
+async function* walkFolder(
 	ctx: WalkContext,
-	quality: string,
+	folder: string,
 	evidence: WalkEvidence,
 	links: string[],
 ): AsyncGenerator<DesiredFile> {
-	evidence.set(quality, evidence.get(quality) ?? 0);
 	const linksBefore = links.length;
-	for await (const relpath of walkFiles(ctx.root, quality, links)) {
-		evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
+	for await (const relpath of walkFiles(ctx, folder, links)) {
+		countEvidence(ctx, evidence, relpath);
 		const file = await toDesired(ctx, relpath);
 		if (file !== null) yield file;
 	}
-	evidence.set(quality, (evidence.get(quality) ?? 0) + links.length - linksBefore);
+	for (const link of links.slice(linksBefore)) countEvidence(ctx, evidence, link);
+}
+
+/** A file or link counts for its public quality; a link in the initial gap for each of its folder's. */
+function countEvidence(ctx: WalkContext, evidence: WalkEvidence, relpath: string): void {
+	const scope = ctx.scopeOf(relpath);
+	const counted =
+		scope === IN_INITIAL_GAP
+			? qualitiesUnderFolder(ctx.allowed, relpath)
+			: scope === null
+				? []
+				: [scope];
+	for (const quality of counted) evidence.set(quality, (evidence.get(quality) ?? 0) + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -931,10 +983,10 @@ export function refuseVanishedQualities(
 	agent: AgentManifestView,
 	evidence: WalkEvidence,
 ): void {
+	const scopeOf = copyScopeJudge([...evidence.keys()]);
 	for (const [quality, files] of evidence) {
 		if (files > 0) continue;
-		const prefix = `${quality}/`;
-		const held = [...agent.entries.keys()].filter((p) => p.startsWith(prefix)).length;
+		const held = [...agent.entries.keys()].filter((p) => scopeOf(p) === quality).length;
 		if (held > 0) {
 			throw vanishedTree(
 				host,

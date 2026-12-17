@@ -1124,11 +1124,18 @@ The engine keeps a copy host equal to the published set by recomputing it from g
 truth, the `media_index` law.
 
 - **Desired set** (`desiredPublicFiles`, `src/diffusion/targets/mediastore/media_copy.ts`):
-  every file under a `getPublicQualities()` folder (recursive) that meets three
-  conditions:
-  - its basename matches `MEDIA_FILENAME_GRAMMAR`;
-  - it is not a `MEDIA_WORKING_FILE_EXTENSIONS` file;
+  every file under a type folder of the host's public qualities (recursive) that meets
+  three conditions:
+  - its path matches Rule B's own generated pattern (`ruleBPathPattern`: the filename
+    grammar, a section's `initial_media_path` segments crossed before the quality, never a
+    master tier, a hidden or a `deleted` segment at any depth, never a private tier's
+    public-named bucket — RCZ-271);
+  - it is not a file the hardening 404s (working, script and active-document extensions);
   - its key `$1_$2` has a `pub/<key>` marker.
+
+  The walk never lists a tree Rule B can never serve (`copy_scope.ts`: master tiers,
+  `deleted/` stores, hidden and private tiers); `media_protection_tripwire` runs every
+  gate row through the classifier and that scope.
 
   This is Rule B's own decision, so `copy` and `shared` serve the same set by
   construction. Originals never leave the work host.

@@ -758,6 +758,14 @@ Merged since the last release; these ship with the next one.
     (the multi-delete) searched the section again without that limit and deleted the hidden
     records too. The multi-delete now selects exactly what the administrator's list shows.
 
+- **Failed hierarchy and ontology operations no longer show internal error text.**
+
+    When generating or rebuilding a hierarchy, rebuilding an ontology TLD, or running an
+    ontology update failed partway, the report showed the raw error text. That text can
+    contain database statements and internal names. The report now gives a plain sentence
+    (and the error code when there is one), and the full error is written to the server
+    log.
+
 - **A request can no longer claim the upload rate allowance by writing its Content-Type in capitals.**
 
     The site sends an API multipart upload to its own location, with a larger body limit and, on nginx, a request-rate allowance five times the API's. It recognised an upload whatever the case of its `Content-Type`, while the engine takes as an upload only a lowercase `multipart/form-data` and serves anything else as an ordinary API request. So a client writing `Multipart/Form-Data` had every API call rated as an upload.
@@ -1662,6 +1670,15 @@ Merged since the last release; these ship with the next one.
 
     The reset now asks the database what became of its transaction whenever its client fails after it began, as it already did for a stopped reset. A committed reset is reported as done and its unpublish work stays owed. One the database rolled back withdraws it as before. When the answer cannot be read, the work stays owed and the report says to check the thesaurus before retrying.
 
+- **A hierarchy whose TLD was typed with spaces or capitals can now be generated.**
+
+    The hierarchy checks accepted a TLD such as `Es ` (with a trailing space or capitals)
+    and reported the hierarchy as ready to provision. Generate read the same value
+    differently and failed with an internal error every time you pressed it. Every
+    reader of the TLD field now trims and lowercases it the same way, so `Es ` is
+    provisioned as `es`. An invalid TLD is refused with a clear message instead of an
+    internal error.
+
 - **A media import whose form value is refused no longer leaves a half-made record behind.**
 
     When files were imported into a portal (the "Add images" button, a field's own import, or a file processor such as the coin crop) and a value of the import form was refused — a text typed into a number field, for example — the new image record, the link to it and the values saved before the refused one stayed in the database, although the file was reported as failed; importing it again added a second record. The new record, its link and every form value are now saved together — and so is the record the import creates to hold the image (the list's "Add images" button, a named group, a new number in the file name): a refused value leaves none of them, and the file can simply be imported again. An import without a portal checks every form value before saving the first one.
@@ -1673,6 +1690,10 @@ Merged since the last release; these ship with the next one.
 - **Copy mode no longer deletes the copies of media kept behind a link inside a quality folder.**
 
     When a folder or file below a public quality folder was a symbolic link (an AV bucket moved to another volume, for example), a publication server in copy mode ignored it without saying so. Files linked before the first copy were never copied while the round reported success, and copies already held were deleted from the publication server and their records withdrawn there. Such a link is now named on the panel (the round shows *linked quality*), and the copies the publication server already holds under it are kept. See [Publication host troubleshooting](./install/publication_host_troubleshooting.md).
+
+- **Copy mode now ships exactly the files the media rules serve, including sections with an initial media path, and never soft-deleted files.**
+
+    A publication server in copy mode chose its files with its own pattern rather than the one the media rules use. Two consequences: files moved to a `deleted/` folder (by a bulk regeneration with *delete normalized files*, for example) were copied to the publication server while their record stayed published, one more retired copy per run; and the files of a section that declares an initial media path were never copied, so its published media were missing there. The copy now uses the media rules' own pattern, so it holds exactly what the work server's media rules would serve.
 
 - **Media copy no longer withdraws every record's media when the work server's media volume is not mounted.**
 

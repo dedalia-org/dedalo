@@ -42,6 +42,7 @@ import {
 	publicFileKey,
 	refuseMassDeletion,
 	toManifestView,
+	type WalkEvidence,
 } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -173,6 +174,41 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 		symlinkSync(join(root, 'image/original'), join(root, 'image/1.5MB/linkdir'));
 
 		expect(await collect(desiredPublicFiles(QUALITIES))).toEqual([]);
+	});
+
+	test('RCZ-271: an initial_media_path file is desired; a deleted/ store and a master under an initial are not', async () => {
+		const INITIAL = 'image/sub/1.5MB/0/test94_test3_7.jpg';
+		plant(INITIAL, 'iii');
+		plant('image/1.5MB/0/deleted/41/test94_test3_1.jpg', 'retired');
+		plant('image/1.5MB/0/Deleted/test94_test3_1.jpg', 'retired');
+		plant('image/sub/original/0/test94_test3_7.tif', 'master');
+		plant(IMG1, 'aaa');
+		publish('test3_1');
+		publish('test3_7');
+		const evidence: WalkEvidence = new Map();
+		const paths = (await collect(desiredPublicFiles(QUALITIES, evidence))).map((f) => f.path);
+		expect(paths.sort()).toEqual([IMG1, INITIAL].sort());
+		// evidence is per public quality, the initial path counted for its own
+		expect(evidence.get('image/1.5MB')).toBe(2);
+		expect(evidence.get('av/404')).toBe(0);
+	});
+
+	test('RCZ-271: a quality whose only files sit under an initial path is not "unmounted", and keeps them', async () => {
+		const INITIAL = 'image/sub/1.5MB/0/test94_test3_7.jpg';
+		plant(INITIAL, 'iii');
+		plant(AV1, 'vvvvv');
+		publish('test3_7');
+		const plan = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({
+				entries: [{ path: INITIAL, size: 3, sha256: sha('iii') }],
+				irregular: [],
+				markers: ['test3_7'],
+			}),
+		});
+		expect(plan.present).toBe(1);
+		expect(plan.del).toEqual([]);
+		expect(plan.put).toEqual([]);
 	});
 
 	test('a master quality in the list is dropped, never walked', async () => {
