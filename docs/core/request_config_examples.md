@@ -1058,7 +1058,7 @@ The response's `data` is `{ "total": <int> }`.
     "filter" : {
       "$and": [
         {
-          "q": [{ "section_tipo": "numisdata6", "section_id": "1" }],
+          "q": [{ "section_tipo": "numisdata6", "section_id": 1 }],
           "path": [{ "section_tipo": "numisdata3", "component_tipo": "numisdata30" }]
         },
         {
