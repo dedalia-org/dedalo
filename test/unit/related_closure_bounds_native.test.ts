@@ -20,7 +20,9 @@
  * `RelatedGraphIO` seam — the in-memory graph the traversal law is already
  * gated with — so the shapes that matter (a 20,000-node hub, a 2,100-deep
  * chain, a 60,000-node class) exist without a single database row. The
- * generated graph IS the corpus, and every leg asserts its size.
+ * generated graph IS the corpus, and every leg asserts its size. The last two
+ * legs drive the REAL IO doors with their DB reads spied (spyRealDoors) — still
+ * no statement reaches a database.
  *
  * HONEST LIMIT on the CPU leg: it is a wall-clock ceiling, the one kind of
  * assertion that can go red for reasons of its own. It is set two orders of
@@ -30,12 +32,15 @@
  */
 
 import { expect, spyOn, test } from 'bun:test';
+import * as resolver from '../../src/core/ontology/resolver.ts';
 import {
+	closurePage,
 	getReferencesRecursive,
 	memoizedGraphIO,
 	RELATED_BIDIRECTIONAL,
 	RELATED_CLOSURE_BOUNDS,
 	RELATED_MULTIDIRECTIONAL,
+	type RelatedClassMemo,
 	type RelatedGraphIO,
 	type RelatedReference,
 	relatedClosureStats,
@@ -201,34 +206,55 @@ test('the node wall governs only the walk that expands every hit (review-diff 20
 	expect(new Set(walls)).toEqual(new Set([undefined]));
 });
 
-test('the REAL graph IO doors carry the wall to the DB read: default and the emission memo (review pass 3)', async () => {
+/**
+ * The REAL graph IO doors (DB_GRAPH_IO and the emission memo memoizedGraphIO),
+ * kept hermetic: the inverse read (findInverseReferences) and the stored read's
+ * table lookup (getMatrixTableFromTipo → null: no record) are spied, so no
+ * statement reaches a database.
+ */
+function spyRealDoors(): { limits: unknown[]; restore: () => void } {
 	const limits: unknown[] = [];
-	const spy = spyOn(searchRelated, 'findInverseReferences').mockImplementation((async (
+	const inverse = spyOn(searchRelated, 'findInverseReferences').mockImplementation((async (
 		_filter: unknown,
 		options: { limit?: unknown },
 	) => {
 		limits.push(options.limit);
 		return [];
 	}) as never);
+	const table = spyOn(resolver, 'getMatrixTableFromTipo').mockImplementation(
+		(async () => null) as never,
+	);
+	return {
+		limits,
+		restore: () => {
+			inverse.mockRestore();
+			table.mockRestore();
+		},
+	};
+}
+
+const ROOT = { section_tipo: SECTION, section_id: 0, from_component_tipo: COMPONENT };
+
+test('the REAL graph IO doors carry the wall to the DB read: default and the emission memo (review pass 3)', async () => {
+	const doors = spyRealDoors();
 	try {
-		const root = { section_tipo: SECTION, section_id: 0, from_component_tipo: COMPONENT };
 		const wallRead = RELATED_CLOSURE_BOUNDS.maxNodes + 1;
 		for (const io of [undefined, memoizedGraphIO()]) {
-			limits.length = 0;
+			doors.limits.length = 0;
 			await getReferencesRecursive(
 				COMPONENT,
-				root,
+				ROOT,
 				RELATED_MULTIDIRECTIONAL,
 				false,
 				'lg-nolan',
 				new Set(),
 				io,
 			);
-			expect(limits).toEqual([wallRead]); // FLOOR: one hop read, walled
-			limits.length = 0;
+			expect(doors.limits).toEqual([wallRead]); // FLOOR: one hop read, walled
+			doors.limits.length = 0;
 			await getReferencesRecursive(
 				COMPONENT,
-				root,
+				ROOT,
 				RELATED_BIDIRECTIONAL,
 				false,
 				'lg-nolan',
@@ -236,9 +262,24 @@ test('the REAL graph IO doors carry the wall to the DB read: default and the emi
 				io,
 			);
 			// complete — and on the memo a walled entry never answers the complete read
-			expect(limits).toEqual([false]);
+			expect(doors.limits).toEqual([false]);
 		}
 	} finally {
-		spy.mockRestore();
+		doors.restore();
+	}
+});
+
+test('a page derived from a known class reads its root hop walled — a memo hit, no second read (review pass 4)', async () => {
+	const doors = spyRealDoors();
+	try {
+		const io = memoizedGraphIO();
+		const classes: RelatedClassMemo = new Map();
+		await closurePage(COMPONENT, ROOT, 'lg-nolan', io, classes);
+		expect(doors.limits).toEqual([RELATED_CLOSURE_BOUNDS.maxNodes + 1]); // FLOOR: the walk read it
+		expect(classes.size).toBeGreaterThan(0); // FLOOR: the class was remembered
+		await closurePage(COMPONENT, ROOT, 'lg-nolan', io, classes); // memberPage → rootOnlyStoredKeys
+		expect(doors.limits).toEqual([RELATED_CLOSURE_BOUNDS.maxNodes + 1]);
+	} finally {
+		doors.restore();
 	}
 });

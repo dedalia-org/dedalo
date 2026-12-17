@@ -158,3 +158,6 @@
   MULTIDIRECTIONAL related read a hub hop unbounded. Gate: `related_closure_bounds_native`
   drives both real IO doors under a spy on the DB read (walled read = wall + 1, bidirectional
   = complete). Mutants: wall not forwarded / not in the key → red.
+  A page derived from a known class (`memberPage` → `rootOnlyStoredKeys`) reads its root hop
+  walled too — the memo entry the walk left, no second read (pass 4; gate: the same file's
+  known-class leg, mutant: the wall dropped there → red).

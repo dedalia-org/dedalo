@@ -41,12 +41,14 @@
  *  10. COMPUTED STEP (pass 2 #6): a filter on H's relation_index matches
  *     pointers OTHER sections hold — no path step names them — so the list
  *     falls to the global gate: an unrelated write keeps it out and evicts it.
- *  11. CHAINED HOPS (pass 3 #7): H.HP → A.AP2 → C.CN, AP2 targeting C and D
- *     (one table): the second hop's candidates are resolved FROM the first's
- *     (A), so a D write gates and evicts the list. An OUTCOME control: a
- *     static request_config names the same targets from any source, so the
- *     chaining of sources is load-bearing only for a self-relative config
- *     (relation_parent/children…), which this leg does not build.
+ *  11. LATER HOPS (pass 3 #7): H.HP → A.AP2 → C.CN, AP2 targeting C and D
+ *     (one table): EVERY hop's candidates join the set, not only the first's —
+ *     a D write gates and evicts the list. NOT gated here: that a hop resolves
+ *     its candidates FROM the previous hop's (the `sources` chaining) — a
+ *     static config names the same targets from any source, and a `self`
+ *     config only names sections already in the set; it is load-bearing only
+ *     for a source-model twin (`section_model`), which needs an ontology
+ *     pairing this file does not build (reported open, pass 4).
  *  Legs 2, 3 and 7 floor at TWO write rounds inside the build (one round can
  *  land before the build's generation snapshot).
  *
@@ -56,8 +58,7 @@
  * red; datalistDependencies answering the target sections always → 6 red;
  * the filter's path sections left out of the dependencies → 7 red; the hop's
  * candidate sections left out (declared section only) → 8 red; the computed-step
- * check removed → 10 red. (Leg 11 is an outcome control: unchaining the sources
- * stays green on its static config — see the leg.)
+ * check removed → 10 red; only the first hop expanded → 11 red.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -408,7 +409,7 @@ describe('RCZ-089: the datalist memo is gated on its own sections', () => {
 		expect(await getDatalist('zzdlgen10a', computed, OWNER, LANG)).not.toBe(first);
 	});
 
-	test('11. CHAINED HOPS: the second hop resolves from the first hop’s sections', async () => {
+	test('11. LATER HOPS: every hop’s candidate sections are dependencies', async () => {
 		const chained = structuredClone(CANDIDATE_PROPERTIES);
 		const leaf = chained.source.request_config[0]?.sqo.fixed_filter[0]?.value[0] as {
 			path: { section_tipo: string; component_tipo: string }[];
