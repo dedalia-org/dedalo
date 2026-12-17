@@ -64,6 +64,8 @@ import { BUILD_INFO_PATH } from '../../src/core/update/release_identity.ts';
 import {
 	BUN_PIN,
 	freshRequest,
+	HOST_VARIANTS,
+	type HostVariant,
 	INSTANCE,
 	laterRequest,
 	productionPlan,
@@ -90,9 +92,9 @@ const runtimeOf = (pin: string) => `/opt/dedalo/bun/${pin}/bun`;
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /** A completed install of demo on a fresh scratch host (the runtime binary planted: the run's install is simulated). */
-async function installed(): Promise<ScratchHost> {
-	const host = sceneHost(base);
-	const done = await runHost(host, freshRequest(productionPlan(SCENE_VARIANT).planFile));
+async function installed(variant: HostVariant = SCENE_VARIANT): Promise<ScratchHost> {
+	const host = sceneHost(base, variant);
+	const done = await runHost(host, freshRequest(productionPlan(variant).planFile));
 	expect(done.outcome.result).toBe('complete');
 	put(host, runtimeOf(BUN_PIN), 'the pinned runtime\n');
 	return host;
@@ -661,9 +663,21 @@ describe('review A #21: the last instance removed forgets the template writers',
 	});
 });
 
-test("the last instance's template removal waits for the template lock too: with a live holder it removes nothing", async () => {
-	const plan = productionPlan(SCENE_VARIANT).plan;
-	const host = await installed();
+/**
+ * The abort with a live template-lock holder, on a scene WITHOUT SELinux: host_selinux's
+ * undo takes the template lock only where SELinux applies (RCZ-038's module refcount), so
+ * the refusal here is host_units' own (review 2 #1 — the undo used to take it everywhere,
+ * refused first, and this gate could not see host_units' lock). An EL scene's refusal at
+ * host_selinux is the second case.
+ */
+const PLAIN_VARIANT = HOST_VARIANTS.find((variant) => !variant.os.startsWith('el')) as HostVariant;
+const SELINUX_VARIANT = HOST_VARIANTS.find((variant) => variant.os.startsWith('el')) as HostVariant;
+
+async function abortWithTemplateHolder(
+	variant: HostVariant,
+): Promise<Awaited<ReturnType<typeof runHost>> & { host: ScratchHost }> {
+	const plan = productionPlan(variant).plan;
+	const host = await installed(variant);
 	const holder = Bun.spawn(['sleep', '30']);
 	put(
 		host,
@@ -671,18 +685,33 @@ test("the last instance's template removal waits for the template lock too: with
 		JSON.stringify({ pid: holder.pid, host: hostname(), started_at: 'then', mode: 'fresh' }),
 	);
 	let clock = 0;
-	const abort = await runHost(host, laterRequest('abort', plan), {
-		now: () => {
-			clock += 60_000;
-			return clock;
-		},
-	});
-	holder.kill();
-	// the FIRST undo that takes the template lock refuses: on this (SELinux) scene that is
-	// host_selinux — its module refcount is under the template lock since RCZ-038 — undone
-	// before host_units; either way nothing shared was removed (asserted below)
+	try {
+		const abort = await runHost(host, laterRequest('abort', plan), {
+			now: () => {
+				clock += 60_000;
+				return clock;
+			},
+		});
+		return { ...abort, host };
+	} finally {
+		holder.kill();
+	}
+}
+
+test("the last instance's template removal waits for the template lock too: with a live holder it removes nothing", async () => {
+	expect(PLAIN_VARIANT).toBeDefined();
+	const abort = await abortWithTemplateHolder(PLAIN_VARIANT);
+	expect(abort.outcome.failedStep).toBe('host_units');
+	expect(abort.outcome.message).toContain('holds the host-wide template lock');
+	expect(fsOf(abort.host).exists(TIMER_PATH)).toBe(true);
+	expect(Object.keys(readTemplateWriters(fsOf(abort.host))).length).toBe(UNIT_TEMPLATES.length);
+});
+
+test('on an SELinux host the module refcount waits for the template lock first: host_selinux refuses, nothing shared removed', async () => {
+	expect(SELINUX_VARIANT).toBeDefined();
+	const abort = await abortWithTemplateHolder(SELINUX_VARIANT);
 	expect(abort.outcome.failedStep).toBe('host_selinux');
 	expect(abort.outcome.message).toContain('holds the host-wide template lock');
-	expect(fsOf(host).exists(TIMER_PATH)).toBe(true);
-	expect(Object.keys(readTemplateWriters(fsOf(host))).length).toBe(UNIT_TEMPLATES.length);
+	expect(fsOf(abort.host).exists(TIMER_PATH)).toBe(true);
+	expect(Object.keys(readTemplateWriters(fsOf(abort.host))).length).toBe(UNIT_TEMPLATES.length);
 });

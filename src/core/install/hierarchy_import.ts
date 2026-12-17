@@ -500,8 +500,11 @@ export async function importHierarchyRows(
 /**
  * A unit whose outcome could not be read may have COMMITTED (review S3 #13): its sections
  * are announced anyway — the listed ones and every one its DELETE reported emptying before
- * the answer was lost — so no cache keeps serving the thesaurus the unit may have replaced.
- * An extra announcement after a rollback only re-reads what is there (idempotent).
+ * the answer was lost — so a commit that already landed is not served from stale caches.
+ * An extra announcement after a rollback only re-reads what is there (idempotent). LIMIT:
+ * a transaction still `in progress` when KILLED_UNIT_SETTLE_MS ran out is announced
+ * BEFORE it may commit; a read in between can re-cache the old rows and nothing announces
+ * the later commit (no second read of its outcome exists yet — ledgered as open).
  */
 async function announceIfMaybeCommitted(seeds: SeedFiles, res: ImportUnitResult): Promise<void> {
 	if (res.aborted?.outcome !== 'unknown') return;

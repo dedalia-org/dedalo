@@ -1712,6 +1712,8 @@ Merged since the last release; these ship with the next one.
 
     The image update now renders the site again with the **new image** and the answers the installer recorded in `.dedalo-install/`, before it re-pins the version. A site that differs replaces the file, must pass `nginx -t`, and is served once the new engine is healthy; any failure puts the previous site back with the previous image. An identical site is not touched. A file that does not start with the installer's stamp was edited by hand: it is kept, and the update prints the command that renders this release's site. If the record in `.dedalo-install/` is gone, or lacks an answer the site needs, the update stops before anything changes (*failed / site_render_failed*).
 
+    The first update from a release before this one shows a failed site render as *interrupted* in the update panel (the running engine does not know the new reason yet); the updater's journal names the cause.
+
     **Action:** update the checkout first (the update script is a host-side file), then run the image update as usual ([Docker › Upgrading](./install/docker.md#upgrading)).
 
 - **A media import whose form value is refused no longer leaves a half-made record behind.**

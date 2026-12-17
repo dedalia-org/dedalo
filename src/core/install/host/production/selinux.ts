@@ -529,8 +529,11 @@ export const host_selinux: HostStepDefinition = {
 		if (!selinuxApplies(ctx)) return;
 		ctx.created.selinux_module ||= !ctx.fs.exists(modulePath(ctx));
 	},
-	// the module's refcount and its removal under the host-wide template lock (RCZ-038)
-	undo: (ctx) => withHostTemplateLock(ctx, () => undoSelinux(ctx)),
+	// the module's refcount and its removal under the host-wide template lock (RCZ-038) —
+	// only where SELinux applies: elsewhere there is no module, and a lock taken for nothing
+	// made a non-SELinux abort refuse here, before host_units' own lock (review 2 #1)
+	undo: (ctx) =>
+		selinuxApplies(ctx) ? withHostTemplateLock(ctx, () => undoSelinux(ctx)) : undoSelinux(ctx),
 };
 
 /** host_selinux's undo (under the template lock). */

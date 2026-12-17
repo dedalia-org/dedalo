@@ -547,6 +547,39 @@ describe('a request a previous pass never finished', () => {
 	});
 });
 
+// RCZ-030 (review 2 #4): a run killed after it replaced the full stack's nginx site and
+// before it re-pinned leaves the previous site beside it and NO marker the other two
+// reconcilers key on — the pass itself runs --recover, before anything restarts the stack.
+describe('a previous nginx site an interrupted update left', () => {
+	const PREV = 'deploy/nginx.docker.generated.conf.pre-update';
+
+	test('alone (no pin marker): the pass runs --recover, which puts it back', () => {
+		const stack = makeStack();
+		writeFileSync(join(stack.dir, PREV), '# the previous site\n');
+		const result = runUpdater(stack);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.calls).toContain('update --recover');
+		expect(result.stderr + result.stdout).toContain('interrupted before it re-pinned');
+	});
+
+	test('beside a pin marker: left to reconcile_pin, whose rollback restores it — --recover runs once', () => {
+		const stack = makeStack();
+		writeFileSync(join(stack.dir, PREV), '# the previous site\n');
+		writeFileSync(join(stack.dir, '.dedalo-image-update.pin'), 'from=7.0.0\nto=7.0.1\n');
+		const result = runUpdater(stack);
+		const recovers = result.calls.filter((line) => line.startsWith('update --recover'));
+		expect(recovers).toHaveLength(1);
+		// reconcile_pin's own (it records an outcome), never a second, site-only one
+		expect(recovers[0]).toContain('--outcome-file');
+	});
+
+	test('control: no previous site, no marker — no --recover', () => {
+		const stack = makeStack();
+		const result = runUpdater(stack);
+		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(false);
+	});
+});
+
 describe('passes that do nothing, and say so', () => {
 	test('a held lock: another pass is running — no docker call at all', async () => {
 		const stack = makeStack();

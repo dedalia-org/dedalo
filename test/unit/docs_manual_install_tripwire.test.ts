@@ -74,6 +74,11 @@ import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS, osRowById } from '../../src/core/install/host/os_support.ts';
 import { webServerClash } from '../../src/core/install/host/production/preflight.ts';
+import {
+	modulePath,
+	selinuxCommands,
+	stagedModulePath,
+} from '../../src/core/install/host/production/selinux.ts';
 import { siteCommands } from '../../src/core/install/host/production/web.ts';
 import type { InstanceEntry } from '../../src/core/install/host/registry.ts';
 import {
@@ -1118,5 +1123,66 @@ describe('E4 (RCZ-062/266): no install page puts the host Apache account in an i
 			);
 		expect(usermods('apache')).toEqual([]);
 		expect(usermods('nginx').length).toBe(1);
+	});
+});
+
+/**
+ * Review 2 #8: the manual is a second writer of the SELinux module record that
+ * --refresh-units reads (selinux.ts recordedModule). Its block must stage, load the staged
+ * render, THEN record it and drop the staged file — the paths and order selinuxCommands
+ * runs — or a by-hand host gets the proof-before-load defect the code no longer has.
+ */
+describe('manual_install.md › the policy module: staged, loaded, then recorded — the paths and order of selinuxCommands', () => {
+	const plain = productionPlanCtx({ os: 'el10', web: 'nginx', tls: 'letsencrypt' }, REPO_ROOT);
+	const ctx = { ...plain, facts: { ...plain.facts, selinux: 'enforcing' as const } };
+	const staged = stagedModulePath(ctx);
+	const record = modulePath(ctx);
+	/** The ordered steps of a text: [staged write, load of staged, record write, staged removal]. */
+	const order = (block: string): number[] => [
+		block.indexOf(`tee ${staged}`),
+		block.indexOf(`semodule -X 400 -i ${staged}`),
+		block.search(new RegExp(`install [^\\n]*${staged} ${record}`)),
+		block.indexOf(`rm ${staged}`),
+	];
+	const block = (): string => {
+		const fences = MANUAL.split('```').filter((_, index) => index % 2 === 1);
+		const found = fences.filter((fence) => fence.includes('semodule -X 400 -i'));
+		expect(found.length).toBe(1);
+		return found[0] ?? '';
+	};
+
+	test('the code: staged write → load of the staged file → record write → staged removal', () => {
+		const steps = selinuxCommands(ctx).map((command) =>
+			command.kind === 'exec'
+				? `exec ${command.argv.join(' ')}`
+				: `${command.kind} ${command.path}`,
+		);
+		const at = (needle: string) => steps.findIndex((step) => step.endsWith(needle));
+		const code = [
+			at(`write ${staged}`),
+			steps.findIndex((step) => step.includes(`semodule -X 400 -i ${staged}`)),
+			at(`write ${record}`),
+			at(`remove ${staged}`),
+		];
+		expect(
+			code.every((index) => index >= 0),
+			steps.join('\n'),
+		).toBe(true);
+		expect([...code].sort((a, b) => a - b)).toEqual(code);
+	});
+
+	test('the manual: the same paths, in the same order', () => {
+		const steps = order(block());
+		expect(
+			steps.every((index) => index >= 0),
+			block(),
+		).toBe(true);
+		expect([...steps].sort((a, b) => a - b)).toEqual(steps);
+	});
+
+	test('control: a block that records before it loads is out of order', () => {
+		const backwards = `sudo install -o root -g root -m 0600 ${staged} ${record}\nsed x | sudo tee ${staged}\nsudo semodule -X 400 -i ${staged}\nsudo rm ${staged}\n`;
+		const steps = order(backwards);
+		expect([...steps].sort((a, b) => a - b)).not.toEqual(steps);
 	});
 });

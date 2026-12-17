@@ -327,6 +327,21 @@ reconcile_checkout() {
 	[ "$code" = 0 ] || say "the checkout could not be put back (exit $code) — the marker is left for the next pass"
 }
 
+SITE_PREV='deploy/nginx.docker.generated.conf.pre-update'
+
+# reconcile_site — a run killed after it replaced the full stack's nginx site and before
+# it re-pinned leaves the previous site beside it, with no pin marker (RCZ-030, review 2
+# #4): `--recover` puts it back and recreates nginx, before anything restarts the stack
+# on a site of a release its engine does not run. After reconcile_checkout, whose
+# --recover does the same.
+reconcile_site() {
+	local code=0
+	[ -f "$SITE_PREV" ] && ! [ -f "$PIN_MARKER" ] || return 0
+	say "an image update replaced the stack's nginx site and was interrupted before it re-pinned ($SITE_PREV) — putting the previous site back"
+	./deploy/dedalo-image-update.sh --recover || code=$?
+	[ "$code" = 0 ] || say "the previous site could not be put back (exit $code) — it is left for the next pass"
+}
+
 # --- 8. the update ----------------------------------------------------------------
 
 # run_update — the update script with exactly three flags; its outcome recorded.
@@ -354,6 +369,7 @@ pass() {
 	read_pinned
 	reconcile_pin
 	reconcile_checkout
+	reconcile_site
 	engine_running || { say 'the dedalo service is not running — nothing to do'; return 0; }
 	send_heartbeat || return 0
 	record_orphan

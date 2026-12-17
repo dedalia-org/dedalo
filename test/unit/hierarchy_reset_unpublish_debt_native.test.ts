@@ -816,7 +816,9 @@ describe.if(DB_READY)('a thesaurus reset owes the unpublish of what it removes (
 			{ section_tipo: PUBLISHED, section_id: 7, action: 3, superseded: false },
 			{ section_tipo: PUBLISHED, section_id: 8, action: 3, superseded: false },
 		]);
-		expect(announced).toContain(PUBLISHED);
+		// both halves: the listed section, and the one its DELETE reported emptying (review 2 #10)
+		expect(await liveIds(UNPUBLISHED)).toEqual([]);
+		expect([...new Set(announced)].sort()).toEqual([PUBLISHED, UNPUBLISHED].sort());
 	}, 120_000);
 
 	// review S3 #12: the outcome READ answers `aborted` — psql's own failure is kept (its

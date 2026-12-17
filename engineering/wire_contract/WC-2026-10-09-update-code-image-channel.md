@@ -171,3 +171,13 @@ recreated with the new site — the previous image, pin and site are back. An un
 foreign-stamped) site is kept and named with the command that renders it by hand; it never
 refuses the update. A byte-identical render touches nothing. Gates: `image_update_script_native`
 (RCZ-030 block), `install_stack_nginx_native` (the renderer and its entry).
+
+**Version skew of the new detail (who records it).** Every path that emits `site_render_failed`
+leaves the FROM image pinned, so the outcome is recorded by the FROM engine (the host updater's
+`channel_oneoff`, then the running engine). An engine older than this addendum validates
+`detail` against its own closed `OUTCOME_DETAILS`, rejects the outcome, and the request is later
+settled as `failed / interrupted` by the orphan sweep: the panel shows *interrupted* and the real
+cause is only in the updater's journal (`dedalo-image-updater` unit). It is right from the second
+update on (the FROM engine then knows the detail). A reader that keeps `status` and maps an
+unknown `detail` instead of rejecting the outcome is the durable fix for every later addition;
+it is not in this addendum.

@@ -422,6 +422,20 @@ describe('host/** is off the server import closure (d)', () => {
 		expect(closure.filter((file) => computedImports(join(REPO_ROOT, file)) > 0)).toEqual([]);
 	});
 
+	// review 2 #15: the in-image site render (RCZ-030) runs in a network-less one-off
+	// container with no private volume — a config or DB module in its closure would fail
+	// every full-stack image update there while the host gates stay green
+	test('the in-image site render closure (RCZ-030): loads no FORBIDDEN module, and none imports a computed specifier', () => {
+		const closure = runtimeClosure(['scripts/ops/stack_site_render.ts']).map((file) =>
+			file.slice(REPO_ROOT.length + 1),
+		);
+		expect(closure).toContain('src/core/install/host/stack/site_rerender.ts');
+		expect(closure).toContain('src/core/install/host/stack/files.ts');
+		expect(closure.length).toBeGreaterThan(10);
+		expect(FORBIDDEN.filter((module) => closure.includes(module))).toEqual([]);
+		expect(closure.filter((file) => computedImports(join(REPO_ROOT, file)) > 0)).toEqual([]);
+	});
+
 	test('positive control: the walker DOES reach host/** from the CLI that runs it', () => {
 		const fromCli = reachableModules(true, ['scripts/install.ts']).map((file) =>
 			file.slice(REPO_ROOT.length + 1),

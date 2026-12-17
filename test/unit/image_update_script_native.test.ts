@@ -221,7 +221,10 @@ if [ "$1" = compose ]; then
 			;;
 		run)
 			# the new site's configuration test (RCZ-030): nginx_t_fail fails it
-			case " $* " in *" --entrypoint nginx nginx -t "*) [ -e "$S/nginx_t_fail" ] && exit 1; exit 0 ;; esac
+			# nginx_t_kill: a SIGKILL / power cut during it (after the site was replaced, before the re-pin)
+			case " $* " in *" --entrypoint nginx nginx -t "*)
+				[ -e "$S/nginx_t_kill" ] && kill -KILL "$(cat .dedalo-image-update.lock/pid)"
+				[ -e "$S/nginx_t_fail" ] && exit 1; exit 0 ;; esac
 			# a one-off container of the channel CLI (the host updater's record_outcome):
 			# what it was handed on stdin, kept per verb
 			cat > "$S/recorded_$(last_arg "$@")"
@@ -3047,9 +3050,91 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 		expect(at(result.calls, RENDER_CALL)).toBe(-1);
 	});
 
+	// review 2 #2-#6: every --recover lane settles the site the interrupted run left
+	const PREV = `${SITE}.pre-update`;
+	const recreations = (calls: readonly string[]) =>
+		calls.filter((line) => NGINX_RECREATE.test(line));
+
+	test('--recover after SIGKILL in the green cleanup: green, the NEW site kept, its previous copy dropped — the next update never puts it back', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, signal_on_image_ls: 'KILL' });
+		const killed = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		expect(killed.outcome).toBeNull();
+		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
+		rmSync(join(stack.state, 'signal_on_image_ls'));
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		validSiteOutcome(recovered);
+		expect(siteAfter(stack)).toBe(NEW_SITE);
+		// the next update renders the same site: untouched, never the old one put back
+		const next = runUpdate(stack, ['--version', '7.0.2']);
+		expect(next.code, next.stderr).toBe(0);
+		expect(next.stderr).not.toContain('putting the previous site back');
+		expect(siteAfter(stack)).toBe(NEW_SITE);
+	});
+
+	test('--recover after SIGKILL between the re-pin and health: rolled back, the PREVIOUS site back, nginx recreated once on 7.0.0', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, signal_on_up_1: 'KILL' });
+		const killed = runUpdate(stack, ['--version', '7.0.1']);
+		expect(killed.outcome).toBeNull();
+		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(NEW_SITE);
+		rmSync(join(stack.state, 'signal_on_up_1'));
+		const before = killed.calls.length;
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
+		validSiteOutcome(recovered);
+		expect(recovered.env).toBe(stack.envBefore);
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		const served = recreations(recovered.calls.slice(before));
+		expect(served).toHaveLength(1);
+		expect(served[0]).toContain('[DEDALO_VERSION=7.0.0]');
+	});
+
+	test('SIGKILL during nginx -t (site replaced, nothing re-pinned): --recover puts the previous site back and recreates nginx on it', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_t_kill: '' });
+		const killed = runUpdate(stack, ['--version', '7.0.1']);
+		expect(killed.outcome).toBeNull();
+		expect(killed.env).toBe(stack.envBefore);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.pin'))).toBe(false);
+		// the path held a whole file at every moment: the new site, its previous copy beside it
+		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(NEW_SITE);
+		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
+		rmSync(join(stack.state, 'nginx_t_kill'));
+		const before = killed.calls.length;
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code, recovered.stderr).toBe(0);
+		expect(recovered.stderr).toContain('putting the previous site back');
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+		expect(recreations(recovered.calls.slice(before))).toHaveLength(1);
+	});
+
+	test('a lone previous site whose nginx cannot be recreated: --recover fails loudly, naming it', () => {
+		const stack = siteStack(NEW_SITE, { nginx_up_fail: '' });
+		writeFileSync(join(stack.dir, PREV), OLD_SITE);
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.code).not.toBe(0);
+		expect(recovered.stderr).toContain('nginx could not be recreated with the previous');
+		expect(readFileSync(join(stack.dir, SITE), 'utf8')).toBe(OLD_SITE);
+	});
+
+	test('a rollback whose re-tag fails keeps the previous site for --recover (the marker stays); --recover then restores it', () => {
+		const stack = siteStack(OLD_SITE, { render: NEW_SITE, health_1: 'unhealthy', retag_fails: '' });
+		const failed = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '10']);
+		expect(failed.outcome).toMatchObject({ status: 'rollback_failed' });
+		expect(readFileSync(join(stack.dir, PREV), 'utf8')).toBe(OLD_SITE);
+		rmSync(join(stack.state, 'retag_fails'));
+		const recovered = runUpdate(stack, ['--recover']);
+		expect(recovered.outcome).toMatchObject({ status: 'rolled_back', detail: 'interrupted' });
+		expect(siteAfter(stack)).toBe(OLD_SITE);
+	});
+
 	test('the site the script refreshes is the one the installer writes (layout.ts GENERATED_CONF)', () => {
 		const script = readFileSync(join(REPO_ROOT, 'deploy', 'dedalo-image-update.sh'), 'utf8');
 		expect(script).toContain(`SITE_CONF='deploy/${GENERATED_CONF}'`);
+		// the host updater reconciles the same leftover (review 2 #4)
+		const updater = readFileSync(join(REPO_ROOT, 'deploy', 'dedalo-image-updater.sh'), 'utf8');
+		expect(updater).toContain(`SITE_PREV='deploy/${GENERATED_CONF}.pre-update'`);
+		expect(script).toContain(`SITE_PREV="$SITE_CONF.pre-update"`);
 		expect(script).toContain(`SITE_RECORD='${STACK_RUN_DIR}'`);
 		expect(script).toContain(`"$SITE_RECORD/${PLAN_FILE}"`);
 		expect(script).toContain(`"$SITE_RECORD/${STATE_FILE}"`);

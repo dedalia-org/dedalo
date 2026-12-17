@@ -165,6 +165,30 @@ describe('the site re-rendered from the install record (RCZ-030)', () => {
 		}
 	});
 
+	// review 2 #0: the updater tells the installer's site from a hand-written one by its
+	// FIRST LINE against SITE_STAMP_RE — read from the script, never restated here. A
+	// renderer stamp that drifted from it would make every update keep every site, green.
+	test("the updater's stamp grammar (SITE_STAMP_RE) matches the first line of every render", () => {
+		const script = readFileSync(join(REPO_ROOT, 'deploy', 'dedalo-image-update.sh'), 'utf8');
+		const spelled = /^SITE_STAMP_RE='([^']+)'$/m.exec(script)?.[1];
+		expect(spelled, 'SITE_STAMP_RE in deploy/dedalo-image-update.sh').toBeDefined();
+		// bash ERE as written there is a valid JS regex (anchors, a class, a bound)
+		const stamp = new RegExp(spelled as string);
+		expect(DOCKER_PLANS.length).toBeGreaterThan(1);
+		for (const raw of DOCKER_PLANS) {
+			const ctx = stackPlanCtx(raw);
+			const first = renderRecordedStackSite(recordOf(ctx), REPO_ROOT).split('\n')[0] ?? '';
+			expect(first, 'the stamp is the first line').toMatch(stamp);
+			expect(first).toBe(renderStackNginx(ctx).split('\n')[0] ?? '');
+		}
+		// controls: a wider digest, a renamed route, the stamp moved down a line
+		expect('# dedalo-install docker 0123456789abcdef0').not.toMatch(stamp);
+		expect('# dedalo-install stack 0123456789abcdef').not.toMatch(stamp);
+		expect('# a header\n# dedalo-install docker 0123456789abcdef'.split('\n')[0]).not.toMatch(
+			stamp,
+		);
+	});
+
 	test('a modified record, a trial record, a record without facts: refused', () => {
 		const ctx = stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>);
 		const tampered = recordOf(ctx);

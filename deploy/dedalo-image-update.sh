@@ -428,7 +428,8 @@ recover() {
 	local pinned="$FROM"
 	if ! [ -f "$PIN_MARKER" ]; then
 		SITE_OWNED='true'
-		restore_interrupted_site
+		restore_interrupted_site ||
+			finish failed site_render_failed "the previous $SITE_CONF ($(pwd)/$SITE_PREV) could not be put back and served — move it to $SITE_CONF by hand, then recreate the nginx service"
 		if [ -f "$CHECKOUT_MARKER" ]; then
 			restore_interrupted_checkout
 			exit 0
@@ -440,7 +441,9 @@ recover() {
 		finish rollback_failed interrupted "the pin marker $(pwd)/$PIN_MARKER is unreadable — check DEDALO_VERSION in $ENV_FILE by hand, then delete it"
 	if [ "$(marker_field healthy)" = '1' ]; then
 		if [ "$pinned" = "$TARGET" ]; then
-			MARKER_OWNED='true'
+			# green settles the site too: its previous copy dropped, never later read as an
+			# interrupted run's and put back over the served one (review 2 #3/#5)
+			MARKER_OWNED='true' SITE_OWNED='true'
 			finish green healthy "the update to $TARGET had come up healthy before it was cut short in its cleanup — nothing rolled back"
 		fi
 		finish rollback_failed interrupted "DEDALO_VERSION is $pinned, but the update $FROM -> $TARGET came up healthy at $TARGET — someone changed it: check it by hand, then delete $(pwd)/$PIN_MARKER"
@@ -1132,20 +1135,37 @@ site_hand_command() {
 		"$SITE_RECORD" "$SITE_RECORD" "$IMAGE:$TARGET" "$SITE_CONF"
 }
 
-# restore_site — the previous site back in place (status 1 when it cannot be).
+# sync_site_paths PATH… — the files' data and the deploy directory's entries durable
+# (GNU sync fsyncs each argument; elsewhere a whole sync).
+sync_site_paths() {
+	sync "$@" deploy 2>/dev/null || sync
+}
+
+# restore_site — the previous site back in place (status 1 when it cannot be): ONE
+# rename over the name, never a moment without a file there (a bind mount of a missing
+# source makes Docker create a DIRECTORY at it).
 restore_site() {
 	[ -f "$SITE_PREV" ] || return 0
 	mv -f "$SITE_PREV" "$SITE_CONF" || return 1
-	sync . 2>/dev/null || sync
+	sync_site_paths "$SITE_CONF"
 }
 
-# restore_interrupted_site — a run killed after it replaced the site and before its
-# outcome left the previous one beside it: back first (its engine never moved, or
-# --recover rolled it back).
+# restore_interrupted_site — a run killed after it replaced the site and before it
+# re-pinned left the previous one beside it (the green paths drop it: settle_site, and
+# --recover's healthy-marker branch). Back first, and nginx recreated on it: a restart
+# since (a reboot) may run it on the new site under the old engine. Status 1: it could
+# not. The host updater runs this through --recover on its next pass (reconcile_site).
 restore_interrupted_site() {
 	[ -f "$SITE_PREV" ] || return 0
-	say "an earlier update replaced $SITE_CONF and was cut short — putting the previous site back"
-	restore_site || say "could not put $SITE_PREV back — move it to $SITE_CONF by hand"
+	say "an earlier update replaced $SITE_CONF and was cut short before it re-pinned — putting the previous site back"
+	restore_site || {
+		say "could not put $SITE_PREV back"
+		return 1
+	}
+	dc up -d --no-build --no-deps --force-recreate nginx || {
+		say "nginx could not be recreated with the previous $SITE_CONF"
+		return 1
+	}
 }
 
 # settle_site STATUS — green keeps the new site; any other outcome puts the previous
@@ -1165,7 +1185,8 @@ refresh_stack_site() {
 	local stamp='' next="$SITE_CONF.next"
 	[ "$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)" = "${SITE_CONF#deploy/}" ] || return 0
 	SITE_OWNED='true'
-	restore_interrupted_site
+	restore_interrupted_site ||
+		finish failed site_render_failed "the previous $SITE_CONF ($(pwd)/$SITE_PREV) an interrupted update left could not be put back and served — nothing re-pinned"
 	stamp="$(head -n 1 "$SITE_CONF" 2>/dev/null || true)"
 	if ! [[ "$stamp" =~ $SITE_STAMP_RE ]]; then
 		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
@@ -1187,15 +1208,16 @@ refresh_stack_site() {
 		say "$SITE_CONF: unchanged in $TARGET"
 		return 0
 	fi
-	# The running nginx keeps the file it opened (a bind mount follows the inode): the
-	# previous site moves aside, the new one takes the name.
-	mv -f "$SITE_CONF" "$SITE_PREV" && mv -f "$next" "$SITE_CONF" || {
+	# The previous site COPIED aside (durable first), then the new one renamed over the
+	# name: the path always holds a whole file (review 2 #11/#12). The running nginx keeps
+	# the inode it opened (a bind mount follows it) until it is recreated.
+	cp -p "$SITE_CONF" "$SITE_PREV" && sync_site_paths "$SITE_PREV" "$next" &&
+		mv -f "$next" "$SITE_CONF" && sync_site_paths "$SITE_CONF" || {
 		rm -f "$next"
 		restore_site || true
 		finish failed site_render_failed "could not put the new $SITE_CONF in place — nothing re-pinned"
 	}
 	SITE_REPLACED='true'
-	sync . 2>/dev/null || sync
 	dc run --rm --no-deps --entrypoint nginx nginx -t || {
 		restore_site || true
 		finish failed site_render_failed "the site $IMAGE:$TARGET renders fails nginx -t — the previous site is back, nothing re-pinned"
