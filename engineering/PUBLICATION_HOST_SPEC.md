@@ -1244,7 +1244,11 @@ truth, the `media_index` law.
   section's initial_media_path reached through a link is the same: its files are named,
   never put. The vanished-quality floor judges each QUALITY FOLDER the host holds files
   under (`<type>/<quality>` and every `<type>/<initial…>/<quality>`) on its own evidence —
-  files elsewhere in the type folder never vouch for an unmounted one. Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
+  files elsewhere in the type folder never vouch for an unmounted one. An empty one is
+  refused only when the host holds a file there whose record is still published here and has
+  no file of that quality anywhere here (the signature of an unmounted volume); a folder
+  emptied by a record deletion (files moved to `deleted/`), an unpublish or a moved
+  initial_media_path has its copies deleted. Narrower than a FollowSymLinks shared host, the safe direction (`media_copy.ts`
   header).
 
 ## 6. Agent command set (closed)

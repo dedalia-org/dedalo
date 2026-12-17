@@ -72,9 +72,10 @@
  * (media_index.ts THE STORE IDENTITY) is not the witness kept under mediaCopyStateDir,
  * as a store the writers re-created on a bare mount point during an outage is (RCZ-163:
  * a publish recreates `pub/` there, so "pub/ exists" alone is fabricable); or a public
- * quality folder holds NO file here while the host holds files under it (an unpublished
- * record keeps its local files, so a legitimately emptied quality folder does not occur —
- * an empty one is an unmounted volume). withdrawStrayMarkers applies the same floor to its
+ * quality folder holds NO file here while the host holds files under it of records still
+ * published here that have no file of that quality anywhere here — an unmounted volume (a
+ * folder emptied by a record deletion, an unpublish or a moved initial_media_path passes:
+ * refuseVanishedQualities). withdrawStrayMarkers applies the same floor to its
  * markers. Absence is read only from ENOENT/ENOTDIR; any other errno throws (RCY-250).
  * A PARTLY vanished tree passes those structural floors (one sub-folder of a quality on a
  * dropped volume), so the SHARE floor (refuseMassDeletion) judges the outcome by the one
@@ -268,6 +269,8 @@ interface WalkContext {
 	realRoot: string;
 	published: Map<string, boolean>;
 	seen: Set<string>;
+	/** Out: `<quality>|<key>` of every desired file (presentKey) — the floor's "it is here elsewhere". */
+	present: Set<string>;
 }
 
 function unconfigured(message: string): DedaloError {
@@ -363,6 +366,7 @@ async function toDesired(ctx: WalkContext, walked: WalkedFile): Promise<DesiredF
 	if (!stat?.isFile()) return null;
 	const file: DesiredFile = { path: relpath, key, size: stat.size, mtimeMs: stat.mtimeMs };
 	if (walked.viaLink) file.linked = true;
+	ctx.present.add(presentKey(ctx.scopeOf(relpath), key));
 	return file;
 }
 
@@ -404,11 +408,18 @@ export async function linkedQualities(qualities: readonly string[]): Promise<str
  */
 export type WalkEvidence = Map<string, number>;
 
+/** A record's file of a public quality is here (any folder of that quality): `<quality>|<key>`. */
+function presentKey(quality: CopyScope, key: string): string {
+	return `${String(quality)}|${key}`;
+}
+
 export async function* desiredPublicFiles(
 	qualities: readonly string[] = getPublicQualities(),
 	evidence: WalkEvidence = new Map(),
 	/** Out: every symlink the walk met below a quality folder (relpath), in walk order. */
 	links: string[] = [],
+	/** Out: presentKey of every desired file — read by refuseVanishedQualities. */
+	present: Set<string> = new Set(),
 ): AsyncGenerator<DesiredFile> {
 	const allowed = filterPublicQualities(qualities);
 	if (allowed.length === 0) {
@@ -426,6 +437,7 @@ export async function* desiredPublicFiles(
 		realRoot: await fs.realpath(stores.root),
 		published: new Map(),
 		seen: new Set(),
+		present,
 	};
 	for (const quality of allowed) evidence.set(quality, evidence.get(quality) ?? 0);
 	// RCZ-271: each TYPE folder once — its initial_media_path files are reached too
@@ -1018,42 +1030,82 @@ async function foreignStore(base: string): Promise<string | null> {
 }
 
 /**
- * THE VANISHED-TREE FLOOR, after the walk (header): a public quality folder in which the
- * walk met NO file while the host holds files under it is an unmounted volume, never a
- * folder whose every record was unpublished (those keep their local files). Judged per
- * QUALITY FOLDER — `<type>/<quality>` and each `<type>/<initial…>/<quality>` the host holds
- * files under — so one volume's absence is never vouched for by files elsewhere in the type
- * folder (review of RCZ-271). A held path under a link the walk named is kept (plan.linked),
+ * THE VANISHED-TREE FLOOR, after the walk (header), judged per QUALITY FOLDER —
+ * `<type>/<quality>` and each `<type>/<initial…>/<quality>` the host holds files under — so
+ * one volume's absence is never vouched for by files elsewhere in the type folder (review of
+ * RCZ-271). A folder in which the walk met NO file is refused when the host holds a file
+ * there whose record is STILL PUBLISHED here and has NO file of that quality anywhere here:
+ * the one signature an unmounted volume leaves. A folder emptied on purpose passes and its
+ * copies are deleted — a record deleted (its files moved to `deleted/`, its marker
+ * withdrawn) or unpublished, or a section whose initial_media_path moved (the record's file
+ * is here, at the new path). A held path under a link the walk named is kept (plan.linked),
  * never judged here.
  */
-export function refuseVanishedQualities(
+export async function refuseVanishedQualities(
 	host: string,
 	agent: AgentManifestView,
 	evidence: WalkEvidence,
-	scope: { qualities: readonly string[]; links?: readonly string[] },
-): void {
+	scope: VanishedQualityScope,
+): Promise<void> {
 	const held = heldPerQualityFolder(agent, scope);
+	const isVanished = vanishedFileJudge(scope);
 	for (const folder of [...held.keys()].sort()) {
 		if ((evidence.get(folder) ?? 0) > 0) continue;
-		throw vanishedTree(
-			host,
-			`the public quality folder ${folder} holds no file here while the host holds ${held.get(folder)} under it`,
-		);
+		const paths = held.get(folder) ?? [];
+		const vanished = await countAsync(paths, isVanished);
+		if (vanished > 0) {
+			throw vanishedTree(
+				host,
+				`the public quality folder ${folder} holds no file here while the host holds ${paths.length} under it, ${vanished} of them of records still published here with no file of that quality here`,
+			);
+		}
 	}
 }
 
-/** The host's held files counted per quality folder, those under a walked link left out. */
+/** How many of `items` the async predicate holds for (one at a time). */
+async function countAsync<T>(
+	items: readonly T[],
+	test: (item: T) => Promise<boolean>,
+): Promise<number> {
+	let count = 0;
+	for (const item of items) if (await test(item)) count++;
+	return count;
+}
+
+/** A held file a vanished volume took: its record is published here and has no file of that quality here. */
+function vanishedFileJudge(scope: VanishedQualityScope): (heldPath: string) => Promise<boolean> {
+	const scopeOf = copyScopeJudge(filterPublicQualities(scope.qualities));
+	const classify = publicFileClassifier(filterPublicQualities(scope.qualities));
+	return async (heldPath) => {
+		const key = classify(heldPath);
+		if (key === null || scope.present.has(presentKey(scopeOf(heldPath), key))) return false;
+		return scope.stillPublished(heldPath);
+	};
+}
+
+/** What refuseVanishedQualities judges a held folder by (planCopy fills it from the walk). */
+export interface VanishedQualityScope {
+	qualities: readonly string[];
+	/** The links the walk named: held paths under one are kept, never judged. */
+	links?: readonly string[];
+	/** presentKey of every desired file (desiredPublicFiles' out-parameter). */
+	present: ReadonlySet<string>;
+	/** The path's record has its pub/ marker here (publishedKeyProbe). */
+	stillPublished: (relpath: string) => Promise<boolean>;
+}
+
+/** The host's held paths per quality folder, those under a walked link left out. */
 function heldPerQualityFolder(
 	agent: AgentManifestView,
-	scope: { qualities: readonly string[]; links?: readonly string[] },
-): Map<string, number> {
+	scope: Pick<VanishedQualityScope, 'qualities' | 'links'>,
+): Map<string, string[]> {
 	const folderOf = qualityFolderJudge(filterPublicQualities(scope.qualities));
 	const links = scope.links ?? [];
-	const held = new Map<string, number>();
+	const held = new Map<string, string[]>();
 	for (const heldPath of agent.entries.keys()) {
 		if (links.some((link) => underPrefix(heldPath, link))) continue;
 		const folder = folderOf(heldPath);
-		if (folder !== null) held.set(folder, (held.get(folder) ?? 0) + 1);
+		if (folder !== null) held.set(folder, [...(held.get(folder) ?? []), heldPath]);
 	}
 	return held;
 }
@@ -1129,20 +1181,27 @@ export async function planCopy(
 	const cache = await openShaCache();
 	const evidence: WalkEvidence = new Map();
 	const links: string[] = []; // filled by the walk, read by diffCopyPlan after it
+	const present = new Set<string>();
+	const stillPublished = publishedKeyProbe(qualities);
 	const plan = await diffCopyPlan(
-		desiredPublicFiles(qualities, evidence, links),
+		desiredPublicFiles(qualities, evidence, links, present),
 		agent,
 		(file) => cache.sha256(file),
 		await linkedQualities(qualities),
 		{ prefixes: links, keyOf: linkedKeyProbe(qualities) },
 	);
-	refuseVanishedQualities(host, agent, evidence, { qualities, links });
+	await refuseVanishedQualities(host, agent, evidence, {
+		qualities,
+		links,
+		present,
+		stillPublished,
+	});
 	await refuseMassDeletion(
 		host,
 		agent,
 		plan,
 		(deps.maxDeleteShare ?? configuredMaxDeleteShare)(),
-		publishedKeyProbe(qualities),
+		stillPublished,
 	);
 	await cache.maybeCompact();
 	return plan;

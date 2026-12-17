@@ -231,7 +231,66 @@ describe('desiredPublicFiles — pub/ ∩ public files', () => {
 					markers: ['test3_1'],
 				}),
 			}),
-		).rejects.toMatchObject({ code: 'media.not_configured' });
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining('the public quality folder av/404 holds no file here'),
+		});
+	});
+
+	test('review 2 of RCZ-271: a quality folder emptied ON PURPOSE is not a vanished volume — its copies are deleted', async () => {
+		plant(IMG1, 'aaa');
+		// a section's own initial folder whose last record was DELETED: its file moved to deleted/
+		plant('image/sub/1.5MB/0/deleted/test94_test3_9.jpg', 'ddd');
+		// a section whose initial_media_path MOVED: the record's file is here, at the new path
+		plant('image/new/1.5MB/0/test94_test3_2.jpg', 'bbb');
+		publish('test3_1');
+		publish('test3_2'); // test3_9 deleted: its marker withdrawn
+		const plan = await planCopy('scratch', {
+			qualities: () => QUALITIES,
+			manifest: async () => ({
+				entries: [
+					{ path: IMG1, size: 3, sha256: sha('aaa') },
+					{ path: 'image/sub/1.5MB/0/test94_test3_9.jpg', size: 3, sha256: sha('ddd') },
+					{ path: 'image/old/1.5MB/0/test94_test3_2.jpg', size: 3, sha256: sha('bbb') },
+				],
+				irregular: [],
+				markers: ['test3_1', 'test3_2'],
+			}),
+		});
+		expect([...plan.del].sort()).toEqual([
+			'image/old/1.5MB/0/test94_test3_2.jpg',
+			'image/sub/1.5MB/0/test94_test3_9.jpg',
+		]);
+		expect(plan.put.map((p) => p.path)).toEqual(['image/new/1.5MB/0/test94_test3_2.jpg']);
+	});
+
+	test('review 2 of RCZ-271: an initial folder kept as a link in the type folder — its held copies are kept, never judged vanished', async () => {
+		plant(IMG1, 'aaa');
+		const volume = mkdtempSync(join(tmpdir(), 'dedalo_media_copy_gap_link_'));
+		try {
+			mkdirSync(join(volume, '404'), { recursive: true });
+			writeFileSync(join(volume, '404', 'test95_test3_7.mp4'), 'ccc');
+			mkdirSync(join(root, 'av/404'), { recursive: true }); // the plain quality: empty, never held
+			symlinkSync(volume, join(root, 'av/catalog'));
+			publish('test3_1');
+			publish('test3_7');
+			const plan = await planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [
+						{ path: IMG1, size: 3, sha256: sha('aaa') },
+						{ path: 'av/catalog/404/test95_test3_7.mp4', size: 3, sha256: sha('ccc') },
+					],
+					irregular: [],
+					markers: ['test3_1', 'test3_7'],
+				}),
+			});
+			expect(plan.linked).toContain('av/catalog');
+			expect(plan.del).toEqual([]);
+			expect(plan.put).toEqual([]);
+		} finally {
+			rmSync(volume, { recursive: true, force: true });
+		}
 	});
 
 	test('review of RCZ-271: a type folder kept as a link — its initial-path files are named (plan.linked), never put', async () => {
@@ -664,7 +723,10 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		});
 		await expect(
 			planCopy('scratch', { qualities: () => QUALITIES, manifest: agentHolds }),
-		).rejects.toMatchObject({ code: 'media.not_configured' });
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining('is absent while the host holds'),
+		});
 	});
 
 	test('RCY-096: a public quality folder with NO local file while the host holds files under it is refused (a dropped av/ volume)', async () => {
@@ -682,7 +744,10 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 					markers: ['test3_1'],
 				}),
 			}),
-		).rejects.toMatchObject({ code: 'media.not_configured' });
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining('the public quality folder av/404 holds no file here'),
+		});
 	});
 
 	test('RCY-096: no false refusal — a record whose files left a populated quality is still deleted; a fresh install (no pub/, nothing held) plans nothing', async () => {
@@ -729,7 +794,12 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 		});
 		await expect(
 			planCopy('scratch', { qualities: () => QUALITIES, manifest }),
-		).rejects.toMatchObject({ code: 'media.not_configured' });
+		).rejects.toMatchObject({
+			code: 'media.not_configured',
+			message: expect.stringContaining(
+				'whose records are still published here (their files are missing)',
+			),
+		});
 		// the operator's deliberate mass removal: the key raised to 1 lets the same plan through
 		const through = await planCopy('scratch', {
 			qualities: () => QUALITIES,
