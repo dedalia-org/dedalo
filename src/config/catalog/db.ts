@@ -85,12 +85,13 @@ minimum \`1\`.
 
 The limit is **per process**, and a Dédalo installation runs more than one: the server
 itself, plus one process per concurrent publication runner
-(\`DEDALO_DIFFUSION_MAX_RUNNERS\`), plus background workers. Each process may also open
-up to \`DB_MAINTENANCE_POOL_MAX\` maintenance connections. All of them together must
-stay below the PostgreSQL server's own \`max_connections\` (typically 100). With the
-defaults — a server and two runners — the installation uses at most 36 connections,
-which leaves ample room. Raise this only when the database server has the connections
-to spare.
+(\`DEDALO_DIFFUSION_MAX_RUNNERS\`), plus background workers. Each process may also hold
+its maintenance connections and a few of its own — up to
+\`DB_POOL_MAX + 2 × DB_MAINTENANCE_POOL_MAX + 4\` in all (see \`DB_MAINTENANCE_POOL_MAX\`).
+All of them together must stay below the PostgreSQL server's own \`max_connections\`
+(typically 100). With the defaults — a server and two runners — the installation uses
+at most 54 connections, which leaves ample room. Raise this only when the database server
+has the connections to spare.
 
 A publication runner needs at least **3**: at its start it drains the pending-unpublish
 queue, holding one connection for the drain's lock and another for each record's removal
