@@ -1092,12 +1092,14 @@ quality_alternation_ok() {
 			exit 0
 		}'
 }
-# hole_of <copy> <template> <TAG> — the copy's text where the template's FIRST line holding
-# <TAG> has it: that line's fixed text before and after the hole (the other holes already
-# read filled from DD_*) brackets it. Empty when no copy line has that shape.
+# hole_of <copy> <template> <TAG> [<empty>] — the copy's text where the template's FIRST line
+# holding <TAG> has it: that line's fixed text before and after the hole (the other holes
+# already read filled from DD_*) brackets it. Empty when no copy line has that shape; with
+# <empty>, a line whose hole is EMPTY prints <empty> (so "no such line" and "the line with
+# nothing in the hole" are told apart — review of 5057e4fa30).
 hole_of() {
 	template "$2" > "$WORK/htemplate" || refuse "no template $2 in this script"
-	DD_TAG="$3" LC_ALL=C awk '
+	DD_TAG="$3" DD_EMPTY="${4:-}" LC_ALL=C awk '
 		function repl(s, tag, val,   out, i) {
 			out = ""
 			while ((i = index(s, tag)) > 0) { out = out substr(s, 1, i - 1) val; s = substr(s, i + length(tag)) }
@@ -1118,7 +1120,8 @@ hole_of() {
 			substr($0, length($0) - length(post) + 1) == post {
 			print substr($0, length(pre) + 1, length($0) - length(pre) - length(post))
 			exit
-		}' "$WORK/htemplate" "$1"
+		}
+		pre != "" && ENVIRON["DD_EMPTY"] != "" && $0 == pre post { print ENVIRON["DD_EMPTY"]; exit }' "$WORK/htemplate" "$1"
 }
 
 # THE CONFIG-DERIVED HOLES (RCZ-043): the engine writes them from DEDALO_*_FOLDER and the
@@ -1140,8 +1143,11 @@ typefolders_of() {
 # them (the soft-delete store is never served — RCX-254). Fewer master names than the
 # release default is the instance's own config, not a root guarantee. Empty: no rule B.
 masters_of() {
-	m=$(hole_of "$1" "$2" @MASTERS@)
+	m=$(hole_of "$1" "$2" @MASTERS@ @EMPTY@)
 	[ -n "$m" ] || return 0
+	# A Rule B line whose refused list was emptied refuses NOTHING below the quality —
+	# master tiers and deleted/ served to anyone: never "no rule B".
+	[ "$m" != @EMPTY@ ] || refuse "$3: rule B no longer refuses deleted/"
 	printf '%s\n' "$m" | LC_ALL=C grep -Eqx '(\[[A-Za-z][A-Za-z]\]|[0-9_-]|\\\.)+(\|(\[[A-Za-z][A-Za-z]\]|[0-9_-]|\\\.)+)*' ||
 		refuse "$3: rule B's refused names are not literal folder names"
 	case "|$m|" in *'|[dD][eE][lL][eE][tT][eE][dD]|'*) ;; *) refuse "$3: rule B no longer refuses deleted/" ;; esac

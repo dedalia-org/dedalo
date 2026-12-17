@@ -264,7 +264,10 @@ describe('(2c) a renamed type folder and master quality: the real generator, cop
 		DEDALO_IMAGE_QUALITY_RETOUCHED: 'retouched',
 	};
 	const QUALS = ['img_2/1.5MB', 'vid/404', 'thumb'];
-	const rendered = (() => {
+	// Rendered once, on first use by a test (never at collection: a failure is then
+	// reported against a named test, and a filtered run that skips these never spawns).
+	let renderCache: Record<string, string> | null = null;
+	const render = (): Record<string, string> => {
 		const code = `const p = await import(${JSON.stringify(join(import.meta.dir, '../../src/core/media/protection.ts'))});
 const q = ${JSON.stringify(QUALS)};
 console.log(JSON.stringify({
@@ -282,7 +285,13 @@ console.log(JSON.stringify({
 		});
 		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
 		return JSON.parse(proc.stdout.toString()) as Record<string, string>;
-	})();
+	};
+	const rendered = new Proxy({} as Record<string, string>, {
+		get: (_target, key: string) => {
+			renderCache ??= render();
+			return renderCache[key];
+		},
+	});
 	const at = (text: string, source: string) => text.split(rendered.root ?? '').join(source);
 	test('non-vacuous: the generator really wrote the renamed names', () => {
 		expect(rendered.apache_publication).toContain('(?:3d|vid|img_2|pdf|svg)');
@@ -292,14 +301,12 @@ console.log(JSON.stringify({
 	for (const mode of ['private', 'publication'] as const) {
 		test(`Apache ${mode}: accepted byte-equal`, () => {
 			const text = mustString(rendered[`apache_${mode}`]);
-			const dir = mkdtempSync(join(base, 'renamed_'));
 			const r = run(
 				{ [HTACCESS]: (source) => writeFileSync(join(source, HTACCESS), at(text, source)) },
 				['--apache'],
 			);
 			expect(r.code, r.err).toBe(0);
 			expect(copied(r)).toBe(at(text, r.source));
-			rmSync(dir, { recursive: true, force: true });
 		});
 		test(`nginx ${mode}: accepted byte-equal`, () => {
 			const text = mustString(rendered[`nginx_${mode}`]);
@@ -349,6 +356,31 @@ console.log(JSON.stringify({
 			expect(r.code, `${from} -> ${to}`).toBe(1);
 			expect(r.err, `${from} -> ${to}`).toContain(why);
 		}
+	});
+	test('an EMPTIED masters list is refused, not read as "no rule B" (Apache and nginx)', () => {
+		// `(?!(?:)/)` refuses nothing below the quality: master tiers and deleted/ would
+		// be served to anyone. The hole finder used to see no line at all there.
+		const MASTERS_HOLE = /\)\/\(\?:\(\?!\(\?:([^()]*)\)\/\)\[\^\/\.\]\[\^\/\]\*\/\)\*\[\^\/\]\*_/;
+		const empty = (text: string): string => {
+			const found = MASTERS_HOLE.exec(text);
+			if (found === null) throw new Error('no masters hole in the rendered rules');
+			return text.replace(found[0], found[0].replace(mustString(found[1]), ''));
+		};
+		const apache = run({ [HTACCESS]: empty(mustString(rendered.apache_publication)) }, [
+			'--apache',
+		]);
+		expect(apache.code, apache.err).toBe(1);
+		expect(apache.err).toContain('rule B no longer refuses deleted/');
+		const nginx = run({
+			[SERVER]: (source) =>
+				writeFileSync(
+					join(source, SERVER),
+					at(empty(mustString(rendered.nginx_publication)), source),
+				),
+			[MAP]: mustString(rendered.map),
+		});
+		expect(nginx.code, nginx.err).toBe(1);
+		expect(nginx.err).toContain('rule B no longer refuses deleted/');
 	});
 });
 
