@@ -955,36 +955,86 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 	// a re-export of order_locators (or of a ranker) is red: a new reacher is red until reasoned in.
 	const ORDER_LOCATORS = 'src/core/relations/order_locators.ts';
 
-	/** order_locators' exported functions that reach the principal-less ranking engine. */
+	/**
+	 * order_locators' exported VALUE names that reach the principal-less ranking engine
+	 * (review-diff 5 #0/#2): every top-level binding — a function, a `const` of any initialiser
+	 * (an arrow, a table `{ rankAll: … }`), a class — reaches when it references a reaching
+	 * name; every export form maps to its local (`export function`, `export const`, `export {
+	 * a as b }`, `export default`). Fails CLOSED: an export it cannot classify throws.
+	 */
 	function derivedRankers(text: string): Set<string> {
 		const program = parse(text, { sourceType: 'module', plugins: ['typescript'] }).program;
-		const calls = new Map<string, Set<string>>();
-		const exported = new Set<string>();
-		for (const statement of program.body as AstNode[]) {
-			const declaration =
-				statement.type === 'ExportNamedDeclaration'
-					? (statement.declaration as AstNode | null)
-					: statement;
-			if (declaration?.type !== 'FunctionDeclaration' || !declaration.id) continue;
-			const name = nameOf(declaration.id as AstNode);
-			if (statement.type === 'ExportNamedDeclaration') exported.add(name);
-			const called = new Set<string>();
-			walkAst(declaration.body as AstNode, [], (node) => {
-				if (node.type === 'Identifier') called.add(node.name as string);
+		const references = new Map<string, Set<string>>();
+		const exported = new Map<string, string>(); // exported name → local
+		const referencedIn = (node: AstNode) => {
+			const names = new Set<string>();
+			walkAst(node, [], (inner) => {
+				if (inner.type === 'Identifier') names.add(inner.name as string);
 			});
-			calls.set(name, called);
+			return names;
+		};
+		const bind = (declaration: AstNode, exportedToo: boolean) => {
+			if (declaration.type === 'FunctionDeclaration' || declaration.type === 'ClassDeclaration') {
+				const name = nameOf(declaration.id as AstNode);
+				references.set(name, referencedIn(declaration));
+				if (exportedToo) exported.set(name, name);
+				return;
+			}
+			if (declaration.type === 'VariableDeclaration') {
+				for (const declarator of declaration.declarations as AstNode[]) {
+					const id = declarator.id as AstNode;
+					if (id.type !== 'Identifier')
+						throw new Error(
+							`order_locators: unclassified binding at ${String((declarator.loc as { start: { line: number } }).start.line)}`,
+						);
+					references.set(id.name as string, referencedIn(declarator));
+					if (exportedToo) exported.set(id.name as string, id.name as string);
+				}
+				return;
+			}
+			if (
+				/^TS(TypeAlias|Interface|Enum|DeclareFunction)/.test(declaration.type) &&
+				declaration.type !== 'TSEnumDeclaration'
+			)
+				return;
+			throw new Error(`order_locators: unclassified top-level ${declaration.type}`);
+		};
+		for (const statement of program.body as AstNode[]) {
+			if (statement.type === 'ImportDeclaration' || statement.type === 'ExpressionStatement')
+				continue;
+			if (statement.type === 'ExportNamedDeclaration') {
+				if (statement.exportKind === 'type') continue;
+				if (statement.source) throw new Error('order_locators: a re-export from another module');
+				if (statement.declaration) bind(statement.declaration as AstNode, true);
+				for (const specifier of (statement.specifiers as AstNode[] | undefined) ?? []) {
+					if (specifier.exportKind === 'type') continue;
+					exported.set(nameOf(specifier.exported as AstNode), nameOf(specifier.local as AstNode));
+				}
+				continue;
+			}
+			if (statement.type === 'ExportDefaultDeclaration') {
+				const declaration = statement.declaration as AstNode;
+				if (declaration.type === 'Identifier') exported.set('default', declaration.name as string);
+				else {
+					references.set('<default>', referencedIn(declaration));
+					exported.set('default', '<default>');
+				}
+				continue;
+			}
+			if (statement.type === 'ExportAllDeclaration') throw new Error('order_locators: export *');
+			bind(statement, false);
 		}
 		const reaching = new Set(['rankLocatorsByColumns']);
 		for (let grew = true; grew; ) {
 			grew = false;
-			for (const [name, called] of calls) {
-				if (!reaching.has(name) && [...called].some((callee) => reaching.has(callee))) {
+			for (const [name, used] of references) {
+				if (!reaching.has(name) && [...used].some((callee) => reaching.has(callee))) {
 					reaching.add(name);
 					grew = true;
 				}
 			}
 		}
-		return new Set([...reaching].filter((name) => exported.has(name)));
+		return new Set([...exported].filter(([, local]) => reaching.has(local)).map(([name]) => name));
 	}
 
 	/** Every reference site of a ranker in `text`: `file#enclosingFunction` (or `file#<re-export>`). */
@@ -1067,6 +1117,21 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		for (const name of ['rankLocatorsByColumns', 'rankByViewColumn', 'sortByDeclaredOrder']) {
 			expect(rankers.has(name), name).toBe(true);
 		}
+		// review-diff 5 #0/#2: every export form derives (a planted copy of the module)
+		const derive = (extra: string) =>
+			derivedRankers(
+				`async function rankLocatorsByColumns() {}\nasync function rankByColumns() { return rankLocatorsByColumns(); }\n${extra}`,
+			);
+		expect(
+			derive('export const rankAll = async () => rankLocatorsByColumns();').has('rankAll'),
+		).toBe(true);
+		expect(derive('export { rankByColumns as rankAll };').has('rankAll')).toBe(true);
+		expect(derive('export const handlers = { rankAll: rankByColumns };').has('handlers')).toBe(
+			true,
+		);
+		expect(derive('export default rankByColumns;').has('default')).toBe(true);
+		expect(derive('export function unrelated() { return 1; }').has('unrelated')).toBe(false);
+		expect(() => derive("export * from './x.ts';")).toThrow();
 		const RANKER_SITES: Record<string, { sites: number; reason: string }> = {
 			'src/core/relations/save.ts#applySortByColumn': {
 				sites: 1,
@@ -1127,6 +1192,12 @@ describe('RCZ-065 / RCY-163 — static censuses', () => {
 		expect(
 			planted(
 				"import type { rankByViewColumn } from './order_locators.ts';\ntype T = typeof rankByViewColumn;",
+			),
+		).toBe(0);
+		// review-diff 5 #4: `implements` is a type position (Babel 8 ClassImplements)
+		expect(
+			planted(
+				"import { rankByViewColumn } from './order_locators.ts';\nclass C implements rankByViewColumn {}",
 			),
 		).toBe(0);
 
