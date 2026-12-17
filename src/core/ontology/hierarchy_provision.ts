@@ -50,6 +50,7 @@ import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { createSectionRecord } from '../section/record/create_record.ts';
 import { setSectionPermissions } from '../security/section_permissions.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
+import { loggedFailureSentence } from './failure_sentence.ts';
 import {
 	DATA_NOLAN,
 	HIERARCHY_ACTIVE,
@@ -85,7 +86,12 @@ import {
 	insertDdOntologyRecord,
 } from './ontology_write.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from './resolver.ts';
-import { getSectionIdFromTipo, getTldFromTipo, mapTldToTargetSectionTipo } from './tld.ts';
+import {
+	getSectionIdFromTipo,
+	getTldFromTipo,
+	hierarchyTld,
+	mapTldToTargetSectionTipo,
+} from './tld.ts';
 
 const MATRIX_ONTOLOGY = 'matrix_ontology';
 
@@ -223,12 +229,14 @@ export async function generateVirtualSection(
 		return response;
 	}
 
-	// 2. tld (hierarchy6, lowercased)
+	// 2. tld (hierarchy6) — THE ONE NORMALISER (tld.ts hierarchyTld, RCZ-157): the
+	//    blocker that called this hierarchy provisionable read it the same way
 	const tldValue = (stringCol[HIERARCHY_TLD] as { value?: unknown }[] | undefined)?.[0]?.value;
-	const tld2 = tldValue ? String(tldValue).toLowerCase() : '';
-	if (tld2 === '') {
-		response.msg += 'Error on get tld2. Empty value (tld is mandatory)';
-		response.errors.push(`Empty hierarchy tld value: ${HIERARCHY_TLD}`);
+	const tld2 = hierarchyTld(tldValue);
+	if (tld2 === null) {
+		response.msg +=
+			'Error on get tld2. Empty or invalid value (tld is mandatory: lowercase letters only)';
+		response.errors.push(`Empty or invalid hierarchy tld value: ${HIERARCHY_TLD}`);
 		return response;
 	}
 
@@ -330,7 +338,7 @@ export async function generateVirtualSection(
 		await clearOntologyDerivedCaches();
 		response.ok = false;
 		response.msg = 'Error. Hierarchy provisioning failed and was rolled back';
-		response.errors.push(String(error));
+		response.errors.push(loggedFailureSentence('hierarchy_provision', error));
 		return response;
 	}
 
@@ -559,7 +567,9 @@ async function provisionVirtualSections(args: ProvisionArgs): Promise<void> {
 			response.errors.push(`Error setting permissions for current user: ${granted.error}`);
 		}
 	} catch (error) {
-		response.errors.push(`Error setting permissions for current user: ${String(error)}`);
+		response.errors.push(
+			`Error setting permissions for current user: ${loggedFailureSentence('hierarchy_provision grant', error)}`,
+		);
 	}
 
 	// --- target-section pointers written back on the registry record ---

@@ -81,6 +81,7 @@ import {
 	stagedOntologyDiff,
 } from './data_io_import.ts';
 import { reportMissingDependencies } from './dependency_report.ts';
+import { loggedFailureSentence } from './failure_sentence.ts';
 import { ONTOLOGY_LABEL_FALLBACK_LANG, termByTipo } from './labels.ts';
 import { modelNameOf } from './machine_name.ts';
 import { importedMachineNameMessages } from './machine_name_reconcile.ts';
@@ -1063,7 +1064,7 @@ export async function restoreAfterThrow(
 		);
 		return 'Error. The ontology update landed, but a final step failed (see the server log)';
 	}
-	progress.errors.push((error as Error).message);
+	progress.errors.push(loggedFailureSentence('ontology_update', error));
 	if (progress.mutated.length === 0) return null;
 	const complete = await restoreSnapshots(
 		progress.mutated,

@@ -85,7 +85,7 @@ import {
 	HIERARCHY_TYPOLOGY,
 } from './ontology_tipos.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from './resolver.ts';
-import { safeTld } from './tld.ts';
+import { hierarchyTld } from './tld.ts';
 
 /** The langs section the hierarchy8 locator points into, and its term component. */
 const LANGS_SECTION = 'lg1';
@@ -194,7 +194,7 @@ function rowKeys(
 	row: RegistryRow,
 	ctx: CensusContext,
 ): { tld: string; typologyId: number; langId: number } | string {
-	const tld = safeTld((stringValue(row.string, HIERARCHY_TLD, ctx.appLang) ?? '').toLowerCase());
+	const tld = hierarchyTld(stringValue(row.string, HIERARCHY_TLD, ctx.appLang));
 	if (tld === null) return 'no valid tld (hierarchy6)';
 	const typologyId = locatorSectionId(row.relation, HIERARCHY_TYPOLOGY);
 	if (typologyId === null || !ctx.typologies.has(typologyId)) {

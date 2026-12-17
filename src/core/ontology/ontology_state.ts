@@ -176,6 +176,7 @@ import {
 } from '../section_record/ontology_projection.ts';
 import { isAliasWiredTargetModel } from './alias.ts';
 import { requireReconcileActor } from './apply_actor.ts';
+import { loggedFailureSentence } from './failure_sentence.ts';
 import {
 	isNameClassNode,
 	type MachineNameDefectKind,
@@ -1588,7 +1589,7 @@ export async function rebuildOntology(
 			await queueOrderReconcileOnChange(ordersBefore, parsed.values());
 		});
 	} catch (error) {
-		errors.push(String(error));
+		errors.push(loggedFailureSentence('ontology_state rebuild', error));
 		const state = await inspectOntology(tld);
 		return {
 			ok: false,

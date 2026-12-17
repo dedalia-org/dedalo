@@ -37,6 +37,22 @@ export function safeTld(tld: string): string | null {
 }
 
 /**
+ * THE ONE NORMALISER of a hierarchy registry's TLD (hierarchy6, RCZ-157): the
+ * stored text trimmed and lowercased, then validated — `'Es '` is `es`. Every
+ * reader of hierarchy6 that JUDGES or BUILDS from it goes through here (the
+ * inspect checks, the provision blocker, the Generate door, the census), so the
+ * door that is told a hierarchy is provisionable is the door that provisions it.
+ * Null when it is empty or not a legal namespace.
+ */
+export function hierarchyTld(raw: unknown): string | null {
+	return safeTld(
+		String(raw ?? '')
+			.trim()
+			.toLowerCase(),
+	);
+}
+
+/**
  * The TLD prefix of a tipo (PHP get_tld_from_tipo): `dd0` → `dd`,
  * `ontologytype14` → `ontologytype`. Null when the tipo has no leading letters.
  */

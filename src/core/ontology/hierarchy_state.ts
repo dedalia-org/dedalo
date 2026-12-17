@@ -97,6 +97,7 @@ import { type BoundRows, rowScopeFor } from '../security/record_scope.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
 import { requireReconcileActor } from './apply_actor.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
+import { loggedFailureSentence } from './failure_sentence.ts';
 import { generateVirtualSection } from './hierarchy_provision.ts';
 import { deleteOwnedHierarchyOntology } from './ontology_delete.ts';
 import {
@@ -134,7 +135,7 @@ import {
 	type TeardownRefusalReason,
 	teardownRefused,
 } from './teardown_scope.ts';
-import { getTldFromTipo, safeTld } from './tld.ts';
+import { getTldFromTipo, hierarchyTld } from './tld.ts';
 
 /** The hierarchy registry section + its table. */
 export const HIERARCHY_SECTION = 'hierarchy1';
@@ -719,8 +720,8 @@ export async function inspectHierarchy(
 	}
 	add('registry', 'Hierarchy record', true, `${HIERARCHY_SECTION}/${sectionId}`);
 
-	const rawTld = literal(row, HIERARCHY_TLD).trim().toLowerCase();
-	const tld = safeTld(rawTld);
+	const rawTld = literal(row, HIERARCHY_TLD);
+	const tld = hierarchyTld(rawTld);
 	add('tld', 'TLD', tld !== null, tld ?? `invalid or empty ('${rawTld}')`);
 
 	const typologyLocator = locator(row, HIERARCHY_TYPOLOGY);
@@ -1871,7 +1872,7 @@ function hasTypology(row: RegistryRow): boolean {
  * unknown) — resolved by the caller against ITS database.
  */
 export function provisionBlocker(row: RegistryRow, sourceModel: string | null): string | null {
-	if (safeTld(literal(row, HIERARCHY_TLD).trim().toLowerCase()) === null) {
+	if (hierarchyTld(literal(row, HIERARCHY_TLD)) === null) {
 		return 'the hierarchy has no valid TLD (hierarchy6) — cannot provision';
 	}
 	if (!hasTypology(row)) return 'the hierarchy has no typology (hierarchy9) — cannot provision';
@@ -1975,7 +1976,7 @@ async function convergeHierarchy(
 		currentSource === '' ? null : await getModelByTipo(currentSource),
 	);
 	if (blocker !== null) return fail(blocker);
-	const tld = safeTld(literal(row, HIERARCHY_TLD).trim().toLowerCase()) as string;
+	const tld = hierarchyTld(literal(row, HIERARCHY_TLD)) as string;
 
 	// 1. the template the virtual sections clone. MUST precede provisioning.
 	// DEFAULT it when unset — never OVERWRITE it (provisionBlocker refuses a set
@@ -2094,7 +2095,7 @@ class RebuildRolledBack extends Error {
 
 /** The safe tld a registry row declares (hierarchy6), or null. */
 function registryTld(row: RegistryRow | null): string | null {
-	return row === null ? null : safeTld(literal(row, HIERARCHY_TLD).trim().toLowerCase());
+	return row === null ? null : hierarchyTld(literal(row, HIERARCHY_TLD));
 }
 
 /** The registry row, read FOR NO KEY UPDATE (ensure + rebuild: one writer per registry record; hierarchy6 cannot move under a teardown). */
@@ -2217,7 +2218,8 @@ async function rolledBackOutcome(
 	viewer: Principal,
 ): Promise<EnsureResult> {
 	const outcome = error instanceof RebuildRolledBack ? error.outcome : null;
-	const cause = outcome === null ? String((error as Error)?.message ?? error) : outcome.msg;
+	const cause =
+		outcome === null ? loggedFailureSentence('hierarchy_state rebuild', error) : outcome.msg;
 	return {
 		ok: false,
 		msg: `rebuild failed and was rolled back — nothing changed (${cause})`,

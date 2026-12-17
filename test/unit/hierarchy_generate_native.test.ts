@@ -30,6 +30,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { generateVirtualSection } from '../../src/core/ontology/hierarchy_provision.ts';
+import {
+	inspectHierarchy,
+	provisionBlocker,
+	type RegistryRow,
+} from '../../src/core/ontology/hierarchy_state.ts';
 import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
@@ -163,5 +168,59 @@ describe('generate_virtual_section', () => {
 		// THE regression: the teardown must not delete the record it provisions from.
 		expect(await scratchRecordExists()).toBe(true);
 		expect(await nodeRecordIds()).toEqual([1, 2]);
+	});
+});
+
+/**
+ * RCZ-157 — ONE normaliser for hierarchy6 (tld.ts hierarchyTld). The judge
+ * (provisionBlocker / the inspect `tld` check) trimmed and lowercased; Generate only
+ * lowercased, then threw an untyped Error on `'zz '` — every press, with the operator
+ * told the hierarchy was provisionable. Now the judge and the door agree, both ways.
+ */
+describe('generate_virtual_section — the TLD is read the way the judge reads it (RCZ-157)', () => {
+	async function setStoredTld(value: string): Promise<RegistryRow> {
+		await deleteOntologyByTld(TLD, (st, sid) => deleteSectionRecord(st, sid, USER_ID));
+		await sql.unsafe('DELETE FROM dd_ontology WHERE tld = $1', [TLD]);
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET string = jsonb_set(string, '{hierarchy6}', $3::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION_TIPO, SCRATCH_ID, JSON.stringify([{ id: 1, lang: 'lg-nolan', value }])],
+		);
+		await clearOntologyDerivedCaches();
+		const rows = (await sql.unsafe(
+			`SELECT relation, string FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION_TIPO, SCRATCH_ID],
+		)) as RegistryRow[];
+		return rows[0] as RegistryRow;
+	}
+
+	test("' Zz ' (whitespace, mixed case): the judge says provisionable AND Generate provisions it", async () => {
+		const row = await setStoredTld(' Zz ');
+		expect(provisionBlocker(row, 'section')).toBeNull();
+		const tldCheck = (await inspectHierarchy(SCRATCH_ID)).checks.find(
+			(check) => check.id === 'tld',
+		);
+		expect(tldCheck?.ok).toBe(true);
+		const response = await generateVirtualSection({
+			section_tipo: SECTION_TIPO,
+			section_id: SCRATCH_ID,
+			userId: USER_ID,
+		});
+		expect(response.errors).toEqual([]);
+		expect(response.ok).toBe(true);
+		expect(await nodeRecordIds()).toEqual([1, 2]);
+	});
+
+	test("' z9 ' (not a namespace): the judge blocks it AND Generate refuses it cleanly — never a throw", async () => {
+		const row = await setStoredTld(' z9 ');
+		expect(provisionBlocker(row, 'section')).toContain('no valid TLD');
+		const response = await generateVirtualSection({
+			section_tipo: SECTION_TIPO,
+			section_id: SCRATCH_ID,
+			userId: USER_ID,
+		});
+		expect(response.ok).toBe(false);
+		expect(response.errors.join(' ')).toContain('hierarchy6');
+		expect(await nodeRecordIds()).toEqual([]);
 	});
 });

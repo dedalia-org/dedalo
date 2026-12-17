@@ -1198,7 +1198,7 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		expectRefusal(answer, ['ontology_package']);
 	});
 
-	test('G10 SQL fault mid-teardown: a real Postgres error rolls everything back — ok:false (never a throw), the error named, nothing changed', async () => {
+	test('G10 SQL fault mid-teardown: a real Postgres error rolls everything back — ok:false (never a throw), the failure reported as a sentence (the driver text to the log, SEC-18 RCZ-140), nothing changed', async () => {
 		const tld = TLD.sqlFault;
 		const row = await createRegistryRow(tld);
 		await provision(row);
@@ -1218,14 +1218,22 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		expect(faulted).toBe(true);
 		expect({
 			ok: outcome.ok,
-			named: outcome.errors.join(' ').includes('division by zero'),
+			reported: outcome.errors.join(' ').includes('see the server log'),
+			raw: outcome.errors.join(' ').includes('division by zero'),
 			usable: outcome.state.usable,
 			tld: await snapshot(tld),
 			row: await registryRowText(row),
-		}).toEqual({ ok: false, named: true, usable: true, tld: before, row: rowBefore });
+		}).toEqual({
+			ok: false,
+			reported: true,
+			raw: false,
+			usable: true,
+			tld: before,
+			row: rowBefore,
+		});
 	});
 
-	test('G11 SQL fault INSIDE provisioning (trigger on <tld>0/2): the provisioning savepoint keeps the rebuild transaction usable — ok:false naming the fault, nothing changed, trigger gone', async () => {
+	test('G11 SQL fault INSIDE provisioning (trigger on <tld>0/2): the provisioning savepoint keeps the rebuild transaction usable — ok:false reporting the fault as a sentence (SEC-18 RCZ-140), nothing changed, trigger gone', async () => {
 		const tld = TLD.provisionFault;
 		const row = await createRegistryRow(tld);
 		await provision(row);
@@ -1250,14 +1258,16 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		const errors = outcome.errors.join(' ');
 		expect({
 			ok: outcome.ok,
-			namesFault: errors.includes('zzrs injected fault (provision)'),
+			reportsFault: errors.includes('see the server log'),
+			raw: errors.includes('zzrs injected fault (provision)'),
 			aborted: /current transaction is aborted/i.test(errors),
 			tld: await snapshot(tld),
 			row: await registryRowText(row),
 			faultObjects: await faultObjects(),
 		}).toEqual({
 			ok: false,
-			namesFault: true,
+			reportsFault: true,
+			raw: false,
 			aborted: false,
 			tld: before,
 			row: rowBefore,

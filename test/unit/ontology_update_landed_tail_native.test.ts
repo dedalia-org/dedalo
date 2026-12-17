@@ -108,6 +108,7 @@ describe('restoreAfterThrow: the landed update is never rolled back', () => {
 			{ conn, recoveryDir },
 		);
 		expect(await rows()).toEqual(['1:original', '2:original']);
-		expect(errors[0]).toBe('import exploded');
+		// the thrown text goes to the server log; the report carries a sentence (SEC-18, RCZ-140)
+		expect(errors[0]).toBe('an internal error occurred (see the server log)');
 	}, 60_000);
 });
