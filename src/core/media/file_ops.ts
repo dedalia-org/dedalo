@@ -99,14 +99,17 @@ function splitPath(absolutePath: string): { dir: string; stem: string; extension
 }
 
 /**
- * Move a file into '<dir>/deleted[/<bulkProcessId>]/<stem>_deleted_<stamp>.<ext>'
+ * Move a file into '<dir>/deleted[/<bulkProcessId>]/<stem>_deleted_<stamp>[_s<owner>].<ext>'
  * (PHP move_deleted_file :1929). Bulk mode drops the stamp (plain '<stem>.<ext>').
+ * `owner` — the section_id of the record whose deletion this is (RCZ-015): an
+ * `image_id` stem is free text two records can share over time, so only the name
+ * can say whose bytes a deleted version holds; the undelete restores its own only.
  * Returns the target path, or null when the source is absent (idempotent).
  * Inside a held job or claim whose hold is gone it THROWS before moving.
  */
 export function moveToDeleted(
 	absolutePath: string,
-	opts: { bulkProcessId?: string; now?: Date; mediaRoot?: string } = {},
+	opts: { bulkProcessId?: string; now?: Date; mediaRoot?: string; owner?: number } = {},
 ): string | null {
 	const source = assertInsideMediaRoot(absolutePath, opts.mediaRoot);
 	if (!existsSync(source)) return null;
@@ -126,10 +129,21 @@ export function moveToDeleted(
 		renameSync(source, assertInsideMediaRoot(target, opts.mediaRoot));
 		return target;
 	}
-	const base = `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}`;
+	const base = `${deletedDir}/${stem}_deleted_${deletedStampHi(opts.now ?? new Date())}${ownerTag(opts.owner)}`;
 	return moveExclusive(source, (n) =>
 		assertInsideMediaRoot(`${base}${n === 0 ? '' : `-${n}`}${extSuffix}`, opts.mediaRoot),
 	);
+}
+
+/** The `_s<section_id>` owner tag of a deleted/ name (RCZ-015); '' = ownerless. */
+function ownerTag(owner: number | undefined): string {
+	if (owner === undefined) return '';
+	if (!Number.isSafeInteger(owner) || owner < 0) {
+		throw new DedaloError('media.invalid_identifier', {
+			message: `moveToDeleted: owner ${String(owner)} is not a section_id`,
+		});
+	}
+	return `_s${String(owner)}`;
 }
 
 /** How many `-n` suffixes a stamped deleted/ name tries before it refuses. */
@@ -332,11 +346,12 @@ function deletedVersionName(stem: string, extension: string): { test(name: strin
 }
 
 /**
- * The date + time stamp between a deleted version's stem and its extension, with
- * the uniqueness suffix `-<n>` moveToDeleted adds when a minute already holds one
- * (RCX-089).
+ * The date + time stamp between a deleted version's stem and its extension, the
+ * owner tag `_s<section_id>` a record deletion adds (RCZ-015), and the uniqueness
+ * suffix `-<n>` moveToDeleted adds when a minute already holds one (RCX-089).
  */
-const DELETED_VERSION_STAMP = /^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}(?:-[0-9]{1,4})?$/;
+const DELETED_VERSION_STAMP =
+	/^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{3,6}(?:_s[0-9]{1,16})?(?:-[0-9]{1,4})?$/;
 
 /**
  * The ORDER of deleted versions (RCX-249): by the TIME the stamp names, never by
@@ -361,17 +376,27 @@ interface DeletedVersion {
 	seconds: number;
 	suffix: number;
 	mtimeMs: number;
+	/** The section_id whose deletion this is (RCZ-015); null = ownerless (an older name, a backup). */
+	owner: number | null;
 }
 
 /** Parse a deleted version's stamp (already validated by DELETED_VERSION_STAMP). */
 function parseDeletedVersion(path: string, stamp: string, mtimeMs: number): DeletedVersion {
-	const [date = '', rest = ''] = stamp.split('_');
-	const [time = '', suffix = '0'] = rest.split('-');
+	const [date = '', rest = ''] = stamp.split(/_(.*)/s);
+	const [timeAndOwner = '', suffix = '0'] = rest.split('-');
+	const [time = '', owner] = timeAndOwner.split('_s');
 	const seconds =
 		time.length <= 4
 			? Number(time.slice(0, -2)) * 3600 + Number(time.slice(-2)) * 60
 			: Number(time.slice(0, -4)) * 3600 + Number(time.slice(-4, -2)) * 60 + Number(time.slice(-2));
-	return { path, date, seconds, suffix: Number(suffix), mtimeMs };
+	return {
+		path,
+		date,
+		seconds,
+		suffix: Number(suffix),
+		mtimeMs,
+		owner: owner === undefined ? null : Number(owner),
+	};
 }
 
 /**
@@ -392,6 +417,11 @@ export function isFramedBy(name: string, prefix: string, suffix: string, middle:
  * a quality and so has no `buildMediaLocation` to go through.
  */
 function listDeletedIn(dir: string, stem: string, extension: string): string[] {
+	return deletedVersionsIn(dir, stem, extension).map((version) => version.path);
+}
+
+/** The deleted versions of one stem × extension, oldest first (listDeletedIn's records). */
+function deletedVersionsIn(dir: string, stem: string, extension: string): DeletedVersion[] {
 	const deletedDir = `${dir}/deleted`;
 	if (!existsSync(deletedDir)) return [];
 	const versionName = deletedVersionName(stem, extension);
@@ -407,7 +437,7 @@ function listDeletedIn(dir: string, stem: string, extension: string): string[] {
 		versions.push(parseDeletedVersion(path, stamp, stat.mtimeMs));
 	}
 	// Oldest first, by the time the stamp names (RCX-249) — see deletedVersionOrder.
-	return versions.sort(deletedVersionOrder).map((version) => version.path);
+	return versions.sort(deletedVersionOrder);
 }
 
 /** A regular file's stat, or null (absent, unreadable or not a file). */
@@ -654,6 +684,7 @@ export async function removeSectionMediaFiles(
 					now,
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
+					owner: sectionId,
 				});
 				if (target !== null) moved.push(target);
 			}
@@ -669,6 +700,7 @@ export async function removeSectionMediaFiles(
 					now,
 					mediaRoot: pathOpts.mediaRoot,
 					bulkProcessId: options.bulkProcessId,
+					owner: sectionId,
 				});
 				if (target !== null) moved.push(target);
 			}
@@ -704,40 +736,68 @@ export async function restoreDeletedSectionMediaFiles(
 	mediaColumn: Record<string, unknown[]> | null | undefined,
 	options: SectionMediaFilesOptions = {},
 ): Promise<SectionMediaFilesOutcome> {
-	return withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
+	const unattributed: string[] = [];
+	const outcome = await withMoverAvHold(sectionTipo, sectionId, options, (hold) =>
 		walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, (spec, identity, pathOpts) => {
 			requireMoverSlot(hold, identity);
-			const restored: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				const live = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
-				const versions = listDeletedVersions(spec, identity, quality, extension, pathOpts);
-				const target = restoreNewest(versions, live, pathOpts.mediaRoot);
-				if (target !== null) restored.push(target);
-			}
+			// An identifier stem names ONE record, so its ownerless versions are its own;
+			// an `image_id` stem (T1-10) is free text another record may have held.
+			const legacyIsOwn = typeof pathOpts.fileIdOverride !== 'string';
+			const lives: string[] = managedFileSlots(spec).map(
+				([quality, extension]) =>
+					buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
+			);
 			const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
 			for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
-				if (extra === null) continue;
-				const { dir, stem, extension } = splitPath(extra);
-				const target = restoreNewest(
-					listDeletedIn(dir, stem, extension),
-					extra,
-					pathOpts.mediaRoot,
-				);
+				if (extra !== null) lives.push(extra);
+			}
+			const restored: string[] = [];
+			for (const live of lives) {
+				const { dir, stem, extension } = splitPath(live);
+				const pick = ownVersion(deletedVersionsIn(dir, stem, extension), sectionId, legacyIsOwn);
+				if (pick.unattributed) unattributed.push(unattributedLine(identity, extension));
+				const target =
+					pick.path === null ? null : restoreNewest(pick.path, live, pathOpts.mediaRoot);
 				if (target !== null) restored.push(target);
 			}
 			return restored;
 		}),
 	);
+	outcome.errors.push(...unattributed);
+	return outcome;
 }
 
 /**
- * Move the newest entry of `versions` back to `live`, or null when there is
- * nothing to restore or a live file is already there (see the no-overwrite rule
- * above). Both paths pass the media-root chokepoint.
+ * The version an undelete of record `sectionId` may take (RCZ-015): the newest one
+ * its OWN deletion named (`_s<sectionId>`); failing that, the newest ownerless one
+ * when the stem is the record's identifier. Another record's version is never taken.
+ * `unattributed` — nothing was taken while ownerless versions of a shared (`image_id`)
+ * stem exist: the record's bytes may be among them, a human must say which.
  */
-function restoreNewest(versions: string[], live: string, mediaRoot?: string): string | null {
-	const newest = versions[versions.length - 1];
-	if (newest === undefined) return null;
+function ownVersion(
+	versions: DeletedVersion[],
+	sectionId: number,
+	legacyIsOwn: boolean,
+): { path: string | null; unattributed: boolean } {
+	const own = versions.filter((version) => version.owner === sectionId);
+	const legacy = versions.filter((version) => version.owner === null);
+	const pick = own.at(-1) ?? (legacyIsOwn ? legacy.at(-1) : undefined);
+	return { path: pick?.path ?? null, unattributed: pick === undefined && legacy.length > 0 };
+}
+
+/** The wire line of an unattributed restore — no filesystem path (RCZ-272 class). */
+function unattributedLine(identity: MediaIdentity, extension: string): string {
+	return (
+		`${identity.componentTipo}: a deleted .${extension} file was not restored — its name ` +
+		'(image_id) predates record ownership and may be another record’s; restore it by hand from deleted/'
+	);
+}
+
+/**
+ * Move `newest` back to `live`, or null when a live file is already there (see the
+ * no-overwrite rule above). Both paths pass the media-root chokepoint.
+ */
+function restoreNewest(newest: string, live: string, mediaRoot?: string): string | null {
 	const target = assertInsideMediaRoot(live, mediaRoot);
 	if (existsSync(target)) return null;
 	const liveDir = dirname(target);

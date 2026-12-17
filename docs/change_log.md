@@ -1464,6 +1464,14 @@ Merged since the last release; these ship with the next one.
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
 
+- **Restoring a deleted record brings back its own media files, never another record's.**
+
+    An image named by a field of the record (`image_id`) can be given to another record once the first record is deleted. When both records had been deleted, restoring the first one from the Time Machine brought back the second record's image.
+
+    Each deleted file now records which record it belongs to, and restoring a record takes only its own files. A file deleted before this change whose name came from `image_id` cannot be matched to its record: the restore leaves it in the `deleted` folder and says so, and an administrator can put it back by hand.
+
+    Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
+
 - **A restore stopped while copying media no longer leaves a broken file that blocks running it again.**
 
     An archive restore copies the media files after writing the records. A copy that stopped part-way

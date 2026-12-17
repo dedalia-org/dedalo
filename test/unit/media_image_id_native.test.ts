@@ -432,6 +432,88 @@ describe('L7 record delete/restore sweeps the stem files (post-commit snapshot p
 	}, 60_000);
 });
 
+describe("L7b RCZ-015: an undelete restores ITS OWN record's deleted bytes, never another holder's", () => {
+	/** Put `bytes` at the record's live default-quality file, then delete the record's media. */
+	async function holdThenDelete(
+		sectionId: number,
+		stem: string,
+		bytes: string,
+		now: Date,
+	): Promise<Record<string, unknown>> {
+		await setValue(sectionId, STEM_SIBLING, stem);
+		const live = `${ROOT}/image/${image.defaultQuality}/${bucketOf(sectionId)}/${stem}.jpg`;
+		mkdirSync(dirname(live), { recursive: true });
+		writeFileSync(live, bytes);
+		const snapshot = (await readRecord(sectionId)).columns as Record<string, unknown>;
+		const removed = await removeSectionMediaFiles(SECTION, sectionId, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot,
+			now,
+		});
+		expect(removed.errors).toEqual([]);
+		expect(removed.files.some((path) => path.endsWith(`_s${sectionId}.jpg`))).toBe(true);
+		await setValue(sectionId, STEM_SIBLING, ''); // the stem is free for the next holder
+		return snapshot;
+	}
+	const MEDIA_COLUMN = { [IMAGE]: [{ lang: null, files_info: [] }] };
+
+	test('two records held one image_id at different times, both deleted: each undelete takes its own version', async () => {
+		// One bucket folder is the collision: consecutive ids straddle a bucket edge at most once.
+		let first = await scratchRecord();
+		let second = await scratchRecord();
+		if (bucketOf(first) !== bucketOf(second)) [first, second] = [second, await scratchRecord()];
+		expect(bucketOf(second)).toBe(bucketOf(first));
+		const stem = `shared_${first}`;
+		const firstSnapshot = await holdThenDelete(first, stem, 'FIRST', new Date(2026, 0, 1, 10, 0));
+		// The second holder is deleted LATER: its version is the newest in deleted/.
+		const secondSnapshot = await holdThenDelete(
+			second,
+			stem,
+			'SECOND',
+			new Date(2026, 0, 2, 10, 0),
+		);
+		const live = `${ROOT}/image/${image.defaultQuality}/${bucketOf(first)}/${stem}.jpg`;
+
+		const restoredFirst = await restoreDeletedSectionMediaFiles(SECTION, first, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot: firstSnapshot,
+		});
+		expect(restoredFirst.errors).toEqual([]);
+		expect(readFileSync(live, 'utf8'), 'the FIRST record gets its own bytes back').toBe('FIRST');
+
+		rmSync(live); // the first holder's file goes again; the second's undelete follows
+		const restoredSecond = await restoreDeletedSectionMediaFiles(SECTION, second, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot: secondSnapshot,
+		});
+		expect(restoredSecond.errors).toEqual([]);
+		expect(readFileSync(live, 'utf8')).toBe('SECOND');
+		rmSync(live);
+	}, 60_000);
+
+	test('an OWNERLESS version of a shared stem is never taken: the restore says so, nothing moves', async () => {
+		const sectionId = await scratchRecord();
+		const stem = `legacy_${sectionId}`;
+		await setValue(sectionId, STEM_SIBLING, stem);
+		const snapshot = (await readRecord(sectionId)).columns as Record<string, unknown>;
+		const dir = `${ROOT}/image/${image.defaultQuality}/${bucketOf(sectionId)}`;
+		const ownerless = `${dir}/deleted/${stem}_deleted_2025-01-01_1000.jpg`;
+		mkdirSync(dirname(ownerless), { recursive: true });
+		writeFileSync(ownerless, 'WHOSE');
+		const restored = await restoreDeletedSectionMediaFiles(SECTION, sectionId, MEDIA_COLUMN, {
+			mediaRoot: ROOT,
+			snapshot,
+		});
+		expect(restored.files).toEqual([]);
+		expect(restored.errors.some((line) => line.includes('not restored'))).toBe(true);
+		expect(restored.errors.join(' ')).not.toContain(ROOT); // a wire sentence, no path
+		expect(existsSync(`${dir}/${stem}.jpg`)).toBe(false);
+		expect(readFileSync(ownerless, 'utf8')).toBe('WHOSE');
+		rmSync(ownerless);
+		await setValue(sectionId, STEM_SIBLING, '');
+	}, 60_000);
+});
+
 describe('L8 duplicate: the clone names its files by ITS identifier, never by the source stem (OD-1 ruled b)', () => {
 	test('the file walk copies <stem>.jpg to <IMAGE>_<SECTION>_<clone>.jpg; the source stays intact', async () => {
 		const { sectionId, stem } = await stemRecord();
@@ -925,7 +1007,7 @@ describe('L10 deleted versions match ONE stem exactly (T1-10 review)', () => {
 			});
 			expect(removed.errors).toEqual([]);
 		}
-		const deletedB = `${dirOf(b)}/deleted/${stemB}_deleted_2026-11-12_1400.jpg`;
+		const deletedB = `${dirOf(b)}/deleted/${stemB}_deleted_2026-11-12_1400_s${String(b)}.jpg`;
 		expect(existsSync(deletedB)).toBe(true);
 		const restored = await restoreDeletedSectionMediaFiles(SECTION, a, mediaColumn, {
 			mediaRoot: ROOT,

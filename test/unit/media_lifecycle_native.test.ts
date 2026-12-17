@@ -211,12 +211,12 @@ describe('section media delete/restore round trip', () => {
 		// PHP move_deleted_file stamp (Y-m-d_Hi).
 		expect(
 			existsSync(
-				`${dirname(imageDefault)}/deleted/test99_test3_987654_deleted_2026-07-02_1430.jpg`,
+				`${dirname(imageDefault)}/deleted/test99_test3_987654_deleted_2026-07-02_1430_s987654.jpg`,
 			),
 		).toBe(true);
 		expect(
 			existsSync(
-				`${dirname((posterframe as { absolutePath: string }).absolutePath)}/deleted/test94_test3_987654_deleted_2026-07-02_1430.jpg`,
+				`${dirname((posterframe as { absolutePath: string }).absolutePath)}/deleted/test94_test3_987654_deleted_2026-07-02_1430_s987654.jpg`,
 			),
 		).toBe(true);
 		expect(removed.files.length).toBe(4);
@@ -807,7 +807,7 @@ describe('the delete and save DOORS reach the media lifecycle', () => {
 		const result = await deleteSectionRecord(LIVE_SECTION, sectionId, USER_ID, now);
 		expect(result.removed).toBe(true);
 
-		const moved = `${dirname(live)}/deleted/${IMAGE_TIPO}_${LIVE_SECTION}_${String(sectionId)}_deleted_2026-07-02_1430.jpg`;
+		const moved = `${dirname(live)}/deleted/${IMAGE_TIPO}_${LIVE_SECTION}_${String(sectionId)}_deleted_2026-07-02_1430_s${String(sectionId)}.jpg`;
 		plantedPaths.push(moved);
 		expect(existsSync(live), 'the file is still live under a deleted record').toBe(false);
 		expect(existsSync(moved), 'the file was not moved into deleted/').toBe(true);
@@ -842,7 +842,7 @@ describe('the delete and save DOORS reach the media lifecycle', () => {
 
 		const now = new Date(2026, 6, 3, 9, 15, 0);
 		expect((await deleteSectionRecord(LIVE_SECTION, sectionId, USER_ID, now)).removed).toBe(true);
-		const moved = `${dirname(live)}/deleted/${IMAGE_TIPO}_${LIVE_SECTION}_${String(sectionId)}_deleted_2026-07-03_0915.jpg`;
+		const moved = `${dirname(live)}/deleted/${IMAGE_TIPO}_${LIVE_SECTION}_${String(sectionId)}_deleted_2026-07-03_0915_s${String(sectionId)}.jpg`;
 		plantedPaths.push(moved);
 		expect(existsSync(live)).toBe(false);
 		expect(existsSync(moved)).toBe(true);

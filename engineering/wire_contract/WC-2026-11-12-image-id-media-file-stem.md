@@ -393,3 +393,24 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
   variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
   with the fold reverted.
+
+## Addendum 2026-12-17 — a record deletion names its owner; the undelete takes its own version only (RCZ-015)
+
+- **Before:** a record deletion moved each file to `<stem>_deleted_<stamp>.<ext>`, and the
+  undelete (`restoreDeletedSectionMediaFiles`, the TM section restore and the bulk revert) took
+  the NEWEST version of the stem. Two records that held one `image_id` stem at different times
+  (the first deleted, the stem freed, the second given it, then deleted too) left two versions,
+  and the undelete of the FIRST restored the SECOND record's bytes.
+- **After:** the record deletion's name carries the owner:
+  `<stem>_deleted_<stamp>_s<section_id>[-n].<ext>` (PHP: `<id>_deleted_<Y-m-d_Hi>.<ext>`). The
+  undelete of record N takes the newest version tagged `_s<N>`; failing that, the newest UNTAGGED
+  one only when the stem is the record's identifier (which names that record alone). An untagged
+  version of an `image_id` stem is never taken: the restore reports "not restored … restore it by
+  hand" in its `errors` (the TM surfaces it as the `tool.media_not_restored` notice), and the file
+  stays in `deleted/`. Overwrite backups (`renameOldFiles`) stay untagged.
+- **Data already written:** untagged versions of identifier stems restore as before; untagged
+  versions of `image_id` stems are recovered by hand.
+- **Gate reconciliation:** no parity fixture. `media_image_id_native` L7b (two holders, both
+  deleted: each undelete takes its own bytes; an untagged shared-stem version is refused, nothing
+  moves) and L10; `media_lifecycle_native` pins the tagged names. Mutants (newest-any,
+  legacy-always, legacy-never, no tag, no report) red.
