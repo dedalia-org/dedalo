@@ -122,3 +122,24 @@ the flag, and a flagged read serves the same shape over fresh data plus optional
   checks. The read door's wire is UNCHANGED (same preconditions, notices, reasons, 3s
   bound; a record deleted between grant and lock still serves as a no-drift read).
 - `observers_external_refresh_busy` now also counts update_cache rows held past their bound.
+
+## Addendum 2026-12-17 — the refresh's write owes its observers through the ledger (RCZ-087)
+
+- When the refresh WRITES the mirror, the mirror's own observers (a mirror of this mirror)
+  are no longer recomputed by an inline cascade hop with no record. The write goes through
+  `record_write.ts` `persistRefreshedMirrorKeys` (the kernel's `ledgered` option, passed only
+  by `refreshExternalMirror`): the obligation is a dd1604 Pending task written in the
+  refresh's own transaction, drained after COMMIT — still before the read answers, so the
+  wire, the notices and the 3 s bound above are UNCHANGED — settled on success, kept with its
+  error on failure, and replayed at the next boot when the process died first
+  (WC-2026-11-28-durable-observer-obligations). Before, a crash between the COMMIT and the
+  hop, or a failed second-order recompute (swallowed, counted), lost the derived write, and a
+  repeat refresh found no drift to redo it.
+- The drain keeps the cascade's unbounded lock posture (the owner ruling above stands).
+- The save path's recompute is unchanged: cascade-owned, covered by its root save's own
+  obligation.
+- Gates: `external_refresh_ledgered_native` (L1 one obligation row in the refresh
+  transaction, second order converged, settled; L2 a death before the settle leaves the row,
+  the replay re-derives the second order) and `write_obligations_tripwire` B4 (the new entry's
+  only caller is the recompute kernel; the kernel's callers now include the refresh, which no
+  longer calls `recomputeMirrorAndHop`).

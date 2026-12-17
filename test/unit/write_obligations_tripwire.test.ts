@@ -125,6 +125,7 @@ const U = {
 	persistRestoredKeys: `${RECORD_WRITE}#persistRestoredKeys`,
 	requestRestoredSlotRecompute: `${RECORD_WRITE}#requestRestoredSlotRecompute`,
 	persistObserverMirrorKeys: `${RECORD_WRITE}#persistObserverMirrorKeys`,
+	persistRefreshedMirrorKeys: `${RECORD_WRITE}#persistRefreshedMirrorKeys`,
 	persistObserverResaveKeys: `${RECORD_WRITE}#persistObserverResaveKeys`,
 	reactToSecurityWrite: `${RECORD_WRITE}#reactToSecurityWrite`,
 	fireSaveEvent: `${SAVE_EVENT}#fireSaveEvent`,
@@ -587,6 +588,7 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 			U.persistRestoredKeys,
 			U.persistRelationRemovalKeys,
 			U.persistObserverMirrorKeys,
+			U.persistRefreshedMirrorKeys,
 			U.persistObserverResaveKeys,
 		],
 		why: 'the per-key kernel takes its escape hatches as ARGUMENT VALUES (`ledger:false` = no observer entry, `law:"removal"`, `coveredSlots:"recompute"`), which no edge sees: each hatch is legitimate only through the ONE named entry whose own row above/below holds its callers. `ledger:false` has exactly TWO such entries — the mirror recompute (persistObserverMirrorKeys) and the observer default branch\'s re-save through its own save rules (persistObserverResaveKeys, portal order model), each pinned to its one caller below. Any other entry (`persistQuietKeys = writeKeys(…, {ledger:false})`) would skip the ledger from any door and pass every other leg.',
@@ -613,6 +615,16 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 		target: U.persistObserverMirrorKeys,
 		allowed: [U.recomputeExternalRelation],
 		why: 'the cascade-owned entry writes WITHOUT a ledger entry (the cascade hops itself); only the recompute may skip the ledger.',
+	},
+	{
+		// RCZ-087: the refresh door's LEDGERED mirror write. The kernel takes it
+		// only under its `ledgered` option, which only refreshExternalMirror
+		// passes — an argument no edge sees, so the OUTCOME is pinned too
+		// (external_refresh_ledgered_native: a refresh leaves a durable
+		// obligation; the save path's recompute stays cascade-owned).
+		target: U.persistRefreshedMirrorKeys,
+		allowed: [U.recomputeExternalRelation],
+		why: "the refresh's mirror write owes its observers through the LEDGER (a durable dd1604 obligation, replayed on failure) — the read-level refresh has no root save whose obligation covers them; only the recompute writes a mirror.",
 	},
 	{
 		target: U.persistObserverResaveKeys,
@@ -646,8 +658,8 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.recomputeMirrorAndHop,
-		allowed: [U.recomputeEdgeTargets, U.drainEntry, U.refreshExternalMirror],
-		why: 'a mirror recompute is the cascade’s (its dispatch loop, recomputeEdgeTargets — RCZ-012), the ledger’s (a whole-record write’s covered slot), or the explicit derived-truth REFRESH (refreshExternalMirror — a portal’s get_data_external read asking for the mirror’s current truth, not a remembered obligation: a fresh root guard, outside any transaction) — a door recomputing a mirror itself remembered an obligation.',
+		allowed: [U.recomputeEdgeTargets, U.drainEntry],
+		why: 'a mirror recompute-and-hop is the cascade’s (its dispatch loop, recomputeEdgeTargets — RCZ-012) or the ledger’s (a whole-record write’s covered slot) — a door recomputing a mirror itself remembered an obligation. The derived-truth REFRESH (refreshExternalMirror) no longer hops: it calls the kernel directly with its LEDGERED write (RCZ-087), see the recomputeExternalRelation row.',
 	},
 	{
 		target: U.recomputeEdgeTargets,
@@ -676,8 +688,8 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.recomputeExternalRelation,
-		allowed: [U.recomputeMirrorAndHop, U.defaultReconcileIO],
-		why: 'the mirror kernel is driven by the cascade unit and the reconcile sweep only — a third caller would recompute outside both the guard’s dedup and the reconcile’s report.',
+		allowed: [U.recomputeMirrorAndHop, U.defaultReconcileIO, U.refreshExternalMirror],
+		why: 'the mirror kernel is driven by the cascade unit, the reconcile sweep and the explicit derived-truth REFRESH (refreshExternalMirror — a portal’s get_data_external read asking for the mirror’s current truth, outside any transaction, its write LEDGERED: RCZ-087) only — another caller would recompute outside the guard’s dedup, the reconcile’s report and the ledger.',
 	},
 	{
 		target: U.requestCoveredSlotRecompute,
@@ -956,6 +968,7 @@ describe('B. the obligation ledger, derived from the writer closure', () => {
 				'export async function persistRestoredKeys(): Promise<void> { await writeKeyEntry({ ledger: true }); }',
 				"export async function persistRelationRemovalKeys(): Promise<void> { await writeKeyEntry({ law: 'removal' }); }",
 				'export async function persistObserverMirrorKeys(): Promise<void> { await writeKeyEntry({ ledger: false }); }',
+				'export async function persistRefreshedMirrorKeys(): Promise<void> { await writeKeyEntry({ ledger: true }); }',
 				// the second sanctioned ledger-less entry (the default branch's re-save)
 				'export async function persistObserverResaveKeys(): Promise<void> { await writeKeyEntry({ ledger: false }); }',
 				// the hatch re-exposed under a new name — no edge names the flag

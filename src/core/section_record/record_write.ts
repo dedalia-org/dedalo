@@ -481,6 +481,39 @@ export async function persistObserverMirrorKeys(
 }
 
 /**
+ * THE REFRESH DOOR's mirror write (§3e, RCZ-087): the observer recompute's
+ * write when the READ-level "update external data" refresh asked for it
+ * (observers.ts refreshExternalMirror → recomputeExternalRelation
+ * `ledgered: true`). Identical to persistObserverMirrorKeys but LEDGERED: the
+ * written mirror's own observers are owed through the obligation ledger — a
+ * dd1604 row in the write's transaction, drained after COMMIT, settled or
+ * replayed — instead of an inline cascade hop with no record. The save path's
+ * recompute keeps the cascade-owned entry: its ROOT save's obligation already
+ * covers the chain, and a ledger entry would re-enter it. Only the recompute
+ * may take it, and only the refresh passes the option (leg B4;
+ * external_refresh_ledgered_native).
+ */
+export async function persistRefreshedMirrorKeys(
+	target: RecordWriteTarget,
+	savePath: readonly SavePathItem[],
+	audit: AuditStamp,
+	derived: WriteDerivation,
+): Promise<void> {
+	await writeKeyEntry(target, savePath, audit, derived, {
+		door: 'persistRefreshedMirrorKeys',
+		law: 'save',
+		ledger: true,
+		coveredSlots: 'change',
+		machineNames: 'strict',
+		targets: {
+			exempt:
+				'a mirror is DERIVED from truth: a referencer deleted meanwhile triggers its own ' +
+				"death recompute after the delete's COMMIT, under the mirror host's lock (self-healing)",
+		},
+	});
+}
+
+/**
  * THE SECOND CASCADE-OWNED entry (§3e/§3f, portal order model —
  * WC-2026-10-31-portal-order-model + the dated addendum on
  * WC-2026-08-02-observer-relay-writes-nothing): the observer DEFAULT branch's

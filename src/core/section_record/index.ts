@@ -48,6 +48,7 @@ export {
 	persistRecordBirth,
 	persistRecordColumns,
 	persistRecordKeys,
+	persistRefreshedMirrorKeys,
 	persistRelationRemovalKeys,
 	persistRestoredKeys,
 	prepareBirthColumns,

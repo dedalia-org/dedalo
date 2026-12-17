@@ -1673,13 +1673,20 @@ async function auditedObserverWrite(
 /**
  * THE ON-DEMAND REFRESH (the portal's "update external" button — the read
  * door's external_refresh.ts maybeRefreshExternal is its one caller): recompute
- * ONE external mirror from committed truth, NOW, and hop when it wrote — the
- * same unit the dispatch loop performs (recomputeMirrorAndHop 'on-write'),
- * rooted on a fresh cascade guard because a refresh is its own logical
- * operation, not a step of a write's propagation.
+ * ONE external mirror from committed truth, NOW. The refresh is its own
+ * logical operation, not a step of a write's propagation — so no root save's
+ * obligation covers what its write owes the mirror's OWN observers.
  *
+ * - LEDGERED (RCZ-087): the write goes through record_write.ts
+ *   persistRefreshedMirrorKeys (the kernel's `ledgered` option), so the
+ *   mirror's observers are owed by the obligation ledger — a dd1604 row in the
+ *   write's own transaction, drained after COMMIT (still before this returns),
+ *   settled when the drain succeeds, kept with its error and REPLAYED (next
+ *   boot) when it fails or the process dies. The refresh hops nothing itself:
+ *   an inline hop had no record — a crash or a failed second-order recompute
+ *   lost the derived writes, and a repeat refresh found no drift to redo them.
  * - IDEMPOTENT: the result is a pure function of committed data, whoever asks.
- *   A no-drift refresh writes NOTHING (no TM row, no stamp) and does not hop.
+ *   A no-drift refresh writes NOTHING (no TM row, no stamp) and owes nothing.
  * - REFUSES inside a transaction (B6, like propagation): the recompute opens
  *   its own transaction and must COMMIT before the caller reads; joining an
  *   ambient one would hold the target lock across the read and hop on
@@ -1697,9 +1704,9 @@ async function auditedObserverWrite(
  * `bound.lockTimeout` bounds the recompute's own lock waits (the kernel's
  * `lockTimeout`): past it the recompute throws SQLSTATE 55P03 having written
  * nothing — the door turns that into a retryable withheld `busy`. It bounds
- * THIS recompute's transaction only; the hop a write owes runs after COMMIT
- * under the cascade's own (unbounded) posture — owner ruling 2026-10-30: a
- * timed-out hop would leave downstream mirrors stale.
+ * THIS recompute's transaction only; the obligation a write owes drains after
+ * COMMIT under the cascade's own (unbounded) posture — owner ruling 2026-10-30:
+ * a timed-out downstream recompute would leave mirrors stale.
  */
 export async function refreshExternalMirror(
 	observerTipo: string,
@@ -1715,32 +1722,10 @@ export async function refreshExternalMirror(
 			coordinates: { tipo: observerTipo, section_tipo: sectionTipo, section_id: sectionId },
 		});
 	}
-	const guard: CascadeGuard = {
-		depth: 0,
-		maxDepth: MAX_CASCADE_DEPTH,
-		visited: new Set(),
-		recomputed: new Set(),
-		resaved: new Set(),
-		chain: [`${observerTipo}@${sectionTipo}/${sectionId}(refresh)`],
-	};
-	const outcome = await recomputeMirrorAndHop(
-		observerTipo,
-		sectionTipo,
-		sectionId,
-		actor,
-		now,
-		guard,
-		'on-write',
-		bound,
-	);
-	// A fresh guard has recomputed nothing, so the unit always computes.
-	if (outcome === undefined) {
-		throw new DedaloError('internal.invariant', {
-			message: `refreshExternalMirror: a fresh cascade guard reported '${observerTipo}' @ ${sectionTipo}/${sectionId} as already recomputed`,
-			coordinates: { tipo: observerTipo, section_tipo: sectionTipo, section_id: sectionId },
-		});
-	}
-	return outcome;
+	return recomputeExternalRelation(observerTipo, sectionTipo, sectionId, actor, now, {
+		...lockTimeoutOption(bound),
+		ledgered: true,
+	});
 }
 
 /**
@@ -2208,6 +2193,15 @@ export async function recomputeExternalRelation(
 		lockTimeout?: string;
 		/** The dispatch edge's class memo (LawComputeContext.classes, RCZ-012). */
 		classes?: RelatedClassMemo;
+		/**
+		 * `true` = THE REFRESH DOOR's write (RCZ-087; set ONLY by
+		 * refreshExternalMirror): the mirror is written through the LEDGERED
+		 * entry (record_write.ts persistRefreshedMirrorKeys), so its own
+		 * observers are owed through a durable dd1604 obligation drained after
+		 * COMMIT — the refresh has no root save whose obligation covers them.
+		 * Absent = the cascade-owned entry (the caller hops the write itself).
+		 */
+		ledgered?: true;
 	},
 ): Promise<ExternalRecomputeOutcome> {
 	const unchanged = { changed: false, before: 0, after: 0 };
@@ -2543,7 +2537,9 @@ export async function recomputeExternalRelation(
 			};
 		}
 
-		const { persistObserverMirrorKeys } = await import('../../section_record/index.ts');
+		const { persistObserverMirrorKeys, persistRefreshedMirrorKeys } = await import(
+			'../../section_record/index.ts'
+		);
 		const { removeDataframeDataById } = await import('../../relations/save.ts');
 		const target = { table, sectionTipo: targetSection, sectionId: targetId };
 		// The observer write tail (auditedObserverWrite — shared with the default
@@ -2557,7 +2553,11 @@ export async function recomputeExternalRelation(
 			// shrink included (CORE-2: this write used to leave an `_hi` mirror with
 			// no ancestor index, so a broader-term search missed it). No ledger
 			// entry: the caller's recomputeMirrorAndHop hops the written observer.
-			await persistObserverMirrorKeys(
+			// The REFRESH's write (options.ledgered, RCZ-087) takes the LEDGERED
+			// entry instead: no caller hops it, the obligation ledger owes it.
+			const persistMirror =
+				options.ledgered === true ? persistRefreshedMirrorKeys : persistObserverMirrorKeys;
+			await persistMirror(
 				target,
 				[{ column: 'relation', key: observerTipo, value: finalData.length > 0 ? finalData : [] }],
 				options.stamp === false ? false : { userId, now },
