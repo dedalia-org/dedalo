@@ -86,6 +86,7 @@ import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import * as recordScope from '../../src/core/security/record_scope.ts';
@@ -702,6 +703,16 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const second = `${reissued}-${TOKEN}-r9b.jpg`;
 		stage(first);
 		stage(second);
+		const before = await test3Ceiling();
+		// every portal child born INSIDE a transaction (file 1's must be N)
+		const bornInside: number[] = [];
+		const originalSave = saveModule.saveComponentData;
+		const saver = spyOn(saveModule, 'saveComponentData').mockImplementation(async (options) => {
+			const outcome = await originalSave(options);
+			const created = (outcome as { created_section_id?: number }).created_section_id;
+			if (created != null && isInTransaction()) bornInside.push(created);
+			return outcome;
+		});
 		const original = matrixModule.readMatrixRecord;
 		let taken = false;
 		const reader = spyOn(matrixModule, 'readMatrixRecord').mockImplementation(
@@ -720,8 +731,9 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 				probed.push(`${sectionTipo}/${sectionId} ${door}`);
 			},
 		);
+		let result: ImportData;
 		try {
-			await runImport({
+			result = await runImport({
 				section_tipo: SECTION,
 				tipo: MEDIA,
 				key_dir: KEY_DIR,
@@ -744,11 +756,64 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		} finally {
 			reader.mockRestore();
 			probe.mockRestore();
+			saver.mockRestore();
+			// red runs: whatever this leg left at test3 goes to the sweep
+			for (let id = before + 1; id <= (await test3Ceiling()); id++) {
+				if (
+					!scratchIds.includes(id) &&
+					(await readMatrixRecord('matrix_test', SECTION, id)) !== null
+				) {
+					scratchIds.push(id);
+				}
+			}
 		}
-		// the situation was built: file 1's child took N and handed it back, another create took it
+		// the situation was built: file 1 was refused by value AFTER its child took N
+		// (a birth inside the transaction), N went back, another create took it
+		expect(result.errors.some((line) => line.startsWith(`${first}: `))).toBe(true);
+		expect(bornInside[0]).toBe(reissued);
 		expect(taken).toBe(true);
 		// the RECORD binding's own probe (assertWritableRecord's door) — the role writes'
 		// authorization probes the record under their own doors whatever the memo says
 		expect(probed).toContain(`${SECTION}/${reissued} tool_import_files.import_files`);
 	}, 120_000);
+	test('R10 KNOWN OPEN (RCZ-117 residual): an "Add images" import refused by value keeps the FRESH host it created — nothing else', async () => {
+		// The host the import creates for the file (section mode, no caller record)
+		// is created BEFORE the file transaction, so a refused value rolls back the
+		// child, the link and the roles but not the host. This leg PINS today's
+		// behaviour: fixing the residual turns it red — update the reference, the
+		// fragment and this leg together.
+		stage(`${TOKEN}-r10.jpg`);
+		const before = await test3Ceiling();
+		const result = await runImport({
+			section_tipo: SECTION,
+			tipo: MEDIA,
+			key_dir: KEY_DIR,
+			tool_config: {
+				import_mode: 'section',
+				ddo_map: [
+					{ role: 'target_component', tipo: MEDIA, section_tipo: SECTION },
+					{ role: 'component_option', tipo: PORTAL, section_tipo: SECTION },
+					filenameRole,
+					VALUE_ROLE,
+				],
+			},
+			components_temp_data: [{ ...VALUE_ROLE, entries: ['not an item'] }],
+			files_data: [
+				{ name: `${TOKEN}-r10.jpg`, tmp_name: `${TOKEN}-r10.jpg`, component_option: PORTAL },
+			],
+		});
+		const survivors: number[] = [];
+		for (let id = before + 1; id <= (await test3Ceiling()); id++) {
+			if ((await readMatrixRecord('matrix_test', SECTION, id)) !== null) survivors.push(id);
+		}
+		scratchIds.push(...survivors);
+		expect(result.imported).toBe(0);
+		expect(result.errors).toHaveLength(1);
+		// exactly the fresh host, with no child link and no role value
+		expect(survivors).toHaveLength(1);
+		const fresh = mustGet(survivors[0], 'the fresh host');
+		expect(await portalChildrenOf(fresh)).toEqual([]);
+		expect(await filenameOf(fresh)).toEqual([]);
+		expect(await numberOf(fresh)).toEqual([]);
+	}, 60_000);
 });

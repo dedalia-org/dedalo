@@ -248,8 +248,12 @@ No wire change. The response shape `{summary, errors, imported, bulk_process_id}
 Since RCZ-117 (owner ruling 2026-12-17 (b)) a portal file's add + role writes are ONE transaction
 (`inOneFileTransaction`). The run is minted BEFORE it opens (the first-write mint refuses inside a
 transaction; the portal add always writes, so this is when the add minted it before). When a role
-value is refused, the transaction rolls back and the run stays: a batch whose every file rolled
-back answers `bulk_process_id: <id>` naming a dd800 run that no Time Machine row carries — the
-"possibly empty" case `withRunMintedOnFirstWrite` states. Before, the child committed at the mint,
+value is refused, the transaction rolls back and the run stays: an import onto an EXISTING host
+(a caller record, a pre-matched id, an existing enumerate id) whose every file rolled back answers
+`bulk_process_id: <id>` naming a dd800 run that no Time Machine row carries — the "possibly empty"
+case `withRunMintedOnFirstWrite` states. A host the import CREATED for the file ("Add images",
+`named`, a new enumerate id) is created and stamped before the transaction and stays (RCZ-117
+residual, open): that run is not empty, its revert removes the host, and the file is still
+reported in `errors`. Gate: R10 pins the residual. Before, the child committed at the mint,
 so the run held a write. The no-portal path stays lazy (rehearsal; a refusal mints nothing).
 Gate: `import_files_role_preflight_native` R3 pins the run non-null and empty.

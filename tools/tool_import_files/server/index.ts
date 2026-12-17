@@ -1761,6 +1761,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			bornInThisRun(sectionTipo, created);
 			return created;
 		}
+		// RCZ-117 residual (open): a host CREATED here (this branch, 'named', a new
+		// enumerate id) commits before the file transaction (inOneFileTransaction),
+		// so a refused role value keeps it. Pinned: import_files_role_preflight_native R10.
 		// Plain default: a brand-new record per file — this is the branch the
 		// section-LIST "Add images" button rides (import_mode 'section', no
 		// name_mode, no caller record at all: each upload becomes its own record).
