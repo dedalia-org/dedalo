@@ -13,9 +13,10 @@
  *     --abort and the next refresh a complete account of it;
  *  2. THE ACCOUNT dw_<i> (created when absent; an existing one must have the
  *     instance group as its ONLY group — else refused, never changed);
- *  3. SELinux (RHEL family): the dedalo_engine module re-loaded at this
- *     release's text (the port type is new in it), the port label, the runtime
- *     dir's file context;
+ *  3. SELinux (RHEL family): the port label, the runtime dir's file context —
+ *     the dedalo_engine module that defines the port type is already this
+ *     release's: units_refresh.ts loads it first, on every web server, under
+ *     the template lock (selinux.ts refreshModule, RCZ-038);
  *  4. the media-rule copies (the verb's beforeSite, the staged script — copied
  *     only: the backend's test below judges them), the backend's files (only
  *     those that moved), its template unit when the template decision writes
@@ -53,7 +54,7 @@ import {
 } from '../web/apache_backend.ts';
 import { listeningPorts } from '../web/clash.ts';
 import { webFlavor } from './common.ts';
-import { modulePath, moduleText, selinuxApplies } from './selinux.ts';
+import { selinuxApplies } from './selinux.ts';
 import type { TemplateUpgradeDecision } from './units.ts';
 import { certificatePaths, ruleCopyFiles, siteInputOf } from './web.ts';
 import {
@@ -200,34 +201,6 @@ function recordIntent(ctx: HostPlanCtx, deps: BackendRefreshDeps) {
 	return { createUser, labels };
 }
 
-/** Step 3's module: this release's dedalo_engine (the port type is new in it), re-loaded when it moved or a label is due. */
-function reloadModule(ctx: HostPlanCtx, deps: BackendRefreshDeps, labelsDue: boolean): boolean {
-	if (!selinuxApplies(ctx)) return false;
-	const previous = deps.fs.readText(modulePath(ctx));
-	if (!labelsDue && previous === moduleText(ctx)) return false;
-	deps.fs.mkdir(ctx.paths.selinuxDir, 0o700, 'root', 'root');
-	deps.fs.write(modulePath(ctx), moduleText(ctx), 0o600, 'root', 'root');
-	try {
-		mustRun(
-			deps,
-			[binaryOf(ctx.row, 'semodule'), '-X', '400', '-i', modulePath(ctx)],
-			'loading the dedalo_engine SELinux module',
-		);
-	} catch (error) {
-		// the file is the proof of the load the next refresh reads: a failed load
-		// leaves the previous one (second review pass #3), so it is retried
-		putModuleBack(ctx, deps, previous);
-		throw error;
-	}
-	return true;
-}
-
-/** The module file as it was before a failed load (absent: removed). */
-function putModuleBack(ctx: HostPlanCtx, deps: BackendRefreshDeps, previous: string | null): void {
-	if (previous === null) deps.fs.remove(modulePath(ctx));
-	else deps.fs.write(modulePath(ctx), previous, 0o600, 'root', 'root');
-}
-
 /**
  * The web backend's template, when the decision writes it now (absent, or an
  * earlier release's): the unit must exist before it is enabled. One the
@@ -339,7 +312,7 @@ function writeBackendFiles(
 }
 
 /**
- * Steps 2–4 up to the start: the account, the module, the labels, the
+ * Steps 2–4 up to the start: the account, the labels, the
  * template, the files. `due`: something moved (or the rule copies did — the
  * backend reads them); `restart`: the unit itself moved (template or drop-in),
  * so systemd reloads and the unit restarts instead of a graceful reload.
@@ -354,12 +327,11 @@ function convergeBackend(
 	const { createUser, labels } = intent;
 	if (createUser)
 		mustRun(deps, backendUserCommand(ctx).argv, `creating ${backendUser(ctx.paths.instance)}`);
-	const reloaded = reloadModule(ctx, deps, labels.length > 0);
 	for (const command of labels) mustRun(deps, command.argv, command.label);
 	const template = ensureTemplate(ctx, deps, decision);
 	const { secret, moved } = writeBackendFiles(ctx, deps);
 	const dropinMoved = moved.some((write) => write.path === backendDropinPath(ctx));
-	const steps = [createUser, reloaded, labels.length > 0, template, secret, moved.length > 0];
+	const steps = [createUser, labels.length > 0, template, secret, moved.length > 0];
 	return { due: [...steps, copiesMoved].includes(true), restart: template || dropinMoved };
 }
 

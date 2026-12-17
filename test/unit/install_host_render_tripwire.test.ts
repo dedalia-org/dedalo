@@ -70,6 +70,10 @@ import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import { stampOf } from '../../src/core/install/host/production/common.ts';
 import { instanceDirs } from '../../src/core/install/host/production/identity.ts';
 import {
+	MODULE_DIGESTS_FILE,
+	MODULE_LEDGER_NAME,
+} from '../../src/core/install/host/production/selinux.ts';
+import {
 	catchAllTold,
 	certificatePaths,
 	keptPorts,
@@ -97,6 +101,7 @@ import {
 import {
 	isShippedDigest,
 	parseShippedDigests,
+	readDigestLedger,
 	readShippedDigests,
 	SHIPPED_DIGESTS_FILE,
 } from '../../src/core/install/host/systemd/shipped_digests.ts';
@@ -1010,6 +1015,83 @@ describe('the shipped-template digest ledger: append-only, current render and HE
 		expect(
 			typeof parseShippedDigests(readFileSync(join(REPO_ROOT, SHIPPED_DIGESTS_FILE), 'utf8')),
 		).toBe('object');
+	});
+});
+
+// ── (k) the SELinux module's shipped-render ledger (RCZ-038) ─────────────────
+
+/**
+ * deploy/selinux/shipped_digests.json remembers every render of the host-wide
+ * dedalo_engine module a release shipped, so a second install on a host an earlier
+ * release set up UPGRADES that module instead of refusing it as foreign (production/
+ * selinux.ts moduleVerdict). The same laws as (j): the current render and every
+ * COMMITTED render are in it, append-only against history. And the module is ADDITIVE
+ * (the upgrade applies at once to every instance on the host, whatever release each
+ * runs): every rule line of every committed render since the engine domain
+ * (59a96b9058) is still in the current one — a rule dropped reds here.
+ */
+describe('the SELinux module ledger: current and every committed render present, append-only, additive (k)', () => {
+	const MODULE_TPL = 'deploy/selinux/dedalo_engine.cil.tpl';
+	const render = (text: string) => text.replace('@@STAMP@@', 'dedalo-install');
+	const git = (...args: string[]): string => {
+		const run = Bun.spawnSync(['git', '-C', REPO_ROOT, ...args]);
+		if (run.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${run.stderr.toString()}`);
+		return run.stdout.toString();
+	};
+	const committedRenders = (): { sha: string; text: string }[] =>
+		git('log', '--format=%H', '--', MODULE_TPL)
+			.split('\n')
+			.filter((sha) => sha !== '')
+			.map((sha) => ({ sha, text: render(git('show', `${sha}:${MODULE_TPL}`)) }));
+	const ledger = () => readDigestLedger(MODULE_DIGESTS_FILE, REPO_ROOT).templates;
+
+	test('the ledger names exactly the module and holds the current render and every committed one', () => {
+		expect(Object.keys(ledger())).toEqual([MODULE_LEDGER_NAME]);
+		const digests = ledger()[MODULE_LEDGER_NAME] ?? [];
+		expect(new Set(digests).size).toBe(digests.length);
+		const current = render(readFileSync(join(REPO_ROOT, MODULE_TPL), 'utf8'));
+		expect(digests, 'add the new render digest to the ledger').toContain(sha256Text(current));
+		const renders = committedRenders();
+		expect(renders.length, 'no committed render visible (shallow clone?)').toBeGreaterThan(2);
+		expect(
+			renders.filter(({ text }) => !digests.includes(sha256Text(text))).map(({ sha }) => sha),
+		).toEqual([]);
+	});
+
+	test('append-only: every digest any committed ledger held is still there', () => {
+		const shas = git('log', '--format=%H', '--', MODULE_DIGESTS_FILE)
+			.split('\n')
+			.filter((sha) => sha !== '');
+		expect(shas.length, 'no committed ledger visible (shallow clone?)').toBeGreaterThan(0);
+		const now = ledger()[MODULE_LEDGER_NAME] ?? [];
+		const dropped: string[] = [];
+		for (const sha of shas) {
+			const past = parseShippedDigests(git('show', `${sha}:${MODULE_DIGESTS_FILE}`));
+			if (typeof past === 'string') throw new Error(`${sha.slice(0, 10)}: ${past}`);
+			for (const digest of past.templates[MODULE_LEDGER_NAME] ?? [])
+				if (!now.includes(digest)) dropped.push(`${digest} (${sha.slice(0, 10)})`);
+		}
+		expect(dropped).toEqual([]);
+	});
+
+	test('additive: every rule line of every committed render since the engine domain is in the current render', () => {
+		const rules = (text: string) =>
+			text
+				.split('\n')
+				.map((line) => line.trim())
+				.filter((line) => line !== '' && !line.startsWith(';'));
+		const current = new Set(rules(readFileSync(join(REPO_ROOT, MODULE_TPL), 'utf8')));
+		const renders = committedRenders();
+		const epoch = renders.findIndex(({ sha }) => sha.startsWith('59a96b9058'));
+		expect(epoch, 'the engine-domain commit is visible').toBeGreaterThan(-1);
+		const dropped = renders.slice(0, epoch + 1).flatMap(({ sha, text }) =>
+			rules(text)
+				.filter((line) => !current.has(line))
+				.map((line) => `${sha.slice(0, 10)}: ${line}`),
+		);
+		expect(dropped).toEqual([]);
+		// positive control: a rule the current render lacks is caught
+		expect(current.has('(allow httpd_t user_home_t (dir (read)))')).toBe(false);
 	});
 });
 

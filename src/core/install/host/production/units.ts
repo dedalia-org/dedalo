@@ -99,8 +99,7 @@ import {
 	TEMPLATE_PROVENANCE_PATH,
 	type TemplateWriter,
 	type TemplateWriters,
-	takeTemplateLock,
-	templateLockSentence,
+	withHostTemplateLock,
 	writerName,
 } from './release_provenance.ts';
 import { stagedProvenance } from './runtime.ts';
@@ -692,34 +691,6 @@ function removeUnusedTemplates(ctx: HostCtx): string {
 	);
 	if (ours.length === 0) return 'no installer template left to remove';
 	return `${ours.length} template(s) removed (no instance uses them)`;
-}
-
-/**
- * Hold the host-wide template lock (release_provenance.ts) around `work`: waits
- * for a live holder (at most TEMPLATE_LOCK_WAIT_MS — an install's step), reclaims
- * a dead one.
- */
-const TEMPLATE_LOCK_WAIT_MS = 300_000;
-async function withHostTemplateLock<T>(ctx: HostCtx, work: () => Promise<T>): Promise<T> {
-	const notes = {
-		note: (line: string) => ctx.say(`  ${line}`),
-		warn: (line: string) => ctx.warn(`  ⚠ ${line}`),
-	};
-	const started = ctx.now();
-	for (;;) {
-		const lock = takeTemplateLock(ctx.fs, notes);
-		if (lock.ok) {
-			try {
-				return await work();
-			} finally {
-				lock.release();
-			}
-		}
-		if (ctx.now() - started > TEMPLATE_LOCK_WAIT_MS) {
-			hostRefuse('install.state_conflict', templateLockSentence(lock.holder));
-		}
-		await ctx.sleep(500);
-	}
 }
 
 export const host_units: HostStepDefinition = {

@@ -619,7 +619,7 @@ $RU /usr/sbin/restorecon -RF "$DIR/backups"
 
 A folder you did not create, its parent and the account's other files (`~/.ssh`) are never relabelled.
 
-**The policy module** gives the engine its own domain, `dedalo_engine_t`. The web server may connect to that domain's sockets and to no other service's. The module is shared by every instance on the host: when `semodule -l` already lists `dedalo_engine`, it must have been loaded from the same file. Otherwise, load it:
+**The policy module** gives the engine its own domain, `dedalo_engine_t`. The web server may connect to that domain's sockets and to no other service's. The module is shared by every instance on the host. When `semodule -l` already lists `dedalo_engine`, look at `/var/lib/dedalo-install/selinux/dedalo_engine.cil` first. If it is byte-equal to your render, it is already loaded. If its sha256 (`sha256sum`) is listed in `$SRC/deploy/selinux/shipped_digests.json`, it is an earlier release's module: replace it with yours, as the installer does (the module only ever gains rules, so every instance keeps what it had). If the file is missing or its sha256 is not listed, the module is someone else's: stop, and do not replace it. Otherwise, load it:
 
 ```shell
 sudo install -d -o root -g root -m 0700 /var/lib/dedalo-install/selinux

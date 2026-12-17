@@ -46,6 +46,10 @@
  *     `beforeSite` (the media-rule copies the new site includes, from the
  *     verified stage) runs inside it after every other refusal, its `afterSite`
  *     (the root-run scripts, bin/.release last) only once the site is in place;
+ *   - on SELinux hosts, the host-wide dedalo_engine module: an earlier release's
+ *     upgraded to this release's, one no release shipped refused before any write
+ *     (selinux.ts refreshModule, RCZ-038 — every web server, not only Apache's
+ *     backend conversion);
  *   - `systemctl daemon-reload`; the instance is NOT restarted (the operator
  *     chooses the moment: the new unit applies at the next restart).
  *
@@ -82,6 +86,7 @@ import {
 	recordRunningPin,
 } from './instance_record.ts';
 import { withTemplateLock } from './release_provenance.ts';
+import { refreshModule } from './selinux.ts';
 import { tlsRenewWrite } from './tls.ts';
 import {
 	deferredTemplateSentence,
@@ -291,6 +296,9 @@ export function refreshInstanceUnits(
 		notes,
 		() => {
 			const decision = decideTemplates(ctx, deps);
+			// the host-wide SELinux module, on EVERY web server (RCZ-038): an earlier release's
+			// is upgraded before anything names a type it lacks (the Apache backend's port)
+			refreshModule(ctx, deps.fs, deps.runRoot);
 			const web = siteUnderWebLock(live, deps, hooks, decision);
 			hooks.afterSite?.(web.ctx);
 			return {

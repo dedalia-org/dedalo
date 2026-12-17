@@ -1563,6 +1563,12 @@ Merged since the last release; these ship with the next one.
       `false` was read as the default 50). The v6 configuration migration turns `false` into `0`.
     - An image annotation file is written correctly when the media path contains a `$` sign.
 
+- **A second production install on an SELinux host set up by an earlier release no longer stops at the SELinux step.**
+
+    On the RHEL family every instance on a host shares one SELinux policy module, `dedalo_engine`. The installer accepted that module only when its file was byte-equal to the release's own. This release adds a rule to it (the port of each Apache instance's web backend), so installing a second instance on a host that an earlier release had set up stopped at the SELinux step with "an SELinux module named dedalo_engine is loaded that this installer did not write", although that installer had written it. On nginx hosts nothing ever replaced the module, so every later install on such a host was blocked.
+
+    The installer now keeps a ledger of every module it ever shipped (`deploy/selinux/shipped_digests.json`), as it does for the unit templates. An earlier release's module is upgraded in place, and the module only ever gains rules, so every instance keeps what it had. `--refresh-units` upgrades it too, on nginx and Apache hosts alike. A module the installer did not write is still refused, and the refusal now says whether no file of it exists or its file is no release's ([Production install](./install/production.md)).
+
 - **Restoring a deleted record brings back its own media files, never another record's.**
 
     An image named by a field of the record (`image_id`) can be given to another record once the first record is deleted. When both records had been deleted, restoring the first one from the Time Machine brought back the second record's image.

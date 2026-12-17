@@ -1460,9 +1460,11 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 						};
 					if (argv[0]?.endsWith('/semodule')) {
 						scene.calls.push(['<root>', ...argv]);
+						// the LOAD fails (`semodule -l` lists no dedalo_engine: the earlier load failed too)
+						const loading = argv[1] === '-X';
 						return {
-							exitCode: fail ? 1 : 0,
-							output: fail ? 'libsemanage: could not get the lock' : '',
+							exitCode: fail && loading ? 1 : 0,
+							output: fail && loading ? 'libsemanage: could not get the lock' : '',
 						};
 					}
 					if (argv[0]?.endsWith('/getent')) return { exitCode: 0, output: '' };
@@ -1617,5 +1619,72 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		expect(restart).toBeGreaterThan(test);
 		expect(order[restart - 1]).toBe('<root> /usr/bin/systemctl daemon-reload');
 		expect(order).not.toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
+	});
+});
+
+// RCZ-038: the host-wide dedalo_engine module is judged by the shipped-render ledger
+// (deploy/selinux/shipped_digests.json) and refreshed on EVERY web server — never only on an
+// Apache backend conversion. An earlier release's module is upgraded; any other is refused.
+describe('RCZ-038: --refresh-units and the SELinux module, on every web server', () => {
+	const MODULE = '/var/lib/dedalo-install/selinux/dedalo_engine.cil';
+	const lines = (scene: Scene) => scene.calls.map((call) => call.join(' '));
+	const EL_NGINX: HostVariant = { os: 'el10', web: 'nginx', tls: SCENE_VARIANT.tls };
+	const earlierRender = (): string => {
+		const run = Bun.spawnSync([
+			'git',
+			'-C',
+			REPO_ROOT,
+			'show',
+			'59a96b9058:deploy/selinux/dedalo_engine.cil.tpl',
+		]);
+		if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+		return run.stdout.toString().replace('@@STAMP@@', 'dedalo-install');
+	};
+	/** runRoot: the module listed as loaded; every semodule call logged. */
+	const loadedDeps = (scene: Scene) =>
+		depsOf(scene, {
+			runRoot: (argv) => {
+				scene.calls.push(['<root>', ...argv]);
+				if (argv[0]?.endsWith('/semodule') && argv[1] === '-l')
+					return { exitCode: 0, output: 'dedalo_engine\n' };
+				return { exitCode: 0, output: '' };
+			},
+		});
+
+	test("nginx (EL): an EARLIER release's loaded module is upgraded to this release's render and loaded", async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const earlier = earlierRender();
+		writeFileSync(path, earlier);
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		const current = readFileSync(join(scene.stage, 'deploy/selinux/dedalo_engine.cil.tpl'), 'utf8');
+		expect(readFileSync(path, 'utf8')).toBe(current.replace('@@STAMP@@', 'dedalo-install'));
+		const order = lines(scene);
+		expect(order).toContain(`<root> /usr/sbin/semodule -X 400 -i ${MODULE}`);
+		// a second run: the render is current — nothing loaded again
+		scene.calls.length = 0;
+		refreshUnitsVerb(INSTANCE, loadedDeps(scene));
+		expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+	});
+
+	test('nginx (EL): a loaded module whose file no release shipped refuses the whole refresh — never replaced, nothing re-rendered', async () => {
+		const scene = await installedScene(EL_NGINX);
+		const path = join(scene.host.root, MODULE);
+		const foreign = '(allow httpd_t user_home_t (dir (read)))\n';
+		writeFileSync(path, foreign);
+		const dropin = join(
+			scene.host.root,
+			`/etc/systemd/system/dedalo-ts@${INSTANCE}.service.d/10-dedalo-install.conf`,
+		);
+		writeFileSync(dropin, `${readFileSync(dropin, 'utf8')}# stale\n`);
+		const before = readFileSync(dropin, 'utf8');
+		scene.calls.length = 0;
+		expect(() => refreshUnitsVerb(INSTANCE, loadedDeps(scene))).toThrow(
+			/no render any Dédalo release up to this one shipped/,
+		);
+		expect(readFileSync(path, 'utf8')).toBe(foreign);
+		expect(readFileSync(dropin, 'utf8')).toBe(before);
+		expect(lines(scene).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
 	});
 });

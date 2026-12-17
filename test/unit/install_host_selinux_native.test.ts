@@ -47,7 +47,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseSubs } from '../../src/core/install/host/facts.ts';
@@ -479,10 +479,59 @@ describe('a foreign module of the same name is refused (c)', () => {
 		const { outcome } = await runHost(host, freshRequest(planFile));
 		expect(outcome.failedStep).toBe('host_selinux');
 		expect(outcome.message).toContain(
-			'an SELinux module named dedalo_engine is loaded that this installer did not write',
+			'an SELinux module named dedalo_engine is loaded whose file (/var/lib/dedalo-install/selinux/dedalo_engine.cil) is no render any Dédalo release up to this one shipped',
 		);
 		expect(selinuxLog(host).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
 		expect(readFileSync(join(host.root, MODULE), 'utf8')).toBe(foreign);
+	});
+
+	// RCZ-038: the module of an EARLIER release (E4 changed the template) is this installer's —
+	// a second install on that host upgrades it, never refuses it as "not written by this installer"
+	const committed = (sha: string): string => {
+		const run = Bun.spawnSync([
+			'git',
+			'-C',
+			REPO_ROOT,
+			'show',
+			`${sha}:deploy/selinux/dedalo_engine.cil.tpl`,
+		]);
+		if (run.exitCode !== 0) throw new Error(`git show ${sha}: ${run.stderr.toString()}`);
+		return run.stdout.toString().replace('@@STAMP@@', 'dedalo-install');
+	};
+	test('RCZ-038: an EARLIER release loaded the module (the pre-E4 render): upgraded in place, said, the install completes', async () => {
+		const variant = EL('letsencrypt');
+		const earlier = committed('59a96b9058');
+		expect(earlier).not.toBe(TEMPLATE.replace('@@STAMP@@', 'dedalo-install'));
+		const host = scratchHost(variant, {
+			files: new Map([[MODULE, earlier]]),
+			responses: [{ match: '/usr/sbin/semodule -l', stdout: 'dedalo_engine\n' }],
+		});
+		const { planFile } = productionPlan(variant);
+		const { outcome, transcript } = await runHost(host, freshRequest(planFile));
+		expect(outcome.message).toBeNull();
+		expect(outcome.result).toBe('complete');
+		const loads = selinuxLog(host).filter((line) => line.includes('semodule -X 400 -i'));
+		expect(loads.length).toBe(1);
+		expect(readFileSync(join(host.root, MODULE), 'utf8')).not.toBe(earlier);
+		expect(readFileSync(join(host.root, MODULE), 'utf8')).toContain('dedalo_web_port_t');
+		expect(
+			[...transcript.lines, ...transcript.told].some((line) =>
+				line.includes('module an earlier Dédalo release loaded was upgraded'),
+			),
+		).toBe(true);
+	});
+
+	test('RCZ-038: a module loaded with NO file of this installer is refused (another program loaded it)', async () => {
+		const variant = EL('letsencrypt');
+		const host = scratchHost(variant, {
+			responses: [{ match: '/usr/sbin/semodule -l', stdout: 'dedalo_engine\n' }],
+		});
+		const { planFile } = productionPlan(variant);
+		const { outcome } = await runHost(host, freshRequest(planFile));
+		expect(outcome.failedStep).toBe('host_selinux');
+		expect(outcome.message).toContain("but this installer's file of it");
+		expect(selinuxLog(host).filter((line) => line.includes('semodule -X 400 -i'))).toEqual([]);
+		expect(existsSync(join(host.root, MODULE))).toBe(false);
 	});
 });
 

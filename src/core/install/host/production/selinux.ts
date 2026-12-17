@@ -42,8 +42,17 @@
  *    (L12) — the web server reaches the engine's socket and NO other
  *    service's (connectto is checked against the listener's domain, so a rule
  *    naming unconfined_service_t would open every service in it). Written to
- *    /var/lib/dedalo-install/selinux/, loaded at priority 400, stamped; a
- *    module of that name the installer did not write is refused. Refcounted.
+ *    /var/lib/dedalo-install/selinux/, loaded at priority 400, stamped. A
+ *    LOADED module is judged by its file there against the SHIPPED-RENDER
+ *    LEDGER (deploy/selinux/shipped_digests.json, RCZ-038 — the unit
+ *    templates' law, systemd/shipped_digests.ts): this release's render is
+ *    kept, an EARLIER release's is upgraded in place (every instance runs the
+ *    new module at once: the template is ADDITIVE — a release never drops a
+ *    rule an earlier engine uses; install_host_render_tripwire (k) holds it),
+ *    any other bytes — another program's, a hand edit, a LATER release's — or
+ *    no file at all are refused, never replaced. Judged and written under the
+ *    host-wide template lock. --refresh-units runs the same door
+ *    (refreshModule) on every web server. Refcounted.
  *    Then `restorecon -F` on the runtime: `install` gave it the directory's
  *    type, the module's filecon applies only once it is loaded.
  *
@@ -59,12 +68,15 @@ import type {
 	HostStepDefinition,
 } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
-import { isInside } from '../fs.ts';
+import { type HostFs, isInside, sha256Text } from '../fs.ts';
+import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
 import { otherEntries, updateEntry } from '../registry.ts';
 import { sourceText } from '../source.ts';
+import { readDigestLedger } from '../systemd/shipped_digests.ts';
 import { exec, probe, probeText, ran, remember, verdictOf } from './common.ts';
 import { identityOf } from './identity.ts';
+import { withHostTemplateLock } from './release_provenance.ts';
 
 /** The engine runtime's file type and the domain systemd starts it into (the module's). */
 export const ENGINE_EXEC_TYPE = 'dedalo_engine_exec_t';
@@ -222,6 +234,95 @@ function specPresent(ctx: HostPlanCtx, listing: string, rule: FcontextRule): boo
 	return specs.some((spec) => hasSpec(listing, spec));
 }
 
+/** The module's shipped-render ledger (the unit templates' format) and its one entry. */
+export const MODULE_DIGESTS_FILE = 'deploy/selinux/shipped_digests.json';
+export const MODULE_LEDGER_NAME = 'dedalo_engine.cil';
+
+/**
+ * A loaded dedalo_engine module, judged by this installer's file of it: `absent` (none
+ * loaded — the file, whatever it holds, is this installer's own dir), `current` (this
+ * release's render), `shipped` (an EARLIER release's render: upgraded), `unknown` (bytes
+ * no release up to this one shipped: another program's, a hand edit, a LATER release's)
+ * or `fileless` (loaded, no file: not this installer's load). The last two refuse.
+ */
+export type ModuleVerdict = 'absent' | 'current' | 'shipped' | 'unknown' | 'fileless';
+
+export function moduleVerdict(
+	ctx: HostPlanCtx,
+	loaded: boolean,
+	onDisk: string | null,
+): ModuleVerdict {
+	if (!loaded) return 'absent';
+	if (onDisk === null) return 'fileless';
+	if (onDisk === moduleText(ctx)) return 'current';
+	const shipped = readDigestLedger(MODULE_DIGESTS_FILE, ctx.source).templates[MODULE_LEDGER_NAME];
+	return (shipped ?? []).includes(sha256Text(onDisk)) ? 'shipped' : 'unknown';
+}
+
+/** The refusal of a module this installer may not replace (null: it may). */
+export function moduleRefusal(ctx: HostPlanCtx, verdict: ModuleVerdict): string | null {
+	const path = modulePath(ctx);
+	if (verdict === 'fileless')
+		return `an SELinux module named dedalo_engine is loaded, but this installer's file of it (${path}) is absent — it was loaded by another program or by hand; refusing to replace it (nothing was changed). If no Dédalo instance on this host was installed by this installer, remove it (semodule -X 400 -r dedalo_engine) and run this again`;
+	if (verdict === 'unknown')
+		return `an SELinux module named dedalo_engine is loaded whose file (${path}) is no render any Dédalo release up to this one shipped (${MODULE_DIGESTS_FILE}) — another program's module, an edit by hand, or a LATER Dédalo release's (then run this installer from that release); refusing to replace it (nothing was changed)`;
+	return null;
+}
+
+/** Is a module named dedalo_engine in a `semodule -l` listing? */
+export function moduleListed(listing: string): boolean {
+	return listing.split('\n').some((line) => line.trim().split(/\s+/)[0] === 'dedalo_engine');
+}
+
+/**
+ * --refresh-units' module door, for EVERY web server (RCZ-038): this release's module
+ * written and loaded when the loaded one is an earlier release's, or none is loaded; a
+ * module it may not replace refuses before anything is written; a failed load puts the
+ * previous file back (the file is the proof of the load the next refresh reads — second
+ * review pass #3). Runs under the caller's host-wide template lock. True: loaded now.
+ */
+export function refreshModule(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	runRoot: (argv: readonly string[]) => { exitCode: number; output: string },
+): boolean {
+	if (!selinuxApplies(ctx)) return false;
+	const semodule = binaryOf(ctx.row, 'semodule');
+	const listing = runRoot([semodule, '-l']);
+	if (listing.exitCode !== 0) {
+		hostRefuse(
+			'install.step_failed',
+			`listing the SELinux modules FAILED (semodule -l exited ${listing.exitCode}) — nothing re-rendered; run it again`,
+		);
+	}
+	const previous = fs.readText(modulePath(ctx));
+	const verdict = moduleVerdict(ctx, moduleListed(listing.output), previous);
+	const refused = moduleRefusal(ctx, verdict);
+	if (refused !== null) hostRefuse('install.state_conflict', `${refused}; nothing re-rendered`);
+	if (verdict === 'current') return false;
+	loadModule(ctx, fs, () => runRoot([semodule, '-X', '400', '-i', modulePath(ctx)]), previous);
+	return true;
+}
+
+/** This release's module written and loaded; a failed load puts `previous` back and refuses. */
+function loadModule(
+	ctx: HostPlanCtx,
+	fs: HostFs,
+	load: () => { exitCode: number; output: string },
+	previous: string | null,
+): void {
+	fs.mkdir(ctx.paths.selinuxDir, 0o700, 'root', 'root');
+	fs.write(modulePath(ctx), moduleText(ctx), 0o600, 'root', 'root');
+	const run = load();
+	if (run.exitCode === 0) return;
+	if (previous === null) fs.remove(modulePath(ctx));
+	else fs.write(modulePath(ctx), previous, 0o600, 'root', 'root');
+	hostRefuse(
+		'install.step_failed',
+		`loading the dedalo_engine SELinux module FAILED (semodule exited ${run.exitCode}: ${run.output.trim().split('\n').slice(-2).join(' ')}) — the previous module stays loaded; fix the cause and run --refresh-units again`,
+	);
+}
+
 /** The module file (stamped with the template's own hash). */
 export function moduleText(ctx: HostPlanCtx): string {
 	return sourceText('deploy/selinux/dedalo_engine.cil.tpl', ctx.source).replace(
@@ -302,18 +403,16 @@ function claimFcontexts(ctx: HostCtx, present: string): void {
 	ctx.save();
 }
 
-/** A dedalo_engine module this installer did not write is someone else's. */
-async function assertModuleOurs(ctx: HostCtx): Promise<void> {
-	const loaded = (await probeText(ctx, probe(ctx, 'semodule', ['-l'], 'modules')))
-		.split('\n')
-		.some((line) => line.trim().split(/\s+/)[0] === 'dedalo_engine');
-	const ours = ctx.fs.readText(modulePath(ctx));
-	if (loaded && ours !== moduleText(ctx)) {
-		hostRefuse(
-			'install.state_conflict',
-			'an SELinux module named dedalo_engine is loaded that this installer did not write — refusing to replace it',
-		);
-	}
+/**
+ * The loaded dedalo_engine module, judged (RCZ-038): one this installer may not replace
+ * refuses; an earlier release's is answered `shipped` (the run upgrades it).
+ */
+async function judgeModule(ctx: HostCtx): Promise<ModuleVerdict> {
+	const loaded = moduleListed(await probeText(ctx, probe(ctx, 'semodule', ['-l'], 'modules')));
+	const verdict = moduleVerdict(ctx, loaded, ctx.fs.readText(modulePath(ctx)));
+	const refused = moduleRefusal(ctx, verdict);
+	if (refused !== null) hostRefuse('install.state_conflict', refused);
+	return verdict;
 }
 
 export const host_selinux: HostStepDefinition = {
@@ -348,17 +447,26 @@ export const host_selinux: HostStepDefinition = {
 	},
 	run: async (ctx) => {
 		if (!selinuxApplies(ctx)) return ran(`SELinux ${ctx.facts.selinux} — nothing to do`);
-		await assertModuleOurs(ctx);
-		const present = await probeText(
-			ctx,
-			probe(ctx, 'semanage', ['fcontext', '-l', '-C'], 'local rules'),
-		);
-		claimFcontexts(ctx, present);
-		await executeCommands(selinuxCommands(ctx, present), ctx);
-		updateEntry(ctx.fs, ctx.paths, { selinux_module: true });
+		// the host-wide module: judged and (re)loaded under the template lock (RCZ-038)
+		const verdict = await withHostTemplateLock(ctx, async () => {
+			const judged = await judgeModule(ctx);
+			const present = await probeText(
+				ctx,
+				probe(ctx, 'semanage', ['fcontext', '-l', '-C'], 'local rules'),
+			);
+			claimFcontexts(ctx, present);
+			await executeCommands(selinuxCommands(ctx, present), ctx);
+			updateEntry(ctx.fs, ctx.paths, { selinux_module: true });
+			return judged;
+		});
 		return ran(`${fcontextRules(ctx).length} file contexts, the dedalo_engine module`, {
 			told: [
 				`SELinux: the engine runs as ${ENGINE_DOMAIN}; the web server (httpd_t) may connect to it and to no other service's socket`,
+				...(verdict === 'shipped'
+					? [
+							"SELinux: the dedalo_engine module an earlier Dédalo release loaded was upgraded to this release's (every instance on this host runs under it at once; the module only ever gains rules)",
+						]
+					: []),
 			],
 		});
 	},
@@ -368,42 +476,46 @@ export const host_selinux: HostStepDefinition = {
 		if (!selinuxApplies(ctx)) return;
 		ctx.created.selinux_module ||= !ctx.fs.exists(modulePath(ctx));
 	},
-	undo: async (ctx) => {
-		// Claimed BEFORE `semanage -a` ran (kill-safety), so a claim may name a rule
-		// that was never added (the add failed, or the run died first): only the
-		// claimed specs the host DEFINES now are deleted (campaign 3 C3-3).
-		const defined = selinuxApplies(ctx)
-			? await probeText(ctx, probe(ctx, 'semanage', ['fcontext', '-l', '-C'], 'local rules'))
-			: '';
-		const added = ctx.created.selinux_fcontexts.filter((spec) => hasSpec(defined, spec));
-		const commands: HostCommand[] = added.map((spec) =>
-			exec(ctx, 'semanage', ['fcontext', '-d', spec], `remove the file context ${spec}`, {
-				okExit: [0, 1],
-			}),
-		);
-		updateEntry(ctx.fs, ctx.paths, { selinux_module: false });
-		const shared = otherEntries(ctx.fs, ctx.paths).some((entry) => entry.selinux_module);
-		if (ctx.created.selinux_module && !shared) {
-			commands.push(
-				exec(
-					ctx,
-					'semodule',
-					['-X', '400', '-r', 'dedalo_engine'],
-					'unload the dedalo_engine module',
-					{ okExit: [0, 1] },
-				),
-			);
-			commands.push({ kind: 'remove', path: modulePath(ctx), label: 'the module file' });
-			// The runtime's label names a type that no longer exists: give it its default back
-			// (host_runtime's undo, which runs next, removes it only when no instance shares it).
-			if (ctx.fs.exists(ctx.paths.bun))
-				commands.push(
-					exec(ctx, 'restorecon', ['-F', ctx.paths.bun], 'relabel the engine runtime', {
-						okExit: [0, 1],
-					}),
-				);
-		}
-		await executeCommands(commands, ctx);
-		return `${added.length} file context(s) removed${shared ? '; module kept (another instance uses it)' : ''}`;
-	},
+	// the module's refcount and its removal under the host-wide template lock (RCZ-038)
+	undo: (ctx) => withHostTemplateLock(ctx, () => undoSelinux(ctx)),
 };
+
+/** host_selinux's undo (under the template lock). */
+async function undoSelinux(ctx: HostCtx): Promise<string> {
+	// Claimed BEFORE `semanage -a` ran (kill-safety), so a claim may name a rule
+	// that was never added (the add failed, or the run died first): only the
+	// claimed specs the host DEFINES now are deleted (campaign 3 C3-3).
+	const defined = selinuxApplies(ctx)
+		? await probeText(ctx, probe(ctx, 'semanage', ['fcontext', '-l', '-C'], 'local rules'))
+		: '';
+	const added = ctx.created.selinux_fcontexts.filter((spec) => hasSpec(defined, spec));
+	const commands: HostCommand[] = added.map((spec) =>
+		exec(ctx, 'semanage', ['fcontext', '-d', spec], `remove the file context ${spec}`, {
+			okExit: [0, 1],
+		}),
+	);
+	updateEntry(ctx.fs, ctx.paths, { selinux_module: false });
+	const shared = otherEntries(ctx.fs, ctx.paths).some((entry) => entry.selinux_module);
+	if (ctx.created.selinux_module && !shared) {
+		commands.push(
+			exec(
+				ctx,
+				'semodule',
+				['-X', '400', '-r', 'dedalo_engine'],
+				'unload the dedalo_engine module',
+				{ okExit: [0, 1] },
+			),
+		);
+		commands.push({ kind: 'remove', path: modulePath(ctx), label: 'the module file' });
+		// The runtime's label names a type that no longer exists: give it its default back
+		// (host_runtime's undo, which runs next, removes it only when no instance shares it).
+		if (ctx.fs.exists(ctx.paths.bun))
+			commands.push(
+				exec(ctx, 'restorecon', ['-F', ctx.paths.bun], 'relabel the engine runtime', {
+					okExit: [0, 1],
+				}),
+			);
+	}
+	await executeCommands(commands, ctx);
+	return `${added.length} file context(s) removed${shared ? '; module kept (another instance uses it)' : ''}`;
+}

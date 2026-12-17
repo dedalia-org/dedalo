@@ -315,6 +315,11 @@ export function sourceFiles(): Map<string, string> {
 		'deploy/selinux/dedalo_engine.cil.tpl',
 		readFileSync(join(REPO_ROOT, 'deploy/selinux/dedalo_engine.cil.tpl'), 'utf8'),
 	);
+	// the module's shipped-render ledger (RCZ-038): an earlier release's module is upgraded
+	files.set(
+		'deploy/selinux/shipped_digests.json',
+		readFileSync(join(REPO_ROOT, 'deploy/selinux/shipped_digests.json'), 'utf8'),
+	);
 	for (const name of ROOT_RUN_SCRIPTS) {
 		files.set(`deploy/${name}`, readFileSync(join(REPO_ROOT, 'deploy', name), 'utf8'));
 	}

@@ -75,12 +75,20 @@ export function parseShippedDigests(text: string): ShippedDigests | string {
 
 /** The ledger of a source tree (a malformed or missing one is a release defect: refused). */
 export function readShippedDigests(source?: string): ShippedDigests {
-	const text = sourceText(SHIPPED_DIGESTS_FILE, source);
-	const ledger = parseShippedDigests(text);
+	return readDigestLedger(SHIPPED_DIGESTS_FILE, source);
+}
+
+/**
+ * A digest ledger of this shape at `file` of a source tree — the unit templates' and the
+ * SELinux module's (production/selinux.ts MODULE_DIGESTS_FILE, RCZ-038). A malformed or
+ * missing one is a release defect: refused.
+ */
+export function readDigestLedger(file: string, source?: string): ShippedDigests {
+	const ledger = parseShippedDigests(sourceText(file, source));
 	if (typeof ledger === 'string') {
 		hostRefuse(
 			'install.step_failed',
-			`${SHIPPED_DIGESTS_FILE} is malformed (${ledger}) — the release is incomplete`,
+			`${file} is malformed (${ledger}) — the release is incomplete`,
 		);
 	}
 	return ledger;

@@ -39,6 +39,7 @@ import {
 	type LockNotes,
 	releaseRunLock,
 } from '../../run_files_core.ts';
+import type { HostCtx } from '../contract.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -368,5 +369,33 @@ export function withTemplateLock<T>(fs: HostFs, notes: LockNotes, work: () => T)
 		return work();
 	} finally {
 		lock.release();
+	}
+}
+
+/**
+ * Hold the host-wide template lock (release_provenance.ts) around `work`: waits
+ * for a live holder (at most TEMPLATE_LOCK_WAIT_MS — an install's step), reclaims
+ * a dead one.
+ */
+const TEMPLATE_LOCK_WAIT_MS = 300_000;
+export async function withHostTemplateLock<T>(ctx: HostCtx, work: () => Promise<T>): Promise<T> {
+	const notes = {
+		note: (line: string) => ctx.say(`  ${line}`),
+		warn: (line: string) => ctx.warn(`  ⚠ ${line}`),
+	};
+	const started = ctx.now();
+	for (;;) {
+		const lock = takeTemplateLock(ctx.fs, notes);
+		if (lock.ok) {
+			try {
+				return await work();
+			} finally {
+				lock.release();
+			}
+		}
+		if (ctx.now() - started > TEMPLATE_LOCK_WAIT_MS) {
+			hostRefuse('install.state_conflict', templateLockSentence(lock.holder));
+		}
+		await ctx.sleep(500);
 	}
 }
