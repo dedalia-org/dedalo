@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "Une erreur inattendue a arrêté l'exécution de la diffusion",
 	"error_diffusion_runner_lost": "L'exécuteur de diffusion a été perdu après ${attempts} tentatives",
 	"error_diffusion_runner_spawn_failed": "Le processus d'exécution de la diffusion n'a pas pu être démarré",
+	"error_diffusion_table_too_wide": "Une table publiée dépasserait la limite de taille de ligne de la base de données",
 	"error_diffusion_target_busy": "La cible de publication est occupée par une autre exécution ; réessayez quand elle sera terminée",
 	"error_diffusion_unknown_format": "Aucun rédacteur de diffusion ne prend en charge ce format de publication",
 	"error_diffusion_unported_fn": "La publication utilise une fonction d'ontologie que ce moteur n'implémente pas encore",

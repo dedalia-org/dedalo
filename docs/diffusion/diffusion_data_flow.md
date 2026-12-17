@@ -192,7 +192,7 @@ when the publication plan is built, naming its widest columns — move long
 values to `field_text`. A published table never loses a column: a field that is
 renamed or removed keeps its old column there. When the new columns would take
 that live table past the limit, the publication stops before changing the table
-and names the old columns; drop them on the publication database (or drop the
+as `diffusion.table_too_wide`, and its report names the old columns; drop them on the publication database (or drop the
 table and publish again).
 
 Sometimes the source data must be processed before it is published. Field

@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "意外错误使发布运行停止",
 	"error_diffusion_runner_lost": "经过 ${attempts} 次尝试后，发布运行器丢失",
 	"error_diffusion_runner_spawn_failed": "无法启动发布运行器进程",
+	"error_diffusion_table_too_wide": "已发布的表将超出数据库的行大小限制",
 	"error_diffusion_target_busy": "发布目标正忙于另一次运行；请在其完成后重试",
 	"error_diffusion_unknown_format": "没有发布写入器支持该发布格式",
 	"error_diffusion_unported_fn": "该发布使用了此引擎尚未实现的本体函数",

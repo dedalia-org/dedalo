@@ -739,6 +739,23 @@ Merged since the last release; these ship with the next one.
 
     The database steps of a host install (create the role and the database, drop them on an undo) feed their SQL to `psql` on its standard input. The Review listed only the `psql` command line, so the statements themselves were neither shown nor covered by the digest you approve: what ran could differ from what you read. The Review now shows each step's SQL under its command, the approved digest covers it, and a changed statement changes the digest. Secrets fed the same way are still never shown — only their names.
 
+- **The media control panel no longer reports a mode change as applied while the web server still serves the old rules.**
+
+    On an instance set up by the installer, the web server does not read Dédalo's own
+    media rules. Both nginx and Apache serve a root-owned copy of them. After you changed
+    the media access mode, the panel said the Apache change "applies immediately",
+    but Apache kept serving the previous mode until root refreshed the copy. If you
+    turned protection on, unpublished media stayed publicly readable in the meantime.
+
+    - The panel now shows a **served rules** row for Apache as well as nginx. When a copy
+      is out of date, the row is marked as a danger and gives the one root command that
+      refreshes it.
+    - After a mode change, the message says which web server still serves the previous
+      mode and how to refresh it.
+    - A media mode that was hand-edited in the state file and is not valid is now shown
+      exactly as stored, next to the mode that is actually in force (`publication`, the
+      safe default).
+
 - **Replacing or restoring the session store now also removes the old sessions' media access.**
 
     When the session store (`dedalo_ts_sessions.sqlite`) was deleted to log everyone out, or restored from a backup, the sessions it no longer held were refused at once, but their media access stayed valid at the web server for up to twelve hours (or forever, with `SESSION_ABSOLUTE_TTL_SECONDS=0`).
@@ -1642,7 +1659,9 @@ Merged since the last release; these ship with the next one.
 
 - **A publication whose table holds old wide columns now stops with a clear message instead of an unexplained failure.**
 
-    A table in the publication database keeps the columns of fields that were renamed or removed. When new columns would take that table past MariaDB's row size limit (65,535 bytes, where each `VARCHAR(n)` column reserves 4 × n), every publication of the element failed with an unexplained error, sometimes after part of the table had already been changed. The publication now stops before changing the table, and names the old columns to drop on the publication database. See [Diffusion data flow](./diffusion/diffusion_data_flow.md).
+    A table in the publication database keeps the columns of fields that were renamed or removed. When new columns would take that table past MariaDB's row size limit (65,535 bytes, where each `VARCHAR(n)` column reserves 4 × n), every publication of the element failed with an unexplained error, sometimes after part of the table had already been changed. The publication now stops before changing the table, as `diffusion.table_too_wide`, and its report names the old columns to drop on the publication database. See [Diffusion data flow](./diffusion/diffusion_data_flow.md).
+
+    Wire contract: `WC-2026-12-17-diffusion-table-too-wide`.
 
 - **A publication run no longer fails on a record id too large to exist.**
 
@@ -2949,7 +2968,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 101 entries"
+??? note "Wire contract — 102 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3049,6 +3068,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-17-check-config-state-allowlist`
     - `WC-2026-12-17-diffusion-unjudgeable-plan`
     - `WC-2026-12-17-emission-weight`
+    - `WC-2026-12-17-media-control-served-copies`
     - `WC-2026-12-17-publication-api-v2-empty-param-absent`
     - `WC-2026-12-17-publication-host-v2-unix-socket`
     - `WC-2026-12-17-section-terms-id-identity`

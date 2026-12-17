@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "أوقف خطأ غير متوقع تشغيل النشر",
 	"error_diffusion_runner_lost": "فُقد مشغّل النشر بعد ${attempts} محاولات",
 	"error_diffusion_runner_spawn_failed": "تعذّر بدء عملية مشغّل النشر",
+	"error_diffusion_table_too_wide": "سيتجاوز جدول منشور حد حجم الصف في قاعدة البيانات",
 	"error_diffusion_target_busy": "وجهة النشر مشغولة بتشغيل آخر؛ أعد المحاولة عند انتهائه",
 	"error_diffusion_unknown_format": "لا يوجد كاتب نشر يخدم صيغة النشر هذه",
 	"error_diffusion_unported_fn": "يستخدم النشر دالة أنطولوجيا لم يُنفّذها هذا المحرك بعد",

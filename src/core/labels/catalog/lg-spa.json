@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "Un error inesperado detuvo la ejecución de la difusión",
 	"error_diffusion_runner_lost": "Se perdió el ejecutor de difusión tras ${attempts} intentos",
 	"error_diffusion_runner_spawn_failed": "No se pudo iniciar el proceso ejecutor de difusión",
+	"error_diffusion_table_too_wide": "Una tabla publicada superaría el límite de tamaño de fila de la base de datos",
 	"error_diffusion_target_busy": "El destino de publicación está ocupado con otra ejecución; vuelva a intentarlo cuando termine",
 	"error_diffusion_unknown_format": "Ningún escritor de difusión sirve ese formato de publicación",
 	"error_diffusion_unported_fn": "La publicación usa una función de ontología que este motor aún no implementa",

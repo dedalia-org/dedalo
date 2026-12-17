@@ -303,8 +303,9 @@ class MariadbWriterSession implements WriterSession {
 		// refused typed and named BEFORE any ALTER — never a half-applied evolution + errno 1118.
 		const tooWide = liveRowSizeViolation(table, rows, missingColumns);
 		if (tooWide !== null) {
-			throw new DedaloError('diffusion.invalid_target', {
+			throw new DedaloError('diffusion.table_too_wide', {
 				message: tooWide,
+				publicMessage: tooWide, // public: the column list IS the fix (registry)
 				coordinates: { database: this.database, table: table.tableName },
 			});
 		}

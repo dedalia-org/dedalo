@@ -20,6 +20,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { failedJobResult } from '../../src/diffusion/jobs/queue.ts';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
 import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
@@ -300,8 +301,14 @@ describe('RCZ-181: ALTER ADD is judged on the LIVE row, retired columns included
 			() => null,
 			(error: unknown) => error as { code?: string; message?: string },
 		);
-		expect(refusal?.code).toBe('diffusion.invalid_target');
+		expect(refusal?.code).toBe('diffusion.table_too_wide');
 		expect(refusal?.message).toContain(`${retiredName} varchar(1000)`);
+		// what the job PERSISTS (runner: failedJobResult → toFailureRecord) names the cause
+		const persisted = failedJobResult(refusal, 'Error. Diffusion run failed');
+		expect(persisted.ok).toBe(false);
+		const body = (persisted as { error: { code: string; message: string } }).error;
+		expect(body.code).toBe('diffusion.table_too_wide');
+		expect(body.message).toContain(`${retiredName} varchar(1000)`);
 		expect(await liveColumnNames()).toEqual(before); // nothing half-applied
 
 		// the formula is the server's: the same ALTER sent raw is errno 1118

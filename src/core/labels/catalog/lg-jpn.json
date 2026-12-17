@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "予期しないエラーにより配信の実行が停止しました",
 	"error_diffusion_runner_lost": "${attempts} 回の試行後、配信ランナーが失われました",
 	"error_diffusion_runner_spawn_failed": "配信ランナーのプロセスを開始できませんでした",
+	"error_diffusion_table_too_wide": "公開テーブルがデータベースの行サイズ上限を超えます",
 	"error_diffusion_target_busy": "公開先は別の実行で使用中です。完了後に再試行してください",
 	"error_diffusion_unknown_format": "その公開形式に対応する配信ライターがありません",
 	"error_diffusion_unported_fn": "この公開では、このエンジンがまだ実装していないオントロジー関数が使われています",

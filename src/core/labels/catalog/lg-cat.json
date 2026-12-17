@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "Un error inesperat ha aturat l'execució de la difusió",
 	"error_diffusion_runner_lost": "S'ha perdut l'executor de difusió després de ${attempts} intents",
 	"error_diffusion_runner_spawn_failed": "No s'ha pogut iniciar el procés executor de difusió",
+	"error_diffusion_table_too_wide": "Una taula publicada superaria el límit de mida de fila de la base de dades",
 	"error_diffusion_target_busy": "La destinació de publicació està ocupada amb una altra execució; torneu-ho a provar quan acabi",
 	"error_diffusion_unknown_format": "Cap escriptor de difusió serveix aquest format de publicació",
 	"error_diffusion_unported_fn": "La publicació fa servir una funció de l'ontologia que aquest motor encara no implementa",

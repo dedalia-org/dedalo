@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "예기치 않은 오류로 확산 실행이 중지되었습니다",
 	"error_diffusion_runner_lost": "${attempts}회 시도 후 확산 실행기를 잃었습니다",
 	"error_diffusion_runner_spawn_failed": "확산 실행기 프로세스를 시작할 수 없습니다",
+	"error_diffusion_table_too_wide": "게시된 테이블이 데이터베이스 행 크기 제한을 초과합니다",
 	"error_diffusion_target_busy": "게시 대상이 다른 실행으로 사용 중입니다. 완료된 후 다시 시도하세요",
 	"error_diffusion_unknown_format": "해당 게시 형식을 처리하는 확산 작성기가 없습니다",
 	"error_diffusion_unported_fn": "이 게시는 이 엔진이 아직 구현하지 않은 온톨로지 함수를 사용합니다",

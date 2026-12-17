@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "एक अप्रत्याशित त्रुटि ने प्रसार रन को रोक दिया",
 	"error_diffusion_runner_lost": "${attempts} प्रयासों के बाद प्रसार रनर खो गया",
 	"error_diffusion_runner_spawn_failed": "प्रसार रनर प्रक्रिया शुरू नहीं की जा सकी",
+	"error_diffusion_table_too_wide": "एक प्रकाशित तालिका डेटाबेस की पंक्ति आकार सीमा से अधिक हो जाएगी",
 	"error_diffusion_target_busy": "प्रकाशन लक्ष्य किसी अन्य रन में व्यस्त है; उसके समाप्त होने पर फिर से प्रयास करें",
 	"error_diffusion_unknown_format": "कोई प्रसार लेखक उस प्रकाशन प्रारूप को सेवा नहीं देता",
 	"error_diffusion_unported_fn": "प्रकाशन एक ऐसे ऑन्टोलॉजी फ़ंक्शन का उपयोग करता है जिसे यह इंजन अभी लागू नहीं करता",

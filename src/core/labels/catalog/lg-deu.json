@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "Ein unerwarteter Fehler hat den Diffusionslauf angehalten",
 	"error_diffusion_runner_lost": "Der Diffusions-Runner ging nach ${attempts} Versuchen verloren",
 	"error_diffusion_runner_spawn_failed": "Der Prozess des Diffusions-Runners konnte nicht gestartet werden",
+	"error_diffusion_table_too_wide": "Eine veröffentlichte Tabelle würde die Zeilengrößenbegrenzung der Datenbank überschreiten",
 	"error_diffusion_target_busy": "Das Publikationsziel ist mit einem anderen Lauf beschäftigt; versuchen Sie es erneut, wenn er beendet ist",
 	"error_diffusion_unknown_format": "Kein Diffusions-Writer bedient dieses Publikationsformat",
 	"error_diffusion_unported_fn": "Die Publikation verwendet eine Ontologiefunktion, die diese Engine noch nicht implementiert",

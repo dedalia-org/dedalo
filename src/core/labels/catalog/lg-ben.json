@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "একটি অপ্রত্যাশিত ত্রুটি প্রসার রান থামিয়ে দিয়েছে",
 	"error_diffusion_runner_lost": "${attempts}টি প্রচেষ্টার পরে প্রসার রানার হারিয়ে গেছে",
 	"error_diffusion_runner_spawn_failed": "প্রসার রানার প্রক্রিয়াটি শুরু করা যায়নি",
+	"error_diffusion_table_too_wide": "একটি প্রকাশিত টেবিল ডাটাবেসের সারির আকারের সীমা ছাড়িয়ে যাবে",
 	"error_diffusion_target_busy": "প্রকাশনার লক্ষ্য অন্য একটি রানে ব্যস্ত; সেটি শেষ হলে আবার চেষ্টা করুন",
 	"error_diffusion_unknown_format": "কোনো প্রসার লেখক এই প্রকাশনা ফরম্যাট পরিবেশন করে না",
 	"error_diffusion_unported_fn": "প্রকাশনাটি এমন একটি অ্যান্টোলজি ফাংশন ব্যবহার করে যা এই ইঞ্জিন এখনো বাস্তবায়ন করেনি",

@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "Un errore imprevisto ha interrotto l'esecuzione della diffusione",
 	"error_diffusion_runner_lost": "L'esecutore della diffusione è andato perso dopo ${attempts} tentativi",
 	"error_diffusion_runner_spawn_failed": "Non è stato possibile avviare il processo esecutore della diffusione",
+	"error_diffusion_table_too_wide": "Una tabella pubblicata supererebbe il limite di dimensione della riga del database",
 	"error_diffusion_target_busy": "La destinazione di pubblicazione è occupata con un'altra esecuzione; riprova quando sarà terminata",
 	"error_diffusion_unknown_format": "Nessuno scrittore di diffusione gestisce quel formato di pubblicazione",
 	"error_diffusion_unported_fn": "La pubblicazione usa una funzione dell'ontologia che questo motore non implementa ancora",

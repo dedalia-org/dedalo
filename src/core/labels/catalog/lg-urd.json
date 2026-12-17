@@ -192,6 +192,7 @@
 	"error_diffusion_run_failed": "ایک غیر متوقع نقص نے پھیلاؤ کا رن روک دیا",
 	"error_diffusion_runner_lost": "پھیلاؤ رنر ${attempts} کوششوں کے بعد گم ہو گیا",
 	"error_diffusion_runner_spawn_failed": "پھیلاؤ رنر کا عمل شروع نہیں ہو سکا",
+	"error_diffusion_table_too_wide": "ایک شائع شدہ ٹیبل ڈیٹا بیس کی قطار کے سائز کی حد سے تجاوز کر جائے گا",
 	"error_diffusion_target_busy": "اشاعت کا ہدف کسی دوسرے رن میں مصروف ہے؛ اس کے ختم ہونے پر دوبارہ کوشش کریں",
 	"error_diffusion_unknown_format": "کوئی پھیلاؤ رائٹر اس اشاعتی فارمیٹ کو پیش نہیں کرتا",
 	"error_diffusion_unported_fn": "اشاعت ایک ایسا آنٹولوجی فنکشن استعمال کرتی ہے جو یہ انجن ابھی نافذ نہیں کرتا",
