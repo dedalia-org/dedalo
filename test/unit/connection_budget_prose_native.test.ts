@@ -19,8 +19,20 @@ import { connectionsPerProcess } from '../../src/core/db/connection_budget.ts';
 const ROOT = join(import.meta.dir, '..', '..');
 const flat = (text: string) => text.replace(/\\`/g, '`').replace(/\s+/g, ' ');
 
-const poolDefault = Number(CONFIG_CATALOG.DB_POOL_MAX.default);
-const maintenanceDefault = Number(CONFIG_CATALOG.DB_MAINTENANCE_POOL_MAX.default);
+/** A catalog entry by key — a missing one fails the gate by name. */
+function catalogEntry(key: string): { default?: unknown; doc?: string } {
+	const entry = (CONFIG_CATALOG as Record<string, { default?: unknown; doc?: string } | undefined>)[
+		key
+	];
+	if (entry === undefined)
+		throw new Error(`connection_budget_prose_native: catalog key ${key} missing`);
+	return entry;
+}
+const POOL = catalogEntry('DB_POOL_MAX');
+const MAINTENANCE = catalogEntry('DB_MAINTENANCE_POOL_MAX');
+
+const poolDefault = Number(POOL.default);
+const maintenanceDefault = Number(MAINTENANCE.default);
 /** The formula's constant: everything that is not the request pool or the maintenance pools. */
 const constant = connectionsPerProcess(0, 1) - 2;
 const perProcess = connectionsPerProcess(poolDefault, maintenanceDefault);
@@ -61,16 +73,18 @@ describe('connection budget prose = connection_budget.ts', () => {
 	});
 
 	test('catalog DB_MAINTENANCE_POOL_MAX: formula and "(N with the defaults)"', () => {
-		const text = flat(CONFIG_CATALOG.DB_MAINTENANCE_POOL_MAX.doc ?? '');
+		const text = flat(MAINTENANCE.doc ?? '');
 		expect(formulaConstants(text)).toEqual([constant]);
 		const withDefaults = text.match(/\((\d+) with the defaults\)/);
 		expect(withDefaults?.[1]).toBe(String(perProcess));
 	});
 
 	test('catalog DB_POOL_MAX: formula and the server + two runners total', () => {
-		const text = flat(CONFIG_CATALOG.DB_POOL_MAX.doc ?? '');
+		const text = flat(POOL.doc ?? '');
 		expect(formulaConstants(text)).toEqual([constant]);
-		const total = text.match(/a server and two runners — the installation uses at most (\d+) connections/);
+		const total = text.match(
+			/a server and two runners — the installation uses at most (\d+) connections/,
+		);
 		expect(total?.[1]).toBe(String(3 * perProcess));
 	});
 });
