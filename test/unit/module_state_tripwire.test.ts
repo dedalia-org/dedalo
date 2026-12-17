@@ -191,6 +191,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	'core/ontology/cache_invalidation.ts:ontologyGeneration', // invalidation counter, not request state: build-then-set caches skip a set that spans a clear
 	'core/ontology/cache_invalidation.ts:knownTipoProbe', // the resolver's node check, registered once at its load (no import cycle): code, never request state
 	'core/section_record/save_event.ts:sectionDataGeneration', // invalidation counter (RCX-271), not request state: data-listener caches skip a set that spans a record-write clear
+	'core/relations/datalist.ts:datalistClearEpoch', // invalidation counter (RCZ-089): a build spanning a whole-cache clear (pairing / ontology / cap) is served, not stored
 	// Ontology-update single-flight latch (UPDATE_PROCESS Phase 2, WC-023):
 	// two concurrent ontology imports must never interleave DELETEs — ops
 	// state, never request identity; set/cleared around one admin operation.
@@ -549,6 +550,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// the factory caches' size probes (the unknown-tipo gates' measure): same class
 	'core/ontology/cache_invalidation.ts:registeredSizers',
 	'core/section_record/save_event.ts:sectionDataListeners',
+	// RCZ-089: per-section mark of the section-data generation (the narrowed
+	// memo door mayMemoizeSectionsAt) — an invalidation index, never request
+	// state; one entry per section ever written (bounded by the ontology).
+	'core/section_record/save_event.ts:sectionLastNotified',
 	// Registry-pairing invalidation channel (2026-08-14): the inversion that
 	// lets relations/datalist.ts drop option lists derived from a
 	// hierarchy53→hierarchy58 pairing without ontology/ importing relations/.

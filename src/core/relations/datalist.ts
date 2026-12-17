@@ -50,6 +50,7 @@
  */
 
 import type { FilterRecordsDatalistItem } from '../api/handlers/filter_records_datalist.ts';
+import { memoizedForOwner } from '../api/request_budget.ts';
 import { getComponentModel } from '../components/registry.ts';
 import type { DatalistSourceId } from '../components/types.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
@@ -66,8 +67,11 @@ import { currentApplicationLang } from '../resolve/request_lang.ts';
 import type { SearchStatement } from '../search/search_statement.ts';
 import {
 	currentDerivedGenerations,
+	type DerivedGenerations,
 	mayMemoizeDerivedAt,
+	mayMemoizeSectionsAt,
 	memoizeDerivedReadAt,
+	memoizeSectionsReadAt,
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -285,9 +289,20 @@ function datalistCacheKey(
 const datalistKeysBySection = createOntologyCache<string, Set<string>>();
 
 export function clearDatalistCache(): void {
+	datalistClearEpoch++;
 	datalistCache.clear();
 	datalistKeysBySection.clear();
 }
+
+/**
+ * Bumped by every WHOLE-cache clear (ontology hub, registry pairing change, the
+ * size cap) — RCZ-089. A build memoizes only when neither one of its target
+ * sections was notified ({@link mayMemoizeSectionsAt}) nor the whole cache was
+ * cleared since it started: a pairing clear rides a REGISTRY section's write,
+ * which is no target of the list, so the section marks alone would miss it.
+ * An invalidation counter compared for equality, never request state.
+ */
+let datalistClearEpoch = 0;
 // Ontology-derived too (request_config/ddo resolution) — hub-cleared (S1-11 stopgap).
 registerOntologyCacheClearer(clearDatalistCache);
 // REGISTRY RETARGET (2026-08-14). A component's target sections can now derive
@@ -304,15 +319,55 @@ registerOntologyCacheClearer(clearDatalistCache);
 // registerOntologyCacheClearer inversion above.
 registerPairingChangeListener(clearDatalistCache);
 // Data-derived: a write/delete of a TARGET section record evicts every option
-// list built from that section (the durable S1-11 channel).
+// list built from that section (the durable S1-11 channel) — and every list
+// whose labels read beyond its target records (ANY_SECTION, RCZ-089).
 registerSectionDataListener((sectionTipo) => {
-	const staleKeys = datalistKeysBySection.get(sectionTipo);
-	if (staleKeys === undefined) return;
-	for (const key of staleKeys) {
-		datalistCache.delete(key);
+	for (const indexed of [sectionTipo, ANY_SECTION]) {
+		const staleKeys = datalistKeysBySection.get(indexed);
+		if (staleKeys === undefined) continue;
+		for (const key of staleKeys) {
+			datalistCache.delete(key);
+		}
+		datalistKeysBySection.delete(indexed);
 	}
-	datalistKeysBySection.delete(sectionTipo);
 });
+
+/**
+ * The eviction-index entry of the lists whose dependencies are NOT declared
+ * (RCZ-089): a label or hide ddo of a model that may read beyond the target
+ * record (a relation follows locators into other sections; component_info and
+ * the other `misc` models compute from elsewhere). Such a list is evicted by a
+ * write to ANY section, and memoized only when no record write at all ran
+ * during its build — never narrowed to sections it cannot name. Not a tipo.
+ */
+const ANY_SECTION = '*';
+
+/**
+ * Storage columns whose value is the target RECORD's own bytes: a label read
+ * from one of them depends on the target section alone.
+ */
+const RECORD_LOCAL_LABEL_COLUMNS: ReadonlySet<string> = new Set([
+	'string',
+	'date',
+	'number',
+	'iri',
+	'geo',
+	'section_id',
+]);
+
+/**
+ * The sections whose writes can change a built list: its target sections when
+ * every label/hide ddo reads the target record only; otherwise `null` — the
+ * dependencies are undeclared (deep paths), see {@link ANY_SECTION}.
+ */
+async function datalistDependencies(sources: DatalistSources): Promise<string[] | null> {
+	for (const ddo of [...sources.labelDdos, ...sources.hideDdos]) {
+		const model = await getModelByTipo(ddo.tipo);
+		const column = model === null ? undefined : getComponentModel(model)?.column;
+		if (column === undefined || !RECORD_LOCAL_LABEL_COLUMNS.has(column)) return null;
+	}
+	return sources.targetSections;
+}
 
 /**
  * PHP strnatcmp — the DEFAULT datalist ordering (get_list_of_values
@@ -718,13 +773,14 @@ export async function getDatalist(
 	componentProperties: unknown,
 	owner: DatalistOwner,
 	lang: string,
+	memoOwner?: object,
 ): Promise<ComponentDatalistItem[]> {
 	// The model's OWN option source wins (descriptor `datalistSource`): for
 	// component_select_lang that is the project languages — the node's sqo
 	// names lg1, whose generic enumeration is every language record there is.
 	const modelSource = await modelDatalistSource(componentTipo);
 	if (modelSource !== null) return modelSource.options(lang);
-	return getTargetSectionDatalist(componentTipo, componentProperties, owner, lang);
+	return getTargetSectionDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
 }
 
 /**
@@ -876,8 +932,9 @@ export async function getEditDatalist(
 	lang: string,
 	storedLocators: readonly unknown[],
 	completion: DatalistCompletion = 'stored',
+	memoOwner?: object,
 ): Promise<ComponentDatalistItem[]> {
-	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang);
+	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
 	const modelSource = await modelDatalistSource(componentTipo);
 	if (modelSource === null) {
 		// The generic completion marks STORED picks only ({@link DatalistCompletion}).
@@ -992,10 +1049,12 @@ async function getTargetSectionDatalist(
 	componentProperties: unknown,
 	owner: DatalistOwner,
 	lang: string,
+	memoOwner?: object,
 ): Promise<DatalistItem[]> {
 	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45)
 	// — and the target records it lists (RCX-271 class: both channels).
 	const generations = currentDerivedGenerations();
+	const clearEpoch = datalistClearEpoch;
 	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
 	const statements = await buildTargetStatements(sources, currentPrincipal());
 	// Owner section is part of the key — see the datalistCache doc-block: the
@@ -1005,8 +1064,36 @@ async function getTargetSectionDatalist(
 	const cacheKey = datalistCacheKey(componentTipo, owner.section_tipo, lang, sources, statements);
 	const cached = datalistCache.get(cacheKey);
 	if (cached !== undefined) return cached;
+	const build = async (): Promise<DatalistItem[]> => {
+		const dependencies = await datalistDependencies(sources);
+		const items = await buildTargetSectionDatalist(
+			componentTipo,
+			componentProperties,
+			lang,
+			sources,
+			statements,
+		);
+		rememberDatalist(cacheKey, items, dependencies, generations, clearEpoch);
+		return items;
+	};
+	// ONE BUILD PER EMISSION (RCZ-089): a list read asks per row; rows that land
+	// on the same list (same component, owner section, labels, enumeration)
+	// share the first row's build even when it could not be memoized globally
+	// (a target section written meanwhile, an open transaction).
+	if (memoOwner === undefined) return await build();
+	return await memoizedForOwner(memoOwner, `datalist.build\u0000${cacheKey}`, build);
+}
+
+/** The option list of resolved `sources` / `statements`, built (no memo here). */
+async function buildTargetSectionDatalist(
+	componentTipo: string,
+	componentProperties: unknown,
+	lang: string,
+	sources: DatalistSources,
+	statements: readonly TargetStatement[],
+): Promise<DatalistItem[]> {
 	const items: DatalistItem[] = [];
-	const { labelDdos, hideDdos, targetSections } = sources;
+	const { labelDdos, hideDdos } = sources;
 
 	for (const { targetSection, statement } of statements) {
 		const table = (await getMatrixTableFromTipo(targetSection)) as string;
@@ -1070,16 +1157,34 @@ async function getTargetSectionDatalist(
 	}
 
 	await stampToolsInfo(componentTipo, items, lang);
+	return items;
+}
 
-	// Store + index in ONE synchronous block (no await in between): an eviction
-	// event landing mid-populate must never leave a cached list the section
-	// index cannot reach (see datalistKeysBySection). A build an ontology write
-	// overlapped — or a record write to a target section (or an in-tx one) — is
-	// served, never stored (RCD-45, RCX-271 class).
-	if (!mayMemoizeDerivedAt(generations)) return items;
+/**
+ * Store + index a built list in ONE synchronous block (no await in between): an
+ * eviction event landing mid-populate must never leave a cached list the
+ * section index cannot reach (see datalistKeysBySection). A build overlapped by
+ * an ontology write, a write to one of ITS target sections, a whole-cache clear
+ * or an open transaction is served, never stored (RCD-45, RCX-271 class). A
+ * write to an UNRELATED section no longer blocks it (RCZ-089): the target
+ * sections are exactly the sections whose notification evicts this key.
+ */
+function rememberDatalist(
+	cacheKey: string,
+	items: DatalistItem[],
+	dependencies: readonly string[] | null,
+	generations: DerivedGenerations,
+	clearEpoch: number,
+): void {
+	if (clearEpoch !== datalistClearEpoch) return;
+	if (dependencies === null) {
+		// undeclared (deep-path labels): the global generation, evicted by any write
+		if (!mayMemoizeDerivedAt(generations)) return;
+	} else if (!mayMemoizeSectionsAt(generations, dependencies)) return;
 	if (datalistCache.size >= MAX_DATALIST_CACHE_ENTRIES) clearDatalistCache();
-	memoizeDerivedReadAt(datalistCache, cacheKey, items, generations);
-	for (const targetSection of targetSections) {
+	if (dependencies === null) memoizeDerivedReadAt(datalistCache, cacheKey, items, generations);
+	else memoizeSectionsReadAt(datalistCache, cacheKey, items, generations, dependencies);
+	for (const targetSection of dependencies ?? [ANY_SECTION]) {
 		let keysOfSection = datalistKeysBySection.get(targetSection);
 		if (keysOfSection === undefined) {
 			keysOfSection = new Set<string>();
@@ -1087,7 +1192,6 @@ async function getTargetSectionDatalist(
 		}
 		keysOfSection.add(cacheKey);
 	}
-	return items;
 }
 
 /**
@@ -1170,8 +1274,9 @@ export async function getRelationListValue(
 	owner: DatalistOwner,
 	lang: string,
 	storedLocators: { section_tipo?: unknown; section_id?: unknown }[],
+	memoOwner?: object,
 ): Promise<string[]> {
-	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang);
+	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
 	const labels: string[] = [];
 	for (const option of datalist) {
 		// Locator law (DEC-21): value-based section_tipo+section_id match via

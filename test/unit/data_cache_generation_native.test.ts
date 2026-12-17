@@ -332,12 +332,18 @@ const UNGUARDED_DATA_REGISTRANTS: Record<string, string> = {
 /** One write site the census cannot hold to the guard, `file#cache`, with its reason. */
 const SITE_EXCEPTIONS: Record<string, string> = {
 	'src/core/relations/datalist.ts#datalistKeysBySection':
-		'the eviction INDEX (target section → cache keys), not record data: written only after the same mayMemoizeDerivedAt early return as the datalistCache store it indexes, in one synchronous block',
+		'the eviction INDEX (target section → cache keys), not record data: written only after the same mayMemoizeSectionsAt / mayMemoizeDerivedAt early return as the datalistCache store it indexes (rememberDatalist), in one synchronous block',
 };
 
 const DATA_REGISTRANT = /registerSectionDataListener\s*\(|createDataCache\s*[<(]/;
-const GUARDED_WRITERS = new Set(['memoizeDataReadAt', 'memoizeDerivedReadAt']);
-const SLOT_GUARD = /mayMemoizeDataReadAt\(|mayMemoizeDerivedAt\(/;
+// memoizeSectionsReadAt (RCZ-089): the same guard narrowed to the sections whose
+// notification evicts the entry — a guarded writer like the two above
+const GUARDED_WRITERS = new Set([
+	'memoizeDataReadAt',
+	'memoizeDerivedReadAt',
+	'memoizeSectionsReadAt',
+]);
+const SLOT_GUARD = /mayMemoizeDataReadAt\(|mayMemoizeDerivedAt\(|mayMemoizeSectionsAt\(/;
 /** Callees that only READ a cache handed to them (none today; a reader is named, never assumed). */
 const CACHE_READERS = new Set<string>();
 
@@ -425,7 +431,13 @@ function dataCacheWrites(source: string): {
 /** A whole-file pin no longer needed: it calls the data guard, or every data cache it holds is guarded. */
 function pinIsStale(source: string): boolean {
 	const text = stripComments(source);
-	if (/(?<!function\s)\b(?:memoizeDataReadAt|memoizeDerivedReadAt)\s*\(/.test(text)) return true;
+	if (
+		/(?<!function\s)\b(?:memoizeDataReadAt|memoizeDerivedReadAt|memoizeSectionsReadAt)\s*\(/.test(
+			text,
+		)
+	) {
+		return true;
+	}
 	const census = dataCacheWrites(source);
 	return census.caches.length + census.slots.length > 0 && census.unguarded.length === 0;
 }

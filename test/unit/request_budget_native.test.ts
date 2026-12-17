@@ -537,6 +537,8 @@ describe('request weight budget — E2', () => {
 				'request_config.declared_modes: the modes an owner’s OWN config declares per ddo tipo (RCZ-006), ontology-derived (no record write changes them); key = owner tipo + section + mode + kind; one request = one principal',
 			'src/core/search/hop_scope.ts memoizedInRequest search.hop_targets':
 				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
+			'src/core/relations/datalist.ts memoizedForOwner datalist.build':
+				'datalist.build: one option list per READ EMISSION (RCZ-089) — owner = the emission (one read, one principal), key = the global cache key (component, owner section, lang, label/hide ddos, the enumeration statements the assembler renders for this caller); every row of one read shows the list its first row built, even when a concurrent write kept it out of the global memo',
 			'src/core/search/conform.ts memoizedForOwner root':
 				'root: the sections of the search mains granted for a root component (ontology + profile derived); owner = the search scope (fixed mains, one principal), key = component',
 			'src/core/search/conform.ts memoizedForOwner relation':

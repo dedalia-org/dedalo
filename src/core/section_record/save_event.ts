@@ -196,6 +196,53 @@ export function currentDerivedGenerations(): DerivedGenerations {
 	return { ontology: currentOntologyGeneration(), data: sectionDataGeneration };
 }
 
+/**
+ * PER SECTION: the section-data generation its LAST notification moved the
+ * counter to (RC deep audit RCZ-089). The one counter above blocks every
+ * record-derived memo whenever ANY record write anywhere lands during a build —
+ * a list read under a running import rebuilt its whole option datalist per row.
+ * A reader that KNOWS the sections whose notification clears its cache asks
+ * {@link mayMemoizeSectionsAt} instead: "was any of MY sections written since my
+ * snapshot?" — exact over the whole build window, because a notification after
+ * the snapshot leaves its section's mark ABOVE the snapshot's `data`.
+ * An invalidation index, not request state; one entry per section ever written
+ * (bounded by the ontology's section count).
+ */
+const sectionLastNotified = new Map<string, number>();
+
+/**
+ * May a two-channel answer whose record-data dependencies are EXACTLY
+ * `sectionTipos` be memoized now? No inside a transaction, nor when an ontology
+ * write or a notification of one of those sections ran since `generations` was
+ * captured. Pass every section whose notification evicts the cache entry —
+ * nothing narrower (a section left out is a write the memo ignores).
+ */
+export function mayMemoizeSectionsAt(
+	generations: DerivedGenerations,
+	sectionTipos: Iterable<string>,
+): boolean {
+	if (isInTransaction() || !mayMemoizeAt(generations.ontology)) return false;
+	for (const sectionTipo of sectionTipos) {
+		if ((sectionLastNotified.get(sectionTipo) ?? 0) > generations.data) return false;
+	}
+	return true;
+}
+
+/**
+ * memoizeDerivedReadAt narrowed to the sections the entry depends on
+ * ({@link mayMemoizeSectionsAt}): a write to an UNRELATED section during the
+ * build no longer blocks the memo. A guarded writer of the RCX-271 census.
+ */
+export function memoizeSectionsReadAt<K, V>(
+	cache: Map<K, V>,
+	key: K,
+	value: V,
+	generations: DerivedGenerations,
+	sectionTipos: Iterable<string>,
+): void {
+	if (mayMemoizeSectionsAt(generations, sectionTipos)) boundedMemoSet(cache, key, value);
+}
+
 /** May a two-channel answer be memoized now (memoizeDerivedReadAt's predicate)? */
 export function mayMemoizeDerivedAt(generations: DerivedGenerations): boolean {
 	return mayMemoizeAt(generations.ontology) && mayMemoizeDataReadAt(generations.data);
@@ -203,6 +250,7 @@ export function mayMemoizeDerivedAt(generations: DerivedGenerations): boolean {
 
 function notifySectionDataListeners(sectionTipo: string): void {
 	sectionDataGeneration++;
+	sectionLastNotified.set(sectionTipo, sectionDataGeneration);
 	for (const listener of sectionDataListeners) {
 		try {
 			listener(sectionTipo);

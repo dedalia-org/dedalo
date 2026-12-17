@@ -271,6 +271,10 @@ Merged since the last release; these ship with the next one.
 
     An import in append mode checked every new link or value against everything the field already held by copying and rescanning the whole list once per new entry, so the time grew with the square of the field's size. Each entry is now checked once against an index of what is already there. The result is the same: the same entries are added, the same duplicates are skipped, and a duplicate still points to the item it repeats.
 
+- **Lists with choice fields stay fast while other people are saving, and their labels follow edits to the terms they show.**
+
+    The options of a select, radio or check box field are built once and kept in memory. Any save anywhere in the system while they were being built used to stop them from being kept, so a list opened while an import or a colleague was saving rebuilt the options again for every row. Now only a save to the records the options come from does that, and one list read builds each option set once. When the option labels are taken from another linked field (for example a term of a thesaurus), the kept options are now dropped after any save, so an edited term no longer keeps showing its old name in those labels.
+
 - **Rotating a translatable image rotates the retouched master of the language being edited, so a later rebuild no longer undoes the rotation.**
 
     On an image that has one file per language, the rotation tool took its list of files from the

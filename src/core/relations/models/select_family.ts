@@ -88,6 +88,7 @@ async function listLabels(
 		configOwnerOf(context.row),
 		await datalistLabelLang(),
 		storedLocators,
+		context.emission, // one build per emission (RCZ-089)
 	);
 }
 
@@ -131,6 +132,8 @@ async function buildOptionsItem(
 			configOwnerOf(context.row),
 			await datalistLabelLang(),
 			storedLocators,
+			'stored',
+			context.emission, // one build per emission (RCZ-089)
 		));
 	const item = buildDataItem(
 		context.ddo.tipo,
