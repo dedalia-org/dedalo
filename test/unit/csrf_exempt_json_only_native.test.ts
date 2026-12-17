@@ -8,9 +8,17 @@
  * browser (login CSRF). THE CLASS, census-driven: EVERY exempt action, sent as each body
  * type a plain cross-site form can produce (or none), is refused `auth.csrf_failed`
  * before its handler runs; the same action as JSON passes the gate (control).
+ *
+ * RCZ-112/276: the census is the EFFECTIVE token-free set, not the declared one — an
+ * anonymous caller (a cross-site POST never carries the Lax session cookie) runs every
+ * NO_LOGIN action with no token, so `change_lang` (NO_LOGIN, not exempt) is in it.
  */
 import { describe, expect, test } from 'bun:test';
-import { CSRF_EXEMPT_ACTIONS } from '../../src/core/api/dispatch.ts';
+import {
+	CSRF_EXEMPT_ACTIONS,
+	NO_LOGIN_ACTIONS,
+	runsWithoutCsrfToken,
+} from '../../src/core/api/dispatch.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const CTX = { requestId: 'csrf-exempt-json', startedAt: 0 };
@@ -28,9 +36,17 @@ function post(body: string, contentType: string | null): Request {
 	return new Request('http://localhost/api/v1/json', { method: 'POST', headers, body });
 }
 
+/** Every action an ANONYMOUS caller runs with no token (the gate's census, RCZ-276). */
+const TOKEN_FREE = [...new Set([...CSRF_EXEMPT_ACTIONS, ...NO_LOGIN_ACTIONS])];
+
 function rqoFor(actionKey: string): string {
 	const [dd_api, action] = actionKey.split(':');
-	const options = action === 'login' ? { username: 'zz-csrf-314', auth: 'Wrong-Passw0rd-314' } : {};
+	const options =
+		action === 'login'
+			? { username: 'zz-csrf-314', auth: 'Wrong-Passw0rd-314' }
+			: action === 'change_lang'
+				? { dedalo_application_lang: 'lg-spa' }
+				: {};
 	return JSON.stringify({ dd_api, action, options });
 }
 
@@ -58,7 +74,19 @@ describe.if(DB_READY)('every CSRF-exempt action: a form-shaped body is refused a
 		expect(CSRF_EXEMPT_ACTIONS.has('dd_utils_api:confirm_password_reset')).toBe(true);
 	});
 
-	for (const actionKey of CSRF_EXEMPT_ACTIONS) {
+	// RCZ-276: the census is the EFFECTIVE set — every action the dispatcher lets an
+	// anonymous caller run without a token is in it (change_lang the member the declared
+	// set lacked), and nothing a session's token check still covers is.
+	test('the census is the effective token-free set (NO_LOGIN ∪ exempt), change_lang included', () => {
+		expect(TOKEN_FREE).toContain('dd_utils_api:change_lang');
+		expect(CSRF_EXEMPT_ACTIONS.has('dd_utils_api:change_lang')).toBe(false);
+		for (const actionKey of TOKEN_FREE) expect(runsWithoutCsrfToken(actionKey, true)).toBe(true);
+		// with a session, a NO_LOGIN action that is not exempt is token-checked (gate 3)
+		expect(runsWithoutCsrfToken('dd_utils_api:change_lang', false)).toBe(false);
+		expect(runsWithoutCsrfToken('dd_core_api:read', true)).toBe(false);
+	});
+
+	for (const actionKey of TOKEN_FREE) {
 		test(`${actionKey}: text/plain, form-urlencoded and no type → 403 auth.csrf_failed`, async () => {
 			const { handleRequest } = await import('../../src/server.ts');
 			for (const type of FORM_TYPES) {
@@ -81,5 +109,14 @@ describe.if(DB_READY)('every CSRF-exempt action: a form-shaped body is refused a
 			);
 			expect({ type, code: await codeOf(response) }).toEqual({ type, code: 'auth.login_failed' });
 		}
+	}, 30_000);
+
+	test('control: an anonymous change_lang as application/json reaches the handler (the login panel)', async () => {
+		const { handleRequest } = await import('../../src/server.ts');
+		const response = await quietly(() =>
+			handleRequest(post(rqoFor('dd_utils_api:change_lang'), 'application/json'), CTX),
+		);
+		expect((await response.json()) as { ok?: boolean }).toMatchObject({ ok: true });
+		expect(response.headers.get('set-cookie')).toContain('dedalo_lang=');
 	}, 30_000);
 });

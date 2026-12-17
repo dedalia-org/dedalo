@@ -1579,7 +1579,20 @@ async function runAuthGates(
 }
 
 /**
- * Gate 0 — A CSRF-EXEMPT ACTION ARRIVES AS JSON (RCY-314 / RCX-287). The exemption
+ * Does `actionKey` run with NO token check for this caller? THE EFFECTIVE TOKEN-FREE
+ * SET (RCZ-112): the declared CSRF_EXEMPT_ACTIONS, and — for an ANONYMOUS caller —
+ * every NO_LOGIN action too, because runAuthGates returns before verifyCsrf when there
+ * is no session. A logged-in visitor's SameSite=Lax cookie is not sent on a cross-site
+ * POST, so a cross-site form always arrives anonymous: `change_lang` (NO_LOGIN, not
+ * exempt) planted the year-long pre-auth language cookie the next login adopts.
+ */
+export function runsWithoutCsrfToken(actionKey: string, anonymous: boolean): boolean {
+	return CSRF_EXEMPT_ACTIONS.has(actionKey) || (anonymous && NO_LOGIN_ACTIONS.has(actionKey));
+}
+
+/**
+ * Gate 0 — A TOKEN-FREE ACTION ARRIVES AS JSON (RCY-314 / RCX-287; RCZ-112 widened it
+ * from the declared exemptions to {@link runsWithoutCsrfToken}). The exemption
  * (CSRF_EXEMPT_ACTIONS) holds only while a cross-site page cannot send the action, and
  * a body door that parsed ANY Content-Type made that false: an auto-submitted
  * `<form enctype=text/plain>` whose one field spells an RQO parsed, so a cross-site
@@ -1594,7 +1607,8 @@ function refuseSimpleCrossSiteBody(
 	action: unknown,
 	context: ApiRequestContext,
 ): void {
-	if (!CSRF_EXEMPT_ACTIONS.has(actionKey) || context.bodyContentType === undefined) return;
+	if (context.bodyContentType === undefined) return;
+	if (!runsWithoutCsrfToken(actionKey, context.session === null)) return;
 	if (isJsonContentType(context.bodyContentType)) return;
 	console.warn(`[csrf] refused ${actionKey}: a non-JSON body (a cross-site form can send one)`);
 	throw new DedaloError('auth.csrf_failed', { extend: { action } });

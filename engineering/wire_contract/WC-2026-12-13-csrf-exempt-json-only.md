@@ -24,3 +24,21 @@
   `auth.csrf_failed` with no `Set-Cookie`. The control sends `application/json` and
   `Application/JSON; charset=utf-8`, and login reaches its handler (`auth.login_failed`). No
   parity fixture sends a non-JSON body → no fixture change.
+
+## Addendum 2026-12-17 — the EFFECTIVE token-free set (RCZ-112 / RCZ-276, lane Z2)
+
+- **Shape before:** gate 0 covered only the declared `CSRF_EXEMPT_ACTIONS`. An ANONYMOUS
+  caller runs every `NO_LOGIN_ACTIONS` member with no token (`runAuthGates` returns before
+  `verifyCsrf` when there is no session), and a cross-site POST never carries the Lax session
+  cookie, so it always arrives anonymous. `dd_utils_api:change_lang` (NO_LOGIN, not exempt)
+  accepted a `text/plain` form and set the year-long `dedalo_lang` cookie the next login adopts.
+- **Shape after (TS):** gate 0 keys on `runsWithoutCsrfToken(actionKey, anonymous)` =
+  `CSRF_EXEMPT_ACTIONS` ∪ (`NO_LOGIN_ACTIONS` when the caller has no session). A non-JSON body
+  for any of them → `auth.csrf_failed` (403), no `Set-Cookie`. With a session, `change_lang`
+  is token-checked (gate 3) as before.
+- **Census:** the login panel's language selector posts `change_lang` through
+  `data_manager.request` (`application/json`). No other caller.
+- **Gate reconciliation:** `csrf_exempt_json_only_native` iterates `CSRF_EXEMPT_ACTIONS ∪
+  NO_LOGIN_ACTIONS`, pins `change_lang` in it and `runsWithoutCsrfToken` over the union, and
+  adds a control (anonymous JSON `change_lang` → ok + `dedalo_lang` cookie). Mutant (gate on
+  the declared set only) red. No parity fixture sends a non-JSON body → no fixture change.

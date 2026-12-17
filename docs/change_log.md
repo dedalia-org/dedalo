@@ -662,6 +662,15 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-media-rotate-fragment-bounds`.
 
+- **Another website can no longer change the language of the login page.**
+
+    The login page's language selector stores the chosen language before anyone logs in, and the
+    next login uses it. Another website could submit a hidden form to that request and choose the
+    language for a visitor. The request is now refused unless it comes from Dédalo's own pages,
+    as was already the case for the login itself.
+
+    Wire contract: `WC-2026-12-13-csrf-exempt-json-only`.
+
 - **Replacing or restoring the session store now also removes the old sessions' media access.**
 
     When the session store (`dedalo_ts_sessions.sqlite`) was deleted to log everyone out, or restored from a backup, the sessions it no longer held were refused at once, but their media access stayed valid at the web server for up to twelve hours (or forever, with `SESSION_ABSOLUTE_TTL_SECONDS=0`).
