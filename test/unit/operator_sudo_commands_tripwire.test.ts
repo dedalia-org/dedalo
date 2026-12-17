@@ -45,6 +45,7 @@ import {
 	pathUnderRoot,
 	writableRootsRefusal,
 } from '../../src/config/writable_roots.ts';
+import { accessModeNotes } from '../../src/core/area_maintenance/widgets/media_control.ts';
 import { hostFs } from '../../src/core/install/host/fs.ts';
 import { PRODUCTION_NOT_ROOT_SENTENCE } from '../../src/core/install/host/host_executor.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
@@ -2384,6 +2385,8 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 				reason:
 					"the media control panel's stale served-copy line (RCX-087): the very door value host_units' `media_rules_stale` offers, which (c) judges for zzupd",
 			},
+		'src/core/area_maintenance/widgets/media_control.ts › servedCopyNotes › unitsRefreshClause#1':
+			'text',
 	};
 
 /** install.sh's non-comment lines that spell the installer, trimmed. */
@@ -2724,6 +2727,23 @@ const PUBLICATION_HOST_BLOCK: readonly string[] = [
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json --pair-name museum_www',
 ];
+/**
+ * The media control mode-change notes on an installer instance whose served copies are
+ * behind (RCZ-029): the sentence each web server's line prints, for zzupd.
+ */
+function judgeMediaControlNotes(): string[] {
+	const stale = (path: string) =>
+		({ kind: 'checked', instance: 'zzupd', stale: true, paths: [path] }) as const;
+	return accessModeNotes(
+		'private',
+		{ nginx: { exists: true }, nginx_map: { exists: true, up_to_date: true } },
+		{
+			nginx: stale('/etc/nginx/dedalo/zzupd/media_protection.conf'),
+			apache: stale('/etc/apache2/dedalo/zzupd/media_protection.conf'),
+		},
+	);
+}
+
 function judgePublicationHostBlock(): string[] {
 	const source = {
 		root: '/home/ded_x/dedalo',
@@ -2772,6 +2792,7 @@ async function judgedTexts(root: string): Promise<string[]> {
 		...judgeEmittedBootstrap(),
 		...(await judgeOutcome(join(root, 'd4'))),
 		...judgePublicationHostBlock(),
+		...judgeMediaControlNotes(),
 	];
 	return texts.flatMap((text) => [text, jsonStringsOr(text)]);
 }

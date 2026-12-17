@@ -29,6 +29,9 @@
 *     mode             : string|false|null  // effective access mode: 'private'|'publication'|false(=off)|null(=unknown)
 *     mode_source      : string             // human-readable origin of the effective mode (config.php constant name)
 *     custom_override  : string|false|null  // DEDALO_MEDIA_ACCESS_MODE_CUSTOM; null = no override written yet
+*     custom_override_stored? : any          // the override AS STORED, present only when it is a value
+*                                           // this widget never writes (hand-edited; a typo reads as
+*                                           // the fail-closed 'publication') — RCZ-029 / RCZ-254
 *     config_mode      : string|null        // the RAW DEDALO_MEDIA_ACCESS_MODE value (null = unset)
 *     legacy_protect   : boolean|null       // DEDALO_PROTECT_MEDIA_FILES (old constant, deprecated)
 *     config_layer     : { mode: string|false, source: 'env'|'legacy'|'default' }
@@ -40,6 +43,7 @@
 *     htaccess         : { exists: boolean, up_to_date: boolean }  // Apache gate status
 *     rules.nginx.served_copy : { kind: 'none' } | { kind: 'checked', up_to_date: boolean,
 *                          paths: Array<string>, refresh_command?: string }  // what nginx serves (RCX-087)
+*     rules.apache.served_copy : same shape  // what Apache serves on an installer instance (RCX-245, RCZ-029)
 *     markers          : { base_exists: boolean, pub_count: number|null, auth_count: number|null }
 *     engine           : { reachable: boolean, media_index_enabled: boolean|null,
 *                          pub_markers: number|null, databases: Array<string>, msg: string|null }
@@ -283,6 +287,14 @@ const build_status_block = function(value, parent) {
 			: (value.mode==='publication' ? 'mode_publication' : 'mode_private')
 		add_row('Mode', mode, mode_class)
 		add_row('Mode source', value.mode_source || 'unknown', 'mono')
+		// A hand-edited override this widget never wrote: show it AS STORED next to what
+		// is in force, so a typo is visible (it reads as the fail-closed 'publication').
+		if (Object.hasOwn(value, 'custom_override_stored')) {
+			add_row('Stored override (hand-edited)',
+				`${JSON.stringify(value.custom_override_stored)} — read as: ${value.custom_override===false ? 'off' : value.custom_override}. Set the mode below to replace it.`,
+				'state_warning'
+			)
+		}
 		if (value.mode===false) {
 			// world-readable is a real security exposure, not a will-self-heal notice
 			add_row('Warning', 'Media files are world-readable (no access control)', 'state_danger')
@@ -300,24 +312,31 @@ const build_status_block = function(value, parent) {
 			markers.base_exists ? 'state_ok' : 'state_warning'
 		)
 
-	// .htaccess (Apache gate)
-		const htaccess = value.htaccess || {}
-		const htaccess_status = !htaccess.exists
-			? 'Missing (generated at next login)'
-			: (htaccess.up_to_date===false
-				? 'Outdated (regenerated at next login)'
-				: 'OK')
-		add_row('Apache .htaccess', htaccess_status, htaccess.exists && htaccess.up_to_date!==false ? 'state_ok' : 'state_warning')
-
-	// nginx: the root-owned COPY of the rules nginx actually serves (installer instances).
-	// The engine's own file can be current while nginx serves an old gate (RCX-087).
-		const served_copy = value.rules?.nginx?.served_copy || {}
-		if (served_copy.kind==='checked') {
-			add_row('nginx served rules', served_copy.up_to_date
-				? 'OK (the copy nginx includes is current)'
-				: `Outdated — nginx still serves the old media gate. Refresh it as root: ${served_copy.refresh_command}`,
+	// The root-owned COPIES of the rules the web server actually serves (installer
+	// instances): the engine's own files can be current while the server serves an old
+	// gate — nginx (RCX-087) and Apache (RCX-245, RCZ-029) alike.
+		const served_row = (server, served_copy) => {
+			if (served_copy?.kind!=='checked') return false
+			add_row(`${server} served rules`, served_copy.up_to_date
+				? `OK (the copy ${server} includes is current)`
+				: `Outdated — ${server} still serves the old media gate. Refresh it as root: ${served_copy.refresh_command}`,
 				served_copy.up_to_date ? 'state_ok' : 'state_danger'
 			)
+			return true
+		}
+		const apache_served = served_row('Apache', value.rules?.apache?.served_copy)
+		served_row('nginx', value.rules?.nginx?.served_copy)
+
+	// .htaccess — the engine's rule file. Apache reads it DIRECTLY only on a site with no
+	// installer copy; on an installer instance the served-copy row above is the gate.
+		if (!apache_served) {
+			const htaccess = value.htaccess || {}
+			const htaccess_status = !htaccess.exists
+				? 'Missing (generated at next login)'
+				: (htaccess.up_to_date===false
+					? 'Outdated (regenerated at next login)'
+					: 'OK')
+			add_row('Apache .htaccess', htaccess_status, htaccess.exists && htaccess.up_to_date!==false ? 'state_ok' : 'state_warning')
 		}
 
 	// public qualities (publication mode)
@@ -492,7 +511,7 @@ const build_mode_selector = function(self, value, parent) {
 		e.stopPropagation()
 
 		const new_value = select.value
-		if (!confirm(`Change media access mode to '${new_value}'?\nThe media .htaccess is regenerated immediately.`)) {
+		if (!confirm(`Change media access mode to '${new_value}'?\nThe engine's media rules are regenerated now; on an installer instance the web server serves root's copy, which must be refreshed (the message after the change says how).`)) {
 			return
 		}
 

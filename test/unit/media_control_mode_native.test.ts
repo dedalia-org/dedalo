@@ -30,7 +30,13 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { widget } from '../../src/core/area_maintenance/widgets/media_control.ts';
+import { unitsRefreshClause, unitsRefreshCommand } from '../../src/config/units_refresh_command.ts';
+import {
+	accessModeNotes,
+	type ServedCopies,
+	servedCopyPayload,
+	widget,
+} from '../../src/core/area_maintenance/widgets/media_control.ts';
 import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
@@ -363,8 +369,93 @@ describe('the notes and the mode label in the success message', () => {
 		const response = await setAccessMode({ value: 'off' }, ROOT);
 		expect(existsSync(nginxConf)).toBe(true);
 		expect(response.msg).toContain(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). The Apache .htaccess applies immediately.',
+			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
 		);
+		// RCZ-029: never the unconditional claim — on an installer instance it is false
+		expect(response.msg).not.toContain('applies immediately');
+	});
+});
+
+/**
+ * RCZ-029 — WHAT THE WEB SERVER SERVES. On an installer instance both web servers
+ * include a root-owned COPY of the rules (nginx RCX-087, Apache RCX-245/E4); a mode
+ * change reaches the gate only when root refreshes it. The notes and the payload are
+ * judged from the copies (pure functions of a ServedCopies view — the real copies live
+ * under /etc and no gate may write there), and the get_value payload carries both.
+ */
+describe('RCZ-029 — the served copies: what the web server actually enforces', () => {
+	const NONE = { kind: 'none' } as const;
+	const status = { nginx: { exists: true }, nginx_map: { exists: true, up_to_date: true } };
+	const checked = (stale: boolean, path: string) =>
+		({ kind: 'checked', instance: 'zzinst', stale, paths: [path] }) as const;
+	const REFRESH = unitsRefreshCommand('zzinst');
+	const REFRESH_CLAUSE = unitsRefreshClause('zzinst');
+
+	test('an Apache installer instance with a stale copy: the note names the refresh, never "immediately" nor a reload', () => {
+		const served: ServedCopies = {
+			nginx: NONE,
+			apache: checked(true, '/etc/apache2/dedalo/zzinst/media_protection.conf'),
+		};
+		const text = accessModeNotes('private', status, served).join(' ');
+		expect(text).toContain('Apache: STILL SERVING THE PREVIOUS MODE');
+		expect(text).toContain(REFRESH_CLAUSE);
+		expect(text).not.toContain('immediately');
+		expect(text).not.toContain('nginx -s reload');
+	});
+
+	test('an nginx installer instance: the refresh, not "nginx -s reload" (which does not apply it)', () => {
+		const served: ServedCopies = {
+			nginx: checked(true, '/etc/nginx/dedalo/zzinst/x.conf'),
+			apache: NONE,
+		};
+		const text = accessModeNotes('publication', status, served).join(' ');
+		expect(text).toContain('nginx: STILL SERVING THE PREVIOUS MODE');
+		expect(text).toContain(REFRESH_CLAUSE);
+		expect(text).not.toContain('RELOAD REQUIRED');
+	});
+
+	test('a current copy needs no refresh note; no installer copy → the direct-read notes', () => {
+		const current: ServedCopies = {
+			nginx: NONE,
+			apache: checked(false, '/etc/httpd/dedalo/zzinst/m.conf'),
+		};
+		expect(accessModeNotes(false, status, current)).toEqual([]);
+		const direct = accessModeNotes(false, status, { nginx: NONE, apache: NONE });
+		expect(direct.join(' ')).toContain('nginx: RELOAD REQUIRED');
+	});
+
+	test('the payload: a stale Apache copy carries the refresh command; none stays none', () => {
+		expect(
+			servedCopyPayload(checked(true, '/etc/apache2/dedalo/zzinst/media_protection.conf')),
+		).toEqual({
+			kind: 'checked',
+			up_to_date: false,
+			paths: ['/etc/apache2/dedalo/zzinst/media_protection.conf'],
+			refresh_command: REFRESH,
+		});
+		expect(servedCopyPayload(NONE)).toEqual({ kind: 'none' });
+	});
+
+	test('get_value reports the Apache served copy beside nginx’s, and a hand-edited override AS STORED', async () => {
+		const getValue = widget.apiActions?.get_value;
+		expect(getValue).toBeDefined();
+		// a hand edit of ts_state.json: the typed setter refuses the typo, the file does not
+		setServerState({ media_access_mode: 'prvate' as never });
+		const typo = (await getValue?.({}, ROOT)) as { data: Record<string, unknown> };
+		const rules = typo.data.rules as {
+			apache: Record<string, unknown>;
+			nginx: Record<string, unknown>;
+		};
+		expect(rules.apache.served_copy).toEqual({ kind: 'none' });
+		expect(rules.nginx.served_copy).toEqual({ kind: 'none' });
+		// the typo is shown verbatim next to the fail-closed reading in force
+		expect(typo.data.custom_override_stored).toBe('prvate');
+		expect(typo.data.custom_override).toBe('publication');
+		// a value the widget itself writes is not flagged
+		setServerState({ media_access_mode: false });
+		const written = (await getValue?.({}, ROOT)) as { data: Record<string, unknown> };
+		expect(Object.hasOwn(written.data, 'custom_override_stored')).toBe(false);
+		expect(written.data.custom_override).toBe(false);
 	});
 });
 

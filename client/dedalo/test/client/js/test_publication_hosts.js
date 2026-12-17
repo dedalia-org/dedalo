@@ -1442,6 +1442,85 @@ describe('MEDIA_CONTROL link line', function () {
 			content.remove();
 		}
 	});
+
+	// RCZ-029: on an installer instance Apache serves ROOT'S COPY of the rules, not the
+	// engine's .htaccess — the panel reports the copy (and its refresh), never the
+	// .htaccess as the gate; a hand-edited override is shown AS STORED.
+	it('reports the Apache served copy (stale → the refresh command) instead of the .htaccess row, and a hand-edited override verbatim', async function () {
+		const self = new media_control();
+		self.id = 'media_control';
+		self.caller = null;
+		self.events_tokens = [];
+		self.value = {
+			mode: 'publication',
+			mode_source: 'ts_state.json override',
+			custom_override: 'publication',
+			custom_override_stored: 'prvate',
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			rules: {
+				apache: {
+					exists: true,
+					up_to_date: true,
+					served_copy: {
+						kind: 'checked',
+						up_to_date: false,
+						paths: ['/etc/apache2/dedalo/zzinst/media_protection.conf'],
+						refresh_command: 'sudo zz-refresh --instance zzinst --refresh-units',
+					},
+				},
+				nginx: { exists: false, served_copy: { kind: 'none' } },
+			},
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		const content = await self.list({ render_level: 'content' });
+		container.appendChild(content);
+		try {
+			const rows = [...content.querySelectorAll('.dd_row')].map((row) => [
+				row.querySelector('.dd_k')?.textContent,
+				row.querySelector('.dd_badge')?.textContent ?? '',
+			]);
+			const labels = rows.map(([label]) => label);
+			const apache = rows.find(([label]) => label === 'Apache served rules');
+			assert.ok(apache, 'the Apache served-copy row is rendered');
+			assert.ok(apache[1].includes('sudo zz-refresh --instance zzinst --refresh-units'), 'it carries the refresh command');
+			assert.ok(!labels.includes('Apache .htaccess'), 'the .htaccess is not presented as the gate');
+			assert.ok(!labels.includes('nginx served rules'), 'no nginx copy, no nginx row');
+			const stored = rows.find(([label]) => label === 'Stored override (hand-edited)');
+			assert.ok(stored, 'the hand-edited override row is rendered');
+			assert.ok(stored[1].includes('"prvate"') && stored[1].includes('read as: publication'), 'raw value beside the reading in force');
+		} finally {
+			content.remove();
+		}
+	});
+
+	it('a site with no installer copy keeps the direct .htaccess row and no override warning', async function () {
+		const self = new media_control();
+		self.id = 'media_control';
+		self.caller = null;
+		self.events_tokens = [];
+		self.value = {
+			mode: 'private',
+			mode_source: 'DEDALO_MEDIA_ACCESS_MODE',
+			custom_override: null,
+			markers: { base_exists: true, pub_count: 0, auth_count: 0 },
+			htaccess: { exists: true, up_to_date: true },
+			rules: { apache: { served_copy: { kind: 'none' } }, nginx: { served_copy: { kind: 'none' } } },
+			engine: { reachable: true, media_index_enabled: true, pub_markers: 0, databases: [] },
+			is_root: true,
+		};
+		const content = await self.list({ render_level: 'content' });
+		container.appendChild(content);
+		try {
+			const labels = [...content.querySelectorAll('.dd_row .dd_k')].map((node) => node.textContent);
+			assert.ok(labels.includes('Apache .htaccess'), 'the direct-read row stays');
+			assert.ok(!labels.includes('Apache served rules'), 'no copy, no copy row');
+			assert.ok(!labels.includes('Stored override (hand-edited)'), 'no hand edit, no warning');
+		} finally {
+			content.remove();
+		}
+	});
 });
 
 // @license-end

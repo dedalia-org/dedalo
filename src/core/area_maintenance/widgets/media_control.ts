@@ -7,32 +7,89 @@
  * is resolved from `core/media/protection.ts`, the module that actually owns the mode,
  * the auth markers and the generated web-server rules.
  *
- * The mode switch is ROOT-ONLY and applies immediately: it writes the runtime override to
- * ts_state.json, regenerates BOTH rule files with the EXPLICIT new mode, and re-lays the
- * auth markers so users who are already logged in keep media access without
- * re-authenticating. Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
+ * The mode switch is ROOT-ONLY: it writes the runtime override to ts_state.json,
+ * regenerates BOTH rule files with the EXPLICIT new mode, and re-lays the auth markers so
+ * users who are already logged in keep media access without re-authenticating.
+ *
+ * WHAT THE WEB SERVER SERVES (RCZ-029). On an installer instance neither web server reads
+ * the engine's rule files: nginx (RCX-087) and Apache (RCX-245, E4) both include a
+ * ROOT-OWNED COPY, and a mode change reaches the gate only when root refreshes that copy.
+ * So the widget reports BOTH copies (`rules.<server>.served_copy`), and the success
+ * message names the refresh while a copy is behind — never "applies immediately". Only a
+ * site with no installer copy reads the engine's files directly (the nginx reload / the
+ * per-request .htaccess). Definition of the subsystem: engineering/MEDIA_PROTECTION.md.
  */
 
-import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
+import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 // TYPE-only: the module itself stays a dynamic import (the widget is loaded on a
 // request path and protection.ts pulls the rule generators in with it).
 import type { MediaAccessMode } from '../../media/protection.ts';
-import type { ServedRulesState } from '../../media/served_rule_copies.ts';
+import type { ServedApacheRulesState, ServedRulesState } from '../../media/served_rule_copies.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { failAction, refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
-/**
- * The served copy for the widget: `none` (no installer nginx copy), or its verdict
- * and — when stale — the ONE root command that copies the rules again (RCX-087).
- */
-function servedCopyPayload(served: ServedRulesState): Record<string, unknown> {
+/** One web server's root-owned copy, as the widget judges it (both servers, one shape). */
+export type ServedCopyView =
+	| { readonly kind: 'none' }
+	| {
+			readonly kind: 'checked';
+			readonly instance: string;
+			readonly stale: boolean;
+			readonly paths: readonly string[];
+	  };
+
+/** The copies each web server serves on an installer instance. */
+export interface ServedCopies {
+	readonly nginx: ServedCopyView;
+	readonly apache: ServedCopyView;
+}
+
+/** nginx's two copies (server block + http{} map) as one view (RCX-087). */
+export function nginxCopyView(served: ServedRulesState): ServedCopyView {
 	if (served.kind === 'none') return { kind: 'none' };
 	return {
 		kind: 'checked',
-		up_to_date: !served.stale,
+		instance: served.instance,
+		stale: served.stale,
 		paths: [served.server.path, served.map.path],
-		...(served.stale ? { refresh_command: unitsRefreshCommand(served.instance) } : {}),
+	};
+}
+
+/** Apache's one copy as a view (RCX-245). */
+export function apacheCopyView(served: ServedApacheRulesState): ServedCopyView {
+	if (served.kind === 'none') return { kind: 'none' };
+	return {
+		kind: 'checked',
+		instance: served.instance,
+		stale: served.stale,
+		paths: [served.conf.path],
+	};
+}
+
+/** Both copies, judged now (a mode change reads them AFTER it wrote the engine's rules). */
+async function readServedCopies(): Promise<ServedCopies> {
+	const { manifestInstance, servedApacheRulesState, servedRulesState } = await import(
+		'../../media/served_rule_copies.ts'
+	);
+	const instance = manifestInstance();
+	return {
+		nginx: nginxCopyView(servedRulesState(instance)),
+		apache: apacheCopyView(servedApacheRulesState(instance)),
+	};
+}
+
+/**
+ * The served copy for the widget: `none` (no installer copy), or its verdict and —
+ * when stale — the ONE root command that copies the rules again (RCX-087, RCZ-029).
+ */
+export function servedCopyPayload(view: ServedCopyView): Record<string, unknown> {
+	if (view.kind === 'none') return { kind: 'none' };
+	return {
+		kind: 'checked',
+		up_to_date: !view.stale,
+		paths: [...view.paths],
+		...(view.stale ? { refresh_command: unitsRefreshCommand(view.instance) } : {}),
 	};
 }
 
@@ -79,9 +136,15 @@ async function mediaControlGetValue(
 	// The generated rule files. `up_to_date` is a REAL answer now (a config-hash compare),
 	// where the shell always reported null.
 	const rules = protection.getRulesStatus();
-	// What nginx ACTUALLY serves on an installer instance: root's copies (RCX-087).
-	const { manifestInstance, servedRulesState } = await import('../../media/served_rule_copies.ts');
-	const served = servedRulesState(manifestInstance());
+	// What the web server ACTUALLY serves on an installer instance: root's copies —
+	// nginx's (RCX-087) and Apache's (RCX-245, RCZ-029).
+	const served = await readServedCopies();
+	// The override AS STORED (RCZ-029 / Z5 RCZ-254): ts_state.json is hand-editable,
+	// and a value this widget never writes (a typo, `true`, 'off') is read by the one
+	// parser in protection.ts — a typo as the fail-closed 'publication'. The operator
+	// sees the raw text beside what is in force, never only the reading.
+	const { getServerState } = await import('../../resolve/server_state.ts');
+	const storedOverride = getServerState().media_access_mode;
 
 	// NATIVE media-index status (the only source since the cutover retired the old-engine
 	// socket). An unregistered store reports unreachable with the same envelope shape.
@@ -127,6 +190,9 @@ async function mediaControlGetValue(
 			// The prose string is for reading; this is for the widget to branch on.
 			mode_decided_by: protection.resolveMediaAccessModeDetail().source,
 			custom_override: protection.getStateOverride(),
+			...(isWidgetWrittenOverride(storedOverride)
+				? {}
+				: { custom_override_stored: storedOverride }),
 			config_mode: protection.getConfigFileMode(),
 			// What "use the config file value" resolves to, and which layer decides it
 			// ('env' | 'legacy' | 'default' — 'default' is UNCONFIGURED: nobody chose,
@@ -144,13 +210,13 @@ async function mediaControlGetValue(
 			// the client ignores unknown keys, so this is additive.
 			htaccess: rules.htaccess,
 			rules: {
-				apache: rules.htaccess,
+				apache: { ...rules.htaccess, served_copy: servedCopyPayload(served.apache) },
 				nginx: {
 					...rules.nginx,
-					// nginx reads its include at RELOAD, unlike Apache's per-request .htaccess:
+					// A site with no installer copy: nginx reads its include at RELOAD, so
 					// stale-on-disk rules keep serving until the operator reloads.
 					reload_required: rules.nginx.exists && rules.nginx.up_to_date === false,
-					served_copy: servedCopyPayload(served),
+					served_copy: servedCopyPayload(served.nginx),
 				},
 			},
 			markers,
@@ -161,12 +227,28 @@ async function mediaControlGetValue(
 }
 
 /**
- * Change the media access mode (PHP media_control::set_media_access_mode). Root-only,
- * and it applies in the same request.
+ * Change the media access mode (PHP media_control::set_media_access_mode). Root-only.
+ * The engine's rules are written in the same request; what the web server serves follows
+ * when root refreshes its copy (installer instances, see the header).
  *
  * The client posts one of `config | off | private | publication` (render_media_control.js
  * build_mode_selector): 'config' REMOVES the override and falls back to the .env value.
  */
+/**
+ * The stored values this widget itself writes (mediaControlSetAccessMode): null/absent
+ * (no override), `false`, 'private', 'publication'. Anything else was put there by
+ * hand, and the panel shows it verbatim (`custom_override_stored`).
+ */
+function isWidgetWrittenOverride(stored: unknown): boolean {
+	return (
+		stored === null ||
+		stored === undefined ||
+		stored === false ||
+		stored === 'private' ||
+		stored === 'publication'
+	);
+}
+
 /**
  * What an operator must DO after a mode change, in the order they must do it.
  *
@@ -175,12 +257,13 @@ async function mediaControlGetValue(
  * one function in this widget that can least afford another (the complexity ratchet
  * refuses a raised number, correctly — this is the split it asks for).
  */
-function accessModeNotes(
+export function accessModeNotes(
 	effective: 'private' | 'publication' | false,
 	status: {
 		nginx: { exists: boolean };
 		nginx_map: { exists: boolean; up_to_date: boolean | null };
 	},
+	served: ServedCopies,
 ): string[] {
 	const notes: string[] = [];
 	if (effective !== false) {
@@ -191,9 +274,39 @@ function accessModeNotes(
 	if (effective === 'publication') {
 		notes.push("If this instance has existing publications, run 'Rebuild media index' once.");
 	}
+	const installer = served.nginx.kind === 'checked' || served.apache.kind === 'checked';
+	notes.push(...(installer ? servedCopyNotes(served) : directRuleNotes(status)));
+	return notes;
+}
+
+/**
+ * An INSTALLER instance (RCZ-029): each web server serves root's copy, so the change
+ * reaches the gate only when root refreshes it — named per stale copy, with the one
+ * command; nothing here says "reload" or "immediately", neither of which applies it.
+ */
+function servedCopyNotes(served: ServedCopies): string[] {
+	const notes: string[] = [];
+	for (const [server, view] of [
+		['nginx', served.nginx],
+		['Apache', served.apache],
+	] as const) {
+		if (view.kind !== 'checked' || !view.stale) continue;
+		notes.push(
+			`${server}: STILL SERVING THE PREVIOUS MODE — it serves root's copy of the rules, which is now behind. Refresh it as root: ${unitsRefreshClause(view.instance)}`,
+		);
+	}
+	return notes;
+}
+
+/** A site with NO installer copy: the web server reads the engine's own rule files. */
+function directRuleNotes(status: {
+	nginx: { exists: boolean };
+	nginx_map: { exists: boolean; up_to_date: boolean | null };
+}): string[] {
+	const notes: string[] = [];
 	if (status.nginx.exists) {
 		notes.push(
-			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). The Apache .htaccess applies immediately.',
+			'nginx: RELOAD REQUIRED (nginx -t && nginx -s reload). Apache: a site that reads the media .htaccess directly (AllowOverride) applies it on the next request.',
 		);
 	}
 	// The map is not cosmetic staleness: the server block references variables only a
@@ -339,7 +452,7 @@ async function mediaControlSetAccessMode(
 
 	const status = protection.getRulesStatus();
 	const label = effective === false ? 'off (media is world-readable)' : effective;
-	const notes = accessModeNotes(effective, status);
+	const notes = accessModeNotes(effective, status, await readServedCopies());
 
 	return {
 		data: true,
